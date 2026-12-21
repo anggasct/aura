@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +49,26 @@ import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
 const val REMOTE_NODE_FOLDERS_LABEL: String = "Folders"
 
+@Immutable
+data class ActiveNodesCallbacks(
+    val onBack: () -> Unit,
+    val onRefresh: () -> Unit,
+    val onSelectTab: (ActiveNodesTab) -> Unit,
+    val onOpenAddNode: () -> Unit,
+    val onChatOnNode: (deviceId: String, workspaceAlias: String?) -> Unit,
+    val onPanicHalt: (deviceId: String) -> Unit,
+    val onResumeNode: (deviceId: String) -> Unit,
+    val onSelectAmbientTab: (AmbientFleetTab) -> Unit,
+    val onToggleCapability: (NodeCapabilityRecord, Boolean) -> Unit,
+    val onSelectPolicy: (NodeCapabilityRecord, String) -> Unit,
+    val onOpenActivityLog: () -> Unit,
+    val onGrantPermission: (NodeCapabilityRecord) -> Unit,
+    val onApproveAmbientNode: (nodeId: String, capabilitiesSha256: String) -> Unit,
+    val onRevokeAmbientNode: (nodeId: String) -> Unit,
+    val onActuateAmbientNode: (nodeId: String, hazardClass: String, action: String) -> Unit,
+    val onUpsertAmbientRule: (name: String, triggerEvent: String, actionKind: String, targetNodeId: String, hazardClass: String) -> Unit,
+)
+
 @Composable
 fun ActiveNodesScreen(
     activeTab: ActiveNodesTab,
@@ -59,22 +80,7 @@ fun ActiveNodesScreen(
     ambientFleetAvailable: Boolean,
     ambientFleetState: AmbientFleetState,
     deviceState: DeviceCapabilitiesUiState,
-    onBack: () -> Unit,
-    onRefresh: () -> Unit,
-    onSelectTab: (ActiveNodesTab) -> Unit,
-    onOpenAddNode: () -> Unit,
-    onChatOnNode: (deviceId: String, workspaceAlias: String?) -> Unit,
-    onPanicHalt: (deviceId: String) -> Unit,
-    onResumeNode: (deviceId: String) -> Unit,
-    onSelectAmbientTab: (AmbientFleetTab) -> Unit,
-    onToggleCapability: (NodeCapabilityRecord, Boolean) -> Unit,
-    onSelectPolicy: (NodeCapabilityRecord, String) -> Unit,
-    onOpenActivityLog: () -> Unit,
-    onGrantPermission: (NodeCapabilityRecord) -> Unit,
-    onApproveAmbientNode: (nodeId: String, capabilitiesSha256: String) -> Unit,
-    onRevokeAmbientNode: (nodeId: String) -> Unit,
-    onActuateAmbientNode: (nodeId: String, hazardClass: String, action: String) -> Unit,
-    onUpsertAmbientRule: (name: String, triggerEvent: String, actionKind: String, targetNodeId: String, hazardClass: String) -> Unit,
+    callbacks: ActiveNodesCallbacks,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalAuraColors.current
@@ -89,17 +95,17 @@ fun ActiveNodesScreen(
         AuraTopBar(
             title = "Active Nodes",
             subtitle = "$onlineCount/${nodeTargets.size} online" + if (activeTasksCount > 0) " · $activeTasksCount active" else "",
-            onNavigateBack = onBack,
+            onNavigateBack = callbacks.onBack,
             actions = {
                 AuraIconAction(
                     icon = AuraIcons.Plus,
                     contentDescription = "Add Node",
-                    onClick = onOpenAddNode,
+                    onClick = callbacks.onOpenAddNode,
                 )
                 AuraIconAction(
                     icon = AuraIcons.Retry,
                     contentDescription = "Refresh",
-                    onClick = onRefresh,
+                    onClick = callbacks.onRefresh,
                 )
             },
         )
@@ -119,7 +125,7 @@ fun ActiveNodesScreen(
                     ),
                 ),
                 selected = activeTab,
-                onSelect = onSelectTab,
+                onSelect = callbacks.onSelectTab,
             )
         }
 
@@ -127,17 +133,17 @@ fun ActiveNodesScreen(
             AmbientFleetScreen(
                 fleetState = ambientFleetState,
                 deviceState = deviceState,
-                onBack = onBack,
-                onRefresh = onRefresh,
-                onSelectTab = onSelectAmbientTab,
-                onToggleCapability = onToggleCapability,
-                onSelectPolicy = onSelectPolicy,
-                onOpenActivityLog = onOpenActivityLog,
-                onGrantPermission = onGrantPermission,
-                onApproveNode = onApproveAmbientNode,
-                onRevokeNode = onRevokeAmbientNode,
-                onActuateNode = onActuateAmbientNode,
-                onUpsertRule = onUpsertAmbientRule,
+                onBack = callbacks.onBack,
+                onRefresh = callbacks.onRefresh,
+                onSelectTab = callbacks.onSelectAmbientTab,
+                onToggleCapability = callbacks.onToggleCapability,
+                onSelectPolicy = callbacks.onSelectPolicy,
+                onOpenActivityLog = callbacks.onOpenActivityLog,
+                onGrantPermission = callbacks.onGrantPermission,
+                onApproveNode = callbacks.onApproveAmbientNode,
+                onRevokeNode = callbacks.onRevokeAmbientNode,
+                onActuateNode = callbacks.onActuateAmbientNode,
+                onUpsertRule = callbacks.onUpsertAmbientRule,
                 showTopBar = false,
                 modifier = Modifier.weight(1f),
             )
@@ -179,7 +185,7 @@ fun ActiveNodesScreen(
                                 variant = AuraButtonVariant.Primary,
                                 fullWidth = true,
                                 leadingIcon = AuraIcons.Plus,
-                                onClick = onOpenAddNode,
+                                onClick = callbacks.onOpenAddNode,
                             )
                         }
                     }
@@ -188,9 +194,9 @@ fun ActiveNodesScreen(
                         ActiveNodeOperationalCard(
                             node = node,
                             busy = busyNodeId == node.deviceId,
-                            onChatOnNode = { alias -> onChatOnNode(node.deviceId, alias) },
-                            onPanicHalt = { onPanicHalt(node.deviceId) },
-                            onResume = { onResumeNode(node.deviceId) },
+                            onChatOnNode = { alias -> callbacks.onChatOnNode(node.deviceId, alias) },
+                            onPanicHalt = { callbacks.onPanicHalt(node.deviceId) },
+                            onResume = { callbacks.onResumeNode(node.deviceId) },
                         )
                     }
                 }

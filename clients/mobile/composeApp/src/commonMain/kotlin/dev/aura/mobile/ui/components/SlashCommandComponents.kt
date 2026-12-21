@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -296,48 +297,58 @@ fun ActiveTurnOverridesStrip(
     }
 }
 
+@Immutable
+data class TurnControlsSheetState(
+    val selectedTierHint: String?,
+    val selectedEffortHint: String?,
+    val selectedSkill: String?,
+    val hasTimeline: Boolean,
+    val deliveryMode: String = DefaultDeliveryMode,
+    val activeProjectId: String? = null,
+    val projects: List<ProjectSummary> = emptyList(),
+    val nodeTargets: List<NodeTargetItem> = emptyList(),
+    val sessionApprovalMode: String? = null,
+    val sessionApprovalSource: String? = null,
+    val sessionApprovalOverride: String? = null,
+    val sessionSandboxMode: String? = null,
+    val sessionSandboxSource: String? = null,
+    val sessionSandboxOverride: String? = null,
+    val sessionSandboxExpiresAt: String? = null,
+)
+
+@Immutable
+data class TurnControlsSheetCallbacks(
+    val onSelectTierHint: (String?) -> Unit,
+    val onSelectEffortHint: (String?) -> Unit,
+    val onOpenSkillPicker: () -> Unit,
+    val onClearSkill: () -> Unit,
+    val onOpenRewind: () -> Unit,
+    val onResetAll: () -> Unit,
+    val onSelectDeliveryMode: (String) -> Unit = {},
+    val onSelectProject: (String?) -> Unit = {},
+    val onOpenAddProject: () -> Unit = {},
+    val onSelectSessionApprovalMode: (String?) -> Unit = {},
+    val onSelectSessionSandboxMode: (String?, String?) -> Unit = { _, _ -> },
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TurnControlsSheetContent(
-    selectedTierHint: String?,
-    selectedEffortHint: String?,
-    selectedSkill: String?,
-    hasTimeline: Boolean,
-    onSelectTierHint: (String?) -> Unit,
-    onSelectEffortHint: (String?) -> Unit,
-    onOpenSkillPicker: () -> Unit,
-    onClearSkill: () -> Unit,
-    onOpenRewind: () -> Unit,
-    onResetAll: () -> Unit,
-    deliveryMode: String = DefaultDeliveryMode,
-    onSelectDeliveryMode: (String) -> Unit = {},
-    activeProjectId: String? = null,
-    projects: List<ProjectSummary> = emptyList(),
-    nodeTargets: List<NodeTargetItem> = emptyList(),
-    onSelectProject: (String?) -> Unit = {},
-    onOpenAddProject: () -> Unit = {},
-    sessionApprovalMode: String? = null,
-    sessionApprovalSource: String? = null,
-    sessionApprovalOverride: String? = null,
-    sessionSandboxMode: String? = null,
-    sessionSandboxSource: String? = null,
-    sessionSandboxOverride: String? = null,
-    sessionSandboxExpiresAt: String? = null,
-    onSelectSessionApprovalMode: (String?) -> Unit = {},
-    onSelectSessionSandboxMode: (String?, String?) -> Unit = { _, _ -> },
+    state: TurnControlsSheetState,
+    callbacks: TurnControlsSheetCallbacks,
 ) {
     val c = LocalAuraColors.current
     val hasOverrides = hasActiveTurnOverrides(
-        selectedTierHint = selectedTierHint,
-        selectedEffortHint = selectedEffortHint,
-        selectedSkill = selectedSkill,
-        deliveryMode = deliveryMode,
+        selectedTierHint = state.selectedTierHint,
+        selectedEffortHint = state.selectedEffortHint,
+        selectedSkill = state.selectedSkill,
+        deliveryMode = state.deliveryMode,
     )
     val selectedDelivery = DeliveryModeOptions.firstOrNull {
-        it.mode.equals(deliveryMode, ignoreCase = true)
+        it.mode.equals(state.deliveryMode, ignoreCase = true)
     } ?: DeliveryModeOptions.first()
-    val activeProjects = remember(projects) {
-        sortProjectsForDisplay(projects.filter { !it.archived })
+    val activeProjects = remember(state.projects) {
+        sortProjectsForDisplay(state.projects.filter { !it.archived })
     }
 
     Column(
@@ -363,80 +374,19 @@ fun TurnControlsSheetContent(
                 AuraPillChip(
                     label = "Reset to Auto",
                     compact = true,
-                    onClick = onResetAll,
+                    onClick = callbacks.onResetAll,
                 )
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("PROJECT", style = MaterialTheme.typography.labelSmall, color = c.ink3)
-                AuraPillChip(
-                    label = "New Project",
-                    compact = true,
-                    leadingIcon = AuraIcons.Plus,
-                    onClick = onOpenAddProject,
-                )
-            }
-            val isGeneralSelected = activeProjectId.isNullOrBlank()
-            ProjectSelectorOptionRow(
-                title = "General",
-                subtitle = "Unscoped daily chats · No host folders",
-                icon = AuraIcons.Sparkles,
-                iconTint = c.ink2,
-                hostBadge = null,
-                statusDotColor = null,
-                statusLabel = null,
-                selected = isGeneralSelected,
-                onClick = { onSelectProject(null) },
-            )
-            activeProjects.forEach { project ->
-                val isSelected = activeProjectId == project.id
-                val resolved = resolveActiveProjectTargetState(project.id, projects, nodeTargets)
-                val accent = projectAccentColor(project.color, c.isDark) ?: c.ink2
-                val dotColor = when (resolved.status) {
-                    ProjectTargetStatus.NODE_ONLINE -> c.ok
-                    ProjectTargetStatus.NODE_HALTED -> c.danger
-                    ProjectTargetStatus.NODE_OFFLINE, ProjectTargetStatus.NODE_DRIFT -> c.warn
-                    ProjectTargetStatus.STATION_READY -> c.ok
-                    else -> null
-                }
-                val statusLabel = when (resolved.status) {
-                    ProjectTargetStatus.NODE_ONLINE -> "Online"
-                    ProjectTargetStatus.NODE_OFFLINE -> "Offline"
-                    ProjectTargetStatus.NODE_HALTED -> "Halted"
-                    ProjectTargetStatus.NODE_DRIFT -> "Drift"
-                    else -> null
-                }
-                val subtitle = when {
-                    !project.hasFolders -> "0 folders · Instructions & defaults"
-                    project.isNodeHosted -> {
-                        val folderWord = if (project.folders.size == 1) "folder" else "folders"
-                        val host = project.deviceName?.takeIf { it.isNotBlank() } ?: project.deviceId ?: "Remote Node"
-                        "$host · ${project.folders.size} $folderWord"
-                    }
-                    else -> {
-                        val folderWord = if (project.folders.size == 1) "folder" else "folders"
-                        "Station · ${project.folders.size} $folderWord"
-                    }
-                }
-                ProjectSelectorOptionRow(
-                    title = project.name.ifBlank { project.slug.ifBlank { project.id } },
-                    subtitle = subtitle,
-                    icon = projectIconVector(project.icon),
-                    iconTint = accent,
-                    hostBadge = project.hostBadgeLabel,
-                    statusDotColor = dotColor,
-                    statusLabel = statusLabel,
-                    selected = isSelected,
-                    onClick = { onSelectProject(project.id) },
-                )
-            }
-        }
+        TurnControlsProjectSection(
+            activeProjectId = state.activeProjectId,
+            activeProjects = activeProjects,
+            allProjects = state.projects,
+            nodeTargets = state.nodeTargets,
+            onSelectProject = callbacks.onSelectProject,
+            onOpenAddProject = callbacks.onOpenAddProject,
+        )
 
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("MODEL SPEED", style = MaterialTheme.typography.labelSmall, color = c.ink3)
@@ -446,8 +396,8 @@ fun TurnControlsSheetContent(
                     AuraSegmentOption(null, "Auto"),
                     AuraSegmentOption("deep", "Deep"),
                 ),
-                selected = selectedTierHint,
-                onSelect = onSelectTierHint,
+                selected = state.selectedTierHint,
+                onSelect = callbacks.onSelectTierHint,
             )
         }
 
@@ -460,8 +410,8 @@ fun TurnControlsSheetContent(
                 EffortHintOptions.forEach { (value, label) ->
                     AuraPillChip(
                         label = label,
-                        selected = selectedEffortHint == value,
-                        onClick = { onSelectEffortHint(value) },
+                        selected = state.selectedEffortHint == value,
+                        onClick = { callbacks.onSelectEffortHint(value) },
                     )
                 }
             }
@@ -472,7 +422,7 @@ fun TurnControlsSheetContent(
             AuraSegmentedControl(
                 options = DeliveryModeOptions.map { AuraSegmentOption(it.mode, it.title) },
                 selected = selectedDelivery.mode,
-                onSelect = onSelectDeliveryMode,
+                onSelect = callbacks.onSelectDeliveryMode,
             )
             Text(
                 text = selectedDelivery.subtitle,
@@ -481,58 +431,11 @@ fun TurnControlsSheetContent(
             )
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val approvalHint = sessionApprovalMode?.takeIf { it.isNotBlank() }?.let {
-                " · $it (${sessionApprovalSource ?: "config"})"
-            }.orEmpty()
-            Text("APPROVAL (THIS CHAT)$approvalHint", style = MaterialTheme.typography.labelSmall, color = c.ink3)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                listOf(
-                    null to "Inherit",
-                    "strict" to "Strict",
-                    "auto_safe" to "Auto Safe",
-                    "bypass" to "Bypass",
-                ).forEach { (value, label) ->
-                    AuraPillChip(
-                        label = label,
-                        selected = (sessionApprovalOverride?.takeIf { it.isNotBlank() }) == value,
-                        onClick = { onSelectSessionApprovalMode(value) },
-                    )
-                }
-            }
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val sandboxHint = sessionSandboxMode?.takeIf { it.isNotBlank() }?.let {
-                " · $it (${sessionSandboxSource ?: "config"})"
-            }.orEmpty()
-            Text("SANDBOX (THIS CHAT)$sandboxHint", style = MaterialTheme.typography.labelSmall, color = c.ink3)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                AuraPillChip(
-                    label = "Inherit",
-                    selected = sessionSandboxOverride.isNullOrBlank(),
-                    onClick = { onSelectSessionSandboxMode(null, null) },
-                )
-                AuraPillChip(
-                    label = "Enforce",
-                    selected = sessionSandboxOverride == "enforce",
-                    onClick = { onSelectSessionSandboxMode("enforce", null) },
-                )
-                listOf("15m", "30m", "1h").forEach { ttl ->
-                    AuraPillChip(
-                        label = "Admin $ttl",
-                        selected = false,
-                        onClick = { onSelectSessionSandboxMode("none", ttl) },
-                    )
-                }
-            }
-        }
+        TurnControlsSecuritySection(
+            state = state,
+            onSelectSessionApprovalMode = callbacks.onSelectSessionApprovalMode,
+            onSelectSessionSandboxMode = callbacks.onSelectSessionSandboxMode,
+        )
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("PINNED SKILL", style = MaterialTheme.typography.labelSmall, color = c.ink3)
@@ -543,39 +446,39 @@ fun TurnControlsSheetContent(
                     .clip(RoundedCornerShape(AuraRadius.Md))
                     .background(c.surface)
                     .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
-                    .clickable(role = Role.Button, onClick = onOpenSkillPicker)
+                    .clickable(role = Role.Button, onClick = callbacks.onOpenSkillPicker)
                     .padding(horizontal = AuraSpacing.Md, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
             ) {
                 Icon(AuraIcons.Sparkles, contentDescription = null, tint = c.ink2, modifier = Modifier.size(AuraIconSize.Sm))
                 Text(
-                    text = selectedSkill?.takeIf { it.isNotBlank() } ?: "None",
+                    text = state.selectedSkill?.takeIf { it.isNotBlank() } ?: "None",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = if (selectedSkill.isNullOrBlank()) c.ink3 else c.ink,
+                    color = if (state.selectedSkill.isNullOrBlank()) c.ink3 else c.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (!selectedSkill.isNullOrBlank()) {
+                if (!state.selectedSkill.isNullOrBlank()) {
                     AuraPillChip(
                         label = "Clear",
                         compact = true,
-                        onClick = onClearSkill,
+                        onClick = callbacks.onClearSkill,
                     )
                 }
                 Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(AuraIconSize.Sm))
             }
         }
 
-        if (hasTimeline) {
+        if (state.hasTimeline) {
             HorizontalDivider(color = c.hairline)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = AuraTouchTarget)
                     .clip(RoundedCornerShape(AuraRadius.Md))
-                    .clickable(role = Role.Button, onClick = onOpenRewind)
+                    .clickable(role = Role.Button, onClick = callbacks.onOpenRewind)
                     .padding(horizontal = AuraSpacing.Xs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
@@ -594,6 +497,149 @@ fun TurnControlsSheetContent(
                     )
                 }
                 Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(AuraIconSize.Sm))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TurnControlsProjectSection(
+    activeProjectId: String?,
+    activeProjects: List<ProjectSummary>,
+    allProjects: List<ProjectSummary>,
+    nodeTargets: List<NodeTargetItem>,
+    onSelectProject: (String?) -> Unit,
+    onOpenAddProject: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("PROJECT", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+            AuraPillChip(
+                label = "New Project",
+                compact = true,
+                leadingIcon = AuraIcons.Plus,
+                onClick = onOpenAddProject,
+            )
+        }
+        val isGeneralSelected = activeProjectId.isNullOrBlank()
+        ProjectSelectorOptionRow(
+            title = "General",
+            subtitle = "Unscoped daily chats · No host folders",
+            icon = AuraIcons.Sparkles,
+            iconTint = c.ink2,
+            hostBadge = null,
+            statusDotColor = null,
+            statusLabel = null,
+            selected = isGeneralSelected,
+            onClick = { onSelectProject(null) },
+        )
+        activeProjects.forEach { project ->
+            val isSelected = activeProjectId == project.id
+            val resolved = resolveActiveProjectTargetState(project.id, allProjects, nodeTargets)
+            val accent = projectAccentColor(project.color, c.isDark) ?: c.ink2
+            val dotColor = when (resolved.status) {
+                ProjectTargetStatus.NODE_ONLINE -> c.ok
+                ProjectTargetStatus.NODE_HALTED -> c.danger
+                ProjectTargetStatus.NODE_OFFLINE, ProjectTargetStatus.NODE_DRIFT -> c.warn
+                ProjectTargetStatus.STATION_READY -> c.ok
+                else -> null
+            }
+            val statusLabel = when (resolved.status) {
+                ProjectTargetStatus.NODE_ONLINE -> "Online"
+                ProjectTargetStatus.NODE_OFFLINE -> "Offline"
+                ProjectTargetStatus.NODE_HALTED -> "Halted"
+                ProjectTargetStatus.NODE_DRIFT -> "Drift"
+                else -> null
+            }
+            val subtitle = when {
+                !project.hasFolders -> "0 folders · Instructions & defaults"
+                project.isNodeHosted -> {
+                    val folderWord = if (project.folders.size == 1) "folder" else "folders"
+                    val host = project.deviceName?.takeIf { it.isNotBlank() } ?: project.deviceId ?: "Remote Node"
+                    "$host · ${project.folders.size} $folderWord"
+                }
+                else -> {
+                    val folderWord = if (project.folders.size == 1) "folder" else "folders"
+                    "Station · ${project.folders.size} $folderWord"
+                }
+            }
+            ProjectSelectorOptionRow(
+                title = project.name.ifBlank { project.slug.ifBlank { project.id } },
+                subtitle = subtitle,
+                icon = projectIconVector(project.icon),
+                iconTint = accent,
+                hostBadge = project.hostBadgeLabel,
+                statusDotColor = dotColor,
+                statusLabel = statusLabel,
+                selected = isSelected,
+                onClick = { onSelectProject(project.id) },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TurnControlsSecuritySection(
+    state: TurnControlsSheetState,
+    onSelectSessionApprovalMode: (String?) -> Unit,
+    onSelectSessionSandboxMode: (String?, String?) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val approvalHint = state.sessionApprovalMode?.takeIf { it.isNotBlank() }?.let {
+            " · $it (${state.sessionApprovalSource ?: "config"})"
+        }.orEmpty()
+        Text("APPROVAL (THIS CHAT)$approvalHint", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            listOf(
+                null to "Inherit",
+                "strict" to "Strict",
+                "auto_safe" to "Auto Safe",
+                "bypass" to "Bypass",
+            ).forEach { (value, label) ->
+                AuraPillChip(
+                    label = label,
+                    selected = (state.sessionApprovalOverride?.takeIf { it.isNotBlank() }) == value,
+                    onClick = { onSelectSessionApprovalMode(value) },
+                )
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val sandboxHint = state.sessionSandboxMode?.takeIf { it.isNotBlank() }?.let {
+            " · $it (${state.sessionSandboxSource ?: "config"})"
+        }.orEmpty()
+        Text("SANDBOX (THIS CHAT)$sandboxHint", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            AuraPillChip(
+                label = "Inherit",
+                selected = state.sessionSandboxOverride.isNullOrBlank(),
+                onClick = { onSelectSessionSandboxMode(null, null) },
+            )
+            AuraPillChip(
+                label = "Enforce",
+                selected = state.sessionSandboxOverride == "enforce",
+                onClick = { onSelectSessionSandboxMode("enforce", null) },
+            )
+            listOf("15m", "30m", "1h").forEach { ttl ->
+                AuraPillChip(
+                    label = "Admin $ttl",
+                    selected = false,
+                    onClick = { onSelectSessionSandboxMode("none", ttl) },
+                )
             }
         }
     }

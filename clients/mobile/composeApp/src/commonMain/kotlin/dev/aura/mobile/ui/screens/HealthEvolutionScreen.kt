@@ -28,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,37 +72,42 @@ import dev.aura.mobile.ui.theme.AuraSpacing
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
+@Immutable
+data class HealthEvolutionCallbacks(
+    val onBack: () -> Unit,
+    val onRefresh: () -> Unit,
+    val onSelectTab: (HealthEvolutionTab) -> Unit,
+    val onFilterLimitations: (String) -> Unit,
+    val onInspectLimitation: (String) -> Unit,
+    val onDismissLimitationDetail: () -> Unit,
+    val onAddLimitation: (summary: String, category: String, severity: String) -> Unit,
+    val onTriageLimitation: (id: String, status: String, note: String) -> Unit,
+    val onPromoteLimitationToEval: (id: String, slug: String) -> Unit,
+    val onInspectProposal: (String) -> Unit,
+    val onDismissProposalDetail: () -> Unit,
+    val onDecideProposal: (id: String, decision: String) -> Unit,
+    val onUndoProposal: (id: String, reason: String) -> Unit,
+    val onChangeZoneLevel: (zone: String, level: String) -> Unit,
+    val onControlImproveLoop: (action: String) -> Unit,
+    val onRunImproveNow: () -> Unit,
+    val onFilterEvals: (String) -> Unit,
+    val onRunEvals: (mode: String) -> Unit,
+    val onActivateEval: (id: String) -> Unit,
+    val onRetireEval: (id: String, reason: String) -> Unit,
+    val onCompareEvals: (baselineId: String, candidateId: String) -> Unit,
+    val onFilterClientErrorsStatus: (String) -> Unit = {},
+    val onFilterClientErrorsPlatform: (String) -> Unit = {},
+    val onInspectClientError: (String) -> Unit = {},
+    val onDismissClientErrorDetail: () -> Unit = {},
+    val onUpdateClientErrorStatus: (groupId: String, status: String) -> Unit = { _, _ -> },
+    val onPromoteClientErrorToLimitation: (groupId: String, note: String?) -> Unit = { _, _ -> },
+    val onDeleteClientError: (groupId: String) -> Unit = {},
+)
+
 @Composable
 fun HealthEvolutionScreen(
     state: HealthEvolutionState,
-    onBack: () -> Unit,
-    onRefresh: () -> Unit,
-    onSelectTab: (HealthEvolutionTab) -> Unit,
-    onFilterLimitations: (String) -> Unit,
-    onInspectLimitation: (String) -> Unit,
-    onDismissLimitationDetail: () -> Unit,
-    onAddLimitation: (summary: String, category: String, severity: String) -> Unit,
-    onTriageLimitation: (id: String, status: String, note: String) -> Unit,
-    onPromoteLimitationToEval: (id: String, slug: String) -> Unit,
-    onInspectProposal: (String) -> Unit,
-    onDismissProposalDetail: () -> Unit,
-    onDecideProposal: (id: String, decision: String) -> Unit,
-    onUndoProposal: (id: String, reason: String) -> Unit,
-    onChangeZoneLevel: (zone: String, level: String) -> Unit,
-    onControlImproveLoop: (action: String) -> Unit,
-    onRunImproveNow: () -> Unit,
-    onFilterEvals: (String) -> Unit,
-    onRunEvals: (mode: String) -> Unit,
-    onActivateEval: (id: String) -> Unit,
-    onRetireEval: (id: String, reason: String) -> Unit,
-    onCompareEvals: (baselineId: String, candidateId: String) -> Unit,
-    onFilterClientErrorsStatus: (String) -> Unit = {},
-    onFilterClientErrorsPlatform: (String) -> Unit = {},
-    onInspectClientError: (String) -> Unit = {},
-    onDismissClientErrorDetail: () -> Unit = {},
-    onUpdateClientErrorStatus: (groupId: String, status: String) -> Unit = { _, _ -> },
-    onPromoteClientErrorToLimitation: (groupId: String, note: String?) -> Unit = { _, _ -> },
-    onDeleteClientError: (groupId: String) -> Unit = {},
+    callbacks: HealthEvolutionCallbacks,
 ) {
     val c = LocalAuraColors.current
     var showLogLimitationSheet by remember { mutableStateOf(false) }
@@ -115,7 +121,7 @@ fun HealthEvolutionScreen(
     ) {
         AuraTopBar(
             title = "Health & Evolution",
-            onNavigateBack = onBack,
+            onNavigateBack = callbacks.onBack,
             showBottomDivider = false,
             actions = {
                 if (state.activeTab == HealthEvolutionTab.LIMITATIONS) {
@@ -130,7 +136,7 @@ fun HealthEvolutionScreen(
                 AuraIconAction(
                     icon = AuraIcons.Retry,
                     contentDescription = "Refresh",
-                    onClick = onRefresh,
+                    onClick = callbacks.onRefresh,
                     tint = c.ink2,
                 )
             },
@@ -139,7 +145,7 @@ fun HealthEvolutionScreen(
         AuraTabStrip(
             tabs = HealthEvolutionTab.entries.map { AuraTabItem(id = it, label = it.label) },
             selected = state.activeTab,
-            onSelect = onSelectTab,
+            onSelect = callbacks.onSelectTab,
         )
 
         HorizontalDivider(color = c.hairline)
@@ -186,20 +192,20 @@ fun HealthEvolutionScreen(
                     summary = state.limitationSummary,
                     items = state.limitations,
                     statusFilter = state.limitationStatusFilter,
-                    onFilterStatus = onFilterLimitations,
-                    onInspect = onInspectLimitation,
+                    onFilterStatus = callbacks.onFilterLimitations,
+                    onInspect = callbacks.onInspectLimitation,
                 )
                 HealthEvolutionTab.SELF_IMPROVEMENT -> SelfImproveTabContent(
                     status = state.improveStatus,
                     proposals = state.improveProposals,
                     runs = state.improveRuns,
                     busy = state.busyAction != null,
-                    onInspectProposal = onInspectProposal,
-                    onDecideProposal = onDecideProposal,
-                    onUndoProposal = onUndoProposal,
-                    onChangeZoneLevel = onChangeZoneLevel,
-                    onControlLoop = onControlImproveLoop,
-                    onRunNow = onRunImproveNow,
+                    onInspectProposal = callbacks.onInspectProposal,
+                    onDecideProposal = callbacks.onDecideProposal,
+                    onUndoProposal = callbacks.onUndoProposal,
+                    onChangeZoneLevel = callbacks.onChangeZoneLevel,
+                    onControlLoop = callbacks.onControlImproveLoop,
+                    onRunNow = callbacks.onRunImproveNow,
                 )
                 HealthEvolutionTab.EVALS -> EvalsTabContent(
                     cases = state.evalCases,
@@ -207,11 +213,11 @@ fun HealthEvolutionScreen(
                     compare = state.evalCompare,
                     statusFilter = state.evalStatusFilter,
                     busy = state.busyAction != null,
-                    onFilterStatus = onFilterEvals,
-                    onRunEvals = onRunEvals,
-                    onActivateEval = onActivateEval,
-                    onRetireEval = onRetireEval,
-                    onCompareEvals = onCompareEvals,
+                    onFilterStatus = callbacks.onFilterEvals,
+                    onRunEvals = callbacks.onRunEvals,
+                    onActivateEval = callbacks.onActivateEval,
+                    onRetireEval = callbacks.onRetireEval,
+                    onCompareEvals = callbacks.onCompareEvals,
                 )
                 HealthEvolutionTab.CLIENT_ERRORS -> DiagnosticsClientErrorsTabContent(
                     summary = state.clientErrorSummary,
@@ -219,9 +225,9 @@ fun HealthEvolutionScreen(
                     groups = state.clientErrorGroups,
                     statusFilter = state.clientErrorStatusFilter,
                     platformFilter = state.clientErrorPlatformFilter,
-                    onFilterStatus = onFilterClientErrorsStatus,
-                    onFilterPlatform = onFilterClientErrorsPlatform,
-                    onInspect = onInspectClientError,
+                    onFilterStatus = callbacks.onFilterClientErrorsStatus,
+                    onFilterPlatform = callbacks.onFilterClientErrorsPlatform,
+                    onInspect = callbacks.onInspectClientError,
                 )
             }
         }
@@ -235,7 +241,7 @@ fun HealthEvolutionScreen(
         confirmEnabled = draftLimitationSummary.isNotBlank(),
         onConfirm = {
             if (draftLimitationSummary.isNotBlank()) {
-                onAddLimitation(draftLimitationSummary.trim(), "missing_capability", "medium")
+                callbacks.onAddLimitation(draftLimitationSummary.trim(), "missing_capability", "medium")
                 draftLimitationSummary = ""
                 showLogLimitationSheet = false
             }
@@ -254,19 +260,19 @@ fun HealthEvolutionScreen(
     state.selectedLimitation?.let { detail ->
         LimitationDetailSheet(
             detail = detail,
-            onDismiss = onDismissLimitationDetail,
-            onTriage = { status, note -> onTriageLimitation(detail.id, status, note) },
-            onPromoteEval = { slug -> onPromoteLimitationToEval(detail.id, slug) },
+            onDismiss = callbacks.onDismissLimitationDetail,
+            onTriage = { status, note -> callbacks.onTriageLimitation(detail.id, status, note) },
+            onPromoteEval = { slug -> callbacks.onPromoteLimitationToEval(detail.id, slug) },
         )
     }
 
     state.selectedProposal?.let { detail ->
         ProposalDetailSheet(
             detail = detail,
-            onDismiss = onDismissProposalDetail,
-            onApprove = { onDecideProposal(detail.id, "approve") },
-            onReject = { onDecideProposal(detail.id, "reject") },
-            onUndo = { reason -> onUndoProposal(detail.id, reason) },
+            onDismiss = callbacks.onDismissProposalDetail,
+            onApprove = { callbacks.onDecideProposal(detail.id, "approve") },
+            onReject = { callbacks.onDecideProposal(detail.id, "reject") },
+            onUndo = { reason -> callbacks.onUndoProposal(detail.id, reason) },
         )
     }
 
@@ -274,10 +280,10 @@ fun HealthEvolutionScreen(
         ClientErrorDetailSheet(
             detail = detail,
             busy = state.busyAction != null,
-            onDismiss = onDismissClientErrorDetail,
-            onUpdateStatus = { nextStatus -> onUpdateClientErrorStatus(detail.group.id, nextStatus) },
-            onPromoteToLimitation = { onPromoteClientErrorToLimitation(detail.group.id, null) },
-            onDelete = { onDeleteClientError(detail.group.id) },
+            onDismiss = callbacks.onDismissClientErrorDetail,
+            onUpdateStatus = { nextStatus -> callbacks.onUpdateClientErrorStatus(detail.group.id, nextStatus) },
+            onPromoteToLimitation = { callbacks.onPromoteClientErrorToLimitation(detail.group.id, null) },
+            onDelete = { callbacks.onDeleteClientError(detail.group.id) },
         )
     }
 }

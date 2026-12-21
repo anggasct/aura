@@ -57,6 +57,7 @@ import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -113,6 +114,7 @@ import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AddNodeRoleOption
 import dev.aura.mobile.ui.state.AppRoute
 import dev.aura.mobile.ui.state.AuraAppController
+import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.state.DevicesAndNodesTab
 import dev.aura.mobile.ui.state.defaultPersonaDisplayName
 import dev.aura.mobile.ui.state.displayName
@@ -133,32 +135,37 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+@Immutable
+data class AuraAppRootCallbacks(
+    val qrScannerSlot: @Composable (onScanned: (String) -> Unit, onClose: () -> Unit) -> Unit,
+    val onPickPhoto: () -> Unit,
+    val onPickFile: () -> Unit,
+    val onTakePhoto: () -> Unit = {},
+    val onCopyText: (String) -> Unit,
+    val onShareText: (String) -> Unit,
+    val onSaveAttachment: (FileAttachmentRef) -> Unit = {},
+    val onOpenAttachment: (FileAttachmentRef) -> Unit = {},
+    val onShareAttachment: (FileAttachmentRef) -> Unit = {},
+    val onRequestPushPermission: () -> Unit,
+    val onUnlockAppBiometric: () -> Unit,
+    val onStopVoicePlayback: () -> Unit,
+    val onTalkStateChanged: (route: AppRoute, talk: TalkSessionState, prefs: TalkPreferences) -> Unit = { _, _, _ -> },
+    val onRequestMicPermission: () -> Unit = {},
+    val onRequestNodePermission: (String) -> Unit = {},
+    val onRequestTalkCameraPermission: () -> Unit = {},
+    val onRequestTalkScreenShare: () -> Unit = {},
+    val onStopTalkScreenShare: () -> Unit = {},
+    val talkCameraPreviewSlot: @Composable (useFrontCamera: Boolean, onFrame: (ByteArray, Int, Int, Byte) -> Unit) -> Unit = { _, _ -> },
+    val onOpenAppSettings: () -> Unit = {},
+    val onDismissCrashReport: () -> Unit = {},
+)
+
 @Composable
 fun AuraAppRoot(
     controller: AuraAppController,
+    callbacks: AuraAppRootCallbacks,
     appVersion: String = "0.1.0",
-    qrScannerSlot: @Composable (onScanned: (String) -> Unit, onClose: () -> Unit) -> Unit,
-    onPickPhoto: () -> Unit,
-    onPickFile: () -> Unit,
-    onTakePhoto: () -> Unit = {},
-    onCopyText: (String) -> Unit,
-    onShareText: (String) -> Unit,
-    onSaveAttachment: (FileAttachmentRef) -> Unit = {},
-    onOpenAttachment: (FileAttachmentRef) -> Unit = {},
-    onShareAttachment: (FileAttachmentRef) -> Unit = {},
-    onRequestPushPermission: () -> Unit,
-    onUnlockAppBiometric: () -> Unit,
-    onStopVoicePlayback: () -> Unit,
-    onTalkStateChanged: (route: AppRoute, talk: TalkSessionState, prefs: TalkPreferences) -> Unit = { _, _, _ -> },
-    onRequestMicPermission: () -> Unit = {},
-    onRequestNodePermission: (String) -> Unit = {},
-    onRequestTalkCameraPermission: () -> Unit = {},
-    onRequestTalkScreenShare: () -> Unit = {},
-    onStopTalkScreenShare: () -> Unit = {},
-    talkCameraPreviewSlot: @Composable (useFrontCamera: Boolean, onFrame: (ByteArray, Int, Int, Byte) -> Unit) -> Unit = { _, _ -> },
-    onOpenAppSettings: () -> Unit = {},
     initialCrashReport: String? = null,
-    onDismissCrashReport: () -> Unit = {},
 ) {
     val state by controller.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -213,12 +220,12 @@ fun AuraAppRoot(
         state.talkPreferences.bargeInEnabled,
         state.talkPreferences.wakeWordEnabled,
     ) {
-        onTalkStateChanged(state.route, state.talk, state.talkPreferences)
+        callbacks.onTalkStateChanged(state.route, state.talk, state.talkPreferences)
     }
 
     LaunchedEffect(state.talk.active, state.talk.visionSource) {
         if (!state.talk.active || state.talk.visionSource != dev.aura.mobile.protocol.TalkVisionSource.SCREEN) {
-            onStopTalkScreenShare()
+            callbacks.onStopTalkScreenShare()
         }
     }
 
@@ -282,7 +289,7 @@ fun AuraAppRoot(
             lightboxArtifactId != null -> lightboxArtifactId = null
             crashReport != null -> {
                 crashReport = null
-                onDismissCrashReport()
+                callbacks.onDismissCrashReport()
             }
             state.pendingCascadeDeleteSessionId != null -> controller.dismissCascadeDeletePrompt()
             deletingSession != null -> deletingSession = null
@@ -307,8 +314,8 @@ fun AuraAppRoot(
             state.operationsHub.memorySovereign.inspectingPlaybook != null -> controller.dismissPlaybookSheet()
             drawerState.isOpen -> scope.launch { drawerState.close() }
             state.route == AppRoute.VOICE -> {
-                onStopVoicePlayback()
-                onStopTalkScreenShare()
+                callbacks.onStopVoicePlayback()
+                callbacks.onStopTalkScreenShare()
                 controller.endTalkMode()
             }
             state.route == AppRoute.SETUP_WIZARD -> {
@@ -326,7 +333,7 @@ fun AuraAppRoot(
 
         Box(modifier = Modifier.fillMaxSize().background(c.bg)) {
             if (state.appLocked) {
-                AppLockOverlay(onUnlock = onUnlockAppBiometric)
+                AppLockOverlay(onUnlock = callbacks.onUnlockAppBiometric)
             } else {
                 Column(modifier = Modifier.fillMaxSize()) {
                     GlobalSovereignSafetyBanners(
@@ -387,765 +394,26 @@ fun AuraAppRoot(
                     },
                     label = "aura-route-transition",
                 ) { route ->
-                    when (route) {
-                        AppRoute.LOADING -> {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    AuraBrandMark(size = 56.dp)
-                                    Text("Aura", style = MaterialTheme.typography.headlineSmall, color = c.ink)
-                                }
-                            }
-                        }
-
-                        AppRoute.ONBOARDING -> {
-                            OnboardingScreen(
-                                state = state,
-                                qrScannerSlot = qrScannerSlot,
-                                onSubmitUri = { controller.verifyPairingUri(it) },
-                                onCancelPairing = { controller.cancelPendingPairing() },
-                                onRequestNotificationsAndFinish = {
-                                    onRequestPushPermission()
-                                    controller.completeOnboarding()
-                                },
-                                onSkipNotificationsAndFinish = { controller.completeOnboarding() },
-                            )
-                        }
-
-                        AppRoute.SIGNED_OUT_REVOKED -> {
-                            SignedOutRevokedScreen(
-                                onPairAgain = { controller.navigate(AppRoute.ONBOARDING) },
-                            )
-                        }
-
-                        AppRoute.INBOX -> {
-                            ApprovalsInboxScreen(
-                                approvals = state.approvals,
-                                onBack = { controller.navigateBack() },
-                                onInspect = { controller.inspectApproval(it) },
-                                showReviewerAction = state.reviewerAvailable || state.hasOperation("security.status"),
-                                onOpenReviewerSafety = { controller.openReviewerSafety(returnTo = AppRoute.INBOX) },
-                                activeTab = state.inboxTab,
-                                broadcastItems = state.broadcastInbox,
-                                broadcastLoading = state.broadcastInboxLoading,
-                                onSelectTab = { controller.selectInboxTab(it) },
-                                onRefreshBroadcasts = { controller.refreshBroadcastInbox() },
-                                onContinueBroadcastInChat = { controller.continueInChatFromBroadcast(it) },
-                            )
-                        }
-
-                        AppRoute.LIVE_AGENTS -> {
-                            LiveAgentsScreen(
-                                state = state,
-                                onBack = { controller.navigateBack() },
-                                onRefresh = { controller.refreshActivityRuns() },
-                                onSelectFilterKind = { controller.setActivityFilterKind(it) },
-                                onSelectScopeFilter = { controller.setActivityScopeFilter(it) },
-                                onToggleShowTerminal = { controller.setActivityShowTerminal(it) },
-                                onOpenRunDetail = { run, tab -> controller.openRunDetail(run, tab) },
-                                onAnswerStaffClarification = { tokenId, answer -> controller.answerStaffClarification(tokenId, answer) },
-                                onOpenSession = { sid ->
-                                    controller.openSession(sid)
-                                    controller.navigate(AppRoute.CHAT)
-                                },
-                            )
-                        }
-
-                        AppRoute.VOICE -> {
-                            VoiceOverlayScreen(
-                                state = state,
-                                micRmsFlow = controller.talkMicRmsFlow,
-                                playbackRmsFlow = controller.talkPlaybackRmsFlow,
-                                onToggleMute = { controller.toggleVoiceMute() },
-                                onToggleStandby = { controller.toggleTalkStandby() },
-                                onPrimaryTalkAction = {
-                                    val t = state.talk
-                                    if (t.isSpeaking || t.phase == TalkPhase.THINKING || t.phase == TalkPhase.WORKING || t.workRunning) {
-                                        onStopVoicePlayback()
-                                    }
-                                    controller.handleTalkPrimaryAction()
-                                },
-                                onCancelTurn = {
-                                    onStopVoicePlayback()
-                                    controller.triggerBargeIn(TalkBargeInAction.CANCEL_TURN)
-                                },
-                                onEndTalk = {
-                                    onStopVoicePlayback()
-                                    onStopTalkScreenShare()
-                                    controller.endTalkMode()
-                                },
-                                onInspectApproval = {
-                                    val hasOpen = state.approvals.any {
-                                        it.state == "opening" || it.state == "pending"
-                                    }
-                                    if (!hasOpen) {
-                                        onStopVoicePlayback()
-                                    }
-                                    controller.openApprovalsFromTalk()
-                                },
-                                onInspectCanvas = {
-                                    controller.openCanvasPanel()
-                                },
-                                onSelectTalkMode = { mode -> controller.switchTalkMode(mode) },
-                                onUpdateTalkPreferences = { transform -> controller.updateTalkPreferences(transform) },
-                                onRequestMicPermission = onRequestMicPermission,
-                                onOpenAppSettings = onOpenAppSettings,
-                                onToggleCamera = {
-                                    onStopTalkScreenShare()
-                                    val cameraLive = state.talk.visionSource == dev.aura.mobile.protocol.TalkVisionSource.CAMERA_BACK ||
-                                        state.talk.visionSource == dev.aura.mobile.protocol.TalkVisionSource.CAMERA_FRONT
-                                    if (cameraLive) {
-                                        controller.stopTalkVision()
-                                    } else {
-                                        onRequestTalkCameraPermission()
-                                    }
-                                },
-                                onFlipCamera = { controller.flipTalkCamera() },
-                                onToggleScreenShare = {
-                                    if (state.talk.visionSource == dev.aura.mobile.protocol.TalkVisionSource.SCREEN) {
-                                        onStopTalkScreenShare()
-                                        controller.stopTalkVision()
-                                    } else {
-                                        onRequestTalkScreenShare()
-                                    }
-                                },
-                                onStopVision = {
-                                    onStopTalkScreenShare()
-                                    controller.stopTalkVision()
-                                },
-                                onCancelTalkWorker = { callId -> controller.cancelTalkWorker(callId) },
-                                cameraPreviewSlot = talkCameraPreviewSlot,
-                                onVideoFrameCaptured = { bytes, w, h, flags ->
-                                    controller.onTalkVideoFrameCaptured(bytes, w, h, flags)
-                                },
-                            )
-                        }
-
-                        AppRoute.OPERATIONS -> {
-                            OperationsHubScreen(
-                                state = state.operationsHub,
-                                onBack = { controller.navigateBack() },
-                                onSelectTab = { controller.selectOperationsTab(it) },
-                                onRefresh = { controller.refreshOperationsHub() },
-                                onReplyHandoff = { id, msg, onSuccess -> controller.replyHandoff(id, msg, onSuccess) },
-                                onReleaseHandoff = { controller.releaseHandoff(it) },
-                                onInspectWorkflowRun = { controller.inspectWorkflowRun(it) },
-                                onApproveWorkflowRun = { runId, step -> controller.approveWorkflowRun(runId, step) },
-                                onCancelWorkflowRun = { controller.cancelWorkflowRun(it) },
-                                onShowWorkflowProposal = { controller.showWorkflowProposal(it) },
-                                onApproveWorkflowProposal = { controller.approveWorkflowProposal(it) },
-                                onRejectWorkflowProposal = { controller.rejectWorkflowProposal(it) },
-                                onLoadCronRuns = { controller.loadCronRuns(it) },
-                                onToggleCronJobExpanded = { controller.toggleCronJobExpanded(it) },
-                                onContinueCronRunInChat = { job, run -> controller.continueInChatFromCronRun(job, run) },
-                                onPauseCronJob = { controller.pauseCronJob(it) },
-                                onResumeCronJob = { controller.resumeCronJob(it) },
-                                onRunCronJobNow = { controller.runCronJobNow(it) },
-                                onConfirmCronJob = { controller.confirmCronJob(it) },
-                                onMemoryQueryChange = { controller.updateMemoryQuery(it) },
-                                onSearchMemory = { controller.searchMemory() },
-                                onForgetMemory = { controller.forgetMemory(it) },
-                                onAcceptProfileFact = { controller.acceptProfileFact(it) },
-                                onRejectProfileFact = { controller.rejectProfileFact(it) },
-                                onForgetProfileFact = { controller.forgetProfileFact(it) },
-                                onSelectMemorySubTab = { controller.selectMemorySovereignSubTab(it) },
-                                onGraphQueryChange = { controller.updateMemoryGraphQuery(it) },
-                                onSearchMemoryGraph = { controller.searchMemoryGraph() },
-                                onToggleConsolidateIgnoreIdle = { controller.toggleConsolidateIgnoreIdle(it) },
-                                onConsolidateMemoryNow = { controller.consolidateMemoryNow() },
-                                onRebuildMemoryGraph = { controller.rebuildMemoryGraph() },
-                                onSelectPlaybookFilter = { controller.selectPlaybookFilter(it) },
-                                onInspectPlaybook = { controller.inspectPlaybook(it) },
-                                onDismissPlaybook = { controller.dismissPlaybookSheet() },
-                                onApprovePlaybook = { controller.approvePlaybook(it) },
-                                onRetirePlaybook = { controller.retirePlaybook(it) },
-                                onCryptographicForget = { kind, id -> controller.requestCryptographicForget(kind, id) },
-                                onRebuildDerivedIndices = { controller.rebuildDerivedIndices() },
-                            )
-                        }
-
-                        AppRoute.INTEGRATIONS -> {
-                            IntegrationsScreen(
-                                state = state.integrationsHub,
-                                onBack = { controller.navigateBack() },
-                                onSelectTab = { controller.selectIntegrationsTab(it) },
-                                onRefresh = { controller.refreshIntegrationsHub() },
-                                onReviewPlugin = { controller.reviewPlugin(it) },
-                                onApprovePlugin = { id, digest -> controller.approvePlugin(id, digest) },
-                                onDisablePlugin = { controller.disablePlugin(it) },
-                                onRemovePlugin = { controller.removePlugin(it) },
-                                onApproveMcpTrust = { controller.approveMcpTrust(it) },
-                                onRevokeMcpTrust = { controller.revokeMcpTrust(it) },
-                                onAddFederationPeer = { name, url -> controller.addFederationPeer(name, url) },
-                                onApproveFederationPeer = { name, scopes -> controller.approveFederationPeer(name, scopes) },
-                                onRevokeFederationPeer = { controller.revokeFederationPeer(it) },
-                                onCancelFederationTask = { controller.cancelFederationTask(it) },
-                                onCopyText = { text ->
-                                    onCopyText(text)
-                                    controller.showToast("Copied")
-                                },
-                            )
-                        }
-
-                        AppRoute.REVIEWER_SAFETY -> {
-                            ReviewerSafetyScreen(
-                                state = state.reviewerSafety,
-                                onBack = { controller.navigateBack() },
-                                onRefresh = { controller.refreshReviewerSafety() },
-                                onSelectTab = { controller.selectReviewerSafetyTab(it) },
-                                onPauseReviewer = { controller.pauseReviewer() },
-                                onResumeReviewer = { controller.resumeReviewerWithBiometric() },
-                                onFilterRuleEffect = { controller.filterReviewerRulesEffect(it) },
-                                onToggleRuleEnabledOnly = { controller.toggleReviewerRulesEnabledOnly(it) },
-                                onInspectRule = { controller.inspectReviewerRule(it) },
-                                onDismissRuleDetail = { controller.dismissReviewerRuleDetail() },
-                                onUndoRule = { controller.undoReviewerRule(it) },
-                                onDeleteRule = { controller.deleteReviewerRule(it) },
-                                onAcceptSuggestion = { controller.acceptReviewerSuggestion(it) },
-                                onDismissSuggestion = { controller.dismissReviewerSuggestion(it) },
-                                onSendDigestNow = { controller.sendReviewerDigestNow() },
-                                onRequestApprovalMode = { controller.requestApprovalModeChange(it) },
-                                onRequestSandboxMode = { controller.requestSandboxModeChange(it) },
-                                onEnableAdminModeTtl = { controller.enableAdminModeWithTtl(it) },
-                                onLockAdminMode = { controller.lockAdminMode() },
-                                onConfirmSecurityDowngrade = { controller.confirmSecurityDowngrade() },
-                                onDismissSecurityDowngrade = { controller.dismissSecurityDowngrade() },
-                                onResetSecurityModes = { controller.resetSecurityModes() },
-                                onToggleUsageEntries = { controller.toggleUsageEntries() },
-                            )
-                        }
-
-                        AppRoute.HEALTH_EVOLUTION -> {
-                            HealthEvolutionScreen(
-                                state = state.healthEvolution,
-                                onBack = { controller.navigateBack() },
-                                onRefresh = { controller.refreshHealthEvolution() },
-                                onSelectTab = { controller.selectHealthEvolutionTab(it) },
-                                onFilterLimitations = { controller.filterLimitationsStatus(it) },
-                                onInspectLimitation = { controller.inspectLimitation(it) },
-                                onDismissLimitationDetail = { controller.dismissLimitationDetail() },
-                                onAddLimitation = { s, cat, sev -> controller.addLimitation(s, cat, sev) },
-                                onTriageLimitation = { id, st, note -> controller.triageLimitation(id, st, note) },
-                                onPromoteLimitationToEval = { id, slug -> controller.promoteLimitationToEval(id, slug) },
-                                onInspectProposal = { controller.inspectImproveProposal(it) },
-                                onDismissProposalDetail = { controller.dismissProposalDetail() },
-                                onDecideProposal = { id, dec -> controller.decideImproveProposal(id, dec) },
-                                onUndoProposal = { id, reason -> controller.undoImproveProposal(id, reason) },
-                                onChangeZoneLevel = { z, l -> controller.changeImproveZoneLevel(z, l) },
-                                onControlImproveLoop = { controller.controlImproveLoop(it) },
-                                onRunImproveNow = { controller.runImproveCycleNow() },
-                                onFilterEvals = { controller.filterEvalsStatus(it) },
-                                onRunEvals = { controller.runEvalsNow(it) },
-                                onActivateEval = { controller.activateEvalCase(it) },
-                                onRetireEval = { id, reason -> controller.retireEvalCase(id, reason) },
-                                onCompareEvals = { b, c -> controller.compareEvalRuns(b, c) },
-                                onFilterClientErrorsStatus = { controller.filterClientErrorsStatus(it) },
-                                onFilterClientErrorsPlatform = { controller.filterClientErrorsPlatform(it) },
-                                onInspectClientError = { controller.inspectClientError(it) },
-                                onDismissClientErrorDetail = { controller.dismissClientErrorDetail() },
-                                onUpdateClientErrorStatus = { id, st -> controller.updateClientErrorStatus(id, st) },
-                                onPromoteClientErrorToLimitation = { id, note -> controller.promoteClientErrorToLimitation(id, note) },
-                                onDeleteClientError = { controller.deleteClientError(it) },
-                            )
-                        }
-
-                        AppRoute.SMART_HOME -> {
-                            SmartHomeScreen(
-                                state = state.smartHome,
-                                onBack = { controller.navigateBack() },
-                                onRefresh = { controller.refreshSmartHome() },
-                                onSelectTab = { controller.selectSmartHomeTab(it) },
-                                onActuateReversible = { ent, svc, data -> controller.actuateSmartHomeReversible(ent, svc, data) },
-                                onSecurityActuate = { ent, svc -> controller.securityActuateSmartHome(ent, svc) },
-                                onDismissOverriddenBanner = { controller.dismissSmartHomeOverriddenBanner() },
-                                onSyncDevices = { controller.syncSmartHomeDevices() },
-                                onAllowDevice = { id, mode, hz -> controller.allowSmartHomeDevice(id, mode, hz) },
-                                onRevokeDevice = { controller.revokeSmartHomeDevice(it) },
-                                onUpsertRule = { n, t, k, en -> controller.upsertSmartHomeRule(n, t, k, en) },
-                                onDeleteRule = { controller.deleteSmartHomeRule(it) },
-                            )
-                        }
-
-                        AppRoute.SETTINGS -> {
-                            SettingsScreen(
-                                state = state,
-                                appVersion = appVersion,
-                                onBack = { controller.navigate(AppRoute.CHAT) },
-                                onOpenIntegrations = { controller.openIntegrationsHub(returnTo = AppRoute.SETTINGS) },
-                                onSelectPalette = { controller.updatePalette(it) },
-                                onSelectThemeMode = { controller.updateThemeMode(it) },
-                                onToggleAppLock = { controller.setAppLockEnabled(it) },
-                                onToggleQuietHours = { controller.setQuietHoursEnabled(it) },
-                                onUpdateQuietHoursSchedule = { start, end -> controller.updateQuietHoursSchedule(start, end) },
-                                onSelectDefaultDeliveryMode = { controller.setDefaultDeliveryMode(it) },
-                                onUpdateTalkPreferences = { transform -> controller.updateTalkPreferences(transform) },
-                                onReconnect = { controller.reconnectNow() },
-                                onRegisterUnifiedPush = { url -> controller.registerPushTarget("unifiedpush", url) },
-                                onUnregisterPush = { controller.unregisterPush() },
-                                onRotateCredential = { controller.rotateCredentialNow() },
-                                onRequestSignOut = { showSignOutConfirm = true },
-                                onOpenDevicesAndNodes = { controller.openDevicesAndNodes(returnTo = AppRoute.SETTINGS) },
-                                onOpenProjects = { controller.openProjectsSettings(returnTo = AppRoute.SETTINGS) },
-                                onOpenReviewerSafety = { controller.openReviewerSafety(returnTo = AppRoute.SETTINGS) },
-                                onOpenConfigControl = { tab -> controller.openConfigControl(tab, returnTo = AppRoute.SETTINGS) },
-                                onOpenFiduciaryCenter = { controller.openFiduciaryCenter(returnTo = AppRoute.SETTINGS) },
-                                onOpenPrivacyEdge = { controller.openPrivacyEdge(returnTo = AppRoute.SETTINGS) },
-                                onOpenMeshSync = { controller.openMeshSync(returnTo = AppRoute.SETTINGS) },
-                                onCheckForAppUpdate = { controller.checkForAppUpdate() },
-                                onDownloadAppUpdate = { controller.downloadAndVerifyAppUpdate() },
-                                onInstallAppUpdate = { controller.installVerifiedAppUpdate() },
-                            )
-                        }
-
-                        AppRoute.PROJECTS -> {
-                            ProjectsSettingsScreen(
-                                projects = state.projects,
-                                managementState = state.projectsManagement,
-                                nodeTargets = state.nodeTargets,
-                                onBack = { controller.navigateBack() },
-                                onRefresh = {
-                                    controller.refreshProjects()
-                                    controller.refreshNodeTargets()
-                                },
-                                onToggleShowArchived = { controller.toggleShowArchivedProjects(it) },
-                                onOpenNewProject = { controller.openAddProjectSheet() },
-                                onEditProject = { controller.openAddProjectSheet(it) },
-                                onTogglePin = { controller.togglePinProject(it) },
-                                onSetArchived = { pid, archived -> controller.setProjectArchived(pid, archived) },
-                                onDeleteProject = { pid -> controller.deleteProject(pid) },
-                                onOpenAddFolder = { pid -> controller.openAddFolderForProject(pid) },
-                                onUpdateManagement = { transform -> controller.updateProjectsManagement(transform) },
-                                onValidateFolderPath = { pid -> controller.validateProjectFolderPath(pid) },
-                                onAddStationFolder = { pid -> controller.addStationFolderToProject(pid) },
-                                onAddNodeFolder = { pid, devId, alias, ro -> controller.addNodeFolderToProject(pid, devId, alias, ro) },
-                                onSetFolderPrimary = { pid, fid -> controller.setProjectFolderPrimary(pid, fid) },
-                                onToggleFolderReadOnly = { pid, folder -> controller.toggleProjectFolderReadOnly(pid, folder) },
-                                onRenameFolder = { pid, fid, alias -> controller.renameProjectFolder(pid, fid, alias) },
-                                onRemoveFolder = { pid, fid -> controller.removeProjectFolder(pid, fid) },
-                                onApproveNodeFolder = { devId, alias -> controller.approveNodeWorkspace(devId, alias) },
-                                onOpenPairNode = { controller.openAddNodeWizard(AddNodeRoleOption.EXECUTOR) },
-                            )
-                        }
-
-                        AppRoute.SETUP_WIZARD -> {
-                            var showSetupQr by remember { mutableStateOf(false) }
-                            if (showSetupQr) {
-                                qrScannerSlot(
-                                    { scanned ->
-                                        showSetupQr = false
-                                        controller.updateSetupWizardUri(scanned)
-                                    },
-                                    { showSetupQr = false },
-                                )
-                            } else {
-                                SetupWizardScreen(
-                                    state = state.setupWizard,
-                                    onBack = { controller.navigate(if (state.paired != null) AppRoute.CHAT else AppRoute.ONBOARDING) },
-                                    onOpenQrScanner = { showSetupQr = true },
-                                    onUpdateSetupUri = { controller.updateSetupWizardUri(it) },
-                                    onUpdateDeviceName = { controller.updateSetupWizardDeviceName(it) },
-                                    onClaimDevice = { controller.claimSetupOwnerDevice() },
-                                    onSelectProvider = { controller.selectSetupProvider(it) },
-                                    onSelectDiscoveredModel = { controller.selectSetupDiscoveredModel(it) },
-                                    onToggleCustomModelFallback = { controller.toggleSetupCustomModelFallback(it) },
-                                    onUpdateModelQuery = { controller.updateSetupModelQuery(it) },
-                                    onUpdateModelId = { controller.updateSetupModelId(it) },
-                                    onUpdateBaseUrl = { controller.updateSetupBaseUrl(it) },
-                                    onUpdateApiKey = { controller.updateSetupApiKey(it) },
-                                    onTestProviderConnection = { controller.testSetupProviderConnection() },
-                                    onSaveProviderAndContinue = { controller.saveSetupProviderAndContinue() },
-                                    onUpdatePersonaName = { controller.updateSetupPersonaName(it) },
-                                    onUpdateInlineSoul = { controller.updateSetupInlineSoul(it) },
-                                    onUpdateBudgetTokens = { controller.updateSetupBudgetTokens(it) },
-                                    onSelectSafetyPreset = { controller.selectSetupSafetyPreset(it) },
-                                    onContinueToChannels = { controller.continueSetupToChannels() },
-                                    onSelectOptionalChannel = { controller.selectSetupOptionalChannel(it) },
-                                    onUpdateOptionalChannelToken = { controller.updateSetupOptionalChannelToken(it) },
-                                    onFinishSetup = { skip -> controller.finishSetupWizard(skip) },
-                                    onEnterApp = { controller.completeOnboarding() },
-                                )
-                            }
-                        }
-
-                        AppRoute.CONFIG_CONTROL -> {
-                            ConfigControlScreen(
-                                state = state.configControl,
-                                onBack = { controller.navigateBack() },
-                                onSelectTab = { controller.selectConfigTab(it) },
-                                onRefresh = { controller.refreshConfigControl() },
-                                onValidateAndPreview = { patch, reason -> controller.validateConfigPatch(patch, reason) },
-                                onConfirmPendingPatch = { controller.confirmPendingConfigPatch() },
-                                onDismissPendingPlan = { controller.dismissPendingConfigPlan() },
-                                onPutSecret = { name, value, scope -> controller.putVaultSecret(name, value, scope) },
-                                onDeleteSecret = { name, force -> controller.deleteVaultSecret(name, force) },
-                                onTestConnection = { req -> controller.testConfigConnection(req) },
-                                onTestAndDiscoverProvider = { pid, req -> controller.testAndDiscoverProvider(pid, req) },
-                                onDiscoverModels = { req -> controller.discoverConfigModels(req) },
-                                onClearDiscoveredModels = { controller.clearDiscoveredConfigModels() },
-                                onMigrateLegacySecrets = { items, verify -> controller.migrateLegacySecrets(items, verify) },
-                                onClearMigrationResult = { controller.clearLegacyMigrationResult() },
-                                onRollbackToRevision = { rev, reason -> controller.rollbackConfigToRevision(rev, reason) },
-                                onExportYaml = { controller.exportConfigYaml() },
-                                onImportYaml = { yaml, reason -> controller.importConfigYaml(yaml, reason) },
-                                onRequestRestart = { controller.requestServerRestart() },
-                                onUpdateInspectorQuery = { controller.updateInspectorQuery(it) },
-                                onOpenPairedDevices = {
-                                    controller.openDevicesAndNodes(returnTo = AppRoute.CONFIG_CONTROL)
-                                },
-                            )
-                        }
-
-                        AppRoute.DEVICES_AND_NODES -> {
-                            DevicesAndNodesScreen(
-                                activeTab = state.devicesAndNodesTab,
-                                nodeTargets = state.nodeTargets,
-                                nodeTargetsLoading = state.nodeTargetsLoading,
-                                nodeTargetsError = state.nodeTargetsError,
-                                busyNodeId = state.busyNodeTargetId,
-                                pairedDevicesState = state.pairedDevices,
-                                currentDeviceId = state.paired?.deviceId,
-                                deviceCapabilitiesState = state.nodeUiState,
-                                onBack = { controller.navigateBack() },
-                                onRefresh = {
-                                    controller.refreshNodeTargets()
-                                    controller.refreshPairedDevices()
-                                    controller.refreshNodeCapabilities()
-                                    controller.refreshNodeAudit()
-                                },
-                                onSelectTab = { controller.selectDevicesAndNodesTab(it) },
-                                onOpenAddNode = { controller.openAddNodeWizard(AddNodeRoleOption.EXECUTOR) },
-                                onApproveWorkspace = { id, alias -> controller.approveNodeWorkspace(id, alias) },
-                                onDisableWorkspace = { id, alias -> controller.disableNodeWorkspace(id, alias) },
-                                onPanicHalt = { id -> controller.panicHaltNode(id) },
-                                onResumeNode = { id -> controller.resumeNodeTarget(id) },
-                                onRenameDevice = { id, name -> controller.renamePairedDevice(id, name) },
-                                onRevokeDevice = { id -> controller.revokePairedDevice(id) },
-                                onGrantCapabilities = { id, csv -> controller.grantPairedDeviceCapabilities(id, csv) },
-                                onToggleCapability = { cap, enabled ->
-                                    if (enabled) {
-                                        controller.requestEnableNodeCapability(cap.capabilityId, cap.policy)
-                                    } else {
-                                        controller.disableNodeCapability(cap.capabilityId)
-                                    }
-                                },
-                                onSelectPolicy = { cap, policy ->
-                                    controller.requestEnableNodeCapability(cap.capabilityId, policy)
-                                },
-                                onGrantPermission = { cap -> onRequestNodePermission(cap.capabilityId) },
-                            )
-                        }
-
-                        AppRoute.DEVICE_CAPABILITIES -> {
-                            DeviceCapabilitiesScreen(
-                                state = state.nodeUiState,
-                                onToggleCapability = { cap, enabled ->
-                                    if (enabled) {
-                                        controller.requestEnableNodeCapability(cap.capabilityId, cap.policy)
-                                    } else {
-                                        controller.disableNodeCapability(cap.capabilityId)
-                                    }
-                                },
-                                onSelectPolicy = { cap, policy ->
-                                    controller.requestEnableNodeCapability(cap.capabilityId, policy)
-                                },
-                                onOpenActivityLog = {
-                                    controller.refreshNodeAudit()
-                                    controller.navigate(AppRoute.DEVICE_ACTIVITY_LOG)
-                                },
-                                onBack = { controller.navigateBack() },
-                                onGrantPermission = { cap -> onRequestNodePermission(cap.capabilityId) },
-                            )
-                        }
-
-                        AppRoute.DEVICE_ACTIVITY_LOG -> {
-                            DeviceActivityLogScreen(
-                                entries = state.nodeUiState.auditEntries,
-                                onBack = { controller.navigateBack() },
-                            )
-                        }
-
-                        AppRoute.FIDUCIARY_CENTER -> {
-                            FiduciaryCenterScreen(
-                                state = state.fiduciaryCenter,
-                                onBack = { controller.navigateBack() },
-                                onRefresh = { controller.refreshFiduciaryCenter() },
-                                onSelectTab = { controller.selectFiduciaryTab(it) },
-                                onEmergencyHalt = { controller.triggerEmergencyHalt(it) },
-                                onBiometricResume = { controller.requestBiometricResume() },
-                                onSaveConstitution = { tx, daily, domains -> controller.requestSaveConstitution(tx, daily, domains) },
-                                onPromoteTrustClass = { cls, lvl -> controller.requestPromoteTrustClass(cls, lvl) },
-                                onConfirmEstateCheckin = { nonce -> controller.requestEstateCheckin(nonce) },
-                                onDismissEstateCheckinSheet = { controller.dismissEstateCheckinSheet() },
-                                onConfigureEstate = { k, n, days, p, s, pm -> controller.requestConfigureEstate(k, n, days, p, s, pm) },
-                                onCascadeRevokeGrant = { controller.cascadeRevokeGrant(it) },
-                                onIssueGrant = { actor, aud, scopes, maxUses -> controller.requestIssueGrant(actor, aud, scopes, maxUses) },
-                                onInspectReceipt = { controller.inspectActionReceipt(it) },
-                                onDismissReceiptSheet = { controller.dismissReceiptSheet() },
-                                onShareReceiptJson = { receipt ->
-                                    val raw = dev.aura.mobile.protocol.AuraWireJson.encodeToString(
-                                        dev.aura.mobile.crypto.ActionReceiptPayload.serializer(),
-                                        receipt,
-                                    )
-                                    onShareText(raw)
-                                },
-                            )
-                        }
-
-                        AppRoute.ACTIVE_NODES -> {
-                            ActiveNodesScreen(
-                                activeTab = state.activeNodesTab,
-                                nodeTargets = state.nodeTargets,
-                                loading = state.nodeTargetsLoading,
-                                error = state.nodeTargetsError,
-                                busyNodeId = state.busyNodeTargetId,
-                                activeTasksCount = state.activity.activeRunCount,
-                                ambientFleetAvailable = state.ambientFleetAvailable,
-                                ambientFleetState = state.ambientFleet,
-                                deviceState = state.nodeUiState,
-                                onBack = { controller.navigateBack() },
-                                onRefresh = {
-                                    controller.refreshNodeTargets()
-                                    if (state.ambientFleetAvailable) controller.refreshAmbientFleet()
-                                },
-                                onSelectTab = { controller.selectActiveNodesTab(it) },
-                                onOpenAddNode = { controller.openAddNodeWizard(AddNodeRoleOption.EXECUTOR) },
-                                onChatOnNode = { id, alias -> controller.chatOnNode(id, alias) },
-                                onPanicHalt = { id -> controller.panicHaltNode(id) },
-                                onResumeNode = { id -> controller.resumeNodeTarget(id) },
-                                onSelectAmbientTab = { controller.selectAmbientFleetTab(it) },
-                                onToggleCapability = { cap, enabled ->
-                                    if (enabled) {
-                                        controller.requestEnableNodeCapability(cap.capabilityId, cap.policy)
-                                    } else {
-                                        controller.disableNodeCapability(cap.capabilityId)
-                                    }
-                                },
-                                onSelectPolicy = { cap, policy ->
-                                    controller.requestEnableNodeCapability(cap.capabilityId, policy)
-                                },
-                                onOpenActivityLog = {
-                                    controller.openDevicesAndNodes(
-                                        tab = DevicesAndNodesTab.ACTIVITY_LOG,
-                                        returnTo = AppRoute.ACTIVE_NODES,
-                                    )
-                                },
-                                onGrantPermission = { cap -> onRequestNodePermission(cap.capabilityId) },
-                                onApproveAmbientNode = { id, sha -> controller.approveAmbientNode(id, sha) },
-                                onRevokeAmbientNode = { controller.revokeAmbientNode(it) },
-                                onActuateAmbientNode = { id, hz, act -> controller.actuateAmbientNode(id, hz, act) },
-                                onUpsertAmbientRule = { name, ev, act, node, hz ->
-                                    controller.upsertAmbientRule(name, ev, act, node, hz)
-                                },
-                            )
-                        }
-
-                        AppRoute.AMBIENT_FLEET -> {
-                            AmbientFleetScreen(
-                                fleetState = state.ambientFleet,
-                                deviceState = state.nodeUiState,
-                                onBack = { controller.navigateBack() },
-                                onRefresh = { controller.refreshAmbientFleet() },
-                                onSelectTab = { controller.selectAmbientFleetTab(it) },
-                                onToggleCapability = { cap, enabled ->
-                                    if (enabled) {
-                                        controller.requestEnableNodeCapability(cap.capabilityId, cap.policy)
-                                    } else {
-                                        controller.disableNodeCapability(cap.capabilityId)
-                                    }
-                                },
-                                onSelectPolicy = { cap, policy ->
-                                    controller.requestEnableNodeCapability(cap.capabilityId, policy)
-                                },
-                                onOpenActivityLog = {
-                                    controller.refreshNodeAudit()
-                                    controller.navigate(AppRoute.DEVICE_ACTIVITY_LOG)
-                                },
-                                onGrantPermission = { cap -> onRequestNodePermission(cap.capabilityId) },
-                                onApproveNode = { id, sha -> controller.approveAmbientNode(id, sha) },
-                                onRevokeNode = { controller.revokeAmbientNode(it) },
-                                onActuateNode = { id, hz, act -> controller.actuateAmbientNode(id, hz, act) },
-                                onUpsertRule = { name, ev, act, node, hz -> controller.upsertAmbientRule(name, ev, act, node, hz) },
-                            )
-                        }
-
-                        AppRoute.PRIVACY_EDGE -> {
-                            PrivacyEdgeScreen(
-                                state = state.privacyEdge,
-                                onBack = { controller.navigateBack() },
-                                onRefresh = { controller.refreshPrivacyEdge() },
-                                onRunScrubTest = { controller.runPrivacyScrubTest(it) },
-                                onClearScrubTest = { controller.clearPrivacyScrubTest() },
-                                onActivateSlmModel = { controller.activateLocalSlmModel(it) },
-                                onDeactivateSlm = { controller.deactivateLocalSlm() },
-                                onDeleteSlmModel = { controller.deleteLocalSlmModel(it) },
-                                onRunOfflineAdvisoryTest = { controller.runOfflineAdvisoryTriage(it) },
-                            )
-                        }
-
-                        AppRoute.MESH_SYNC -> {
-                            MeshSyncScreen(
-                                state = state.meshSync,
-                                onBack = { controller.navigateBack() },
-                                onRefresh = { controller.refreshMeshSync() },
-                                onSyncNow = { controller.triggerMeshSyncNow() },
-                                onApprovePeer = { controller.approveMeshPeer(it) },
-                                onRevokePeer = { controller.revokeMeshPeer(it) },
-                                onFailoverLeader = { controller.failoverMeshLeader(it) },
-                                onPairMeshNode = { controller.openAddNodeWizard(AddNodeRoleOption.STANDALONE_MESH) },
-                            )
-                        }
-
-                        AppRoute.WORKSPACE_HUB -> {
-                            WorkspaceHubScreen(
-                                state = buildWorkspaceHubState(state),
-                                onBack = { controller.navigate(AppRoute.CHAT) },
-                                onOpenApprovals = { controller.navigate(AppRoute.INBOX, returnTo = AppRoute.WORKSPACE_HUB) },
-                                onSelectModule = { module ->
-                                    when (module) {
-                                        WorkspaceModuleId.LIVE_AGENTS -> controller.openLiveAgents(returnTo = AppRoute.WORKSPACE_HUB)
-                                        WorkspaceModuleId.LIVE_CANVAS -> {
-                                            controller.navigate(AppRoute.CHAT)
-                                            controller.openCanvasPanel()
-                                        }
-                                        WorkspaceModuleId.OPERATIONS_HUB -> controller.openOperationsHub()
-                                        WorkspaceModuleId.ACTIVE_NODES -> controller.openActiveNodes(returnTo = AppRoute.WORKSPACE_HUB)
-                                        WorkspaceModuleId.SMART_HOME -> controller.openSmartHome()
-                                        WorkspaceModuleId.HEALTH_EVOLUTION -> controller.openHealthEvolution()
-                                    }
-                                },
-                            )
-                        }
-
-                        AppRoute.CHAT -> {
-                            ModalNavigationDrawer(
-                                drawerState = drawerState,
-                                drawerContent = {
-                                    DrawerContent(
-                                        state = state,
-                                        onNewSession = {
-                                            scope.launch { drawerState.close() }
-                                            controller.newSession()
-                                        },
-                                        onNewSessionInProject = { pid ->
-                                            scope.launch { drawerState.close() }
-                                            controller.createSessionInProject(pid)
-                                        },
-                                        onOpenAddProject = {
-                                            scope.launch { drawerState.close() }
-                                            controller.openAddProjectSheet()
-                                        },
-                                        onSelectGroupingMode = { controller.setDrawerGroupingMode(it) },
-                                        onOpenInbox = {
-                                            scope.launch { drawerState.close() }
-                                            controller.navigate(AppRoute.INBOX)
-                                        },
-                                        onOpenWorkspaceHub = {
-                                            scope.launch { drawerState.close() }
-                                            controller.navigate(AppRoute.WORKSPACE_HUB)
-                                        },
-                                        onSelectSession = { s ->
-                                            scope.launch { drawerState.close() }
-                                            controller.openSession(s)
-                                        },
-                                        onOpenSessionActions = { s ->
-                                            scope.launch { drawerState.close() }
-                                            actionsSession = s
-                                        },
-                                        onOpenSettings = {
-                                            scope.launch { drawerState.close() }
-                                            controller.navigate(AppRoute.SETTINGS)
-                                        },
-                                        onLoadMoreSessions = { controller.loadMoreSessions() },
-                                    )
-                                },
-                            ) {
-                                ChatScreen(
-                                    state = state,
-                                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                                    onOpenPersonaSheet = { showPersonaSheet = true },
-                                    onNewSession = { controller.newSession() },
-                                    onOpenInbox = { controller.navigate(AppRoute.INBOX) },
-                                    onOpenCanvas = { panelId ->
-                                        if (panelId == "pnl_smarthome_status" && state.smartHomeAvailable) {
-                                            controller.openSmartHome()
-                                        } else {
-                                            controller.openCanvasPanel(panelId)
-                                        }
-                                    },
-                                    onOpenAttachSheet = { showAttachSheet = true },
-                                    onOpenVoice = { controller.enterTalkMode() },
-                                    onSendMessage = { controller.sendMessage(it) },
-                                    onDraftChange = { controller.updateSessionDraft(it) },
-                                    onRetryRefreshSession = { controller.retryRefreshActiveSession() },
-                                    onRetryOutbox = { controller.retryOutboxItem(it) },
-                                    onDiscardOutbox = { controller.discardOutboxItem(it) },
-                                    onCancelTurn = { controller.cancelActiveTurn() },
-                                    onContinueCrossChannel = { controller.continueCrossChannelInApp() },
-                                    onInspectApproval = { controller.inspectApproval(it) },
-                                    onApproveInline = { controller.approveInlineApproval(it) },
-                                    onRejectInline = { controller.rejectInlineApproval(it) },
-                                    onAnswerClarificationSelected = { card, qid, prompt, labels ->
-                                        controller.answerClarificationSelected(card, qid, prompt, labels)
-                                    },
-                                    onAnswerClarificationFreeText = { card, text ->
-                                        controller.answerClarificationFreeText(card, text)
-                                    },
-                                    onRemoveAttachment = { controller.removePendingAttachment(it) },
-                                    onLoadAttachmentPreview = { controller.loadAttachmentPreview(it) },
-                                    onOpenImageLightbox = { artifactId ->
-                                        controller.loadAttachmentPreview(artifactId)
-                                        lightboxArtifactId = artifactId
-                                    },
-                                    onSaveAttachment = onSaveAttachment,
-                                    onOpenAttachment = onOpenAttachment,
-                                    onShareAttachment = onShareAttachment,
-                                    onCopyText = { text ->
-                                        onCopyText(text)
-                                        controller.showToast("Copied")
-                                    },
-                                    onShareText = onShareText,
-                                    onSelectTierHint = { controller.setTierHint(it) },
-                                    onSelectEffortHint = { controller.selectEffortHint(it) },
-                                    onSelectDeliveryMode = { controller.setDeliveryMode(it) },
-                                    onSelectSessionApprovalMode = { mode ->
-                                        controller.updateActiveSessionSecurity(
-                                            approvalModePresent = true,
-                                            approvalMode = mode,
-                                        )
-                                    },
-                                    onSelectSessionSandboxMode = { mode, ttl ->
-                                        controller.updateActiveSessionSecurity(
-                                            sandboxModePresent = true,
-                                            sandboxMode = mode,
-                                            sandboxTtl = ttl,
-                                        )
-                                    },
-                                    onLockGlobalAdminMode = { controller.lockAdminMode() },
-                                    onSelectProject = { controller.selectActiveProject(it) },
-                                    onOpenAddProject = { controller.openAddProjectSheet() },
-                                    onCheckProjectStatus = {
-                                        controller.refreshProjects()
-                                        controller.refreshNodeTargets()
-                                    },
-                                    onOpenRewind = { controller.openRewindSheet() },
-                                    onOpenLiveAgents = { controller.openLiveAgents(returnTo = AppRoute.CHAT) },
-                                    onOpenRunDetail = { run, tab -> controller.openRunDetail(run, tab) },
-                                    onRetryFailedRun = { run, higherBudget -> controller.retryFailedRun(run, higherBudget) },
-                                    onOpenSkillPicker = {
-                                        showSkillSheet = true
-                                        controller.loadAvailableSkills()
-                                    },
-                                    onClearSkill = { controller.selectSkill(null) },
-                                    onLoadOlderEvents = { controller.loadOlderEvents() },
-                                    onReviewAndConfirmCommand = { entry ->
-                                        controller.openOperationConfirmFromCommand(entry)
-                                    },
-                                )
-                            }
-                        }
-                    }
+                    AuraRouteScreenContent(
+                        route = route,
+                        state = state,
+                        controller = controller,
+                        callbacks = callbacks,
+                        appVersion = appVersion,
+                        drawerState = drawerState,
+                        onOpenPersonaSheet = { showPersonaSheet = true },
+                        onOpenAttachSheet = { showAttachSheet = true },
+                        onOpenSkillSheet = {
+                            showSkillSheet = true
+                            controller.loadAvailableSkills()
+                        },
+                        onRequestSignOut = { showSignOutConfirm = true },
+                        onSelectSessionActions = { actionsSession = it },
+                        onOpenImageLightbox = { artifactId ->
+                            controller.loadAttachmentPreview(artifactId)
+                            lightboxArtifactId = artifactId
+                        },
+                    )
                 }
             }
 
@@ -1166,22 +434,24 @@ fun AuraAppRoot(
                     sheet = state.addProjectSheet,
                     personas = state.personas,
                     nodeTargets = state.nodeTargets,
-                    onUpdateSheet = { transform -> controller.updateAddProjectSheet(transform) },
-                    onValidateStationPath = { controller.validateDraftStationPath() },
-                    onStageStationFolder = { controller.stageValidatedStationFolder() },
-                    onStageNodeFolder = { devId, alias, ro, posture ->
-                        controller.stageRemoteNodeFolder(devId, alias, ro, posture)
-                    },
-                    onRemoveDraftFolder = { controller.removeDraftFolder(it) },
-                    onToggleDraftFolderReadOnly = { controller.toggleDraftFolderReadOnly(it) },
-                    onSetDraftFolderPrimary = { controller.setDraftFolderPrimary(it) },
-                    onApproveNodeFolder = { devId, alias -> controller.approveNodeWorkspace(devId, alias) },
-                    onOpenPairNode = {
-                        controller.dismissAddProjectSheet()
-                        controller.openAddNodeWizard(AddNodeRoleOption.EXECUTOR)
-                    },
-                    onSubmit = { controller.submitAddProjectSheet() },
-                    onDismiss = { controller.dismissAddProjectSheet() },
+                    callbacks = AddProjectSheetCallbacks(
+                        onUpdateSheet = { transform -> controller.updateAddProjectSheet(transform) },
+                        onValidateStationPath = { controller.validateDraftStationPath() },
+                        onStageStationFolder = { controller.stageValidatedStationFolder() },
+                        onStageNodeFolder = { devId, alias, ro, posture ->
+                            controller.stageRemoteNodeFolder(devId, alias, ro, posture)
+                        },
+                        onRemoveDraftFolder = { controller.removeDraftFolder(it) },
+                        onToggleDraftFolderReadOnly = { controller.toggleDraftFolderReadOnly(it) },
+                        onSetDraftFolderPrimary = { controller.setDraftFolderPrimary(it) },
+                        onApproveNodeFolder = { devId, alias -> controller.approveNodeWorkspace(devId, alias) },
+                        onOpenPairNode = {
+                            controller.dismissAddProjectSheet()
+                            controller.openAddNodeWizard(AddNodeRoleOption.EXECUTOR)
+                        },
+                        onSubmit = { controller.submitAddProjectSheet() },
+                        onDismiss = { controller.dismissAddProjectSheet() },
+                    ),
                 )
             }
 
@@ -1195,7 +465,7 @@ fun AuraAppRoot(
                     onUpdateSuggestedName = { controller.updateAddNodeSuggestedName(it) },
                     onGenerateCode = { controller.issueNodePairCode() },
                     onCopyText = { text ->
-                        onCopyText(text)
+                        callbacks.onCopyText(text)
                         controller.showToast("Copied")
                     },
                     onDismiss = { controller.dismissAddNodeWizard() },
@@ -1253,7 +523,7 @@ fun AuraAppRoot(
                         onDismissPanel = { controller.dismissCanvasPanel(panel.id) },
                         onCloseSheet = { controller.dismissCanvasSheet() },
                         onCopyText = { text ->
-                            onCopyText(text)
+                            callbacks.onCopyText(text)
                             controller.showToast("Copied")
                         },
                     )
@@ -1270,7 +540,7 @@ fun AuraAppRoot(
             OperationDetailSheet(
                 sheet = state.operationDetailSheet,
                 onCopy = { text ->
-                    onCopyText(text)
+                    callbacks.onCopyText(text)
                     controller.showToast("Copied")
                 },
                 onDismiss = { controller.dismissOperationDetail() },
@@ -1289,7 +559,7 @@ fun AuraAppRoot(
                         onApprove = { action -> controller.approveInspecting(action) },
                         onReject = { controller.rejectInspecting() },
                         onCopyText = { text ->
-                            onCopyText(text)
+                            callbacks.onCopyText(text)
                             controller.showToast("Copied")
                         },
                     )
@@ -1341,7 +611,7 @@ fun AuraAppRoot(
                         onSelectTab = { controller.selectRunDetailTab(it) },
                         onSelectHarvestStrategy = { controller.selectHarvestStrategy(it) },
                         onCopyDiagnostics = { bundle ->
-                            onCopyText(bundle)
+                            callbacks.onCopyText(bundle)
                             controller.showToast("Diagnostics copied")
                         },
                         onRetry = { run, higherBudget -> controller.retryFailedRun(run, higherBudget) },
@@ -1383,9 +653,9 @@ fun AuraAppRoot(
                     onPick = { key ->
                         showAttachSheet = false
                         when (key) {
-                            "camera" -> onTakePhoto()
-                            "photo" -> onPickPhoto()
-                            "file" -> onPickFile()
+                            "camera" -> callbacks.onTakePhoto()
+                            "photo" -> callbacks.onPickPhoto()
+                            "file" -> callbacks.onPickFile()
                             "voice" -> controller.enterTalkMode()
                         }
                     },
@@ -1486,8 +756,8 @@ fun AuraAppRoot(
                     artifactId = activeLightboxId,
                     bytes = state.attachmentPreviews[activeLightboxId],
                     onDismiss = { lightboxArtifactId = null },
-                    onSave = { onSaveAttachment(imageRef) },
-                    onShare = { onShareAttachment(imageRef) },
+                    onSave = { callbacks.onSaveAttachment(imageRef) },
+                    onShare = { callbacks.onShareAttachment(imageRef) },
                 )
             }
 
@@ -1512,7 +782,7 @@ fun AuraAppRoot(
                 visible = crashReport != null,
                 onDismiss = {
                     crashReport = null
-                    onDismissCrashReport()
+                    callbacks.onDismissCrashReport()
                 },
             ) {
                 val report = crashReport
@@ -1520,12 +790,12 @@ fun AuraAppRoot(
                     CrashReportSheetContent(
                         report = report,
                         onCopy = {
-                            onCopyText(report)
+                            callbacks.onCopyText(report)
                             controller.showToast("Crash log copied")
                         },
                         onDismiss = {
                             crashReport = null
-                            onDismissCrashReport()
+                            callbacks.onDismissCrashReport()
                         },
                     )
                 }
@@ -1593,6 +863,927 @@ fun AuraAppRoot(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AuraRouteScreenContent(
+    route: AppRoute,
+    state: AuraUiState,
+    controller: AuraAppController,
+    callbacks: AuraAppRootCallbacks,
+    appVersion: String,
+    drawerState: androidx.compose.material3.DrawerState,
+    onOpenPersonaSheet: () -> Unit,
+    onOpenAttachSheet: () -> Unit,
+    onOpenSkillSheet: () -> Unit,
+    onRequestSignOut: () -> Unit,
+    onSelectSessionActions: (SessionSummary) -> Unit,
+    onOpenImageLightbox: (String) -> Unit,
+) {
+    when (route) {
+        AppRoute.LOADING,
+        AppRoute.ONBOARDING,
+        AppRoute.SIGNED_OUT_REVOKED,
+        AppRoute.INBOX,
+        AppRoute.LIVE_AGENTS,
+        AppRoute.VOICE,
+        AppRoute.WORKSPACE_HUB,
+        -> AuraCoreRouteScreen(
+            route = route,
+            state = state,
+            controller = controller,
+            callbacks = callbacks,
+        )
+
+        AppRoute.OPERATIONS,
+        AppRoute.INTEGRATIONS,
+        AppRoute.REVIEWER_SAFETY,
+        AppRoute.HEALTH_EVOLUTION,
+        AppRoute.SMART_HOME,
+        AppRoute.FIDUCIARY_CENTER,
+        -> AuraOperationsAndSafetyRouteScreen(
+            route = route,
+            state = state,
+            controller = controller,
+            callbacks = callbacks,
+        )
+
+        AppRoute.SETTINGS,
+        AppRoute.PROJECTS,
+        AppRoute.SETUP_WIZARD,
+        AppRoute.CONFIG_CONTROL,
+        -> AuraSettingsAndConfigRouteScreen(
+            route = route,
+            state = state,
+            controller = controller,
+            callbacks = callbacks,
+            appVersion = appVersion,
+            onRequestSignOut = onRequestSignOut,
+        )
+
+        AppRoute.DEVICES_AND_NODES,
+        AppRoute.DEVICE_CAPABILITIES,
+        AppRoute.DEVICE_ACTIVITY_LOG,
+        AppRoute.ACTIVE_NODES,
+        AppRoute.AMBIENT_FLEET,
+        AppRoute.PRIVACY_EDGE,
+        AppRoute.MESH_SYNC,
+        -> AuraNodesAndEdgeRouteScreen(
+            route = route,
+            state = state,
+            controller = controller,
+            callbacks = callbacks,
+        )
+
+        AppRoute.CHAT -> AuraChatRouteScreen(
+            state = state,
+            controller = controller,
+            callbacks = callbacks,
+            drawerState = drawerState,
+            onOpenPersonaSheet = onOpenPersonaSheet,
+            onOpenAttachSheet = onOpenAttachSheet,
+            onOpenSkillSheet = onOpenSkillSheet,
+            onSelectSessionActions = onSelectSessionActions,
+            onOpenImageLightbox = onOpenImageLightbox,
+        )
+    }
+}
+
+@Composable
+private fun AuraCoreRouteScreen(
+    route: AppRoute,
+    state: AuraUiState,
+    controller: AuraAppController,
+    callbacks: AuraAppRootCallbacks,
+) {
+    val c = LocalAuraColors.current
+    when (route) {
+        AppRoute.LOADING -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    AuraBrandMark(size = 56.dp)
+                    Text("Aura", style = MaterialTheme.typography.headlineSmall, color = c.ink)
+                }
+            }
+        }
+
+        AppRoute.ONBOARDING -> {
+            OnboardingScreen(
+                state = state,
+                qrScannerSlot = callbacks.qrScannerSlot,
+                onSubmitUri = { controller.verifyPairingUri(it) },
+                onCancelPairing = { controller.cancelPendingPairing() },
+                onRequestNotificationsAndFinish = {
+                    callbacks.onRequestPushPermission()
+                    controller.completeOnboarding()
+                },
+                onSkipNotificationsAndFinish = { controller.completeOnboarding() },
+            )
+        }
+
+        AppRoute.SIGNED_OUT_REVOKED -> {
+            SignedOutRevokedScreen(
+                onPairAgain = { controller.navigate(AppRoute.ONBOARDING) },
+            )
+        }
+
+        AppRoute.INBOX -> {
+            ApprovalsInboxScreen(
+                approvals = state.approvals,
+                onBack = { controller.navigateBack() },
+                onInspect = { controller.inspectApproval(it) },
+                showReviewerAction = state.reviewerAvailable || state.hasOperation("security.status"),
+                onOpenReviewerSafety = { controller.openReviewerSafety(returnTo = AppRoute.INBOX) },
+                activeTab = state.inboxTab,
+                broadcastItems = state.broadcastInbox,
+                broadcastLoading = state.broadcastInboxLoading,
+                onSelectTab = { controller.selectInboxTab(it) },
+                onRefreshBroadcasts = { controller.refreshBroadcastInbox() },
+                onContinueBroadcastInChat = { controller.continueInChatFromBroadcast(it) },
+            )
+        }
+
+        AppRoute.LIVE_AGENTS -> {
+            LiveAgentsScreen(
+                state = state,
+                onBack = { controller.navigateBack() },
+                onRefresh = { controller.refreshActivityRuns() },
+                onSelectFilterKind = { controller.setActivityFilterKind(it) },
+                onSelectScopeFilter = { controller.setActivityScopeFilter(it) },
+                onToggleShowTerminal = { controller.setActivityShowTerminal(it) },
+                onOpenRunDetail = { run, tab -> controller.openRunDetail(run, tab) },
+                onAnswerStaffClarification = { tokenId, answer -> controller.answerStaffClarification(tokenId, answer) },
+                onOpenSession = { sid ->
+                    controller.openSession(sid)
+                    controller.navigate(AppRoute.CHAT)
+                },
+            )
+        }
+
+        AppRoute.VOICE -> {
+            VoiceOverlayScreen(
+                state = state,
+                micRmsFlow = controller.talkMicRmsFlow,
+                playbackRmsFlow = controller.talkPlaybackRmsFlow,
+                callbacks = VoiceOverlayCallbacks(
+                    onToggleMute = { controller.toggleVoiceMute() },
+                    onToggleStandby = { controller.toggleTalkStandby() },
+                    onPrimaryTalkAction = {
+                        val t = state.talk
+                        if (t.isSpeaking || t.phase == TalkPhase.THINKING || t.phase == TalkPhase.WORKING || t.workRunning) {
+                            callbacks.onStopVoicePlayback()
+                        }
+                        controller.handleTalkPrimaryAction()
+                    },
+                    onCancelTurn = {
+                        callbacks.onStopVoicePlayback()
+                        controller.triggerBargeIn(TalkBargeInAction.CANCEL_TURN)
+                    },
+                    onEndTalk = {
+                        callbacks.onStopVoicePlayback()
+                        callbacks.onStopTalkScreenShare()
+                        controller.endTalkMode()
+                    },
+                    onInspectApproval = {
+                        val hasOpen = state.approvals.any {
+                            it.state == "opening" || it.state == "pending"
+                        }
+                        if (!hasOpen) {
+                            callbacks.onStopVoicePlayback()
+                        }
+                        controller.openApprovalsFromTalk()
+                    },
+                    onInspectCanvas = { controller.openCanvasPanel() },
+                    onSelectTalkMode = { mode -> controller.switchTalkMode(mode) },
+                    onUpdateTalkPreferences = { transform -> controller.updateTalkPreferences(transform) },
+                    onRequestMicPermission = callbacks.onRequestMicPermission,
+                    onOpenAppSettings = callbacks.onOpenAppSettings,
+                    onToggleCamera = {
+                        callbacks.onStopTalkScreenShare()
+                        val cameraLive = state.talk.visionSource == dev.aura.mobile.protocol.TalkVisionSource.CAMERA_BACK ||
+                            state.talk.visionSource == dev.aura.mobile.protocol.TalkVisionSource.CAMERA_FRONT
+                        if (cameraLive) {
+                            controller.stopTalkVision()
+                        } else {
+                            callbacks.onRequestTalkCameraPermission()
+                        }
+                    },
+                    onFlipCamera = { controller.flipTalkCamera() },
+                    onToggleScreenShare = {
+                        if (state.talk.visionSource == dev.aura.mobile.protocol.TalkVisionSource.SCREEN) {
+                            callbacks.onStopTalkScreenShare()
+                            controller.stopTalkVision()
+                        } else {
+                            callbacks.onRequestTalkScreenShare()
+                        }
+                    },
+                    onStopVision = {
+                        callbacks.onStopTalkScreenShare()
+                        controller.stopTalkVision()
+                    },
+                    onCancelTalkWorker = { callId -> controller.cancelTalkWorker(callId) },
+                    cameraPreviewSlot = callbacks.talkCameraPreviewSlot,
+                    onVideoFrameCaptured = { bytes, w, h, flags ->
+                        controller.onTalkVideoFrameCaptured(bytes, w, h, flags)
+                    },
+                ),
+            )
+        }
+
+        AppRoute.WORKSPACE_HUB -> {
+            WorkspaceHubScreen(
+                state = buildWorkspaceHubState(state),
+                onBack = { controller.navigate(AppRoute.CHAT) },
+                onOpenApprovals = { controller.navigate(AppRoute.INBOX, returnTo = AppRoute.WORKSPACE_HUB) },
+                onSelectModule = { module ->
+                    when (module) {
+                        WorkspaceModuleId.LIVE_AGENTS -> controller.openLiveAgents(returnTo = AppRoute.WORKSPACE_HUB)
+                        WorkspaceModuleId.LIVE_CANVAS -> {
+                            controller.navigate(AppRoute.CHAT)
+                            controller.openCanvasPanel()
+                        }
+                        WorkspaceModuleId.OPERATIONS_HUB -> controller.openOperationsHub()
+                        WorkspaceModuleId.ACTIVE_NODES -> controller.openActiveNodes(returnTo = AppRoute.WORKSPACE_HUB)
+                        WorkspaceModuleId.SMART_HOME -> controller.openSmartHome()
+                        WorkspaceModuleId.HEALTH_EVOLUTION -> controller.openHealthEvolution()
+                    }
+                },
+            )
+        }
+
+        else -> Unit
+    }
+}
+
+@Composable
+private fun AuraOperationsAndSafetyRouteScreen(
+    route: AppRoute,
+    state: AuraUiState,
+    controller: AuraAppController,
+    callbacks: AuraAppRootCallbacks,
+) {
+    when (route) {
+        AppRoute.OPERATIONS -> {
+            OperationsHubScreen(
+                state = state.operationsHub,
+                callbacks = OperationsHubCallbacks(
+                    onBack = { controller.navigateBack() },
+                    onSelectTab = { controller.selectOperationsTab(it) },
+                    onRefresh = { controller.refreshOperationsHub() },
+                    onReplyHandoff = { id, msg, onSuccess -> controller.replyHandoff(id, msg, onSuccess) },
+                    onReleaseHandoff = { controller.releaseHandoff(it) },
+                    onInspectWorkflowRun = { controller.inspectWorkflowRun(it) },
+                    onApproveWorkflowRun = { runId, step -> controller.approveWorkflowRun(runId, step) },
+                    onCancelWorkflowRun = { controller.cancelWorkflowRun(it) },
+                    onShowWorkflowProposal = { controller.showWorkflowProposal(it) },
+                    onApproveWorkflowProposal = { controller.approveWorkflowProposal(it) },
+                    onRejectWorkflowProposal = { controller.rejectWorkflowProposal(it) },
+                    onLoadCronRuns = { controller.loadCronRuns(it) },
+                    onToggleCronJobExpanded = { controller.toggleCronJobExpanded(it) },
+                    onContinueCronRunInChat = { job, run -> controller.continueInChatFromCronRun(job, run) },
+                    onPauseCronJob = { controller.pauseCronJob(it) },
+                    onResumeCronJob = { controller.resumeCronJob(it) },
+                    onRunCronJobNow = { controller.runCronJobNow(it) },
+                    onConfirmCronJob = { controller.confirmCronJob(it) },
+                    onMemoryQueryChange = { controller.updateMemoryQuery(it) },
+                    onSearchMemory = { controller.searchMemory() },
+                    onForgetMemory = { controller.forgetMemory(it) },
+                    onAcceptProfileFact = { controller.acceptProfileFact(it) },
+                    onRejectProfileFact = { controller.rejectProfileFact(it) },
+                    onForgetProfileFact = { controller.forgetProfileFact(it) },
+                    onSelectMemorySubTab = { controller.selectMemorySovereignSubTab(it) },
+                    onGraphQueryChange = { controller.updateMemoryGraphQuery(it) },
+                    onSearchMemoryGraph = { controller.searchMemoryGraph() },
+                    onToggleConsolidateIgnoreIdle = { controller.toggleConsolidateIgnoreIdle(it) },
+                    onConsolidateMemoryNow = { controller.consolidateMemoryNow() },
+                    onRebuildMemoryGraph = { controller.rebuildMemoryGraph() },
+                    onSelectPlaybookFilter = { controller.selectPlaybookFilter(it) },
+                    onInspectPlaybook = { controller.inspectPlaybook(it) },
+                    onDismissPlaybook = { controller.dismissPlaybookSheet() },
+                    onApprovePlaybook = { controller.approvePlaybook(it) },
+                    onRetirePlaybook = { controller.retirePlaybook(it) },
+                    onCryptographicForget = { kind, id -> controller.requestCryptographicForget(kind, id) },
+                    onRebuildDerivedIndices = { controller.rebuildDerivedIndices() },
+                ),
+            )
+        }
+
+        AppRoute.INTEGRATIONS -> {
+            IntegrationsScreen(
+                state = state.integrationsHub,
+                onBack = { controller.navigateBack() },
+                onSelectTab = { controller.selectIntegrationsTab(it) },
+                onRefresh = { controller.refreshIntegrationsHub() },
+                onReviewPlugin = { controller.reviewPlugin(it) },
+                onApprovePlugin = { id, digest -> controller.approvePlugin(id, digest) },
+                onDisablePlugin = { controller.disablePlugin(it) },
+                onRemovePlugin = { controller.removePlugin(it) },
+                onApproveMcpTrust = { controller.approveMcpTrust(it) },
+                onRevokeMcpTrust = { controller.revokeMcpTrust(it) },
+                onAddFederationPeer = { name, url -> controller.addFederationPeer(name, url) },
+                onApproveFederationPeer = { name, scopes -> controller.approveFederationPeer(name, scopes) },
+                onRevokeFederationPeer = { controller.revokeFederationPeer(it) },
+                onCancelFederationTask = { controller.cancelFederationTask(it) },
+                onCopyText = { text ->
+                    callbacks.onCopyText(text)
+                    controller.showToast("Copied")
+                },
+            )
+        }
+
+        AppRoute.REVIEWER_SAFETY -> {
+            ReviewerSafetyScreen(
+                state = state.reviewerSafety,
+                callbacks = ReviewerSafetyCallbacks(
+                    onBack = { controller.navigateBack() },
+                    onRefresh = { controller.refreshReviewerSafety() },
+                    onSelectTab = { controller.selectReviewerSafetyTab(it) },
+                    onPauseReviewer = { controller.pauseReviewer() },
+                    onResumeReviewer = { controller.resumeReviewerWithBiometric() },
+                    onFilterRuleEffect = { controller.filterReviewerRulesEffect(it) },
+                    onToggleRuleEnabledOnly = { controller.toggleReviewerRulesEnabledOnly(it) },
+                    onInspectRule = { controller.inspectReviewerRule(it) },
+                    onDismissRuleDetail = { controller.dismissReviewerRuleDetail() },
+                    onUndoRule = { controller.undoReviewerRule(it) },
+                    onDeleteRule = { controller.deleteReviewerRule(it) },
+                    onAcceptSuggestion = { controller.acceptReviewerSuggestion(it) },
+                    onDismissSuggestion = { controller.dismissReviewerSuggestion(it) },
+                    onSendDigestNow = { controller.sendReviewerDigestNow() },
+                    onRequestApprovalMode = { controller.requestApprovalModeChange(it) },
+                    onRequestSandboxMode = { controller.requestSandboxModeChange(it) },
+                    onEnableAdminModeTtl = { controller.enableAdminModeWithTtl(it) },
+                    onLockAdminMode = { controller.lockAdminMode() },
+                    onConfirmSecurityDowngrade = { controller.confirmSecurityDowngrade() },
+                    onDismissSecurityDowngrade = { controller.dismissSecurityDowngrade() },
+                    onResetSecurityModes = { controller.resetSecurityModes() },
+                    onToggleUsageEntries = { controller.toggleUsageEntries() },
+                ),
+            )
+        }
+
+        AppRoute.HEALTH_EVOLUTION -> {
+            HealthEvolutionScreen(
+                state = state.healthEvolution,
+                callbacks = HealthEvolutionCallbacks(
+                    onBack = { controller.navigateBack() },
+                    onRefresh = { controller.refreshHealthEvolution() },
+                    onSelectTab = { controller.selectHealthEvolutionTab(it) },
+                    onFilterLimitations = { controller.filterLimitationsStatus(it) },
+                    onInspectLimitation = { controller.inspectLimitation(it) },
+                    onDismissLimitationDetail = { controller.dismissLimitationDetail() },
+                    onAddLimitation = { s, cat, sev -> controller.addLimitation(s, cat, sev) },
+                    onTriageLimitation = { id, st, note -> controller.triageLimitation(id, st, note) },
+                    onPromoteLimitationToEval = { id, slug -> controller.promoteLimitationToEval(id, slug) },
+                    onInspectProposal = { controller.inspectImproveProposal(it) },
+                    onDismissProposalDetail = { controller.dismissProposalDetail() },
+                    onDecideProposal = { id, dec -> controller.decideImproveProposal(id, dec) },
+                    onUndoProposal = { id, reason -> controller.undoImproveProposal(id, reason) },
+                    onChangeZoneLevel = { z, l -> controller.changeImproveZoneLevel(z, l) },
+                    onControlImproveLoop = { controller.controlImproveLoop(it) },
+                    onRunImproveNow = { controller.runImproveCycleNow() },
+                    onFilterEvals = { controller.filterEvalsStatus(it) },
+                    onRunEvals = { controller.runEvalsNow(it) },
+                    onActivateEval = { controller.activateEvalCase(it) },
+                    onRetireEval = { id, reason -> controller.retireEvalCase(id, reason) },
+                    onCompareEvals = { b, c -> controller.compareEvalRuns(b, c) },
+                    onFilterClientErrorsStatus = { controller.filterClientErrorsStatus(it) },
+                    onFilterClientErrorsPlatform = { controller.filterClientErrorsPlatform(it) },
+                    onInspectClientError = { controller.inspectClientError(it) },
+                    onDismissClientErrorDetail = { controller.dismissClientErrorDetail() },
+                    onUpdateClientErrorStatus = { id, st -> controller.updateClientErrorStatus(id, st) },
+                    onPromoteClientErrorToLimitation = { id, note -> controller.promoteClientErrorToLimitation(id, note) },
+                    onDeleteClientError = { controller.deleteClientError(it) },
+                ),
+            )
+        }
+
+        AppRoute.SMART_HOME -> {
+            SmartHomeScreen(
+                state = state.smartHome,
+                onBack = { controller.navigateBack() },
+                onRefresh = { controller.refreshSmartHome() },
+                onSelectTab = { controller.selectSmartHomeTab(it) },
+                onActuateReversible = { ent, svc, data -> controller.actuateSmartHomeReversible(ent, svc, data) },
+                onSecurityActuate = { ent, svc -> controller.securityActuateSmartHome(ent, svc) },
+                onDismissOverriddenBanner = { controller.dismissSmartHomeOverriddenBanner() },
+                onSyncDevices = { controller.syncSmartHomeDevices() },
+                onAllowDevice = { id, mode, hz -> controller.allowSmartHomeDevice(id, mode, hz) },
+                onRevokeDevice = { controller.revokeSmartHomeDevice(it) },
+                onUpsertRule = { n, t, k, en -> controller.upsertSmartHomeRule(n, t, k, en) },
+                onDeleteRule = { controller.deleteSmartHomeRule(it) },
+            )
+        }
+
+        AppRoute.FIDUCIARY_CENTER -> {
+            FiduciaryCenterScreen(
+                state = state.fiduciaryCenter,
+                callbacks = FiduciaryCenterCallbacks(
+                    onBack = { controller.navigateBack() },
+                    onRefresh = { controller.refreshFiduciaryCenter() },
+                    onSelectTab = { controller.selectFiduciaryTab(it) },
+                    onEmergencyHalt = { controller.triggerEmergencyHalt(it) },
+                    onBiometricResume = { controller.requestBiometricResume() },
+                    onSaveConstitution = { tx, daily, domains -> controller.requestSaveConstitution(tx, daily, domains) },
+                    onPromoteTrustClass = { cls, lvl -> controller.requestPromoteTrustClass(cls, lvl) },
+                    onConfirmEstateCheckin = { nonce -> controller.requestEstateCheckin(nonce) },
+                    onDismissEstateCheckinSheet = { controller.dismissEstateCheckinSheet() },
+                    onConfigureEstate = { k, n, days, p, s, pm -> controller.requestConfigureEstate(k, n, days, p, s, pm) },
+                    onCascadeRevokeGrant = { controller.cascadeRevokeGrant(it) },
+                    onIssueGrant = { actor, aud, scopes, maxUses -> controller.requestIssueGrant(actor, aud, scopes, maxUses) },
+                    onInspectReceipt = { controller.inspectActionReceipt(it) },
+                    onDismissReceiptSheet = { controller.dismissReceiptSheet() },
+                    onShareReceiptJson = { receipt ->
+                        val raw = dev.aura.mobile.protocol.AuraWireJson.encodeToString(
+                            dev.aura.mobile.crypto.ActionReceiptPayload.serializer(),
+                            receipt,
+                        )
+                        callbacks.onShareText(raw)
+                    },
+                ),
+            )
+        }
+
+        else -> Unit
+    }
+}
+
+@Composable
+private fun AuraSettingsAndConfigRouteScreen(
+    route: AppRoute,
+    state: AuraUiState,
+    controller: AuraAppController,
+    callbacks: AuraAppRootCallbacks,
+    appVersion: String,
+    onRequestSignOut: () -> Unit,
+) {
+    when (route) {
+        AppRoute.SETTINGS -> {
+            SettingsScreen(
+                state = state,
+                appVersion = appVersion,
+                callbacks = SettingsScreenCallbacks(
+                    onBack = { controller.navigate(AppRoute.CHAT) },
+                    onOpenIntegrations = { controller.openIntegrationsHub(returnTo = AppRoute.SETTINGS) },
+                    onSelectPalette = { controller.updatePalette(it) },
+                    onSelectThemeMode = { controller.updateThemeMode(it) },
+                    onToggleAppLock = { controller.setAppLockEnabled(it) },
+                    onToggleQuietHours = { controller.setQuietHoursEnabled(it) },
+                    onUpdateQuietHoursSchedule = { start, end -> controller.updateQuietHoursSchedule(start, end) },
+                    onSelectDefaultDeliveryMode = { controller.setDefaultDeliveryMode(it) },
+                    onUpdateTalkPreferences = { transform -> controller.updateTalkPreferences(transform) },
+                    onReconnect = { controller.reconnectNow() },
+                    onRegisterUnifiedPush = { url -> controller.registerPushTarget("unifiedpush", url) },
+                    onUnregisterPush = { controller.unregisterPush() },
+                    onRotateCredential = { controller.rotateCredentialNow() },
+                    onRequestSignOut = onRequestSignOut,
+                    onOpenDevicesAndNodes = { controller.openDevicesAndNodes(returnTo = AppRoute.SETTINGS) },
+                    onOpenProjects = { controller.openProjectsSettings(returnTo = AppRoute.SETTINGS) },
+                    onOpenReviewerSafety = { controller.openReviewerSafety(returnTo = AppRoute.SETTINGS) },
+                    onOpenConfigControl = { tab -> controller.openConfigControl(tab, returnTo = AppRoute.SETTINGS) },
+                    onOpenFiduciaryCenter = { controller.openFiduciaryCenter(returnTo = AppRoute.SETTINGS) },
+                    onOpenPrivacyEdge = { controller.openPrivacyEdge(returnTo = AppRoute.SETTINGS) },
+                    onOpenMeshSync = { controller.openMeshSync(returnTo = AppRoute.SETTINGS) },
+                    onCheckForAppUpdate = { controller.checkForAppUpdate() },
+                    onDownloadAppUpdate = { controller.downloadAndVerifyAppUpdate() },
+                    onInstallAppUpdate = { controller.installVerifiedAppUpdate() },
+                ),
+            )
+        }
+
+        AppRoute.PROJECTS -> {
+            ProjectsSettingsScreen(
+                projects = state.projects,
+                managementState = state.projectsManagement,
+                nodeTargets = state.nodeTargets,
+                callbacks = ProjectsSettingsCallbacks(
+                    onBack = { controller.navigateBack() },
+                    onRefresh = {
+                        controller.refreshProjects()
+                        controller.refreshNodeTargets()
+                    },
+                    onToggleShowArchived = { controller.toggleShowArchivedProjects(it) },
+                    onOpenNewProject = { controller.openAddProjectSheet() },
+                    onEditProject = { controller.openAddProjectSheet(it) },
+                    onTogglePin = { controller.togglePinProject(it) },
+                    onSetArchived = { pid, archived -> controller.setProjectArchived(pid, archived) },
+                    onDeleteProject = { pid -> controller.deleteProject(pid) },
+                    onOpenAddFolder = { pid -> controller.openAddFolderForProject(pid) },
+                    onUpdateManagement = { transform -> controller.updateProjectsManagement(transform) },
+                    onValidateFolderPath = { pid -> controller.validateProjectFolderPath(pid) },
+                    onAddStationFolder = { pid -> controller.addStationFolderToProject(pid) },
+                    onAddNodeFolder = { pid, devId, alias, ro -> controller.addNodeFolderToProject(pid, devId, alias, ro) },
+                    onSetFolderPrimary = { pid, fid -> controller.setProjectFolderPrimary(pid, fid) },
+                    onToggleFolderReadOnly = { pid, folder -> controller.toggleProjectFolderReadOnly(pid, folder) },
+                    onRenameFolder = { pid, fid, alias -> controller.renameProjectFolder(pid, fid, alias) },
+                    onRemoveFolder = { pid, fid -> controller.removeProjectFolder(pid, fid) },
+                    onApproveNodeFolder = { devId, alias -> controller.approveNodeWorkspace(devId, alias) },
+                    onOpenPairNode = { controller.openAddNodeWizard(AddNodeRoleOption.EXECUTOR) },
+                ),
+            )
+        }
+
+        AppRoute.SETUP_WIZARD -> {
+            var showSetupQr by remember { mutableStateOf(false) }
+            if (showSetupQr) {
+                callbacks.qrScannerSlot(
+                    { scanned ->
+                        showSetupQr = false
+                        controller.updateSetupWizardUri(scanned)
+                    },
+                    { showSetupQr = false },
+                )
+            } else {
+                SetupWizardScreen(
+                    state = state.setupWizard,
+                    callbacks = SetupWizardCallbacks(
+                        onBack = { controller.navigate(if (state.paired != null) AppRoute.CHAT else AppRoute.ONBOARDING) },
+                        onOpenQrScanner = { showSetupQr = true },
+                        onUpdateSetupUri = { controller.updateSetupWizardUri(it) },
+                        onUpdateDeviceName = { controller.updateSetupWizardDeviceName(it) },
+                        onClaimDevice = { controller.claimSetupOwnerDevice() },
+                        onSelectProvider = { controller.selectSetupProvider(it) },
+                        onSelectDiscoveredModel = { controller.selectSetupDiscoveredModel(it) },
+                        onToggleCustomModelFallback = { controller.toggleSetupCustomModelFallback(it) },
+                        onUpdateModelQuery = { controller.updateSetupModelQuery(it) },
+                        onUpdateModelId = { controller.updateSetupModelId(it) },
+                        onUpdateBaseUrl = { controller.updateSetupBaseUrl(it) },
+                        onUpdateApiKey = { controller.updateSetupApiKey(it) },
+                        onTestProviderConnection = { controller.testSetupProviderConnection() },
+                        onSaveProviderAndContinue = { controller.saveSetupProviderAndContinue() },
+                        onUpdatePersonaName = { controller.updateSetupPersonaName(it) },
+                        onUpdateInlineSoul = { controller.updateSetupInlineSoul(it) },
+                        onUpdateBudgetTokens = { controller.updateSetupBudgetTokens(it) },
+                        onSelectSafetyPreset = { controller.selectSetupSafetyPreset(it) },
+                        onContinueToChannels = { controller.continueSetupToChannels() },
+                        onSelectOptionalChannel = { controller.selectSetupOptionalChannel(it) },
+                        onUpdateOptionalChannelToken = { controller.updateSetupOptionalChannelToken(it) },
+                        onFinishSetup = { skip -> controller.finishSetupWizard(skip) },
+                        onEnterApp = { controller.completeOnboarding() },
+                    ),
+                )
+            }
+        }
+
+        AppRoute.CONFIG_CONTROL -> {
+            ConfigControlScreen(
+                state = state.configControl,
+                callbacks = ConfigControlCallbacks(
+                    onBack = { controller.navigateBack() },
+                    onSelectTab = { controller.selectConfigTab(it) },
+                    onRefresh = { controller.refreshConfigControl() },
+                    onValidateAndPreview = { patch, reason -> controller.validateConfigPatch(patch, reason) },
+                    onConfirmPendingPatch = { controller.confirmPendingConfigPatch() },
+                    onDismissPendingPlan = { controller.dismissPendingConfigPlan() },
+                    onPutSecret = { name, value, scope -> controller.putVaultSecret(name, value, scope) },
+                    onDeleteSecret = { name, force -> controller.deleteVaultSecret(name, force) },
+                    onTestConnection = { req -> controller.testConfigConnection(req) },
+                    onTestAndDiscoverProvider = { pid, req -> controller.testAndDiscoverProvider(pid, req) },
+                    onDiscoverModels = { req -> controller.discoverConfigModels(req) },
+                    onClearDiscoveredModels = { controller.clearDiscoveredConfigModels() },
+                    onMigrateLegacySecrets = { items, verify -> controller.migrateLegacySecrets(items, verify) },
+                    onClearMigrationResult = { controller.clearLegacyMigrationResult() },
+                    onRollbackToRevision = { rev, reason -> controller.rollbackConfigToRevision(rev, reason) },
+                    onExportYaml = { controller.exportConfigYaml() },
+                    onImportYaml = { yaml, reason -> controller.importConfigYaml(yaml, reason) },
+                    onRequestRestart = { controller.requestServerRestart() },
+                    onUpdateInspectorQuery = { controller.updateInspectorQuery(it) },
+                    onOpenPairedDevices = {
+                        controller.openDevicesAndNodes(returnTo = AppRoute.CONFIG_CONTROL)
+                    },
+                ),
+            )
+        }
+
+        else -> Unit
+    }
+}
+
+@Composable
+private fun AuraNodesAndEdgeRouteScreen(
+    route: AppRoute,
+    state: AuraUiState,
+    controller: AuraAppController,
+    callbacks: AuraAppRootCallbacks,
+) {
+    when (route) {
+        AppRoute.DEVICES_AND_NODES -> {
+            DevicesAndNodesScreen(
+                activeTab = state.devicesAndNodesTab,
+                nodeTargets = state.nodeTargets,
+                nodeTargetsLoading = state.nodeTargetsLoading,
+                nodeTargetsError = state.nodeTargetsError,
+                busyNodeId = state.busyNodeTargetId,
+                pairedDevicesState = state.pairedDevices,
+                currentDeviceId = state.paired?.deviceId,
+                deviceCapabilitiesState = state.nodeUiState,
+                callbacks = DevicesAndNodesCallbacks(
+                    onBack = { controller.navigateBack() },
+                    onRefresh = {
+                        controller.refreshNodeTargets()
+                        controller.refreshPairedDevices()
+                        controller.refreshNodeCapabilities()
+                        controller.refreshNodeAudit()
+                    },
+                    onSelectTab = { controller.selectDevicesAndNodesTab(it) },
+                    onOpenAddNode = { controller.openAddNodeWizard(AddNodeRoleOption.EXECUTOR) },
+                    onApproveWorkspace = { id, alias -> controller.approveNodeWorkspace(id, alias) },
+                    onDisableWorkspace = { id, alias -> controller.disableNodeWorkspace(id, alias) },
+                    onPanicHalt = { id -> controller.panicHaltNode(id) },
+                    onResumeNode = { id -> controller.resumeNodeTarget(id) },
+                    onRenameDevice = { id, name -> controller.renamePairedDevice(id, name) },
+                    onRevokeDevice = { id -> controller.revokePairedDevice(id) },
+                    onGrantCapabilities = { id, csv -> controller.grantPairedDeviceCapabilities(id, csv) },
+                    onToggleCapability = { cap, enabled ->
+                        if (enabled) {
+                            controller.requestEnableNodeCapability(cap.capabilityId, cap.policy)
+                        } else {
+                            controller.disableNodeCapability(cap.capabilityId)
+                        }
+                    },
+                    onSelectPolicy = { cap, policy ->
+                        controller.requestEnableNodeCapability(cap.capabilityId, policy)
+                    },
+                    onGrantPermission = { cap -> callbacks.onRequestNodePermission(cap.capabilityId) },
+                ),
+            )
+        }
+
+        AppRoute.DEVICE_CAPABILITIES -> {
+            DeviceCapabilitiesScreen(
+                state = state.nodeUiState,
+                onToggleCapability = { cap, enabled ->
+                    if (enabled) {
+                        controller.requestEnableNodeCapability(cap.capabilityId, cap.policy)
+                    } else {
+                        controller.disableNodeCapability(cap.capabilityId)
+                    }
+                },
+                onSelectPolicy = { cap, policy ->
+                    controller.requestEnableNodeCapability(cap.capabilityId, policy)
+                },
+                onOpenActivityLog = {
+                    controller.refreshNodeAudit()
+                    controller.navigate(AppRoute.DEVICE_ACTIVITY_LOG)
+                },
+                onBack = { controller.navigateBack() },
+                onGrantPermission = { cap -> callbacks.onRequestNodePermission(cap.capabilityId) },
+            )
+        }
+
+        AppRoute.DEVICE_ACTIVITY_LOG -> {
+            DeviceActivityLogScreen(
+                entries = state.nodeUiState.auditEntries,
+                onBack = { controller.navigateBack() },
+            )
+        }
+
+        AppRoute.ACTIVE_NODES -> {
+            ActiveNodesScreen(
+                activeTab = state.activeNodesTab,
+                nodeTargets = state.nodeTargets,
+                loading = state.nodeTargetsLoading,
+                error = state.nodeTargetsError,
+                busyNodeId = state.busyNodeTargetId,
+                activeTasksCount = state.activity.activeRunCount,
+                ambientFleetAvailable = state.ambientFleetAvailable,
+                ambientFleetState = state.ambientFleet,
+                deviceState = state.nodeUiState,
+                callbacks = ActiveNodesCallbacks(
+                    onBack = { controller.navigateBack() },
+                    onRefresh = {
+                        controller.refreshNodeTargets()
+                        if (state.ambientFleetAvailable) controller.refreshAmbientFleet()
+                    },
+                    onSelectTab = { controller.selectActiveNodesTab(it) },
+                    onOpenAddNode = { controller.openAddNodeWizard(AddNodeRoleOption.EXECUTOR) },
+                    onChatOnNode = { id, alias -> controller.chatOnNode(id, alias) },
+                    onPanicHalt = { id -> controller.panicHaltNode(id) },
+                    onResumeNode = { id -> controller.resumeNodeTarget(id) },
+                    onSelectAmbientTab = { controller.selectAmbientFleetTab(it) },
+                    onToggleCapability = { cap, enabled ->
+                        if (enabled) {
+                            controller.requestEnableNodeCapability(cap.capabilityId, cap.policy)
+                        } else {
+                            controller.disableNodeCapability(cap.capabilityId)
+                        }
+                    },
+                    onSelectPolicy = { cap, policy ->
+                        controller.requestEnableNodeCapability(cap.capabilityId, policy)
+                    },
+                    onOpenActivityLog = {
+                        controller.openDevicesAndNodes(
+                            tab = DevicesAndNodesTab.ACTIVITY_LOG,
+                            returnTo = AppRoute.ACTIVE_NODES,
+                        )
+                    },
+                    onGrantPermission = { cap -> callbacks.onRequestNodePermission(cap.capabilityId) },
+                    onApproveAmbientNode = { id, sha -> controller.approveAmbientNode(id, sha) },
+                    onRevokeAmbientNode = { controller.revokeAmbientNode(it) },
+                    onActuateAmbientNode = { id, hz, act -> controller.actuateAmbientNode(id, hz, act) },
+                    onUpsertAmbientRule = { name, ev, act, node, hz ->
+                        controller.upsertAmbientRule(name, ev, act, node, hz)
+                    },
+                ),
+            )
+        }
+
+        AppRoute.AMBIENT_FLEET -> {
+            AmbientFleetScreen(
+                fleetState = state.ambientFleet,
+                deviceState = state.nodeUiState,
+                onBack = { controller.navigateBack() },
+                onRefresh = { controller.refreshAmbientFleet() },
+                onSelectTab = { controller.selectAmbientFleetTab(it) },
+                onToggleCapability = { cap, enabled ->
+                    if (enabled) {
+                        controller.requestEnableNodeCapability(cap.capabilityId, cap.policy)
+                    } else {
+                        controller.disableNodeCapability(cap.capabilityId)
+                    }
+                },
+                onSelectPolicy = { cap, policy ->
+                    controller.requestEnableNodeCapability(cap.capabilityId, policy)
+                },
+                onOpenActivityLog = {
+                    controller.refreshNodeAudit()
+                    controller.navigate(AppRoute.DEVICE_ACTIVITY_LOG)
+                },
+                onGrantPermission = { cap -> callbacks.onRequestNodePermission(cap.capabilityId) },
+                onApproveNode = { id, sha -> controller.approveAmbientNode(id, sha) },
+                onRevokeNode = { controller.revokeAmbientNode(it) },
+                onActuateNode = { id, hz, act -> controller.actuateAmbientNode(id, hz, act) },
+                onUpsertRule = { name, ev, act, node, hz -> controller.upsertAmbientRule(name, ev, act, node, hz) },
+            )
+        }
+
+        AppRoute.PRIVACY_EDGE -> {
+            PrivacyEdgeScreen(
+                state = state.privacyEdge,
+                onBack = { controller.navigateBack() },
+                onRefresh = { controller.refreshPrivacyEdge() },
+                onRunScrubTest = { controller.runPrivacyScrubTest(it) },
+                onClearScrubTest = { controller.clearPrivacyScrubTest() },
+                onActivateSlmModel = { controller.activateLocalSlmModel(it) },
+                onDeactivateSlm = { controller.deactivateLocalSlm() },
+                onDeleteSlmModel = { controller.deleteLocalSlmModel(it) },
+                onRunOfflineAdvisoryTest = { controller.runOfflineAdvisoryTriage(it) },
+            )
+        }
+
+        AppRoute.MESH_SYNC -> {
+            MeshSyncScreen(
+                state = state.meshSync,
+                onBack = { controller.navigateBack() },
+                onRefresh = { controller.refreshMeshSync() },
+                onSyncNow = { controller.triggerMeshSyncNow() },
+                onApprovePeer = { controller.approveMeshPeer(it) },
+                onRevokePeer = { controller.revokeMeshPeer(it) },
+                onFailoverLeader = { controller.failoverMeshLeader(it) },
+                onPairMeshNode = { controller.openAddNodeWizard(AddNodeRoleOption.STANDALONE_MESH) },
+            )
+        }
+
+        else -> Unit
+    }
+}
+
+@Composable
+private fun AuraChatRouteScreen(
+    state: AuraUiState,
+    controller: AuraAppController,
+    callbacks: AuraAppRootCallbacks,
+    drawerState: androidx.compose.material3.DrawerState,
+    onOpenPersonaSheet: () -> Unit,
+    onOpenAttachSheet: () -> Unit,
+    onOpenSkillSheet: () -> Unit,
+    onSelectSessionActions: (SessionSummary) -> Unit,
+    onOpenImageLightbox: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            DrawerContent(
+                state = state,
+                onNewSession = {
+                    scope.launch { drawerState.close() }
+                    controller.newSession()
+                },
+                onNewSessionInProject = { pid ->
+                    scope.launch { drawerState.close() }
+                    controller.createSessionInProject(pid)
+                },
+                onOpenAddProject = {
+                    scope.launch { drawerState.close() }
+                    controller.openAddProjectSheet()
+                },
+                onSelectGroupingMode = { controller.setDrawerGroupingMode(it) },
+                onOpenInbox = {
+                    scope.launch { drawerState.close() }
+                    controller.navigate(AppRoute.INBOX)
+                },
+                onOpenWorkspaceHub = {
+                    scope.launch { drawerState.close() }
+                    controller.navigate(AppRoute.WORKSPACE_HUB)
+                },
+                onSelectSession = { s ->
+                    scope.launch { drawerState.close() }
+                    controller.openSession(s)
+                },
+                onOpenSessionActions = { s ->
+                    scope.launch { drawerState.close() }
+                    onSelectSessionActions(s)
+                },
+                onOpenSettings = {
+                    scope.launch { drawerState.close() }
+                    controller.navigate(AppRoute.SETTINGS)
+                },
+                onLoadMoreSessions = { controller.loadMoreSessions() },
+            )
+        },
+    ) {
+        ChatScreen(
+            state = state,
+            callbacks = ChatScreenCallbacks(
+                onOpenDrawer = { scope.launch { drawerState.open() } },
+                onOpenPersonaSheet = onOpenPersonaSheet,
+                onNewSession = { controller.newSession() },
+                onOpenInbox = { controller.navigate(AppRoute.INBOX) },
+                onOpenCanvas = { panelId ->
+                    if (panelId == "pnl_smarthome_status" && state.smartHomeAvailable) {
+                        controller.openSmartHome()
+                    } else {
+                        controller.openCanvasPanel(panelId)
+                    }
+                },
+                onOpenAttachSheet = onOpenAttachSheet,
+                onOpenVoice = { controller.enterTalkMode() },
+                onSendMessage = { controller.sendMessage(it) },
+                onDraftChange = { controller.updateSessionDraft(it) },
+                onRetryRefreshSession = { controller.retryRefreshActiveSession() },
+                onRetryOutbox = { controller.retryOutboxItem(it) },
+                onDiscardOutbox = { controller.discardOutboxItem(it) },
+                onCancelTurn = { controller.cancelActiveTurn() },
+                onContinueCrossChannel = { controller.continueCrossChannelInApp() },
+                onInspectApproval = { controller.inspectApproval(it) },
+                onApproveInline = { controller.approveInlineApproval(it) },
+                onRejectInline = { controller.rejectInlineApproval(it) },
+                onAnswerClarificationSelected = { card, qid, prompt, labels ->
+                    controller.answerClarificationSelected(card, qid, prompt, labels)
+                },
+                onAnswerClarificationFreeText = { card, text ->
+                    controller.answerClarificationFreeText(card, text)
+                },
+                onRemoveAttachment = { controller.removePendingAttachment(it) },
+                onLoadAttachmentPreview = { controller.loadAttachmentPreview(it) },
+                onOpenImageLightbox = onOpenImageLightbox,
+                onSaveAttachment = callbacks.onSaveAttachment,
+                onOpenAttachment = callbacks.onOpenAttachment,
+                onShareAttachment = callbacks.onShareAttachment,
+                onCopyText = { text ->
+                    callbacks.onCopyText(text)
+                    controller.showToast("Copied")
+                },
+                onShareText = callbacks.onShareText,
+                onSelectTierHint = { controller.setTierHint(it) },
+                onSelectEffortHint = { controller.selectEffortHint(it) },
+                onSelectDeliveryMode = { controller.setDeliveryMode(it) },
+                onSelectSessionApprovalMode = { mode ->
+                    controller.updateActiveSessionSecurity(
+                        approvalModePresent = true,
+                        approvalMode = mode,
+                    )
+                },
+                onSelectSessionSandboxMode = { mode, ttl ->
+                    controller.updateActiveSessionSecurity(
+                        sandboxModePresent = true,
+                        sandboxMode = mode,
+                        sandboxTtl = ttl,
+                    )
+                },
+                onLockGlobalAdminMode = { controller.lockAdminMode() },
+                onSelectProject = { controller.selectActiveProject(it) },
+                onOpenAddProject = { controller.openAddProjectSheet() },
+                onCheckProjectStatus = {
+                    controller.refreshProjects()
+                    controller.refreshNodeTargets()
+                },
+                onOpenRewind = { controller.openRewindSheet() },
+                onOpenLiveAgents = { controller.openLiveAgents(returnTo = AppRoute.CHAT) },
+                onOpenRunDetail = { run, tab -> controller.openRunDetail(run, tab) },
+                onRetryFailedRun = { run, higherBudget -> controller.retryFailedRun(run, higherBudget) },
+                onOpenSkillPicker = onOpenSkillSheet,
+                onClearSkill = { controller.selectSkill(null) },
+                onLoadOlderEvents = { controller.loadOlderEvents() },
+                onReviewAndConfirmCommand = { entry ->
+                    controller.openOperationConfirmFromCommand(entry)
+                },
+            ),
+        )
     }
 }
 

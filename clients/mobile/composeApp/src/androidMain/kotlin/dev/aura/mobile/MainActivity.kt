@@ -37,6 +37,7 @@ import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.TalkPreferences
 import dev.aura.mobile.protocol.TalkSessionState
 import dev.aura.mobile.ui.screens.AuraAppRoot
+import dev.aura.mobile.ui.screens.AuraAppRootCallbacks
 import dev.aura.mobile.ui.state.AppRoute
 import dev.aura.mobile.ui.state.SharedFileInput
 import kotlinx.coroutines.CompletableDeferred
@@ -200,87 +201,89 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
             AuraAppRoot(
                 controller = container.controller,
                 appVersion = appVersion,
-                qrScannerSlot = { onScanned, onClose ->
-                    AndroidQrScannerView(
-                        onScanned = onScanned,
-                        onNonAuraQr = {
-                            container.controller.showToast("Not an Aura pairing QR code", isError = true)
-                        },
-                        onClose = onClose,
-                    )
-                },
-                onTakePhoto = { requestCameraAndCapture() },
-                onPickPhoto = {
-                    pickPhotoLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                    )
-                },
-                onPickFile = { openDocumentLauncher.launch(arrayOf("*/*")) },
-                onCopyText = { text -> copyToClipboard(text) },
-                onShareText = { text -> sharePlainText(text) },
-                onSaveAttachment = { file ->
-                    container.controller.downloadAttachmentForAction(file) { ref, bytes ->
-                        saveAttachmentToDownloads(ref, bytes)
-                    }
-                },
-                onOpenAttachment = { file ->
-                    container.controller.downloadAttachmentForAction(file) { ref, bytes ->
-                        openOrShareAttachment(ref, bytes, shareOnly = false)
-                    }
-                },
-                onShareAttachment = { file ->
-                    container.controller.downloadAttachmentForAction(file) { ref, bytes ->
-                        openOrShareAttachment(ref, bytes, shareOnly = true)
-                    }
-                },
-                onRequestPushPermission = { requestNotificationsPermissionIfNeeded() },
-                onUnlockAppBiometric = {
-                    AndroidAppLock.authenticate(
-                        activity = this,
-                        onUnlocked = { container.controller.unlockAppLock() },
-                        onError = { msg -> container.controller.showToast(msg) },
-                    )
-                },
-                onStopVoicePlayback = { container.talkAudioCoordinator?.stopPlaybackImmediately() },
-                onTalkStateChanged = { route, talk, prefs ->
-                    updateKeepScreenOn(route == AppRoute.VOICE)
-                    syncTalkAudio(route, talk, prefs)
-                },
-                onRequestMicPermission = {
-                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                },
-                onRequestNodePermission = { capabilityId ->
-                    requestNodeCapabilityPermission(capabilityId)
-                },
-                onRequestTalkCameraPermission = {
-                    val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                    container.controller.onCameraPermissionChanged(granted)
-                    if (granted) {
-                        container.controller.toggleTalkCamera()
-                    } else {
-                        talkCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                    }
-                },
-                onRequestTalkScreenShare = {
-                    val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
-                    if (mgr != null) {
-                        screenShareLauncher.launch(mgr.createScreenCaptureIntent())
-                    }
-                },
-                onStopTalkScreenShare = {
-                    stopService(Intent(this, AuraScreenShareService::class.java))
-                    AuraScreenShareService.onFrameCallback = null
-                    AuraScreenShareService.onStoppedCallback = null
-                },
-                talkCameraPreviewSlot = { useFront, onFrame ->
-                    AndroidTalkCameraPreview(
-                        useFrontCamera = useFront,
-                        onFrameEncoded = onFrame,
-                    )
-                },
-                onOpenAppSettings = { openAppSettings() },
                 initialCrashReport = previousCrash,
-                onDismissCrashReport = { AndroidCrashReporter.clearLastCrash(applicationContext) },
+                callbacks = AuraAppRootCallbacks(
+                    qrScannerSlot = { onScanned, onClose ->
+                        AndroidQrScannerView(
+                            onScanned = onScanned,
+                            onNonAuraQr = {
+                                container.controller.showToast("Not an Aura pairing QR code", isError = true)
+                            },
+                            onClose = onClose,
+                        )
+                    },
+                    onTakePhoto = { requestCameraAndCapture() },
+                    onPickPhoto = {
+                        pickPhotoLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    onPickFile = { openDocumentLauncher.launch(arrayOf("*/*")) },
+                    onCopyText = { text -> copyToClipboard(text) },
+                    onShareText = { text -> sharePlainText(text) },
+                    onSaveAttachment = { file ->
+                        container.controller.downloadAttachmentForAction(file) { ref, bytes ->
+                            saveAttachmentToDownloads(ref, bytes)
+                        }
+                    },
+                    onOpenAttachment = { file ->
+                        container.controller.downloadAttachmentForAction(file) { ref, bytes ->
+                            openOrShareAttachment(ref, bytes, shareOnly = false)
+                        }
+                    },
+                    onShareAttachment = { file ->
+                        container.controller.downloadAttachmentForAction(file) { ref, bytes ->
+                            openOrShareAttachment(ref, bytes, shareOnly = true)
+                        }
+                    },
+                    onRequestPushPermission = { requestNotificationsPermissionIfNeeded() },
+                    onUnlockAppBiometric = {
+                        AndroidAppLock.authenticate(
+                            activity = this,
+                            onUnlocked = { container.controller.unlockAppLock() },
+                            onError = { msg -> container.controller.showToast(msg) },
+                        )
+                    },
+                    onStopVoicePlayback = { container.talkAudioCoordinator?.stopPlaybackImmediately() },
+                    onTalkStateChanged = { route, talk, prefs ->
+                        updateKeepScreenOn(route == AppRoute.VOICE)
+                        syncTalkAudio(route, talk, prefs)
+                    },
+                    onRequestMicPermission = {
+                        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    onRequestNodePermission = { capabilityId ->
+                        requestNodeCapabilityPermission(capabilityId)
+                    },
+                    onRequestTalkCameraPermission = {
+                        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                        container.controller.onCameraPermissionChanged(granted)
+                        if (granted) {
+                            container.controller.toggleTalkCamera()
+                        } else {
+                            talkCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    },
+                    onRequestTalkScreenShare = {
+                        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                        if (mgr != null) {
+                            screenShareLauncher.launch(mgr.createScreenCaptureIntent())
+                        }
+                    },
+                    onStopTalkScreenShare = {
+                        stopService(Intent(this, AuraScreenShareService::class.java))
+                        AuraScreenShareService.onFrameCallback = null
+                        AuraScreenShareService.onStoppedCallback = null
+                    },
+                    talkCameraPreviewSlot = { useFront, onFrame ->
+                        AndroidTalkCameraPreview(
+                            useFrontCamera = useFront,
+                            onFrameEncoded = onFrame,
+                        )
+                    },
+                    onOpenAppSettings = { openAppSettings() },
+                    onDismissCrashReport = { AndroidCrashReporter.clearLastCrash(applicationContext) },
+                ),
             )
         }
     }

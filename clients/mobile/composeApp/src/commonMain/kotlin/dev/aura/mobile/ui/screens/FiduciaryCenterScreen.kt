@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,24 +59,29 @@ import dev.aura.mobile.ui.theme.AuraSpacing
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
+@Immutable
+data class FiduciaryCenterCallbacks(
+    val onBack: () -> Unit,
+    val onRefresh: () -> Unit,
+    val onSelectTab: (FiduciaryTab) -> Unit,
+    val onEmergencyHalt: (reason: String) -> Unit,
+    val onBiometricResume: () -> Unit,
+    val onSaveConstitution: (maxTxUsd: Double, maxDailyUsd: Double, forbiddenDomains: List<String>) -> Unit,
+    val onPromoteTrustClass: (operationClass: String, targetLevel: String) -> Unit,
+    val onConfirmEstateCheckin: (challengeNonce: String) -> Unit,
+    val onDismissEstateCheckinSheet: () -> Unit,
+    val onConfigureEstate: (thresholdK: Int, totalN: Int, deadManDays: Int, preserve: List<String>, shred: List<String>, postMortem: String) -> Unit,
+    val onCascadeRevokeGrant: (grantId: String) -> Unit,
+    val onIssueGrant: (actorId: String, audience: String, scopes: List<String>, taskId: String) -> Unit,
+    val onInspectReceipt: (ActionReceiptPayload) -> Unit,
+    val onDismissReceiptSheet: () -> Unit,
+    val onShareReceiptJson: (ActionReceiptPayload) -> Unit,
+)
+
 @Composable
 fun FiduciaryCenterScreen(
     state: FiduciaryCenterState,
-    onBack: () -> Unit,
-    onRefresh: () -> Unit,
-    onSelectTab: (FiduciaryTab) -> Unit,
-    onEmergencyHalt: (reason: String) -> Unit,
-    onBiometricResume: () -> Unit,
-    onSaveConstitution: (maxTxUsd: Double, maxDailyUsd: Double, forbiddenDomains: List<String>) -> Unit,
-    onPromoteTrustClass: (operationClass: String, targetLevel: String) -> Unit,
-    onConfirmEstateCheckin: (challengeNonce: String) -> Unit,
-    onDismissEstateCheckinSheet: () -> Unit,
-    onConfigureEstate: (thresholdK: Int, totalN: Int, deadManDays: Int, preserve: List<String>, shred: List<String>, postMortem: String) -> Unit,
-    onCascadeRevokeGrant: (grantId: String) -> Unit,
-    onIssueGrant: (actorId: String, audience: String, scopes: List<String>, taskId: String) -> Unit,
-    onInspectReceipt: (ActionReceiptPayload) -> Unit,
-    onDismissReceiptSheet: () -> Unit,
-    onShareReceiptJson: (ActionReceiptPayload) -> Unit,
+    callbacks: FiduciaryCenterCallbacks,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalAuraColors.current
@@ -95,12 +101,12 @@ fun FiduciaryCenterScreen(
         AuraTopBar(
             title = "Fiduciary & Delegation",
             subtitle = if (state.constitution.halted) "SYSTEM HALTED" else "v${state.constitution.version} signed",
-            onNavigateBack = onBack,
+            onNavigateBack = callbacks.onBack,
             actions = {
                 AuraIconAction(
                     icon = AuraIcons.Retry,
                     contentDescription = "Refresh",
-                    onClick = onRefresh,
+                    onClick = callbacks.onRefresh,
                 )
             },
         )
@@ -110,7 +116,7 @@ fun FiduciaryCenterScreen(
             haltEventId = state.constitution.haltEventId,
             busy = state.busyAction == "halt" || state.busyAction == "resume",
             onRequestHalt = { showHaltConfirm = true },
-            onRequestResume = onBiometricResume,
+            onRequestResume = callbacks.onBiometricResume,
             modifier = Modifier.padding(horizontal = AuraSpacing.Lg, vertical = AuraSpacing.Sm),
         )
 
@@ -125,7 +131,7 @@ fun FiduciaryCenterScreen(
                 AuraTabItem(id = tab, label = tab.label, badgeCount = badge)
             },
             selected = state.activeTab,
-            onSelect = onSelectTab,
+            onSelect = callbacks.onSelectTab,
         )
 
         if (!state.error.isNullOrBlank()) {
@@ -252,7 +258,7 @@ fun FiduciaryCenterScreen(
                         items(state.trustRows, key = { it.operationClass }) { row ->
                             TrustLadderRowCard(
                                 row = row,
-                                onPromote = { target -> onPromoteTrustClass(row.operationClass, target) },
+                                onPromote = { target -> callbacks.onPromoteTrustClass(row.operationClass, target) },
                             )
                         }
                     }
@@ -336,7 +342,7 @@ fun FiduciaryCenterScreen(
                                 if (estate.deadManState == "challenge_pending" || estate.deadManState == "idle") {
                                     AuraActionButton(
                                         label = "Confirm I'm Safe (Biometric Check-In)",
-                                        onClick = { onConfirmEstateCheckin(estate.challengeNonce) },
+                                        onClick = { callbacks.onConfirmEstateCheckin(estate.challengeNonce) },
                                         variant = if (estate.deadManState == "challenge_pending") {
                                             AuraButtonVariant.Primary
                                         } else {
@@ -390,7 +396,7 @@ fun FiduciaryCenterScreen(
                         items(activeGrants, key = { it.id }) { grant ->
                             DelegationGrantCard(
                                 grant = grant,
-                                onCascadeRevoke = { onCascadeRevokeGrant(grant.id) },
+                                onCascadeRevoke = { callbacks.onCascadeRevokeGrant(grant.id) },
                             )
                         }
                     }
@@ -410,7 +416,7 @@ fun FiduciaryCenterScreen(
                                     .clip(RoundedCornerShape(AuraRadius.Md))
                                     .background(c.surface)
                                     .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
-                                    .clickable(role = Role.Button) { onInspectReceipt(receipt) }
+                                    .clickable(role = Role.Button) { callbacks.onInspectReceipt(receipt) }
                                     .padding(AuraSpacing.Md),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
@@ -454,7 +460,7 @@ fun FiduciaryCenterScreen(
         onDismiss = { showHaltConfirm = false },
         onConfirm = {
             showHaltConfirm = false
-            onEmergencyHalt(haltReason)
+            callbacks.onEmergencyHalt(haltReason)
         },
     ) {
         AuraTextField(
@@ -471,9 +477,9 @@ fun FiduciaryCenterScreen(
         message = "Confirm you are safe with biometric verification to reset the estate dead-man grace window back to idle.",
         confirmLabel = "Confirm I'm Safe",
         confirmVariant = AuraButtonVariant.Primary,
-        onDismiss = onDismissEstateCheckinSheet,
+        onDismiss = callbacks.onDismissEstateCheckinSheet,
         onConfirm = {
-            onConfirmEstateCheckin(state.constitution.estate?.challengeNonce.orEmpty())
+            callbacks.onConfirmEstateCheckin(state.constitution.estate?.challengeNonce.orEmpty())
         },
     )
 
@@ -492,7 +498,7 @@ fun FiduciaryCenterScreen(
                 val daily = maxDailyText.toDoubleOrNull() ?: 0.0
                 val domains = forbiddenText.split(",").map { it.trim() }.filter { it.isNotEmpty() }
                 showEditConstitutionSheet = false
-                onSaveConstitution(tx, daily, domains)
+                callbacks.onSaveConstitution(tx, daily, domains)
             },
         ) {
             AuraTextField(value = maxTxText, onValueChange = { maxTxText = it }, label = "Max per-transaction USD", monospace = true)
@@ -517,7 +523,7 @@ fun FiduciaryCenterScreen(
                 val n = (nText.toIntOrNull() ?: 3).coerceIn(k, 10)
                 val days = (daysText.toIntOrNull() ?: 0).let { if (it in 1..13) 14 else it.coerceAtLeast(0) }
                 showConfigureEstateSheet = false
-                onConfigureEstate(k, n, days, listOf("spouse_family"), listOf("private_self"), postMortem)
+                callbacks.onConfigureEstate(k, n, days, listOf("spouse_family"), listOf("private_self"), postMortem)
             },
         ) {
             AuraTextField(value = kText, onValueChange = { kText = it }, label = "Quorum threshold k (2..10)", monospace = true)
@@ -550,7 +556,7 @@ fun FiduciaryCenterScreen(
             onDismiss = { showIssueGrantSheet = false },
             onConfirm = {
                 showIssueGrantSheet = false
-                onIssueGrant(actorId.trim(), audience.trim(), parsedScopes, taskId.trim())
+                callbacks.onIssueGrant(actorId.trim(), audience.trim(), parsedScopes, taskId.trim())
             },
         ) {
             AuraTextField(value = actorId, onValueChange = { actorId = it }, label = "Grantee actor ID", placeholder = "agent:researcher")
@@ -563,7 +569,7 @@ fun FiduciaryCenterScreen(
     val inspectingReceipt = state.inspectingReceipt
     AuraModalBottomSheet(
         visible = inspectingReceipt != null,
-        onDismiss = onDismissReceiptSheet,
+        onDismiss = callbacks.onDismissReceiptSheet,
     ) {
         if (inspectingReceipt != null) {
             val localOk = state.localReceiptVerification?.verified == true
@@ -612,7 +618,7 @@ fun FiduciaryCenterScreen(
                 ) {
                     AuraActionButton(
                         label = "Share JSON",
-                        onClick = { onShareReceiptJson(inspectingReceipt) },
+                        onClick = { callbacks.onShareReceiptJson(inspectingReceipt) },
                         variant = AuraButtonVariant.Secondary,
                         fullWidth = true,
                         leadingIcon = AuraIcons.Share,
@@ -620,7 +626,7 @@ fun FiduciaryCenterScreen(
                     )
                     AuraActionButton(
                         label = "Close",
-                        onClick = onDismissReceiptSheet,
+                        onClick = callbacks.onDismissReceiptSheet,
                         variant = AuraButtonVariant.Primary,
                         fullWidth = true,
                         modifier = Modifier.weight(1f),

@@ -45,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -80,6 +81,7 @@ import dev.aura.mobile.protocol.TalkCaptionEntry
 import dev.aura.mobile.protocol.TalkMode
 import dev.aura.mobile.protocol.TalkPhase
 import dev.aura.mobile.protocol.TalkPreferences
+import dev.aura.mobile.protocol.TalkSessionState
 import dev.aura.mobile.protocol.TalkTtsMode
 import dev.aura.mobile.protocol.TalkVisionSource
 import dev.aura.mobile.ui.components.AuraActionButton
@@ -107,33 +109,37 @@ private val WaveformEnvelope: FloatArray = floatArrayOf(
     1.0f, 0.98f, 0.94f, 0.88f, 0.80f, 0.70f, 0.58f, 0.46f, 0.34f, 0.22f,
 )
 
+@Immutable
+data class VoiceOverlayCallbacks(
+    val onToggleMute: () -> Unit,
+    val onToggleStandby: () -> Unit,
+    val onPrimaryTalkAction: () -> Unit,
+    val onCancelTurn: () -> Unit,
+    val onEndTalk: () -> Unit,
+    val onInspectApproval: () -> Unit,
+    val onInspectCanvas: () -> Unit,
+    val onSelectTalkMode: (TalkMode) -> Unit,
+    val onUpdateTalkPreferences: ((TalkPreferences) -> TalkPreferences) -> Unit,
+    val onRequestMicPermission: () -> Unit = {},
+    val onOpenAppSettings: () -> Unit = {},
+    val onToggleCamera: () -> Unit = {},
+    val onFlipCamera: () -> Unit = {},
+    val onToggleScreenShare: () -> Unit = {},
+    val onStopVision: () -> Unit = {},
+    val onCancelTalkWorker: (String) -> Unit = {},
+    val cameraPreviewSlot: @Composable (useFrontCamera: Boolean, onFrame: (ByteArray, Int, Int, Byte) -> Unit) -> Unit = { _, _ -> },
+    val onVideoFrameCaptured: (ByteArray, Int, Int, Byte) -> Unit = { _, _, _, _ -> },
+)
+
 @Composable
 fun VoiceOverlayScreen(
     state: AuraUiState,
+    callbacks: VoiceOverlayCallbacks,
     micRmsFlow: StateFlow<Float> = ZeroRmsFlow,
     playbackRmsFlow: StateFlow<Float> = ZeroRmsFlow,
-    onToggleMute: () -> Unit,
-    onToggleStandby: () -> Unit,
-    onPrimaryTalkAction: () -> Unit,
-    onCancelTurn: () -> Unit,
-    onEndTalk: () -> Unit,
-    onInspectApproval: () -> Unit,
-    onInspectCanvas: () -> Unit,
-    onSelectTalkMode: (TalkMode) -> Unit,
-    onUpdateTalkPreferences: ((TalkPreferences) -> TalkPreferences) -> Unit,
-    onRequestMicPermission: () -> Unit = {},
-    onOpenAppSettings: () -> Unit = {},
-    onToggleCamera: () -> Unit = {},
-    onFlipCamera: () -> Unit = {},
-    onToggleScreenShare: () -> Unit = {},
-    onStopVision: () -> Unit = {},
-    onCancelTalkWorker: (String) -> Unit = {},
     avatarProfile: AvatarProfile = AvatarProfile(),
-    cameraPreviewSlot: @Composable (useFrontCamera: Boolean, onFrame: (ByteArray, Int, Int, Byte) -> Unit) -> Unit = { _, _ -> },
-    onVideoFrameCaptured: (ByteArray, Int, Int, Byte) -> Unit = { _, _, _, _ -> },
 ) {
     val c = LocalAuraColors.current
-    val haptics = LocalHapticFeedback.current
     val talk = state.talk
     val prefs = state.talkPreferences
     var showTalkSettings by remember { mutableStateOf(false) }
@@ -172,591 +178,31 @@ fun VoiceOverlayScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = personaLabel,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = c.ink2,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
+            VoiceOverlayTopSection(
+                state = state,
+                personaLabel = personaLabel,
+                phaseDotColor = phaseDotColor,
+                onOpenSettings = { showTalkSettings = true },
+                callbacks = callbacks,
+            )
 
-                    Row(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button) { showTalkSettings = true }
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(c.surface)
-                                .border(1.dp, c.hairline, CircleShape)
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(phaseDotColor),
-                            )
-                            Text(
-                                text = talk.modePillLabel,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                color = c.ink,
-                                maxLines = 1,
-                            )
-                            Icon(
-                                imageVector = AuraIcons.Sliders,
-                                contentDescription = "Talk settings",
-                                tint = c.ink3,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        }
-                    }
-
-                    IconButton(onClick = onEndTalk, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            imageVector = AuraIcons.ChevronDown,
-                            contentDescription = "Close Talk Mode",
-                            tint = c.ink2,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val isCameraLive = talk.visionSource == TalkVisionSource.CAMERA_BACK || talk.visionSource == TalkVisionSource.CAMERA_FRONT
-                    val isScreenLive = talk.visionSource == TalkVisionSource.SCREEN
-                    if (isCameraLive || isScreenLive || talk.visionTainted) {
-                        val visionLabel = when {
-                            isCameraLive -> "Camera live · External visual input"
-                            isScreenLive -> "Screen live · External visual input"
-                            else -> "Session tainted by live vision"
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(AuraRadius.Md))
-                                .background(if (isCameraLive || isScreenLive) c.warnBg else c.surface)
-                                .border(
-                                    1.dp,
-                                    if (isCameraLive || isScreenLive) c.warn else c.hairlineStrong,
-                                    RoundedCornerShape(AuraRadius.Md),
-                                )
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isCameraLive || isScreenLive) c.danger else c.warn),
-                            )
-                            Text(
-                                text = visionLabel,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                color = if (isCameraLive || isScreenLive) c.warn else c.ink2,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (isCameraLive) {
-                                Box(
-                                    modifier = Modifier
-                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                                        .clickable(role = Role.Button, onClick = onFlipCamera)
-                                        .padding(horizontal = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(AuraIcons.CameraFlip, contentDescription = "Flip camera", tint = c.ink, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                            if (isCameraLive || isScreenLive) {
-                                AuraActionButton(
-                                    label = "Stop",
-                                    variant = AuraButtonVariant.Destructive,
-                                    dense = true,
-                                    onClick = onStopVision,
-                                )
-                            }
-                        }
-                    }
-
-                    if (talk.activeWorkers.isNotEmpty()) {
-                        talk.activeWorkers.forEach { worker ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(AuraRadius.Md))
-                                    .background(c.surface)
-                                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
-                                    .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(c.warn),
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = formatToolDisplayName(worker.toolName),
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = c.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (worker.summary.isNotBlank()) {
-                                        Text(
-                                            text = worker.summary,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = c.ink3,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                                        .clickable(role = Role.Button) { onCancelTalkWorker(worker.callId) }
-                                        .padding(horizontal = 10.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text("Cancel", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = c.danger)
-                                }
-                            }
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = talk.workRunning && talk.activeWorkers.isEmpty(),
-                        enter = fadeIn(tween(180)),
-                        exit = fadeOut(tween(160)),
-                    ) {
-                        val toolText = if (talk.activeTool.isBlank()) {
-                            "Working on task"
-                        } else {
-                            formatToolDisplayName(talk.activeTool)
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(AuraRadius.Md))
-                                .background(c.surface)
-                                .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(c.warn),
-                            )
-                            Text(
-                                text = "$toolText · work continues",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = c.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-
-                    if (state.openApprovalsCount > 0 || state.activeCanvasCount > 0) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (state.openApprovalsCount > 0) {
-                                ContinuityBadge(
-                                    icon = AuraIcons.Shield,
-                                    label = formatApprovalCountLabel(state.openApprovalsCount),
-                                    accent = c.warn,
-                                    bg = c.warnBg,
-                                    onClick = onInspectApproval,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            if (state.activeCanvasCount > 0) {
-                                val canvasLabel = if (state.activeCanvasCount == 1) {
-                                    "1 canvas"
-                                } else {
-                                    "${state.activeCanvasCount} canvases"
-                                }
-                                ContinuityBadge(
-                                    icon = AuraIcons.Layers,
-                                    label = canvasLabel,
-                                    accent = c.ink,
-                                    bg = c.surface,
-                                    onClick = onInspectCanvas,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-
-                    val noticeText = when {
-                        !talk.micPermissionGranted -> "Microphone permission is required for Talk Mode."
-                        !talk.lastError.isNullOrBlank() -> talk.lastError
-                        !talk.fallbackNotice.isNullOrBlank() -> talk.fallbackNotice
-                        !talk.deviceSpeechAvailable -> "On-device speech recognition is unavailable on this device."
-                        else -> null
-                    }
-                    if (!noticeText.isNullOrBlank()) {
-                        val isWarning = !talk.micPermissionGranted || !talk.lastError.isNullOrBlank() || !talk.deviceSpeechAvailable
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(AuraRadius.Md))
-                                .background(if (isWarning) c.warnBg else c.surface)
-                                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = noticeText,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (isWarning) c.warn else c.ink2,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (!talk.micPermissionGranted) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(start = 6.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                            .clip(RoundedCornerShape(AuraRadius.Sm))
-                                            .clickable(role = Role.Button, onClick = onRequestMicPermission)
-                                            .padding(horizontal = 8.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = "Grant",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = c.ink,
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                            .clip(RoundedCornerShape(AuraRadius.Sm))
-                                            .clickable(role = Role.Button, onClick = onOpenAppSettings)
-                                            .padding(horizontal = 8.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = "Settings",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = c.ink2,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Column(
+            VoiceOverlayCenterStage(
+                state = state,
+                phaseLabel = phaseLabel,
+                avatarProfile = avatarProfile,
+                micRmsFlow = micRmsFlow,
+                playbackRmsFlow = playbackRmsFlow,
+                callbacks = callbacks,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .padding(vertical = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    val avatarStateMachine = remember { AvatarStateMachine() }
-                    val avatarPresence = avatarStateMachine.reduce(
-                        AvatarRuntimeSignals(
-                            talkPhase = talk.phase,
-                            isPlaybackActive = talk.isSpeaking || talk.deviceTtsSpeaking,
-                            activeWorkerCount = talk.activeWorkers.size + if (talk.workRunning && talk.activeWorkers.isEmpty()) 1 else 0,
-                            pendingApprovalCount = state.openApprovalsCount,
-                            hasActiveError = !talk.lastError.isNullOrBlank(),
-                        ),
-                    )
-                    if (avatarProfile.presetId != AvatarPresetId.NONE && avatarProfile.displayScope != AvatarDisplayScope.OFF) {
-                        val activeRms by (if (talk.isSpeaking) playbackRmsFlow else micRmsFlow).collectAsState()
-                        AvatarCanvasView(
-                            profile = avatarProfile,
-                            presenceState = avatarPresence.state,
-                            visemeWeights = AvatarVisemeWeights(
-                                rms = activeRms,
-                                openJaw = (activeRms * 0.85f).coerceIn(0f, 1f),
-                            ),
-                            surface = AvatarSurface.TALK,
-                            size = 160.dp,
-                        )
-                    } else {
-                        IsolatedReactiveTalkWaveform(
-                            phase = talk.phase,
-                            isSpeaking = talk.isSpeaking,
-                            isMuted = talk.muted,
-                            isStandby = talk.standby,
-                            isDeviceTtsSpeaking = talk.deviceTtsSpeaking,
-                            micRmsFlow = micRmsFlow,
-                            playbackRmsFlow = playbackRmsFlow,
-                        )
-                    }
-                    Text(
-                        text = phaseLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = c.ink3,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+            )
 
-                val cameraLive = talk.visionSource == TalkVisionSource.CAMERA_BACK || talk.visionSource == TalkVisionSource.CAMERA_FRONT
-                if (cameraLive && talk.cameraPermissionGranted) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(176.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Lg))
-                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Lg)),
-                    ) {
-                        cameraPreviewSlot(
-                            talk.visionSource == TalkVisionSource.CAMERA_FRONT,
-                            onVideoFrameCaptured,
-                        )
-                    }
-                }
-
-                TalkCaptionStream(
-                    captions = talk.captions,
-                    partialUserText = talk.partialUserText,
-                    partialAssistantText = talk.partialAssistantText.ifBlank { state.streamingBuffer },
-                    personaName = state.activePersonaDisplayName,
-                    phase = talk.phase,
-                    isMuted = talk.muted,
-                    isStandby = talk.standby,
-                    wakePhrase = prefs.normalizedWakePhrase(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (talk.isSpeaking && talk.workRunning) {
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onCancelTurn()
-                            }
-                            .padding(vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(c.surface)
-                                .border(1.dp, c.hairlineStrong, CircleShape)
-                                .padding(horizontal = 14.dp, vertical = 7.dp),
-                        ) {
-                            Text(
-                                text = "Cancel background work",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = c.danger,
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DockIconButton(
-                        icon = if (talk.muted) AuraIcons.MicOff else AuraIcons.Mic,
-                        label = if (talk.muted) "Muted" else "Mute",
-                        highlighted = talk.muted,
-                        onClick = onToggleMute,
-                    )
-
-                    val cameraActive = talk.visionSource == TalkVisionSource.CAMERA_BACK || talk.visionSource == TalkVisionSource.CAMERA_FRONT
-                    DockIconButton(
-                        icon = AuraIcons.Camera,
-                        label = if (cameraActive) "Cam On" else "Camera",
-                        highlighted = cameraActive,
-                        enabled = talk.visionCapabilityGranted,
-                        onClick = onToggleCamera,
-                    )
-
-                    val screenActive = talk.visionSource == TalkVisionSource.SCREEN
-                    DockIconButton(
-                        icon = AuraIcons.ScreenShare,
-                        label = if (screenActive) "Sharing" else "Screen",
-                        highlighted = screenActive,
-                        enabled = talk.visionCapabilityGranted,
-                        onClick = onToggleScreenShare,
-                    )
-
-                    DockIconButton(
-                        icon = AuraIcons.Moon,
-                        label = "Standby",
-                        highlighted = talk.standby,
-                        onClick = onToggleStandby,
-                    )
-
-                    val isThinkingOrWorking =
-                        talk.phase == TalkPhase.THINKING || talk.phase == TalkPhase.WORKING || talk.workRunning
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        when {
-                            talk.isSpeaking -> {
-                                Box(
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(CircleShape)
-                                        .background(c.primaryBg)
-                                        .clickable(role = Role.Button) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onPrimaryTalkAction()
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = AuraIcons.Pause,
-                                        contentDescription = "Interrupt speech",
-                                        tint = c.primaryFg,
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                }
-                                Text(
-                                    text = "Interrupt",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = c.ink2,
-                                )
-                            }
-
-                            isThinkingOrWorking -> {
-                                Box(
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(CircleShape)
-                                        .background(c.surface2)
-                                        .border(1.dp, c.hairlineStrong, CircleShape)
-                                        .clickable(role = Role.Button) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onPrimaryTalkAction()
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(c.danger),
-                                    )
-                                }
-                                Text(
-                                    text = "Cancel",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = c.ink2,
-                                )
-                            }
-
-                            else -> {
-                                val pausedOrStandby = talk.muted || talk.standby
-                                val primaryLabel = when {
-                                    talk.standby -> "Wake"
-                                    talk.muted -> "Resume"
-                                    else -> "Pause"
-                                }
-                                val primaryDescription = when {
-                                    talk.standby -> "Wake now"
-                                    talk.muted -> "Resume microphone"
-                                    else -> "Pause microphone"
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(CircleShape)
-                                        .background(if (pausedOrStandby) c.surface else c.primaryBg)
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (pausedOrStandby) c.hairlineStrong else c.primaryBg,
-                                            shape = CircleShape,
-                                        )
-                                        .clickable(role = Role.Button) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onPrimaryTalkAction()
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = if (talk.muted) AuraIcons.Mic else AuraIcons.Waveform,
-                                        contentDescription = primaryDescription,
-                                        tint = if (pausedOrStandby) c.ink2 else c.primaryFg,
-                                        modifier = Modifier.size(24.dp),
-                                    )
-                                }
-                                Text(
-                                    text = primaryLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = c.ink2,
-                                )
-                            }
-                        }
-                    }
-
-                    DockIconButton(
-                        icon = AuraIcons.Close,
-                        label = "End",
-                        highlighted = false,
-                        dangerTint = true,
-                        onClick = onEndTalk,
-                    )
-                }
-            }
+            VoiceOverlayBottomDock(
+                talk = talk,
+                callbacks = callbacks,
+            )
         }
 
         AuraModalBottomSheet(
@@ -765,10 +211,640 @@ fun VoiceOverlayScreen(
         ) {
             TalkSettingsSheetContent(
                 state = state,
-                onSelectTalkMode = onSelectTalkMode,
-                onUpdateTalkPreferences = onUpdateTalkPreferences,
+                onSelectTalkMode = callbacks.onSelectTalkMode,
+                onUpdateTalkPreferences = callbacks.onUpdateTalkPreferences,
                 onClose = { showTalkSettings = false },
             )
+        }
+    }
+}
+
+@Composable
+private fun VoiceOverlayTopSection(
+    state: AuraUiState,
+    personaLabel: String,
+    phaseDotColor: androidx.compose.ui.graphics.Color,
+    onOpenSettings: () -> Unit,
+    callbacks: VoiceOverlayCallbacks,
+) {
+    val c = LocalAuraColors.current
+    val talk = state.talk
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = personaLabel,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = c.ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onOpenSettings)
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(c.surface)
+                        .border(1.dp, c.hairline, CircleShape)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(phaseDotColor),
+                    )
+                    Text(
+                        text = talk.modePillLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = c.ink,
+                        maxLines = 1,
+                    )
+                    Icon(
+                        imageVector = AuraIcons.Sliders,
+                        contentDescription = "Talk settings",
+                        tint = c.ink3,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+
+            IconButton(onClick = callbacks.onEndTalk, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    imageVector = AuraIcons.ChevronDown,
+                    contentDescription = "Close Talk Mode",
+                    tint = c.ink2,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val isCameraLive = talk.visionSource == TalkVisionSource.CAMERA_BACK || talk.visionSource == TalkVisionSource.CAMERA_FRONT
+            val isScreenLive = talk.visionSource == TalkVisionSource.SCREEN
+            if (isCameraLive || isScreenLive || talk.visionTainted) {
+                val visionLabel = when {
+                    isCameraLive -> "Camera live · External visual input"
+                    isScreenLive -> "Screen live · External visual input"
+                    else -> "Session tainted by live vision"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Md))
+                        .background(if (isCameraLive || isScreenLive) c.warnBg else c.surface)
+                        .border(
+                            1.dp,
+                            if (isCameraLive || isScreenLive) c.warn else c.hairlineStrong,
+                            RoundedCornerShape(AuraRadius.Md),
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (isCameraLive || isScreenLive) c.danger else c.warn),
+                    )
+                    Text(
+                        text = visionLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = if (isCameraLive || isScreenLive) c.warn else c.ink2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (isCameraLive) {
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(AuraRadius.Sm))
+                                .clickable(role = Role.Button, onClick = callbacks.onFlipCamera)
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(AuraIcons.CameraFlip, contentDescription = "Flip camera", tint = c.ink, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    if (isCameraLive || isScreenLive) {
+                        AuraActionButton(
+                            label = "Stop",
+                            variant = AuraButtonVariant.Destructive,
+                            dense = true,
+                            onClick = callbacks.onStopVision,
+                        )
+                    }
+                }
+            }
+
+            if (talk.activeWorkers.isNotEmpty()) {
+                talk.activeWorkers.forEach { worker ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(AuraRadius.Md))
+                            .background(c.surface)
+                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
+                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(c.warn),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = formatToolDisplayName(worker.toolName),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = c.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (worker.summary.isNotBlank()) {
+                                Text(
+                                    text = worker.summary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.ink3,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(AuraRadius.Sm))
+                                .clickable(role = Role.Button) { callbacks.onCancelTalkWorker(worker.callId) }
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("Cancel", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = c.danger)
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = talk.workRunning && talk.activeWorkers.isEmpty(),
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(160)),
+            ) {
+                val toolText = if (talk.activeTool.isBlank()) {
+                    "Working on task"
+                } else {
+                    formatToolDisplayName(talk.activeTool)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Md))
+                        .background(c.surface)
+                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(c.warn),
+                    )
+                    Text(
+                        text = "$toolText · work continues",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (state.openApprovalsCount > 0 || state.activeCanvasCount > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (state.openApprovalsCount > 0) {
+                        ContinuityBadge(
+                            icon = AuraIcons.Shield,
+                            label = formatApprovalCountLabel(state.openApprovalsCount),
+                            accent = c.warn,
+                            bg = c.warnBg,
+                            onClick = callbacks.onInspectApproval,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (state.activeCanvasCount > 0) {
+                        val canvasLabel = if (state.activeCanvasCount == 1) {
+                            "1 canvas"
+                        } else {
+                            "${state.activeCanvasCount} canvases"
+                        }
+                        ContinuityBadge(
+                            icon = AuraIcons.Layers,
+                            label = canvasLabel,
+                            accent = c.ink,
+                            bg = c.surface,
+                            onClick = callbacks.onInspectCanvas,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
+            val noticeText = when {
+                !talk.micPermissionGranted -> "Microphone permission is required for Talk Mode."
+                !talk.lastError.isNullOrBlank() -> talk.lastError
+                !talk.fallbackNotice.isNullOrBlank() -> talk.fallbackNotice
+                !talk.deviceSpeechAvailable -> "On-device speech recognition is unavailable on this device."
+                else -> null
+            }
+            if (!noticeText.isNullOrBlank()) {
+                val isWarning = !talk.micPermissionGranted || !talk.lastError.isNullOrBlank() || !talk.deviceSpeechAvailable
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Md))
+                        .background(if (isWarning) c.warnBg else c.surface)
+                        .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = noticeText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isWarning) c.warn else c.ink2,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!talk.micPermissionGranted) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(AuraRadius.Sm))
+                                    .clickable(role = Role.Button, onClick = callbacks.onRequestMicPermission)
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Grant",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = c.ink,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(AuraRadius.Sm))
+                                    .clickable(role = Role.Button, onClick = callbacks.onOpenAppSettings)
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Settings",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = c.ink2,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceOverlayCenterStage(
+    state: AuraUiState,
+    phaseLabel: String,
+    avatarProfile: AvatarProfile,
+    micRmsFlow: StateFlow<Float>,
+    playbackRmsFlow: StateFlow<Float>,
+    callbacks: VoiceOverlayCallbacks,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalAuraColors.current
+    val talk = state.talk
+    val prefs = state.talkPreferences
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val avatarStateMachine = remember { AvatarStateMachine() }
+            val avatarPresence = avatarStateMachine.reduce(
+                AvatarRuntimeSignals(
+                    talkPhase = talk.phase,
+                    isPlaybackActive = talk.isSpeaking || talk.deviceTtsSpeaking,
+                    activeWorkerCount = talk.activeWorkers.size + if (talk.workRunning && talk.activeWorkers.isEmpty()) 1 else 0,
+                    pendingApprovalCount = state.openApprovalsCount,
+                    hasActiveError = !talk.lastError.isNullOrBlank(),
+                ),
+            )
+            if (avatarProfile.presetId != AvatarPresetId.NONE && avatarProfile.displayScope != AvatarDisplayScope.OFF) {
+                val activeRms by (if (talk.isSpeaking) playbackRmsFlow else micRmsFlow).collectAsState()
+                AvatarCanvasView(
+                    profile = avatarProfile,
+                    presenceState = avatarPresence.state,
+                    visemeWeights = AvatarVisemeWeights(
+                        rms = activeRms,
+                        openJaw = (activeRms * 0.85f).coerceIn(0f, 1f),
+                    ),
+                    surface = AvatarSurface.TALK,
+                    size = 160.dp,
+                )
+            } else {
+                IsolatedReactiveTalkWaveform(
+                    phase = talk.phase,
+                    isSpeaking = talk.isSpeaking,
+                    isMuted = talk.muted,
+                    isStandby = talk.standby,
+                    isDeviceTtsSpeaking = talk.deviceTtsSpeaking,
+                    micRmsFlow = micRmsFlow,
+                    playbackRmsFlow = playbackRmsFlow,
+                )
+            }
+            Text(
+                text = phaseLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = c.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        val cameraLive = talk.visionSource == TalkVisionSource.CAMERA_BACK || talk.visionSource == TalkVisionSource.CAMERA_FRONT
+        if (cameraLive && talk.cameraPermissionGranted) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(176.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Lg))
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Lg)),
+            ) {
+                callbacks.cameraPreviewSlot(
+                    talk.visionSource == TalkVisionSource.CAMERA_FRONT,
+                    callbacks.onVideoFrameCaptured,
+                )
+            }
+        }
+
+        TalkCaptionStream(
+            captions = talk.captions,
+            partialUserText = talk.partialUserText,
+            partialAssistantText = talk.partialAssistantText.ifBlank { state.streamingBuffer },
+            personaName = state.activePersonaDisplayName,
+            phase = talk.phase,
+            isMuted = talk.muted,
+            isStandby = talk.standby,
+            wakePhrase = prefs.normalizedWakePhrase(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun VoiceOverlayBottomDock(
+    talk: TalkSessionState,
+    callbacks: VoiceOverlayCallbacks,
+) {
+    val c = LocalAuraColors.current
+    val haptics = LocalHapticFeedback.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (talk.isSpeaking && talk.workRunning) {
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        callbacks.onCancelTurn()
+                    }
+                    .padding(vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(c.surface)
+                        .border(1.dp, c.hairlineStrong, CircleShape)
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        text = "Cancel background work",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.danger,
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DockIconButton(
+                icon = if (talk.muted) AuraIcons.MicOff else AuraIcons.Mic,
+                label = if (talk.muted) "Muted" else "Mute",
+                highlighted = talk.muted,
+                onClick = callbacks.onToggleMute,
+            )
+
+            val cameraActive = talk.visionSource == TalkVisionSource.CAMERA_BACK || talk.visionSource == TalkVisionSource.CAMERA_FRONT
+            DockIconButton(
+                icon = AuraIcons.Camera,
+                label = if (cameraActive) "Cam On" else "Camera",
+                highlighted = cameraActive,
+                enabled = talk.visionCapabilityGranted,
+                onClick = callbacks.onToggleCamera,
+            )
+
+            val screenActive = talk.visionSource == TalkVisionSource.SCREEN
+            DockIconButton(
+                icon = AuraIcons.ScreenShare,
+                label = if (screenActive) "Sharing" else "Screen",
+                highlighted = screenActive,
+                enabled = talk.visionCapabilityGranted,
+                onClick = callbacks.onToggleScreenShare,
+            )
+
+            DockIconButton(
+                icon = AuraIcons.Moon,
+                label = "Standby",
+                highlighted = talk.standby,
+                onClick = callbacks.onToggleStandby,
+            )
+
+            VoiceOverlayPrimaryButton(
+                talk = talk,
+                onPrimaryTalkAction = callbacks.onPrimaryTalkAction,
+            )
+
+            DockIconButton(
+                icon = AuraIcons.Close,
+                label = "End",
+                highlighted = false,
+                dangerTint = true,
+                onClick = callbacks.onEndTalk,
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoiceOverlayPrimaryButton(
+    talk: TalkSessionState,
+    onPrimaryTalkAction: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val haptics = LocalHapticFeedback.current
+    val isThinkingOrWorking =
+        talk.phase == TalkPhase.THINKING || talk.phase == TalkPhase.WORKING || talk.workRunning
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        when {
+            talk.isSpeaking -> {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(c.primaryBg)
+                        .clickable(role = Role.Button) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPrimaryTalkAction()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = AuraIcons.Pause,
+                        contentDescription = "Interrupt speech",
+                        tint = c.primaryFg,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Text(
+                    text = "Interrupt",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.ink2,
+                )
+            }
+
+            isThinkingOrWorking -> {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(c.surface2)
+                        .border(1.dp, c.hairlineStrong, CircleShape)
+                        .clickable(role = Role.Button) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPrimaryTalkAction()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(c.danger),
+                    )
+                }
+                Text(
+                    text = "Cancel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.ink2,
+                )
+            }
+
+            else -> {
+                val pausedOrStandby = talk.muted || talk.standby
+                val primaryLabel = when {
+                    talk.standby -> "Wake"
+                    talk.muted -> "Resume"
+                    else -> "Pause"
+                }
+                val primaryDescription = when {
+                    talk.standby -> "Wake now"
+                    talk.muted -> "Resume microphone"
+                    else -> "Pause microphone"
+                }
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(if (pausedOrStandby) c.surface else c.primaryBg)
+                        .border(
+                            width = 1.dp,
+                            color = if (pausedOrStandby) c.hairlineStrong else c.primaryBg,
+                            shape = CircleShape,
+                        )
+                        .clickable(role = Role.Button) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPrimaryTalkAction()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (talk.muted) AuraIcons.Mic else AuraIcons.Waveform,
+                        contentDescription = primaryDescription,
+                        tint = if (pausedOrStandby) c.ink2 else c.primaryFg,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                Text(
+                    text = primaryLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.ink2,
+                )
+            }
         }
     }
 }

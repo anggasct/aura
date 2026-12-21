@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,30 +82,35 @@ import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 import kotlinx.serialization.json.JsonObject
 
+@Immutable
+data class ConfigControlCallbacks(
+    val onBack: () -> Unit,
+    val onSelectTab: (ConfigSectionTab) -> Unit,
+    val onRefresh: () -> Unit,
+    val onValidateAndPreview: (patch: JsonObject, reason: String) -> Unit,
+    val onConfirmPendingPatch: () -> Unit,
+    val onDismissPendingPlan: () -> Unit,
+    val onPutSecret: (name: String, value: String, meshScope: String) -> Unit,
+    val onDeleteSecret: (name: String, force: Boolean) -> Unit,
+    val onTestConnection: (TestConnectionRequest) -> Unit,
+    val onTestAndDiscoverProvider: (providerId: String, request: TestConnectionRequest) -> Unit = { _, req -> onTestConnection(req) },
+    val onDiscoverModels: (DiscoverModelsRequest) -> Unit = {},
+    val onClearDiscoveredModels: () -> Unit = {},
+    val onMigrateLegacySecrets: (items: List<SecretMigrateItemRequest>, verifyConnectivity: Boolean) -> Unit = { _, _ -> },
+    val onClearMigrationResult: () -> Unit = {},
+    val onRollbackToRevision: (targetRevision: Long, reason: String) -> Unit,
+    val onExportYaml: () -> Unit,
+    val onImportYaml: (yaml: String, reason: String) -> Unit,
+    val onRequestRestart: () -> Unit,
+    val onUpdateInspectorQuery: (String) -> Unit,
+    val onOpenPairedDevices: () -> Unit,
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConfigControlScreen(
     state: ConfigControlUiState,
-    onBack: () -> Unit,
-    onSelectTab: (ConfigSectionTab) -> Unit,
-    onRefresh: () -> Unit,
-    onValidateAndPreview: (patch: JsonObject, reason: String) -> Unit,
-    onConfirmPendingPatch: () -> Unit,
-    onDismissPendingPlan: () -> Unit,
-    onPutSecret: (name: String, value: String, meshScope: String) -> Unit,
-    onDeleteSecret: (name: String, force: Boolean) -> Unit,
-    onTestConnection: (TestConnectionRequest) -> Unit,
-    onTestAndDiscoverProvider: (providerId: String, request: TestConnectionRequest) -> Unit = { _, req -> onTestConnection(req) },
-    onDiscoverModels: (DiscoverModelsRequest) -> Unit = {},
-    onClearDiscoveredModels: () -> Unit = {},
-    onMigrateLegacySecrets: (items: List<SecretMigrateItemRequest>, verifyConnectivity: Boolean) -> Unit = { _, _ -> },
-    onClearMigrationResult: () -> Unit = {},
-    onRollbackToRevision: (targetRevision: Long, reason: String) -> Unit,
-    onExportYaml: () -> Unit,
-    onImportYaml: (yaml: String, reason: String) -> Unit,
-    onRequestRestart: () -> Unit,
-    onUpdateInspectorQuery: (String) -> Unit,
-    onOpenPairedDevices: () -> Unit,
+    callbacks: ConfigControlCallbacks,
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
@@ -121,12 +127,12 @@ fun ConfigControlScreen(
         AuraTopBar(
             title = "Control Plane",
             subtitle = "rev #${state.activeRevision} · ${state.configMode}",
-            onNavigateBack = onBack,
+            onNavigateBack = callbacks.onBack,
             actions = {
                 AuraIconAction(
                     icon = AuraIcons.Retry,
                     contentDescription = "Refresh",
-                    onClick = onRefresh,
+                    onClick = callbacks.onRefresh,
                     tint = c.ink2,
                 )
             },
@@ -158,7 +164,7 @@ fun ConfigControlScreen(
                     label = "Restart",
                     variant = AuraButtonVariant.Primary,
                     dense = true,
-                    onClick = onRequestRestart,
+                    onClick = callbacks.onRequestRestart,
                 )
             }
             HorizontalDivider(color = c.hairline)
@@ -182,7 +188,7 @@ fun ConfigControlScreen(
         AuraTabStrip(
             tabs = ConfigSectionTab.entries.map { AuraTabItem(id = it, label = it.label) },
             selected = state.activeTab,
-            onSelect = onSelectTab,
+            onSelect = callbacks.onSelectTab,
         )
         HorizontalDivider(color = c.hairline)
 
@@ -217,14 +223,14 @@ fun ConfigControlScreen(
                             leadingIcon = AuraIcons.Shield,
                             variant = AuraButtonVariant.Primary,
                             fullWidth = true,
-                            onClick = onOpenPairedDevices,
+                            onClick = callbacks.onOpenPairedDevices,
                             modifier = Modifier.weight(1.2f),
                         )
                         AuraActionButton(
                             label = "Retry",
                             leadingIcon = AuraIcons.Retry,
                             fullWidth = true,
-                            onClick = onRefresh,
+                            onClick = callbacks.onRefresh,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -239,25 +245,25 @@ fun ConfigControlScreen(
                         leadingIcon = AuraIcons.Retry,
                         variant = AuraButtonVariant.Primary,
                         fullWidth = true,
-                        onClick = onRefresh,
+                        onClick = callbacks.onRefresh,
                     )
                 }
             } else {
                 when (state.activeTab) {
                     ConfigSectionTab.MODELS_BUDGET -> ProviderFirstModelsBudgetSection(
                         state = state,
-                        onValidateAndPreview = onValidateAndPreview,
-                        onTestAndDiscoverProvider = onTestAndDiscoverProvider,
+                        onValidateAndPreview = callbacks.onValidateAndPreview,
+                        onTestAndDiscoverProvider = callbacks.onTestAndDiscoverProvider,
                         onOpenAddSecret = { showAddSecretSheet = true },
                         onOpenLegacyMigration = {
-                            onSelectTab(ConfigSectionTab.SECRETS_VAULT)
+                            callbacks.onSelectTab(ConfigSectionTab.SECRETS_VAULT)
                             showLegacyMigrationSheet = true
                         },
                     )
                     ConfigSectionTab.PERSONAS_STAFF -> {
                         PersonasStaffSection(
                             state = state,
-                            onValidateAndPreview = onValidateAndPreview,
+                            onValidateAndPreview = callbacks.onValidateAndPreview,
                         )
                         val personaDomainSections = state.sectionsForTab(ConfigSectionTab.PERSONAS_STAFF)
                             .filter { it.key != "agents" }
@@ -267,7 +273,7 @@ fun ConfigControlScreen(
                                 subtitle = "Configure channel persona bindings, specialist fan-out, and Command Center limits.",
                                 sections = personaDomainSections,
                                 state = state,
-                                onValidateAndPreview = onValidateAndPreview,
+                                onValidateAndPreview = callbacks.onValidateAndPreview,
                                 onOpenAddSecret = { showAddSecretSheet = true },
                                 onOpenLegacyMigration = { showLegacyMigrationSheet = true },
                             )
@@ -278,21 +284,21 @@ fun ConfigControlScreen(
                         legacySecrets = state.legacySecrets,
                         onOpenAddSecret = { showAddSecretSheet = true },
                         onOpenLegacyMigration = { showLegacyMigrationSheet = true },
-                        onDeleteSecret = onDeleteSecret,
+                        onDeleteSecret = callbacks.onDeleteSecret,
                     )
                     ConfigSectionTab.CHANNELS -> FullMultiChannelsSection(
                         state = state,
-                        onValidateAndPreview = onValidateAndPreview,
-                        onTestConnection = onTestConnection,
+                        onValidateAndPreview = callbacks.onValidateAndPreview,
+                        onTestConnection = callbacks.onTestConnection,
                         onOpenAddSecret = { showAddSecretSheet = true },
                         onOpenLegacyMigration = {
-                            onSelectTab(ConfigSectionTab.SECRETS_VAULT)
+                            callbacks.onSelectTab(ConfigSectionTab.SECRETS_VAULT)
                             showLegacyMigrationSheet = true
                         },
                     )
                     ConfigSectionTab.SELF_IMPROVEMENT -> SelfImprovementCuratedSection(
                         state = state,
-                        onValidateAndPreview = onValidateAndPreview,
+                        onValidateAndPreview = callbacks.onValidateAndPreview,
                         onOpenAddSecret = { showAddSecretSheet = true },
                         onOpenLegacyMigration = { showLegacyMigrationSheet = true },
                     )
@@ -304,15 +310,15 @@ fun ConfigControlScreen(
                     -> DomainSchemaSectionsTab(
                         tab = state.activeTab,
                         state = state,
-                        onValidateAndPreview = onValidateAndPreview,
+                        onValidateAndPreview = callbacks.onValidateAndPreview,
                         onOpenAddSecret = { showAddSecretSheet = true },
                         onOpenLegacyMigration = { showLegacyMigrationSheet = true },
                     )
                     ConfigSectionTab.SECURITY_APPROVALS -> {
                         SecurityApprovalsSection(
                             state = state,
-                            onValidateAndPreview = onValidateAndPreview,
-                            onOpenPairedDevices = onOpenPairedDevices,
+                            onValidateAndPreview = callbacks.onValidateAndPreview,
+                            onOpenPairedDevices = callbacks.onOpenPairedDevices,
                         )
                         val secDomainSections = state.sectionsForTab(ConfigSectionTab.SECURITY_APPROVALS)
                         if (secDomainSections.isNotEmpty()) {
@@ -321,7 +327,7 @@ fun ConfigControlScreen(
                                 subtitle = "Full typed schema controls for every governance and containment section.",
                                 sections = secDomainSections,
                                 state = state,
-                                onValidateAndPreview = onValidateAndPreview,
+                                onValidateAndPreview = callbacks.onValidateAndPreview,
                                 onOpenAddSecret = { showAddSecretSheet = true },
                                 onOpenLegacyMigration = { showLegacyMigrationSheet = true },
                             )
@@ -330,7 +336,7 @@ fun ConfigControlScreen(
                     ConfigSectionTab.BROADCAST_QUIET_HOURS -> {
                         BroadcastQuietHoursSection(
                             state = state,
-                            onValidateAndPreview = onValidateAndPreview,
+                            onValidateAndPreview = callbacks.onValidateAndPreview,
                         )
                         val proactiveDomainSections = state.sectionsForTab(ConfigSectionTab.BROADCAST_QUIET_HOURS)
                         if (proactiveDomainSections.isNotEmpty()) {
@@ -339,7 +345,7 @@ fun ConfigControlScreen(
                                 subtitle = "Configure morning/evening briefs, monitored sources, cron timezone, and goal budgets.",
                                 sections = proactiveDomainSections,
                                 state = state,
-                                onValidateAndPreview = onValidateAndPreview,
+                                onValidateAndPreview = callbacks.onValidateAndPreview,
                                 onOpenAddSecret = { showAddSecretSheet = true },
                                 onOpenLegacyMigration = { showLegacyMigrationSheet = true },
                             )
@@ -347,13 +353,13 @@ fun ConfigControlScreen(
                     }
                     ConfigSectionTab.ADVANCED_INSPECTOR -> AdvancedInspectorSection(
                         state = state,
-                        onUpdateQuery = onUpdateInspectorQuery,
-                        onOpenRevisions = { onSelectTab(ConfigSectionTab.REVISIONS) },
+                        onUpdateQuery = callbacks.onUpdateInspectorQuery,
+                        onOpenRevisions = { callbacks.onSelectTab(ConfigSectionTab.REVISIONS) },
                         onOpenYamlTools = {
-                            onExportYaml()
+                            callbacks.onExportYaml()
                             showYamlSheet = true
                         },
-                        onValidateAndPreview = onValidateAndPreview,
+                        onValidateAndPreview = callbacks.onValidateAndPreview,
                         onOpenAddSecret = { showAddSecretSheet = true },
                         onOpenLegacyMigration = { showLegacyMigrationSheet = true },
                     )
@@ -361,10 +367,10 @@ fun ConfigControlScreen(
                         revisions = state.revisions,
                         activeRevision = state.activeRevision,
                         onRollback = { target ->
-                            onRollbackToRevision(target, "rollback to revision #$target")
+                            callbacks.onRollbackToRevision(target, "rollback to revision #$target")
                         },
                         onOpenYamlTools = {
-                            onExportYaml()
+                            callbacks.onExportYaml()
                             showYamlSheet = true
                         },
                     )
@@ -375,13 +381,13 @@ fun ConfigControlScreen(
 
     AuraModalBottomSheet(
         visible = state.pendingPlan != null,
-        onDismiss = onDismissPendingPlan,
+        onDismiss = callbacks.onDismissPendingPlan,
     ) {
         state.pendingPlan?.let { plan ->
             DryRunDiffSheetContent(
                 plan = plan,
-                onCancel = onDismissPendingPlan,
-                onConfirm = onConfirmPendingPatch,
+                onCancel = callbacks.onDismissPendingPlan,
+                onConfirm = callbacks.onConfirmPendingPatch,
             )
         }
     }
@@ -395,7 +401,7 @@ fun ConfigControlScreen(
             exportedRevision = state.exportedYamlRevision,
             onImport = { yaml ->
                 showYamlSheet = false
-                onImportYaml(yaml, "mobile yaml import")
+                callbacks.onImportYaml(yaml, "mobile yaml import")
             },
         )
     }
@@ -407,7 +413,7 @@ fun ConfigControlScreen(
         AddSecretSheetContent(
             onSave = { name, value ->
                 showAddSecretSheet = false
-                onPutSecret(name, value, "global")
+                callbacks.onPutSecret(name, value, "global")
             },
         )
     }
@@ -416,7 +422,7 @@ fun ConfigControlScreen(
         visible = showLegacyMigrationSheet,
         onDismiss = {
             showLegacyMigrationSheet = false
-            onClearMigrationResult()
+            callbacks.onClearMigrationResult()
         },
     ) {
         GuidedLegacyMigrationSheetContent(
@@ -424,10 +430,10 @@ fun ConfigControlScreen(
             inProgress = state.migrationInProgress,
             result = state.migrationResult,
             error = state.migrationError,
-            onMigrate = onMigrateLegacySecrets,
+            onMigrate = callbacks.onMigrateLegacySecrets,
             onClose = {
                 showLegacyMigrationSheet = false
-                onClearMigrationResult()
+                callbacks.onClearMigrationResult()
             },
         )
     }

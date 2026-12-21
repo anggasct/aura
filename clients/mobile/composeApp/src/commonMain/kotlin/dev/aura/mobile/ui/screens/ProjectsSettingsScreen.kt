@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,31 +60,36 @@ import dev.aura.mobile.ui.theme.AuraSpacing
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
+@Immutable
+data class ProjectsSettingsCallbacks(
+    val onBack: () -> Unit,
+    val onRefresh: () -> Unit,
+    val onToggleShowArchived: (Boolean) -> Unit,
+    val onOpenNewProject: () -> Unit,
+    val onEditProject: (ProjectSummary) -> Unit,
+    val onTogglePin: (ProjectSummary) -> Unit,
+    val onSetArchived: (projectId: String, archived: Boolean) -> Unit,
+    val onDeleteProject: (projectId: String) -> Unit,
+    val onOpenAddFolder: (projectId: String?) -> Unit,
+    val onUpdateManagement: ((ProjectsManagementState) -> ProjectsManagementState) -> Unit,
+    val onValidateFolderPath: (projectId: String) -> Unit,
+    val onAddStationFolder: (projectId: String) -> Unit,
+    val onAddNodeFolder: (projectId: String, deviceId: String, workspaceAlias: String, readOnly: Boolean) -> Unit,
+    val onSetFolderPrimary: (projectId: String, folderId: String) -> Unit,
+    val onToggleFolderReadOnly: (projectId: String, folder: ProjectFolderSummary) -> Unit,
+    val onRenameFolder: (projectId: String, folderId: String, newAlias: String) -> Unit,
+    val onRemoveFolder: (projectId: String, folderId: String) -> Unit,
+    val onApproveNodeFolder: (deviceId: String, workspaceAlias: String) -> Unit,
+    val onOpenPairNode: () -> Unit,
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProjectsSettingsScreen(
     projects: List<ProjectSummary>,
     managementState: ProjectsManagementState,
     nodeTargets: List<NodeTargetItem>,
-    onBack: () -> Unit,
-    onRefresh: () -> Unit,
-    onToggleShowArchived: (Boolean) -> Unit,
-    onOpenNewProject: () -> Unit,
-    onEditProject: (ProjectSummary) -> Unit,
-    onTogglePin: (ProjectSummary) -> Unit,
-    onSetArchived: (projectId: String, archived: Boolean) -> Unit,
-    onDeleteProject: (projectId: String) -> Unit,
-    onOpenAddFolder: (projectId: String?) -> Unit,
-    onUpdateManagement: ((ProjectsManagementState) -> ProjectsManagementState) -> Unit,
-    onValidateFolderPath: (projectId: String) -> Unit,
-    onAddStationFolder: (projectId: String) -> Unit,
-    onAddNodeFolder: (projectId: String, deviceId: String, workspaceAlias: String, readOnly: Boolean) -> Unit,
-    onSetFolderPrimary: (projectId: String, folderId: String) -> Unit,
-    onToggleFolderReadOnly: (projectId: String, folder: ProjectFolderSummary) -> Unit,
-    onRenameFolder: (projectId: String, folderId: String, newAlias: String) -> Unit,
-    onRemoveFolder: (projectId: String, folderId: String) -> Unit,
-    onApproveNodeFolder: (deviceId: String, workspaceAlias: String) -> Unit,
-    onOpenPairNode: () -> Unit,
+    callbacks: ProjectsSettingsCallbacks,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalAuraColors.current
@@ -107,17 +113,17 @@ fun ProjectsSettingsScreen(
         AuraTopBar(
             title = "Projects",
             subtitle = "${projects.count { !it.archived }} active",
-            onNavigateBack = onBack,
+            onNavigateBack = callbacks.onBack,
             actions = {
                 AuraIconAction(
                     icon = AuraIcons.Plus,
                     contentDescription = "New Project",
-                    onClick = onOpenNewProject,
+                    onClick = callbacks.onOpenNewProject,
                 )
                 AuraIconAction(
                     icon = AuraIcons.Retry,
                     contentDescription = "Refresh Projects",
-                    onClick = onRefresh,
+                    onClick = callbacks.onRefresh,
                 )
             },
         )
@@ -138,14 +144,14 @@ fun ProjectsSettingsScreen(
                         selected = managementState.showArchived,
                         compact = true,
                         leadingIcon = AuraIcons.Archive,
-                        onClick = { onToggleShowArchived(!managementState.showArchived) },
+                        onClick = { callbacks.onToggleShowArchived(!managementState.showArchived) },
                     )
                     AuraPillChip(
                         label = "New Project",
                         selected = true,
                         compact = true,
                         leadingIcon = AuraIcons.Plus,
-                        onClick = onOpenNewProject,
+                        onClick = callbacks.onOpenNewProject,
                     )
                 }
             }
@@ -182,7 +188,7 @@ fun ProjectsSettingsScreen(
                             variant = AuraButtonVariant.Primary,
                             fullWidth = true,
                             leadingIcon = AuraIcons.Plus,
-                            onClick = onOpenNewProject,
+                            onClick = callbacks.onOpenNewProject,
                         )
                     }
                 }
@@ -193,18 +199,18 @@ fun ProjectsSettingsScreen(
                         project = project,
                         busy = busy,
                         busyFolderId = managementState.busyFolderId,
-                        onEdit = { onEditProject(project) },
-                        onTogglePin = { onTogglePin(project) },
-                        onToggleArchive = { onSetArchived(project.id, !project.archived) },
+                        onEdit = { callbacks.onEditProject(project) },
+                        onTogglePin = { callbacks.onTogglePin(project) },
+                        onToggleArchive = { callbacks.onSetArchived(project.id, !project.archived) },
                         onRequestDelete = { deletingProject = project },
-                        onAddFolder = { onOpenAddFolder(project.id) },
-                        onSetFolderPrimary = { fid -> onSetFolderPrimary(project.id, fid) },
-                        onToggleFolderReadOnly = { folder -> onToggleFolderReadOnly(project.id, folder) },
+                        onAddFolder = { callbacks.onOpenAddFolder(project.id) },
+                        onSetFolderPrimary = { fid -> callbacks.onSetFolderPrimary(project.id, fid) },
+                        onToggleFolderReadOnly = { folder -> callbacks.onToggleFolderReadOnly(project.id, folder) },
                         onRenameFolder = { folder ->
                             renamingFolder = project to folder
                             renameAliasDraft = folder.alias
                         },
-                        onRemoveFolder = { fid -> onRemoveFolder(project.id, fid) },
+                        onRemoveFolder = { fid -> callbacks.onRemoveFolder(project.id, fid) },
                     )
                 }
             }
@@ -225,7 +231,7 @@ fun ProjectsSettingsScreen(
             confirmLabel = "Delete Project",
             confirmVariant = AuraButtonVariant.Destructive,
             onConfirm = {
-                onDeleteProject(proj.id)
+                callbacks.onDeleteProject(proj.id)
                 deletingProject = null
             },
         )
@@ -241,7 +247,7 @@ fun ProjectsSettingsScreen(
             onConfirm = {
                 val trimmed = renameAliasDraft.trim()
                 if (trimmed.isNotEmpty()) {
-                    onRenameFolder(proj.id, folder.id, trimmed)
+                    callbacks.onRenameFolder(proj.id, folder.id, trimmed)
                 }
                 renamingFolder = null
             },
@@ -258,7 +264,7 @@ fun ProjectsSettingsScreen(
 
     AuraModalBottomSheet(
         visible = addingProject != null,
-        onDismiss = { onOpenAddFolder(null) },
+        onDismiss = { callbacks.onOpenAddFolder(null) },
     ) {
         val proj = addingProject
         if (proj != null) {
@@ -266,16 +272,16 @@ fun ProjectsSettingsScreen(
                 project = proj,
                 managementState = managementState,
                 nodeTargets = nodeTargets,
-                onUpdateManagement = onUpdateManagement,
-                onValidateStationPath = { onValidateFolderPath(proj.id) },
-                onAddStationFolder = { onAddStationFolder(proj.id) },
-                onAddNodeFolder = { devId, alias, ro -> onAddNodeFolder(proj.id, devId, alias, ro) },
-                onApproveNodeFolder = onApproveNodeFolder,
+                onUpdateManagement = callbacks.onUpdateManagement,
+                onValidateStationPath = { callbacks.onValidateFolderPath(proj.id) },
+                onAddStationFolder = { callbacks.onAddStationFolder(proj.id) },
+                onAddNodeFolder = { devId, alias, ro -> callbacks.onAddNodeFolder(proj.id, devId, alias, ro) },
+                onApproveNodeFolder = callbacks.onApproveNodeFolder,
                 onOpenPairNode = {
-                    onOpenAddFolder(null)
-                    onOpenPairNode()
+                    callbacks.onOpenAddFolder(null)
+                    callbacks.onOpenPairNode()
                 },
-                onDismiss = { onOpenAddFolder(null) },
+                onDismiss = { callbacks.onOpenAddFolder(null) },
             )
         }
     }

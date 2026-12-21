@@ -31,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,33 +66,38 @@ import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
+@Immutable
+data class SetupWizardCallbacks(
+    val onBack: () -> Unit,
+    val onOpenQrScanner: () -> Unit,
+    val onUpdateSetupUri: (String) -> Unit,
+    val onUpdateDeviceName: (String) -> Unit,
+    val onClaimDevice: () -> Unit,
+    val onSelectProvider: (LlmProviderPreset) -> Unit,
+    val onSelectDiscoveredModel: (DiscoveredModel) -> Unit = {},
+    val onToggleCustomModelFallback: (Boolean) -> Unit = {},
+    val onUpdateModelQuery: (String) -> Unit = {},
+    val onUpdateModelId: (String) -> Unit,
+    val onUpdateBaseUrl: (String) -> Unit,
+    val onUpdateApiKey: (String) -> Unit,
+    val onTestProviderConnection: () -> Unit,
+    val onSaveProviderAndContinue: () -> Unit,
+    val onUpdatePersonaName: (String) -> Unit,
+    val onUpdateInlineSoul: (String) -> Unit,
+    val onUpdateBudgetTokens: (String) -> Unit,
+    val onSelectSafetyPreset: (String) -> Unit,
+    val onContinueToChannels: () -> Unit,
+    val onSelectOptionalChannel: (String) -> Unit,
+    val onUpdateOptionalChannelToken: (String) -> Unit,
+    val onFinishSetup: (skipChannel: Boolean) -> Unit,
+    val onEnterApp: () -> Unit,
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SetupWizardScreen(
     state: SetupWizardUiState,
-    onBack: () -> Unit,
-    onOpenQrScanner: () -> Unit,
-    onUpdateSetupUri: (String) -> Unit,
-    onUpdateDeviceName: (String) -> Unit,
-    onClaimDevice: () -> Unit,
-    onSelectProvider: (LlmProviderPreset) -> Unit,
-    onSelectDiscoveredModel: (DiscoveredModel) -> Unit = {},
-    onToggleCustomModelFallback: (Boolean) -> Unit = {},
-    onUpdateModelQuery: (String) -> Unit = {},
-    onUpdateModelId: (String) -> Unit,
-    onUpdateBaseUrl: (String) -> Unit,
-    onUpdateApiKey: (String) -> Unit,
-    onTestProviderConnection: () -> Unit,
-    onSaveProviderAndContinue: () -> Unit,
-    onUpdatePersonaName: (String) -> Unit,
-    onUpdateInlineSoul: (String) -> Unit,
-    onUpdateBudgetTokens: (String) -> Unit,
-    onSelectSafetyPreset: (String) -> Unit,
-    onContinueToChannels: () -> Unit,
-    onSelectOptionalChannel: (String) -> Unit,
-    onUpdateOptionalChannelToken: (String) -> Unit,
-    onFinishSetup: (skipChannel: Boolean) -> Unit,
-    onEnterApp: () -> Unit,
+    callbacks: SetupWizardCallbacks,
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
@@ -105,7 +111,7 @@ fun SetupWizardScreen(
         AuraTopBar(
             title = "Zero-YAML Setup",
             subtitle = "Step ${state.step.stepNumber} of 4 · ${state.step.title}",
-            onNavigateBack = onBack,
+            onNavigateBack = callbacks.onBack,
             showBottomDivider = false,
         )
 
@@ -175,14 +181,14 @@ fun SetupWizardScreen(
                         WizardTextField(
                             label = "SETUP URI",
                             value = state.setupUriInput,
-                            onValueChange = onUpdateSetupUri,
+                            onValueChange = callbacks.onUpdateSetupUri,
                             placeholder = "aura://setup?url=http://127.0.0.1:8285&fp=sha256:...&token=...",
                             useMono = true,
                         )
                         WizardTextField(
                             label = "DEVICE NAME",
                             value = state.deviceName,
-                            onValueChange = onUpdateDeviceName,
+                            onValueChange = callbacks.onUpdateDeviceName,
                             placeholder = "Owner Phone",
                         )
                         Row(
@@ -193,7 +199,7 @@ fun SetupWizardScreen(
                                 label = "Scan QR",
                                 leadingIcon = AuraIcons.Camera,
                                 fullWidth = true,
-                                onClick = onOpenQrScanner,
+                                onClick = callbacks.onOpenQrScanner,
                                 modifier = Modifier.weight(1f),
                             )
                             AuraActionButton(
@@ -201,7 +207,7 @@ fun SetupWizardScreen(
                                 variant = AuraButtonVariant.Primary,
                                 fullWidth = true,
                                 enabled = state.setupUriInput.isNotBlank() && state.phase == ConfigControlPhase.IDLE,
-                                onClick = onClaimDevice,
+                                onClick = callbacks.onClaimDevice,
                                 modifier = Modifier.weight(1.4f),
                             )
                         }
@@ -239,7 +245,7 @@ fun SetupWizardScreen(
                                 AuraPillChip(
                                     label = preset.label,
                                     selected = state.selectedProvider.id == preset.id,
-                                    onClick = { onSelectProvider(preset) },
+                                    onClick = { callbacks.onSelectProvider(preset) },
                                 )
                             }
                         }
@@ -247,7 +253,7 @@ fun SetupWizardScreen(
                         WizardTextField(
                             label = "BASE URL",
                             value = state.baseUrl,
-                            onValueChange = onUpdateBaseUrl,
+                            onValueChange = callbacks.onUpdateBaseUrl,
                             placeholder = state.selectedProvider.defaultBaseUrl,
                             useMono = true,
                         )
@@ -255,7 +261,7 @@ fun SetupWizardScreen(
                             WizardTextField(
                                 label = "API KEY (STORED AS vault://${state.selectedProvider.secretName})",
                                 value = state.apiKey,
-                                onValueChange = onUpdateApiKey,
+                                onValueChange = callbacks.onUpdateApiKey,
                                 placeholder = "sk-...",
                                 useMono = true,
                                 isSecret = true,
@@ -301,7 +307,7 @@ fun SetupWizardScreen(
                                 WizardTextField(
                                     label = "SEARCH DISCOVERED MODELS",
                                     value = state.modelQuery,
-                                    onValueChange = onUpdateModelQuery,
+                                    onValueChange = callbacks.onUpdateModelQuery,
                                     placeholder = "Filter models…",
                                     useMono = true,
                                 )
@@ -319,7 +325,7 @@ fun SetupWizardScreen(
                                                 if (selected) c.ok else c.hairline,
                                                 RoundedCornerShape(AuraRadius.Sm),
                                             )
-                                            .clickable(role = Role.Button) { onSelectDiscoveredModel(model) }
+                                            .clickable(role = Role.Button) { callbacks.onSelectDiscoveredModel(model) }
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
@@ -345,7 +351,7 @@ fun SetupWizardScreen(
                                             compact = true,
                                             selected = selected,
                                             accentColor = c.ok,
-                                            onClick = { onSelectDiscoveredModel(model) },
+                                            onClick = { callbacks.onSelectDiscoveredModel(model) },
                                         )
                                     }
                                 }
@@ -353,7 +359,7 @@ fun SetupWizardScreen(
                             AuraPillChip(
                                 label = if (state.showCustomModelFallback) "Hide Custom Model ID" else "+ Custom Model ID…",
                                 compact = true,
-                                onClick = { onToggleCustomModelFallback(!state.showCustomModelFallback) },
+                                onClick = { callbacks.onToggleCustomModelFallback(!state.showCustomModelFallback) },
                             )
                         }
 
@@ -364,7 +370,7 @@ fun SetupWizardScreen(
                             WizardTextField(
                                 label = "CUSTOM MODEL ID",
                                 value = state.modelId,
-                                onValueChange = onUpdateModelId,
+                                onValueChange = callbacks.onUpdateModelId,
                                 placeholder = state.selectedProvider.defaultModel,
                                 useMono = true,
                             )
@@ -378,7 +384,7 @@ fun SetupWizardScreen(
                                 label = "Connect & Discover",
                                 leadingIcon = AuraIcons.Plug,
                                 fullWidth = true,
-                                onClick = onTestProviderConnection,
+                                onClick = callbacks.onTestProviderConnection,
                                 modifier = Modifier.weight(1f),
                             )
                             AuraActionButton(
@@ -386,7 +392,7 @@ fun SetupWizardScreen(
                                 variant = AuraButtonVariant.Primary,
                                 fullWidth = true,
                                 enabled = state.modelId.isNotBlank() && state.phase == ConfigControlPhase.IDLE,
-                                onClick = onSaveProviderAndContinue,
+                                onClick = callbacks.onSaveProviderAndContinue,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -401,13 +407,13 @@ fun SetupWizardScreen(
                         WizardTextField(
                             label = "PERSONA NAME",
                             value = state.personaName,
-                            onValueChange = onUpdatePersonaName,
+                            onValueChange = callbacks.onUpdatePersonaName,
                             placeholder = "Aura",
                         )
                         WizardTextField(
                             label = "INLINE SOUL / INSTRUCTIONS",
                             value = state.inlineSoul,
-                            onValueChange = onUpdateInlineSoul,
+                            onValueChange = callbacks.onUpdateInlineSoul,
                             placeholder = "Describe Aura's voice, boundaries, and priorities…",
                             minLines = 3,
                         )
@@ -416,7 +422,7 @@ fun SetupWizardScreen(
                         WizardTextField(
                             label = "DEFAULT BUDGET TOKENS",
                             value = state.budgetTokensDraft,
-                            onValueChange = onUpdateBudgetTokens,
+                            onValueChange = callbacks.onUpdateBudgetTokens,
                             placeholder = "32000",
                             useMono = true,
                             isError = budgetError != null,
@@ -427,7 +433,7 @@ fun SetupWizardScreen(
                                     if (parsed != null && parsed >= MIN_SETUP_BUDGET_TOKENS) {
                                         val normalized = parsed.toString()
                                         if (normalized != state.budgetTokensDraft) {
-                                            onUpdateBudgetTokens(normalized)
+                                            callbacks.onUpdateBudgetTokens(normalized)
                                         }
                                     }
                                 }
@@ -450,14 +456,14 @@ fun SetupWizardScreen(
                                 title = "Auto Safe",
                                 subtitle = "Fast read-only tools; biometric confirm on writes",
                                 selected = state.safetyPreset == "auto_safe",
-                                onClick = { onSelectSafetyPreset("auto_safe") },
+                                onClick = { callbacks.onSelectSafetyPreset("auto_safe") },
                                 modifier = Modifier.weight(1f),
                             )
                             SafetyPresetCard(
                                 title = "Strict",
                                 subtitle = "Explicit approval required for every tool action",
                                 selected = state.safetyPreset == "strict",
-                                onClick = { onSelectSafetyPreset("strict") },
+                                onClick = { callbacks.onSelectSafetyPreset("strict") },
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -467,7 +473,7 @@ fun SetupWizardScreen(
                             variant = AuraButtonVariant.Primary,
                             fullWidth = true,
                             enabled = state.personaName.isNotBlank() && state.isBudgetTokensValid && state.phase == ConfigControlPhase.IDLE,
-                            onClick = onContinueToChannels,
+                            onClick = callbacks.onContinueToChannels,
                         )
                     }
                 }
@@ -484,14 +490,14 @@ fun SetupWizardScreen(
                                 AuraSegmentOption("discord", "Discord"),
                             ),
                             selected = state.optionalChannelKind,
-                            onSelect = onSelectOptionalChannel,
+                            onSelect = callbacks.onSelectOptionalChannel,
                         )
 
                         if (state.optionalChannelKind.isNotBlank()) {
                             WizardTextField(
                                 label = "${state.optionalChannelKind.uppercase()} BOT TOKEN (vault://)",
                                 value = state.optionalChannelToken,
-                                onValueChange = onUpdateOptionalChannelToken,
+                                onValueChange = callbacks.onUpdateOptionalChannelToken,
                                 placeholder = "Paste bot token…",
                                 useMono = true,
                                 isSecret = true,
@@ -506,7 +512,7 @@ fun SetupWizardScreen(
                                 label = "Skip & Finish",
                                 leadingIcon = AuraIcons.Check,
                                 fullWidth = true,
-                                onClick = { onFinishSetup(true) },
+                                onClick = { callbacks.onFinishSetup(true) },
                                 modifier = Modifier.weight(1f),
                             )
                             AuraActionButton(
@@ -514,7 +520,7 @@ fun SetupWizardScreen(
                                 variant = AuraButtonVariant.Primary,
                                 fullWidth = true,
                                 enabled = state.phase == ConfigControlPhase.IDLE,
-                                onClick = { onFinishSetup(state.optionalChannelKind.isBlank()) },
+                                onClick = { callbacks.onFinishSetup(state.optionalChannelKind.isBlank()) },
                                 modifier = Modifier.weight(1.3f),
                             )
                         }
@@ -545,7 +551,7 @@ fun SetupWizardScreen(
                             label = "Start Chatting",
                             variant = AuraButtonVariant.Primary,
                             fullWidth = true,
-                            onClick = onEnterApp,
+                            onClick = callbacks.onEnterApp,
                         )
                     }
                 }

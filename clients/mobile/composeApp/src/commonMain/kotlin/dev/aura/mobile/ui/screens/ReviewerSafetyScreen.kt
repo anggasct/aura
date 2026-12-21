@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,31 +66,36 @@ import dev.aura.mobile.ui.theme.AuraSpacing
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
+@Immutable
+data class ReviewerSafetyCallbacks(
+    val onBack: () -> Unit,
+    val onRefresh: () -> Unit,
+    val onSelectTab: (ReviewerSafetyTab) -> Unit,
+    val onPauseReviewer: () -> Unit,
+    val onResumeReviewer: () -> Unit,
+    val onFilterRuleEffect: (String) -> Unit,
+    val onToggleRuleEnabledOnly: (Boolean) -> Unit,
+    val onInspectRule: (String) -> Unit,
+    val onDismissRuleDetail: () -> Unit,
+    val onUndoRule: (String) -> Unit,
+    val onDeleteRule: (String) -> Unit,
+    val onAcceptSuggestion: (ReviewerSuggestionItem) -> Unit,
+    val onDismissSuggestion: (String) -> Unit,
+    val onSendDigestNow: () -> Unit,
+    val onRequestApprovalMode: (String) -> Unit,
+    val onRequestSandboxMode: (String) -> Unit,
+    val onEnableAdminModeTtl: (String) -> Unit = {},
+    val onLockAdminMode: () -> Unit = {},
+    val onConfirmSecurityDowngrade: () -> Unit,
+    val onDismissSecurityDowngrade: () -> Unit,
+    val onResetSecurityModes: () -> Unit,
+    val onToggleUsageEntries: () -> Unit,
+)
+
 @Composable
 fun ReviewerSafetyScreen(
     state: ReviewerSafetyState,
-    onBack: () -> Unit,
-    onRefresh: () -> Unit,
-    onSelectTab: (ReviewerSafetyTab) -> Unit,
-    onPauseReviewer: () -> Unit,
-    onResumeReviewer: () -> Unit,
-    onFilterRuleEffect: (String) -> Unit,
-    onToggleRuleEnabledOnly: (Boolean) -> Unit,
-    onInspectRule: (String) -> Unit,
-    onDismissRuleDetail: () -> Unit,
-    onUndoRule: (String) -> Unit,
-    onDeleteRule: (String) -> Unit,
-    onAcceptSuggestion: (ReviewerSuggestionItem) -> Unit,
-    onDismissSuggestion: (String) -> Unit,
-    onSendDigestNow: () -> Unit,
-    onRequestApprovalMode: (String) -> Unit,
-    onRequestSandboxMode: (String) -> Unit,
-    onEnableAdminModeTtl: (String) -> Unit = {},
-    onLockAdminMode: () -> Unit = {},
-    onConfirmSecurityDowngrade: () -> Unit,
-    onDismissSecurityDowngrade: () -> Unit,
-    onResetSecurityModes: () -> Unit,
-    onToggleUsageEntries: () -> Unit,
+    callbacks: ReviewerSafetyCallbacks,
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
@@ -107,13 +113,13 @@ fun ReviewerSafetyScreen(
     ) {
         AuraTopBar(
             title = "Reviewer & Safety",
-            onNavigateBack = onBack,
+            onNavigateBack = callbacks.onBack,
             showBottomDivider = false,
             actions = {
                 AuraIconAction(
                     icon = AuraIcons.Retry,
                     contentDescription = "Refresh",
-                    onClick = onRefresh,
+                    onClick = callbacks.onRefresh,
                     tint = c.ink2,
                 )
             },
@@ -178,7 +184,7 @@ fun ReviewerSafetyScreen(
                         compact = true,
                         fullWidth = true,
                         enabled = state.busyAction == null,
-                        onClick = onResumeReviewer,
+                        onClick = callbacks.onResumeReviewer,
                     )
                 } else {
                     AuraActionButton(
@@ -187,7 +193,7 @@ fun ReviewerSafetyScreen(
                         compact = true,
                         fullWidth = true,
                         enabled = state.busyAction == null,
-                        onClick = onPauseReviewer,
+                        onClick = callbacks.onPauseReviewer,
                     )
                 }
             }
@@ -197,7 +203,7 @@ fun ReviewerSafetyScreen(
             AuraTabStrip(
                 tabs = tabs.map { AuraTabItem(id = it, label = it.label) },
                 selected = state.activeTab,
-                onSelect = onSelectTab,
+                onSelect = callbacks.onSelectTab,
             )
         }
 
@@ -230,24 +236,24 @@ fun ReviewerSafetyScreen(
                     effectFilter = state.ruleEffectFilter,
                     enabledOnly = state.ruleEnabledOnly,
                     busyAction = state.busyAction,
-                    onFilterEffect = onFilterRuleEffect,
-                    onToggleEnabledOnly = onToggleRuleEnabledOnly,
-                    onInspect = onInspectRule,
-                    onUndo = onUndoRule,
-                    onDelete = onDeleteRule,
+                    onFilterEffect = callbacks.onFilterRuleEffect,
+                    onToggleEnabledOnly = callbacks.onToggleRuleEnabledOnly,
+                    onInspect = callbacks.onInspectRule,
+                    onUndo = callbacks.onUndoRule,
+                    onDelete = callbacks.onDeleteRule,
                 )
                 ReviewerSafetyTab.SUGGESTIONS -> ReviewerSuggestionsTab(
                     suggestions = state.suggestions,
                     busyAction = state.busyAction,
-                    onAccept = onAcceptSuggestion,
-                    onDismiss = onDismissSuggestion,
+                    onAccept = callbacks.onAcceptSuggestion,
+                    onDismiss = callbacks.onDismissSuggestion,
                 )
                 ReviewerSafetyTab.DECISIONS -> ReviewerDecisionsTab(
                     decisions = state.decisions,
                     digest = state.digest,
                     busyAction = state.busyAction,
-                    onSendDigestNow = onSendDigestNow,
-                    onUndoRule = onUndoRule,
+                    onSendDigestNow = callbacks.onSendDigestNow,
+                    onUndoRule = callbacks.onUndoRule,
                 )
                 ReviewerSafetyTab.SECURITY_BUDGET -> SecurityBudgetTab(
                     security = state.securityStatus,
@@ -255,12 +261,12 @@ fun ReviewerSafetyScreen(
                     entries = state.usageEntries,
                     showEntries = state.showUsageEntries,
                     busyAction = state.busyAction,
-                    onSelectApprovalMode = onRequestApprovalMode,
-                    onSelectSandboxMode = onRequestSandboxMode,
-                    onEnableAdminModeTtl = onEnableAdminModeTtl,
-                    onLockAdminMode = onLockAdminMode,
-                    onResetSecurity = onResetSecurityModes,
-                    onToggleEntries = onToggleUsageEntries,
+                    onSelectApprovalMode = callbacks.onRequestApprovalMode,
+                    onSelectSandboxMode = callbacks.onRequestSandboxMode,
+                    onEnableAdminModeTtl = callbacks.onEnableAdminModeTtl,
+                    onLockAdminMode = callbacks.onLockAdminMode,
+                    onResetSecurity = callbacks.onResetSecurityModes,
+                    onToggleEntries = callbacks.onToggleUsageEntries,
                 )
             }
         }
@@ -269,9 +275,9 @@ fun ReviewerSafetyScreen(
     state.selectedRuleDetail?.let { detail ->
         RuleDetailSheet(
             detail = detail,
-            onDismiss = onDismissRuleDetail,
-            onUndo = { onUndoRule(detail.id) },
-            onDelete = { onDeleteRule(detail.id) },
+            onDismiss = callbacks.onDismissRuleDetail,
+            onUndo = { callbacks.onUndoRule(detail.id) },
+            onDelete = { callbacks.onDeleteRule(detail.id) },
         )
     }
 
@@ -280,10 +286,10 @@ fun ReviewerSafetyScreen(
             visible = true,
             title = "Lower Protection Level?",
             message = prompt.summary,
-            onDismiss = onDismissSecurityDowngrade,
+            onDismiss = callbacks.onDismissSecurityDowngrade,
             confirmLabel = "Apply Lower Protection",
             confirmVariant = AuraButtonVariant.Destructive,
-            onConfirm = onConfirmSecurityDowngrade,
+            onConfirm = callbacks.onConfirmSecurityDowngrade,
         )
     }
 }

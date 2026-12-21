@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,34 +78,39 @@ import dev.aura.mobile.update.AppUpdateUiState
 private val QuietHoursStartChoices = listOf(21 * 60, 22 * 60, 23 * 60, 0)
 private val QuietHoursEndChoices = listOf(6 * 60, 7 * 60, 8 * 60, 9 * 60)
 
+@Immutable
+data class SettingsScreenCallbacks(
+    val onBack: () -> Unit,
+    val onOpenIntegrations: () -> Unit = {},
+    val onSelectPalette: (AuraPalette) -> Unit,
+    val onSelectThemeMode: (AuraThemeMode) -> Unit,
+    val onToggleAppLock: (Boolean) -> Unit,
+    val onToggleQuietHours: (Boolean) -> Unit,
+    val onUpdateQuietHoursSchedule: (Int, Int) -> Unit = { _, _ -> },
+    val onSelectDefaultDeliveryMode: (String) -> Unit = {},
+    val onUpdateTalkPreferences: ((TalkPreferences) -> TalkPreferences) -> Unit = {},
+    val onReconnect: () -> Unit = {},
+    val onRegisterUnifiedPush: (String) -> Unit,
+    val onUnregisterPush: () -> Unit,
+    val onRotateCredential: () -> Unit,
+    val onRequestSignOut: () -> Unit,
+    val onOpenDevicesAndNodes: () -> Unit = {},
+    val onOpenProjects: () -> Unit = {},
+    val onOpenReviewerSafety: () -> Unit = {},
+    val onOpenConfigControl: (ConfigSectionTab) -> Unit = {},
+    val onOpenFiduciaryCenter: () -> Unit = {},
+    val onOpenPrivacyEdge: () -> Unit = {},
+    val onOpenMeshSync: () -> Unit = {},
+    val onCheckForAppUpdate: () -> Unit = {},
+    val onDownloadAppUpdate: () -> Unit = {},
+    val onInstallAppUpdate: () -> Unit = {},
+)
+
 @Composable
 fun SettingsScreen(
     state: AuraUiState,
+    callbacks: SettingsScreenCallbacks,
     appVersion: String = "0.1.0",
-    onBack: () -> Unit,
-    onOpenIntegrations: () -> Unit = {},
-    onSelectPalette: (AuraPalette) -> Unit,
-    onSelectThemeMode: (AuraThemeMode) -> Unit,
-    onToggleAppLock: (Boolean) -> Unit,
-    onToggleQuietHours: (Boolean) -> Unit,
-    onUpdateQuietHoursSchedule: (Int, Int) -> Unit = { _, _ -> },
-    onSelectDefaultDeliveryMode: (String) -> Unit = {},
-    onUpdateTalkPreferences: ((TalkPreferences) -> TalkPreferences) -> Unit = {},
-    onReconnect: () -> Unit = {},
-    onRegisterUnifiedPush: (String) -> Unit,
-    onUnregisterPush: () -> Unit,
-    onRotateCredential: () -> Unit,
-    onRequestSignOut: () -> Unit,
-    onOpenDevicesAndNodes: () -> Unit = {},
-    onOpenProjects: () -> Unit = {},
-    onOpenReviewerSafety: () -> Unit = {},
-    onOpenConfigControl: (ConfigSectionTab) -> Unit = {},
-    onOpenFiduciaryCenter: () -> Unit = {},
-    onOpenPrivacyEdge: () -> Unit = {},
-    onOpenMeshSync: () -> Unit = {},
-    onCheckForAppUpdate: () -> Unit = {},
-    onDownloadAppUpdate: () -> Unit = {},
-    onInstallAppUpdate: () -> Unit = {},
 ) {
     val c = LocalAuraColors.current
     val paired = state.paired
@@ -150,7 +156,7 @@ fun SettingsScreen(
     ) {
         AuraTopBar(
             title = "Settings",
-            onNavigateBack = onBack,
+            onNavigateBack = callbacks.onBack,
         )
 
         Column(
@@ -198,7 +204,7 @@ fun SettingsScreen(
                     AuraActionButton(
                         label = "Reconnect",
                         dense = true,
-                        onClick = onReconnect,
+                        onClick = callbacks.onReconnect,
                     )
                 }
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
@@ -207,21 +213,21 @@ fun SettingsScreen(
                     title = "Server Control Plane",
                     subtitle = "Models, Personas, Vault, Channels & Guardrails",
                     badgeText = if (state.configControl.pendingRestart) "Restart" else null,
-                    onClick = { onOpenConfigControl(ConfigSectionTab.MODELS_BUDGET) },
+                    onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.MODELS_BUDGET) },
                 )
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
                 SettingsNavigationRow(
                     icon = AuraIcons.Sparkles,
                     title = "Self-Improvement & Autonomy",
                     subtitle = "Live hot-reload cycles, per-zone autonomy & budgets",
-                    onClick = { onOpenConfigControl(ConfigSectionTab.SELF_IMPROVEMENT) },
+                    onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.SELF_IMPROVEMENT) },
                 )
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
                 SettingsNavigationRow(
                     icon = AuraIcons.Layers,
                     title = "All Settings (Zero-YAML)",
                     subtitle = "All 66 mutable sections, Revisions, Rollback & YAML Export",
-                    onClick = { onOpenConfigControl(ConfigSectionTab.ADVANCED_INSPECTOR) },
+                    onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.ADVANCED_INSPECTOR) },
                 )
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
                 val activeProjectCount = state.projects.count { !it.archived }
@@ -234,7 +240,7 @@ fun SettingsScreen(
                     icon = AuraIcons.Folder,
                     title = "Projects",
                     subtitle = projectSubtitle,
-                    onClick = onOpenProjects,
+                    onClick = callbacks.onOpenProjects,
                 )
             }
 
@@ -252,7 +258,7 @@ fun SettingsScreen(
                     title = "Devices & Nodes",
                     subtitle = devicesSubtitle,
                     badgeText = if (haltedCount > 0) "$haltedCount halted" else null,
-                    onClick = onOpenDevicesAndNodes,
+                    onClick = callbacks.onOpenDevicesAndNodes,
                 )
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
                 SettingsNavigationRow(
@@ -260,7 +266,7 @@ fun SettingsScreen(
                     title = "Mesh & Sync",
                     subtitle = "E2EE peers, leader lease, failover & blind relay",
                     badgeText = if (state.meshSync.withholdingAlert) "Alert" else null,
-                    onClick = onOpenMeshSync,
+                    onClick = callbacks.onOpenMeshSync,
                 )
             }
 
@@ -271,7 +277,7 @@ fun SettingsScreen(
                     trailing = {
                         Switch(
                             checked = paired?.appLockEnabled ?: false,
-                            onCheckedChange = onToggleAppLock,
+                            onCheckedChange = callbacks.onToggleAppLock,
                         )
                     },
                 )
@@ -289,7 +295,7 @@ fun SettingsScreen(
                     trailing = {
                         Switch(
                             checked = quietEnabled,
-                            onCheckedChange = onToggleQuietHours,
+                            onCheckedChange = callbacks.onToggleQuietHours,
                         )
                     },
                 )
@@ -305,7 +311,7 @@ fun SettingsScreen(
                             onClick = {
                                 val idx = QuietHoursStartChoices.indexOf(startMin)
                                 val next = QuietHoursStartChoices[(idx + 1) % QuietHoursStartChoices.size]
-                                onUpdateQuietHoursSchedule(next, endMin)
+                                callbacks.onUpdateQuietHoursSchedule(next, endMin)
                             },
                         )
                         AuraPillChip(
@@ -313,7 +319,7 @@ fun SettingsScreen(
                             onClick = {
                                 val idx = QuietHoursEndChoices.indexOf(endMin)
                                 val next = QuietHoursEndChoices[(idx + 1) % QuietHoursEndChoices.size]
-                                onUpdateQuietHoursSchedule(startMin, next)
+                                callbacks.onUpdateQuietHoursSchedule(startMin, next)
                             },
                         )
                     }
@@ -338,7 +344,7 @@ fun SettingsScreen(
                             label = if (state.rotatingCredential) "Rotating…" else "Rotate",
                             dense = true,
                             enabled = !state.rotatingCredential,
-                            onClick = onRotateCredential,
+                            onClick = callbacks.onRotateCredential,
                         )
                     },
                 )
@@ -347,7 +353,7 @@ fun SettingsScreen(
                     icon = AuraIcons.Shield,
                     title = "Reviewer, Security & Budget",
                     subtitle = "Approval rules, sandbox posture & spend caps",
-                    onClick = onOpenReviewerSafety,
+                    onClick = callbacks.onOpenReviewerSafety,
                 )
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
                 SettingsNavigationRow(
@@ -355,21 +361,21 @@ fun SettingsScreen(
                     title = "Fiduciary & Emergency Halt",
                     subtitle = "Constitution, trust ladder, estate & receipts",
                     badgeText = if (state.fiduciaryCenter.attentionCount > 0) "${state.fiduciaryCenter.attentionCount}" else null,
-                    onClick = onOpenFiduciaryCenter,
+                    onClick = callbacks.onOpenFiduciaryCenter,
                 )
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
                 SettingsNavigationRow(
                     icon = AuraIcons.Sparkles,
                     title = "Privacy & Edge AI",
                     subtitle = "PII scrub status, tester & on-device SLM",
-                    onClick = onOpenPrivacyEdge,
+                    onClick = callbacks.onOpenPrivacyEdge,
                 )
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
                 SettingsNavigationRow(
                     icon = AuraIcons.Plug,
                     title = "Integrations & Trust",
                     subtitle = "Plugins, MCP servers & A2A peers",
-                    onClick = onOpenIntegrations,
+                    onClick = callbacks.onOpenIntegrations,
                 )
             }
 
@@ -405,7 +411,7 @@ fun SettingsScreen(
                                     modifier = Modifier
                                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                         .clip(RoundedCornerShape(AuraRadius.Sm))
-                                        .clickable(role = Role.RadioButton) { onSelectPalette(pal) }
+                                        .clickable(role = Role.RadioButton) { callbacks.onSelectPalette(pal) }
                                         .padding(horizontal = 4.dp, vertical = 4.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
@@ -457,7 +463,7 @@ fun SettingsScreen(
                                 AuraSegmentOption(AuraThemeMode.LIGHT, "Light"),
                             ),
                             selected = state.themeMode,
-                            onSelect = onSelectThemeMode,
+                            onSelect = callbacks.onSelectThemeMode,
                         )
                     }
                 }
@@ -480,9 +486,9 @@ fun SettingsScreen(
                     AppUpdateCardContent(
                         updateState = state.appUpdate,
                         appVersion = appVersion,
-                        onCheckForUpdate = onCheckForAppUpdate,
-                        onDownloadUpdate = onDownloadAppUpdate,
-                        onInstallUpdate = onInstallAppUpdate,
+                        onCheckForUpdate = callbacks.onCheckForAppUpdate,
+                        onDownloadUpdate = callbacks.onDownloadAppUpdate,
+                        onInstallUpdate = callbacks.onInstallAppUpdate,
                     )
                 }
             }
@@ -533,7 +539,7 @@ fun SettingsScreen(
                 label = "Sign Out & Wipe Local Cache",
                 variant = AuraButtonVariant.Destructive,
                 fullWidth = true,
-                onClick = onRequestSignOut,
+                onClick = callbacks.onRequestSignOut,
             )
         }
     }
@@ -553,7 +559,7 @@ fun SettingsScreen(
             Text("Default Follow-up Mode", style = MaterialTheme.typography.titleMedium, color = c.ink)
             DeliveryModeSelector(
                 selected = state.defaultDeliveryMode,
-                onSelect = onSelectDefaultDeliveryMode,
+                onSelect = callbacks.onSelectDefaultDeliveryMode,
             )
         }
     }
@@ -577,7 +583,7 @@ fun SettingsScreen(
                 AuraSegmentedControl(
                     options = TalkMode.entries.map { AuraSegmentOption(it, it.label) },
                     selected = talkPrefs.mode,
-                    onSelect = { mode -> onUpdateTalkPreferences { it.copy(mode = mode) } },
+                    onSelect = { mode -> callbacks.onUpdateTalkPreferences { it.copy(mode = mode) } },
                 )
             }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -589,7 +595,7 @@ fun SettingsScreen(
                         AuraSegmentOption(TalkTtsMode.SERVER, "Server"),
                     ),
                     selected = talkPrefs.ttsMode,
-                    onSelect = { ttsMode -> onUpdateTalkPreferences { it.copy(ttsMode = ttsMode) } },
+                    onSelect = { ttsMode -> callbacks.onUpdateTalkPreferences { it.copy(ttsMode = ttsMode) } },
                 )
             }
         }
@@ -632,7 +638,7 @@ fun SettingsScreen(
                         variant = AuraButtonVariant.Destructive,
                         fullWidth = true,
                         onClick = {
-                            onUnregisterPush()
+                            callbacks.onUnregisterPush()
                             showPushSheet = false
                         },
                         modifier = Modifier.weight(1f),
@@ -644,7 +650,7 @@ fun SettingsScreen(
                     fullWidth = true,
                     enabled = pushUrl.trim().startsWith("https://"),
                     onClick = {
-                        onRegisterUnifiedPush(pushUrl.trim())
+                        callbacks.onRegisterUnifiedPush(pushUrl.trim())
                         showPushSheet = false
                     },
                     modifier = Modifier.weight(1f),

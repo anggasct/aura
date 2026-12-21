@@ -36,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,46 +79,51 @@ import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
+@Immutable
+data class OperationsHubCallbacks(
+    val onBack: () -> Unit,
+    val onSelectTab: (OperationsHubTab) -> Unit,
+    val onRefresh: () -> Unit,
+    val onReplyHandoff: (String, String, () -> Unit) -> Unit,
+    val onReleaseHandoff: (String) -> Unit,
+    val onInspectWorkflowRun: (String) -> Unit,
+    val onApproveWorkflowRun: (String, String) -> Unit,
+    val onCancelWorkflowRun: (String) -> Unit,
+    val onShowWorkflowProposal: (String) -> Unit,
+    val onApproveWorkflowProposal: (String) -> Unit,
+    val onRejectWorkflowProposal: (String) -> Unit,
+    val onLoadCronRuns: (String) -> Unit,
+    val onToggleCronJobExpanded: (String) -> Unit = onLoadCronRuns,
+    val onContinueCronRunInChat: (CronJobItem, CronRunItem) -> Unit = { _, _ -> },
+    val onPauseCronJob: (String) -> Unit,
+    val onResumeCronJob: (String) -> Unit,
+    val onRunCronJobNow: (String) -> Unit,
+    val onConfirmCronJob: (String) -> Unit,
+    val onMemoryQueryChange: (String) -> Unit,
+    val onSearchMemory: () -> Unit,
+    val onForgetMemory: (String) -> Unit,
+    val onAcceptProfileFact: (String) -> Unit,
+    val onRejectProfileFact: (String) -> Unit,
+    val onForgetProfileFact: (String) -> Unit,
+    val onSelectMemorySubTab: (MemorySovereignSubTab) -> Unit = {},
+    val onGraphQueryChange: (String) -> Unit = {},
+    val onSearchMemoryGraph: () -> Unit = {},
+    val onToggleConsolidateIgnoreIdle: (Boolean) -> Unit = {},
+    val onConsolidateMemoryNow: () -> Unit = {},
+    val onRebuildMemoryGraph: () -> Unit = {},
+    val onSelectPlaybookFilter: (PlaybookStatusFilter) -> Unit = {},
+    val onInspectPlaybook: (dev.aura.mobile.protocol.MemoryPlaybookItem) -> Unit = {},
+    val onDismissPlaybook: () -> Unit = {},
+    val onApprovePlaybook: (String) -> Unit = {},
+    val onRetirePlaybook: (String) -> Unit = {},
+    val onCryptographicForget: (targetKind: String, targetId: String) -> Unit = { _, _ -> },
+    val onRebuildDerivedIndices: () -> Unit = {},
+)
+
 @Composable
 fun OperationsHubScreen(
     state: OperationsHubState,
-    onBack: () -> Unit,
-    onSelectTab: (OperationsHubTab) -> Unit,
-    onRefresh: () -> Unit,
-    onReplyHandoff: (String, String, () -> Unit) -> Unit,
-    onReleaseHandoff: (String) -> Unit,
-    onInspectWorkflowRun: (String) -> Unit,
-    onApproveWorkflowRun: (String, String) -> Unit,
-    onCancelWorkflowRun: (String) -> Unit,
-    onShowWorkflowProposal: (String) -> Unit,
-    onApproveWorkflowProposal: (String) -> Unit,
-    onRejectWorkflowProposal: (String) -> Unit,
-    onLoadCronRuns: (String) -> Unit,
-    onToggleCronJobExpanded: (String) -> Unit = onLoadCronRuns,
-    onContinueCronRunInChat: (CronJobItem, CronRunItem) -> Unit = { _, _ -> },
-    onPauseCronJob: (String) -> Unit,
-    onResumeCronJob: (String) -> Unit,
-    onRunCronJobNow: (String) -> Unit,
-    onConfirmCronJob: (String) -> Unit,
-    onMemoryQueryChange: (String) -> Unit,
-    onSearchMemory: () -> Unit,
-    onForgetMemory: (String) -> Unit,
-    onAcceptProfileFact: (String) -> Unit,
-    onRejectProfileFact: (String) -> Unit,
-    onForgetProfileFact: (String) -> Unit,
-    onSelectMemorySubTab: (MemorySovereignSubTab) -> Unit = {},
-    onGraphQueryChange: (String) -> Unit = {},
-    onSearchMemoryGraph: () -> Unit = {},
-    onToggleConsolidateIgnoreIdle: (Boolean) -> Unit = {},
-    onConsolidateMemoryNow: () -> Unit = {},
-    onRebuildMemoryGraph: () -> Unit = {},
-    onSelectPlaybookFilter: (PlaybookStatusFilter) -> Unit = {},
-    onInspectPlaybook: (dev.aura.mobile.protocol.MemoryPlaybookItem) -> Unit = {},
-    onDismissPlaybook: () -> Unit = {},
-    onApprovePlaybook: (String) -> Unit = {},
-    onRetirePlaybook: (String) -> Unit = {},
-    onCryptographicForget: (targetKind: String, targetId: String) -> Unit = { _, _ -> },
-    onRebuildDerivedIndices: () -> Unit = {},
+    callbacks: OperationsHubCallbacks,
 ) {
     val c = LocalAuraColors.current
 
@@ -129,13 +135,13 @@ fun OperationsHubScreen(
     ) {
         AuraTopBar(
             title = "Operations Hub",
-            onNavigateBack = onBack,
+            onNavigateBack = callbacks.onBack,
             showBottomDivider = false,
             actions = {
                 AuraIconAction(
                     icon = AuraIcons.Retry,
                     contentDescription = "Refresh",
-                    onClick = onRefresh,
+                    onClick = callbacks.onRefresh,
                     tint = c.ink2,
                 )
             },
@@ -146,7 +152,7 @@ fun OperationsHubScreen(
                 AuraTabItem(id = tab, label = tab.label, badgeCount = state.tabBadgeCount(tab))
             },
             selected = state.activeTab,
-            onSelect = onSelectTab,
+            onSelect = callbacks.onSelectTab,
         )
 
         HorizontalDivider(color = c.hairline)
@@ -184,19 +190,19 @@ fun OperationsHubScreen(
                 OperationsHubTab.HANDOFFS -> HandoffsTabContent(
                     handoffs = state.handoffs,
                     busyId = state.busyActionId,
-                    onReply = onReplyHandoff,
-                    onRelease = onReleaseHandoff,
+                    onReply = callbacks.onReplyHandoff,
+                    onRelease = callbacks.onReleaseHandoff,
                 )
                 OperationsHubTab.WORKFLOWS -> WorkflowsTabContent(
                     runs = state.workflowRuns,
                     proposals = state.workflowProposals,
                     busyId = state.busyActionId,
-                    onInspectRun = onInspectWorkflowRun,
-                    onApproveRun = onApproveWorkflowRun,
-                    onCancelRun = onCancelWorkflowRun,
-                    onShowProposal = onShowWorkflowProposal,
-                    onApproveProposal = onApproveWorkflowProposal,
-                    onRejectProposal = onRejectWorkflowProposal,
+                    onInspectRun = callbacks.onInspectWorkflowRun,
+                    onApproveRun = callbacks.onApproveWorkflowRun,
+                    onCancelRun = callbacks.onCancelWorkflowRun,
+                    onShowProposal = callbacks.onShowWorkflowProposal,
+                    onApproveProposal = callbacks.onApproveWorkflowProposal,
+                    onRejectProposal = callbacks.onRejectWorkflowProposal,
                 )
                 OperationsHubTab.SCHEDULES -> SchedulesTabContent(
                     jobs = state.cronJobs,
@@ -205,17 +211,17 @@ fun OperationsHubScreen(
                     loadingJobId = state.loadingCronRunsJobId,
                     pollingJobId = state.pollingCronJobId,
                     busyId = state.busyActionId,
-                    onToggleExpand = onToggleCronJobExpanded,
-                    onContinueInChat = onContinueCronRunInChat,
-                    onPause = onPauseCronJob,
-                    onResume = onResumeCronJob,
-                    onRunNow = onRunCronJobNow,
-                    onConfirm = onConfirmCronJob,
+                    onToggleExpand = callbacks.onToggleCronJobExpanded,
+                    onContinueInChat = callbacks.onContinueCronRunInChat,
+                    onPause = callbacks.onPauseCronJob,
+                    onResume = callbacks.onResumeCronJob,
+                    onRunNow = callbacks.onRunCronJobNow,
+                    onConfirm = callbacks.onConfirmCronJob,
                 )
                 OperationsHubTab.MEMORY_PROFILE -> Column(modifier = Modifier.fillMaxSize()) {
                     MemorySovereignSubTabBar(
                         state = state.memorySovereign,
-                        onSelectSubTab = onSelectMemorySubTab,
+                        onSelectSubTab = callbacks.onSelectMemorySubTab,
                     )
                     when (state.memorySovereign.activeSubTab) {
                         MemorySovereignSubTab.SEARCH_PROFILE -> MemoryProfileTabContent(
@@ -224,34 +230,34 @@ fun OperationsHubScreen(
                             memories = state.memoryEntries,
                             profileFacts = state.profileFacts,
                             busyId = state.busyActionId,
-                            onQueryChange = onMemoryQueryChange,
-                            onSearch = onSearchMemory,
-                            onForgetMemory = onForgetMemory,
-                            onAcceptFact = onAcceptProfileFact,
-                            onRejectFact = onRejectProfileFact,
-                            onForgetFact = onForgetProfileFact,
+                            onQueryChange = callbacks.onMemoryQueryChange,
+                            onSearch = callbacks.onSearchMemory,
+                            onForgetMemory = callbacks.onForgetMemory,
+                            onAcceptFact = callbacks.onAcceptProfileFact,
+                            onRejectFact = callbacks.onRejectProfileFact,
+                            onForgetFact = callbacks.onForgetProfileFact,
                         )
                         MemorySovereignSubTab.GRAPH -> MemoryGraphSubView(
                             state = state.memorySovereign,
-                            onGraphQueryChange = onGraphQueryChange,
-                            onSearchGraph = onSearchMemoryGraph,
-                            onToggleIgnoreIdle = onToggleConsolidateIgnoreIdle,
-                            onConsolidateNow = onConsolidateMemoryNow,
-                            onRebuildGraph = onRebuildMemoryGraph,
-                            onCryptographicForget = onCryptographicForget,
+                            onGraphQueryChange = callbacks.onGraphQueryChange,
+                            onSearchGraph = callbacks.onSearchMemoryGraph,
+                            onToggleIgnoreIdle = callbacks.onToggleConsolidateIgnoreIdle,
+                            onConsolidateNow = callbacks.onConsolidateMemoryNow,
+                            onRebuildGraph = callbacks.onRebuildMemoryGraph,
+                            onCryptographicForget = callbacks.onCryptographicForget,
                         )
                         MemorySovereignSubTab.PLAYBOOKS -> MemoryPlaybooksSubView(
                             state = state.memorySovereign,
-                            onSelectFilter = onSelectPlaybookFilter,
-                            onInspectPlaybook = onInspectPlaybook,
-                            onDismissPlaybook = onDismissPlaybook,
-                            onApprovePlaybook = onApprovePlaybook,
-                            onRetirePlaybook = onRetirePlaybook,
+                            onSelectFilter = callbacks.onSelectPlaybookFilter,
+                            onInspectPlaybook = callbacks.onInspectPlaybook,
+                            onDismissPlaybook = callbacks.onDismissPlaybook,
+                            onApprovePlaybook = callbacks.onApprovePlaybook,
+                            onRetirePlaybook = callbacks.onRetirePlaybook,
                         )
                         MemorySovereignSubTab.MAINTENANCE -> MemoryVaultMaintenanceSubView(
                             state = state.memorySovereign,
-                            onCryptographicForget = onCryptographicForget,
-                            onRebuildDerivedIndices = onRebuildDerivedIndices,
+                            onCryptographicForget = callbacks.onCryptographicForget,
+                            onRebuildDerivedIndices = callbacks.onRebuildDerivedIndices,
                         )
                     }
                 }

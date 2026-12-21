@@ -64,6 +64,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -129,7 +130,9 @@ import dev.aura.mobile.ui.components.IndeterminateProgressBar
 import dev.aura.mobile.ui.components.MarkdownContent
 import dev.aura.mobile.ui.components.PlatformImagePreview
 import dev.aura.mobile.ui.components.SlashAutocompleteSheet
+import dev.aura.mobile.ui.components.TurnControlsSheetCallbacks
 import dev.aura.mobile.ui.components.TurnControlsSheetContent
+import dev.aura.mobile.ui.components.TurnControlsSheetState
 import dev.aura.mobile.ui.components.buildLinkifiedText
 import dev.aura.mobile.ui.components.hasActiveTurnOverrides
 import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
@@ -170,61 +173,63 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
+@Immutable
+data class ChatScreenCallbacks(
+    val onOpenDrawer: () -> Unit,
+    val onOpenPersonaSheet: () -> Unit,
+    val onNewSession: () -> Unit,
+    val onOpenInbox: () -> Unit,
+    val onOpenCanvas: (String) -> Unit,
+    val onOpenAttachSheet: () -> Unit,
+    val onOpenVoice: () -> Unit,
+    val onSendMessage: (String) -> Unit,
+    val onDraftChange: (String) -> Unit = {},
+    val onRetryRefreshSession: () -> Unit = {},
+    val onRetryOutbox: (String) -> Unit = {},
+    val onDiscardOutbox: (String) -> Unit = {},
+    val onCancelTurn: () -> Unit,
+    val onContinueCrossChannel: () -> Unit,
+    val onInspectApproval: (String) -> Unit,
+    val onApproveInline: (ApprovalCardView) -> Unit = {},
+    val onRejectInline: (ApprovalCardView) -> Unit = {},
+    val onAnswerClarificationSelected: (ClarificationView, String, String, List<String>) -> Unit,
+    val onAnswerClarificationFreeText: (ClarificationView, String) -> Unit,
+    val onRemoveAttachment: (String) -> Unit,
+    val onLoadAttachmentPreview: (String) -> Unit,
+    val onOpenImageLightbox: (String) -> Unit = {},
+    val onSaveAttachment: (FileAttachmentRef) -> Unit = {},
+    val onOpenAttachment: (FileAttachmentRef) -> Unit = {},
+    val onShareAttachment: (FileAttachmentRef) -> Unit = {},
+    val onCopyText: (String) -> Unit,
+    val onShareText: (String) -> Unit,
+    val onSelectTierHint: (String?) -> Unit = {},
+    val onSelectEffortHint: (String?) -> Unit = {},
+    val onSelectDeliveryMode: (String) -> Unit = {},
+    val onSelectSessionApprovalMode: (String?) -> Unit = {},
+    val onSelectSessionSandboxMode: (String?, String?) -> Unit = { _, _ -> },
+    val onLockGlobalAdminMode: () -> Unit = {},
+    val onSelectProject: (String?) -> Unit = {},
+    val onOpenAddProject: () -> Unit = {},
+    val onCheckProjectStatus: () -> Unit = {},
+    val onOpenRewind: () -> Unit = {},
+    val onOpenLiveAgents: () -> Unit = {},
+    val onOpenRunDetail: (ActivityRunItem, RunDetailTab) -> Unit = { _, _ -> },
+    val onRetryFailedRun: (ActivityRunItem, Boolean) -> Unit = { _, _ -> },
+    val onOpenSkillPicker: () -> Unit = {},
+    val onClearSkill: () -> Unit = {},
+    val onReviewAndConfirmCommand: (CommandTimelineEntry) -> Unit = {},
+    val onLoadOlderEvents: () -> Unit = {},
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     state: AuraUiState,
-    onOpenDrawer: () -> Unit,
-    onOpenPersonaSheet: () -> Unit,
-    onNewSession: () -> Unit,
-    onOpenInbox: () -> Unit,
-    onOpenCanvas: (String) -> Unit,
-    onOpenAttachSheet: () -> Unit,
-    onOpenVoice: () -> Unit,
-    onSendMessage: (String) -> Unit,
-    onDraftChange: (String) -> Unit = {},
-    onRetryRefreshSession: () -> Unit = {},
-    onRetryOutbox: (String) -> Unit = {},
-    onDiscardOutbox: (String) -> Unit = {},
-    onCancelTurn: () -> Unit,
-    onContinueCrossChannel: () -> Unit,
-    onInspectApproval: (String) -> Unit,
-    onApproveInline: (ApprovalCardView) -> Unit = {},
-    onRejectInline: (ApprovalCardView) -> Unit = {},
-    onAnswerClarificationSelected: (ClarificationView, String, String, List<String>) -> Unit,
-    onAnswerClarificationFreeText: (ClarificationView, String) -> Unit,
-    onRemoveAttachment: (String) -> Unit,
-    onLoadAttachmentPreview: (String) -> Unit,
-    onOpenImageLightbox: (String) -> Unit = {},
-    onSaveAttachment: (FileAttachmentRef) -> Unit = {},
-    onOpenAttachment: (FileAttachmentRef) -> Unit = {},
-    onShareAttachment: (FileAttachmentRef) -> Unit = {},
-    onCopyText: (String) -> Unit,
-    onShareText: (String) -> Unit,
-    onSelectTierHint: (String?) -> Unit = {},
-    onSelectEffortHint: (String?) -> Unit = {},
-    onSelectDeliveryMode: (String) -> Unit = {},
-    onSelectSessionApprovalMode: (String?) -> Unit = {},
-    onSelectSessionSandboxMode: (String?, String?) -> Unit = { _, _ -> },
-    onLockGlobalAdminMode: () -> Unit = {},
-    onSelectProject: (String?) -> Unit = {},
-    onOpenAddProject: () -> Unit = {},
-    onCheckProjectStatus: () -> Unit = {},
-    onOpenRewind: () -> Unit = {},
-    onOpenLiveAgents: () -> Unit = {},
-    onOpenRunDetail: (ActivityRunItem, RunDetailTab) -> Unit = { _, _ -> },
-    onRetryFailedRun: (ActivityRunItem, Boolean) -> Unit = { _, _ -> },
-    onOpenSkillPicker: () -> Unit = {},
-    onClearSkill: () -> Unit = {},
-    onReviewAndConfirmCommand: (CommandTimelineEntry) -> Unit = {},
-    onLoadOlderEvents: () -> Unit = {},
+    callbacks: ChatScreenCallbacks,
 ) {
     val c = LocalAuraColors.current
-    val haptics = LocalHapticFeedback.current
     val focusManager = LocalFocusManager.current
-    val scope = rememberCoroutineScope()
 
-    val draft = state.activeDraft
     var toolsExpanded by remember { mutableStateOf(false) }
     var elapsedSeconds by remember { mutableIntStateOf(0) }
     var forceScrollTrigger by remember { mutableIntStateOf(0) }
@@ -290,14 +295,11 @@ fun ChatScreen(
     val turnFailures = remember(state.activity.runs, state.activeSessionId) {
         groupTurnFailures(state.activity.runs, state.activeSessionId)
     }
-    var showActiveDeliveryPicker by remember { mutableStateOf(false) }
     val reducedMotion = rememberReducedMotionEnabled()
 
-    val activeSessionTitle = remember(state.sessions, state.activeSessionId) {
-        state.sessions.firstOrNull { it.id == state.activeSessionId }?.title?.trim().orEmpty()
+    val activeSession = remember(state.sessions, state.activeSessionId) {
+        state.sessions.firstOrNull { it.id == state.activeSessionId }
     }
-    val personaTitle = state.activePersonaDisplayName
-    val personaDescription = state.activePersonaSummary?.description.orEmpty()
     val timeline = remember(state.events, state.activeCommandEntries) {
         buildChatTimeline(state.events, state.activeCommandEntries)
     }
@@ -307,12 +309,11 @@ fun ChatScreen(
     var initialScrollDoneForSession by remember { mutableStateOf("") }
     var prevSessionIdForAnchor by remember { mutableStateOf(state.activeSessionId) }
     var prevFirstTimelineKey by remember { mutableStateOf<String?>(null) }
-    var prevHadOlderHeader by remember { mutableStateOf(false) }
 
     val showOlderHeader = state.hasMoreBefore && timeline.isNotEmpty()
     val latestHasMoreBefore by rememberUpdatedState(state.hasMoreBefore)
     val latestLoadingOlderEvents by rememberUpdatedState(state.loadingOlderEvents)
-    val latestOnLoadOlderEvents by rememberUpdatedState(onLoadOlderEvents)
+    val latestOnLoadOlderEvents by rememberUpdatedState(callbacks.onLoadOlderEvents)
 
     LaunchedEffect(state.activeSessionId, forceScrollTrigger) {
         initialScrollDoneForSession = ""
@@ -361,7 +362,6 @@ fun ChatScreen(
 
         prevSessionIdForAnchor = currentSession
         prevFirstTimelineKey = firstKey
-        prevHadOlderHeader = showOlderHeader
     }
 
     LaunchedEffect(listState, state.activeSessionId, initialScrollDoneForSession) {
@@ -397,6 +397,141 @@ fun ChatScreen(
         }
     }
 
+    var showTurnControlsSheet by remember { mutableStateOf(false) }
+    val activeProjectTarget = remember(state.activeProjectId, state.projects, state.nodeTargets) {
+        resolveActiveProjectTargetState(state.activeProjectId, state.projects, state.nodeTargets)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.bg),
+    ) {
+        ChatScreenTopBar(
+            state = state,
+            activeSession = activeSession,
+            activeProjectTarget = activeProjectTarget,
+            reducedMotion = reducedMotion,
+            callbacks = callbacks,
+            onOpenTurnControls = { showTurnControlsSheet = true },
+        )
+
+        ChatStatusBanners(
+            state = state,
+            liveBanner = liveBanner,
+            reducedMotion = reducedMotion,
+            callbacks = callbacks,
+        )
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { focusManager.clearFocus() })
+                },
+        ) {
+            ChatTimelineList(
+                state = state,
+                listState = listState,
+                timeline = timeline,
+                latestAssistantTurnKey = latestAssistantTurnKey,
+                turnFailures = turnFailures,
+                sessionClarifications = sessionClarifications,
+                showOlderHeader = showOlderHeader,
+                reducedMotion = reducedMotion,
+                elapsedSeconds = elapsedSeconds,
+                toolsExpanded = toolsExpanded,
+                isNearBottom = isNearBottom,
+                onToggleToolsExpanded = { if (state.activeToolSteps.isNotEmpty()) toolsExpanded = !toolsExpanded },
+                onRequestScrollToBottom = { forceScrollTrigger++ },
+                callbacks = callbacks,
+            )
+        }
+
+        if (!state.isReadOnlyCrossChannel) {
+            ChatComposerDock(
+                state = state,
+                activeProjectTarget = activeProjectTarget,
+                sessionApprovals = sessionApprovals,
+                callbacks = callbacks,
+                onOpenTurnControls = { showTurnControlsSheet = true },
+                onSubmitted = { forceScrollTrigger++ },
+            )
+        } else {
+            Spacer(modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars))
+        }
+    }
+
+    AuraModalBottomSheet(
+        visible = showTurnControlsSheet,
+        onDismiss = { showTurnControlsSheet = false },
+    ) {
+        TurnControlsSheetContent(
+            state = TurnControlsSheetState(
+                selectedTierHint = state.selectedTierHint,
+                selectedEffortHint = state.selectedEffortHint,
+                selectedSkill = state.selectedSkill,
+                deliveryMode = state.deliveryMode,
+                activeProjectId = state.activeProjectId,
+                projects = state.projects,
+                nodeTargets = state.nodeTargets,
+                hasTimeline = !state.isReadOnlyCrossChannel && timeline.isNotEmpty(),
+                sessionApprovalMode = activeSession?.approvalMode,
+                sessionApprovalSource = activeSession?.approvalSource,
+                sessionApprovalOverride = activeSession?.approvalModeOverride,
+                sessionSandboxMode = activeSession?.sandboxMode,
+                sessionSandboxSource = activeSession?.sandboxSource,
+                sessionSandboxOverride = activeSession?.sandboxModeOverride,
+                sessionSandboxExpiresAt = activeSession?.sandboxExpiresAt,
+            ),
+            callbacks = TurnControlsSheetCallbacks(
+                onSelectSessionApprovalMode = callbacks.onSelectSessionApprovalMode,
+                onSelectSessionSandboxMode = callbacks.onSelectSessionSandboxMode,
+                onSelectTierHint = callbacks.onSelectTierHint,
+                onSelectEffortHint = callbacks.onSelectEffortHint,
+                onSelectDeliveryMode = callbacks.onSelectDeliveryMode,
+                onSelectProject = { pid ->
+                    callbacks.onSelectProject(pid)
+                    showTurnControlsSheet = false
+                },
+                onOpenAddProject = {
+                    showTurnControlsSheet = false
+                    callbacks.onOpenAddProject()
+                },
+                onOpenSkillPicker = {
+                    showTurnControlsSheet = false
+                    callbacks.onOpenSkillPicker()
+                },
+                onClearSkill = callbacks.onClearSkill,
+                onOpenRewind = {
+                    showTurnControlsSheet = false
+                    callbacks.onOpenRewind()
+                },
+                onResetAll = {
+                    callbacks.onSelectTierHint(null)
+                    callbacks.onSelectEffortHint(null)
+                    callbacks.onSelectDeliveryMode(DeliveryModeOptions.first().mode)
+                    callbacks.onClearSkill()
+                },
+            ),
+        )
+    }
+}
+
+@Composable
+private fun ChatScreenTopBar(
+    state: AuraUiState,
+    activeSession: dev.aura.mobile.protocol.SessionSummary?,
+    activeProjectTarget: dev.aura.mobile.ui.state.ActiveProjectTargetState,
+    reducedMotion: Boolean,
+    callbacks: ChatScreenCallbacks,
+    onOpenTurnControls: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val haptics = LocalHapticFeedback.current
+    val personaTitle = state.activePersonaDisplayName
+    val activeSessionTitle = activeSession?.title?.trim().orEmpty()
     val connDotAlpha = if (reducedMotion || state.connectionState == RealtimeConnectionState.CONNECTED) {
         1f
     } else {
@@ -412,892 +547,906 @@ fun ChatScreen(
         )
         a
     }
-    var showTurnControlsSheet by remember { mutableStateOf(false) }
-    val activeProjectTarget = remember(state.activeProjectId, state.projects, state.nodeTargets) {
-        resolveActiveProjectTargetState(state.activeProjectId, state.projects, state.nodeTargets)
-    }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(c.bg),
-    ) {
-        AuraTopBar(
-            title = personaTitle,
-            onNavigateBack = onOpenDrawer,
-            navigationIcon = AuraIcons.Menu,
-            navigationContentDescription = "Menu",
-            showBottomDivider = false,
-            titleContent = {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .clickable(role = Role.Button, onClick = onOpenPersonaSheet)
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .alpha(connDotAlpha)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (state.connectionState == RealtimeConnectionState.CONNECTED) c.ok else c.warn,
-                                    ),
-                            )
-                            Text(
-                                text = personaTitle,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = c.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Icon(
-                                AuraIcons.ChevronDown,
-                                contentDescription = "Switch persona",
-                                tint = c.ink3,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                        if (activeSessionTitle.isNotBlank()) {
-                            Text(
-                                text = activeSessionTitle,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
-                                color = c.ink3,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-
-                    val pillAccent = activeProjectTarget.project?.let { projectAccentColor(it.color, c.isDark) }
-                    val pillDotColor = when (activeProjectTarget.status) {
-                        ProjectTargetStatus.NODE_ONLINE -> c.ok
-                        ProjectTargetStatus.NODE_HALTED -> c.danger
-                        ProjectTargetStatus.NODE_OFFLINE, ProjectTargetStatus.NODE_DRIFT, ProjectTargetStatus.ARCHIVED -> c.warn
-                        else -> null
-                    }
-                    val pillBorder = when {
-                        activeProjectTarget.status == ProjectTargetStatus.NODE_HALTED -> c.danger.copy(alpha = 0.55f)
-                        activeProjectTarget.isAlert -> c.warn.copy(alpha = 0.55f)
-                        pillAccent != null -> pillAccent.copy(alpha = 0.45f)
-                        else -> c.hairline
-                    }
-                    val pillBg = when {
-                        activeProjectTarget.status == ProjectTargetStatus.NODE_HALTED -> c.dangerBg
-                        activeProjectTarget.isAlert -> c.warnBg
-                        else -> c.surface
-                    }
-                    val pillText = buildString {
-                        append(activeProjectTarget.pillLabel)
-                        activeProjectTarget.pillBadge?.let {
-                            append(" · ")
-                            append(it)
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clickable(role = Role.Button) { showTurnControlsSheet = true }
-                            .semantics { contentDescription = "Active project $pillText" },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .height(30.dp)
-                                .widthIn(max = 156.dp)
-                                .clip(CircleShape)
-                                .background(pillBg)
-                                .border(1.dp, pillBorder, CircleShape)
-                                .padding(horizontal = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            if (pillDotColor != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(pillDotColor),
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = if (activeProjectTarget.isGeneral) {
-                                        AuraIcons.Sparkles
-                                    } else {
-                                        projectIconVector(activeProjectTarget.project?.icon.orEmpty())
-                                    },
-                                    contentDescription = null,
-                                    tint = pillAccent ?: c.ink2,
-                                    modifier = Modifier.size(12.dp),
-                                )
-                            }
-                            Text(
-                                text = pillText,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                color = if (activeProjectTarget.status == ProjectTargetStatus.NODE_HALTED) c.danger else c.ink2,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    val activeSess = state.sessions.firstOrNull { it.id == state.activeSessionId }
-                    if (activeSess?.sandboxMode == "none") {
-                        val srcLabel = when (activeSess.sandboxSource) {
-                            "project" -> "Project"
-                            "override", "config" -> "Global"
-                            else -> "Chat"
-                        }
-                        Spacer(Modifier.width(4.dp))
-                        AuraPillChip(
-                            label = "Admin · $srcLabel · Lock",
-                            selected = true,
-                            compact = true,
-                            onClick = {
-                                if (activeSess.sandboxSource == "override" || activeSess.sandboxSource == "config") {
-                                    onLockGlobalAdminMode()
-                                } else {
-                                    onSelectSessionSandboxMode("enforce", null)
-                                }
-                            },
-                        )
-                    }
-                    if (activeSess?.approvalMode == "bypass") {
-                        val srcLabel = when (activeSess.approvalSource) {
-                            "project" -> "Project"
-                            "override", "config" -> "Global"
-                            else -> "Chat"
-                        }
-                        Spacer(Modifier.width(4.dp))
-                        AuraPillChip(
-                            label = "Bypass · $srcLabel",
-                            selected = true,
-                            compact = true,
-                            onClick = { onSelectSessionApprovalMode("auto_safe") },
-                        )
-                    }
-                }
-            },
-            actions = {
-                AuraIconAction(
-                    icon = AuraIcons.ComposeNew,
-                    contentDescription = "New chat",
-                    tint = c.ink2,
-                    iconSize = 19.dp,
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onNewSession()
-                    },
-                )
-                AuraIconAction(
-                    icon = AuraIcons.Shield,
-                    contentDescription = "Inbox",
-                    tint = c.ink2,
-                    iconSize = 20.dp,
-                    badgeCount = state.inboxBadgeCount,
-                    onClick = onOpenInbox,
-                )
-            },
-        )
-
-        val streamRefreshError = state.streamRefreshError
-        when {
-            state.connectionState == RealtimeConnectionState.DISCONNECTED -> {
-                StripBanner(
-                    text = "Offline — messages queue locally",
-                    actionLabel = null,
-                    warn = true,
-                    onAction = {},
-                )
-            }
-            !streamRefreshError.isNullOrBlank() -> {
-                StripBanner(
-                    text = streamRefreshError,
-                    actionLabel = "Retry",
-                    warn = true,
-                    onAction = onRetryRefreshSession,
-                )
-            }
-            state.isReadOnlyCrossChannel -> {
-                StripBanner(
-                    text = "${state.activeSessionOrigin.replaceFirstChar { it.uppercase() }} session · read-only",
-                    actionLabel = "Continue in App",
-                    warn = false,
-                    onAction = onContinueCrossChannel,
-                )
-            }
-        }
-
-        if (state.activeSessionTainted) {
-            TaintedHairlineNotice()
-        }
-
-        if (liveBanner != null) {
-            LiveActivityPillDock(
-                banner = liveBanner,
-                reducedMotion = reducedMotion,
-                onOpenLiveAgents = onOpenLiveAgents,
-                onOpenRunDetail = { run -> onOpenRunDetail(run, RunDetailTab.TIMELINE) },
-                onOpenCanvas = onOpenCanvas,
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .pointerInput(Unit) {
-                    detectTapGestures(onTap = { focusManager.clearFocus() })
-                },
-        ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+    AuraTopBar(
+        title = personaTitle,
+        onNavigateBack = callbacks.onOpenDrawer,
+        navigationIcon = AuraIcons.Menu,
+        navigationContentDescription = "Menu",
+        showBottomDivider = false,
+        titleContent = {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                val isLoadingSession = state.loadingSessionId != null &&
-                    state.loadingSessionId == state.activeSessionId &&
-                    timeline.isEmpty()
-
-                if (isLoadingSession) {
-                    item(key = "session-loading") {
-                        SessionLoadingSkeleton()
-                    }
-                } else if (timeline.isEmpty() && state.outbox.isEmpty() && state.streamingBuffer.isEmpty() && !state.turnRunning) {
-                    item(key = "empty") {
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(AuraRadius.Md))
+                        .clickable(role = Role.Button, onClick = callbacks.onOpenPersonaSheet)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Box(
                             modifier = Modifier
-                                .fillParentMaxHeight()
-                                .fillMaxWidth(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CalmEmptyState(
-                                persona = state.activePersona,
-                                personaTitle = personaTitle,
-                                personaDescription = personaDescription,
-                                readOnly = state.isReadOnlyCrossChannel,
-                                onPickStarter = { prompt ->
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onDraftChange(prompt)
-                                },
-                            )
-                        }
+                                .size(6.dp)
+                                .alpha(connDotAlpha)
+                                .clip(CircleShape)
+                                .background(
+                                    if (state.connectionState == RealtimeConnectionState.CONNECTED) c.ok else c.warn,
+                                ),
+                        )
+                        Text(
+                            text = personaTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = c.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Icon(
+                            AuraIcons.ChevronDown,
+                            contentDescription = "Switch persona",
+                            tint = c.ink3,
+                            modifier = Modifier.size(14.dp),
+                        )
                     }
-                }
-
-                if (showOlderHeader && !isLoadingSession) {
-                    item(key = "load-earlier-history") {
-                        LoadEarlierMessagesBanner(
-                            loading = state.loadingOlderEvents,
-                            reducedMotion = reducedMotion,
-                            onClick = {
-                                if (!state.loadingOlderEvents) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onLoadOlderEvents()
-                                }
-                            },
+                    if (activeSessionTitle.isNotBlank()) {
+                        Text(
+                            text = activeSessionTitle,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                            color = c.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
 
-                items(
-                    items = timeline,
-                    key = { it.key },
-                ) { item ->
-                    when (item) {
-                        is ChatTimelineItem.UserMessage -> {
-                            UserMessageItem(
+                ChatActiveProjectPill(
+                    activeProjectTarget = activeProjectTarget,
+                    onClick = onOpenTurnControls,
+                )
+
+                if (activeSession?.sandboxMode == "none") {
+                    val srcLabel = when (activeSession.sandboxSource) {
+                        "project" -> "Project"
+                        "override", "config" -> "Global"
+                        else -> "Chat"
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    AuraPillChip(
+                        label = "Admin · $srcLabel · Lock",
+                        selected = true,
+                        compact = true,
+                        onClick = {
+                            if (activeSession.sandboxSource == "override" || activeSession.sandboxSource == "config") {
+                                callbacks.onLockGlobalAdminMode()
+                            } else {
+                                callbacks.onSelectSessionSandboxMode("enforce", null)
+                            }
+                        },
+                    )
+                }
+                if (activeSession?.approvalMode == "bypass") {
+                    val srcLabel = when (activeSession.approvalSource) {
+                        "project" -> "Project"
+                        "override", "config" -> "Global"
+                        else -> "Chat"
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    AuraPillChip(
+                        label = "Bypass · $srcLabel",
+                        selected = true,
+                        compact = true,
+                        onClick = { callbacks.onSelectSessionApprovalMode("auto_safe") },
+                    )
+                }
+            }
+        },
+        actions = {
+            AuraIconAction(
+                icon = AuraIcons.ComposeNew,
+                contentDescription = "New chat",
+                tint = c.ink2,
+                iconSize = 19.dp,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    callbacks.onNewSession()
+                },
+            )
+            AuraIconAction(
+                icon = AuraIcons.Shield,
+                contentDescription = "Inbox",
+                tint = c.ink2,
+                iconSize = 20.dp,
+                badgeCount = state.inboxBadgeCount,
+                onClick = callbacks.onOpenInbox,
+            )
+        },
+    )
+}
+
+@Composable
+private fun ChatActiveProjectPill(
+    activeProjectTarget: dev.aura.mobile.ui.state.ActiveProjectTargetState,
+    onClick: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val pillAccent = activeProjectTarget.project?.let { projectAccentColor(it.color, c.isDark) }
+    val pillDotColor = when (activeProjectTarget.status) {
+        ProjectTargetStatus.NODE_ONLINE -> c.ok
+        ProjectTargetStatus.NODE_HALTED -> c.danger
+        ProjectTargetStatus.NODE_OFFLINE, ProjectTargetStatus.NODE_DRIFT, ProjectTargetStatus.ARCHIVED -> c.warn
+        else -> null
+    }
+    val pillBorder = when {
+        activeProjectTarget.status == ProjectTargetStatus.NODE_HALTED -> c.danger.copy(alpha = 0.55f)
+        activeProjectTarget.isAlert -> c.warn.copy(alpha = 0.55f)
+        pillAccent != null -> pillAccent.copy(alpha = 0.45f)
+        else -> c.hairline
+    }
+    val pillBg = when {
+        activeProjectTarget.status == ProjectTargetStatus.NODE_HALTED -> c.dangerBg
+        activeProjectTarget.isAlert -> c.warnBg
+        else -> c.surface
+    }
+    val pillText = buildString {
+        append(activeProjectTarget.pillLabel)
+        activeProjectTarget.pillBadge?.let {
+            append(" · ")
+            append(it)
+        }
+    }
+    Box(
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = "Active project $pillText" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .height(30.dp)
+                .widthIn(max = 156.dp)
+                .clip(CircleShape)
+                .background(pillBg)
+                .border(1.dp, pillBorder, CircleShape)
+                .padding(horizontal = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (pillDotColor != null) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(pillDotColor),
+                )
+            } else {
+                Icon(
+                    imageVector = if (activeProjectTarget.isGeneral) {
+                        AuraIcons.Sparkles
+                    } else {
+                        projectIconVector(activeProjectTarget.project?.icon.orEmpty())
+                    },
+                    contentDescription = null,
+                    tint = pillAccent ?: c.ink2,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+            Text(
+                text = pillText,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = if (activeProjectTarget.status == ProjectTargetStatus.NODE_HALTED) c.danger else c.ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatStatusBanners(
+    state: AuraUiState,
+    liveBanner: LiveActivityBannerState?,
+    reducedMotion: Boolean,
+    callbacks: ChatScreenCallbacks,
+) {
+    val streamRefreshError = state.streamRefreshError
+    when {
+        state.connectionState == RealtimeConnectionState.DISCONNECTED -> {
+            StripBanner(
+                text = "Offline — messages queue locally",
+                actionLabel = null,
+                warn = true,
+                onAction = {},
+            )
+        }
+        !streamRefreshError.isNullOrBlank() -> {
+            StripBanner(
+                text = streamRefreshError,
+                actionLabel = "Retry",
+                warn = true,
+                onAction = callbacks.onRetryRefreshSession,
+            )
+        }
+        state.isReadOnlyCrossChannel -> {
+            StripBanner(
+                text = "${state.activeSessionOrigin.replaceFirstChar { it.uppercase() }} session · read-only",
+                actionLabel = "Continue in App",
+                warn = false,
+                onAction = callbacks.onContinueCrossChannel,
+            )
+        }
+    }
+
+    if (state.activeSessionTainted) {
+        TaintedHairlineNotice()
+    }
+
+    if (liveBanner != null) {
+        LiveActivityPillDock(
+            banner = liveBanner,
+            reducedMotion = reducedMotion,
+            onOpenLiveAgents = callbacks.onOpenLiveAgents,
+            onOpenRunDetail = { run -> callbacks.onOpenRunDetail(run, RunDetailTab.TIMELINE) },
+            onOpenCanvas = callbacks.onOpenCanvas,
+        )
+    }
+}
+
+@Composable
+private fun ChatTimelineList(
+    state: AuraUiState,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    timeline: List<ChatTimelineItem>,
+    latestAssistantTurnKey: String?,
+    turnFailures: Map<String, dev.aura.mobile.ui.state.InlineFailureGroup>,
+    sessionClarifications: List<ClarificationView>,
+    showOlderHeader: Boolean,
+    reducedMotion: Boolean,
+    elapsedSeconds: Int,
+    toolsExpanded: Boolean,
+    isNearBottom: Boolean,
+    onToggleToolsExpanded: () -> Unit,
+    onRequestScrollToBottom: () -> Unit,
+    callbacks: ChatScreenCallbacks,
+) {
+    val c = LocalAuraColors.current
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val personaTitle = state.activePersonaDisplayName
+    val personaDescription = state.activePersonaSummary?.description.orEmpty()
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            val isLoadingSession = state.loadingSessionId != null &&
+                state.loadingSessionId == state.activeSessionId &&
+                timeline.isEmpty()
+
+            if (isLoadingSession) {
+                item(key = "session-loading") {
+                    SessionLoadingSkeleton()
+                }
+            } else if (timeline.isEmpty() && state.outbox.isEmpty() && state.streamingBuffer.isEmpty() && !state.turnRunning) {
+                item(key = "empty") {
+                    Box(
+                        modifier = Modifier
+                            .fillParentMaxHeight()
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CalmEmptyState(
+                            persona = state.activePersona,
+                            personaTitle = personaTitle,
+                            personaDescription = personaDescription,
+                            readOnly = state.isReadOnlyCrossChannel,
+                            onPickStarter = { prompt ->
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                callbacks.onDraftChange(prompt)
+                            },
+                        )
+                    }
+                }
+            }
+
+            if (showOlderHeader && !isLoadingSession) {
+                item(key = "load-earlier-history") {
+                    LoadEarlierMessagesBanner(
+                        loading = state.loadingOlderEvents,
+                        reducedMotion = reducedMotion,
+                        onClick = {
+                            if (!state.loadingOlderEvents) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                callbacks.onLoadOlderEvents()
+                            }
+                        },
+                    )
+                }
+            }
+
+            items(
+                items = timeline,
+                key = { it.key },
+            ) { item ->
+                when (item) {
+                    is ChatTimelineItem.UserMessage -> {
+                        UserMessageItem(
+                            item = item,
+                            attachmentPreviews = state.attachmentPreviews,
+                            downloadingArtifactIds = state.downloadingArtifactIds,
+                            onLoadAttachmentPreview = callbacks.onLoadAttachmentPreview,
+                            onOpenImageLightbox = callbacks.onOpenImageLightbox,
+                            onSaveAttachment = callbacks.onSaveAttachment,
+                            onOpenAttachment = callbacks.onOpenAttachment,
+                            onShareAttachment = callbacks.onShareAttachment,
+                            onCopyText = callbacks.onCopyText,
+                        )
+                    }
+
+                    is ChatTimelineItem.AssistantTurn -> {
+                        val retryText = item.retryPrompt
+                        val isLatestAssistantTurn = item.key == latestAssistantTurnKey
+                        val failureGroup = item.turnId.takeIf { it.isNotBlank() }?.let { turnFailures[it] }
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            AssistantTurnItem(
                                 item = item,
                                 attachmentPreviews = state.attachmentPreviews,
                                 downloadingArtifactIds = state.downloadingArtifactIds,
-                                onLoadAttachmentPreview = onLoadAttachmentPreview,
-                                onOpenImageLightbox = onOpenImageLightbox,
-                                onSaveAttachment = onSaveAttachment,
-                                onOpenAttachment = onOpenAttachment,
-                                onShareAttachment = onShareAttachment,
-                                onCopyText = onCopyText,
-                            )
-                        }
-
-                        is ChatTimelineItem.AssistantTurn -> {
-                            val retryText = item.retryPrompt
-                            val isLatestAssistantTurn = item.key == latestAssistantTurnKey
-                            val failureGroup = item.turnId.takeIf { it.isNotBlank() }?.let { turnFailures[it] }
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                AssistantTurnItem(
-                                    item = item,
-                                    attachmentPreviews = state.attachmentPreviews,
-                                    downloadingArtifactIds = state.downloadingArtifactIds,
-                                    onLoadAttachmentPreview = onLoadAttachmentPreview,
-                                    onOpenImageLightbox = onOpenImageLightbox,
-                                    onSaveAttachment = onSaveAttachment,
-                                    onOpenAttachment = onOpenAttachment,
-                                    onShareAttachment = onShareAttachment,
-                                    onCopyText = onCopyText,
-                                    onShareText = onShareText,
-                                    onRetry = if (isLatestAssistantTurn && !state.isReadOnlyCrossChannel && !retryText.isNullOrBlank()) {
-                                        {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onSendMessage(retryText)
-                                            forceScrollTrigger++
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                )
-                                if (failureGroup != null) {
-                                    InlineFailureDiagnosticCard(
-                                        group = failureGroup,
-                                        onInspectTrace = { run -> onOpenRunDetail(run, RunDetailTab.TIMELINE) },
-                                        onCopyDiagnostics = { bundle ->
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onCopyText(bundle)
-                                        },
-                                        onRetry = { run ->
-                                            val higherBudget = run.errorCode.equals("budget_exceeded", ignoreCase = true)
-                                            onRetryFailedRun(run, higherBudget)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-
-                        is ChatTimelineItem.FailureNotice -> {
-                            val retryText = item.retryPrompt
-                            FailureNoticeItem(
-                                detail = item.detail,
-                                onRetry = if (!state.isReadOnlyCrossChannel && !retryText.isNullOrBlank()) {
+                                onLoadAttachmentPreview = callbacks.onLoadAttachmentPreview,
+                                onOpenImageLightbox = callbacks.onOpenImageLightbox,
+                                onSaveAttachment = callbacks.onSaveAttachment,
+                                onOpenAttachment = callbacks.onOpenAttachment,
+                                onShareAttachment = callbacks.onShareAttachment,
+                                onCopyText = callbacks.onCopyText,
+                                onShareText = callbacks.onShareText,
+                                onRetry = if (isLatestAssistantTurn && !state.isReadOnlyCrossChannel && !retryText.isNullOrBlank()) {
                                     {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSendMessage(retryText)
-                                        forceScrollTrigger++
+                                        callbacks.onSendMessage(retryText)
+                                        onRequestScrollToBottom()
                                     }
                                 } else {
                                     null
                                 },
                             )
-                        }
-
-                        is ChatTimelineItem.CommandResult -> {
-                            CommandTimelineCard(
-                                entry = item.entry,
-                                onCopy = onCopyText,
-                                onReviewAndConfirm = onReviewAndConfirmCommand,
-                            )
-                        }
-                    }
-                }
-
-                items(items = state.outbox, key = { it.idempotencyKey }) { item ->
-                    OutboxItem(
-                        message = item,
-                        offline = state.connectionState == RealtimeConnectionState.DISCONNECTED,
-                        onRetry = { onRetryOutbox(item.idempotencyKey) },
-                        onDiscard = { onDiscardOutbox(item.idempotencyKey) },
-                    )
-                }
-
-                if (state.turnRunning || state.activeToolSteps.isNotEmpty() || state.streamingBuffer.isNotBlank()) {
-                    item(key = "live-turn") {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            if (state.turnRunning || state.activeToolSteps.isNotEmpty()) {
-                                WorkingActivityBlock(
-                                    steps = state.activeToolSteps,
-                                    streaming = state.streamingBuffer.isNotBlank(),
-                                    elapsedSeconds = elapsedSeconds,
-                                    expanded = toolsExpanded,
-                                    onToggle = { if (state.activeToolSteps.isNotEmpty()) toolsExpanded = !toolsExpanded },
+                            if (failureGroup != null) {
+                                InlineFailureDiagnosticCard(
+                                    group = failureGroup,
+                                    onInspectTrace = { run -> callbacks.onOpenRunDetail(run, RunDetailTab.TIMELINE) },
+                                    onCopyDiagnostics = { bundle ->
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        callbacks.onCopyText(bundle)
+                                    },
+                                    onRetry = { run ->
+                                        val higherBudget = run.errorCode.equals("budget_exceeded", ignoreCase = true)
+                                        callbacks.onRetryFailedRun(run, higherBudget)
+                                    },
                                 )
                             }
-                            if (state.streamingBuffer.isNotBlank()) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    SelectionContainer {
-                                        MarkdownContent(
-                                            text = state.streamingBuffer,
-                                            onCopyCode = onCopyText,
-                                            isStreaming = state.turnRunning,
-                                        )
-                                    }
-                                    if (state.turnRunning) {
-                                        StreamingCursor()
-                                    }
+                        }
+                    }
+
+                    is ChatTimelineItem.FailureNotice -> {
+                        val retryText = item.retryPrompt
+                        FailureNoticeItem(
+                            detail = item.detail,
+                            onRetry = if (!state.isReadOnlyCrossChannel && !retryText.isNullOrBlank()) {
+                                {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    callbacks.onSendMessage(retryText)
+                                    onRequestScrollToBottom()
+                                }
+                            } else {
+                                null
+                            },
+                        )
+                    }
+
+                    is ChatTimelineItem.CommandResult -> {
+                        CommandTimelineCard(
+                            entry = item.entry,
+                            onCopy = callbacks.onCopyText,
+                            onReviewAndConfirm = callbacks.onReviewAndConfirmCommand,
+                        )
+                    }
+                }
+            }
+
+            items(items = state.outbox, key = { it.idempotencyKey }) { item ->
+                OutboxItem(
+                    message = item,
+                    offline = state.connectionState == RealtimeConnectionState.DISCONNECTED,
+                    onRetry = { callbacks.onRetryOutbox(item.idempotencyKey) },
+                    onDiscard = { callbacks.onDiscardOutbox(item.idempotencyKey) },
+                )
+            }
+
+            if (state.turnRunning || state.activeToolSteps.isNotEmpty() || state.streamingBuffer.isNotBlank()) {
+                item(key = "live-turn") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (state.turnRunning || state.activeToolSteps.isNotEmpty()) {
+                            WorkingActivityBlock(
+                                steps = state.activeToolSteps,
+                                streaming = state.streamingBuffer.isNotBlank(),
+                                elapsedSeconds = elapsedSeconds,
+                                expanded = toolsExpanded,
+                                onToggle = onToggleToolsExpanded,
+                            )
+                        }
+                        if (state.streamingBuffer.isNotBlank()) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                SelectionContainer {
+                                    MarkdownContent(
+                                        text = state.streamingBuffer,
+                                        onCopyCode = callbacks.onCopyText,
+                                        isStreaming = state.turnRunning,
+                                    )
+                                }
+                                if (state.turnRunning) {
+                                    StreamingCursor()
                                 }
                             }
                         }
                     }
                 }
-
-                items(items = sessionClarifications, key = { "clr:${it.tokenId}" }) { cl ->
-                    InlineClarificationBlock(
-                        card = cl,
-                        onSubmitSelected = onAnswerClarificationSelected,
-                        onSubmitFreeText = onAnswerClarificationFreeText,
-                    )
-                }
-
-                item(key = "bottom-anchor") {
-                    Spacer(modifier = Modifier.height(1.dp))
-                }
             }
 
-            androidx.compose.animation.AnimatedVisibility(
-                visible = !isNearBottom && listState.layoutInfo.totalItemsCount > 0,
+            items(items = sessionClarifications, key = { "clr:${it.tokenId}" }) { cl ->
+                InlineClarificationBlock(
+                    card = cl,
+                    onSubmitSelected = callbacks.onAnswerClarificationSelected,
+                    onSubmitFreeText = callbacks.onAnswerClarificationFreeText,
+                )
+            }
+
+            item(key = "bottom-anchor") {
+                Spacer(modifier = Modifier.height(1.dp))
+            }
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !isNearBottom && listState.layoutInfo.totalItemsCount > 0,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = 12.dp),
+            enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.85f, animationSpec = tween(160)),
+            exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.85f, animationSpec = tween(140)),
+        ) {
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = 12.dp),
-                enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.85f, animationSpec = tween(160)),
-                exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.85f, animationSpec = tween(140)),
+                    .size(48.dp)
+                    .clickable(role = Role.Button) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        scope.launch {
+                            val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                            runCatching { listState.animateScrollToItem(target) }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clickable(role = Role.Button) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch {
-                                val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                runCatching { listState.animateScrollToItem(target) }
-                            }
-                        },
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(c.surface)
+                        .border(1.dp, c.hairlineStrong, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(c.surface)
-                            .border(1.dp, c.hairlineStrong, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            AuraIcons.ArrowDown,
-                            contentDescription = "Scroll to latest",
-                            tint = c.ink,
-                            modifier = Modifier.size(17.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        if (!state.isReadOnlyCrossChannel) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(c.bg)
-                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val hasInput = draft.isNotBlank() || state.pendingAttachments.isNotEmpty()
-                val submitCurrentDraft = {
-                    if (hasInput && !activeProjectTarget.sendBlocked) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val textToSend = draft
-                        onDraftChange("")
-                        onSendMessage(textToSend)
-                        forceScrollTrigger++
-                    }
-                }
-                val stopCurrentTurn = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onCancelTurn()
-                }
-
-                val slashSections = remember(draft, state.commandCatalog) {
-                    SlashCommandEngine.filterSuggestions(draft, state.commandCatalog)
-                }
-                if (slashSections.isNotEmpty()) {
-                    SlashAutocompleteSheet(
-                        sections = slashSections,
-                        onSelect = { suggestion ->
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onDraftChange(suggestion.insertText)
-                        },
-                    )
-                }
-
-                AnimatedVisibility(
-                    visible = sessionApprovals.isNotEmpty(),
-                    enter = fadeIn(tween(150)) + expandVertically(tween(180)),
-                    exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
-                ) {
-                    val primaryCard = sessionApprovals.firstOrNull()
-                    if (primaryCard != null) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            InlineApprovalBlock(
-                                card = primaryCard,
-                                busy = state.approvalBusy,
-                                onApprove = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onApproveInline(primaryCard)
-                                },
-                                onReject = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onRejectInline(primaryCard)
-                                },
-                                onClick = { onInspectApproval(primaryCard.tokenId) },
-                            )
-                            if (sessionApprovals.size > 1) {
-                                Text(
-                                    text = "+${sessionApprovals.size - 1} more approval waiting in this chat",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = c.ink3,
-                                    modifier = Modifier.padding(horizontal = 4.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                ActiveTurnOverridesStrip(
-                    selectedTierHint = state.selectedTierHint,
-                    selectedEffortHint = state.selectedEffortHint,
-                    selectedSkill = state.selectedSkill,
-                    deliveryMode = state.deliveryMode,
-                    onClearTier = { onSelectTierHint(null) },
-                    onClearEffort = { onSelectEffortHint(null) },
-                    onClearSkill = onClearSkill,
-                    onClearDeliveryMode = { onSelectDeliveryMode(DeliveryModeOptions.first().mode) },
-                )
-
-                if (activeProjectTarget.sendBlocked) {
-                    val isHalted = activeProjectTarget.status == ProjectTargetStatus.NODE_HALTED
-                    val bannerAccent = if (isHalted) c.danger else c.warn
-                    val bannerBg = if (isHalted) c.dangerBg else c.warnBg
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .background(bannerBg)
-                            .border(1.dp, bannerAccent.copy(alpha = 0.45f), RoundedCornerShape(AuraRadius.Md))
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = AuraIcons.AlertTriangle,
-                                contentDescription = null,
-                                tint = bannerAccent,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                text = activeProjectTarget.blockReason ?: "Selected project is unavailable.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = c.ink,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AuraPillChip(
-                                label = "Switch to General",
-                                selected = true,
-                                compact = true,
-                                onClick = { onSelectProject(null) },
-                            )
-                            AuraPillChip(
-                                label = "Check Status",
-                                compact = true,
-                                leadingIcon = AuraIcons.Retry,
-                                onClick = onCheckProjectStatus,
-                            )
-                        }
-                    }
-                }
-
-                if (state.pendingAttachments.isNotEmpty() || state.uploadingAttachmentCount > 0) {
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (state.uploadingAttachmentCount > 0) {
-                            item(key = "uploading-chip") {
-                                Column(
-                                    modifier = Modifier
-                                        .widthIn(min = 120.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(c.surface)
-                                        .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
-                                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Text(
-                                        text = if (state.uploadingAttachmentCount > 1) {
-                                            "Uploading ${state.uploadingAttachmentCount} files…"
-                                        } else {
-                                            "Uploading…"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = c.ink2,
-                                    )
-                                    IndeterminateProgressBar(
-                                        trackColor = c.surface2,
-                                        fillColor = c.primaryBg,
-                                        modifier = Modifier.fillMaxWidth().height(2.dp),
-                                    )
-                                }
-                            }
-                        }
-                        items(items = state.pendingAttachments, key = { it.artifactId }) { att ->
-                            val isImage = att.kind.equals("image", ignoreCase = true)
-                            if (isImage) {
-                                LaunchedEffect(att.artifactId) {
-                                    onLoadAttachmentPreview(att.artifactId)
-                                }
-                            }
-                            val previewBytes = state.attachmentPreviews[att.artifactId]
-                            Box(
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .clickable(role = Role.Button) { onRemoveAttachment(att.artifactId) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .height(34.dp)
-                                        .clip(RoundedCornerShape(AuraRadius.Md))
-                                        .background(c.surface)
-                                        .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
-                                        .padding(horizontal = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    if (previewBytes != null) {
-                                        PlatformImagePreview(
-                                            bytes = previewBytes,
-                                            contentDescription = att.filename,
-                                            contentScale = ContentScale.Crop,
-                                            maxWidthPx = 128,
-                                            maxHeightPx = 128,
-                                            cacheKey = att.artifactId,
-                                            modifier = Modifier
-                                                .size(22.dp)
-                                                .clip(RoundedCornerShape(5.dp)),
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = if (isImage) AuraIcons.Image else AuraIcons.File,
-                                            contentDescription = null,
-                                            tint = c.ink3,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    }
-                                    Text(
-                                        text = att.filename,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = c.ink2,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 140.dp),
-                                    )
-                                    Icon(
-                                        AuraIcons.Close,
-                                        contentDescription = "Remove",
-                                        tint = c.ink3,
-                                        modifier = Modifier.size(12.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                val composerTextStyle = MaterialTheme.typography.bodyLarge.copy(
-                    color = c.ink,
-                    lineHeight = 22.sp,
-                    lineHeightStyle = LineHeightStyle(
-                        alignment = LineHeightStyle.Alignment.Center,
-                        trim = LineHeightStyle.Trim.None,
-                    ),
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(c.surface)
-                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(24.dp))
-                        .padding(horizontal = 5.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    ComposerCompactIconAction(
-                        icon = AuraIcons.Plus,
-                        contentDescription = "Attach",
-                        tint = c.ink2,
-                        iconSize = 19.dp,
-                        onClick = onOpenAttachSheet,
-                    )
-                    ComposerCompactIconAction(
-                        icon = AuraIcons.Sliders,
-                        contentDescription = "Turn controls",
-                        tint = c.ink2,
-                        iconSize = 18.dp,
-                        showDot = hasActiveTurnOverrides(
-                            selectedTierHint = state.selectedTierHint,
-                            selectedEffortHint = state.selectedEffortHint,
-                            selectedSkill = state.selectedSkill,
-                            deliveryMode = state.deliveryMode,
-                        ),
-                        dotColor = when (activeProjectTarget.status) {
-                            ProjectTargetStatus.NODE_HALTED -> c.danger
-                            ProjectTargetStatus.NODE_OFFLINE, ProjectTargetStatus.NODE_DRIFT, ProjectTargetStatus.ARCHIVED -> c.warn
-                            else -> c.ok
-                        },
-                        onClick = { showTurnControlsSheet = true },
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 38.dp)
-                            .padding(start = 4.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (draft.isEmpty()) {
-                            Text(
-                                text = if (state.turnRunning) followUpPlaceholder(state.deliveryMode) else "Message $personaTitle",
-                                style = composerTextStyle,
-                                color = c.ink3,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        BasicTextField(
-                            value = draft,
-                            onValueChange = onDraftChange,
-                            textStyle = composerTextStyle,
-                            cursorBrush = SolidColor(c.ink),
-                            maxLines = 6,
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.Sentences,
-                                imeAction = ImeAction.Default,
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
-                    if (hasInput && state.turnRunning) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 34.dp, height = 38.dp)
-                                .clip(CircleShape)
-                                .clickable(role = Role.Button, onClick = stopCurrentTurn)
-                                .semantics { contentDescription = "Stop current reply" },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(c.danger),
-                            )
-                        }
-                    }
-
-                    val actionMode = when {
-                        hasInput -> ComposerActionMode.SEND
-                        state.turnRunning -> ComposerActionMode.WORKING_STOP
-                        else -> ComposerActionMode.VOICE
-                    }
-                    ComposerActionButton(
-                        mode = actionMode,
-                        sendEnabled = !activeProjectTarget.sendBlocked,
-                        onSend = submitCurrentDraft,
-                        onLongPressSend = if (state.turnRunning) {
-                            {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                val idx = DeliveryModeOptions.indexOfFirst {
-                                    it.mode.equals(state.deliveryMode, ignoreCase = true)
-                                }.coerceAtLeast(0)
-                                val nextMode = DeliveryModeOptions[(idx + 1) % DeliveryModeOptions.size].mode
-                                onSelectDeliveryMode(nextMode)
-                            }
-                        } else {
-                            null
-                        },
-                        onStop = stopCurrentTurn,
-                        onVoice = onOpenVoice,
+                    Icon(
+                        AuraIcons.ArrowDown,
+                        contentDescription = "Scroll to latest",
+                        tint = c.ink,
+                        modifier = Modifier.size(17.dp),
                     )
                 }
             }
-        } else {
-            Spacer(modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars))
         }
     }
+}
 
-    AuraModalBottomSheet(
-        visible = showTurnControlsSheet,
-        onDismiss = { showTurnControlsSheet = false },
+@Composable
+private fun ChatComposerDock(
+    state: AuraUiState,
+    activeProjectTarget: dev.aura.mobile.ui.state.ActiveProjectTargetState,
+    sessionApprovals: List<ApprovalCardView>,
+    callbacks: ChatScreenCallbacks,
+    onOpenTurnControls: () -> Unit,
+    onSubmitted: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val haptics = LocalHapticFeedback.current
+    val draft = state.activeDraft
+    val personaTitle = state.activePersonaDisplayName
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(c.bg)
+            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        val activeSessForControls = state.sessions.firstOrNull { it.id == state.activeSessionId }
-        TurnControlsSheetContent(
+        val hasInput = draft.isNotBlank() || state.pendingAttachments.isNotEmpty()
+        val submitCurrentDraft = {
+            if (hasInput && !activeProjectTarget.sendBlocked) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                val textToSend = draft
+                callbacks.onDraftChange("")
+                callbacks.onSendMessage(textToSend)
+                onSubmitted()
+            }
+        }
+        val stopCurrentTurn = {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            callbacks.onCancelTurn()
+        }
+
+        val slashSections = remember(draft, state.commandCatalog) {
+            SlashCommandEngine.filterSuggestions(draft, state.commandCatalog)
+        }
+        if (slashSections.isNotEmpty()) {
+            SlashAutocompleteSheet(
+                sections = slashSections,
+                onSelect = { suggestion ->
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    callbacks.onDraftChange(suggestion.insertText)
+                },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = sessionApprovals.isNotEmpty(),
+            enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
+        ) {
+            val primaryCard = sessionApprovals.firstOrNull()
+            if (primaryCard != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    InlineApprovalBlock(
+                        card = primaryCard,
+                        busy = state.approvalBusy,
+                        onApprove = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            callbacks.onApproveInline(primaryCard)
+                        },
+                        onReject = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            callbacks.onRejectInline(primaryCard)
+                        },
+                        onClick = { callbacks.onInspectApproval(primaryCard.tokenId) },
+                    )
+                    if (sessionApprovals.size > 1) {
+                        Text(
+                            text = "+${sessionApprovals.size - 1} more approval waiting in this chat",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.ink3,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        ActiveTurnOverridesStrip(
             selectedTierHint = state.selectedTierHint,
             selectedEffortHint = state.selectedEffortHint,
             selectedSkill = state.selectedSkill,
             deliveryMode = state.deliveryMode,
-            activeProjectId = state.activeProjectId,
-            projects = state.projects,
-            nodeTargets = state.nodeTargets,
-            hasTimeline = !state.isReadOnlyCrossChannel && timeline.isNotEmpty(),
-            sessionApprovalMode = activeSessForControls?.approvalMode,
-            sessionApprovalSource = activeSessForControls?.approvalSource,
-            sessionApprovalOverride = activeSessForControls?.approvalModeOverride,
-            sessionSandboxMode = activeSessForControls?.sandboxMode,
-            sessionSandboxSource = activeSessForControls?.sandboxSource,
-            sessionSandboxOverride = activeSessForControls?.sandboxModeOverride,
-            sessionSandboxExpiresAt = activeSessForControls?.sandboxExpiresAt,
-            onSelectSessionApprovalMode = onSelectSessionApprovalMode,
-            onSelectSessionSandboxMode = onSelectSessionSandboxMode,
-            onSelectTierHint = onSelectTierHint,
-            onSelectEffortHint = onSelectEffortHint,
-            onSelectDeliveryMode = onSelectDeliveryMode,
-            onSelectProject = { pid ->
-                onSelectProject(pid)
-                showTurnControlsSheet = false
-            },
-            onOpenAddProject = {
-                showTurnControlsSheet = false
-                onOpenAddProject()
-            },
-            onOpenSkillPicker = {
-                showTurnControlsSheet = false
-                onOpenSkillPicker()
-            },
-            onClearSkill = onClearSkill,
-            onOpenRewind = {
-                showTurnControlsSheet = false
-                onOpenRewind()
-            },
-            onResetAll = {
-                onSelectTierHint(null)
-                onSelectEffortHint(null)
-                onSelectDeliveryMode(DeliveryModeOptions.first().mode)
-                onClearSkill()
-            },
+            onClearTier = { callbacks.onSelectTierHint(null) },
+            onClearEffort = { callbacks.onSelectEffortHint(null) },
+            onClearSkill = callbacks.onClearSkill,
+            onClearDeliveryMode = { callbacks.onSelectDeliveryMode(DeliveryModeOptions.first().mode) },
         )
+
+        if (activeProjectTarget.sendBlocked) {
+            ChatBlockedProjectBanner(
+                activeProjectTarget = activeProjectTarget,
+                onSwitchToGeneral = { callbacks.onSelectProject(null) },
+                onCheckProjectStatus = callbacks.onCheckProjectStatus,
+            )
+        }
+
+        if (state.pendingAttachments.isNotEmpty() || state.uploadingAttachmentCount > 0) {
+            ChatPendingAttachmentsRow(
+                state = state,
+                onLoadAttachmentPreview = callbacks.onLoadAttachmentPreview,
+                onRemoveAttachment = callbacks.onRemoveAttachment,
+            )
+        }
+
+        val composerTextStyle = MaterialTheme.typography.bodyLarge.copy(
+            color = c.ink,
+            lineHeight = 22.sp,
+            lineHeightStyle = LineHeightStyle(
+                alignment = LineHeightStyle.Alignment.Center,
+                trim = LineHeightStyle.Trim.None,
+            ),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(c.surface)
+                .border(1.dp, c.hairlineStrong, RoundedCornerShape(24.dp))
+                .padding(horizontal = 5.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            ComposerCompactIconAction(
+                icon = AuraIcons.Plus,
+                contentDescription = "Attach",
+                tint = c.ink2,
+                iconSize = 19.dp,
+                onClick = callbacks.onOpenAttachSheet,
+            )
+            ComposerCompactIconAction(
+                icon = AuraIcons.Sliders,
+                contentDescription = "Turn controls",
+                tint = c.ink2,
+                iconSize = 18.dp,
+                showDot = hasActiveTurnOverrides(
+                    selectedTierHint = state.selectedTierHint,
+                    selectedEffortHint = state.selectedEffortHint,
+                    selectedSkill = state.selectedSkill,
+                    deliveryMode = state.deliveryMode,
+                ),
+                dotColor = when (activeProjectTarget.status) {
+                    ProjectTargetStatus.NODE_HALTED -> c.danger
+                    ProjectTargetStatus.NODE_OFFLINE, ProjectTargetStatus.NODE_DRIFT, ProjectTargetStatus.ARCHIVED -> c.warn
+                    else -> c.ok
+                },
+                onClick = onOpenTurnControls,
+            )
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 38.dp)
+                    .padding(start = 4.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (draft.isEmpty()) {
+                    Text(
+                        text = if (state.turnRunning) followUpPlaceholder(state.deliveryMode) else "Message $personaTitle",
+                        style = composerTextStyle,
+                        color = c.ink3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = draft,
+                    onValueChange = callbacks.onDraftChange,
+                    textStyle = composerTextStyle,
+                    cursorBrush = SolidColor(c.ink),
+                    maxLines = 6,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        imeAction = ImeAction.Default,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (hasInput && state.turnRunning) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 34.dp, height = 38.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = stopCurrentTurn)
+                        .semantics { contentDescription = "Stop current reply" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(c.danger),
+                    )
+                }
+            }
+
+            val actionMode = when {
+                hasInput -> ComposerActionMode.SEND
+                state.turnRunning -> ComposerActionMode.WORKING_STOP
+                else -> ComposerActionMode.VOICE
+            }
+            ComposerActionButton(
+                mode = actionMode,
+                sendEnabled = !activeProjectTarget.sendBlocked,
+                onSend = submitCurrentDraft,
+                onLongPressSend = if (state.turnRunning) {
+                    {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        val idx = DeliveryModeOptions.indexOfFirst {
+                            it.mode.equals(state.deliveryMode, ignoreCase = true)
+                        }.coerceAtLeast(0)
+                        val nextMode = DeliveryModeOptions[(idx + 1) % DeliveryModeOptions.size].mode
+                        callbacks.onSelectDeliveryMode(nextMode)
+                    }
+                } else {
+                    null
+                },
+                onStop = stopCurrentTurn,
+                onVoice = callbacks.onOpenVoice,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatBlockedProjectBanner(
+    activeProjectTarget: dev.aura.mobile.ui.state.ActiveProjectTargetState,
+    onSwitchToGeneral: () -> Unit,
+    onCheckProjectStatus: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val isHalted = activeProjectTarget.status == ProjectTargetStatus.NODE_HALTED
+    val bannerAccent = if (isHalted) c.danger else c.warn
+    val bannerBg = if (isHalted) c.dangerBg else c.warnBg
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Md))
+            .background(bannerBg)
+            .border(1.dp, bannerAccent.copy(alpha = 0.45f), RoundedCornerShape(AuraRadius.Md))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = AuraIcons.AlertTriangle,
+                contentDescription = null,
+                tint = bannerAccent,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = activeProjectTarget.blockReason ?: "Selected project is unavailable.",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.ink,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AuraPillChip(
+                label = "Switch to General",
+                selected = true,
+                compact = true,
+                onClick = onSwitchToGeneral,
+            )
+            AuraPillChip(
+                label = "Check Status",
+                compact = true,
+                leadingIcon = AuraIcons.Retry,
+                onClick = onCheckProjectStatus,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatPendingAttachmentsRow(
+    state: AuraUiState,
+    onLoadAttachmentPreview: (String) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (state.uploadingAttachmentCount > 0) {
+            item(key = "uploading-chip") {
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 120.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = if (state.uploadingAttachmentCount > 1) {
+                            "Uploading ${state.uploadingAttachmentCount} files…"
+                        } else {
+                            "Uploading…"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.ink2,
+                    )
+                    IndeterminateProgressBar(
+                        trackColor = c.surface2,
+                        fillColor = c.primaryBg,
+                        modifier = Modifier.fillMaxWidth().height(2.dp),
+                    )
+                }
+            }
+        }
+        items(items = state.pendingAttachments, key = { it.artifactId }) { att ->
+            val isImage = att.kind.equals("image", ignoreCase = true)
+            if (isImage) {
+                LaunchedEffect(att.artifactId) {
+                    onLoadAttachmentPreview(att.artifactId)
+                }
+            }
+            val previewBytes = state.attachmentPreviews[att.artifactId]
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clickable(role = Role.Button) { onRemoveAttachment(att.artifactId) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(AuraRadius.Md))
+                        .background(c.surface)
+                        .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (previewBytes != null) {
+                        PlatformImagePreview(
+                            bytes = previewBytes,
+                            contentDescription = att.filename,
+                            contentScale = ContentScale.Crop,
+                            maxWidthPx = 128,
+                            maxHeightPx = 128,
+                            cacheKey = att.artifactId,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(RoundedCornerShape(5.dp)),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isImage) AuraIcons.Image else AuraIcons.File,
+                            contentDescription = null,
+                            tint = c.ink3,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Text(
+                        text = att.filename,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.ink2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 140.dp),
+                    )
+                    Icon(
+                        AuraIcons.Close,
+                        contentDescription = "Remove",
+                        tint = c.ink3,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
+        }
     }
 }
 
