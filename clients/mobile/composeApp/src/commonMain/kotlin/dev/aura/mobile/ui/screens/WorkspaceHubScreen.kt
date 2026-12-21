@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,9 +52,12 @@ enum class WorkspaceModuleId {
     HEALTH_EVOLUTION,
 }
 
+@Immutable
 data class WorkspaceHubState(
     val showLiveAgents: Boolean = true,
     val liveAgentsCount: Int = 0,
+    val liveAgentsAlert: Boolean = false,
+    val liveAgentsStatusLabel: String? = null,
     val showLiveCanvas: Boolean = false,
     val canvasPanelCount: Int = 0,
     val showOperationsHub: Boolean = true,
@@ -67,6 +71,7 @@ data class WorkspaceHubState(
     val openApprovalsCount: Int = 0,
 )
 
+@Immutable
 data class WorkspaceHubItem(
     val id: WorkspaceModuleId,
     val title: String,
@@ -86,16 +91,19 @@ fun workspaceAttentionCount(state: WorkspaceHubState): Int {
 
 fun buildWorkspaceHubItems(state: WorkspaceHubState): List<WorkspaceHubItem> = buildList {
     if (state.showLiveAgents) {
+        val subtitle = state.liveAgentsStatusLabel?.takeIf { it.isNotBlank() }
+            ?: if (state.liveAgentsCount > 0) {
+                "${state.liveAgentsCount} active"
+            } else {
+                "Command runs & specialists"
+            }
         add(
             WorkspaceHubItem(
                 id = WorkspaceModuleId.LIVE_AGENTS,
                 title = "Live Agents",
-                subtitle = if (state.liveAgentsCount > 0) {
-                    "${state.liveAgentsCount} active"
-                } else {
-                    "Runs & live vision"
-                },
+                subtitle = subtitle,
                 badgeCount = state.liveAgentsCount,
+                isAlert = state.liveAgentsAlert,
             ),
         )
     }

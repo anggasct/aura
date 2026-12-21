@@ -7,6 +7,7 @@ import dev.aura.mobile.protocol.ActivityChildUpdatedPayload
 import dev.aura.mobile.protocol.ActivityRunItem
 import dev.aura.mobile.protocol.ActivityStaffClarificationPayload
 import dev.aura.mobile.protocol.ActivityTraceResponse
+import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.CanvasPanel
 import dev.aura.mobile.protocol.ChildDiffOutput
 import dev.aura.mobile.protocol.CommandBoardMessage
@@ -28,9 +29,10 @@ enum class ActivityScopeFilter(val label: String) {
 }
 
 enum class RunDetailTab(val label: String) {
-    TIMELINE("Timeline / Trace"),
-    BOARD("Board Log"),
-    OUTPUT("Output & Worktree"),
+    TIMELINE("Timeline"),
+    WORKERS("Workers"),
+    BOARD("Board"),
+    OUTPUT("Output"),
 }
 
 @Immutable
@@ -53,9 +55,49 @@ data class ActivityUiState(
     val failedRunCount: Int
         get() = runs.count { isFailureActivityState(it.state) && it.stableKey !in dismissedFailureRunKeys }
 
+    val waitingKeys: Set<String>
+        get() {
+            val keys = LinkedHashSet<String>()
+            pendingStaffClarifications.forEach { cl ->
+                if (cl.state.equals("pending", ignoreCase = true)) {
+                    val key = cl.childId.ifBlank { if (cl.tokenId.isNotBlank()) "clar:${cl.tokenId}" else "" }
+                    if (key.isNotBlank()) keys.add(key)
+                }
+            }
+            runs.forEach { run ->
+                if (run.state.equals("awaiting_clarification", ignoreCase = true) ||
+                    run.state.equals("awaiting_approval", ignoreCase = true)
+                ) {
+                    if (run.id.isNotBlank()) keys.add(run.id)
+                }
+            }
+            return keys
+        }
+
     val waitingCount: Int
-        get() = pendingStaffClarifications.count { it.state.equals("pending", ignoreCase = true) } +
-            runs.count { it.state.equals("awaiting_clarification", ignoreCase = true) || it.state.equals("awaiting_approval", ignoreCase = true) }
+        get() = waitingKeys.size
+
+    val liveAgentsBadgeCount: Int
+        get() {
+            val activeCenterIds = runs
+                .filter { it.kind.equals("center", ignoreCase = true) && !isTerminalActivityState(it.state) }
+                .map { it.id }
+                .toSet()
+            val ids = LinkedHashSet<String>()
+            runs.forEach { run ->
+                val isNestedActiveWorker = run.kind.equals("worker", ignoreCase = true) &&
+                    run.parentRunId.isNotBlank() &&
+                    run.parentRunId in activeCenterIds
+                if (!isTerminalActivityState(run.state) && !isNestedActiveWorker && run.id.isNotBlank()) {
+                    ids.add(run.id)
+                }
+                if (isFailureActivityState(run.state) && run.stableKey !in dismissedFailureRunKeys && run.id.isNotBlank()) {
+                    ids.add(run.id)
+                }
+            }
+            ids.addAll(waitingKeys)
+            return ids.size
+        }
 
     val drawerStatusLabel: String?
         get() = when {
@@ -70,6 +112,8 @@ data class ActivityUiState(
 data class RunDetailSheetState(
     val run: ActivityRunItem,
     val selectedTab: RunDetailTab = RunDetailTab.TIMELINE,
+    val parentRun: ActivityRunItem? = null,
+    val selectedSteerTarget: String = "",
     val trace: ActivityTraceResponse? = null,
     val traceLoading: Boolean = false,
     val traceError: String? = null,
@@ -80,7 +124,32 @@ data class RunDetailSheetState(
     val selectedHarvestStrategy: String = "squash",
     val busyAction: Boolean = false,
     val actionMessage: String? = null,
+    val actionIsError: Boolean = false,
+    val steerSuccessSeq: Long = 0L,
+    val traceRequestSeq: Long = 0L,
+    val diffRequestSeq: Long = 0L,
 )
+
+@Immutable
+data class LiveAgentsDisplayModel(
+    val pendingClarifications: List<StaffClarificationItem> = emptyList(),
+    val awaitingApprovalRuns: List<ActivityRunItem> = emptyList(),
+    val failedRuns: List<ActivityRunItem> = emptyList(),
+    val harvestableRuns: List<ActivityRunItem> = emptyList(),
+    val attentionKeys: Set<String> = emptySet(),
+    val topLevelRuns: List<ActivityRunItem> = emptyList(),
+    val workersByCenterId: Map<String, List<ActivityRunItem>> = emptyMap(),
+    val showErrorBanner: Boolean = false,
+    val errorMessage: String? = null,
+    val showSkeleton: Boolean = false,
+    val showEmptyState: Boolean = false,
+) {
+    val hasAttentionItems: Boolean
+        get() = pendingClarifications.isNotEmpty() ||
+            awaitingApprovalRuns.isNotEmpty() ||
+            failedRuns.isNotEmpty() ||
+            harvestableRuns.isNotEmpty()
+}
 
 enum class LiveBannerPriority {
     NEEDS_ACTION,
@@ -168,11 +237,229 @@ fun formatCostMicros(costMicros: Long): String {
     }
 }
 
-fun formatElapsedCompact(seconds: Int): String = when {
-    seconds >= 3600 -> "${seconds / 3600}h ${((seconds % 3600) / 60).toString().padStart(2, '0')}m"
-    seconds >= 60 -> "${seconds / 60}m ${(seconds % 60).toString().padStart(2, '0')}s"
-    seconds > 0 -> "${seconds}s"
+fun formatElapsedCompact(seconds: Int): String = formatElapsedCompact(seconds.toLong())
+
+fun formatElapsedCompact(seconds: Long): String = when {
+    seconds >= 3600L -> "${seconds / 3600L}h ${((seconds % 3600L) / 60L).toString().padStart(2, '0')}m"
+    seconds >= 60L -> "${seconds / 60L}m ${(seconds % 60L).toString().padStart(2, '0')}s"
+    seconds > 0L -> "${seconds}s"
     else -> "0s"
+}
+
+fun computeElapsedSeconds(createdAt: String, nowEpochMillis: Long): Long? {
+    if (createdAt.isBlank()) return null
+    val createdMs = parseIsoEpochMillis(createdAt) ?: return null
+    return ((nowEpochMillis - createdMs) / 1_000L).coerceAtLeast(0L)
+}
+
+fun mergeBoardMessages(
+    existing: List<CommandBoardMessage>,
+    incoming: List<CommandBoardMessage>,
+): List<CommandBoardMessage> {
+    if (existing.isEmpty()) return incoming.sortedBy { it.seq }
+    if (incoming.isEmpty()) return existing.sortedBy { it.seq }
+    val bySeq = LinkedHashMap<Long, CommandBoardMessage>(existing.size + incoming.size)
+    existing.forEach { msg -> bySeq[msg.seq] = msg }
+    incoming.forEach { inc ->
+        val cur = bySeq[inc.seq]
+        bySeq[inc.seq] = if (cur == null) {
+            inc
+        } else {
+            CommandBoardMessage(
+                runId = inc.runId.ifBlank { cur.runId },
+                seq = inc.seq,
+                senderRole = inc.senderRole.ifBlank { cur.senderRole },
+                senderName = inc.senderName.ifBlank { cur.senderName },
+                mentions = inc.mentions.ifEmpty { cur.mentions },
+                body = inc.body.ifBlank { cur.body },
+                tainted = inc.tainted || cur.tainted,
+                taintSource = inc.taintSource.ifBlank { cur.taintSource },
+                createdAt = inc.createdAt.ifBlank { cur.createdAt },
+            )
+        }
+    }
+    return bySeq.values.sortedBy { it.seq }
+}
+
+fun resolvePendingClarification(
+    clarifications: List<StaffClarificationItem>,
+    run: ActivityRunItem,
+): StaffClarificationItem? {
+    val pending = clarifications.filter { it.state.equals("pending", ignoreCase = true) }
+    if (pending.isEmpty()) return null
+    pending.firstOrNull { it.childId.isNotBlank() && it.childId == run.id }?.let { return it }
+    val actionId = run.pendingAction?.actionId.orEmpty()
+    if (actionId.isNotBlank()) {
+        pending.firstOrNull { it.tokenId == actionId }?.let { return it }
+    }
+    pending.firstOrNull { it.childId.isBlank() && it.tokenId.isNotBlank() && it.tokenId == run.id }?.let { return it }
+    if (run.state.equals("awaiting_clarification", ignoreCase = true) && run.agentId.isNotBlank()) {
+        pending.firstOrNull {
+            it.childId.isBlank() &&
+                it.specialistId.equals(run.agentId, ignoreCase = true) &&
+                (it.parentSessionId.isBlank() || it.parentSessionId == run.parentSessionId)
+        }?.let { return it }
+    }
+    return null
+}
+
+fun resolveLinkedApproval(
+    approvals: List<ApprovalCardView>,
+    run: ActivityRunItem,
+): ApprovalCardView? {
+    val open = approvals.filter {
+        it.state.equals("pending", ignoreCase = true) || it.state.equals("opening", ignoreCase = true)
+    }
+    if (open.isEmpty()) return null
+    val actionId = run.pendingAction?.actionId.orEmpty()
+    if (actionId.isNotBlank()) {
+        open.firstOrNull { it.tokenId == actionId || it.approvalId == actionId }?.let { return it }
+    }
+    if (run.childSessionId.isNotBlank()) {
+        open.firstOrNull { it.sessionId == run.childSessionId }?.let { return it }
+    }
+    if (run.state.equals("awaiting_approval", ignoreCase = true) && run.parentSessionId.isNotBlank()) {
+        if (run.parentTurnId.isNotBlank()) {
+            open.firstOrNull { it.sessionId == run.parentSessionId && it.turnId == run.parentTurnId }?.let { return it }
+        }
+        open.firstOrNull { it.sessionId == run.parentSessionId }?.let { return it }
+    }
+    return null
+}
+
+fun syntheticClarificationRun(clarification: StaffClarificationItem): ActivityRunItem = ActivityRunItem(
+    kind = "staff",
+    id = clarification.childId.ifBlank { clarification.tokenId },
+    parentSessionId = clarification.parentSessionId,
+    agentId = clarification.specialistId,
+    name = clarification.specialistName.ifBlank { clarification.specialistId },
+    taskSummary = clarification.contextSummary,
+    state = "awaiting_clarification",
+    createdAt = clarification.createdAt,
+)
+
+fun findRunForDeepLink(
+    runs: List<ActivityRunItem>,
+    clarifications: List<StaffClarificationItem>,
+    refId: String,
+): ActivityRunItem? {
+    val trimmed = refId.trim()
+    if (trimmed.isBlank()) return null
+    runs.firstOrNull { it.id == trimmed }?.let { return it }
+    runs.firstOrNull { it.childSessionId == trimmed }?.let { return it }
+    clarifications.firstOrNull { it.tokenId == trimmed }?.let { cl ->
+        if (cl.childId.isNotBlank()) {
+            runs.firstOrNull { it.id == cl.childId }?.let { return it }
+        }
+        return syntheticClarificationRun(cl)
+    }
+    return null
+}
+
+fun buildLiveAgentsDisplayModel(
+    activity: ActivityUiState,
+    activeSessionId: String,
+): LiveAgentsDisplayModel {
+    val scopedRuns = when (activity.scopeFilter) {
+        ActivityScopeFilter.THIS_CHAT -> activity.runs.filter {
+            activeSessionId.isBlank() || it.parentSessionId == activeSessionId
+        }
+        ActivityScopeFilter.ALL_CHATS -> activity.runs
+    }
+    val scopedClarifications = activity.pendingStaffClarifications.filter { cl ->
+        cl.state.equals("pending", ignoreCase = true) && when (activity.scopeFilter) {
+            ActivityScopeFilter.THIS_CHAT -> activeSessionId.isBlank() ||
+                cl.parentSessionId.isBlank() ||
+                cl.parentSessionId == activeSessionId
+            ActivityScopeFilter.ALL_CHATS -> true
+        }
+    }
+
+    val attentionKeys = LinkedHashSet<String>()
+    scopedClarifications.forEach { cl ->
+        val matched = scopedRuns.firstOrNull {
+            (cl.childId.isNotBlank() && it.id == cl.childId) ||
+                (cl.childId.isBlank() && cl.tokenId.isNotBlank() && it.id == cl.tokenId)
+        }
+        if (matched != null) {
+            attentionKeys.add(matched.stableKey)
+        }
+    }
+
+    val awaitingApprovalRuns = scopedRuns.filter {
+        it.state.equals("awaiting_approval", ignoreCase = true) && it.stableKey !in attentionKeys
+    }
+    awaitingApprovalRuns.forEach { attentionKeys.add(it.stableKey) }
+
+    val failedRuns = scopedRuns
+        .filter {
+            isFailureActivityState(it.state) &&
+                it.stableKey !in activity.dismissedFailureRunKeys &&
+                it.stableKey !in attentionKeys
+        }
+        .take(3)
+    failedRuns.forEach { attentionKeys.add(it.stableKey) }
+
+    val harvestableRuns = scopedRuns
+        .filter { isHarvestableWorktree(it) && it.stableKey !in attentionKeys }
+        .take(3)
+    harvestableRuns.forEach { attentionKeys.add(it.stableKey) }
+
+    val terminalFiltered = scopedRuns.filter { run ->
+        activity.showTerminal || !isTerminalActivityState(run.state)
+    }
+
+    val excludeAttention = activity.filterKind == ActivityFilterKind.ALL
+    val visibleCenters = terminalFiltered.filter { run ->
+        run.kind.equals("center", ignoreCase = true) &&
+            (!excludeAttention || run.stableKey !in attentionKeys)
+    }
+    val visibleCenterIds = visibleCenters.map { it.id }.toSet()
+
+    val workersByCenterId = LinkedHashMap<String, MutableList<ActivityRunItem>>()
+    if (activity.filterKind == ActivityFilterKind.ALL || activity.filterKind == ActivityFilterKind.CENTER) {
+        terminalFiltered.forEach { run ->
+            if (run.kind.equals("worker", ignoreCase = true) &&
+                run.parentRunId.isNotBlank() &&
+                run.parentRunId in visibleCenterIds
+            ) {
+                workersByCenterId.getOrPut(run.parentRunId) { mutableListOf() }.add(run)
+            }
+        }
+    }
+    val nestedWorkerKeys = workersByCenterId.values.flatten().map { it.stableKey }.toSet()
+
+    val topLevelRuns = terminalFiltered.filter { run ->
+        if (excludeAttention && run.stableKey in attentionKeys) return@filter false
+        if (run.stableKey in nestedWorkerKeys) return@filter false
+        when (activity.filterKind) {
+            ActivityFilterKind.ALL -> true
+            ActivityFilterKind.CENTER -> run.kind.equals("center", ignoreCase = true)
+            ActivityFilterKind.STAFF -> run.kind.equals("staff", ignoreCase = true)
+            ActivityFilterKind.CHILD -> run.kind.equals("child", ignoreCase = true) || run.kind.equals("worker", ignoreCase = true)
+        }
+    }
+
+    val showErrorBanner = !activity.error.isNullOrBlank() && !activity.showingCachedOffline
+    val hasAttentionVisible = activity.filterKind == ActivityFilterKind.ALL &&
+        (scopedClarifications.isNotEmpty() || awaitingApprovalRuns.isNotEmpty() || failedRuns.isNotEmpty() || harvestableRuns.isNotEmpty())
+    val hasVisibleContent = topLevelRuns.isNotEmpty() || hasAttentionVisible
+    val showSkeleton = activity.loading && !hasVisibleContent && !showErrorBanner
+    val showEmptyState = !activity.loading && !showErrorBanner && !hasVisibleContent
+
+    return LiveAgentsDisplayModel(
+        pendingClarifications = scopedClarifications,
+        awaitingApprovalRuns = awaitingApprovalRuns,
+        failedRuns = failedRuns,
+        harvestableRuns = harvestableRuns,
+        attentionKeys = attentionKeys,
+        topLevelRuns = topLevelRuns,
+        workersByCenterId = workersByCenterId.mapValues { it.value.toList() },
+        showErrorBanner = showErrorBanner,
+        errorMessage = if (showErrorBanner) activity.error else null,
+        showSkeleton = showSkeleton,
+        showEmptyState = showEmptyState,
+    )
 }
 
 fun applyChildUpdated(

@@ -376,6 +376,29 @@ fun IndeterminateProgressBar(
     fillColor: Color,
     modifier: Modifier = Modifier,
 ) {
+    val reducedMotion = rememberReducedMotionEnabled()
+    if (reducedMotion) {
+        Canvas(
+            modifier = modifier.clip(RoundedCornerShape(99.dp)),
+        ) {
+            val radius = CornerRadius(size.height / 2f, size.height / 2f)
+            drawRoundRect(
+                color = trackColor,
+                topLeft = Offset.Zero,
+                size = size,
+                cornerRadius = radius,
+            )
+            val segWidth = size.width * 0.36f
+            drawRoundRect(
+                color = fillColor,
+                topLeft = Offset((size.width - segWidth) * 0.5f, 0f),
+                size = Size(segWidth, size.height),
+                cornerRadius = radius,
+            )
+        }
+        return
+    }
+
     val transition = rememberInfiniteTransition(label = "canvas-indeterminate")
     val phase by transition.animateFloat(
         initialValue = -0.35f,

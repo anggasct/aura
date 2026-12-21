@@ -1,5 +1,11 @@
 package dev.aura.mobile.ui.screens
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,10 +17,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,13 +35,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,71 +57,54 @@ import dev.aura.mobile.ui.components.AuraActionButton
 import dev.aura.mobile.ui.components.AuraButtonVariant
 import dev.aura.mobile.ui.components.AuraIconAction
 import dev.aura.mobile.ui.components.AuraPillChip
+import dev.aura.mobile.ui.components.AuraSegmentOption
+import dev.aura.mobile.ui.components.AuraSegmentedControl
+import dev.aura.mobile.ui.components.AuraTextField
 import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.components.IndeterminateProgressBar
+import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.ActivityFilterKind
 import dev.aura.mobile.ui.state.ActivityScopeFilter
 import dev.aura.mobile.ui.state.AuraUiState
+import dev.aura.mobile.ui.state.LiveAgentsDisplayModel
 import dev.aura.mobile.ui.state.RunDetailTab
+import dev.aura.mobile.ui.state.buildLiveAgentsDisplayModel
 import dev.aura.mobile.ui.state.formatCostMicros
 import dev.aura.mobile.ui.state.isFailureActivityState
-import dev.aura.mobile.ui.state.isHarvestableWorktree
 import dev.aura.mobile.ui.state.isTerminalActivityState
+import dev.aura.mobile.ui.state.syntheticClarificationRun
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.AuraTouchTarget
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
+@Immutable
+data class LiveAgentsCallbacks(
+    val onBack: () -> Unit,
+    val onRefresh: () -> Unit,
+    val onSelectFilterKind: (ActivityFilterKind) -> Unit,
+    val onSelectScopeFilter: (ActivityScopeFilter) -> Unit,
+    val onToggleShowTerminal: (Boolean) -> Unit,
+    val onOpenRunDetail: (ActivityRunItem, RunDetailTab) -> Unit,
+    val onOpenWorkerDetail: (ActivityRunItem, CommandWorkerSummary) -> Unit,
+    val onAnswerStaffClarification: (String, String, () -> Unit) -> Unit,
+    val onOpenSession: (String) -> Unit,
+)
+
 @Composable
 fun LiveAgentsScreen(
     state: AuraUiState,
-    onBack: () -> Unit,
-    onRefresh: () -> Unit,
-    onSelectFilterKind: (ActivityFilterKind) -> Unit,
-    onSelectScopeFilter: (ActivityScopeFilter) -> Unit,
-    onToggleShowTerminal: (Boolean) -> Unit,
-    onOpenRunDetail: (ActivityRunItem, RunDetailTab) -> Unit,
-    onAnswerStaffClarification: (String, String) -> Unit,
-    onOpenSession: (String) -> Unit,
+    callbacks: LiveAgentsCallbacks,
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
     val activity = state.activity
+    val reducedMotion = rememberReducedMotionEnabled()
 
-    val scopedRuns by remember(activity.runs, activity.scopeFilter, state.activeSessionId) {
-        derivedStateOf {
-            when (activity.scopeFilter) {
-                ActivityScopeFilter.THIS_CHAT -> activity.runs.filter {
-                    state.activeSessionId.isBlank() || it.parentSessionId == state.activeSessionId
-                }
-                ActivityScopeFilter.ALL_CHATS -> activity.runs
-            }
-        }
+    val displayModel = remember(activity, state.activeSessionId) {
+        buildLiveAgentsDisplayModel(activity, state.activeSessionId)
     }
-
-    val filteredRuns by remember(scopedRuns, activity.filterKind, activity.showTerminal) {
-        derivedStateOf {
-            scopedRuns.filter { run ->
-                val matchesKind = when (activity.filterKind) {
-                    ActivityFilterKind.ALL -> true
-                    ActivityFilterKind.CENTER -> run.kind.equals("center", ignoreCase = true)
-                    ActivityFilterKind.STAFF -> run.kind.equals("staff", ignoreCase = true)
-                    ActivityFilterKind.CHILD -> run.kind.equals("child", ignoreCase = true) || run.kind.equals("worker", ignoreCase = true)
-                }
-                val matchesTerminal = activity.showTerminal || !isTerminalActivityState(run.state)
-                matchesKind && matchesTerminal
-            }
-        }
-    }
-
-    val failedRuns by remember(scopedRuns) {
-        derivedStateOf { scopedRuns.filter { isFailureActivityState(it.state) } }
-    }
-    val harvestableRuns by remember(scopedRuns) {
-        derivedStateOf { scopedRuns.filter { isHarvestableWorktree(it) } }
-    }
-    val pendingClarifications = activity.pendingStaffClarifications
 
     Column(
         modifier = Modifier
@@ -123,22 +114,18 @@ fun LiveAgentsScreen(
     ) {
         AuraTopBar(
             title = "Live Agents",
-            onNavigateBack = onBack,
+            onNavigateBack = callbacks.onBack,
             actions = {
-                ScopeTogglePill(
-                    selected = activity.scopeFilter,
-                    onSelect = onSelectScopeFilter,
-                )
                 AuraIconAction(
                     icon = AuraIcons.Retry,
                     contentDescription = "Refresh live agents",
-                    onClick = onRefresh,
+                    onClick = callbacks.onRefresh,
                     tint = c.ink2,
                 )
             },
         )
 
-        if (activity.loading) {
+        if (activity.loading && !displayModel.showSkeleton) {
             IndeterminateProgressBar(
                 trackColor = c.surface2,
                 fillColor = c.primaryBg,
@@ -164,26 +151,52 @@ fun LiveAgentsScreen(
             }
         }
 
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+        ) {
+            AuraSegmentedControl(
+                options = ActivityScopeFilter.entries.map { AuraSegmentOption(it, it.label) },
+                selected = activity.scopeFilter,
+                onSelect = callbacks.onSelectScopeFilter,
+                compact = true,
+            )
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 16.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ActivityFilterKind.entries.forEach { kind ->
-                AuraPillChip(
-                    label = kind.label,
-                    selected = activity.filterKind == kind,
-                    onClick = { onSelectFilterKind(kind) },
-                )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ActivityFilterKind.entries.forEach { kind ->
+                    AuraPillChip(
+                        label = kind.label,
+                        selected = activity.filterKind == kind,
+                        onClick = { callbacks.onSelectFilterKind(kind) },
+                    )
+                }
             }
-
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(20.dp)
+                    .background(c.hairlineStrong),
+            )
             AuraPillChip(
                 label = if (activity.showTerminal) "All Runs" else "Active Only",
-                selected = activity.showTerminal,
-                onClick = { onToggleShowTerminal(!activity.showTerminal) },
+                selected = !activity.showTerminal,
+                compact = true,
+                onClick = { callbacks.onToggleShowTerminal(!activity.showTerminal) },
             )
         }
 
@@ -192,54 +205,52 @@ fun LiveAgentsScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (pendingClarifications.isNotEmpty() || failedRuns.isNotEmpty() || harvestableRuns.isNotEmpty()) {
-                item(key = "needs-attention-strip") {
-                    NeedsAttentionSection(
-                        clarifications = pendingClarifications,
-                        failedRuns = failedRuns.take(3),
-                        harvestableRuns = harvestableRuns.take(3),
-                        runs = activity.runs,
-                        onOpenRunDetail = onOpenRunDetail,
-                        onAnswerStaffClarification = onAnswerStaffClarification,
+            if (displayModel.showErrorBanner && !displayModel.errorMessage.isNullOrBlank()) {
+                item(key = "activity-error-banner") {
+                    LiveAgentsErrorBanner(
+                        message = displayModel.errorMessage,
+                        onRetry = callbacks.onRefresh,
                     )
                 }
             }
 
-            if (filteredRuns.isEmpty() && !activity.loading) {
+            if (displayModel.showSkeleton) {
+                item(key = "loading-skeleton") {
+                    LiveAgentsLoadingSkeleton(reducedMotion = reducedMotion)
+                }
+            }
+
+            if (activity.filterKind == ActivityFilterKind.ALL && displayModel.hasAttentionItems) {
+                item(key = "needs-attention-strip") {
+                    NeedsAttentionSection(
+                        model = displayModel,
+                        runs = activity.runs,
+                        offline = activity.showingCachedOffline,
+                        onOpenRunDetail = callbacks.onOpenRunDetail,
+                        onAnswerStaffClarification = callbacks.onAnswerStaffClarification,
+                    )
+                }
+            }
+
+            if (displayModel.showEmptyState) {
                 item(key = "empty-runs") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(AuraRadius.Lg))
-                            .background(c.surface)
-                            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg))
-                            .padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = "No agent runs in view",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = c.ink,
-                        )
-                        Text(
-                            text = "Active sub-agents, delegated staff specialists, and Command Center runs stream here in real time.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = c.ink3,
-                        )
-                    }
+                    LiveAgentsEmptyCard()
                 }
             } else {
                 items(
-                    items = filteredRuns,
+                    items = displayModel.topLevelRuns,
                     key = { it.stableKey },
                 ) { run ->
                     ActivityRunCard(
                         run = run,
+                        nestedWorkerRuns = displayModel.workersByCenterId[run.id].orEmpty(),
                         monoFont = mono,
-                        onOpen = { onOpenRunDetail(run, RunDetailTab.TIMELINE) },
-                        onInspectDiff = { onOpenRunDetail(run, RunDetailTab.OUTPUT) },
+                        onOpen = { callbacks.onOpenRunDetail(run, RunDetailTab.TIMELINE) },
+                        onInspectDiff = { callbacks.onOpenRunDetail(run, RunDetailTab.OUTPUT) },
+                        onOpenWorkerSummary = { worker -> callbacks.onOpenWorkerDetail(run, worker) },
+                        onOpenWorkerRun = { workerRun -> callbacks.onOpenRunDetail(workerRun, RunDetailTab.TIMELINE) },
                         onOpenParentSession = if (run.parentSessionId.isNotBlank()) {
-                            { onOpenSession(run.parentSessionId) }
+                            { callbacks.onOpenSession(run.parentSessionId) }
                         } else {
                             null
                         },
@@ -251,68 +262,154 @@ fun LiveAgentsScreen(
 }
 
 @Composable
-private fun ScopeTogglePill(
-    selected: ActivityScopeFilter,
-    onSelect: (ActivityScopeFilter) -> Unit,
+private fun LiveAgentsErrorBanner(
+    message: String,
+    onRetry: () -> Unit,
 ) {
     val c = LocalAuraColors.current
-    Box(
-        modifier = Modifier.heightIn(min = AuraTouchTarget),
-        contentAlignment = Alignment.Center,
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Lg))
+            .background(c.dangerBg)
+            .border(1.dp, c.danger.copy(alpha = 0.5f), RoundedCornerShape(AuraRadius.Lg))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .padding(vertical = 9.dp)
-                .clip(RoundedCornerShape(AuraRadius.Md))
-                .background(c.surface)
-                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md)),
-        )
         Row(
-            modifier = Modifier
-                .heightIn(min = AuraTouchTarget)
-                .padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ActivityScopeFilter.entries.forEach { scope ->
-                val isSel = selected == scope
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = AuraTouchTarget)
-                        .clickable(role = Role.RadioButton) { onSelect(scope) },
-                    contentAlignment = Alignment.Center,
+            Icon(AuraIcons.AlertTriangle, contentDescription = null, tint = c.danger, modifier = Modifier.size(16.dp))
+            Text(
+                text = "Could not load live agents",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = c.danger,
+            )
+        }
+        Text(
+            text = sanitizeUntrustedDisplay(message, 280),
+            style = MaterialTheme.typography.bodySmall,
+            color = c.ink,
+        )
+        AuraActionButton(
+            label = "Retry",
+            variant = AuraButtonVariant.Primary,
+            compact = true,
+            onClick = onRetry,
+        )
+    }
+}
+
+@Composable
+private fun LiveAgentsLoadingSkeleton(reducedMotion: Boolean) {
+    val c = LocalAuraColors.current
+    val pulseAlpha = if (reducedMotion) {
+        0.55f
+    } else {
+        val transition = rememberInfiniteTransition(label = "live-agents-skeleton")
+        val a by transition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 0.75f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1_100, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "live-agents-skeleton-alpha",
+        )
+        a
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        repeat(3) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(AuraRadius.Lg))
+                    .background(c.surface)
+                    .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg))
+                    .padding(14.dp)
+                    .alpha(pulseAlpha),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
                         modifier = Modifier
-                            .height(26.dp)
+                            .width(74.dp)
+                            .height(18.dp)
                             .clip(RoundedCornerShape(AuraRadius.Sm))
-                            .background(if (isSel) c.surface2 else Color.Transparent)
-                            .padding(horizontal = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = scope.label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = if (isSel) c.ink else c.ink3,
-                            maxLines = 1,
-                        )
-                    }
+                            .background(c.surface2),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(18.dp)
+                            .clip(RoundedCornerShape(AuraRadius.Sm))
+                            .background(c.surface2),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(56.dp)
+                            .height(18.dp)
+                            .clip(CircleShape)
+                            .background(c.surface2),
+                    )
                 }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.78f)
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .background(c.surface2),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.45f)
+                        .height(12.dp)
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .background(c.surface2),
+                )
             }
         }
     }
 }
 
 @Composable
+private fun LiveAgentsEmptyCard() {
+    val c = LocalAuraColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Lg))
+            .background(c.surface)
+            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg))
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "No agent runs in view",
+            style = MaterialTheme.typography.titleSmall,
+            color = c.ink,
+        )
+        Text(
+            text = "Active sub-agents, delegated staff specialists, and Command Center runs stream here in real time.",
+            style = MaterialTheme.typography.bodySmall,
+            color = c.ink3,
+        )
+    }
+}
+
+@Composable
 private fun NeedsAttentionSection(
-    clarifications: List<StaffClarificationItem>,
-    failedRuns: List<ActivityRunItem>,
-    harvestableRuns: List<ActivityRunItem>,
+    model: LiveAgentsDisplayModel,
     runs: List<ActivityRunItem>,
+    offline: Boolean,
     onOpenRunDetail: (ActivityRunItem, RunDetailTab) -> Unit,
-    onAnswerStaffClarification: (String, String) -> Unit,
+    onAnswerStaffClarification: (String, String, () -> Unit) -> Unit,
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
@@ -326,7 +423,17 @@ private fun NeedsAttentionSection(
             color = c.ink3,
         )
 
-        clarifications.forEach { cl ->
+        model.pendingClarifications.forEach { cl ->
+            InlineClarificationAttentionCard(
+                clarification = cl,
+                runs = runs,
+                offline = offline,
+                onOpenRunDetail = onOpenRunDetail,
+                onAnswerStaffClarification = onAnswerStaffClarification,
+            )
+        }
+
+        model.awaitingApprovalRuns.forEach { run ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -337,39 +444,36 @@ private fun NeedsAttentionSection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Icon(AuraIcons.Shield, contentDescription = null, tint = c.warn, modifier = Modifier.size(16.dp))
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Specialist Question · ${cl.specialistName.ifBlank { cl.specialistId }}",
+                        text = "${sanitizeUntrustedDisplay(run.displayName, 64)} · Approval waiting",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = c.warn,
-                    )
-                    Text(
-                        text = sanitizeUntrustedDisplay(cl.question),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.ink,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val summary = run.pendingAction?.summary?.ifBlank { run.focus } ?: run.focus
+                    if (summary.isNotBlank()) {
+                        Text(
+                            text = sanitizeUntrustedDisplay(summary, 160),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.ink,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                val linkedRun = runs.firstOrNull { it.id == cl.childId } ?: ActivityRunItem(
-                    kind = "staff",
-                    id = cl.childId.ifBlank { cl.tokenId },
-                    parentSessionId = cl.parentSessionId,
-                    agentId = cl.specialistId,
-                    name = cl.specialistName.ifBlank { cl.specialistId },
-                    taskSummary = cl.contextSummary,
-                    state = "awaiting_clarification",
-                )
                 AuraActionButton(
-                    label = "Answer",
+                    label = "Review",
                     variant = AuraButtonVariant.Primary,
                     dense = true,
-                    onClick = { onOpenRunDetail(linkedRun, RunDetailTab.TIMELINE) },
+                    onClick = { onOpenRunDetail(run, RunDetailTab.TIMELINE) },
                 )
             }
         }
 
-        failedRuns.forEach { run ->
+        model.failedRuns.forEach { run ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -383,7 +487,7 @@ private fun NeedsAttentionSection(
                 Icon(AuraIcons.AlertTriangle, contentDescription = null, tint = c.danger, modifier = Modifier.size(16.dp))
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "${run.displayName} · ${run.errorCode.ifBlank { run.state }}",
+                        text = "${sanitizeUntrustedDisplay(run.displayName, 64)} · ${run.errorCode.ifBlank { run.state }}",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = c.danger,
                         maxLines = 1,
@@ -391,7 +495,7 @@ private fun NeedsAttentionSection(
                     )
                     if (run.errorMessage.isNotBlank()) {
                         Text(
-                            text = sanitizeUntrustedDisplay(run.errorMessage),
+                            text = sanitizeUntrustedDisplay(run.errorMessage, 200),
                             style = MaterialTheme.typography.bodySmall,
                             color = c.ink,
                             maxLines = 1,
@@ -408,7 +512,7 @@ private fun NeedsAttentionSection(
             }
         }
 
-        harvestableRuns.forEach { run ->
+        model.harvestableRuns.forEach { run ->
             val wt = run.worktreeSummary ?: return@forEach
             Row(
                 modifier = Modifier
@@ -423,7 +527,7 @@ private fun NeedsAttentionSection(
                 Icon(AuraIcons.GitBranch, contentDescription = null, tint = c.ok, modifier = Modifier.size(16.dp))
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = wt.branch,
+                        text = sanitizeUntrustedDisplay(wt.branch, 128),
                         style = MaterialTheme.typography.labelMedium.copy(fontFamily = mono, fontWeight = FontWeight.SemiBold),
                         color = c.ink,
                         maxLines = 1,
@@ -447,22 +551,135 @@ private fun NeedsAttentionSection(
 }
 
 @Composable
+private fun InlineClarificationAttentionCard(
+    clarification: StaffClarificationItem,
+    runs: List<ActivityRunItem>,
+    offline: Boolean,
+    onOpenRunDetail: (ActivityRunItem, RunDetailTab) -> Unit,
+    onAnswerStaffClarification: (String, String, () -> Unit) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    var answerText by remember(clarification.tokenId) { mutableStateOf("") }
+    val linkedRun = remember(runs, clarification) {
+        runs.firstOrNull {
+            (clarification.childId.isNotBlank() && it.id == clarification.childId) ||
+                (clarification.childId.isBlank() && clarification.tokenId.isNotBlank() && it.id == clarification.tokenId)
+        } ?: syntheticClarificationRun(clarification)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Md))
+            .background(c.warnBg)
+            .border(1.dp, c.warn.copy(alpha = 0.45f), RoundedCornerShape(AuraRadius.Md))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Specialist Question · ${sanitizeUntrustedDisplay(clarification.specialistName.ifBlank { clarification.specialistId }, 64)}",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = c.warn,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            AuraActionButton(
+                label = "Details",
+                variant = AuraButtonVariant.Subtle,
+                dense = true,
+                onClick = { onOpenRunDetail(linkedRun, RunDetailTab.TIMELINE) },
+            )
+        }
+        if (clarification.contextSummary.isNotBlank()) {
+            Text(
+                text = sanitizeUntrustedDisplay(clarification.contextSummary, 280),
+                style = MaterialTheme.typography.bodySmall,
+                color = c.ink2,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = sanitizeUntrustedDisplay(clarification.question, 360),
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.ink,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AuraTextField(
+                value = answerText,
+                onValueChange = { answerText = it },
+                placeholder = "Reply inline…",
+                modifier = Modifier.weight(1f),
+            )
+            AuraActionButton(
+                label = "Send Answer",
+                variant = AuraButtonVariant.Primary,
+                compact = true,
+                enabled = !offline && answerText.isNotBlank(),
+                onClick = {
+                    val draft = answerText
+                    onAnswerStaffClarification(clarification.tokenId, draft) { answerText = "" }
+                },
+            )
+        }
+    }
+}
+
+internal fun resolveRunCardSubtitle(run: ActivityRunItem): String {
+    val running = !isTerminalActivityState(run.state)
+    if (run.kind.equals("center", ignoreCase = true)) {
+        return when {
+            run.focus.isNotBlank() -> sanitizeUntrustedDisplay(run.focus, 200)
+            run.taskSummary.isNotBlank() -> sanitizeUntrustedDisplay(run.taskSummary, 200)
+            run.focusTool.isNotBlank() -> "Active: ${sanitizeUntrustedDisplay(run.focusTool, 128)}"
+            else -> ""
+        }
+    }
+    return when {
+        running && run.focusTool.isNotBlank() -> "Active: ${sanitizeUntrustedDisplay(run.focusTool, 128)}"
+        run.focus.isNotBlank() -> sanitizeUntrustedDisplay(run.focus, 200)
+        run.taskSummary.isNotBlank() -> sanitizeUntrustedDisplay(run.taskSummary, 200)
+        else -> ""
+    }
+}
+
+@Composable
 private fun ActivityRunCard(
     run: ActivityRunItem,
+    nestedWorkerRuns: List<ActivityRunItem>,
     monoFont: androidx.compose.ui.text.font.FontFamily,
     onOpen: () -> Unit,
     onInspectDiff: () -> Unit,
+    onOpenWorkerSummary: (CommandWorkerSummary) -> Unit,
+    onOpenWorkerRun: (ActivityRunItem) -> Unit,
     onOpenParentSession: (() -> Unit)?,
 ) {
     val c = LocalAuraColors.current
     val failed = isFailureActivityState(run.state)
-    val running = !isTerminalActivityState(run.state)
     val costLabel = remember(run.costMicros) { formatCostMicros(run.costMicros) }
+    val subtitle = remember(run) { resolveRunCardSubtitle(run) }
     val kindLabel = when (run.kind.lowercase()) {
         "center" -> "Command Run"
         "staff" -> "Staff"
         "worker" -> "Worker"
         else -> "Sub-agent"
+    }
+
+    val summaryWorkerIds = remember(run.workers) {
+        run.workers.mapNotNull { it.childId.takeIf(String::isNotBlank) }.toSet()
+    }
+    val extraNestedWorkers = remember(nestedWorkerRuns, summaryWorkerIds) {
+        nestedWorkerRuns.filter { it.id !in summaryWorkerIds }
     }
 
     Column(
@@ -497,7 +714,7 @@ private fun ActivityRunCard(
                 )
             }
             Text(
-                text = run.displayName,
+                text = sanitizeUntrustedDisplay(run.displayName, 120),
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = c.ink,
                 maxLines = 1,
@@ -507,13 +724,9 @@ private fun ActivityRunCard(
             RunStateChip(state = run.state)
         }
 
-        if (run.taskSummary.isNotBlank() || run.focusTool.isNotBlank()) {
+        if (subtitle.isNotBlank()) {
             Text(
-                text = if (running && run.focusTool.isNotBlank()) {
-                    "Active: ${sanitizeUntrustedDisplay(run.focusTool, 128)}"
-                } else {
-                    sanitizeUntrustedDisplay(run.taskSummary)
-                },
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = c.ink2,
                 maxLines = 2,
@@ -569,75 +782,51 @@ private fun ActivityRunCard(
             }
         }
 
-        if (run.budgetTokens > 0L) {
-            val fraction = (run.tokensUsed.toFloat() / run.budgetTokens.toFloat()).coerceIn(0f, 1f)
-            val barColor = when {
-                fraction >= 0.95f -> c.danger
-                fraction >= 0.80f -> c.warn
-                else -> c.primaryBg
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .clip(RoundedCornerShape(99.dp))
-                    .background(c.surface2),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(fraction)
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(barColor),
-                )
-            }
-        }
+        RunCardProgressBars(run = run)
 
-        if (run.steps.isNotEmpty()) {
-            val done = run.steps.count { it.status.equals("done", ignoreCase = true) }
-            val inProgress = run.steps.count { it.status.equals("in_progress", ignoreCase = true) }
-            val frac = (done.toFloat() / run.steps.size.toFloat()).coerceIn(0f, 1f)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "$done/${run.steps.size} done${if (inProgress > 0) " · $inProgress in progress" else ""}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = c.ink3,
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(c.surface2),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(frac)
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(c.ok),
-                    )
-                }
-            }
-        }
-
-        if (run.workers.isNotEmpty()) {
+        if (run.workers.isNotEmpty() || extraNestedWorkers.isNotEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 run.workers.forEach { worker ->
-                    WorkerLineageRow(worker = worker, monoFont = monoFont)
+                    WorkerLineageRow(
+                        name = worker.name.ifBlank { worker.agentId },
+                        sub = when {
+                            worker.errorCode.isNotBlank() -> "${worker.errorCode}${if (worker.failedTool.isNotBlank()) " · ${worker.failedTool}" else ""}"
+                            worker.worktreeBranch.isNotBlank() -> worker.worktreeBranch
+                            else -> worker.role
+                        },
+                        isError = worker.errorCode.isNotBlank(),
+                        state = worker.state,
+                        monoFont = monoFont,
+                        onClick = { onOpenWorkerSummary(worker) },
+                    )
+                }
+                extraNestedWorkers.forEach { workerRun ->
+                    WorkerLineageRow(
+                        name = workerRun.displayName,
+                        sub = when {
+                            workerRun.errorCode.isNotBlank() -> workerRun.errorCode
+                            workerRun.focusTool.isNotBlank() -> workerRun.focusTool
+                            else -> workerRun.taskSummary.ifBlank { "worker" }
+                        },
+                        isError = workerRun.errorCode.isNotBlank(),
+                        state = workerRun.state,
+                        monoFont = monoFont,
+                        onClick = { onOpenWorkerRun(workerRun) },
+                    )
                 }
             }
         }
 
         run.verification?.let { verdict ->
             val verdictColor = when (verdict.status.lowercase()) {
-                "approved" -> c.ok
-                "changes_requested", "exhausted" -> c.warn
+                "approved", "passed" -> c.ok
+                "failed", "rejected" -> c.danger
+                "changes_requested", "needs_revision", "exhausted" -> c.warn
                 else -> c.ink2
             }
             val p0Count = verdict.findings.count { it.severity.equals("P0", ignoreCase = true) }
@@ -650,7 +839,7 @@ private fun ActivityRunCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = verdict.status.uppercase() + if (p0Count > 0) " · $p0Count P0" else "",
+                    text = verdict.status.replace('_', ' ').uppercase() + if (p0Count > 0) " · $p0Count P0" else "",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont, fontWeight = FontWeight.SemiBold),
                     color = verdictColor,
                 )
@@ -658,70 +847,101 @@ private fun ActivityRunCard(
         }
 
         if (failed) {
-            Column(
+            RunCardFailureSummary(run = run, monoFont = monoFont)
+        }
+
+        run.worktreeSummary?.takeIf { it.branch.isNotBlank() }?.let { wt ->
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(AuraRadius.Md))
-                    .background(c.dangerBg)
-                    .border(1.dp, c.danger.copy(alpha = 0.4f), RoundedCornerShape(AuraRadius.Md))
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .defaultMinSize(minHeight = AuraTouchTarget)
+                    .clickable(role = Role.Button, onClick = onInspectDiff),
+                contentAlignment = Alignment.Center,
             ) {
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .background(c.surface2)
+                        .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    Icon(AuraIcons.GitBranch, contentDescription = null, tint = c.ink2, modifier = Modifier.size(14.dp))
                     Text(
-                        text = run.errorCode.ifBlank { run.state },
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont, fontWeight = FontWeight.SemiBold),
-                        color = c.danger,
-                    )
-                    if (run.failedTool.isNotBlank()) {
-                        Text(
-                            text = "· ${run.failedTool}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont),
-                            color = c.ink2,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (run.errorMessage.isNotBlank()) {
-                    Text(
-                        text = sanitizeUntrustedDisplay(run.errorMessage),
-                        style = MaterialTheme.typography.bodySmall,
+                        text = sanitizeUntrustedDisplay(wt.branch, 128),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont),
                         color = c.ink,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = if (wt.harvestState.isNotBlank()) wt.harvestState else "+${wt.commitsAhead}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont),
+                        color = c.ok,
                     )
                 }
             }
         }
+    }
+}
 
-        run.worktreeSummary?.takeIf { it.branch.isNotBlank() }?.let { wt ->
-            Row(
+@Composable
+private fun RunCardProgressBars(run: ActivityRunItem) {
+    val c = LocalAuraColors.current
+    if (run.budgetTokens > 0L) {
+        val fraction = (run.tokensUsed.toFloat() / run.budgetTokens.toFloat()).coerceIn(0f, 1f)
+        val barColor = when {
+            fraction >= 0.95f -> c.danger
+            fraction >= 0.80f -> c.warn
+            else -> c.primaryBg
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(RoundedCornerShape(99.dp))
+                .background(c.surface2),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(barColor),
+            )
+        }
+    }
+
+    if (run.steps.isNotEmpty()) {
+        val done = run.steps.count {
+            it.status.equals("done", ignoreCase = true) || it.status.equals("completed", ignoreCase = true)
+        }
+        val inProgress = run.steps.count {
+            it.status.equals("in_progress", ignoreCase = true) || it.status.equals("running", ignoreCase = true)
+        }
+        val frac = (done.toFloat() / run.steps.size.toFloat()).coerceIn(0f, 1f)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "$done/${run.steps.size} done${if (inProgress > 0) " · $inProgress in progress" else ""}",
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = c.ink3,
+            )
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(AuraRadius.Sm))
-                    .background(c.surface2)
-                    .clickable(role = Role.Button, onClick = onInspectDiff)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(c.surface2),
             ) {
-                Icon(AuraIcons.GitBranch, contentDescription = null, tint = c.ink2, modifier = Modifier.size(14.dp))
-                Text(
-                    text = wt.branch,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont),
-                    color = c.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = if (wt.harvestState.isNotBlank()) wt.harvestState else "+${wt.commitsAhead}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont),
-                    color = c.ok,
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(frac)
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(c.ok),
                 )
             }
         }
@@ -729,44 +949,99 @@ private fun ActivityRunCard(
 }
 
 @Composable
-private fun WorkerLineageRow(
-    worker: CommandWorkerSummary,
+private fun RunCardFailureSummary(
+    run: ActivityRunItem,
     monoFont: androidx.compose.ui.text.font.FontFamily,
 ) {
     val c = LocalAuraColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Md))
+            .background(c.dangerBg)
+            .border(1.dp, c.danger.copy(alpha = 0.4f), RoundedCornerShape(AuraRadius.Md))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .width(1.dp)
-                .height(22.dp)
-                .background(c.hairlineStrong),
-        )
-        Column(modifier = Modifier.weight(1f)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Text(
-                text = worker.name.ifBlank { worker.agentId },
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                color = c.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                text = run.errorCode.ifBlank { run.state },
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont, fontWeight = FontWeight.SemiBold),
+                color = c.danger,
             )
-            val sub = when {
-                worker.errorCode.isNotBlank() -> "${worker.errorCode}${if (worker.failedTool.isNotBlank()) " · ${worker.failedTool}" else ""}"
-                worker.worktreeBranch.isNotBlank() -> worker.worktreeBranch
-                else -> worker.role
+            if (run.failedTool.isNotBlank()) {
+                Text(
+                    text = "· ${sanitizeUntrustedDisplay(run.failedTool, 64)}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont),
+                    color = c.ink2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
+        }
+        if (run.errorMessage.isNotBlank()) {
             Text(
-                text = sub,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont),
-                color = if (worker.errorCode.isNotBlank()) c.danger else c.ink3,
-                maxLines = 1,
+                text = sanitizeUntrustedDisplay(run.errorMessage, 240),
+                style = MaterialTheme.typography.bodySmall,
+                color = c.ink,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        RunStateChip(state = worker.state)
+    }
+}
+
+@Composable
+private fun WorkerLineageRow(
+    name: String,
+    sub: String,
+    isError: Boolean,
+    state: String,
+    monoFont: androidx.compose.ui.text.font.FontFamily,
+    onClick: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = AuraTouchTarget)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(22.dp)
+                    .background(c.hairlineStrong),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = sanitizeUntrustedDisplay(name, 64),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = c.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = sanitizeUntrustedDisplay(sub, 96),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont),
+                    color = if (isError) c.danger else c.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            RunStateChip(state = state)
+        }
     }
 }
 
@@ -798,7 +1073,7 @@ fun RunStateChip(state: String) {
         )
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
             color = fg,
             maxLines = 1,
         )

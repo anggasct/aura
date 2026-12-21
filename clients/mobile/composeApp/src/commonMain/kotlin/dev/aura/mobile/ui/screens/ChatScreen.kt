@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -69,6 +70,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -134,6 +136,7 @@ import dev.aura.mobile.ui.components.TurnControlsSheetCallbacks
 import dev.aura.mobile.ui.components.TurnControlsSheetContent
 import dev.aura.mobile.ui.components.TurnControlsSheetState
 import dev.aura.mobile.ui.components.buildLinkifiedText
+import dev.aura.mobile.ui.components.currentEpochMillis
 import dev.aura.mobile.ui.components.hasActiveTurnOverrides
 import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
 import dev.aura.mobile.ui.icons.AuraIcons
@@ -149,6 +152,7 @@ import dev.aura.mobile.ui.state.LiveBannerPriority
 import dev.aura.mobile.ui.state.RunDetailTab
 import dev.aura.mobile.ui.state.SlashCommandEngine
 import dev.aura.mobile.ui.state.buildChatTimeline
+import dev.aura.mobile.ui.state.computeElapsedSeconds
 import dev.aura.mobile.ui.state.formatApprovalBadgeText
 import dev.aura.mobile.ui.state.formatElapsedCompact
 import dev.aura.mobile.ui.state.formatFailureDiagnosticsBundle
@@ -156,6 +160,7 @@ import dev.aura.mobile.ui.state.formatRiskClassLabel
 import dev.aura.mobile.ui.state.followUpPlaceholder
 import dev.aura.mobile.ui.state.formatToolDisplayName
 import dev.aura.mobile.ui.state.groupTurnFailures
+import dev.aura.mobile.ui.state.isTerminalActivityState
 import dev.aura.mobile.ui.state.panelHudIsIndeterminate
 import dev.aura.mobile.ui.state.panelHudProgressFraction
 import dev.aura.mobile.ui.state.panelHudSubtitle
@@ -3119,7 +3124,7 @@ private fun LiveActivityPillDock(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 40.dp)
+                .defaultMinSize(minHeight = 48.dp)
                 .clickable(role = Role.Button) {
                     if (banner.runs.isNotEmpty()) {
                         expanded = !expanded
@@ -3157,7 +3162,8 @@ private fun LiveActivityPillDock(
                 }
             }
             if (banner.hasActiveRuns) {
-                ElapsedTimeText(active = true)
+                val activeCreatedAt = banner.runs.firstOrNull { !isTerminalActivityState(it.state) }?.createdAt.orEmpty()
+                ElapsedTimeText(active = true, createdAt = activeCreatedAt)
             }
             if (banner.costLabel.isNotBlank()) {
                 Text(
@@ -3172,17 +3178,17 @@ private fun LiveActivityPillDock(
             if (isFailure && banner.runs.isNotEmpty()) {
                 Box(
                     modifier = Modifier
-                        .heightIn(min = 44.dp)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clickable(role = Role.Button) { onOpenRunDetail(banner.runs.first()) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
                         modifier = Modifier
-                            .height(26.dp)
+                            .height(30.dp)
                             .clip(RoundedCornerShape(AuraRadius.Sm))
                             .background(c.surface)
                             .border(1.dp, c.danger.copy(alpha = 0.5f), RoundedCornerShape(AuraRadius.Sm))
-                            .padding(horizontal = 8.dp),
+                            .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text("Why?", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = c.danger)
@@ -3263,21 +3269,35 @@ private fun LiveActivityPillDock(
 }
 
 @Composable
-private fun ElapsedTimeText(active: Boolean) {
+private fun ElapsedTimeText(
+    active: Boolean,
+    createdAt: String = "",
+) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
-    var seconds by remember { mutableIntStateOf(0) }
-    LaunchedEffect(active) {
+    var seconds by remember(createdAt) {
+        mutableLongStateOf(computeElapsedSeconds(createdAt, currentEpochMillis()) ?: 0L)
+    }
+    LaunchedEffect(active, createdAt) {
         if (!active) {
-            seconds = 0
+            seconds = 0L
             return@LaunchedEffect
         }
-        while (true) {
-            delay(1_000L)
-            seconds++
+        val initial = computeElapsedSeconds(createdAt, currentEpochMillis())
+        if (initial != null) {
+            seconds = initial
+            while (true) {
+                delay(1_000L)
+                seconds = computeElapsedSeconds(createdAt, currentEpochMillis()) ?: (seconds + 1L)
+            }
+        } else {
+            while (true) {
+                delay(1_000L)
+                seconds++
+            }
         }
     }
-    if (seconds > 0) {
+    if (seconds > 0L) {
         Text(
             text = formatElapsedCompact(seconds),
             style = MaterialTheme.typography.labelSmall.copy(
@@ -3359,28 +3379,52 @@ private fun InlineFailureDiagnosticCard(
         }
 
         if (group.runs.size > 1) {
-            Text(
-                text = if (showBreakdown) "Hide runs" else "Show all ${group.runs.size} runs",
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = c.danger,
+            Box(
                 modifier = Modifier
-                    .clickable(role = Role.Button) { showBreakdown = !showBreakdown }
-                    .padding(vertical = 2.dp),
-            )
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .clickable(role = Role.Button) { showBreakdown = !showBreakdown },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    text = if (showBreakdown) "Hide runs" else "Show all ${group.runs.size} runs",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.danger,
+                )
+            }
             if (showBreakdown) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     group.runs.forEach { run ->
-                        Row(
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(AuraRadius.Sm))
-                                .background(c.surface)
-                                .clickable(role = Role.Button) { onInspectTrace(run) }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clickable(role = Role.Button) { onInspectTrace(run) },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text(run.displayName, style = MaterialTheme.typography.labelSmall, color = c.ink)
-                            Text(run.errorCode.ifBlank { run.state }, style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono), color = c.danger)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(AuraRadius.Sm))
+                                    .background(c.surface)
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = sanitizeUntrustedDisplay(run.displayName, 64),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = run.errorCode.ifBlank { run.state },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                                    color = c.danger,
+                                )
+                            }
                         }
                     }
                 }
