@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
@@ -377,6 +378,7 @@ func (f *FallbackAdapter) GenerateContent(ctx context.Context, req *llm.LLMReque
 			boundaryCrossed := false
 			var streamErr error
 			aborted := false
+			costRecorded := false
 			var streamFinal *llm.LLMResponse
 
 			for resp, err := range adapter.GenerateContent(reqCtx, clonedReq, true) {
@@ -384,11 +386,21 @@ func (f *FallbackAdapter) GenerateContent(ctx context.Context, req *llm.LLMReque
 					streamErr = err
 					break
 				}
-				boundaryCrossed = true
 				stamped := stampCandidateResponse(resp, candidate, def.Model)
 				if stamped != nil {
 					streamFinal = stamped
+					if !stamped.Partial && !costRecorded && stamped.UsageMetadata != nil {
+						if costErr := f.recordCost(reqCtx, budget, candidate, stamped); costErr != nil {
+							if f.circuits != nil {
+								f.circuits.RecordSuccess(reqCtx, circuitKey)
+							}
+							yield(nil, costErr)
+							return
+						}
+						costRecorded = true
+					}
 				}
+				boundaryCrossed = true
 				if !yield(stamped, nil) {
 					aborted = true
 					break
@@ -396,12 +408,17 @@ func (f *FallbackAdapter) GenerateContent(ctx context.Context, req *llm.LLMReque
 			}
 
 			if aborted {
-				_ = f.recordCost(reqCtx, budget, candidate, streamFinal)
+				if !costRecorded {
+					_ = f.recordCost(reqCtx, budget, candidate, streamFinal)
+				}
 				return
 			}
 
 			if streamErr != nil {
 				if boundaryCrossed {
+					if f.circuits != nil && !errors.Is(streamErr, context.Canceled) && !errors.Is(reqCtx.Err(), context.Canceled) {
+						f.circuits.RecordFailure(reqCtx, circuitKey, ClassifyError(streamErr))
+					}
 					if f.logger != nil {
 						f.logger.ErrorContext(reqCtx, "model stream interrupted after observable output",
 							"route", f.name,
@@ -409,7 +426,9 @@ func (f *FallbackAdapter) GenerateContent(ctx context.Context, req *llm.LLMReque
 							"decision", "fallback_boundary",
 						)
 					}
-					_ = f.recordCost(reqCtx, budget, candidate, streamFinal)
+					if !costRecorded {
+						_ = f.recordCost(reqCtx, budget, candidate, streamFinal)
+					}
 					boundaryErr := newError(
 						ErrorCodeFallbackBoundary,
 						candidate,
@@ -446,9 +465,11 @@ func (f *FallbackAdapter) GenerateContent(ctx context.Context, req *llm.LLMReque
 			if f.circuits != nil {
 				f.circuits.RecordSuccess(reqCtx, circuitKey)
 			}
-			if err := f.recordCost(reqCtx, budget, candidate, streamFinal); err != nil {
-				yield(nil, err)
-				return
+			if !costRecorded {
+				if err := f.recordCost(reqCtx, budget, candidate, streamFinal); err != nil {
+					yield(nil, err)
+					return
+				}
 			}
 			return
 		}

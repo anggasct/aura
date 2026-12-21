@@ -598,16 +598,23 @@ func contentText(c *llm.Content) string {
 
 func classifyHTTPStatus(status int, provider string) error {
 	switch {
+	case status < http.StatusBadRequest:
+		return nil
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return codedError(ErrorCodeAuthFailed, ErrAuthFailed, fmt.Sprintf("%s: http %d", provider, status))
+	case status == http.StatusPaymentRequired || status == http.StatusRequestTimeout || status == http.StatusTooEarly:
+		return codedError(ErrorCodeOverloaded, ErrOverloaded, fmt.Sprintf("%s: http %d", provider, status))
 	case status == http.StatusNotFound:
 		return codedError(ErrorCodeNotFound, ErrModelNotFound, fmt.Sprintf("%s: http %d", provider, status))
+	case status == http.StatusRequestEntityTooLarge:
+		return codedError(ErrorCodeContextTooLong, ErrContextTooLong, fmt.Sprintf("%s: http %d", provider, status))
 	case status == http.StatusTooManyRequests:
 		return codedError(ErrorCodeRateLimited, ErrRateLimited, fmt.Sprintf("%s: http %d", provider, status))
-	case status >= 500:
+	case status >= http.StatusInternalServerError:
 		return codedError(ErrorCodeOverloaded, ErrOverloaded, fmt.Sprintf("%s: http %d", provider, status))
+	default:
+		return fmt.Errorf("%s: http %d", provider, status)
 	}
-	return nil
 }
 
 func classifyRequestError(err error) error {

@@ -330,7 +330,7 @@ func (c *coreClient) do(ctx context.Context, req *llm.LLMRequest, stream bool) (
 	if stream {
 		client = c.streamClient
 	}
-	retry := retryConfigForRequest(c.retry, req)
+	retry := c.retry
 	if budget := BudgetFromContext(ctx); budget != nil {
 		retry.Budget = budget
 	}
@@ -588,8 +588,12 @@ func (a *streamAccumulator) startToolAt(idx int, id, name string, signature []by
 			a.toolsByIndex = map[int]*toolCallAccum{}
 		}
 		if existing, ok := a.toolsByIndex[idx]; ok {
-			existing.id = id
-			existing.name = name
+			if id != "" {
+				existing.id = id
+			}
+			if name != "" {
+				existing.name = name
+			}
 			if len(signature) > 0 {
 				existing.signature = slices.Clone(signature)
 			}
@@ -604,11 +608,18 @@ func (a *streamAccumulator) startToolAt(idx int, id, name string, signature []by
 }
 
 func (a *streamAccumulator) appendToolArgsAt(idx int, s string) {
-	if idx >= 0 && a.toolsByIndex != nil {
-		if tool, ok := a.toolsByIndex[idx]; ok {
-			tool.args.WriteString(s)
-			return
+	if idx >= 0 {
+		if a.toolsByIndex == nil {
+			a.toolsByIndex = map[int]*toolCallAccum{}
 		}
+		tool, ok := a.toolsByIndex[idx]
+		if !ok {
+			tool = &toolCallAccum{}
+			a.toolsByIndex[idx] = tool
+			a.parts = append(a.parts, &streamPart{kind: partTool, tool: tool})
+		}
+		tool.args.WriteString(s)
+		return
 	}
 	if len(a.parts) == 0 || a.parts[len(a.parts)-1].kind != partTool {
 		a.parts = append(a.parts, &streamPart{kind: partTool, tool: &toolCallAccum{}})

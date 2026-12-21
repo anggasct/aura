@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/vision"
 )
 
 type fakeLLM struct {
@@ -691,5 +692,138 @@ func TestBudgetedSettlesStreamedResponseOnce(t *testing.T) {
 				t.Errorf("usage = %d/%d, want 50/100", entries[0].InputTokens, entries[0].OutputTokens)
 			}
 		})
+	}
+}
+
+func TestBudgetedAllowsArtifactVisionPartsUnderCap(t *testing.T) {
+	t.Run("artifact vision part with metadata reserves conservatively and succeeds under cap", func(t *testing.T) {
+		l, inner := budgetedLedger(t, 10000000)
+		b, err := NewBudgeted(inner, l, "primary", &Attribution{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta := `{"kind":"image_ref.v1","artifact_id":"art-vision-1","mime":"image/png","width":1024,"height":1024,"encoded_bytes":24576}`
+		req := &llm.LLMRequest{
+			Contents: []*llm.Content{{
+				Role: llm.RoleUser,
+				Parts: []*llm.Part{
+					{Text: "describe this image"},
+					{
+						FileData:     &llm.FileData{FileURI: "artifact://art-vision-1", MIMEType: "image/png"},
+						PartMetadata: map[string]any{vision.PartMetadataKey: meta},
+					},
+				},
+			}},
+		}
+		est, err := estimateInputTokens(req, true)
+		if err != nil {
+			t.Fatalf("estimateInputTokens: %v", err)
+		}
+		if est < 1399 || est > 2000 {
+			t.Fatalf("estimated tokens = %d, want bounded pixel-based estimate in [1399, 2000]", est)
+		}
+
+		for _, genErr := range b.GenerateContent(t.Context(), req, false) {
+			if genErr != nil {
+				t.Fatalf("GenerateContent: %v", genErr)
+			}
+		}
+		if inner.callCount() != 1 {
+			t.Fatalf("inner calls = %d, want 1", inner.callCount())
+		}
+	})
+
+	t.Run("artifact vision part without metadata uses conservative default ceiling", func(t *testing.T) {
+		req := &llm.LLMRequest{
+			Contents: []*llm.Content{{
+				Role: llm.RoleUser,
+				Parts: []*llm.Part{
+					{FileData: &llm.FileData{FileURI: "artifact://art-no-meta", MIMEType: "image/jpeg"}},
+				},
+			}},
+		}
+		est, err := estimateInputTokens(req, true)
+		if err != nil {
+			t.Fatalf("estimateInputTokens: %v", err)
+		}
+		if est != defaultVisionImageTokens {
+			t.Fatalf("estimated tokens = %d, want %d", est, defaultVisionImageTokens)
+		}
+	})
+
+	t.Run("artifact vision part clamps huge dimensions without overflow", func(t *testing.T) {
+		meta := `{"width":1000000000,"height":1000000000}`
+		req := &llm.LLMRequest{
+			Contents: []*llm.Content{{
+				Role: llm.RoleUser,
+				Parts: []*llm.Part{
+					{
+						FileData:     &llm.FileData{FileURI: "artifact://art-huge", MIMEType: "image/png"},
+						PartMetadata: map[string]any{vision.PartMetadataKey: meta},
+					},
+				},
+			}},
+		}
+		est, err := estimateInputTokens(req, true)
+		if err != nil {
+			t.Fatalf("estimateInputTokens: %v", err)
+		}
+		if est < maxVisionImageTokens || est > maxVisionImageTokens+100 {
+			t.Fatalf("estimated tokens = %d, want clamped around %d", est, maxVisionImageTokens)
+		}
+	})
+
+	t.Run("bare artifact scheme without id still fails closed under cap", func(t *testing.T) {
+		req := &llm.LLMRequest{
+			Contents: []*llm.Content{{
+				Role: llm.RoleUser,
+				Parts: []*llm.Part{
+					{FileData: &llm.FileData{FileURI: "artifact://", MIMEType: "image/png"}},
+				},
+			}},
+		}
+		_, err := estimateInputTokens(req, true)
+		if !fault.HasCode(err, ErrorCodeInvalidArgument) {
+			t.Fatalf("err = %v, want %s", err, ErrorCodeInvalidArgument)
+		}
+	})
+}
+
+func TestEstimateInputTokensIncludesSystemAndTools(t *testing.T) {
+	baseReq := &llm.LLMRequest{
+		Contents: []*llm.Content{{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "hello"}}}},
+	}
+	baseTokens, err := estimateInputTokens(baseReq, true)
+	if err != nil {
+		t.Fatalf("base estimate: %v", err)
+	}
+
+	withSysAndTools := &llm.LLMRequest{
+		Config: &llm.GenerateContentConfig{
+			SystemInstruction: llm.NewContentFromText("You are an assistant with detailed instructions spanning many tokens.", llm.RoleUser),
+			Tools: []*llm.Tool{{
+				FunctionDeclarations: []*llm.FunctionDeclaration{
+					{
+						Name:        "search_documents",
+						Description: "Search workspace documents by query string and return matching snippets",
+						Parameters: &llm.Schema{
+							Type: llm.TypeObject,
+							Properties: map[string]*llm.Schema{
+								"query": {Type: llm.TypeString, Description: "search expression"},
+							},
+							Required: []string{"query"},
+						},
+					},
+				},
+			}},
+		},
+		Contents: []*llm.Content{{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "hello"}}}},
+	}
+	fullTokens, err := estimateInputTokens(withSysAndTools, true)
+	if err != nil {
+		t.Fatalf("full estimate: %v", err)
+	}
+	if fullTokens <= baseTokens+40 {
+		t.Fatalf("fullTokens = %d, baseTokens = %d, want system and tool schemas included", fullTokens, baseTokens)
 	}
 }

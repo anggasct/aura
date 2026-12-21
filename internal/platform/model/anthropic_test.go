@@ -664,3 +664,226 @@ func TestBuildAnthropicRequestThinkingLevelsAndInvariants(t *testing.T) {
 		}
 	})
 }
+
+func TestAnthropic_DefaultMaxTokensAndHeadroom(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name          string
+		cfg           *llm.GenerateContentConfig
+		wantMinTokens int32
+		wantExact     int32
+	}{
+		{
+			name:          "nil config defaults well above 1024",
+			cfg:           nil,
+			wantMinTokens: anthropicDefaultMaxTokens,
+			wantExact:     anthropicDefaultMaxTokens,
+		},
+		{
+			name:          "zero max output tokens defaults well above 1024",
+			cfg:           &llm.GenerateContentConfig{},
+			wantMinTokens: anthropicDefaultMaxTokens,
+			wantExact:     anthropicDefaultMaxTokens,
+		},
+		{
+			name:          "explicit max output tokens preserved",
+			cfg:           &llm.GenerateContentConfig{MaxOutputTokens: 2048},
+			wantMinTokens: 2048,
+			wantExact:     2048,
+		},
+		{
+			name: "thinking budget preserves headroom above default",
+			cfg: &llm.GenerateContentConfig{
+				ThinkingConfig: ThinkingConfigForEffort(EffortHigh, nil),
+			},
+			wantMinTokens: 16384 + 2048,
+			wantExact:     16384 + 2048,
+		},
+		{
+			name: "thinking budget preserves headroom over explicit small max",
+			cfg: &llm.GenerateContentConfig{
+				MaxOutputTokens: 512,
+				ThinkingConfig:  ThinkingConfigForEffort(EffortLow, nil),
+			},
+			wantMinTokens: 2048 + 2048,
+			wantExact:     2048 + 2048,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := &llm.LLMRequest{
+				Model:    "claude-sonnet-4-6",
+				Config:   tc.cfg,
+				Contents: []*llm.Content{llm.NewContentFromText("hello", llm.RoleUser)},
+			}
+			raw, err := buildAnthropicRequest(t.Context(), req, false, false, true, true)
+			if err != nil {
+				t.Fatalf("buildAnthropicRequest: %v", err)
+			}
+			var decoded anthropicRequest
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if decoded.MaxTokens < tc.wantMinTokens || decoded.MaxTokens != tc.wantExact {
+				t.Fatalf("max_tokens = %d, want %d (>= %d)", decoded.MaxTokens, tc.wantExact, tc.wantMinTokens)
+			}
+		})
+	}
+}
+
+func TestAnthropic_FourthCacheBreakpointMultiTurnAndCoalescing(t *testing.T) {
+	t.Parallel()
+
+	countBreakpoints := func(t *testing.T, raw []byte) (int, anthropicRequest) {
+		t.Helper()
+		var parsed anthropicRequest
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		total := 0
+		if sysSlice, ok := parsed.System.([]any); ok {
+			for _, item := range sysSlice {
+				if m, ok := item.(map[string]any); ok && m["cache_control"] != nil {
+					total++
+				}
+			}
+		}
+		for _, tool := range parsed.Tools {
+			if tool.CacheControl != nil {
+				total++
+			}
+		}
+		for _, msg := range parsed.Messages {
+			for _, block := range msg.Content {
+				if block.CacheControl != nil {
+					if block.Type == blockTypeThinking || block.Type == blockTypeRedactedThinking {
+						t.Fatalf("thinking block %q must never carry cache_control", block.Type)
+					}
+					total++
+				}
+			}
+		}
+		if total > anthropicMaxCacheBreakpoints {
+			t.Fatalf("breakpoints = %d, exceeds anthropic limit %d", total, anthropicMaxCacheBreakpoints)
+		}
+		return total, parsed
+	}
+
+	t.Run("multi-turn with ephemeral and budget blocks gets 4th breakpoint on persisted history and coalesces user blocks", func(t *testing.T) {
+		t.Parallel()
+		req := &llm.LLMRequest{
+			Model: "claude-sonnet-4-6",
+			Config: &llm.GenerateContentConfig{
+				SystemInstruction: llm.NewContentFromText("system instructions", llm.RoleUser),
+				Tools: []*llm.Tool{{
+					FunctionDeclarations: []*llm.FunctionDeclaration{
+						{Name: "read_file", Description: "read", Core: true},
+					},
+				}},
+			},
+			Contents: []*llm.Content{
+				llm.NewContentFromText("turn 1 prompt", llm.RoleUser),
+				llm.NewContentFromText("turn 1 reply", llm.RoleModel),
+				llm.NewContentFromText("ephemeral recall block", llm.RoleUser),
+				llm.NewContentFromText("budget notice block", llm.RoleUser),
+				llm.NewContentFromText("turn 2 prompt", llm.RoleUser),
+			},
+		}
+		raw, err := buildAnthropicRequest(t.Context(), req, false, false, true, true)
+		if err != nil {
+			t.Fatalf("buildAnthropicRequest: %v", err)
+		}
+		total, parsed := countBreakpoints(t, raw)
+		if total != 4 {
+			t.Fatalf("breakpoints = %d, want 4", total)
+		}
+		if len(parsed.Messages) != 3 {
+			t.Fatalf("messages len = %d, want 3 alternating messages", len(parsed.Messages))
+		}
+		if parsed.Messages[0].Role != "user" || parsed.Messages[1].Role != "assistant" || parsed.Messages[2].Role != "user" {
+			t.Fatalf("roles = [%s %s %s], want [user assistant user]", parsed.Messages[0].Role, parsed.Messages[1].Role, parsed.Messages[2].Role)
+		}
+		if len(parsed.Messages[2].Content) != 3 {
+			t.Fatalf("coalesced user content blocks = %d, want 3", len(parsed.Messages[2].Content))
+		}
+		if parsed.Messages[1].Content[0].CacheControl == nil || parsed.Messages[1].Content[0].CacheControl.Type != "ephemeral" {
+			t.Fatalf("persisted history message missing cache_control: %+v", parsed.Messages[1])
+		}
+		if parsed.Messages[2].Content[2].CacheControl == nil || parsed.Messages[2].Content[2].CacheControl.Type != "ephemeral" {
+			t.Fatalf("tail user message missing cache_control: %+v", parsed.Messages[2])
+		}
+		if parsed.Messages[2].Content[0].CacheControl != nil || parsed.Messages[2].Content[1].CacheControl != nil {
+			t.Fatalf("ephemeral prefix blocks must not carry extra cache_control: %+v", parsed.Messages[2].Content)
+		}
+	})
+
+	t.Run("multi-turn tool loop pins 4th breakpoint to persisted history before ephemeral blocks", func(t *testing.T) {
+		t.Parallel()
+		req := &llm.LLMRequest{
+			Model: "claude-sonnet-4-6",
+			Config: &llm.GenerateContentConfig{
+				SystemInstruction: llm.NewContentFromText("system instructions", llm.RoleUser),
+				Tools: []*llm.Tool{{
+					FunctionDeclarations: []*llm.FunctionDeclaration{
+						{Name: "read_file", Description: "read", Core: true},
+					},
+				}},
+			},
+			Contents: []*llm.Content{
+				llm.NewContentFromText("turn 1 prompt", llm.RoleUser),
+				llm.NewContentFromText("turn 1 reply", llm.RoleModel),
+				llm.NewContentFromText("ephemeral recall", llm.RoleUser),
+				llm.NewContentFromText("turn 2 prompt", llm.RoleUser),
+				{Role: llm.RoleModel, Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{ID: "toolu_1", Name: "read_file", Args: map[string]any{"path": "a.go"}}}}},
+				{Role: llm.RoleUser, Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{ID: "toolu_1", Name: "read_file", Response: map[string]any{"ok": true}}}}},
+			},
+		}
+		raw, err := buildAnthropicRequest(t.Context(), req, false, false, true, true)
+		if err != nil {
+			t.Fatalf("buildAnthropicRequest: %v", err)
+		}
+		total, parsed := countBreakpoints(t, raw)
+		if total != 4 {
+			t.Fatalf("breakpoints = %d, want 4", total)
+		}
+		if len(parsed.Messages) != 5 {
+			t.Fatalf("messages len = %d, want 5", len(parsed.Messages))
+		}
+		if parsed.Messages[1].Content[0].CacheControl == nil {
+			t.Fatalf("expected persisted history message[1] to carry cache_control: %+v", parsed.Messages[1])
+		}
+		if parsed.Messages[4].Content[0].CacheControl == nil {
+			t.Fatalf("expected final tool_result message[4] to carry cache_control: %+v", parsed.Messages[4])
+		}
+	})
+
+	t.Run("consecutive assistant messages coalesce cleanly", func(t *testing.T) {
+		t.Parallel()
+		req := &llm.LLMRequest{
+			Model: "claude-sonnet-4-6",
+			Contents: []*llm.Content{
+				llm.NewContentFromText("hi", llm.RoleUser),
+				llm.NewContentFromText("part 1", llm.RoleModel),
+				llm.NewContentFromText("part 2", llm.RoleModel),
+				llm.NewContentFromText("next", llm.RoleUser),
+			},
+		}
+		raw, err := buildAnthropicRequest(t.Context(), req, false, false, true, true)
+		if err != nil {
+			t.Fatalf("buildAnthropicRequest: %v", err)
+		}
+		_, parsed := countBreakpoints(t, raw)
+		if len(parsed.Messages) != 3 {
+			t.Fatalf("messages len = %d, want 3", len(parsed.Messages))
+		}
+		if parsed.Messages[1].Role != "assistant" || len(parsed.Messages[1].Content) != 2 {
+			t.Fatalf("assistant message = %+v, want 2 coalesced text blocks", parsed.Messages[1])
+		}
+		if parsed.Messages[1].Content[0].Text != "part 1" || parsed.Messages[1].Content[1].Text != "part 2" {
+			t.Fatalf("assistant blocks = %+v", parsed.Messages[1].Content)
+		}
+	})
+}

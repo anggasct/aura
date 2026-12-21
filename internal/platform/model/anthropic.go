@@ -16,8 +16,12 @@ import (
 	"github.com/anggasct/aura/internal/platform/egress"
 )
 
-const anthropicDefaultBaseURL = "https://api.anthropic.com"
-const anthropicVersion = "2023-06-01"
+const (
+	anthropicDefaultBaseURL      = "https://api.anthropic.com"
+	anthropicVersion             = "2023-06-01"
+	anthropicDefaultMaxTokens    = int32(8192)
+	anthropicMaxCacheBreakpoints = 4
+)
 
 type anthropicCodec struct {
 	detail        string
@@ -307,7 +311,7 @@ func buildAnthropicRequest(ctx context.Context, req *llm.LLMRequest, stream, def
 		promptCaching = flags[1]
 	}
 	deferred, catalog := activeDeferredTools(ctx, req, deferredEnabled)
-	body := anthropicRequest{Model: req.Model, Stream: stream, MaxTokens: 1024}
+	body := anthropicRequest{Model: req.Model, Stream: stream, MaxTokens: anthropicDefaultMaxTokens}
 	if req.Config != nil {
 		if req.Config.MaxOutputTokens > 0 {
 			body.MaxTokens = req.Config.MaxOutputTokens
@@ -406,7 +410,7 @@ func buildAnthropicRequest(ctx context.Context, req *llm.LLMRequest, stream, def
 		if err != nil {
 			return nil, err
 		}
-		body.Messages = append(body.Messages, msgs...)
+		body.Messages = appendAnthropicMessages(body.Messages, msgs)
 	}
 	if promptCaching {
 		applyAnthropicCacheBreakpoints(&body)
@@ -414,8 +418,30 @@ func buildAnthropicRequest(ctx context.Context, req *llm.LLMRequest, stream, def
 	return json.Marshal(body)
 }
 
+func appendAnthropicMessages(dst, src []anthropicMessage) []anthropicMessage {
+	for _, msg := range src {
+		if len(msg.Content) == 0 {
+			continue
+		}
+		if len(dst) > 0 && dst[len(dst)-1].Role == msg.Role {
+			dst[len(dst)-1].Content = append(dst[len(dst)-1].Content, msg.Content...)
+			continue
+		}
+		dst = append(dst, msg)
+	}
+	return dst
+}
+
 func applyAnthropicCacheBreakpoints(body *anthropicRequest) {
-	if len(body.Tools) > 0 {
+	used := 0
+	if sysBlocks, ok := body.System.([]anthropicSystemBlock); ok {
+		for i := range sysBlocks {
+			if sysBlocks[i].CacheControl != nil {
+				used++
+			}
+		}
+	}
+	if len(body.Tools) > 0 && used < anthropicMaxCacheBreakpoints {
 		targetIdx := -1
 		for i := len(body.Tools) - 1; i >= 0; i-- {
 			if body.Tools[i].core && !body.Tools[i].DeferLoading {
@@ -433,22 +459,59 @@ func applyAnthropicCacheBreakpoints(body *anthropicRequest) {
 			}
 		}
 		body.Tools[targetIdx].CacheControl = &anthropicCacheControl{Type: "ephemeral"}
+		used++
 	}
-	if len(body.Messages) == 0 {
+	if len(body.Messages) == 0 || used >= anthropicMaxCacheBreakpoints {
 		return
 	}
-	lastMsg := &body.Messages[len(body.Messages)-1]
+	lastIdx := len(body.Messages) - 1
+	lastMsg := &body.Messages[lastIdx]
 	if len(body.Messages) < 2 && !anthropicMessageHasToolResult(lastMsg) {
 		return
 	}
-	for i := len(lastMsg.Content) - 1; i >= 0; i-- {
-		t := lastMsg.Content[i].Type
+	if markAnthropicMessageCacheBreakpoint(lastMsg) {
+		used++
+	}
+	if used >= anthropicMaxCacheBreakpoints {
+		return
+	}
+	historyIdx := anthropicStableHistoryIndex(body.Messages)
+	for i := historyIdx; i >= 0 && i < lastIdx; i-- {
+		if markAnthropicMessageCacheBreakpoint(&body.Messages[i]) {
+			break
+		}
+	}
+}
+
+func markAnthropicMessageCacheBreakpoint(msg *anthropicMessage) bool {
+	if msg == nil {
+		return false
+	}
+	for i := len(msg.Content) - 1; i >= 0; i-- {
+		t := msg.Content[i].Type
 		if t == blockTypeThinking || t == blockTypeRedactedThinking {
 			continue
 		}
-		lastMsg.Content[i].CacheControl = &anthropicCacheControl{Type: "ephemeral"}
-		break
+		if msg.Content[i].CacheControl != nil {
+			return false
+		}
+		msg.Content[i].CacheControl = &anthropicCacheControl{Type: "ephemeral"}
+		return true
 	}
+	return false
+}
+
+func anthropicStableHistoryIndex(messages []anthropicMessage) int {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role != "user" {
+			continue
+		}
+		if anthropicMessageHasToolResult(&messages[i]) {
+			continue
+		}
+		return i - 1
+	}
+	return -1
 }
 
 func anthropicMessageHasToolResult(msg *anthropicMessage) bool {

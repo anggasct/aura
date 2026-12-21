@@ -9,10 +9,25 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
+
+	"github.com/anggasct/aura/internal/platform/secret"
+)
+
+const (
+	maxErrorBodyBytes    = 64 << 10
+	maxErrorTypeRunes    = 64
+	maxErrorMessageRunes = 240
+)
+
+var (
+	genericAPIKeyPattern = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}\b`)
+	bearerTokenPattern   = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}`)
 )
 
 type RetryConfig struct {
@@ -137,12 +152,18 @@ func isTransientError(err error) bool {
 }
 
 func classifyHTTPResponse(resp *http.Response, provider string) error {
-	if resp.StatusCode != http.StatusBadRequest {
+	if resp == nil || resp.StatusCode < http.StatusBadRequest {
+		return nil
+	}
+	if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnprocessableEntity {
 		return classifyHTTPStatus(resp.StatusCode, provider)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if err != nil || len(body) > maxResponseBytes {
-		return fmt.Errorf("%s: http 400", provider)
+	if resp.Body == nil {
+		return fmt.Errorf("%s: http %d", provider, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes+1))
+	if err != nil || len(body) > maxErrorBodyBytes {
+		return fmt.Errorf("%s: http %d", provider, resp.StatusCode)
 	}
 	var payload providerErrorBody
 	_ = json.Unmarshal(body, &payload)
@@ -152,11 +173,58 @@ func classifyHTTPResponse(resp *http.Response, provider string) error {
 	message := strings.ToLower(payload.Error.Message)
 	switch {
 	case strings.Contains(code, "content_filter"), strings.Contains(typ, "content_filter"), strings.Contains(status, "blocked"), strings.Contains(message, "content filter"), strings.Contains(message, "safety settings"), strings.Contains(code, "policy"), strings.Contains(typ, "policy"), strings.Contains(message, "safety policy"):
-		return codedError(ErrorCodeContentFiltered, ErrContentFiltered, provider+": http 400")
+		return codedError(ErrorCodeContentFiltered, ErrContentFiltered, fmt.Sprintf("%s: http %d", provider, resp.StatusCode))
 	case strings.Contains(code, "context_length"), strings.Contains(typ, "context_length"), strings.Contains(message, "context_length"), strings.Contains(message, "too long"):
-		return codedError(ErrorCodeContextTooLong, ErrContextTooLong, provider+": http 400")
+		return codedError(ErrorCodeContextTooLong, ErrContextTooLong, fmt.Sprintf("%s: http %d", provider, resp.StatusCode))
 	}
-	return fmt.Errorf("%s: http 400", provider)
+	errType := sanitizeProviderErrorText(payload.Error.Type, maxErrorTypeRunes)
+	if errType == "" {
+		errType = sanitizeProviderErrorText(payload.Error.Code, maxErrorTypeRunes)
+	}
+	errMsg := sanitizeProviderErrorText(payload.Error.Message, maxErrorMessageRunes)
+	switch {
+	case errType != "" && errMsg != "":
+		return fmt.Errorf("%s: http %d (%s): %s", provider, resp.StatusCode, errType, errMsg)
+	case errType != "":
+		return fmt.Errorf("%s: http %d (%s)", provider, resp.StatusCode, errType)
+	case errMsg != "":
+		return fmt.Errorf("%s: http %d: %s", provider, resp.StatusCode, errMsg)
+	default:
+		return fmt.Errorf("%s: http %d", provider, resp.StatusCode)
+	}
+}
+
+func sanitizeProviderErrorText(raw string, maxRunes int) string {
+	if raw == "" || maxRunes <= 0 {
+		return ""
+	}
+	redacted := secret.RedactSensitive(raw, nil)
+	redacted = genericAPIKeyPattern.ReplaceAllString(redacted, "[REDACTED]")
+	redacted = bearerTokenPattern.ReplaceAllString(redacted, "Bearer [REDACTED]")
+	var b strings.Builder
+	b.Grow(len(redacted))
+	prevSpace := true
+	for _, r := range redacted {
+		if r < 0x20 || r == 0x7f || r == '\u0085' || r == '\u2028' || r == '\u2029' {
+			r = ' '
+		}
+		if r == ' ' {
+			if prevSpace {
+				continue
+			}
+			prevSpace = true
+			b.WriteByte(' ')
+			continue
+		}
+		prevSpace = false
+		b.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if utf8.RuneCountInString(cleaned) <= maxRunes {
+		return cleaned
+	}
+	runes := []rune(cleaned)
+	return strings.TrimSpace(string(runes[:maxRunes])) + "..."
 }
 
 func exponentialDelay(cfg RetryConfig, retry int) time.Duration {

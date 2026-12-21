@@ -9,9 +9,19 @@ import (
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/llm"
+	"github.com/anggasct/aura/internal/platform/vision"
 )
 
-const defaultMaxOutputBound = 4096
+const (
+	defaultMaxOutputBound    = 4096
+	artifactURIScheme        = "artifact://"
+	minVisionImageTokens     = 256
+	defaultVisionImageTokens = 2048
+	maxVisionImageTokens     = 4096
+	visionPixelsPerToken     = 750
+	maxVisionEstimatedPixels = int64(maxVisionImageTokens) * visionPixelsPerToken
+	charsPerEstimatedToken   = 4
+)
 
 type Attribution struct {
 	AgentID        string
@@ -211,6 +221,28 @@ func estimateInputTokens(req *llm.LLMRequest, strict bool) (int64, error) {
 		return 0, nil
 	}
 	chars := 0
+	if req.Config != nil {
+		if req.Config.SystemInstruction != nil {
+			for _, part := range req.Config.SystemInstruction.Parts {
+				n, err := partSize(part, strict)
+				if err != nil {
+					return 0, err
+				}
+				chars += n
+			}
+		}
+		for _, tool := range req.Config.Tools {
+			if tool == nil {
+				continue
+			}
+			for _, fd := range tool.FunctionDeclarations {
+				if fd == nil {
+					continue
+				}
+				chars += jsonSize(fd)
+			}
+		}
+	}
 	for _, content := range req.Contents {
 		if content == nil {
 			continue
@@ -223,7 +255,36 @@ func estimateInputTokens(req *llm.LLMRequest, strict bool) (int64, error) {
 			chars += n
 		}
 	}
-	return int64((chars + 3) / 4), nil
+	return int64((chars + charsPerEstimatedToken - 1) / charsPerEstimatedToken), nil
+}
+
+type visionImageEstimateMeta struct {
+	Width        int   `json:"width"`
+	Height       int   `json:"height"`
+	EncodedBytes int64 `json:"encoded_bytes"`
+}
+
+func estimateArtifactImageTokens(part *llm.Part) int {
+	if part != nil && part.PartMetadata != nil {
+		if raw, ok := part.PartMetadata[vision.PartMetadataKey].(string); ok && raw != "" {
+			var meta visionImageEstimateMeta
+			if err := json.Unmarshal([]byte(raw), &meta); err == nil && meta.Width > 0 && meta.Height > 0 {
+				if int64(meta.Width) > maxVisionEstimatedPixels/int64(meta.Height) {
+					return maxVisionImageTokens
+				}
+				pixels := int64(meta.Width) * int64(meta.Height)
+				tokens := (pixels + visionPixelsPerToken - 1) / visionPixelsPerToken
+				if tokens < minVisionImageTokens {
+					return minVisionImageTokens
+				}
+				if tokens > maxVisionImageTokens {
+					return maxVisionImageTokens
+				}
+				return int(tokens)
+			}
+		}
+	}
+	return defaultVisionImageTokens
 }
 
 func partSize(part *llm.Part, strict bool) (int, error) {
@@ -245,7 +306,10 @@ func partSize(part *llm.Part, strict bool) (int, error) {
 		size += jsonSize(part.PartMetadata)
 	}
 	if part.FileData != nil {
-		if strict {
+		uri := part.FileData.FileURI
+		if strings.HasPrefix(uri, artifactURIScheme) && len(uri) > len(artifactURIScheme) {
+			size += estimateArtifactImageTokens(part) * charsPerEstimatedToken
+		} else if strict {
 			return 0, codedError(ErrorCodeInvalidArgument,
 				"usage: file_data input cannot be conservatively reserved; its size is unknown at reserve time", nil)
 		}
