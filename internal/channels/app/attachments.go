@@ -321,12 +321,13 @@ func (h *Handler) ingestAttachment(
 				Source:     "app",
 				ExternalID: uploadKey,
 				SessionID:  sess.ID,
+				TurnID:     "app-att-" + uploadKey,
 			},
 		})
 		if err != nil {
 			return nil, err
 		}
-		imgRaw, err := json.Marshal(&imgPart)
+		imgRaw, err := vision.MarshalPart(&imgPart)
 		if err != nil {
 			return nil, err
 		}

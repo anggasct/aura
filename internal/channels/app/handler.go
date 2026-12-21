@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -651,6 +652,27 @@ func (h *Handler) authenticateDevice(w http.ResponseWriter, r *http.Request) (*a
 	return nil, requestAuthContext{}, false
 }
 
+func (h *Handler) effectiveIdentityBaseURL() string {
+	if baseURL := strings.TrimSpace(h.cfg.PublicBaseURL); baseURL != "" {
+		return baseURL
+	}
+	listen := strings.TrimSpace(h.cfg.ListenAddress)
+	if listen == "" {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return ""
+	}
+	if strings.TrimSpace(h.cfg.TLSCertFile) != "" && strings.TrimSpace(h.cfg.TLSKeyFile) != "" {
+		return "https://" + listen
+	}
+	if isLoopbackHost(host) {
+		return "http://" + listen
+	}
+	return ""
+}
+
 func (h *Handler) handleIdentity(w http.ResponseWriter, r *http.Request) {
 	if !h.publicLimiter.Allow("id:" + remoteAddrIP(r.RemoteAddr)) {
 		writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "rate limit exceeded")
@@ -661,7 +683,7 @@ func (h *Handler) handleIdentity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nonce := r.URL.Query().Get("nonce")
-	proof, err := h.identity.SignIdentityChallenge(nonce, h.cfg.PublicBaseURL)
+	proof, err := h.identity.SignIdentityChallenge(nonce, h.effectiveIdentityBaseURL())
 	if err != nil {
 		writeFaultError(w, err)
 		return

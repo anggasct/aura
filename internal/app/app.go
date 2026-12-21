@@ -260,6 +260,7 @@ type App struct {
 	skillsRoot   string
 	probe        *health.ProbeServer
 	httpChat     *httpchat.Server
+	appServer    *appchannel.Server
 
 	mu    sync.Mutex
 	state appState
@@ -280,16 +281,18 @@ func Build(ctx context.Context, opts *Options) (*App, error) {
 	}
 	var probe *health.ProbeServer
 	var httpChat *httpchat.Server
+	var appServer *appchannel.Server
 	if b.server != nil {
 		probe = b.server.probe
 		httpChat = b.server.httpChat
+		appServer = b.server.appServer
 	}
 	return &App{
 		surface: opts.Surface, group: b.group, builtin: b.builtin, serve: b.serve,
 		logger: b.logger, db: b.db, turns: b.turns, result: b.result,
 		runtime: b.runtime, interpreter: b.interpreter, models: b.models, knowledge: b.knowledge, memory: b.memory, profile: b.profile, profileStore: b.profileStore,
 		plugins: b.plugins, skillsEngine: b.skillsEngine, skillsRoot: b.skillsRoot,
-		probe: probe, httpChat: httpChat,
+		probe: probe, httpChat: httpChat, appServer: appServer,
 	}, nil
 }
 
