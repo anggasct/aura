@@ -97,6 +97,7 @@ func (e *Engine) LoadCheckpoint(ctx context.Context, sessionID, turnID string) (
 		return turn.Checkpoint{}, codedError(turn.ErrorCodeStorageUnavailable, "list checkpoint events", err)
 	}
 	var latest turn.Checkpoint
+	var latestRowSeq uint64
 	found := false
 	for i := range events {
 		if events[i].Kind != runtimecheckpoint.EventKindRunCheckpoint {
@@ -106,8 +107,9 @@ func (e *Engine) LoadCheckpoint(ctx context.Context, sessionID, turnID string) (
 		if parseErr != nil {
 			return turn.Checkpoint{}, parseErr
 		}
-		if !found || events[i].Sequence > latest.EventSequence {
+		if !found || events[i].Sequence > latestRowSeq {
 			latest = checkpoint
+			latestRowSeq = events[i].Sequence
 			found = true
 		}
 	}

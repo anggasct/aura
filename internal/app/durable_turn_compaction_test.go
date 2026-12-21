@@ -151,8 +151,8 @@ func TestDurableTurnCompactionReplaysDeterministically(t *testing.T) {
 		t.Errorf("summarizer calls = %+v, want exactly 1 on life 1", summarizerCalls)
 	}
 	compactCalls := suite.ledger.records(t, compactionCallsLedger)
-	if len(compactCalls) != 2 || compactCalls[0].Life != 1 || compactCalls[1].Life != 2 {
-		t.Errorf("compaction calls = %+v, want 1 on life 1 (step 1) and 1 on life 2 (step 2)", compactCalls)
+	if len(compactCalls) != 1 || compactCalls[0].Life != 1 {
+		t.Errorf("compaction calls = %+v, want 1 on life 1 (replayed from journal, step 2 skipped below high-water)", compactCalls)
 	}
 	declared := suite.ledger.records(t, modelDeclarations)
 	if len(declared) != 2 {

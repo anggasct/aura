@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"slices"
@@ -414,5 +415,50 @@ func (s *scriptedLLM) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bo
 				return
 			}
 		}
+	}
+}
+
+type failingMetadataLLM struct {
+	resp *llm.LLMResponse
+	err  error
+}
+
+func (f *failingMetadataLLM) Name() string { return "failing-meta" }
+
+func (f *failingMetadataLLM) GenerateContent(context.Context, *llm.LLMRequest, bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		yield(f.resp, f.err)
+	}
+}
+
+func TestJournaledModelPreservesErrorResponseMetadata(t *testing.T) {
+	wantErr := errors.New("provider failed after partial usage")
+	inner := &failingMetadataLLM{
+		resp: &llm.LLMResponse{
+			ModelVersion:   "claude-sonnet-4-6",
+			CustomMetadata: map[string]any{"model_definition_id": "primary"},
+			UsageMetadata:  &llm.UsageMetadata{PromptTokenCount: 120, CandidatesTokenCount: 15, TotalTokenCount: 135},
+		},
+		err: wantErr,
+	}
+	inv := &journalInvocation{}
+
+	var gotResp *llm.LLMResponse
+	var gotErr error
+	for resp, err := range journalModel(inner).GenerateContent(scopedContext(t, inv), journaledRequest(), true) {
+		gotResp = resp
+		gotErr = err
+	}
+	if !errors.Is(gotErr, wantErr) {
+		t.Fatalf("err = %v, want %v", gotErr, wantErr)
+	}
+	if gotResp == nil {
+		t.Fatal("expected non-nil error response metadata from journaledModel")
+	}
+	if gotResp.ModelVersion != "claude-sonnet-4-6" || gotResp.CustomMetadata["model_definition_id"] != "primary" {
+		t.Fatalf("metadata = (%q, %v), want (claude-sonnet-4-6, primary)", gotResp.ModelVersion, gotResp.CustomMetadata)
+	}
+	if gotResp.UsageMetadata == nil || gotResp.UsageMetadata.TotalTokenCount != 135 {
+		t.Fatalf("UsageMetadata = %+v, want TotalTokenCount=135", gotResp.UsageMetadata)
 	}
 }

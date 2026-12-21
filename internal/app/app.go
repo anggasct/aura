@@ -2057,14 +2057,13 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	if cfg.Channels.App.Enabled && b.liveEvents != nil && s.appHub != nil {
 		hub := s.appHub
 		sessionLookup := turnstore.NewSessionService(db)
+		ownerCache := newSessionOwnerCache(maxSessionOwnerCacheEntries)
 		_ = b.liveEvents.Subscribe(func(ev *turn.Event) {
 			if ev == nil || ev.SessionID == "" {
 				return
 			}
-			lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			sess, sErr := sessionLookup.Get(lookupCtx, ev.SessionID)
-			cancel()
-			if sErr != nil || sess.OwnerID != principal.OwnerID {
+			ownerID, ok := ownerCache.resolve(ctx, ev.SessionID, sessionLookup)
+			if !ok || ownerID != principal.OwnerID {
 				return
 			}
 			hub.Publish(principal.OwnerID, &turn.HubFrame{
@@ -5010,4 +5009,70 @@ func providerConfigured(cfg *appconfig.Config) error {
 		return errors.New("no primary model definition")
 	}
 	return nil
+}
+
+const maxSessionOwnerCacheEntries = 4096
+
+type sessionOwnerLookup interface {
+	Get(ctx context.Context, sessionID string) (turn.Session, error)
+}
+
+type sessionOwnerCache struct {
+	mu      sync.RWMutex
+	cap     int
+	entries map[string]string
+	ring    []string
+	next    int
+}
+
+func newSessionOwnerCache(capacity int) *sessionOwnerCache {
+	if capacity <= 0 {
+		capacity = maxSessionOwnerCacheEntries
+	}
+	return &sessionOwnerCache{
+		cap:     capacity,
+		entries: make(map[string]string, min(capacity, 64)),
+		ring:    make([]string, 0, min(capacity, 64)),
+	}
+}
+
+func (c *sessionOwnerCache) get(sessionID string) (string, bool) {
+	c.mu.RLock()
+	ownerID, ok := c.entries[sessionID]
+	c.mu.RUnlock()
+	return ownerID, ok
+}
+
+func (c *sessionOwnerCache) put(sessionID, ownerID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.entries[sessionID]; exists {
+		c.entries[sessionID] = ownerID
+		return
+	}
+	if len(c.ring) < c.cap {
+		c.ring = append(c.ring, sessionID)
+	} else {
+		delete(c.entries, c.ring[c.next])
+		c.ring[c.next] = sessionID
+		c.next = (c.next + 1) % c.cap
+	}
+	c.entries[sessionID] = ownerID
+}
+
+func (c *sessionOwnerCache) resolve(ctx context.Context, sessionID string, lookup sessionOwnerLookup) (string, bool) {
+	if ownerID, ok := c.get(sessionID); ok {
+		return ownerID, true
+	}
+	if lookup == nil {
+		return "", false
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	sess, err := lookup.Get(lookupCtx, sessionID)
+	cancel()
+	if err != nil {
+		return "", false
+	}
+	c.put(sessionID, sess.OwnerID)
+	return sess.OwnerID, true
 }

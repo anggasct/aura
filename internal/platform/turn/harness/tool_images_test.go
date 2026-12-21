@@ -275,3 +275,40 @@ func TestExecutorInspectImageAttachesRefTaintsAndPropagatesVisionCapability(t *t
 		})
 	}
 }
+
+func TestWithToolImageAttachmentsSurvivesMidTurnSteerRoleUser(t *testing.T) {
+	t.Parallel()
+	env := testImageEnvelope(t, "screenshot")
+	reg := newToolImageRegistry()
+	reg.record(callIDPrefix+"img_1", []json.RawMessage{env})
+
+	turnStartPart := &llm.Part{Text: "inspect this image"}
+	cb := withToolImageAttachments(reg)
+
+	step1 := &llm.LLMRequest{
+		Contents: []*llm.Content{
+			{Role: llm.RoleUser, Parts: []*llm.Part{turnStartPart}},
+		},
+	}
+	if _, err := cb(t.Context(), &CallMeta{}, step1); err != nil {
+		t.Fatalf("step 1: %v", err)
+	}
+
+	step2 := &llm.LLMRequest{
+		Contents: []*llm.Content{
+			{Role: llm.RoleUser, Parts: []*llm.Part{turnStartPart}},
+			{Role: llm.RoleModel, Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{ID: callIDPrefix + "img_1", Name: inspectImageToolName}}}},
+			{Role: llm.RoleUser, Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{ID: callIDPrefix + "img_1", Name: inspectImageToolName, Response: map[string]any{"attached": true}}}}},
+			{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "also check the header"}}},
+		},
+	}
+	if _, err := cb(t.Context(), &CallMeta{}, step2); err != nil {
+		t.Fatalf("step 2: %v", err)
+	}
+	if len(step2.Contents[2].Parts) != 3 {
+		t.Fatalf("inspect_image tool response parts after mid-turn steer = %d, want 3 (FunctionResponse + FileData + AltText)", len(step2.Contents[2].Parts))
+	}
+	if step2.Contents[2].Parts[1].FileData == nil || step2.Contents[2].Parts[1].FileData.FileURI != "artifact://art-test-1" {
+		t.Fatalf("unexpected FileData after steer: %+v", step2.Contents[2].Parts[1])
+	}
+}

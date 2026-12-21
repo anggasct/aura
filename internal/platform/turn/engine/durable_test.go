@@ -794,3 +794,51 @@ func TestDurableTurnIgnoresAnotherSessionsEventsUnderItsTurnID(t *testing.T) {
 		t.Fatalf("executor started turn-2 %d times, want once", starts)
 	}
 }
+
+func TestDurableTurnWakesImmediatelyOnCompletionDespiteSlowPoll(t *testing.T) {
+	executor := turntest.NewFakeExecutor([]turntest.FakeStep{
+		{Kind: turn.EventKindMessageCompleted, Payload: []byte(`{}`)},
+	})
+	engine, _, db := newDurableLiveTestRuntime(t, Deps{Config: testLimits(4, 16)}, executor)
+	engine.statusPoll = 10 * time.Second
+	mustCreateSession(t, db, "session-fast-wake")
+
+	start := time.Now()
+	events, err := collect(t, engine, sampleRequest("session-fast-wake", "turn-fast-wake"))
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if last := events[len(events)-1]; last.Kind != turn.EventKindTurnCompleted {
+		t.Fatalf("last kind = %q, want turn.completed", last.Kind)
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("durable turn took %v with 10s statusPoll, want instant wake", elapsed)
+	}
+}
+
+func TestDurableFailedTurnPreservesUsageAndModelMetadata(t *testing.T) {
+	wantUsage := json.RawMessage(`{"promptTokenCount":80,"totalTokenCount":95}`)
+	exec := &metadataFailingExecutor{
+		meta: turn.Event{
+			ProviderUsage:     wantUsage,
+			ModelDefinitionID: "deep",
+			ModelVersion:      "gpt-5.4",
+		},
+		err: codedError(turn.ErrorCodeBudgetExhausted, "budget hit", nil),
+	}
+	engine, _, db := newDurableLiveTestRuntime(t, Deps{Config: testLimits(4, 16)}, exec)
+	mustCreateSession(t, db, "session-durable-fail-meta")
+
+	live, err := collect(t, engine, sampleRequest("session-durable-fail-meta", "turn-durable-fail-meta"))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	failed := live[len(live)-1]
+	if failed.Kind != turn.EventKindTurnFailed {
+		t.Fatalf("last kind = %q, want %q", failed.Kind, turn.EventKindTurnFailed)
+	}
+	if string(failed.ProviderUsage) != string(wantUsage) || failed.ModelDefinitionID != "deep" || failed.ModelVersion != "gpt-5.4" {
+		t.Fatalf("durable failed metadata = (%s, %q, %q), want (%s, deep, gpt-5.4)", failed.ProviderUsage, failed.ModelDefinitionID, failed.ModelVersion, wantUsage)
+	}
+}

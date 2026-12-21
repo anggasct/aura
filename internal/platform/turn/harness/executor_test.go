@@ -7,12 +7,16 @@ import (
 	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
 	auramodel "github.com/anggasct/aura/internal/platform/model"
+	"github.com/anggasct/aura/internal/platform/principal"
+	auratools "github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/turn/engine"
 	"github.com/anggasct/aura/internal/platform/turn/ingress"
@@ -405,5 +409,246 @@ func TestBuiltinToolRequestStreamsWhileProviderRuns(t *testing.T) {
 		case <-deadline:
 			t.Fatal("turn did not finish after the provider was released")
 		}
+	}
+}
+
+type toggleContextProvider struct {
+	enabled bool
+	blocks  []turn.ContextBlock
+}
+
+func (p *toggleContextProvider) TurnContext(context.Context, *turn.TurnRequest) ([]turn.ContextBlock, error) {
+	if !p.enabled {
+		return nil, nil
+	}
+	return p.blocks, nil
+}
+
+func (p *toggleContextProvider) Required(*turn.TurnRequest) bool { return false }
+
+func TestSystemInstructionStaysIdenticalAcrossRecallAndKnowledgeHitMiss(t *testing.T) {
+	model := &capturingModel{answer: "done", tokens: 1}
+	db, sessions, _ := newSessionTestDB(t)
+	mustCreateSession(t, db, "sess-cache-stable")
+	provider := &toggleContextProvider{
+		enabled: true,
+		blocks: []turn.ContextBlock{
+			{Order: turn.ContextOrderRecall, Placement: turn.ContextPlacementEphemeral, Content: "RECALL-HIT", Caveat: turn.RecallEvidenceCaveat},
+			{Order: turn.ContextOrderKnowledge, Placement: turn.ContextPlacementEphemeral, Content: "KB-HIT", Caveat: "KB-SPECIFIC-CAVEAT"},
+		},
+	}
+	resolver := &stubResolver{definition: auraagent.Definition{ID: auraagent.DefaultID, Instructions: "SOUL-STABLE"}}
+	modelName, models := capturingModelSet(model)
+	executor, err := NewExecutor("aura", modelName, models, sessions, &fakeBroker{}, nil, nil,
+		WithAgentResolver(resolver, nil),
+		WithContextProvider(provider),
+	)
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+
+	req1 := &turn.TurnRequest{
+		TurnID:           "turn-hit",
+		SessionID:        "sess-cache-stable",
+		PrincipalID:      principal.OwnerID,
+		PrincipalClass:   principal.ClassOwner,
+		Origin:           turn.OriginTerminal,
+		Parts:            []runtimeingress.InputPart{{Text: "first question"}},
+		UntrustedContext: &turn.UntrustedRecall{Query: "q", Summary: "s"},
+	}
+	drainTurn(t, executor, req1)
+	if len(model.systems) != 1 {
+		t.Fatalf("turn 1 systems = %d, want 1", len(model.systems))
+	}
+	sysHit := model.systems[0]
+	var sawKBCaveatInContents bool
+	for _, c := range model.contents {
+		for _, p := range c.Parts {
+			if p != nil && strings.Contains(p.Text, "KB-SPECIFIC-CAVEAT") && strings.Contains(p.Text, "KB-HIT") {
+				sawKBCaveatInContents = true
+			}
+		}
+	}
+	if !sawKBCaveatInContents {
+		t.Fatal("block-specific caveat did not attach inside ephemeral user block")
+	}
+
+	provider.enabled = false
+	req2 := &turn.TurnRequest{
+		TurnID:         "turn-miss",
+		SessionID:      "sess-cache-stable",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Parts:          []runtimeingress.InputPart{{Text: "second question"}},
+	}
+	drainTurn(t, executor, req2)
+	if len(model.systems) != 2 {
+		t.Fatalf("total systems = %d, want 2", len(model.systems))
+	}
+	sysMiss := model.systems[1]
+	if sysHit != sysMiss {
+		t.Fatalf("system instruction drifted across recall/knowledge hit vs miss:\n--- hit ---\n%s\n--- miss ---\n%s", sysHit, sysMiss)
+	}
+}
+
+type observingMicroCompactor struct {
+	seenContents [][]*llm.Content
+}
+
+func (o *observingMicroCompactor) ShouldAdvance(req *MicroCompactRequest) (advance bool, trigger string, err error) {
+	o.seenContents = append(o.seenContents, req.Contents)
+	return false, "", nil
+}
+
+func (o *observingMicroCompactor) MicroCompact(_ context.Context, req *MicroCompactRequest) (*MicroCompactResult, error) {
+	return &MicroCompactResult{Contents: req.Contents, State: req.State.Clone()}, nil
+}
+
+func TestMicroCompactionRunsAfterEphemeralContextInsertion(t *testing.T) {
+	model := &capturingModel{answer: "done", tokens: 1}
+	db, sessions, _ := newSessionTestDB(t)
+	mustCreateSession(t, db, "sess-mc-order")
+	mc := &observingMicroCompactor{}
+	provider := &stubContextProvider{
+		blocks: []turn.ContextBlock{
+			{Order: turn.ContextOrderProfile, Placement: turn.ContextPlacementEphemeral, Content: "EPHEMERAL-FOR-MC"},
+		},
+	}
+	modelName, models := capturingModelSet(model)
+	executor, err := NewExecutor("aura", modelName, models, sessions, &fakeBroker{}, nil, nil,
+		WithContextProvider(provider),
+		WithMicroCompactor(mc),
+	)
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	drainTurn(t, executor, &turn.TurnRequest{
+		TurnID:         "turn-mc",
+		SessionID:      "sess-mc-order",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Parts:          []runtimeingress.InputPart{{Text: "hello"}},
+	})
+	if len(mc.seenContents) != 1 {
+		t.Fatalf("MicroCompactor calls = %d, want 1", len(mc.seenContents))
+	}
+	sawEphemeral := false
+	for _, c := range mc.seenContents[0] {
+		for _, p := range c.Parts {
+			if p != nil && p.Text == "EPHEMERAL-FOR-MC" {
+				sawEphemeral = true
+			}
+		}
+	}
+	if !sawEphemeral {
+		t.Fatalf("MicroCompactor ran before ephemeral context insertion: %+v", mc.seenContents[0])
+	}
+}
+
+type countingListEventsSessionPort struct {
+	SessionPort
+	listCalls atomic.Int32
+}
+
+func (p *countingListEventsSessionPort) ListEvents(ctx context.Context, sessionID string, afterSequence uint64, limit int) ([]turn.Event, error) {
+	p.listCalls.Add(1)
+	return p.SessionPort.ListEvents(ctx, sessionID, afterSequence, limit)
+}
+
+func TestTurnStartListEventsSharedBetweenTaintAndSessionService(t *testing.T) {
+	model := &capturingModel{answer: "done", tokens: 1}
+	db, baseSessions, eventStore := newSessionTestDB(t)
+	mustCreateSession(t, db, "sess-shared-list")
+	priorEv := &llm.Event{
+		ID: "prior-u1", Timestamp: time.Now().UTC(), InvocationID: "inv-0", Author: userAuthor,
+		LLMResponse: llm.LLMResponse{Content: llm.NewContentFromText("earlier message", llm.RoleUser)},
+	}
+	re, err := turnstore.RuntimeEventFromLLM("sess-shared-list", "turn-0", priorEv)
+	if err != nil {
+		t.Fatalf("RuntimeEventFromLLM: %v", err)
+	}
+	if _, err := eventStore.AppendSequenced(t.Context(), "sess-shared-list", &re); err != nil {
+		t.Fatalf("AppendSequenced: %v", err)
+	}
+
+	counting := &countingListEventsSessionPort{SessionPort: baseSessions}
+	modelName, models := capturingModelSet(model)
+	executor, err := NewExecutor("aura", modelName, models, counting, &fakeBroker{}, nil, nil)
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	drainTurn(t, executor, &turn.TurnRequest{
+		TurnID:         "turn-1",
+		SessionID:      "sess-shared-list",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Parts:          []runtimeingress.InputPart{{Text: "follow up"}},
+	})
+	if got := counting.listCalls.Load(); got != 1 {
+		t.Fatalf("ListEvents calls = %d, want 1 (shared between taint tracker and session service)", got)
+	}
+}
+
+type countingDefsBuiltinExecutor struct {
+	defs       []BuiltinToolDefinition
+	defsCalls  atomic.Int32
+	execCalls  atomic.Int32
+	catalogVer atomic.Uint64
+}
+
+func (c *countingDefsBuiltinExecutor) CatalogVersion() uint64 { return c.catalogVer.Load() }
+
+func (c *countingDefsBuiltinExecutor) Definitions() []BuiltinToolDefinition {
+	c.defsCalls.Add(1)
+	return c.defs
+}
+
+func (c *countingDefsBuiltinExecutor) Execute(context.Context, *BuiltinToolRequest) (BuiltinToolResult, error) {
+	c.execCalls.Add(1)
+	return BuiltinToolResult{Output: json.RawMessage(`{"ok":true}`)}, nil
+}
+
+func TestExecutorUsesSnapshotLookupWithoutRescanningDefinitions(t *testing.T) {
+	builtin := &countingDefsBuiltinExecutor{
+		defs: []BuiltinToolDefinition{{
+			Name:          "sample_tool",
+			Version:       "v1",
+			Description:   "sample",
+			Schema:        json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`),
+			Risk:          auratools.RiskChange,
+			StateChanging: true,
+		}},
+	}
+	model := &fakeTurnModel{answer: "done", toolCall: true, tokens: 3}
+	modelName, models := fakeModelSet(model)
+	db, sessions, _ := newSessionTestDB(t)
+	mustCreateSession(t, db, "sess-o1-lookup")
+	executor, err := NewExecutor("aura", modelName, models, sessions, &fakeBroker{}, nil, nil, WithBuiltinToolExecutor(builtin))
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	afterInitCalls := builtin.defsCalls.Load()
+	if !executor.isMutatingTool("sample_tool") {
+		t.Fatal("isMutatingTool(sample_tool) = false, want true")
+	}
+	if builtin.defsCalls.Load() != afterInitCalls {
+		t.Fatalf("isMutatingTool called Definitions(): %d -> %d", afterInitCalls, builtin.defsCalls.Load())
+	}
+	drainTurn(t, executor, &turn.TurnRequest{
+		TurnID:         "turn-o1",
+		SessionID:      "sess-o1-lookup",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginTerminal,
+		Parts:          []runtimeingress.InputPart{{Text: "run tool"}},
+	})
+	if builtin.execCalls.Load() != 1 {
+		t.Fatalf("execCalls = %d, want 1", builtin.execCalls.Load())
+	}
+	if builtin.defsCalls.Load() != afterInitCalls {
+		t.Fatalf("executeBuiltinToolWithApproval called Definitions(): %d -> %d", afterInitCalls, builtin.defsCalls.Load())
 	}
 }

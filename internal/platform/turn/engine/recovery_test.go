@@ -1109,14 +1109,26 @@ func TestStaleSessionStatusDoesNotAdoptCancelledQueuedTurn(t *testing.T) {
 func TestCancelAfterTheRunCompletedKeepsTheOneTerminalEvent(t *testing.T) {
 	executor := newHoldingExecutor()
 	engine, _, db := newDurableLiveTestRuntime(t, Deps{Config: testLimits(2, 4)}, executor)
-	engine.statusPoll = time.Hour
 	mustCreateSession(t, db, "session-a")
 
-	outcomes := callTurn(t.Context(), engine, sampleRequest("session-a", "turn-0"))
+	req := sampleRequest("session-a", "turn-0")
+	outcomes := callTurn(t.Context(), engine, req)
 	awaitTerminal(t, outcomes, turn.EventKindTurnCompleted)
 	if state := waitRunEnded(t, engine.durableRuntime, "turn-0"); state != durable.RunSucceeded {
 		t.Fatalf("run state = %q, want succeeded", state)
 	}
+	eventually(t, "initial poller finishes turn-0", func() bool { return !engineKnows(engine, "turn-0") })
+
+	events, err := engine.turnEvents(t.Context(), req)
+	if err != nil {
+		t.Fatalf("turnEvents: %v", err)
+	}
+	accepted, err := acceptedEventOf(events)
+	if err != nil {
+		t.Fatalf("acceptedEventOf: %v", err)
+	}
+	engine.statusPoll = time.Hour
+	engine.attachDurable(t.Context(), req, accepted)
 
 	cancelledTurn, cancelled, err := engine.CancelActive(t.Context(), "session-a")
 	if err != nil || !cancelled || cancelledTurn != "turn-0" {

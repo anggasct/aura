@@ -134,17 +134,13 @@ func TestContextProviderOrdersBlocksAndCaveatsByOrder(t *testing.T) {
 	events := drainTurn(t, executor, ownerTurnRequest())
 
 	system := strings.Join(model.systems, "\n")
-	wantCaveats := []string{"CAVEAT-150-A", "CAVEAT-150-B", "CAVEAT-350", turnProtocol}
-	lastIndex := -1
-	for _, want := range wantCaveats {
-		idx := strings.Index(system, want)
-		if idx < 0 {
-			t.Fatalf("system instruction missing %q:\n%s", want, system)
+	for _, unexpected := range []string{"CAVEAT-150-A", "CAVEAT-150-B", "CAVEAT-350"} {
+		if strings.Contains(system, unexpected) {
+			t.Fatalf("dynamic caveat %q mutated system instruction:\n%s", unexpected, system)
 		}
-		if idx <= lastIndex {
-			t.Fatalf("caveat %q appeared out of order in system instruction:\n%s", want, system)
-		}
-		lastIndex = idx
+	}
+	if !strings.Contains(system, turn.RecallEvidenceCaveat) || !strings.Contains(system, turnProtocol) {
+		t.Fatalf("system instruction missing static caveat or turn protocol:\n%s", system)
 	}
 
 	var gotContents []string
@@ -154,11 +150,11 @@ func TestContextProviderOrdersBlocksAndCaveatsByOrder(t *testing.T) {
 		}
 	}
 	wantContents := []string{
-		"EPHEMERAL-BLOCK-150-A",
-		"EPHEMERAL-BLOCK-150-B",
+		"CAVEAT-150-A\n\nEPHEMERAL-BLOCK-150-A",
+		"CAVEAT-150-B\n\nEPHEMERAL-BLOCK-150-B",
 		profileBlockFixture,
 		skillBlockFixture,
-		"EPHEMERAL-BLOCK-350",
+		"CAVEAT-350\n\nEPHEMERAL-BLOCK-350",
 		"summarize my notes",
 	}
 	if !slices.Equal(gotContents, wantContents) {
@@ -193,11 +189,11 @@ func TestContextProviderAttachesCaveatEvenWithoutContent(t *testing.T) {
 	events := drainTurn(t, executor, ownerTurnRequest())
 
 	system := strings.Join(model.systems, "\n")
-	if !strings.Contains(system, "CAVEAT-WITHOUT-CONTENT") {
-		t.Fatalf("system instruction missing caveat-only block:\n%s", system)
+	if strings.Contains(system, "CAVEAT-WITHOUT-CONTENT") {
+		t.Fatalf("dynamic caveat-only block mutated system instruction:\n%s", system)
 	}
-	if len(model.contents) != 1 {
-		t.Fatalf("model contents len = %d, want 1 (user prompt only)", len(model.contents))
+	if len(model.contents) != 2 || len(model.contents[0].Parts) != 1 || model.contents[0].Parts[0].Text != "CAVEAT-WITHOUT-CONTENT" {
+		t.Fatalf("model contents = %+v, want caveat-only ephemeral block before user prompt", model.contents)
 	}
 	if len(events) == 0 || events[0].Kind != "ctx.caveat.v1" {
 		t.Fatalf("events[0] = %+v, want ctx.caveat.v1", events)

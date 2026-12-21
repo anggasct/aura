@@ -40,9 +40,14 @@ type catalogVersioner interface {
 	CatalogVersion() uint64
 }
 
+type builtinDefinitionLookup interface {
+	Definition(name string) (BuiltinToolDefinition, bool)
+}
+
 type toolCatalogSnapshot struct {
 	version         uint64
 	tools           []Tool
+	defsByName      map[string]BuiltinToolDefinition
 	optIn           map[string]bool
 	ownerOptIn      map[string]bool
 	orchestration   map[string]bool
@@ -236,6 +241,10 @@ func builtinCatalogVersion(executor BuiltinToolExecutor) uint64 {
 func buildToolCatalogSnapshot(executor BuiltinToolExecutor) (*toolCatalogSnapshot, error) {
 	version := builtinCatalogVersion(executor)
 	all := cloneBuiltinDefinitions(executor.Definitions())
+	defsByName := make(map[string]BuiltinToolDefinition, len(all))
+	for i := range all {
+		defsByName[all[i].Name] = all[i]
+	}
 	definitions := slices.DeleteFunc(all, func(d BuiltinToolDefinition) bool { return isOperationDefinition(&d) })
 	var builtTools []Tool
 	if len(definitions) > 0 {
@@ -248,6 +257,7 @@ func buildToolCatalogSnapshot(executor BuiltinToolExecutor) (*toolCatalogSnapsho
 	snap := &toolCatalogSnapshot{
 		version:         version,
 		tools:           builtTools,
+		defsByName:      defsByName,
 		optIn:           make(map[string]bool),
 		ownerOptIn:      make(map[string]bool),
 		orchestration:   make(map[string]bool),
@@ -409,7 +419,8 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 		effortSignals := auramodel.NewEffortStepSignals()
 		toolBudget.effortSignals = effortSignals
 		runCtx = withTurnToolBudget(runCtx, toolBudget)
-		taintTracker := x.newTurnTaintTracker(runCtx, req)
+		eventSnapshot := x.loadSessionEventSnapshot(runCtx, req)
+		taintTracker := x.newTurnTaintTracker(runCtx, req, eventSnapshot)
 		runCtx = withTurnTaintTracker(runCtx, taintTracker)
 		toolImages := newToolImageRegistry()
 		runCtx = withToolImageRegistry(runCtx, toolImages)
@@ -420,11 +431,11 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			yield(turn.Event{}, err)
 			return
 		}
+		sessionService.preloaded = eventSnapshot
 		sessionService.historyAuthor = x.agentName(&definition)
 		if _, ok := durable.TurnScopeFrom(runCtx); ok {
 			sessionService.leaveOutTurn = req.TurnID
 		}
-		recallAttached := req.UntrustedContext != nil && !req.WebOnly
 		var blocks []turn.ContextBlock
 		if !req.WebOnly {
 			blocks, err = x.collectContextBlocks(runCtx, req)
@@ -433,7 +444,7 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 				return
 			}
 		}
-		admittedMark, admittedTainted := taintTracker.initAdmission(runCtx, req, blocks, x.lookupSessionTaint(runCtx, req))
+		admittedMark, admittedTainted := taintTracker.initAdmission(runCtx, req, blocks, x.lookupSessionTaint(runCtx, req, eventSnapshot))
 		defer func() {
 			if span := trace.SpanFromContext(runCtx); span.IsRecording() {
 				mark, tainted := taintTracker.currentState()
@@ -537,7 +548,8 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 		}
 		runCtx = withTurnVisionSupported(runCtx, x.lookupVisionSupported(modelName, resolvedModel))
 		if x.compactor != nil {
-			systemText := assembleSystemInstruction(&definition, recallAttached, ownerCtx, &extra)
+			highWaterRatio, _ := x.effectiveContextBudgetPolicy()
+			systemText := assembleSystemInstruction(&definition, ownerCtx, &extra)
 			if ephemeral := ephemeralBlocksText(extra.blocks); ephemeral != "" {
 				systemText = strings.TrimSpace(systemText + "\n\n" + ephemeral)
 			}
@@ -549,6 +561,7 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 				coreTools:        extra.plan.core,
 				operationPlan:    extra.plan,
 				operationBinding: x.binding(),
+				highWaterRatio:   highWaterRatio,
 			}
 		}
 		extra.budgetProvider = x.newBudgetProvider(capability.ContextTokens, sessionService)
@@ -566,13 +579,13 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 				resolvedDefID = routedDefID
 			}
 		}
-		loop, err := x.buildLoopWithModel(runCtx, sessionService, callRunner, &definition, resolvedDefID, resolvedModel, recallAttached, ownerCtx, &extra, req.StreamPartial)
+		loop, err := x.buildLoopWithModel(runCtx, sessionService, callRunner, &definition, resolvedDefID, resolvedModel, ownerCtx, &extra, req.StreamPartial)
 		if err != nil {
 			yield(turn.Event{}, err)
 			return
 		}
 		if req.PrincipalClass != "" && req.PrincipalClass != principal.ClassOwner && req.PrincipalID != "" {
-			if !x.hasOtherPrincipalMark(runCtx, req) {
+			if !x.hasOtherPrincipalMark(runCtx, req, eventSnapshot) {
 				otherMark := turn.TaintMark{Source: turn.TaintSourceOtherPrincipal, Principal: req.PrincipalID}
 				markEv, markErr := x.newTaintEvent(req, "other_principal", otherMark)
 				if markErr != nil {
@@ -813,7 +826,7 @@ func resolveTurnBudgetPoolWithParent(requested string, origin turn.Origin, paren
 	return usage.PoolChat
 }
 
-func (x *Executor) buildLoopWithModel(ctx context.Context, sessionService *SessionService, callRunner *toolCallRunner, definition *auraagent.Definition, modelDefID string, model llm.LLM, recallAttached bool, ownerContext string, extra *turnContext, stream bool) (*turnLoop, error) {
+func (x *Executor) buildLoopWithModel(ctx context.Context, sessionService *SessionService, callRunner *toolCallRunner, definition *auraagent.Definition, modelDefID string, model llm.LLM, ownerContext string, extra *turnContext, stream bool) (*turnLoop, error) {
 	if x.ledger != nil {
 		access := turnAccessFromContext(ctx)
 		existingAttr, hasExistingAttr := usage.AttributionFromContext(ctx)
@@ -847,7 +860,7 @@ func (x *Executor) buildLoopWithModel(ctx context.Context, sessionService *Sessi
 		model = journalModel(model)
 	}
 	model = snapshotTaintModel(model, turnTaintTrackerFromContext(ctx))
-	loop, err := buildAgent(x.agentName(definition), definition, model, extra.plan.core, x.beforeTool, recallAttached, ownerContext, extra)
+	loop, err := buildAgent(x.agentName(definition), definition, model, extra.plan.core, x.beforeTool, ownerContext, extra)
 	if err != nil {
 		return nil, err
 	}
@@ -937,25 +950,50 @@ func (x *Executor) executeBuiltinTool(callCtx context.Context, meta *CallMeta, t
 	return x.executeBuiltinToolWithApproval(callCtx, meta, toolName, args, callDeadline, "")
 }
 
+func (x *Executor) lookupBuiltinDefinition(toolName string) (BuiltinToolExecutor, BuiltinToolDefinition, bool) {
+	if binding := x.binding(); binding != nil && binding.owns(toolName) {
+		builtins := binding.executor
+		if builtins == nil {
+			return nil, BuiltinToolDefinition{}, false
+		}
+		if lookup, ok := builtins.(builtinDefinitionLookup); ok {
+			if def, found := lookup.Definition(toolName); found {
+				return builtins, def, true
+			}
+			return builtins, BuiltinToolDefinition{}, false
+		}
+		defs := builtins.Definitions()
+		for i := range defs {
+			if defs[i].Name == toolName {
+				return builtins, defs[i], true
+			}
+		}
+		return builtins, BuiltinToolDefinition{}, false
+	}
+	if x.builtins == nil {
+		return nil, BuiltinToolDefinition{}, false
+	}
+	snap := x.snapshotOrCurrent(nil)
+	if def, ok := snap.defsByName[toolName]; ok {
+		return x.builtins, def, true
+	}
+	if lookup, ok := x.builtins.(builtinDefinitionLookup); ok {
+		if def, found := lookup.Definition(toolName); found {
+			return x.builtins, def, true
+		}
+	}
+	return x.builtins, BuiltinToolDefinition{}, false
+}
+
 func (x *Executor) executeBuiltinToolWithApproval(callCtx context.Context, meta *CallMeta, toolName string, args map[string]any, callDeadline time.Time, forceApprovalReason string) (map[string]any, error) {
 	if meta == nil {
 		meta = &CallMeta{}
 	}
-	builtins := x.builtinsFor(toolName)
-	if builtins == nil {
+	builtins, def, found := x.lookupBuiltinDefinition(toolName)
+	if builtins == nil || !found {
 		return nil, invalidArgument(fmt.Sprintf("unknown builtin tool %q", toolName))
 	}
-	definitions := builtins.Definitions()
-	var definition *BuiltinToolDefinition
-	for i := range definitions {
-		if definitions[i].Name == toolName {
-			definition = &definitions[i]
-			break
-		}
-	}
-	if definition == nil {
-		return nil, invalidArgument(fmt.Sprintf("unknown builtin tool %q", toolName))
-	}
+	definition := &def
 	raw, err := canonicalToolArguments(args)
 	if err != nil {
 		return nil, codedError(turn.ErrorCodeRuntimeInternal, "failed to marshal tool arguments", err)
@@ -1085,13 +1123,43 @@ func (x *Executor) observeTaintMark(ctx context.Context, turnID string, source t
 	x.logger.InfoContext(ctx, "session tainted", "component", "turn", "turn_id", turnID, "source", string(source))
 }
 
-func (x *Executor) lookupSessionTaint(ctx context.Context, req *turn.TurnRequest) func() (turn.TaintMark, bool, error) {
+func (x *Executor) loadSessionEventSnapshot(ctx context.Context, req *turn.TurnRequest) *sessionEventSnapshot {
+	if x.sessions == nil || req == nil || req.SessionID == "" {
+		return nil
+	}
+	events, err := x.sessions.ListEvents(ctx, req.SessionID, 0, maxEventLoad)
+	if err != nil {
+		return nil
+	}
+	decoded := make(map[uint64]*llm.Event, len(events))
+	for i := range events {
+		ev := &events[i]
+		if ev.Kind != turnstore.EventKindMessage || ev.TurnID == req.TurnID {
+			continue
+		}
+		msgEv, decErr := turnstore.RuntimeEventToLLM(ev)
+		if decErr != nil {
+			continue
+		}
+		decoded[ev.Sequence] = msgEv
+	}
+	return &sessionEventSnapshot{
+		sessionID: req.SessionID,
+		events:    events,
+		decoded:   decoded,
+	}
+}
+
+func (x *Executor) lookupSessionTaint(ctx context.Context, req *turn.TurnRequest, snapshot *sessionEventSnapshot) func() (turn.TaintMark, bool, error) {
 	return func() (turn.TaintMark, bool, error) {
 		if x.sessions == nil || req == nil || req.SessionID == "" {
 			return turn.TaintMark{}, false, nil
 		}
 		if reader, ok := x.sessions.(turnstore.TaintReader); ok {
 			return reader.SessionTaint(ctx, req.SessionID, req.TurnID, req.PrincipalID)
+		}
+		if snapshot != nil && snapshot.sessionID == req.SessionID {
+			return sessionTaintFromEvents(snapshot.events, req.TurnID, req.PrincipalID)
 		}
 		events, err := x.sessions.ListEvents(ctx, req.SessionID, 0, maxEventLoad)
 		if err != nil {
@@ -1101,7 +1169,7 @@ func (x *Executor) lookupSessionTaint(ctx context.Context, req *turn.TurnRequest
 	}
 }
 
-func (x *Executor) hasOtherPrincipalMark(ctx context.Context, req *turn.TurnRequest) bool {
+func (x *Executor) hasOtherPrincipalMark(ctx context.Context, req *turn.TurnRequest, snapshot *sessionEventSnapshot) bool {
 	if x.sessions == nil || req == nil || req.SessionID == "" || req.PrincipalID == "" {
 		return false
 	}
@@ -1109,9 +1177,15 @@ func (x *Executor) hasOtherPrincipalMark(ctx context.Context, req *turn.TurnRequ
 		found, err := checker.HasOtherPrincipalMark(ctx, req.SessionID, req.TurnID, req.PrincipalID)
 		return err == nil && found
 	}
-	events, err := x.sessions.ListEvents(ctx, req.SessionID, 0, maxEventLoad)
-	if err != nil {
-		return false
+	var events []turn.Event
+	if snapshot != nil && snapshot.sessionID == req.SessionID {
+		events = snapshot.events
+	} else {
+		var err error
+		events, err = x.sessions.ListEvents(ctx, req.SessionID, 0, maxEventLoad)
+		if err != nil {
+			return false
+		}
 	}
 	for i := range events {
 		ev := &events[i]
@@ -1391,7 +1465,7 @@ func exposesPluginTool(definition *auraagent.Definition, class principal.Class, 
 	return !restricted || auratools.ListsPluginTool(ceiling, toolName, plugin)
 }
 
-func assembleSystemInstruction(definition *auraagent.Definition, recallAttached bool, ownerContext string, extra *turnContext) string {
+func assembleSystemInstruction(definition *auraagent.Definition, ownerContext string, extra *turnContext) string {
 	instruction := definition.Instructions
 	if extra.webOnly != "" {
 		instruction = extra.webOnly
@@ -1411,13 +1485,8 @@ func assembleSystemInstruction(definition *auraagent.Definition, recallAttached 
 	if extra.plan != nil && extra.plan.description != "" {
 		instruction = strings.TrimSpace(instruction + "\n\n" + extra.plan.description)
 	}
-	if recallAttached {
+	if extra.webOnly == "" {
 		instruction = strings.TrimSpace(instruction) + "\n\n" + turn.RecallEvidenceCaveat
-	}
-	for i := range extra.blocks {
-		if caveat := strings.TrimSpace(extra.blocks[i].Caveat); caveat != "" && (!recallAttached || caveat != turn.RecallEvidenceCaveat) {
-			instruction = strings.TrimSpace(instruction) + "\n\n" + caveat
-		}
 	}
 	if extra.compactionEnabled {
 		instruction = strings.TrimSpace(instruction) + "\n\n" + turn.CompactionSummaryCaveat
@@ -1462,14 +1531,14 @@ func planExposesTool(plan *operationPlan, name string) bool {
 	return deferred
 }
 
-func buildAgent(name string, definition *auraagent.Definition, model llm.LLM, tools []Tool, gate BeforeToolCallback, recallAttached bool, ownerContext string, extra *turnContext) (*turnLoop, error) {
+func buildAgent(name string, definition *auraagent.Definition, model llm.LLM, tools []Tool, gate BeforeToolCallback, ownerContext string, extra *turnContext) (*turnLoop, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, invalidArgument("agent name must not be empty")
 	}
 	if model == nil {
 		return nil, invalidArgument("model must not be nil")
 	}
-	instruction := assembleSystemInstruction(definition, recallAttached, ownerContext, extra)
+	instruction := assembleSystemInstruction(definition, ownerContext, extra)
 	var toolsets []Toolset
 	if extra.plan != nil && extra.plan.toolset != nil {
 		toolsets = append(toolsets, extra.plan.toolset)
@@ -1481,6 +1550,10 @@ func buildAgent(name string, definition *auraagent.Definition, model llm.LLM, to
 			return nil, check()
 		})
 	}
+	beforeModel = append(
+		beforeModel,
+		withUntrustedContextAndBudget(extra.blocks, extra.logger, extra.turnID, extra.sessionID, extra.budgetProvider),
+	)
 	if extra.microCompactor != nil {
 		beforeModel = append(
 			beforeModel,
@@ -1489,7 +1562,6 @@ func buildAgent(name string, definition *auraagent.Definition, model llm.LLM, to
 	}
 	beforeModel = append(
 		beforeModel,
-		withUntrustedContextAndBudget(extra.blocks, extra.logger, extra.turnID, extra.sessionID, extra.budgetProvider),
 		withToolImageAttachments(extra.toolImages),
 		withLoopReflectionNudge(extra.toolBudget),
 	)
@@ -1710,13 +1782,8 @@ func (x *Executor) verifyStop(ctx context.Context, meta *CallMeta, step, attempt
 }
 
 func (x *Executor) isMutatingTool(toolName string) bool {
-	if builtins := x.builtinsFor(toolName); builtins != nil {
-		defs := builtins.Definitions()
-		for i := range defs {
-			if defs[i].Name == toolName {
-				return defs[i].StateChanging || defs[i].Risk == auratools.RiskChange || defs[i].Risk == auratools.RiskDestructive
-			}
-		}
+	if _, def, found := x.lookupBuiltinDefinition(toolName); found {
+		return def.StateChanging || def.Risk == auratools.RiskChange || def.Risk == auratools.RiskDestructive
 	}
 	return isKnownMutatingToolName(toolName)
 }

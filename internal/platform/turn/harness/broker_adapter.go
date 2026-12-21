@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"sync"
+	"sync/atomic"
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -12,9 +14,17 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
+type brokerCatalogCache struct {
+	version     uint64
+	definitions []BuiltinToolDefinition
+	byName      map[string]BuiltinToolDefinition
+}
+
 type BrokerExecutor struct {
-	broker *toolbroker.Broker
-	host   []string
+	broker  *toolbroker.Broker
+	host    []string
+	cache   atomic.Pointer[brokerCatalogCache]
+	cacheMu sync.Mutex
 }
 
 var (
@@ -50,12 +60,34 @@ func (e *BrokerExecutor) ReliefLimits() (toolbroker.WebOnlyLimits, toolbroker.Ta
 	return e.broker.ReliefLimits()
 }
 
+func (e *BrokerExecutor) Definition(name string) (BuiltinToolDefinition, bool) {
+	if e == nil || e.broker == nil || name == "" {
+		return BuiltinToolDefinition{}, false
+	}
+	version := e.broker.CatalogVersion()
+	if snap := e.cache.Load(); snap != nil && snap.version == version {
+		def, ok := snap.byName[name]
+		return def, ok
+	}
+	snap := e.refreshCatalogSnapshot()
+	def, ok := snap.byName[name]
+	return def, ok
+}
+
 func (e *BrokerExecutor) Definitions() []BuiltinToolDefinition {
 	if e == nil || e.broker == nil {
 		return nil
 	}
+	return cloneBuiltinDefinitions(e.refreshCatalogSnapshot().definitions)
+}
+
+func (e *BrokerExecutor) refreshCatalogSnapshot() *brokerCatalogCache {
+	e.cacheMu.Lock()
+	defer e.cacheMu.Unlock()
+	version := e.broker.CatalogVersion()
 	definitions := e.broker.Definitions()
 	result := make([]BuiltinToolDefinition, 0, len(definitions))
+	byName := make(map[string]BuiltinToolDefinition, len(definitions))
 	for i := range definitions {
 		definition := &definitions[i]
 		if !e.offers(definition) {
@@ -81,7 +113,7 @@ func (e *BrokerExecutor) Definitions() []BuiltinToolDefinition {
 				queryMaxBytes = definition.SinkRelief.MaxBytes
 			}
 		}
-		result = append(result, BuiltinToolDefinition{
+		built := BuiltinToolDefinition{
 			Name:                 definition.Name,
 			Version:              definition.Version,
 			Channel:              definition.Channel,
@@ -100,9 +132,17 @@ func (e *BrokerExecutor) Definitions() []BuiltinToolDefinition {
 			LinkArgument:         linkArg,
 			QueryArgument:        queryArg,
 			QueryMaxBytes:        queryMaxBytes,
-		})
+		}
+		result = append(result, built)
+		byName[built.Name] = built
 	}
-	return result
+	snap := &brokerCatalogCache{
+		version:     version,
+		definitions: result,
+		byName:      byName,
+	}
+	e.cache.Store(snap)
+	return snap
 }
 
 func (e *BrokerExecutor) offers(definition *auratools.Definition) bool {

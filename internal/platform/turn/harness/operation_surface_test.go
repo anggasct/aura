@@ -415,8 +415,8 @@ func TestOperationsAddNoHistoryReadToAModelCall(t *testing.T) {
 	}
 	plainTool := loadsOf(ownerDefinition("read_file"), operationtest.CallOf("aura_stub_read", map[string]any{"subject": "notes"}))
 	searched := loadsOf(ownerDefinition(searchTool), operationtest.CallOf(searchTool, map[string]any{"group": operationtest.Group}))
-	if searched != plainTool+1 {
-		t.Errorf("history loads of a two-call turn with one search = %d, want %d: the baseline plus one read for the search scope", searched, plainTool+1)
+	if searched != plainTool {
+		t.Errorf("history loads of a two-call turn with one search = %d, want %d: shared turn-start snapshot adds no extra history read", searched, plainTool)
 	}
 }
 

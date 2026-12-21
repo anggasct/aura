@@ -316,3 +316,48 @@ func TestBrokerExecutorForwardsTheUnattendedFlag(t *testing.T) {
 		})
 	}
 }
+
+func TestBrokerExecutorDefinitionLookupCachesAndRefreshesOnVersionBump(t *testing.T) {
+	broker, err := toolbroker.New(&toolbroker.Options{})
+	if err != nil {
+		t.Fatalf("toolbroker.New: %v", err)
+	}
+	executor, err := NewBrokerExecutor(broker, nil)
+	if err != nil {
+		t.Fatalf("NewBrokerExecutor: %v", err)
+	}
+	if _, ok := executor.Definition("plugin_demo_read"); ok {
+		t.Fatal("Definition returned true for unregistered tool")
+	}
+	noop := func(context.Context, *toolbroker.ToolRequest, approval.Constraints) (toolbroker.ToolResult, error) {
+		return toolbroker.ToolResult{Output: json.RawMessage(`{"ok":true}`)}, nil
+	}
+	reg := toolbroker.ToolRegistration{
+		Definition: auratools.Definition{
+			Name:      "plugin_demo_read",
+			Version:   "v1",
+			Plugin:    &auratools.PluginRef{ID: "demo", Description: "Demo tool"},
+			Schema:    json.RawMessage(`{"type":"object"}`),
+			Effectful: true,
+			Validator: func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+		},
+		Adapter: noop,
+		Rule:    approval.Rule{ToolName: "plugin_demo_read", ToolVersion: "v1", AllowedTrust: []approval.TrustLabel{approval.TrustOwnerInput}},
+	}
+	if err := broker.ReplacePluginTools("demo", []toolbroker.ToolRegistration{reg}); err != nil {
+		t.Fatalf("ReplacePluginTools(add): %v", err)
+	}
+	def, ok := executor.Definition("plugin_demo_read")
+	if !ok {
+		t.Fatal("Definition missed newly registered tool after CatalogVersion bump")
+	}
+	if !def.StateChanging || def.Plugin != "demo" {
+		t.Fatalf("def = %+v, want StateChanging=true Plugin=demo", def)
+	}
+	if err := broker.ReplacePluginTools("demo", nil); err != nil {
+		t.Fatalf("ReplacePluginTools(remove): %v", err)
+	}
+	if _, ok := executor.Definition("plugin_demo_read"); ok {
+		t.Fatal("Definition still returned removed tool after CatalogVersion bump")
+	}
+}

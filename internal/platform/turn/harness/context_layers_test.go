@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
@@ -164,5 +165,62 @@ func TestContextLayerTelemetryRecordsSpanAndLogOnce(t *testing.T) {
 	}
 	if entry["msg"] != "turn context layers" || entry["turn_id"] != "turn-42" || entry["session_id"] != "sess-9" {
 		t.Fatalf("unexpected log entry: %+v", entry)
+	}
+}
+
+func TestWithUntrustedContextAndBudgetAnchorsOnStepOneAcrossMidTurnSteers(t *testing.T) {
+	t.Parallel()
+	blocks := []turn.ContextBlock{
+		{Order: turn.ContextOrderProfile, Placement: turn.ContextPlacementEphemeral, Content: "PROFILE-BLOCK"},
+	}
+	cb := withUntrustedContextAndBudget(blocks, nil, "turn-1", "sess-1", func(context.Context, contextLayerMetrics) string {
+		return "[runtime_budget context_used=100/1000 (10%)]"
+	})
+
+	histUserPart := &llm.Part{Text: "prior question"}
+	histModelPart := &llm.Part{Text: "prior answer"}
+	turnStartPart := &llm.Part{Text: "current user prompt"}
+	toolCallPart := &llm.Part{FunctionCall: &llm.FunctionCall{ID: "c1", Name: "read_file"}}
+	toolRespPart := &llm.Part{FunctionResponse: &llm.FunctionResponse{ID: "c1", Name: "read_file", Response: map[string]any{"ok": true}}}
+	steerPart := &llm.Part{Text: "mid-turn steer from user"}
+
+	step1 := &llm.LLMRequest{
+		Contents: []*llm.Content{
+			{Role: llm.RoleUser, Parts: []*llm.Part{histUserPart}},
+			{Role: llm.RoleModel, Parts: []*llm.Part{histModelPart}},
+			{Role: llm.RoleUser, Parts: []*llm.Part{turnStartPart}},
+		},
+	}
+	if _, err := cb(t.Context(), &CallMeta{}, step1); err != nil {
+		t.Fatalf("step 1 beforeModel: %v", err)
+	}
+	if len(step1.Contents) != 5 {
+		t.Fatalf("step 1 contents len = %d, want 5", len(step1.Contents))
+	}
+	if step1.Contents[2].Parts[0].Text != "PROFILE-BLOCK" || step1.Contents[3].Parts[0].Text != "[runtime_budget context_used=100/1000 (10%)]" || step1.Contents[4].Parts[0] != turnStartPart {
+		t.Fatalf("step 1 ephemeral placement unexpected: %+v", step1.Contents)
+	}
+
+	step2 := &llm.LLMRequest{
+		Contents: []*llm.Content{
+			{Role: llm.RoleUser, Parts: []*llm.Part{histUserPart}},
+			{Role: llm.RoleModel, Parts: []*llm.Part{histModelPart}},
+			{Role: llm.RoleUser, Parts: []*llm.Part{turnStartPart}},
+			{Role: llm.RoleModel, Parts: []*llm.Part{toolCallPart}},
+			{Role: llm.RoleUser, Parts: []*llm.Part{toolRespPart}},
+			{Role: llm.RoleUser, Parts: []*llm.Part{steerPart}},
+		},
+	}
+	if _, err := cb(t.Context(), &CallMeta{}, step2); err != nil {
+		t.Fatalf("step 2 beforeModel: %v", err)
+	}
+	if len(step2.Contents) != 8 {
+		t.Fatalf("step 2 contents len = %d, want 8", len(step2.Contents))
+	}
+	if step2.Contents[2].Parts[0].Text != "PROFILE-BLOCK" || step2.Contents[3].Parts[0].Text != "[runtime_budget context_used=100/1000 (10%)]" || step2.Contents[4].Parts[0] != turnStartPart {
+		t.Fatalf("ephemeral blocks relocated after mid-turn steer: got indices 2..4 = (%q, %q, %q)", step2.Contents[2].Parts[0].Text, step2.Contents[3].Parts[0].Text, step2.Contents[4].Parts[0].Text)
+	}
+	if step2.Contents[7].Parts[0] != steerPart {
+		t.Fatalf("steer message not kept at tail: %+v", step2.Contents[7])
 	}
 }
