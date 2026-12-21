@@ -125,8 +125,9 @@ func Catalog() operation.Catalog {
 				Exposure:      operation.ExposureOwner,
 				Risk:          operation.RiskTrustGrant,
 				Commit:        operation.CommitTransactional,
-				Preview:       false,
-				FreshApproval: false,
+				Preview:       true,
+				Confirmation:  operation.ConfirmPreviewUntilApply,
+				FreshApproval: true,
 				Params: []operation.Param{
 					{
 						Name:      "id",

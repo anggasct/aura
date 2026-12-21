@@ -9,6 +9,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/diagnostics"
+	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
@@ -1015,6 +1016,17 @@ func ContractWSFrames() WSFramesContract {
 		ServerTypes: serverTypes,
 		ClientTypes: clientTypes,
 	}
+}
+
+func ContractApprovalResolveActions() []string {
+	actions := []string{
+		durable.ApprovalActionApprove,
+		durable.ApprovalActionReject,
+		durable.ApprovalActionAllowScoped,
+		durable.ApprovalActionAllowStanding,
+	}
+	slices.Sort(actions)
+	return actions
 }
 
 func ContractErrorCodes() []string {

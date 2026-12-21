@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { AuraWorkspaceClient } from '../../api/client';
 import type {
   ApprovalCard,
+  ApprovalResolveAction,
   ClarificationItem,
   ClientErrorBreadcrumb,
   ClientErrorDetailResponse,
@@ -42,7 +43,7 @@ interface OperationsHubScreenProps {
   latestDiagnosticsFrame?: HubFrame | null;
   onResolveApproval: (
     card: ApprovalCard,
-    action: 'approve' | 'deny' | 'allow_standing' | 'allow_scoped',
+    action: ApprovalResolveAction,
   ) => Promise<void>;
   onAnswerClarification: (item: ClarificationItem, freeText: string, selectedOption?: string) => Promise<void>;
   onDesktopPanic: (sessionId: string) => Promise<void>;

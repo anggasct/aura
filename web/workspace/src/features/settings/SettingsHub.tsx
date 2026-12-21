@@ -3,6 +3,8 @@ import { AuraApiError, type AuraWorkspaceClient } from '../../api/client';
 import type {
   ConfigDocumentResponse,
   ConfigRevision,
+  DiscoverModelsRequest,
+  DiscoverModelsResponse,
   FieldDiff,
   HubFrame,
   JsonSchemaNode,
@@ -44,6 +46,11 @@ import { PasskeyModal } from '../../components/PasskeyModal';
 import { CardSkeleton } from '../../components/PhaseProgress';
 import { SchemaDomainPanel } from '../../components/SchemaFormRenderer';
 import { canonicalJson, sha256Hex } from '../../platform/crypto';
+import {
+  computeProbeUnlockPayloadSha256,
+  normalizeProbeBaseUrl,
+  resolveCanonicalProbeTarget,
+} from '../../platform/probeDigest';
 import { createWebAuthnCredential } from '../../platform/webauthn';
 import { AdvancedInspectorScreen } from './AdvancedInspectorScreen';
 import { BroadcastScreen } from './BroadcastScreen';
@@ -93,41 +100,6 @@ interface AvatarProfileRecord {
   display_scope?: string;
   render_quality?: string;
   accent_token?: string;
-}
-
-const CANONICAL_PROVIDER_HOSTS: Record<string, string> = {
-  openai: 'api.openai.com',
-  anthropic: 'api.anthropic.com',
-  gemini: 'generativelanguage.googleapis.com',
-  openrouter: 'openrouter.ai',
-  discord: 'discord.com',
-  telegram: 'api.telegram.org',
-};
-
-const CANONICAL_PROBE_URLS: Record<string, string> = {
-  openai: 'https://api.openai.com/v1/models',
-  anthropic: 'https://api.anthropic.com/v1/models',
-  gemini: 'https://generativelanguage.googleapis.com/v1beta/models',
-  openrouter: 'https://openrouter.ai/api/v1/models',
-  discord: 'https://discord.com/api/v10/users/@me',
-  telegram: 'https://api.telegram.org',
-};
-
-function isPrivateOrLoopbackUrl(rawUrl: string): boolean {
-  try {
-    const host = new URL(rawUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (!host) return false;
-    if (host === 'localhost' || host === '::1' || host.endsWith('.local')) return true;
-    if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-    if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-    if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-    const match172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
-    if (match172 && Number(match172[1]) >= 16 && Number(match172[1]) <= 31) return true;
-    if (/^(fc|fd)[0-9a-f]{2}:/i.test(host)) return true;
-    return false;
-  } catch {
-    return false;
-  }
 }
 
 function SectionIcon({ id }: { id: SettingsSection }) {
@@ -395,45 +367,41 @@ export function SettingsHub({
     protocol?: string;
     baseUrl?: string;
     credentialRef?: string;
+    transientCredential?: string;
     allowPrivateEndpoint?: boolean;
   }): Promise<TestConnectionResponse> => {
-    const providerKey = (params.provider || '').trim().toLowerCase();
-    const resolvedBaseUrl =
-      params.baseUrl?.trim() || (providerKey === 'ollama' ? 'http://127.0.0.1:11434/api/tags' : '');
-    const allowPrivate =
-      Boolean(params.allowPrivateEndpoint) ||
-      providerKey === 'ollama' ||
-      (resolvedBaseUrl ? isPrivateOrLoopbackUrl(resolvedBaseUrl) : false);
-    const credRef = (params.credentialRef || '').trim();
-    const canonicalHost = CANONICAL_PROVIDER_HOSTS[providerKey] || '';
-    let targetHost = canonicalHost;
-    if (resolvedBaseUrl) {
-      try {
-        targetHost = new URL(resolvedBaseUrl).hostname.toLowerCase();
-      } catch {
-        targetHost = '';
-      }
-    }
-    const isCanonical = Boolean(canonicalHost && targetHost === canonicalHost);
-    const requiresUnlock = allowPrivate || (Boolean(credRef) && !isCanonical);
+    const target = resolveCanonicalProbeTarget(
+      {
+        action: 'test_connection',
+        kind: params.kind,
+        provider: params.provider,
+        protocol: params.protocol,
+        baseUrl: params.baseUrl,
+        credentialRef: params.credentialRef,
+        transientCredential: params.transientCredential,
+        allowPrivateEndpoint: params.allowPrivateEndpoint,
+      },
+      doc?.config,
+    );
+    const explicitCredRef = (params.credentialRef || '').trim();
+    const requestBaseUrl = normalizeProbeBaseUrl(params.baseUrl) || (target.baseUrl || undefined);
+    const requiresUnlock =
+      target.allowPrivateEndpoint || (Boolean(target.credentialRef) && !target.isCanonicalHost);
 
     const runWithPasskey = async (): Promise<TestConnectionResponse> => {
       const baseRevision = doc?.active_revision ?? 0;
-      const probeURL = resolvedBaseUrl || CANONICAL_PROBE_URLS[providerKey] || '';
-      const payloadSHA = await sha256Hex(
-        canonicalJson({
-          action: 'test_connection',
-          allow_private_endpoint: allowPrivate,
-          base_url: probeURL,
-          credential_ref: credRef,
-        }),
-      );
+      const payloadSHA = await computeProbeUnlockPayloadSha256({
+        action: 'test_connection',
+        baseUrl: target.baseUrl,
+        credentialRef: target.credentialRef,
+        allowPrivateEndpoint: target.allowPrivateEndpoint,
+      });
       return await new Promise<TestConnectionResponse>((resolve, reject) => {
         setPasskeyModal({
           title: 'Confirm Connection Probe',
           description:
             'Passkey verification is required to probe private/local endpoints or send vault:// credentials to a custom host.',
-          reasons: [allowPrivate ? 'private_endpoint_probe' : 'custom_host_credential_probe'],
+          reasons: [target.allowPrivateEndpoint ? 'private_endpoint_probe' : 'custom_host_credential_probe'],
           diffs: [],
           onCancel: () => reject(new Error('Passkey verification cancelled.')),
           execute: async () => {
@@ -450,9 +418,10 @@ export function SettingsHub({
               kind: params.kind,
               provider: params.provider,
               protocol: params.protocol,
-              baseUrl: resolvedBaseUrl || undefined,
-              credentialRef: credRef || undefined,
-              allowPrivateEndpoint: allowPrivate || undefined,
+              baseUrl: requestBaseUrl,
+              credentialRef: explicitCredRef || undefined,
+              transientCredential: params.transientCredential,
+              allowPrivateEndpoint: target.allowPrivateEndpoint || undefined,
               unlockProof: proof,
             });
             setPasskeyModal(null);
@@ -471,10 +440,78 @@ export function SettingsHub({
         kind: params.kind,
         provider: params.provider,
         protocol: params.protocol,
-        baseUrl: resolvedBaseUrl || undefined,
-        credentialRef: credRef || undefined,
-        allowPrivateEndpoint: allowPrivate || undefined,
+        baseUrl: requestBaseUrl,
+        credentialRef: explicitCredRef || undefined,
+        transientCredential: params.transientCredential,
+        allowPrivateEndpoint: target.allowPrivateEndpoint || undefined,
       });
+    } catch (err) {
+      if (err instanceof AuraApiError && err.code === 'config_unlock_required') {
+        return await runWithPasskey();
+      }
+      throw err;
+    }
+  };
+
+  const handleDiscoverModels = async (params: DiscoverModelsRequest): Promise<DiscoverModelsResponse> => {
+    const target = resolveCanonicalProbeTarget(
+      {
+        action: 'discover_models',
+        provider: params.provider,
+        protocol: params.protocol,
+        baseUrl: params.base_url,
+        credentialRef: params.credential_ref,
+        transientCredential: params.transient_credential,
+        allowPrivateEndpoint: params.allow_private_endpoint,
+      },
+      doc?.config,
+    );
+    const requestBaseUrl = normalizeProbeBaseUrl(params.base_url) || undefined;
+    const basePayload: DiscoverModelsRequest = {
+      ...params,
+      base_url: requestBaseUrl,
+      allow_private_endpoint: target.allowPrivateEndpoint || undefined,
+    };
+
+    const runWithPasskey = async (): Promise<DiscoverModelsResponse> => {
+      const baseRevision = doc?.active_revision ?? 0;
+      const payloadSHA = await computeProbeUnlockPayloadSha256({
+        action: 'discover_models',
+        baseUrl: target.baseUrl,
+        credentialRef: target.credentialRef,
+        allowPrivateEndpoint: target.allowPrivateEndpoint,
+      });
+      return await new Promise<DiscoverModelsResponse>((resolve, reject) => {
+        setPasskeyModal({
+          title: 'Confirm Model Discovery',
+          description:
+            'Passkey verification is required to discover models on private/local endpoints or custom hosts using stored credentials.',
+          reasons: [target.allowPrivateEndpoint ? 'private_endpoint_probe' : 'custom_host_credential_probe'],
+          diffs: [],
+          onCancel: () => reject(new Error('Passkey verification cancelled.')),
+          execute: async () => {
+            const ch = await client.issueChallenge('config_apply', baseRevision, payloadSHA);
+            const proof = await client.bridge.signUnlockChallenge({
+              domain: 'config',
+              nonce: ch.nonce,
+              deviceId: ch.device_id,
+              baseRevision: ch.base_revision,
+              payloadSha256: ch.payload_sha256,
+              webauthnOptions: ch.webauthn_options,
+            });
+            const res = await client.discoverModels({
+              ...basePayload,
+              unlock_proof: proof,
+            });
+            setPasskeyModal(null);
+            resolve(res);
+          },
+        });
+      });
+    };
+
+    try {
+      return await client.discoverModels(basePayload);
     } catch (err) {
       if (err instanceof AuraApiError && err.code === 'config_unlock_required') {
         return await runWithPasskey();
@@ -895,7 +932,7 @@ export function SettingsHub({
                 secrets={secrets}
                 onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
                 onTestConnection={handleTestConnection}
-                onDiscoverModels={(params) => client.discoverModels(params)}
+                onDiscoverModels={handleDiscoverModels}
                 onPutSecret={handlePutSecret}
                 onOpenSecretMigration={openSecretsSection}
               />

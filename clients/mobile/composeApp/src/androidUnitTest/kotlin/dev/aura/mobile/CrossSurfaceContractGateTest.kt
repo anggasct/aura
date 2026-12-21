@@ -1,5 +1,7 @@
 package dev.aura.mobile
 
+import dev.aura.mobile.protocol.OperationDataParser
+import dev.aura.mobile.protocol.WorkflowRunItem
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -25,7 +27,11 @@ class CrossSurfaceContractGateTest {
     private data class OperationContract(
         val id: String,
         val exposure: String,
+        val preview: Boolean,
+        val freshApproval: Boolean,
+        val confirmation: String,
         val params: Map<String, ParamContract>,
+        val outputFields: Set<String>,
     )
 
     private data class RestEndpointContract(
@@ -38,6 +44,7 @@ class CrossSurfaceContractGateTest {
         val operations: Map<String, OperationContract>,
         val restEndpoints: List<RestEndpointContract>,
         val wsStreams: Set<String>,
+        val approvalResolveActions: Set<String>,
         val errorCodes: Set<String>,
     )
 
@@ -62,6 +69,9 @@ class CrossSurfaceContractGateTest {
             val obj = el.jsonObject
             val id = obj["id"]?.jsonPrimitive?.content ?: continue
             val exposure = obj["exposure"]?.jsonPrimitive?.content ?: ""
+            val preview = obj["preview"]?.jsonPrimitive?.booleanOrNull ?: false
+            val freshApproval = obj["fresh_approval"]?.jsonPrimitive?.booleanOrNull ?: false
+            val confirmation = obj["confirmation"]?.jsonPrimitive?.content ?: ""
             val params = mutableMapOf<String, ParamContract>()
             for (pEl in obj["params"]?.jsonArray ?: JsonArray(emptyList())) {
                 val pObj = pEl.jsonObject
@@ -74,7 +84,19 @@ class CrossSurfaceContractGateTest {
                     ?: emptySet()
                 params[pName] = ParamContract(pName, pKind, required, enumValues)
             }
-            ops[id] = OperationContract(id = id, exposure = exposure, params = params)
+            val outputFields = (obj["output"]?.jsonObject?.get("fields") as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.content }
+                ?.toSet()
+                ?: emptySet()
+            ops[id] = OperationContract(
+                id = id,
+                exposure = exposure,
+                preview = preview,
+                freshApproval = freshApproval,
+                confirmation = confirmation,
+                params = params,
+                outputFields = outputFields,
+            )
         }
 
         val endpoints = (root["rest_endpoints"]?.jsonArray ?: JsonArray(emptyList())).map { el ->
@@ -90,12 +112,17 @@ class CrossSurfaceContractGateTest {
             ?.toSet()
             ?: emptySet()
 
+        val approvalResolveActions = (root["approval_resolve_actions"] as? JsonArray)
+            ?.map { it.jsonPrimitive.content }
+            ?.toSet()
+            ?: emptySet()
+
         val errorCodes = (root["error_codes"] as? JsonArray)
             ?.map { it.jsonPrimitive.content }
             ?.toSet()
             ?: emptySet()
 
-        return ContractManifest(schemaVersion, ops, endpoints, wsStreams, errorCodes)
+        return ContractManifest(schemaVersion, ops, endpoints, wsStreams, approvalResolveActions, errorCodes)
     }
 
     private fun extractBalanced(src: String, openIdx: Int, openChar: Char, closeChar: Char): String? {
@@ -369,5 +396,70 @@ class CrossSurfaceContractGateTest {
 
         assertTrue(verifiedRoutes >= 30, "Expected >= 30 Mobile REST routes, found $verifiedRoutes")
         assertEquals(emptyList(), violations, "Mobile <-> Go REST route violations:\n${violations.joinToString("\n")}")
+    }
+
+    @Test
+    fun approvalResolveActionsAndCrossSurfaceEnumsMatchGoContractManifest() {
+        val repoRoot = locateRepoRoot()
+        val manifest = loadManifest(repoRoot)
+
+        assertEquals(
+            setOf("approve", "reject", "allow_scoped", "allow_standing"),
+            manifest.approvalResolveActions,
+            "Canonical approval_resolve_actions drifted in app-contracts.json",
+        )
+
+        val commonMainDir = File(repoRoot, "clients/mobile/composeApp/src/commonMain/kotlin/dev/aura/mobile")
+        val ktFiles = commonMainDir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+        val resolveActionRegex = Regex("""ResolveApprovalRequest\s*\([\s\S]{0,240}?\baction\s*=\s*"([a-z0-9_-]+)"""")
+        val approveCallRegex = Regex("""\bapprove\s*\([^)\n]*?\baction\s*=\s*"([a-z0-9_-]+)"""")
+        val violations = mutableListOf<String>()
+        var verifiedActions = 0
+
+        for (file in ktFiles) {
+            val relPath = file.relativeTo(repoRoot).path
+            val content = file.readText()
+            for (regex in listOf(resolveActionRegex, approveCallRegex)) {
+                for (m in regex.findAll(content)) {
+                    val action = m.groupValues[1]
+                    verifiedActions++
+                    if (action !in manifest.approvalResolveActions) {
+                        violations += "$relPath: invalid approval resolve action '$action' (allowed: ${manifest.approvalResolveActions})"
+                    }
+                }
+            }
+        }
+        assertTrue(verifiedActions >= 1, "Expected >= 1 Mobile approval resolve action literal")
+        assertEquals(emptyList(), violations, "Approval action contract violations:\n${violations.joinToString("\n")}")
+
+        val workflowRunsOp = requireNotNull(manifest.operations["workflow.runs"]) { "workflow.runs missing from manifest" }
+        val statusEnum = workflowRunsOp.params["status"]?.enumValues ?: emptySet()
+        assertTrue("suspended" in statusEnum, "workflow.runs status enum must include 'suspended'")
+        val nonTerminalStatuses = statusEnum - setOf("succeeded", "failed", "cancelled")
+        for (st in nonTerminalStatuses) {
+            val run = WorkflowRunItem(id = "run-1", status = st)
+            assertTrue(run.isActive, "WorkflowRunItem.isActive must be true for Go non-terminal status '$st'")
+        }
+        assertTrue(
+            WorkflowRunItem(id = "run-1", status = "suspended").isWaitingApproval,
+            "WorkflowRunItem.isWaitingApproval must be true for Go 'suspended' runs",
+        )
+
+        val workflowInspectOp = requireNotNull(manifest.operations["workflow.inspect"]) { "workflow.inspect missing from manifest" }
+        assertTrue("awaiting_step_id" in workflowInspectOp.outputFields, "workflow.inspect must declare awaiting_step_id")
+        assertTrue("awaiting_step_kind" in workflowInspectOp.outputFields, "workflow.inspect must declare awaiting_step_kind")
+
+        val devicesGrantOp = requireNotNull(manifest.operations["devices.grant"]) { "devices.grant missing from manifest" }
+        assertTrue(devicesGrantOp.preview, "devices.grant must expose preview=true for Mobile openOperationConfirm")
+        assertTrue(devicesGrantOp.freshApproval, "devices.grant must expose fresh_approval=true")
+        assertEquals("preview_until_apply", devicesGrantOp.confirmation)
+
+        val profileReviewOp = requireNotNull(manifest.operations["profile.review"]) { "profile.review missing from manifest" }
+        assertTrue("conflicts_with" in profileReviewOp.outputFields, "profile.review must declare conflicts_with")
+        val parsedFacts = OperationDataParser.parseProfileFacts(
+            Json.parseToJsonElement("""{"rows":[{"id":"f1","key":"city","value":"Berlin","status":"candidate","conflicts_with":"f0"}]}"""),
+        )
+        assertEquals(1, parsedFacts.size)
+        assertTrue(parsedFacts[0].conflict, "parseProfileFacts must flag conflict=true when conflicts_with is non-blank")
     }
 }

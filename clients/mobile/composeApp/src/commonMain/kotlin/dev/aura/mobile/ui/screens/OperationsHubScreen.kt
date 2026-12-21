@@ -541,7 +541,7 @@ private fun WorkflowRunCard(
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
-    val isActive = item.status.lowercase() in setOf("running", "pending", "waiting", "waiting_approval")
+    val isActive = item.isActive
     Column(
         modifier = Modifier
             .fillMaxWidth()

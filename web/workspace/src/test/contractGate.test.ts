@@ -43,6 +43,7 @@ type ContractManifest = {
     server_types: string[];
     client_types: string[];
   };
+  approval_resolve_actions: string[];
   error_codes: string[];
 };
 
@@ -216,7 +217,56 @@ describe('Cross-surface contract gate (Web <-> Go app-contracts.json)', () => {
     expect(manifest.operations.length).toBeGreaterThan(50);
     expect(manifest.rest_endpoints.length).toBeGreaterThan(50);
     expect(manifest.ws_frames.streams.length).toBeGreaterThan(0);
+    expect(manifest.approval_resolve_actions).toEqual(['allow_scoped', 'allow_standing', 'approve', 'reject']);
     expect(manifest.error_codes.length).toBeGreaterThan(10);
+  });
+
+  it('verifies every Web approval resolve action matches canonical Go approval_resolve_actions', () => {
+    const allowed = new Set(manifest.approval_resolve_actions);
+    const violations: string[] = [];
+    let verifiedCalls = 0;
+
+    for (const [modPath, content] of Object.entries(SOURCE_MODULES)) {
+      const rel = `web/workspace/src/${modPath.replace(/^\.\.\//, '')}`;
+      const callPattern = /\b(runApproval|onResolveApproval|handleResolveApproval)\s*\(\s*[^,]+,\s*['"]([a-z0-9_-]+)['"]/g;
+      let m: RegExpExecArray | null;
+      while ((m = callPattern.exec(content)) !== null) {
+        verifiedCalls++;
+        if (!allowed.has(m[2])) {
+          violations.push(`${rel}: ${m[1]}() passes invalid approval action '${m[2]}' (allowed: ${manifest.approval_resolve_actions.join(', ')})`);
+        }
+      }
+
+      const resolveObjPattern = /\bresolveApproval\s*\([^,]+,\s*\{/g;
+      while ((m = resolveObjPattern.exec(content)) !== null) {
+        const braceIdx = m.index + m[0].length - 1;
+        const body = extractBalanced(content, braceIdx, '{', '}');
+        if (!body) continue;
+        const entries = extractTopLevelObjectEntries(body);
+        const actionEntry = entries.find((e) => e.key === 'action');
+        if (actionEntry?.literalValue) {
+          verifiedCalls++;
+          if (!allowed.has(actionEntry.literalValue)) {
+            violations.push(`${rel}: resolveApproval() passes invalid action '${actionEntry.literalValue}' (allowed: ${manifest.approval_resolve_actions.join(', ')})`);
+          }
+        }
+      }
+
+      const typePattern = /\btype\s+ApprovalResolveAction\s*=\s*([^;]+);/g;
+      while ((m = typePattern.exec(content)) !== null) {
+        const litPattern = /['"]([a-z0-9_-]+)['"]/g;
+        let lm: RegExpExecArray | null;
+        while ((lm = litPattern.exec(m[1])) !== null) {
+          verifiedCalls++;
+          if (!allowed.has(lm[1])) {
+            violations.push(`${rel}: ApprovalResolveAction includes invalid action '${lm[1]}' (allowed: ${manifest.approval_resolve_actions.join(', ')})`);
+          }
+        }
+      }
+    }
+
+    expect(verifiedCalls).toBeGreaterThanOrEqual(4);
+    expect(violations).toEqual([]);
   });
 
   it('verifies every Web operation call ID, exposure, input key, required param, and enum literal', () => {

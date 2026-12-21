@@ -4961,9 +4961,9 @@
       "group": "devices",
       "exposure": "owner",
       "risk": "trust_grant",
-      "preview": false,
-      "confirmation": "",
-      "fresh_approval": false,
+      "preview": true,
+      "confirmation": "preview_until_apply",
+      "fresh_approval": true,
       "surfaces": [
         "chat",
         "cli"
@@ -18056,6 +18056,8 @@
           "definition_version",
           "status",
           "goal",
+          "awaiting_step_id",
+          "awaiting_step_kind",
           "steps",
           "correlations"
         ]
@@ -20059,6 +20061,12 @@
       "turn.cancel"
     ]
   },
+  "approval_resolve_actions": [
+    "allow_scoped",
+    "allow_standing",
+    "approve",
+    "reject"
+  ],
   "error_codes": [
     "capability_denied",
     "cli_login_expired",

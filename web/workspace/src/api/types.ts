@@ -84,6 +84,8 @@ export interface WebAuthnAssertion {
   user_handle?: string;
 }
 
+export type ApprovalResolveAction = 'approve' | 'reject' | 'allow_standing' | 'allow_scoped';
+
 export interface ApprovalUnlockProof {
   nonce: string;
   sig_format?: string;

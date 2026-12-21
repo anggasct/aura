@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { ApprovalCard, ClarificationItem, SandboxPosture } from '../api/types';
+import type { ApprovalCard, ApprovalResolveAction, ClarificationItem, SandboxPosture } from '../api/types';
 import { AlertTriangleIcon, FingerprintIcon, ServerNodeIcon, ShieldLockIcon } from './Icons';
 
 export const CLARIFICATION_MULTI_DONE_SENTINEL = '__aura_clarification_done__';
@@ -9,7 +9,7 @@ interface TrustedApprovalOverlayProps {
   clarifications: ClarificationItem[];
   onResolveApproval: (
     card: ApprovalCard,
-    action: 'approve' | 'deny' | 'allow_standing' | 'allow_scoped',
+    action: ApprovalResolveAction,
   ) => Promise<void>;
   onAnswerClarification: (item: ClarificationItem, freeText: string, selectedOption?: string) => Promise<void>;
 }
@@ -89,7 +89,7 @@ export function TrustedApprovalOverlay({
 
   const runApproval = async (
     card: ApprovalCard,
-    action: 'approve' | 'deny' | 'allow_standing' | 'allow_scoped',
+    action: ApprovalResolveAction,
   ) => {
     setError(null);
     setBusyId(card.token_id);
@@ -263,7 +263,7 @@ export function TrustedApprovalOverlay({
                 type="button"
                 className="btn btn-danger btn-sm"
                 disabled={busyId === card.token_id}
-                onClick={() => void runApproval(card, 'deny')}
+                onClick={() => void runApproval(card, 'reject')}
               >
                 Deny
               </button>

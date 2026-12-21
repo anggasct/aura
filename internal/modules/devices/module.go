@@ -2,15 +2,20 @@ package devices
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 )
@@ -94,7 +99,7 @@ func (m *Module) Bindings() []operation.Binding {
 		{ID: operationPair, Handle: m.runPair},
 		{ID: operationRevoke, Handle: m.runRevoke},
 		{ID: operationRename, Handle: m.runRename},
-		{ID: operationGrant, Handle: m.runGrant},
+		{ID: operationGrant, Handle: m.runGrant, Preview: m.previewGrant},
 		{ID: operationWebLogin, Handle: m.runWebLogin},
 	}
 }
@@ -365,6 +370,67 @@ func (m *Module) runRename(ctx context.Context, call *operation.Call) (operation
 			Name: dev.Name,
 		})
 	})
+}
+
+func parseGrantCapabilitiesCSV(raw string) ([]string, error) {
+	rawParts := strings.Split(raw, ",")
+	caps := make([]string, 0, len(rawParts))
+	for _, p := range rawParts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			caps = append(caps, trimmed)
+		}
+	}
+	return appdevice.NormalizeCapabilities(caps)
+}
+
+func (m *Module) previewGrant(ctx context.Context, call *operation.Call) (operation.Preview, error) {
+	var in struct {
+		ID           string `json:"id"`
+		Capabilities string `json:"capabilities"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Preview{}, err
+	}
+	caps, err := parseGrantCapabilitiesCSV(in.Capabilities)
+	if err != nil {
+		return operation.Preview{}, operation.ModuleFailure[appdevice.ErrorCode](err)
+	}
+	deviceID := strings.ToLower(strings.TrimSpace(in.ID))
+	dev, found, err := m.store.GetDevice(ctx, deviceID)
+	if err != nil {
+		return operation.Preview{}, operation.ModuleFailure[appdevice.ErrorCode](err)
+	}
+	if !found {
+		return operation.Preview{}, operation.ModuleFailure[appdevice.ErrorCode](fault.New(appdevice.ErrorCodeNotFound, "device not found"))
+	}
+	if !dev.Active() {
+		return operation.Preview{}, operation.ModuleFailure[appdevice.ErrorCode](fault.New(appdevice.ErrorCodeDeviceRevoked, "cannot grant capabilities to a revoked device"))
+	}
+	currentCaps := slices.Clone(dev.Capabilities)
+	slices.Sort(currentCaps)
+	digestPayload, err := json.Marshal(struct {
+		DeviceID              string   `json:"device_id"`
+		DeviceName            string   `json:"device_name"`
+		CurrentCapabilities   []string `json:"current_capabilities"`
+		RequestedCapabilities []string `json:"requested_capabilities"`
+	}{
+		DeviceID:              dev.ID,
+		DeviceName:            dev.Name,
+		CurrentCapabilities:   currentCaps,
+		RequestedCapabilities: caps,
+	})
+	if err != nil {
+		return operation.Preview{}, fmt.Errorf("encode grant preview digest: %w", err)
+	}
+	sum := sha256.Sum256(digestPayload)
+	return operation.Preview{
+		Digest: hex.EncodeToString(sum[:]),
+		Lines: []string{
+			fmt.Sprintf("Device: %s (%s)", dev.Name, dev.ID),
+			"Current capabilities: " + strings.Join(currentCaps, ", "),
+			"Grant capabilities: " + strings.Join(caps, ", "),
+		},
+	}, nil
 }
 
 func (m *Module) runGrant(ctx context.Context, call *operation.Call) (operation.Result, error) {

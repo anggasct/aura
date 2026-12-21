@@ -38,15 +38,34 @@ data class WorkflowRunItem(
     val workflowName: String = "",
     val status: String = "",
     val currentStep: String = "",
+    val awaitingStepKind: String = "",
     val waitingApproval: Boolean = false,
     val createdAt: String = "",
     val updatedAt: String = "",
     val summary: String = "",
 ) {
+    val isActive: Boolean
+        get() = status.trim().lowercase() in ACTIVE_STATUSES
+
     val isWaitingApproval: Boolean
-        get() = waitingApproval ||
-            status.trim().contains("approval", ignoreCase = true) ||
-            status.trim().equals("waiting", ignoreCase = true)
+        get() = when {
+            waitingApproval -> true
+            awaitingStepKind.isNotBlank() -> awaitingStepKind.trim().equals("approval", ignoreCase = true)
+            else -> status.trim().equals("suspended", ignoreCase = true) ||
+                status.trim().contains("approval", ignoreCase = true) ||
+                status.trim().equals("waiting", ignoreCase = true)
+        }
+
+    companion object {
+        private val ACTIVE_STATUSES = setOf(
+            "queued",
+            "running",
+            "suspended",
+            "pending",
+            "waiting",
+            "waiting_approval",
+        )
+    }
 }
 
 data class WorkflowProposalItem(
@@ -190,13 +209,21 @@ object OperationDataParser {
         extractArray(data, "rows", "runs", "workflows", "items").mapNotNull { obj ->
             val id = obj.str("id", "run_id") ?: return@mapNotNull null
             val status = obj.str("status", "state").orEmpty()
+            val awaitingStepKind = obj.str("awaiting_step_kind").orEmpty()
+            val explicitWaitingApproval = obj.bool("waiting_approval", "needs_approval")
+            val waitingApproval = explicitWaitingApproval ?: when {
+                awaitingStepKind.isNotBlank() -> awaitingStepKind.equals("approval", ignoreCase = true)
+                else -> status.equals("suspended", ignoreCase = true) ||
+                    status.contains("approval", ignoreCase = true) ||
+                    status.equals("waiting", ignoreCase = true)
+            }
             WorkflowRunItem(
                 id = id,
                 workflowName = obj.str("definition", "workflow_name", "workflow", "name") ?: id,
                 status = status,
-                currentStep = obj.str("current_step", "step", "active_step").orEmpty(),
-                waitingApproval = obj.bool("waiting_approval", "needs_approval")
-                    ?: status.contains("approval", ignoreCase = true) || status.equals("waiting", ignoreCase = true),
+                currentStep = obj.str("awaiting_step_id", "current_step", "step", "active_step").orEmpty(),
+                awaitingStepKind = awaitingStepKind,
+                waitingApproval = waitingApproval,
                 createdAt = obj.str("created_at", "started_at", "created").orEmpty(),
                 updatedAt = obj.str("updated_at", "finished_at").orEmpty(),
                 summary = obj.str("goal", "summary", "detail", "error").orEmpty(),
@@ -204,12 +231,39 @@ object OperationDataParser {
         }
 
     fun parseWaitingWorkflowStep(data: JsonElement?): String? {
+        val root = data as? JsonObject
+        val awaitingStepId = root?.str("awaiting_step_id")
+        val awaitingStepKind = root?.str("awaiting_step_kind")
+        if (!awaitingStepId.isNullOrBlank()) {
+            if (awaitingStepKind.isNullOrBlank() || awaitingStepKind.equals("approval", ignoreCase = true)) {
+                return awaitingStepId
+            }
+            return null
+        }
+
         val steps = extractArray(data, "steps")
-        val waiting = steps.firstOrNull { step ->
+        val terminalStatuses = setOf("succeeded", "failed", "skipped", "cancelled", "completed")
+        val activeApproval = steps.firstOrNull { step ->
+            val kind = step.str("kind").orEmpty().lowercase()
             val st = step.str("status", "state").orEmpty().lowercase()
-            st.contains("approval") || st.contains("waiting")
-        } ?: steps.firstOrNull()
-        return waiting?.str("id", "step_id", "step")
+            kind == "approval" && st !in terminalStatuses
+        }
+        if (activeApproval != null) {
+            return activeApproval.str("id", "step_id", "step")
+        }
+        val explicitWaiting = steps.firstOrNull { step ->
+            val st = step.str("status", "state").orEmpty().lowercase()
+            st.contains("approval") || st.contains("waiting") || st == "suspended"
+        }
+        if (explicitWaiting != null) {
+            return explicitWaiting.str("id", "step_id", "step")
+        }
+        val runningStep = steps.firstOrNull { step ->
+            val kind = step.str("kind").orEmpty().lowercase()
+            val st = step.str("status", "state").orEmpty().lowercase()
+            st == "running" && (kind.isEmpty() || kind == "approval")
+        }
+        return runningStep?.str("id", "step_id", "step")
     }
 
     fun parseWorkflowProposals(data: JsonElement?): List<WorkflowProposalItem> =
@@ -326,7 +380,9 @@ object OperationDataParser {
         val parsed = raw.mapNotNull { obj ->
             val id = obj.str("id", "fact_id", "key") ?: return@mapNotNull null
             val status = obj.str("status", "state").orEmpty()
-            val conflict = obj.bool("conflict", "has_conflict") ?: status.contains("conflict", ignoreCase = true)
+            val conflictsWith = obj.str("conflicts_with").orEmpty()
+            val conflict = conflictsWith.isNotBlank() ||
+                (obj.bool("conflict", "has_conflict") ?: status.contains("conflict", ignoreCase = true))
             ProfileFactItem(
                 id = id,
                 key = obj.str("key", "attribute", "field") ?: id,

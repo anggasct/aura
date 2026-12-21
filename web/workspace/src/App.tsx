@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { AuraApiError, AuraWorkspaceClient } from './api/client';
 import type {
   ApprovalCard,
+  ApprovalResolveAction,
   CanvasInteractResponse,
   CanvasPanel,
   ClarificationItem,
@@ -1726,9 +1727,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
 
   const handleResolveApproval = async (
     card: ApprovalCard,
-    action: 'approve' | 'deny' | 'allow_standing' | 'allow_scoped',
+    action: ApprovalResolveAction,
   ) => {
-    if (action === 'deny' || !card.unlock_required) {
+    if (action === 'reject' || !card.unlock_required) {
       await client.resolveApproval(card.token_id, {
         action,
         arguments_digest: card.arguments_digest,

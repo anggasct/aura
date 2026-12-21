@@ -19,11 +19,12 @@ import (
 const defaultContractFile = "testdata/golden/app-contracts.json"
 
 type contractManifest struct {
-	SchemaVersion int                               `json:"schema_version"`
-	Operations    []operationContract               `json:"operations"`
-	RESTEndpoints []appchannel.RESTEndpointContract `json:"rest_endpoints"`
-	WSFrames      appchannel.WSFramesContract       `json:"ws_frames"`
-	ErrorCodes    []string                          `json:"error_codes"`
+	SchemaVersion          int                               `json:"schema_version"`
+	Operations             []operationContract               `json:"operations"`
+	RESTEndpoints          []appchannel.RESTEndpointContract `json:"rest_endpoints"`
+	WSFrames               appchannel.WSFramesContract       `json:"ws_frames"`
+	ApprovalResolveActions []string                          `json:"approval_resolve_actions"`
+	ErrorCodes             []string                          `json:"error_codes"`
 }
 
 type operationContract struct {
@@ -121,11 +122,12 @@ func renderManifest() ([]byte, error) {
 	})
 
 	manifest := contractManifest{
-		SchemaVersion: 1,
-		Operations:    ops,
-		RESTEndpoints: appchannel.ContractRESTEndpoints(),
-		WSFrames:      appchannel.ContractWSFrames(),
-		ErrorCodes:    appchannel.ContractErrorCodes(),
+		SchemaVersion:          1,
+		Operations:             ops,
+		RESTEndpoints:          appchannel.ContractRESTEndpoints(),
+		WSFrames:               appchannel.ContractWSFrames(),
+		ApprovalResolveActions: appchannel.ContractApprovalResolveActions(),
+		ErrorCodes:             appchannel.ContractErrorCodes(),
 	}
 	encoded, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {

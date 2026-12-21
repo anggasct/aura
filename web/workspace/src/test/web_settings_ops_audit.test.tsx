@@ -586,6 +586,7 @@ describe('Settings error handling, ModelsScreen rename & private/custom probes, 
       </>,
     );
 
+    fireEvent.change(screen.getByLabelText('Approval Mode'), { target: { value: 'strict' } });
     fireEvent.click(screen.getByRole('button', { name: /Save Security Policy/i }));
     await waitFor(() => expect(screen.getByText('Security save rejected')).toBeInTheDocument());
 

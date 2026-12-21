@@ -4,6 +4,7 @@ import dev.aura.mobile.crypto.AuraCrypto
 import dev.aura.mobile.crypto.IdentityVerificationException
 import dev.aura.mobile.crypto.SetupUri
 import dev.aura.mobile.network.AuraApiClient
+import dev.aura.mobile.protocol.AppApiException
 import dev.aura.mobile.protocol.ConfigApplyRequest
 import dev.aura.mobile.protocol.ConfigApplyResponse
 import dev.aura.mobile.protocol.ConfigChallengeRequest
@@ -37,6 +38,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 
 data class LlmProviderPreset(
@@ -429,18 +431,42 @@ class ConfigControlCoordinator(
         baseRevision: Long? = null,
     ): TestConnectionResponse {
         val paired = requirePaired()
-        val needsProof = request.unlockProof == null && (
-            request.allowPrivateEndpoint ||
-                (!request.credentialRef.isNullOrBlank() && isNonCanonicalProviderUrl(request.provider, request.baseUrl))
+        val normalizedBaseUrl = normalizeProbeBaseUrl(request.baseUrl).ifBlank { null }
+        val baseRequest = request.copy(
+            baseUrl = normalizedBaseUrl,
+            credentialRef = request.credentialRef?.trim()?.ifBlank { null },
+        )
+        val needsProof = baseRequest.unlockProof == null && (
+            baseRequest.allowPrivateEndpoint ||
+                (!baseRequest.credentialRef.isNullOrBlank() && isNonCanonicalProviderUrl(baseRequest.provider, baseRequest.baseUrl))
             )
-        val signedRequest = if (needsProof) {
-            val rev = baseRevision ?: fetchConfig().activeRevision
-            val payload = buildJsonObject {
-                put("action", "test_connection")
-                put("allow_private_endpoint", request.allowPrivateEndpoint)
-                put("base_url", request.baseUrl.orEmpty())
-                put("credential_ref", request.credentialRef.orEmpty())
-            }
+
+        suspend fun signAndSend(): TestConnectionResponse {
+            val providerLower = baseRequest.provider?.trim()?.lowercase().orEmpty()
+            val needsConfigLookup = baseRevision == null ||
+                baseRequest.baseUrl.isNullOrBlank() ||
+                (baseRequest.credentialRef.isNullOrBlank() &&
+                    baseRequest.transientCredential.isNullOrBlank() &&
+                    providerLower.isNotEmpty() &&
+                    providerLower != "ollama")
+            val doc = if (needsConfigLookup) fetchConfig() else null
+            val rev = baseRevision ?: doc!!.activeRevision
+            val resolved = resolveCanonicalProbeTarget(
+                action = "test_connection",
+                kind = baseRequest.kind,
+                provider = baseRequest.provider,
+                protocol = baseRequest.protocol,
+                baseUrl = baseRequest.baseUrl,
+                credentialRef = baseRequest.credentialRef,
+                transientCredential = baseRequest.transientCredential,
+                config = doc?.config,
+            )
+            val payload = buildProbeUnlockDigestPayload(
+                action = "test_connection",
+                baseUrl = resolved.baseUrl,
+                credentialRef = resolved.credentialRef,
+                allowPrivateEndpoint = baseRequest.allowPrivateEndpoint,
+            )
             val proof = signConfigAction(
                 actionKind = "config_apply",
                 baseRevision = rev,
@@ -448,11 +474,21 @@ class ConfigControlCoordinator(
                 promptTitle = "Verify Connection Probe",
                 promptSubtitle = "Authorize probing custom or private endpoint",
             )
-            request.copy(unlockProof = proof)
-        } else {
-            request
+            return api.testConfigConnection(paired.baseUrl, paired.credential, baseRequest.copy(unlockProof = proof))
         }
-        return api.testConfigConnection(paired.baseUrl, paired.credential, signedRequest)
+
+        if (needsProof) {
+            return signAndSend()
+        }
+        return try {
+            api.testConfigConnection(paired.baseUrl, paired.credential, baseRequest)
+        } catch (e: AppApiException) {
+            if (baseRequest.unlockProof == null && e.errorCode == "config_unlock_required") {
+                signAndSend()
+            } else {
+                throw e
+            }
+        }
     }
 
     suspend fun discoverModels(
@@ -460,20 +496,44 @@ class ConfigControlCoordinator(
         baseRevision: Long? = null,
     ): DiscoverModelsResponse {
         val paired = requirePaired()
-        val needsProof = request.unlockProof == null && (
-            request.allowPrivateEndpoint ||
-                (request.transientCredential.isNullOrBlank() &&
-                    !request.credentialRef.isNullOrBlank() &&
-                    isNonCanonicalProviderUrl(request.provider, request.baseUrl))
+        val normalizedBaseUrl = normalizeProbeBaseUrl(request.baseUrl).ifBlank { null }
+        val baseRequest = request.copy(
+            baseUrl = normalizedBaseUrl,
+            credentialRef = request.credentialRef?.trim()?.ifBlank { null },
+        )
+        val needsProof = baseRequest.unlockProof == null && (
+            baseRequest.allowPrivateEndpoint ||
+                (baseRequest.transientCredential.isNullOrBlank() &&
+                    !baseRequest.credentialRef.isNullOrBlank() &&
+                    isNonCanonicalProviderUrl(baseRequest.provider, baseRequest.baseUrl))
             )
-        val signedRequest = if (needsProof) {
-            val rev = baseRevision ?: fetchConfig().activeRevision
-            val payload = buildJsonObject {
-                put("action", "discover_models")
-                put("allow_private_endpoint", request.allowPrivateEndpoint)
-                put("base_url", request.baseUrl.orEmpty())
-                put("credential_ref", request.credentialRef.orEmpty())
-            }
+
+        suspend fun signAndSend(): DiscoverModelsResponse {
+            val providerLower = baseRequest.provider?.trim()?.lowercase().orEmpty()
+            val needsConfigLookup = baseRevision == null ||
+                baseRequest.baseUrl.isNullOrBlank() ||
+                (baseRequest.credentialRef.isNullOrBlank() &&
+                    baseRequest.transientCredential.isNullOrBlank() &&
+                    providerLower.isNotEmpty() &&
+                    providerLower != "ollama")
+            val doc = if (needsConfigLookup) fetchConfig() else null
+            val rev = baseRevision ?: doc!!.activeRevision
+            val resolved = resolveCanonicalProbeTarget(
+                action = "discover_models",
+                kind = "model",
+                provider = baseRequest.provider,
+                protocol = baseRequest.protocol,
+                baseUrl = baseRequest.baseUrl,
+                credentialRef = baseRequest.credentialRef,
+                transientCredential = baseRequest.transientCredential,
+                config = doc?.config,
+            )
+            val payload = buildProbeUnlockDigestPayload(
+                action = "discover_models",
+                baseUrl = resolved.baseUrl,
+                credentialRef = resolved.credentialRef,
+                allowPrivateEndpoint = baseRequest.allowPrivateEndpoint,
+            )
             val proof = signConfigAction(
                 actionKind = "config_apply",
                 baseRevision = rev,
@@ -481,14 +541,173 @@ class ConfigControlCoordinator(
                 promptTitle = "Verify Model Discovery",
                 promptSubtitle = "Authorize discovering models on custom or private endpoint",
             )
-            request.copy(unlockProof = proof)
-        } else {
-            request
+            return api.discoverModels(paired.baseUrl, paired.credential, baseRequest.copy(unlockProof = proof))
         }
-        return api.discoverModels(paired.baseUrl, paired.credential, signedRequest)
+
+        if (needsProof) {
+            return signAndSend()
+        }
+        return try {
+            api.discoverModels(paired.baseUrl, paired.credential, baseRequest)
+        } catch (e: AppApiException) {
+            if (baseRequest.unlockProof == null && e.errorCode == "config_unlock_required") {
+                signAndSend()
+            } else {
+                throw e
+            }
+        }
     }
 
+    data class CanonicalProbeTarget(
+        val baseUrl: String,
+        val credentialRef: String,
+    )
+
     companion object {
+        fun normalizeProbeBaseUrl(rawUrl: String?): String =
+            rawUrl?.trim()?.trimEnd('/').orEmpty()
+
+        fun buildProbeUnlockDigestPayload(
+            action: String,
+            baseUrl: String?,
+            credentialRef: String?,
+            allowPrivateEndpoint: Boolean,
+        ): JsonObject = buildJsonObject {
+            put("action", action.trim())
+            put("allow_private_endpoint", allowPrivateEndpoint)
+            put("base_url", normalizeProbeBaseUrl(baseUrl))
+            put("credential_ref", credentialRef?.trim().orEmpty())
+        }
+
+        fun resolveCanonicalProbeTarget(
+            action: String,
+            kind: String? = null,
+            provider: String? = null,
+            protocol: String? = null,
+            baseUrl: String? = null,
+            credentialRef: String? = null,
+            transientCredential: String? = null,
+            config: JsonObject? = null,
+        ): CanonicalProbeTarget {
+            val providerRaw = provider?.trim().orEmpty()
+            val providerLower = providerRaw.lowercase()
+            val kindLower = kind?.trim()?.lowercase().orEmpty()
+            val isModelProbe = action == "discover_models" || kindLower == "model" || kindLower == "models"
+            val transientCred = transientCredential?.trim().orEmpty()
+            var credRef = credentialRef?.trim().orEmpty()
+            var resolvedProtocol = protocol?.trim()?.lowercase().orEmpty()
+            var resolvedBaseUrl = normalizeProbeBaseUrl(baseUrl)
+
+            if (isModelProbe) {
+                if (providerRaw.isNotEmpty()) {
+                    val configured = lookupConfiguredProvider(config, providerRaw)
+                    if (configured != null) {
+                        if (resolvedProtocol.isEmpty()) {
+                            resolvedProtocol = configured.second.strField("protocol").lowercase()
+                        }
+                        if (resolvedBaseUrl.isEmpty()) {
+                            resolvedBaseUrl = normalizeProbeBaseUrl(configured.second.strField("base_url"))
+                        }
+                        if (credRef.isEmpty() && transientCred.isEmpty()) {
+                            credRef = lookupProviderCredentialRef(config, configured.first)
+                        }
+                    } else if (providerLower == "ollama") {
+                        if (resolvedProtocol.isEmpty()) resolvedProtocol = "ollama"
+                        if (resolvedBaseUrl.isEmpty()) resolvedBaseUrl = "http://127.0.0.1:11434"
+                    } else {
+                        val builtin = BUILTIN_MODEL_PROVIDERS[providerLower]
+                        if (builtin != null) {
+                            if (resolvedProtocol.isEmpty()) resolvedProtocol = builtin.first
+                            if (resolvedBaseUrl.isEmpty()) resolvedBaseUrl = builtin.second
+                            if (credRef.isEmpty() && transientCred.isEmpty()) {
+                                credRef = lookupProviderCredentialRef(config, providerLower)
+                            }
+                        }
+                    }
+                }
+                if (resolvedProtocol.isEmpty() && resolvedBaseUrl.isNotEmpty()) {
+                    resolvedProtocol = if (isLikelyOllamaUrl(resolvedBaseUrl)) "ollama" else "openai_chat_compat"
+                }
+                if (resolvedBaseUrl.isEmpty() && resolvedProtocol.isNotEmpty()) {
+                    resolvedBaseUrl = defaultDiscoveryBaseUrl(resolvedProtocol, providerLower)
+                }
+                resolvedBaseUrl = normalizeProbeBaseUrl(resolvedBaseUrl)
+            } else if (resolvedBaseUrl.isEmpty()) {
+                resolvedBaseUrl = normalizeProbeBaseUrl(CANONICAL_NON_MODEL_PROBE_URLS[providerLower])
+            }
+
+            return CanonicalProbeTarget(
+                baseUrl = resolvedBaseUrl,
+                credentialRef = credRef,
+            )
+        }
+
+        private val BUILTIN_MODEL_PROVIDERS = mapOf(
+            "openai" to ("openai_responses" to "https://api.openai.com/v1"),
+            "anthropic" to ("anthropic_messages" to "https://api.anthropic.com"),
+            "gemini" to ("gemini_native" to "https://generativelanguage.googleapis.com"),
+            "openrouter" to ("openai_chat_compat" to "https://openrouter.ai/api/v1"),
+            "ollama" to ("ollama" to "http://127.0.0.1:11434"),
+        )
+
+        private val CANONICAL_NON_MODEL_PROBE_URLS = mapOf(
+            "openai" to "https://api.openai.com/v1/models",
+            "anthropic" to "https://api.anthropic.com/v1/models",
+            "gemini" to "https://generativelanguage.googleapis.com/v1beta/models",
+            "openrouter" to "https://openrouter.ai/api/v1/models",
+            "discord" to "https://discord.com/api/v10/users/@me",
+            "telegram" to "https://api.telegram.org",
+        )
+
+        private fun defaultDiscoveryBaseUrl(protocol: String, providerLower: String): String = when (protocol) {
+            "openai_chat_compat", "openai_responses" ->
+                if (providerLower == "openrouter") "https://openrouter.ai/api/v1" else "https://api.openai.com/v1"
+            "anthropic_messages" -> "https://api.anthropic.com"
+            "gemini_native" -> "https://generativelanguage.googleapis.com"
+            "ollama" -> "http://127.0.0.1:11434"
+            else -> ""
+        }
+
+        private fun isLikelyOllamaUrl(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trim()
+            val afterScheme = trimmed.substringAfter("://", trimmed)
+            val hostPort = afterScheme.substringBefore('/')
+            val port = hostPort.substringAfter(':', "")
+            if (port == "11434") return true
+            val path = afterScheme.substringAfter('/', "").trimEnd('/')
+            return path.endsWith("api/tags")
+        }
+
+        private fun lookupConfiguredProvider(config: JsonObject?, providerName: String): Pair<String, JsonObject>? {
+            val providers = (config?.get("models") as? JsonObject)?.get("providers") as? JsonObject ?: return null
+            (providers[providerName] as? JsonObject)?.let { return providerName to it }
+            for (key in providers.keys.sorted()) {
+                if (key.equals(providerName, ignoreCase = true)) {
+                    (providers[key] as? JsonObject)?.let { return key to it }
+                }
+            }
+            return null
+        }
+
+        private fun lookupProviderCredentialRef(config: JsonObject?, providerName: String): String {
+            if (config == null || providerName.isBlank()) return ""
+            val configured = lookupConfiguredProvider(config, providerName.trim())
+            val presetRef = configured?.second?.strField("api_key_ref").orEmpty()
+            if (presetRef.isNotEmpty()) return presetRef
+            val defs = (config["models"] as? JsonObject)?.get("definitions") as? JsonObject ?: return ""
+            for (key in defs.keys.sorted()) {
+                val defObj = defs[key] as? JsonObject ?: continue
+                if (defObj.strField("provider").equals(providerName.trim(), ignoreCase = true)) {
+                    val ref = defObj.strField("api_key_ref")
+                    if (ref.isNotEmpty()) return ref
+                }
+            }
+            return ""
+        }
+
+        private fun JsonObject.strField(key: String): String =
+            (this[key] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+
         fun buildSecretMigrateDigestPayload(
             baseRevision: Long,
             items: List<SecretMigrateItemRequest>,

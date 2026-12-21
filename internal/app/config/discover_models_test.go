@@ -798,3 +798,121 @@ models:
 		t.Fatalf("Authorization = %q, want Bearer sk-router9-bound-secret", gotAuth)
 	}
 }
+
+func TestProbeUnlockPayloadSHA256ParityAndTrailingSlashNormalization(t *testing.T) {
+	t.Run("cross-surface canonical digest vectors", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			action       string
+			baseURL      string
+			credRef      string
+			allowPrivate bool
+			wantSHA      string
+		}{
+			{
+				name:         "test_connection trailing slash trimmed",
+				action:       "test_connection",
+				baseURL:      "http://127.0.0.1:11434/v1/",
+				credRef:      "vault://ollama_key",
+				allowPrivate: true,
+				wantSHA:      "397d8489bf8973c342602965c466701a13962ec03d22c49a840a6584b2485eba",
+			},
+			{
+				name:         "discover_models trailing slash trimmed",
+				action:       "discover_models",
+				baseURL:      "https://custom.llm.local/v1/",
+				credRef:      "vault://router9_key",
+				allowPrivate: false,
+				wantSHA:      "40ebacb60b2516ca86c2fd20be5d25f1bc142de9d414abb8993f550059fc09a5",
+			},
+			{
+				name:         "ollama default base url",
+				action:       "test_connection",
+				baseURL:      "http://127.0.0.1:11434",
+				credRef:      "",
+				allowPrivate: true,
+				wantSHA:      "0fd2bf2eeaf8301f72c7ee838124e21aae6385f371d99e36d925a96a776b83b9",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := probeUnlockPayloadSHA256(tc.action, tc.baseURL, tc.credRef, tc.allowPrivate)
+				if err != nil {
+					t.Fatalf("probeUnlockPayloadSHA256: %v", err)
+				}
+				if got != tc.wantSHA {
+					t.Fatalf("digest = %s, want %s", got, tc.wantSHA)
+				}
+			})
+		}
+	})
+
+	t.Run("trailing slash accepted on TestConnection and DiscoverModels with trimmed proof", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"m-slash","context_length":128000}]}`))
+		}))
+		defer srv.Close()
+
+		svc, secretStore, _ := newDiscoveryTestService(t, "version: 1\n")
+		if _, err := secretStore.Put(t.Context(), "custom_probe_key", "sk-custom-probe", "global", "owner"); err != nil {
+			t.Fatalf("put secret: %v", err)
+		}
+		dev, signProof := newTestOwnerDeviceAndSigner(t, svc)
+
+		trimmedBase := srv.URL + "/v1"
+		slashBase := trimmedBase + "///"
+
+		tcProof := signProof(configcontrol.ActionConfigApply, 0, map[string]any{
+			"action":                 "test_connection",
+			"base_url":               trimmedBase,
+			"credential_ref":         "vault://custom_probe_key",
+			"allow_private_endpoint": true,
+		})
+		tcRes, err := svc.TestConnection(t.Context(), dev, &appchannel.TestConnectionRequest{
+			Kind:                 "model",
+			Protocol:             model.ProtocolOpenAIChatCompat,
+			BaseURL:              slashBase,
+			CredentialRef:        "vault://custom_probe_key",
+			AllowPrivateEndpoint: true,
+			UnlockProof:          tcProof,
+		})
+		if err != nil || !tcRes.OK || len(tcRes.DiscoveredModels) != 1 {
+			t.Fatalf("TestConnection(model, trailing slash): err=%v res=%+v", err, tcRes)
+		}
+
+		dmProof := signProof(configcontrol.ActionConfigApply, 0, map[string]any{
+			"action":                 "discover_models",
+			"base_url":               trimmedBase,
+			"credential_ref":         "vault://custom_probe_key",
+			"allow_private_endpoint": true,
+		})
+		dmRes, err := svc.DiscoverModels(t.Context(), dev, &appchannel.DiscoverModelsRequest{
+			Protocol:             model.ProtocolOpenAIChatCompat,
+			BaseURL:              slashBase,
+			CredentialRef:        "vault://custom_probe_key",
+			AllowPrivateEndpoint: true,
+			UnlockProof:          dmProof,
+		})
+		if err != nil || !dmRes.OK || len(dmRes.Models) != 1 {
+			t.Fatalf("DiscoverModels(trailing slash): err=%v res=%+v", err, dmRes)
+		}
+
+		nonModelProof := signProof(configcontrol.ActionConfigApply, 0, map[string]any{
+			"action":                 "test_connection",
+			"base_url":               trimmedBase,
+			"credential_ref":         "vault://custom_probe_key",
+			"allow_private_endpoint": true,
+		})
+		nonModelRes, err := svc.TestConnection(t.Context(), dev, &appchannel.TestConnectionRequest{
+			Kind:                 "custom",
+			BaseURL:              slashBase,
+			CredentialRef:        "vault://custom_probe_key",
+			AllowPrivateEndpoint: true,
+			UnlockProof:          nonModelProof,
+		})
+		if err != nil || !nonModelRes.OK {
+			t.Fatalf("TestConnection(non-model, trailing slash): err=%v res=%+v", err, nonModelRes)
+		}
+	})
+}
