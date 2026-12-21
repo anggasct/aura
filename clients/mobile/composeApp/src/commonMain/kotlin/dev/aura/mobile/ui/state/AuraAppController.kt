@@ -163,6 +163,12 @@ import dev.aura.mobile.talk.TalkGenerationGate
 import dev.aura.mobile.talk.WakeWordMatcher
 import dev.aura.mobile.ui.components.BoundedByteLruCache
 import dev.aura.mobile.ui.components.DEFAULT_IMAGE_CACHE_MAX_BYTES
+import dev.aura.mobile.update.AppUpdateManager
+import dev.aura.mobile.update.AppUpdatePhase
+import dev.aura.mobile.update.AppUpdateProgress
+import dev.aura.mobile.update.AppUpdateResult
+import dev.aura.mobile.update.AppUpdateUiState
+import dev.aura.mobile.update.UnsupportedAppUpdateManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -338,6 +344,7 @@ data class AuraUiState(
     val toastMessage: String? = null,
     val toastIsError: Boolean = false,
     val rotatingCredential: Boolean = false,
+    val appUpdate: AppUpdateUiState = AppUpdateUiState(),
 ) {
     val openApprovalsCount: Int
         get() = approvals.count { it.state == "opening" || it.state == "pending" }
@@ -445,6 +452,7 @@ class AuraAppController(
     private val cronPollIntervalMs: Long = DEFAULT_CRON_POLL_INTERVAL_MS,
     private val cronPollMaxDurationMs: Long = DEFAULT_CRON_POLL_MAX_DURATION_MS,
     private val pendingCrashStore: PendingCrashStore? = null,
+    private val appUpdateManager: AppUpdateManager = UnsupportedAppUpdateManager,
 ) {
     private val pinnedReceiptSigners = mutableMapOf<String, Pair<String, ByteArray>>()
     private val edgeSlmCoordinator = EdgeSlmCoordinator(
@@ -475,7 +483,15 @@ class AuraAppController(
         private val NODE_ISO_REGEX = Regex("""^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?Z$""")
     }
 
-    private val _state = MutableStateFlow(AuraUiState())
+    private val _state = MutableStateFlow(
+        AuraUiState(
+            appUpdate = AppUpdateUiState(
+                supported = appUpdateManager.isSupported,
+                currentVersionName = appUpdateManager.currentVersionName,
+                currentVersionCode = appUpdateManager.currentVersionCode,
+            ),
+        ),
+    )
     val state: StateFlow<AuraUiState> = _state.asStateFlow()
     private val _talkMicRmsFlow = MutableStateFlow(0f)
     val talkMicRmsFlow: StateFlow<Float> = _talkMicRmsFlow.asStateFlow()
@@ -500,6 +516,7 @@ class AuraAppController(
     private var pairingJob: Job? = null
     private var smartHomeCanvasRefreshJob: Job? = null
     private var cronRunPollJob: Job? = null
+    private var appUpdateJob: Job? = null
     private var appInForeground: Boolean = true
     private var lastNodePermissions: Map<String, String> = emptyMap()
     private var nodeRuntimeController: NodeRuntimeController? = null
@@ -11261,6 +11278,252 @@ class AuraAppController(
                 showToast(e.message ?: "Failed to remove folder", isError = true)
             } finally {
                 _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyFolderId = null)) }
+            }
+        }
+    }
+
+    fun checkForAppUpdate() {
+        if (!appUpdateManager.isSupported) return
+        appUpdateJob?.cancel()
+        appUpdateJob = scope.launch {
+            _state.update { st ->
+                st.copy(
+                    appUpdate = st.appUpdate.copy(
+                        supported = true,
+                        currentVersionName = appUpdateManager.currentVersionName,
+                        currentVersionCode = appUpdateManager.currentVersionCode,
+                        phase = AppUpdatePhase.CHECKING,
+                        downloadProgress = null,
+                        verifiedLocalPath = null,
+                        errorCode = null,
+                        errorMessage = null,
+                    ),
+                )
+            }
+            try {
+                when (val result = appUpdateManager.checkForUpdate()) {
+                    AppUpdateResult.UpToDate -> {
+                        _state.update { st ->
+                            st.copy(
+                                appUpdate = st.appUpdate.copy(
+                                    phase = AppUpdatePhase.UP_TO_DATE,
+                                    availableUpdate = null,
+                                    verifiedLocalPath = null,
+                                    errorCode = null,
+                                    errorMessage = null,
+                                ),
+                            )
+                        }
+                    }
+                    is AppUpdateResult.Available -> {
+                        _state.update { st ->
+                            st.copy(
+                                appUpdate = st.appUpdate.copy(
+                                    phase = AppUpdatePhase.AVAILABLE,
+                                    availableUpdate = result.info,
+                                    verifiedLocalPath = null,
+                                    errorCode = null,
+                                    errorMessage = null,
+                                ),
+                            )
+                        }
+                    }
+                    is AppUpdateResult.Failure -> {
+                        _state.update { st ->
+                            st.copy(
+                                appUpdate = st.appUpdate.copy(
+                                    phase = AppUpdatePhase.ERROR,
+                                    errorCode = result.error.code,
+                                    errorMessage = result.error.message,
+                                ),
+                            )
+                        }
+                    }
+                    is AppUpdateResult.Downloaded -> {
+                        _state.update { st ->
+                            st.copy(
+                                appUpdate = st.appUpdate.copy(
+                                    phase = AppUpdatePhase.READY_TO_INSTALL,
+                                    availableUpdate = result.info,
+                                    verifiedLocalPath = result.localPath,
+                                    errorCode = null,
+                                    errorMessage = null,
+                                ),
+                            )
+                        }
+                    }
+                    is AppUpdateResult.Installed -> {
+                        _state.update { st ->
+                            st.copy(
+                                appUpdate = st.appUpdate.copy(
+                                    phase = AppUpdatePhase.IDLE,
+                                    errorCode = null,
+                                    errorMessage = null,
+                                ),
+                            )
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _state.update { st ->
+                    st.copy(
+                        appUpdate = st.appUpdate.copy(
+                            phase = AppUpdatePhase.ERROR,
+                            errorCode = "update_check_failed",
+                            errorMessage = t.message?.take(200) ?: "Failed to check for updates.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun downloadAndVerifyAppUpdate() {
+        if (!appUpdateManager.isSupported) return
+        val info = _state.value.appUpdate.availableUpdate ?: return
+        appUpdateJob?.cancel()
+        appUpdateJob = scope.launch {
+            _state.update { st ->
+                st.copy(
+                    appUpdate = st.appUpdate.copy(
+                        phase = AppUpdatePhase.DOWNLOADING,
+                        downloadProgress = AppUpdateProgress(bytesDownloaded = 0L, totalBytes = null),
+                        verifiedLocalPath = null,
+                        errorCode = null,
+                        errorMessage = null,
+                    ),
+                )
+            }
+            try {
+                val result = appUpdateManager.downloadAndVerify(info) { progress ->
+                    _state.update { st ->
+                        if (st.appUpdate.phase != AppUpdatePhase.DOWNLOADING) {
+                            st
+                        } else {
+                            st.copy(appUpdate = st.appUpdate.copy(downloadProgress = progress))
+                        }
+                    }
+                }
+                when (result) {
+                    is AppUpdateResult.Downloaded -> {
+                        _state.update { st ->
+                            st.copy(
+                                appUpdate = st.appUpdate.copy(
+                                    phase = AppUpdatePhase.READY_TO_INSTALL,
+                                    availableUpdate = result.info,
+                                    verifiedLocalPath = result.localPath,
+                                    errorCode = null,
+                                    errorMessage = null,
+                                ),
+                            )
+                        }
+                    }
+                    is AppUpdateResult.Failure -> {
+                        _state.update { st ->
+                            st.copy(
+                                appUpdate = st.appUpdate.copy(
+                                    phase = AppUpdatePhase.ERROR,
+                                    verifiedLocalPath = null,
+                                    errorCode = result.error.code,
+                                    errorMessage = result.error.message,
+                                ),
+                            )
+                        }
+                    }
+                    AppUpdateResult.UpToDate -> {
+                        _state.update { st ->
+                            st.copy(
+                                appUpdate = st.appUpdate.copy(
+                                    phase = AppUpdatePhase.UP_TO_DATE,
+                                    verifiedLocalPath = null,
+                                    errorCode = null,
+                                    errorMessage = null,
+                                ),
+                            )
+                        }
+                    }
+                    is AppUpdateResult.Available -> {
+                        _state.update { st ->
+                            st.copy(
+                                appUpdate = st.appUpdate.copy(
+                                    phase = AppUpdatePhase.AVAILABLE,
+                                    availableUpdate = result.info,
+                                    verifiedLocalPath = null,
+                                ),
+                            )
+                        }
+                    }
+                    is AppUpdateResult.Installed -> {
+                        _state.update { st ->
+                            st.copy(
+                                appUpdate = st.appUpdate.copy(
+                                    phase = AppUpdatePhase.IDLE,
+                                ),
+                            )
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _state.update { st ->
+                    st.copy(
+                        appUpdate = st.appUpdate.copy(
+                            phase = AppUpdatePhase.ERROR,
+                            verifiedLocalPath = null,
+                            errorCode = "update_download_failed",
+                            errorMessage = t.message?.take(200) ?: "Failed to download update.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun installVerifiedAppUpdate() {
+        if (!appUpdateManager.isSupported) return
+        val updateState = _state.value.appUpdate
+        val info = updateState.availableUpdate ?: return
+        val verifiedPath = updateState.verifiedLocalPath?.takeIf { it.isNotBlank() } ?: return
+        scope.launch {
+            try {
+                when (val result = appUpdateManager.launchInstall(info, verifiedPath)) {
+                    is AppUpdateResult.Installed -> {
+                        showToast("Installer opened for v${result.info.versionName}")
+                    }
+                    is AppUpdateResult.Failure -> {
+                        _state.update { st ->
+                            st.copy(
+                                appUpdate = st.appUpdate.copy(
+                                    phase = AppUpdatePhase.ERROR,
+                                    errorCode = result.error.code,
+                                    errorMessage = result.error.message,
+                                ),
+                            )
+                        }
+                        showToast(result.error.message, isError = true)
+                    }
+                    AppUpdateResult.UpToDate,
+                    is AppUpdateResult.Available,
+                    is AppUpdateResult.Downloaded,
+                    -> Unit
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val msg = t.message?.take(200) ?: "Unable to launch package installer."
+                _state.update { st ->
+                    st.copy(
+                        appUpdate = st.appUpdate.copy(
+                            phase = AppUpdatePhase.ERROR,
+                            errorCode = "update_install_failed",
+                            errorMessage = msg,
+                        ),
+                    )
+                }
+                showToast(msg, isError = true)
             }
         }
     }

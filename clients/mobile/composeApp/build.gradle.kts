@@ -124,10 +124,19 @@ android {
             dimension = "distribution"
             isDefault = true
             buildConfigField("boolean", "SUPPORTS_RESTRICTED_TELEPHONY", "true")
+            buildConfigField("boolean", "ALLOW_SELF_UPDATE", "true")
         }
         create("playStore") {
             dimension = "distribution"
             buildConfigField("boolean", "SUPPORTS_RESTRICTED_TELEPHONY", "false")
+            buildConfigField("boolean", "ALLOW_SELF_UPDATE", "false")
+        }
+    }
+
+    sourceSets {
+        getByName("directFoss") {
+            manifest.srcFile("src/androidDirectFoss/AndroidManifest.xml")
+            res.srcDirs("src/androidDirectFoss/res")
         }
     }
 
@@ -154,4 +163,60 @@ android {
 
 compose.resources {
     packageOfResClass = "dev.aura.mobile.resources"
+}
+
+val verifyPlayStoreDebugManifestCompliance = tasks.register("verifyPlayStoreDebugManifestCompliance") {
+    val mergedManifest = layout.buildDirectory.file(
+        "intermediates/merged_manifests/playStoreDebug/processPlayStoreDebugManifest/AndroidManifest.xml",
+    )
+    inputs.file(mergedManifest)
+    doLast {
+        val manifestFile = mergedManifest.get().asFile
+        if (!manifestFile.isFile) {
+            throw GradleException("Play Store merged manifest not found at ${manifestFile.path}")
+        }
+        val content = manifestFile.readText()
+        if (content.contains("REQUEST_INSTALL_PACKAGES")) {
+            throw GradleException("Play Store merged manifest must not declare REQUEST_INSTALL_PACKAGES")
+        }
+        if (content.contains("DirectFossUpdateFileProvider") || content.contains(".updateprovider")) {
+            throw GradleException("Play Store merged manifest must not declare self-update FileProvider")
+        }
+    }
+}
+
+val verifyPlayStoreReleaseManifestCompliance = tasks.register("verifyPlayStoreReleaseManifestCompliance") {
+    val mergedManifest = layout.buildDirectory.file(
+        "intermediates/merged_manifests/playStoreRelease/processPlayStoreReleaseManifest/AndroidManifest.xml",
+    )
+    inputs.file(mergedManifest)
+    doLast {
+        val manifestFile = mergedManifest.get().asFile
+        if (!manifestFile.isFile) {
+            throw GradleException("Play Store release merged manifest not found at ${manifestFile.path}")
+        }
+        val content = manifestFile.readText()
+        if (content.contains("REQUEST_INSTALL_PACKAGES")) {
+            throw GradleException("Play Store release merged manifest must not declare REQUEST_INSTALL_PACKAGES")
+        }
+        if (content.contains("DirectFossUpdateFileProvider") || content.contains(".updateprovider")) {
+            throw GradleException("Play Store release merged manifest must not declare self-update FileProvider")
+        }
+    }
+}
+
+tasks.matching { it.name == "processPlayStoreDebugManifest" }.configureEach {
+    finalizedBy(verifyPlayStoreDebugManifestCompliance)
+}
+
+tasks.matching { it.name == "processPlayStoreReleaseManifest" }.configureEach {
+    finalizedBy(verifyPlayStoreReleaseManifestCompliance)
+}
+
+tasks.matching { it.name == "testPlayStoreDebugUnitTest" }.configureEach {
+    dependsOn("processPlayStoreDebugManifest", verifyPlayStoreDebugManifestCompliance)
+}
+
+tasks.matching { it.name == "testDirectFossDebugUnitTest" }.configureEach {
+    dependsOn("processDirectFossDebugManifest")
 }
