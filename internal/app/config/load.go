@@ -90,13 +90,24 @@ func LoadWithOptions(path string, options LoadOptions) (LoadResult, error) {
 }
 
 func load(path string, options LoadOptions) (LoadResult, error) {
-	resolved, explicit, err := resolvePath(path)
-	if err != nil {
-		return LoadResult{}, err
-	}
-	data, generated, err := loadBytes(resolved, explicit)
-	if err != nil {
-		return LoadResult{}, err
+	resolved, explicit := resolveExplicitPath(path)
+	var (
+		data      []byte
+		generated bool
+		err       error
+	)
+	if explicit {
+		data, err = readConfigFile(resolved)
+		if err != nil {
+			return LoadResult{}, err
+		}
+	} else {
+		defaults := Default()
+		data, err = Marshal(&defaults)
+		if err != nil {
+			return LoadResult{}, fmt.Errorf("failed to marshal default config: %w", err)
+		}
+		generated = true
 	}
 	doc, err := parseDocument(data)
 	if err != nil {
@@ -117,7 +128,11 @@ func load(path string, options LoadOptions) (LoadResult, error) {
 		return LoadResult{}, positionProblems(doc, err)
 	}
 	deriveDefaults(cfg)
-	if !doc.setByFileOrEnvironment("replay.max_transcript_bytes") && cfg.Storage.ArtifactQuota > 0 && cfg.Replay.MaxTranscriptBytes > cfg.Storage.ArtifactQuota {
+	replayExplicit := doc.setByFileOrEnvironment("replay.max_transcript_bytes")
+	if !explicit {
+		_, replayExplicit = environmentVariableFor("replay.max_transcript_bytes")
+	}
+	if !replayExplicit && cfg.Storage.ArtifactQuota > 0 && cfg.Replay.MaxTranscriptBytes > cfg.Storage.ArtifactQuota {
 		cfg.Replay.MaxTranscriptBytes = cfg.Storage.ArtifactQuota
 	}
 	if err := validateLoaded(cfg, doc, options.Build); err != nil {
@@ -232,12 +247,19 @@ func ResolvePath(flagPath string) (path string, explicit bool, err error) {
 	return resolvePath(flagPath)
 }
 
-func resolvePath(flagPath string) (path string, explicit bool, err error) {
+func resolveExplicitPath(flagPath string) (path string, explicit bool) {
 	if flagPath != "" {
-		return flagPath, true, nil
+		return flagPath, true
 	}
 	if fromEnv := os.Getenv(envConfigVar); fromEnv != "" {
-		return fromEnv, true, nil
+		return fromEnv, true
+	}
+	return "", false
+}
+
+func resolvePath(flagPath string) (path string, explicit bool, err error) {
+	if resolved, ok := resolveExplicitPath(flagPath); ok {
+		return resolved, true, nil
 	}
 	base, err := os.UserConfigDir()
 	if err != nil {
@@ -246,79 +268,28 @@ func resolvePath(flagPath string) (path string, explicit bool, err error) {
 	return filepath.Join(base, "aura", "config.yaml"), false, nil
 }
 
-func loadBytes(path string, explicit bool) (data []byte, generated bool, err error) {
+func readConfigFile(path string) ([]byte, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			if explicit {
-				return nil, false, fmt.Errorf("file not found: %s", path)
-			}
-			data, err := writeDefault(path)
-			return data, true, err
+			return nil, fmt.Errorf("file not found: %s", path)
 		}
 		if errors.Is(err, fs.ErrPermission) {
-			return nil, false, fmt.Errorf("cannot read %s: permission denied", path)
+			return nil, fmt.Errorf("cannot read %s: permission denied", path)
 		}
-		return nil, false, fmt.Errorf("cannot read %s: %w", path, err)
+		return nil, fmt.Errorf("cannot read %s: %w", path, err)
 	}
 	if info.IsDir() {
-		return nil, false, fmt.Errorf("%s is a directory, not a file", path)
+		return nil, fmt.Errorf("%s is a directory, not a file", path)
 	}
-	data, err = os.ReadFile(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) {
-			return nil, false, fmt.Errorf("cannot read %s: permission denied", path)
+			return nil, fmt.Errorf("cannot read %s: permission denied", path)
 		}
-		return nil, false, fmt.Errorf("cannot read %s: %w", path, err)
-	}
-	return data, false, nil
-}
-
-func writeDefault(path string) ([]byte, error) {
-	defaults := Default()
-	data, err := Marshal(&defaults)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal default config: %w", err)
-	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("cannot create config directory: %w", err)
-	}
-	// Atomic write: the config only becomes visible at its final path once
-	// fully written and fsynced, so a crash cannot leave a truncated file.
-	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return nil, fmt.Errorf("cannot create temporary config: %w", err)
-	}
-	tmpPath := tmp.Name()
-	defer func() { _ = os.Remove(tmpPath) }()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return nil, fmt.Errorf("cannot write default config: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return nil, fmt.Errorf("cannot fsync default config: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return nil, fmt.Errorf("cannot close default config: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return nil, fmt.Errorf("cannot move default config into place: %w", err)
-	}
-	if err := syncDir(dir); err != nil {
-		return nil, fmt.Errorf("cannot fsync config directory: %w", err)
+		return nil, fmt.Errorf("cannot read %s: %w", path, err)
 	}
 	return data, nil
-}
-
-func syncDir(p string) error {
-	f, err := os.Open(p)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-	return f.Sync()
 }
 
 func validateRouting(models model.Config, doc *document) error {

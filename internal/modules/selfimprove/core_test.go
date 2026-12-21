@@ -20,7 +20,7 @@ type stubConfigValidator struct {
 	err error
 }
 
-func (s stubConfigValidator) ValidatePatchedYAML(context.Context, []byte) error {
+func (s stubConfigValidator) ValidateMergePatch(context.Context, []byte) error {
 	return s.err
 }
 
@@ -91,7 +91,7 @@ func TestValidateConfigPatchProtectedCoreAndSequences(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 
-	validPatch := []byte("context:\n  recent_complete_turns: 12\nknowledge:\n  context_mode: auto\nproactive:\n  check_interval: 30m\n  brief_topics:\n    - status\n")
+	validPatch := []byte(`{"context":{"recent_complete_turns":12},"knowledge":{"context_mode":"auto"},"proactive":{"check_interval":"30m","brief_topics":["status"]}}`)
 	paths, err := selfimprove.ValidateConfigPatch(ctx, validPatch, stubConfigValidator{})
 	if err != nil {
 		t.Fatalf("valid patch failed: %v", err)
@@ -101,18 +101,32 @@ func TestValidateConfigPatchProtectedCoreAndSequences(t *testing.T) {
 	}
 
 	deniedPatches := []string{
-		"security:\n  sandbox_mode: off\n",
-		"models:\n  routing:\n    default: fast\n",
-		"self_improvement:\n  enabled: true\n",
-		"agents:\n  definitions:\n    - id: main\n      tools:\n        - exec\n",
-		"knowledge:\n  embedding:\n    model: x\n",
-		"proactive:\n  enabled: true\n",
-		"\"proactive.check_interval\": 30m\n",
-		"unknown_root:\n  foo: bar\n",
+		`{"security":{"sandbox_mode":"off"}}`,
+		`{"models":{"routing":{"default":"fast"}}}`,
+		`{"self_improvement":{"enabled":true}}`,
+		`{"agents":{"definitions":[{"id":"main","tools":["exec"]}]}}`,
+		`{"knowledge":{"embedding":{"model":"x"}}}`,
+		`{"proactive":{"enabled":true}}`,
+		`{"proactive.check_interval":"30m"}`,
+		`{"unknown_root":{"foo":"bar"}}`,
 	}
 	for _, raw := range deniedPatches {
 		if _, err := selfimprove.ValidateConfigPatch(ctx, []byte(raw), nil); !fault.HasCode(err, selfimprove.ErrorCodeProtectedCore) {
 			t.Fatalf("patch %q err = %v, want %s", raw, err, selfimprove.ErrorCodeProtectedCore)
+		}
+	}
+
+	invalidPatches := []string{
+		``,
+		`{}`,
+		`[]`,
+		`context:\n  recent_complete_turns: 12\n`,
+		`{"context":{"recent_complete_turns":10,"recent_complete_turns":12}}`,
+		`{"context":{"recent_complete_turns":10}} {"extra":true}`,
+	}
+	for _, raw := range invalidPatches {
+		if _, err := selfimprove.ValidateConfigPatch(ctx, []byte(raw), nil); !fault.HasCode(err, selfimprove.ErrorCodeInvalidArgument) {
+			t.Fatalf("invalid patch %q err = %v, want %s", raw, err, selfimprove.ErrorCodeInvalidArgument)
 		}
 	}
 

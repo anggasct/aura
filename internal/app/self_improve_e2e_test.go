@@ -3,14 +3,18 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
+	appchannel "github.com/anggasct/aura/internal/channels/app"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/selfimprove"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/durable"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -109,7 +113,7 @@ func TestSelfImproveCompositionRootE2E(t *testing.T) {
 		Now:             func() time.Time { return now },
 		Limitations:     &selfImproveLimitationsAdapter{store: limStore},
 		Personas:        selfImprovePersonasAdapter{registry: registry},
-		ConfigValidator: selfImproveConfigValidator{},
+		ConfigValidator: selfImproveConfigValidator{db: db},
 		Models:          models,
 		Approvals:       &selfImproveApprovalsAdapter{store: approvalStore},
 		Budget:          &selfImproveBudgetAdapter{ledger: ledger},
@@ -231,5 +235,179 @@ func TestSelfImproveCompositionRootE2E(t *testing.T) {
 	pruned, err := mod.PruneCycleLogs(ctx)
 	if err != nil || pruned < 1 {
 		t.Fatalf("PruneCycleLogs = (%d, %v), want >= 1", pruned, err)
+	}
+}
+
+func TestSelfImproveConfigPatchValidatesAndAppliesAgainstLiveSQLiteWithoutYAML(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Date(2026, 8, 2, 10, 0, 0, 0, time.UTC)
+
+	db := sqlitetest.OpenMigrated(t, Schemas()...)
+	ccStore, err := configcontrol.NewStore(db, configcontrol.StoreOptions{Clock: func() time.Time { return now }})
+	if err != nil {
+		t.Fatalf("configcontrol.NewStore: %v", err)
+	}
+	ctrlSvc, err := appconfig.NewControlService(&appconfig.ControlServiceOptions{
+		Store: ccStore,
+		Clock: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewControlService: %v", err)
+	}
+	if _, err := ctrlSvc.Apply(ctx, nil, appchannel.ConfigApplyRequest{
+		BaseRevision: 0,
+		Patch: map[string]any{
+			"context": map[string]any{"recent_complete_turns": 15},
+		},
+		Reason: "seed initial sqlite config",
+	}); err != nil {
+		t.Fatalf("seed Apply: %v", err)
+	}
+
+	limStore, err := limitation.NewSQLiteStore(db, nil)
+	if err != nil {
+		t.Fatalf("limitation.NewSQLiteStore: %v", err)
+	}
+	recorded, err := limStore.Record(ctx, &limitation.RecordInput{
+		Category:        limitation.CategoryOwnerCorrection,
+		CapabilityGroup: "context",
+		SignalKind:      limitation.SignalOwnerManual,
+		SubjectKey:      "recent_complete_turns",
+		Origin:          limitation.OriginOwner,
+		Status:          limitation.StatusOpen,
+		Severity:        limitation.SeverityMedium,
+		Summary:         "Keep 18 recent turns in context window",
+		Detail:          "Owner wants deeper turn recall",
+	})
+	if err != nil {
+		t.Fatalf("limStore.Record: %v", err)
+	}
+
+	cfg := appconfig.Default()
+	cfg.SelfImprovement.Enabled = true
+	cfg.SelfImprovement.Zones.Configuration = selfimprove.LevelProposeOnly
+	models := &stubSelfImproveModels{responses: []string{
+		`{"zone":"configuration","kind":"config_patch","target_key":"context.recent_complete_turns","title":"Increase recent complete turns to 18","rationale":"Preserve more conversation context","config_patch":{"patch_json":{"context":{"recent_complete_turns":18}}}}`,
+		`{"verdict":"approve","rationale":"Safe operational context window increase"}`,
+	}}
+
+	mod, err := selfimprove.New(&selfimprove.Deps{
+		DB:              db,
+		Config:          cfg.SelfImprovement,
+		Now:             func() time.Time { return now },
+		Limitations:     &selfImproveLimitationsAdapter{store: limStore},
+		ConfigValidator: selfImproveConfigValidator{db: db},
+		Models:          models,
+	})
+	if err != nil {
+		t.Fatalf("selfimprove.New: %v", err)
+	}
+
+	runRes, err := mod.RunProposeCycle(ctx, recorded.ID, false, selfimprove.OriginOwner, principal.OwnerID, "cli")
+	if err != nil {
+		t.Fatalf("RunProposeCycle: %v", err)
+	}
+	if runRes.ProposalsCreated != 1 || runRes.ProposalsPromoted != 0 {
+		t.Fatalf("cycle result = %+v, want 1 created, 0 promoted (propose_only)", runRes)
+	}
+	prop, err := mod.Store().GetProposal(ctx, runRes.ProposalIDs[0])
+	if err != nil {
+		t.Fatalf("GetProposal: %v", err)
+	}
+	if prop.Status != selfimprove.StatusProposed || !prop.RequiresOwnerApproval {
+		t.Fatalf("config_patch proposal = %+v, want proposed with RequiresOwnerApproval=true", prop)
+	}
+
+	var art selfimprove.ConfigPatchArtifact
+	if err := json.Unmarshal(prop.ArtifactJSON, &art); err != nil {
+		t.Fatalf("unmarshal artifact: %v", err)
+	}
+	var patchMap map[string]any
+	if err := json.Unmarshal(art.PatchJSON, &patchMap); err != nil {
+		t.Fatalf("unmarshal patch_json: %v", err)
+	}
+	applied, err := ctrlSvc.Apply(ctx, nil, appchannel.ConfigApplyRequest{
+		BaseRevision: 1,
+		Patch:        patchMap,
+		Reason:       "apply reviewed self-improvement config patch",
+	})
+	if err != nil {
+		t.Fatalf("ControlService.Apply: %v", err)
+	}
+	if applied.ActiveRevision != 2 {
+		t.Fatalf("ActiveRevision = %d, want 2", applied.ActiveRevision)
+	}
+	doc, err := ctrlSvc.GetConfig(ctx, "context")
+	if err != nil {
+		t.Fatalf("ControlService.GetConfig: %v", err)
+	}
+	ctxSection, _ := doc.Config.(map[string]any)["context"].(map[string]any)
+	if got := ctxSection["recent_complete_turns"]; got != int64(18) {
+		t.Fatalf("context.recent_complete_turns = %#v, want 18", got)
+	}
+}
+
+func TestServerBootWithoutYAMLActivatesUnclaimedSetupModeAndAppliesSQLiteOverlay(t *testing.T) {
+	ctx := t.Context()
+	home := t.TempDir()
+	dataDir := filepath.Join(home, "data")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("AURA_CONFIG", "")
+	t.Setenv("AURA_STORAGE_PATH", dataDir)
+
+	loaded, err := appconfig.Load("")
+	if err != nil {
+		t.Fatalf("appconfig.Load: %v", err)
+	}
+	if loaded.Path != "" || !loaded.DefaultGenerated {
+		t.Fatalf("loaded = (Path=%q, DefaultGenerated=%v), want empty path and DefaultGenerated=true", loaded.Path, loaded.DefaultGenerated)
+	}
+	if _, err := os.Stat(filepath.Join(home, "config", "aura")); !os.IsNotExist(err) {
+		t.Fatalf("expected zero config directory created on disk, got stat err: %v", err)
+	}
+
+	db, err := openStorage(ctx, loaded.Config)
+	if err != nil {
+		t.Fatalf("openStorage: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if !shouldEnableUnclaimedSetupMode(ctx, db, &loaded, loaded.Config) {
+		t.Fatal("shouldEnableUnclaimedSetupMode = false, want true on fresh YAML-free server boot")
+	}
+
+	ccStore, err := configcontrol.NewStore(db, configcontrol.StoreOptions{})
+	if err != nil {
+		t.Fatalf("configcontrol.NewStore: %v", err)
+	}
+	ctrlSvc, err := appconfig.NewControlService(&appconfig.ControlServiceOptions{Store: ccStore})
+	if err != nil {
+		t.Fatalf("NewControlService: %v", err)
+	}
+	if _, err := ctrlSvc.Apply(ctx, nil, appchannel.ConfigApplyRequest{
+		BaseRevision: 0,
+		Patch: map[string]any{
+			"logging": map[string]any{"level": "debug"},
+		},
+		Reason: "configure logging via control plane",
+	}); err != nil {
+		t.Fatalf("ControlService.Apply: %v", err)
+	}
+	_ = db.Close()
+
+	loadedAfter, err := appconfig.Load("")
+	if err != nil {
+		t.Fatalf("appconfig.Load after sqlite write: %v", err)
+	}
+	cleanup, err := applyStartupConfigOverlay(ctx, &loadedAfter, false)
+	if err != nil {
+		t.Fatalf("applyStartupConfigOverlay: %v", err)
+	}
+	defer cleanup()
+
+	if loadedAfter.Config.Logging.Level != "debug" {
+		t.Fatalf("Logging.Level = %q, want debug from SQLite config_active overlay", loadedAfter.Config.Logging.Level)
 	}
 }

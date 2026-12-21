@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding"
+	"errors"
 	"flag"
 	"os"
 	"path/filepath"
@@ -185,50 +186,93 @@ func TestLoad_EnvOverrideDoesNotPersist(t *testing.T) {
 	}
 }
 
-func TestLoad_MissingDefaultAutoGenerates(t *testing.T) {
+func TestLoad_NoExplicitConfigBootsInMemoryWithoutWritingOrScanningYAML(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("AURA_CONFIG", "")
 
-	res, err := Load("")
-	if err != nil {
-		t.Fatalf("Load default: %v", err)
+	t.Run("in_memory_defaults_and_env_overrides", func(t *testing.T) {
+		t.Setenv("AURA_SERVER_PORT", "8388")
+		t.Setenv("AURA_STORAGE_ARTIFACT_QUOTA", "4MiB")
+
+		res, err := Load("")
+		if err != nil {
+			t.Fatalf("Load default: %v", err)
+		}
+		cfg := res.Config
+		if cfg.Server.Port != 8388 {
+			t.Errorf("Port = %d, want env override 8388", cfg.Server.Port)
+		}
+		if int64(cfg.Replay.MaxTranscriptBytes) != 4*1024*1024 {
+			t.Errorf("Replay.MaxTranscriptBytes = %d, want clamped 4MiB", cfg.Replay.MaxTranscriptBytes)
+		}
+		if !res.DefaultGenerated {
+			t.Error("DefaultGenerated = false, want true when no explicit config is provided")
+		}
+		if res.Path != "" {
+			t.Errorf("Path = %q, want empty string for in-memory defaults", res.Path)
+		}
+
+		auraDir := filepath.Join(dir, "aura")
+		if _, err := os.Stat(auraDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected zero config directory/files created under %s, got stat err: %v", auraDir, err)
+		}
+	})
+
+	auraDir := filepath.Join(dir, "aura")
+	if err := os.MkdirAll(auraDir, 0o700); err != nil {
+		t.Fatalf("mkdir aura dir: %v", err)
 	}
-	cfg := res.Config
-	if cfg.Server.Port != 8280 {
-		t.Errorf("Port = %d, want default 8280", cfg.Server.Port)
-	}
-	if !res.DefaultGenerated {
-		t.Error("DefaultGenerated = false, want true for a missing default config")
+	for _, legacyName := range []string{"config.yaml", "aura.yaml"} {
+		legacyPath := filepath.Join(auraDir, legacyName)
+		if err := os.WriteFile(legacyPath, []byte("version: 1\nserver:\n  port: 9999\n"), 0o600); err != nil {
+			t.Fatalf("write legacy %s: %v", legacyName, err)
+		}
 	}
 
-	base, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatalf("UserConfigDir: %v", err)
-	}
-	path := filepath.Join(base, "aura", "config.yaml")
-	if res.Path != path {
-		t.Errorf("Path = %q, want %q", res.Path, path)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("expected generated config at %s: %v", path, err)
-	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Errorf("generated config perm = %o, want 600", perm)
-	}
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read generated: %v", err)
-	}
-	defaults := Default()
-	want, err := Marshal(&defaults)
-	if err != nil {
-		t.Fatalf("marshal default: %v", err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("generated config != Default()\n--- got ---\n%s--- want ---\n%s", got, want)
-	}
+	t.Run("ignores_legacy_yaml_without_explicit_flag", func(t *testing.T) {
+		resIgnoreLegacy, err := Load("")
+		if err != nil {
+			t.Fatalf("Load without explicit flag when legacy YAML exists: %v", err)
+		}
+		if resIgnoreLegacy.Path != "" || !resIgnoreLegacy.DefaultGenerated {
+			t.Fatalf("unexpected load result = (Path=%q, DefaultGenerated=%v), want empty Path and DefaultGenerated=true", resIgnoreLegacy.Path, resIgnoreLegacy.DefaultGenerated)
+		}
+		if resIgnoreLegacy.Config.Server.Port != 8280 {
+			t.Fatalf("Port = %d, want 8280 (must not auto-scan legacy YAML)", resIgnoreLegacy.Config.Server.Port)
+		}
+	})
+
+	explicitPath := filepath.Join(auraDir, "aura.yaml")
+	t.Run("explicit_flag_path", func(t *testing.T) {
+		resExplicit, err := Load(explicitPath)
+		if err != nil {
+			t.Fatalf("Load explicit path: %v", err)
+		}
+		if resExplicit.Path != explicitPath || resExplicit.DefaultGenerated || resExplicit.Config.Server.Port != 9999 {
+			t.Fatalf("explicit Load = (Path=%q, DefaultGenerated=%v, Port=%d)", resExplicit.Path, resExplicit.DefaultGenerated, resExplicit.Config.Server.Port)
+		}
+	})
+
+	t.Run("explicit_env_path", func(t *testing.T) {
+		t.Setenv("AURA_CONFIG", explicitPath)
+		resEnvExplicit, err := Load("")
+		if err != nil {
+			t.Fatalf("Load via AURA_CONFIG: %v", err)
+		}
+		if resEnvExplicit.Path != explicitPath || resEnvExplicit.DefaultGenerated || resEnvExplicit.Config.Server.Port != 9999 {
+			t.Fatalf("AURA_CONFIG Load = (Path=%q, DefaultGenerated=%v, Port=%d)", resEnvExplicit.Path, resEnvExplicit.DefaultGenerated, resEnvExplicit.Config.Server.Port)
+		}
+	})
+
+	t.Run("missing_explicit_path_fails_closed", func(t *testing.T) {
+		missingPath := filepath.Join(dir, "missing.yaml")
+		t.Setenv("AURA_CONFIG", missingPath)
+		if _, err := Load(""); err == nil || !strings.Contains(err.Error(), "file not found") {
+			t.Fatalf("Load missing AURA_CONFIG = %v, want file not found", err)
+		}
+	})
 }
 
 func TestMarshalWritesNilValuesByTheirKind(t *testing.T) {

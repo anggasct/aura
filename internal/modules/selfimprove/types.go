@@ -204,8 +204,8 @@ type CurationArtifact struct {
 }
 
 type ConfigPatchArtifact struct {
-	PatchYAML       string   `json:"patch_yaml"`
-	NormalizedPaths []string `json:"normalized_paths,omitempty"`
+	PatchJSON       json.RawMessage `json:"patch_json"`
+	NormalizedPaths []string        `json:"normalized_paths,omitempty"`
 }
 
 type UpstreamDraftArtifact struct {

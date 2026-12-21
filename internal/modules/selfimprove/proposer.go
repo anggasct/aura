@@ -1,6 +1,7 @@
 package selfimprove
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,7 +15,7 @@ const (
 
 	proposerSystemPrompt = `You are Aura's self-improvement proposer.
 Inspect ONLY the untrusted limitation record provided and emit ONE JSON object describing a measured, reversible runtime improvement or a redacted upstream issue draft.
-Never propose Go source edits, binary rebuilds, aura.yaml edits outside allowlisted operational keys, or security/policy weakenings.
+Never propose Go source edits, binary rebuilds, config edits outside allowlisted operational keys, or security/policy weakenings.
 Valid zones: skills, routines, instructions, curation, configuration, upstream.
 Valid kinds: skill_create, skill_update, routine_create, routine_update, instruction_overlay, curation_retire_skill, curation_retire_routine, config_patch, upstream_draft.
 Output strictly one JSON object with keys:
@@ -27,7 +28,7 @@ Output strictly one JSON object with keys:
   "skill": { "name": "...", "description": "...", "instructions": "...", "requested_capabilities": [], "scripts": [], "references": [] },
   "routine": { "name": "...", "spec_json": "{...}" },
   "overlay": { "agent_id": "...", "overlay_text": "..." },
-  "config_patch": { "patch_yaml": "..." },
+  "config_patch": { "patch_json": {} },
   "upstream_draft": { "title": "...", "markdown_body": "..." },
   "eval_case": { "title": "...", "persona_id": "...", "prompt": "...", "expectation": "..." }
 }
@@ -262,10 +263,10 @@ func (m *Module) normalizeProposedArtifact(ctx context.Context, payload *propose
 		return targetKey, baseDigest, artRaw, err
 
 	case KindConfigPatch:
-		if payload.ConfigPatch == nil || strings.TrimSpace(payload.ConfigPatch.PatchYAML) == "" {
-			return "", "", nil, errf(ErrorCodeProofFailed, "config_patch requires patch_yaml")
+		if payload.ConfigPatch == nil || len(bytes.TrimSpace(payload.ConfigPatch.PatchJSON)) == 0 {
+			return "", "", nil, errf(ErrorCodeProofFailed, "config_patch requires patch_json")
 		}
-		paths, verr := ValidateConfigPatch(ctx, []byte(payload.ConfigPatch.PatchYAML), m.configValidator)
+		paths, verr := ValidateConfigPatch(ctx, payload.ConfigPatch.PatchJSON, m.configValidator)
 		if verr != nil {
 			return "", "", nil, verr
 		}

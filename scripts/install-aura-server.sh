@@ -9,7 +9,7 @@ SCRIPT_NAME="$(basename "$0")"
 
 AURA_REPO="${AURA_REPO:-anggasct/aura}"
 AURA_BIN_DIR="${AURA_BIN_DIR:-$HOME/.local/bin}"
-AURA_CONFIG="${AURA_CONFIG:-$HOME/.config/aura/aura.yaml}"
+AURA_CONFIG="${AURA_CONFIG:-}"
 AURA_STATE_DIR="${AURA_STATE_DIR:-$HOME/.local/state/aura-run}"
 AURA_SYSTEMD_USER_DIR="${AURA_SYSTEMD_USER_DIR:-$HOME/.config/systemd/user}"
 AURA_SERVICE_NAME="${AURA_SERVICE_NAME:-aura.service}"
@@ -40,7 +40,8 @@ Source (mutually exclusive, one required):
 
 Options:
   --bin-dir <dir>       Install directory (default: \${AURA_BIN_DIR:-\$HOME/.local/bin})
-  --config <path>       Config file path (default: \${AURA_CONFIG:-\$HOME/.config/aura/aura.yaml})
+  --config <path>       Optional explicit YAML config file (for example gitops_locked);
+                        omit to manage settings in the Web App and SQLite
   --state-dir <dir>     Runtime WorkingDirectory (default: \${AURA_STATE_DIR:-\$HOME/.local/state/aura-run})
   --unit-dir <dir>      systemd user unit dir (default: \${AURA_SYSTEMD_USER_DIR:-\$HOME/.config/systemd/user})
   --service <name>      systemd unit name (default: \${AURA_SERVICE_NAME:-aura.service})
@@ -245,6 +246,10 @@ render_unit() {
 	local config_path="$2"
 	local state_dir="$3"
 	local bin_dir="$4"
+	local exec_start="\"${bin_path}\" server"
+	if [ -n "${config_path}" ]; then
+		exec_start="\"${bin_path}\" server --config \"${config_path}\""
+	fi
 	cat <<EOF
 [Unit]
 Description=Aura Personal AI Agent
@@ -257,7 +262,7 @@ StartLimitBurst=5
 Type=simple
 WorkingDirectory=${state_dir}
 Environment="PATH=${bin_dir}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-ExecStart="${bin_path}" server --config "${config_path}"
+ExecStart=${exec_start}
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=20
@@ -279,9 +284,14 @@ wait_for_ready() {
 
 	local elapsed=0
 	while [ "$elapsed" -lt "$timeout_sec" ]; do
-		if systemctl --user is-active --quiet "${service_name}" && \
-			"${bin_path}" status --config "${config_path}" --probe ready >/dev/null 2>&1; then
-			return 0
+		if systemctl --user is-active --quiet "${service_name}"; then
+			if [ -n "${config_path}" ]; then
+				if "${bin_path}" status --config "${config_path}" --probe ready >/dev/null 2>&1; then
+					return 0
+				fi
+			elif "${bin_path}" status --probe ready >/dev/null 2>&1; then
+				return 0
+			fi
 		fi
 		sleep "${interval}"
 		elapsed=$((elapsed + 1))
@@ -392,19 +402,24 @@ main() {
 	target_arch="$(detect_arch)"
 
 	local target_bin="${AURA_BIN_DIR%/}/aura"
-	local config_dir
-	config_dir="$(dirname "${AURA_CONFIG}")"
 	local unit_path="${AURA_SYSTEMD_USER_DIR%/}/${AURA_SERVICE_NAME}"
 
 	log "Target host: ${target_os}/${target_arch}"
 	log "Install binary: ${target_bin}"
-	log "Config path: ${AURA_CONFIG}"
+	if [ -n "${AURA_CONFIG}" ]; then
+		log "Config path: ${AURA_CONFIG}"
+	else
+		log "Config mode: managed in SQLite (no YAML file)"
+	fi
 	log "State dir: ${AURA_STATE_DIR}"
 	log "Systemd unit: ${unit_path}"
 
 	if [ -n "$BINARY_PATH" ]; then
 		[ -f "$BINARY_PATH" ] || die "binary not found: ${BINARY_PATH}"
 		[ -s "$BINARY_PATH" ] || die "binary is empty: ${BINARY_PATH}"
+	fi
+	if [ -n "${AURA_CONFIG}" ]; then
+		[ -f "${AURA_CONFIG}" ] || die "config file not found: ${AURA_CONFIG}"
 	fi
 
 	if [ "$DRY_RUN" -eq 1 ]; then
@@ -413,10 +428,10 @@ main() {
 		else
 			log "[dry-run] Would download and SHA-256 verify Aura ${VERSION} (${target_os}/${target_arch}) -> ${target_bin} (0755)"
 		fi
-		if [ -f "${AURA_CONFIG}" ]; then
-			log "[dry-run] Would preserve existing config at ${AURA_CONFIG}"
+		if [ -n "${AURA_CONFIG}" ]; then
+			log "[dry-run] Would use explicit config at ${AURA_CONFIG} (never overwritten)"
 		else
-			log "[dry-run] Would initialize starter config at ${AURA_CONFIG}"
+			log "[dry-run] Would boot without a YAML config file (manage settings in the Web App / SQLite)"
 		fi
 		log "[dry-run] Would write systemd user unit to ${unit_path}:"
 		render_unit "${target_bin}" "${AURA_CONFIG}" "${AURA_STATE_DIR}" "${AURA_BIN_DIR%/}"
@@ -441,8 +456,7 @@ main() {
 		die "staged binary failed smoke test ('aura version')"
 	fi
 
-	mkdir -p "${AURA_BIN_DIR}" "${config_dir}" "${AURA_STATE_DIR}" "${AURA_SYSTEMD_USER_DIR}"
-	chmod 0700 "${config_dir}" 2>/dev/null || true
+	mkdir -p "${AURA_BIN_DIR}" "${AURA_STATE_DIR}" "${AURA_SYSTEMD_USER_DIR}"
 	chmod 0750 "${AURA_STATE_DIR}" 2>/dev/null || true
 
 	INSTALL_TMP="${AURA_BIN_DIR%/}/.aura.install.$$"
@@ -452,16 +466,8 @@ main() {
 	INSTALL_TMP=""
 	log "Installed ${target_bin} atomically"
 
-	if [ -f "${AURA_CONFIG}" ]; then
-		log "Preserving existing config at ${AURA_CONFIG} (never overwritten)"
-	else
-		log "Creating starter config at ${AURA_CONFIG}"
-		if "${target_bin}" config init --profile minimal --out "${AURA_CONFIG}" >/dev/null 2>&1; then
-			chmod 0600 "${AURA_CONFIG}" 2>/dev/null || true
-			log "Initialized starter config at ${AURA_CONFIG}"
-		else
-			warn "starter config could not be auto-generated; create ${AURA_CONFIG} before starting ${AURA_SERVICE_NAME}"
-		fi
+	if [ -n "${AURA_CONFIG}" ]; then
+		log "Using explicit config at ${AURA_CONFIG} (never overwritten)"
 	fi
 
 	UNIT_TMP="${AURA_SYSTEMD_USER_DIR%/}/.${AURA_SERVICE_NAME}.tmp.$$"
