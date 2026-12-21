@@ -39,6 +39,7 @@ const (
 	defaultSessionEventsLimit = 100
 	maxSessionEventsLimit     = 500
 	publicRatePerMin          = 30
+	pairStatusRatePerMin      = 90
 	globalPairRatePerMin      = 60
 )
 
@@ -108,6 +109,7 @@ type HandlerOptions struct {
 	MeetingHandler        StreamFrameHandler
 	EgressResolver        egress.Resolver
 	OnPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
+	OnPairingCancelled    func(ctx context.Context, card *durable.ApprovalCard)
 	Canvas                CanvasService
 	CanvasHandler         StreamFrameHandler
 	Images                imagegen.Service
@@ -161,6 +163,7 @@ type Handler struct {
 	meetingHandler        StreamFrameHandler
 	egressResolver        egress.Resolver
 	onPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
+	onPairingCancelled    func(ctx context.Context, card *durable.ApprovalCard)
 	canvas                CanvasService
 	canvasHandler         StreamFrameHandler
 	images                imagegen.Service
@@ -194,6 +197,7 @@ type Handler struct {
 	async                 *asyncCommands
 
 	publicLimiter       *fixedWindowLimiter
+	pairStatusLimiter   *fixedWindowLimiter
 	globalPairLimiter   *fixedWindowLimiter
 	deviceLimiter       *fixedWindowLimiter
 	diagnosticsLimiter  *tokenBucketLimiter
@@ -244,6 +248,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		meetingHandler:        opts.MeetingHandler,
 		egressResolver:        opts.EgressResolver,
 		onPairingOpened:       opts.OnPairingOpened,
+		onPairingCancelled:    opts.OnPairingCancelled,
 		canvas:                opts.Canvas,
 		canvasHandler:         opts.CanvasHandler,
 		images:                opts.Images,
@@ -275,9 +280,10 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		activityEmitter:       opts.ActivityEmitter,
 		clock:                 clock,
 		logger:                logger,
-		publicLimiter:         newFixedWindowLimiter(publicRatePerMin, time.Minute, clock),
-		globalPairLimiter:     newFixedWindowLimiter(globalPairRatePerMin, time.Minute, clock),
-		deviceLimiter:         newFixedWindowLimiter(rpm, time.Minute, clock),
+		publicLimiter:         newFixedWindowLimiter(publicRatePerMin, clock),
+		pairStatusLimiter:     newFixedWindowLimiter(pairStatusRatePerMin, clock),
+		globalPairLimiter:     newFixedWindowLimiter(globalPairRatePerMin, clock),
+		deviceLimiter:         newFixedWindowLimiter(rpm, clock),
 		diagnosticsLimiter:    newTokenBucketLimiter(diagnosticsRatePerMin, diagnosticsBurst, clock),
 		diagnosticsThrottle:   newDiagnosticsBroadcastThrottle(diagnosticsBroadcastWindow, clock),
 		wsMgr:                 newWSManager(maxWS),
@@ -337,6 +343,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		requestID := strings.TrimPrefix(path, "/v1/app/pair/status/")
 		h.handlePairStatus(w, r, requestID)
 		return
+	case strings.HasPrefix(path, "/v1/app/pair/") && strings.HasSuffix(path, "/cancel") && r.Method == http.MethodPost:
+		requestID := strings.TrimSuffix(strings.TrimPrefix(path, "/v1/app/pair/"), "/cancel")
+		if requestID != "" && !strings.Contains(requestID, "/") {
+			h.handlePairCancel(w, r, requestID)
+			return
+		}
 	case path == "/v1/app/setup/status" && r.Method == http.MethodGet:
 		h.handleSetupStatus(w, r)
 		return
@@ -797,7 +809,7 @@ func (h *Handler) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handlePairStatus(w http.ResponseWriter, r *http.Request, requestID string) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !h.publicLimiter.Allow("pairstatus:" + remoteAddrIP(r.RemoteAddr)) {
+	if !h.pairStatusLimiter.Allow("pairstatus:" + remoteAddrIP(r.RemoteAddr)) {
 		writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "rate limit exceeded")
 		return
 	}
@@ -814,6 +826,53 @@ func (h *Handler) handlePairStatus(w http.ResponseWriter, r *http.Request, reque
 	if err != nil {
 		writeFaultError(w, err)
 		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (h *Handler) handlePairCancel(w http.ResponseWriter, r *http.Request, requestID string) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !h.publicLimiter.Allow("paircancel:" + remoteAddrIP(r.RemoteAddr)) {
+		writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "rate limit exceeded")
+		return
+	}
+	if h.store == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "device store is unavailable")
+		return
+	}
+	pollToken, ok := extractBearer(r)
+	if !ok {
+		writeAppError(w, http.StatusUnauthorized, ErrorCodeUnauthorized, "poll token bearer authorization is required")
+		return
+	}
+	status, closedCard, err := h.store.CancelPairingRequest(r.Context(), requestID, pollToken)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	if closedCard != nil {
+		if h.onPairingCancelled != nil {
+			h.onPairingCancelled(r.Context(), closedCard)
+		} else if h.hub != nil {
+			raw, mErr := json.Marshal(struct {
+				TokenID    string `json:"token_id"`
+				State      string `json:"state"`
+				ResolvedAt string `json:"resolved_at,omitempty"`
+			}{
+				TokenID:    closedCard.TokenID,
+				State:      closedCard.State,
+				ResolvedAt: closedCard.ResolvedAt.UTC().Format(time.RFC3339Nano),
+			})
+			if mErr == nil {
+				h.hub.Publish(principal.OwnerID, &turn.HubFrame{
+					Stream:    turn.HubStreamApproval,
+					Type:      "approval.settled",
+					SessionID: closedCard.SessionID,
+					TurnID:    closedCard.TurnID,
+					Payload:   raw,
+				})
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, status)
 }

@@ -20,19 +20,16 @@ type windowBucket struct {
 	count int
 }
 
-func newFixedWindowLimiter(limit int, window time.Duration, clock func() time.Time) *fixedWindowLimiter {
+func newFixedWindowLimiter(limit int, clock func() time.Time) *fixedWindowLimiter {
 	if limit <= 0 {
 		limit = 60
-	}
-	if window <= 0 {
-		window = time.Minute
 	}
 	if clock == nil {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
 	return &fixedWindowLimiter{
 		limit:  limit,
-		window: window,
+		window: time.Minute,
 		clock:  clock,
 		counts: map[string]windowBucket{},
 	}

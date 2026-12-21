@@ -104,6 +104,12 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			ResponseFields: sortedFields("capabilities", "device_id", "device_token", "expires_at", "request_id", "role", "state"),
 		},
 		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/pair/:request_id/cancel",
+			Auth:           "public",
+			ResponseFields: sortedFields("request_id", "state"),
+		},
+		{
 			Method:         http.MethodGet,
 			Path:           "/v1/app/setup/status",
 			Auth:           "public",

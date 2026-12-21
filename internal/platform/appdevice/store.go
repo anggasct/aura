@@ -576,13 +576,14 @@ func (s *Store) ClaimPairingStatus(ctx context.Context, requestID, pollToken str
 		return nil, fault.New(ErrorCodeDeviceUnauthorized, "poll token is required")
 	}
 	now := s.nowUTC()
+	nowStr := formatUTCNano(now)
 	var out *PairingStatusResult
 	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
-		var pollHash, state, deviceID, encCred, expiresRaw string
+		var pollHash, state, deviceID, encCred, approvalTokenID, expiresRaw string
 		err := dbsqlite.Conn(txCtx, s.db).QueryRowContext(txCtx, `
-			SELECT poll_token_sha256, state, device_id, issued_credential_enc, expires_at
+			SELECT poll_token_sha256, state, device_id, issued_credential_enc, approval_token_id, expires_at
 			FROM app_pairing_request
-			WHERE id = ?`, requestID).Scan(&pollHash, &state, &deviceID, &encCred, &expiresRaw)
+			WHERE id = ?`, requestID).Scan(&pollHash, &state, &deviceID, &encCred, &approvalTokenID, &expiresRaw)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fault.New(ErrorCodeNotFound, "pairing request not found")
 		}
@@ -599,11 +600,18 @@ func (s *Store) ClaimPairingStatus(ctx context.Context, requestID, pollToken str
 		switch state {
 		case PairingStatePending:
 			if !now.Before(expiresAt) {
-				_, _ = dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+				if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
 					UPDATE app_pairing_request
-					SET state = 'expired', issued_credential_enc = '', decided_at = CASE WHEN decided_at = '' THEN ? ELSE decided_at END
+					SET state = 'expired', device_id = '', issued_credential_enc = '', decided_at = CASE WHEN decided_at = '' THEN ? ELSE decided_at END
 					WHERE id = ? AND state = 'pending'`,
-					formatUTCNano(now), requestID)
+					nowStr, requestID); execErr != nil {
+					return fmt.Errorf("expire pending pairing request: %w", execErr)
+				}
+				if s.approvalCards != nil && approvalTokenID != "" {
+					if _, _, cardErr := s.approvalCards.TransitionCardTerminal(txCtx, approvalTokenID, durable.ApprovalCardStateExpired, now); cardErr != nil {
+						return fmt.Errorf("expire pairing approval card: %w", cardErr)
+					}
+				}
 				out = &PairingStatusResult{RequestID: requestID, State: PairingStateExpired}
 				return nil
 			}
@@ -616,11 +624,18 @@ func (s *Store) ClaimPairingStatus(ctx context.Context, requestID, pollToken str
 			return fault.New(ErrorCodePairingClaimed, "pairing credential was already claimed")
 		case PairingStateApproved:
 			if !now.Before(expiresAt) {
-				_, _ = dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+				if deviceID != "" {
+					if revErr := s.revokeDeviceRecordsTx(txCtx, deviceID, nowStr); revErr != nil {
+						return revErr
+					}
+				}
+				if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
 					UPDATE app_pairing_request
 					SET state = 'expired', device_id = '', issued_credential_enc = '', decided_at = CASE WHEN decided_at = '' THEN ? ELSE decided_at END
 					WHERE id = ? AND state = 'approved'`,
-					formatUTCNano(now), requestID)
+					nowStr, requestID); execErr != nil {
+					return fmt.Errorf("expire approved pairing request: %w", execErr)
+				}
 				out = &PairingStatusResult{RequestID: requestID, State: PairingStateExpired}
 				return nil
 			}
@@ -644,7 +659,7 @@ func (s *Store) ClaimPairingStatus(ctx context.Context, requestID, pollToken str
 				UPDATE app_pairing_request
 				SET state = 'claimed', issued_credential_enc = ''
 				WHERE id = ? AND state = 'approved' AND expires_at > ?`,
-				requestID, formatUTCNano(now))
+				requestID, nowStr)
 			if execErr != nil {
 				return fmt.Errorf("claim pairing request: %w", execErr)
 			}
@@ -671,6 +686,82 @@ func (s *Store) ClaimPairingStatus(ctx context.Context, requestID, pollToken str
 		return nil, err
 	}
 	return out, nil
+}
+
+func (s *Store) CancelPairingRequest(ctx context.Context, requestID, pollToken string) (*PairingStatusResult, *durable.ApprovalCard, error) {
+	if s == nil || s.db == nil {
+		return nil, nil, invalidArg("app device store requires a database")
+	}
+	if strings.TrimSpace(requestID) == "" || strings.TrimSpace(pollToken) == "" {
+		return nil, nil, fault.New(ErrorCodeDeviceUnauthorized, "poll token is required")
+	}
+	now := s.nowUTC()
+	nowStr := formatUTCNano(now)
+	var out *PairingStatusResult
+	var closedCard *durable.ApprovalCard
+	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		var pollHash, state, deviceID, approvalTokenID string
+		err := dbsqlite.Conn(txCtx, s.db).QueryRowContext(txCtx, `
+			SELECT poll_token_sha256, state, device_id, approval_token_id
+			FROM app_pairing_request
+			WHERE id = ?`, requestID).Scan(&pollHash, &state, &deviceID, &approvalTokenID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fault.New(ErrorCodeNotFound, "pairing request not found")
+		}
+		if err != nil {
+			return fmt.Errorf("read pairing request for cancel: %w", err)
+		}
+		if !constantTimeHexEqual(pollHash, sha256Hex(pollToken)) {
+			return fault.New(ErrorCodeDeviceUnauthorized, "invalid poll token")
+		}
+		switch state {
+		case PairingStatePending:
+			if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+				UPDATE app_pairing_request
+				SET state = 'expired', device_id = '', issued_credential_enc = '', decided_at = CASE WHEN decided_at = '' THEN ? ELSE decided_at END
+				WHERE id = ? AND state = 'pending'`,
+				nowStr, requestID); execErr != nil {
+				return fmt.Errorf("cancel pending pairing request: %w", execErr)
+			}
+			if s.approvalCards != nil && approvalTokenID != "" {
+				transitioned, card, cardErr := s.approvalCards.TransitionCardTerminal(txCtx, approvalTokenID, durable.ApprovalCardStateCancelled, now)
+				if cardErr != nil {
+					return fmt.Errorf("cancel pairing approval card: %w", cardErr)
+				}
+				if transitioned {
+					closedCard = card
+				}
+			}
+			out = &PairingStatusResult{RequestID: requestID, State: PairingStateExpired}
+			return nil
+		case PairingStateApproved:
+			if deviceID != "" {
+				if revErr := s.revokeDeviceRecordsTx(txCtx, deviceID, nowStr); revErr != nil {
+					return revErr
+				}
+			}
+			if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+				UPDATE app_pairing_request
+				SET state = 'expired', device_id = '', issued_credential_enc = '', decided_at = CASE WHEN decided_at = '' THEN ? ELSE decided_at END
+				WHERE id = ? AND state = 'approved'`,
+				nowStr, requestID); execErr != nil {
+				return fmt.Errorf("cancel approved pairing request: %w", execErr)
+			}
+			out = &PairingStatusResult{RequestID: requestID, State: PairingStateExpired}
+			return nil
+		case PairingStateRejected, PairingStateExpired:
+			out = &PairingStatusResult{RequestID: requestID, State: state}
+			return nil
+		case PairingStateClaimed:
+			return fault.New(ErrorCodePairingClaimed, "pairing credential was already claimed")
+		default:
+			return fault.New(ErrorCodeInvalidArgument, "unknown pairing request state")
+		}
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return out, closedCard, nil
 }
 
 type grantDigestPayload struct {
@@ -1181,6 +1272,38 @@ func (s *Store) RotateDeviceCredential(ctx context.Context, deviceID, idempotenc
 	return out, nil
 }
 
+func (s *Store) revokeDeviceRecordsTx(txCtx context.Context, deviceID, nowStr string) error {
+	if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+		UPDATE app_device
+		SET revoked_at = CASE WHEN revoked_at = '' THEN ? ELSE revoked_at END,
+		    push_provider = '',
+		    push_target = '',
+		    push_environment = ''
+		WHERE id = ?`, nowStr, deviceID); execErr != nil {
+		return fmt.Errorf("revoke device: %w", execErr)
+	}
+	if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+		UPDATE app_push_delivery
+		SET state = 'superseded', updated_at = ?
+		WHERE device_id = ? AND state IN ('pending', 'held')`, nowStr, deviceID); execErr != nil {
+		return fmt.Errorf("supersede revoked device pushes: %w", execErr)
+	}
+	if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+		UPDATE app_web_session
+		SET revoked_at = ?
+		WHERE device_id = ? AND revoked_at = ''`, nowStr, deviceID); execErr != nil {
+		return fmt.Errorf("revoke device web sessions: %w", execErr)
+	}
+	if s.onDeviceRevoked != nil {
+		revokedID := deviceID
+		cb := s.onDeviceRevoked
+		dbsqlite.AfterCommit(txCtx, s.db, func() {
+			cb(revokedID)
+		})
+	}
+	return nil
+}
+
 func (s *Store) RevokeDevice(ctx context.Context, deviceID string) (*Device, error) {
 	if s == nil || s.db == nil {
 		return nil, invalidArg("app device store requires a database")
@@ -1197,39 +1320,14 @@ func (s *Store) RevokeDevice(ctx context.Context, deviceID string) (*Device, err
 		if !found {
 			return fault.New(ErrorCodeNotFound, "device not found")
 		}
-		if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
-			UPDATE app_device
-			SET revoked_at = CASE WHEN revoked_at = '' THEN ? ELSE revoked_at END,
-			    push_provider = '',
-			    push_target = '',
-			    push_environment = ''
-			WHERE id = ?`, nowStr, dev.ID); execErr != nil {
-			return fmt.Errorf("revoke device: %w", execErr)
-		}
-		if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
-			UPDATE app_push_delivery
-			SET state = 'superseded', updated_at = ?
-			WHERE device_id = ? AND state IN ('pending', 'held')`, nowStr, dev.ID); execErr != nil {
-			return fmt.Errorf("supersede revoked device pushes: %w", execErr)
-		}
-		if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
-			UPDATE app_web_session
-			SET revoked_at = ?
-			WHERE device_id = ? AND revoked_at = ''`, nowStr, dev.ID); execErr != nil {
-			return fmt.Errorf("revoke device web sessions: %w", execErr)
+		if revErr := s.revokeDeviceRecordsTx(txCtx, dev.ID, nowStr); revErr != nil {
+			return revErr
 		}
 		loaded, _, loadErr := s.getDeviceTx(txCtx, dev.ID)
 		if loadErr != nil {
 			return loadErr
 		}
 		updated = loaded
-		if s.onDeviceRevoked != nil {
-			revokedID := dev.ID
-			cb := s.onDeviceRevoked
-			dbsqlite.AfterCommit(txCtx, s.db, func() {
-				cb(revokedID)
-			})
-		}
 		return nil
 	})
 	if err != nil {
@@ -1573,14 +1671,61 @@ func (s *Store) SaveAttachmentUpload(ctx context.Context, rec *AttachmentUpload)
 	return nil
 }
 
+type expiredPairingRow struct {
+	state           string
+	deviceID        string
+	approvalTokenID string
+}
+
+func (s *Store) listExpiredPairingRequestsTx(txCtx context.Context, nowStr string) ([]expiredPairingRow, error) {
+	rows, qErr := dbsqlite.Conn(txCtx, s.db).QueryContext(txCtx, `
+		SELECT state, device_id, approval_token_id
+		FROM app_pairing_request
+		WHERE state IN ('pending', 'approved') AND expires_at <= ?`, nowStr)
+	if qErr != nil {
+		return nil, fmt.Errorf("query expired pairing requests: %w", qErr)
+	}
+	defer func() { _ = rows.Close() }()
+	var expired []expiredPairingRow
+	for rows.Next() {
+		var item expiredPairingRow
+		if scanErr := rows.Scan(&item.state, &item.deviceID, &item.approvalTokenID); scanErr != nil {
+			return nil, fmt.Errorf("scan expired pairing request: %w", scanErr)
+		}
+		expired = append(expired, item)
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return nil, fmt.Errorf("iterate expired pairing requests: %w", rowsErr)
+	}
+	return expired, nil
+}
+
 func (s *Store) ScrubExpired(ctx context.Context) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, invalidArg("app device store requires a database")
 	}
-	nowStr := formatUTCNano(s.nowUTC())
+	now := s.nowUTC()
+	nowStr := formatUTCNano(now)
 	var total int64
 	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
 		conn := dbsqlite.Conn(txCtx, s.db)
+		expired, listErr := s.listExpiredPairingRequestsTx(txCtx, nowStr)
+		if listErr != nil {
+			return listErr
+		}
+		for _, item := range expired {
+			if item.state == PairingStateApproved && item.deviceID != "" {
+				if revErr := s.revokeDeviceRecordsTx(txCtx, item.deviceID, nowStr); revErr != nil {
+					return revErr
+				}
+			}
+			if item.state == PairingStatePending && s.approvalCards != nil && item.approvalTokenID != "" {
+				if _, _, cardErr := s.approvalCards.TransitionCardTerminal(txCtx, item.approvalTokenID, durable.ApprovalCardStateExpired, now); cardErr != nil {
+					return fmt.Errorf("expire stale pairing approval card: %w", cardErr)
+				}
+			}
+		}
+
 		res, err := conn.ExecContext(txCtx, `
 			UPDATE app_pairing_request
 			SET state = 'expired',

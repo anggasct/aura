@@ -262,3 +262,205 @@ func TestPairingLifecycle_LockoutAtomicClaimUnlockGrantRotateRevoke(t *testing.T
 		t.Fatalf("revoked auth err = %v, want device_revoked", err)
 	}
 }
+
+func TestPairingCancelAndUnclaimedExpiryPreventGhostDevices(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	baseTime := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	clk := &stepClock{now: baseTime}
+
+	db := openAppDeviceDB(t)
+	identity, err := appdevice.LoadOrCreateIdentity(t.TempDir())
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity: %v", err)
+	}
+	cards := durablesqlite.NewApprovalCardStore(db)
+	var revokedIDs []string
+	store := appdevice.NewStore(&appdevice.StoreOptions{
+		DB:                db,
+		Identity:          identity,
+		ApprovalCards:     cards,
+		Clock:             clk.Now,
+		PairingCodeTTL:    5 * time.Minute,
+		PairingRequestTTL: 10 * time.Minute,
+		OnDeviceRevoked: func(deviceID string) {
+			revokedIDs = append(revokedIDs, deviceID)
+		},
+	})
+	resolver := durablesqlite.NewApprovalResolverWithOptions(&durablesqlite.ApprovalResolverOptions{
+		DB:             db,
+		Clock:          clk,
+		UnlockVerifier: store,
+		SettlementHook: store,
+	})
+
+	newRedeem := func(name string) *appdevice.RedeemPairingResult {
+		t.Helper()
+		code, _, cErr := store.CreatePairingCode(ctx, principal.OwnerID, "owner:test")
+		if cErr != nil {
+			t.Fatalf("CreatePairingCode: %v", cErr)
+		}
+		pub, _, kErr := ed25519.GenerateKey(rand.Reader)
+		if kErr != nil {
+			t.Fatalf("GenerateKey: %v", kErr)
+		}
+		res, rErr := store.RedeemPairingCode(ctx, &appdevice.RedeemPairingRequest{
+			SetupCode:             code,
+			DeviceName:            name,
+			Platform:              appdevice.PlatformWeb,
+			PublicKeyAlg:          appdevice.KeyAlgEd25519,
+			PublicKeyB64:          base64.StdEncoding.EncodeToString(pub),
+			RequestedCapabilities: []string{appdevice.CapabilityChat},
+		})
+		if rErr != nil {
+			t.Fatalf("RedeemPairingCode: %v", rErr)
+		}
+		return res
+	}
+
+	t.Run("cancel pending expires request, cancels approval card, and blocks late approval", func(t *testing.T) {
+		redeem := newRedeem("Abandoned Browser")
+		if _, _, err := store.CancelPairingRequest(ctx, redeem.Request.ID, "wrong-poll-token"); !fault.HasCode(err, appdevice.ErrorCodeDeviceUnauthorized) {
+			t.Fatalf("wrong poll token cancel err = %v, want device_unauthorized", err)
+		}
+		status, closedCard, err := store.CancelPairingRequest(ctx, redeem.Request.ID, redeem.PollToken)
+		if err != nil {
+			t.Fatalf("CancelPairingRequest pending: %v", err)
+		}
+		if status.State != appdevice.PairingStateExpired {
+			t.Fatalf("status.State = %q, want expired", status.State)
+		}
+		if closedCard == nil || closedCard.State != durable.ApprovalCardStateCancelled {
+			t.Fatalf("closedCard = %+v, want cancelled card", closedCard)
+		}
+
+		if _, err := resolver.Resolve(ctx, &durable.ResolveApprovalCardRequest{
+			TokenID:         redeem.ApprovalCard.TokenID,
+			Action:          durable.ApprovalActionApprove,
+			Channel:         durable.ApprovalChannelDiscord,
+			Actor:           principal.OwnerID,
+			ArgumentsDigest: redeem.ApprovalCard.ArgumentsDigest,
+			CheckDigest:     true,
+		}); !fault.HasCode(err, durablesqlite.ErrorCodeRunTerminal) {
+			t.Fatalf("late Resolve err = %v, want run_terminal", err)
+		}
+		devs, err := store.ListDevices(ctx, principal.OwnerID)
+		if err != nil {
+			t.Fatalf("ListDevices: %v", err)
+		}
+		for _, d := range devs {
+			if d.Name == "Abandoned Browser" {
+				t.Fatalf("cancelled pairing created ghost device %s", d.ID)
+			}
+		}
+	})
+
+	t.Run("cancel approved but unclaimed revokes ghost device", func(t *testing.T) {
+		redeem := newRedeem("Race Browser")
+		if _, err := resolver.Resolve(ctx, &durable.ResolveApprovalCardRequest{
+			TokenID:         redeem.ApprovalCard.TokenID,
+			Action:          durable.ApprovalActionApprove,
+			Channel:         durable.ApprovalChannelDiscord,
+			Actor:           principal.OwnerID,
+			ArgumentsDigest: redeem.ApprovalCard.ArgumentsDigest,
+			CheckDigest:     true,
+		}); err != nil {
+			t.Fatalf("Resolve approve: %v", err)
+		}
+		prBefore, found, err := store.GetPairingRequestByCodeID(ctx, redeem.Request.PairingCodeID)
+		if err != nil || !found || prBefore.DeviceID == "" {
+			t.Fatalf("GetPairingRequestByCodeID = (%+v, %v, %v)", prBefore, found, err)
+		}
+		ghostID := prBefore.DeviceID
+
+		status, _, err := store.CancelPairingRequest(ctx, redeem.Request.ID, redeem.PollToken)
+		if err != nil || status.State != appdevice.PairingStateExpired {
+			t.Fatalf("CancelPairingRequest approved = (%+v, %v)", status, err)
+		}
+		dev, ok, err := store.GetDevice(ctx, ghostID)
+		if err != nil || !ok {
+			t.Fatalf("GetDevice(%s) = (%+v, %v, %v)", ghostID, dev, ok, err)
+		}
+		if dev.Active() {
+			t.Fatalf("unclaimed device %s remained active after cancel", ghostID)
+		}
+	})
+
+	t.Run("cancel after claim returns pairing_claimed and keeps device active", func(t *testing.T) {
+		redeem := newRedeem("Claimed Browser")
+		if _, err := resolver.Resolve(ctx, &durable.ResolveApprovalCardRequest{
+			TokenID:         redeem.ApprovalCard.TokenID,
+			Action:          durable.ApprovalActionApprove,
+			Channel:         durable.ApprovalChannelDiscord,
+			Actor:           principal.OwnerID,
+			ArgumentsDigest: redeem.ApprovalCard.ArgumentsDigest,
+			CheckDigest:     true,
+		}); err != nil {
+			t.Fatalf("Resolve approve: %v", err)
+		}
+		claimed, err := store.ClaimPairingStatus(ctx, redeem.Request.ID, redeem.PollToken)
+		if err != nil || claimed.DeviceID == "" {
+			t.Fatalf("ClaimPairingStatus = (%+v, %v)", claimed, err)
+		}
+		if _, _, err := store.CancelPairingRequest(ctx, redeem.Request.ID, redeem.PollToken); !fault.HasCode(err, appdevice.ErrorCodePairingClaimed) {
+			t.Fatalf("cancel after claim err = %v, want pairing_claimed", err)
+		}
+		dev, ok, err := store.GetDevice(ctx, claimed.DeviceID)
+		if err != nil || !ok || !dev.Active() {
+			t.Fatalf("claimed device should stay active: (%+v, %v, %v)", dev, ok, err)
+		}
+	})
+
+	t.Run("expired unclaimed approved pairing revokes ghost device via ClaimPairingStatus and ScrubExpired", func(t *testing.T) {
+		redeemClaim := newRedeem("Expired Claim Browser")
+		redeemScrub := newRedeem("Expired Scrub Browser")
+		redeemPending := newRedeem("Expired Pending Browser")
+
+		for _, r := range []*appdevice.RedeemPairingResult{redeemClaim, redeemScrub} {
+			if _, err := resolver.Resolve(ctx, &durable.ResolveApprovalCardRequest{
+				TokenID:         r.ApprovalCard.TokenID,
+				Action:          durable.ApprovalActionApprove,
+				Channel:         durable.ApprovalChannelDiscord,
+				Actor:           principal.OwnerID,
+				ArgumentsDigest: r.ApprovalCard.ArgumentsDigest,
+				CheckDigest:     true,
+			}); err != nil {
+				t.Fatalf("Resolve approve: %v", err)
+			}
+		}
+		prClaim, _, err := store.GetPairingRequestByCodeID(ctx, redeemClaim.Request.PairingCodeID)
+		if err != nil {
+			t.Fatalf("GetPairingRequestByCodeID claim: %v", err)
+		}
+		prScrub, _, err := store.GetPairingRequestByCodeID(ctx, redeemScrub.Request.PairingCodeID)
+		if err != nil {
+			t.Fatalf("GetPairingRequestByCodeID scrub: %v", err)
+		}
+
+		clk.Advance(11 * time.Minute)
+
+		expiredStatus, err := store.ClaimPairingStatus(ctx, redeemClaim.Request.ID, redeemClaim.PollToken)
+		if err != nil || expiredStatus.State != appdevice.PairingStateExpired {
+			t.Fatalf("ClaimPairingStatus after expiry = (%+v, %v)", expiredStatus, err)
+		}
+		devClaim, _, err := store.GetDevice(ctx, prClaim.DeviceID)
+		if err != nil || devClaim.Active() {
+			t.Fatalf("expired unclaimed device %s remained active after ClaimPairingStatus", prClaim.DeviceID)
+		}
+
+		if _, err := store.ScrubExpired(ctx); err != nil {
+			t.Fatalf("ScrubExpired: %v", err)
+		}
+		devScrub, _, err := store.GetDevice(ctx, prScrub.DeviceID)
+		if err != nil || devScrub.Active() {
+			t.Fatalf("expired unclaimed device %s remained active after ScrubExpired", prScrub.DeviceID)
+		}
+		pendingCard, found, err := cards.GetCardByToken(ctx, redeemPending.ApprovalCard.TokenID)
+		if err != nil || !found || pendingCard.State != durable.ApprovalCardStateExpired {
+			t.Fatalf("pending card after ScrubExpired = (%+v, %v, %v), want expired", pendingCard, found, err)
+		}
+		if len(revokedIDs) < 3 {
+			t.Fatalf("expected OnDeviceRevoked to fire for unclaimed devices, got %v", revokedIDs)
+		}
+	})
+}

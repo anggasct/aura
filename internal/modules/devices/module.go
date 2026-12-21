@@ -190,10 +190,6 @@ func (m *Module) runPair(ctx context.Context, call *operation.Call) (operation.R
 		return operation.Result{}, err
 	}
 	createdBy := string(call.Caller.Surface) + ":" + call.Caller.PrincipalID
-	setupCode, codeRec, err := m.store.CreatePairingCode(ctx, principal.OwnerID, createdBy)
-	if err != nil {
-		return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](err)
-	}
 	fp := ""
 	if id := m.ensureIdentity(); id != nil {
 		fp = id.Fingerprint()
@@ -204,75 +200,103 @@ func (m *Module) runPair(ctx context.Context, call *operation.Call) (operation.R
 			canonicalURL = c
 		}
 	}
-	q := url.Values{}
-	q.Set("v", "1")
-	if canonicalURL != "" {
-		q.Set("url", canonicalURL)
-	}
-	if fp != "" {
-		q.Set("fp", fp)
-	}
-	q.Set("code", setupCode)
-	pairURI := "aura://pair?" + q.Encode()
 
-	qrBlock := ""
-	if in.QR {
-		qrBlock = fmt.Sprintf("+----------------------------------------+\n| AURA PAIR CODE: %-22s |\n| URI: %s\n+----------------------------------------+", setupCode, pairURI)
+	var setupCode, pairURI, qrBlock string
+	var codeRec *appdevice.PairingCode
+	committed, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		var txErr error
+		setupCode, codeRec, txErr = m.store.CreatePairingCode(txCtx, principal.OwnerID, createdBy)
+		if txErr != nil {
+			return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](txErr)
+		}
+		q := url.Values{}
+		q.Set("v", "1")
+		if canonicalURL != "" {
+			q.Set("url", canonicalURL)
+		}
+		if fp != "" {
+			q.Set("fp", fp)
+		}
+		q.Set("code", setupCode)
+		pairURI = "aura://pair?" + q.Encode()
+		if in.QR {
+			qrBlock = fmt.Sprintf("+----------------------------------------+\n| AURA PAIR CODE: %-22s |\n| URI: %s\n+----------------------------------------+", setupCode, pairURI)
+		}
+		return operation.JSONResult(struct {
+			Code        string `json:"code"`
+			URI         string `json:"uri"`
+			Fingerprint string `json:"fingerprint"`
+			ExpiresAt   string `json:"expires_at"`
+			QR          string `json:"qr,omitempty"`
+			DeviceID    string `json:"device_id,omitempty"`
+			State       string `json:"state"`
+		}{
+			Code:        setupCode,
+			URI:         pairURI,
+			Fingerprint: fp,
+			ExpiresAt:   codeRec.ExpiresAt.UTC().Format(time.RFC3339),
+			QR:          qrBlock,
+			State:       "pending",
+		})
+	})
+	if err != nil {
+		return operation.Result{}, err
+	}
+	if !in.Wait || call.Caller.Surface != operation.SurfaceCLI {
+		return committed, nil
 	}
 
 	deviceID := ""
 	state := "pending"
-	if in.Wait && call.Caller.Surface == operation.SurfaceCLI {
-		w := m.progressWriter
-		if w == nil {
-			w = os.Stderr
+	w := m.progressWriter
+	if w == nil {
+		w = os.Stderr
+	}
+	_, _ = fmt.Fprintf(w, "Setup code: %s\nPair URI: %s\nFingerprint: %s\nExpires at: %s\n",
+		setupCode, pairURI, fp, codeRec.ExpiresAt.UTC().Format(time.RFC3339))
+	if qrBlock != "" {
+		_, _ = fmt.Fprintln(w, qrBlock)
+	}
+	_, _ = fmt.Fprintln(w, "Waiting for device to redeem pairing code...")
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if !m.clock().UTC().Before(codeRec.ExpiresAt) {
+			state = "expired"
+			break
 		}
-		_, _ = fmt.Fprintf(w, "Setup code: %s\nPair URI: %s\nFingerprint: %s\nExpires at: %s\n",
-			setupCode, pairURI, fp, codeRec.ExpiresAt.UTC().Format(time.RFC3339))
-		if qrBlock != "" {
-			_, _ = fmt.Fprintln(w, qrBlock)
-		}
-		_, _ = fmt.Fprintln(w, "Waiting for device to redeem pairing code...")
-		ticker := time.NewTicker(250 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			if !m.clock().UTC().Before(codeRec.ExpiresAt) {
-				state = "expired"
+		pr, found, gErr := m.store.GetPairingRequestByCodeID(ctx, codeRec.ID)
+		if gErr == nil && found {
+			if pr.State == appdevice.PairingStatePending && m.approvalResolver != nil && m.approvalCards != nil && pr.ApprovalTokenID != "" {
+				if card, cFound, cErr := m.approvalCards.GetCardByToken(ctx, pr.ApprovalTokenID); cErr == nil && cFound {
+					if _, rErr := m.approvalResolver.Resolve(ctx, &durable.ResolveApprovalCardRequest{
+						TokenID:         card.TokenID,
+						Action:          durable.ApprovalActionApprove,
+						Channel:         "cli",
+						Actor:           principal.OwnerID,
+						ResolvedBy:      principal.OwnerID,
+						DeviceLabel:     "CLI",
+						ArgumentsDigest: card.ArgumentsDigest,
+						CheckDigest:     true,
+					}); rErr == nil {
+						pr2, ok2, _ := m.store.GetPairingRequestByCodeID(ctx, codeRec.ID)
+						if ok2 {
+							deviceID = pr2.DeviceID
+							state = pr2.State
+						}
+						break
+					}
+				}
+			} else if pr.State != appdevice.PairingStatePending {
+				deviceID = pr.DeviceID
+				state = pr.State
 				break
 			}
-			pr, found, gErr := m.store.GetPairingRequestByCodeID(ctx, codeRec.ID)
-			if gErr == nil && found {
-				if pr.State == appdevice.PairingStatePending && m.approvalResolver != nil && m.approvalCards != nil && pr.ApprovalTokenID != "" {
-					if card, cFound, cErr := m.approvalCards.GetCardByToken(ctx, pr.ApprovalTokenID); cErr == nil && cFound {
-						if _, rErr := m.approvalResolver.Resolve(ctx, &durable.ResolveApprovalCardRequest{
-							TokenID:         card.TokenID,
-							Action:          durable.ApprovalActionApprove,
-							Channel:         "cli",
-							Actor:           principal.OwnerID,
-							ResolvedBy:      principal.OwnerID,
-							DeviceLabel:     "CLI",
-							ArgumentsDigest: card.ArgumentsDigest,
-							CheckDigest:     true,
-						}); rErr == nil {
-							pr2, ok2, _ := m.store.GetPairingRequestByCodeID(ctx, codeRec.ID)
-							if ok2 {
-								deviceID = pr2.DeviceID
-								state = pr2.State
-							}
-							break
-						}
-					}
-				} else if pr.State != appdevice.PairingStatePending {
-					deviceID = pr.DeviceID
-					state = pr.State
-					break
-				}
-			}
-			select {
-			case <-ctx.Done():
-				return operation.Result{}, ctx.Err()
-			case <-ticker.C:
-			}
+		}
+		select {
+		case <-ctx.Done():
+			return operation.Result{}, ctx.Err()
+		case <-ticker.C:
 		}
 	}
 
@@ -302,18 +326,20 @@ func (m *Module) runRevoke(ctx context.Context, call *operation.Call) (operation
 	if err := call.Decode(&in); err != nil {
 		return operation.Result{}, err
 	}
-	dev, err := m.store.RevokeDevice(ctx, in.ID)
-	if err != nil {
-		return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](err)
-	}
-	return operation.JSONResult(struct {
-		ID        string `json:"id"`
-		Name      string `json:"name"`
-		RevokedAt string `json:"revoked_at"`
-	}{
-		ID:        dev.ID,
-		Name:      dev.Name,
-		RevokedAt: dev.RevokedAt.UTC().Format(time.RFC3339),
+	return call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		dev, err := m.store.RevokeDevice(txCtx, in.ID)
+		if err != nil {
+			return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](err)
+		}
+		return operation.JSONResult(struct {
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			RevokedAt string `json:"revoked_at"`
+		}{
+			ID:        dev.ID,
+			Name:      dev.Name,
+			RevokedAt: dev.RevokedAt.UTC().Format(time.RFC3339),
+		})
 	})
 }
 
@@ -325,16 +351,18 @@ func (m *Module) runRename(ctx context.Context, call *operation.Call) (operation
 	if err := call.Decode(&in); err != nil {
 		return operation.Result{}, err
 	}
-	dev, err := m.store.RenameDevice(ctx, in.ID, in.Name)
-	if err != nil {
-		return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](err)
-	}
-	return operation.JSONResult(struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}{
-		ID:   dev.ID,
-		Name: dev.Name,
+	return call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		dev, err := m.store.RenameDevice(txCtx, in.ID, in.Name)
+		if err != nil {
+			return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](err)
+		}
+		return operation.JSONResult(struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		}{
+			ID:   dev.ID,
+			Name: dev.Name,
+		})
 	})
 }
 
@@ -354,24 +382,32 @@ func (m *Module) runGrant(ctx context.Context, call *operation.Call) (operation.
 		}
 	}
 	requestedBy := string(call.Caller.Surface) + ":" + call.Caller.PrincipalID
-	grantReq, card, err := m.store.CreateGrantRequest(ctx, in.ID, caps, requestedBy)
-	if err != nil {
-		return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](err)
-	}
-	if m.onGrantOpened != nil && card != nil {
-		m.onGrantOpened(ctx, card)
-	}
-	return operation.JSONResult(struct {
-		GrantRequestID  string   `json:"grant_request_id"`
-		ApprovalTokenID string   `json:"approval_token_id"`
-		DeviceID        string   `json:"device_id"`
-		Capabilities    []string `json:"capabilities"`
-		State           string   `json:"state"`
-	}{
-		GrantRequestID:  grantReq.ID,
-		ApprovalTokenID: grantReq.ApprovalTokenID,
-		DeviceID:        grantReq.DeviceID,
-		Capabilities:    grantReq.RequestedCapabilities,
-		State:           grantReq.State,
+	var openedCard *durable.ApprovalCard
+	committed, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		grantReq, card, txErr := m.store.CreateGrantRequest(txCtx, in.ID, caps, requestedBy)
+		if txErr != nil {
+			return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](txErr)
+		}
+		openedCard = card
+		return operation.JSONResult(struct {
+			GrantRequestID  string   `json:"grant_request_id"`
+			ApprovalTokenID string   `json:"approval_token_id"`
+			DeviceID        string   `json:"device_id"`
+			Capabilities    []string `json:"capabilities"`
+			State           string   `json:"state"`
+		}{
+			GrantRequestID:  grantReq.ID,
+			ApprovalTokenID: grantReq.ApprovalTokenID,
+			DeviceID:        grantReq.DeviceID,
+			Capabilities:    grantReq.RequestedCapabilities,
+			State:           grantReq.State,
+		})
 	})
+	if err != nil {
+		return operation.Result{}, err
+	}
+	if m.onGrantOpened != nil && openedCard != nil {
+		m.onGrantOpened(ctx, openedCard)
+	}
+	return committed, nil
 }

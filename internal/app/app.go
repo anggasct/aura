@@ -3792,8 +3792,12 @@ func (b *build) buildProbe() error {
 			s.clarificationBridge.push = s.appPush
 		}
 		var onPairingOpened func(context.Context, *durable.ApprovalCard)
+		var onPairingCancelled func(context.Context, *durable.ApprovalCard)
 		if s.durableApprovals != nil {
 			onPairingOpened = s.durableApprovals.NotifyExternalCardOpened
+			onPairingCancelled = func(cCtx context.Context, card *durable.ApprovalCard) {
+				_ = s.durableApprovals.CloseCard(cCtx, card)
+			}
 		}
 		var approvalCards durable.ApprovalCardStore
 		var approvalResolver durable.ApprovalResolver
@@ -3935,13 +3939,14 @@ func (b *build) buildProbe() error {
 			activitySvc, staffClarifications, activityEmitter, configCtrl, setupCtrl, onPairingOpened,
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
 			&appWorkspaceWiring{
-				checkpoints:    b.checkpoints,
-				projects:       b.projectStore,
-				securityPolicy: b.securityPolicy,
-				profile:        string(b.result.CapabilityReport.Profile()),
-				safeMode:       safeMode,
-				meshMod:        s.meshMod,
-				diagnostics:    diagnosticsSvc,
+				checkpoints:        b.checkpoints,
+				projects:           b.projectStore,
+				securityPolicy:     b.securityPolicy,
+				profile:            string(b.result.CapabilityReport.Profile()),
+				safeMode:           safeMode,
+				meshMod:            s.meshMod,
+				diagnostics:        diagnosticsSvc,
+				onPairingCancelled: onPairingCancelled,
 			},
 			b.logger,
 		)

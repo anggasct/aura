@@ -46,6 +46,7 @@ func (b *syncBuffer) String() string {
 type testDevicesRig struct {
 	db          *sql.DB
 	mod         *devices.Module
+	registry    *operation.Registry
 	store       *appdevice.Store
 	identity    *appdevice.ServerIdentity
 	cards       durable.ApprovalCardStore
@@ -101,9 +102,15 @@ func newTestDevicesRig(t *testing.T) *testDevicesRig {
 	if err != nil {
 		t.Fatalf("devices.New: %v", err)
 	}
+	opRig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{devices.Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return mod.Bindings() },
+	})
 	return &testDevicesRig{
 		db:          db,
 		mod:         mod,
+		registry:    opRig.Registry,
 		store:       store,
 		identity:    identity,
 		cards:       cards,
@@ -114,29 +121,18 @@ func newTestDevicesRig(t *testing.T) *testDevicesRig {
 	}
 }
 
-func invokeDevicesOp(t *testing.T, mod *devices.Module, surface operation.Surface, id string, input any) operation.Result {
+func invokeDevicesOp(t *testing.T, reg *operation.Registry, surface operation.Surface, id string, input any) operation.Result {
 	t.Helper()
 	raw, err := json.Marshal(input)
 	if err != nil {
 		t.Fatalf("marshal input: %v", err)
 	}
-	var binding operation.Binding
-	found := false
-	for _, b := range mod.Bindings() {
-		if b.ID == id {
-			binding = b
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatalf("binding %s not found", id)
-	}
-	res, err := binding.Handle(t.Context(), &operation.Call{
+	res, err := reg.Invoke(t.Context(), id, &operation.Call{
 		Caller: operation.Caller{
 			Surface:     surface,
 			PrincipalID: principal.OwnerID,
 			Class:       principal.ClassOwner,
+			Direct:      true,
 		},
 		Input: raw,
 	})
@@ -148,9 +144,9 @@ func invokeDevicesOp(t *testing.T, mod *devices.Module, surface operation.Surfac
 
 func TestDevicesStatusPairRenameGrantRevoke(t *testing.T) {
 	rig := newTestDevicesRig(t)
-	mod, store, identity, resolver, grantOpened := rig.mod, rig.store, rig.identity, rig.resolver, rig.grantOpened
+	reg, store, identity, resolver, grantOpened := rig.registry, rig.store, rig.identity, rig.resolver, rig.grantOpened
 
-	statusRes := invokeDevicesOp(t, mod, operation.SurfaceCLI, "devices.status", map[string]any{})
+	statusRes := invokeDevicesOp(t, reg, operation.SurfaceCLI, "devices.status", map[string]any{})
 	var status struct {
 		Enabled             bool   `json:"enabled"`
 		PublicBaseURL       string `json:"public_base_url"`
@@ -168,7 +164,7 @@ func TestDevicesStatusPairRenameGrantRevoke(t *testing.T) {
 		t.Fatalf("unexpected status: %+v", status)
 	}
 
-	pairRes := invokeDevicesOp(t, mod, operation.SurfaceCLI, "devices.pair", map[string]any{"qr": true})
+	pairRes := invokeDevicesOp(t, reg, operation.SurfaceCLI, "devices.pair", map[string]any{"qr": true})
 	var paired struct {
 		Code        string `json:"code"`
 		URI         string `json:"uri"`
@@ -216,7 +212,7 @@ func TestDevicesStatusPairRenameGrantRevoke(t *testing.T) {
 		t.Fatalf("unexpected polled status: %+v", polled)
 	}
 
-	listRes := invokeDevicesOp(t, mod, operation.SurfaceChat, "devices.list", map[string]any{})
+	listRes := invokeDevicesOp(t, reg, operation.SurfaceChat, "devices.list", map[string]any{})
 	var listPayload struct {
 		Rows []struct {
 			ID     string `json:"id"`
@@ -231,7 +227,7 @@ func TestDevicesStatusPairRenameGrantRevoke(t *testing.T) {
 		t.Fatalf("unexpected list: %+v", listPayload.Rows)
 	}
 
-	renameRes := invokeDevicesOp(t, mod, operation.SurfaceCLI, "devices.rename", map[string]any{
+	renameRes := invokeDevicesOp(t, reg, operation.SurfaceCLI, "devices.rename", map[string]any{
 		"id":   polled.DeviceID,
 		"name": "Work Pixel",
 	})
@@ -246,7 +242,7 @@ func TestDevicesStatusPairRenameGrantRevoke(t *testing.T) {
 		t.Fatalf("renamed = %+v", renamed)
 	}
 
-	grantRes := invokeDevicesOp(t, mod, operation.SurfaceCLI, "devices.grant", map[string]any{
+	grantRes := invokeDevicesOp(t, reg, operation.SurfaceCLI, "devices.grant", map[string]any{
 		"id":           polled.DeviceID,
 		"capabilities": "chat,approvals,voice",
 	})
@@ -263,7 +259,7 @@ func TestDevicesStatusPairRenameGrantRevoke(t *testing.T) {
 		t.Fatalf("unexpected grant result: %+v, opened=%d", granted, grantOpened.Load())
 	}
 
-	revokeRes := invokeDevicesOp(t, mod, operation.SurfaceCLI, "devices.revoke", map[string]any{
+	revokeRes := invokeDevicesOp(t, reg, operation.SurfaceCLI, "devices.revoke", map[string]any{
 		"id": polled.DeviceID,
 	})
 	var revoked struct {
@@ -280,27 +276,20 @@ func TestDevicesStatusPairRenameGrantRevoke(t *testing.T) {
 
 func TestDevicesPairWaitBootstrapsViaCLI(t *testing.T) {
 	rig := newTestDevicesRig(t)
-	mod, store := rig.mod, rig.store
+	reg, store := rig.registry, rig.store
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	var pairBinding operation.Binding
-	for _, b := range mod.Bindings() {
-		if b.ID == "devices.pair" {
-			pairBinding = b
-			break
-		}
-	}
-
 	done := make(chan operation.Result, 1)
 	errCh := make(chan error, 1)
 	go func() {
-		res, err := pairBinding.Handle(ctx, &operation.Call{
+		res, err := reg.Invoke(ctx, "devices.pair", &operation.Call{
 			Caller: operation.Caller{
 				Surface:     operation.SurfaceCLI,
 				PrincipalID: principal.OwnerID,
 				Class:       principal.ClassOwner,
+				Direct:      true,
 			},
 			Input: json.RawMessage(`{"wait":true,"qr":true}`),
 		})
@@ -486,6 +475,62 @@ func TestDevicesListThroughOperationRegistry(t *testing.T) {
 		rendered := runDevicesCLI(t, opRig.Registry, "devices", "list")
 		if !strings.Contains(rendered, polled.DeviceID) || !strings.Contains(rendered, "Pixel 10") {
 			t.Fatalf("CLI devices list missing device %s: %q", polled.DeviceID, rendered)
+		}
+	})
+
+	t.Run("transactional devices.rename, devices.grant, and devices.revoke commit cleanly on chat surface", func(t *testing.T) {
+		renameInput := json.RawMessage(`{"id":"` + polled.DeviceID + `","name":"Renamed Chat Phone"}`)
+		renameRes, err := opRig.Registry.Invoke(t.Context(), "devices.rename", &operation.Call{
+			Caller:         caller,
+			Input:          renameInput,
+			IdempotencyKey: "idem-rename-1",
+			RequestDigest:  "digest-rename-1",
+		})
+		if err != nil {
+			t.Fatalf("Invoke(devices.rename) on chat surface failed: %v", err)
+		}
+		if !strings.Contains(string(renameRes.Data), `"Renamed Chat Phone"`) {
+			t.Fatalf("unexpected rename result: %s", string(renameRes.Data))
+		}
+
+		grantInput := json.RawMessage(`{"id":"` + polled.DeviceID + `","capabilities":"chat,approvals"}`)
+		grantRes, err := opRig.Registry.Invoke(t.Context(), "devices.grant", &operation.Call{
+			Caller:         caller,
+			Input:          grantInput,
+			IdempotencyKey: "idem-grant-1",
+			RequestDigest:  "digest-grant-1",
+		})
+		if err != nil {
+			t.Fatalf("Invoke(devices.grant) on chat surface failed: %v", err)
+		}
+		if !strings.Contains(string(grantRes.Data), `"pending"`) {
+			t.Fatalf("unexpected grant result: %s", string(grantRes.Data))
+		}
+
+		revokeInput := json.RawMessage(`{"id":"` + polled.DeviceID + `"}`)
+		revokeRes, err := opRig.Registry.Invoke(t.Context(), "devices.revoke", &operation.Call{
+			Caller:         caller,
+			Input:          revokeInput,
+			IdempotencyKey: "idem-revoke-1",
+			RequestDigest:  "digest-revoke-1",
+		})
+		if err != nil {
+			t.Fatalf("Invoke(devices.revoke) on chat surface failed: %v", err)
+		}
+		if !strings.Contains(string(revokeRes.Data), `"revoked_at"`) {
+			t.Fatalf("unexpected revoke result: %s", string(revokeRes.Data))
+		}
+		replayed, err := opRig.Registry.Invoke(t.Context(), "devices.revoke", &operation.Call{
+			Caller:         caller,
+			Input:          revokeInput,
+			IdempotencyKey: "idem-revoke-1",
+			RequestDigest:  "digest-revoke-1",
+		})
+		if err != nil {
+			t.Fatalf("idempotent replay of devices.revoke failed: %v", err)
+		}
+		if string(replayed.Data) != string(revokeRes.Data) {
+			t.Fatalf("replayed revoke data = %s, want %s", string(replayed.Data), string(revokeRes.Data))
 		}
 	})
 }

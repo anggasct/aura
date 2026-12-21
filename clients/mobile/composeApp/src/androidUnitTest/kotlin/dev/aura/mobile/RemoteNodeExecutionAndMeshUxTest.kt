@@ -43,6 +43,8 @@ import dev.aura.mobile.ui.screens.WorkspaceHubState
 import dev.aura.mobile.ui.screens.WorkspaceModuleId
 import dev.aura.mobile.ui.screens.buildWorkspaceHubItems
 import dev.aura.mobile.ui.screens.buildWorkspaceHubState
+import dev.aura.mobile.ui.screens.findDuplicateDeviceNames
+import dev.aura.mobile.ui.screens.formatDisambiguatedDeviceTitle
 import dev.aura.mobile.ui.screens.formatPairingCountdown
 import dev.aura.mobile.ui.screens.mergeUnifiedDeviceNodes
 import dev.aura.mobile.ui.state.AddNodeRoleOption
@@ -323,6 +325,52 @@ class RemoteNodeExecutionAndMeshUxTest {
         assertEquals("standalone", issuedRequests[1].requestedRole)
         assertTrue(issuedRequests[1].includeMesh)
         assertTrue(controller.state.value.addNodeWizard.issuedCode!!.includeMesh)
+
+        controller.openAddNodeWizard(AddNodeRoleOption.COMPANION)
+        assertEquals(AddNodeRoleOption.COMPANION, controller.state.value.addNodeWizard.selectedRole)
+        assertTrue(AddNodeRoleOption.COMPANION.title.contains("Browser"))
+        assertTrue(AddNodeRoleOption.COMPANION.description.contains("Web browser"))
+        controller.updateAddNodeSuggestedName("Work Laptop Browser")
+        controller.issueNodePairCode()
+        runCurrent()
+
+        assertEquals(3, issuedRequests.size)
+        assertEquals("companion", issuedRequests[2].requestedRole)
+        assertFalse(issuedRequests[2].includeMesh)
+        assertEquals("Work Laptop Browser", issuedRequests[2].suggestedName)
+
+        val dupMerged = mergeUnifiedDeviceNodes(
+            nodeTargets = emptyList(),
+            pairedDevices = listOf(
+                PairedDeviceItem(
+                    id = "dev_aaa111222333",
+                    name = "Xiaomi 2506BPN68G",
+                    platform = "android",
+                    capabilities = listOf("chat", "approvals"),
+                    status = "active",
+                ),
+                PairedDeviceItem(
+                    id = "dev_bbb444555666",
+                    name = "Xiaomi 2506BPN68G",
+                    platform = "android",
+                    capabilities = listOf("chat", "approvals"),
+                    status = "active",
+                ),
+                PairedDeviceItem(
+                    id = "dev_ccc777888999",
+                    name = "Laptop Browser",
+                    platform = "web",
+                    capabilities = listOf("chat"),
+                    status = "active",
+                ),
+            ),
+        )
+        val duplicateNames = findDuplicateDeviceNames(dupMerged)
+        assertEquals(setOf("xiaomi 2506bpn68g"), duplicateNames)
+        assertEquals("Xiaomi 2506BPN68G · #222333", formatDisambiguatedDeviceTitle(dupMerged[0], duplicateNames))
+        assertEquals("Xiaomi 2506BPN68G · #555666", formatDisambiguatedDeviceTitle(dupMerged[1], duplicateNames))
+        assertEquals("Laptop Browser", formatDisambiguatedDeviceTitle(dupMerged[2], duplicateNames))
+
         assertEquals("4:05 remaining", formatPairingCountdown(245_000L))
         assertEquals("Expired", formatPairingCountdown(0L))
     }

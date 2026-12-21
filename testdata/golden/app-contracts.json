@@ -19253,6 +19253,15 @@
     },
     {
       "method": "POST",
+      "path": "/v1/app/pair/:request_id/cancel",
+      "auth": "public",
+      "response_fields": [
+        "request_id",
+        "state"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/v1/app/pair/code",
       "auth": "owner_approvals",
       "request_fields": [

@@ -123,11 +123,30 @@ fun mergeUnifiedDeviceNodes(
     }
 }
 
+fun findDuplicateDeviceNames(entries: List<UnifiedDeviceNodeEntry>): Set<String> =
+    entries
+        .groupingBy { it.displayName.trim().lowercase() }
+        .eachCount()
+        .filterValues { it > 1 }
+        .keys
+
+fun formatDisambiguatedDeviceTitle(
+    entry: UnifiedDeviceNodeEntry,
+    duplicateNames: Set<String>,
+): String {
+    val normalized = entry.displayName.trim().lowercase()
+    if (normalized in duplicateNames && entry.deviceId.isNotBlank()) {
+        return "${entry.displayName} · #${entry.deviceId.takeLast(6)}"
+    }
+    return entry.displayName
+}
+
 @Immutable
 data class DevicesAndNodesCallbacks(
     val onBack: () -> Unit,
     val onRefresh: () -> Unit,
     val onSelectTab: (DevicesAndNodesTab) -> Unit,
+    val onOpenPairCompanion: () -> Unit,
     val onOpenAddNode: () -> Unit,
     val onApproveWorkspace: (deviceId: String, alias: String) -> Unit,
     val onDisableWorkspace: (deviceId: String, alias: String) -> Unit,
@@ -159,9 +178,13 @@ fun DevicesAndNodesScreen(
     val mergedEntries = remember(nodeTargets, pairedDevicesState.devices) {
         mergeUnifiedDeviceNodes(nodeTargets, pairedDevicesState.devices)
     }
+    val duplicateNames = remember(mergedEntries) {
+        findDuplicateDeviceNames(mergedEntries)
+    }
     var renamingEntry by remember { mutableStateOf<UnifiedDeviceNodeEntry?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     var revokingEntry by remember { mutableStateOf<UnifiedDeviceNodeEntry?>(null) }
+    var selfSignOutConfirmDraft by remember { mutableStateOf("") }
     var grantingEntry by remember { mutableStateOf<UnifiedDeviceNodeEntry?>(null) }
     var selectedCaps by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -178,8 +201,8 @@ fun DevicesAndNodesScreen(
             actions = {
                 AuraIconAction(
                     icon = AuraIcons.Plus,
-                    contentDescription = "Add or Pair Node",
-                    onClick = callbacks.onOpenAddNode,
+                    contentDescription = "Pair Browser or Device",
+                    onClick = callbacks.onOpenPairCompanion,
                 )
                 AuraIconAction(
                     icon = AuraIcons.Retry,
@@ -210,12 +233,9 @@ fun DevicesAndNodesScreen(
                     verticalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
                 ) {
                     item(key = "add_node_cta") {
-                        AuraActionButton(
-                            label = "Add / Pair Node",
-                            variant = AuraButtonVariant.Primary,
-                            fullWidth = true,
-                            leadingIcon = AuraIcons.Plus,
-                            onClick = callbacks.onOpenAddNode,
+                        PairingEntryActions(
+                            onOpenPairCompanion = callbacks.onOpenPairCompanion,
+                            onOpenAddNode = callbacks.onOpenAddNode,
                         )
                     }
 
@@ -241,7 +261,7 @@ fun DevicesAndNodesScreen(
                         item(key = "empty") {
                             HubEmptyState(
                                 title = "No devices or nodes paired",
-                                subtitle = "Tap Add / Pair Node to connect an Executor laptop, Standalone Mesh workstation, or Companion device.",
+                                subtitle = "Tap Pair Browser / Device to connect Aura Web or another companion, or Add Executor Node for remote folder execution.",
                             )
                         }
                     } else {
@@ -250,6 +270,7 @@ fun DevicesAndNodesScreen(
                             val busy = busyNodeId == entry.deviceId || pairedDevicesState.busyDeviceId == entry.deviceId
                             UnifiedDeviceNodeCard(
                                 entry = entry,
+                                displayTitle = formatDisambiguatedDeviceTitle(entry, duplicateNames),
                                 isCurrent = isCurrent,
                                 busy = busy,
                                 onApproveWorkspace = { alias -> callbacks.onApproveWorkspace(entry.deviceId, alias) },
@@ -264,7 +285,10 @@ fun DevicesAndNodesScreen(
                                     grantingEntry = entry
                                     selectedCaps = entry.paired?.capabilities?.toSet() ?: entry.capabilities.toSet()
                                 },
-                                onRevoke = { revokingEntry = entry },
+                                onRevoke = {
+                                    selfSignOutConfirmDraft = ""
+                                    revokingEntry = entry
+                                },
                             )
                         }
                     }
@@ -322,19 +346,20 @@ fun DevicesAndNodesScreen(
 
     revokingEntry?.let { entry ->
         val isCurrent = currentDeviceId != null && entry.deviceId == currentDeviceId
-        AuraConfirmSheet(
-            visible = true,
-            title = if (isCurrent) "Revoke This Device?" else "Revoke ${entry.displayName}?",
-            message = if (isCurrent) {
-                "Revoking this device immediately wipes local credentials and signs you out."
-            } else {
-                "This terminates active tunnels and sessions for ${entry.displayName} immediately."
+        val titleText = formatDisambiguatedDeviceTitle(entry, duplicateNames)
+        RevokeDeviceConfirmSheet(
+            entry = entry,
+            displayTitle = titleText,
+            isCurrent = isCurrent,
+            selfConfirmDraft = selfSignOutConfirmDraft,
+            onSelfConfirmDraftChange = { selfSignOutConfirmDraft = it.take(24) },
+            onDismiss = {
+                selfSignOutConfirmDraft = ""
+                revokingEntry = null
             },
-            onDismiss = { revokingEntry = null },
-            confirmLabel = "Revoke",
-            confirmVariant = AuraButtonVariant.Destructive,
             onConfirm = {
                 callbacks.onRevokeDevice(entry.deviceId)
+                selfSignOutConfirmDraft = ""
                 revokingEntry = null
             },
         )
@@ -379,6 +404,7 @@ fun DevicesAndNodesScreen(
 @Composable
 private fun UnifiedDeviceNodeCard(
     entry: UnifiedDeviceNodeEntry,
+    displayTitle: String,
     isCurrent: Boolean,
     busy: Boolean,
     onApproveWorkspace: (String) -> Unit,
@@ -413,11 +439,11 @@ private fun UnifiedDeviceNodeCard(
             .clip(RoundedCornerShape(AuraRadius.Lg))
             .background(c.surface)
             .border(
-                width = 1.dp,
+                width = if (isCurrent) 1.5.dp else 1.dp,
                 color = when {
                     entry.panicHalted -> c.danger.copy(alpha = 0.55f)
                     entry.manifestDrift -> c.warn.copy(alpha = 0.55f)
-                    isCurrent -> c.primaryBg.copy(alpha = 0.45f)
+                    isCurrent -> c.primaryBg
                     else -> c.hairline
                 },
                 shape = RoundedCornerShape(AuraRadius.Lg),
@@ -443,17 +469,21 @@ private fun UnifiedDeviceNodeCard(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = entry.displayName,
+                        text = displayTitle,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = c.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${entry.platform.ifBlank { "device" }} · ${entry.deviceId}",
+                        text = if (isCurrent) {
+                            "Active session on this device · ${entry.platform.ifBlank { "device" }} · ${entry.deviceId}"
+                        } else {
+                            "${entry.platform.ifBlank { "device" }} · ${entry.deviceId}"
+                        },
                         fontFamily = mono,
                         fontSize = 11.sp,
-                        color = c.ink3,
+                        color = if (isCurrent) c.ink2 else c.ink3,
                     )
                 }
             }
@@ -582,23 +612,45 @@ private fun UnifiedDeviceNodeCard(
         }
 
         if (entry.paired != null && entry.status == "active") {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AuraActionButton(
-                    label = "Rename",
-                    compact = true,
-                    fullWidth = true,
-                    enabled = !busy,
-                    onClick = onRename,
-                    modifier = Modifier.weight(1f),
-                )
-                AuraActionButton(
-                    label = "Grant",
-                    compact = true,
-                    fullWidth = true,
-                    enabled = !busy,
-                    onClick = onGrant,
-                    modifier = Modifier.weight(1f),
-                )
+            DeviceCardActions(
+                isCurrent = isCurrent,
+                busy = busy,
+                onRename = onRename,
+                onGrant = onGrant,
+                onRevoke = onRevoke,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeviceCardActions(
+    isCurrent: Boolean,
+    busy: Boolean,
+    onRename: () -> Unit,
+    onGrant: () -> Unit,
+    onRevoke: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AuraActionButton(
+                label = "Rename",
+                compact = true,
+                fullWidth = true,
+                enabled = !busy,
+                onClick = onRename,
+                modifier = Modifier.weight(1f),
+            )
+            AuraActionButton(
+                label = "Grant",
+                compact = true,
+                fullWidth = true,
+                enabled = !busy,
+                onClick = onGrant,
+                modifier = Modifier.weight(1f),
+            )
+            if (!isCurrent) {
                 AuraActionButton(
                     label = "Revoke",
                     variant = AuraButtonVariant.Destructive,
@@ -610,5 +662,80 @@ private fun UnifiedDeviceNodeCard(
                 )
             }
         }
+        if (isCurrent) {
+            HorizontalDivider(color = c.hairline)
+            AuraActionButton(
+                label = "Sign Out This Device",
+                variant = AuraButtonVariant.Subtle,
+                compact = true,
+                fullWidth = true,
+                enabled = !busy,
+                leadingIcon = AuraIcons.Lock,
+                onClick = onRevoke,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RevokeDeviceConfirmSheet(
+    entry: UnifiedDeviceNodeEntry,
+    displayTitle: String,
+    isCurrent: Boolean,
+    selfConfirmDraft: String,
+    onSelfConfirmDraftChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val selfConfirmMatched = selfConfirmDraft.trim().equals("SIGN OUT", ignoreCase = true)
+    AuraConfirmSheet(
+        visible = true,
+        title = if (isCurrent) "Sign Out This Device?" else "Revoke $displayTitle?",
+        message = if (isCurrent) {
+            "This revokes your active session (${entry.deviceId}) and signs this phone out immediately. Another trusted device or CLI access will be required to pair again."
+        } else {
+            "This terminates active tunnels and sessions for $displayTitle immediately."
+        },
+        onDismiss = onDismiss,
+        confirmLabel = if (isCurrent) "Sign Out & Revoke" else "Revoke",
+        confirmVariant = AuraButtonVariant.Destructive,
+        confirmEnabled = if (isCurrent) selfConfirmMatched else true,
+        onConfirm = onConfirm,
+    ) {
+        if (isCurrent) {
+            AuraTextField(
+                value = selfConfirmDraft,
+                onValueChange = onSelfConfirmDraftChange,
+                label = "TYPE SIGN OUT TO CONFIRM",
+                placeholder = "SIGN OUT",
+                singleLine = true,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PairingEntryActions(
+    onOpenPairCompanion: () -> Unit,
+    onOpenAddNode: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+    ) {
+        AuraActionButton(
+            label = "Pair Browser / Device",
+            variant = AuraButtonVariant.Primary,
+            fullWidth = true,
+            leadingIcon = AuraIcons.Globe,
+            onClick = onOpenPairCompanion,
+        )
+        AuraActionButton(
+            label = "Add Executor Node",
+            variant = AuraButtonVariant.Secondary,
+            fullWidth = true,
+            leadingIcon = AuraIcons.Plus,
+            onClick = onOpenAddNode,
+        )
     }
 }

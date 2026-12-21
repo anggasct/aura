@@ -12,6 +12,13 @@ enum class AddNodeRoleOption(
     val requestedRole: String,
     val includeMesh: Boolean,
 ) {
+    COMPANION(
+        title = "Companion (Browser / Phone)",
+        badge = "Web & Mobile",
+        description = "Web browser, phone, tablet, or desktop client for chat and approvals — no local code execution.",
+        requestedRole = "companion",
+        includeMesh = false,
+    ),
     EXECUTOR(
         title = "Executor Node",
         badge = "Lightweight",
@@ -25,13 +32,6 @@ enum class AddNodeRoleOption(
         description = "Runs a full local Aura backend with E2EE Mesh standby sync (single-leader fenced) and optional remote execution.",
         requestedRole = "standalone",
         includeMesh = true,
-    ),
-    COMPANION(
-        title = "Companion",
-        badge = "Senses & Hands",
-        description = "Mobile phone, tablet, or sensor-only companion device.",
-        requestedRole = "companion",
-        includeMesh = false,
     ),
 }
 
