@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
@@ -70,6 +71,8 @@ import dev.aura.mobile.ui.theme.AuraSpacing
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 import dev.aura.mobile.ui.theme.auraColorsFor
+import dev.aura.mobile.update.AppUpdatePhase
+import dev.aura.mobile.update.AppUpdateUiState
 
 private val QuietHoursStartChoices = listOf(21 * 60, 22 * 60, 23 * 60, 0)
 private val QuietHoursEndChoices = listOf(6 * 60, 7 * 60, 8 * 60, 9 * 60)
@@ -99,6 +102,9 @@ fun SettingsScreen(
     onOpenFiduciaryCenter: () -> Unit = {},
     onOpenPrivacyEdge: () -> Unit = {},
     onOpenMeshSync: () -> Unit = {},
+    onCheckForAppUpdate: () -> Unit = {},
+    onDownloadAppUpdate: () -> Unit = {},
+    onInstallAppUpdate: () -> Unit = {},
 ) {
     val c = LocalAuraColors.current
     val paired = state.paired
@@ -469,6 +475,18 @@ fun SettingsScreen(
                 )
             }
 
+            if (state.appUpdate.supported) {
+                SettingsSection("APP UPDATE") {
+                    AppUpdateCardContent(
+                        updateState = state.appUpdate,
+                        appVersion = appVersion,
+                        onCheckForUpdate = onCheckForAppUpdate,
+                        onDownloadUpdate = onDownloadAppUpdate,
+                        onInstallUpdate = onInstallAppUpdate,
+                    )
+                }
+            }
+
             SettingsSection("ABOUT") {
                 Row(
                     modifier = Modifier
@@ -780,6 +798,315 @@ private fun SettingsRow(
         }
         trailing()
     }
+}
+
+@Composable
+private fun AppUpdateCardContent(
+    updateState: AppUpdateUiState,
+    appVersion: String,
+    onCheckForUpdate: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val monoFont = LocalAuraMonoFont.current
+    val installedVersion = updateState.currentVersionName.ifBlank { appVersion }
+    val statusSubtitle = when (updateState.phase) {
+        AppUpdatePhase.IDLE -> "Signed GitHub Releases · v$installedVersion"
+        AppUpdatePhase.CHECKING -> "Checking signed release manifest…"
+        AppUpdatePhase.UP_TO_DATE -> "Up to date · v$installedVersion"
+        AppUpdatePhase.AVAILABLE -> {
+            val remote = updateState.availableUpdate
+            if (remote != null) "v${remote.versionName} available" else "Update available"
+        }
+        AppUpdatePhase.DOWNLOADING -> "Downloading & verifying SHA-256…"
+        AppUpdatePhase.READY_TO_INSTALL -> "Verified & ready to install"
+        AppUpdatePhase.ERROR -> "Update verification stopped"
+    }
+    val actionLabel = when (updateState.phase) {
+        AppUpdatePhase.CHECKING -> "Checking…"
+        AppUpdatePhase.DOWNLOADING -> "Working…"
+        AppUpdatePhase.ERROR -> "Retry"
+        else -> "Check"
+    }
+    val canCheck = updateState.phase != AppUpdatePhase.CHECKING &&
+        updateState.phase != AppUpdatePhase.DOWNLOADING
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SettingsLeadingIcon(AuraIcons.Download)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "Aura Mobile Updates",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = c.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = statusSubtitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = when (updateState.phase) {
+                        AppUpdatePhase.UP_TO_DATE, AppUpdatePhase.READY_TO_INSTALL -> c.ok
+                        AppUpdatePhase.ERROR -> c.danger
+                        else -> c.ink3
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            AuraActionButton(
+                label = actionLabel,
+                dense = true,
+                enabled = canCheck,
+                onClick = onCheckForUpdate,
+            )
+        }
+
+        when (updateState.phase) {
+            AppUpdatePhase.IDLE, AppUpdatePhase.CHECKING -> Unit
+
+            AppUpdatePhase.UP_TO_DATE -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .background(c.surface2)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = AuraIcons.Check,
+                        contentDescription = null,
+                        tint = c.ok,
+                        modifier = Modifier.size(AuraIconSize.Sm),
+                    )
+                    Text(
+                        text = "Installed build v$installedVersion matches the latest signed release.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.ink2,
+                    )
+                }
+            }
+
+            AppUpdatePhase.AVAILABLE -> {
+                val remote = updateState.availableUpdate
+                if (remote != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(AuraRadius.Sm))
+                            .background(c.surface2)
+                            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "v${remote.versionName} (${remote.tag})",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = monoFont,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = c.ink,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = AuraIcons.Shield,
+                                    contentDescription = null,
+                                    tint = c.ok,
+                                    modifier = Modifier.size(AuraIconSize.Xs),
+                                )
+                                Text(
+                                    text = "Signed Release",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.ok,
+                                )
+                            }
+                        }
+                        if (remote.notes.isNotBlank()) {
+                            Text(
+                                text = remote.notes,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.ink2,
+                                maxLines = 6,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        AuraActionButton(
+                            label = "Download & Verify",
+                            variant = AuraButtonVariant.Primary,
+                            fullWidth = true,
+                            onClick = onDownloadUpdate,
+                        )
+                    }
+                }
+            }
+
+            AppUpdatePhase.DOWNLOADING -> {
+                val progress = updateState.downloadProgress
+                val fraction = progress?.fraction
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .background(c.surface2)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Verifying APK integrity",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.ink2,
+                        )
+                        Text(
+                            text = formatUpdateBytesProgress(progress?.bytesDownloaded ?: 0L, progress?.totalBytes),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont),
+                            color = c.ink3,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(c.hairlineStrong),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(fraction ?: 0.25f)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(c.ink),
+                        )
+                    }
+                }
+            }
+
+            AppUpdatePhase.READY_TO_INSTALL -> {
+                val remote = updateState.availableUpdate
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .background(c.surface2)
+                        .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = AuraIcons.Shield,
+                            contentDescription = null,
+                            tint = c.ok,
+                            modifier = Modifier.size(AuraIconSize.Sm),
+                        )
+                        Text(
+                            text = "SHA-256 & signing certificate verified",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = c.ok,
+                        )
+                    }
+                    if (remote != null && remote.notes.isNotBlank()) {
+                        Text(
+                            text = remote.notes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.ink2,
+                            maxLines = 5,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    AuraActionButton(
+                        label = "Install Update",
+                        variant = AuraButtonVariant.Primary,
+                        fullWidth = true,
+                        onClick = onInstallUpdate,
+                    )
+                }
+            }
+
+            AppUpdatePhase.ERROR -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .background(c.dangerBg)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = AuraIcons.AlertTriangle,
+                            contentDescription = null,
+                            tint = c.danger,
+                            modifier = Modifier.size(AuraIconSize.Sm),
+                        )
+                        Text(
+                            text = updateState.errorMessage ?: "Update failed verification.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.danger,
+                        )
+                    }
+                    if (!updateState.errorCode.isNullOrBlank()) {
+                        Text(
+                            text = updateState.errorCode,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont),
+                            color = c.ink3,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatUpdateBytesProgress(downloaded: Long, total: Long?): String {
+    val mbDown = downloaded / (1024.0 * 1024.0)
+    val downStr = formatTenths(mbDown)
+    return if (total != null && total > 0L) {
+        val mbTotal = total / (1024.0 * 1024.0)
+        "$downStr / ${formatTenths(mbTotal)} MB"
+    } else {
+        "$downStr MB"
+    }
+}
+
+private fun formatTenths(value: Double): String {
+    val scaled = kotlin.math.round(value * 10.0).toLong()
+    val whole = scaled / 10L
+    val frac = kotlin.math.abs(scaled % 10L)
+    return "$whole.$frac"
 }
 
 @Composable

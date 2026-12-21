@@ -691,6 +691,9 @@ fun AuraAppRoot(
                                 onOpenFiduciaryCenter = { controller.openFiduciaryCenter(returnTo = AppRoute.SETTINGS) },
                                 onOpenPrivacyEdge = { controller.openPrivacyEdge(returnTo = AppRoute.SETTINGS) },
                                 onOpenMeshSync = { controller.openMeshSync(returnTo = AppRoute.SETTINGS) },
+                                onCheckForAppUpdate = { controller.checkForAppUpdate() },
+                                onDownloadAppUpdate = { controller.downloadAndVerifyAppUpdate() },
+                                onInstallAppUpdate = { controller.installVerifiedAppUpdate() },
                             )
                         }
 

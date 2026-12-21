@@ -3,14 +3,19 @@ name: Mobile CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
     paths:
       - 'clients/mobile/**'
       - 'testdata/golden/app-contracts.json'
+      - 'scripts/build-mobile-release-json.py'
+      - 'scripts/test_build_mobile_release_json.py'
       - '.github/workflows/mobile.yml'
   pull_request:
     paths:
       - 'clients/mobile/**'
       - 'testdata/golden/app-contracts.json'
+      - 'scripts/build-mobile-release-json.py'
+      - 'scripts/test_build_mobile_release_json.py'
       - '.github/workflows/mobile.yml'
   workflow_dispatch:
 
@@ -19,7 +24,7 @@ permissions:
 
 concurrency:
   group: aura-mobile-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref_type != 'tag' }}
 
 jobs:
   android:
@@ -40,11 +45,16 @@ jobs:
         with:
           gradle-home-cache-cleanup: true
 
+      - name: Test mobile release manifest generator
+        working-directory: .
+        run: python3 -m unittest discover -s scripts -p 'test_build_mobile_release_json.py' -v
+
       - name: Configure persistent Android debug keystore
         if: github.event_name != 'pull_request'
         env:
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
           GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
         run: |
           if [ -n "${ANDROID_DEBUG_KEYSTORE_B64}" ]; then
             KEYSTORE_PATH="${RUNNER_TEMP}/aura-debug.keystore"
@@ -58,30 +68,45 @@ jobs:
             echo "AURA_DEBUG_KEYSTORE_PATH=${KEYSTORE_PATH}" >> "${GITHUB_ENV}"
             echo "AURA_EXPECTED_CERT_SHA256=${EXPECTED_SHA256}" >> "${GITHUB_ENV}"
             echo "Configured persistent debug keystore (cert SHA-256: ${EXPECTED_SHA256})"
-          elif [ "${GITHUB_REF}" = "refs/heads/main" ]; then
-            echo "::error::ANDROID_DEBUG_KEYSTORE_B64 secret is required on main so mobile-latest APK updates never conflict"
+          elif [ "${GITHUB_REF}" = "refs/heads/main" ] || [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "::error::ANDROID_DEBUG_KEYSTORE_B64 secret is required on main and version tags so APK signing continuity never breaks"
             exit 1
           else
             echo "::warning::ANDROID_DEBUG_KEYSTORE_B64 not set; falling back to ephemeral debug keystore for non-main build"
           fi
 
-      - name: Run Android unit tests (and build debug APK on main/dispatch)
+      - name: Run Android unit tests, Play Store manifest checks, and build signed APK
         env:
           EVENT_NAME: ${{ github.event_name }}
           COMMIT_SHA: ${{ github.sha }}
           RUN_NUMBER: ${{ github.run_number }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
         run: |
           GRADLE_ARGS=(
+            :composeApp:processPlayStoreDebugManifest
             :composeApp:testDirectFossDebugUnitTest
             :composeApp:testPlayStoreDebugUnitTest
           )
+          SHORT_SHA="${COMMIT_SHA:0:9}"
+          if [ "${REF_TYPE}" = "tag" ]; then
+            RELEASE_TAG="${REF_NAME}"
+            VERSION_NAME="${REF_NAME#v}"
+            APK_FILENAME="aura-mobile-directFoss.apk"
+            RELEASE_NOTES="Signed Android directFoss release ${REF_NAME} (commit ${SHORT_SHA})."
+          else
+            RELEASE_TAG="mobile-latest"
+            VERSION_NAME="0.1.0-${SHORT_SHA}"
+            APK_FILENAME="aura-mobile-debug.apk"
+            RELEASE_NOTES="Rolling Android directFoss preview built from ${SHORT_SHA}."
+          fi
           if [ "${EVENT_NAME}" != "pull_request" ]; then
-            SHORT_SHA="${COMMIT_SHA:0:9}"
             GRADLE_ARGS+=(
               :composeApp:assembleDirectFossDebug
               :composeApp:assemblePlayStoreDebug
               "-PauraVersionCode=${RUN_NUMBER}"
-              "-PauraVersionName=0.1.0-${SHORT_SHA}"
+              "-PauraVersionName=${VERSION_NAME}"
             )
           fi
           GRADLE_ARGS+=(--stacktrace)
@@ -111,12 +136,13 @@ jobs:
           if [ "${EVENT_NAME}" = "pull_request" ]; then
             exit 0
           fi
+          rm -rf dist
           mkdir -p dist
-          cp composeApp/build/outputs/apk/directFoss/debug/composeApp-directFoss-debug.apk dist/aura-mobile-debug.apk
+          cp composeApp/build/outputs/apk/directFoss/debug/composeApp-directFoss-debug.apk "dist/${APK_FILENAME}"
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           APKSIGNER="$(ls -d "${SDK_ROOT}/build-tools"/*/apksigner | sort -V | tail -n 1)"
           echo "Using apksigner: ${APKSIGNER}"
-          APKSIGNER_OUT="$("${APKSIGNER}" verify --print-certs dist/aura-mobile-debug.apk)"
+          APKSIGNER_OUT="$("${APKSIGNER}" verify --print-certs "dist/${APK_FILENAME}")"
           printf '%s\n' "${APKSIGNER_OUT}"
           APK_CERT_SHA256="$(printf '%s\n' "${APKSIGNER_OUT}" | awk '!found && tolower($0) ~ /sha-?256/ {for (i=1; i<=NF; i++) {s=tolower($i); gsub(/:/, "", s); if (length(s) == 64 && s ~ /^[0-9a-f]+$/) {print s; found=1; break}}}')"
           echo "Signed APK certificate SHA-256: ${APK_CERT_SHA256}"
@@ -128,21 +154,33 @@ jobs:
             echo "::error::APK cert SHA-256 (${APK_CERT_SHA256}) does not match persistent keystore (${AURA_EXPECTED_CERT_SHA256})"
             exit 1
           fi
-          (cd dist && sha256sum aura-mobile-debug.apk > SHA256SUMS.txt)
+          (cd dist && sha256sum "${APK_FILENAME}" > SHA256SUMS.txt)
+          python3 ../../scripts/build-mobile-release-json.py \
+            --apk-path "dist/${APK_FILENAME}" \
+            --checksums-path dist/SHA256SUMS.txt \
+            --version-code "${RUN_NUMBER}" \
+            --version-name "${VERSION_NAME}" \
+            --tag "${RELEASE_TAG}" \
+            --repo "${REPO}" \
+            --apk-filename "${APK_FILENAME}" \
+            --signing-cert-sha256 "${APK_CERT_SHA256}" \
+            --notes "${RELEASE_NOTES}" \
+            --output dist/mobile-release.json
 
       - name: Clean up temporary keystore
         if: always() && github.event_name != 'pull_request'
         run: |
           rm -f "${RUNNER_TEMP}/aura-debug.keystore"
 
-      - name: Upload debug APK
+      - name: Upload signed APK and release manifest
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: aura-mobile-debug-apk
+          name: aura-mobile-release-artifacts
           path: |
-            clients/mobile/dist/aura-mobile-debug.apk
+            clients/mobile/dist/aura-mobile-*.apk
             clients/mobile/dist/SHA256SUMS.txt
+            clients/mobile/dist/mobile-release.json
           retention-days: 30
           if-no-files-found: error
 
@@ -156,7 +194,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: aura-mobile-debug-apk
+          name: aura-mobile-release-artifacts
           path: dist
 
       - name: Publish rolling mobile-latest pre-release
@@ -166,10 +204,37 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
         run: |
           SHORT_SHA="${COMMIT_SHA:0:9}"
-          NOTES="Rolling Android debug preview built from \`${SHORT_SHA}\`.\n\nInstall \`aura-mobile-debug.apk\` directly on Android 8+ and pair with your Aura host via \`aura devices pair\`."
+          NOTES="Rolling Android directFoss preview built from \`${SHORT_SHA}\`.\n\nInstall \`aura-mobile-debug.apk\` directly on Android 8+ and pair with your Aura host via \`aura devices pair\`."
           if gh release view mobile-latest --repo "${REPO}" >/dev/null 2>&1; then
-            gh release upload mobile-latest dist/aura-mobile-debug.apk dist/SHA256SUMS.txt --repo "${REPO}" --clobber
+            gh release upload mobile-latest dist/aura-mobile-debug.apk dist/SHA256SUMS.txt dist/mobile-release.json --repo "${REPO}" --clobber
             gh release edit mobile-latest --repo "${REPO}" --prerelease --title "Aura Mobile (Latest Android Preview)" --notes "$(printf '%b' "${NOTES}")"
           else
-            gh release create mobile-latest dist/aura-mobile-debug.apk dist/SHA256SUMS.txt --repo "${REPO}" --target "${COMMIT_SHA}" --prerelease --title "Aura Mobile (Latest Android Preview)" --notes "$(printf '%b' "${NOTES}")"
+            gh release create mobile-latest dist/aura-mobile-debug.apk dist/SHA256SUMS.txt dist/mobile-release.json --repo "${REPO}" --target "${COMMIT_SHA}" --prerelease --title "Aura Mobile (Latest Android Preview)" --notes "$(printf '%b' "${NOTES}")"
+          fi
+
+  publish-release:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: aura-mobile-release-artifacts
+          path: dist
+
+      - name: Publish versioned mobile release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          NOTES="Signed Android directFoss release \`${TAG}\`.\n\nIncludes \`aura-mobile-directFoss.apk\`, \`SHA256SUMS.txt\`, and \`mobile-release.json\`."
+          if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/aura-mobile-directFoss.apk dist/SHA256SUMS.txt dist/mobile-release.json --repo "${REPO}" --clobber
+          else
+            gh release create "${TAG}" dist/aura-mobile-directFoss.apk dist/SHA256SUMS.txt dist/mobile-release.json --repo "${REPO}" --target "${COMMIT_SHA}" --title "Aura ${TAG}" --notes "$(printf '%b' "${NOTES}")"
           fi

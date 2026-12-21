@@ -30,6 +30,7 @@ import dev.aura.mobile.security.SecureCredentialStore
 import dev.aura.mobile.storage.AndroidEncryptedLocalStore
 import dev.aura.mobile.storage.AuraLocalStore
 import dev.aura.mobile.ui.state.AuraAppController
+import dev.aura.mobile.update.createPlatformAppUpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -103,6 +104,8 @@ class AuraAppContainer(
                 mediaProjectionConsentRequester = { activitySlot.get()?.requestMediaProjectionConsent() },
             )
 
+            val appUpdateManager = createPlatformAppUpdateManager(appContext)
+
             appController = AuraAppController(
                 scope = appScope,
                 api = apiClient,
@@ -123,6 +126,7 @@ class AuraAppContainer(
                 onStopAudioPlayback = { voicePlayer.stopAndFlush() },
                 deviceSpeechSynthesizer = deviceSpeechSynthesizer,
                 pendingCrashStore = AndroidCrashReporter.pendingCrashStore(appContext),
+                appUpdateManager = appUpdateManager,
                 nowMs = { System.currentTimeMillis() },
             )
 
