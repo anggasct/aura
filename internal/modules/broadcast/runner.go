@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -79,20 +80,74 @@ type RunnerDeps struct {
 	Observer Observer
 }
 
-type Runner struct {
-	items          RunStore
+type runnerPolicy struct {
 	routes         map[string]string
-	senders        map[string]Sender
 	fallback       map[string]string
 	maxAttempts    int
 	maxAge         time.Duration
 	gap            time.Duration
 	maxDigestItems int
 	maxDigestBytes int64
-	starter        Starter
-	clockSource    durable.Clock
-	logger         *slog.Logger
-	observer       Observer
+}
+
+type Runner struct {
+	items       RunStore
+	senders     map[string]Sender
+	policy      atomic.Pointer[runnerPolicy]
+	starter     Starter
+	clockSource durable.Clock
+	logger      *slog.Logger
+	observer    Observer
+}
+
+func normalizeRunnerPolicy(routes map[string]string, policy *RunPolicy) (*runnerPolicy, error) {
+	if policy == nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "runner policy must not be nil")
+	}
+	if policy.MaxAttempts <= 0 {
+		return nil, Errorf(ErrorCodeInvalidArgument, "max attempts must be positive")
+	}
+	if policy.MaxDeliveryAge <= 0 {
+		return nil, Errorf(ErrorCodeInvalidArgument, "max delivery age must be positive")
+	}
+	if policy.DispatchGap < 0 {
+		return nil, Errorf(ErrorCodeInvalidArgument, "dispatch gap must not be negative")
+	}
+	if policy.MaxDigestItems <= 0 || policy.MaxDigestBytes <= 0 {
+		return nil, Errorf(ErrorCodeInvalidArgument, "digest bounds must be positive")
+	}
+	resolved := make(map[string]string, len(routes))
+	for alias, route := range routes {
+		if !ValidAlias(alias) {
+			return nil, Errorf(ErrorCodeInvalidArgument, "destination alias is not valid")
+		}
+		if _, _, err := ParseRoute(route); err != nil {
+			return nil, err
+		}
+		resolved[alias] = route
+	}
+	fallback := make(map[string]string, len(policy.Fallback))
+	for alias, route := range policy.Fallback {
+		if !ValidAlias(alias) {
+			return nil, Errorf(ErrorCodeInvalidArgument, "fallback alias is not valid")
+		}
+		if route == "" {
+			continue
+		}
+		if _, _, err := ParseRoute(route); err != nil {
+			return nil, err
+		}
+		fallback[alias] = route
+	}
+	return &runnerPolicy{
+		routes:         resolved,
+		fallback:       fallback,
+		maxAttempts:    policy.MaxAttempts,
+		maxAge:         policy.MaxDeliveryAge,
+		gap:            policy.DispatchGap,
+		maxDigestItems: policy.MaxDigestItems,
+		maxDigestBytes: policy.MaxDigestBytes,
+	}, nil
 }
 
 func NewRunner(deps *RunnerDeps) (*Runner, error) {
@@ -105,40 +160,9 @@ func NewRunner(deps *RunnerDeps) (*Runner, error) {
 	if deps.Starter == nil {
 		return nil, Errorf(ErrorCodeInvalidArgument, "run starter must not be nil")
 	}
-	if deps.Policy.MaxAttempts <= 0 {
-		return nil, Errorf(ErrorCodeInvalidArgument, "max attempts must be positive")
-	}
-	if deps.Policy.MaxDeliveryAge <= 0 {
-		return nil, Errorf(ErrorCodeInvalidArgument, "max delivery age must be positive")
-	}
-	if deps.Policy.DispatchGap < 0 {
-		return nil, Errorf(ErrorCodeInvalidArgument, "dispatch gap must not be negative")
-	}
-	if deps.Policy.MaxDigestItems <= 0 || deps.Policy.MaxDigestBytes <= 0 {
-		return nil, Errorf(ErrorCodeInvalidArgument, "digest bounds must be positive")
-	}
-	resolved := make(map[string]string, len(deps.Routes))
-	for alias, route := range deps.Routes {
-		if !ValidAlias(alias) {
-			return nil, Errorf(ErrorCodeInvalidArgument, "destination alias is not valid")
-		}
-		if _, _, err := ParseRoute(route); err != nil {
-			return nil, err
-		}
-		resolved[alias] = route
-	}
-	fallback := make(map[string]string, len(deps.Policy.Fallback))
-	for alias, route := range deps.Policy.Fallback {
-		if !ValidAlias(alias) {
-			return nil, Errorf(ErrorCodeInvalidArgument, "fallback alias is not valid")
-		}
-		if route == "" {
-			continue
-		}
-		if _, _, err := ParseRoute(route); err != nil {
-			return nil, err
-		}
-		fallback[alias] = route
+	pol, err := normalizeRunnerPolicy(deps.Routes, &deps.Policy)
+	if err != nil {
+		return nil, err
 	}
 	clock := deps.Clock
 	if clock == nil {
@@ -148,21 +172,39 @@ func NewRunner(deps *RunnerDeps) (*Runner, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Runner{
-		items:          deps.Items,
-		routes:         resolved,
-		senders:        deps.Senders,
-		fallback:       fallback,
-		maxAttempts:    deps.Policy.MaxAttempts,
-		maxAge:         deps.Policy.MaxDeliveryAge,
-		gap:            deps.Policy.DispatchGap,
-		maxDigestItems: deps.Policy.MaxDigestItems,
-		maxDigestBytes: deps.Policy.MaxDigestBytes,
-		starter:        deps.Starter,
-		clockSource:    clock,
-		logger:         logger,
-		observer:       deps.Observer,
-	}, nil
+	r := &Runner{
+		items:       deps.Items,
+		senders:     deps.Senders,
+		starter:     deps.Starter,
+		clockSource: clock,
+		logger:      logger,
+		observer:    deps.Observer,
+	}
+	r.policy.Store(pol)
+	return r, nil
+}
+
+func (r *Runner) ApplyPolicy(routes map[string]string, policy RunPolicy) error {
+	if r == nil {
+		return Errorf(ErrorCodeInvalidArgument, "runner must not be nil")
+	}
+	pol, err := normalizeRunnerPolicy(routes, &policy)
+	if err != nil {
+		return err
+	}
+	r.policy.Store(pol)
+	return nil
+}
+
+func (r *Runner) currentPolicy() (*runnerPolicy, error) {
+	if r == nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "runner must not be nil")
+	}
+	pol := r.policy.Load()
+	if pol == nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "runner policy is not initialized")
+	}
+	return pol, nil
 }
 
 func terminalState(state string) bool {
@@ -297,11 +339,15 @@ func (r *Runner) Handle(ctx context.Context, inv durable.Invocation) error {
 	if terminalState(item.State) {
 		return nil
 	}
+	pol, err := r.currentPolicy()
+	if err != nil {
+		return err
+	}
 	now, err := r.clock(ctx, inv, "start")
 	if err != nil {
 		return err
 	}
-	if now.Sub(item.CreatedAt) > r.maxAge {
+	if now.Sub(item.CreatedAt) > pol.maxAge {
 		return r.settleExpired(ctx, &item, now)
 	}
 	if item.NotBefore.After(now) {
@@ -319,7 +365,11 @@ func (r *Runner) Handle(ctx context.Context, inv durable.Invocation) error {
 		if now.Before(item.NotBefore) {
 			now = item.NotBefore
 		}
-		if now.Sub(item.CreatedAt) > r.maxAge {
+		pol, err = r.currentPolicy()
+		if err != nil {
+			return err
+		}
+		if now.Sub(item.CreatedAt) > pol.maxAge {
 			return r.settleExpired(ctx, &item, now)
 		}
 		current, found, err := r.load(ctx, id)
@@ -388,12 +438,16 @@ func (r *Runner) releaseWindow(ctx context.Context, self *FullItem, now time.Tim
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	pol, err := r.currentPolicy()
+	if err != nil {
+		return false, err
+	}
 	released, err := r.items.ReleaseWindow(ctx, &WindowReleaseRequest{
 		Alias:          self.DestinationAlias,
 		Priority:       self.Priority,
 		NotBefore:      self.NotBefore,
-		MaxDigestItems: r.maxDigestItems,
-		MaxDigestBytes: r.maxDigestBytes,
+		MaxDigestItems: pol.maxDigestItems,
+		MaxDigestBytes: pol.maxDigestBytes,
 		Limit:          maxReleaseScan,
 		Now:            now,
 	})
@@ -434,7 +488,11 @@ func (r *Runner) deliverOne(ctx context.Context, inv durable.Invocation, item *I
 	if !found || terminalState(current.State) {
 		return nil
 	}
-	routeValue, ok := r.routes[item.DestinationAlias]
+	pol, err := r.currentPolicy()
+	if err != nil {
+		return err
+	}
+	routeValue, ok := pol.routes[item.DestinationAlias]
 	if !ok {
 		now, err := r.clock(ctx, inv, "withdrawn:"+keyBase)
 		if err != nil {
@@ -459,7 +517,7 @@ func (r *Runner) deliverOne(ctx context.Context, inv durable.Invocation, item *I
 	deliverable.Tainted = tainted
 	text := RenderText(item.ContentJSON)
 	sessionID := "broadcast:" + item.DestinationAlias
-	for attempt := 1; attempt <= r.maxAttempts; attempt++ {
+	for attempt := 1; attempt <= pol.maxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -467,10 +525,10 @@ func (r *Runner) deliverOne(ctx context.Context, inv durable.Invocation, item *I
 		if err != nil {
 			return err
 		}
-		if now.Sub(item.CreatedAt) > r.maxAge {
+		if now.Sub(item.CreatedAt) > pol.maxAge {
 			return r.settleObserved(ctx, item, StateFailed, "", now, attempt-1, ResultFailed)
 		}
-		slot, err := r.dispatchSlot(ctx, inv, &slotClaim{key: "slot:" + keyBase + ":a" + strconv.Itoa(attempt), alias: item.DestinationAlias, now: now})
+		slot, err := r.dispatchSlot(ctx, inv, &slotClaim{key: "slot:" + keyBase + ":a" + strconv.Itoa(attempt), alias: item.DestinationAlias, now: now}, pol.gap)
 		if err != nil {
 			return err
 		}
@@ -509,7 +567,7 @@ func (r *Runner) deliverOne(ctx context.Context, inv durable.Invocation, item *I
 				r.logger.WarnContext(ctx, "broadcast route rejected", "component", "broadcast", "destination", item.DestinationAlias, "channel", source, "error", sendErr)
 				return r.fallbackOrFail(ctx, inv, &deliverable, keyBase, text, sessionID, "", attempt)
 			}
-			if attempt < r.maxAttempts {
+			if attempt < pol.maxAttempts {
 				r.observe(ctx, &Observation{Priority: item.Priority, State: item.State, Result: ResultRetried, Attempts: attempt})
 				if err := inv.Sleep(retryBackoff(attempt)); err != nil {
 					return err
@@ -530,7 +588,11 @@ func (r *Runner) deliverOne(ctx context.Context, inv durable.Invocation, item *I
 }
 
 func (r *Runner) fallbackOrFail(ctx context.Context, inv durable.Invocation, item *Item, keyBase, text, sessionID, intentID string, attempts int) error {
-	routeValue, ok := r.fallback[item.DestinationAlias]
+	pol, err := r.currentPolicy()
+	if err != nil {
+		return err
+	}
+	routeValue, ok := pol.fallback[item.DestinationAlias]
 	if !ok || routeValue == "" {
 		now, err := r.clock(ctx, inv, "failed:"+keyBase)
 		if err != nil {
@@ -612,9 +674,9 @@ type slotClaim struct {
 	now   time.Time
 }
 
-func (r *Runner) dispatchSlot(ctx context.Context, inv durable.Invocation, claim *slotClaim) (time.Time, error) {
+func (r *Runner) dispatchSlot(ctx context.Context, inv durable.Invocation, claim *slotClaim, gap time.Duration) (time.Time, error) {
 	raw, err := inv.RunAction(ctx, claim.key, func(ctx context.Context) ([]byte, error) {
-		slot, err := r.items.ClaimDispatchSlot(ctx, claim.alias, claim.now, r.gap)
+		slot, err := r.items.ClaimDispatchSlot(ctx, claim.alias, claim.now, gap)
 		if err != nil {
 			return nil, err
 		}

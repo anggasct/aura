@@ -65,20 +65,54 @@ type LoadOptions struct {
 	Dependencies capability.Dependencies
 }
 
-func Load(path string) (LoadResult, error) {
+func defaultLoadOptions() (LoadOptions, error) {
 	build, err := capability.CurrentBuild()
 	if err != nil {
-		return LoadResult{}, fmt.Errorf("config: %w", err)
+		return LoadOptions{}, fmt.Errorf("config: %w", err)
 	}
 	registry, err := capability.BuiltinRegistry()
 	if err != nil {
-		return LoadResult{}, fmt.Errorf("config: %w", err)
+		return LoadOptions{}, fmt.Errorf("config: %w", err)
 	}
-	return LoadWithOptions(path, LoadOptions{
+	return LoadOptions{
 		Build:        build,
 		Registry:     registry,
 		Dependencies: matrix.MatrixNativeDependencies(speech.VoiceNativeDependencies(desktop.HostDependencies(dist.HostDependencies(interpreter.HostDependencies(sandbox.CapabilityDependencies()))))),
-	})
+	}, nil
+}
+
+func ResolveCapabilities(cfg *Config) (report capability.Report, stateErr, err error) {
+	options, optErr := defaultLoadOptions()
+	if optErr != nil {
+		return capability.Report{}, nil, optErr
+	}
+	return ResolveCapabilitiesWithOptions(cfg, options)
+}
+
+func ResolveCapabilitiesWithOptions(cfg *Config, options LoadOptions) (report capability.Report, stateErr, err error) {
+	if cfg == nil {
+		return capability.Report{}, nil, errors.New("config: config must not be nil")
+	}
+	deps := options.Dependencies
+	if cfg.Security.SandboxMode == security.SandboxModeNone {
+		cloned := make(capability.Dependencies, len(options.Dependencies)+1)
+		maps.Copy(cloned, options.Dependencies)
+		cloned[capability.DependencyProcessContainment] = true
+		deps = cloned
+	}
+	report, resolveErr := options.Registry.Resolve(options.Build, cfg.Capabilities.Enabled, deps)
+	if resolveErr != nil && !capability.IsHealthState(resolveErr) {
+		return capability.Report{}, nil, resolveErr
+	}
+	return report, resolveErr, nil
+}
+
+func Load(path string) (LoadResult, error) {
+	options, err := defaultLoadOptions()
+	if err != nil {
+		return LoadResult{}, err
+	}
+	return LoadWithOptions(path, options)
 }
 
 func LoadWithOptions(path string, options LoadOptions) (LoadResult, error) {
@@ -141,16 +175,9 @@ func load(path string, options LoadOptions) (LoadResult, error) {
 	if err := loadPersonaSouls(cfg, resolved); err != nil {
 		return LoadResult{}, positionProblems(doc, err)
 	}
-	deps := options.Dependencies
-	if cfg.Security.SandboxMode == security.SandboxModeNone {
-		cloned := make(capability.Dependencies, len(options.Dependencies)+1)
-		maps.Copy(cloned, options.Dependencies)
-		cloned[capability.DependencyProcessContainment] = true
-		deps = cloned
-	}
-	report, resolveErr := options.Registry.Resolve(options.Build, cfg.Capabilities.Enabled, deps)
-	if resolveErr != nil && !capability.IsHealthState(resolveErr) {
-		return LoadResult{}, resolveErr
+	report, resolveErr, err := ResolveCapabilitiesWithOptions(cfg, options)
+	if err != nil {
+		return LoadResult{}, err
 	}
 	return LoadResult{
 		Config:               cfg,

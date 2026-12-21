@@ -163,6 +163,33 @@ func TestSchemaParityAllTopLevelSectionsExplicitlyGroupedAndDocumented(t *testin
 	}
 }
 
+func schemaNodeHasHotReload(node map[string]any) bool {
+	if node == nil {
+		return false
+	}
+	if reload, _ := node["x-aura-reload"].(string); reload == ReloadHot {
+		return true
+	}
+	if props, ok := node["properties"].(map[string]any); ok {
+		for _, child := range props {
+			if childMap, ok := child.(map[string]any); ok && schemaNodeHasHotReload(childMap) {
+				return true
+			}
+		}
+	}
+	if addProps, ok := node["additionalProperties"].(map[string]any); ok {
+		if schemaNodeHasHotReload(addProps) {
+			return true
+		}
+	}
+	if items, ok := node["items"].(map[string]any); ok {
+		if schemaNodeHasHotReload(items) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestSchemaParityEveryHotReloadSectionIsBackedByHook(t *testing.T) {
 	t.Parallel()
 
@@ -181,10 +208,10 @@ func TestSchemaParityEveryHotReloadSectionIsBackedByHook(t *testing.T) {
 		if reload != reloadTier {
 			t.Errorf("section %q x-aura-reload (%q) != x-aura-reload-tier (%q)", name, reload, reloadTier)
 		}
-		if reload == ReloadHot {
+		if schemaNodeHasHotReload(node) {
 			schemaHot = append(schemaHot, name)
 			if !slices.Contains(wired, name) {
-				t.Errorf("section %q claims x-aura-reload=%q without a wired Reloadable hook", name, reload)
+				t.Errorf("section %q claims x-aura-reload=%q without a wired Reloadable hook", name, ReloadHot)
 			}
 		}
 	}

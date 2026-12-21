@@ -378,12 +378,22 @@ func (s *Store) ListRevisionsUpTo(ctx context.Context, maxRevision int64) ([]Rev
 		return nil, nil
 	}
 	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `
-		SELECT revision, parent_revision, mesh_scope, patch_json, snapshot_json, snapshot_sha256,
-			tier_applied, restart_required, biometric_verified, reason, actor_principal_id,
-			actor_device_id, rollback_from_revision, hlc_ts, owner_sig_alg, owner_sig_b64, created_at
-		FROM config_revision
-		WHERE revision <= ?
-		ORDER BY revision ASC`, maxRevision)
+		WITH RECURSIVE lineage(revision, parent_revision) AS (
+			SELECT revision, parent_revision
+			FROM config_revision
+			WHERE revision = ?
+			UNION ALL
+			SELECT r.revision, r.parent_revision
+			FROM config_revision r
+			JOIN lineage l ON r.revision = l.parent_revision
+			WHERE l.parent_revision > 0 AND r.revision < l.revision
+		)
+		SELECT r.revision, r.parent_revision, r.mesh_scope, r.patch_json, r.snapshot_json, r.snapshot_sha256,
+			r.tier_applied, r.restart_required, r.biometric_verified, r.reason, r.actor_principal_id,
+			r.actor_device_id, r.rollback_from_revision, r.hlc_ts, r.owner_sig_alg, r.owner_sig_b64, r.created_at
+		FROM config_revision r
+		JOIN lineage l ON r.revision = l.revision
+		ORDER BY r.revision ASC`, maxRevision)
 	if err != nil {
 		return nil, wrapError(ErrorCodeUnavailable, "list config revisions up to active", err)
 	}

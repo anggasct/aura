@@ -108,7 +108,8 @@ func New(deps *ModuleDeps) (*Module, error) {
 	}
 	broadcaster, err := NewBroadcaster(
 		Policy{
-			Destinations: deps.Config.Destinations,
+			Destinations:     deps.Config.Destinations,
+			OwnerDestination: deps.Config.OwnerDestination,
 			Quiet: QuietConfig{
 				Enabled:  deps.Config.QuietHours.Enabled,
 				Location: location,
@@ -166,6 +167,67 @@ func (m *Module) Runner() *Runner {
 
 func (m *Module) Broadcaster() *Broadcaster {
 	return m.broadcaster
+}
+
+func (m *Module) ApplyConfig(cfg *Config) error {
+	if m == nil {
+		return fault.New(ErrorCodeInvalidArgument, "broadcast module must not be nil")
+	}
+	if cfg == nil {
+		return fault.New(ErrorCodeInvalidArgument, "broadcast config must not be nil")
+	}
+	locName := strings.TrimSpace(cfg.Timezone)
+	if locName == "" {
+		locName = "UTC"
+	}
+	location, err := time.LoadLocation(locName)
+	if err != nil {
+		return fault.New(ErrorCodeInvalidArgument, "broadcast timezone is not a valid IANA name")
+	}
+	startMin, err := ParseHourMinute(cfg.QuietHours.Start)
+	if err != nil {
+		return err
+	}
+	endMin, err := ParseHourMinute(cfg.QuietHours.End)
+	if err != nil {
+		return err
+	}
+	bcPolicy, err := normalizePolicy(Policy{
+		Destinations:     cfg.Destinations,
+		OwnerDestination: cfg.OwnerDestination,
+		Quiet: QuietConfig{
+			Enabled:  cfg.QuietHours.Enabled,
+			Location: location,
+			StartMin: startMin,
+			EndMin:   endMin,
+		},
+		MaxDigestItems: cfg.MaxDigestItems,
+		MaxDigestBytes: cfg.MaxDigestBytes,
+	})
+	if err != nil {
+		return err
+	}
+	runPol, err := normalizeRunnerPolicy(cfg.Destinations, &RunPolicy{
+		MaxAttempts:    cfg.MaxAttempts,
+		MaxDeliveryAge: time.Duration(cfg.MaxDeliveryAge),
+		DispatchGap:    time.Duration(cfg.MinDispatchGap),
+		Fallback:       cfg.Fallback,
+		MaxDigestItems: cfg.MaxDigestItems,
+		MaxDigestBytes: cfg.MaxDigestBytes,
+	})
+	if err != nil {
+		return err
+	}
+	if m.broadcaster != nil {
+		m.broadcaster.policy.Store(bcPolicy)
+	}
+	if m.runner != nil {
+		m.runner.policy.Store(runPol)
+	}
+	if m.operations != nil {
+		m.operations.ApplyConfig(cfg)
+	}
+	return nil
 }
 
 func (m *Module) Handle(ctx context.Context, inv durable.Invocation) error {

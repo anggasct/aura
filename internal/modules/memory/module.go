@@ -16,23 +16,24 @@ import (
 )
 
 type Deps struct {
-	Config        Config
-	DB            *sql.DB
-	Sessions      SessionReader
-	TaintMarks    TaintMarksReader
-	LiveWindow    LiveWindowLookup
-	Scopes        RecallScopes
-	Secrets       Secrets
-	SecretSource  SecretSource
-	Embedder      Embedder
-	Embedding     *EmbeddingSettings
-	Models        ModelSource
-	ModelConfig   *model.Config
-	ModelRoutes   map[string]model.ModelRoute
-	Observer      Observer
-	Consolidation *consolidation.Service
-	CheckTimeout  time.Duration
-	Logger        *slog.Logger
+	Config          Config
+	DB              *sql.DB
+	Sessions        SessionReader
+	TaintMarks      TaintMarksReader
+	LiveWindow      LiveWindowLookup
+	Scopes          RecallScopes
+	Secrets         Secrets
+	SecretSource    SecretSource
+	Embedder        Embedder
+	Embedding       *EmbeddingSettings
+	Models          ModelSource
+	ModelConfig     *model.Config
+	ModelRoutes     map[string]model.ModelRoute
+	LiveModelConfig func() (model.Config, map[string]model.ModelRoute)
+	Observer        Observer
+	Consolidation   *consolidation.Service
+	CheckTimeout    time.Duration
+	Logger          *slog.Logger
 }
 
 var (
@@ -108,12 +109,28 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	summaryModel, summarizer := BuildSummary(ctx, deps.ModelConfig, deps.ModelRoutes, deps.Models, deps.Logger, deps.Observer)
+	var summaryModel *SummaryModel
+	var summarizer Summarizer
 	var summaryWorker *SummaryWorker
-	if summaryModel != nil && summarizer != nil {
-		summaryWorker, err = NewSummaryWorker(service, summaryModel, summarizer, deps.Logger)
+	if deps.LiveModelConfig != nil && deps.Models != nil {
+		liveConfig := deps.LiveModelConfig
+		models := deps.Models
+		logger := deps.Logger
+		observer := deps.Observer
+		summaryWorker, err = NewDynamicSummaryWorker(service, func(rCtx context.Context) (*SummaryModel, Summarizer) {
+			mc, mr := liveConfig()
+			return BuildSummary(rCtx, &mc, mr, models, logger, observer)
+		}, deps.Logger)
 		if err != nil {
 			return nil, err
+		}
+	} else {
+		summaryModel, summarizer = BuildSummary(ctx, deps.ModelConfig, deps.ModelRoutes, deps.Models, deps.Logger, deps.Observer)
+		if summaryModel != nil && summarizer != nil {
+			summaryWorker, err = NewSummaryWorker(service, summaryModel, summarizer, deps.Logger)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	provider, err := NewProvider(service, &ProviderConfig{

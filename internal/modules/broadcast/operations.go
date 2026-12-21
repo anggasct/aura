@@ -12,6 +12,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -65,7 +66,7 @@ type inFlightNotice struct {
 }
 
 type Operations struct {
-	config          Config
+	config          atomic.Pointer[Config]
 	store           *SQLiteStore
 	broadcaster     *Broadcaster
 	runtime         durable.Runtime
@@ -91,8 +92,7 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Operations{
-		config:          deps.Config,
+	ops := &Operations{
 		store:           deps.Store,
 		broadcaster:     deps.Broadcaster,
 		runtime:         deps.Runtime,
@@ -102,7 +102,28 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 		logger:          logger,
 		observer:        deps.Observer,
 		inFlight:        map[string]inFlightNotice{},
-	}, nil
+	}
+	cfgCopy := deps.Config
+	ops.config.Store(&cfgCopy)
+	return ops, nil
+}
+
+func (o *Operations) ApplyConfig(cfg *Config) {
+	if o == nil || cfg == nil {
+		return
+	}
+	cfgCopy := *cfg
+	o.config.Store(&cfgCopy)
+}
+
+func (o *Operations) currentConfig() Config {
+	if o == nil {
+		return Default()
+	}
+	if cfg := o.config.Load(); cfg != nil {
+		return *cfg
+	}
+	return Default()
 }
 
 func (o *Operations) Bindings() []operation.Binding {
@@ -191,8 +212,9 @@ func formatAgentNotice(caller *operation.Caller, message string) (text string, t
 }
 
 func (o *Operations) noticeLimits() (globalCap, sessionCap int) {
-	globalCap = cmp.Or(o.config.AgentNoticesPerHour, DefaultAgentNoticesPerHour)
-	sessionCap = cmp.Or(o.config.AgentNoticesPerSessionHour, DefaultAgentNoticesPerSessionHour)
+	cfg := o.currentConfig()
+	globalCap = cmp.Or(cfg.AgentNoticesPerHour, DefaultAgentNoticesPerHour)
+	sessionCap = cmp.Or(cfg.AgentNoticesPerSessionHour, DefaultAgentNoticesPerSessionHour)
 	if sessionCap > globalCap {
 		sessionCap = globalCap
 	}
@@ -285,7 +307,14 @@ func (o *Operations) notify(ctx context.Context, call *operation.Call) (operatio
 	if message == "" {
 		return operation.Result{}, usage("message must not be blank")
 	}
-	alias, route := o.config.OwnerRoute()
+	var alias, route string
+	if o.broadcaster != nil {
+		alias, route = o.broadcaster.OwnerRoute()
+	}
+	if alias == "" || route == "" {
+		cfg := o.currentConfig()
+		alias, route = cfg.OwnerRoute()
+	}
 	if alias == "" || route == "" {
 		return operation.Result{}, notPerformedModule(ErrorCodeCapabilityUnavailable,
 			fault.New(ErrorCodeCapabilityUnavailable, "no owner destination is configured"))

@@ -540,7 +540,37 @@ func (s *ControlService) PutSecret(ctx context.Context, dev *appdevice.Device, r
 	if dev != nil && dev.ID != "" {
 		actor = "device:" + dev.ID
 	}
-	return s.secrets.Put(ctx, req.Name, req.Value, req.MeshScope, actor)
+	meta, err := s.secrets.Put(ctx, req.Name, req.Value, req.MeshScope, actor)
+	if err != nil {
+		return configcontrol.SecretMeta{}, err
+	}
+	if reloadErr := s.reloadAffectedBySecret(ctx, req.Name); reloadErr != nil {
+		return configcontrol.SecretMeta{}, reloadErr
+	}
+	return meta, nil
+}
+
+func (s *ControlService) reloadAffectedBySecret(ctx context.Context, secretName string) error {
+	if s.reload == nil || s.safeMode {
+		return nil
+	}
+	s.mu.Lock()
+	eff, _, err := s.currentEffectiveLocked(ctx)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	sections := VaultSecretReferencedSections(eff.Config, secretName)
+	if len(sections) == 0 {
+		s.mu.Unlock()
+		return nil
+	}
+	_, reloadErr := s.reload.ApplySections(ctx, eff.Config, eff.Config, sections)
+	s.mu.Unlock()
+	if reloadErr != nil {
+		return fmt.Errorf("hot reload after vault secret update %q: %w", secretName, reloadErr)
+	}
+	return nil
 }
 
 func (s *ControlService) DeleteSecret(ctx context.Context, dev *appdevice.Device, name string, req appchannel.SecretDeleteRequest) error {
@@ -574,7 +604,11 @@ func (s *ControlService) DeleteSecret(ctx context.Context, dev *appdevice.Device
 	if err := s.store.VerifyAndConsumeChallenge(ctx, dev, configcontrol.ActionSecretDelete, active.ActiveRevision, payloadSHA, req.UnlockProof); err != nil {
 		return err
 	}
-	return s.secrets.Delete(ctx, name)
+	if err := s.secrets.Delete(ctx, name); err != nil {
+		return err
+	}
+	_ = s.reloadAffectedBySecret(ctx, name)
+	return nil
 }
 
 func canonicalProviderHost(provider string) string {

@@ -284,6 +284,32 @@ func HealthChecksWithDB(cfg *Config, scopes []PersonaScope, dbPath string, db *s
 	return checks
 }
 
+func HealthChecksWithLiveScopes(cfg *Config, scopesFn func() []PersonaScope, dbPath string, db *sql.DB, timeout time.Duration) []health.RegisteredCheck {
+	checks := []health.RegisteredCheck{
+		{
+			ID:          ComponentKnowledge,
+			Checker:     ScopeChecker{Scopes: liveScopeReader(scopesFn, dbPath, db, ScopeChunkLimit), Limit: ScopeChunkLimit},
+			Timeout:     timeout,
+			Remediation: RemediationReview,
+		},
+		{
+			ID:          ComponentKnowledgeEmbedding,
+			Checker:     EmbeddingChecker{State: embeddingHealthReader(cfg, dbPath, db)},
+			Timeout:     timeout,
+			Remediation: RemediationEmbed,
+		},
+	}
+	if cfg != nil && cfg.Rerank != nil {
+		checks = append(checks, health.RegisteredCheck{
+			ID:          ComponentKnowledgeRerank,
+			Checker:     RerankChecker{State: rerankHealthReader(cfg)},
+			Timeout:     timeout,
+			Remediation: health.RemediationNone,
+		})
+	}
+	return checks
+}
+
 func rerankHealthReader(cfg *Config) func(ctx context.Context) (RerankHealthState, error) {
 	return func(context.Context) (RerankHealthState, error) {
 		if cfg == nil || cfg.Rerank == nil {
@@ -306,18 +332,22 @@ func rerankHealthReader(cfg *Config) func(ctx context.Context) (RerankHealthStat
 }
 
 func scopeReader(configured []PersonaScope, dbPath string, liveDB *sql.DB, limit int) func(ctx context.Context) ([]ScopeStatus, bool, error) {
+	cloned := clonePersonaScopes(configured)
+	return liveScopeReader(func() []PersonaScope { return cloned }, dbPath, liveDB, limit)
+}
+
+func liveScopeReader(scopesFn func() []PersonaScope, dbPath string, liveDB *sql.DB, limit int) func(ctx context.Context) ([]ScopeStatus, bool, error) {
 	if limit <= 0 {
 		limit = ScopeChunkLimit
 	}
-	cloned := make([]PersonaScope, len(configured))
-	for i := range configured {
-		cloned[i] = PersonaScope{
-			Persona:     configured[i].Persona,
-			Class:       configured[i].Class,
-			Collections: slices.Clone(configured[i].Collections),
-		}
-	}
 	return func(ctx context.Context) ([]ScopeStatus, bool, error) {
+		var configured []PersonaScope
+		if scopesFn != nil {
+			configured = scopesFn()
+		}
+		if len(configured) == 0 {
+			return nil, true, nil
+		}
 		db := liveDB
 		if db == nil {
 			if _, err := os.Stat(dbPath); err != nil {
@@ -343,9 +373,9 @@ func scopeReader(configured []PersonaScope, dbPath string, liveDB *sql.DB, limit
 			return nil, true, err
 		}
 		sizes := make(map[string]int, len(known))
-		scopes := make([]ScopeStatus, 0, len(cloned))
-		for i := range cloned {
-			scope := &cloned[i]
+		scopes := make([]ScopeStatus, 0, len(configured))
+		for i := range configured {
+			scope := &configured[i]
 			status := ScopeStatus{Persona: scope.Persona, Class: scope.Class}
 			for _, id := range scope.Collections {
 				if _, ok := known[id]; !ok {

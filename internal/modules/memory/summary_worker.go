@@ -28,6 +28,7 @@ type SummaryWorker struct {
 	service      *Service
 	summaryModel *SummaryModel
 	summarizer   Summarizer
+	resolver     func(context.Context) (*SummaryModel, Summarizer)
 	logger       *slog.Logger
 	capacity     int
 	jobTimeout   time.Duration
@@ -61,6 +62,26 @@ func NewSummaryWorker(service *Service, summaryModel *SummaryModel, summarizer S
 		inFlight:     make(map[summaryJob]struct{}),
 		requeue:      make(map[summaryJob]struct{}),
 		notify:       make(chan struct{}, 1),
+	}, nil
+}
+
+func NewDynamicSummaryWorker(service *Service, resolver func(context.Context) (*SummaryModel, Summarizer), logger *slog.Logger) (*SummaryWorker, error) {
+	if service == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "memory service must not be nil")
+	}
+	if resolver == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "memory summary resolver must not be nil")
+	}
+	return &SummaryWorker{
+		service:    service,
+		resolver:   resolver,
+		logger:     logger,
+		capacity:   summaryWorkerQueueCapacity,
+		jobTimeout: defaultSummaryJobTimeout,
+		pending:    make(map[summaryJob]struct{}),
+		inFlight:   make(map[summaryJob]struct{}),
+		requeue:    make(map[summaryJob]struct{}),
+		notify:     make(chan struct{}, 1),
 	}, nil
 }
 
@@ -126,7 +147,15 @@ func (w *SummaryWorker) execute(ctx context.Context, job summaryJob) {
 	defer w.complete(job)
 	jobCtx, cancel := context.WithTimeout(ctx, w.jobTimeout)
 	defer cancel()
-	if _, _, err := w.service.SummarizeClosedRange(jobCtx, job.principalID, job.sessionID, w.summaryModel, w.summarizer); err != nil {
+	summaryModel := w.summaryModel
+	summarizer := w.summarizer
+	if w.resolver != nil {
+		summaryModel, summarizer = w.resolver(jobCtx)
+	}
+	if summaryModel == nil || summarizer == nil {
+		return
+	}
+	if _, _, err := w.service.SummarizeClosedRange(jobCtx, job.principalID, job.sessionID, summaryModel, summarizer); err != nil {
 		if ctx.Err() != nil {
 			return
 		}

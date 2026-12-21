@@ -257,3 +257,69 @@ func TestClaimSetupOwnerPersistsAppChannelEnabledInConfigActive(t *testing.T) {
 		t.Fatalf("channels.app.public_base_url = %q, want http://127.0.0.1:8285 in snapshot %s", baseURL, rev.SnapshotJSON)
 	}
 }
+
+func TestListRevisionsUpToFollowsParentRevisionLineage(t *testing.T) {
+	ctx := t.Context()
+	db := openTestDB(t)
+	store, err := NewStore(db, StoreOptions{})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	rev1, active1, err := store.CommitRevision(ctx, &CommitRequest{
+		BaseRevision:     0,
+		MeshScope:        MeshScopeGlobal,
+		PatchJSON:        `{"logging":{"level":"info"}}`,
+		SnapshotJSON:     `{"logging":{"level":"info"}}`,
+		TierApplied:      1,
+		ActorPrincipalID: "owner-1",
+	})
+	if err != nil {
+		t.Fatalf("CommitRevision 1: %v", err)
+	}
+
+	rev2, _, err := store.CommitRevision(ctx, &CommitRequest{
+		BaseRevision:     rev1.Revision,
+		MeshScope:        MeshScopeNodeLocal,
+		PatchJSON:        `{"logging":{"level":"debug"}}`,
+		SnapshotJSON:     `{"logging":{"level":"debug"}}`,
+		TierApplied:      1,
+		ActorPrincipalID: "owner-1",
+	})
+	if err != nil {
+		t.Fatalf("CommitRevision 2: %v", err)
+	}
+	if rev2.Revision != 2 || rev2.ParentRevision != 1 {
+		t.Fatalf("unexpected rev2: %+v", rev2)
+	}
+
+	if err := store.RevertActive(ctx, &active1); err != nil {
+		t.Fatalf("RevertActive: %v", err)
+	}
+
+	rev3, _, err := store.CommitRevision(ctx, &CommitRequest{
+		BaseRevision:     rev1.Revision,
+		MeshScope:        MeshScopeGlobal,
+		PatchJSON:        `{"logging":{"format":"json"}}`,
+		SnapshotJSON:     `{"logging":{"level":"info","format":"json"}}`,
+		TierApplied:      1,
+		ActorPrincipalID: "owner-1",
+	})
+	if err != nil {
+		t.Fatalf("CommitRevision 3: %v", err)
+	}
+	if rev3.Revision != 3 || rev3.ParentRevision != 1 {
+		t.Fatalf("unexpected rev3: %+v", rev3)
+	}
+
+	lineage, err := store.ListRevisionsUpTo(ctx, rev3.Revision)
+	if err != nil {
+		t.Fatalf("ListRevisionsUpTo: %v", err)
+	}
+	if len(lineage) != 2 {
+		t.Fatalf("lineage length = %d (%+v), want 2", len(lineage), lineage)
+	}
+	if lineage[0].Revision != 1 || lineage[1].Revision != 3 {
+		t.Fatalf("lineage revisions = [%d, %d], want [1, 3]", lineage[0].Revision, lineage[1].Revision)
+	}
+}
