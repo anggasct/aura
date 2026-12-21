@@ -628,14 +628,15 @@ func ExportDeterministicYAML(cfg *Config) ([]byte, error) {
 	if cfg == nil {
 		return nil, errors.New("config must not be nil")
 	}
-	rawJSON, err := json.Marshal(cfg)
+	marshaled, err := Marshal(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("marshal config json: %w", err)
+		return nil, fmt.Errorf("marshal config yaml: %w", err)
 	}
 	var tree map[string]any
-	if err := json.Unmarshal(rawJSON, &tree); err != nil {
+	if err := yamlv3.Unmarshal(marshaled, &tree); err != nil {
 		return nil, fmt.Errorf("unmarshal config map: %w", err)
 	}
+	stripLoadedPersonaSouls(tree)
 	var buf bytes.Buffer
 	enc := yamlv3.NewEncoder(&buf)
 	enc.SetIndent(2)
@@ -646,6 +647,26 @@ func ExportDeterministicYAML(cfg *Config) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func stripLoadedPersonaSouls(tree map[string]any) {
+	agentsMap, ok := tree["agents"].(map[string]any)
+	if !ok {
+		return
+	}
+	defs, ok := agentsMap["definitions"].([]any)
+	if !ok {
+		return
+	}
+	for _, item := range defs {
+		def, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if sf, ok := def["soul_file"].(string); ok && strings.TrimSpace(sf) != "" {
+			delete(def, "soul")
+		}
+	}
 }
 
 func ParseYAMLToMap(raw []byte) (map[string]any, error) {

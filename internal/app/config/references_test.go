@@ -132,3 +132,129 @@ func TestLimitationEvalJudgeRouteReferenceValidation(t *testing.T) {
 		t.Fatalf("known model_routes judge_route failed: %v", err)
 	}
 }
+
+func TestValidateRoutingAcceptsProviderFirstModelRoutes(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		yaml    string
+		wantErr bool
+	}{
+		{
+			name: "slugged definitions with auxiliary and primary model_routes pass",
+			yaml: `version: 1
+models:
+  providers:
+    openai:
+      protocol: openai_responses
+      auth_scheme: bearer
+      session_behavior: none
+      base_url: https://api.openai.com/v1
+  definitions:
+    openai_gpt_4o:
+      provider: openai
+      model: gpt-4o
+      api_key_ref: env://OPENAI_API_KEY
+      capabilities:
+        context_tokens: 128000
+        tokenizer: o200k_base
+    openai_gpt_4o_mini:
+      provider: openai
+      model: gpt-4o-mini
+      api_key_ref: env://OPENAI_API_KEY
+      capabilities:
+        context_tokens: 128000
+        tokenizer: o200k_base
+  routing:
+    agent: primary
+    summarize: auxiliary
+model_routes:
+  primary:
+    candidates:
+      - openai_gpt_4o
+  auxiliary:
+    candidates:
+      - openai_gpt_4o_mini
+`,
+			wantErr: false,
+		},
+		{
+			name: "empty model_route candidates without matching definition fails",
+			yaml: `version: 1
+models:
+  providers:
+    openai:
+      protocol: openai_responses
+      auth_scheme: bearer
+      session_behavior: none
+      base_url: https://api.openai.com/v1
+  definitions:
+    openai_gpt_4o:
+      provider: openai
+      model: gpt-4o
+      api_key_ref: env://OPENAI_API_KEY
+      capabilities:
+        context_tokens: 128000
+        tokenizer: o200k_base
+  routing:
+    summarize: auxiliary
+model_routes:
+  auxiliary:
+    candidates: []
+`,
+			wantErr: true,
+		},
+		{
+			name: "missing auxiliary definition and route fails",
+			yaml: `version: 1
+models:
+  providers:
+    openai:
+      protocol: openai_responses
+      auth_scheme: bearer
+      session_behavior: none
+      base_url: https://api.openai.com/v1
+  definitions:
+    openai_gpt_4o:
+      provider: openai
+      model: gpt-4o
+      api_key_ref: env://OPENAI_API_KEY
+      capabilities:
+        context_tokens: 128000
+        tokenizer: o200k_base
+  routing:
+    summarize: auxiliary
+model_routes:
+  primary:
+    candidates:
+      - openai_gpt_4o
+`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			eff, err := LoadEffective(&EffectiveOptions{
+				BaseYAMLBytes: []byte(tc.yaml),
+			})
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("LoadEffective succeeded, want config_invalid error")
+				}
+				if !fault.HasCode(err, configkit.ErrorCodeInvalid) {
+					t.Fatalf("LoadEffective err = %v, want %s", err, configkit.ErrorCodeInvalid)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadEffective failed: %v", err)
+			}
+			if eff.Config.Models.Routing["summarize"] != "auxiliary" {
+				t.Fatalf("routing[summarize] = %q, want auxiliary", eff.Config.Models.Routing["summarize"])
+			}
+		})
+	}
+}

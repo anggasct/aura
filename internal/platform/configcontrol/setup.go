@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -167,6 +168,9 @@ func (s *Store) ClaimSetupOwner(ctx context.Context, devices *appdevice.Store, i
 		if err != nil {
 			return err
 		}
+		if err := s.ensureAppChannelEnabledOnClaim(txCtx, conn, dev.ID); err != nil {
+			return err
+		}
 		out = &SetupClaimResult{
 			Device:     dev,
 			Credential: cred,
@@ -177,6 +181,84 @@ func (s *Store) ClaimSetupOwner(ctx context.Context, devices *appdevice.Store, i
 		return nil, err
 	}
 	return out, nil
+}
+
+func (s *Store) ensureAppChannelEnabledOnClaim(ctx context.Context, conn dbsqlite.Querier, deviceID string) error {
+	current, err := loadActiveState(ctx, conn)
+	if err != nil {
+		return err
+	}
+	snapshotMap := map[string]any{}
+	if current.ActiveRevision > 0 {
+		rev, revErr := loadRevision(ctx, conn, current.ActiveRevision)
+		if revErr != nil {
+			return revErr
+		}
+		if strings.TrimSpace(rev.SnapshotJSON) != "" {
+			dec := json.NewDecoder(strings.NewReader(rev.SnapshotJSON))
+			dec.UseNumber()
+			if decErr := dec.Decode(&snapshotMap); decErr != nil {
+				return wrapError(ErrorCodeUnavailable, "decode active config snapshot", decErr)
+			}
+			if snapshotMap == nil {
+				snapshotMap = map[string]any{}
+			}
+		}
+	}
+	channelsMap, ok := snapshotMap["channels"].(map[string]any)
+	if !ok || channelsMap == nil {
+		channelsMap = map[string]any{}
+		snapshotMap["channels"] = channelsMap
+	}
+	appMap, ok := channelsMap["app"].(map[string]any)
+	if !ok || appMap == nil {
+		appMap = map[string]any{}
+		channelsMap["app"] = appMap
+	}
+	enabled, isBool := appMap["enabled"].(bool)
+	existingURL, hasURL := appMap["public_base_url"].(string)
+	hasNonEmptyURL := hasURL && strings.TrimSpace(existingURL) != ""
+	if isBool && enabled && hasNonEmptyURL {
+		return nil
+	}
+	patchApp := map[string]any{}
+	if !isBool || !enabled {
+		appMap["enabled"] = true
+		patchApp["enabled"] = true
+	}
+	if !hasNonEmptyURL {
+		defaultBaseURL := "http://127.0.0.1:8285"
+		if len(s.webauthnOrigins) > 0 && strings.TrimSpace(s.webauthnOrigins[0]) != "" {
+			defaultBaseURL = strings.TrimSpace(s.webauthnOrigins[0])
+		}
+		appMap["public_base_url"] = defaultBaseURL
+		patchApp["public_base_url"] = defaultBaseURL
+	}
+
+	patchBytes, err := CanonicalJSON(map[string]any{
+		"channels": map[string]any{
+			"app": patchApp,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	snapBytes, err := CanonicalJSON(snapshotMap)
+	if err != nil {
+		return err
+	}
+	_, _, err = s.CommitRevision(ctx, &CommitRequest{
+		BaseRevision:     current.ActiveRevision,
+		MeshScope:        MeshScopeNodeLocal,
+		PatchJSON:        string(patchBytes),
+		SnapshotJSON:     string(snapBytes),
+		TierApplied:      2,
+		RestartRequired:  false,
+		Reason:           "enable app channel on initial setup claim",
+		ActorPrincipalID: principal.OwnerID,
+		ActorDeviceID:    deviceID,
+	})
+	return err
 }
 
 func BuildSetupURIs(baseURL, fingerprint, token string) (deepLink, localURL string) {

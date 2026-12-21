@@ -42,13 +42,19 @@ type projectTargetDecision struct {
 	hasFolder      bool
 }
 
+type toolEditFolderArg struct {
+	Folder string `json:"folder"`
+	Path   string `json:"path"`
+}
+
 type toolFolderArgs struct {
-	Folder      string `json:"folder"`
-	Path        string `json:"path"`
-	Source      string `json:"source"`
-	Destination string `json:"destination"`
-	Cwd         string `json:"cwd"`
-	ArtifactID  string `json:"artifact_id"`
+	Folder      string              `json:"folder"`
+	Path        string              `json:"path"`
+	Source      string              `json:"source"`
+	Destination string              `json:"destination"`
+	Cwd         string              `json:"cwd"`
+	ArtifactID  string              `json:"artifact_id"`
+	Edits       []toolEditFolderArg `json:"edits"`
 }
 
 func extractToolFolderArgs(raw json.RawMessage) toolFolderArgs {
@@ -63,6 +69,10 @@ func extractToolFolderArgs(raw json.RawMessage) toolFolderArgs {
 	args.Destination = strings.TrimSpace(args.Destination)
 	args.Cwd = strings.TrimSpace(args.Cwd)
 	args.ArtifactID = strings.TrimSpace(args.ArtifactID)
+	for i := range args.Edits {
+		args.Edits[i].Folder = strings.TrimSpace(args.Edits[i].Folder)
+		args.Edits[i].Path = strings.TrimSpace(args.Edits[i].Path)
+	}
 	return args
 }
 
@@ -371,6 +381,17 @@ func (b *Broker) resolveAndValidateProjectTarget(ctx context.Context, canonical 
 			}
 			return projectTargetDecision{}, nil
 		}
+		if canonical.ToolName == "multi_edit" {
+			if len(args.Edits) == 0 {
+				return projectTargetDecision{}, NotPerformed(ErrorCodeProjectNoWorkspace, errorf(ResultPolicyDenied, "relative paths require a project with an attached folder"))
+			}
+			for i := range args.Edits {
+				if !filepath.IsAbs(args.Edits[i].Path) {
+					return projectTargetDecision{}, NotPerformed(ErrorCodeProjectNoWorkspace, errorf(ResultPolicyDenied, "relative paths require a project with an attached folder"))
+				}
+			}
+			return projectTargetDecision{}, nil
+		}
 		if !filepath.IsAbs(args.Path) {
 			return projectTargetDecision{}, NotPerformed(ErrorCodeProjectNoWorkspace, errorf(ResultPolicyDenied, "relative paths require a project with an attached folder"))
 		}
@@ -380,6 +401,9 @@ func (b *Broker) resolveAndValidateProjectTarget(ctx context.Context, canonical 
 	args := extractToolFolderArgs(canonical.Arguments)
 
 	if target.IsNode() {
+		if canonical.ToolName == "multi_edit" && len(args.Edits) > 0 {
+			return resolveNodeMultiEditTarget(target, &args)
+		}
 		var selected turn.ResolvedProjectFolder
 		var ok bool
 		if args.Folder != "" {
@@ -405,6 +429,10 @@ func (b *Broker) resolveAndValidateProjectTarget(ctx context.Context, canonical 
 			previewLines:   ProjectApprovalPreviewLines(target, &selected, ""),
 			hasFolder:      true,
 		}, nil
+	}
+
+	if canonical.ToolName == "multi_edit" && len(args.Edits) > 0 {
+		return resolveStationMultiEditTarget(canonical, target, &args, unconfined)
 	}
 
 	rawPath := args.Path
@@ -453,19 +481,121 @@ func (b *Broker) resolveAndValidateProjectTarget(ctx context.Context, canonical 
 	}, nil
 }
 
+func resolveNodeMultiEditTarget(target *turn.ExecutionTarget, args *toolFolderArgs) (projectTargetDecision, error) {
+	var firstSelected turn.ResolvedProjectFolder
+	hasFirst := false
+	seenAliases := make(map[string]bool, len(args.Edits))
+	aliases := make([]string, 0, len(args.Edits))
+	for i := range args.Edits {
+		folderAlias := args.Edits[i].Folder
+		if folderAlias == "" {
+			folderAlias = args.Folder
+		}
+		var folder turn.ResolvedProjectFolder
+		var ok bool
+		if folderAlias != "" {
+			folder, ok = target.FolderByAlias(folderAlias)
+			if !ok || folder.Location != turn.ExecutionTargetModeNode {
+				return projectTargetDecision{}, NotPerformed(ErrorCodeProjectFolderNotFound, errorf(ResultInvalidArgument, "project folder %q not found", folderAlias))
+			}
+		} else {
+			folder, ok = target.PrimaryFolder()
+			if !ok || folder.Location != turn.ExecutionTargetModeNode {
+				return projectTargetDecision{}, NotPerformed(ErrorCodeProjectNoWorkspace, errorf(ResultPolicyDenied, "project has no remote node folder"))
+			}
+		}
+		if folder.ReadOnly {
+			return projectTargetDecision{}, NotPerformed(ErrorCodeProjectReadOnly, errorf(ResultPolicyDenied, "project folder %q is read-only", folder.Alias))
+		}
+		if !hasFirst {
+			firstSelected = folder
+			hasFirst = true
+		}
+		if !seenAliases[folder.Alias] {
+			seenAliases[folder.Alias] = true
+			aliases = append(aliases, folder.Alias)
+		}
+	}
+	slices.Sort(aliases)
+	target.DeviceID = firstSelected.DeviceID
+	target.WorkspaceAlias = firstSelected.WorkspaceAlias
+	digest := TargetBindingDigest(target, strings.Join(aliases, ","))
+	return projectTargetDecision{
+		selectedFolder: &firstSelected,
+		targetDigest:   digest,
+		previewLines:   ProjectApprovalPreviewLines(target, &firstSelected, ""),
+		hasFolder:      true,
+	}, nil
+}
+
+func resolveStationMultiEditTarget(canonical *ToolRequest, target *turn.ExecutionTarget, args *toolFolderArgs, unconfined bool) (projectTargetDecision, error) {
+	var firstSelected turn.ResolvedProjectFolder
+	hasFirst := false
+	seenAliases := make(map[string]bool, len(args.Edits))
+	aliases := make([]string, 0, len(args.Edits))
+	for i := range args.Edits {
+		folderAlias := args.Edits[i].Folder
+		if folderAlias == "" {
+			folderAlias = args.Folder
+		}
+		folder, _, err := ResolveStationFolder(canonical, folderAlias, args.Edits[i].Path)
+		if err != nil {
+			var np *NotPerformedError
+			if errors.As(err, &np) && np.Code == ErrorCodeProjectPathOutsideFolders && unconfined && folderAlias == "" {
+				continue
+			}
+			return projectTargetDecision{}, err
+		}
+		if folder.ReadOnly {
+			return projectTargetDecision{}, NotPerformed(ErrorCodeProjectReadOnly, errorf(ResultPolicyDenied, "project folder %q is read-only", folder.Alias))
+		}
+		if !hasFirst {
+			firstSelected = folder
+			hasFirst = true
+		}
+		if !seenAliases[folder.Alias] {
+			seenAliases[folder.Alias] = true
+			aliases = append(aliases, folder.Alias)
+		}
+	}
+	if !hasFirst {
+		digest := TargetBindingDigest(target, "")
+		return projectTargetDecision{
+			targetDigest: digest,
+			previewLines: ProjectApprovalPreviewLines(target, nil, ""),
+		}, nil
+	}
+	slices.Sort(aliases)
+	digest := TargetBindingDigest(target, strings.Join(aliases, ","))
+	return projectTargetDecision{
+		selectedFolder: &firstSelected,
+		targetDigest:   digest,
+		previewLines:   ProjectApprovalPreviewLines(target, &firstSelected, ""),
+		hasFolder:      true,
+	}, nil
+}
+
 func resolvedFolderIDForCheckpoint(req *ToolRequest) string {
 	if req == nil {
 		return ""
 	}
 	args := extractToolFolderArgs(req.Arguments)
 	rawPath := args.Path
+	folderAlias := args.Folder
 	switch req.ToolName {
 	case "move_file":
 		rawPath = args.Source
 	case "exec":
 		rawPath = args.Cwd
+	case "multi_edit":
+		if len(args.Edits) > 0 {
+			rawPath = args.Edits[0].Path
+			if args.Edits[0].Folder != "" {
+				folderAlias = args.Edits[0].Folder
+			}
+		}
 	}
-	folder, ok, err := ResolveStationFolder(req, args.Folder, rawPath)
+	folder, ok, err := ResolveStationFolder(req, folderAlias, rawPath)
 	if err != nil || !ok {
 		return ""
 	}

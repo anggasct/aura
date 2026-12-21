@@ -19831,6 +19831,141 @@ func applyStartupConfigOverlay(ctx context.Context, loaded *appconfig.LoadResult
 	return cleanup, nil
 }
 
+func applyReadOnlyConfigOverlay(ctx context.Context, loaded *appconfig.LoadResult) func() {
+	noop := func() {}
+	if loaded == nil || loaded.Config == nil {
+		return noop
+	}
+	dbPath, _, _, err := storage.ResolvePaths(&loaded.Config.Storage)
+	if err != nil || strings.TrimSpace(dbPath) == "" || dbPath == ":memory:" {
+		return noop
+	}
+	if _, statErr := os.Stat(dbPath); os.IsNotExist(statErr) {
+		return noop
+	}
+	db, err := sqlite.OpenReadOnly(ctx, dbPath)
+	if err != nil {
+		return noop
+	}
+	defer func() { _ = db.Close() }()
+
+	cleanup := noop
+	identityDir := filepath.Dir(dbPath)
+	if _, statErr := os.Stat(filepath.Join(identityDir, appdevice.IdentityFileName)); statErr == nil {
+		if identity, idErr := appdevice.LoadOrCreateIdentity(identityDir); idErr == nil {
+			if kek, kekErr := secret.ResolveMasterKEKWithDefault(loaded.Config.MasterKeyRef, identity.DeriveSecretVaultKEK); kekErr == nil {
+				if ss, ssErr := configcontrol.NewSecretStore(db, configcontrol.SecretStoreOptions{KEK: kek}); ssErr == nil {
+					resolved := map[string]string{}
+					if metas, listErr := ss.List(ctx); listErr == nil {
+						for _, m := range metas {
+							if val, getErr := ss.Get(ctx, m.Name); getErr == nil {
+								resolved[m.Name] = val
+							}
+						}
+					}
+					cleanup = secret.RegisterVaultResolver(func(name string) (string, error) {
+						if val, ok := resolved[name]; ok {
+							return val, nil
+						}
+						return "", secret.Errorf(secret.ErrorCodeScopeViolation, "vault secret %q not found", name)
+					})
+				}
+			}
+		}
+	}
+
+	store, err := configcontrol.NewStore(db, configcontrol.StoreOptions{})
+	if err != nil {
+		cleanup()
+		return noop
+	}
+	active, rev, err := store.Active(ctx)
+	if err != nil || active.ActiveRevision == 0 || rev == nil || strings.TrimSpace(rev.SnapshotJSON) == "" {
+		return cleanup
+	}
+	var overlayMap map[string]any
+	if err := json.Unmarshal([]byte(rev.SnapshotJSON), &overlayMap); err != nil {
+		return cleanup
+	}
+	eff, err := appconfig.LoadEffective(&appconfig.EffectiveOptions{
+		BaseYAMLPath: loaded.Path,
+		OverlayMap:   overlayMap,
+		SafeMode:     false,
+	})
+	if err != nil {
+		return cleanup
+	}
+	loaded.Config = eff.Config
+	return cleanup
+}
+
+func applyAppChannelBootstrapPolicy(ctx context.Context, db *sql.DB, result *appconfig.LoadResult, cfg *appconfig.Config) bool {
+	if db == nil || cfg == nil {
+		return false
+	}
+	if shouldEnableUnclaimedSetupMode(ctx, db, result, cfg) {
+		preserveListen := cfg.Channels.App.Enabled && strings.TrimSpace(cfg.Channels.App.ListenAddress) != ""
+		cfg.Channels.App.Enabled = true
+		if !preserveListen {
+			if listen := resolveBootstrapListenAddress(cfg); listen != "" {
+				cfg.Channels.App.ListenAddress = listen
+			}
+		}
+		return true
+	}
+	if shouldKeepAppChannelEnabledOnClaimedYAMLFreeBoot(ctx, db, result, cfg) {
+		cfg.Channels.App.Enabled = true
+	}
+	return false
+}
+
+func shouldKeepAppChannelEnabledOnClaimedYAMLFreeBoot(ctx context.Context, db *sql.DB, result *appconfig.LoadResult, cfg *appconfig.Config) bool {
+	if db == nil || cfg == nil || cfg.Channels.App.Enabled {
+		return false
+	}
+	if result == nil || !result.DefaultGenerated {
+		return false
+	}
+	if envVal, ok := os.LookupEnv("AURA_CHANNELS_APP_ENABLED"); ok && strings.TrimSpace(envVal) != "" {
+		return false
+	}
+	store, err := configcontrol.NewStore(db, configcontrol.StoreOptions{})
+	if err != nil {
+		return false
+	}
+	claimed, err := store.HasActiveOwnerDevice(ctx)
+	if err != nil || !claimed {
+		return false
+	}
+	active, rev, err := store.Active(ctx)
+	if err != nil {
+		return false
+	}
+	if active.ActiveRevision > 0 && rev != nil && strings.TrimSpace(rev.SnapshotJSON) != "" {
+		if enabled, explicitlySet := overlayAppChannelEnabled(rev.SnapshotJSON); explicitlySet && !enabled {
+			return false
+		}
+	}
+	return true
+}
+
+func overlayAppChannelEnabled(snapshotJSON string) (enabled, explicitlySet bool) {
+	var snapshot map[string]any
+	if err := json.Unmarshal([]byte(snapshotJSON), &snapshot); err != nil {
+		return false, false
+	}
+	channelsMap, ok := snapshot["channels"].(map[string]any)
+	if !ok {
+		return false, false
+	}
+	appMap, ok := channelsMap["app"].(map[string]any)
+	if !ok {
+		return false, false
+	}
+	val, ok := appMap["enabled"].(bool)
+	return val, ok
+}
+
 func shouldEnableUnclaimedSetupMode(ctx context.Context, db *sql.DB, result *appconfig.LoadResult, cfg *appconfig.Config) bool {
 	if db == nil || cfg == nil {
 		return false
@@ -19884,10 +20019,6 @@ func buildSetupControlService(
 	clock func() time.Time,
 	logger *slog.Logger,
 ) (appchannel.SetupControl, error) {
-	store, err := configcontrol.NewStore(db, configcontrol.StoreOptions{Clock: clock})
-	if err != nil {
-		return nil, err
-	}
 	listenAddr := ""
 	publicBaseURL := ""
 	if cfg != nil {
@@ -19896,6 +20027,17 @@ func buildSetupControlService(
 	}
 	if listenAddr == "" || !isLoopbackListenAddress(listenAddr) {
 		listenAddr = appchannel.DefaultListenAddress
+	}
+	rpID, webAuthnOrigins := configcontrol.ResolveWebAuthnOrigin(publicBaseURL, listenAddr)
+	store, err := configcontrol.NewStore(db, configcontrol.StoreOptions{
+		Clock: clock,
+		WebAuthn: &configcontrol.WebAuthnOptions{
+			RPID:    rpID,
+			Origins: webAuthnOrigins,
+		},
+	})
+	if err != nil {
+		return nil, err
 	}
 	svc := appchannel.NewSetupService(store, appStore, identity, listenAddr)
 	if identity != nil {

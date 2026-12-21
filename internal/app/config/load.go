@@ -292,13 +292,15 @@ func readConfigFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-func validateRouting(models model.Config, doc *document) error {
+func validateRouting(models model.Config, routes model.Routes, doc *document) error {
 	for task, role := range models.Routing {
 		if role != "primary" && role != "auxiliary" {
 			return configkit.Invalid("models.routing."+task, "role is not supported (must be primary or auxiliary)")
 		}
 		if doc.setByFileOrEnvironment(joinPath("models.routing", task)) && len(models.Definitions) > 0 {
-			if _, ok := models.Definitions[role]; !ok {
+			_, inDefs := models.Definitions[role]
+			route, inRoutes := routes[role]
+			if !inDefs && (!inRoutes || len(route.Candidates) == 0) {
 				return configkit.Invalid("models.routing."+task, "references an undefined model")
 			}
 		}

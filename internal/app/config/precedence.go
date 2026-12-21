@@ -157,6 +157,10 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 	if err := validateLoaded(cfg, doc, build); err != nil {
 		return nil, positionProblems(doc, err)
 	}
+	effectiveMap, err := configToMap(cfg)
+	if err != nil {
+		return nil, err
+	}
 	if err := loadPersonaSouls(cfg, opts.BaseYAMLPath); err != nil {
 		return nil, positionProblems(doc, err)
 	}
@@ -170,11 +174,6 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 		if match := environment.resolve(name); match.outcome == envSet {
 			envPaths[match.path] = true
 		}
-	}
-
-	effectiveMap, err := configToMap(cfg)
-	if err != nil {
-		return nil, err
 	}
 
 	sqlitePaths := map[string]bool{}
