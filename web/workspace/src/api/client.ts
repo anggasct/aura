@@ -1,4 +1,5 @@
 import type {
+  ActiveWebSessionItem,
   ActivityRunsResponse,
   ActivityTraceResponse,
   AddFolderInput,
@@ -29,6 +30,7 @@ import type {
   JsonSchemaNode,
   LegacySecretsResponse,
   ListProjectsResponse,
+  ListWebSessionsResponse,
   NodeTarget,
   OperationChallenge,
   OperationExecuteResponse,
@@ -41,6 +43,8 @@ import type {
   PersonaSummary,
   ProjectFolderView,
   ProjectView,
+  RevokeAllWebSessionsResponse,
+  RevokeWebSessionResponse,
   SecretMeta,
   SecretMigrateRequest,
   SecretMigrateResponse,
@@ -63,6 +67,9 @@ import type {
   WebAuthnCreationOptions,
   WebAuthnCredentialInfo,
   WebMeResponse,
+  WebQrLoginCancelResponse,
+  WebQrLoginStartResponse,
+  WebQrLoginStatusResponse,
   WebSessionResponse,
   WorkspaceCheckpoint,
   WorkspaceDiffResponse,
@@ -141,6 +148,75 @@ export class AuraWorkspaceClient {
       this.bridge.setCsrfToken(null);
       attachTelemetryClient(null);
     }
+  }
+
+  async startWebQrLogin(): Promise<WebQrLoginStartResponse> {
+    return this.bridge.request<WebQrLoginStartResponse>('/v1/app/web/qr-login/start', {
+      method: 'POST',
+    });
+  }
+
+  async pollWebQrLoginStatus(loginId: string, pollToken: string): Promise<WebQrLoginStatusResponse> {
+    const res = await this.bridge.request<WebQrLoginStatusResponse>(
+      `/v1/app/web/qr-login/${encodeURIComponent(loginId)}/status`,
+      {
+        method: 'GET',
+        oneTimeBearer: pollToken,
+      },
+    );
+    if (res.session?.csrf_token) {
+      this.bridge.setCsrfToken(res.session.csrf_token);
+    }
+    return res;
+  }
+
+  async cancelWebQrLogin(
+    loginId: string,
+    pollToken: string,
+    options?: { keepalive?: boolean },
+  ): Promise<WebQrLoginCancelResponse> {
+    return this.bridge.request<WebQrLoginCancelResponse>(
+      `/v1/app/web/qr-login/${encodeURIComponent(loginId)}/cancel`,
+      {
+        method: 'POST',
+        oneTimeBearer: pollToken,
+        keepalive: options?.keepalive,
+      },
+    );
+  }
+
+  async redeemWebCliLogin(code: string): Promise<WebSessionResponse> {
+    const res = await this.bridge.request<WebSessionResponse>('/v1/app/web/cli-login/redeem', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    });
+    if (res.csrf_token) {
+      this.bridge.setCsrfToken(res.csrf_token);
+    }
+    return res;
+  }
+
+  async listWebSessions(): Promise<ActiveWebSessionItem[]> {
+    const res = await this.bridge.request<ListWebSessionsResponse>('/v1/app/web/sessions', {
+      method: 'GET',
+    });
+    return res.sessions || [];
+  }
+
+  async revokeWebSession(sessionId: string): Promise<RevokeWebSessionResponse> {
+    return this.bridge.request<RevokeWebSessionResponse>(
+      `/v1/app/web/sessions/${encodeURIComponent(sessionId)}`,
+      {
+        method: 'DELETE',
+      },
+    );
+  }
+
+  async revokeOtherWebSessions(includeCurrent = false): Promise<RevokeAllWebSessionsResponse> {
+    const q = includeCurrent ? '?include_current=true' : '';
+    return this.bridge.request<RevokeAllWebSessionsResponse>(`/v1/app/web/sessions${q}`, {
+      method: 'DELETE',
+    });
   }
 
   async getIdentity(nonce: string): Promise<IdentityProofResponse> {

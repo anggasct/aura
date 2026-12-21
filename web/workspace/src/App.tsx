@@ -32,6 +32,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   EditIcon,
+  FingerprintIcon,
   FolderPlusIcon,
   GitBranchIcon,
   InboxIcon,
@@ -56,7 +57,6 @@ import { CardSkeleton } from './components/PhaseProgress';
 import type { TalkTranscriptEntry } from './components/TalkDrawer';
 import { CLARIFICATION_MULTI_DONE_SENTINEL } from './components/TrustedApprovalOverlay';
 import { LoginScreen } from './features/auth/LoginScreen';
-import { PairScreen } from './features/auth/PairScreen';
 import { SetupWizard } from './features/auth/SetupWizard';
 import { ChatWorkspace, type ChatTimelineItem } from './features/chat/ChatWorkspace';
 import type { ComposerSubmitPayload } from './features/chat/Composer';
@@ -72,6 +72,7 @@ import {
 import type { WorkbenchTab } from './features/workbench/CodingWorkbench';
 import { generateNativeSessionId } from './platform/crypto';
 import { addTelemetryBreadcrumb, attachTelemetryClient, installGlobalTelemetry } from './platform/telemetry';
+import { createWebAuthnCredential, isWebAuthnSupported } from './platform/webauthn';
 import type { BinaryAudioFrame, RealtimeStatus, RealtimeTransport } from './platform/ws';
 
 const CommandCenterScreen = lazy(() =>
@@ -90,7 +91,7 @@ const OperationsHubScreen = lazy(() =>
   import('./features/ops/OperationsHubScreen').then((m) => ({ default: m.OperationsHubScreen })),
 );
 
-type AuthRoute = 'login' | 'pair' | 'setup' | null;
+type AuthRoute = 'login' | 'setup' | null;
 type DrawerTab = 'workbench' | 'canvas' | 'trace';
 
 function parsePath(pathname: string): {
@@ -111,7 +112,10 @@ function parsePath(pathname: string): {
     return { authRoute: 'setup', nav: 'chat', settingsSection: 'models', opsTab: 'inbox' };
   }
   if (clean.startsWith('/pair')) {
-    return { authRoute: 'pair', nav: 'chat', settingsSection: 'models', opsTab: 'inbox' };
+    if (typeof window !== 'undefined') {
+      window.history.replaceState({}, '', '/login');
+    }
+    return { authRoute: 'login', nav: 'chat', settingsSection: 'models', opsTab: 'inbox' };
   }
   if (clean.startsWith('/login')) {
     return { authRoute: 'login', nav: 'chat', settingsSection: 'models', opsTab: 'inbox' };
@@ -146,6 +150,7 @@ function parsePath(pathname: string): {
       'tools',
       'broadcast',
       'security',
+      'sessions',
       'nodes',
       'mesh',
       'operations',
@@ -516,6 +521,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [inboundAudioFrame, setInboundAudioFrame] = useState<BinaryAudioFrame | null>(null);
   const [trustedModal, setTrustedModal] = useState<TrustedUnlockModalState | null>(null);
   const [globalNotice, setGlobalNotice] = useState<{ kind: 'success' | 'danger'; text: string } | null>(null);
+  const [passkeyBannerDismissed, setPasskeyBannerDismissed] = useState(false);
+  const [enrollingWorkspacePasskey, setEnrollingWorkspacePasskey] = useState(false);
 
   const transportRef = useRef<RealtimeTransport | null>(null);
   const activeSessionRef = useRef(activeSessionId);
@@ -738,7 +745,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   }, [client, authRoute, loadWorkspaceData, navigate]);
 
   useEffect(() => {
-    if (authRoute === 'setup' || authRoute === 'pair' || authRoute === 'login') {
+    if (authRoute === 'setup' || authRoute === 'login') {
       setBooting(false);
       return;
     }
@@ -1895,6 +1902,27 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     }
   };
 
+  const handleEnrollWorkspacePasskey = async () => {
+    setEnrollingWorkspacePasskey(true);
+    try {
+      const creation = await client.beginWebAuthnRegistration();
+      const attestation = await createWebAuthnCredential(creation);
+      await client.finishWebAuthnRegistration(attestation);
+      setMe((prev) => (prev ? { ...prev, passkey_enrolled: true } : prev));
+      setGlobalNotice({
+        kind: 'success',
+        text: 'Passkey enabled on this browser for 1-tap future sign-ins.',
+      });
+    } catch (err) {
+      setGlobalNotice({
+        kind: 'danger',
+        text: err instanceof Error ? err.message : 'Passkey enrollment failed',
+      });
+    } finally {
+      setEnrollingWorkspacePasskey(false);
+    }
+  };
+
   if (authRoute === 'setup') {
     return (
       <SetupWizard
@@ -1904,19 +1932,6 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           await hydrateSession();
         }}
         onAlreadyClaimed={() => navigate('/login')}
-      />
-    );
-  }
-
-  if (authRoute === 'pair') {
-    return (
-      <PairScreen
-        client={client}
-        onAuthenticated={async () => {
-          navigate('/');
-          await hydrateSession();
-        }}
-        onNavigate={navigate}
       />
     );
   }
@@ -2639,6 +2654,42 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           </div>
         </header>
 
+        {me.platform === 'web' &&
+          me.passkey_enrolled === false &&
+          isWebAuthnSupported() &&
+          !passkeyBannerDismissed && (
+            <div style={{ padding: '10px 24px 0' }}>
+              <div className="passkey-prompt-banner" role="region" aria-label="Passkey enrollment" data-testid="workspace-passkey-prompt-banner">
+                <span className="row-actions" style={{ gap: 8 }}>
+                  <FingerprintIcon size={16} />
+                  <span>
+                    <strong>Enable 1-Tap Passkey on This Browser</strong> for instant future sign-ins and hardware
+                    approval unlocks.
+                  </span>
+                </span>
+                <div className="row-actions" style={{ gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={enrollingWorkspacePasskey}
+                    onClick={() => void handleEnrollWorkspacePasskey()}
+                    data-testid="workspace-enable-passkey-btn"
+                  >
+                    <FingerprintIcon size={14} />
+                    <span>{enrollingWorkspacePasskey ? 'Enrolling...' : 'Enable Passkey'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setPasskeyBannerDismissed(true)}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
         {globalNotice && (
           <div style={{ padding: '10px 24px 0' }}>
             <div className={`banner ${globalNotice.kind === 'success' ? 'banner-success' : 'banner-danger'}`} role="status">
@@ -2793,6 +2844,12 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                       if (typeof window !== 'undefined') {
                         window.history.replaceState({}, '', `/settings/${sec}`);
                       }
+                    }}
+                    onSignedOutCurrent={() => {
+                      transportRef.current?.close();
+                      attachTelemetryClient(null);
+                      setMe(null);
+                      navigate('/login');
                     }}
                   />
                 )}

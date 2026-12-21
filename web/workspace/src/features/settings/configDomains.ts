@@ -116,9 +116,15 @@ export const SETTINGS_DOMAINS: SettingsDomainEntry[] = [
     schemaPanelSections: ['capabilities', 'delegation', 'constitution', 'hooks', 'purchases'],
   },
   {
+    id: 'sessions',
+    label: 'Active Sessions & Apps',
+    description: 'Active browser sessions, login methods, Passkey status, and paired Mobile & Desktop apps.',
+    configSections: [],
+  },
+  {
     id: 'nodes',
-    label: 'Devices & Nodes',
-    description: 'Remote execution nodes, workspace manifests, ambient sensors, canvas, and smart home integrations.',
+    label: 'Nodes',
+    description: 'Compute and Mesh nodes, workspace manifests, ambient sensors, canvas, and smart home integrations.',
     configSections: ['nodes', 'ambient', 'canvas', 'smarthome'],
     schemaPanelSections: ['nodes', 'ambient', 'canvas', 'smarthome'],
   },
