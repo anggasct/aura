@@ -704,4 +704,76 @@ class SovereignFiduciaryAndMeshTest {
         assertEquals("local_only", status.personas[1].effectiveMode)
         assertEquals("local", status.personas[1].egressZone)
     }
+
+    @Test
+    fun pollBlindRelayMatchesGoBlindRelayCanonicalHmacAndTimestamp() = runBlocking {
+        val groupRoot = ByteArray(32) { (it + 1).toByte() }
+        val relayGroupId = AuraMeshCrypto.deriveRelayGroupId(groupRoot, "owner")
+        val relayAuthKey = AuraMeshCrypto.deriveRelayAuthKey(groupRoot, "owner")
+        assertEquals(
+            "7af3c0b546da806d4d12337a99ffefc905c2297a31a3fbd195a5406a8a9437c6",
+            relayGroupId,
+        )
+
+        assertEquals("1970-01-01T00:00:00Z", AuraMeshCrypto.formatUtcRfc3339Nano(0L))
+        assertEquals("2023-11-14T22:13:20Z", AuraMeshCrypto.formatUtcRfc3339Nano(1_700_000_000_000L))
+        assertEquals("2023-11-14T22:13:20.12Z", AuraMeshCrypto.formatUtcRfc3339Nano(1_700_000_000_120L))
+        assertEquals("2026-12-21T19:00:00.123Z", AuraMeshCrypto.formatUtcRfc3339Nano(1_797_879_600_123L))
+        assertEquals(
+            "/v1/groups/$relayGroupId/frames?since=42&limit=512",
+            AuraMeshCrypto.relayPullPath(relayGroupId, 42L, 512),
+        )
+        assertEquals(
+            "/v1/groups/$relayGroupId/frames?since=42",
+            AuraMeshCrypto.relayPullPath(relayGroupId, 42L, 0),
+        )
+
+        val store = InMemorySovereignStore()
+        store.upsertMeshSyncCursor(
+            MeshSyncCursorRecord(
+                peerNodeId = "relay",
+                lastAckedHlc = "",
+                lastSenderSeq = 0L,
+                lastRelaySeq = 42L,
+                updatedAtMs = 1_797_879_600_000L,
+            ),
+        )
+
+        var capturedGroupId = ""
+        var capturedAfterSeq = -1L
+        var capturedHmac = ""
+        var capturedTimestamp = ""
+        val capturingRelay = object : BlindRelayTransport {
+            override suspend fun pullEnvelopes(
+                relayGroupId: String,
+                afterRelaySeq: Long,
+                authHmac: String,
+                timestamp: String,
+            ): List<Pair<Long, MeshEnvelope>> {
+                capturedGroupId = relayGroupId
+                capturedAfterSeq = afterRelaySeq
+                capturedHmac = authHmac
+                capturedTimestamp = timestamp
+                return emptyList()
+            }
+        }
+
+        val coord = AuraMeshSyncCoordinator(
+            store = store,
+            relayGroupId = relayGroupId,
+            relayAuthKey = relayAuthKey,
+            relayTransport = capturingRelay,
+            nowMs = { 1_797_879_600_123L },
+        )
+
+        coord.pollBlindRelay(emptyMap())
+
+        assertEquals(relayGroupId, capturedGroupId)
+        assertEquals(42L, capturedAfterSeq)
+        assertEquals("2026-12-21T19:00:00.123Z", capturedTimestamp)
+        assertEquals(
+            "1fd89b511ffc794e319f4ff5ba23d3ddec3501050d4f29cabe53397788f3592a",
+            capturedHmac,
+        )
+    }
 }

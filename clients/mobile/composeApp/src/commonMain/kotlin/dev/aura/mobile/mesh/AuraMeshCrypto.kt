@@ -130,6 +130,50 @@ object AuraMeshCrypto {
         return PlatformCrypto.hkdfSha256(groupRootSecret, ownerId.encodeToByteArray(), RELAY_AUTH_INFO, 32)
     }
 
+    fun relayPullPath(
+        relayGroupId: String,
+        sinceRelaySeq: Long,
+        limit: Int = 0,
+    ): String {
+        val base = "/v1/groups/$relayGroupId/frames?since=$sinceRelaySeq"
+        return if (limit > 0) "$base&limit=$limit" else base
+    }
+
+    fun formatUtcRfc3339Nano(epochMs: Long): String {
+        var totalSeconds = epochMs / 1000L
+        var millis = (epochMs % 1000L).toInt()
+        if (millis < 0) {
+            millis += 1000
+            totalSeconds -= 1L
+        }
+        var days = totalSeconds / 86_400L
+        var remSeconds = totalSeconds % 86_400L
+        if (remSeconds < 0L) {
+            remSeconds += 86_400L
+            days -= 1L
+        }
+        val hour = (remSeconds / 3_600L).toInt()
+        val minute = ((remSeconds % 3_600L) / 60L).toInt()
+        val second = (remSeconds % 60L).toInt()
+        val z = days + 719_468L
+        val era = (if (z >= 0L) z else z - 146_096L) / 146_097L
+        val doe = z - era * 146_097L
+        val yoe = (doe - doe / 1_460L + doe / 36_524L - doe / 146_096L) / 365L
+        var year = (yoe + era * 400L).toInt()
+        val doy = (doe - (365L * yoe + yoe / 4L - yoe / 100L)).toInt()
+        val mp = (5 * doy + 2) / 153
+        val day = doy - (153 * mp + 2) / 5 + 1
+        val month = mp + if (mp < 10) 3 else -9
+        if (month <= 2) year += 1
+        val frac = if (millis == 0) {
+            ""
+        } else {
+            "." + millis.toString().padStart(3, '0').trimEnd('0')
+        }
+        return "${year.toString().padStart(4, '0')}-${month.toString().padStart(2, '0')}-${day.toString().padStart(2, '0')}T" +
+            "${hour.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}:${second.toString().padStart(2, '0')}${frac}Z"
+    }
+
     fun computeRelayRequestHmac(
         relayAuthKey: ByteArray,
         relayGroupId: String,

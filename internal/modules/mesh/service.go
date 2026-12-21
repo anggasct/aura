@@ -350,6 +350,7 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 }
 
 func (s *Service) Identity() *NodeIdentity     { return s.identity }
+func (s *Service) Enabled() bool               { return s != nil && s.cfg.Enabled }
 func (s *Service) RelayGroupID() string        { return s.relayGroupID }
 func (s *Service) RelayAuthKey() []byte        { return append([]byte(nil), s.relayAuthKey...) }
 func (s *Service) MergeState() *MergeState     { return s.mergeState }
@@ -361,14 +362,23 @@ func (s *Service) LeaderFencingEpoch(ctx context.Context) (epoch int64, active b
 }
 
 func (s *Service) ensureHydrated(ctx context.Context) {
+	_ = s.ensureHydratedWithError(ctx)
+}
+
+func (s *Service) ensureHydratedWithError(ctx context.Context) error {
 	s.mu.Lock()
 	if s.hydrated {
 		s.mu.Unlock()
-		return
+		return nil
 	}
+	s.mu.Unlock()
+	if err := s.HydrateFromStore(ctx); err != nil {
+		return err
+	}
+	s.mu.Lock()
 	s.hydrated = true
 	s.mu.Unlock()
-	_ = s.HydrateFromStore(ctx)
+	return nil
 }
 
 func (s *Service) HydrateFromStore(ctx context.Context) error {
@@ -419,6 +429,96 @@ func (s *Service) EnsureLocalPeer(ctx context.Context) error {
 		PubKeyKEMB64: s.identity.KEMPubB64,
 		Status:       PeerStatusActive,
 	})
+}
+
+func (s *Service) EnsureInitialKeyEpoch(ctx context.Context) error {
+	if !s.cfg.Enabled || s.cfg.Role != RolePrimary {
+		return nil
+	}
+	if _, err := s.store.LatestKeyEpoch(ctx, s.identity.OwnerID); err == nil {
+		return nil
+	} else if !fault.HasCode(err, ErrorCodeNotFound) {
+		return err
+	}
+	_, err := s.BootstrapKeyEpoch(ctx, 1, nil, "", "")
+	return err
+}
+
+func (s *Service) EnsureLeaderLease(ctx context.Context) error {
+	if !s.cfg.Enabled {
+		return nil
+	}
+	if _, active, err := s.fencer.LeaderFencingEpoch(ctx); err == nil && active {
+		return nil
+	}
+	existing, rehydrated, err := s.fencer.RehydrateLocalLease(ctx)
+	if err != nil {
+		return err
+	}
+	if rehydrated {
+		return nil
+	}
+	if s.cfg.Role != RolePrimary {
+		return nil
+	}
+	if existing != nil && existing.LeaderNodeID != s.identity.NodeID {
+		return nil
+	}
+	nextEpoch := int64(1)
+	if existing != nil && existing.FencingEpoch >= 1 {
+		nextEpoch = existing.FencingEpoch + 1
+	}
+	expiresAt := s.now().UTC().Add(time.Duration(s.cfg.LeaderLeaseTTL)).Format(time.RFC3339Nano)
+	lease := &LeaderLease{
+		OwnerID:        s.identity.OwnerID,
+		LeaderNodeID:   s.identity.NodeID,
+		FencingEpoch:   nextEpoch,
+		LeaseExpiresAt: expiresAt,
+	}
+	if len(s.ownerPriv) > 0 {
+		payload := CanonicalLeasePayload(lease.OwnerID, lease.LeaderNodeID, lease.FencingEpoch, lease.LeaseExpiresAt)
+		sigAlg, sigB64, signErr := s.signOwnerPayload("", payload)
+		if signErr != nil {
+			return signErr
+		}
+		return s.fencer.AcquireWithOwnerOverride(ctx, lease, sigAlg, sigB64)
+	}
+	vote, voteErr := s.SignLeaseVote(lease.OwnerID, lease.LeaderNodeID, lease.FencingEpoch, lease.LeaseExpiresAt)
+	if voteErr != nil {
+		return voteErr
+	}
+	lease.QuorumSignatures = []LeaderSignature{vote}
+	return s.fencer.AcquireWithQuorum(ctx, lease)
+}
+
+func (s *Service) RenewLeaderLeaseIfHeld(ctx context.Context) error {
+	if !s.cfg.Enabled {
+		return nil
+	}
+	epoch, active, err := s.fencer.LeaderFencingEpoch(ctx)
+	if err != nil || !active || epoch < 1 {
+		return err
+	}
+	if s.cfg.RelayCASWitness && s.relay != nil {
+		_, err = s.fencer.Renew(ctx, nil)
+		return err
+	}
+	expiresAt := s.now().UTC().Add(time.Duration(s.cfg.LeaderLeaseTTL)).Format(time.RFC3339Nano)
+	if len(s.ownerPriv) > 0 {
+		payload := CanonicalLeasePayload(s.identity.OwnerID, s.identity.NodeID, epoch, expiresAt)
+		sigAlg, sigB64, signErr := s.signOwnerPayload("", payload)
+		if signErr != nil {
+			return signErr
+		}
+		_, err = s.fencer.RenewWithOwnerOverride(ctx, expiresAt, sigAlg, sigB64)
+		return err
+	}
+	vote, voteErr := s.SignLeaseVote(s.identity.OwnerID, s.identity.NodeID, epoch, expiresAt)
+	if voteErr != nil {
+		return voteErr
+	}
+	_, err = s.fencer.RenewWithExpiry(ctx, expiresAt, []LeaderSignature{vote})
+	return err
 }
 
 func (s *Service) BootstrapKeyEpoch(ctx context.Context, epoch int64, rawEpochKey []byte, ownerSigAlg, ownerSigB64 string) (*KeyEpoch, error) {
@@ -656,6 +756,9 @@ func (s *Service) ValidateEnrollRequest(ctx context.Context, ownerID, nodeID, si
 	if s == nil || s.crypto == nil || s.store == nil {
 		return errorf(ErrorCodeUnavailable, "mesh crypto registry is unavailable")
 	}
+	if !s.cfg.Enabled {
+		return errorf(ErrorCodeDisabled, "mesh is disabled on this station")
+	}
 	nodeID = strings.TrimSpace(nodeID)
 	if nodeID == "" {
 		return errorf(ErrorCodeInvalidArgument, "mesh node_id is required")
@@ -691,6 +794,9 @@ func (s *Service) ValidateEnrollRequest(ctx context.Context, ownerID, nodeID, si
 func (s *Service) EnrollStandbyPeerWithBootstrap(ctx context.Context, ownerID string, req *ApprovePeerRequest) (*StandbyBootstrapBundle, error) {
 	if s == nil || s.store == nil {
 		return nil, errorf(ErrorCodeUnavailable, "mesh service is unavailable")
+	}
+	if !s.cfg.Enabled {
+		return nil, errorf(ErrorCodeDisabled, "mesh is disabled on this station")
 	}
 	if req == nil {
 		return nil, errorf(ErrorCodeInvalidArgument, "approve peer request is required")
@@ -1328,12 +1434,44 @@ func (s *Service) DetectWithholding(ctx context.Context, ownerID string) error {
 	return nil
 }
 
+func isPermanentFrameError(err error) bool {
+	code, ok := fault.CodeOf[ErrorCode](err)
+	if !ok {
+		return false
+	}
+	switch code {
+	case ErrorCodeVerificationFailed,
+		ErrorCodeCausalCycleDetected,
+		ErrorCodeHLCDriftExceeded,
+		ErrorCodeInvalidArgument,
+		ErrorCodeForbidden,
+		ErrorCodeVersionChainInvalid,
+		ErrorCodeUnsupportedSuite:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) persistRelayProgress(ctx context.Context, since int64) {
+	s.mu.Lock()
+	if since > s.lastRelaySeq {
+		s.lastRelaySeq = since
+	}
+	s.mu.Unlock()
+	if localCur, curErr := s.store.GetSyncCursor(ctx, s.identity.NodeID); curErr == nil {
+		localCur.LastRelaySeq = since
+		_ = s.store.UpsertSyncCursor(ctx, localCur)
+	}
+}
+
 func (s *Service) SyncNow(ctx context.Context, ownerID string) (*SyncResult, error) {
 	s.ensureHydrated(ctx)
 	res := &SyncResult{}
 	if s.relay != nil {
 		s.mu.Lock()
-		since := s.lastRelaySeq
+		initialSince := s.lastRelaySeq
+		since := initialSince
 		s.mu.Unlock()
 		frames, err := s.relay.Pull(ctx, s.relayGroupID, s.relayAuthKey, since, 512)
 		s.recordRelayReachability(err == nil)
@@ -1350,6 +1488,30 @@ func (s *Service) SyncNow(ctx context.Context, ownerID string) (*SyncResult, err
 					}
 					continue
 				}
+				if isPermanentFrameError(err) {
+					senderNodeID := ""
+					var keyEpoch int64
+					if frames[i].Envelope != nil {
+						senderNodeID = frames[i].Envelope.SenderNodeID
+						keyEpoch = frames[i].Envelope.KeyEpoch
+					}
+					s.logger.WarnContext(
+						ctx,
+						"quarantining invalid mesh relay frame",
+						"component", "mesh",
+						"relay_seq", frames[i].RelaySeq,
+						"sender_node_id", senderNodeID,
+						"key_epoch", keyEpoch,
+						"error", err,
+					)
+					if frames[i].RelaySeq > since {
+						since = frames[i].RelaySeq
+					}
+					continue
+				}
+				if since > initialSince {
+					s.persistRelayProgress(ctx, since)
+				}
 				return nil, err
 			}
 			if applied {
@@ -1359,14 +1521,8 @@ func (s *Service) SyncNow(ctx context.Context, ownerID string) (*SyncResult, err
 				since = frames[i].RelaySeq
 			}
 		}
-		s.mu.Lock()
-		s.lastRelaySeq = since
-		s.mu.Unlock()
+		s.persistRelayProgress(ctx, since)
 		res.LastRelaySeq = since
-		if localCur, curErr := s.store.GetSyncCursor(ctx, s.identity.NodeID); curErr == nil {
-			localCur.LastRelaySeq = since
-			_ = s.store.UpsertSyncCursor(ctx, localCur)
-		}
 	}
 	pendingCount, err := s.store.CountPendingCausal(ctx, ownerID)
 	if err != nil {

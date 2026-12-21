@@ -76,6 +76,9 @@ func TestUnifiedNodeAndMeshPairingSettlement(t *testing.T) {
 		DB:            db,
 		Identity:      identity,
 		ApprovalCards: cards,
+		MeshEnabled: func() bool {
+			return meshMod.Service().Enabled()
+		},
 		MeshEnrollValidator: func(vCtx context.Context, req *appdevice.MeshEnrollRequest) error {
 			return meshMod.Service().ValidateEnrollRequest(vCtx, principal.OwnerID, req.NodeID, req.SigAlg, req.PubKeySigB64, req.KEMAlg, req.PubKeyKEMB64)
 		},
@@ -243,4 +246,170 @@ func TestUnifiedNodeAndMeshPairingSettlement(t *testing.T) {
 	}
 
 	_ = time.Second
+}
+
+func TestMeshPairingRejectedWhenMeshDisabled(t *testing.T) {
+	db := sqlitetest.OpenMigrated(t,
+		turnstore.Schema(),
+		durablesqlite.Schema(),
+		principal.Schema(),
+		appdevice.Schema(),
+		nodes.Schema(),
+		mesh.Schema(),
+	)
+
+	identity, err := appdevice.LoadOrCreateIdentity(filepath.Join(t.TempDir(), "identity.json"))
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity: %v", err)
+	}
+	cards := durablesqlite.NewApprovalCardStore(db)
+
+	nodesStore, err := nodes.NewStore(db, nodes.StoreOptions{ApprovalCards: cards})
+	if err != nil {
+		t.Fatalf("nodes.NewStore: %v", err)
+	}
+	nodesSvc, err := nodes.NewService(&nodes.ServiceOptions{Store: nodesStore, Signer: identity})
+	if err != nil {
+		t.Fatalf("nodes.NewService: %v", err)
+	}
+	nodesMod, err := nodes.NewModule(nodesSvc)
+	if err != nil {
+		t.Fatalf("nodes.NewModule: %v", err)
+	}
+
+	meshCfg := mesh.Default()
+	meshCfg.Enabled = false
+	meshMod, err := mesh.New(&mesh.ModuleDeps{
+		Config:   meshCfg,
+		DataRoot: t.TempDir(),
+		DB:       db,
+	})
+	if err != nil {
+		t.Fatalf("mesh.New(disabled): %v", err)
+	}
+
+	appStore := appdevice.NewStore(&appdevice.StoreOptions{
+		DB:            db,
+		Identity:      identity,
+		ApprovalCards: cards,
+		MeshEnabled: func() bool {
+			return meshMod != nil && meshMod.Service() != nil && meshMod.Service().Enabled()
+		},
+		MeshEnrollValidator: func(vCtx context.Context, req *appdevice.MeshEnrollRequest) error {
+			if meshMod == nil || meshMod.Service() == nil || !meshMod.Service().Enabled() {
+				return fault.New(mesh.ErrorCodeDisabled, "mesh is disabled on this station")
+			}
+			return meshMod.Service().ValidateEnrollRequest(vCtx, principal.OwnerID, req.NodeID, req.SigAlg, req.PubKeySigB64, req.KEMAlg, req.PubKeyKEMB64)
+		},
+		OnPairingSettled: func(txCtx context.Context, ev *appdevice.PairingSettledEvent) (*appdevice.MeshBootstrapBundle, error) {
+			return settleUnifiedDevicePairing(txCtx, nodesMod, meshMod, ev)
+		},
+	})
+
+	ownerPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	ownerCode, _, err := appStore.CreatePairingCode(t.Context(), principal.OwnerID, "cli")
+	if err != nil {
+		t.Fatalf("CreatePairingCode(owner): %v", err)
+	}
+	ownerRedeem, err := appStore.RedeemPairingCode(t.Context(), &appdevice.RedeemPairingRequest{
+		SetupCode:             ownerCode,
+		DeviceName:            "Owner Phone",
+		Platform:              appdevice.PlatformIOS,
+		PublicKeyAlg:          appdevice.KeyAlgEd25519,
+		PublicKeyB64:          base64.StdEncoding.EncodeToString(ownerPub),
+		RequestedCapabilities: []string{appdevice.CapabilityChat, appdevice.CapabilityApprovals},
+	})
+	if err != nil {
+		t.Fatalf("RedeemPairingCode(owner): %v", err)
+	}
+	if err := appStore.OnResolved(t.Context(), ownerRedeem.ApprovalCard, durable.ApprovalDecisionApproved); err != nil {
+		t.Fatalf("OnResolved(owner): %v", err)
+	}
+	ownerClaimed, err := appStore.ClaimPairingStatus(t.Context(), ownerRedeem.Request.ID, ownerRedeem.PollToken)
+	if err != nil {
+		t.Fatalf("ClaimPairingStatus(owner): %v", err)
+	}
+
+	cfg := appchannel.Default()
+	cfg.Enabled = true
+	cfg.PublicBaseURL = "https://aura.station.test"
+	handler, err := appchannel.NewHandler(&appchannel.HandlerOptions{
+		Config:   &cfg,
+		Identity: identity,
+		Store:    appStore,
+		Nodes:    newAppNodeServiceAdapter(nodesSvc),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	codeReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/app/pair/code", bytes.NewReader([]byte(`{"requested_role":"standalone","include_mesh":true}`)))
+	codeReq.Header.Set("Authorization", "Bearer "+ownerClaimed.Credential)
+	codeReq.Header.Set("Content-Type", "application/json")
+	codeResp, err := srv.Client().Do(codeReq)
+	if err != nil {
+		t.Fatalf("POST /v1/app/pair/code: %v", err)
+	}
+	var errOut struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.NewDecoder(codeResp.Body).Decode(&errOut)
+	_ = codeResp.Body.Close()
+	if codeResp.StatusCode != http.StatusForbidden || errOut.Error.Code != string(appdevice.ErrorCodeMeshDisabled) {
+		t.Fatalf("expected 403 mesh_disabled for include_mesh when mesh disabled, got status=%d code=%q", codeResp.StatusCode, errOut.Error.Code)
+	}
+
+	devPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	meshSigPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	meshKEMPriv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("X25519 GenerateKey: %v", err)
+	}
+	plainCode, _, err := appStore.CreatePairingCodeWithOptions(t.Context(), principal.OwnerID, "cli", appdevice.RoleStandalone, false)
+	if err != nil {
+		t.Fatalf("CreatePairingCodeWithOptions(standalone, false): %v", err)
+	}
+	if _, err := appStore.RedeemPairingCode(t.Context(), &appdevice.RedeemPairingRequest{
+		SetupCode:             plainCode,
+		DeviceName:            "MacBook Standalone",
+		Platform:              appdevice.PlatformMacOS,
+		PublicKeyAlg:          appdevice.KeyAlgEd25519,
+		PublicKeyB64:          base64.StdEncoding.EncodeToString(devPub),
+		RequestedCapabilities: []string{appdevice.CapabilityNodes},
+		RequestedRole:         appdevice.RoleStandalone,
+		MeshEnroll: &appdevice.MeshEnrollRequest{
+			NodeID:       "mesh_standby_disabled_01",
+			NodeName:     "MacBook Standalone",
+			MeshRole:     appdevice.MeshRoleStandby,
+			SigAlg:       mesh.SigAlgEd25519,
+			PubKeySigB64: base64.StdEncoding.EncodeToString(meshSigPub),
+			KEMAlg:       mesh.KEMAlgX25519,
+			PubKeyKEMB64: base64.StdEncoding.EncodeToString(meshKEMPriv.PublicKey().Bytes()),
+		},
+	}); !fault.HasCode(err, appdevice.ErrorCodeMeshDisabled) {
+		t.Fatalf("expected mesh_disabled on RedeemPairingCode when mesh disabled, got %v", err)
+	}
+
+	if _, err := settleUnifiedDevicePairing(t.Context(), nodesMod, meshMod, &appdevice.PairingSettledEvent{
+		DeviceID:      "dev-disabled-1",
+		OwnerID:       principal.OwnerID,
+		Platform:      appdevice.PlatformMacOS,
+		Capabilities:  []string{appdevice.CapabilityNodes},
+		RequestedRole: appdevice.RoleStandalone,
+		MeshEnroll: &appdevice.MeshEnrollRequest{
+			NodeID:       "mesh_standby_disabled_01",
+			NodeName:     "MacBook Standalone",
+			MeshRole:     appdevice.MeshRoleStandby,
+			SigAlg:       mesh.SigAlgEd25519,
+			PubKeySigB64: base64.StdEncoding.EncodeToString(meshSigPub),
+			KEMAlg:       mesh.KEMAlgX25519,
+			PubKeyKEMB64: base64.StdEncoding.EncodeToString(meshKEMPriv.PublicKey().Bytes()),
+		},
+	}); !fault.HasCode(err, mesh.ErrorCodeDisabled) {
+		t.Fatalf("expected mesh_disabled from settleUnifiedDevicePairing when mesh disabled, got %v", err)
+	}
 }

@@ -10,6 +10,7 @@ type ErrorCode string
 
 const (
 	ErrorCodeInvalidArgument     ErrorCode = "invalid_argument"
+	ErrorCodeDisabled            ErrorCode = "mesh_disabled"
 	ErrorCodeNotFound            ErrorCode = "mesh_not_found"
 	ErrorCodeForbidden           ErrorCode = "mesh_forbidden"
 	ErrorCodeUnavailable         ErrorCode = "mesh_unavailable"
