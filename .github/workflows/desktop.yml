@@ -3,16 +3,20 @@ name: Desktop CI
 on:
   push:
     branches: [main]
+    tags:
+      - 'v*'
     paths:
       - 'clients/desktop/**'
       - 'web/workspace/**'
       - 'testdata/golden/app-contracts.json'
+      - 'scripts/build-desktop-latest-json*'
       - '.github/workflows/desktop.yml'
   pull_request:
     paths:
       - 'clients/desktop/**'
       - 'web/workspace/**'
       - 'testdata/golden/app-contracts.json'
+      - 'scripts/build-desktop-latest-json*'
       - '.github/workflows/desktop.yml'
   workflow_dispatch:
 
@@ -21,7 +25,7 @@ permissions:
 
 concurrency:
   group: aura-desktop-ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
   desktop-check:
@@ -89,6 +93,9 @@ jobs:
           npm --prefix web/workspace run build
           npm --prefix web/workspace test
 
+      - name: Test Desktop release manifest generator and minisign verifier
+        run: node --test scripts/build-desktop-latest-json.test.mjs
+
       - name: Cross-compile Aura sidecar (Linux, Windows, macOS)
         run: |
           set -euo pipefail
@@ -97,7 +104,7 @@ jobs:
           GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/aura
 
   desktop:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     strategy:
       fail-fast: false
       matrix:
@@ -107,7 +114,7 @@ jobs:
             bundles: nsis,msi
           - os: macos-latest
             platform: macos-arm64
-            bundles: dmg
+            bundles: app,dmg
           - os: ubuntu-latest
             platform: linux-x64
             bundles: deb,appimage
@@ -115,6 +122,20 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/workspace/package-lock.json
+
+      - name: Enforce release signing policy
+        shell: bash
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: node scripts/build-desktop-latest-json.mjs --check-signing-policy --git-ref "${GITHUB_REF}"
 
       - name: Install Linux Tauri dependencies
         if: matrix.os == 'ubuntu-latest'
@@ -153,13 +174,6 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: web/workspace/package-lock.json
-
       - name: Check Rust formatting
         run: cargo fmt --check --manifest-path clients/desktop/src-tauri/Cargo.toml
 
@@ -174,6 +188,8 @@ jobs:
         env:
           RUNNER_MATRIX_OS: ${{ matrix.os }}
           COMMIT_SHA: ${{ github.sha }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           TARGET_TRIPLE="$(rustc -vV | awk '/^host:/ {print $2}' | tr -d '\r')"
@@ -188,10 +204,15 @@ jobs:
           fi
           OUT_PATH="clients/desktop/src-tauri/binaries/${BIN_NAME}"
           SHORT_SHA="${COMMIT_SHA:0:9}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            SIDE_VERSION="${GITHUB_REF_NAME}"
+          else
+            SIDE_VERSION="desktop-${SHORT_SHA}"
+          fi
           BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           PKG="github.com/anggasct/aura/internal/app"
           CAPS_PKG="github.com/anggasct/aura/internal/platform/capability"
-          LDFLAGS="-s -w -X ${PKG}.version=desktop-${SHORT_SHA} -X ${PKG}.commit=${SHORT_SHA} -X ${PKG}.date=${BUILD_DATE} -X ${CAPS_PKG}.buildProfile=core"
+          LDFLAGS="-s -w -X ${PKG}.version=${SIDE_VERSION} -X ${PKG}.commit=${SHORT_SHA} -X ${PKG}.date=${BUILD_DATE} -X ${CAPS_PKG}.buildProfile=core"
           rm -f "${OUT_PATH}" clients/desktop/src-tauri/binaries/aura.sha256
           CGO_ENABLED=0 go build -trimpath -ldflags "${LDFLAGS}" -o "${OUT_PATH}" ./cmd/aura
           if command -v sha256sum >/dev/null 2>&1; then
@@ -230,11 +251,12 @@ jobs:
             npm run tauri -- build --bundles "${BUNDLES}" --config "${NO_UPDATER_CFG}"
           fi
 
-      - name: Stage installers and checksums
+      - name: Stage installers, updater archives, signatures, and checksums
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
           RUNNER_MATRIX_OS: ${{ matrix.os }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           DIST_DIR="clients/desktop/dist"
@@ -250,17 +272,36 @@ jobs:
               exit 1
             fi
             cp "${NSIS_EXE}" "${DIST_DIR}/aura-desktop-${PLATFORM}-setup.exe"
+            if [ -f "${NSIS_EXE}.sig" ]; then
+              cp "${NSIS_EXE}.sig" "${DIST_DIR}/aura-desktop-${PLATFORM}-setup.exe.sig"
+            elif [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+              echo "::error::Missing Windows updater signature ${NSIS_EXE}.sig"
+              exit 1
+            fi
             if [ -n "${MSI_FILE}" ]; then
               cp "${MSI_FILE}" "${DIST_DIR}/aura-desktop-${PLATFORM}.msi"
             fi
             cp "${AURA_SIDECAR_PATH}" "${DIST_DIR}/aura-${PLATFORM}.exe"
           elif [ "${RUNNER_MATRIX_OS}" = "macos-latest" ]; then
             DMG_FILE="$(find "${BUNDLE_DIR}/dmg" -maxdepth 1 -type f -name '*.dmg' | head -n 1 || true)"
+            APP_TAR_GZ="$(find "${BUNDLE_DIR}/macos" -maxdepth 1 -type f -name '*.app.tar.gz' | head -n 1 || true)"
             if [ -z "${DMG_FILE}" ]; then
               echo "::error::Missing macOS DMG bundle under ${BUNDLE_DIR}/dmg"
               exit 1
             fi
             cp "${DMG_FILE}" "${DIST_DIR}/aura-desktop-${PLATFORM}.dmg"
+            if [ -n "${APP_TAR_GZ}" ]; then
+              cp "${APP_TAR_GZ}" "${DIST_DIR}/aura-desktop-${PLATFORM}.app.tar.gz"
+              if [ -f "${APP_TAR_GZ}.sig" ]; then
+                cp "${APP_TAR_GZ}.sig" "${DIST_DIR}/aura-desktop-${PLATFORM}.app.tar.gz.sig"
+              elif [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+                echo "::error::Missing macOS updater signature ${APP_TAR_GZ}.sig"
+                exit 1
+              fi
+            elif [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+              echo "::error::Missing macOS updater archive (*.app.tar.gz) under ${BUNDLE_DIR}/macos"
+              exit 1
+            fi
           else
             DEB_FILE="$(find "${BUNDLE_DIR}/deb" -maxdepth 1 -type f -name '*.deb' | head -n 1 || true)"
             APPIMAGE_FILE="$(find "${BUNDLE_DIR}/appimage" -maxdepth 1 -type f -name '*.AppImage' | head -n 1 || true)"
@@ -273,6 +314,15 @@ jobs:
             fi
             if [ -n "${APPIMAGE_FILE}" ]; then
               cp "${APPIMAGE_FILE}" "${DIST_DIR}/aura-desktop-${PLATFORM}.AppImage"
+              if [ -f "${APPIMAGE_FILE}.sig" ]; then
+                cp "${APPIMAGE_FILE}.sig" "${DIST_DIR}/aura-desktop-${PLATFORM}.AppImage.sig"
+              elif [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+                echo "::error::Missing Linux updater signature ${APPIMAGE_FILE}.sig"
+                exit 1
+              fi
+            elif [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+              echo "::error::Missing Linux updater AppImage under ${BUNDLE_DIR}/appimage"
+              exit 1
             fi
           fi
 
@@ -299,38 +349,94 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-  publish-prerelease:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+  publish-release:
+    if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: desktop
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: aura-desktop-*
           path: dist
           merge-multiple: true
 
-      - name: Publish rolling desktop-latest pre-release
+      - name: Verify signed release manifest and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           COMMIT_SHA: ${{ github.sha }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           set -euo pipefail
+          node --test scripts/build-desktop-latest-json.test.mjs
+          node scripts/build-desktop-latest-json.mjs --check-signing-policy --git-ref "${GITHUB_REF}"
+
+          SHORT_SHA="${COMMIT_SHA:0:9}"
+          PUB_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          RELEASE_VERSION="$(node scripts/build-desktop-latest-json.mjs --resolve-release-version --git-ref "${GITHUB_REF}" --run-number "${GITHUB_RUN_NUMBER}")"
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+            RELEASE_TITLE="Aura ${RELEASE_TAG}"
+            CHECKSUMS_FILE="SHA256SUMS-desktop.txt"
+            NOTES="Signed Aura Desktop ${RELEASE_TAG} release built from \`${SHORT_SHA}\`.\n\n### Downloads\n- **Windows (x64):** \`aura-desktop-windows-x64-setup.exe\` (NSIS installer), \`aura-desktop-windows-x64.msi\`, and standalone \`aura-windows-x64.exe\`.\n- **macOS (Apple Silicon):** \`aura-desktop-macos-arm64.dmg\` and signed updater archive \`aura-desktop-macos-arm64.app.tar.gz\`.\n- **Linux (x64):** \`aura-desktop-linux-x64.deb\` and signed \`aura-desktop-linux-x64.AppImage\`.\n\nVerify checksums against \`SHA256SUMS-desktop.txt\` and minisign signatures in \`latest.json\`."
+          else
+            RELEASE_TAG="desktop-latest"
+            RELEASE_TITLE="Aura Desktop (Latest Preview)"
+            CHECKSUMS_FILE="SHA256SUMS.txt"
+            NOTES="Rolling Aura Desktop preview (\`${RELEASE_VERSION}\`) built from \`${SHORT_SHA}\`.\n\n### Downloads\n- **Windows (x64):** \`aura-desktop-windows-x64-setup.exe\` (NSIS installer), \`aura-desktop-windows-x64.msi\`, and standalone \`aura-windows-x64.exe\` (CLI / Executor Node).\n- **macOS (Apple Silicon):** \`aura-desktop-macos-arm64.dmg\` and updater archive \`aura-desktop-macos-arm64.app.tar.gz\`.\n- **Linux (x64):** \`aura-desktop-linux-x64.deb\` and \`aura-desktop-linux-x64.AppImage\`.\n\nVerify checksums against \`SHA256SUMS.txt\`."
+          fi
+
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          printf '%b\n' "${NOTES}" > "${NOTES_FILE}"
+
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            node scripts/build-desktop-latest-json.mjs \
+              --version "${RELEASE_VERSION}" \
+              --tag "${RELEASE_TAG}" \
+              --repo "${REPO}" \
+              --dist-dir dist \
+              --tauri-conf clients/desktop/src-tauri/tauri.conf.json \
+              --notes-file "${NOTES_FILE}" \
+              --pub-date "${PUB_DATE}" \
+              --out dist/latest.json
+          fi
+
           (
             cd dist
-            cat SHA256SUMS-*.txt | LC_ALL=C sort -k2 > SHA256SUMS.txt
-            rm -f SHA256SUMS-*.txt
+            rm -f SHA256SUMS-*.txt SHA256SUMS.txt
+            sha256sum * | LC_ALL=C sort -k2 > "${CHECKSUMS_FILE}"
           )
-          SHORT_SHA="${COMMIT_SHA:0:9}"
-          NOTES="Rolling Aura Desktop preview built from \`${SHORT_SHA}\`.\n\n### Downloads\n- **Windows (x64):** \`aura-desktop-windows-x64-setup.exe\` (NSIS installer), \`aura-desktop-windows-x64.msi\`, and standalone \`aura-windows-x64.exe\` (CLI / Executor Node).\n- **macOS (Apple Silicon):** \`aura-desktop-macos-arm64.dmg\`.\n- **Linux (x64):** \`aura-desktop-linux-x64.deb\` and \`aura-desktop-linux-x64.AppImage\`.\n\nVerify checksums against \`SHA256SUMS.txt\`."
+
           ASSETS=(dist/*)
-          if gh release view desktop-latest --repo "${REPO}" >/dev/null 2>&1; then
-            gh release upload desktop-latest "${ASSETS[@]}" --repo "${REPO}" --clobber
-            gh release edit desktop-latest --repo "${REPO}" --prerelease --title "Aura Desktop (Latest Preview)" --notes "$(printf '%b' "${NOTES}")"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            PRERELEASE_FLAG=()
+            if [[ "${RELEASE_TAG}" == *-* ]]; then
+              PRERELEASE_FLAG+=(--prerelease)
+            fi
+            if gh release view "${RELEASE_TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+              gh release upload "${RELEASE_TAG}" "${ASSETS[@]}" --repo "${REPO}" --clobber
+            else
+              gh release create "${RELEASE_TAG}" "${ASSETS[@]}" --repo "${REPO}" --target "${COMMIT_SHA}" --title "${RELEASE_TITLE}" --notes-file "${NOTES_FILE}" "${PRERELEASE_FLAG[@]}"
+            fi
           else
-            gh release create desktop-latest "${ASSETS[@]}" --repo "${REPO}" --target "${COMMIT_SHA}" --prerelease --title "Aura Desktop (Latest Preview)" --notes "$(printf '%b' "${NOTES}")"
+            if gh release view desktop-latest --repo "${REPO}" >/dev/null 2>&1; then
+              gh release upload desktop-latest "${ASSETS[@]}" --repo "${REPO}" --clobber
+              gh release edit desktop-latest --repo "${REPO}" --prerelease --title "${RELEASE_TITLE}" --notes-file "${NOTES_FILE}"
+            else
+              gh release create desktop-latest "${ASSETS[@]}" --repo "${REPO}" --target "${COMMIT_SHA}" --prerelease --title "${RELEASE_TITLE}" --notes-file "${NOTES_FILE}"
+            fi
           fi

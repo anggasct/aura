@@ -127,6 +127,41 @@ export interface UnlockSignRequest {
   webauthnOptions?: WebAuthnRequestOptions;
 }
 
+export type DesktopUpdateChannel = 'stable' | 'preview';
+
+export interface DesktopVerifiedUpdate {
+  version: string;
+  url: string;
+  pub_date: string;
+  notes: string;
+  channel: DesktopUpdateChannel;
+  verified: boolean;
+}
+
+export interface DesktopUpdateInstallResult {
+  version: string;
+  url: string;
+  installed: boolean;
+}
+
+export type DesktopUpdateProgressPhase =
+  | 'downloading'
+  | 'installing'
+  | 'stopping_sidecar'
+  | 'restarting';
+
+export interface DesktopUpdateProgressEvent {
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  phase: DesktopUpdateProgressPhase;
+}
+
+export interface DesktopUpdateCheckResult {
+  supported: boolean;
+  channel: DesktopUpdateChannel;
+  update: DesktopVerifiedUpdate | null;
+}
+
 export interface RuntimeBridge {
   readonly mode: 'web' | 'tauri';
   getCsrfToken(): string | null;
@@ -139,6 +174,9 @@ export interface RuntimeBridge {
   connectRealtime(listeners: RealtimeListeners): RealtimeTransport;
   signUnlockChallenge(req: UnlockSignRequest): Promise<UnlockProof>;
   notify(title: string, body: string, deepLink?: string): void;
+  checkForUpdate(channel?: DesktopUpdateChannel): Promise<DesktopUpdateCheckResult>;
+  installUpdate(channel?: DesktopUpdateChannel): Promise<DesktopUpdateInstallResult | null>;
+  onUpdateProgress(listener: (event: DesktopUpdateProgressEvent) => void): () => void;
   listProfiles?: () => Promise<DesktopProfile[]>;
   switchProfile?: (profileId: string) => Promise<void>;
   pickWorkspaceFolder?: () => Promise<string | null>;
@@ -268,6 +306,18 @@ export class WebRuntimeBridge implements RuntimeBridge {
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
       new Notification(title, { body });
     }
+  }
+
+  async checkForUpdate(channel: DesktopUpdateChannel = 'stable'): Promise<DesktopUpdateCheckResult> {
+    return { supported: false, channel, update: null };
+  }
+
+  async installUpdate(_channel: DesktopUpdateChannel = 'stable'): Promise<DesktopUpdateInstallResult | null> {
+    return null;
+  }
+
+  onUpdateProgress(_listener: (event: DesktopUpdateProgressEvent) => void): () => void {
+    return () => undefined;
   }
 }
 
@@ -668,6 +718,94 @@ export class TauriRuntimeBridge implements RuntimeBridge {
       input: { ...input, profile_id: resolved },
     });
   };
+
+  checkForUpdate = async (channel: DesktopUpdateChannel = 'stable'): Promise<DesktopUpdateCheckResult> => {
+    const update = await this.invoke<DesktopVerifiedUpdate | null>('updater_check', { channel });
+    return {
+      supported: true,
+      channel,
+      update: update ? { ...update, channel: update.channel || channel } : null,
+    };
+  };
+
+  installUpdate = async (channel?: DesktopUpdateChannel): Promise<DesktopUpdateInstallResult | null> => {
+    const args: Record<string, unknown> = { confirmedByOperator: true };
+    if (channel) {
+      args.channel = channel;
+    }
+    return this.invoke<DesktopUpdateInstallResult>('updater_install', args);
+  };
+
+  onUpdateProgress = (listener: (event: DesktopUpdateProgressEvent) => void): (() => void) => {
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+
+    const registerUnlisten = (unlisten: () => void) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlisteners.push(unlisten);
+      }
+    };
+
+    const dispatch = (payload: Partial<DesktopUpdateProgressEvent> | null | undefined) => {
+      if (disposed || !payload || typeof payload.phase !== 'string') {
+        return;
+      }
+      const downloaded = typeof payload.downloaded_bytes === 'number' ? payload.downloaded_bytes : 0;
+      const total = typeof payload.total_bytes === 'number' ? payload.total_bytes : null;
+      listener({
+        downloaded_bytes: downloaded,
+        total_bytes: total,
+        phase: payload.phase as DesktopUpdateProgressPhase,
+      });
+    };
+
+    const tauriEvents = getTauriEventApi();
+    if (tauriEvents?.listen) {
+      void tauriEvents
+        .listen<DesktopUpdateProgressEvent>('aura://update-progress', (e) => dispatch(e.payload))
+        .then(registerUnlisten)
+        .catch(() => undefined);
+    } else if (typeof this.internals.transformCallback === 'function') {
+      const handlerId = this.internals.transformCallback((evt) => {
+        const wrapped = evt as { payload?: DesktopUpdateProgressEvent };
+        dispatch(wrapped?.payload !== undefined ? wrapped.payload : (evt as DesktopUpdateProgressEvent));
+      }, false);
+      void this.invoke<number>('plugin:event|listen', {
+        event: 'aura://update-progress',
+        target: { kind: 'Any' },
+        handler: handlerId,
+      })
+        .then((eventId) => {
+          registerUnlisten(() => {
+            void this.invoke('plugin:event|unlisten', {
+              event: 'aura://update-progress',
+              eventId,
+            }).catch(() => undefined);
+          });
+        })
+        .catch(() => undefined);
+    }
+
+    if (typeof window !== 'undefined') {
+      const onDomProgress = (evt: Event) => {
+        dispatch((evt as CustomEvent<DesktopUpdateProgressEvent>).detail);
+      };
+      window.addEventListener('aura://update-progress', onDomProgress);
+      unlisteners.push(() => {
+        window.removeEventListener('aura://update-progress', onDomProgress);
+      });
+    }
+
+    return () => {
+      disposed = true;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+      unlisteners.length = 0;
+    };
+  };
 }
 
 export function createRuntimeBridge(): RuntimeBridge {
@@ -677,3 +815,5 @@ export function createRuntimeBridge(): RuntimeBridge {
   }
   return new WebRuntimeBridge();
 }
+
+export const platformBridge: RuntimeBridge = createRuntimeBridge();

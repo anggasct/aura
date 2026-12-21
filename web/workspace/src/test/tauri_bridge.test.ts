@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuraWorkspaceClient } from '../api/client';
 import type { HubFrame } from '../api/types';
-import { AuraApiError, DesktopBridgeError, TauriRuntimeBridge } from '../platform/bridge';
+import {
+  AuraApiError,
+  DesktopBridgeError,
+  TauriRuntimeBridge,
+  WebRuntimeBridge,
+  type DesktopUpdateProgressEvent,
+} from '../platform/bridge';
 import { base64ToBytes, sha256Hex } from '../platform/crypto';
 import type { RealtimeStatus } from '../platform/ws';
 
@@ -306,5 +312,79 @@ describe('TauriRuntimeBridge binary uploads, reviewer_resume, realtime reconnect
       errors: [{ path: 'models.default', message: 'unknown model' }],
       retry_after_seconds: 5,
     });
+  });
+
+  it('wires Desktop updater_check, updater_install, and aura://update-progress events cleanly across Tauri and Web bridges', async () => {
+    const webBridge = new WebRuntimeBridge();
+    const webCheck = await webBridge.checkForUpdate('preview');
+    expect(webCheck).toEqual({ supported: false, channel: 'preview', update: null });
+    expect(await webBridge.installUpdate('preview')).toBeNull();
+    const webUnsub = webBridge.onUpdateProgress(() => undefined);
+    expect(() => webUnsub()).not.toThrow();
+
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'updater_check') {
+        const channel = args?.channel === 'preview' ? 'preview' : 'stable';
+        return {
+          version: channel === 'preview' ? '0.2.1-preview.5' : '0.2.0',
+          url: 'https://github.com/anggasct/aura/releases/download/v0.2.0/aura-desktop-linux-x64.AppImage',
+          pub_date: '2026-12-21T00:00:00Z',
+          notes: 'Signed desktop release',
+          channel,
+          verified: true,
+        };
+      }
+      if (cmd === 'updater_install') {
+        return {
+          version: '0.2.1-preview.5',
+          url: 'https://github.com/anggasct/aura/releases/download/desktop-latest/aura-desktop-linux-x64.AppImage',
+          installed: true,
+        };
+      }
+      return undefined;
+    });
+
+    const tauriBridge = createBridgeWithInvoke(invoke);
+    const checkRes = await tauriBridge.checkForUpdate('preview');
+    expect(invoke).toHaveBeenCalledWith('updater_check', { channel: 'preview' });
+    expect(checkRes.supported).toBe(true);
+    expect(checkRes.channel).toBe('preview');
+    expect(checkRes.update?.version).toBe('0.2.1-preview.5');
+    expect(checkRes.update?.verified).toBe(true);
+
+    const progressEvents: DesktopUpdateProgressEvent[] = [];
+    const unlisten = tauriBridge.onUpdateProgress((evt) => {
+      progressEvents.push(evt);
+    });
+
+    window.dispatchEvent(
+      new CustomEvent('aura://update-progress', {
+        detail: { downloaded_bytes: 512, total_bytes: 1024, phase: 'downloading' },
+      }),
+    );
+    window.dispatchEvent(
+      new CustomEvent('aura://update-progress', {
+        detail: { downloaded_bytes: 1024, total_bytes: 1024, phase: 'stopping_sidecar' },
+      }),
+    );
+    expect(progressEvents).toEqual([
+      { downloaded_bytes: 512, total_bytes: 1024, phase: 'downloading' },
+      { downloaded_bytes: 1024, total_bytes: 1024, phase: 'stopping_sidecar' },
+    ]);
+
+    unlisten();
+    window.dispatchEvent(
+      new CustomEvent('aura://update-progress', {
+        detail: { downloaded_bytes: 1024, total_bytes: 1024, phase: 'restarting' },
+      }),
+    );
+    expect(progressEvents).toHaveLength(2);
+
+    const installRes = await tauriBridge.installUpdate('preview');
+    expect(invoke).toHaveBeenCalledWith('updater_install', {
+      confirmedByOperator: true,
+      channel: 'preview',
+    });
+    expect(installRes?.installed).toBe(true);
   });
 });

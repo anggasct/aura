@@ -3,6 +3,10 @@ import type { HubFrame, UnlockProof } from '../api/types';
 import {
   AuraApiError,
   type BridgeRequestOptions,
+  type DesktopUpdateChannel,
+  type DesktopUpdateCheckResult,
+  type DesktopUpdateInstallResult,
+  type DesktopUpdateProgressEvent,
   type RuntimeBridge,
   type UnlockSignRequest,
 } from '../platform/bridge';
@@ -23,6 +27,9 @@ export class MockRuntimeBridge implements RuntimeBridge {
   readonly sentBinary: Uint8Array[] = [];
   listeners: RealtimeListeners | null = null;
   pickWorkspaceFolder?: () => Promise<string | null>;
+  private readonly updateProgressListeners = new Set<(event: DesktopUpdateProgressEvent) => void>();
+  private readonly checkForUpdateImpl?: (channel: DesktopUpdateChannel) => Promise<DesktopUpdateCheckResult>;
+  private readonly installUpdateImpl?: (channel?: DesktopUpdateChannel) => Promise<DesktopUpdateInstallResult | null>;
   private readonly routes: (path: string, method: string, body: unknown, headers: Record<string, string>) => unknown;
 
   constructor(
@@ -30,11 +37,15 @@ export class MockRuntimeBridge implements RuntimeBridge {
     opts?: {
       mode?: 'web' | 'tauri';
       pickWorkspaceFolder?: () => Promise<string | null>;
+      checkForUpdate?: (channel: DesktopUpdateChannel) => Promise<DesktopUpdateCheckResult>;
+      installUpdate?: (channel?: DesktopUpdateChannel) => Promise<DesktopUpdateInstallResult | null>;
     },
   ) {
     this.routes = routes;
     this.mode = opts?.mode || 'web';
     this.pickWorkspaceFolder = opts?.pickWorkspaceFolder;
+    this.checkForUpdateImpl = opts?.checkForUpdate;
+    this.installUpdateImpl = opts?.installUpdate;
   }
 
   getCsrfToken(): string | null {
@@ -129,4 +140,31 @@ export class MockRuntimeBridge implements RuntimeBridge {
   }
 
   notify = vi.fn();
+
+  async checkForUpdate(channel: DesktopUpdateChannel = 'stable'): Promise<DesktopUpdateCheckResult> {
+    if (this.checkForUpdateImpl) {
+      return this.checkForUpdateImpl(channel);
+    }
+    return { supported: this.mode === 'tauri', channel, update: null };
+  }
+
+  async installUpdate(channel?: DesktopUpdateChannel): Promise<DesktopUpdateInstallResult | null> {
+    if (this.installUpdateImpl) {
+      return this.installUpdateImpl(channel);
+    }
+    return null;
+  }
+
+  onUpdateProgress(listener: (event: DesktopUpdateProgressEvent) => void): () => void {
+    this.updateProgressListeners.add(listener);
+    return () => {
+      this.updateProgressListeners.delete(listener);
+    };
+  }
+
+  emitUpdateProgress(event: DesktopUpdateProgressEvent) {
+    for (const listener of this.updateProgressListeners) {
+      listener(event);
+    }
+  }
 }
