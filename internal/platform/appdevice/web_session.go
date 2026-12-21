@@ -24,15 +24,34 @@ const (
 )
 
 type WebSession struct {
-	SessionSHA256 string    `json:"-"`
-	DeviceID      string    `json:"device_id"`
-	OwnerID       string    `json:"owner_id"`
-	CSRFSHA256    string    `json:"-"`
-	CreatedAt     time.Time `json:"created_at"`
-	LastSeenAt    time.Time `json:"last_seen_at"`
-	IdleExpiresAt time.Time `json:"idle_expires_at"`
-	ExpiresAt     time.Time `json:"expires_at"`
-	RevokedAt     time.Time `json:"revoked_at,omitempty"`
+	SessionSHA256  string    `json:"-"`
+	SessionID      string    `json:"session_id"`
+	DeviceID       string    `json:"device_id"`
+	OwnerID        string    `json:"owner_id"`
+	CSRFSHA256     string    `json:"-"`
+	BrowserLabel   string    `json:"browser_label"`
+	ClientIPPrefix string    `json:"client_ip_prefix"`
+	LoginMethod    string    `json:"login_method"`
+	CreatedAt      time.Time `json:"created_at"`
+	LastSeenAt     time.Time `json:"last_seen_at"`
+	IdleExpiresAt  time.Time `json:"idle_expires_at"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	RevokedAt      time.Time `json:"revoked_at,omitempty"`
+}
+
+type WebSessionCreateOptions struct {
+	DeviceID       string
+	UserAgent      string
+	BrowserLabel   string
+	ClientIPPrefix string
+	LoginMethod    string
+}
+
+type RevokedWebSession struct {
+	SessionID     string
+	SessionSHA256 string
+	DeviceID      string
+	DeviceRevoked bool
 }
 
 type CreatedWebSession struct {
@@ -66,26 +85,52 @@ func VerifyWebSessionCSRF(sess *WebSession, csrfToken string) bool {
 }
 
 func (s *Store) CreateWebSession(ctx context.Context, deviceID, userAgent string) (*CreatedWebSession, error) {
+	return s.CreateWebSessionWithMeta(ctx, &WebSessionCreateOptions{
+		DeviceID:    deviceID,
+		UserAgent:   userAgent,
+		LoginMethod: WebLoginMethodPair,
+	})
+}
+
+func (s *Store) CreateWebSessionWithMeta(ctx context.Context, opts *WebSessionCreateOptions) (*CreatedWebSession, error) {
 	if s == nil || s.db == nil {
 		return nil, invalidArg("app device store requires a database")
 	}
-	deviceID = strings.ToLower(strings.TrimSpace(deviceID))
+	if opts == nil {
+		return nil, invalidArg("web session create options are required")
+	}
+	deviceID := strings.ToLower(strings.TrimSpace(opts.DeviceID))
 	if deviceID == "" {
 		return nil, invalidArg("device_id is required")
+	}
+	loginMethod, err := normalizeWebLoginMethod(opts.LoginMethod)
+	if err != nil {
+		return nil, err
 	}
 
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, fmt.Errorf("generate web session token: %w", err)
 	}
+	sessionID, err := randomBase32Lower(16)
+	if err != nil {
+		return nil, err
+	}
 	sessionToken := base64.RawURLEncoding.EncodeToString(raw[:])
 	csrfToken := DeriveWebSessionCSRF(sessionToken)
 	sessionSHA := sha256Hex(sessionToken)
 	csrfSHA := sha256Hex(csrfToken)
 	uaSHA := ""
-	if trimmedUA := strings.TrimSpace(userAgent); trimmedUA != "" {
+	if trimmedUA := strings.TrimSpace(opts.UserAgent); trimmedUA != "" {
 		uaSHA = sha256Hex(trimmedUA)
 	}
+	browserLabel := strings.TrimSpace(opts.BrowserLabel)
+	if browserLabel == "" {
+		browserLabel = FormatBrowserLabel(opts.UserAgent)
+	} else {
+		browserLabel = sanitizeBrowserLabel(browserLabel)
+	}
+	clientIPPrefix := strings.TrimSpace(opts.ClientIPPrefix)
 
 	now := s.nowUTC()
 	idleExp := now.Add(WebSessionIdleTTL)
@@ -93,7 +138,7 @@ func (s *Store) CreateWebSession(ctx context.Context, deviceID, userAgent string
 	nowStr := formatUTCNano(now)
 
 	var out WebSession
-	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+	err = dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
 		dev, found, getErr := s.getDeviceTx(txCtx, deviceID)
 		if getErr != nil {
 			return getErr
@@ -112,23 +157,29 @@ func (s *Store) CreateWebSession(ctx context.Context, deviceID, userAgent string
 		}
 		if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
 			INSERT INTO app_web_session (
-				session_sha256, device_id, owner_id, csrf_sha256, user_agent_sha256,
+				session_sha256, session_id, device_id, owner_id, csrf_sha256, user_agent_sha256,
+				browser_label, client_ip_prefix, login_method,
 				created_at, last_seen_at, idle_expires_at, expires_at, revoked_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '')`,
-			sessionSHA, dev.ID, dev.OwnerID, csrfSHA, uaSHA,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`,
+			sessionSHA, sessionID, dev.ID, dev.OwnerID, csrfSHA, uaSHA,
+			browserLabel, clientIPPrefix, loginMethod,
 			nowStr, nowStr, formatUTCNano(idleExp), formatUTCNano(maxExp),
 		); execErr != nil {
 			return fmt.Errorf("insert web session: %w", execErr)
 		}
 		out = WebSession{
-			SessionSHA256: sessionSHA,
-			DeviceID:      dev.ID,
-			OwnerID:       dev.OwnerID,
-			CSRFSHA256:    csrfSHA,
-			CreatedAt:     now,
-			LastSeenAt:    now,
-			IdleExpiresAt: idleExp,
-			ExpiresAt:     maxExp,
+			SessionSHA256:  sessionSHA,
+			SessionID:      sessionID,
+			DeviceID:       dev.ID,
+			OwnerID:        dev.OwnerID,
+			CSRFSHA256:     csrfSHA,
+			BrowserLabel:   browserLabel,
+			ClientIPPrefix: clientIPPrefix,
+			LoginMethod:    loginMethod,
+			CreatedAt:      now,
+			LastSeenAt:     now,
+			IdleExpiresAt:  idleExp,
+			ExpiresAt:      maxExp,
 		}
 		return nil
 	})
@@ -156,11 +207,13 @@ func (s *Store) AuthenticateWebSession(ctx context.Context, sessionToken string)
 	var sess WebSession
 	var createdRaw, lastSeenRaw, idleExpRaw, expRaw, revokedRaw string
 	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
-		SELECT session_sha256, device_id, owner_id, csrf_sha256,
+		SELECT session_sha256, session_id, device_id, owner_id, csrf_sha256,
+		       browser_label, client_ip_prefix, login_method,
 		       created_at, last_seen_at, idle_expires_at, expires_at, revoked_at
 		FROM app_web_session
 		WHERE session_sha256 = ?`, sessionSHA).Scan(
-		&sess.SessionSHA256, &sess.DeviceID, &sess.OwnerID, &sess.CSRFSHA256,
+		&sess.SessionSHA256, &sess.SessionID, &sess.DeviceID, &sess.OwnerID, &sess.CSRFSHA256,
+		&sess.BrowserLabel, &sess.ClientIPPrefix, &sess.LoginMethod,
 		&createdRaw, &lastSeenRaw, &idleExpRaw, &expRaw, &revokedRaw,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -222,22 +275,73 @@ func (s *Store) AuthenticateWebSession(ctx context.Context, sessionToken string)
 }
 
 func (s *Store) RevokeWebSession(ctx context.Context, sessionToken string) (string, error) {
+	revoked, err := s.RevokeWebSessionWithCleanup(ctx, sessionToken, nil)
+	if err != nil {
+		return "", err
+	}
+	return revoked.SessionSHA256, nil
+}
+
+func (s *Store) RevokeWebSessionWithCleanup(
+	ctx context.Context,
+	sessionToken string,
+	hasPasskey func(ctx context.Context, deviceID string) (bool, error),
+) (*RevokedWebSession, error) {
 	if s == nil || s.db == nil {
-		return "", invalidArg("app device store requires a database")
+		return nil, invalidArg("app device store requires a database")
 	}
 	sessionToken = strings.TrimSpace(sessionToken)
 	if sessionToken == "" {
-		return "", invalidArg("session token is required")
+		return nil, invalidArg("session token is required")
+	}
+	checker := hasPasskey
+	if checker == nil {
+		checker = s.hasPasskeyEnrolled
 	}
 	sessionSHA := sha256Hex(sessionToken)
 	nowStr := formatUTCNano(s.nowUTC())
-	if _, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
-		UPDATE app_web_session
-		SET revoked_at = ?
-		WHERE session_sha256 = ? AND revoked_at = ''`, nowStr, sessionSHA); err != nil {
-		return "", fmt.Errorf("revoke web session: %w", err)
+
+	var out *RevokedWebSession
+	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := dbsqlite.Conn(txCtx, s.db)
+		var sessionID, deviceID, loginMethod string
+		err := conn.QueryRowContext(txCtx, `
+			SELECT session_id, device_id, login_method
+			FROM app_web_session
+			WHERE session_sha256 = ?`, sessionSHA).Scan(&sessionID, &deviceID, &loginMethod)
+		if errors.Is(err, sql.ErrNoRows) {
+			out = &RevokedWebSession{SessionSHA256: sessionSHA}
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lookup web session for revoke: %w", err)
+		}
+		if _, execErr := conn.ExecContext(txCtx, `
+			UPDATE app_web_session
+			SET revoked_at = ?
+			WHERE session_sha256 = ? AND revoked_at = ''`, nowStr, sessionSHA); execErr != nil {
+			return fmt.Errorf("revoke web session: %w", execErr)
+		}
+		deviceRevoked := false
+		if loginMethod == WebLoginMethodQR || loginMethod == WebLoginMethodCLI {
+			var cleanErr error
+			deviceRevoked, cleanErr = s.maybeRevokeEphemeralWebDeviceTx(txCtx, deviceID, nowStr, checker)
+			if cleanErr != nil {
+				return cleanErr
+			}
+		}
+		out = &RevokedWebSession{
+			SessionID:     sessionID,
+			SessionSHA256: sessionSHA,
+			DeviceID:      deviceID,
+			DeviceRevoked: deviceRevoked,
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return sessionSHA, nil
+	return out, nil
 }
 
 func (s *Store) RevokeDeviceWebSessions(ctx context.Context, deviceID string) (int64, error) {

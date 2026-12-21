@@ -45,12 +45,14 @@ type RuntimeMetaProvider interface {
 
 type requestAuthContext struct {
 	viaCookie     bool
+	sessionID     string
 	sessionToken  string
 	sessionSHA256 string
 	csrfSHA256    string
 }
 
 type webSessionResponse struct {
+	SessionID       string    `json:"session_id,omitempty"`
 	DeviceID        string    `json:"device_id"`
 	OwnerID         string    `json:"owner_id"`
 	DeviceName      string    `json:"device_name"`
@@ -62,6 +64,7 @@ type webSessionResponse struct {
 }
 
 type webMeResponse struct {
+	SessionID       string            `json:"session_id,omitempty"`
 	DeviceID        string            `json:"device_id"`
 	OwnerID         string            `json:"owner_id"`
 	DeviceName      string            `json:"device_name"`
@@ -294,13 +297,19 @@ func (h *Handler) handleWebSessionExchange(w http.ResponseWriter, r *http.Reques
 		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "web session exchange requires platform web device")
 		return
 	}
-	created, err := h.store.CreateWebSession(r.Context(), dev.ID, r.UserAgent())
+	created, err := h.store.CreateWebSessionWithMeta(r.Context(), &appdevice.WebSessionCreateOptions{
+		DeviceID:       dev.ID,
+		UserAgent:      r.UserAgent(),
+		ClientIPPrefix: appdevice.MaskClientIPPrefix(r.RemoteAddr),
+		LoginMethod:    appdevice.WebLoginMethodPair,
+	})
 	if err != nil {
 		writeFaultError(w, err)
 		return
 	}
 	h.setWebSessionCookie(w, r, created.SessionToken)
 	writeJSON(w, http.StatusOK, webSessionResponse{
+		SessionID:       created.Session.SessionID,
 		DeviceID:        dev.ID,
 		OwnerID:         dev.OwnerID,
 		DeviceName:      dev.Name,
@@ -433,13 +442,19 @@ func (h *Handler) handleWebAuthLoginFinish(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	created, err := h.store.CreateWebSession(r.Context(), dev.ID, r.UserAgent())
+	created, err := h.store.CreateWebSessionWithMeta(r.Context(), &appdevice.WebSessionCreateOptions{
+		DeviceID:       dev.ID,
+		UserAgent:      r.UserAgent(),
+		ClientIPPrefix: appdevice.MaskClientIPPrefix(r.RemoteAddr),
+		LoginMethod:    appdevice.WebLoginMethodPasskey,
+	})
 	if err != nil {
 		writeFaultError(w, err)
 		return
 	}
 	h.setWebSessionCookie(w, r, created.SessionToken)
 	writeJSON(w, http.StatusOK, webSessionResponse{
+		SessionID:       created.Session.SessionID,
 		DeviceID:        dev.ID,
 		OwnerID:         dev.OwnerID,
 		DeviceName:      dev.Name,
@@ -457,6 +472,7 @@ func (h *Handler) handleWebMe(w http.ResponseWriter, r *http.Request, dev *appde
 		meta = h.runtimeMeta.RuntimeMeta(r.Context())
 	}
 	resp := webMeResponse{
+		SessionID:       authCtx.sessionID,
 		DeviceID:        dev.ID,
 		OwnerID:         dev.OwnerID,
 		DeviceName:      dev.Name,
@@ -479,13 +495,16 @@ func (h *Handler) handleWebLogout(w http.ResponseWriter, r *http.Request, authCt
 		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "web logout requires a cookie-authenticated session")
 		return
 	}
-	sessionSHA, err := h.store.RevokeWebSession(r.Context(), authCtx.sessionToken)
+	revoked, err := h.store.RevokeWebSessionWithCleanup(r.Context(), authCtx.sessionToken, h.passkeyCheckerFunc())
 	if err != nil {
 		writeFaultError(w, err)
 		return
 	}
 	if h.wsMgr != nil {
-		h.wsMgr.closeWebSession(sessionSHA)
+		h.wsMgr.closeWebSession(revoked.SessionSHA256)
+		if revoked.DeviceRevoked {
+			h.wsMgr.closeDevice(revoked.DeviceID)
+		}
 	}
 	h.clearWebSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"logged_out": true})

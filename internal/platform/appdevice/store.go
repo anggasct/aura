@@ -49,6 +49,7 @@ type StoreOptions struct {
 	TokenRotationGrace  time.Duration
 	OnDeviceRevoked     func(deviceID string)
 	WebAuthnVerifier    WebAuthnAssertionVerifier
+	HasPasskeyEnrolled  func(ctx context.Context, deviceID string) (bool, error)
 	MeshEnrollValidator func(ctx context.Context, req *MeshEnrollRequest) error
 	OnPairingSettled    func(ctx context.Context, ev *PairingSettledEvent) (*MeshBootstrapBundle, error)
 }
@@ -65,6 +66,7 @@ type Store struct {
 	tokenRotationGrace  time.Duration
 	onDeviceRevoked     func(deviceID string)
 	webauthnVerifier    WebAuthnAssertionVerifier
+	hasPasskeyEnrolled  func(ctx context.Context, deviceID string) (bool, error)
 	meshEnrollValidator func(ctx context.Context, req *MeshEnrollRequest) error
 	onPairingSettled    func(ctx context.Context, ev *PairingSettledEvent) (*MeshBootstrapBundle, error)
 }
@@ -116,6 +118,7 @@ func NewStore(opts *StoreOptions) *Store {
 		tokenRotationGrace:  rotGrace,
 		onDeviceRevoked:     opts.OnDeviceRevoked,
 		webauthnVerifier:    opts.WebAuthnVerifier,
+		hasPasskeyEnrolled:  opts.HasPasskeyEnrolled,
 		meshEnrollValidator: opts.MeshEnrollValidator,
 		onPairingSettled:    opts.OnPairingSettled,
 	}
@@ -311,6 +314,9 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 	caps, err := NormalizeCapabilities(req.RequestedCapabilities)
 	if err != nil {
 		return nil, err
+	}
+	if platform == PlatformWeb && slices.Contains(caps, CapabilityNodes) {
+		return nil, fault.New(ErrorCodeRoleEscalationDenied, "web platform devices cannot hold nodes capability")
 	}
 	var meshEnroll *MeshEnrollRequest
 	if req.MeshEnroll != nil {
@@ -793,6 +799,9 @@ func (s *Store) CreateGrantRequest(ctx context.Context, deviceID string, request
 	if !dev.Active() {
 		return nil, nil, fault.New(ErrorCodeDeviceRevoked, "cannot grant capabilities to a revoked device")
 	}
+	if dev.Platform == PlatformWeb && slices.Contains(caps, CapabilityNodes) {
+		return nil, nil, fault.New(ErrorCodeRoleEscalationDenied, "web platform devices cannot hold nodes capability")
+	}
 
 	grantTok, err := randomBase32Lower(20)
 	if err != nil {
@@ -1037,8 +1046,8 @@ func (s *Store) OnResolved(ctx context.Context, card *durable.ApprovalCard, deci
 			}
 			return nil
 		}
-		var existingCapsJSON, revokedAt string
-		if err := conn.QueryRowContext(ctx, `SELECT capabilities_json, revoked_at FROM app_device WHERE id = ?`, deviceID).Scan(&existingCapsJSON, &revokedAt); err != nil {
+		var existingCapsJSON, platform, revokedAt string
+		if err := conn.QueryRowContext(ctx, `SELECT capabilities_json, platform, revoked_at FROM app_device WHERE id = ?`, deviceID).Scan(&existingCapsJSON, &platform, &revokedAt); err != nil {
 			return fmt.Errorf("load device for grant settlement: %w", err)
 		}
 		if revokedAt != "" {
@@ -1050,6 +1059,9 @@ func (s *Store) OnResolved(ctx context.Context, card *durable.ApprovalCard, deci
 		}
 		if err := json.Unmarshal([]byte(reqCapsJSON), &addCaps); err != nil {
 			return fmt.Errorf("decode requested capabilities: %w", err)
+		}
+		if platform == PlatformWeb && slices.Contains(addCaps, CapabilityNodes) {
+			return fault.New(ErrorCodeRoleEscalationDenied, "web platform devices cannot hold nodes capability")
 		}
 		merged, err := NormalizeCapabilities(append(existingCaps, addCaps...))
 		if err != nil {
@@ -1784,6 +1796,20 @@ func (s *Store) ScrubExpired(ctx context.Context) (int64, error) {
 		res, err = conn.ExecContext(txCtx, `DELETE FROM app_web_session WHERE expires_at <= ?`, nowStr)
 		if err != nil {
 			return fmt.Errorf("purge expired web sessions: %w", err)
+		}
+		n, _ = res.RowsAffected()
+		total += n
+
+		res, err = conn.ExecContext(txCtx, `DELETE FROM app_web_qr_login WHERE expires_at <= ?`, nowStr)
+		if err != nil {
+			return fmt.Errorf("purge expired web qr logins: %w", err)
+		}
+		n, _ = res.RowsAffected()
+		total += n
+
+		res, err = conn.ExecContext(txCtx, `DELETE FROM app_web_cli_login_code WHERE expires_at <= ?`, nowStr)
+		if err != nil {
+			return fmt.Errorf("purge expired web cli login codes: %w", err)
 		}
 		n, _ = res.RowsAffected()
 		total += n

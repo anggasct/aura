@@ -7,6 +7,7 @@ const (
 	operationChallengeStepVersion = 98
 	webSessionStepVersion         = 123
 	pairingRoleMeshStepVersion    = 125
+	webQRLoginStepVersion         = 132
 )
 
 const schemaStepSQL = `
@@ -194,6 +195,50 @@ ALTER TABLE app_pairing_request ADD COLUMN mesh_enroll_json TEXT NOT NULL DEFAUL
     CHECK (json_valid(mesh_enroll_json));
 `
 
+const webQRLoginStepSQL = `
+CREATE TABLE app_web_qr_login (
+    login_id TEXT PRIMARY KEY CHECK (length(trim(login_id)) > 0),
+    poll_token_sha256 TEXT NOT NULL UNIQUE CHECK (length(poll_token_sha256) = 64),
+    verification_code TEXT NOT NULL CHECK (length(verification_code) = 4),
+    failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0),
+    browser_label TEXT NOT NULL DEFAULT '',
+    user_agent_sha256 TEXT NOT NULL DEFAULT '',
+    client_ip_prefix TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'claimed', 'rejected', 'cancelled', 'expired')),
+    approved_by_device_id TEXT NOT NULL DEFAULT '',
+    approved_owner_id TEXT NOT NULL DEFAULT '',
+    issued_device_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    expires_at TEXT NOT NULL CHECK (length(trim(expires_at)) > 0),
+    decided_at TEXT NOT NULL DEFAULT '',
+    claimed_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX app_web_qr_login_state_expires_idx
+    ON app_web_qr_login(state, expires_at);
+
+CREATE TABLE app_web_cli_login_code (
+    code_id TEXT PRIMARY KEY CHECK (length(trim(code_id)) > 0),
+    code_sha256 TEXT NOT NULL UNIQUE CHECK (length(code_sha256) = 64),
+    owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0),
+    created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    expires_at TEXT NOT NULL CHECK (length(trim(expires_at)) > 0),
+    consumed_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX app_web_cli_login_code_expires_idx
+    ON app_web_cli_login_code(expires_at);
+
+ALTER TABLE app_web_session ADD COLUMN session_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE app_web_session ADD COLUMN browser_label TEXT NOT NULL DEFAULT '';
+ALTER TABLE app_web_session ADD COLUMN client_ip_prefix TEXT NOT NULL DEFAULT '';
+ALTER TABLE app_web_session ADD COLUMN login_method TEXT NOT NULL DEFAULT 'pair'
+    CHECK (login_method IN ('passkey', 'qr', 'cli', 'pair'));
+
+CREATE UNIQUE INDEX app_web_session_id_uidx
+    ON app_web_session(session_id) WHERE session_id <> '';
+`
+
 func Schema() dbsqlite.SchemaOwner {
 	return dbsqlite.StaticSchema{
 		Name: "appdevice",
@@ -214,6 +259,10 @@ func Schema() dbsqlite.SchemaOwner {
 			{
 				Version: pairingRoleMeshStepVersion,
 				SQL:     pairingRoleMeshStepSQL,
+			},
+			{
+				Version: webQRLoginStepVersion,
+				SQL:     webQRLoginStepSQL,
 			},
 		},
 	}

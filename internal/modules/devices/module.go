@@ -95,6 +95,7 @@ func (m *Module) Bindings() []operation.Binding {
 		{ID: operationRevoke, Handle: m.runRevoke},
 		{ID: operationRename, Handle: m.runRename},
 		{ID: operationGrant, Handle: m.runGrant},
+		{ID: operationWebLogin, Handle: m.runWebLogin},
 	}
 }
 

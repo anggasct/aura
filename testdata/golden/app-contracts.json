@@ -17911,6 +17911,27 @@
       }
     },
     {
+      "id": "web.login",
+      "group": "web",
+      "exposure": "host",
+      "risk": "trust_grant",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "cli"
+      ],
+      "params": [],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "code",
+          "login_url",
+          "expires_at"
+        ]
+      }
+    },
+    {
       "id": "workflow.approve",
       "group": "workflow",
       "exposure": "owner",
@@ -19779,8 +19800,30 @@
         "device_name",
         "expires_at",
         "owner_id",
+        "passkey_enrolled",
+        "platform",
         "principal_class",
-        "role"
+        "role",
+        "session_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/web/cli-login/redeem",
+      "auth": "public",
+      "request_fields": [
+        "code"
+      ],
+      "response_fields": [
+        "capabilities",
+        "csrf_token",
+        "device_id",
+        "device_name",
+        "expires_at",
+        "owner_id",
+        "passkey_enrolled",
+        "platform",
+        "session_id"
       ]
     },
     {
@@ -19800,10 +19843,85 @@
         "csrf_token",
         "device_id",
         "device_name",
+        "mesh_status",
         "owner_id",
+        "passkey_enrolled",
+        "platform",
         "principal_class",
+        "profile",
         "role",
-        "runtime"
+        "runtime",
+        "safe_mode",
+        "session_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/web/qr-login/:login_id/approve",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "unlock_proof",
+        "verification_code"
+      ],
+      "response_fields": [
+        "browser_label",
+        "client_ip_prefix",
+        "expires_at",
+        "login_id",
+        "state"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/web/qr-login/:login_id/cancel",
+      "auth": "poll_token",
+      "response_fields": [
+        "login_id",
+        "state"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/web/qr-login/:login_id/inspect",
+      "auth": "owner_approvals",
+      "response_fields": [
+        "browser_label",
+        "client_ip_prefix",
+        "expires_at",
+        "login_id",
+        "state"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/web/qr-login/:login_id/reject",
+      "auth": "owner_approvals",
+      "response_fields": [
+        "login_id",
+        "state"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/web/qr-login/:login_id/status",
+      "auth": "poll_token",
+      "response_fields": [
+        "expires_at",
+        "login_id",
+        "session",
+        "state"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/web/qr-login/start",
+      "auth": "public",
+      "response_fields": [
+        "expires_at",
+        "login_id",
+        "poll_token",
+        "qr_uri",
+        "verification_code"
       ]
     },
     {
@@ -19817,8 +19935,37 @@
         "device_name",
         "expires_at",
         "owner_id",
+        "passkey_enrolled",
+        "platform",
         "principal_class",
-        "role"
+        "role",
+        "session_id"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/web/sessions",
+      "auth": "web_session",
+      "response_fields": [
+        "revoked_count",
+        "revoked_session_ids"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/web/sessions",
+      "auth": "web_session",
+      "response_fields": [
+        "sessions"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/web/sessions/:session_id",
+      "auth": "web_session",
+      "response_fields": [
+        "revoked",
+        "session_id"
       ]
     },
     {
@@ -19914,6 +20061,9 @@
   },
   "error_codes": [
     "capability_denied",
+    "cli_login_expired",
+    "cli_login_invalid",
+    "cli_login_locked",
     "config_envelope_invalid",
     "config_field_locked",
     "config_file_secret_ref_forbidden",
@@ -19957,6 +20107,9 @@
     "project_path_symlink_denied",
     "project_root_unavailable",
     "project_slug_conflict",
+    "qr_login_already_claimed",
+    "qr_login_code_mismatch",
+    "qr_login_not_pending",
     "rate_limited",
     "secret_in_use",
     "secret_not_found",
@@ -19971,6 +20124,7 @@
     "unavailable",
     "unlock_proof_invalid",
     "unlock_proof_required",
+    "web_session_not_found",
     "webauthn_invalid",
     "workspace_path_denied"
   ]

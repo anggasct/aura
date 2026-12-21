@@ -200,6 +200,8 @@ type Handler struct {
 	publicLimiter       *fixedWindowLimiter
 	pairStatusLimiter   *fixedWindowLimiter
 	globalPairLimiter   *fixedWindowLimiter
+	qrPollLimiter       *fixedWindowLimiter
+	cliLoginLockout     *cliLoginLockout
 	deviceLimiter       *fixedWindowLimiter
 	diagnosticsLimiter  *tokenBucketLimiter
 	diagnosticsThrottle *diagnosticsBroadcastThrottle
@@ -284,6 +286,8 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		publicLimiter:         newFixedWindowLimiter(publicRatePerMin, clock),
 		pairStatusLimiter:     newFixedWindowLimiter(pairStatusRatePerMin, clock),
 		globalPairLimiter:     newFixedWindowLimiter(globalPairRatePerMin, clock),
+		qrPollLimiter:         newFixedWindowLimiter(qrPollRatePerMin, clock),
+		cliLoginLockout:       newCLILoginLockout(clock),
 		deviceLimiter:         newFixedWindowLimiter(rpm, clock),
 		diagnosticsLimiter:    newTokenBucketLimiter(diagnosticsRatePerMin, diagnosticsBurst, clock),
 		diagnosticsThrottle:   newDiagnosticsBroadcastThrottle(diagnosticsBroadcastWindow, clock),
@@ -362,6 +366,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/v1/app/web/auth/login/finish" && r.Method == http.MethodPost:
 		h.handleWebAuthLoginFinish(w, r)
 		return
+	case path == "/v1/app/web/qr-login/start" && r.Method == http.MethodPost:
+		h.handleWebQRLoginStart(w, r)
+		return
+	case strings.HasPrefix(path, "/v1/app/web/qr-login/") && isPublicWebQRLoginPath(path, r.Method):
+		h.handlePublicWebQRLogin(w, r, strings.TrimPrefix(path, "/v1/app/web/qr-login/"))
+		return
+	case path == "/v1/app/web/cli-login/redeem" && r.Method == http.MethodPost:
+		h.handleWebCLILoginRedeem(w, r)
+		return
 	case path == "/v1/telephony/webhook" && r.Method == http.MethodPost:
 		h.handleTelephonyWebhook(w, r)
 		return
@@ -402,6 +415,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case path == "/v1/app/web/logout" && r.Method == http.MethodPost:
 		h.handleWebLogout(w, r, authCtx)
+		return
+	case strings.HasPrefix(path, "/v1/app/web/qr-login/"):
+		h.handleAuthWebQRLogin(w, r, dev, strings.TrimPrefix(path, "/v1/app/web/qr-login/"))
+		return
+	case path == "/v1/app/web/sessions":
+		h.handleWebSessionsRoot(w, r, dev, authCtx)
+		return
+	case strings.HasPrefix(path, "/v1/app/web/sessions/"):
+		h.handleWebSessionsByID(w, r, dev, authCtx, strings.TrimPrefix(path, "/v1/app/web/sessions/"))
 		return
 	case strings.HasPrefix(path, "/v1/app/workspace/"):
 		h.routeWorkspace(w, r, dev, strings.TrimPrefix(path, "/v1/app/workspace/"))
@@ -655,6 +677,7 @@ func (h *Handler) authenticateDevice(w http.ResponseWriter, r *http.Request) (*a
 		}
 		return authSess.Device, requestAuthContext{
 			viaCookie:     true,
+			sessionID:     authSess.Session.SessionID,
 			sessionToken:  sessionToken,
 			sessionSHA256: authSess.Session.SessionSHA256,
 			csrfSHA256:    authSess.Session.CSRFSHA256,
@@ -2593,11 +2616,11 @@ func writeFaultError(w http.ResponseWriter, err error) {
 		switch rawCode {
 		case string(ErrorCodeInvalidArgument), string(ErrorCodeInvalidCursor), string(ErrorCodeSkillUnavailable), string(appdevice.ErrorCodePushInvalid), canvasErrInvalidSpec:
 			status = http.StatusBadRequest
-		case string(ErrorCodeUnauthorized), string(appdevice.ErrorCodeDeviceUnauthorized), string(appdevice.ErrorCodeDeviceRevoked), string(appdevice.ErrorCodeDeviceIdleExpired):
+		case string(ErrorCodeUnauthorized), string(appdevice.ErrorCodeDeviceUnauthorized), string(appdevice.ErrorCodeDeviceRevoked), string(appdevice.ErrorCodeDeviceIdleExpired), string(appdevice.ErrorCodeCLILoginInvalid), string(appdevice.ErrorCodeCLILoginExpired):
 			status = http.StatusUnauthorized
-		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(appdevice.ErrorCodeUnlockProofInvalid), string(appdevice.ErrorCodeRoleEscalationDenied), string(durablesqlite.ErrorCodeApprovalDenied), string(durablesqlite.ErrorCodePurchaseBiometricRequired), canvasErrForbidden, canvasErrTaintedOpDenied, "staff_permission_denied":
+		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(appdevice.ErrorCodeUnlockProofInvalid), string(appdevice.ErrorCodeRoleEscalationDenied), string(appdevice.ErrorCodeQRLoginCodeMismatch), string(durablesqlite.ErrorCodeApprovalDenied), string(durablesqlite.ErrorCodePurchaseBiometricRequired), canvasErrForbidden, canvasErrTaintedOpDenied, "staff_permission_denied":
 			status = http.StatusForbidden
-		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound), canvasErrNotFound, "staff_not_found":
+		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(appdevice.ErrorCodeWebSessionNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound), canvasErrNotFound, "staff_not_found":
 			status = http.StatusNotFound
 		case string(ErrorCodeUnavailable), canvasErrUnavailable, "staff_unavailable":
 			status = http.StatusServiceUnavailable
@@ -2605,9 +2628,9 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusGone
 		case string(appdevice.ErrorCodePairingInvalid):
 			status = http.StatusBadRequest
-		case string(appdevice.ErrorCodePairingLocked), string(ErrorCodeRateLimited):
+		case string(appdevice.ErrorCodePairingLocked), string(appdevice.ErrorCodeCLILoginLocked), string(ErrorCodeRateLimited):
 			status = http.StatusTooManyRequests
-		case string(ErrorCodeConflict), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
+		case string(ErrorCodeConflict), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
 			status = http.StatusConflict
 		case string(ErrorCodePayloadTooLarge):
 			status = http.StatusRequestEntityTooLarge
