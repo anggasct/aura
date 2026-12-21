@@ -5,6 +5,9 @@ import dev.aura.mobile.crypto.AuraCrypto
 import dev.aura.mobile.crypto.HexCodec
 import dev.aura.mobile.crypto.PlatformCrypto
 import dev.aura.mobile.crypto.SetupUri
+import dev.aura.mobile.crypto.isWebLoginQrUri
+import dev.aura.mobile.crypto.parseWebLoginQrUri
+import dev.aura.mobile.crypto.verifyWebLoginServerFingerprint
 import dev.aura.mobile.edge.EdgeSlmCoordinator
 import dev.aura.mobile.edge.EdgeSlmEngine
 import dev.aura.mobile.edge.UnavailableEdgeSlmEngine
@@ -69,6 +72,7 @@ import dev.aura.mobile.protocol.DiscoveredModel
 import dev.aura.mobile.protocol.PendingCrashStore
 import dev.aura.mobile.protocol.SecretMigrateItemRequest
 import dev.aura.mobile.protocol.TestConnectionRequest
+import dev.aura.mobile.protocol.WebQrLoginApproveRequest
 import dev.aura.mobile.protocol.WsConfigRestartRequiredPayload
 import dev.aura.mobile.protocol.WsConfigUpdatedPayload
 import dev.aura.mobile.protocol.WsDiagnosticsClientErrorPayload
@@ -322,6 +326,8 @@ data class AuraUiState(
     val reviewerSafety: ReviewerSafetyState = ReviewerSafetyState(),
     val pairedDevices: PairedDevicesState = PairedDevicesState(),
     val showPairedDevicesSheet: Boolean = false,
+    val webSessions: WebSessionsState = WebSessionsState(),
+    val linkWebSessionSheet: LinkWebSessionSheetState = LinkWebSessionSheetState(),
     val healthEvolution: HealthEvolutionState = HealthEvolutionState(),
     val smartHome: SmartHomeState = SmartHomeState(),
     val fiduciaryCenter: FiduciaryCenterState = FiduciaryCenterState(),
@@ -532,6 +538,9 @@ class AuraAppController(
     private val diagnosticDedupeWindowMs = mutableMapOf<String, Long>()
     private var activityTraceRequestSeq: Long = 0L
     private var activityDiffRequestSeq: Long = 0L
+    private var webQrInspectGen: Long = 0L
+    private var webSessionsGen: Long = 0L
+    private var webQrLoginJob: Job? = null
 
     private data class SeededEventWindow(
         val events: List<TurnEvent>,
@@ -576,8 +585,12 @@ class AuraAppController(
 
     fun ensureStarted(deepLinkPairUri: String? = null) {
         if (hasStarted && _state.value.route != AppRoute.LOADING) {
-            if (!deepLinkPairUri.isNullOrBlank() && _state.value.paired == null) {
-                verifyPairingUri(deepLinkPairUri)
+            if (!deepLinkPairUri.isNullOrBlank()) {
+                if (isWebLoginQrUri(deepLinkPairUri) && _state.value.paired != null) {
+                    openLinkWebSessionSheet(deepLinkPairUri)
+                } else if (_state.value.paired == null) {
+                    verifyPairingUri(deepLinkPairUri)
+                }
             }
             return
         }
@@ -895,6 +908,19 @@ class AuraAppController(
     }
 
     fun verifyPairingUri(rawUri: String) {
+        if (isWebLoginQrUri(rawUri)) {
+            if (_state.value.paired != null) {
+                openLinkWebSessionSheet(rawUri)
+            } else {
+                _state.update {
+                    it.copy(
+                        onboardingBusy = false,
+                        onboardingError = "Pair this phone with your Aura Station first before linking a Web session.",
+                    )
+                }
+            }
+            return
+        }
         if (SetupUri.isSetupUri(rawUri)) {
             openSetupWizard(rawUri)
             return
@@ -10483,6 +10509,7 @@ class AuraAppController(
         }
         refreshNodeTargets()
         refreshPairedDevices()
+        refreshWebSessions()
         refreshNodeCapabilities()
         if (tab == DevicesAndNodesTab.ACTIVITY_LOG) {
             refreshNodeAudit()
@@ -10495,9 +10522,515 @@ class AuraAppController(
             DevicesAndNodesTab.ALL_NODES -> {
                 refreshNodeTargets()
                 refreshPairedDevices()
+                refreshWebSessions()
             }
             DevicesAndNodesTab.THIS_DEVICE -> refreshNodeCapabilities()
             DevicesAndNodesTab.ACTIVITY_LOG -> refreshNodeAudit()
+        }
+    }
+
+    fun openLinkWebSessionSheet(prefillUri: String? = null) {
+        webQrLoginJob?.cancel()
+        webQrInspectGen++
+        _state.update {
+            it.copy(
+                linkWebSessionSheet = LinkWebSessionSheetState(
+                    visible = true,
+                    step = LinkWebSessionStep.SCAN,
+                    rawUriInput = prefillUri.orEmpty(),
+                ),
+            )
+        }
+        if (!prefillUri.isNullOrBlank()) {
+            handleWebLoginQrInput(prefillUri)
+        }
+    }
+
+    fun dismissLinkWebSessionSheet() {
+        webQrLoginJob?.cancel()
+        webQrInspectGen++
+        _state.update { it.copy(linkWebSessionSheet = LinkWebSessionSheetState(visible = false)) }
+    }
+
+    fun resetLinkWebSessionToScan() {
+        webQrLoginJob?.cancel()
+        webQrInspectGen++
+        _state.update {
+            it.copy(
+                linkWebSessionSheet = LinkWebSessionSheetState(
+                    visible = true,
+                    step = LinkWebSessionStep.SCAN,
+                ),
+            )
+        }
+    }
+
+    fun updateLinkWebSessionUriInput(raw: String) {
+        _state.update { st ->
+            st.copy(
+                linkWebSessionSheet = st.linkWebSessionSheet.copy(
+                    rawUriInput = raw,
+                    error = null,
+                    fingerprintMismatch = false,
+                ),
+            )
+        }
+    }
+
+    fun updateLinkWebSessionCode(raw: String) {
+        val digitsOnly = raw.filter { it.isDigit() }.take(4)
+        _state.update { st ->
+            st.copy(
+                linkWebSessionSheet = st.linkWebSessionSheet.copy(
+                    verificationCode = digitsOnly,
+                    error = null,
+                ),
+            )
+        }
+    }
+
+    fun handleWebLoginQrInput(rawUri: String) {
+        val trimmed = rawUri.trim()
+        val paired = _state.value.paired
+        if (paired == null) {
+            _state.update { st ->
+                st.copy(
+                    linkWebSessionSheet = st.linkWebSessionSheet.copy(
+                        visible = true,
+                        step = LinkWebSessionStep.SCAN,
+                        rawUriInput = trimmed,
+                        error = "Pair this phone with an Aura Station first.",
+                        fingerprintMismatch = false,
+                    ),
+                )
+            }
+            return
+        }
+        val parsed = try {
+            parseWebLoginQrUri(trimmed)
+        } catch (e: IllegalArgumentException) {
+            _state.update { st ->
+                st.copy(
+                    linkWebSessionSheet = st.linkWebSessionSheet.copy(
+                        visible = true,
+                        step = LinkWebSessionStep.SCAN,
+                        rawUriInput = trimmed,
+                        error = e.message ?: "Invalid web login QR code",
+                        fingerprintMismatch = false,
+                    ),
+                )
+            }
+            return
+        }
+        if (!verifyWebLoginServerFingerprint(parsed.serverFingerprint, paired.serverFingerprint)) {
+            _state.update { st ->
+                st.copy(
+                    linkWebSessionSheet = st.linkWebSessionSheet.copy(
+                        visible = true,
+                        step = LinkWebSessionStep.SCAN,
+                        rawUriInput = trimmed,
+                        scannedLoginId = parsed.loginId,
+                        scannedServerFingerprint = parsed.serverFingerprint,
+                        busy = false,
+                        fingerprintMismatch = true,
+                        error = "Station fingerprint mismatch. This QR code is for a different Aura Station and was blocked.",
+                    ),
+                )
+            }
+            return
+        }
+        webQrLoginJob?.cancel()
+        val gen = ++webQrInspectGen
+        _state.update { st ->
+            st.copy(
+                linkWebSessionSheet = st.linkWebSessionSheet.copy(
+                    visible = true,
+                    step = LinkWebSessionStep.INSPECTING,
+                    rawUriInput = trimmed,
+                    scannedLoginId = parsed.loginId,
+                    scannedServerFingerprint = parsed.serverFingerprint,
+                    inspected = null,
+                    verificationCode = "",
+                    remainingAttempts = 3,
+                    busy = true,
+                    error = null,
+                    fingerprintMismatch = false,
+                ),
+            )
+        }
+        webQrLoginJob = scope.launch {
+            try {
+                val resp = api.inspectWebQrLogin(paired.baseUrl, paired.credential, parsed.loginId)
+                if (gen != webQrInspectGen) return@launch
+                if (!resp.state.equals("pending", ignoreCase = true)) {
+                    _state.update { st ->
+                        st.copy(
+                            linkWebSessionSheet = st.linkWebSessionSheet.copy(
+                                step = LinkWebSessionStep.EXPIRED_OR_CANCELLED,
+                                inspected = resp,
+                                busy = false,
+                                error = "This web login request is no longer pending (${resp.state}).",
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+                _state.update { st ->
+                    st.copy(
+                        linkWebSessionSheet = st.linkWebSessionSheet.copy(
+                            step = LinkWebSessionStep.VERIFY,
+                            inspected = resp,
+                            verificationCode = "",
+                            remainingAttempts = 3,
+                            busy = false,
+                            error = null,
+                        ),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (gen != webQrInspectGen) return@launch
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                if (e.statusCode == 409 || e.errorCode == "qr_login_not_pending" || e.statusCode == 404) {
+                    _state.update { st ->
+                        st.copy(
+                            linkWebSessionSheet = st.linkWebSessionSheet.copy(
+                                step = LinkWebSessionStep.EXPIRED_OR_CANCELLED,
+                                busy = false,
+                                error = "This QR code expired or was cancelled. Refresh it on your browser and scan again.",
+                            ),
+                        )
+                    }
+                } else {
+                    _state.update { st ->
+                        st.copy(
+                            linkWebSessionSheet = st.linkWebSessionSheet.copy(
+                                step = LinkWebSessionStep.SCAN,
+                                busy = false,
+                                error = e.message.ifBlank { "Failed to inspect web sign-in request" },
+                            ),
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                if (gen != webQrInspectGen) return@launch
+                _state.update { st ->
+                    st.copy(
+                        linkWebSessionSheet = st.linkWebSessionSheet.copy(
+                            step = LinkWebSessionStep.SCAN,
+                            busy = false,
+                            error = e.message ?: "Failed to inspect web sign-in request",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun approveWebQrLogin() {
+        val st = _state.value
+        val paired = st.paired ?: return
+        val sheet = st.linkWebSessionSheet
+        val loginId = sheet.scannedLoginId.trim()
+        val code = sheet.verificationCode.trim()
+        if (loginId.isEmpty() || sheet.busy) return
+        if (code.length != 4 || !code.all { it.isDigit() }) {
+            _state.update { cur ->
+                cur.copy(
+                    linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                        error = "Enter the 4-digit verification code displayed on your browser.",
+                    ),
+                )
+            }
+            return
+        }
+        val gen = webQrInspectGen
+        _state.update { cur ->
+            cur.copy(
+                linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                    busy = true,
+                    error = null,
+                ),
+            )
+        }
+        scope.launch {
+            try {
+                val proof = approvalCoordinator.signWebQrLoginApproval(
+                    loginId = loginId,
+                    verificationCode = code,
+                    browserLabel = sheet.inspected?.displayBrowserLabel.orEmpty(),
+                )
+                val resp = api.approveWebQrLogin(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    loginId = loginId,
+                    request = WebQrLoginApproveRequest(
+                        verificationCode = code,
+                        unlockProof = proof,
+                    ),
+                )
+                if (gen != webQrInspectGen) return@launch
+                _state.update { cur ->
+                    cur.copy(
+                        linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                            step = LinkWebSessionStep.APPROVED,
+                            inspected = resp,
+                            busy = false,
+                            error = null,
+                        ),
+                    )
+                }
+                showToast("Web session approved")
+                refreshWebSessions()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: dev.aura.mobile.security.BiometricCancelledException) {
+                if (gen != webQrInspectGen) return@launch
+                _state.update { cur ->
+                    cur.copy(
+                        linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                            busy = false,
+                            error = "Biometric verification cancelled. Try again to approve.",
+                        ),
+                    )
+                }
+            } catch (e: AppApiException) {
+                if (gen != webQrInspectGen) return@launch
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                when {
+                    e.statusCode == 403 && e.errorCode == "qr_login_code_mismatch" -> {
+                        _state.update { cur ->
+                            val nextRemaining = (cur.linkWebSessionSheet.remainingAttempts - 1).coerceAtLeast(1)
+                            cur.copy(
+                                linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                                    busy = false,
+                                    remainingAttempts = nextRemaining,
+                                    error = "Verification code did not match ($nextRemaining attempt${if (nextRemaining == 1) "" else "s"} left).",
+                                ),
+                            )
+                        }
+                    }
+                    e.statusCode == 409 || e.errorCode == "qr_login_not_pending" -> {
+                        _state.update { cur ->
+                            cur.copy(
+                                linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                                    step = LinkWebSessionStep.EXPIRED_OR_CANCELLED,
+                                    busy = false,
+                                    remainingAttempts = 0,
+                                    error = "This QR login expired or was cancelled. Refresh the QR code on your browser and scan again.",
+                                ),
+                            )
+                        }
+                    }
+                    else -> {
+                        _state.update { cur ->
+                            cur.copy(
+                                linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                                    busy = false,
+                                    error = e.message.ifBlank { "Approval failed" },
+                                ),
+                            )
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                if (gen != webQrInspectGen) return@launch
+                _state.update { cur ->
+                    cur.copy(
+                        linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                            busy = false,
+                            error = e.message ?: "Approval failed",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun rejectWebQrLogin() {
+        val st = _state.value
+        val paired = st.paired ?: return
+        val loginId = st.linkWebSessionSheet.scannedLoginId.trim()
+        if (loginId.isEmpty() || st.linkWebSessionSheet.busy) return
+        val gen = webQrInspectGen
+        _state.update { cur ->
+            cur.copy(linkWebSessionSheet = cur.linkWebSessionSheet.copy(busy = true, error = null))
+        }
+        scope.launch {
+            try {
+                api.rejectWebQrLogin(paired.baseUrl, paired.credential, loginId)
+                if (gen != webQrInspectGen) return@launch
+                _state.update { cur ->
+                    cur.copy(
+                        linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                            step = LinkWebSessionStep.REJECTED,
+                            busy = false,
+                            error = null,
+                        ),
+                    )
+                }
+                showToast("Web sign-in rejected")
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (gen != webQrInspectGen) return@launch
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                if (e.statusCode == 409 || e.errorCode == "qr_login_not_pending") {
+                    _state.update { cur ->
+                        cur.copy(
+                            linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                                step = LinkWebSessionStep.EXPIRED_OR_CANCELLED,
+                                busy = false,
+                                error = "This sign-in request is no longer pending.",
+                            ),
+                        )
+                    }
+                } else {
+                    _state.update { cur ->
+                        cur.copy(
+                            linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                                busy = false,
+                                error = e.message.ifBlank { "Failed to reject sign-in" },
+                            ),
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                if (gen != webQrInspectGen) return@launch
+                _state.update { cur ->
+                    cur.copy(
+                        linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                            busy = false,
+                            error = e.message ?: "Failed to reject sign-in",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshWebSessions() {
+        val paired = _state.value.paired ?: return
+        val gen = ++webSessionsGen
+        scope.launch {
+            _state.update { it.copy(webSessions = it.webSessions.copy(loading = true, error = null)) }
+            try {
+                val resp = api.listWebSessions(paired.baseUrl, paired.credential)
+                if (gen != webSessionsGen) return@launch
+                _state.update {
+                    it.copy(
+                        webSessions = it.webSessions.copy(
+                            loading = false,
+                            error = null,
+                            sessions = resp.sessions,
+                        ),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (gen != webSessionsGen) return@launch
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        webSessions = it.webSessions.copy(
+                            loading = false,
+                            error = e.message.ifBlank { "Failed to load web sessions" },
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                if (gen != webSessionsGen) return@launch
+                _state.update {
+                    it.copy(
+                        webSessions = it.webSessions.copy(
+                            loading = false,
+                            error = e.message ?: "Failed to load web sessions",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun revokeWebSession(sessionId: String) {
+        val paired = _state.value.paired ?: return
+        if (sessionId.isBlank()) return
+        scope.launch {
+            _state.update { it.copy(webSessions = it.webSessions.copy(busySessionId = sessionId, error = null)) }
+            try {
+                api.revokeWebSession(paired.baseUrl, paired.credential, sessionId)
+                _state.update { st ->
+                    st.copy(
+                        webSessions = st.webSessions.copy(
+                            busySessionId = null,
+                            sessions = st.webSessions.sessions.filterNot { it.sessionId == sessionId },
+                        ),
+                    )
+                }
+                showToast("Web session signed out")
+                refreshWebSessions()
+                refreshPairedDevices()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                _state.update { it.copy(webSessions = it.webSessions.copy(busySessionId = null)) }
+                showToast(e.message.ifBlank { "Failed to sign out web session" }, isError = true)
+            } catch (e: Exception) {
+                _state.update { it.copy(webSessions = it.webSessions.copy(busySessionId = null)) }
+                showToast(e.message ?: "Failed to sign out web session", isError = true)
+            }
+        }
+    }
+
+    fun revokeAllWebSessions() {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(webSessions = it.webSessions.copy(revokingAll = true, error = null)) }
+            try {
+                val resp = api.revokeAllWebSessions(paired.baseUrl, paired.credential)
+                _state.update { st ->
+                    st.copy(
+                        webSessions = st.webSessions.copy(
+                            revokingAll = false,
+                            sessions = emptyList(),
+                        ),
+                    )
+                }
+                val n = resp.revokedCount
+                showToast("Signed out $n web session${if (n == 1) "" else "s"}")
+                refreshWebSessions()
+                refreshPairedDevices()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                _state.update { it.copy(webSessions = it.webSessions.copy(revokingAll = false)) }
+                showToast(e.message.ifBlank { "Failed to sign out web sessions" }, isError = true)
+            } catch (e: Exception) {
+                _state.update { it.copy(webSessions = it.webSessions.copy(revokingAll = false)) }
+                showToast(e.message ?: "Failed to sign out web sessions", isError = true)
+            }
         }
     }
 

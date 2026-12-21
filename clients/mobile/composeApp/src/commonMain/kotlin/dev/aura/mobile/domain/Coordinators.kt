@@ -19,9 +19,11 @@ import dev.aura.mobile.protocol.ResolveApprovalResponse
 import dev.aura.mobile.protocol.SendMessageOutcome
 import dev.aura.mobile.protocol.SendMessageRequest
 import dev.aura.mobile.protocol.UnlockProof
+import dev.aura.mobile.security.BiometricCancelledException
 import dev.aura.mobile.security.HardwareKeyStore
 import dev.aura.mobile.security.PairedDeviceState
 import dev.aura.mobile.security.SecureCredentialStore
+import dev.aura.mobile.security.SecureStorageUnavailableException
 import dev.aura.mobile.storage.AuraLocalStore
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
@@ -447,6 +449,39 @@ class ApprovalCoordinator(
             sigFormat = sig.sigFormat,
             signatureB64 = sig.signatureB64,
         )
+    }
+
+    suspend fun signWebQrLoginApproval(
+        loginId: String,
+        verificationCode: String,
+        browserLabel: String,
+    ): UnlockProof? {
+        val paired = credentialStore.load() ?: return null
+        val canonicalBytes = AuraCrypto.buildWebQrApproveMessage(
+            loginId = loginId,
+            deviceId = paired.deviceId,
+            verificationCode = verificationCode,
+        )
+        return try {
+            val sig = hardwareKeyStore.signApprovalUnlock(
+                canonicalMessage = canonicalBytes,
+                promptTitle = "Approve Web Sign-In",
+                promptSubtitle = "Verify sign-in for ${browserLabel.ifBlank { "Web Browser" }} ($verificationCode)",
+            )
+            UnlockProof(
+                nonce = loginId,
+                sigFormat = sig.sigFormat,
+                signatureB64 = sig.signatureB64,
+            )
+        } catch (c: CancellationException) {
+            throw c
+        } catch (b: BiometricCancelledException) {
+            throw b
+        } catch (_: SecureStorageUnavailableException) {
+            null
+        } catch (_: UnsupportedOperationException) {
+            null
+        }
     }
 }
 

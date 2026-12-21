@@ -22,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import dev.aura.mobile.node.DeviceCapabilitiesUiState
 import dev.aura.mobile.protocol.NodeCapabilityRecord
 import dev.aura.mobile.protocol.NodeTargetItem
+import dev.aura.mobile.protocol.filterComputeNodeTargets
 import dev.aura.mobile.ui.components.AuraActionButton
 import dev.aura.mobile.ui.components.AuraButtonVariant
 import dev.aura.mobile.ui.components.AuraIconAction
@@ -84,7 +86,8 @@ fun ActiveNodesScreen(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalAuraColors.current
-    val onlineCount = nodeTargets.count { it.online }
+    val computeNodes = remember(nodeTargets) { filterComputeNodeTargets(nodeTargets) }
+    val onlineCount = computeNodes.count { it.online }
 
     Column(
         modifier = modifier
@@ -94,7 +97,7 @@ fun ActiveNodesScreen(
     ) {
         AuraTopBar(
             title = "Active Nodes",
-            subtitle = "$onlineCount/${nodeTargets.size} online" + if (activeTasksCount > 0) " · $activeTasksCount active" else "",
+            subtitle = "$onlineCount/${computeNodes.size} online" + if (activeTasksCount > 0) " · $activeTasksCount active" else "",
             onNavigateBack = callbacks.onBack,
             actions = {
                 AuraIconAction(
@@ -116,7 +119,7 @@ fun ActiveNodesScreen(
                     AuraTabItem(
                         id = ActiveNodesTab.REMOTE_TARGETS,
                         label = ActiveNodesTab.REMOTE_TARGETS.label,
-                        badgeCount = nodeTargets.size,
+                        badgeCount = computeNodes.size,
                     ),
                     AuraTabItem(
                         id = ActiveNodesTab.SPATIAL_BUS,
@@ -168,17 +171,17 @@ fun ActiveNodesScreen(
                     }
                 }
 
-                if (loading && nodeTargets.isEmpty()) {
+                if (loading && computeNodes.isEmpty()) {
                     item(key = "loading") { HubLoadingSkeleton() }
-                } else if (nodeTargets.isEmpty()) {
+                } else if (computeNodes.isEmpty()) {
                     item(key = "empty") {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
                         ) {
                             HubEmptyState(
-                                title = "No remote nodes paired yet",
-                                subtitle = "Pair an Executor laptop or Standalone Mesh workstation to run remote folder tasks directly from chat.",
+                                title = "No compute nodes paired yet",
+                                subtitle = "Pair an Executor laptop or Standalone Mesh workstation to run remote folder tasks. Browser sessions live under Active Sessions & Apps.",
                             )
                             AuraActionButton(
                                 label = "Add / Pair Node",
@@ -190,7 +193,7 @@ fun ActiveNodesScreen(
                         }
                     }
                 } else {
-                    items(nodeTargets, key = { it.deviceId }) { node ->
+                    items(computeNodes, key = { it.deviceId }) { node ->
                         ActiveNodeOperationalCard(
                             node = node,
                             busy = busyNodeId == node.deviceId,

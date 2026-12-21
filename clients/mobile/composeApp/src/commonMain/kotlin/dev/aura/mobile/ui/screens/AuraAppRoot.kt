@@ -267,6 +267,7 @@ fun AuraAppRoot(
             state.confirmingOperation != null ||
             state.operationDetailSheet != null ||
             state.addNodeWizard.visible ||
+            state.linkWebSessionSheet.visible ||
             state.showPairedDevicesSheet ||
             state.activity.detail != null ||
             state.rewindSheet != null ||
@@ -319,6 +320,7 @@ fun AuraAppRoot(
             state.confirmingOperation != null -> controller.dismissOperationConfirm()
             state.operationDetailSheet != null -> controller.dismissOperationDetail()
             state.addNodeWizard.visible -> controller.dismissAddNodeWizard()
+            state.linkWebSessionSheet.visible -> controller.dismissLinkWebSessionSheet()
             state.showPairedDevicesSheet -> controller.dismissPairedDevicesSheet()
             state.activity.detail != null -> controller.dismissRunDetail()
             state.rewindSheet != null -> controller.dismissRewindSheet()
@@ -481,6 +483,25 @@ fun AuraAppRoot(
                         controller.showToast("Copied")
                     },
                     onDismiss = { controller.dismissAddNodeWizard() },
+                )
+            }
+
+            AuraModalBottomSheet(
+                visible = state.linkWebSessionSheet.visible,
+                onDismiss = { controller.dismissLinkWebSessionSheet() },
+            ) {
+                LinkWebSessionSheet(
+                    state = state.linkWebSessionSheet,
+                    callbacks = LinkWebSessionCallbacks(
+                        qrScannerSlot = callbacks.qrScannerSlot,
+                        onUpdateUriInput = { controller.updateLinkWebSessionUriInput(it) },
+                        onSubmitQrUri = { controller.handleWebLoginQrInput(it) },
+                        onUpdateCode = { controller.updateLinkWebSessionCode(it) },
+                        onApprove = { controller.approveWebQrLogin() },
+                        onReject = { controller.rejectWebQrLogin() },
+                        onScanAgain = { controller.resetLinkWebSessionToScan() },
+                        onDismiss = { controller.dismissLinkWebSessionSheet() },
+                    ),
                 )
             }
 
@@ -1143,6 +1164,7 @@ private fun AuraCoreRouteScreen(
                 state = buildWorkspaceHubState(state),
                 onBack = { controller.navigate(AppRoute.CHAT) },
                 onOpenApprovals = { controller.navigate(AppRoute.INBOX, returnTo = AppRoute.WORKSPACE_HUB) },
+                onOpenLinkWebSession = { controller.openLinkWebSessionSheet() },
                 onSelectModule = { module ->
                     when (module) {
                         WorkspaceModuleId.LIVE_AGENTS -> controller.openLiveAgents(returnTo = AppRoute.WORKSPACE_HUB)
@@ -1385,6 +1407,7 @@ private fun AuraSettingsAndConfigRouteScreen(
                     onRotateCredential = { controller.rotateCredentialNow() },
                     onRequestSignOut = onRequestSignOut,
                     onOpenDevicesAndNodes = { controller.openDevicesAndNodes(returnTo = AppRoute.SETTINGS) },
+                    onOpenLinkWebSession = { controller.openLinkWebSessionSheet() },
                     onOpenProjects = { controller.openProjectsSettings(returnTo = AppRoute.SETTINGS) },
                     onOpenReviewerSafety = { controller.openReviewerSafety(returnTo = AppRoute.SETTINGS) },
                     onOpenConfigControl = { tab -> controller.openConfigControl(tab, returnTo = AppRoute.SETTINGS) },
@@ -1524,17 +1547,22 @@ private fun AuraNodesAndEdgeRouteScreen(
                 pairedDevicesState = state.pairedDevices,
                 currentDeviceId = state.paired?.deviceId,
                 deviceCapabilitiesState = state.nodeUiState,
+                webSessionsState = state.webSessions,
                 callbacks = DevicesAndNodesCallbacks(
                     onBack = { controller.navigateBack() },
                     onRefresh = {
                         controller.refreshNodeTargets()
                         controller.refreshPairedDevices()
+                        controller.refreshWebSessions()
                         controller.refreshNodeCapabilities()
                         controller.refreshNodeAudit()
                     },
                     onSelectTab = { controller.selectDevicesAndNodesTab(it) },
+                    onOpenLinkWebSession = { controller.openLinkWebSessionSheet() },
                     onOpenPairCompanion = { controller.openAddNodeWizard(AddNodeRoleOption.COMPANION) },
                     onOpenAddNode = { controller.openAddNodeWizard(AddNodeRoleOption.EXECUTOR) },
+                    onRevokeWebSession = { sid -> controller.revokeWebSession(sid) },
+                    onRevokeAllWebSessions = { controller.revokeAllWebSessions() },
                     onApproveWorkspace = { id, alias -> controller.approveNodeWorkspace(id, alias) },
                     onDisableWorkspace = { id, alias -> controller.disableNodeWorkspace(id, alias) },
                     onPanicHalt = { id -> controller.panicHaltNode(id) },

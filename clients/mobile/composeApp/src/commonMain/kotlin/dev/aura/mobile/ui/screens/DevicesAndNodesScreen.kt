@@ -38,6 +38,7 @@ import dev.aura.mobile.node.DeviceCapabilitiesUiState
 import dev.aura.mobile.protocol.NodeCapabilityRecord
 import dev.aura.mobile.protocol.NodeTargetItem
 import dev.aura.mobile.protocol.PairedDeviceItem
+import dev.aura.mobile.protocol.WebSessionItem
 import dev.aura.mobile.ui.components.AuraActionButton
 import dev.aura.mobile.ui.components.AuraButtonVariant
 import dev.aura.mobile.ui.components.AuraConfirmSheet
@@ -50,6 +51,7 @@ import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.DevicesAndNodesTab
 import dev.aura.mobile.ui.state.PairedDevicesState
+import dev.aura.mobile.ui.state.WebSessionsState
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.AuraSpacing
 import dev.aura.mobile.ui.theme.LocalAuraColors
@@ -142,12 +144,48 @@ fun formatDisambiguatedDeviceTitle(
 }
 
 @Immutable
+data class SeparatedSessionsAndNodes(
+    val computeNodes: List<UnifiedDeviceNodeEntry>,
+    val pairedApps: List<UnifiedDeviceNodeEntry>,
+)
+
+fun partitionSessionsAndComputeNodes(
+    nodeTargets: List<NodeTargetItem>,
+    pairedDevices: List<PairedDeviceItem>,
+): SeparatedSessionsAndNodes {
+    val merged = mergeUnifiedDeviceNodes(nodeTargets, pairedDevices)
+    val compute = ArrayList<UnifiedDeviceNodeEntry>()
+    val apps = ArrayList<UnifiedDeviceNodeEntry>()
+    for (entry in merged) {
+        val isWeb = entry.platform.trim().equals("web", ignoreCase = true) ||
+            entry.deviceRole.trim().equals("web", ignoreCase = true) ||
+            entry.target?.isWebPlatform == true
+        if (isWeb) continue
+        val isCompute = entry.target?.isComputeNode == true ||
+            entry.deviceRole.trim().lowercase() in setOf("station", "primary", "executor", "standalone") ||
+            entry.remoteExecEnabled
+        if (isCompute) {
+            compute.add(entry)
+        } else {
+            apps.add(entry)
+        }
+    }
+    return SeparatedSessionsAndNodes(
+        computeNodes = compute,
+        pairedApps = apps,
+    )
+}
+
+@Immutable
 data class DevicesAndNodesCallbacks(
     val onBack: () -> Unit,
     val onRefresh: () -> Unit,
     val onSelectTab: (DevicesAndNodesTab) -> Unit,
+    val onOpenLinkWebSession: () -> Unit = {},
     val onOpenPairCompanion: () -> Unit,
     val onOpenAddNode: () -> Unit,
+    val onRevokeWebSession: (sessionId: String) -> Unit = {},
+    val onRevokeAllWebSessions: () -> Unit = {},
     val onApproveWorkspace: (deviceId: String, alias: String) -> Unit,
     val onDisableWorkspace: (deviceId: String, alias: String) -> Unit,
     val onPanicHalt: (deviceId: String) -> Unit,
@@ -172,21 +210,27 @@ fun DevicesAndNodesScreen(
     currentDeviceId: String?,
     deviceCapabilitiesState: DeviceCapabilitiesUiState,
     callbacks: DevicesAndNodesCallbacks,
+    webSessionsState: WebSessionsState = WebSessionsState(),
     modifier: Modifier = Modifier,
 ) {
     val c = LocalAuraColors.current
-    val mergedEntries = remember(nodeTargets, pairedDevicesState.devices) {
-        mergeUnifiedDeviceNodes(nodeTargets, pairedDevicesState.devices)
+    val separated = remember(nodeTargets, pairedDevicesState.devices) {
+        partitionSessionsAndComputeNodes(nodeTargets, pairedDevicesState.devices)
     }
-    val duplicateNames = remember(mergedEntries) {
-        findDuplicateDeviceNames(mergedEntries)
+    val allNonWebEntries = remember(separated) {
+        separated.pairedApps + separated.computeNodes
     }
+    val duplicateNames = remember(allNonWebEntries) {
+        findDuplicateDeviceNames(allNonWebEntries)
+    }
+    val totalCount = webSessionsState.sessions.size + separated.pairedApps.size + separated.computeNodes.size
     var renamingEntry by remember { mutableStateOf<UnifiedDeviceNodeEntry?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     var revokingEntry by remember { mutableStateOf<UnifiedDeviceNodeEntry?>(null) }
     var selfSignOutConfirmDraft by remember { mutableStateOf("") }
     var grantingEntry by remember { mutableStateOf<UnifiedDeviceNodeEntry?>(null) }
     var selectedCaps by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmingRevokeAllWeb by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -195,14 +239,14 @@ fun DevicesAndNodesScreen(
             .navigationBarsPadding(),
     ) {
         AuraTopBar(
-            title = "Devices & Nodes",
-            subtitle = "${mergedEntries.size} device${if (mergedEntries.size == 1) "" else "s"}",
+            title = "Active Sessions & Apps",
+            subtitle = "${webSessionsState.sessions.size} web · ${separated.pairedApps.size} app${if (separated.pairedApps.size == 1) "" else "s"} · ${separated.computeNodes.size} node${if (separated.computeNodes.size == 1) "" else "s"}",
             onNavigateBack = callbacks.onBack,
             actions = {
                 AuraIconAction(
-                    icon = AuraIcons.Plus,
-                    contentDescription = "Pair Browser or Device",
-                    onClick = callbacks.onOpenPairCompanion,
+                    icon = AuraIcons.QrCode,
+                    contentDescription = "Link Web Session",
+                    onClick = callbacks.onOpenLinkWebSession,
                 )
                 AuraIconAction(
                     icon = AuraIcons.Retry,
@@ -215,11 +259,15 @@ fun DevicesAndNodesScreen(
         AuraTabStrip(
             tabs = DevicesAndNodesTab.entries.map { tab ->
                 val count = when (tab) {
-                    DevicesAndNodesTab.ALL_NODES -> mergedEntries.size
+                    DevicesAndNodesTab.ALL_NODES -> totalCount
                     DevicesAndNodesTab.THIS_DEVICE -> deviceCapabilitiesState.capabilities.count { it.ownerEnabled }
                     DevicesAndNodesTab.ACTIVITY_LOG -> deviceCapabilitiesState.auditEntries.size
                 }
-                AuraTabItem(id = tab, label = tab.label, badgeCount = count)
+                val label = when (tab) {
+                    DevicesAndNodesTab.ALL_NODES -> "Sessions & Nodes"
+                    else -> tab.label
+                }
+                AuraTabItem(id = tab, label = label, badgeCount = count)
             },
             selected = activeTab,
             onSelect = callbacks.onSelectTab,
@@ -227,72 +275,30 @@ fun DevicesAndNodesScreen(
 
         when (activeTab) {
             DevicesAndNodesTab.ALL_NODES -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(AuraSpacing.Lg),
-                    verticalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
-                ) {
-                    item(key = "add_node_cta") {
-                        PairingEntryActions(
-                            onOpenPairCompanion = callbacks.onOpenPairCompanion,
-                            onOpenAddNode = callbacks.onOpenAddNode,
-                        )
-                    }
-
-                    val errText = nodeTargetsError ?: pairedDevicesState.error
-                    if (!errText.isNullOrBlank()) {
-                        item(key = "error_banner") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(AuraRadius.Md))
-                                    .background(c.dangerBg)
-                                    .border(1.dp, c.danger.copy(alpha = 0.4f), RoundedCornerShape(AuraRadius.Md))
-                                    .padding(AuraSpacing.Md),
-                            ) {
-                                Text(errText, style = MaterialTheme.typography.bodySmall, color = c.danger)
-                            }
-                        }
-                    }
-
-                    if ((nodeTargetsLoading || pairedDevicesState.loading) && mergedEntries.isEmpty()) {
-                        item(key = "loading") { HubLoadingSkeleton() }
-                    } else if (mergedEntries.isEmpty()) {
-                        item(key = "empty") {
-                            HubEmptyState(
-                                title = "No devices or nodes paired",
-                                subtitle = "Tap Pair Browser / Device to connect Aura Web or another companion, or Add Executor Node for remote folder execution.",
-                            )
-                        }
-                    } else {
-                        items(mergedEntries, key = { it.deviceId }) { entry ->
-                            val isCurrent = currentDeviceId != null && entry.deviceId == currentDeviceId
-                            val busy = busyNodeId == entry.deviceId || pairedDevicesState.busyDeviceId == entry.deviceId
-                            UnifiedDeviceNodeCard(
-                                entry = entry,
-                                displayTitle = formatDisambiguatedDeviceTitle(entry, duplicateNames),
-                                isCurrent = isCurrent,
-                                busy = busy,
-                                onApproveWorkspace = { alias -> callbacks.onApproveWorkspace(entry.deviceId, alias) },
-                                onDisableWorkspace = { alias -> callbacks.onDisableWorkspace(entry.deviceId, alias) },
-                                onPanicHalt = { callbacks.onPanicHalt(entry.deviceId) },
-                                onResume = { callbacks.onResumeNode(entry.deviceId) },
-                                onRename = {
-                                    renamingEntry = entry
-                                    renameDraft = entry.displayName
-                                },
-                                onGrant = {
-                                    grantingEntry = entry
-                                    selectedCaps = entry.paired?.capabilities?.toSet() ?: entry.capabilities.toSet()
-                                },
-                                onRevoke = {
-                                    selfSignOutConfirmDraft = ""
-                                    revokingEntry = entry
-                                },
-                            )
-                        }
-                    }
-                }
+                SessionsAndNodesOverviewList(
+                    separated = separated,
+                    duplicateNames = duplicateNames,
+                    webSessionsState = webSessionsState,
+                    nodeTargetsLoading = nodeTargetsLoading,
+                    nodeTargetsError = nodeTargetsError,
+                    busyNodeId = busyNodeId,
+                    pairedDevicesState = pairedDevicesState,
+                    currentDeviceId = currentDeviceId,
+                    callbacks = callbacks,
+                    onRequestRevokeAllWeb = { confirmingRevokeAllWeb = true },
+                    onStartRename = { entry ->
+                        renamingEntry = entry
+                        renameDraft = entry.displayName
+                    },
+                    onStartGrant = { entry ->
+                        grantingEntry = entry
+                        selectedCaps = entry.paired?.capabilities?.toSet() ?: entry.capabilities.toSet()
+                    },
+                    onStartRevoke = { entry ->
+                        selfSignOutConfirmDraft = ""
+                        revokingEntry = entry
+                    },
+                )
             }
 
             DevicesAndNodesTab.THIS_DEVICE -> {
@@ -317,6 +323,21 @@ fun DevicesAndNodesScreen(
                 )
             }
         }
+    }
+
+    if (confirmingRevokeAllWeb) {
+        AuraConfirmSheet(
+            visible = true,
+            title = "Sign Out All Web Sessions?",
+            message = "This immediately disconnects all ${webSessionsState.sessions.size} active browser session${if (webSessionsState.sessions.size == 1) "" else "s"}.",
+            onDismiss = { confirmingRevokeAllWeb = false },
+            confirmLabel = "Sign Out All",
+            confirmVariant = AuraButtonVariant.Destructive,
+            onConfirm = {
+                confirmingRevokeAllWeb = false
+                callbacks.onRevokeAllWebSessions()
+            },
+        )
     }
 
     renamingEntry?.let { entry ->
@@ -715,7 +736,309 @@ private fun RevokeDeviceConfirmSheet(
 }
 
 @Composable
+private fun SessionsAndNodesOverviewList(
+    separated: SeparatedSessionsAndNodes,
+    duplicateNames: Set<String>,
+    webSessionsState: WebSessionsState,
+    nodeTargetsLoading: Boolean,
+    nodeTargetsError: String?,
+    busyNodeId: String?,
+    pairedDevicesState: PairedDevicesState,
+    currentDeviceId: String?,
+    callbacks: DevicesAndNodesCallbacks,
+    onRequestRevokeAllWeb: () -> Unit,
+    onStartRename: (UnifiedDeviceNodeEntry) -> Unit,
+    onStartGrant: (UnifiedDeviceNodeEntry) -> Unit,
+    onStartRevoke: (UnifiedDeviceNodeEntry) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(AuraSpacing.Lg),
+        verticalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
+    ) {
+        item(key = "add_node_cta") {
+            PairingEntryActions(
+                onOpenLinkWebSession = callbacks.onOpenLinkWebSession,
+                onOpenPairCompanion = callbacks.onOpenPairCompanion,
+                onOpenAddNode = callbacks.onOpenAddNode,
+            )
+        }
+
+        val errText = nodeTargetsError ?: pairedDevicesState.error
+        if (!errText.isNullOrBlank()) {
+            item(key = "error_banner") {
+                DevicesErrorBanner(message = errText)
+            }
+        }
+
+        item(key = "web_sessions_header") {
+            WebSessionsSectionHeader(
+                count = webSessionsState.sessions.size,
+                revokingAll = webSessionsState.revokingAll,
+                onSignOutAll = onRequestRevokeAllWeb,
+            )
+        }
+
+        if (!webSessionsState.error.isNullOrBlank()) {
+            item(key = "web_sessions_error") {
+                DevicesErrorBanner(message = webSessionsState.error)
+            }
+        }
+
+        if (webSessionsState.loading && webSessionsState.sessions.isEmpty()) {
+            item(key = "web_sessions_loading") { HubLoadingSkeleton() }
+        } else if (webSessionsState.sessions.isEmpty()) {
+            item(key = "web_sessions_empty") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Lg))
+                        .background(c.surface)
+                        .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg))
+                        .padding(14.dp),
+                ) {
+                    Text(
+                        text = "No active web sessions. Tap Link Web Session above to scan the QR code on Aura Web /login.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.ink3,
+                    )
+                }
+            }
+        } else {
+            items(webSessionsState.sessions, key = { "web:${it.sessionId}" }) { session ->
+                WebSessionCard(
+                    session = session,
+                    busy = webSessionsState.busySessionId == session.sessionId || webSessionsState.revokingAll,
+                    onSignOut = { callbacks.onRevokeWebSession(session.sessionId) },
+                )
+            }
+        }
+
+        item(key = "paired_apps_header") {
+            SectionDividerHeader(
+                title = "PAIRED APPS",
+                countLabel = "${separated.pairedApps.size}",
+            )
+        }
+
+        if (pairedDevicesState.loading && separated.pairedApps.isEmpty()) {
+            item(key = "apps_loading") { HubLoadingSkeleton() }
+        } else if (separated.pairedApps.isEmpty()) {
+            item(key = "apps_empty") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Lg))
+                        .background(c.surface)
+                        .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg))
+                        .padding(14.dp),
+                ) {
+                    Text(
+                        text = "No paired mobile or desktop companion apps.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.ink3,
+                    )
+                }
+            }
+        } else {
+            items(separated.pairedApps, key = { "app:${it.deviceId}" }) { entry ->
+                val isCurrent = currentDeviceId != null && entry.deviceId == currentDeviceId
+                val busy = busyNodeId == entry.deviceId || pairedDevicesState.busyDeviceId == entry.deviceId
+                UnifiedDeviceNodeCard(
+                    entry = entry,
+                    displayTitle = formatDisambiguatedDeviceTitle(entry, duplicateNames),
+                    isCurrent = isCurrent,
+                    busy = busy,
+                    onApproveWorkspace = { alias -> callbacks.onApproveWorkspace(entry.deviceId, alias) },
+                    onDisableWorkspace = { alias -> callbacks.onDisableWorkspace(entry.deviceId, alias) },
+                    onPanicHalt = { callbacks.onPanicHalt(entry.deviceId) },
+                    onResume = { callbacks.onResumeNode(entry.deviceId) },
+                    onRename = { onStartRename(entry) },
+                    onGrant = { onStartGrant(entry) },
+                    onRevoke = { onStartRevoke(entry) },
+                )
+            }
+        }
+
+        item(key = "compute_nodes_header") {
+            SectionDividerHeader(
+                title = "COMPUTE NODES",
+                countLabel = "${separated.computeNodes.size}",
+            )
+        }
+
+        if (nodeTargetsLoading && separated.computeNodes.isEmpty()) {
+            item(key = "nodes_loading") { HubLoadingSkeleton() }
+        } else if (separated.computeNodes.isEmpty()) {
+            item(key = "nodes_empty") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Lg))
+                        .background(c.surface)
+                        .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg))
+                        .padding(14.dp),
+                ) {
+                    Text(
+                        text = "No Executor or Standalone Mesh compute nodes paired yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.ink3,
+                    )
+                }
+            }
+        } else {
+            items(separated.computeNodes, key = { "node:${it.deviceId}" }) { entry ->
+                val isCurrent = currentDeviceId != null && entry.deviceId == currentDeviceId
+                val busy = busyNodeId == entry.deviceId || pairedDevicesState.busyDeviceId == entry.deviceId
+                UnifiedDeviceNodeCard(
+                    entry = entry,
+                    displayTitle = formatDisambiguatedDeviceTitle(entry, duplicateNames),
+                    isCurrent = isCurrent,
+                    busy = busy,
+                    onApproveWorkspace = { alias -> callbacks.onApproveWorkspace(entry.deviceId, alias) },
+                    onDisableWorkspace = { alias -> callbacks.onDisableWorkspace(entry.deviceId, alias) },
+                    onPanicHalt = { callbacks.onPanicHalt(entry.deviceId) },
+                    onResume = { callbacks.onResumeNode(entry.deviceId) },
+                    onRename = { onStartRename(entry) },
+                    onGrant = { onStartGrant(entry) },
+                    onRevoke = { onStartRevoke(entry) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DevicesErrorBanner(message: String) {
+    val c = LocalAuraColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Md))
+            .background(c.dangerBg)
+            .border(1.dp, c.danger.copy(alpha = 0.4f), RoundedCornerShape(AuraRadius.Md))
+            .padding(AuraSpacing.Md),
+    ) {
+        Text(message, style = MaterialTheme.typography.bodySmall, color = c.danger)
+    }
+}
+
+@Composable
+private fun SectionDividerHeader(
+    title: String,
+    countLabel: String,
+) {
+    val c = LocalAuraColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text = title, style = MaterialTheme.typography.labelSmall, color = c.ink3)
+        Text(text = countLabel, style = MaterialTheme.typography.labelSmall, color = c.ink3)
+    }
+}
+
+@Composable
+private fun WebSessionsSectionHeader(
+    count: Int,
+    revokingAll: Boolean,
+    onSignOutAll: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "ACTIVE WEB SESSIONS ($count)",
+            style = MaterialTheme.typography.labelSmall,
+            color = c.ink3,
+        )
+        if (count > 0) {
+            AuraActionButton(
+                label = if (revokingAll) "Signing Out…" else "Sign Out All",
+                variant = AuraButtonVariant.Subtle,
+                compact = true,
+                enabled = !revokingAll,
+                onClick = onSignOutAll,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WebSessionCard(
+    session: WebSessionItem,
+    busy: Boolean,
+    onSignOut: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Lg))
+            .background(c.surface)
+            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = session.displayBrowserLabel,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${session.clientIpPrefix.ifBlank { "Network unknown" }} · ${session.sessionId}",
+                    fontFamily = mono,
+                    fontSize = 11.sp,
+                    color = c.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            AuraActionButton(
+                label = if (busy) "Signing Out…" else "Sign Out",
+                variant = AuraButtonVariant.Destructive,
+                compact = true,
+                enabled = !busy,
+                onClick = onSignOut,
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            StatusChip(text = session.loginMethodLabel, fg = c.ink2, bg = c.surface2)
+            if (session.passkeyEnrolled) {
+                StatusChip(text = "Passkey", fg = c.ok, bg = c.surface2)
+            }
+            if (session.lastSeenAt.isNotBlank()) {
+                StatusChip(text = "Active ${session.lastSeenAt.take(16).replace('T', ' ')}", fg = c.ink3, bg = c.bg)
+            }
+        }
+    }
+}
+
+@Composable
 private fun PairingEntryActions(
+    onOpenLinkWebSession: () -> Unit,
     onOpenPairCompanion: () -> Unit,
     onOpenAddNode: () -> Unit,
 ) {
@@ -724,18 +1047,34 @@ private fun PairingEntryActions(
         verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
     ) {
         AuraActionButton(
-            label = "Pair Browser / Device",
+            label = "Link Web Session (Scan QR)",
             variant = AuraButtonVariant.Primary,
             fullWidth = true,
-            leadingIcon = AuraIcons.Globe,
-            onClick = onOpenPairCompanion,
+            leadingIcon = AuraIcons.QrCode,
+            onClick = onOpenLinkWebSession,
         )
-        AuraActionButton(
-            label = "Add Executor Node",
-            variant = AuraButtonVariant.Secondary,
-            fullWidth = true,
-            leadingIcon = AuraIcons.Plus,
-            onClick = onOpenAddNode,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+        ) {
+            AuraActionButton(
+                label = "Pair App",
+                variant = AuraButtonVariant.Secondary,
+                compact = true,
+                fullWidth = true,
+                leadingIcon = AuraIcons.Globe,
+                onClick = onOpenPairCompanion,
+                modifier = Modifier.weight(1f),
+            )
+            AuraActionButton(
+                label = "Add Compute Node",
+                variant = AuraButtonVariant.Secondary,
+                compact = true,
+                fullWidth = true,
+                leadingIcon = AuraIcons.Plus,
+                onClick = onOpenAddNode,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }

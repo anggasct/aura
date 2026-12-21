@@ -273,27 +273,45 @@ data class NodeTargetItem(
 
     val normalizedRole: String
         get() = when (deviceRole.trim().lowercase()) {
+            "station", "primary" -> "station"
             "executor" -> "executor"
             "standalone" -> "standalone"
+            "web" -> "web"
             else -> "companion"
         }
 
     val roleLabel: String
         get() = when (normalizedRole) {
+            "station" -> "Primary Station"
             "executor" -> "Executor"
             "standalone" -> "Standalone"
+            "web" -> "Web"
             else -> "Companion"
         }
 
+    val isWebPlatform: Boolean
+        get() = osPlatform.trim().equals("web", ignoreCase = true) || normalizedRole == "web"
+
+    val isComputeNode: Boolean
+        get() = !isWebPlatform && (
+            normalizedRole == "station" ||
+                normalizedRole == "executor" ||
+                normalizedRole == "standalone" ||
+                remoteExecEnabled
+            )
+
     val isSelectableRemoteTarget: Boolean
-        get() = remoteExecEnabled || normalizedRole == "executor" || normalizedRole == "standalone"
+        get() = !isWebPlatform && (remoteExecEnabled || normalizedRole == "executor" || normalizedRole == "standalone")
 
     val approvedWorkspaces: List<NodeWorkspaceSummary>
         get() = workspaces.filter { it.ownerEnabled }
 
     val isReadyForExecution: Boolean
-        get() = online && !panicHalted && remoteExecEnabled && !manifestDrift
+        get() = !isWebPlatform && online && !panicHalted && remoteExecEnabled && !manifestDrift
 }
+
+fun filterComputeNodeTargets(targets: List<NodeTargetItem>): List<NodeTargetItem> =
+    targets.filter { it.isComputeNode }
 
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
