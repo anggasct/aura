@@ -376,16 +376,26 @@ func (s *TalkSession) dispatchBackgroundWorker(runCtx context.Context, dispatch 
 		toolName:     toolName,
 		cancel:       workerCancel,
 	}
+	var replacedCancel context.CancelFunc
+	if prev := s.workers[callID]; prev != nil {
+		prev.cancelled = true
+		replacedCancel = prev.cancel
+	}
 	s.workers[callID] = w
 	s.workRunning = true
 	s.activeTool = toolName
 	tainted := s.visionTainted
 	sessionID := s.sessionID
+	s.wg.Add(1)
 	s.mu.Unlock()
 
+	if replacedCancel != nil {
+		replacedCancel()
+	}
 	s.emitWorkerStatus(runCtx, callID, gen, toolName, WorkerStateRunning, "")
 
 	go func() {
+		defer s.wg.Done()
 		defer workerCancel()
 
 		var reqTaintSource turn.TaintSource
@@ -418,6 +428,7 @@ func (s *TalkSession) dispatchBackgroundWorker(runCtx context.Context, dispatch 
 				OwnerID:          s.ownerID,
 				SessionID:        sessionID,
 				AgentID:          s.agentID,
+				ProjectID:        s.projectID,
 				Text:             fmt.Sprintf("Execute tool %s with arguments %s", toolName, string(req.ArgumentsJSON)),
 				DeliveryMode:     turn.DeliveryModeQueue,
 				InputTainted:     tainted,
@@ -442,8 +453,10 @@ func (s *TalkSession) dispatchBackgroundWorker(runCtx context.Context, dispatch 
 
 		s.mu.Lock()
 		existing := s.workers[callID]
-		cancelled := existing != nil && existing.cancelled
-		delete(s.workers, callID)
+		cancelled := w.cancelled || (existing != nil && existing.cancelled)
+		if existing == w {
+			delete(s.workers, callID)
+		}
 		if len(s.workers) == 0 {
 			s.workRunning = false
 			s.activeTool = ""
@@ -574,6 +587,7 @@ func (s *TalkSession) terminateSession(ctx context.Context, reason, message stri
 	s.terminated = true
 	s.mu.Unlock()
 
+	s.triggerDetach()
 	emitCtx := context.WithoutCancel(ctx)
 	s.emitTerminated(emitCtx, reason, message)
 	go s.Close(emitCtx, true)

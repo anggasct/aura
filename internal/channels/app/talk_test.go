@@ -271,3 +271,72 @@ func TestAppChannelTalkWSRoutingCapabilityAndDisconnectCleanup(t *testing.T) {
 		t.Fatalf("expected capability_denied error, got %s", errData)
 	}
 }
+
+func TestWSInboundAudioFallsThroughAfterTalkSelfTerminates(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	talkSvc := &stubTalkService{}
+	rig := newTalkTestRig(t, talkSvc)
+
+	_, cred, _ := rig.pairDevice(t, []string{appdevice.CapabilityChat, appdevice.CapabilityVoice})
+	wsURL := "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/v1/app/realtime"
+	conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + cred}},
+	})
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("websocket.Dial: %v", err)
+	}
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "done") }()
+
+	if _, _, err := conn.Read(ctx); err != nil {
+		t.Fatalf("read initial resumed frame: %v", err)
+	}
+
+	startRaw, err := json.Marshal(turn.HubFrame{
+		Stream:  turn.HubStreamAudio,
+		Type:    "talk.start",
+		Payload: json.RawMessage(`{"session_id":"app/main/s2","mode":"auto"}`),
+	})
+	if err != nil {
+		t.Fatalf("marshal talk.start: %v", err)
+	}
+	if err := conn.Write(ctx, websocket.MessageText, startRaw); err != nil {
+		t.Fatalf("write talk.start: %v", err)
+	}
+	if _, _, err := conn.Read(ctx); err != nil {
+		t.Fatalf("read talk.started: %v", err)
+	}
+
+	talkSvc.mu.Lock()
+	if len(talkSvc.conns) != 1 {
+		talkSvc.mu.Unlock()
+		t.Fatalf("expected 1 talk connection, got %d", len(talkSvc.conns))
+	}
+	activeConn := talkSvc.conns[0]
+	talkSvc.mu.Unlock()
+
+	activeConn.mu.Lock()
+	activeConn.active = false
+	activeConn.mu.Unlock()
+
+	inPCM := appchannel.EncodeBinaryAudioFrame(appchannel.AudioTagIn, 0, 11, appchannel.AudioCodecPCM16_16KMono, []byte{5, 6, 7, 8})
+	if err := conn.Write(ctx, websocket.MessageBinary, inPCM); err != nil {
+		t.Fatalf("write binary audio: %v", err)
+	}
+	mt, errData, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read error frame after self-termination: %v", err)
+	}
+	if mt != websocket.MessageText {
+		t.Fatalf("expected text error frame after talk self-termination, got %v", mt)
+	}
+	if !strings.Contains(string(errData), string(appchannel.ErrorCodeUnavailable)) {
+		t.Fatalf("expected unavailable error frame instead of swallowed audio, got %s", errData)
+	}
+}

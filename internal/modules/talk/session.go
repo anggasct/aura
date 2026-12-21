@@ -39,6 +39,7 @@ type sessionConfig struct {
 	deviceID       string
 	sessionID      string
 	agentID        string
+	projectID      string
 	mode           string
 	effectiveSTT   string
 	effectiveTTS   string
@@ -72,6 +73,7 @@ type TalkSession struct {
 	ownerID        string
 	deviceID       string
 	agentID        string
+	projectID      string
 	mode           string
 	effectiveSTT   string
 	effectiveTTS   string
@@ -132,6 +134,7 @@ type TalkSession struct {
 	spentMicros      int64
 	terminated       bool
 	closed           bool
+	onDetach         func()
 
 	wg        sync.WaitGroup
 	closeOnce sync.Once
@@ -152,6 +155,7 @@ func newTalkSession(cfg *sessionConfig) *TalkSession {
 		deviceID:         cfg.deviceID,
 		sessionID:        cfg.sessionID,
 		agentID:          cmp.Or(strings.TrimSpace(cfg.agentID), "main"),
+		projectID:        strings.TrimSpace(cfg.projectID),
 		mode:             cfg.mode,
 		effectiveSTT:     cfg.effectiveSTT,
 		effectiveTTS:     cfg.effectiveTTS,
@@ -220,6 +224,42 @@ func (s *TalkSession) ID() string {
 
 func (s *TalkSession) OwnerID() string {
 	return s.ownerID
+}
+
+func (s *TalkSession) IsClosed() bool {
+	if s == nil {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed || s.terminated
+}
+
+func (s *TalkSession) onSessionClosed(fn func()) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.closed || s.terminated {
+		s.mu.Unlock()
+		fn()
+		return
+	}
+	s.onDetach = fn
+	s.mu.Unlock()
+}
+
+func (s *TalkSession) triggerDetach() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	fn := s.onDetach
+	s.onDetach = nil
+	s.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 func (s *TalkSession) GenerationID() uint64 {
@@ -333,6 +373,7 @@ func (s *TalkSession) submitUtterance(ctx context.Context, rawText, lang, delive
 		OwnerID:      s.ownerID,
 		SessionID:    sessionID,
 		AgentID:      agentID,
+		ProjectID:    s.projectID,
 		Text:         text,
 		DeliveryMode: deliveryMode,
 	}
@@ -503,12 +544,23 @@ func (s *TalkSession) stopLocked() uint64 {
 		s.speakCancel()
 		s.speakCancel = nil
 	}
+	workerCancels := make([]context.CancelFunc, 0, len(s.workers))
+	for _, w := range s.workers {
+		w.cancelled = true
+		if w.cancel != nil {
+			workerCancels = append(workerCancels, w.cancel)
+		}
+	}
+	clear(s.workers)
 	cancel := s.runCancel
 	sub := s.hubSub
 	live := s.liveSession
 	s.liveSession = nil
 	s.mu.Unlock()
 
+	for _, wc := range workerCancels {
+		wc()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -520,6 +572,7 @@ func (s *TalkSession) stopLocked() uint64 {
 	}
 	s.wg.Wait()
 
+	s.triggerDetach()
 	if s.onClosed != nil {
 		s.onClosed(s.id)
 	}

@@ -117,7 +117,7 @@ func newArtifactID(prefix string) (string, error) {
 	return prefix + strings.ToLower(idBase32.EncodeToString(raw[:]))[:26], nil
 }
 
-func isValidNativeAppSessionID(id string) (agentID string, ok bool) {
+func IsValidNativeAppSessionID(id string) (agentID string, ok bool) {
 	parts := strings.Split(id, "/")
 	if len(parts) != 3 || parts[1] != "app" {
 		return "", false
@@ -207,7 +207,7 @@ func (h *Handler) ensureOwnerAppSessionWithProject(ctx context.Context, sessionI
 		}
 		return sess, false, nil
 	}
-	agentID, validNative := isValidNativeAppSessionID(sessionID)
+	agentID, validNative := IsValidNativeAppSessionID(sessionID)
 	if !validNative {
 		return turn.Session{}, false, fault.New(ErrorCodeNotFound, "session not found")
 	}

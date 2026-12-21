@@ -124,14 +124,26 @@ export class TalkAudioEngine {
     this.onLevel(Math.min(1, rms * 4));
   }
 
+  private ensureAudioContext(): AudioContext | null {
+    if (this.audioCtx) return this.audioCtx;
+    if (typeof window === 'undefined') return null;
+    const AudioCtx =
+      window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    this.audioCtx = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
+    return this.audioCtx;
+  }
+
   playOutboundPCM16(pcm16: Uint8Array) {
-    if (!this.audioCtx || pcm16.byteLength < 2) return;
+    if (pcm16.byteLength < 2) return;
+    const audioCtx = this.ensureAudioContext();
+    if (!audioCtx) return;
     const floats = pcm16ToFloat32(pcm16);
-    const buffer = this.audioCtx.createBuffer(1, floats.length, TARGET_SAMPLE_RATE);
+    const buffer = audioCtx.createBuffer(1, floats.length, TARGET_SAMPLE_RATE);
     buffer.getChannelData(0).set(floats);
-    const src = this.audioCtx.createBufferSource();
+    const src = audioCtx.createBufferSource();
     src.buffer = buffer;
-    src.connect(this.audioCtx.destination);
+    src.connect(audioCtx.destination);
     this.activeSources.add(src);
     src.onended = () => {
       this.activeSources.delete(src);
@@ -141,7 +153,7 @@ export class TalkAudioEngine {
         return;
       }
     };
-    const now = this.audioCtx.currentTime;
+    const now = audioCtx.currentTime;
     const startAt = Math.max(now, this.nextPlayTime);
     src.start(startAt);
     this.nextPlayTime = startAt + buffer.duration;
@@ -173,8 +185,7 @@ export class TalkAudioEngine {
     }
   }
 
-  stop() {
-    this.clearPlaybackQueue();
+  stopCapture() {
     if (this.workletNode) {
       this.workletNode.disconnect();
       this.workletNode = null;
@@ -185,13 +196,18 @@ export class TalkAudioEngine {
       }
       this.mediaStream = null;
     }
-    if (this.audioCtx) {
-      void this.audioCtx.close().catch(() => undefined);
-      this.audioCtx = null;
-    }
     if (this.workletUrl) {
       URL.revokeObjectURL(this.workletUrl);
       this.workletUrl = null;
+    }
+  }
+
+  stop() {
+    this.clearPlaybackQueue();
+    this.stopCapture();
+    if (this.audioCtx) {
+      void this.audioCtx.close().catch(() => undefined);
+      this.audioCtx = null;
     }
     this.nextPlayTime = 0;
   }

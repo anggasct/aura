@@ -18,6 +18,7 @@ type Connection struct {
 
 	mu     sync.Mutex
 	active *TalkSession
+	closed bool
 }
 
 func (m *Manager) OpenConnection(ownerID, deviceID string, sink FrameSink) *Connection {
@@ -29,13 +30,31 @@ func (m *Manager) OpenConnection(ownerID, deviceID string, sink FrameSink) *Conn
 	}
 }
 
+func (c *Connection) activeSessionLocked() *TalkSession {
+	if c.active != nil && c.active.IsClosed() {
+		c.active = nil
+	}
+	return c.active
+}
+
+func (c *Connection) detachSession(sess *TalkSession) {
+	if c == nil || sess == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.active == sess {
+		c.active = nil
+	}
+	c.mu.Unlock()
+}
+
 func (c *Connection) HasActiveTalk() bool {
 	if c == nil {
 		return false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.active != nil
+	return c.activeSessionLocked() != nil
 }
 
 func (c *Connection) ActiveTalkID() string {
@@ -44,10 +63,11 @@ func (c *Connection) ActiveTalkID() string {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.active == nil {
+	sess := c.activeSessionLocked()
+	if sess == nil {
 		return ""
 	}
-	return c.active.ID()
+	return sess.ID()
 }
 
 func (c *Connection) Close() {
@@ -55,6 +75,7 @@ func (c *Connection) Close() {
 		return
 	}
 	c.mu.Lock()
+	c.closed = true
 	sess := c.active
 	c.active = nil
 	c.mu.Unlock()
@@ -68,12 +89,16 @@ func (c *Connection) HandleAudio(ctx context.Context, pcm16 []byte, seq uint32, 
 		return errorf(ErrorCodeUnavailable, "talk connection is unavailable")
 	}
 	c.mu.Lock()
-	sess := c.active
+	sess := c.activeSessionLocked()
 	c.mu.Unlock()
 	if sess == nil {
 		return notFoundErr("no active talk session on connection")
 	}
-	return sess.PushAudio(ctx, pcm16, seq, gap, endOfUtterance)
+	err := sess.PushAudio(ctx, pcm16, seq, gap, endOfUtterance)
+	if err != nil && sess.IsClosed() {
+		c.detachSession(sess)
+	}
+	return err
 }
 
 func (c *Connection) HandleVideo(ctx context.Context, jpegBytes []byte, width, height uint16, seq uint32, snapshot, screenShare bool) error {
@@ -81,12 +106,16 @@ func (c *Connection) HandleVideo(ctx context.Context, jpegBytes []byte, width, h
 		return errorf(ErrorCodeUnavailable, "talk connection is unavailable")
 	}
 	c.mu.Lock()
-	sess := c.active
+	sess := c.activeSessionLocked()
 	c.mu.Unlock()
 	if sess == nil {
 		return errorf(ErrorCodeVisionNotEnabled, "no active talk session on connection")
 	}
-	return sess.PushVideoFrame(ctx, jpegBytes, width, height, seq, snapshot, screenShare)
+	err := sess.PushVideoFrame(ctx, jpegBytes, width, height, seq, snapshot, screenShare)
+	if err != nil && sess.IsClosed() {
+		c.detachSession(sess)
+	}
+	return err
 }
 
 func (c *Connection) HandleJSON(ctx context.Context, frame *turn.HubFrame) error {
@@ -121,8 +150,18 @@ func (c *Connection) HandleJSON(ctx context.Context, frame *turn.HubFrame) error
 			return err
 		}
 		c.mu.Lock()
-		c.active = sess
+		if c.closed {
+			c.mu.Unlock()
+			sess.Stop()
+			return errorf(ErrorCodeUnavailable, "talk connection is closed")
+		}
+		if !sess.IsClosed() {
+			c.active = sess
+		}
 		c.mu.Unlock()
+		sess.onSessionClosed(func() {
+			c.detachSession(sess)
+		})
 		return nil
 
 	case FrameTypeTalkUtterance:
@@ -205,7 +244,7 @@ func (c *Connection) HandleJSON(ctx context.Context, frame *turn.HubFrame) error
 func (c *Connection) resolveSession(talkID string) (*TalkSession, error) {
 	trimmed := strings.TrimSpace(talkID)
 	c.mu.Lock()
-	active := c.active
+	active := c.activeSessionLocked()
 	c.mu.Unlock()
 	if trimmed == "" {
 		if active != nil {

@@ -7171,9 +7171,13 @@ func (s *appTalkTurnSubmitter) Submit(ctx context.Context, req *talk.TurnRequest
 	if s.personas != nil && !s.personas.HasAgent(agentID) {
 		agentID = s.personas.DefaultAgentID()
 	}
+	projectID := strings.TrimSpace(req.ProjectID)
 	sessionID := strings.TrimSpace(req.SessionID)
 	var sess turn.Session
 	if sessionID != "" {
+		if turn.IsReservedSessionID(sessionID) {
+			return talk.TurnSubmission{}, fault.New(talk.ErrorCodeForbidden, "cannot send messages to an internal session")
+		}
 		existing, err := s.sessions.Get(ctx, sessionID)
 		if err == nil {
 			if existing.OwnerID != req.OwnerID {
@@ -7181,8 +7185,18 @@ func (s *appTalkTurnSubmitter) Submit(ctx context.Context, req *talk.TurnRequest
 			}
 			sess = existing
 		} else {
-			if !strings.HasPrefix(sessionID, "app/") {
+			if !errors.Is(err, sql.ErrNoRows) && !fault.HasCode(err, turnstore.ErrorCodeSessionNotFound) {
 				return talk.TurnSubmission{}, err
+			}
+			nativeAgentID, validNative := appchannel.IsValidNativeAppSessionID(sessionID)
+			if !validNative && !strings.HasPrefix(sessionID, "app/") {
+				return talk.TurnSubmission{}, fault.New(talk.ErrorCodeNotFound, "session not found")
+			}
+			if validNative {
+				if s.personas != nil && !s.personas.HasAgent(nativeAgentID) {
+					return talk.TurnSubmission{}, fault.New(talk.ErrorCodeInvalidArgument, "unknown agent id in app session")
+				}
+				agentID = nativeAgentID
 			}
 			now := nowFn().UTC()
 			created := turn.Session{
@@ -7190,6 +7204,7 @@ func (s *appTalkTurnSubmitter) Submit(ctx context.Context, req *talk.TurnRequest
 				OwnerID:   req.OwnerID,
 				AgentID:   agentID,
 				Origin:    string(turn.OriginApp),
+				ProjectID: projectID,
 				Metadata:  json.RawMessage(`{}`),
 				CreatedAt: now,
 				UpdatedAt: now,
@@ -7218,6 +7233,7 @@ func (s *appTalkTurnSubmitter) Submit(ctx context.Context, req *talk.TurnRequest
 			OwnerID:   req.OwnerID,
 			AgentID:   agentID,
 			Origin:    string(turn.OriginApp),
+			ProjectID: projectID,
 			Metadata:  json.RawMessage(`{}`),
 			CreatedAt: now,
 			UpdatedAt: now,
@@ -7235,6 +7251,11 @@ func (s *appTalkTurnSubmitter) Submit(ctx context.Context, req *talk.TurnRequest
 		return talk.TurnSubmission{}, err
 	}
 	reqTurnID := "talkturn_" + hex.EncodeToString(turnRand[:])
+	effectiveProjectID := cmp.Or(projectID, strings.TrimSpace(sess.ProjectID))
+	var effectiveTarget *turn.ExecutionTarget
+	if effectiveProjectID != "" {
+		effectiveTarget = &turn.ExecutionTarget{ProjectID: effectiveProjectID}
+	}
 	res, err := s.submitter.Submit(ctx, &turn.TurnRequest{
 		TurnID:           reqTurnID,
 		SessionID:        sess.ID,
@@ -7243,6 +7264,7 @@ func (s *appTalkTurnSubmitter) Submit(ctx context.Context, req *talk.TurnRequest
 		Origin:           turn.OriginApp,
 		Parts:            []runtimeingress.InputPart{{Text: req.Text}},
 		AgentID:          cmp.Or(sess.AgentID, agentID),
+		ExecutionTarget:  effectiveTarget,
 		StreamPartial:    true,
 		InputTainted:     req.InputTainted,
 		InputTaintSource: req.InputTaintSource,

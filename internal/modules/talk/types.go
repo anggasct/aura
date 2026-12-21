@@ -129,6 +129,7 @@ type ConfigureRequest struct {
 type StartPayload struct {
 	SessionID     string `json:"session_id"`
 	AgentID       string `json:"agent_id"`
+	ProjectID     string `json:"project_id,omitempty"`
 	Mode          string `json:"mode"`
 	TTSMode       string `json:"tts_mode"`
 	Language      string `json:"language"`
@@ -253,6 +254,7 @@ type TurnRequest struct {
 	OwnerID          string
 	SessionID        string
 	AgentID          string
+	ProjectID        string
 	Text             string
 	DeliveryMode     turn.DeliveryMode
 	InputTainted     bool

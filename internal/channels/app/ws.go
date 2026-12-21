@@ -781,8 +781,9 @@ func (h *Handler) handleInboundWSAudio(
 	}
 	if talkConn := audioState.activeTalk(); talkConn != nil {
 		pcmCopy := append([]byte(nil), payload...)
-		_ = talkConn.HandleAudio(ctx, pcmCopy, seq, flags&AudioFlagGap != 0, flags&AudioFlagEndOfUtterance != 0)
-		return
+		if err := talkConn.HandleAudio(ctx, pcmCopy, seq, flags&AudioFlagGap != 0, flags&AudioFlagEndOfUtterance != 0); err == nil || talkConn.HasActiveTalk() {
+			return
+		}
 	}
 	if h.realtimeSpeech == nil {
 		h.writeWSError(ctx, client, turn.HubStreamAudio, string(ErrorCodeUnavailable), "realtime speech is not configured")

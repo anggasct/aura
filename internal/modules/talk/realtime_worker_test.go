@@ -10,6 +10,7 @@ import (
 
 	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/multimodal"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -527,4 +528,253 @@ func TestTalkVoiceCannotBypassBiometricApproval(t *testing.T) {
 	if executed {
 		t.Fatal("high-risk tool must never execute without hardware biometric approval")
 	}
+}
+
+type cancelAwareToolExecutor struct {
+	started   chan *talk.ToolCallRequest
+	cancelled chan struct{}
+	exited    chan struct{}
+	allowExit chan struct{}
+}
+
+func (e *cancelAwareToolExecutor) ExecuteTool(ctx context.Context, req *talk.ToolCallRequest) (talk.ToolCallResult, error) {
+	select {
+	case e.started <- req:
+	default:
+	}
+	<-ctx.Done()
+	close(e.cancelled)
+	<-e.allowExit
+	close(e.exited)
+	return talk.ToolCallResult{}, ctx.Err()
+}
+
+func TestTalkStopCancelsAndAwaitsBackgroundWorkers(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		stopByEnd bool
+	}{
+		{name: "talk_end_frame", stopByEnd: true},
+		{name: "session_stop", stopByEnd: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := openTalkTestStore(t)
+			live := newScriptableLiveSession()
+			exec := &cancelAwareToolExecutor{
+				started:   make(chan *talk.ToolCallRequest, 4),
+				cancelled: make(chan struct{}),
+				exited:    make(chan struct{}),
+				allowExit: make(chan struct{}),
+			}
+
+			mgr, err := talk.NewManager(&talk.ManagerDeps{
+				Store:        store,
+				Config:       talk.Default(),
+				RealtimePort: &scriptablePort{sess: live},
+				ToolExecutor: exec,
+			})
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+			defer mgr.CloseAll()
+
+			sink := newRealtimeSink()
+			conn := mgr.OpenConnection("owner-1", "dev-1", sink)
+			defer conn.Close()
+
+			startPayload, err := json.Marshal(talk.StartPayload{SessionID: "app/main/worker_stop_" + tc.name})
+			if err != nil {
+				t.Fatalf("marshal start: %v", err)
+			}
+			if err := conn.HandleJSON(t.Context(), &turn.HubFrame{
+				Stream:  turn.HubStreamAudio,
+				Type:    talk.FrameTypeTalkStart,
+				Payload: startPayload,
+			}); err != nil {
+				t.Fatalf("HandleJSON talk.start: %v", err)
+			}
+			talkID := conn.ActiveTalkID()
+			if talkID == "" {
+				t.Fatal("expected active talk id after start")
+			}
+
+			live.events <- multimodal.LiveEvent{
+				Kind:         multimodal.LiveEventToolDispatch,
+				GenerationID: 1,
+				ToolDispatch: &multimodal.ToolDispatchEvent{
+					CallID:        "call-leak-check",
+					GenerationID:  1,
+					ToolName:      "long_job",
+					ArgumentsJSON: json.RawMessage(`{"step":1}`),
+				},
+			}
+
+			select {
+			case <-exec.started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("background worker did not start")
+			}
+
+			stopDone := make(chan error, 1)
+			go func() {
+				if tc.stopByEnd {
+					endPayload, mErr := json.Marshal(talk.EndPayload{TalkID: talkID})
+					if mErr != nil {
+						stopDone <- mErr
+						return
+					}
+					stopDone <- conn.HandleJSON(t.Context(), &turn.HubFrame{
+						Stream:  turn.HubStreamAudio,
+						Type:    talk.FrameTypeTalkEnd,
+						Payload: endPayload,
+					})
+					return
+				}
+				sess, gErr := mgr.GetSession("owner-1", talkID)
+				if gErr != nil {
+					stopDone <- gErr
+					return
+				}
+				sess.Stop()
+				stopDone <- nil
+			}()
+
+			select {
+			case <-exec.cancelled:
+			case <-time.After(2 * time.Second):
+				t.Fatal("expected background worker context to be cancelled on talk stop")
+			}
+
+			select {
+			case err := <-stopDone:
+				t.Fatalf("stop returned before background worker exited (err=%v)", err)
+			case <-time.After(40 * time.Millisecond):
+			}
+
+			close(exec.allowExit)
+
+			select {
+			case <-exec.exited:
+			case <-time.After(2 * time.Second):
+				t.Fatal("background worker did not exit after release")
+			}
+			select {
+			case err := <-stopDone:
+				if err != nil {
+					t.Fatalf("stop returned error: %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("stop did not finish after background worker exited")
+			}
+
+			if conn.HasActiveTalk() {
+				t.Fatal("expected HasActiveTalk=false after session stopped")
+			}
+			select {
+			case resp := <-live.toolResCh:
+				t.Fatalf("unexpected tool result after talk stop: %+v", resp)
+			default:
+			}
+		})
+	}
+}
+
+func TestTalkConnectionDetachesOnSelfTerminationAndExternalClose(t *testing.T) {
+	t.Parallel()
+
+	t.Run("duration_watchdog_self_termination", func(t *testing.T) {
+		t.Parallel()
+		store := openTalkTestStore(t)
+		live := newScriptableLiveSession()
+		cfg := talk.Default()
+		cfg.Realtime.MaxSessionDuration = configkit.Duration(30 * time.Millisecond)
+
+		mgr, err := talk.NewManager(&talk.ManagerDeps{
+			Store:        store,
+			Config:       cfg,
+			RealtimePort: &scriptablePort{sess: live},
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		defer mgr.CloseAll()
+
+		sink := newRealtimeSink()
+		conn := mgr.OpenConnection("owner-1", "dev-1", sink)
+		defer conn.Close()
+
+		startPayload, err := json.Marshal(talk.StartPayload{SessionID: "app/main/self_term_1"})
+		if err != nil {
+			t.Fatalf("marshal start: %v", err)
+		}
+		if err := conn.HandleJSON(t.Context(), &turn.HubFrame{
+			Stream:  turn.HubStreamAudio,
+			Type:    talk.FrameTypeTalkStart,
+			Payload: startPayload,
+		}); err != nil {
+			t.Fatalf("HandleJSON talk.start: %v", err)
+		}
+		if !conn.HasActiveTalk() {
+			t.Fatal("expected active talk right after talk.start")
+		}
+
+		sink.waitForFrame(t, talk.FrameTypeTalkTerminated, 2*time.Second)
+
+		if conn.HasActiveTalk() {
+			t.Fatal("expected HasActiveTalk=false immediately after self-termination")
+		}
+		if conn.ActiveTalkID() != "" {
+			t.Fatalf("expected empty ActiveTalkID after self-termination, got %q", conn.ActiveTalkID())
+		}
+		audioErr := conn.HandleAudio(t.Context(), []byte{1, 2, 3, 4}, 1, false, false)
+		if !fault.HasCode(audioErr, talk.ErrorCodeNotFound) {
+			t.Fatalf("HandleAudio after self-termination err = %v, want %q", audioErr, talk.ErrorCodeNotFound)
+		}
+	})
+
+	t.Run("external_manager_end_session", func(t *testing.T) {
+		t.Parallel()
+		store := openTalkTestStore(t)
+		mgr, err := talk.NewManager(&talk.ManagerDeps{
+			Store:  store,
+			Config: talk.Default(),
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		defer mgr.CloseAll()
+
+		sink := newRealtimeSink()
+		conn := mgr.OpenConnection("owner-1", "dev-1", sink)
+		defer conn.Close()
+
+		startPayload, err := json.Marshal(talk.StartPayload{SessionID: "app/main/ext_end_1"})
+		if err != nil {
+			t.Fatalf("marshal start: %v", err)
+		}
+		if err := conn.HandleJSON(t.Context(), &turn.HubFrame{
+			Stream:  turn.HubStreamAudio,
+			Type:    talk.FrameTypeTalkStart,
+			Payload: startPayload,
+		}); err != nil {
+			t.Fatalf("HandleJSON talk.start: %v", err)
+		}
+		talkID := conn.ActiveTalkID()
+		if err := mgr.EndSession(t.Context(), "owner-1", talkID); err != nil {
+			t.Fatalf("EndSession: %v", err)
+		}
+
+		if conn.HasActiveTalk() {
+			t.Fatal("expected HasActiveTalk=false after manager EndSession")
+		}
+		audioErr := conn.HandleAudio(t.Context(), []byte{1, 2, 3, 4}, 2, false, false)
+		if !fault.HasCode(audioErr, talk.ErrorCodeNotFound) {
+			t.Fatalf("HandleAudio after manager EndSession err = %v, want %q", audioErr, talk.ErrorCodeNotFound)
+		}
+	})
 }
