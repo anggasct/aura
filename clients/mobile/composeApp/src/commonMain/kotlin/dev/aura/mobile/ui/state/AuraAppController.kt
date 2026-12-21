@@ -33,6 +33,7 @@ import dev.aura.mobile.protocol.ActivityChildUpdatedPayload
 import dev.aura.mobile.protocol.ActivityRunItem
 import dev.aura.mobile.protocol.ActivityRunsResponse
 import dev.aura.mobile.protocol.ActivityStaffClarificationPayload
+import dev.aura.mobile.protocol.ActivityWorktreeSummary
 import dev.aura.mobile.protocol.AnswerClarificationRequest
 import dev.aura.mobile.protocol.AppApiException
 import dev.aura.mobile.protocol.ApprovalCardView
@@ -59,6 +60,7 @@ import dev.aura.mobile.protocol.ClientErrorReport
 import dev.aura.mobile.protocol.CommandCatalog
 import dev.aura.mobile.protocol.CommandProgressPayload
 import dev.aura.mobile.protocol.CommandResponsePayload
+import dev.aura.mobile.protocol.CommandWorkerSummary
 import dev.aura.mobile.protocol.ConfigSchemaFetchResult
 import dev.aura.mobile.protocol.ConfigSchemaParser
 import dev.aura.mobile.protocol.CronJobItem
@@ -526,6 +528,8 @@ class AuraAppController(
     private var sessionsPaginatedBeyondFirstPage: Boolean = false
     private val diagnosticBreadcrumbs = ArrayDeque<ClientErrorBreadcrumb>(16)
     private val diagnosticDedupeWindowMs = mutableMapOf<String, Long>()
+    private var activityTraceRequestSeq: Long = 0L
+    private var activityDiffRequestSeq: Long = 0L
 
     private data class SeededEventWindow(
         val events: List<TurnEvent>,
@@ -2052,7 +2056,35 @@ class AuraAppController(
                     enterTalkMode()
                 }
                 "live_agents", "staff_clarification", "child_failed", "worktree_ready" -> {
-                    openLiveAgents()
+                    _state.update { st ->
+                        st.copy(
+                            route = AppRoute.LIVE_AGENTS,
+                            routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.LIVE_AGENTS, null),
+                        )
+                    }
+                    val targetTab = if (deepLink.eventType == "worktree_ready") RunDetailTab.OUTPUT else RunDetailTab.TIMELINE
+                    if (deepLink.refId.isNotBlank()) {
+                        var matched = findRunForDeepLink(
+                            runs = _state.value.activity.runs,
+                            clarifications = _state.value.activity.pendingStaffClarifications,
+                            refId = deepLink.refId,
+                        )
+                        if (matched == null) {
+                            fetchActivityRunsInternal(paired)
+                            matched = findRunForDeepLink(
+                                runs = _state.value.activity.runs,
+                                clarifications = _state.value.activity.pendingStaffClarifications,
+                                refId = deepLink.refId,
+                            )
+                        } else {
+                            refreshActivityRuns()
+                        }
+                        if (matched != null) {
+                            openRunDetail(matched, initialTab = targetTab)
+                        }
+                    } else {
+                        refreshActivityRuns()
+                    }
                 }
                 "estate_checkin_challenge" -> {
                     openFiduciaryCenter(FiduciaryTab.ESTATE, openCheckinSheet = true)
@@ -7571,57 +7603,69 @@ class AuraAppController(
     fun refreshActivityRuns() {
         val paired = _state.value.paired ?: return
         scope.launch {
-            _state.update { it.copy(activity = it.activity.copy(loading = true, error = null)) }
-            try {
-                val resp = api.listActivityRuns(paired.baseUrl, paired.credential)
-                localStore.saveActivitySnapshot(resp, nowMs())
-                _state.update { st ->
-                    val nextDetail = st.activity.detail?.let { d ->
-                        val refreshed = resp.runs.firstOrNull { it.stableKey == d.run.stableKey }
-                        if (refreshed != null) d.copy(run = refreshed) else d
+            fetchActivityRunsInternal(paired)
+        }
+    }
+
+    private suspend fun fetchActivityRunsInternal(paired: PairedDeviceState) {
+        _state.update { it.copy(activity = it.activity.copy(loading = true, error = null)) }
+        try {
+            val resp = api.listActivityRuns(paired.baseUrl, paired.credential)
+            localStore.saveActivitySnapshot(resp, nowMs())
+            _state.update { st ->
+                val nextDetail = st.activity.detail?.let { d ->
+                    val refreshed = resp.runs.firstOrNull { it.stableKey == d.run.stableKey }
+                    val refreshedParent = d.parentRun?.let { p ->
+                        resp.runs.firstOrNull { it.stableKey == p.stableKey } ?: p
                     }
-                    st.copy(
-                        activity = st.activity.copy(
-                            runs = resp.runs,
-                            pendingStaffClarifications = resp.pendingStaffClarifications,
-                            loading = false,
-                            showingCachedOffline = false,
-                            lastSyncedAt = resp.generatedAt,
-                            error = null,
-                            detail = nextDetail,
-                        ),
+                    d.copy(
+                        run = refreshed ?: d.run,
+                        parentRun = refreshedParent,
                     )
                 }
-            } catch (e: AppApiException) {
-                if (e.isRevokedOrExpired) {
-                    handleRevoked()
-                    return@launch
-                }
-                val cached = localStore.loadActivitySnapshot()
-                _state.update { st ->
-                    st.copy(
-                        activity = st.activity.copy(
-                            runs = cached?.runs ?: st.activity.runs,
-                            pendingStaffClarifications = cached?.pendingStaffClarifications ?: st.activity.pendingStaffClarifications,
-                            loading = false,
-                            showingCachedOffline = cached != null,
-                            error = e.message,
-                        ),
-                    )
-                }
-            } catch (e: Exception) {
-                val cached = localStore.loadActivitySnapshot()
-                _state.update { st ->
-                    st.copy(
-                        activity = st.activity.copy(
-                            runs = cached?.runs ?: st.activity.runs,
-                            pendingStaffClarifications = cached?.pendingStaffClarifications ?: st.activity.pendingStaffClarifications,
-                            loading = false,
-                            showingCachedOffline = cached != null,
-                            error = e.message ?: "Offline",
-                        ),
-                    )
-                }
+                st.copy(
+                    activity = st.activity.copy(
+                        runs = resp.runs,
+                        pendingStaffClarifications = resp.pendingStaffClarifications,
+                        loading = false,
+                        showingCachedOffline = false,
+                        lastSyncedAt = resp.generatedAt,
+                        error = null,
+                        detail = nextDetail,
+                    ),
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AppApiException) {
+            if (e.isRevokedOrExpired) {
+                handleRevoked()
+                return
+            }
+            val cached = localStore.loadActivitySnapshot()
+            _state.update { st ->
+                st.copy(
+                    activity = st.activity.copy(
+                        runs = cached?.runs ?: st.activity.runs,
+                        pendingStaffClarifications = cached?.pendingStaffClarifications ?: st.activity.pendingStaffClarifications,
+                        loading = false,
+                        showingCachedOffline = cached != null,
+                        error = e.message,
+                    ),
+                )
+            }
+        } catch (e: Exception) {
+            val cached = localStore.loadActivitySnapshot()
+            _state.update { st ->
+                st.copy(
+                    activity = st.activity.copy(
+                        runs = cached?.runs ?: st.activity.runs,
+                        pendingStaffClarifications = cached?.pendingStaffClarifications ?: st.activity.pendingStaffClarifications,
+                        loading = false,
+                        showingCachedOffline = cached != null,
+                        error = e.message ?: "Offline",
+                    ),
+                )
             }
         }
     }
@@ -7638,14 +7682,23 @@ class AuraAppController(
         _state.update { it.copy(activity = it.activity.copy(showTerminal = show)) }
     }
 
-    fun openRunDetail(run: ActivityRunItem, initialTab: RunDetailTab = RunDetailTab.TIMELINE) {
+    fun openRunDetail(
+        run: ActivityRunItem,
+        initialTab: RunDetailTab = RunDetailTab.TIMELINE,
+        parentRun: ActivityRunItem? = null,
+    ) {
+        val nextTraceSeq = ++activityTraceRequestSeq
+        val nextDiffSeq = ++activityDiffRequestSeq
         _state.update { st ->
             st.copy(
                 activity = st.activity.copy(
                     detail = RunDetailSheetState(
                         run = run,
                         selectedTab = initialTab,
+                        parentRun = parentRun,
                         traceLoading = true,
+                        traceRequestSeq = nextTraceSeq,
+                        diffRequestSeq = nextDiffSeq,
                     ),
                 ),
             )
@@ -7656,6 +7709,68 @@ class AuraAppController(
         }
     }
 
+    fun openWorkerDetail(parentRun: ActivityRunItem, worker: CommandWorkerSummary) {
+        val workerId = worker.childId.ifBlank { worker.name }
+        if (workerId.isBlank()) return
+        val existing = _state.value.activity.runs.firstOrNull {
+            it.id == workerId && (it.kind.equals("worker", ignoreCase = true) || it.kind.equals("child", ignoreCase = true))
+        }
+        val workerRun = existing ?: ActivityRunItem(
+            kind = "worker",
+            id = workerId,
+            childSessionId = worker.childSessionId,
+            parentSessionId = parentRun.parentSessionId,
+            parentRunId = parentRun.id,
+            agentId = worker.agentId,
+            name = worker.name,
+            title = worker.name,
+            state = worker.state,
+            tainted = worker.tainted,
+            tokensUsed = worker.tokensUsed,
+            costMicros = worker.costMicros,
+            errorCode = worker.errorCode,
+            errorMessage = worker.errorMessage,
+            failedTool = worker.failedTool,
+            worktreeSummary = if (worker.worktreeBranch.isNotBlank()) {
+                ActivityWorktreeSummary(branch = worker.worktreeBranch)
+            } else {
+                null
+            },
+            updatedAt = worker.updatedAt,
+        )
+        openRunDetail(run = workerRun, initialTab = RunDetailTab.TIMELINE, parentRun = parentRun)
+    }
+
+    fun backToParentRun() {
+        val parent = _state.value.activity.detail?.parentRun ?: return
+        openRunDetail(run = parent, initialTab = RunDetailTab.WORKERS)
+    }
+
+    fun selectSteerTarget(target: String, switchToBoard: Boolean = false) {
+        _state.update { st ->
+            val cur = st.activity.detail ?: return@update st
+            st.copy(
+                activity = st.activity.copy(
+                    detail = cur.copy(
+                        selectedSteerTarget = target.trim(),
+                        selectedTab = if (switchToBoard) RunDetailTab.BOARD else cur.selectedTab,
+                    ),
+                ),
+            )
+        }
+    }
+
+    fun clearRunDetailActionMessage() {
+        _state.update { st ->
+            val cur = st.activity.detail ?: return@update st
+            st.copy(
+                activity = st.activity.copy(
+                    detail = cur.copy(actionMessage = null, actionIsError = false),
+                ),
+            )
+        }
+    }
+
     fun dismissRunDetail() {
         _state.update { it.copy(activity = it.activity.copy(detail = null)) }
     }
@@ -7663,7 +7778,8 @@ class AuraAppController(
     fun selectRunDetailTab(tab: RunDetailTab) {
         val current = _state.value.activity.detail ?: return
         _state.update { st ->
-            st.copy(activity = st.activity.copy(detail = current.copy(selectedTab = tab)))
+            val cur = st.activity.detail ?: return@update st
+            st.copy(activity = st.activity.copy(detail = cur.copy(selectedTab = tab)))
         }
         if (tab == RunDetailTab.OUTPUT && current.diff == null && !current.diffLoading && current.run.worktreeSummary != null) {
             loadRunDiff(current.run.id)
@@ -7683,31 +7799,51 @@ class AuraAppController(
 
     fun refreshRunTrace(kind: String, id: String) {
         val paired = _state.value.paired ?: return
+        val reqSeq = ++activityTraceRequestSeq
         scope.launch {
             _state.update { st ->
                 val cur = st.activity.detail ?: return@update st
-                st.copy(activity = st.activity.copy(detail = cur.copy(traceLoading = true, traceError = null)))
+                if (cur.run.id != id) return@update st
+                st.copy(
+                    activity = st.activity.copy(
+                        detail = cur.copy(
+                            traceLoading = true,
+                            traceError = null,
+                            traceRequestSeq = reqSeq,
+                        ),
+                    ),
+                )
             }
             try {
                 val trace = api.getActivityTrace(paired.baseUrl, paired.credential, kind, id, limit = 80)
                 _state.update { st ->
                     val cur = st.activity.detail ?: return@update st
-                    if (cur.run.id != id) return@update st
+                    if (cur.run.id != id || reqSeq != activityTraceRequestSeq) return@update st
                     st.copy(
                         activity = st.activity.copy(
                             detail = cur.copy(
                                 trace = trace,
                                 traceLoading = false,
                                 traceError = null,
-                                boardMessages = trace.boardMessages.ifEmpty { cur.boardMessages },
+                                boardMessages = mergeBoardMessages(cur.boardMessages, trace.boardMessages),
                             ),
                         ),
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.update { st ->
                     val cur = st.activity.detail ?: return@update st
-                    st.copy(activity = st.activity.copy(detail = cur.copy(traceLoading = false, traceError = e.message ?: "Failed to load trace")))
+                    if (cur.run.id != id || reqSeq != activityTraceRequestSeq) return@update st
+                    st.copy(
+                        activity = st.activity.copy(
+                            detail = cur.copy(
+                                traceLoading = false,
+                                traceError = e.message ?: "Failed to load trace",
+                            ),
+                        ),
+                    )
                 }
             }
         }
@@ -7715,20 +7851,33 @@ class AuraAppController(
 
     fun loadRunDiff(childId: String) {
         val ops = operationCoordinator ?: return
+        val reqSeq = ++activityDiffRequestSeq
         scope.launch {
             _state.update { st ->
                 val cur = st.activity.detail ?: return@update st
-                st.copy(activity = st.activity.copy(detail = cur.copy(diffLoading = true, diffError = null)))
+                st.copy(
+                    activity = st.activity.copy(
+                        detail = cur.copy(
+                            diffLoading = true,
+                            diffError = null,
+                            diffRequestSeq = reqSeq,
+                        ),
+                    ),
+                )
             }
             try {
-                val input = buildJsonObject { put("id", childId) }
-                val outcome = ops.execute("children.diff", input = input, sessionId = _state.value.activeSessionId.ifBlank { null })
+                val outcome = ops.execute(
+                    "children.diff",
+                    input = buildJsonObject { put("id", childId) },
+                    sessionId = _state.value.activeSessionId.ifBlank { null },
+                )
                 val data = (outcome as? OperationExecuteOutcome.Completed)?.result?.data
                 val parsed = data?.let {
                     runCatching { AuraWireJson.decodeFromJsonElement<ChildDiffOutput>(it) }.getOrNull()
                 }
                 _state.update { st ->
                     val cur = st.activity.detail ?: return@update st
+                    if (reqSeq != activityDiffRequestSeq) return@update st
                     st.copy(
                         activity = st.activity.copy(
                             detail = cur.copy(
@@ -7739,10 +7888,20 @@ class AuraAppController(
                         ),
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.update { st ->
                     val cur = st.activity.detail ?: return@update st
-                    st.copy(activity = st.activity.copy(detail = cur.copy(diffLoading = false, diffError = e.message ?: "Failed to load diff")))
+                    if (reqSeq != activityDiffRequestSeq) return@update st
+                    st.copy(
+                        activity = st.activity.copy(
+                            detail = cur.copy(
+                                diffLoading = false,
+                                diffError = e.message ?: "Failed to load diff",
+                            ),
+                        ),
+                    )
                 }
             }
         }
@@ -7750,49 +7909,119 @@ class AuraAppController(
 
     fun steerCommandRun(runId: String, message: String, target: String = "") {
         val clean = message.trim()
+        val cleanTarget = target.trim()
         val ops = operationCoordinator ?: return
         if (runId.isBlank() || clean.isEmpty()) return
         scope.launch {
             _state.update { st ->
                 val cur = st.activity.detail ?: return@update st
-                st.copy(activity = st.activity.copy(detail = cur.copy(busyAction = true, actionMessage = null)))
+                st.copy(
+                    activity = st.activity.copy(
+                        detail = cur.copy(
+                            busyAction = true,
+                            actionMessage = null,
+                            actionIsError = false,
+                        ),
+                    ),
+                )
             }
             try {
-                val input = buildJsonObject {
-                    put("run_id", runId)
-                    put("message", clean)
-                    if (target.isNotBlank()) put("target", target.trim())
-                }
-                ops.execute("center.steer", input = input, sessionId = _state.value.activeSessionId.ifBlank { null })
+                ops.execute(
+                    "center.steer",
+                    input = buildJsonObject {
+                        put("run_id", runId)
+                        put("message", clean)
+                        if (cleanTarget.isNotBlank()) put("target", cleanTarget)
+                    },
+                    sessionId = _state.value.activeSessionId.ifBlank { null },
+                )
                 _state.update { st ->
                     val cur = st.activity.detail ?: return@update st
-                    st.copy(activity = st.activity.copy(detail = cur.copy(busyAction = false, actionMessage = "Steer sent")))
+                    if (cur.run.id != runId) return@update st
+                    st.copy(
+                        activity = st.activity.copy(
+                            detail = cur.copy(
+                                busyAction = false,
+                                actionMessage = if (cleanTarget.isNotBlank()) "Steer sent to $cleanTarget" else "Steer sent",
+                                actionIsError = false,
+                                steerSuccessSeq = cur.steerSuccessSeq + 1L,
+                            ),
+                        ),
+                    )
                 }
                 refreshRunTrace("center", runId)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.update { st ->
                     val cur = st.activity.detail ?: return@update st
-                    st.copy(activity = st.activity.copy(detail = cur.copy(busyAction = false, actionMessage = e.message ?: "Steer failed")))
+                    st.copy(
+                        activity = st.activity.copy(
+                            detail = cur.copy(
+                                busyAction = false,
+                                actionMessage = e.message ?: "Steer failed",
+                                actionIsError = true,
+                            ),
+                        ),
+                    )
                 }
             }
         }
     }
 
-    fun cancelActivityRun(kind: String, id: String) {
+    fun cancelActivityRun(kind: String, id: String, worker: String = "") {
         val ops = operationCoordinator ?: return
+        val cleanWorker = worker.trim()
         scope.launch {
+            _state.update { st ->
+                val cur = st.activity.detail ?: return@update st
+                st.copy(
+                    activity = st.activity.copy(
+                        detail = cur.copy(busyAction = true, actionMessage = null, actionIsError = false),
+                    ),
+                )
+            }
             try {
-                val opId = if (kind.equals("center", ignoreCase = true)) "center.cancel" else "children.cancel"
-                val input = if (kind.equals("center", ignoreCase = true)) {
-                    buildJsonObject { put("run_id", id) }
+                if (kind.equals("center", ignoreCase = true)) {
+                    ops.execute(
+                        "center.cancel",
+                        input = buildJsonObject {
+                            put("run_id", id)
+                            if (cleanWorker.isNotBlank()) put("worker", cleanWorker)
+                        },
+                        sessionId = _state.value.activeSessionId.ifBlank { null },
+                    )
                 } else {
-                    buildJsonObject { put("id", id) }
+                    ops.execute(
+                        "children.cancel",
+                        input = buildJsonObject { put("id", id) },
+                        sessionId = _state.value.activeSessionId.ifBlank { null },
+                    )
                 }
-                ops.execute(opId, input = input, sessionId = _state.value.activeSessionId.ifBlank { null })
-                showToast("Run cancelled")
+                val notice = if (cleanWorker.isNotBlank()) "Worker $cleanWorker cancelled" else "Run cancelled"
+                _state.update { st ->
+                    val cur = st.activity.detail ?: return@update st
+                    st.copy(
+                        activity = st.activity.copy(
+                            detail = cur.copy(busyAction = false, actionMessage = notice, actionIsError = false),
+                        ),
+                    )
+                }
+                showToast(notice)
                 refreshActivityRuns()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                showToast(e.message ?: "Failed to cancel run", isError = true)
+                val errMsg = e.message ?: "Failed to cancel run"
+                _state.update { st ->
+                    val cur = st.activity.detail ?: return@update st
+                    st.copy(
+                        activity = st.activity.copy(
+                            detail = cur.copy(busyAction = false, actionMessage = errMsg, actionIsError = true),
+                        ),
+                    )
+                }
+                showToast(errMsg, isError = true)
             }
         }
     }
@@ -7807,15 +8036,20 @@ class AuraAppController(
             }
             scope.launch {
                 try {
-                    val input = buildJsonObject {
-                        put("agent_id", run.agentId)
-                        put("task", run.taskSummary.ifBlank { "Retry previous task" })
-                        put("background", true)
-                        put("budget_tokens", nextBudget)
-                    }
-                    ops.execute("staff.delegate", input = input, sessionId = run.parentSessionId.ifBlank { _state.value.activeSessionId.ifBlank { null } })
+                    ops.execute(
+                        "staff.delegate",
+                        input = buildJsonObject {
+                            put("agent_id", run.agentId)
+                            put("task", run.taskSummary.ifBlank { "Retry previous task" })
+                            put("background", true)
+                            put("budget_tokens", nextBudget)
+                        },
+                        sessionId = run.parentSessionId.ifBlank { _state.value.activeSessionId.ifBlank { null } },
+                    )
                     showToast("Delegated retry to ${run.displayName}")
                     refreshActivityRuns()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     showToast(e.message ?: "Retry failed", isError = true)
                 }
@@ -7831,12 +8065,33 @@ class AuraAppController(
                     append(run.taskSummary)
                 }
             }
+            val targetSessionId = run.parentSessionId.ifBlank { _state.value.activeSessionId }
+            dismissRunDetail()
+            if (targetSessionId.isNotBlank() && targetSessionId != _state.value.activeSessionId) {
+                val targetSession = _state.value.sessions.firstOrNull { it.id == targetSessionId }
+                    ?: SessionSummary(id = targetSessionId)
+                _state.update { st ->
+                    st.copy(
+                        route = AppRoute.CHAT,
+                        activeSessionId = targetSession.id,
+                        activePersona = targetSession.agentId.ifBlank { st.activePersona },
+                        activeProjectId = targetSession.projectId?.takeIf { pid -> pid.isNotBlank() },
+                    )
+                }
+                openSession(targetSession)
+            } else if (_state.value.route != AppRoute.CHAT) {
+                _state.update { it.copy(route = AppRoute.CHAT) }
+            }
             sendMessage(prompt)
             showToast("Sent retry request")
         }
     }
 
-    fun answerStaffClarification(tokenId: String, answer: String) {
+    fun answerStaffClarification(
+        tokenId: String,
+        answer: String,
+        onSuccess: () -> Unit = {},
+    ) {
         val paired = _state.value.paired ?: return
         val clean = answer.trim()
         if (tokenId.isBlank() || clean.isEmpty()) return
@@ -7855,8 +8110,11 @@ class AuraAppController(
                         ),
                     )
                 }
+                onSuccess()
                 showToast("Answer sent to specialist")
                 refreshActivityRuns()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 showToast(e.message ?: "Failed to answer clarification", isError = true)
             }
@@ -7864,6 +8122,7 @@ class AuraAppController(
     }
 
     fun requestMergeWorktree(childId: String, strategy: String = "squash") {
+        dismissRunDetail()
         val input = buildJsonObject {
             put("id", childId)
             put("strategy", strategy.ifBlank { "squash" })
@@ -7878,6 +8137,7 @@ class AuraAppController(
     }
 
     fun requestDiscardWorktree(childId: String, force: Boolean = true) {
+        dismissRunDetail()
         val input = buildJsonObject {
             put("id", childId)
             put("force", force)

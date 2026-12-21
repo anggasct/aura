@@ -107,9 +107,11 @@ import dev.aura.mobile.ui.components.OperationDetailSheet
 import dev.aura.mobile.ui.components.PlatformBackHandler
 import dev.aura.mobile.ui.components.PlatformSystemBarEffect
 import dev.aura.mobile.ui.components.RewindSheetContent
+import dev.aura.mobile.ui.components.RunDetailSheetCallbacks
 import dev.aura.mobile.ui.components.RunDetailSheetContent
 import dev.aura.mobile.ui.components.SkillPickerSheet
 import dev.aura.mobile.ui.components.canvasStatusColor
+import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AddNodeRoleOption
 import dev.aura.mobile.ui.state.AppRoute
@@ -124,6 +126,8 @@ import dev.aura.mobile.ui.state.orderPersonas
 import dev.aura.mobile.ui.state.panelsForSession
 import dev.aura.mobile.ui.state.projectAccentColor
 import dev.aura.mobile.ui.state.projectIconVector
+import dev.aura.mobile.ui.state.resolveLinkedApproval
+import dev.aura.mobile.ui.state.resolvePendingClarification
 import dev.aura.mobile.ui.state.sortCanvasPanels
 import dev.aura.mobile.ui.state.sortProjectsForDisplay
 import dev.aura.mobile.ui.theme.AuraRadius
@@ -134,6 +138,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+internal fun isHorizontalSubRoute(route: AppRoute): Boolean = when (route) {
+    AppRoute.SETTINGS,
+    AppRoute.INBOX,
+    AppRoute.OPERATIONS,
+    AppRoute.INTEGRATIONS,
+    AppRoute.WORKSPACE_HUB,
+    AppRoute.LIVE_AGENTS,
+    -> true
+    else -> false
+}
 
 @Immutable
 data class AuraAppRootCallbacks(
@@ -355,45 +370,42 @@ fun AuraAppRoot(
                             )
                         },
                     )
+                    val reducedMotion = rememberReducedMotionEnabled()
                     AnimatedContent(
                         targetState = state.route,
                         modifier = Modifier.weight(1f),
-                    transitionSpec = {
-                        val animSpec = tween<androidx.compose.ui.unit.IntOffset>(240, easing = FastOutSlowInEasing)
-                        when {
-                            targetState == AppRoute.VOICE -> {
-                                (fadeIn(tween(200)) + slideInVertically(animSpec) { it / 8 })
-                                    .togetherWith(fadeOut(tween(150)))
+                        transitionSpec = {
+                            if (reducedMotion) {
+                                fadeIn(tween(120)).togetherWith(fadeOut(tween(100)))
+                            } else {
+                                val animSpec = tween<androidx.compose.ui.unit.IntOffset>(240, easing = FastOutSlowInEasing)
+                                when {
+                                    targetState == AppRoute.VOICE -> {
+                                        (fadeIn(tween(200)) + slideInVertically(animSpec) { it / 8 })
+                                            .togetherWith(fadeOut(tween(150)))
+                                    }
+                                    initialState == AppRoute.VOICE -> {
+                                        fadeIn(tween(180))
+                                            .togetherWith(fadeOut(tween(170)) + slideOutVertically(animSpec) { it / 8 })
+                                    }
+                                    (initialState == AppRoute.CHAT && isHorizontalSubRoute(targetState)) ||
+                                        (initialState == AppRoute.WORKSPACE_HUB && targetState == AppRoute.LIVE_AGENTS) -> {
+                                        (fadeIn(tween(200)) + slideInHorizontally(animSpec) { it / 10 })
+                                            .togetherWith(fadeOut(tween(150)) + slideOutHorizontally(animSpec) { -it / 14 })
+                                    }
+                                    (isHorizontalSubRoute(initialState) && targetState == AppRoute.CHAT) ||
+                                        (initialState == AppRoute.LIVE_AGENTS && targetState == AppRoute.WORKSPACE_HUB) -> {
+                                        (fadeIn(tween(200)) + slideInHorizontally(animSpec) { -it / 10 })
+                                            .togetherWith(fadeOut(tween(150)) + slideOutHorizontally(animSpec) { it / 14 })
+                                    }
+                                    else -> {
+                                        fadeIn(tween(180)).togetherWith(fadeOut(tween(140)))
+                                    }
+                                }
                             }
-                            initialState == AppRoute.VOICE -> {
-                                fadeIn(tween(180))
-                                    .togetherWith(fadeOut(tween(170)) + slideOutVertically(animSpec) { it / 8 })
-                            }
-                            initialState == AppRoute.CHAT && (
-                                targetState == AppRoute.SETTINGS ||
-                                    targetState == AppRoute.INBOX ||
-                                    targetState == AppRoute.OPERATIONS ||
-                                    targetState == AppRoute.INTEGRATIONS
-                                ) -> {
-                                (fadeIn(tween(200)) + slideInHorizontally(animSpec) { it / 10 })
-                                    .togetherWith(fadeOut(tween(150)) + slideOutHorizontally(animSpec) { -it / 14 })
-                            }
-                            (
-                                initialState == AppRoute.SETTINGS ||
-                                    initialState == AppRoute.INBOX ||
-                                    initialState == AppRoute.OPERATIONS ||
-                                    initialState == AppRoute.INTEGRATIONS
-                                ) && targetState == AppRoute.CHAT -> {
-                                (fadeIn(tween(200)) + slideInHorizontally(animSpec) { -it / 10 })
-                                    .togetherWith(fadeOut(tween(150)) + slideOutHorizontally(animSpec) { it / 14 })
-                            }
-                            else -> {
-                                fadeIn(tween(180)).togetherWith(fadeOut(tween(140)))
-                            }
-                        }
-                    },
-                    label = "aura-route-transition",
-                ) { route ->
+                        },
+                        label = "aura-route-transition",
+                    ) { route ->
                     AuraRouteScreenContent(
                         route = route,
                         state = state,
@@ -601,31 +613,58 @@ fun AuraAppRoot(
             ) {
                 val detail = state.activity.detail
                 if (detail != null) {
-                    val pendingCl = state.activity.pendingStaffClarifications.firstOrNull {
-                        it.childId == detail.run.id && it.state.equals("pending", ignoreCase = true)
+                    val pendingCl = resolvePendingClarification(
+                        clarifications = state.activity.pendingStaffClarifications,
+                        run = detail.run,
+                    )
+                    val linkedApproval = resolveLinkedApproval(
+                        approvals = state.approvals,
+                        run = detail.run,
+                    )
+                    val sheetCallbacks = remember(controller, callbacks, detail.run.kind, detail.run.id) {
+                        RunDetailSheetCallbacks(
+                            onSelectTab = { controller.selectRunDetailTab(it) },
+                            onSelectHarvestStrategy = { controller.selectHarvestStrategy(it) },
+                            onCopyDiagnostics = { bundle ->
+                                callbacks.onCopyText(bundle)
+                                controller.showToast("Diagnostics copied")
+                            },
+                            onRetry = { run, higherBudget -> controller.retryFailedRun(run, higherBudget) },
+                            onCancelRun = { run -> controller.cancelActivityRun(run.kind, run.id) },
+                            onCancelWorker = { runId, workerName -> controller.cancelActivityRun("center", runId, worker = workerName) },
+                            onSteerCommandRun = { runId, msg, target -> controller.steerCommandRun(runId, msg, target) },
+                            onSelectSteerTarget = { target, switchToBoard -> controller.selectSteerTarget(target, switchToBoard) },
+                            onOpenWorkerDetail = { parent, worker -> controller.openWorkerDetail(parent, worker) },
+                            onBackToParentRun = { controller.backToParentRun() },
+                            onAnswerClarification = { tokenId, answer, onSuccess ->
+                                controller.answerStaffClarification(tokenId, answer, onSuccess)
+                            },
+                            onReviewApproval = { tokenId ->
+                                controller.dismissRunDetail()
+                                if (tokenId.isNotBlank()) {
+                                    controller.inspectApproval(tokenId)
+                                } else {
+                                    controller.navigate(AppRoute.INBOX)
+                                }
+                            },
+                            onRequestMerge = { childId, strategy -> controller.requestMergeWorktree(childId, strategy) },
+                            onRequestDiscard = { childId -> controller.requestDiscardWorktree(childId) },
+                            onOpenParentSession = { sid ->
+                                controller.dismissRunDetail()
+                                controller.openSession(sid)
+                                controller.navigate(AppRoute.CHAT)
+                            },
+                            onRefreshTrace = { controller.refreshRunTrace(detail.run.kind, detail.run.id) },
+                            onDismissActionMessage = { controller.clearRunDetailActionMessage() },
+                            onDismiss = { controller.dismissRunDetail() },
+                        )
                     }
                     RunDetailSheetContent(
                         detail = detail,
                         pendingClarification = pendingCl,
+                        linkedApproval = linkedApproval,
                         offline = state.connectionState == RealtimeConnectionState.DISCONNECTED,
-                        onSelectTab = { controller.selectRunDetailTab(it) },
-                        onSelectHarvestStrategy = { controller.selectHarvestStrategy(it) },
-                        onCopyDiagnostics = { bundle ->
-                            callbacks.onCopyText(bundle)
-                            controller.showToast("Diagnostics copied")
-                        },
-                        onRetry = { run, higherBudget -> controller.retryFailedRun(run, higherBudget) },
-                        onCancelRun = { run -> controller.cancelActivityRun(run.kind, run.id) },
-                        onSteerCommandRun = { runId, msg, target -> controller.steerCommandRun(runId, msg, target) },
-                        onAnswerClarification = { tokenId, answer -> controller.answerStaffClarification(tokenId, answer) },
-                        onRequestMerge = { childId, strategy -> controller.requestMergeWorktree(childId, strategy) },
-                        onRequestDiscard = { childId -> controller.requestDiscardWorktree(childId) },
-                        onOpenParentSession = { sid ->
-                            controller.dismissRunDetail()
-                            controller.openSession(sid)
-                            controller.navigate(AppRoute.CHAT)
-                        },
-                        onRefreshTrace = { controller.refreshRunTrace(detail.run.kind, detail.run.id) },
+                        callbacks = sheetCallbacks,
                     )
                 }
             }
@@ -1010,17 +1049,22 @@ private fun AuraCoreRouteScreen(
         AppRoute.LIVE_AGENTS -> {
             LiveAgentsScreen(
                 state = state,
-                onBack = { controller.navigateBack() },
-                onRefresh = { controller.refreshActivityRuns() },
-                onSelectFilterKind = { controller.setActivityFilterKind(it) },
-                onSelectScopeFilter = { controller.setActivityScopeFilter(it) },
-                onToggleShowTerminal = { controller.setActivityShowTerminal(it) },
-                onOpenRunDetail = { run, tab -> controller.openRunDetail(run, tab) },
-                onAnswerStaffClarification = { tokenId, answer -> controller.answerStaffClarification(tokenId, answer) },
-                onOpenSession = { sid ->
-                    controller.openSession(sid)
-                    controller.navigate(AppRoute.CHAT)
-                },
+                callbacks = LiveAgentsCallbacks(
+                    onBack = { controller.navigateBack() },
+                    onRefresh = { controller.refreshActivityRuns() },
+                    onSelectFilterKind = { controller.setActivityFilterKind(it) },
+                    onSelectScopeFilter = { controller.setActivityScopeFilter(it) },
+                    onToggleShowTerminal = { controller.setActivityShowTerminal(it) },
+                    onOpenRunDetail = { run, tab -> controller.openRunDetail(run, tab) },
+                    onOpenWorkerDetail = { parent, worker -> controller.openWorkerDetail(parent, worker) },
+                    onAnswerStaffClarification = { tokenId, answer, onSuccess ->
+                        controller.answerStaffClarification(tokenId, answer, onSuccess)
+                    },
+                    onOpenSession = { sid ->
+                        controller.openSession(sid)
+                        controller.navigate(AppRoute.CHAT)
+                    },
+                ),
             )
         }
 

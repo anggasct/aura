@@ -105,7 +105,9 @@ fun buildWorkspaceHubState(state: AuraUiState): WorkspaceHubState {
     val onlineSpatial = state.ambientFleet.nodes.count { it.online }
     return WorkspaceHubState(
         showLiveAgents = true,
-        liveAgentsCount = state.activity.activeRunCount + state.activity.waitingCount,
+        liveAgentsCount = state.activity.liveAgentsBadgeCount,
+        liveAgentsAlert = state.activity.failedRunCount > 0 || state.activity.waitingCount > 0,
+        liveAgentsStatusLabel = state.activity.drawerStatusLabel,
         showLiveCanvas = state.canvasPanels.isNotEmpty(),
         canvasPanelCount = state.canvasPanels.size,
         showOperationsHub = true,
@@ -252,8 +254,10 @@ fun DrawerContent(
     }
 
     val workspaceState = remember(
-        state.activity.activeRunCount,
+        state.activity.liveAgentsBadgeCount,
+        state.activity.failedRunCount,
         state.activity.waitingCount,
+        state.activity.drawerStatusLabel,
         state.operationsBadgeCount,
         state.canvasPanels.size,
         state.commandCatalog,
@@ -387,7 +391,7 @@ fun DrawerContent(
             icon = AuraIcons.Layers,
             label = DRAWER_HUB_LABEL,
             badgeCount = workspaceAttention,
-            badgeIsWarn = state.operationsBadgeCount > 0 || state.activity.waitingCount > 0,
+            badgeIsWarn = state.operationsBadgeCount > 0 || state.activity.waitingCount > 0 || state.activity.failedRunCount > 0,
             showChevron = true,
             onClick = onOpenWorkspaceHub,
         )
