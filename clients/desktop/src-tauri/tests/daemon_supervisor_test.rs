@@ -184,10 +184,24 @@ async fn daemon_supervisor_workspace_switch_safe_mode_and_orphan_free_teardown()
     fs::create_dir_all(&ws1).unwrap();
     fs::create_dir_all(&ws2).unwrap();
 
+    let env_log = dir.path().join("sidecar.env");
     let script = dir.path().join("fake-aura");
     fs::write(
         &script,
-        "#!/bin/sh\nsleep 30 &\nCHILD=$!\ntrap 'kill $CHILD 2>/dev/null; exit 0' TERM INT\nwait $CHILD\n",
+        format!(
+            concat!(
+                "#!/bin/sh\n",
+                "printf 'ARGS=%s\\nSTORAGE=%s\\nXDG=%s\\nENABLED=%s\\nLISTEN=%s\\nBASE=%s\\nCFG=%s\\nCFG_PATH=%s\\nLEGACY_LISTEN=%s\\nLEGACY_WS=%s\\n' ",
+                "\"$*\" \"$AURA_STORAGE_PATH\" \"$XDG_CONFIG_HOME\" \"$AURA_CHANNELS_APP_ENABLED\" ",
+                "\"$AURA_CHANNELS_APP_LISTEN_ADDRESS\" \"$AURA_CHANNELS_APP_PUBLIC_BASE_URL\" ",
+                "\"$AURA_CONFIG\" \"$AURA_CONFIG_PATH\" \"$AURA_LISTEN_ADDRESS\" \"$AURA_WORKSPACE_ROOT\" > \"{}\"\n",
+                "sleep 30 &\n",
+                "CHILD=$!\n",
+                "trap 'kill $CHILD 2>/dev/null; exit 0' TERM INT\n",
+                "wait $CHILD\n"
+            ),
+            env_log.display()
+        ),
     )
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -225,16 +239,30 @@ async fn daemon_supervisor_workspace_switch_safe_mode_and_orphan_free_teardown()
         .unwrap();
     assert_eq!(started.state, DaemonLifecycleState::Running);
     let pid1 = started.pid.unwrap();
-    let cfg1 = fs::read_to_string(profile_dir.join("aura.yaml")).unwrap();
-    assert!(cfg1.contains("version: 1"));
-    assert!(cfg1.contains("public_base_url: \"http://127.0.0.1:"));
-    assert!(cfg1.contains(&format!("workspace: \"{}\"", ws1.to_string_lossy())));
-    assert!(!cfg1.contains("root:"));
+    let bind1 = started.bind_address.unwrap();
+    assert!(!profile_dir.join("aura.yaml").exists());
+    assert!(!profile_dir.join("node.yaml").exists());
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let recorded1 = fs::read_to_string(&env_log).unwrap();
+    let want_storage = format!("STORAGE={}\n", profile_dir.join("data").display());
+    let want_xdg = format!("XDG={}\n", profile_dir.join("config").display());
+    assert!(recorded1.contains("ARGS=server\n"));
+    assert!(!recorded1.contains("--config"));
+    assert!(recorded1.contains(&want_storage));
+    assert!(recorded1.contains(&want_xdg));
+    assert!(recorded1.contains("ENABLED=true\n"));
+    assert!(recorded1.contains(&format!("LISTEN={bind1}\n")));
+    assert!(recorded1.contains(&format!("BASE=http://{bind1}\n")));
+    assert!(recorded1.contains("CFG=\n"));
+    assert!(recorded1.contains("CFG_PATH=\n"));
+    assert!(recorded1.contains("LEGACY_LISTEN=\n"));
+    assert!(recorded1.contains("LEGACY_WS=\n"));
 
     let switched = supervisor.switch_workspace_root(ws2.clone()).await.unwrap();
+    let want_ws2 = ws2.to_string_lossy().into_owned();
     assert_eq!(switched.state, DaemonLifecycleState::Running);
-    let cfg2 = fs::read_to_string(profile_dir.join("aura.yaml")).unwrap();
-    assert!(cfg2.contains(&format!("workspace: \"{}\"", ws2.to_string_lossy())));
+    assert_eq!(switched.workspace_root.as_deref(), Some(want_ws2.as_str()));
+    assert!(!profile_dir.join("aura.yaml").exists());
 
     let pid2 = switched.pid.unwrap();
     assert_ne!(pid1, pid2);
@@ -270,7 +298,7 @@ async fn daemon_supervisor_workspace_switch_safe_mode_and_orphan_free_teardown()
             profile_id: "local".to_string(),
             sidecar_path: script,
             expected_sha256: digest,
-            profile_dir,
+            profile_dir: profile_dir.clone(),
             workspace_root: ws2,
             bind_address: "127.0.0.1:0".to_string(),
             safe_mode: false,
@@ -283,5 +311,10 @@ async fn daemon_supervisor_workspace_switch_safe_mode_and_orphan_free_teardown()
     let recovered = supervisor.restart_safe_mode().await.unwrap();
     assert_eq!(recovered.state, DaemonLifecycleState::SafeMode);
     assert!(recovered.safe_mode);
+    assert!(!profile_dir.join("aura.yaml").exists());
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let recorded_safe = fs::read_to_string(&env_log).unwrap();
+    assert!(recorded_safe.contains("ARGS=server --safe-mode\n"));
+    assert!(!recorded_safe.contains("--config"));
     supervisor.stop().await.unwrap();
 }

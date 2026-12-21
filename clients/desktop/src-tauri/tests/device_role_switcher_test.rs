@@ -351,9 +351,19 @@ async fn executor_node_spawns_outbound_tunnel_with_zero_local_server_sidecar() {
     assert!(status.bind_address.is_none());
 
     assert!(!profile_dir.join("aura.yaml").exists());
-    let node_yaml = fs::read_to_string(profile_dir.join("node.yaml")).unwrap();
-    assert!(node_yaml.contains("role: \"executor\""));
-    assert!(node_yaml.contains("alias: \"proj\""));
+    assert!(!profile_dir.join("node.yaml").exists());
+    let node_json_raw = fs::read_to_string(profile_dir.join("node.json")).unwrap();
+    let node_json: serde_json::Value = serde_json::from_str(&node_json_raw).unwrap();
+    let want_ws = ws_dir.canonicalize().unwrap().to_string_lossy().into_owned();
+    let ws_entry = &node_json["workspaces"][0];
+    assert_eq!(node_json["role"].as_str(), Some("executor"));
+    assert_eq!(node_json["remote_exec_enabled"].as_bool(), Some(true));
+    assert_eq!(ws_entry["alias"].as_str(), Some("proj"));
+    assert_eq!(ws_entry["root_path"].as_str(), Some(want_ws.as_str()));
+    assert!(node_json.get("version").is_none());
+    assert!(node_json.get("primary_station_url").is_none());
+    assert!(node_json.get("sandbox_posture").is_none());
+    assert!(ws_entry.get("path").is_none());
 
     let safe_err = supervisor.restart_safe_mode().await.unwrap_err();
     assert_eq!(safe_err.code, ErrorCode::InvalidArgument);
@@ -367,6 +377,8 @@ async fn executor_node_spawns_outbound_tunnel_with_zero_local_server_sidecar() {
     tokio::time::sleep(Duration::from_millis(120)).await;
     let recorded_args = fs::read_to_string(&args_log).unwrap();
     assert!(recorded_args.starts_with("node run --role executor --config "));
+    assert!(recorded_args.contains("node.json"));
+    assert!(!recorded_args.contains("node.yaml"));
     assert!(!recorded_args.contains("server"));
 
     supervisor.stop().await.unwrap();
@@ -387,7 +399,13 @@ async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in()
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\nprintf '%s' \"$AURA_NODE_CONFIG_PATH\" > \"{}\"\nsleep 30\n",
+            concat!(
+                "#!/bin/sh\n",
+                "printf 'ARGS=%s\\nNODE_CFG=%s\\nMESH_ENABLED=%s\\nMESH_ROLE=%s\\nMESH_NODE=%s\\nMESH_RELAY=%s\\nSTORAGE=%s\\nAPP_ENABLED=%s\\n' ",
+                "\"$*\" \"$AURA_NODE_CONFIG_PATH\" \"$AURA_MESH_ENABLED\" \"$AURA_MESH_ROLE\" ",
+                "\"$AURA_MESH_NODE_NAME\" \"$AURA_MESH_RELAY_URL\" \"$AURA_STORAGE_PATH\" \"$AURA_CHANNELS_APP_ENABLED\" > \"{}\"\n",
+                "sleep 30\n"
+            ),
             env_log.display()
         ),
     )
@@ -440,14 +458,21 @@ async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in()
     assert!(status.local_server_running);
     assert!(!status.remote_exec_enabled);
 
-    let aura_yaml = fs::read_to_string(profile_dir.join("aura.yaml")).unwrap();
-    assert!(aura_yaml.contains("role: \"standby\""));
-    assert!(!aura_yaml.contains("\nnode:"));
-    assert!(!aura_yaml.contains("device_role:"));
-    assert!(!aura_yaml.contains("remote_exec_enabled:"));
+    assert!(!profile_dir.join("aura.yaml").exists());
     assert!(!profile_dir.join("node.yaml").exists());
+    assert!(!profile_dir.join("node.json").exists());
     tokio::time::sleep(Duration::from_millis(120)).await;
-    assert_eq!(fs::read_to_string(&env_log).unwrap(), "");
+    let env_off = fs::read_to_string(&env_log).unwrap();
+    let want_storage = format!("STORAGE={}\n", profile_dir.join("data").display());
+    assert!(env_off.contains("ARGS=server\n"));
+    assert!(!env_off.contains("--config"));
+    assert!(env_off.contains("NODE_CFG=\n"));
+    assert!(env_off.contains("MESH_ENABLED=true\n"));
+    assert!(env_off.contains("MESH_ROLE=standby\n"));
+    assert!(env_off.contains("MESH_NODE=ws-1\n"));
+    assert!(env_off.contains("MESH_RELAY=https://aura.kirana.dev\n"));
+    assert!(env_off.contains(&want_storage));
+    assert!(env_off.contains("APP_ENABLED=true\n"));
 
     let opt_in_mesh =
         HybridMeshConfig::new_standby("https://aura.kirana.dev", "ws-1", "grp-1", false).unwrap();
@@ -472,16 +497,24 @@ async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in()
         .await
         .unwrap();
     assert!(opt_in.remote_exec_enabled);
+    assert!(!profile_dir.join("aura.yaml").exists());
+    assert!(!profile_dir.join("node.yaml").exists());
     tokio::time::sleep(Duration::from_millis(120)).await;
-    assert_eq!(
-        fs::read_to_string(&env_log).unwrap(),
-        profile_dir.join("node.yaml").to_string_lossy()
-    );
-    let node_yaml = fs::read_to_string(profile_dir.join("node.yaml")).unwrap();
-    assert!(node_yaml.contains("role: \"standalone\""));
-    assert!(node_yaml.contains("remote_exec_enabled: true"));
-    assert!(node_yaml.contains("alias: \"work\""));
-    let node_mode = fs::metadata(profile_dir.join("node.yaml"))
+    let env_on = fs::read_to_string(&env_log).unwrap();
+    let want_node_cfg = format!("NODE_CFG={}\n", profile_dir.join("node.json").display());
+    assert!(env_on.contains(&want_node_cfg));
+    let node_json_raw = fs::read_to_string(profile_dir.join("node.json")).unwrap();
+    let node_json: serde_json::Value = serde_json::from_str(&node_json_raw).unwrap();
+    let want_ws = ws_dir.canonicalize().unwrap().to_string_lossy().into_owned();
+    let ws_entry = &node_json["workspaces"][0];
+    assert_eq!(node_json["role"].as_str(), Some("standalone"));
+    assert_eq!(node_json["remote_exec_enabled"].as_bool(), Some(true));
+    assert_eq!(ws_entry["alias"].as_str(), Some("work"));
+    assert_eq!(ws_entry["root_path"].as_str(), Some(want_ws.as_str()));
+    assert!(node_json.get("version").is_none());
+    assert!(node_json.get("primary_station_url").is_none());
+    assert!(node_json.get("sandbox_posture").is_none());
+    let node_mode = fs::metadata(profile_dir.join("node.json"))
         .unwrap()
         .permissions()
         .mode()
@@ -491,13 +524,17 @@ async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in()
     let safe_restarted = supervisor.restart_safe_mode().await.unwrap();
     assert_eq!(safe_restarted.device_role, DeviceRole::StandaloneMesh);
     assert!(safe_restarted.remote_exec_enabled);
-    let safe_yaml = fs::read_to_string(profile_dir.join("aura.yaml")).unwrap();
-    assert!(!safe_yaml.contains("\nnode:"));
-    assert!(!safe_yaml.contains("remote_exec_enabled:"));
-    let safe_node_yaml = fs::read_to_string(profile_dir.join("node.yaml")).unwrap();
-    assert!(safe_node_yaml.contains("role: \"standalone\""));
-    assert!(safe_node_yaml.contains("remote_exec_enabled: true"));
-    assert!(safe_node_yaml.contains("alias: \"work\""));
+    assert!(!profile_dir.join("aura.yaml").exists());
+    assert!(!profile_dir.join("node.yaml").exists());
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let env_safe = fs::read_to_string(&env_log).unwrap();
+    assert!(env_safe.contains("ARGS=server --safe-mode\n"));
+    assert!(!env_safe.contains("--config"));
+    let safe_node_raw = fs::read_to_string(profile_dir.join("node.json")).unwrap();
+    let safe_node: serde_json::Value = serde_json::from_str(&safe_node_raw).unwrap();
+    assert_eq!(safe_node["role"].as_str(), Some("standalone"));
+    assert_eq!(safe_node["remote_exec_enabled"].as_bool(), Some(true));
+    assert_eq!(safe_node["workspaces"][0]["alias"].as_str(), Some("work"));
 
     supervisor.stop().await.unwrap();
 }

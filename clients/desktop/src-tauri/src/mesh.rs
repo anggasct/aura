@@ -110,15 +110,14 @@ impl HybridMeshConfig {
         })
     }
 
-    pub fn render_yaml_section(&self) -> Result<String, DesktopError> {
+    pub fn env_vars(&self) -> Result<[(&'static str, String); 4], DesktopError> {
         self.validate_standby()?;
-        let url_json = serde_json::to_string(&self.remote_primary_url)
-            .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to encode mesh url"))?;
-        let node_json = serde_json::to_string(&self.node_name)
-            .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to encode node name"))?;
-        Ok(format!(
-            "mesh:\n  enabled: true\n  node_name: {node_json}\n  role: \"standby\"\n  relay_url: {url_json}\n"
-        ))
+        Ok([
+            ("AURA_MESH_ENABLED", "true".to_string()),
+            ("AURA_MESH_NODE_NAME", self.node_name.clone()),
+            ("AURA_MESH_ROLE", MESH_ROLE_STANDBY.to_string()),
+            ("AURA_MESH_RELAY_URL", self.remote_primary_url.clone()),
+        ])
     }
 
     pub fn status_summary(

@@ -1,6 +1,7 @@
 package nodeclient
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,7 +57,7 @@ func Catalog() operation.Catalog {
 					{Name: "role", Kind: operation.KindEnum, Summary: "device role (companion, executor, or standalone)", Enum: roleEnumValues()},
 					{Name: "workspace", Kind: operation.KindStrings, Summary: "workspace root in alias=path format"},
 					{Name: "mesh", Kind: operation.KindBoolean, Summary: "enroll as E2EE mesh standby peer (requires standalone role)"},
-					{Name: "config", Kind: operation.KindPath, Summary: "optional node.yaml output path"},
+					{Name: "config", Kind: operation.KindPath, Summary: "optional node.json output path"},
 					{Name: "credentials", Kind: operation.KindPath, Summary: "optional credentials output path"},
 				},
 				Output: fieldsOutput("server_url", "fingerprint", "device_id", "role", "verified"),
@@ -69,7 +70,7 @@ func Catalog() operation.Catalog {
 				Commit:      operation.CommitNone,
 				LongRunning: true,
 				Params: []operation.Param{
-					{Name: "config", Kind: operation.KindPath, Summary: "path to 0600 node.yaml"},
+					{Name: "config", Kind: operation.KindPath, Summary: "path to 0600 node.json"},
 					{Name: "role", Kind: operation.KindEnum, Summary: "override device role (companion, executor, or standalone)", Enum: roleEnumValues()},
 					{Name: "actions", Kind: operation.KindPath, Summary: "path to 0600 actions.yaml"},
 					{Name: "credentials", Kind: operation.KindPath, Summary: "optional credentials file path"},
@@ -83,7 +84,7 @@ func Catalog() operation.Catalog {
 				Risk:     operation.RiskRead,
 				Commit:   operation.CommitNone,
 				Params: []operation.Param{
-					{Name: "config", Kind: operation.KindPath, Summary: "optional node.yaml file path"},
+					{Name: "config", Kind: operation.KindPath, Summary: "optional node.json file path"},
 					{Name: "credentials", Kind: operation.KindPath, Summary: "optional credentials file path"},
 				},
 				Output: fieldsOutput("paired", "role", "server_url", "device_id", "fingerprint", "sandbox_posture", "workspaces"),
@@ -120,7 +121,7 @@ func resolveCredsPath(raw string) (string, error) {
 }
 
 func resolveNodeConfigPath(raw string) (string, error) {
-	if s := strings.TrimSpace(raw); s != "" {
+	if s := cmp.Or(strings.TrimSpace(raw), strings.TrimSpace(os.Getenv("AURA_NODE_CONFIG_PATH"))); s != "" {
 		return s, nil
 	}
 	return DefaultNodeConfigPath()
@@ -263,14 +264,17 @@ func handleNodeRun(ctx context.Context, call *operation.Call) (operation.Result,
 		return operation.Result{}, err
 	}
 	var nodeCfg *NodeConfig
-	if strings.TrimSpace(in.Config) != "" {
-		nodeCfg, err = LoadNodeConfig(in.Config)
+	if explicitPath := cmp.Or(strings.TrimSpace(in.Config), strings.TrimSpace(os.Getenv("AURA_NODE_CONFIG_PATH"))); explicitPath != "" {
+		nodeCfg, err = LoadNodeConfig(explicitPath)
 		if err != nil {
 			return operation.Result{}, err
 		}
 	} else if defaultCfgPath, pErr := DefaultNodeConfigPath(); pErr == nil {
-		if loaded, lErr := LoadNodeConfig(defaultCfgPath); lErr == nil {
+		loaded, lErr := LoadNodeConfig(defaultCfgPath)
+		if lErr == nil {
 			nodeCfg = loaded
+		} else if !errors.Is(lErr, os.ErrNotExist) {
+			return operation.Result{}, lErr
 		}
 	}
 	if role := strings.ToLower(strings.TrimSpace(in.Role)); role != "" {
@@ -310,10 +314,18 @@ func handleNodeStatus(_ context.Context, call *operation.Call) (operation.Result
 		return operation.Result{}, err
 	}
 	var nodeCfg *NodeConfig
-	if strings.TrimSpace(in.Config) != "" {
-		nodeCfg, _ = LoadNodeConfig(in.Config)
+	if explicitPath := cmp.Or(strings.TrimSpace(in.Config), strings.TrimSpace(os.Getenv("AURA_NODE_CONFIG_PATH"))); explicitPath != "" {
+		nodeCfg, err = LoadNodeConfig(explicitPath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return operation.Result{}, err
+		}
 	} else if defaultCfgPath, pErr := DefaultNodeConfigPath(); pErr == nil {
-		nodeCfg, _ = LoadNodeConfig(defaultCfgPath)
+		loaded, lErr := LoadNodeConfig(defaultCfgPath)
+		if lErr == nil {
+			nodeCfg = loaded
+		} else if !errors.Is(lErr, os.ErrNotExist) {
+			return operation.Result{}, lErr
+		}
 	}
 	workspaces := []WorkspaceConfig{}
 	role := appdevice.RoleCompanion

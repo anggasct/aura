@@ -43,15 +43,16 @@ fn hybrid_mesh_standby_enforces_single_leader_fencing_invariant() {
         "Local Standby · Synced with aura.kirana.dev"
     );
 
-    let yaml = cfg.render_yaml_section().unwrap();
-    assert!(yaml.contains("enabled: true"));
-    assert!(yaml.contains("node_name: \"laptop-standby\""));
-    assert!(yaml.contains("role: \"standby\""));
-    assert!(yaml.contains("relay_url: \"https://aura.kirana.dev\""));
-    assert!(!yaml.contains("envelope_version:"));
-    assert!(!yaml.contains("group_id:"));
-    assert!(!yaml.contains("primary_url:"));
-    assert!(!yaml.contains("allow_leader_lease:"));
+    let envs = cfg.env_vars().unwrap();
+    assert_eq!(
+        envs,
+        [
+            ("AURA_MESH_ENABLED", "true".to_string()),
+            ("AURA_MESH_NODE_NAME", "laptop-standby".to_string()),
+            ("AURA_MESH_ROLE", "standby".to_string()),
+            ("AURA_MESH_RELAY_URL", "https://aura.kirana.dev".to_string()),
+        ]
+    );
 }
 
 #[test]
@@ -110,8 +111,22 @@ async fn daemon_supervisor_writes_standby_mesh_config_and_blocks_primary_violati
     let ws = dir.path().join("repo");
     fs::create_dir_all(&ws).unwrap();
 
+    let env_log = dir.path().join("hybrid_env.log");
     let script = dir.path().join("fake-aura");
-    fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+    fs::write(
+        &script,
+        format!(
+            concat!(
+                "#!/bin/sh\n",
+                "printf 'ARGS=%s\\nMESH_ENABLED=%s\\nMESH_NODE=%s\\nMESH_ROLE=%s\\nMESH_RELAY=%s\\nSTORAGE=%s\\n' ",
+                "\"$*\" \"$AURA_MESH_ENABLED\" \"$AURA_MESH_NODE_NAME\" \"$AURA_MESH_ROLE\" ",
+                "\"$AURA_MESH_RELAY_URL\" \"$AURA_STORAGE_PATH\" > \"{}\"\n",
+                "sleep 30\n"
+            ),
+            env_log.display()
+        ),
+    )
+    .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     let digest = hex::encode(Sha256::digest(fs::read(&script).unwrap()));
 
@@ -154,8 +169,16 @@ async fn daemon_supervisor_writes_standby_mesh_config_and_blocks_primary_violati
         .await
         .unwrap();
 
-    let written = fs::read_to_string(profile_dir.join("aura.yaml")).unwrap();
-    assert!(written.contains("role: \"standby\""));
-    assert!(written.contains("relay_url: \"https://aura.kirana.dev\""));
+    assert!(!profile_dir.join("aura.yaml").exists());
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let recorded = fs::read_to_string(&env_log).unwrap();
+    let want_storage = format!("STORAGE={}\n", profile_dir.join("data").display());
+    assert!(recorded.contains("ARGS=server\n"));
+    assert!(!recorded.contains("--config"));
+    assert!(recorded.contains("MESH_ENABLED=true\n"));
+    assert!(recorded.contains("MESH_NODE=laptop-1\n"));
+    assert!(recorded.contains("MESH_ROLE=standby\n"));
+    assert!(recorded.contains("MESH_RELAY=https://aura.kirana.dev\n"));
+    assert!(recorded.contains(&want_storage));
     supervisor.stop().await.unwrap();
 }
