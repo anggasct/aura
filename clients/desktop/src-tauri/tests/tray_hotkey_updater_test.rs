@@ -157,7 +157,8 @@ fn updater_rejects_tampered_downgrade_unsigned_or_non_https_manifests() {
 
     let mut non_https = valid.clone();
     non_https.url =
-        "http://github.com/anggasct/aura/releases/download/v0.2.0/aura-macos.app.tar.gz".to_string();
+        "http://github.com/anggasct/aura/releases/download/v0.2.0/aura-macos.app.tar.gz"
+            .to_string();
     assert_eq!(
         updater
             .stage_verified_manifest(&non_https)
@@ -235,8 +236,9 @@ fn app_state_uses_single_source_tauri_conf_pubkey_and_github_endpoints() {
     assert!(validate_pinned_endpoint_url(PREVIEW_UPDATER_ENDPOINT).is_ok());
     let win_asset = "https://github.com/anggasct/aura/releases/download/v0.2.0/aura-setup.exe";
     assert!(validate_pinned_download_url(win_asset).is_ok());
-    let bad_err = validate_pinned_download_url("https://releases.aura.kirana.dev/desktop/setup.exe")
-        .unwrap_err();
+    let bad_err =
+        validate_pinned_download_url("https://releases.aura.kirana.dev/desktop/setup.exe")
+            .unwrap_err();
     assert_eq!(bad_err.code, ErrorCode::UpdateRejected);
 }
 

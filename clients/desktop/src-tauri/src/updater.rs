@@ -697,7 +697,9 @@ mod tests {
             true,
             Some(staged),
             move || async move {
-                e_dl.lock().unwrap().push("download_and_install".to_string());
+                e_dl.lock()
+                    .unwrap()
+                    .push("download_and_install".to_string());
                 Ok((4096, Some(4096)))
             },
             move |evt| {
