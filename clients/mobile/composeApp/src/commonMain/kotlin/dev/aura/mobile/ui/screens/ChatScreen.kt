@@ -484,6 +484,7 @@ fun ChatScreen(
                 selectedEffortHint = state.selectedEffortHint,
                 selectedSkill = state.selectedSkill,
                 deliveryMode = state.deliveryMode,
+                deliveryModeOverride = state.deliveryModeOverride,
                 activeProjectId = state.activeProjectId,
                 projects = state.projects,
                 nodeTargets = state.nodeTargets,
@@ -523,7 +524,7 @@ fun ChatScreen(
                 onResetAll = {
                     callbacks.onSelectTierHint(null)
                     callbacks.onSelectEffortHint(null)
-                    callbacks.onSelectDeliveryMode(DeliveryModeOptions.first().mode)
+                    callbacks.onSelectDeliveryMode("default")
                     callbacks.onClearSkill()
                 },
             ),
@@ -1171,11 +1172,11 @@ private fun ChatComposerDock(
             selectedTierHint = state.selectedTierHint,
             selectedEffortHint = state.selectedEffortHint,
             selectedSkill = state.selectedSkill,
-            deliveryMode = state.deliveryMode,
+            deliveryModeOverride = state.deliveryModeOverride,
             onClearTier = { callbacks.onSelectTierHint(null) },
             onClearEffort = { callbacks.onSelectEffortHint(null) },
             onClearSkill = callbacks.onClearSkill,
-            onClearDeliveryMode = { callbacks.onSelectDeliveryMode(DeliveryModeOptions.first().mode) },
+            onClearDeliveryMode = { callbacks.onSelectDeliveryMode("default") },
         )
 
         if (activeProjectTarget.sendBlocked) {
@@ -1227,7 +1228,7 @@ private fun ChatComposerDock(
                     selectedTierHint = state.selectedTierHint,
                     selectedEffortHint = state.selectedEffortHint,
                     selectedSkill = state.selectedSkill,
-                    deliveryMode = state.deliveryMode,
+                    deliveryModeOverride = state.deliveryModeOverride,
                 ),
                 dotColor = when (activeProjectTarget.status) {
                     ProjectTargetStatus.NODE_HALTED -> c.danger
