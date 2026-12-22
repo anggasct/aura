@@ -309,10 +309,18 @@ func validateProviderShapeForZone(where string, preset *ProviderPreset, egressZo
 	} else if err := egress.ValidateBaseURL(preset.BaseURL); err != nil {
 		return configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "has invalid base_url: "+err.Error()))
 	}
-	if preset.AuthScheme != ProviderAuthBearer {
+	authScheme := preset.AuthScheme
+	if authScheme == "" {
+		authScheme = ProviderAuthBearer
+	}
+	if authScheme != ProviderAuthBearer {
 		return configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "uses unsupported auth scheme (must be "+ProviderAuthBearer+")"))
 	}
-	if preset.SessionBehavior != ProviderSessionNone && preset.SessionBehavior != ProviderSessionOpencode {
+	sessionBehavior := preset.SessionBehavior
+	if sessionBehavior == "" {
+		sessionBehavior = ProviderSessionNone
+	}
+	if sessionBehavior != ProviderSessionNone && sessionBehavior != ProviderSessionOpencode {
 		return configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "uses unsupported session behavior (must be "+ProviderSessionNone+" or "+ProviderSessionOpencode+")"))
 	}
 	return validateProviderHeaders(where, preset.Headers)

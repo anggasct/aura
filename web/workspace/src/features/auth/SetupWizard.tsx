@@ -27,6 +27,7 @@ const PROVIDER_PRESETS = [
     defaultModel: 'claude-sonnet-4-5',
     secretName: 'anthropic_api_key',
     defaultBaseUrl: 'https://api.anthropic.com',
+    sessionBehavior: 'none',
   },
   {
     id: 'openai',
@@ -35,6 +36,7 @@ const PROVIDER_PRESETS = [
     defaultModel: 'gpt-4.1',
     secretName: 'openai_api_key',
     defaultBaseUrl: 'https://api.openai.com/v1',
+    sessionBehavior: 'none',
   },
   {
     id: 'gemini',
@@ -43,6 +45,7 @@ const PROVIDER_PRESETS = [
     defaultModel: 'gemini-2.5-pro',
     secretName: 'gemini_api_key',
     defaultBaseUrl: 'https://generativelanguage.googleapis.com',
+    sessionBehavior: 'none',
   },
   {
     id: 'openrouter',
@@ -51,6 +54,25 @@ const PROVIDER_PRESETS = [
     defaultModel: 'anthropic/claude-sonnet-4-5',
     secretName: 'openrouter_api_key',
     defaultBaseUrl: 'https://openrouter.ai/api/v1',
+    sessionBehavior: 'none',
+  },
+  {
+    id: 'opencode-go',
+    label: 'OpenCode Go',
+    protocol: 'openai_responses',
+    defaultModel: 'claude-sonnet-4-5',
+    secretName: 'opencode_api_key',
+    defaultBaseUrl: 'https://opencode.ai/zen/go',
+    sessionBehavior: 'opencode-session',
+  },
+  {
+    id: 'custom',
+    label: 'Custom OpenAI-Compatible / Gateway',
+    protocol: 'openai_chat_compat',
+    defaultModel: '',
+    secretName: 'custom_provider_api_key',
+    defaultBaseUrl: '',
+    sessionBehavior: 'none',
   },
   {
     id: 'ollama',
@@ -59,7 +81,15 @@ const PROVIDER_PRESETS = [
     defaultModel: 'llama3.3',
     secretName: '',
     defaultBaseUrl: 'http://127.0.0.1:11434/v1',
+    sessionBehavior: 'none',
   },
+];
+
+const CUSTOM_PROTOCOLS = [
+  { id: 'openai_chat_compat', label: 'OpenAI Chat Compat' },
+  { id: 'openai_responses', label: 'OpenAI Responses' },
+  { id: 'anthropic_messages', label: 'Anthropic Messages' },
+  { id: 'gemini_native', label: 'Gemini Native' },
 ];
 
 export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizardProps) {
@@ -72,6 +102,8 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
   const [passkeyWarning, setPasskeyWarning] = useState<string | null>(null);
 
   const [provider, setProvider] = useState('anthropic');
+  const [customProtocol, setCustomProtocol] = useState('openai_chat_compat');
+  const [customBaseUrl, setCustomBaseUrl] = useState('');
   const [primaryModel, setPrimaryModel] = useState<DiscoveredModel>({ id: 'claude-sonnet-4-5', context_tokens: 200000 });
   const [fastModel, setFastModel] = useState<DiscoveredModel | null>(null);
   const [apiKey, setApiKey] = useState('');
@@ -193,6 +225,15 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
           allowPrivateEndpoint: true,
           unlockProof: proof,
         });
+      } else if (provider === 'custom') {
+        const trimmedBase = customBaseUrl.trim();
+        res = await client.testConnection({
+          kind: 'model',
+          provider: 'custom',
+          protocol: customProtocol,
+          baseUrl: trimmedBase || undefined,
+          transientCredential: apiKey.trim() || undefined,
+        });
       } else {
         res = await client.testConnection({
           kind: 'model',
@@ -207,10 +248,19 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
 
       if (res.ok && models.length === 0 && supported !== false) {
         try {
-          const disc = await client.discoverModels({
-            provider,
-            transient_credential: apiKey.trim() || undefined,
-          });
+          const disc = await client.discoverModels(
+            provider === 'custom'
+              ? {
+                  provider: 'custom',
+                  protocol: customProtocol,
+                  base_url: customBaseUrl.trim() || undefined,
+                  transient_credential: apiKey.trim() || undefined,
+                }
+              : {
+                  provider,
+                  transient_credential: apiKey.trim() || undefined,
+                },
+          );
           if (disc.ok) {
             models = disc.models || [];
             supported = disc.discovery_supported ?? true;
@@ -258,6 +308,19 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
       }
 
       const preset = PROVIDER_PRESETS.find((p) => p.id === provider) || PROVIDER_PRESETS[0];
+      const effectiveProtocol = preset.id === 'custom' ? customProtocol : preset.protocol;
+      const effectiveBaseUrl = preset.id === 'custom' ? customBaseUrl.trim() : preset.defaultBaseUrl;
+      const effectiveModelId = primaryModel.id.trim() || preset.defaultModel;
+      if (preset.id === 'custom' && !effectiveBaseUrl) {
+        setError('Custom provider requires a Base URL (e.g. https://api.example.com/v1).');
+        setPhase(null);
+        return;
+      }
+      if (!effectiveModelId) {
+        setError('Please enter or select a primary model ID.');
+        setPhase(null);
+        return;
+      }
       let apiKeyRef: string | undefined;
 
       if (apiKey.trim() && preset.secretName) {
@@ -301,6 +364,10 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
         telegramSecretStored = true;
       }
 
+      const defaultTokenizer =
+        effectiveProtocol === 'openai_responses' || effectiveProtocol === 'openai_chat_compat'
+          ? 'o200k_base'
+          : 'heuristic';
       const buildDef = (m: DiscoveredModel) =>
         preset.id === 'ollama'
           ? {
@@ -317,7 +384,10 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
               provider: preset.id,
               model: m.id.trim() || preset.defaultModel,
               ...(apiKeyRef ? { api_key_ref: apiKeyRef } : {}),
-              ...(m.context_tokens && m.context_tokens > 0 ? { capabilities: { context_tokens: m.context_tokens } } : {}),
+              capabilities: {
+                context_tokens: m.context_tokens && m.context_tokens > 0 ? m.context_tokens : 128000,
+                tokenizer: defaultTokenizer,
+              },
             };
 
       const primaryKey = slugifyModelKey(preset.id, primaryModel.id || preset.defaultModel);
@@ -332,20 +402,22 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
 
       const patch: Record<string, unknown> = {
         models: {
-          ...(preset.id !== 'ollama' && apiKeyRef
+          ...(preset.id !== 'ollama' && effectiveBaseUrl
             ? {
                 providers: {
                   [preset.id]: {
-                    protocol: preset.protocol,
-                    base_url: preset.defaultBaseUrl,
-                    api_key_ref: apiKeyRef,
+                    protocol: effectiveProtocol,
+                    base_url: effectiveBaseUrl,
+                    auth_scheme: 'bearer',
+                    session_behavior: preset.sessionBehavior,
+                    ...(apiKeyRef ? { api_key_ref: apiKeyRef } : {}),
                   },
                 },
               }
             : {}),
           definitions,
           routing: {
-            agent: 'default',
+            agent: 'primary',
             summarize: 'auxiliary',
             title: 'auxiliary',
             curation: 'auxiliary',
@@ -580,7 +652,10 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
                     setDiscoverySupported(null);
                     setShowCustomModelInput(false);
                     setFastModel(null);
-                    if (next) setPrimaryModel({ id: next.defaultModel });
+                    if (next) {
+                      setPrimaryModel({ id: next.defaultModel });
+                      if (next.id === 'custom') setShowCustomModelInput(true);
+                    }
                   }}
                 >
                   {PROVIDER_PRESETS.map((p) => (
@@ -607,6 +682,41 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
                 </div>
               )}
             </div>
+            {provider === 'custom' && (
+              <div className="grid-2">
+                <div className="field">
+                  <label className="field-label" htmlFor="wizard-custom-protocol">
+                    Protocol
+                  </label>
+                  <select
+                    id="wizard-custom-protocol"
+                    className="select"
+                    value={customProtocol}
+                    onChange={(e) => setCustomProtocol(e.target.value)}
+                  >
+                    {CUSTOM_PROTOCOLS.map((proto) => (
+                      <option key={proto.id} value={proto.id}>
+                        {proto.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="wizard-custom-base-url">
+                    Base URL
+                  </label>
+                  <input
+                    id="wizard-custom-base-url"
+                    type="url"
+                    className="input mono"
+                    value={customBaseUrl}
+                    onChange={(e) => setCustomBaseUrl(e.target.value)}
+                    placeholder="https://api.example.com/v1"
+                    autoComplete="off"
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="row-actions" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
               <button
