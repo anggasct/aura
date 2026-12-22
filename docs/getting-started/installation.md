@@ -95,7 +95,7 @@ aura status --probe live
 
 ## Option 4: Build from Source
 
-To build Aura yourself, install Go `1.26.12` or newer, then clone the repository and build:
+To build Aura yourself, install Go `1.26.12` or newer and Node.js `22` or newer (`npm`, used to build the embedded Web Workspace), then clone the repository and build:
 
 ```bash
 git clone https://github.com/anggasct/aura.git

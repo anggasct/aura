@@ -183,6 +183,13 @@ jobs:
       - name: Run Rust test suite
         run: cargo test --manifest-path clients/desktop/src-tauri/Cargo.toml
 
+      - name: Build Web Workspace assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix web/workspace ci
+          npm --prefix web/workspace run build
+
       - name: Build verified Aura sidecar binary
         shell: bash
         env:
@@ -239,8 +246,6 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          npm --prefix web/workspace ci
-          npm --prefix web/workspace run build
           cd clients/desktop
           npm install --no-audit --no-fund
           if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then

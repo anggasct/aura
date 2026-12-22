@@ -158,6 +158,14 @@ echo "yes"
 EOF
 	chmod 0755 "${shim_dir}/loginctl"
 
+	cat >"${shim_dir}/npm" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+echo "\$*" >>"${state_dir}/npm.log"
+exit 0
+EOF
+	chmod 0755 "${shim_dir}/npm"
+
 	cat >"${shim_dir}/uname" <<'EOF'
 #!/usr/bin/env bash
 case "${1:-}" in
@@ -509,6 +517,21 @@ test_deploy_happy_path_checksum_and_pruning() {
 		bash "${DEPLOY_SCRIPT}" --host test-station --profile native-linux >/dev/null
 
 	assert_eq "$(cat "${state_dir}/status.log")" "--probe ready" "deploy readiness probe without --remote-config must omit --config"
+
+	local npm_log
+	npm_log="$(cat "${state_dir}/npm.log")"
+	assert_contains "${npm_log}" "--prefix web/workspace run build" "deploy-station.sh must rebuild web/workspace assets by default"
+
+	# Verify AURA_SKIP_WEB_BUILD=1 skips npm build cleanly
+	rm -f "${state_dir}/npm.log"
+	PATH="${shim_dir}:${PATH}" \
+		FAKE_REMOTE_HOME="${remote_home}" FAKE_REMOTE_PATH="${shim_dir}:${PATH}" \
+		FAKE_SSH_LOG="${state_dir}/ssh.log" FAKE_SCP_LOG="${state_dir}/scp.log" \
+		FAKE_GO_LOG="${state_dir}/go.log" FAKE_BUILT_BINARY="${built_v2}" \
+		FAKE_AURA_STATUS_LOG="${state_dir}/status.log" \
+		AURA_SKIP_WEB_BUILD=1 AURA_POLL_INTERVAL=0 \
+		bash "${DEPLOY_SCRIPT}" --host test-station --profile native-linux >/dev/null
+	assert_file_not_exists "${state_dir}/npm.log"
 
 	local go_log
 	go_log="$(cat "${state_dir}/go.log")"

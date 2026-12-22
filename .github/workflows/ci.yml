@@ -21,7 +21,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  web-build:
+    name: Build & test Web Workspace
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/workspace/package-lock.json
+
+      - name: Build, test, and verify Web Workspace bundle
+        run: |
+          set -euo pipefail
+          npm --prefix web/workspace ci
+          npm --prefix web/workspace run build
+          npm --prefix web/workspace test
+          bash scripts/check-web-bundle.sh
+
+      - name: Upload built Web Workspace assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: web-workspace-dist
+          path: web/workspace/dist
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
   static-check:
+    needs: [web-build]
     strategy:
       fail-fast: false
       matrix:
@@ -30,6 +61,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: web-workspace-dist
+          path: web/workspace/dist
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -47,9 +83,12 @@ jobs:
             ${{ matrix.target }}-${{ runner.os }}-
 
       - name: Static checks
+        env:
+          AURA_SKIP_WEB_BUILD: '1'
         run: make ${{ matrix.target }}
 
   build-all:
+    needs: [web-build]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -58,12 +97,19 @@ jobs:
         with:
           fetch-depth: 0
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: web-workspace-dist
+          path: web/workspace/dist
+
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
 
       - name: Build every release platform
+        env:
+          AURA_SKIP_WEB_BUILD: '1'
         run: make build-all
 
       - name: Upload artifacts
@@ -75,10 +121,16 @@ jobs:
           if-no-files-found: error
 
   build-profiles:
+    needs: [web-build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: web-workspace-dist
+          path: web/workspace/dist
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -86,9 +138,12 @@ jobs:
           cache: true
 
       - name: Build and test every capability profile
+        env:
+          AURA_SKIP_WEB_BUILD: '1'
         run: make build-profiles
 
   test-linux:
+    needs: [web-build]
     strategy:
       fail-fast: false
       matrix:
@@ -108,20 +163,33 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: web-workspace-dist
+          path: web/workspace/dist
+
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
 
       - name: Race tests (${{ matrix.shard }})
+        env:
+          AURA_SKIP_WEB_BUILD: '1'
         run: make test-shard SHARD=${{ matrix.shard }}
 
   test-macos-pr:
+    needs: [web-build]
     if: github.event_name == 'pull_request'
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: web-workspace-dist
+          path: web/workspace/dist
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -129,9 +197,12 @@ jobs:
           cache: true
 
       - name: Race tests (macOS OS-sensitive)
+        env:
+          AURA_SKIP_WEB_BUILD: '1'
         run: make test-shard SHARD=macos-os
 
   test-macos-main:
+    needs: [web-build]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
@@ -147,19 +218,32 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: web-workspace-dist
+          path: web/workspace/dist
+
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
 
       - name: Race tests (${{ matrix.shard }})
+        env:
+          AURA_SKIP_WEB_BUILD: '1'
         run: make test-shard SHARD=${{ matrix.shard }}
 
   durable:
+    needs: [web-build]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: web-workspace-dist
+          path: web/workspace/dist
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:

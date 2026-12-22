@@ -75,6 +75,11 @@ func (h *Handler) serveWebWorkspaceSPA(w http.ResponseWriter, r *http.Request) b
 	}
 
 	if rel != "index.html" {
+		if hasHiddenPathSegment(rel) {
+			SetWebWorkspaceSecurityHeaders(w)
+			http.NotFound(w, r)
+			return true
+		}
 		if info, statErr := fs.Stat(distFS, rel); statErr == nil && !info.IsDir() {
 			serveEmbeddedAsset(w, r, distFS, rel, strings.HasPrefix(rel, "assets/"))
 			return true
@@ -88,6 +93,15 @@ func (h *Handler) serveWebWorkspaceSPA(w http.ResponseWriter, r *http.Request) b
 
 	serveEmbeddedAsset(w, r, distFS, "index.html", false)
 	return true
+}
+
+func hasHiddenPathSegment(rel string) bool {
+	for _, seg := range strings.Split(rel, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return true
+		}
+	}
+	return false
 }
 
 func serveEmbeddedAsset(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string, immutable bool) {

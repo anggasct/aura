@@ -1,4 +1,5 @@
 GO        ?= go
+NPM       ?= npm
 BINARY    := aura
 PKG       := github.com/anggasct/aura/internal/app
 CAPS_PKG  := github.com/anggasct/aura/internal/platform/capability
@@ -21,12 +22,24 @@ PROFILES  := core exec-linux browser-linux native-linux
 # paths, or process vocabulary in shipped code.
 INTERNAL_REFS := (AC|IMP|CAP|ADR)-[0-9]+|feat-[a-z0-9-]+|specs?/|project-docs|development-plan|delivery queue|delivery os|hermes|kanban
 
-.PHONY: build build-all build-profiles build-voice-native test-voice-native plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets plugin-google-drive plugin-google-contacts plugin-google-tasks plugins-google plugin-caldav plugin-carddav plugins-dav test test-shard e2e vet fmt-check lint refs-check model-registry-check arch-check contract-check update-contracts web-bundle-check static-check static-check-darwin verify security eval load soak integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check install deploy-station rollback-station clean
+.PHONY: web-build web-test build build-all build-profiles build-voice-native test-voice-native plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets plugin-google-drive plugin-google-contacts plugin-google-tasks plugins-google plugin-caldav plugin-carddav plugins-dav test test-shard e2e vet fmt-check lint refs-check model-registry-check arch-check contract-check update-contracts web-bundle-check static-check static-check-darwin verify security eval load soak integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check install deploy-station rollback-station clean
 
-build:
+web-build:
+	@if [ "$(AURA_SKIP_WEB_BUILD)" = "1" ]; then \
+		echo "skipping web-build (AURA_SKIP_WEB_BUILD=1)"; \
+	else \
+		if [ ! -d web/workspace/node_modules ]; then $(NPM) --prefix web/workspace ci; fi; \
+		$(NPM) --prefix web/workspace run build; \
+	fi
+
+web-test:
+	@if [ ! -d web/workspace/node_modules ]; then $(NPM) --prefix web/workspace ci; fi
+	$(NPM) --prefix web/workspace test
+
+build: web-build
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/aura
 
-build-all:
+build-all: web-build
 	mkdir -p dist
 	@for p in $(PLATFORMS); do \
 		os=$${p%/*}; arch=$${p#*/}; \
@@ -34,7 +47,7 @@ build-all:
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o dist/$(BINARY)-$$os-$$arch ./cmd/aura || exit 1; \
 	done
 
-build-profiles:
+build-profiles: web-build
 	@for profile in $(PROFILES); do \
 		echo "building and testing profile $$profile"; \
 		ldflags="-s -w -X $(PKG).version=$(VERSION) -X $(PKG).commit=$(COMMIT) -X $(PKG).date=$(DATE) -X $(CAPS_PKG).buildProfile=$$profile -X $(CAPS_PKG).buildCapabilities=$(CAPABILITIES)"; \
@@ -42,7 +55,7 @@ build-profiles:
 		$(GO) test -race -count=1 -ldflags "-X $(CAPS_PKG).buildProfile=$$profile" ./internal/platform/capability/... || exit 1; \
 	done
 
-build-voice-native:
+build-voice-native: web-build
 	CGO_ENABLED=1 $(GO) build -trimpath -tags voice_native -ldflags "-s -w -X $(PKG).version=$(VERSION) -X $(PKG).commit=$(COMMIT) -X $(PKG).date=$(DATE) -X $(CAPS_PKG).buildProfile=native-linux -X $(CAPS_PKG).buildCapabilities=voice-native" -o dist/$(BINARY)-voice-native ./cmd/aura
 
 test-voice-native:
@@ -109,11 +122,11 @@ plugins-dav: plugin-caldav plugin-carddav
 # internal/app aggregates the composition-root integration suites and approaches
 # 15m on a loaded runner; keep explicit headroom under the 35m CI job limit
 # instead of failing intermittently.
-test:
+test: web-build
 	$(GO) test -race -timeout 25m ./...
 	$(GO) test -race -tags e2e -count=1 ./internal/channels/terminal/...
 
-test-shard:
+test-shard: web-build
 	GO=$(GO) bash scripts/ci-test-shard.sh "$(SHARD)"
 
 e2e:
@@ -166,7 +179,7 @@ model-registry-check:
 		exit 1; \
 	fi
 
-web-bundle-check:
+web-bundle-check: web-build
 	bash scripts/check-web-bundle.sh
 
 static-check: fmt-check vet lint refs-check model-registry-check arch-check contract-check web-bundle-check release-check
@@ -253,7 +266,7 @@ SYFT_VERSION       ?= v1.42.3
 release-check:
 	$(GO) run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION) check
 
-release-snapshot:
+release-snapshot: web-build
 	$(GO) install github.com/anchore/syft/cmd/syft@$(SYFT_VERSION)
 	$(GO) run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION) release --snapshot --clean --skip=sign
 

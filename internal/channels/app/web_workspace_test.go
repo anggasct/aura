@@ -158,6 +158,15 @@ func TestWebWorkspaceEmbeddedServingCSPAndAdminRedirect(t *testing.T) {
 	}
 	assertWebWorkspaceHeaders(t, "/assets/nonexistent.js", assetResp.Header)
 
+	for _, hiddenPath := range []string{"/.gitkeep", "/assets/.hidden", "/.hidden/file", "/.vite/manifest.json"} {
+		dotfileResp := httpGetWithCtx(t, nil, srv.URL+hiddenPath)
+		_ = dotfileResp.Body.Close()
+		if dotfileResp.StatusCode != http.StatusNotFound {
+			t.Fatalf("GET %s status = %d, want 404", hiddenPath, dotfileResp.StatusCode)
+		}
+		assertWebWorkspaceHeaders(t, hiddenPath, dotfileResp.Header)
+	}
+
 	for _, apiPath := range []string{"/v1/app/config", "/v1/app/unknown", "/ws"} {
 		apiResp := httpGetWithCtx(t, nil, srv.URL+apiPath)
 		_ = apiResp.Body.Close()

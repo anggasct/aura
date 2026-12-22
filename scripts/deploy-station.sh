@@ -174,6 +174,18 @@ build_binary() {
 
 	local ldflags="-s -w -X ${PKG}.version=${version} -X ${PKG}.commit=${commit} -X ${PKG}.date=${build_date} -X ${CAPS_PKG}.buildProfile=${profile} -X ${CAPS_PKG}.buildCapabilities=${capabilities}"
 
+	if [ "${AURA_SKIP_WEB_BUILD:-0}" != "1" ] && [ -f "${build_dir}/web/workspace/package.json" ]; then
+		require_cmd npm
+		log "Building Web Workspace assets"
+		(
+			cd "${build_dir}"
+			if [ ! -d web/workspace/node_modules ]; then
+				npm --prefix web/workspace ci >/dev/null
+			fi
+			npm --prefix web/workspace run build >/dev/null
+		) || die "web workspace build failed"
+	fi
+
 	log "Building Aura (${target_os}/${target_arch}, profile=${profile}, version=${version}, commit=${commit})"
 	(
 		cd "${build_dir}"
