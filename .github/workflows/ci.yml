@@ -12,6 +12,7 @@ on:
       - '.github/workflows/mobile.yml'
       - '.github/workflows/desktop.yml'
       - '.github/workflows/docs.yml'
+      - '.github/workflows/macos-nightly.yml'
 
 permissions:
   contents: read
@@ -116,8 +117,36 @@ jobs:
       - name: Race tests (${{ matrix.shard }})
         run: make test-shard SHARD=${{ matrix.shard }}
 
-  test-macos-pr:
+  macos-changes:
+    name: Detect macOS-sensitive changes
     if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.filter.outputs.run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          changed="$(git diff --name-only "${BASE_SHA}" "${HEAD_SHA}")"
+          if printf '%s\n' "${changed}" | grep -Eq '(_darwin\.go$|^go\.(mod|sum)$|^Makefile$|^scripts/ci-test-shard\.sh$|^internal/platform/(storage|sandbox|capability|secret|appdevice|logging)/|^internal/modules/(shellexec|codeexec|filesystem|lsptools)/|^internal/channels/app/|^internal/cli/)'; then
+            echo "run=true" >> "${GITHUB_OUTPUT}"
+            echo "macOS-sensitive changes detected."
+          else
+            echo "run=false" >> "${GITHUB_OUTPUT}"
+            echo "No macOS-sensitive changes; skipping macOS PR race tests."
+          fi
+
+  test-macos-pr:
+    needs: [macos-changes]
+    if: github.event_name == 'pull_request' && needs.macos-changes.outputs.run == 'true'
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -130,30 +159,6 @@ jobs:
 
       - name: Race tests (macOS OS-sensitive)
         run: make test-shard SHARD=macos-os
-
-  test-macos-main:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    strategy:
-      fail-fast: false
-      matrix:
-        shard:
-          - app-1of4
-          - app-2of4
-          - app-3of4
-          - app-4of4
-          - packages
-    runs-on: macos-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Race tests (${{ matrix.shard }})
-        run: make test-shard SHARD=${{ matrix.shard }}
 
   durable:
     runs-on: ubuntu-latest
