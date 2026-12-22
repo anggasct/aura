@@ -1,13 +1,17 @@
 package dev.aura.mobile
 
 import dev.aura.mobile.protocol.DiscoveredModel
+import dev.aura.mobile.protocol.OperationDataParser
 import dev.aura.mobile.security.AuraPalette
 import dev.aura.mobile.security.AuraThemeMode
+import dev.aura.mobile.ui.state.ActivityFilterKind
 import dev.aura.mobile.ui.state.ConfigPatchBuilders
 import dev.aura.mobile.ui.state.ConfigSectionTab
 import dev.aura.mobile.ui.state.ControlPlaneDomainCatalog
 import dev.aura.mobile.ui.state.ExtendedChannelConfigView
+import dev.aura.mobile.ui.state.InboxTab
 import dev.aura.mobile.ui.state.ModelRole
+import dev.aura.mobile.ui.state.OperationsHubTab
 import dev.aura.mobile.ui.state.SettingsGroupId
 import dev.aura.mobile.ui.state.SetupCapabilityPreset
 import dev.aura.mobile.ui.state.SetupWizardUiState
@@ -117,5 +121,34 @@ class CrossSurfaceIaParityGateTest {
         )
         val matrixCaps = matrixPatch["capabilities"]!!.jsonObject["enabled"]!!.jsonArray.map { it.jsonPrimitive.content }
         assertTrue("matrix-native" in matrixCaps)
+    }
+
+    @Test
+    fun mobileInboxOperationsAndLiveAgentsMatchCanonicalSurfaceIaContract() {
+        val raw = File(locateRepoRoot(), "testdata/golden/app-contracts.json").readText()
+        val surfaceIa = Json.parseToJsonElement(raw).jsonObject["surface_ia"]!!.jsonObject
+
+        val expectedInboxTabs = surfaceIa["inbox_tabs"]!!.jsonArray.map { el ->
+            el.jsonObject["id"]!!.jsonPrimitive.content to el.jsonObject["label"]!!.jsonPrimitive.content
+        }
+        assertEquals(expectedInboxTabs, InboxTab.entries.map { it.id to it.label })
+
+        val expectedOpsTabs = surfaceIa["operations_tabs"]!!.jsonArray.map { el ->
+            el.jsonObject["id"]!!.jsonPrimitive.content to el.jsonObject["label"]!!.jsonPrimitive.content
+        }
+        assertEquals(expectedOpsTabs, OperationsHubTab.entries.map { it.id to it.label })
+
+        val expectedAgentKinds = surfaceIa["live_agent_kinds"]!!.jsonArray.map { el ->
+            el.jsonObject["label"]!!.jsonPrimitive.content
+        }
+        assertEquals(expectedAgentKinds, ActivityFilterKind.entries.map { it.label })
+
+        val goalsPayload = Json.parseToJsonElement(
+            """{"rows":[{"id":"g_1","title":"Ship Aura v2","status":"active","budget_micros":2500000,"deadline_at":"2027-01-15"}]}""",
+        )
+        val goals = OperationDataParser.parseGoals(goalsPayload)
+        assertEquals(1, goals.size)
+        assertEquals("Ship Aura v2", goals[0].title)
+        assertEquals(2_500_000L, goals[0].budgetMicros)
     }
 }

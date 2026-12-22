@@ -69,7 +69,7 @@ import {
   type ChatTimelineItem,
 } from './features/chat/ChatWorkspace';
 import type { ComposerSkillOption, ComposerSubmitPayload } from './features/chat/Composer';
-import type { OpsTab } from './features/ops/OperationsHubScreen';
+import { normalizeOpsTab, type OpsTab } from './features/ops/operationParsers';
 import {
   ProjectGlyph,
   formatProjectHostBadge,
@@ -99,6 +99,9 @@ const SettingsHub = lazy(() =>
 );
 const OperationsHubScreen = lazy(() =>
   import('./features/ops/OperationsHubScreen').then((m) => ({ default: m.OperationsHubScreen })),
+);
+const InboxScreen = lazy(() =>
+  import('./features/inbox/InboxScreen').then((m) => ({ default: m.InboxScreen })),
 );
 
 type AuthRoute = 'login' | 'setup' | null;
@@ -159,31 +162,39 @@ function parsePath(pathname: string): {
     }
   }
   if (clean.startsWith('/setup')) {
-    return { authRoute: 'setup', nav: 'chat', settingsSection: 'models', opsTab: 'inbox' };
+    return { authRoute: 'setup', nav: 'chat', settingsSection: 'models', opsTab: 'schedules' };
   }
   if (clean.startsWith('/pair')) {
     if (typeof window !== 'undefined') {
       window.history.replaceState({}, '', '/login');
     }
-    return { authRoute: 'login', nav: 'chat', settingsSection: 'models', opsTab: 'inbox' };
+    return { authRoute: 'login', nav: 'chat', settingsSection: 'models', opsTab: 'schedules' };
   }
   if (clean.startsWith('/login')) {
-    return { authRoute: 'login', nav: 'chat', settingsSection: 'models', opsTab: 'inbox' };
+    return { authRoute: 'login', nav: 'chat', settingsSection: 'models', opsTab: 'schedules' };
   }
   if (clean.startsWith('/agents')) {
-    return { authRoute: null, nav: 'agents', settingsSection: 'models', opsTab: 'inbox' };
+    return { authRoute: null, nav: 'agents', settingsSection: 'models', opsTab: 'schedules' };
   }
   if (clean.startsWith('/canvas')) {
-    return { authRoute: null, nav: 'canvas', settingsSection: 'models', opsTab: 'inbox' };
+    return { authRoute: null, nav: 'canvas', settingsSection: 'models', opsTab: 'schedules' };
   }
-  if (clean.startsWith('/ops')) {
-    const sub = clean.replace(/^\/ops\/?/, '').split('/')[0] as OpsTab;
-    const validOps: OpsTab[] = ['inbox', 'nodes', 'health', 'reviewer', 'schedules', 'goals', 'panic'];
+  if (clean.startsWith('/inbox')) {
+    return { authRoute: null, nav: 'inbox', settingsSection: 'models', opsTab: 'schedules' };
+  }
+  if (clean.startsWith('/operations') || clean.startsWith('/ops')) {
+    const sub = clean.replace(/^\/(?:operations|ops)\/?/, '').split('/')[0];
+    if (sub === 'inbox') {
+      return { authRoute: null, nav: 'inbox', settingsSection: 'models', opsTab: 'schedules' };
+    }
+    if (sub === 'reviewer') {
+      return { authRoute: null, nav: 'settings', settingsSection: 'security_reviewer', opsTab: 'schedules' };
+    }
     return {
       authRoute: null,
-      nav: sub === 'inbox' ? 'inbox' : 'ops',
+      nav: 'ops',
       settingsSection: 'models',
-      opsTab: validOps.includes(sub) ? sub : 'inbox',
+      opsTab: normalizeOpsTab(sub),
     };
   }
   if (clean.startsWith('/settings')) {
@@ -192,7 +203,7 @@ function parsePath(pathname: string): {
       authRoute: null,
       nav: 'settings',
       settingsSection: normalizeSettingsSection(sub),
-      opsTab: 'inbox',
+      opsTab: 'schedules',
     };
   }
   const chatMatch = /^\/chat\/(.+)$/.exec(clean);
@@ -201,7 +212,7 @@ function parsePath(pathname: string): {
     nav: 'chat',
     sessionIdFromUrl: chatMatch ? decodeURIComponent(chatMatch[1]) : undefined,
     settingsSection: 'models',
-    opsTab: 'inbox',
+    opsTab: 'schedules',
   };
 }
 
@@ -1029,7 +1040,13 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [activeTurnSessionId, setActiveTurnSessionId] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<CommandCatalogResponse>({ commands: [], groups: [] });
   const [approvals, setApprovals] = useState<ApprovalCard[]>([]);
+  const [settledApprovals, setSettledApprovals] = useState<ApprovalCard[]>([]);
   const [clarifications, setClarifications] = useState<ClarificationItem[]>([]);
+  const [settledClarifications, setSettledClarifications] = useState<ClarificationItem[]>([]);
+  const approvalsRef = useRef<ApprovalCard[]>([]);
+  const clarificationsRef = useRef<ClarificationItem[]>([]);
+  approvalsRef.current = approvals;
+  clarificationsRef.current = clarifications;
   const [canvasPanels, setCanvasPanels] = useState<CanvasPanel[]>([]);
   const [nodeTargets, setNodeTargets] = useState<NodeTarget[]>([]);
   const [projects, setProjects] = useState<ProjectView[]>([]);
@@ -1050,6 +1067,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false);
   const [latestActivityFrame, setLatestActivityFrame] = useState<HubFrame | null>(null);
   const [latestDiagnosticsFrame, setLatestDiagnosticsFrame] = useState<HubFrame | null>(null);
+  const [latestBroadcastFrame, setLatestBroadcastFrame] = useState<HubFrame | null>(null);
   const [latestSecurityFrame, setLatestSecurityFrame] = useState<HubFrame | null>(null);
   const [latestConfigFrame, setLatestConfigFrame] = useState<HubFrame | null>(null);
   const [securityNowMs, setSecurityNowMs] = useState(() => Date.now());
@@ -1931,7 +1949,15 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             }
           } else if (frame.type === 'approval.settled' || frame.type === 'approval.resolved') {
             const tokenId = String(payload.token_id || '');
+            const decision = String(payload.decision || payload.state || 'settled');
             recordBoundedToken(settledApprovalsRef.current, tokenId);
+            const foundApproval = approvalsRef.current.find((a) => a.token_id === tokenId);
+            if (foundApproval) {
+              setSettledApprovals((hist) => [
+                { ...foundApproval, state: decision === 'reject' || decision === 'rejected' ? 'denied' : decision },
+                ...hist.filter((h) => h.token_id !== tokenId),
+              ].slice(0, 50));
+            }
             setApprovals((prev) => prev.filter((a) => a.token_id !== tokenId));
           } else if (
             frame.type === 'clarification.opened' ||
@@ -1979,8 +2005,18 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             }
           } else if (frame.type === 'clarification.settled' || frame.type === 'clarification.resolved') {
             const tokenId = String(payload.token_id || '');
+            const stateLabel = String(payload.state || 'answered');
             recordBoundedToken(settledClarificationsRef.current, tokenId);
+            const foundClarification = clarificationsRef.current.find((c) => c.token_id === tokenId);
+            if (foundClarification) {
+              setSettledClarifications((hist) => [
+                { ...foundClarification, state: stateLabel },
+                ...hist.filter((h) => h.token_id !== tokenId),
+              ].slice(0, 50));
+            }
             setClarifications((prev) => prev.filter((c) => c.token_id !== tokenId));
+          } else if (frame.type === 'broadcast.delivered') {
+            setLatestBroadcastFrame(frame);
           }
         } else if (frame.stream === 'canvas') {
           if (
@@ -2533,9 +2569,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     }
   };
 
-  const handleSendMessage = async (payload: ComposerSubmitPayload) => {
-    const sid = activeSessionId || generateNativeSessionId(defaultAgentId);
-    if (!activeSessionId) setActiveSessionId(sid);
+  const handleSendMessage = async (payload: ComposerSubmitPayload, targetSessionId?: string) => {
+    const sid = targetSessionId || activeSessionId || generateNativeSessionId(defaultAgentId);
+    if (sid !== activeSessionId) setActiveSessionId(sid);
 
     const localId = `local-${Date.now()}`;
     const optimisticAttachments: ChatAttachmentItem[] =
@@ -2695,6 +2731,10 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         preview_digest: card.preview_digest,
       });
       recordBoundedToken(settledApprovalsRef.current, card.token_id);
+      setSettledApprovals((hist) => [
+        { ...card, state: action === 'reject' ? 'denied' : 'approved' },
+        ...hist.filter((h) => h.token_id !== card.token_id),
+      ].slice(0, 50));
       setApprovals((prev) => prev.filter((a) => a.token_id !== card.token_id));
       return;
     }
@@ -2716,6 +2756,10 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       unlock_proof: proof,
     });
     recordBoundedToken(settledApprovalsRef.current, card.token_id);
+    setSettledApprovals((hist) => [
+      { ...card, state: 'approved' },
+      ...hist.filter((h) => h.token_id !== card.token_id),
+    ].slice(0, 50));
     setApprovals((prev) => prev.filter((a) => a.token_id !== card.token_id));
   };
 
@@ -2772,6 +2816,10 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     const res = await client.answerClarification(item.token_id, body);
     if (res.terminal === true) {
       recordBoundedToken(settledClarificationsRef.current, item.token_id);
+      setSettledClarifications((hist) => [
+        { ...item, state: 'answered' },
+        ...hist.filter((h) => h.token_id !== item.token_id),
+      ].slice(0, 50));
       setClarifications((prev) => prev.filter((c) => c.token_id !== item.token_id));
     } else if (res.clarification) {
       setClarifications((prev) =>
@@ -3204,10 +3252,10 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           {(
             [
               { id: 'chat', label: 'Chat', path: '/chat', icon: <MessageSquareIcon size={16} /> },
+              { id: 'inbox', label: 'Inbox', path: '/inbox', icon: <InboxIcon size={16} />, badge: inboxCount },
               { id: 'agents', label: 'Live Agents', path: '/agents', icon: <ActivityIcon size={16} /> },
               { id: 'canvas', label: 'Canvas', path: '/canvas', icon: <LayoutIcon size={16} /> },
-              { id: 'inbox', label: 'Inbox & Approvals', path: '/ops/inbox', icon: <InboxIcon size={16} />, badge: inboxCount },
-              { id: 'ops', label: 'Operations', path: '/ops/nodes', icon: <ShieldAlertIcon size={16} /> },
+              { id: 'ops', label: 'Operations', path: '/operations', icon: <ShieldAlertIcon size={16} /> },
               { id: 'settings', label: 'Settings', path: '/settings/models', icon: <SettingsIcon size={16} /> },
             ] as const
           ).map((item) => (
@@ -3996,7 +4044,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             nodeTargets={nodeTargets}
             onChangeProject={(projectId) => handleChangeSessionProject(activeSessionId, projectId)}
             onOpenNewProject={() => openAddProjectModal()}
-            onCheckNode={() => navigate('/ops/nodes')}
+            onCheckNode={() => navigate('/operations/active_nodes')}
             approvals={approvals}
             clarifications={clarifications}
             talkOpen={talkOpen}
@@ -4085,12 +4133,37 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                   <CommandCenterScreen
                     client={client}
                     latestActivityFrame={latestActivityFrame}
+                    activeSessionId={activeSessionId}
+                    deviceId={me.device_id}
                     onInspectWorktreeDiff={(branch) => {
                       setWorkbenchWorktree(branch);
                       setWorkbenchTab('diff');
                       setDrawerTab('workbench');
                       setDrawerOpen(true);
                       navigate('/chat');
+                    }}
+                    onOpenParentSession={(sessionId) => {
+                      setActiveSessionId(sessionId);
+                      navigate(`/chat/${encodeURIComponent(sessionId)}`);
+                    }}
+                    onRetryRunInChat={(prompt, sessionId) => {
+                      if (sessionId) {
+                        setActiveSessionId(sessionId);
+                        navigate(`/chat/${encodeURIComponent(sessionId)}`);
+                      } else {
+                        navigate('/chat');
+                      }
+                      void handleSendMessage(
+                        {
+                          text: prompt,
+                          tierHint: '',
+                          effortHint: '',
+                          skill: '',
+                          attachmentIds: [],
+                          projectId: activeProject?.id || null,
+                        },
+                        sessionId,
+                      );
                     }}
                   />
                 )}
@@ -4106,20 +4179,51 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     onUnlockRequired={handleCanvasUnlockRequired}
                   />
                 )}
-                {(nav === 'inbox' || nav === 'ops') && (
+                {nav === 'inbox' && (
+                  <InboxScreen
+                    client={client}
+                    approvals={approvals}
+                    clarifications={clarifications}
+                    settledApprovals={settledApprovals}
+                    settledClarifications={settledClarifications}
+                    latestBroadcastFrame={latestBroadcastFrame}
+                    onResolveApproval={handleResolveApproval}
+                    onAnswerClarification={handleAnswerClarification}
+                    onContinueInChat={(prompt) => {
+                      navigate('/chat');
+                      void handleSendMessage({
+                        text: prompt,
+                        tierHint: '',
+                        effortHint: '',
+                        skill: '',
+                        attachmentIds: [],
+                        projectId: activeProject?.id || null,
+                      });
+                    }}
+                  />
+                )}
+                {nav === 'ops' && (
                   <OperationsHubScreen
                     client={client}
                     me={me}
-                    initialTab={nav === 'inbox' ? 'inbox' : opsTab}
-                    approvals={approvals}
-                    clarifications={clarifications}
+                    initialTab={opsTab}
                     nodeTargets={nodeTargets}
+                    sessions={sessions}
                     activeSessionId={activeSessionId}
                     latestDiagnosticsFrame={latestDiagnosticsFrame}
-                    onResolveApproval={handleResolveApproval}
-                    onAnswerClarification={handleAnswerClarification}
                     onDesktopPanic={handleDesktopPanic}
                     onChatOnNode={handleChatOnNode}
+                    onContinueInChat={(prompt) => {
+                      navigate('/chat');
+                      void handleSendMessage({
+                        text: prompt,
+                        tierHint: '',
+                        effortHint: '',
+                        skill: '',
+                        attachmentIds: [],
+                        projectId: activeProject?.id || null,
+                      });
+                    }}
                     onTargetsUpdated={setNodeTargets}
                     onOpenNodesSettings={() => navigate('/settings/nodes')}
                   />
@@ -4237,10 +4341,31 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 <CommandCenterScreen
                   client={client}
                   latestActivityFrame={latestActivityFrame}
+                  activeSessionId={activeSessionId}
+                  deviceId={me.device_id}
                   onInspectWorktreeDiff={(branch) => {
                     setWorkbenchWorktree(branch);
                     setWorkbenchTab('diff');
                     setDrawerTab('workbench');
+                  }}
+                  onOpenParentSession={(sessionId) => {
+                    setActiveSessionId(sessionId);
+                  }}
+                  onRetryRunInChat={(prompt, sessionId) => {
+                    if (sessionId) {
+                      setActiveSessionId(sessionId);
+                    }
+                    void handleSendMessage(
+                      {
+                        text: prompt,
+                        tierHint: '',
+                        effortHint: '',
+                        skill: '',
+                        attachmentIds: [],
+                        projectId: activeProject?.id || null,
+                      },
+                      sessionId,
+                    );
                   }}
                 />
               )}

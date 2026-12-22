@@ -100,9 +100,11 @@ describe('Command Center Live Agents, Trace, Worktree & Staff Clarifications', (
 
     await waitFor(() => expect(screen.getAllByText('Refactor Storage Engine').length).toBeGreaterThanOrEqual(1));
     expect(screen.getByText('Audit SQLite migrations')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByText('Schema v123 verified cleanly')).toBeInTheDocument());
-    expect(screen.getByText('All 14 SQLite tests passed')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('All 14 SQLite tests passed')).toBeInTheDocument());
     expect(screen.getAllByText(/wt\/storage-v2/).length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByRole('tab', { name: /Board/i }));
+    await waitFor(() => expect(screen.getByText('Schema v123 verified cleanly')).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('button', { name: /Inspect Worktree Diff/i }));
     expect(onInspectDiff).toHaveBeenCalledWith('wt/storage-v2');

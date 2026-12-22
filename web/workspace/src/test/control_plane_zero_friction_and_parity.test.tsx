@@ -522,12 +522,8 @@ describe('Zero-Friction Models, Guided Vault Migration, Client Telemetry & Zero-
       <OperationsHubScreen
         client={client}
         me={OWNER_ME}
-        initialTab="health"
-        approvals={[]}
-        clarifications={[]}
+        initialTab="health_evolution"
         activeSessionId="main/app/s1"
-        onResolveApproval={vi.fn(async () => undefined)}
-        onAnswerClarification={vi.fn(async () => undefined)}
         onDesktopPanic={vi.fn(async () => undefined)}
       />,
     );
@@ -551,17 +547,13 @@ describe('Zero-Friction Models, Guided Vault Migration, Client Telemetry & Zero-
       <OperationsHubScreen
         client={client}
         me={OWNER_ME}
-        initialTab="health"
-        approvals={[]}
-        clarifications={[]}
+        initialTab="health_evolution"
         activeSessionId="main/app/s1"
         latestDiagnosticsFrame={{
           stream: 'system',
           type: 'diagnostics.client_error',
           payload: { action: 'reopened', group_id: 'grp_web_1' },
         }}
-        onResolveApproval={vi.fn(async () => undefined)}
-        onAnswerClarification={vi.fn(async () => undefined)}
         onDesktopPanic={vi.fn(async () => undefined)}
       />,
     );

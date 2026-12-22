@@ -1071,6 +1071,11 @@ export interface ApprovalCard {
   mesh_role?: string;
   mesh_sig_fingerprint?: string;
   mesh_kem_fingerprint?: string;
+  reviewer_assessment?: {
+    signal?: string;
+    summary?: string;
+    matched_rule_ids?: string[];
+  };
   created_at: string;
   expires_at: string;
 }

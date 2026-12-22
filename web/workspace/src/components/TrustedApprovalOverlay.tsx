@@ -231,6 +231,36 @@ export function TrustedApprovalOverlay({
 
             <div style={{ fontSize: 13.5, whiteSpace: 'pre-line' }}>{card.card_text}</div>
 
+            {card.reviewer_assessment && (
+              <div
+                className="banner"
+                role="note"
+                data-testid={`reviewer-assessment-${card.token_id}`}
+                style={{ fontSize: 12.5, padding: '8px 10px' }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <strong>
+                    Action Reviewer Advisory:{' '}
+                    {(() => {
+                      const sig = (card.reviewer_assessment.signal || '').toLowerCase();
+                      if (sig === 'routine' || sig === 'allow' || sig === 'safe' || sig === 'low_risk') return 'Looks safe';
+                      if (sig === 'deny' || sig === 'block' || sig === 'high_risk') return 'High risk';
+                      if (sig === 'caution' || sig === 'warn' || sig === 'review') return 'Review carefully';
+                      return card.reviewer_assessment.signal || 'Review carefully';
+                    })()}
+                  </strong>
+                  {card.reviewer_assessment.summary && (
+                    <span className="field-hint">{card.reviewer_assessment.summary}</span>
+                  )}
+                  {card.reviewer_assessment.matched_rule_ids && card.reviewer_assessment.matched_rule_ids.length > 0 && (
+                    <span className="field-hint">
+                      Matched {card.reviewer_assessment.matched_rule_ids.length} reviewer rule(s)
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
             {card.full_arguments && (
               <div>
                 <button
@@ -317,35 +347,55 @@ export function TrustedApprovalOverlay({
             <div style={{ fontWeight: 600, fontSize: 14 }}>{q?.prompt || q?.question || 'Input required'}</div>
             {q?.context && <div className="field-hint">{q.context}</div>}
             {q?.options && q.options.length > 0 && (
-              <div className="row-actions">
-                {q.options.map((opt, idx) => {
-                  const label = typeof opt === 'string' ? opt : opt.label;
-                  const val = typeof opt === 'string' ? opt : opt.value || opt.label;
-                  const description = typeof opt === 'string' ? undefined : opt.description;
-                  const isSelected = Boolean(q.multi_select && selectedLabels.includes(label));
-                  return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div className="row-actions" style={{ flexWrap: 'wrap' }}>
+                  {q.options.map((opt, idx) => {
+                    const label = typeof opt === 'string' ? opt : opt.label;
+                    const val = typeof opt === 'string' ? opt : opt.value || opt.label;
+                    const description = typeof opt === 'string' ? undefined : opt.description;
+                    const recommended = typeof opt === 'string' ? false : Boolean(opt.recommended);
+                    const isSelected = Boolean(q.multi_select && selectedLabels.includes(label));
+                    return (
+                      <button
+                        key={`${idx}-${label}`}
+                        type="button"
+                        className={`btn btn-sm ${isSelected ? 'btn-primary' : ''}`}
+                        aria-pressed={q.multi_select ? isSelected : undefined}
+                        title={description}
+                        disabled={busyId === item.token_id}
+                        onClick={() => void runClarification(item, val)}
+                      >
+                        <span>{label}</span>
+                        {recommended && (
+                          <span className="badge badge-accent" style={{ marginLeft: 4 }}>
+                            Recommended
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  {q.multi_select && (
                     <button
-                      key={`${idx}-${label}`}
                       type="button"
-                      className={`btn btn-sm ${isSelected ? 'btn-primary' : ''}`}
-                      aria-pressed={q.multi_select ? isSelected : undefined}
-                      title={description}
-                      disabled={busyId === item.token_id}
-                      onClick={() => void runClarification(item, val)}
+                      className="btn btn-primary btn-sm"
+                      disabled={busyId === item.token_id || selectedLabels.length === 0}
+                      onClick={() => void runClarification(item, CLARIFICATION_MULTI_DONE_SENTINEL)}
                     >
-                      {label}
+                      Done
                     </button>
-                  );
-                })}
-                {q.multi_select && (
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={busyId === item.token_id || selectedLabels.length === 0}
-                    onClick={() => void runClarification(item, CLARIFICATION_MULTI_DONE_SENTINEL)}
-                  >
-                    Done
-                  </button>
+                  )}
+                </div>
+                {q.options.some((opt) => typeof opt !== 'string' && Boolean(opt.description)) && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    {q.options.map((opt, idx) => {
+                      if (typeof opt === 'string' || !opt.description) return null;
+                      return (
+                        <div key={`desc-${idx}-${opt.label}`} className="field-hint" style={{ fontSize: 12 }}>
+                          <strong>{opt.label}:</strong> {opt.description}
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             )}

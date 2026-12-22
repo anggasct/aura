@@ -1066,8 +1066,13 @@ private fun AuraCoreRouteScreen(
         AppRoute.INBOX -> {
             ApprovalsInboxScreen(
                 approvals = state.approvals,
+                clarifications = state.clarifications,
                 onBack = { controller.navigateBack() },
                 onInspect = { controller.inspectApproval(it) },
+                onOpenClarificationSession = { sid ->
+                    if (sid.isNotBlank()) controller.openSession(sid)
+                    controller.navigate(AppRoute.CHAT)
+                },
                 showReviewerAction = state.reviewerAvailable || state.hasOperation("security.status"),
                 onOpenReviewerSafety = { controller.openReviewerSafety(returnTo = AppRoute.INBOX) },
                 activeTab = state.inboxTab,
@@ -1246,6 +1251,12 @@ private fun AuraOperationsAndSafetyRouteScreen(
                     onRetirePlaybook = { controller.retirePlaybook(it) },
                     onCryptographicForget = { kind, id -> controller.requestCryptographicForget(kind, id) },
                     onRebuildDerivedIndices = { controller.rebuildDerivedIndices() },
+                    onPauseGoal = { controller.pauseGoal(it) },
+                    onResumeGoal = { controller.resumeGoal(it) },
+                    onCheckGoal = { controller.checkGoal(it) },
+                    onContinueGoalInChat = { controller.continueGoalInChat(it) },
+                    onOpenActiveNodes = { controller.openActiveNodes(returnTo = AppRoute.OPERATIONS) },
+                    onOpenHealthEvolution = { controller.openHealthEvolution() },
                 ),
             )
         }

@@ -114,6 +114,19 @@ data class CronRunItem(
     }
 }
 
+data class GoalItem(
+    val id: String,
+    val title: String = "",
+    val status: String = "active",
+    val budgetMicros: Long = 0L,
+    val activePlanRevision: Int = 0,
+    val deadlineAt: String = "",
+    val summary: String = "",
+) {
+    val isPaused: Boolean
+        get() = status.trim().equals("paused", ignoreCase = true)
+}
+
 @Immutable
 data class BroadcastInboxItem(
     val id: String,
@@ -315,6 +328,20 @@ object OperationDataParser {
     fun parseTriggeredCronOccurrenceId(data: JsonElement?): String? =
         (data as? JsonObject)?.str("occurrence", "occurrence_id", "run_id")
 
+    fun parseGoals(data: JsonElement?): List<GoalItem> =
+        extractArray(data, "rows", "goals", "items").mapNotNull { obj ->
+            val id = obj.str("id", "goal_id") ?: return@mapNotNull null
+            GoalItem(
+                id = id,
+                title = obj.str("title", "name") ?: id,
+                status = obj.str("status", "state") ?: "active",
+                budgetMicros = obj.long("budget_micros") ?: 0L,
+                activePlanRevision = obj.int("active_plan_revision") ?: 0,
+                deadlineAt = obj.str("deadline_at", "deadline").orEmpty(),
+                summary = obj.str("summary", "intent").orEmpty(),
+            )
+        }
+
     fun parseBroadcastItems(data: JsonElement?): List<BroadcastInboxItem> =
         extractArray(data, "rows", "items", "broadcasts").mapNotNull { obj ->
             val id = obj.str("id", "item_id") ?: return@mapNotNull null
@@ -484,6 +511,15 @@ object OperationDataParser {
         for (k in keys) {
             val p = this[k] as? JsonPrimitive
             val v = p?.intOrNull ?: p?.longOrNull?.toInt()
+            if (v != null) return v
+        }
+        return null
+    }
+
+    private fun JsonObject.long(vararg keys: String): Long? {
+        for (k in keys) {
+            val p = this[k] as? JsonPrimitive
+            val v = p?.longOrNull ?: p?.intOrNull?.toLong()
             if (v != null) return v
         }
         return null

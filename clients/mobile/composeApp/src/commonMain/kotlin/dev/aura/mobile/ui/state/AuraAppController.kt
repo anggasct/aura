@@ -326,7 +326,7 @@ data class AuraUiState(
     val skillsLoading: Boolean = false,
     val commandEntriesBySession: Map<String, List<CommandTimelineEntry>> = emptyMap(),
     val operationsHub: OperationsHubState = OperationsHubState(),
-    val inboxTab: InboxTab = InboxTab.APPROVALS,
+    val inboxTab: InboxTab = InboxTab.PENDING,
     val broadcastInbox: List<BroadcastInboxItem> = emptyList(),
     val broadcastInboxLoading: Boolean = false,
     val integrationsHub: IntegrationsHubState = IntegrationsHubState(),
@@ -1015,7 +1015,7 @@ class AuraAppController(
         }
     }
 
-    fun openInbox(tab: InboxTab = InboxTab.APPROVALS, returnTo: AppRoute? = null) {
+    fun openInbox(tab: InboxTab = InboxTab.PENDING, returnTo: AppRoute? = null) {
         stopCronRunPolling()
         _state.update { st ->
             val items = if (tab == InboxTab.UPDATES) st.broadcastInbox.map { it.copy(unread = false) } else st.broadcastInbox
@@ -5640,7 +5640,18 @@ class AuraAppController(
                             }
                         }
                     }
-                    OperationsHubTab.MEMORY_PROFILE -> {
+                    OperationsHubTab.GOALS -> {
+                        when (val res = ops.execute("goals.list")) {
+                            is OperationExecuteOutcome.Completed -> {
+                                val items = OperationDataParser.parseGoals(res.result.data)
+                                _state.update { it.copy(operationsHub = it.operationsHub.copy(goals = items)) }
+                            }
+                            is OperationExecuteOutcome.Async -> {
+                                showToast(asyncOutcomeMessage(res, "Goals list request queued in background"))
+                            }
+                        }
+                    }
+                    OperationsHubTab.MEMORY_VAULT -> {
                         val res = runCatching { ops.execute("profile.review") }.getOrElse { ops.execute("profile.list") }
                         val facts = when (res) {
                             is OperationExecuteOutcome.Completed -> OperationDataParser.parseProfileFacts(res.result.data)
@@ -5650,6 +5661,12 @@ class AuraAppController(
                             }
                         }
                         _state.update { it.copy(operationsHub = it.operationsHub.copy(profileFacts = facts)) }
+                    }
+                    OperationsHubTab.ACTIVE_NODES -> {
+                        refreshNodeTargets()
+                    }
+                    OperationsHubTab.HEALTH_EVOLUTION -> {
+                        Unit
                     }
                 }
             } catch (e: CancellationException) {
@@ -6047,7 +6064,7 @@ class AuraAppController(
             operationId = "profile.accept",
             title = "Accept profile fact",
             input = buildJsonObject { put("id", factId) },
-            refreshTarget = "operations:${OperationsHubTab.MEMORY_PROFILE.name}",
+            refreshTarget = "operations:${OperationsHubTab.MEMORY_VAULT.name}",
         )
     }
 
@@ -6057,7 +6074,7 @@ class AuraAppController(
             operationId = "profile.reject",
             input = buildJsonObject { put("id", factId) },
             successToast = "Profile fact rejected",
-            refreshTarget = "operations:${OperationsHubTab.MEMORY_PROFILE.name}",
+            refreshTarget = "operations:${OperationsHubTab.MEMORY_VAULT.name}",
         )
     }
 
@@ -6066,7 +6083,45 @@ class AuraAppController(
             operationId = "profile.forget",
             title = "Forget profile fact",
             input = buildJsonObject { put("id", factId) },
-            refreshTarget = "operations:${OperationsHubTab.MEMORY_PROFILE.name}",
+            refreshTarget = "operations:${OperationsHubTab.MEMORY_VAULT.name}",
+        )
+    }
+
+    fun pauseGoal(goalId: String) {
+        runSimpleHubAction(
+            busyId = "goal:$goalId",
+            operationId = "goals.pause",
+            input = buildJsonObject { put("id", goalId) },
+            successToast = "Goal paused",
+            refreshTarget = "operations:${OperationsHubTab.GOALS.name}",
+        )
+    }
+
+    fun resumeGoal(goalId: String) {
+        runSimpleHubAction(
+            busyId = "goal:$goalId",
+            operationId = "goals.resume",
+            input = buildJsonObject { put("id", goalId) },
+            successToast = "Goal resumed",
+            refreshTarget = "operations:${OperationsHubTab.GOALS.name}",
+        )
+    }
+
+    fun checkGoal(goalId: String) {
+        runSimpleHubAction(
+            busyId = "goal:$goalId",
+            operationId = "goals.check",
+            input = buildJsonObject { put("id", goalId) },
+            successToast = "Goal progress check triggered",
+            refreshTarget = "operations:${OperationsHubTab.GOALS.name}",
+        )
+    }
+
+    fun continueGoalInChat(goal: dev.aura.mobile.protocol.GoalItem) {
+        val label = goal.title.ifBlank { goal.id }
+        openChatSeededWithContext(
+            draft = "Let's review progress on my goal \"$label\".",
+            toast = "Loaded goal into new chat",
         )
     }
 
