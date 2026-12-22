@@ -284,3 +284,19 @@ func TestRegistryInheritsProviderVaultAPIKeyRef(t *testing.T) {
 		t.Fatalf("Authorization = %q, want Bearer sk-vault-inherited-token", gotAuth)
 	}
 }
+
+func TestPriceFromCapabilitiesUnmeteredAndLocal(t *testing.T) {
+	if _, ok := PriceFromCapabilities("cloud_no_price", &Capabilities{ContextTokens: 128000, Tokenizer: "o200k_base", EgressZone: EgressZoneCloud}); ok {
+		t.Fatal("expected unpriced cloud model without unmetered=true to return ok=false")
+	}
+
+	unmetered, ok := PriceFromCapabilities("opencode_go_flash", &Capabilities{ContextTokens: 128000, Tokenizer: "o200k_base", EgressZone: EgressZoneCloud, Unmetered: true})
+	if !ok || unmetered == nil || unmetered.Source != "operator_unmetered" || unmetered.MicrosPerInputToken != 0 || unmetered.MicrosPerOutputToken != 0 {
+		t.Fatalf("unmetered price = (%+v, %v), want source=operator_unmetered and $0 rates", unmetered, ok)
+	}
+
+	local, ok := PriceFromCapabilities("ollama_llama", &Capabilities{ContextTokens: 131072, Tokenizer: "heuristic", EgressZone: EgressZoneLocal})
+	if !ok || local == nil || local.Source != "operator_local" || local.MicrosPerInputToken != 0 || local.MicrosPerOutputToken != 0 {
+		t.Fatalf("local price = (%+v, %v), want source=operator_local and $0 rates", local, ok)
+	}
+}

@@ -77,6 +77,7 @@ type Capabilities struct {
 	ContextTokens            int    `json:"context_tokens"`
 	Tokenizer                string `json:"tokenizer"`
 	UsageReporting           bool   `json:"usage_reporting"`
+	Unmetered                bool   `json:"unmetered,omitempty"`
 	PromptCaching            *bool  `json:"prompt_caching,omitempty"`
 	MicrosPerInputToken      int64  `json:"micros_per_input_token"`
 	MicrosPerOutputToken     int64  `json:"micros_per_output_token"`
