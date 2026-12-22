@@ -180,14 +180,20 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
@@ -549,6 +555,235 @@ class AuraAppController(
     private var webQrInspectGen: Long = 0L
     private var webSessionsGen: Long = 0L
     private var webQrLoginJob: Job? = null
+    private class CoalescingRefresher(
+        private val scope: CoroutineScope,
+        private val block: suspend () -> Unit,
+    ) {
+        private val mutex = Mutex()
+        private var pending: Boolean = false
+        private var loopJob: Job? = null
+
+        fun trigger() {
+            scope.launch {
+                mutex.withLock {
+                    if (loopJob?.isActive == true) {
+                        pending = true
+                    } else {
+                        pending = false
+                        loopJob = scope.launch { runLoop() }
+                    }
+                }
+            }
+        }
+
+        private suspend fun runLoop() {
+            val selfJob = currentCoroutineContext()[Job]
+            try {
+                while (true) {
+                    block()
+                    val rerun = mutex.withLock {
+                        if (pending) {
+                            pending = false
+                            true
+                        } else {
+                            if (loopJob == selfJob) {
+                                loopJob = null
+                            }
+                            false
+                        }
+                    }
+                    if (!rerun) break
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    mutex.withLock {
+                        if (loopJob == selfJob) {
+                            pending = false
+                            loopJob = null
+                        }
+                    }
+                }
+            }
+        }
+
+        fun cancel() {
+            scope.launch {
+                mutex.withLock {
+                    pending = false
+                    loopJob?.cancel()
+                    loopJob = null
+                }
+            }
+        }
+    }
+
+    private data class PendingDeltaState(
+        val sessionId: String? = null,
+        val turnId: String? = null,
+        val buffer: String = "",
+        val generation: Long = 0L,
+        val flushJob: Job? = null,
+        val lastFlushMs: Long = 0L,
+        val hasFlushed: Boolean = false,
+    )
+
+    private val approvalsRefresher = CoalescingRefresher(scope) {
+        val paired = _state.value.paired ?: return@CoalescingRefresher
+        refreshApprovalsOnly(paired)
+    }
+    private val clarificationsRefresher = CoalescingRefresher(scope) {
+        val paired = _state.value.paired ?: return@CoalescingRefresher
+        refreshClarificationsOnly(paired)
+    }
+    private val sessionsRefresher = CoalescingRefresher(scope) {
+        val paired = _state.value.paired ?: return@CoalescingRefresher
+        refreshSessionsOnly(paired)
+    }
+    private val pendingDeltaState = MutableStateFlow(PendingDeltaState())
+
+    private fun clearPendingStreamingDelta() {
+        val prev = pendingDeltaState.getAndUpdate { cur ->
+            PendingDeltaState(generation = cur.generation + 1L)
+        }
+        prev.flushJob?.cancel()
+    }
+
+    private fun flushPendingStreamingDelta(expectedGeneration: Long? = null) {
+        var sidToEmit: String? = null
+        var chunkToEmit: String? = null
+        var jobToCancel: Job? = null
+        while (true) {
+            val cur = pendingDeltaState.value
+            if (expectedGeneration != null && cur.generation != expectedGeneration) {
+                return
+            }
+            if (cur.buffer.isEmpty()) {
+                if (expectedGeneration != null && cur.flushJob != null) {
+                    val next = cur.copy(flushJob = null)
+                    if (!pendingDeltaState.compareAndSet(cur, next)) {
+                        continue
+                    }
+                }
+                return
+            }
+            val next = cur.copy(
+                buffer = "",
+                generation = cur.generation + 1L,
+                flushJob = null,
+                lastFlushMs = nowMs(),
+                hasFlushed = true,
+            )
+            if (pendingDeltaState.compareAndSet(cur, next)) {
+                sidToEmit = cur.sessionId
+                chunkToEmit = cur.buffer
+                if (expectedGeneration == null) {
+                    jobToCancel = cur.flushJob
+                }
+                break
+            }
+        }
+        jobToCancel?.cancel()
+        val sid = sidToEmit
+        val chunk = chunkToEmit
+        if (sid.isNullOrBlank() || chunk.isNullOrEmpty()) return
+        _state.update { st ->
+            if (st.activeSessionId != sid) {
+                st
+            } else {
+                st.withTurnRunning(sid, true).copy(streamingBuffer = st.streamingBuffer + chunk)
+            }
+        }
+    }
+
+    private fun scheduleDeltaFlushJob(targetGeneration: Long, delayMs: Long) {
+        val job = scope.launch {
+            delay(delayMs)
+            flushPendingStreamingDelta(expectedGeneration = targetGeneration)
+        }
+        while (true) {
+            val cur = pendingDeltaState.value
+            if (cur.generation != targetGeneration) {
+                job.cancel()
+                return
+            }
+            if (pendingDeltaState.compareAndSet(cur, cur.copy(flushJob = job))) {
+                return
+            }
+        }
+    }
+
+    private fun enqueueStreamingDelta(sessionId: String, turnId: String?, delta: String) {
+        if (delta.isEmpty()) return
+        val cleanTurnId = turnId?.takeIf { it.isNotBlank() }
+        val now = nowMs()
+        while (true) {
+            val cur = pendingDeltaState.value
+            val sessionChanged = cur.sessionId != null && cur.sessionId != sessionId
+            val turnChanged = !sessionChanged &&
+                cur.sessionId == sessionId &&
+                cur.turnId != null &&
+                cleanTurnId != null &&
+                cur.turnId != cleanTurnId
+            val baseBuffer = if (sessionChanged || turnChanged) "" else cur.buffer
+            val activeJob = if (sessionChanged || turnChanged) null else cur.flushJob
+            val hasFlushed = if (sessionChanged || turnChanged) false else cur.hasFlushed
+            val elapsed = now - cur.lastFlushMs
+            val immediate = activeJob == null && (!hasFlushed || elapsed >= 33L)
+            if (immediate) {
+                val nextGen = cur.generation + 1L
+                val next = PendingDeltaState(
+                    sessionId = sessionId,
+                    turnId = cleanTurnId ?: if (sessionChanged) null else cur.turnId,
+                    buffer = "",
+                    generation = nextGen,
+                    flushJob = null,
+                    lastFlushMs = now,
+                    hasFlushed = true,
+                )
+                if (pendingDeltaState.compareAndSet(cur, next)) {
+                    if (sessionChanged || turnChanged) {
+                        cur.flushJob?.cancel()
+                    }
+                    val chunk = baseBuffer + delta
+                    _state.update { st ->
+                        if (st.activeSessionId != sessionId) {
+                            st
+                        } else {
+                            st.withTurnRunning(sessionId, true).copy(streamingBuffer = st.streamingBuffer + chunk)
+                        }
+                    }
+                    scheduleDeltaFlushJob(nextGen, 33L)
+                    return
+                }
+            } else if (activeJob == null) {
+                val nextGen = cur.generation + 1L
+                val next = cur.copy(
+                    sessionId = sessionId,
+                    turnId = cleanTurnId ?: if (sessionChanged) null else cur.turnId,
+                    buffer = baseBuffer + delta,
+                    generation = nextGen,
+                    flushJob = null,
+                    hasFlushed = hasFlushed,
+                )
+                if (pendingDeltaState.compareAndSet(cur, next)) {
+                    if (sessionChanged || turnChanged) {
+                        cur.flushJob?.cancel()
+                    }
+                    val waitMs = (33L - elapsed).coerceIn(1L, 33L)
+                    scheduleDeltaFlushJob(nextGen, waitMs)
+                    return
+                }
+            } else {
+                val next = cur.copy(
+                    turnId = cleanTurnId ?: cur.turnId,
+                    buffer = baseBuffer + delta,
+                )
+                if (pendingDeltaState.compareAndSet(cur, next)) {
+                    return
+                }
+            }
+        }
+    }
 
     private data class SeededEventWindow(
         val events: List<TurnEvent>,
@@ -706,11 +941,17 @@ class AuraAppController(
     }
 
     fun onAppBackgrounded() {
+        appInForeground = false
         lastBackgroundedAtMs = nowMs()
-        realtime.flushCursorAsync(scope)
+        if (_state.value.talk.active) {
+            realtime.flushCursorAsync(scope)
+        } else {
+            realtime.pauseForBackgroundAsync(scope)
+        }
     }
 
     fun onAppForegrounded() {
+        appInForeground = true
         val paired = _state.value.paired
         if (paired != null && AppLockPolicy.shouldRelockOnForeground(
                 appLockEnabled = paired.appLockEnabled,
@@ -722,7 +963,7 @@ class AuraAppController(
             _state.update { it.copy(appLocked = true) }
         }
         lastBackgroundedAtMs = null
-        realtime.reconnectIfNeeded()
+        realtime.resumeFromBackground()
     }
 
     fun unlockAppLock() {
@@ -895,6 +1136,7 @@ class AuraAppController(
 
     private fun openChatSeededWithContext(draft: String, toast: String) {
         stopCronRunPolling()
+        clearPendingStreamingDelta()
         val cleanPersona = _state.value.activePersona.trim().ifEmpty { "main" }
         val newSession = NativeSessionId.generate(cleanPersona)
         _state.update { st ->
@@ -1073,6 +1315,7 @@ class AuraAppController(
     }
 
     fun switchPersona(agentId: String) {
+        clearPendingStreamingDelta()
         val cleanId = agentId.trim().ifEmpty { "main" }
         val newSession = NativeSessionId.generate(cleanId)
         _state.update { st ->
@@ -1111,6 +1354,7 @@ class AuraAppController(
     }
 
     fun openSession(session: SessionSummary) {
+        clearPendingStreamingDelta()
         scope.launch {
             val cached = localStore.listEvents(session.id)
             val queued = localStore.listOutboxForSession(session.id)
@@ -1422,6 +1666,9 @@ class AuraAppController(
         } else {
             cur.activeSessionId
         }
+        if (needsFreshSession) {
+            clearPendingStreamingDelta()
+        }
         _state.update { st ->
             val nextDrafts = LinkedHashMap<String, String>(st.sessionDrafts)
             if (!share.text.isNullOrBlank()) {
@@ -1657,6 +1904,9 @@ class AuraAppController(
             localStore.listOutboxForSession(nextSession.id)
         } else {
             emptyList()
+        }
+        if (activeDeleted) {
+            clearPendingStreamingDelta()
         }
         _state.update { st ->
             val nextDrafts = LinkedHashMap<String, String>(st.sessionDrafts)
@@ -2381,7 +2631,12 @@ class AuraAppController(
                     TalkEndPayload(talkId = talkId),
                 )
                 sendAudioJsonFrame("talk.end", sessionId.ifBlank { null }, payload)
+                if (!appInForeground) {
+                    realtime.pauseForBackgroundAsync(scope)
+                }
             }
+        } else if (!appInForeground) {
+            realtime.pauseForBackgroundAsync(scope)
         }
     }
 
@@ -2902,6 +3157,10 @@ class AuraAppController(
             webQrInspectGen++
             webSessionsGen++
             stopCronRunPolling()
+            clearPendingStreamingDelta()
+            approvalsRefresher.cancel()
+            clarificationsRefresher.cancel()
+            sessionsRefresher.cancel()
             lastBackgroundedAtMs = null
             _talkMicRmsFlow.value = 0f
             _talkPlaybackRmsFlow.value = 0f
@@ -2931,12 +3190,18 @@ class AuraAppController(
             initialLastWsSeq = paired.lastWsSeq,
         )
         scope.launch {
-            refreshSessionsAndApprovals(paired)
             val active = _state.value.activeSessionId
-            if (active.isNotBlank()) {
-                refreshSessionEvents(active)
+            coroutineScope {
+                launch { refreshSessionsAndApprovals(paired) }
+                if (active.isNotBlank()) {
+                    launch { refreshSessionEvents(active) }
+                }
             }
-            flushOutboxSafe(originatingSessionId = active)
+            val currentActive = _state.value.activeSessionId
+            if (currentActive.isNotBlank() && currentActive != active) {
+                refreshSessionEvents(currentActive)
+            }
+            flushOutboxSafe(originatingSessionId = currentActive)
         }
     }
 
@@ -3067,6 +3332,80 @@ class AuraAppController(
             }
         } catch (_: Exception) {
             _state.update { it.withTurnRunning(targetSid.ifBlank { it.activeSessionId }, false) }
+        }
+    }
+
+    private fun scheduleApprovalsRefresh(@Suppress("UNUSED_PARAMETER") paired: PairedDeviceState) {
+        approvalsRefresher.trigger()
+    }
+
+    private suspend fun refreshApprovalsOnly(paired: PairedDeviceState) {
+        try {
+            val approvals = api.listApprovals(paired.baseUrl, paired.credential).approvals
+            localStore.replaceOpenApprovals(approvals)
+            val stored = localStore.listApprovals()
+            _state.update { st ->
+                st.copy(
+                    approvals = stored,
+                    inspectingApproval = st.inspectingApproval?.let { cur ->
+                        stored.firstOrNull { it.tokenId == cur.tokenId } ?: cur
+                    },
+                )
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun scheduleClarificationsRefresh(@Suppress("UNUSED_PARAMETER") paired: PairedDeviceState) {
+        clarificationsRefresher.trigger()
+    }
+
+    private suspend fun refreshClarificationsOnly(paired: PairedDeviceState) {
+        try {
+            val clarifications = api.listClarifications(paired.baseUrl, paired.credential).clarifications
+            localStore.replaceOpenClarifications(clarifications)
+            val stored = localStore.listClarifications()
+            _state.update { it.copy(clarifications = stored) }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun scheduleSessionsRefresh(@Suppress("UNUSED_PARAMETER") paired: PairedDeviceState) {
+        sessionsRefresher.trigger()
+    }
+
+    private suspend fun refreshSessionsOnly(paired: PairedDeviceState) {
+        try {
+            val sessionsResp = api.listSessions(paired.baseUrl, paired.credential, limit = SESSION_PAGE_LIMIT)
+            localStore.upsertSessions(sessionsResp.sessions)
+            val storedSessions = localStore.listSessions()
+            val page1NextCursor = sessionsResp.nextCursor?.takeIf { it.isNotBlank() }
+            val page1HasMore = sessionsResp.hasMore || page1NextCursor != null
+            if (!page1HasMore) {
+                sessionsPaginatedBeyondFirstPage = false
+            }
+            _state.update { st ->
+                val preservePaginatedCursor = sessionsPaginatedBeyondFirstPage && page1HasMore
+                val activeMatch = storedSessions.firstOrNull { it.id == st.activeSessionId }
+                st.copy(
+                    sessions = storedSessions,
+                    sessionsNextCursor = if (preservePaginatedCursor) st.sessionsNextCursor else page1NextCursor,
+                    hasMoreSessions = if (preservePaginatedCursor) st.hasMoreSessions else page1HasMore,
+                    deliveryMode = activeMatch?.deliveryMode?.ifBlank { st.defaultDeliveryMode.ifBlank { "queue" } } ?: st.deliveryMode,
+                    deliveryModeOverride = if (activeMatch != null) {
+                        activeMatch.deliveryModeOverride?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+                    } else {
+                        st.deliveryModeOverride
+                    },
+                )
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
         }
     }
 
@@ -3776,6 +4115,12 @@ class AuraAppController(
         val paired = _state.value.paired
         when (event) {
             is RealtimeEvent.DeviceRevoked -> handleRevoked()
+            is RealtimeEvent.ConnectionLimited -> {
+                showToast(
+                    "Too many open connections to your Aura station. Close another client or reconnect.",
+                    isError = true,
+                )
+            }
             is RealtimeEvent.Resumed -> {
                 scope.launch {
                     if (paired != null) {
@@ -3864,7 +4209,7 @@ class AuraAppController(
                         }
                         val pairedNow = _state.value.paired
                         if (pairedNow != null) {
-                            scope.launch { refreshSessionsAndApprovals(pairedNow) }
+                            scheduleSessionsRefresh(pairedNow)
                         }
                     }
                     "project.changed" -> {
@@ -3972,6 +4317,9 @@ class AuraAppController(
                 val isCurrent = frame.sessionId == _state.value.activeSessionId
                 when (frame.type) {
                     "turn.accepted", "message.accepted", "model.started" -> {
+                        if (isCurrent) {
+                            clearPendingStreamingDelta()
+                        }
                         _state.update {
                             val tracked = it.withTurnRunning(frame.sessionId, true)
                             if (isCurrent) tracked.copy(streamingBuffer = "", streamRefreshError = null) else tracked
@@ -3983,8 +4331,9 @@ class AuraAppController(
                         val delta = (frame.payload as? JsonObject)?.get("text").asStringOrNull()
                             ?: (frame.payload as? JsonObject)?.get("delta").asStringOrNull()
                             ?: ""
-                        if (delta.isNotEmpty()) {
-                            _state.update { it.withTurnRunning(frame.sessionId, true).copy(streamingBuffer = it.streamingBuffer + delta) }
+                        val sid = frame.sessionId.orEmpty()
+                        if (delta.isNotEmpty() && sid.isNotBlank()) {
+                            enqueueStreamingDelta(sid, frame.turnId, delta)
                         }
                     }
                     "tool.started", "tool.requested" -> if (!isCurrent) {
@@ -4042,6 +4391,11 @@ class AuraAppController(
                                 payload = payloadObj,
                             )
                             val isModelMessage = !TurnEventExtractor.isUser(liveEvent)
+                            if (isModelMessage) {
+                                clearPendingStreamingDelta()
+                            } else {
+                                flushPendingStreamingDelta()
+                            }
                             val toolCalls = TurnEventExtractor.extractToolCalls(liveEvent)
                             val toolResponses = TurnEventExtractor.extractToolResponses(liveEvent)
                             _state.update { st ->
@@ -4177,6 +4531,9 @@ class AuraAppController(
                         }
                     }
                     "message.completed", "turn.completed", "turn.failed", "turn.cancelled" -> {
+                        if (isCurrent) {
+                            flushPendingStreamingDelta()
+                        }
                         realtime.flushCursorAsync(scope)
                         val completedSessionId = frame.sessionId?.takeIf { it.isNotBlank() } ?: _state.value.activeSessionId
                         val sessionMissingFromDrawer = completedSessionId.isNotBlank() &&
@@ -4215,19 +4572,22 @@ class AuraAppController(
                                     }
                                 }
                                 if (sessionMissingFromDrawer) {
-                                    refreshSessionsAndApprovals(paired)
+                                    scheduleSessionsRefresh(paired)
                                 }
                             }
                         } else if (sessionMissingFromDrawer) {
-                            scope.launch { refreshSessionsAndApprovals(paired) }
+                            scheduleSessionsRefresh(paired)
                         }
                     }
                 }
             }
             "approval" -> {
                 when (frame.type) {
-                    "approval.opened", "clarification.opened", "clarification.updated" -> {
-                        scope.launch { refreshSessionsAndApprovals(paired) }
+                    "approval.opened" -> {
+                        scheduleApprovalsRefresh(paired)
+                    }
+                    "clarification.opened", "clarification.updated" -> {
+                        scheduleClarificationsRefresh(paired)
                     }
                     "approval.settled" -> {
                         val settled = frame.payload?.let {
@@ -4256,7 +4616,7 @@ class AuraAppController(
                                     )
                                 }
                             } else {
-                                scope.launch { refreshSessionsAndApprovals(paired) }
+                                scheduleApprovalsRefresh(paired)
                             }
                         }
                     }
@@ -4265,7 +4625,7 @@ class AuraAppController(
                             runCatching { AuraWireJson.decodeFromJsonElement<ClarificationSettledPayload>(it) }.getOrNull()
                         }
                         if (settled != null) {
-                            scope.launch { refreshSessionsAndApprovals(paired) }
+                            scheduleClarificationsRefresh(paired)
                         }
                     }
                 }
@@ -5021,6 +5381,7 @@ class AuraAppController(
         when (outcome) {
             is SendMessageOutcome.Turn -> {
                 val targetSid = outcome.response.sessionId.ifBlank { sessionId }
+                clearPendingStreamingDelta()
                 _state.update {
                     it.copy(
                         activeSessionId = targetSid,
@@ -5049,6 +5410,7 @@ class AuraAppController(
     }
 
     private fun switchToSessionId(targetSessionId: String) {
+        clearPendingStreamingDelta()
         scope.launch {
             val existing = _state.value.sessions.firstOrNull { it.id == targetSessionId }
             val cached = localStore.listEvents(targetSessionId)
@@ -5240,8 +5602,10 @@ class AuraAppController(
                                         ),
                                     )
                                 }
-                                for (expandedJobId in expandedIds) {
-                                    fetchCronRunsSnapshot(ops, expandedJobId)
+                                coroutineScope {
+                                    expandedIds.map { expandedJobId ->
+                                        async { fetchCronRunsSnapshot(ops, expandedJobId) }
+                                    }.awaitAll()
                                 }
                             }
                             is OperationExecuteOutcome.Async -> {
@@ -6182,60 +6546,72 @@ class AuraAppController(
                 )
             }
             try {
-                if (avail) {
-                    val statusOutcome = ops.execute("reviewer.status")
-                    if (statusOutcome is OperationExecuteOutcome.Completed) {
-                        val st = GovernanceParsers.parseReviewerStatus(statusOutcome.result.data)
-                        _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(status = st)) }
-                    }
-                }
-                when (tab) {
-                    ReviewerSafetyTab.RULES -> if (avail) {
-                        val filter = _state.value.reviewerSafety
-                        val input = buildJsonObject {
-                            if (filter.ruleEffectFilter != "all") put("effect", filter.ruleEffectFilter)
-                            if (filter.ruleEnabledOnly) put("enabled_only", true)
-                        }
-                        when (val out = ops.execute("reviewer.rule.list", input = input)) {
-                            is OperationExecuteOutcome.Completed -> {
-                                val rules = GovernanceParsers.parseReviewerRules(out.result.data)
-                                _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(rules = rules)) }
-                            }
-                            is OperationExecuteOutcome.Async -> {
-                                showToast(asyncOutcomeMessage(out, "Reviewer rules request queued in background"))
+                coroutineScope {
+                    val statusJob = if (avail) {
+                        async {
+                            val statusOutcome = ops.execute("reviewer.status")
+                            if (statusOutcome is OperationExecuteOutcome.Completed) {
+                                val st = GovernanceParsers.parseReviewerStatus(statusOutcome.result.data)
+                                _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(status = st)) }
                             }
                         }
                     } else {
-                        loadSecurityAndUsage(ops)
+                        null
                     }
-                    ReviewerSafetyTab.SUGGESTIONS -> if (avail) {
-                        when (val out = ops.execute("reviewer.suggestions")) {
-                            is OperationExecuteOutcome.Completed -> {
-                                val sugs = GovernanceParsers.parseReviewerSuggestions(out.result.data)
-                                _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(suggestions = sugs)) }
+                    val tabJob = async {
+                        when (tab) {
+                            ReviewerSafetyTab.RULES -> if (avail) {
+                                val filter = _state.value.reviewerSafety
+                                val input = buildJsonObject {
+                                    if (filter.ruleEffectFilter != "all") put("effect", filter.ruleEffectFilter)
+                                    if (filter.ruleEnabledOnly) put("enabled_only", true)
+                                }
+                                when (val out = ops.execute("reviewer.rule.list", input = input)) {
+                                    is OperationExecuteOutcome.Completed -> {
+                                        val rules = GovernanceParsers.parseReviewerRules(out.result.data)
+                                        _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(rules = rules)) }
+                                    }
+                                    is OperationExecuteOutcome.Async -> {
+                                        showToast(asyncOutcomeMessage(out, "Reviewer rules request queued in background"))
+                                    }
+                                }
+                            } else {
+                                loadSecurityAndUsage(ops)
                             }
-                            is OperationExecuteOutcome.Async -> {
-                                showToast(asyncOutcomeMessage(out, "Reviewer suggestions request queued in background"))
+                            ReviewerSafetyTab.SUGGESTIONS -> if (avail) {
+                                when (val out = ops.execute("reviewer.suggestions")) {
+                                    is OperationExecuteOutcome.Completed -> {
+                                        val sugs = GovernanceParsers.parseReviewerSuggestions(out.result.data)
+                                        _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(suggestions = sugs)) }
+                                    }
+                                    is OperationExecuteOutcome.Async -> {
+                                        showToast(asyncOutcomeMessage(out, "Reviewer suggestions request queued in background"))
+                                    }
+                                }
+                            } else {
+                                loadSecurityAndUsage(ops)
                             }
+                            ReviewerSafetyTab.DECISIONS -> if (avail) {
+                                val decDeferred = async { ops.execute("reviewer.decisions", input = buildJsonObject { put("limit", 30) }) }
+                                val digDeferred = async { ops.execute("reviewer.digest.show") }
+                                val decOut = decDeferred.await()
+                                val digOut = digDeferred.await()
+                                val decisions = (decOut as? OperationExecuteOutcome.Completed)
+                                    ?.let { GovernanceParsers.parseReviewerDecisions(it.result.data) } ?: emptyList()
+                                val digest = (digOut as? OperationExecuteOutcome.Completed)
+                                    ?.let { GovernanceParsers.parseReviewerDigest(it.result.data) }
+                                    ?: _state.value.reviewerSafety.digest
+                                _state.update {
+                                    it.copy(reviewerSafety = it.reviewerSafety.copy(decisions = decisions, digest = digest))
+                                }
+                            } else {
+                                loadSecurityAndUsage(ops)
+                            }
+                            ReviewerSafetyTab.SECURITY_BUDGET -> loadSecurityAndUsage(ops)
                         }
-                    } else {
-                        loadSecurityAndUsage(ops)
                     }
-                    ReviewerSafetyTab.DECISIONS -> if (avail) {
-                        val decOut = ops.execute("reviewer.decisions", input = buildJsonObject { put("limit", 30) })
-                        val digOut = ops.execute("reviewer.digest.show")
-                        val decisions = (decOut as? OperationExecuteOutcome.Completed)
-                            ?.let { GovernanceParsers.parseReviewerDecisions(it.result.data) } ?: emptyList()
-                        val digest = (digOut as? OperationExecuteOutcome.Completed)
-                            ?.let { GovernanceParsers.parseReviewerDigest(it.result.data) }
-                            ?: _state.value.reviewerSafety.digest
-                        _state.update {
-                            it.copy(reviewerSafety = it.reviewerSafety.copy(decisions = decisions, digest = digest))
-                        }
-                    } else {
-                        loadSecurityAndUsage(ops)
-                    }
-                    ReviewerSafetyTab.SECURITY_BUDGET -> loadSecurityAndUsage(ops)
+                    statusJob?.await()
+                    tabJob.await()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -6250,8 +6626,11 @@ class AuraAppController(
     }
 
     private suspend fun loadSecurityAndUsage(ops: OperationCoordinator) {
-        val secOut = ops.execute("security.status")
-        val usageOut = ops.execute("usage.status")
+        val (secOut, usageOut) = coroutineScope {
+            val secDeferred = async { ops.execute("security.status") }
+            val usageDeferred = async { ops.execute("usage.status") }
+            secDeferred.await() to usageDeferred.await()
+        }
         val sec = (secOut as? OperationExecuteOutcome.Completed)
             ?.let { GovernanceParsers.parseSecurityStatus(it.result.data) }
             ?: _state.value.reviewerSafety.securityStatus
@@ -6259,7 +6638,7 @@ class AuraAppController(
             ?.let { GovernanceParsers.parseUsageStatus(it.result.data) }
             ?: _state.value.reviewerSafety.usageStatus
         _state.update {
-            it.copy(reviewerSafety = it.reviewerSafety.copy(securityStatus = sec, usageStatus = usage, loading = false))
+            it.copy(reviewerSafety = it.reviewerSafety.copy(securityStatus = sec, usageStatus = usage))
         }
     }
 
@@ -6861,11 +7240,17 @@ class AuraAppController(
                 when (tab) {
                     HealthEvolutionTab.CLIENT_ERRORS -> Unit
                     HealthEvolutionTab.LIMITATIONS -> {
-                        val sumOut = ops.execute("limitations.summary")
-                        val listOut = ops.execute(
-                            "limitations.list",
-                            input = buildJsonObject { put("status", _state.value.healthEvolution.limitationStatusFilter) },
-                        )
+                        val statusFilter = _state.value.healthEvolution.limitationStatusFilter
+                        val (sumOut, listOut) = coroutineScope {
+                            val sumDeferred = async { ops.execute("limitations.summary") }
+                            val listDeferred = async {
+                                ops.execute(
+                                    "limitations.list",
+                                    input = buildJsonObject { put("status", statusFilter) },
+                                )
+                            }
+                            sumDeferred.await() to listDeferred.await()
+                        }
                         val summary = (sumOut as? OperationExecuteOutcome.Completed)
                             ?.let { GovernanceParsers.parseLimitationSummary(it.result.data) }
                             ?: _state.value.healthEvolution.limitationSummary
@@ -6882,9 +7267,12 @@ class AuraAppController(
                         }
                     }
                     HealthEvolutionTab.SELF_IMPROVEMENT -> {
-                        val stOut = ops.execute("improve.status")
-                        val listOut = ops.execute("improve.list", input = buildJsonObject { put("status", "all") })
-                        val runsOut = ops.execute("improve.runs", input = buildJsonObject { put("limit", 10) })
+                        val (stOut, listOut, runsOut) = coroutineScope {
+                            val stDeferred = async { ops.execute("improve.status") }
+                            val listDeferred = async { ops.execute("improve.list", input = buildJsonObject { put("status", "all") }) }
+                            val runsDeferred = async { ops.execute("improve.runs", input = buildJsonObject { put("limit", 10) }) }
+                            Triple(stDeferred.await(), listDeferred.await(), runsDeferred.await())
+                        }
                         val status = (stOut as? OperationExecuteOutcome.Completed)
                             ?.let { GovernanceParsers.parseImproveStatus(it.result.data) }
                             ?: _state.value.healthEvolution.improveStatus
@@ -6904,11 +7292,17 @@ class AuraAppController(
                         }
                     }
                     HealthEvolutionTab.EVALS -> {
-                        val listOut = ops.execute(
-                            "evals.list",
-                            input = buildJsonObject { put("status", _state.value.healthEvolution.evalStatusFilter) },
-                        )
-                        val runsOut = ops.execute("evals.results", input = buildJsonObject { put("limit", 10) })
+                        val evalFilter = _state.value.healthEvolution.evalStatusFilter
+                        val (listOut, runsOut) = coroutineScope {
+                            val listDeferred = async {
+                                ops.execute(
+                                    "evals.list",
+                                    input = buildJsonObject { put("status", evalFilter) },
+                                )
+                            }
+                            val runsDeferred = async { ops.execute("evals.results", input = buildJsonObject { put("limit", 10) }) }
+                            listDeferred.await() to runsDeferred.await()
+                        }
                         val cases = (listOut as? OperationExecuteOutcome.Completed)
                             ?.let { GovernanceParsers.parseEvalCases(it.result.data) } ?: emptyList()
                         val runs = (runsOut as? OperationExecuteOutcome.Completed)
@@ -6924,6 +7318,8 @@ class AuraAppController(
                         }
                     }
                 }
+            } catch (c: CancellationException) {
+                throw c
             } catch (e: Exception) {
                 _state.update {
                     it.copy(healthEvolution = it.healthEvolution.copy(loading = false, error = e.message ?: "Failed to load"))
@@ -9272,45 +9668,75 @@ class AuraAppController(
                     ),
                 )
             }
-            runCatching {
-                val doc = coord.fetchConfig()
-                val schemaResult = runCatching {
-                    coord.fetchSchema(_state.value.configControl.schemaEtag.ifBlank { null })
-                }.getOrNull()
-                val secrets = runCatching { coord.listSecrets() }.getOrNull()
-                val legacySecrets = runCatching { coord.listLegacySecrets().items }.getOrNull()
-                val revisions = runCatching { coord.listRevisions() }.getOrNull()
-                listOf(doc, schemaResult, secrets, revisions, legacySecrets)
-            }.onSuccess { parts ->
-                val doc = parts[0] as dev.aura.mobile.protocol.ConfigDocumentResponse
-                val schemaRes = parts[1] as? ConfigSchemaFetchResult
-                @Suppress("UNCHECKED_CAST")
-                val secrets = parts[2] as? List<dev.aura.mobile.protocol.VaultSecretMeta>
-                @Suppress("UNCHECKED_CAST")
-                val revisions = parts[3] as? List<dev.aura.mobile.protocol.ConfigRevisionEntry>
-                @Suppress("UNCHECKED_CAST")
-                val legacySecrets = parts[4] as? List<dev.aura.mobile.protocol.LegacyFileSecretItem>
-                _state.update { st ->
-                    val cur = st.configControl
-                    val (nextEtag, nextSections) = when (schemaRes) {
-                        null, ConfigSchemaFetchResult.NotModified -> cur.schemaEtag to cur.schemaSections
-                        is ConfigSchemaFetchResult.Updated -> schemaRes.etag to ConfigSchemaParser.parseSections(schemaRes.schema)
+            try {
+                val schemaEtag = _state.value.configControl.schemaEtag.ifBlank { null }
+                coroutineScope {
+                    val docDef = async { coord.fetchConfig() }
+                    val schemaDef = async {
+                        try {
+                            coord.fetchSchema(schemaEtag)
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (_: Exception) {
+                            null
+                        }
                     }
-                    st.copy(
-                        configControl = cur.copy(
-                            document = doc,
-                            schemaEtag = nextEtag,
-                            schemaSections = nextSections,
-                            secrets = secrets ?: cur.secrets,
-                            legacySecrets = legacySecrets ?: cur.legacySecrets,
-                            revisions = revisions ?: cur.revisions,
-                            phase = ConfigControlPhase.IDLE,
-                            error = null,
-                            missingConfigAdmin = false,
-                        ),
-                    )
+                    val secretsDef = async {
+                        try {
+                            coord.listSecrets()
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    val legacyDef = async {
+                        try {
+                            coord.listLegacySecrets().items
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    val revisionsDef = async {
+                        try {
+                            coord.listRevisions()
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    val doc = docDef.await()
+                    val schemaRes = schemaDef.await()
+                    val secrets = secretsDef.await()
+                    val revisions = revisionsDef.await()
+                    val legacySecrets = legacyDef.await()
+                    _state.update { st ->
+                        val cur = st.configControl
+                        val (nextEtag, nextSections) = when (schemaRes) {
+                            null, ConfigSchemaFetchResult.NotModified -> cur.schemaEtag to cur.schemaSections
+                            is ConfigSchemaFetchResult.Updated -> schemaRes.etag to ConfigSchemaParser.parseSections(schemaRes.schema)
+                        }
+                        st.copy(
+                            configControl = cur.copy(
+                                document = doc,
+                                schemaEtag = nextEtag,
+                                schemaSections = nextSections,
+                                secrets = secrets ?: cur.secrets,
+                                legacySecrets = legacySecrets ?: cur.legacySecrets,
+                                revisions = revisions ?: cur.revisions,
+                                phase = ConfigControlPhase.IDLE,
+                                error = null,
+                                missingConfigAdmin = false,
+                            ),
+                        )
+                    }
                 }
-            }.onFailure { err ->
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
                 val apiErr = err as? AppApiException
                 val lackedAdmin = apiErr != null && apiErr.statusCode == 403 && (
                     apiErr.errorCode.equals("capability_denied", ignoreCase = true) ||
@@ -10043,43 +10469,63 @@ class AuraAppController(
         val ops = operationCoordinator ?: return
         scope.launch {
             _state.update { it.copy(fiduciaryCenter = it.fiduciaryCenter.copy(loading = true, error = null)) }
-            runCatching {
-                val showRes = if (_state.value.hasOperation("constitution.show")) {
-                    (ops.execute("constitution.show", buildJsonObject {}) as? OperationExecuteOutcome.Completed)
-                        ?.let { SovereignParsers.parseConstitutionShow(it.result.data) }
-                } else {
-                    null
+            try {
+                val hasShow = _state.value.hasOperation("constitution.show")
+                val hasTrust = _state.value.hasOperation("constitution.trust-status")
+                val hasGrants = _state.value.hasOperation("delegation.grants-list")
+                val hasReceipts = _state.value.hasOperation("delegation.receipts-list")
+                coroutineScope {
+                    val showDef = async {
+                        if (hasShow) {
+                            (ops.execute("constitution.show", buildJsonObject {}) as? OperationExecuteOutcome.Completed)
+                                ?.let { SovereignParsers.parseConstitutionShow(it.result.data) }
+                        } else {
+                            null
+                        }
+                    }
+                    val trustDef = async {
+                        if (hasTrust) {
+                            (ops.execute("constitution.trust-status", buildJsonObject {}) as? OperationExecuteOutcome.Completed)
+                                ?.let { SovereignParsers.parseTrustLadder(it.result.data) }
+                        } else {
+                            null
+                        }
+                    }
+                    val grantsDef = async {
+                        if (hasGrants) {
+                            (ops.execute("delegation.grants-list", buildJsonObject {}) as? OperationExecuteOutcome.Completed)
+                                ?.let { SovereignParsers.parseDelegationGrants(it.result.data) }
+                        } else {
+                            null
+                        }
+                    }
+                    val receiptsDef = async {
+                        if (hasReceipts) {
+                            (ops.execute("delegation.receipts-list", buildJsonObject {}) as? OperationExecuteOutcome.Completed)
+                                ?.let { SovereignParsers.parseActionReceipts(it.result.data) }
+                        } else {
+                            null
+                        }
+                    }
+                    val showRes = showDef.await()
+                    val trustRes = trustDef.await()
+                    val grantsRes = grantsDef.await()
+                    val receiptsRes = receiptsDef.await()
+                    _state.update { st ->
+                        st.copy(
+                            fiduciaryCenter = st.fiduciaryCenter.copy(
+                                loading = false,
+                                constitution = showRes ?: st.fiduciaryCenter.constitution,
+                                trustRows = trustRes ?: st.fiduciaryCenter.trustRows,
+                                grants = grantsRes ?: st.fiduciaryCenter.grants,
+                                receipts = receiptsRes ?: st.fiduciaryCenter.receipts,
+                            ),
+                        )
+                    }
                 }
-                val trustRes = if (_state.value.hasOperation("constitution.trust-status")) {
-                    (ops.execute("constitution.trust-status", buildJsonObject {}) as? OperationExecuteOutcome.Completed)
-                        ?.let { SovereignParsers.parseTrustLadder(it.result.data) }
-                } else {
-                    null
-                }
-                val grantsRes = if (_state.value.hasOperation("delegation.grants-list")) {
-                    (ops.execute("delegation.grants-list", buildJsonObject {}) as? OperationExecuteOutcome.Completed)
-                        ?.let { SovereignParsers.parseDelegationGrants(it.result.data) }
-                } else {
-                    null
-                }
-                val receiptsRes = if (_state.value.hasOperation("delegation.receipts-list")) {
-                    (ops.execute("delegation.receipts-list", buildJsonObject {}) as? OperationExecuteOutcome.Completed)
-                        ?.let { SovereignParsers.parseActionReceipts(it.result.data) }
-                } else {
-                    null
-                }
-                _state.update { st ->
-                    st.copy(
-                        fiduciaryCenter = st.fiduciaryCenter.copy(
-                            loading = false,
-                            constitution = showRes ?: st.fiduciaryCenter.constitution,
-                            trustRows = trustRes ?: st.fiduciaryCenter.trustRows,
-                            grants = grantsRes ?: st.fiduciaryCenter.grants,
-                            receipts = receiptsRes ?: st.fiduciaryCenter.receipts,
-                        ),
-                    )
-                }
-            }.onFailure { err ->
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
                 _state.update { st ->
                     st.copy(fiduciaryCenter = st.fiduciaryCenter.copy(loading = false, error = err.message ?: "Refresh failed"))
                 }
@@ -11773,6 +12219,7 @@ class AuraAppController(
         val paired = _state.value.paired
         if (paired == null) {
             val localId = NativeSessionId.generate(targetPersona)
+            clearPendingStreamingDelta()
             _state.update {
                 it.copy(
                     route = AppRoute.CHAT,
@@ -11803,6 +12250,7 @@ class AuraAppController(
                     ),
                 ).session
                 localStore.upsertSessions(listOf(created))
+                clearPendingStreamingDelta()
                 _state.update { st ->
                     val nextSessions = listOf(created) + st.sessions.filterNot { it.id == created.id }
                     st.copy(
