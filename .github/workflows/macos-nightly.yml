@@ -1,0 +1,38 @@
+name: macOS Nightly
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aura-macos-nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-macos:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard:
+          - app-1of4
+          - app-2of4
+          - app-3of4
+          - app-4of4
+          - packages
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Race tests (${{ matrix.shard }})
+        run: make test-shard SHARD=${{ matrix.shard }}
