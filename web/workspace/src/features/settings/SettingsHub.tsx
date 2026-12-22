@@ -55,7 +55,7 @@ import { createWebAuthnCredential } from '../../platform/webauthn';
 import { AdvancedInspectorScreen } from './AdvancedInspectorScreen';
 import { BroadcastScreen } from './BroadcastScreen';
 import { ChannelsScreen } from './ChannelsScreen';
-import { SETTINGS_DOMAINS } from './configDomains';
+import { SETTINGS_DOMAIN_GROUPS, SETTINGS_DOMAINS } from './configDomains';
 import { DesktopUpdatePanel } from './DesktopUpdatePanel';
 import { MeshSettingsScreen } from './MeshSettingsScreen';
 import { ModelsScreen } from './ModelsScreen';
@@ -755,44 +755,73 @@ export function SettingsHub({
   const openSecretsSection = () => selectSection('secrets');
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }} data-testid="settings-hub">
-      <div className="card-header">
-        <div className="topbar-meta">
-          {doc && (
-            <>
-              <span className="badge badge-accent mono">Rev #{doc.active_revision}</span>
-              <span className="badge badge-global mono">Global #{doc.global_revision}</span>
-              <span className="badge badge-node mono">Local #{doc.node_local_revision}</span>
-              <span className="badge mono">{doc.config_mode}</span>
-              {doc.safe_mode && <span className="badge badge-danger">SAFE MODE</span>}
-            </>
-          )}
-        </div>
-        <button type="button" className="btn btn-sm" onClick={() => void refreshAll()} disabled={loading}>
-          <RefreshIcon size={14} />
-          <span>Refresh</span>
-        </button>
-      </div>
+    <div className="settings-layout" data-testid="settings-hub">
+      <aside className="settings-sidebar">
+        <nav className="settings-nav" aria-label="Control Plane sections">
+          {SETTINGS_DOMAIN_GROUPS.map((groupName) => {
+            const entries = SETTINGS_DOMAINS.filter((d) => d.group === groupName);
+            if (entries.length === 0) return null;
+            return (
+              <div key={groupName} className="settings-nav-group">
+                <div className="settings-nav-group-label">{groupName}</div>
+                {entries.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className="settings-nav-item"
+                    aria-current={section === s.id ? 'page' : undefined}
+                    onClick={() => selectSection(s.id)}
+                  >
+                    <span className="settings-nav-item-left">
+                      <SectionIcon id={s.id} />
+                      <span>{s.label}</span>
+                    </span>
+                    {s.id === 'secrets' && legacySecrets.count > 0 && (
+                      <span className="badge badge-warn mono">{legacySecrets.count}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            );
+          })}
+        </nav>
 
-      <DesktopUpdatePanel bridge={client.bridge} />
+        {doc && (
+          <div className="settings-meta-footer mono" data-testid="settings-revision-meta">
+            <div className="settings-meta-row">
+              <span>Rev #{doc.active_revision}</span>
+              <span>·</span>
+              <span>Global #{doc.global_revision}</span>
+              <span>·</span>
+              <span>Local #{doc.node_local_revision}</span>
+            </div>
+            <div className="settings-meta-row">
+              <span>Mode: {doc.config_mode}</span>
+            </div>
+          </div>
+        )}
+      </aside>
 
-      <nav className="settings-tabs" aria-label="Control Plane sections">
-        {SETTINGS_DOMAINS.map((s) => (
-          <button
-            key={s.id}
-            type="button"
-            className={`btn btn-sm ${section === s.id ? 'btn-primary' : ''}`}
-            aria-current={section === s.id ? 'page' : undefined}
-            onClick={() => selectSection(s.id)}
-          >
-            <SectionIcon id={s.id} />
-            <span>{s.label}</span>
-            {s.id === 'secrets' && legacySecrets.count > 0 && (
-              <span className="badge badge-warn mono">{legacySecrets.count}</span>
-            )}
+      <div className="settings-main">
+        <div className="settings-page-header">
+          <div>
+            <div className="row-actions" style={{ gap: 8 }}>
+              <h1 className="settings-page-title">{activeDomain?.label || 'Settings'}</h1>
+              {doc?.safe_mode && (
+                <span className="badge badge-danger" data-testid="settings-safe-mode-badge">
+                  SAFE MODE
+                </span>
+              )}
+            </div>
+            {activeDomain?.description && <p className="settings-page-desc">{activeDomain.description}</p>}
+          </div>
+          <button type="button" className="btn btn-sm" onClick={() => void refreshAll()} disabled={loading}>
+            <RefreshIcon size={14} />
+            <span>Refresh</span>
           </button>
-        ))}
-      </nav>
+        </div>
+
+        <DesktopUpdatePanel bridge={client.bridge} />
 
       {doc?.pending_restart && (
         <div className="banner" role="alert" data-testid="restart-required-banner">
@@ -1130,6 +1159,7 @@ export function SettingsHub({
           )}
         </>
       )}
+      </div>
       </div>
 
       <PasskeyModal

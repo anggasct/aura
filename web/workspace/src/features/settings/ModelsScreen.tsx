@@ -7,7 +7,7 @@ import type {
   SecretMeta,
   TestConnectionResponse,
 } from '../../api/types';
-import { CheckCircleIcon, FingerprintIcon, PlusIcon, RefreshIcon, SparklesIcon } from '../../components/Icons';
+import { CheckCircleIcon, FingerprintIcon, PlusIcon, RefreshIcon } from '../../components/Icons';
 import { formatContextTokens } from '../../components/ModelDiscoveryPicker';
 import { PhaseProgress } from '../../components/PhaseProgress';
 
@@ -781,22 +781,29 @@ export function ModelsScreen({
           </div>
         )}
 
-        <div className="card card-compact" style={{ background: 'var(--bg-subtle)' }} data-testid="active-roles-strip">
-          <div className="row-actions" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-            <div className="row-actions" style={{ flexWrap: 'wrap', gap: 8 }}>
-              <span className="badge badge-global mono">Primary: {describeDefKey(primaryKey)}</span>
-              <span className="badge mono">
-                Fallback:{' '}
-                {fallbackKeys.length > 0 ? fallbackKeys.map((k) => describeDefKey(k)).join(' → ') : 'None'}
-              </span>
-              <span className="badge badge-success mono">
-                <SparklesIcon size={11} /> Fast: {describeDefKey(fastKey)}
-              </span>
-            </div>
-            <span className="badge mono">
-              Adaptive: {adaptiveCfg.enabled ? 'Enabled' : 'Manual'}
+        <div className="roles-summary-grid" data-testid="active-roles-strip">
+          <div className="role-summary-cell">
+            <span className="role-summary-value mono" title={`Primary: ${describeDefKey(primaryKey)}`}>
+              Primary: {describeDefKey(primaryKey)}
             </span>
           </div>
+          <div className="role-summary-cell">
+            <span
+              className="role-summary-value mono"
+              title={`Fallback: ${fallbackKeys.length > 0 ? fallbackKeys.map((k) => describeDefKey(k)).join(' → ') : 'None'}`}
+            >
+              Fallback:{' '}
+              {fallbackKeys.length > 0 ? fallbackKeys.map((k) => describeDefKey(k)).join(' → ') : 'None'}
+            </span>
+          </div>
+          <div className="role-summary-cell">
+            <span className="role-summary-value mono" title={`Fast: ${describeDefKey(fastKey)}`}>
+              Fast: {describeDefKey(fastKey)}
+            </span>
+          </div>
+          <span className="badge mono">
+            Adaptive: {adaptiveCfg.enabled ? 'Enabled' : 'Manual'}
+          </span>
         </div>
 
         {connectOpen && (

@@ -655,15 +655,6 @@ export function Composer({
           style={{ display: 'none' }}
           onChange={(e) => void handleFileChange(e)}
         />
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon"
-          aria-label="Attach file"
-          disabled={uploading}
-          onClick={() => fileInputRef.current?.click()}
-        >
-          <PaperclipIcon size={17} />
-        </button>
 
         <textarea
           className="composer-input"
@@ -682,35 +673,54 @@ export function Composer({
           onKeyDown={handleKeyDown}
         />
 
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          aria-label="Tune"
-          aria-expanded={tuneOpen}
-          onClick={() => setTuneOpen((v) => !v)}
-        >
-          <SlidersIcon size={15} />
-          <span>Tune</span>
-        </button>
+        <div className="composer-actions-bar">
+          <div className="composer-actions-left">
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              aria-label="Attach file"
+              title="Attach file"
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <PaperclipIcon size={16} />
+            </button>
 
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon"
-          aria-label="Toggle Talk Mode"
-          onClick={onToggleTalk}
-        >
-          <MicIcon size={17} />
-        </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              aria-label="Tune"
+              aria-expanded={tuneOpen}
+              onClick={() => setTuneOpen((v) => !v)}
+            >
+              <SlidersIcon size={14} />
+              <span>Tune</span>
+            </button>
+          </div>
 
-        <button
-          type="button"
-          className="btn btn-primary btn-icon"
-          aria-label="Send message"
-          disabled={sending || projectBlocked || (!text.trim() && attachments.length === 0)}
-          onClick={() => void handleSend()}
-        >
-          <SendIcon size={16} />
-        </button>
+          <div className="composer-actions-right">
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              aria-label="Toggle Talk Mode"
+              title="Talk Mode"
+              onClick={onToggleTalk}
+            >
+              <MicIcon size={16} />
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-primary btn-icon composer-send-btn"
+              aria-label="Send message"
+              title="Send message"
+              disabled={sending || projectBlocked || (!text.trim() && attachments.length === 0)}
+              onClick={() => void handleSend()}
+            >
+              <SendIcon size={15} />
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

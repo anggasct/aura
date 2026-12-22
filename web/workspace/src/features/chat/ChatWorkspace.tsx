@@ -9,7 +9,7 @@ import type {
   NodeTarget,
   ProjectView,
 } from '../../api/types';
-import { PaperclipIcon, TerminalIcon } from '../../components/Icons';
+import { AuraBrandMark, PaperclipIcon, TerminalIcon } from '../../components/Icons';
 import { MarkdownRenderer } from '../../components/MarkdownRenderer';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import {
@@ -375,12 +375,23 @@ export function ChatWorkspace({
     <div className="chat-stage" data-testid="chat-workspace">
       <div className="chat-stream" role="log" aria-label="Conversation transcript">
         {items.length === 0 ? (
-          <div className="card" style={{ marginTop: 24 }}>
-            <h1 className="card-title">{sessionTitle || `Chat with ${personaName}`}</h1>
-            <p className="card-subtitle">
-              Start a conversation, attach files, run <code className="mono">/</code> slash commands, or open the
-              Coding Workbench to inspect workspace files, diffs, and <code className="mono">/rewind</code> checkpoints.
+          <div className="chat-empty-hero">
+            <div className="chat-empty-mark" aria-hidden="true">
+              <AuraBrandMark size={38} />
+            </div>
+            <h1 className="chat-empty-title">{sessionTitle || `Chat with ${personaName}`}</h1>
+            <p className="chat-empty-sub">
+              Ask a question, attach files, or inspect workspace diffs and checkpoints in the Workbench.
             </p>
+            <div className="chat-empty-hints">
+              <span className="chat-hint-pill">
+                <code className="mono">/</code> slash commands
+              </span>
+              <span className="chat-hint-pill">
+                <code className="mono">/rewind</code> checkpoints
+              </span>
+              <span className="chat-hint-pill">Drag or attach files</span>
+            </div>
           </div>
         ) : (
           items.map((item) => (
@@ -401,11 +412,12 @@ export function ChatWorkspace({
 
               <div className="msg-bubble">
                 {item.role === 'tool' ? (
-                  <div className="row-actions" style={{ alignItems: 'flex-start' }}>
-                    <TerminalIcon size={15} />
-                    <pre className="mono" style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: 12.5 }}>
-                      {item.content}
-                    </pre>
+                  <div className="tool-trace-block">
+                    <div className="tool-trace-head">
+                      <TerminalIcon size={13} />
+                      <span className="mono">{item.toolName || 'execution'}</span>
+                    </div>
+                    <pre className="mono tool-trace-pre">{item.content}</pre>
                   </div>
                 ) : (
                   <>

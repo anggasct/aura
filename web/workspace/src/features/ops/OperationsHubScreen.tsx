@@ -418,7 +418,7 @@ export function OperationsHubScreen({
         </div>
       </div>
 
-      <nav className="settings-tabs" aria-label="Operations Hub tabs">
+      <nav className="underline-tabs" aria-label="Operations Hub tabs">
         {(
           [
             { id: 'inbox', label: `Inbox (${approvals.length + clarifications.length})` },
@@ -439,7 +439,7 @@ export function OperationsHubScreen({
           <button
             key={item.id}
             type="button"
-            className={`btn btn-sm ${tab === item.id ? 'btn-primary' : ''}`}
+            className="underline-tab"
             aria-current={tab === item.id ? 'page' : undefined}
             onClick={() => setTab(item.id)}
           >
