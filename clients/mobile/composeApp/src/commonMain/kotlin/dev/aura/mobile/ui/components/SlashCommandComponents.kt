@@ -369,7 +369,7 @@ fun TurnControlsSheetContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Turn Controls",
+                text = "Tune",
                 style = MaterialTheme.typography.titleMedium,
                 color = c.ink,
             )

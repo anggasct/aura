@@ -69,7 +69,7 @@ export function PasskeyModal({
       <div className="modal-panel">
         <div className="trusted-chrome-tag">
           <ShieldLockIcon size={14} />
-          <span>Trusted Operator Confirmation · {domainLabel}</span>
+          <span>Confirm Change</span>
         </div>
 
         <div>
@@ -80,42 +80,50 @@ export function PasskeyModal({
         </div>
 
         {reasons.length > 0 && (
-          <div className="row-actions">
+          <div className="row-actions" style={{ flexWrap: 'wrap' }}>
             {reasons.map((r) => (
-              <span key={r} className="badge badge-warn mono">
-                {r}
+              <span key={r} className="badge badge-warn">
+                {r.replace(/_/g, ' ')}
               </span>
             ))}
           </div>
         )}
 
-        {previewLines.length > 0 && (
-          <div className="diff-list">
-            {previewLines.map((line, i) => (
-              <div key={`${i}-${line}`} className="mono" style={{ fontSize: 12.5 }}>
-                {line}
+        {(diffs.length > 0 || previewLines.length > 0) && (
+          <details className="passkey-tech-details" data-testid="passkey-technical-details">
+            <summary>
+              Technical details ({diffs.length > 0 ? `${diffs.length} setting${diffs.length === 1 ? '' : 's'}` : `${previewLines.length} items`})
+            </summary>
+            <div className="field-hint mono" style={{ marginBottom: 6 }}>
+              Domain: {domainLabel}
+            </div>
+            {previewLines.length > 0 && (
+              <div className="diff-list">
+                {previewLines.map((line, i) => (
+                  <div key={`${i}-${line}`} className="mono" style={{ fontSize: 12.5 }}>
+                    {line}
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        )}
-
-        {diffs.length > 0 && (
-          <div className="diff-list">
-            {diffs.map((d) => (
-              <div key={d.path} className="diff-row">
-                <div className="row-actions">
-                  <code className="mono" style={{ fontWeight: 600 }}>
-                    {d.path}
-                  </code>
-                  <span className="badge">Tier {d.tier}</span>
-                  <span className="badge">{d.reload}</span>
-                </div>
-                <div className="mono" style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-                  {JSON.stringify(d.before)} → {JSON.stringify(d.after)}
-                </div>
+            )}
+            {diffs.length > 0 && (
+              <div className="diff-list">
+                {diffs.map((d) => (
+                  <div key={d.path} className="diff-row">
+                    <div className="row-actions">
+                      <code className="mono" style={{ fontWeight: 600 }}>
+                        {d.path}
+                      </code>
+                      <span className="badge">{d.reload}</span>
+                    </div>
+                    <div className="mono" style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+                      {JSON.stringify(d.before)} → {JSON.stringify(d.after)}
+                    </div>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            )}
+          </details>
         )}
 
         {phase && <PhaseProgress label={phase} />}

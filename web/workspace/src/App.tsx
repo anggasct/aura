@@ -55,6 +55,7 @@ import {
 } from './components/Icons';
 import { PasskeyModal } from './components/PasskeyModal';
 import { CardSkeleton } from './components/PhaseProgress';
+import { SplitPaneHandle } from './components/SplitPaneHandle';
 import type { TalkSpeakTextEvent, TalkStartedEvent, TalkTranscriptEntry } from './components/TalkDrawer';
 import { CLARIFICATION_MULTI_DONE_SENTINEL } from './components/TrustedApprovalOverlay';
 import { DesktopProfileConnectScreen } from './features/auth/DesktopProfileConnectScreen';
@@ -67,7 +68,7 @@ import {
   type ChatAttachmentItem,
   type ChatTimelineItem,
 } from './features/chat/ChatWorkspace';
-import type { ComposerSubmitPayload } from './features/chat/Composer';
+import type { ComposerSkillOption, ComposerSubmitPayload } from './features/chat/Composer';
 import type { OpsTab } from './features/ops/OperationsHubScreen';
 import {
   ProjectGlyph,
@@ -925,6 +926,57 @@ interface TrustedUnlockModalState {
   execute: () => Promise<void>;
 }
 
+const RAIL_WIDTH_DEFAULT = 256;
+const RAIL_WIDTH_MIN = 200;
+const RAIL_WIDTH_MAX = 420;
+const WORKBENCH_WIDTH_DEFAULT = 416;
+const WORKBENCH_WIDTH_MIN = 300;
+const WORKBENCH_WIDTH_MAX = 760;
+const CENTER_STAGE_MIN_WIDTH = 380;
+
+function readPersistedWidth(key: string, fallback: number, min: number, max: number): number {
+  try {
+    if (typeof window === 'undefined') return fallback;
+    const raw = window.localStorage?.getItem(key);
+    if (!raw) return fallback;
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.min(max, Math.max(min, parsed));
+  } catch {
+    return fallback;
+  }
+}
+
+function formatRelativeTimeShort(iso?: string): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d`;
+  const diffMo = Math.floor(diffDay / 30);
+  return `${diffMo}mo`;
+}
+
+function sessionDateBucketLabel(iso?: string): 'Today' | 'Yesterday' | 'Previous 7 days' | 'Older' {
+  if (!iso) return 'Older';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return 'Older';
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - 86_400_000;
+  const sevenDaysAgo = startOfToday - 7 * 86_400_000;
+  if (ts >= startOfToday) return 'Today';
+  if (ts >= startOfYesterday) return 'Yesterday';
+  if (ts >= sevenDaysAgo) return 'Previous 7 days';
+  return 'Older';
+}
+
 export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) {
   const client = useMemo(() => initialClient || new AuraWorkspaceClient(), [initialClient]);
 
@@ -941,10 +993,23 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => resolveEffectiveTheme(readInitialThemeMode()));
   const [palette, setPalette] = useState<AuraPalette>(readInitialPalette);
   const [railCollapsed, setRailCollapsed] = useState(false);
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1440,
+  );
+  const [railWidth, setRailWidth] = useState(() =>
+    readPersistedWidth('aura.ui.railWidth', RAIL_WIDTH_DEFAULT, RAIL_WIDTH_MIN, RAIL_WIDTH_MAX),
+  );
+  const [workbenchWidth, setWorkbenchWidth] = useState(() =>
+    readPersistedWidth('aura.ui.workbenchWidth', WORKBENCH_WIDTH_DEFAULT, WORKBENCH_WIDTH_MIN, WORKBENCH_WIDTH_MAX),
+  );
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('workbench');
   const [workbenchTab, setWorkbenchTab] = useState<WorkbenchTab>('files');
   const [workbenchWorktree, setWorkbenchWorktree] = useState('');
+  const [personaSwitcherOpen, setPersonaSwitcherOpen] = useState(false);
+  const [personaSearchQuery, setPersonaSearchQuery] = useState('');
+  const personaSwitcherRef = useRef<HTMLDivElement | null>(null);
+  const [availableSkills, setAvailableSkills] = useState<ComposerSkillOption[]>([]);
 
   const [booting, setBooting] = useState(true);
   const [me, setMe] = useState<WebMeResponse | null>(null);
@@ -1336,6 +1401,33 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     setCanvasPanels(panelList);
     setNodeTargets(targetList);
     setProjects(projRes.projects || []);
+    void client
+      .executeOperation('skills.list', { input: { state: 'active' } })
+      .then((res) => {
+        const data = res.data as
+          | {
+              rows?: Array<{ id?: string; name?: string; description?: string; origin?: string }>;
+              skills?: Array<{ id?: string; name?: string; description?: string }>;
+            }
+          | undefined;
+        const raw = Array.isArray(data?.rows) ? data.rows : Array.isArray(data?.skills) ? data.skills : [];
+        if (raw.length > 0) {
+          setAvailableSkills(
+            raw
+              .map((s) => {
+                const label = String(s?.name || s?.id || '').trim();
+                const desc = s && 'description' in s && s.description
+                  ? String(s.description)
+                  : s && 'origin' in s && s.origin
+                    ? String(s.origin)
+                    : undefined;
+                return { name: label, description: desc };
+              })
+              .filter((s) => s.name.length > 0),
+          );
+        }
+      })
+      .catch(() => undefined);
 
     if (!activeSessionRef.current) {
       const firstSession = sessRes.sessions?.[0];
@@ -2752,6 +2844,144 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     }
   };
 
+  const personaDisplayNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of personas) {
+      map.set(p.id, p.name || p.id);
+    }
+    return map;
+  }, [personas]);
+
+  const bucketedFlatSessions = useMemo(() => {
+    const groups: Array<{ label: string; items: SessionListItem[] }> = [];
+    for (const s of filteredSessions) {
+      const label = sessionDateBucketLabel(s.updated_at || s.created_at);
+      const last = groups[groups.length - 1];
+      if (last && last.label === label) {
+        last.items.push(s);
+      } else {
+        groups.push({ label, items: [s] });
+      }
+    }
+    return groups;
+  }, [filteredSessions]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => {
+      if (window.innerWidth > 0) {
+        setViewportWidth(window.innerWidth);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    if (!personaSwitcherOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (personaSwitcherRef.current && !personaSwitcherRef.current.contains(e.target as Node)) {
+        setPersonaSwitcherOpen(false);
+        setPersonaSearchQuery('');
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPersonaSwitcherOpen(false);
+        setPersonaSearchQuery('');
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [personaSwitcherOpen]);
+
+  const { renderedRailWidth, renderedWorkbenchWidth, effectiveRailMax, effectiveWorkbenchMax } = useMemo(() => {
+    const showWorkbench = drawerOpen && nav === 'chat';
+    if (viewportWidth <= 1199) {
+      return {
+        renderedRailWidth: railWidth,
+        renderedWorkbenchWidth: workbenchWidth,
+        effectiveRailMax: RAIL_WIDTH_MAX,
+        effectiveWorkbenchMax: WORKBENCH_WIDTH_MAX,
+      };
+    }
+    const leftBase = railCollapsed ? 56 : Math.min(RAIL_WIDTH_MAX, Math.max(RAIL_WIDTH_MIN, railWidth));
+    let nextRail = leftBase;
+    let nextWb = showWorkbench ? Math.min(WORKBENCH_WIDTH_MAX, Math.max(WORKBENCH_WIDTH_MIN, workbenchWidth)) : 0;
+    const availableForSides = Math.max(0, viewportWidth - CENTER_STAGE_MIN_WIDTH);
+    if (showWorkbench && nextRail + nextWb > availableForSides) {
+      if (!railCollapsed) {
+        const overflow = nextRail + nextWb - availableForSides;
+        const wbTrim = Math.min(overflow, Math.max(0, nextWb - WORKBENCH_WIDTH_MIN));
+        nextWb -= wbTrim;
+        const remOverflow = overflow - wbTrim;
+        if (remOverflow > 0) {
+          nextRail = Math.max(RAIL_WIDTH_MIN, nextRail - remOverflow);
+        }
+      } else {
+        nextWb = Math.max(WORKBENCH_WIDTH_MIN, availableForSides - 56);
+      }
+    } else if (!showWorkbench && !railCollapsed && nextRail > availableForSides) {
+      nextRail = Math.max(RAIL_WIDTH_MIN, availableForSides);
+    }
+    const railMax = Math.max(
+      RAIL_WIDTH_MIN,
+      Math.min(RAIL_WIDTH_MAX, viewportWidth - (showWorkbench ? nextWb : 0) - CENTER_STAGE_MIN_WIDTH),
+    );
+    const wbMax = Math.max(
+      WORKBENCH_WIDTH_MIN,
+      Math.min(WORKBENCH_WIDTH_MAX, viewportWidth - (railCollapsed ? 56 : nextRail) - CENTER_STAGE_MIN_WIDTH),
+    );
+    return {
+      renderedRailWidth: railCollapsed ? railWidth : nextRail,
+      renderedWorkbenchWidth: showWorkbench ? nextWb : workbenchWidth,
+      effectiveRailMax: railMax,
+      effectiveWorkbenchMax: wbMax,
+    };
+  }, [viewportWidth, railCollapsed, railWidth, workbenchWidth, drawerOpen, nav]);
+
+  const handleRetryLastTurn = useCallback(async () => {
+    if (activeTurnSessionId === activeSessionId) return;
+    if (activeSession?.origin && activeSession.origin !== 'app') return;
+    for (let i = timeline.length - 1; i >= 0; i--) {
+      const item = timeline[i];
+      if (item.role === 'user' && item.content.trim().length > 0) {
+        await handleSendMessage({
+          text: item.content.trim(),
+          tierHint: '',
+          effortHint: '',
+          skill: '',
+          attachmentIds: [],
+          projectId: activeProject?.id || null,
+        });
+        return;
+      }
+    }
+  }, [timeline, handleSendMessage, activeProject?.id, activeTurnSessionId, activeSessionId, activeSession?.origin]);
+
+  const handleSwitchPersona = useCallback(
+    async (personaId: string) => {
+      setPersonaSwitcherOpen(false);
+      setPersonaSearchQuery('');
+      if (personaId === activePersona.id && timeline.length > 0) {
+        return;
+      }
+      setDefaultAgentId(personaId);
+      const freshId = generateNativeSessionId(personaId);
+      clearPendingDeltas();
+      setActiveSessionId(freshId);
+      setTimeline([]);
+      setLatestSeq(0);
+      setNav('chat');
+      navigate(`/chat/${freshId}`);
+    },
+    [activePersona.id, timeline.length, clearPendingDeltas, navigate],
+  );
+
   if (authRoute === 'setup') {
     return (
       <SetupWizard
@@ -2813,38 +3043,48 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
 
   const movingSession = movingSessionId ? sessions.find((s) => s.id === movingSessionId) || null : null;
 
-  const renderSessionRow = (s: SessionListItem, showProjectTag: boolean) => (
-    <div
-      key={s.id}
-      className={`session-row ${s.id === activeSessionId ? 'active' : ''}`}
-      data-testid={`session-item-${s.id}`}
-    >
-      {renamingSessionId === s.id ? (
-        <input
-          className="input input-sm"
-          aria-label="Rename session title"
-          value={renameDraft}
-          autoFocus
-          onChange={(e) => setRenameDraft(e.target.value)}
-          onBlur={() => void handleRenameSession(s.id)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') void handleRenameSession(s.id);
-            if (e.key === 'Escape') setRenamingSessionId(null);
-          }}
-        />
-      ) : (
-        <>
-          <button type="button" className="session-row-btn" onClick={() => void handleSelectSession(s.id)}>
-            <span className="session-row-title">{s.title || s.preview || 'Untitled Session'}</span>
-            <span className="session-row-meta mono">
-              <span>{s.agent_id}</span>
-              {showProjectTag && (s.project_name || s.project_id) && (
-                <span className="badge" style={{ padding: '0 6px', fontSize: 10.5 }}>
-                  {s.project_name || projects.find((p) => p.id === s.project_id)?.name || 'Project'}
+  const renderSessionRow = (s: SessionListItem, showProjectTag: boolean) => {
+    const personaLabel = personaDisplayNameById.get(s.agent_id) || s.agent_id;
+    const relTime = formatRelativeTimeShort(s.updated_at || s.created_at);
+    const isRunning = activeTurnSessionId === s.id;
+    return (
+      <div
+        key={s.id}
+        className={`session-row ${s.id === activeSessionId ? 'active' : ''}`}
+        data-testid={`session-item-${s.id}`}
+      >
+        {renamingSessionId === s.id ? (
+          <input
+            className="input input-sm"
+            aria-label="Rename session title"
+            value={renameDraft}
+            autoFocus
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onBlur={() => void handleRenameSession(s.id)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void handleRenameSession(s.id);
+              if (e.key === 'Escape') setRenamingSessionId(null);
+            }}
+          />
+        ) : (
+          <>
+            <button type="button" className="session-row-btn" onClick={() => void handleSelectSession(s.id)}>
+              <div className="row-actions" style={{ gap: 6, width: '100%', minWidth: 0 }}>
+                {isRunning && <span className="status-dot online" aria-label="Running" />}
+                <span className="session-row-title" style={{ flex: 1 }}>
+                  {s.title || s.preview || 'Untitled Session'}
                 </span>
-              )}
-            </span>
-          </button>
+                {relTime && <span className="session-row-time">{relTime}</span>}
+              </div>
+              <span className="session-row-meta">
+                <span>{personaLabel}</span>
+                {showProjectTag && (s.project_name || s.project_id) && (
+                  <span className="badge" style={{ padding: '0 6px', fontSize: 10.5 }}>
+                    {s.project_name || projects.find((p) => p.id === s.project_id)?.name || 'Project'}
+                  </span>
+                )}
+              </span>
+            </button>
           <div className="session-row-actions">
             <button
               type="button"
@@ -2891,10 +3131,16 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         </>
       )}
     </div>
-  );
+    );
+  };
+
+  const shellStyle = {
+    '--rail-width': `${renderedRailWidth}px`,
+    '--workbench-width': `${renderedWorkbenchWidth}px`,
+  } as React.CSSProperties;
 
   return (
-    <div className={shellClasses} data-testid="workspace-shell">
+    <div className={shellClasses} style={shellStyle} data-testid="workspace-shell">
       <aside className="left-rail" aria-label="Workspace Navigation">
         <div className="rail-header">
           <div className="brand-mark">
@@ -3171,7 +3417,12 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                   </div>
                 </>
               ) : (
-                filteredSessions.map((s) => renderSessionRow(s, true))
+                bucketedFlatSessions.map((bucket) => (
+                  <div key={bucket.label} data-testid={`session-bucket-${bucket.label.toLowerCase().replace(/\s+/g, '-')}`}>
+                    <div className="session-date-bucket">{bucket.label}</div>
+                    {bucket.items.map((s) => renderSessionRow(s, true))}
+                  </div>
+                ))
               )}
             </div>
           </div>
@@ -3285,20 +3536,121 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         </div>
       </aside>
 
+      {!railCollapsed && (
+        <SplitPaneHandle
+          side="left"
+          label="Resize navigation sidebar"
+          value={renderedRailWidth}
+          min={RAIL_WIDTH_MIN}
+          max={effectiveRailMax}
+          defaultValue={RAIL_WIDTH_DEFAULT}
+          testId="left-rail-resizer"
+          onChange={setRailWidth}
+          onCommit={(w) => {
+            try {
+              window.localStorage?.setItem('aura.ui.railWidth', String(w));
+            } catch {
+              /* ignore storage errors */
+            }
+          }}
+        />
+      )}
+
       <div className="center-stage">
+        {me.safe_mode && (
+          <div className="safety-banner safety-banner-danger" role="alert" data-testid="global-safe-mode-banner">
+            <span className="row-actions" style={{ gap: 8 }}>
+              <ShieldAlertIcon size={15} />
+              <span>
+                <strong>Safe Mode Active:</strong> Autonomous tools and elevated capabilities are paused.
+              </span>
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => navigate('/settings/security_reviewer')}
+            >
+              Review Security
+            </button>
+          </div>
+        )}
         <header className="stage-topbar">
           <div className="topbar-meta">
-            <span className="topbar-title">
-              {nav === 'chat'
-                ? activeSession?.title || `Chat · ${activePersona.name}`
-                : nav === 'agents'
-                  ? 'Command Center'
+            {nav === 'chat' ? (
+              personas.length > 1 ? (
+                <div className="persona-switcher-wrap" ref={personaSwitcherRef}>
+                  <button
+                    type="button"
+                    className="persona-switcher-trigger"
+                    aria-haspopup="menu"
+                    aria-expanded={personaSwitcherOpen}
+                    data-testid="chat-persona-switcher-btn"
+                    onClick={() => setPersonaSwitcherOpen((v) => !v)}
+                  >
+                    <span className={`status-dot ${wsStatus === 'connected' ? 'online' : ''}`} />
+                    <span>{activeSession?.title || activePersona.name}</span>
+                    <ChevronDownIcon size={13} />
+                  </button>
+                  {personaSwitcherOpen && (
+                    <div
+                      className="persona-switcher-popover"
+                      role="menu"
+                      aria-label="Switch persona"
+                      data-testid="persona-switcher-popover"
+                    >
+                      <input
+                        className="input input-sm"
+                        placeholder="Search personas..."
+                        aria-label="Search personas"
+                        value={personaSearchQuery}
+                        onChange={(e) => setPersonaSearchQuery(e.target.value)}
+                      />
+                      {personas
+                        .filter((p) => {
+                          const q = personaSearchQuery.trim().toLowerCase();
+                          if (!q) return true;
+                          return p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q);
+                        })
+                        .map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={p.id === activePersona.id}
+                            className={`persona-option-btn ${p.id === activePersona.id ? 'selected' : ''}`}
+                            data-testid={`persona-option-${p.id}`}
+                            onClick={() => void handleSwitchPersona(p.id)}
+                          >
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontWeight: 600, fontSize: 13 }}>{p.name}</div>
+                              {p.description && (
+                                <div className="field-hint" style={{ fontSize: 11.5 }}>
+                                  {p.description}
+                                </div>
+                              )}
+                            </div>
+                            {p.id === activePersona.id && <span className="badge badge-accent">Active</span>}
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <span className="topbar-title">{activeSession?.title || activePersona.name}</span>
+              )
+            ) : (
+              <span className="topbar-title">
+                {nav === 'agents'
+                  ? 'Live Agents'
                   : nav === 'canvas'
-                    ? 'Interactive Canvas'
-                    : nav === 'inbox' || nav === 'ops'
-                      ? 'Operations Hub'
-                      : 'Settings'}
-            </span>
+                    ? 'Canvas'
+                    : nav === 'inbox'
+                      ? 'Inbox'
+                      : nav === 'ops'
+                        ? 'Operations'
+                        : 'Settings'}
+              </span>
+            )}
             {nav === 'chat' && (
               <div className="project-pill-wrap">
                 <button
@@ -3600,7 +3952,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             items={timeline}
             turnActive={activeTurnSessionId === activeSessionId && activeSessionId !== ''}
             deliveryMode={activeSession?.delivery_mode || 'queue'}
+            deliveryModeOverride={activeSession?.delivery_mode_override}
             catalog={catalog}
+            availableSkills={availableSkills}
             projects={projects}
             activeProject={activeProject}
             nodeTargets={nodeTargets}
@@ -3616,11 +3970,24 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             inboundAudioFrame={inboundAudioFrame}
             wsStatus={wsStatus}
             transport={transportRef.current}
-            onChangeDeliveryMode={async (mode: DeliveryMode) => {
+            onChangeDeliveryMode={async (mode: DeliveryMode | 'default') => {
               if (!activeSessionId) return;
-              await client.setSessionMode(activeSessionId, mode);
-              setSessions((prev) => prev.map((s) => (s.id === activeSessionId ? { ...s, delivery_mode: mode } : s)));
+              const res = await client.setSessionMode(activeSessionId, mode);
+              const nextEffective = res?.effective_mode || (mode === 'default' ? 'queue' : mode);
+              const nextOverride = mode === 'default' ? undefined : mode;
+              setSessions((prev) =>
+                prev.map((s) =>
+                  s.id === activeSessionId
+                    ? { ...s, delivery_mode: nextEffective, delivery_mode_override: nextOverride }
+                    : s,
+                ),
+              );
             }}
+            onRetryLastTurn={handleRetryLastTurn}
+            onOpenCapabilitiesSettings={() => navigate('/settings/security_reviewer')}
+            isCrossChannelReadOnly={Boolean(activeSession?.origin && activeSession.origin !== 'app')}
+            onContinueInApp={() => handleForkSession(activeSessionId)}
+            isTainted={Boolean(activeSession?.tainted)}
             sessionApprovalMode={activeSession?.approval_mode}
             sessionApprovalSource={activeSession?.approval_source}
             sessionApprovalOverride={activeSession?.approval_mode_override}
@@ -3764,7 +4131,25 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       </div>
 
       {drawerOpen && nav === 'chat' && (
-        <aside className="workbench-drawer" aria-label="Right Workbench Drawer" data-testid="right-workbench-drawer">
+        <>
+          <SplitPaneHandle
+            side="right"
+            label="Resize workbench panel"
+            value={renderedWorkbenchWidth}
+            min={WORKBENCH_WIDTH_MIN}
+            max={effectiveWorkbenchMax}
+            defaultValue={WORKBENCH_WIDTH_DEFAULT}
+            testId="right-workbench-resizer"
+            onChange={setWorkbenchWidth}
+            onCommit={(w) => {
+              try {
+                window.localStorage?.setItem('aura.ui.workbenchWidth', String(w));
+              } catch {
+                /* ignore storage errors */
+              }
+            }}
+          />
+          <aside className="workbench-drawer" aria-label="Right Workbench Drawer" data-testid="right-workbench-drawer">
           <div className="workbench-tabs" role="tablist">
             {(
               [
@@ -3826,6 +4211,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             </Suspense>
           </div>
         </aside>
+        </>
       )}
 
       <AddProjectModal

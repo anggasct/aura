@@ -698,21 +698,21 @@ describe('Zero-Friction Models, Guided Vault Migration, Client Telemetry & Zero-
     fireEvent.click(screen.getByRole('tab', { name: 'Slack' }));
     fireEvent.click(screen.getByRole('switch', { name: 'Enable Slack' }));
     fireEvent.change(screen.getByLabelText('Team ID'), { target: { value: 'T999999' } });
-    fireEvent.change(screen.getByLabelText('Bot Token Ref'), { target: { value: 'vault://slack_bot' } });
+    fireEvent.change(screen.getByLabelText('Bot Token'), { target: { value: 'vault://slack_bot' } });
 
     fireEvent.click(screen.getByRole('tab', { name: 'Matrix' }));
     fireEvent.click(screen.getByRole('switch', { name: 'Enable Matrix' }));
     fireEvent.change(screen.getByLabelText('Homeserver URL'), { target: { value: 'https://matrix.example.org' } });
-    fireEvent.change(screen.getByLabelText('Access Token Ref'), { target: { value: 'vault://matrix_token' } });
+    fireEvent.change(screen.getByLabelText('Access Token'), { target: { value: 'vault://matrix_token' } });
 
     fireEvent.click(screen.getByRole('tab', { name: /Email/i }));
     fireEvent.click(screen.getByRole('switch', { name: 'Enable Email' }));
     fireEvent.click(screen.getByRole('button', { name: /Add Email Account/i }));
     fireEvent.change(screen.getByLabelText('Email Address'), { target: { value: 'aura@example.com' } });
     fireEvent.change(screen.getByLabelText('IMAP Host'), { target: { value: 'imap.example.com' } });
-    fireEvent.change(screen.getByLabelText('IMAP Password Ref'), { target: { value: 'vault://mail_pass' } });
+    fireEvent.change(screen.getByLabelText('IMAP Password'), { target: { value: 'vault://mail_pass' } });
     fireEvent.change(screen.getByLabelText('SMTP Host'), { target: { value: 'smtp.example.com' } });
-    fireEvent.change(screen.getByLabelText('SMTP Password Ref'), { target: { value: 'vault://mail_pass' } });
+    fireEvent.change(screen.getByLabelText('SMTP Password'), { target: { value: 'vault://mail_pass' } });
 
     fireEvent.click(screen.getByRole('button', { name: 'Save Channels' }));
     await waitFor(() => expect(onApplyPatch).toHaveBeenCalledTimes(1));

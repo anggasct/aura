@@ -495,6 +495,7 @@ class AuraAppController(
     )
 
     companion object {
+        const val CANVAS_EMPTY_SHEET_ID: String = "__canvas_empty__"
         private const val EVENT_PAGE_LIMIT: Int = 100
         private const val SESSION_PAGE_LIMIT: Int = 50
         private const val MAX_RETAINED_EVENTS: Int = 2_000
@@ -1833,6 +1834,31 @@ class AuraAppController(
         }
     }
 
+    fun forkSession(sessionId: String) {
+        if (sessionId.isBlank()) return
+        scope.launch {
+            val paired = _state.value.paired ?: return@launch
+            try {
+                val res = api.continueSession(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    sessionId = sessionId,
+                    idempotencyKey = "fork_${HexCodec.encodeLower(PlatformCrypto.randomBytes(8))}",
+                )
+                val targetId = res.sessionId
+                if (targetId.isNotBlank()) {
+                    refreshSessionsOnly(paired)
+                    openSession(targetId)
+                    showToast("Forked conversation")
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to fork conversation", isError = true)
+            }
+        }
+    }
+
     fun deleteSession(sessionId: String, cascadeForks: Boolean = false) {
         if (sessionId.isBlank()) return
         scope.launch {
@@ -2029,6 +2055,7 @@ class AuraAppController(
             val targetId = panelId?.takeIf { id -> st.canvasPanels.any { it.id == id } }
                 ?: panelsForSession(st.canvasPanels, st.activeSessionId).firstOrNull()?.id
                 ?: st.canvasPanels.firstOrNull()?.id
+                ?: CANVAS_EMPTY_SHEET_ID
             st.copy(inspectingCanvasPanelId = targetId)
         }
     }

@@ -109,7 +109,7 @@ fun buildWorkspaceHubState(state: AuraUiState): WorkspaceHubState {
         liveAgentsCount = state.activity.liveAgentsBadgeCount,
         liveAgentsAlert = state.activity.failedRunCount > 0 || state.activity.waitingCount > 0,
         liveAgentsStatusLabel = state.activity.drawerStatusLabel,
-        showLiveCanvas = state.canvasPanels.isNotEmpty(),
+        showLiveCanvas = true,
         canvasPanelCount = state.canvasPanels.size,
         showOperationsHub = true,
         pendingHandoffsCount = state.operationsBadgeCount,
@@ -144,6 +144,7 @@ fun DrawerContent(
     val drawerListState = rememberLazyListState()
     var query by remember { mutableStateOf("") }
     var channelFilter by remember { mutableStateOf("all") }
+    var personaFilter by remember { mutableStateOf("all") }
     var viewMode by remember { mutableStateOf(SessionDrawerViewMode.ALL) }
     var sortMode by remember { mutableStateOf(SessionDrawerSortMode.RECENT) }
     var projectFilter by remember { mutableStateOf(PROJECT_FILTER_ALL) }
@@ -168,19 +169,30 @@ fun DrawerContent(
     val effectiveChannelFilter = remember(availableChannels, channelFilter) {
         if (availableChannels.any { it.first == channelFilter }) channelFilter else "all"
     }
+    val personaOptions = remember(state.personas) {
+        if (state.personas.size > 1) {
+            listOf("all" to "All") + state.personas.map { it.id to it.displayName() }
+        } else {
+            emptyList()
+        }
+    }
+    val effectivePersonaFilter = remember(personaOptions, personaFilter) {
+        if (personaOptions.any { it.first == personaFilter }) personaFilter else "all"
+    }
 
-    val filtered = remember(state.sessions, query, effectiveChannelFilter) {
+    val filtered = remember(state.sessions, query, effectiveChannelFilter, effectivePersonaFilter) {
         val q = query.trim().lowercase()
         state.sessions.filter { session ->
             val origin = session.origin.ifBlank { "app" }.lowercase()
             val matchesChannel = effectiveChannelFilter == "all" || origin == effectiveChannelFilter
+            val matchesPersona = effectivePersonaFilter == "all" || session.agentId.equals(effectivePersonaFilter, ignoreCase = true)
             val matchesQuery = q.isEmpty() ||
                 session.title.lowercase().contains(q) ||
                 session.id.lowercase().contains(q) ||
                 session.agentId.lowercase().contains(q) ||
                 session.projectName.orEmpty().lowercase().contains(q) ||
                 origin.contains(q)
-            matchesChannel && matchesQuery
+            matchesChannel && matchesPersona && matchesQuery
         }
     }
 
@@ -416,9 +428,9 @@ fun DrawerContent(
             AuraIconAction(
                 icon = AuraIcons.Sliders,
                 contentDescription = "Sort and filter chats",
-                tint = if (viewMode != SessionDrawerViewMode.ALL || sortMode != SessionDrawerSortMode.RECENT || effectiveChannelFilter != "all") c.ink else c.ink3,
+                tint = if (viewMode != SessionDrawerViewMode.ALL || sortMode != SessionDrawerSortMode.RECENT || effectiveChannelFilter != "all" || effectivePersonaFilter != "all") c.ink else c.ink3,
                 iconSize = AuraIconSize.Sm,
-                showDot = viewMode != SessionDrawerViewMode.ALL || sortMode != SessionDrawerSortMode.RECENT || effectiveChannelFilter != "all",
+                showDot = viewMode != SessionDrawerViewMode.ALL || sortMode != SessionDrawerSortMode.RECENT || effectiveChannelFilter != "all" || effectivePersonaFilter != "all",
                 onClick = { showFilterSheet = true },
             )
         }
@@ -732,13 +744,17 @@ fun DrawerContent(
             sortMode = sortMode,
             channels = availableChannels,
             selectedChannel = effectiveChannelFilter,
+            personas = personaOptions,
+            selectedPersona = effectivePersonaFilter,
             onSelectViewMode = { viewMode = it },
             onSelectSortMode = { sortMode = it },
             onSelectChannel = { channelFilter = it },
+            onSelectPersona = { personaFilter = it },
             onResetAll = {
                 viewMode = SessionDrawerViewMode.ALL
                 sortMode = SessionDrawerSortMode.RECENT
                 channelFilter = "all"
+                personaFilter = "all"
             },
             onDone = { showFilterSheet = false },
         )
@@ -933,16 +949,20 @@ private fun DrawerSortFilterSheetContent(
     sortMode: SessionDrawerSortMode,
     channels: List<Pair<String, String>>,
     selectedChannel: String,
+    personas: List<Pair<String, String>> = emptyList(),
+    selectedPersona: String = "all",
     onSelectViewMode: (SessionDrawerViewMode) -> Unit,
     onSelectSortMode: (SessionDrawerSortMode) -> Unit,
     onSelectChannel: (String) -> Unit,
+    onSelectPersona: (String) -> Unit = {},
     onResetAll: () -> Unit,
     onDone: () -> Unit,
 ) {
     val c = LocalAuraColors.current
     val hasCustom = viewMode != SessionDrawerViewMode.ALL ||
         sortMode != SessionDrawerSortMode.RECENT ||
-        selectedChannel != "all"
+        selectedChannel != "all" ||
+        selectedPersona != "all"
 
     Column(
         modifier = Modifier
@@ -1001,6 +1021,24 @@ private fun DrawerSortFilterSheetContent(
                             label = label,
                             selected = selectedChannel == key,
                             onClick = { onSelectChannel(key) },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (personas.size > 1) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("PERSONA", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    personas.forEach { (key, label) ->
+                        AuraPillChip(
+                            label = label,
+                            selected = selectedPersona == key,
+                            onClick = { onSelectPersona(key) },
                         )
                     }
                 }

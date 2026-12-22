@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { ConfigDocumentResponse, JsonSchemaNode, SecretMeta, TestConnectionResponse } from '../../api/types';
+import type { ConfigDocumentResponse, JsonSchemaNode, PersonaSummary, SecretMeta, TestConnectionResponse } from '../../api/types';
 import { CheckCircleIcon, PlusIcon, TrashIcon } from '../../components/Icons';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import { SchemaFormRenderer, buildMinimalMergePatch } from '../../components/SchemaFormRenderer';
@@ -8,7 +8,9 @@ interface ChannelsScreenProps {
   doc: ConfigDocumentResponse;
   schema?: JsonSchemaNode | null;
   secrets: SecretMeta[];
+  personas?: PersonaSummary[];
   onApplyPatch: (patch: Record<string, unknown>, reason: string) => Promise<boolean | void>;
+  onPutSecret?: (name: string, value: string) => Promise<void>;
   onTestConnection: (params: {
     kind: string;
     provider: string;
@@ -60,23 +62,72 @@ function VaultSecretSelect({
   label,
   value,
   secrets,
+  suggestedName,
   onChange,
+  onPutSecret,
   onOpenSecretMigration,
 }: {
   id: string;
   label: string;
   value: string;
   secrets: SecretMeta[];
+  suggestedName?: string;
   onChange: (next: string) => void;
+  onPutSecret?: (name: string, value: string) => Promise<void>;
   onOpenSecretMigration?: () => void;
 }) {
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState(suggestedName || '');
+  const [newValue, setNewValue] = useState('');
+  const [savingSecret, setSavingSecret] = useState(false);
+  const [secretError, setSecretError] = useState<string | null>(null);
+
   const isLegacyFile = value.startsWith('file://');
   const vaultNames = secrets.map((s) => `vault://${s.name}`);
+
+  const handleSaveInlineSecret = async () => {
+    if (!onPutSecret) return;
+    const cleanName = newName.trim().replace(/^vault:\/\//, '');
+    if (!cleanName || !newValue.trim()) {
+      setSecretError('Enter both a secret name and value.');
+      return;
+    }
+    setSecretError(null);
+    setSavingSecret(true);
+    try {
+      await onPutSecret(cleanName, newValue.trim());
+      onChange(`vault://${cleanName}`);
+      setNewValue('');
+      setCreating(false);
+    } catch (err) {
+      setSecretError(err instanceof Error ? err.message : 'Failed to save secret');
+    } finally {
+      setSavingSecret(false);
+    }
+  };
+
   return (
     <div className="field">
-      <label className="field-label" htmlFor={id}>
-        {label}
-      </label>
+      <div className="row-actions" style={{ justifyContent: 'space-between' }}>
+        <label className="field-label" htmlFor={id}>
+          {label}
+        </label>
+        {onPutSecret && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            style={{ minHeight: 22, padding: '0 6px' }}
+            data-testid={`${id}-new-secret-toggle`}
+            onClick={() => {
+              setCreating((v) => !v);
+              setSecretError(null);
+            }}
+          >
+            <PlusIcon size={12} />
+            <span>{creating ? 'Cancel' : 'New secret'}</span>
+          </button>
+        )}
+      </div>
       <div className="row-actions" style={{ gap: 6, flexWrap: 'wrap' }}>
         <select
           id={id}
@@ -85,20 +136,55 @@ function VaultSecretSelect({
           value={isLegacyFile ? '' : value}
           onChange={(e) => onChange(e.target.value)}
         >
-          <option value="">{isLegacyFile ? 'Select vault:// replacement' : 'Select vault:// secret'}</option>
+          <option value="">{isLegacyFile ? 'Select stored secret replacement' : 'Select stored secret'}</option>
           {value && !isLegacyFile && !vaultNames.includes(value) && <option value={value}>{value}</option>}
           {secrets.map((s) => (
             <option key={s.name} value={`vault://${s.name}`}>
-              vault://{s.name}
+              {s.name}
             </option>
           ))}
         </select>
         {isLegacyFile && (
           <button type="button" className="btn btn-sm badge-warn" onClick={onOpenSecretMigration}>
-            Legacy file:// · Migrate
+            Legacy file · Migrate
           </button>
         )}
       </div>
+      {creating && onPutSecret && (
+        <div
+          className="card card-compact"
+          style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}
+          data-testid={`${id}-inline-secret-form`}
+        >
+          <input
+            className="input input-sm mono"
+            aria-label={`${label} secret name`}
+            placeholder="Secret name (e.g. discord_bot_token)"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+          />
+          <input
+            type="password"
+            className="input input-sm mono"
+            aria-label={`${label} secret value`}
+            placeholder="Paste token or password"
+            autoComplete="off"
+            value={newValue}
+            onChange={(e) => setNewValue(e.target.value)}
+          />
+          {secretError && <span className="field-hint" style={{ color: 'var(--danger)' }}>{secretError}</span>}
+          <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={savingSecret}
+              onClick={() => void handleSaveInlineSecret()}
+            >
+              {savingSecret ? 'Saving...' : 'Save to Vault'}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -107,7 +193,9 @@ export function ChannelsScreen({
   doc,
   schema,
   secrets,
+  personas = [],
   onApplyPatch,
+  onPutSecret,
   onTestConnection,
   onOpenSecretMigration,
 }: ChannelsScreenProps) {
@@ -371,11 +459,10 @@ export function ChannelsScreen({
           <div>
             <h1 className="card-title">Channels</h1>
             <p className="card-subtitle">
-              Configure Discord, Telegram, Slack, Matrix, Email (IMAP/SMTP), App Push, and HTTP API using{' '}
-              <code className="mono">vault://</code> credentials.
+              Connect Discord, Telegram, Slack, Matrix, Email (IMAP/SMTP), App Push, and HTTP API using encrypted Vault credentials.
             </p>
           </div>
-          <span className="badge badge-global">Vault-Only Secrets</span>
+          <span className="badge badge-global">Encrypted Vault</span>
         </div>
 
         <div className="row-actions" style={{ flexWrap: 'wrap', gap: 6 }} role="tablist" aria-label="Channel adapters">
@@ -479,31 +566,56 @@ export function ChannelsScreen({
                   </div>
                   <VaultSecretSelect
                     id={idx === 0 ? 'discord-ref' : `discord-ref-${idx}`}
-                    label="Bot Token Ref"
+                    label="Bot Token"
                     value={acc.bot_token_ref}
                     secrets={secrets}
+                    suggestedName={idx === 0 ? 'discord_bot_token' : `discord_bot_token_${idx + 1}`}
                     onChange={(nextVal) =>
                       setDiscordAccounts((prev) =>
                         prev.map((item, i) => (i === idx ? { ...item, bot_token_ref: nextVal } : item)),
                       )
                     }
+                    onPutSecret={onPutSecret}
                     onOpenSecretMigration={onOpenSecretMigration}
                   />
                   <div className="field">
                     <label className="field-label" htmlFor={`discord-persona-${idx}`}>
                       Persona Override
                     </label>
-                    <input
-                      id={`discord-persona-${idx}`}
-                      className="input mono"
-                      value={acc.persona}
-                      placeholder="Optional persona ID"
-                      onChange={(e) =>
-                        setDiscordAccounts((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, persona: e.target.value } : item)),
-                        )
-                      }
-                    />
+                    {personas.length > 0 ? (
+                      <select
+                        id={`discord-persona-${idx}`}
+                        className="select"
+                        value={acc.persona}
+                        onChange={(e) =>
+                          setDiscordAccounts((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, persona: e.target.value } : item)),
+                          )
+                        }
+                      >
+                        <option value="">Default persona</option>
+                        {acc.persona && !personas.some((p) => p.id === acc.persona) && (
+                          <option value={acc.persona}>{acc.persona}</option>
+                        )}
+                        {personas.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        id={`discord-persona-${idx}`}
+                        className="input mono"
+                        value={acc.persona}
+                        placeholder="Default persona"
+                        onChange={(e) =>
+                          setDiscordAccounts((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, persona: e.target.value } : item)),
+                          )
+                        }
+                      />
+                    )}
                   </div>
                 </div>
               </div>
@@ -593,14 +705,16 @@ export function ChannelsScreen({
                   </div>
                   <VaultSecretSelect
                     id={idx === 0 ? 'telegram-ref' : `telegram-ref-${idx}`}
-                    label="Bot Token Ref"
+                    label="Bot Token"
                     value={acc.bot_token_ref}
                     secrets={secrets}
+                    suggestedName={idx === 0 ? 'telegram_bot_token' : `telegram_bot_token_${idx + 1}`}
                     onChange={(nextVal) =>
                       setTelegramAccounts((prev) =>
                         prev.map((item, i) => (i === idx ? { ...item, bot_token_ref: nextVal } : item)),
                       )
                     }
+                    onPutSecret={onPutSecret}
                     onOpenSecretMigration={onOpenSecretMigration}
                   />
                   <div className="field">
@@ -626,14 +740,16 @@ export function ChannelsScreen({
                   {acc.mode === 'webhook' && (
                     <VaultSecretSelect
                       id={`tg-webhook-ref-${idx}`}
-                      label="Webhook Secret Ref"
+                      label="Webhook Secret"
                       value={acc.webhook_secret_ref}
                       secrets={secrets}
+                      suggestedName={idx === 0 ? 'telegram_webhook_secret' : `telegram_webhook_secret_${idx + 1}`}
                       onChange={(nextVal) =>
                         setTelegramAccounts((prev) =>
                           prev.map((item, i) => (i === idx ? { ...item, webhook_secret_ref: nextVal } : item)),
                         )
                       }
+                      onPutSecret={onPutSecret}
                       onOpenSecretMigration={onOpenSecretMigration}
                     />
                   )}
@@ -730,35 +846,60 @@ export function ChannelsScreen({
                 <label className="field-label" htmlFor="slack-persona">
                   Persona Override
                 </label>
-                <input
-                  id="slack-persona"
-                  className="input mono"
-                  value={slackPersona}
-                  onChange={(e) => setSlackPersona(e.target.value)}
-                />
+                {personas.length > 0 ? (
+                  <select
+                    id="slack-persona"
+                    className="select"
+                    value={slackPersona}
+                    onChange={(e) => setSlackPersona(e.target.value)}
+                  >
+                    <option value="">Default persona</option>
+                    {slackPersona && !personas.some((p) => p.id === slackPersona) && (
+                      <option value={slackPersona}>{slackPersona}</option>
+                    )}
+                    {personas.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    id="slack-persona"
+                    className="input mono"
+                    value={slackPersona}
+                    onChange={(e) => setSlackPersona(e.target.value)}
+                  />
+                )}
               </div>
               <VaultSecretSelect
                 id="slack-bot-token-ref"
-                label="Bot Token Ref"
+                label="Bot Token"
                 value={slackBotTokenRef}
                 secrets={secrets}
+                suggestedName="slack_bot_token"
                 onChange={setSlackBotTokenRef}
+                onPutSecret={onPutSecret}
                 onOpenSecretMigration={onOpenSecretMigration}
               />
               <VaultSecretSelect
                 id="slack-app-token-ref"
-                label="App Token Ref (Socket Mode)"
+                label="App Token (Socket Mode)"
                 value={slackAppTokenRef}
                 secrets={secrets}
+                suggestedName="slack_app_token"
                 onChange={setSlackAppTokenRef}
+                onPutSecret={onPutSecret}
                 onOpenSecretMigration={onOpenSecretMigration}
               />
               <VaultSecretSelect
                 id="slack-signing-secret-ref"
-                label="Signing Secret Ref (HTTP Mode)"
+                label="Signing Secret (HTTP Mode)"
                 value={slackSigningSecretRef}
                 secrets={secrets}
+                suggestedName="slack_signing_secret"
                 onChange={setSlackSigningSecretRef}
+                onPutSecret={onPutSecret}
                 onOpenSecretMigration={onOpenSecretMigration}
               />
             </div>
@@ -834,26 +975,32 @@ export function ChannelsScreen({
               </div>
               <VaultSecretSelect
                 id="matrix-access-token-ref"
-                label="Access Token Ref"
+                label="Access Token"
                 value={matrixAccessTokenRef}
                 secrets={secrets}
+                suggestedName="matrix_access_token"
                 onChange={setMatrixAccessTokenRef}
+                onPutSecret={onPutSecret}
                 onOpenSecretMigration={onOpenSecretMigration}
               />
               <VaultSecretSelect
                 id="matrix-refresh-token-ref"
-                label="Refresh Token Ref"
+                label="Refresh Token"
                 value={matrixRefreshTokenRef}
                 secrets={secrets}
+                suggestedName="matrix_refresh_token"
                 onChange={setMatrixRefreshTokenRef}
+                onPutSecret={onPutSecret}
                 onOpenSecretMigration={onOpenSecretMigration}
               />
               <VaultSecretSelect
                 id="matrix-recovery-key-ref"
-                label="Recovery Key Ref"
+                label="Recovery Key"
                 value={matrixRecoveryKeyRef}
                 secrets={secrets}
+                suggestedName="matrix_recovery_key"
                 onChange={setMatrixRecoveryKeyRef}
+                onPutSecret={onPutSecret}
                 onOpenSecretMigration={onOpenSecretMigration}
               />
             </div>
@@ -986,14 +1133,16 @@ export function ChannelsScreen({
                   </div>
                   <VaultSecretSelect
                     id={`email-imap-pass-${idx}`}
-                    label="IMAP Password Ref"
+                    label="IMAP Password"
                     value={acc.imap_password_ref}
                     secrets={secrets}
+                    suggestedName={`email_imap_password_${idx + 1}`}
                     onChange={(nextVal) =>
                       setEmailAccounts((prev) =>
                         prev.map((item, i) => (i === idx ? { ...item, imap_password_ref: nextVal } : item)),
                       )
                     }
+                    onPutSecret={onPutSecret}
                     onOpenSecretMigration={onOpenSecretMigration}
                   />
                   <div className="field">
@@ -1045,14 +1194,16 @@ export function ChannelsScreen({
                   </div>
                   <VaultSecretSelect
                     id={`email-smtp-pass-${idx}`}
-                    label="SMTP Password Ref"
+                    label="SMTP Password"
                     value={acc.smtp_password_ref}
                     secrets={secrets}
+                    suggestedName={`email_smtp_password_${idx + 1}`}
                     onChange={(nextVal) =>
                       setEmailAccounts((prev) =>
                         prev.map((item, i) => (i === idx ? { ...item, smtp_password_ref: nextVal } : item)),
                       )
                     }
+                    onPutSecret={onPutSecret}
                     onOpenSecretMigration={onOpenSecretMigration}
                   />
                 </div>

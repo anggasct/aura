@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AuraWorkspaceClient } from '../../api/client';
 import type {
   OperationPreviewResponse,
@@ -11,8 +11,10 @@ import type {
 } from '../../api/types';
 import { DiffViewer } from '../../components/DiffViewer';
 import {
+  CheckCircleIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CopyIcon,
   FileCodeIcon,
   FolderIcon,
   FolderPlusIcon,
@@ -21,11 +23,16 @@ import {
   RefreshIcon,
   TerminalIcon,
 } from '../../components/Icons';
+import { MarkdownRenderer } from '../../components/MarkdownRenderer';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import type { ChatTimelineItem } from '../chat/ChatWorkspace';
 import { sortProjectFolders } from '../projects/projectUtils';
 
 export type WorkbenchTab = 'files' | 'diff' | 'checkpoints' | 'logs';
+
+export function isMarkdownFilePath(filePath: string): boolean {
+  return /\.(md|markdown|mdx)$/i.test(filePath.trim());
+}
 
 interface CodingWorkbenchProps {
   client: AuraWorkspaceClient;
@@ -60,6 +67,9 @@ export function CodingWorkbench({
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [folderTrees, setFolderTrees] = useState<Record<string, FolderTreeState>>({});
   const [selectedFile, setSelectedFile] = useState<{ folderAlias: string; file: WorkspaceFileResponse } | null>(null);
+  const [fileViewMode, setFileViewMode] = useState<'preview' | 'raw'>('preview');
+  const [fileCopied, setFileCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const [diffFolder, setDiffFolder] = useState('');
   const [diff, setDiff] = useState<WorkspaceDiffResponse | null>(null);
   const [diffWorktree, setDiffWorktree] = useState(initialWorktreeBranch);
@@ -78,6 +88,43 @@ export function CodingWorkbench({
   );
   const hasFolders = Boolean(activeProject && folders.length > 0);
   const primaryAlias = folders[0]?.alias || '';
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyFileContent = useCallback(async (content: string) => {
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+        return;
+      }
+      await navigator.clipboard.writeText(content);
+      setFileCopied(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setFileCopied(false);
+        copyTimerRef.current = null;
+      }, 1600);
+    } catch {
+      /* ignore clipboard permission errors */
+    }
+  }, []);
+
+  const selectedFileIsMarkdown = Boolean(
+    selectedFile && !selectedFile.file.binary && isMarkdownFilePath(selectedFile.file.path),
+  );
+
+  useEffect(() => {
+    if (!selectedFile) return;
+    setFileCopied(false);
+    setFileViewMode(isMarkdownFilePath(selectedFile.file.path) ? 'preview' : 'raw');
+  }, [selectedFile]);
 
   useEffect(() => {
     setTab(initialTab);
@@ -428,11 +475,48 @@ export function CodingWorkbench({
           {selectedFile && (
             <div className="code-block" data-testid="workbench-file-viewer">
               <div className="code-block-header">
-                <span className="mono">
+                <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {selectedFile.folderAlias}/{selectedFile.file.path}
                 </span>
-                <div className="row-actions">
-                  <span className="badge badge-accent">Vault Redacted</span>
+                <div className="row-actions" style={{ flexShrink: 0, gap: 6 }}>
+                  {selectedFileIsMarkdown && (
+                    <div
+                      className="workbench-mode-toggle"
+                      role="group"
+                      aria-label="Markdown view mode"
+                      data-testid="workbench-md-mode-toggle"
+                    >
+                      <button
+                        type="button"
+                        className={`workbench-mode-btn ${fileViewMode === 'preview' ? 'active' : ''}`}
+                        aria-pressed={fileViewMode === 'preview'}
+                        onClick={() => setFileViewMode('preview')}
+                      >
+                        Preview
+                      </button>
+                      <button
+                        type="button"
+                        className={`workbench-mode-btn ${fileViewMode === 'raw' ? 'active' : ''}`}
+                        aria-pressed={fileViewMode === 'raw'}
+                        onClick={() => setFileViewMode('raw')}
+                      >
+                        Raw
+                      </button>
+                    </div>
+                  )}
+                  {!selectedFile.file.binary && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ minHeight: 24, padding: '0 8px' }}
+                      aria-label="Copy file content"
+                      onClick={() => void handleCopyFileContent(selectedFile.file.content || '')}
+                    >
+                      {fileCopied ? <CheckCircleIcon size={13} /> : <CopyIcon size={13} />}
+                      <span>{fileCopied ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  )}
+                  <span className="badge badge-accent">Redacted</span>
                   {selectedFile.file.truncated && <span className="badge badge-warn">Truncated</span>}
                 </div>
               </div>
@@ -441,8 +525,12 @@ export function CodingWorkbench({
                   Binary file ({selectedFile.file.mime_hint || 'application/octet-stream'}, {selectedFile.file.size_bytes}{' '}
                   bytes) — preview disabled.
                 </div>
+              ) : selectedFileIsMarkdown && fileViewMode === 'preview' ? (
+                <div className="workbench-markdown-preview" data-testid="workbench-markdown-preview">
+                  <MarkdownRenderer content={selectedFile.file.content || ''} />
+                </div>
               ) : (
-                <pre>
+                <pre data-testid="workbench-raw-viewer">
                   <code>{selectedFile.file.content || ''}</code>
                 </pre>
               )}

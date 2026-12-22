@@ -171,9 +171,9 @@ describe('Cross-surface approval, setup, probe digest, and security UI contracts
       await waitFor(() => expect(screen.getByRole('button', { name: /Continue to Channels/i })).toBeInTheDocument());
 
       fireEvent.click(screen.getByRole('button', { name: /Continue to Channels/i }));
-      await waitFor(() => expect(screen.getByRole('button', { name: /Commit Revision/i })).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByRole('button', { name: /Finish Setup & Open Aura/i })).toBeInTheDocument());
 
-      fireEvent.click(screen.getByRole('button', { name: /Commit Revision/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Finish Setup & Open Aura/i }));
       await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1));
 
       const validateCall = bridge.calls.find((c) => c.path === '/v1/app/config/validate');
