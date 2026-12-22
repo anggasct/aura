@@ -31,6 +31,19 @@ jobs:
         with:
           fetch-depth: 0
 
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/workspace/package-lock.json
+
+      - name: Build and verify Web Workspace assets
+        run: |
+          set -euo pipefail
+          npm --prefix web/workspace ci
+          npm --prefix web/workspace run build
+          bash scripts/check-web-bundle.sh
+
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
