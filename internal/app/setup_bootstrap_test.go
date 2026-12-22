@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -44,6 +45,9 @@ func attachTestPrimaryModel(t *testing.T, cfg *appconfig.Config) {
 }
 
 func TestUnclaimedSetupModePreservesExplicitDesktopLoopbackListenAddress(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Build(SurfaceServer) requires Linux: the filesystem adapters refuse other systems")
+	}
 	ctx := t.Context()
 	home := t.TempDir()
 	dataDir := filepath.Join(home, "data")
@@ -225,6 +229,9 @@ func TestYAMLFreeSetupClaimPersistsAppChannelAcrossRestart(t *testing.T) {
 	}
 	attachTestPrimaryModel(t, restartedLoad.Config)
 
+	if runtime.GOOS != "linux" {
+		t.Skip("Build(SurfaceServer) requires Linux: the filesystem adapters refuse other systems")
+	}
 	built, err := Build(ctx, &Options{
 		Surface:   SurfaceServer,
 		Config:    &restartedLoad,
