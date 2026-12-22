@@ -62,6 +62,14 @@ const BUILTIN_PROVIDERS = [
     requiresKey: true,
   },
   {
+    id: 'opencode-go',
+    label: 'OpenCode Go',
+    protocol: 'openai_responses',
+    defaultBaseUrl: 'https://opencode.ai/zen/go',
+    suggestedSecret: 'opencode_api_key',
+    requiresKey: true,
+  },
+  {
     id: 'ollama',
     label: 'Local Ollama',
     protocol: 'openai_chat_compat',
