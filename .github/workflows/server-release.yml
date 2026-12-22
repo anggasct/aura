@@ -1,0 +1,110 @@
+name: Server Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'project-docs/**'
+      - 'clients/mobile/**'
+      - 'clients/desktop/**'
+      - '*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aura-server-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish-server-latest:
+    name: Build & publish server-latest
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build Linux server archives and checksums
+        env:
+          PKG: github.com/anggasct/aura/internal/app
+          CAPS_PKG: github.com/anggasct/aura/internal/platform/capability
+          PROFILE: native-linux
+          CAPABILITIES: browser-linux,code-interpreter,desktop-linux,exec-linux,matrix-native,provider-search,public-web,workspace-read,workspace-write
+        run: |
+          set -euo pipefail
+          VERSION="$(git describe --tags --always --match 'v*' 2>/dev/null || echo dev)"
+          COMMIT="$(git rev-parse --short HEAD)"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-s -w -X ${PKG}.version=${VERSION} -X ${PKG}.commit=${COMMIT} -X ${PKG}.date=${BUILD_DATE} -X ${CAPS_PKG}.buildProfile=${PROFILE} -X ${CAPS_PKG}.buildCapabilities=${CAPABILITIES}"
+
+          rm -rf dist/server-release
+          mkdir -p dist/server-release
+
+          for ARCH in amd64 arm64; do
+            STAGE="dist/server-release/stage-${ARCH}"
+            mkdir -p "${STAGE}"
+            CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build \
+              -trimpath \
+              -ldflags "${LDFLAGS}" \
+              -o "${STAGE}/aura" \
+              ./cmd/aura
+            chmod 0755 "${STAGE}/aura"
+            tar -czf "dist/server-release/aura-linux-${ARCH}.tar.gz" -C "${STAGE}" aura
+            rm -rf "${STAGE}"
+          done
+
+          cp scripts/install-aura-server.sh dist/server-release/install-aura-server.sh
+          chmod 0755 dist/server-release/install-aura-server.sh
+
+          (
+            cd dist/server-release
+            sha256sum aura-linux-amd64.tar.gz aura-linux-arm64.tar.gz install-aura-server.sh > SHA256SUMS.txt
+          )
+          cat dist/server-release/SHA256SUMS.txt
+
+      - name: Publish rolling server-latest pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${COMMIT_SHA:0:8}"
+          TITLE="Aura Server (Latest Linux Preview)"
+          NOTES="Rolling preview build of the Aura Linux server from \`main\` (\`${SHORT_SHA}\`, profile \`native-linux\`).
+
+          Install or update (no clone required):
+          \`\`\`bash
+          curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install-aura-server.sh | bash
+          \`\`\`
+
+          Roll back to the previous installed binary:
+          \`\`\`bash
+          curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install-aura-server.sh | bash -s -- --rollback
+          \`\`\`"
+
+          ASSETS=(
+            dist/server-release/aura-linux-amd64.tar.gz
+            dist/server-release/aura-linux-arm64.tar.gz
+            dist/server-release/install-aura-server.sh
+            dist/server-release/SHA256SUMS.txt
+          )
+
+          if gh release view server-latest --repo "${REPO}" >/dev/null 2>&1; then
+            gh release upload server-latest "${ASSETS[@]}" --repo "${REPO}" --clobber
+            gh release edit server-latest --repo "${REPO}" --prerelease --target "${COMMIT_SHA}" --title "${TITLE}" --notes "${NOTES}"
+          else
+            gh release create server-latest "${ASSETS[@]}" --repo "${REPO}" --target "${COMMIT_SHA}" --prerelease --title "${TITLE}" --notes "${NOTES}"
+          fi

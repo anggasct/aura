@@ -723,12 +723,101 @@ test_input_validation_negative_cases() {
 	rc=0
 	AURA_OS=Linux AURA_ARCH=x86_64 bash "${INSTALL_SCRIPT}" --version "v1/../../etc" --dry-run >/dev/null 2>&1 || rc=$?
 	[ "$rc" -ne 0 ] || fail "install-aura-server.sh must reject '/' in --version"
+
+	rc=0
+	AURA_OS=Linux AURA_ARCH=x86_64 bash "${INSTALL_SCRIPT}" --keep-backups 0 --dry-run >/dev/null 2>&1 || rc=$?
+	[ "$rc" -ne 0 ] || fail "install-aura-server.sh must reject 0 for --keep-backups"
+
+	rc=0
+	AURA_OS=Linux AURA_ARCH=x86_64 bash "${INSTALL_SCRIPT}" --binary /tmp/a --rollback --dry-run >/dev/null 2>&1 || rc=$?
+	[ "$rc" -ne 0 ] || fail "install-aura-server.sh must reject --binary combined with --rollback"
+}
+
+test_install_default_version_and_setup_card() {
+	local case_dir="${TEST_ROOT}/install-default-card"
+	local shim_dir="${case_dir}/shims"
+	local state_dir="${case_dir}/state"
+	local fake_home="${case_dir}/home"
+	local bin_v1="${case_dir}/aura-v1"
+	mkdir -p "${fake_home}"
+	create_shims "${shim_dir}" "${state_dir}"
+
+	# Default with no source flag should resolve to latest
+	local dry_out=""
+	dry_out="$(HOME="${fake_home}" AURA_OS=Linux AURA_ARCH=x86_64 \
+		bash "${INSTALL_SCRIPT}" --dry-run)"
+	assert_contains "${dry_out}" "Aura latest (linux/amd64)" "default install should target latest"
+
+	# Setup Card printed when journalctl contains AURA UNCLAIMED SETUP MODE + SSH hint when SSH_CONNECTION is set
+	cat >"${shim_dir}/journalctl" <<'EOF'
+#!/usr/bin/env bash
+cat <<'CARD'
++------------------------------------------------------------------+
+| AURA UNCLAIMED SETUP MODE (Single-Use, 15m TTL)                  |
+| Local URL:   http://127.0.0.1:8285/setup?token=testtoken123      |
++------------------------------------------------------------------+
+CARD
+EOF
+	chmod 0755 "${shim_dir}/journalctl"
+
+	make_fake_aura "${bin_v1}" "v1.0.0" "healthy"
+	local install_out=""
+	install_out="$(HOME="${fake_home}" PATH="${shim_dir}:${PATH}" \
+		AURA_OS=Linux AURA_ARCH=x86_64 AURA_POLL_INTERVAL=0 \
+		SSH_CONNECTION="192.0.2.1 54321 192.0.2.2 22" \
+		bash "${INSTALL_SCRIPT}" --binary "${bin_v1}")"
+	assert_contains "${install_out}" "http://127.0.0.1:8285/setup?token=testtoken123" "should print Setup Card URL after ready"
+	assert_contains "${install_out}" "ssh -L 8285:127.0.0.1:8285" "should print SSH port-forward hint over SSH"
+}
+
+test_install_auto_rollback_and_manual_rollback() {
+	local case_dir="${TEST_ROOT}/install-rollback"
+	local shim_dir="${case_dir}/shims"
+	local state_dir="${case_dir}/state"
+	local fake_home="${case_dir}/home"
+	local bin_v1="${case_dir}/aura-v1"
+	local bin_bad="${case_dir}/aura-bad"
+	local bin_v2="${case_dir}/aura-v2"
+	mkdir -p "${fake_home}"
+	create_shims "${shim_dir}" "${state_dir}"
+	make_fake_aura "${bin_v1}" "v1.0.0" "healthy"
+	make_fake_aura "${bin_bad}" "v2.0.0-bad" "unhealthy"
+	make_fake_aura "${bin_v2}" "v2.1.0" "healthy"
+
+	# Initial healthy v1
+	HOME="${fake_home}" PATH="${shim_dir}:${PATH}" \
+		AURA_OS=Linux AURA_ARCH=x86_64 AURA_POLL_INTERVAL=0 \
+		bash "${INSTALL_SCRIPT}" --binary "${bin_v1}" >/dev/null
+	assert_eq "$("${fake_home}/.local/bin/aura" version)" "aura v1.0.0" "initial v1 should be active"
+
+	# Upgrade to unhealthy binary -> must fail and auto-rollback to v1
+	local err_out=""
+	local rc=0
+	err_out="$(HOME="${fake_home}" PATH="${shim_dir}:${PATH}" \
+		AURA_OS=Linux AURA_ARCH=x86_64 AURA_POLL_INTERVAL=0 \
+		bash "${INSTALL_SCRIPT}" --binary "${bin_bad}" --ready-timeout 2 2>&1)" || rc=$?
+	[ "$rc" -ne 0 ] || fail "unhealthy upgrade MUST exit non-zero"
+	assert_contains "${err_out}" "Automatic rollback succeeded" "should report successful automatic rollback"
+	assert_eq "$("${fake_home}/.local/bin/aura" version)" "aura v1.0.0" "must restore v1 after failed readiness"
+
+	# Healthy upgrade to v2.1.0, then explicit --rollback restores v1.0.0
+	HOME="${fake_home}" PATH="${shim_dir}:${PATH}" \
+		AURA_OS=Linux AURA_ARCH=x86_64 AURA_POLL_INTERVAL=0 \
+		bash "${INSTALL_SCRIPT}" --binary "${bin_v2}" >/dev/null
+	assert_eq "$("${fake_home}/.local/bin/aura" version)" "aura v2.1.0" "v2.1.0 should be active"
+
+	HOME="${fake_home}" PATH="${shim_dir}:${PATH}" \
+		AURA_OS=Linux AURA_ARCH=x86_64 AURA_POLL_INTERVAL=0 \
+		bash "${INSTALL_SCRIPT}" --rollback >/dev/null
+	assert_eq "$("${fake_home}/.local/bin/aura" version)" "aura v1.0.0" "explicit --rollback should restore v1.0.0"
 }
 
 run_test "bash -n syntax check" test_syntax
 run_test "install-aura-server.sh --dry-run" test_install_dry_run
 run_test "install-aura-server.sh local install, unit hardening & config preservation" test_install_local_binary_and_idempotency
 run_test "install-aura-server.sh release SHA-256 pass & fail-closed mismatch" test_install_release_checksum_pass_and_fail_closed
+run_test "install-aura-server.sh default latest, Setup Card & SSH hint" test_install_default_version_and_setup_card
+run_test "install-aura-server.sh automatic rollback & explicit --rollback" test_install_auto_rollback_and_manual_rollback
 run_test "deploy-station.sh happy path, ldflags, SHA-256 mismatch & backup pruning" test_deploy_happy_path_checksum_and_pruning
 run_test "deploy-station.sh automatic rollback on failure & explicit --rollback" test_deploy_auto_rollback_and_manual_rollback
 run_test "deploy-station.sh profile normalization & validation" test_deploy_profile_validation

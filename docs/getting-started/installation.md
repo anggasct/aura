@@ -11,16 +11,37 @@ You can install Aura using a prebuilt release, the Linux installer script, Docke
 - **Mobile App:** Android 8.0+ or iOS — see [Mobile App](/clients/mobile).
 - **Optional Linux Sandboxing:** If you plan to let Aura run shell commands, execute code, or control a headless browser, Linux provides full operating-system sandboxing (Landlock, seccomp, and cgroups v2). macOS and Windows can run Aura's core assistant features without those Linux-only sandboxes.
 
-## Option 1: Quick Install on Linux (Recommended for Home Servers)
+## Option 1: One-Command Install & Update on Linux (Recommended)
 
-If you are running Aura on a Linux machine under your own user account, use the built-in installer script. It downloads the binary, checks its SHA-256 checksum, and sets up a background `systemd` user service that starts directly into the Web App Setup Wizard without creating any YAML file:
+On Linux, install or update Aura as a hardened `systemd` user service **without cloning the repository**—no YAML configuration file required:
 
 ```bash
-# Install the latest release
-bash scripts/install-aura-server.sh --version latest
+# Install or update to the latest release (falls back to rolling server-latest preview)
+curl -fsSL https://raw.githubusercontent.com/anggasct/aura/main/scripts/install-aura-server.sh | bash
+```
 
-# Or install from a binary you already downloaded or built
+What the installer does automatically:
+- Downloads the Linux `amd64`/`arm64` archive from GitHub Releases and verifies its **SHA-256** checksum (fails closed on mismatch).
+- Backs up your existing binary before updating, swaps atomically, preserves your SQLite database and settings, and **rolls back automatically** if the health probe fails after restart.
+- Writes and enables a hardened `systemd --user` unit (`aura.service`), checks `loginctl enable-linger`, and prints your one-time **Setup Card** (plus an `ssh -L` hint when run over SSH) if the server has not been claimed yet.
+
+Common flags (pass after `bash -s --`):
+
+```bash
+# Roll back to the previous installed binary
+curl -fsSL https://raw.githubusercontent.com/anggasct/aura/main/scripts/install-aura-server.sh | bash -s -- --rollback
+
+# Pin a specific release tag (or rolling preview)
+curl -fsSL https://raw.githubusercontent.com/anggasct/aura/main/scripts/install-aura-server.sh | bash -s -- --version server-latest
+
+# Install from a binary you already downloaded or built locally
 bash scripts/install-aura-server.sh --binary ./dist/aura-linux-amd64
+```
+
+If you cloned the repository and want to build and install from source in one step:
+
+```bash
+make install
 ```
 
 To update a remote Linux server later (with automatic rollback if the new version fails its health check):
