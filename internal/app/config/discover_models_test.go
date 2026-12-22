@@ -916,3 +916,32 @@ func TestProbeUnlockPayloadSHA256ParityAndTrailingSlashNormalization(t *testing.
 		}
 	})
 }
+
+func TestDiscoverOpenAIModelsFallsBackToV1Models(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/zen/go/models":
+			http.NotFound(w, r)
+		case "/zen/go/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"gpt-5.1","object":"model"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	svc, _, _ := newDiscoveryTestService(t, "")
+
+	res, err := svc.discoverOpenAIModels(t.Context(), resolvedDiscoveryTarget{
+		protocol:      model.ProtocolOpenAIResponses,
+		baseURL:       srv.URL + "/zen/go",
+		allowLANLocal: true,
+	}, "sk-opencode-test", "sk-opencode-test", true)
+	if err != nil {
+		t.Fatalf("discoverOpenAIModels fallback: %v", err)
+	}
+	if !res.OK || !res.DiscoverySupported || len(res.Models) != 1 || res.Models[0].ID != "gpt-5.1" {
+		t.Fatalf("discoverOpenAIModels fallback res = %+v, want OK=true DiscoverySupported=true model=gpt-5.1", res)
+	}
+}

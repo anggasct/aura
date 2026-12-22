@@ -567,6 +567,17 @@ func (s *ControlService) discoverOpenAIModels(
 		return nil, err
 	}
 
+	if res.err == nil && (res.statusCode == http.StatusNotFound || res.statusCode == http.StatusMethodNotAllowed) {
+		trimmedBase := strings.TrimRight(target.baseURL, "/")
+		if !strings.HasSuffix(trimmedBase, "/v1") && !strings.HasSuffix(trimmedBase, "/models") {
+			v1Endpoint := trimmedBase + "/v1/models"
+			v1Res, v1Err := s.doDiscoveryGET(ctx, v1Endpoint, headers, target.allowLANLocal, allowPrivateEndpoint)
+			if v1Err == nil && v1Res.err == nil && !v1Res.tooLarge && v1Res.statusCode >= 200 && v1Res.statusCode < 300 {
+				res = v1Res
+			}
+		}
+	}
+
 	if res.err == nil && res.statusCode == http.StatusNotFound && egress.IsLoopbackBaseURL(target.baseURL) {
 		tagsURL := ollamaTagsEndpoint(target.baseURL)
 		tagsRes, tagsErr := s.doDiscoveryGET(ctx, tagsURL, headers, target.allowLANLocal, allowPrivateEndpoint)

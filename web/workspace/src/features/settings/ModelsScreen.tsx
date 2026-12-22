@@ -629,9 +629,13 @@ export function ModelsScreen({
 
       const providersPatch: Record<string, unknown> = {};
       if (card.id !== 'ollama' && card.id !== 'custom') {
+        const existingProvider = configuredProviders[card.id] || {};
         const providerEntry: Record<string, unknown> = {
-          ...(configuredProviders[card.id] || {}),
+          ...existingProvider,
           protocol: card.protocol,
+          auth_scheme: existingProvider.auth_scheme || 'bearer',
+          session_behavior:
+            existingProvider.session_behavior || (card.id === 'opencode-go' ? 'opencode-session' : 'none'),
           ...(card.baseUrl.trim() ? { base_url: card.baseUrl.trim() } : {}),
           ...(card.apiKeyRef.trim() ? { api_key_ref: card.apiKeyRef.trim() } : {}),
         };
@@ -643,8 +647,11 @@ export function ModelsScreen({
         modelRoutesPatch.default = { candidates: nextDefault };
         modelRoutesPatch.primary = { candidates: nextDefault };
       }
+      const routingNeedsAuxiliary = Object.values(nextRouting).some((role) => role === 'auxiliary');
       if (nextAux.length > 0) {
         modelRoutesPatch.auxiliary = { candidates: nextAux };
+      } else if (routingNeedsAuxiliary && nextDefault.length > 0) {
+        modelRoutesPatch.auxiliary = { candidates: nextDefault };
       } else if ('auxiliary' in routesCfg) {
         modelRoutesPatch.auxiliary = null;
       }
