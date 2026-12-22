@@ -569,6 +569,11 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
         ) {
             Text("Default Follow-up Mode", style = MaterialTheme.typography.titleMedium, color = c.ink)
+            Text(
+                text = "Used locally before a session syncs. Sessions without a per-chat override follow the server's runtime.delivery_mode.",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.ink3,
+            )
             DeliveryModeSelector(
                 selected = state.defaultDeliveryMode,
                 onSelect = callbacks.onSelectDefaultDeliveryMode,

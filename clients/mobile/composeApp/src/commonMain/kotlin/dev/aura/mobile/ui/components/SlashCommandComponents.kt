@@ -204,26 +204,26 @@ private val EffortHintOptions = listOf(
     "max" to "Max",
 )
 
-private val DefaultDeliveryMode = DeliveryModeOptions.first().mode
+private const val FallbackDeliveryMode = "queue"
 
-fun isNonDefaultDeliveryMode(deliveryMode: String): Boolean =
-    deliveryMode.isNotBlank() && !deliveryMode.equals(DefaultDeliveryMode, ignoreCase = true)
+fun hasDeliveryModeOverride(deliveryModeOverride: String?): Boolean =
+    !deliveryModeOverride.isNullOrBlank()
 
 fun hasActiveTurnOverrides(
     selectedTierHint: String?,
     selectedEffortHint: String?,
     selectedSkill: String?,
-    deliveryMode: String = DefaultDeliveryMode,
+    deliveryModeOverride: String? = null,
 ): Boolean = !selectedTierHint.isNullOrBlank() ||
     !selectedEffortHint.isNullOrBlank() ||
     !selectedSkill.isNullOrBlank() ||
-    isNonDefaultDeliveryMode(deliveryMode)
+    hasDeliveryModeOverride(deliveryModeOverride)
 
 fun buildActiveOverrideChips(
     selectedTierHint: String?,
     selectedEffortHint: String?,
     selectedSkill: String?,
-    deliveryMode: String = DefaultDeliveryMode,
+    deliveryModeOverride: String? = null,
 ): List<ActiveOverrideChip> = buildList {
     when (selectedTierHint?.lowercase()) {
         "fast" -> add(ActiveOverrideChip(TurnOverrideKind.TIER, "Fast"))
@@ -234,9 +234,10 @@ fun buildActiveOverrideChips(
             ?: selectedEffortHint.replaceFirstChar { it.uppercase() }
         add(ActiveOverrideChip(TurnOverrideKind.EFFORT, "Effort: $label"))
     }
-    if (isNonDefaultDeliveryMode(deliveryMode)) {
-        val option = DeliveryModeOptions.firstOrNull { it.mode.equals(deliveryMode, ignoreCase = true) }
-        val label = option?.title ?: deliveryMode.replaceFirstChar { it.uppercase() }
+    if (hasDeliveryModeOverride(deliveryModeOverride)) {
+        val mode = deliveryModeOverride.orEmpty().trim()
+        val option = DeliveryModeOptions.firstOrNull { it.mode.equals(mode, ignoreCase = true) }
+        val label = option?.title ?: mode.replaceFirstChar { it.uppercase() }
         add(ActiveOverrideChip(TurnOverrideKind.DELIVERY_MODE, "Follow-up: $label"))
     }
     if (!selectedSkill.isNullOrBlank()) {
@@ -253,14 +254,14 @@ fun ActiveTurnOverridesStrip(
     onClearEffort: () -> Unit,
     onClearSkill: () -> Unit,
     modifier: Modifier = Modifier,
-    deliveryMode: String = DefaultDeliveryMode,
+    deliveryModeOverride: String? = null,
     onClearDeliveryMode: () -> Unit = {},
 ) {
     val chips = buildActiveOverrideChips(
         selectedTierHint = selectedTierHint,
         selectedEffortHint = selectedEffortHint,
         selectedSkill = selectedSkill,
-        deliveryMode = deliveryMode,
+        deliveryModeOverride = deliveryModeOverride,
     )
     if (chips.isEmpty()) return
 
@@ -303,7 +304,8 @@ data class TurnControlsSheetState(
     val selectedEffortHint: String?,
     val selectedSkill: String?,
     val hasTimeline: Boolean,
-    val deliveryMode: String = DefaultDeliveryMode,
+    val deliveryMode: String = FallbackDeliveryMode,
+    val deliveryModeOverride: String? = null,
     val activeProjectId: String? = null,
     val projects: List<ProjectSummary> = emptyList(),
     val nodeTargets: List<NodeTargetItem> = emptyList(),
@@ -343,7 +345,7 @@ fun TurnControlsSheetContent(
         selectedTierHint = state.selectedTierHint,
         selectedEffortHint = state.selectedEffortHint,
         selectedSkill = state.selectedSkill,
-        deliveryMode = state.deliveryMode,
+        deliveryModeOverride = state.deliveryModeOverride,
     )
     val selectedDelivery = DeliveryModeOptions.firstOrNull {
         it.mode.equals(state.deliveryMode, ignoreCase = true)
@@ -419,7 +421,25 @@ fun TurnControlsSheetContent(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("FOLLOW-UP DELIVERY", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+            val isDeliveryOverridden = hasDeliveryModeOverride(state.deliveryModeOverride)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (isDeliveryOverridden) "FOLLOW-UP DELIVERY · OVERRIDE" else "FOLLOW-UP DELIVERY · DEFAULT",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.ink3,
+                )
+                if (isDeliveryOverridden) {
+                    AuraPillChip(
+                        label = "Use default",
+                        compact = true,
+                        onClick = { callbacks.onSelectDeliveryMode("default") },
+                    )
+                }
+            }
             AuraSegmentedControl(
                 options = DeliveryModeOptions.map { AuraSegmentOption(it.mode, it.title) },
                 selected = selectedDelivery.mode,

@@ -49,7 +49,9 @@ import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -444,15 +446,161 @@ class VisualCraftAndControlsTest {
     }
 
     @Test
-    fun turnControlsOverridesTrackDeliveryMode() {
-        assertFalse(hasActiveTurnOverrides(null, null, null, "steer"))
+    fun turnControlsOverridesTrackDeliveryModeOverrideOnly() {
+        assertFalse(hasActiveTurnOverrides(null, null, null, null))
+        assertFalse(hasActiveTurnOverrides(null, null, null, ""))
+        assertFalse(hasActiveTurnOverrides(null, null, null, "  "))
+        assertTrue(buildActiveOverrideChips(null, null, null, null).isEmpty())
+        assertTrue(buildActiveOverrideChips(null, null, null, "").isEmpty())
+
         assertTrue(hasActiveTurnOverrides(null, null, null, "queue"))
+        assertTrue(hasActiveTurnOverrides(null, null, null, "steer"))
         assertTrue(hasActiveTurnOverrides(null, null, null, "interrupt"))
 
-        val chips = buildActiveOverrideChips(null, null, null, "queue")
-        assertEquals(1, chips.size)
-        assertEquals(TurnOverrideKind.DELIVERY_MODE, chips.first().kind)
-        assertEquals("Follow-up: Queue", chips.first().label)
+        val queueChips = buildActiveOverrideChips(null, null, null, "queue")
+        assertEquals(1, queueChips.size)
+        assertEquals(TurnOverrideKind.DELIVERY_MODE, queueChips.first().kind)
+        assertEquals("Follow-up: Queue", queueChips.first().label)
+
+        val steerChips = buildActiveOverrideChips(null, null, null, "steer")
+        assertEquals("Follow-up: Steer", steerChips.single().label)
+    }
+
+    @Test
+    fun deliveryModeOverridePersistsAcrossCloseReopenAndClearsWithDefault() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val creds = InMemoryCredStore(samplePairedState())
+        val initialSession = SessionSummary(
+            id = "sess-1",
+            agentId = "main",
+            origin = "app",
+            deliveryMode = "queue",
+            deliveryModeOverride = null,
+            updatedAt = "2026-12-19T05:00:00Z",
+        )
+        val local = InMemoryLocalStore(initialSessions = listOf(initialSession))
+        val keys = NoopKeyStore()
+        var serverSessionOverride = ""
+        val modeRequests = mutableListOf<String>()
+
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { req ->
+                    val path = req.url.encodedPath
+                    when {
+                        path == "/v1/app/sessions" -> {
+                            val effective = serverSessionOverride.ifBlank { "queue" }
+                            val overrideField = if (serverSessionOverride.isBlank()) "" else ""","delivery_mode_override":"$serverSessionOverride""""
+                            jsonResponse("""{"sessions":[{"id":"sess-1","agent_id":"main","origin":"app","delivery_mode":"$effective"$overrideField,"updated_at":"2026-12-19T05:00:00Z"}]}""")
+                        }
+                        path == "/v1/app/sessions/sess-1/events" -> jsonResponse("""{"session_id":"sess-1","events":[]}""")
+                        path == "/v1/app/sessions/sess-1/mode" && req.method == HttpMethod.Patch -> {
+                            val body = (req.body as? TextContent)?.text.orEmpty()
+                            modeRequests.add(body)
+                            val requested = Regex(""""mode"\s*:\s*"([^"]+)"""").find(body)?.groupValues?.get(1).orEmpty()
+                            serverSessionOverride = if (requested == "default" || requested.isBlank()) "" else requested
+                            val effective = serverSessionOverride.ifBlank { "queue" }
+                            jsonResponse("""{"session_id":"sess-1","effective_mode":"$effective","session_override":"$serverSessionOverride","default_mode":"queue","updated":true}""")
+                        }
+                        path == "/v1/app/approvals" -> jsonResponse("""{"approvals":[]}""")
+                        path == "/v1/app/clarifications" -> jsonResponse("""{"clarifications":[]}""")
+                        path == "/v1/app/personas" -> jsonResponse("""{"personas":[]}""")
+                        path == "/v1/app/canvas/panels" -> jsonResponse("""{"panels":[]}""")
+                        path == "/v1/app/talk/preferences" -> jsonResponse("""{"mode":"auto","tts_mode":"auto","language":"auto","voice":"","wake_word_enabled":false,"wake_phrase":"Hey Aura","barge_in_enabled":true}""")
+                        else -> jsonResponse("{}")
+                    }
+                }
+            },
+        )
+        val api = AuraApiClient(engine)
+        val rt = AuraRealtimeClient(api.httpClient)
+        val controller = AuraAppController(
+            scope = backgroundScope,
+            api = api,
+            realtime = rt,
+            localStore = local,
+            credentialStore = creds,
+            pairingCoordinator = PairingCoordinator(api, keys, creds),
+            outboxCoordinator = OutboxCoordinator(api, local, creds) { 1000L },
+            approvalCoordinator = ApprovalCoordinator(api, keys, creds, local),
+            revocationCoordinator = RevocationCoordinator(rt, local, creds, keys),
+        )
+
+        controller.start()
+        runCurrent()
+
+        // Inheriting server default "queue" must NOT show an override chip.
+        assertEquals("queue", controller.state.value.deliveryMode)
+        assertNull(controller.state.value.deliveryModeOverride)
+        assertFalse(hasActiveTurnOverrides(null, null, null, controller.state.value.deliveryModeOverride))
+
+        // Changing local default must NOT silently override the active session on the server.
+        controller.setDefaultDeliveryMode("steer")
+        runCurrent()
+        assertEquals("steer", creds.load()?.defaultDeliveryMode)
+        assertEquals("steer", controller.state.value.defaultDeliveryMode)
+        assertTrue(modeRequests.isEmpty())
+        assertEquals("queue", controller.state.value.deliveryMode)
+        assertNull(controller.state.value.deliveryModeOverride)
+
+        // Setting a session override persists to state.sessions & localStore across close/reopen.
+        controller.setDeliveryMode("steer")
+        runCurrent()
+        assertEquals("steer", controller.state.value.deliveryMode)
+        assertEquals("steer", controller.state.value.deliveryModeOverride)
+        assertEquals("steer", local.listSessions().single().deliveryMode)
+        assertEquals("steer", local.listSessions().single().deliveryModeOverride)
+
+        // Simulate closing and reopening from the cached session list.
+        controller.openSession(controller.state.value.sessions.single())
+        runCurrent()
+        assertEquals("steer", controller.state.value.deliveryMode)
+        assertEquals("steer", controller.state.value.deliveryModeOverride)
+
+        // Starting a new chat must clear the previous session's override.
+        controller.newSession()
+        runCurrent()
+        assertNull(controller.state.value.deliveryModeOverride)
+        assertEquals("steer", controller.state.value.deliveryMode)
+
+        // Re-opening sess-1 restores the persisted override.
+        controller.openSession(controller.state.value.sessions.single())
+        runCurrent()
+        assertEquals("steer", controller.state.value.deliveryMode)
+        assertEquals("steer", controller.state.value.deliveryModeOverride)
+
+        // Fresh controller instance restart from persisted localStore & creds preserves override.
+        val restarted = AuraAppController(
+            scope = backgroundScope,
+            api = api,
+            realtime = AuraRealtimeClient(api.httpClient),
+            localStore = local,
+            credentialStore = creds,
+            pairingCoordinator = PairingCoordinator(api, keys, creds),
+            outboxCoordinator = OutboxCoordinator(api, local, creds) { 1000L },
+            approvalCoordinator = ApprovalCoordinator(api, keys, creds, local),
+            revocationCoordinator = RevocationCoordinator(AuraRealtimeClient(api.httpClient), local, creds, keys),
+        )
+        restarted.start()
+        runCurrent()
+        assertEquals("steer", restarted.state.value.deliveryMode)
+        assertEquals("steer", restarted.state.value.deliveryModeOverride)
+
+        // Clearing the override sends "default", restores server default, and hides the chip across reopen.
+        controller.setDeliveryMode("default")
+        runCurrent()
+        assertTrue(modeRequests.last().contains(""""mode":"default""""))
+        assertEquals("queue", controller.state.value.deliveryMode)
+        assertNull(controller.state.value.deliveryModeOverride)
+        assertEquals("queue", local.listSessions().single().deliveryMode)
+        assertNull(local.listSessions().single().deliveryModeOverride)
+
+        controller.openSession(controller.state.value.sessions.single())
+        runCurrent()
+        assertEquals("queue", controller.state.value.deliveryMode)
+        assertNull(controller.state.value.deliveryModeOverride)
+        assertTrue(buildActiveOverrideChips(null, null, null, controller.state.value.deliveryModeOverride).isEmpty())
     }
 
     private fun createController(
