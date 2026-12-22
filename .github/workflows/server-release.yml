@@ -98,14 +98,19 @@ jobs:
           TITLE="Aura Server (Latest Linux Preview)"
           NOTES="Rolling preview build of the Aura Linux server from \`main\` (\`${SHORT_SHA}\`, profile \`native-linux\`).
 
-          Install or update (no clone required):
+          Update an existing Aura installation:
+          \`\`\`bash
+          aura update
+          \`\`\`
+
+          First-time install (no clone required):
           \`\`\`bash
           curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install-aura-server.sh | bash
           \`\`\`
 
           Roll back to the previous installed binary:
           \`\`\`bash
-          curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install-aura-server.sh | bash -s -- --rollback
+          aura update --rollback
           \`\`\`"
 
           ASSETS=(
@@ -115,9 +120,50 @@ jobs:
             dist/server-release/SHA256SUMS.txt
           )
 
-          if gh release view server-latest --repo "${REPO}" >/dev/null 2>&1; then
-            gh release upload server-latest "${ASSETS[@]}" --repo "${REPO}" --clobber
-            gh release edit server-latest --repo "${REPO}" --prerelease --target "${COMMIT_SHA}" --title "${TITLE}" --notes "${NOTES}"
+          retry_gh() {
+            local attempt=1
+            local delay=5
+            until "$@"; do
+              if [ "${attempt}" -ge 4 ]; then
+                return 1
+              fi
+              echo "gh command failed (attempt ${attempt}/4); retrying in ${delay}s..." >&2
+              sleep "${delay}"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
+
+          check_release_exists() {
+            local attempt=1
+            local delay=5
+            while true; do
+              local status
+              status="$(gh api --include "repos/${REPO}/releases/tags/server-latest" 2>&1 || true)"
+              if printf '%s' "${status}" | head -n 1 | grep -qE 'HTTP/[0-9.]+ 200'; then
+                return 0
+              fi
+              if printf '%s' "${status}" | grep -qE 'HTTP 404|HTTP/[0-9.]+ 404'; then
+                return 1
+              fi
+              if [ "${attempt}" -ge 4 ]; then
+                echo "Failed to query server-latest release after 4 attempts: ${status}" >&2
+                return 2
+              fi
+              echo "server-latest lookup failed (attempt ${attempt}/4); retrying in ${delay}s..." >&2
+              sleep "${delay}"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
+
+          release_state=0
+          check_release_exists || release_state=$?
+          if [ "${release_state}" -eq 0 ]; then
+            retry_gh gh release upload server-latest "${ASSETS[@]}" --repo "${REPO}" --clobber
+            retry_gh gh release edit server-latest --repo "${REPO}" --prerelease --target "${COMMIT_SHA}" --title "${TITLE}" --notes "${NOTES}"
+          elif [ "${release_state}" -eq 1 ]; then
+            retry_gh gh release create server-latest "${ASSETS[@]}" --repo "${REPO}" --target "${COMMIT_SHA}" --prerelease --title "${TITLE}" --notes "${NOTES}"
           else
-            gh release create server-latest "${ASSETS[@]}" --repo "${REPO}" --target "${COMMIT_SHA}" --prerelease --title "${TITLE}" --notes "${NOTES}"
+            exit 1
           fi

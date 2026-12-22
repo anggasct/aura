@@ -335,6 +335,13 @@ linters:
         text: G204
         path: internal/platform/workspace/worktree\.go
 
+      # Self-update invokes systemctl --user with a regex-validated unit name
+      # and runs the SHA-256-verified staged binary with fixed "version --json".
+      - linters:
+          - gosec
+        text: G204
+        path: internal/platform/selfupdate/service\.go
+
       # Token and trust store paths are operator-configured, cleaned, and
       # confined to a 0700 parent; the directory fsync after rename is the
       # documented durability step, not an arbitrary open.

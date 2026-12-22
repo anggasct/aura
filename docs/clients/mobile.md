@@ -28,26 +28,24 @@ The Aura Mobile App brings your personal assistant, approvals, voice chat, and f
 - Tap the voice button to start **Talk Mode** for natural, two-way voice chat with automatic speech detection, optional wake word, live vision capture, and instant interruption when you speak.
 - Optional smooth animated persona avatars respond to voice activity while respecting your phone's battery state.
 
-### Hub
+### Hub, Inbox & Operations
 
-Open **Hub** for quick access to Aura's active tools and dashboards:
+Open **Hub** for quick access to Aura's active tools and dashboards, using the exact same structure as the Web and Desktop apps:
 
-- **Live Agents:** Monitor or steer running multi-agent tasks.
-- **Live Canvas:** Jump to active interactive panels and forms.
-- **Operations:** Resolve pending approvals and clarifications, read Inbox notifications (including scheduled task alerts), view scheduled runs, and inspect health and error diagnostics.
-- **Active Nodes:** See connected desktop and mobile devices or pause remote execution.
-- **Smart Home:** View and control your allowlisted Home Assistant devices.
-- **Health & Evolution:** Check runtime health, usage, and optional self-improvement proposals.
+- **Inbox:** Resolve pending action approvals and open clarifications together under **Pending**, read scheduled briefs and alerts under **Updates**, and review **History**.
+- **Live Agents:** Monitor, steer, cancel, or retry running multi-agent tasks (`Command Runs`, `Staff`, `Sub-agents`).
+- **Canvas:** Jump to active interactive panels and forms.
+- **Operations (7 Tabs):** Manage **Schedules**, **Workflows**, **Handoffs**, **Goals**, **Memory & Vault**, **Active Nodes** (paired devices & Smart Home), and **Health & Evolution** (diagnostics, limitations, self-improvement, evals).
 
 ## Manage Your Server Right from Your Phone
 
-You can administer almost every Aura setting directly inside the Mobile App—no computer or config files needed:
+Mobile **Settings** shares the **exact same 6 groups** as Web and Desktop (**This Device**, **Workspace**, **Connectivity**, **Governance & Safety**, **Fleet & Devices**, **System**) with direct navigation into every domain—no computer or config files needed:
 
-- **Quick QR Onboarding:** Scan the QR code from your terminal Setup Card or Web App to claim a new server or pair your phone.
-- **Projects:** Create projects, manage folders, and update project instructions.
-- **Models & Budget:** Connect AI providers, discover models automatically, assign Primary/Fallback/Fast roles, and set spending caps.
-- **Secrets Vault:** Add or update encrypted API keys and run guided migration from older file-based secrets.
-- **Channels, Self-Improvement, Privacy & Owner Rules:** Configure messaging channels, toggle self-improvement, set local-only or cloud-scrubbing privacy rules, adjust Action Reviewer settings, manage owner rules and emergency halt, and monitor multi-device sync—all protected by biometric confirmation for sensitive changes.
+- **Quick QR Onboarding & Capabilities Setup:** Scan the QR code from your terminal Setup Card or Web App to claim a new server, pick safe starting capabilities (such as Web Search & Research), or approve a Web Browser QR sign-in.
+- **Projects & Sessions:** Create projects, edit slugs and Station folder paths, filter chats by persona, and fork conversations directly from the session drawer.
+- **Models & Budget:** Connect AI providers, discover models automatically, assign Primary/Fallback/Fast roles, view the usage spend ledger, and set spending caps.
+- **Host Capabilities Checklist & Single-Confirmation `Save & Restart`:** Toggle compiled server capabilities with clear readiness status and apply restart-requiring changes under a single biometric prompt.
+- **Secrets Vault, Channels, Governance & Fleet:** Manage encrypted API keys, messaging channels, Action Reviewer, Fiduciary & Privacy (Emergency Halt, Trust Ladder, Estate Check-In), Active Sessions & Apps, Nodes, and encrypted Mesh sync.
 
 ## Optional Phone Capabilities (Device Node)
 

@@ -2,6 +2,10 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -99,5 +103,70 @@ func TestServerMissingExplicitConfig(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "file not found") {
 		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestUpdateCommandCheckAndFlags(t *testing.T) {
+	helpOut, err := execute(t, "update", "--help")
+	if err != nil {
+		t.Fatalf("update --help: %v", err)
+	}
+	for _, flag := range []string{"--check", "--rollback", "--no-restart", "--ready-timeout", "--keep-backups", "--json"} {
+		if !strings.Contains(helpOut, flag) {
+			t.Errorf("update --help missing %q:\n%s", flag, helpOut)
+		}
+	}
+
+	if code := exitCodeOf(t, "update", "--ready-timeout", "not-a-duration"); code != 2 {
+		t.Fatalf("invalid --ready-timeout exit code = %d, want 2", code)
+	}
+	if code := exitCodeOf(t, "update", "--ready-timeout", ""); code != 2 {
+		t.Fatalf("empty --ready-timeout exit code = %d, want 2", code)
+	}
+	if code := exitCodeOf(t, "update", "--check", "--rollback"); code != 2 {
+		t.Fatalf("--check --rollback exit code = %d, want 2", code)
+	}
+
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		return
+	}
+	asset := "aura-" + runtime.GOOS + "-" + runtime.GOARCH + ".tar.gz"
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/anggasct/aura/releases/latest":
+			http.NotFound(w, r)
+		case "/repos/anggasct/aura/releases/tags/server-latest":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name":         "server-latest",
+				"target_commitish": "fc1d09f75dd6464c795d5c4128bf6e0bb22acce9",
+				"assets": []map[string]any{
+					{"name": asset, "browser_download_url": srv.URL + "/" + asset},
+					{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/SHA256SUMS.txt"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("AURA_API_BASE_URL", srv.URL)
+
+	out, err := execute(t, "update", "--check", "--json")
+	if err != nil {
+		t.Fatalf("update --check --json: %v", err)
+	}
+	var payload struct {
+		Status          string `json:"status"`
+		TargetTag       string `json:"target_tag"`
+		TargetCommit    string `json:"target_commit"`
+		UpdateAvailable bool   `json:"update_available"`
+	}
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		t.Fatalf("parse update json: %v\n%s", err, out)
+	}
+	if payload.Status != "update_available" || payload.TargetTag != "server-latest" || payload.TargetCommit != "fc1d09f7" || !payload.UpdateAvailable {
+		t.Fatalf("unexpected update check payload: %+v", payload)
 	}
 }

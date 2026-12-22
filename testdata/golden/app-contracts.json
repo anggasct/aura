@@ -1228,6 +1228,81 @@
       }
     },
     {
+      "id": "aura.update",
+      "group": "aura",
+      "exposure": "host",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "check",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "force",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "keep_backups",
+          "kind": "integer",
+          "required": false
+        },
+        {
+          "name": "no_restart",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "ready_timeout",
+          "kind": "duration",
+          "required": false
+        },
+        {
+          "name": "repo",
+          "kind": "string",
+          "required": false
+        },
+        {
+          "name": "rollback",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "service",
+          "kind": "string",
+          "required": false
+        },
+        {
+          "name": "version",
+          "kind": "string",
+          "required": false
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "status",
+          "previous_version",
+          "previous_commit",
+          "target_tag",
+          "target_version",
+          "target_commit",
+          "binary_path",
+          "backup_path",
+          "service_restarted",
+          "rolled_back",
+          "update_available"
+        ]
+      }
+    },
+    {
       "id": "aura.version",
       "group": "aura",
       "exposure": "agent",

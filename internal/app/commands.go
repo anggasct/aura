@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -98,6 +99,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/security"
 	securityops "github.com/anggasct/aura/internal/platform/security/ops"
+	"github.com/anggasct/aura/internal/platform/selfupdate"
 	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/storage"
 	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
@@ -436,6 +438,8 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 				return err
 			}
 			return run(cmd.Context(), invoker)
+		case "aura.update":
+			return runUpdateCommand(cmd, gf)
 		case "config.schema":
 			return ConfigSchema(cmd.OutOrStdout())
 		case "config.init":
@@ -1956,6 +1960,42 @@ func auraCatalog() operation.Catalog {
 					},
 				},
 			},
+			{
+				ID:             "aura.update",
+				Summary:        "Check for, install, or roll back Aura binary updates",
+				Description:    "Download and verify the latest Aura release archive via SHA-256, swap the binary atomically with backup retention, restart systemd if active, and roll back automatically on failed readiness checks.",
+				Exposure:       operation.ExposureHost,
+				Risk:           operation.RiskChange,
+				Commit:         operation.CommitNone,
+				ReachesNetwork: true,
+				Params: []operation.Param{
+					{Name: "check", Kind: operation.KindBoolean, Summary: "check if a newer release is available without modifying files"},
+					{Name: "version", Kind: operation.KindString, Default: json.RawMessage(`"latest"`), Summary: "target release tag (latest, server-latest, or vX.Y.Z)"},
+					{Name: "rollback", Kind: operation.KindBoolean, Summary: "restore the most recent backup binary and restart the service if active"},
+					{Name: "force", Kind: operation.KindBoolean, Summary: "reinstall even when the current build already matches the target release"},
+					{Name: "no_restart", Kind: operation.KindBoolean, Summary: "replace the binary without restarting the systemd user service"},
+					{Name: "service", Kind: operation.KindString, Default: json.RawMessage(`"aura.service"`), Summary: "systemd user unit name to restart if active"},
+					{Name: "ready_timeout", Kind: operation.KindDuration, Default: json.RawMessage(`"20s"`), Summary: "readiness probe timeout after service restart"},
+					{Name: "keep_backups", Kind: operation.KindInteger, Default: json.RawMessage(`3`), Summary: "number of .bak.<sha> binary backups to retain"},
+					{Name: "repo", Kind: operation.KindString, Default: json.RawMessage(`"anggasct/aura"`), Summary: "GitHub repository (owner/name)"},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "status"},
+						{Name: "previous_version"},
+						{Name: "previous_commit"},
+						{Name: "target_tag"},
+						{Name: "target_version"},
+						{Name: "target_commit"},
+						{Name: "binary_path"},
+						{Name: "backup_path"},
+						{Name: "service_restarted"},
+						{Name: "rolled_back"},
+						{Name: "update_available"},
+					},
+				},
+			},
 		},
 	}
 }
@@ -2181,6 +2221,164 @@ func writeVersionText(cmd *cobra.Command) error {
 	return err
 }
 
+type UpdateCommandFlags struct {
+	CheckOnly    bool
+	Version      string
+	Rollback     bool
+	Force        bool
+	NoRestart    bool
+	ServiceName  string
+	ReadyTimeout time.Duration
+	KeepBackups  int
+	Repo         string
+	AsJSON       bool
+}
+
+func runUpdateCommand(cmd *cobra.Command, gf *GlobalFlags) error {
+	checkOnly, _ := cmd.Flags().GetBool("check")
+	version, _ := cmd.Flags().GetString("version")
+	rollback, _ := cmd.Flags().GetBool("rollback")
+	force, _ := cmd.Flags().GetBool("force")
+	noRestart, _ := cmd.Flags().GetBool("no-restart")
+	serviceName, _ := cmd.Flags().GetString("service")
+	repo, _ := cmd.Flags().GetString("repo")
+	asJSON, _ := cmd.Flags().GetBool("json")
+
+	readyTimeout := 20 * time.Second
+	if rawTimeout, changed := flagValueText(cmd, "ready-timeout"); changed {
+		parsed, err := time.ParseDuration(rawTimeout)
+		if err != nil || parsed <= 0 {
+			return NewUsageError(fmt.Errorf("invalid --ready-timeout %q", rawTimeout))
+		}
+		readyTimeout = parsed
+	}
+	keepBackups := selfupdate.DefaultKeepBackups
+	if rawKeep, changed := flagValueText(cmd, "keep-backups"); changed {
+		parsed, err := strconv.Atoi(rawKeep)
+		if err != nil || parsed <= 0 {
+			return NewUsageError(fmt.Errorf("invalid --keep-backups %q", rawKeep))
+		}
+		keepBackups = parsed
+	}
+
+	return RunUpdate(cmd, gf, &UpdateCommandFlags{
+		CheckOnly:    checkOnly,
+		Version:      version,
+		Rollback:     rollback,
+		Force:        force,
+		NoRestart:    noRestart,
+		ServiceName:  serviceName,
+		ReadyTimeout: readyTimeout,
+		KeepBackups:  keepBackups,
+		Repo:         repo,
+		AsJSON:       asJSON,
+	})
+}
+
+func flagValueText(cmd *cobra.Command, name string) (string, bool) {
+	f := cmd.Flags().Lookup(name)
+	if f == nil || !f.Changed {
+		return "", false
+	}
+	return strings.TrimSpace(f.Value.String()), true
+}
+
+func RunUpdate(cmd *cobra.Command, gf *GlobalFlags, flags *UpdateCommandFlags) error {
+	if cmd == nil {
+		return fault.New(selfupdate.ErrorCodeInvalidArgument, "command must not be nil")
+	}
+	if flags == nil {
+		return fault.New(selfupdate.ErrorCodeInvalidArgument, "update flags must not be nil")
+	}
+	info, err := BuildInfo()
+	if err != nil {
+		return err
+	}
+	probeURL := strings.TrimSpace(os.Getenv("AURA_PROBE_URL"))
+	if probeURL == "" && !flags.CheckOnly && !flags.NoRestart {
+		probeURL = resolveConfiguredProbeURL(gf)
+	}
+	updater, err := selfupdate.New(&selfupdate.Deps{
+		APIBaseURL: strings.TrimSpace(os.Getenv("AURA_API_BASE_URL")),
+		BinaryPath: strings.TrimSpace(os.Getenv("AURA_UPDATE_BINARY")),
+		Current: selfupdate.BuildMeta{
+			Version:  info.Version,
+			Commit:   info.Commit,
+			Built:    info.Date,
+			Platform: runtime.GOOS + "/" + runtime.GOARCH,
+			Profile:  info.Profile,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	res, runErr := updater.Run(cmd.Context(), &selfupdate.Request{
+		Repo:         flags.Repo,
+		Version:      flags.Version,
+		CheckOnly:    flags.CheckOnly,
+		Rollback:     flags.Rollback,
+		Force:        flags.Force,
+		NoRestart:    flags.NoRestart,
+		ServiceName:  flags.ServiceName,
+		ProbeURL:     probeURL,
+		ReadyTimeout: flags.ReadyTimeout,
+		KeepBackups:  flags.KeepBackups,
+	})
+	if runErr != nil {
+		if flags.AsJSON && res.Status != "" {
+			_ = writeUpdateJSON(cmd, &res)
+		}
+		if fault.HasCode(runErr, selfupdate.ErrorCodeInvalidArgument) {
+			return NewUsageError(runErr)
+		}
+		return runErr
+	}
+	if flags.AsJSON {
+		return writeUpdateJSON(cmd, &res)
+	}
+	return writeUpdateText(cmd, &res)
+}
+
+func resolveConfiguredProbeURL(gf *GlobalFlags) string {
+	configPath := ""
+	if gf != nil {
+		configPath = gf.ConfigPath
+	}
+	loaded, err := appconfig.Load(configPath)
+	if err != nil || loaded.Config == nil {
+		return selfupdate.DefaultProbeURL
+	}
+	addr := strings.TrimSpace(loaded.Config.Health.Listen)
+	if addr == "" {
+		return selfupdate.DefaultProbeURL
+	}
+	return "http://" + addr + "/readyz"
+}
+
+func writeUpdateJSON(cmd *cobra.Command, res *selfupdate.Result) error {
+	enc := json.NewEncoder(cmd.OutOrStdout())
+	enc.SetIndent("", "  ")
+	return enc.Encode(res)
+}
+
+func writeUpdateText(cmd *cobra.Command, res *selfupdate.Result) error {
+	out := cmd.OutOrStdout()
+	switch res.Status {
+	case selfupdate.StatusUpToDate:
+		_, err := fmt.Fprintf(out, "Aura is already up to date (%s, commit %s).\n", res.PreviousVersion, res.PreviousCommit)
+		return err
+	case selfupdate.StatusUpdateAvailable:
+		_, err := fmt.Fprintf(out, "Update available: %s (%s) -> %s (%s)\nRun `aura update` to install.\n", res.PreviousVersion, res.PreviousCommit, res.TargetTag, res.TargetCommit)
+		return err
+	case selfupdate.StatusRolledBack:
+		_, err := fmt.Fprintf(out, "Rolled back Aura to %s (%s) at %s (service restarted: %t).\n", res.TargetVersion, res.TargetCommit, res.BinaryPath, res.ServiceRestarted)
+		return err
+	default:
+		_, err := fmt.Fprintf(out, "Updated Aura: %s (%s) -> %s (%s)\n  binary:  %s\n  backup:  %s\n  service restarted: %t\n", res.PreviousVersion, res.PreviousCommit, res.TargetVersion, res.TargetCommit, res.BinaryPath, res.BackupPath, res.ServiceRestarted)
+		return err
+	}
+}
+
 func auraBindings(cfg *appconfig.Config, db *sql.DB, report capability.Report, extra func() []health.RegisteredCheck) []operation.Binding {
 	hostOnly := func(_ context.Context, _ *operation.Call) (operation.Result, error) {
 		return operation.Result{}, operation.NewError(operation.ErrorCodeNotExposed, "operation is only available from the host CLI")
@@ -2194,6 +2392,7 @@ func auraBindings(cfg *appconfig.Config, db *sql.DB, report capability.Report, e
 	return []operation.Binding{
 		{ID: "aura.server", Handle: hostOnly},
 		{ID: "aura.chat", Handle: hostOnly},
+		{ID: "aura.update", Handle: hostOnly},
 		{
 			ID: "aura.status",
 			Handle: func(ctx context.Context, _ *operation.Call) (operation.Result, error) {

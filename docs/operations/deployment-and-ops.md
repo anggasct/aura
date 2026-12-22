@@ -29,7 +29,7 @@ aura doctor --check <check-id>
 
 Aura includes its own private error log so you can spot and fix issues in your **Web, Desktop, or Mobile** apps without sending crash data to third-party error trackers:
 
-- View grouped error reports right inside the Web or Desktop App under **Operations → Health** (filter by **Open**, **Resolved**, or **Ignored**, by platform, or by severity).
+- View grouped error reports right inside the Web, Desktop, or Mobile App under **Operations → Health & Evolution** (filter by **Open**, **Resolved**, or **Ignored**, by platform, or by severity).
 - Sensitive values are scrubbed automatically before error reports are stored.
 - Manage diagnostics from the terminal as well:
 
@@ -39,7 +39,7 @@ aura diagnostics resolve <group-id> --status resolved
 aura diagnostics prune --older-than 30d
 ```
 
-Configure retention or toggle client diagnostics under **Settings → Runtime & Ops**.
+Configure retention or toggle client diagnostics under **Settings → System → Operations & Runtime**.
 
 ## Spending Budgets & Optional Telemetry
 
@@ -64,7 +64,32 @@ aura usage prices
 
 ### Optional OpenTelemetry Metrics & Traces
 
-If you run a home-lab monitoring stack (such as Grafana, Prometheus, or Jaeger), enable OpenTelemetry exports under **Settings → Runtime & Ops** (`otlp_http`, `otlp_grpc`, or `stdout`). Prompt text and tool contents are excluded by default to protect your privacy.
+If you run a home-lab monitoring stack (such as Grafana, Prometheus, or Jaeger), enable OpenTelemetry exports under **Settings → System → Operations & Runtime** (`otlp_http`, `otlp_grpc`, or `stdout`). Prompt text and tool contents are excluded by default to protect your privacy.
+
+## Updating & Rolling Back Aura
+
+Keep your Aura server up to date directly from the CLI—no manual downloads or repository clone needed:
+
+```bash
+# Check whether a newer build is available (read-only)
+aura update --check
+aura update --check --json
+
+# Download, verify SHA-256, back up the current binary, swap atomically, and restart aura.service
+aura update
+
+# Install a pinned release tag (or force reinstall)
+aura update --version v1.0.0
+aura update --force
+
+# Replace the binary without restarting systemd
+aura update --no-restart
+
+# Roll back to the previous backup binary and restart aura.service
+aura update --rollback
+```
+
+If `aura.service` is active under `systemd --user`, `aura update` restarts it and waits for the local `/readyz` health probe (configurable via `--ready-timeout`, default `20s`). If the new binary fails readiness, Aura automatically restores the previous backup binary and restarts the service.
 
 ## Backups, Upgrades, Restore & Git Sync
 
