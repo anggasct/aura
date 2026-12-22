@@ -158,6 +158,9 @@ describe('Web Chat, Live WS, Clarifications, Commands, Command Center & Talk Mod
     await waitFor(() => expect(screen.getByText('Visible history reply')).toBeInTheDocument());
     await waitFor(() => expect(bridge.listeners).not.toBeNull());
     expect(screen.queryByText('INTERNAL_HISTORY_THOUGHT')).not.toBeInTheDocument();
+    expect(screen.queryByText(/"cmd": "ls -la"/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('tool-activity-toggle'));
+    fireEvent.click(screen.getByTestId('tool-step-shell_exec').querySelector('button')!);
     expect(screen.getByText(/"cmd": "ls -la"/)).toBeInTheDocument();
     expect(screen.getByText('go.mod')).toBeInTheDocument();
 
@@ -185,6 +188,10 @@ describe('Web Chat, Live WS, Clarifications, Commands, Command Center & Talk Mod
 
     expect(screen.getByText('Live WS assistant answer')).toBeInTheDocument();
     expect(screen.queryByText('LIVE_SECRET_THOUGHT')).not.toBeInTheDocument();
+    expect(screen.queryByText(/"path": "main.go"/)).not.toBeInTheDocument();
+    const toggles = screen.getAllByTestId('tool-activity-toggle');
+    fireEvent.click(toggles[toggles.length - 1]);
+    fireEvent.click(screen.getByTestId('tool-step-read_file').querySelector('button')!);
     expect(screen.getByText(/"path": "main.go"/)).toBeInTheDocument();
 
     sessionAEvents = [

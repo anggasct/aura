@@ -238,7 +238,7 @@ export function CodingWorkbench({
 
   const handlePreviewRewind = async (cp: WorkspaceCheckpoint) => {
     setError(null);
-    setPhase(`Previewing /rewind to ${cp.id}`);
+    setPhase(`Previewing checkpoint restore…`);
     try {
       const preview = await client.previewOperation('sessions.rewind', { target: cp.id }, sessionId);
       setRewindPreview({ checkpoint: cp, preview });
@@ -257,7 +257,7 @@ export function CodingWorkbench({
             [
               { id: 'files', label: 'Files' },
               { id: 'diff', label: 'Diff' },
-              { id: 'checkpoints', label: '/rewind' },
+              { id: 'checkpoints', label: 'Checkpoints' },
               { id: 'logs', label: 'Tool Logs' },
             ] as const
           ).map((item) => (
@@ -274,7 +274,7 @@ export function CodingWorkbench({
             </button>
           ))}
         </div>
-        <span className="badge mono">Read-Only Jail</span>
+        <span className="badge">Read-Only View</span>
       </div>
 
       {phase && <PhaseProgress label={phase} />}
@@ -502,7 +502,7 @@ export function CodingWorkbench({
       {hasFolders && tab === 'checkpoints' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }} data-testid="workbench-checkpoints-tab">
           <div className="row-actions" style={{ justifyContent: 'space-between' }}>
-            <strong style={{ fontSize: 13.5 }}>Visual /rewind Timeline</strong>
+            <strong style={{ fontSize: 13.5 }}>Checkpoint Timeline</strong>
             <div className="row-actions" style={{ gap: 6 }}>
               <select
                 className="select select-sm mono"

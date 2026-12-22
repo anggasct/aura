@@ -1,8 +1,13 @@
-export function PhaseProgress({ label }: { label: string }) {
+export function PhaseProgress({ label, elapsedLabel }: { label: string; elapsedLabel?: string }) {
   return (
-    <div className="phase-strip" role="status" aria-live="polite">
+    <div className="phase-strip" role="status">
       <div className="phase-bar" aria-hidden="true" />
-      <span>{label}</span>
+      <span aria-live="polite">{label}</span>
+      {elapsedLabel && (
+        <span className="mono" aria-hidden="true" style={{ opacity: 0.72 }}>
+          {elapsedLabel}
+        </span>
+      )}
     </div>
   );
 }

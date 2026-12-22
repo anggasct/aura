@@ -240,7 +240,7 @@ describe('Interactive Canvas (A2UI v1 + Sandboxed MCP Apps) & Coding Workbench',
     fireEvent.click(screen.getByRole('tab', { name: 'Tool Logs' }));
     expect(screen.getByText('PASS ok ./...')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: '/rewind' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Checkpoints' }));
     await waitFor(() => expect(screen.getByTestId('checkpoint-cp_turn_5')).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('button', { name: 'Preview Rewind' }));
