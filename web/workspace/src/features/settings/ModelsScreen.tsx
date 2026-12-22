@@ -190,6 +190,16 @@ function buildDefinitionObject(
     tokenizer: caps?.tokenizer || (card.id === 'ollama' ? 'heuristic' : 'cl100k_base'),
     egress_zone: caps?.egress_zone || (card.id === 'ollama' ? 'local' : 'cloud'),
   };
+  const pricing = model.pricing;
+  const hasRates =
+    Boolean(pricing) &&
+    ((pricing?.micros_per_input_token || 0) > 0 || (pricing?.micros_per_output_token || 0) > 0);
+  if (hasRates && pricing) {
+    normalizedCaps.micros_per_input_token = pricing.micros_per_input_token;
+    normalizedCaps.micros_per_output_token = pricing.micros_per_output_token;
+  } else if (normalizedCaps.egress_zone !== 'local') {
+    normalizedCaps.unmetered = true;
+  }
   if (card.id === 'ollama') {
     return {
       protocol: 'openai_chat_compat',
@@ -1215,6 +1225,48 @@ export function ModelsScreen({
                       }}
                     >
                       Use as Primary
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={!(customModelIdByProvider[card.id] || '').trim() || phase !== null}
+                      onClick={() => {
+                        const modelId = (customModelIdByProvider[card.id] || '').trim();
+                        if (!modelId) return;
+                        const ctx = Number.parseInt(customCtxByProvider[card.id] || '', 10);
+                        void handleToggleRole(
+                          card,
+                          {
+                            id: modelId,
+                            context_tokens: Number.isFinite(ctx) && ctx > 0 ? ctx : 128000,
+                          },
+                          'fallback',
+                        );
+                        setCustomModelIdByProvider((prev) => ({ ...prev, [card.id]: '' }));
+                      }}
+                    >
+                      Use as Fallback
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={!(customModelIdByProvider[card.id] || '').trim() || phase !== null}
+                      onClick={() => {
+                        const modelId = (customModelIdByProvider[card.id] || '').trim();
+                        if (!modelId) return;
+                        const ctx = Number.parseInt(customCtxByProvider[card.id] || '', 10);
+                        void handleToggleRole(
+                          card,
+                          {
+                            id: modelId,
+                            context_tokens: Number.isFinite(ctx) && ctx > 0 ? ctx : 128000,
+                          },
+                          'fast',
+                        );
+                        setCustomModelIdByProvider((prev) => ({ ...prev, [card.id]: '' }));
+                      }}
+                    >
+                      Use as Fast
                     </button>
                   </div>
                 </div>

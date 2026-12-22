@@ -368,27 +368,40 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
         effectiveProtocol === 'openai_responses' || effectiveProtocol === 'openai_chat_compat'
           ? 'o200k_base'
           : 'heuristic';
-      const buildDef = (m: DiscoveredModel) =>
-        preset.id === 'ollama'
-          ? {
-              protocol: 'openai_chat_compat',
-              model: m.id.trim() || preset.defaultModel,
-              base_url: 'http://127.0.0.1:11434/v1',
-              capabilities: {
-                egress_zone: 'local',
-                context_tokens: m.context_tokens && m.context_tokens > 0 ? m.context_tokens : 131072,
-                tokenizer: 'heuristic',
-              },
-            }
-          : {
-              provider: preset.id,
-              model: m.id.trim() || preset.defaultModel,
-              ...(apiKeyRef ? { api_key_ref: apiKeyRef } : {}),
-              capabilities: {
-                context_tokens: m.context_tokens && m.context_tokens > 0 ? m.context_tokens : 128000,
-                tokenizer: defaultTokenizer,
-              },
-            };
+      const buildDef = (m: DiscoveredModel) => {
+        if (preset.id === 'ollama') {
+          return {
+            protocol: 'openai_chat_compat',
+            model: m.id.trim() || preset.defaultModel,
+            base_url: 'http://127.0.0.1:11434/v1',
+            capabilities: {
+              egress_zone: 'local',
+              context_tokens: m.context_tokens && m.context_tokens > 0 ? m.context_tokens : 131072,
+              tokenizer: 'heuristic',
+            },
+          };
+        }
+        const caps: Record<string, unknown> = {
+          context_tokens: m.context_tokens && m.context_tokens > 0 ? m.context_tokens : 128000,
+          tokenizer: defaultTokenizer,
+        };
+        const pricing = m.pricing;
+        const hasRates =
+          Boolean(pricing) &&
+          ((pricing?.micros_per_input_token || 0) > 0 || (pricing?.micros_per_output_token || 0) > 0);
+        if (hasRates && pricing) {
+          caps.micros_per_input_token = pricing.micros_per_input_token;
+          caps.micros_per_output_token = pricing.micros_per_output_token;
+        } else {
+          caps.unmetered = true;
+        }
+        return {
+          provider: preset.id,
+          model: m.id.trim() || preset.defaultModel,
+          ...(apiKeyRef ? { api_key_ref: apiKeyRef } : {}),
+          capabilities: caps,
+        };
+      };
 
       const primaryKey = slugifyModelKey(preset.id, primaryModel.id || preset.defaultModel);
       const definitions: Record<string, unknown> = {
