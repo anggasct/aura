@@ -21,16 +21,7 @@ function renderInline(text: string): ReactNode[] {
     const token = match[0];
     if (token.startsWith('`')) {
       nodes.push(
-        <code
-          key={`c-${keyIdx++}`}
-          className="mono"
-          style={{
-            background: 'var(--bg-subtle)',
-            padding: '1px 5px',
-            borderRadius: 4,
-            fontSize: '0.9em',
-          }}
-        >
+        <code key={`c-${keyIdx++}`} className="mono markdown-inline-code">
           {token.slice(1, -1)}
         </code>,
       );
@@ -48,7 +39,7 @@ function renderInline(text: string): ReactNode[] {
             href={href}
             target="_blank"
             rel="noopener noreferrer"
-            style={{ color: 'var(--accent-soft-ink)', textDecoration: 'underline' }}
+            className="markdown-link"
           >
             {label}
           </a>,
@@ -172,22 +163,22 @@ function parseBlocks(markdown: string): Block[] {
 export function MarkdownRenderer({ content }: { content: string }) {
   const blocks = parseBlocks(content || '');
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+    <div className="markdown-prose">
       {blocks.map((block, idx) => {
         if (block.kind === 'code') {
           return <CodeBlock key={idx} lang={block.lang || ''} code={block.lines.join('\n')} />;
         }
         if (block.kind === 'heading') {
-          const size = block.level === 1 ? 18 : block.level === 2 ? 16 : 14.5;
+          const size = block.level === 1 ? 18 : block.level === 2 ? 15.5 : 14.5;
           return (
-            <div key={idx} style={{ fontWeight: 700, fontSize: size, marginTop: 4 }}>
+            <div key={idx} style={{ fontWeight: 650, fontSize: size, letterSpacing: '-0.02em', marginTop: 6 }}>
               {renderInline(block.lines[0])}
             </div>
           );
         }
         if (block.kind === 'list') {
           return (
-            <ul key={idx} style={{ margin: 0, paddingLeft: 20, display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <ul key={idx}>
               {block.lines.map((item, j) => (
                 <li key={j}>{renderInline(item)}</li>
               ))}
@@ -196,16 +187,7 @@ export function MarkdownRenderer({ content }: { content: string }) {
         }
         if (block.kind === 'blockquote') {
           return (
-            <blockquote
-              key={idx}
-              style={{
-                margin: 0,
-                padding: '6px 12px',
-                borderLeft: '3px solid var(--accent-bg)',
-                background: 'var(--bg-subtle)',
-                borderRadius: 4,
-              }}
-            >
+            <blockquote key={idx} className="markdown-blockquote">
               {block.lines.map((l, j) => (
                 <Fragment key={j}>
                   {renderInline(l)}
@@ -216,7 +198,7 @@ export function MarkdownRenderer({ content }: { content: string }) {
           );
         }
         return (
-          <p key={idx} style={{ margin: 0 }}>
+          <p key={idx}>
             {block.lines.map((l, j) => (
               <Fragment key={j}>
                 {renderInline(l)}

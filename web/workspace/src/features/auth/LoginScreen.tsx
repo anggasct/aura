@@ -596,7 +596,7 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
                           y={r + QR_QUIET_ZONE}
                           width={1}
                           height={1}
-                          fill="#0f172a"
+                          fill="#111113"
                         />
                       ) : null,
                     ),

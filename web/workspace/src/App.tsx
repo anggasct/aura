@@ -101,6 +101,41 @@ const OperationsHubScreen = lazy(() =>
 
 type AuthRoute = 'login' | 'setup' | null;
 type DrawerTab = 'workbench' | 'canvas' | 'trace';
+type AuraPalette = 'monochrome' | 'stone' | 'pine';
+
+const AURA_THEME_STORAGE_KEY = 'aura_ui_theme';
+const AURA_PALETTE_STORAGE_KEY = 'aura_ui_palette';
+
+const PALETTE_SWATCHES: ReadonlyArray<{ id: AuraPalette; label: string; light: string; dark: string }> = [
+  { id: 'monochrome', label: 'Monochrome', light: '#111113', dark: '#f5f5f7' },
+  { id: 'stone', label: 'Stone', light: '#a38f78', dark: '#d6c7b2' },
+  { id: 'pine', label: 'Pine', light: '#2f6f4e', dark: '#6eb88d' },
+];
+
+function readInitialTheme(): 'light' | 'dark' {
+  if (typeof window === 'undefined') return 'light';
+  try {
+    const stored = window.localStorage?.getItem(AURA_THEME_STORAGE_KEY);
+    if (stored === 'light' || stored === 'dark') return stored;
+    if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)')?.matches) {
+      return 'dark';
+    }
+  } catch {
+    // Ignore storage access errors in restricted frames.
+  }
+  return 'light';
+}
+
+function readInitialPalette(): AuraPalette {
+  if (typeof window === 'undefined') return 'monochrome';
+  try {
+    const stored = window.localStorage?.getItem(AURA_PALETTE_STORAGE_KEY);
+    if (stored === 'monochrome' || stored === 'stone' || stored === 'pine') return stored;
+  } catch {
+    // Ignore storage access errors in restricted frames.
+  }
+  return 'monochrome';
+}
 
 function parsePath(pathname: string): {
   authRoute: AuthRoute;
@@ -901,7 +936,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [nav, setNav] = useState<WorkspaceNav>(initialRoute.nav);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(initialRoute.settingsSection);
   const [opsTab, setOpsTab] = useState<OpsTab>(initialRoute.opsTab);
-  const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  const [theme, setTheme] = useState<'light' | 'dark'>(readInitialTheme);
+  const [palette, setPalette] = useState<AuraPalette>(readInitialPalette);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('workbench');
@@ -1053,7 +1089,38 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-  }, [theme]);
+    document.documentElement.setAttribute('data-palette', palette);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      const bgMap: Record<AuraPalette, { light: string; dark: string }> = {
+        monochrome: { light: '#ffffff', dark: '#0a0a0b' },
+        stone: { light: '#faf8f4', dark: '#11100f' },
+        pine: { light: '#fbfcfb', dark: '#0b0d0c' },
+      };
+      metaTheme.setAttribute('content', bgMap[palette][theme]);
+    }
+  }, [theme, palette]);
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === 'light' ? 'dark' : 'light';
+      try {
+        window.localStorage?.setItem(AURA_THEME_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage persistence errors.
+      }
+      return next;
+    });
+  }, []);
+
+  const handleSelectPalette = useCallback((next: AuraPalette) => {
+    setPalette(next);
+    try {
+      window.localStorage?.setItem(AURA_PALETTE_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage persistence errors.
+    }
+  }, []);
 
   useEffect(() => {
     if (!me) return;
@@ -2700,7 +2767,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         <div className="rail-header">
           <div className="brand-mark">
             <div className="brand-glyph">
-              <AuraBrandMark size={32} />
+              <AuraBrandMark size={26} />
             </div>
             {!railCollapsed && (
               <div>
@@ -2715,27 +2782,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             aria-label={railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             onClick={() => setRailCollapsed((v) => !v)}
           >
-            <SidebarIcon size={16} />
+            <SidebarIcon size={15} />
           </button>
         </div>
-
-        {!railCollapsed && (
-          <div className="connection-pill" data-testid="connection-status-pill">
-            <span
-              className={`status-dot ${
-                wsStatus === 'connected' ? 'online' : wsStatus === 'reconnecting' ? 'warn' : 'danger'
-              }`}
-            />
-            <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {me.mesh_status?.enabled
-                ? `${me.mesh_status.role === 'standby' ? 'Standby' : 'Primary'} · Mesh`
-                : client.bridge.mode === 'tauri'
-                  ? 'Desktop · Local'
-                  : 'Web · Secure'}
-            </span>
-            {me.profile && <span className="badge mono">{me.profile}</span>}
-          </div>
-        )}
 
         <nav className="rail-primary-nav" aria-label="Primary sections">
           {(
@@ -2997,68 +3046,117 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         )}
 
         <div className="rail-footer">
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon"
-            aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
-            onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-          >
-            {theme === 'light' ? <MoonIcon size={16} /> : <SunIcon size={16} />}
-          </button>
           {!railCollapsed && (
-            <>
+            <div className="connection-pill" data-testid="connection-status-pill">
+              <span
+                className={`status-dot ${
+                  wsStatus === 'connected' ? 'online' : wsStatus === 'reconnecting' ? 'warn' : 'danger'
+                }`}
+              />
+              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {me.mesh_status?.enabled
+                  ? `${me.mesh_status.role === 'standby' ? 'Standby' : 'Primary'} · Mesh`
+                  : client.bridge.mode === 'tauri'
+                    ? 'Desktop · Local'
+                    : 'Web · Secure'}
+              </span>
+              {me.profile && (
+                <span className="mono" style={{ fontSize: 10.5 }}>
+                  {me.profile}
+                </span>
+              )}
+            </div>
+          )}
+          <div className="rail-footer-actions">
+            <div className="row-actions" style={{ gap: 2 }}>
               <button
                 type="button"
                 className="btn btn-ghost btn-icon"
-                aria-label="Toggle Talk Mode"
-                onClick={() => {
-                  setNav('chat');
-                  setTalkOpen((v) => !v);
-                }}
+                aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+                title={theme === 'light' ? 'Dark mode' : 'Light mode'}
+                onClick={handleToggleTheme}
               >
-                <MicIcon size={16} />
+                {theme === 'light' ? <MoonIcon size={15} /> : <SunIcon size={15} />}
               </button>
-              {client.bridge.mode === 'tauri' ? (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-icon"
-                  aria-label="Switch profile or disconnect"
-                  title="Switch profile or disconnect"
-                  data-testid="desktop-disconnect-btn"
-                  onClick={() => {
-                    void handleDesktopDisconnect();
-                  }}
-                >
-                  <ArrowRightLeftIcon size={16} />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-icon"
-                  aria-label="Sign out"
-                  onClick={() => {
-                    void client
-                      .logout()
-                      .catch(() => undefined)
-                      .finally(() => {
-                        attachTelemetryClient(null);
-                        setMe(null);
-                        navigate('/login');
-                      });
-                  }}
-                >
-                  <LogOutIcon size={16} />
-                </button>
+              {!railCollapsed && (
+                <div className="palette-dots" role="group" aria-label="Color palette" data-testid="palette-switcher">
+                  {PALETTE_SWATCHES.map((sw) => (
+                    <button
+                      key={sw.id}
+                      type="button"
+                      className="palette-dot-btn"
+                      aria-label={`${sw.label} palette`}
+                      aria-pressed={palette === sw.id}
+                      title={`${sw.label} palette`}
+                      data-testid={`palette-btn-${sw.id}`}
+                      onClick={() => handleSelectPalette(sw.id)}
+                    >
+                      <span
+                        className="palette-dot-swatch"
+                        style={{ background: theme === 'dark' ? sw.dark : sw.light }}
+                      />
+                    </button>
+                  ))}
+                </div>
               )}
-            </>
-          )}
+            </div>
+            {!railCollapsed && (
+              <div className="row-actions" style={{ gap: 2 }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-icon"
+                  aria-label="Toggle Talk Mode"
+                  title="Talk Mode"
+                  onClick={() => {
+                    setNav('chat');
+                    setTalkOpen((v) => !v);
+                  }}
+                >
+                  <MicIcon size={15} />
+                </button>
+                {client.bridge.mode === 'tauri' ? (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-icon"
+                    aria-label="Switch profile or disconnect"
+                    title="Switch profile or disconnect"
+                    data-testid="desktop-disconnect-btn"
+                    onClick={() => {
+                      void handleDesktopDisconnect();
+                    }}
+                  >
+                    <ArrowRightLeftIcon size={15} />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-icon"
+                    aria-label="Sign out"
+                    title="Sign out"
+                    onClick={() => {
+                      void client
+                        .logout()
+                        .catch(() => undefined)
+                        .finally(() => {
+                          attachTelemetryClient(null);
+                          setMe(null);
+                          navigate('/login');
+                        });
+                    }}
+                  >
+                    <LogOutIcon size={15} />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </aside>
 
       <div className="center-stage">
         <header className="stage-topbar">
           <div className="topbar-meta">
-            <strong>
+            <span className="topbar-title">
               {nav === 'chat'
                 ? activeSession?.title || `Chat · ${activePersona.name}`
                 : nav === 'agents'
@@ -3067,8 +3165,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     ? 'Interactive Canvas'
                     : nav === 'inbox' || nav === 'ops'
                       ? 'Operations Hub'
-                      : 'Control Plane Settings'}
-            </strong>
+                      : 'Settings'}
+            </span>
             {nav === 'chat' && (
               <div className="project-pill-wrap">
                 <button
