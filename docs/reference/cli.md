@@ -23,6 +23,7 @@ These flags work with any `aura` command:
 | `aura status` | Show system health, enabled features, and sandbox status (`--offline`, `--probe live\|ready`, `--json`) |
 | `aura doctor` | Run diagnostics on storage, configuration, and OS sandboxing (`--check <id>`, `--json`) |
 | `aura diagnostics` | `errors`, `resolve`, `prune` — view, triage, and clean up self-hosted client error logs |
+| `aura update` | Check for, install, or roll back Aura binary updates with SHA-256 verification and auto-rollback (`--check`, `--version <tag>`, `--rollback`, `--force`, `--no-restart`, `--json`) |
 | `aura version` | Print Aura version, build info, and compiled profile (`--json`) |
 | `aura completion` | Generate shell autocompletion scripts (`bash`, `zsh`, `fish`, `powershell`) |
 
