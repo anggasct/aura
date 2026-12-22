@@ -17,9 +17,12 @@ AURA_READY_TIMEOUT="${AURA_READY_TIMEOUT:-20}"
 AURA_POLL_INTERVAL="${AURA_POLL_INTERVAL:-1}"
 AURA_RELEASE_BASE_URL="${AURA_RELEASE_BASE_URL:-}"
 AURA_API_BASE_URL="${AURA_API_BASE_URL:-https://api.github.com}"
+AURA_FALLBACK_TAG="${AURA_FALLBACK_TAG:-server-latest}"
+AURA_KEEP_BACKUPS="${AURA_KEEP_BACKUPS:-3}"
 
 BINARY_PATH=""
 VERSION=""
+ROLLBACK=0
 DRY_RUN=0
 NO_START=0
 WORK_DIR=""
@@ -28,15 +31,18 @@ UNIT_TMP=""
 
 usage() {
 	cat <<EOF
-Usage: ${SCRIPT_NAME} (--binary <path> | --version <tag|latest>) [options]
+Usage: ${SCRIPT_NAME} [--version <tag|latest> | --binary <path> | --rollback] [options]
 
-Install or update Aura as a hardened Linux systemd --user service.
+Install, update, or roll back Aura as a hardened Linux systemd --user service.
+If no source flag is provided, defaults to --version latest (falling back to
+the rolling '${AURA_FALLBACK_TAG}' pre-release when no stable v* release exists yet).
 
-Source (mutually exclusive, one required):
-  --binary <path>       Install from a local prebuilt Aura Linux binary.
+Source (mutually exclusive):
   --version <tag|latest>
                         Download official release asset + checksum manifest from
                         GitHub Releases and verify SHA-256 (fails closed on mismatch).
+  --binary <path>       Install from a local prebuilt Aura Linux binary.
+  --rollback            Restore the latest backup binary, restart, and verify readiness.
 
 Options:
   --bin-dir <dir>       Install directory (default: \${AURA_BIN_DIR:-\$HOME/.local/bin})
@@ -47,6 +53,7 @@ Options:
   --service <name>      systemd unit name (default: \${AURA_SERVICE_NAME:-aura.service})
   --repo <owner/name>   GitHub repository (default: \${AURA_REPO:-anggasct/aura})
   --ready-timeout <sec> Readiness probe timeout in seconds (default: ${AURA_READY_TIMEOUT})
+  --keep-backups <n>    Number of .bak.<sha> backups to retain (default: ${AURA_KEEP_BACKUPS})
   --no-start            Install binary and unit without starting/restarting service
   --dry-run             Print planned actions without modifying system state
   -h, --help            Show this help message
@@ -115,13 +122,27 @@ require_cmd() {
 resolve_latest_tag() {
 	require_cmd curl
 	local api_url="${AURA_API_BASE_URL%/}/repos/${AURA_REPO}/releases/latest"
-	local payload
-	payload="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$api_url")" ||
-		die "failed to query latest release metadata from ${api_url}"
-	local tag
-	tag="$(printf '%s\n' "$payload" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
-	[ -n "$tag" ] || die "could not determine latest release tag from ${api_url}"
-	printf '%s' "$tag"
+	local payload=""
+	local tag=""
+	if payload="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$api_url" 2>/dev/null)"; then
+		tag="$(printf '%s\n' "$payload" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+	fi
+	if [ -n "$tag" ]; then
+		printf '%s' "$tag"
+		return 0
+	fi
+	if [ -n "${AURA_FALLBACK_TAG}" ]; then
+		local fallback_url="${AURA_API_BASE_URL%/}/repos/${AURA_REPO}/releases/tags/${AURA_FALLBACK_TAG}"
+		if payload="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$fallback_url" 2>/dev/null)"; then
+			tag="$(printf '%s\n' "$payload" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+			if [ -n "$tag" ]; then
+				warn "no stable release found; falling back to rolling pre-release '${tag}'"
+				printf '%s' "$tag"
+				return 0
+			fi
+		fi
+	fi
+	die "could not determine latest release tag from ${api_url}"
 }
 
 find_checksum_entry() {
@@ -299,6 +320,86 @@ wait_for_ready() {
 	return 1
 }
 
+prune_backups() {
+	local target_bin="$1"
+	local keep="$2"
+	local count=0
+	local f
+	while IFS= read -r f; do
+		[ -n "$f" ] || continue
+		count=$((count + 1))
+		if [ "$count" -gt "$keep" ]; then
+			rm -f "$f"
+		fi
+	done < <(ls -1t "${target_bin}.bak."* 2>/dev/null || true)
+}
+
+run_rollback() {
+	local target_bin="$1"
+	local config_path="$2"
+	local service_name="$3"
+	local timeout_sec="$4"
+	local interval="$5"
+
+	if [ "$DRY_RUN" -eq 1 ]; then
+		log "[dry-run] Would restore latest ${target_bin}.bak.* backup, restart ${service_name}, and verify readiness (${timeout_sec}s)"
+		exit 0
+	fi
+
+	local latest_bak=""
+	latest_bak="$(ls -1t "${target_bin}.bak."* 2>/dev/null | head -n 1 || true)"
+	if [ -z "$latest_bak" ] || [ ! -f "$latest_bak" ]; then
+		die "no backup found matching ${target_bin}.bak.*"
+	fi
+
+	log "Restoring backup: ${latest_bak}"
+	chmod 0755 "${latest_bak}"
+	if ! "${latest_bak}" version >/dev/null 2>&1; then
+		die "backup binary failed smoke test ('aura version'): ${latest_bak}"
+	fi
+
+	local rollback_tmp="${target_bin}.rollback.$$"
+	cp -f "${latest_bak}" "${rollback_tmp}"
+	chmod 0755 "${rollback_tmp}"
+	mv -f "${rollback_tmp}" "${target_bin}"
+
+	require_cmd systemctl
+	systemctl --user restart "${service_name}"
+	if wait_for_ready "${target_bin}" "${config_path}" "${service_name}" "${timeout_sec}" "${interval}"; then
+		log "Rollback healthy:"
+		"${target_bin}" version
+		exit 0
+	fi
+	die "rollback binary failed readiness verification after restart"
+}
+
+print_setup_card_if_unclaimed() {
+	local service_name="$1"
+	command -v journalctl >/dev/null 2>&1 || return 0
+	local logs=""
+	logs="$(journalctl --user -u "${service_name}" -n 80 --no-pager 2>/dev/null || true)"
+	[ -n "$logs" ] || return 0
+	if ! printf '%s\n' "$logs" | grep -Fq "AURA UNCLAIMED SETUP MODE"; then
+		return 0
+	fi
+	local card=""
+	card="$(printf '%s\n' "$logs" | awk '/AURA UNCLAIMED SETUP MODE/{flag=1} flag{print} /\+---/{if(flag && ++borders>=1){exit}}' || true)"
+	printf '\n'
+	if [ -n "$card" ]; then
+		printf '%s\n' "$card"
+	else
+		printf '%s\n' "$logs" | grep -E "Local URL:|Mobile URI:|Fingerprint:|Expires:" | tail -n 8 || true
+	fi
+	printf '\n'
+	if [ -n "${SSH_CONNECTION:-}" ]; then
+		local login_user="${USER:-$(id -un)}"
+		local host_hint=""
+		host_hint="$(hostname -f 2>/dev/null || hostname 2>/dev/null || echo '<server-ip>')"
+		log "Connected over SSH. To open the Setup Wizard on your computer, run:"
+		printf '  ssh -L 8285:127.0.0.1:8285 %s@%s\n\n' "${login_user}" "${host_hint}"
+	fi
+}
+
 parse_args() {
 	while [ "$#" -gt 0 ]; do
 		case "$1" in
@@ -311,6 +412,10 @@ parse_args() {
 				[ "$#" -ge 2 ] || die "--version requires a tag or 'latest'"
 				VERSION="$2"
 				shift 2
+				;;
+			--rollback)
+				ROLLBACK=1
+				shift
 				;;
 			--bin-dir)
 				[ "$#" -ge 2 ] || die "--bin-dir requires a directory"
@@ -347,6 +452,11 @@ parse_args() {
 				AURA_READY_TIMEOUT="$2"
 				shift 2
 				;;
+			--keep-backups)
+				[ "$#" -ge 2 ] || die "--keep-backups requires a positive integer"
+				AURA_KEEP_BACKUPS="$2"
+				shift 2
+				;;
 			--no-start)
 				NO_START=1
 				shift
@@ -365,14 +475,21 @@ parse_args() {
 		esac
 	done
 
-	if [ -n "$BINARY_PATH" ] && [ -n "$VERSION" ]; then
-		die "--binary and --version are mutually exclusive"
+	local source_count=0
+	[ -n "$BINARY_PATH" ] && source_count=$((source_count + 1))
+	[ -n "$VERSION" ] && source_count=$((source_count + 1))
+	[ "$ROLLBACK" -eq 1 ] && source_count=$((source_count + 1))
+	if [ "$source_count" -gt 1 ]; then
+		die "--binary, --version, and --rollback are mutually exclusive"
 	fi
-	if [ -z "$BINARY_PATH" ] && [ -z "$VERSION" ]; then
-		die "one of --binary <path> or --version <tag|latest> is required"
+	if [ "$source_count" -eq 0 ]; then
+		VERSION="latest"
 	fi
 	if ! printf '%s' "$AURA_READY_TIMEOUT" | grep -Eq '^[1-9][0-9]*$'; then
 		die "--ready-timeout must be a positive integer"
+	fi
+	if ! printf '%s' "$AURA_KEEP_BACKUPS" | grep -Eq '^[1-9][0-9]*$'; then
+		die "--keep-backups must be a positive integer"
 	fi
 	case "$AURA_SERVICE_NAME" in
 		*[[:space:]]*|*[[:cntrl:]]*)
@@ -413,6 +530,10 @@ main() {
 	fi
 	log "State dir: ${AURA_STATE_DIR}"
 	log "Systemd unit: ${unit_path}"
+
+	if [ "$ROLLBACK" -eq 1 ]; then
+		run_rollback "${target_bin}" "${AURA_CONFIG}" "${AURA_SERVICE_NAME}" "${AURA_READY_TIMEOUT}" "${AURA_POLL_INTERVAL}"
+	fi
 
 	if [ -n "$BINARY_PATH" ]; then
 		[ -f "$BINARY_PATH" ] || die "binary not found: ${BINARY_PATH}"
@@ -459,6 +580,17 @@ main() {
 	mkdir -p "${AURA_BIN_DIR}" "${AURA_STATE_DIR}" "${AURA_SYSTEMD_USER_DIR}"
 	chmod 0750 "${AURA_STATE_DIR}" 2>/dev/null || true
 
+	local backup_path=""
+	if [ -f "${target_bin}" ]; then
+		local prev_sha
+		prev_sha="$(sha256_file "${target_bin}")"
+		backup_path="${target_bin}.bak.${prev_sha:0:12}"
+		cp -f "${target_bin}" "${backup_path}"
+		chmod 0755 "${backup_path}"
+		log "Backed up previous binary to ${backup_path}"
+		prune_backups "${target_bin}" "${AURA_KEEP_BACKUPS}"
+	fi
+
 	INSTALL_TMP="${AURA_BIN_DIR%/}/.aura.install.$$"
 	cp "${staged_bin}" "${INSTALL_TMP}"
 	chmod 0755 "${INSTALL_TMP}"
@@ -498,12 +630,26 @@ main() {
 				warn "systemd user lingering is disabled; run 'sudo loginctl enable-linger ${USER:-$(id -un)}' so Aura starts on boot"
 			fi
 		fi
+		print_setup_card_if_unclaimed "${AURA_SERVICE_NAME}"
 		exit 0
 	fi
 
 	warn "Aura did not report ready within ${AURA_READY_TIMEOUT}s; recent logs:"
 	if command -v journalctl >/dev/null 2>&1; then
 		journalctl --user -u "${AURA_SERVICE_NAME}" -n 40 --no-pager >&2 || true
+	fi
+	if [ -n "${backup_path}" ] && [ -f "${backup_path}" ]; then
+		warn "Rolling back automatically to ${backup_path}..."
+		local rollback_tmp="${target_bin}.rollback.$$"
+		cp -f "${backup_path}" "${rollback_tmp}"
+		chmod 0755 "${rollback_tmp}"
+		mv -f "${rollback_tmp}" "${target_bin}"
+		systemctl --user restart "${AURA_SERVICE_NAME}" || true
+		if wait_for_ready "${target_bin}" "${AURA_CONFIG}" "${AURA_SERVICE_NAME}" "${AURA_READY_TIMEOUT}" "${AURA_POLL_INTERVAL}"; then
+			warn "Automatic rollback succeeded; restored previous healthy binary"
+		else
+			warn "Automatic rollback restart did not report ready; inspect journalctl --user -u ${AURA_SERVICE_NAME}"
+		fi
 	fi
 	die "${AURA_SERVICE_NAME} failed readiness verification"
 }
