@@ -776,7 +776,7 @@ describe('Multi-Project Workspaces, Grouped Sidebar, Multi-Root Workbench & Cano
     fireEvent.change(screen.getByTestId('workbench-diff-folder-select'), { target: { value: 'docs' } });
     await waitFor(() => expect(screen.getByText('+new doc')).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole('tab', { name: '/rewind' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Checkpoints' }));
     await waitFor(() => expect(screen.getByTestId('checkpoint-cp_code_1')).toBeInTheDocument());
     fireEvent.change(screen.getByTestId('workbench-checkpoints-folder-select'), { target: { value: 'docs' } });
     await waitFor(() =>

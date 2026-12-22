@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ApprovalCard,
   ApprovalResolveAction,
@@ -9,7 +9,14 @@ import type {
   NodeTarget,
   ProjectView,
 } from '../../api/types';
-import { AuraBrandMark, PaperclipIcon, TerminalIcon } from '../../components/Icons';
+import {
+  AuraBrandMark,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CopyIcon,
+  PaperclipIcon,
+  TerminalIcon,
+} from '../../components/Icons';
 import { MarkdownRenderer } from '../../components/MarkdownRenderer';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import {
@@ -32,6 +39,51 @@ const SAFE_RASTER_IMAGE_MIMES = new Set([
 ]);
 
 const SAFE_INLINE_DATA_URL_RE = /^data:image\/(?:png|jpeg|webp|gif|avif);base64,/i;
+
+const TOOL_PREVIEW_MAX_LINES = 16;
+const TOOL_PREVIEW_MAX_CHARS = 1200;
+
+const HUMAN_TOOL_NAMES: Record<string, string> = {
+  web_search: 'Web search',
+  web_fetch: 'Read webpage',
+  read_file: 'Read file',
+  write_file: 'Write file',
+  edit_file: 'Edit file',
+  multi_edit: 'Edit files',
+  delete_file: 'Delete file',
+  move_file: 'Move file',
+  list_dir: 'List folder',
+  grep_search: 'Search files',
+  find_files: 'Find files',
+  exec: 'Run command',
+  shell_exec: 'Run command',
+  code_execute: 'Run code',
+  code_mode_run: 'Run code',
+  memory_search: 'Search memory',
+  memory_save: 'Save memory',
+  kb_search: 'Search knowledge',
+  inspect_image: 'Inspect image',
+  browser_navigate: 'Open webpage',
+  browser_snapshot: 'Inspect webpage',
+  browser_click: 'Interact with page',
+  spawn_child: 'Delegate sub-agent',
+  todo_update: 'Update checklist',
+  plan_submit: 'Create plan',
+  plan_step: 'Update plan',
+  aura_operation_search: 'Check Aura tools',
+};
+
+export function formatHumanToolName(rawName?: string): string {
+  const cleaned = (rawName || '').trim();
+  if (!cleaned) return 'Tool activity';
+  if (HUMAN_TOOL_NAMES[cleaned]) return HUMAN_TOOL_NAMES[cleaned];
+  const stripped = cleaned.replace(/^(?:mcp|plugin)_[a-z0-9]+_/i, '');
+  const words = stripped.split(/[_\-./]+/).filter(Boolean);
+  if (words.length === 0) return 'Tool activity';
+  return words
+    .map((w, idx) => (idx === 0 ? w.charAt(0).toUpperCase() + w.slice(1) : w))
+    .join(' ');
+}
 
 export function normalizeMimeType(mime?: string): string {
   if (!mime || typeof mime !== 'string') return '';
@@ -63,9 +115,140 @@ export interface ChatTimelineItem {
   turnId?: string;
   sequence?: number;
   toolName?: string;
+  toolCallId?: string;
+  toolKind?: 'call' | 'response';
   isError?: boolean;
   streaming?: boolean;
   createdAt?: string;
+}
+
+interface PairedToolStep {
+  id: string;
+  toolName: string;
+  toolCallId?: string;
+  humanName: string;
+  argsContent?: string;
+  outputContent?: string;
+  isError: boolean;
+}
+
+type TimelineRenderEntry =
+  | { kind: 'message'; item: ChatTimelineItem }
+  | { kind: 'tool_group'; id: string; turnId?: string; steps: PairedToolStep[] };
+
+function pairToolItems(toolItems: ChatTimelineItem[]): PairedToolStep[] {
+  const steps: PairedToolStep[] = [];
+  for (const item of toolItems) {
+    const rawName = item.toolName || 'tool';
+    const humanName = formatHumanToolName(rawName);
+    const isResponse = item.toolKind === 'response';
+    if (isResponse) {
+      let target: PairedToolStep | undefined;
+      if (item.toolCallId) {
+        target = steps.find((s) => s.toolCallId === item.toolCallId && s.outputContent === undefined);
+      }
+      if (!target) {
+        target = steps.find((s) => s.toolName === rawName && s.outputContent === undefined);
+      }
+      if (target) {
+        target.outputContent = item.content;
+        target.isError = target.isError || Boolean(item.isError);
+        continue;
+      }
+      steps.push({
+        id: item.id,
+        toolName: rawName,
+        toolCallId: item.toolCallId,
+        humanName,
+        outputContent: item.content,
+        isError: Boolean(item.isError),
+      });
+    } else {
+      steps.push({
+        id: item.id,
+        toolName: rawName,
+        toolCallId: item.toolCallId,
+        humanName,
+        argsContent: item.content,
+        isError: Boolean(item.isError),
+      });
+    }
+  }
+  return steps;
+}
+
+function groupTimelineEntries(items: ChatTimelineItem[]): TimelineRenderEntry[] {
+  const entries: TimelineRenderEntry[] = [];
+  let toolBuffer: ChatTimelineItem[] = [];
+  let bufferTurnId: string | undefined;
+
+  const flushTools = () => {
+    if (toolBuffer.length === 0) return;
+    const steps = pairToolItems(toolBuffer);
+    entries.push({
+      kind: 'tool_group',
+      id: `tools-${toolBuffer[0].id}`,
+      turnId: bufferTurnId,
+      steps,
+    });
+    toolBuffer = [];
+    bufferTurnId = undefined;
+  };
+
+  for (const item of items) {
+    if (item.role === 'tool') {
+      if (toolBuffer.length > 0 && item.turnId && bufferTurnId && item.turnId !== bufferTurnId) {
+        flushTools();
+      }
+      if (toolBuffer.length === 0) {
+        bufferTurnId = item.turnId;
+      }
+      toolBuffer.push(item);
+    } else {
+      flushTools();
+      entries.push({ kind: 'message', item });
+    }
+  }
+  flushTools();
+  return entries;
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+  }
+  try {
+    if (typeof document !== 'undefined' && typeof document.execCommand === 'function') {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      return ok;
+    }
+  } catch {
+  }
+  return false;
+}
+
+function truncateToolPayload(raw: string): { text: string; truncated: boolean; totalLines: number } {
+  const lines = raw.split('\n');
+  if (lines.length <= TOOL_PREVIEW_MAX_LINES && raw.length <= TOOL_PREVIEW_MAX_CHARS) {
+    return { text: raw, truncated: false, totalLines: lines.length };
+  }
+  let sliced = lines.slice(0, TOOL_PREVIEW_MAX_LINES).join('\n');
+  if (sliced.length > TOOL_PREVIEW_MAX_CHARS) {
+    sliced = sliced.slice(0, TOOL_PREVIEW_MAX_CHARS);
+  }
+  return { text: sliced, truncated: true, totalLines: lines.length };
 }
 
 function formatAttachmentBytes(sizeBytes?: number): string {
@@ -264,6 +447,244 @@ function ChatAttachmentPreview({
   );
 }
 
+function ToolPayloadSection({ label, content }: { label: string; content: string }) {
+  const [showFull, setShowFull] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const preview = useMemo(() => truncateToolPayload(content), [content]);
+  const displayed = showFull ? content : preview.text;
+
+  const handleCopy = () => {
+    void copyTextToClipboard(content).then((ok) => {
+      setCopyState(ok ? 'copied' : 'failed');
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopyState('idle'), 1500);
+    });
+  };
+
+  return (
+    <div className="tool-payload-section">
+      <div className="tool-payload-bar">
+        <span className="tool-payload-label">{label}</span>
+        <div className="tool-payload-actions">
+          {preview.truncated && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm tool-inline-btn"
+              onClick={() => setShowFull((v) => !v)}
+            >
+              {showFull ? 'Show less' : `Show full (${preview.totalLines} lines)`}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm tool-inline-btn"
+            onClick={handleCopy}
+          >
+            <CopyIcon size={12} />
+            <span>{copyState === 'copied' ? 'Copied' : copyState === 'failed' ? 'Copy failed' : 'Copy'}</span>
+          </button>
+        </div>
+      </div>
+      <pre className="mono tool-payload-pre">{displayed}</pre>
+    </div>
+  );
+}
+
+const ToolActivityGroup = memo(function ToolActivityGroup({
+  groupId,
+  steps,
+}: {
+  groupId: string;
+  steps: PairedToolStep[];
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [openStepIds, setOpenStepIds] = useState<Record<string, boolean>>({});
+
+  const hasError = steps.some((s) => s.isError);
+  const summaryNames = useMemo(() => {
+    const unique: string[] = [];
+    for (const step of steps) {
+      if (!unique.includes(step.humanName)) unique.push(step.humanName);
+    }
+    if (unique.length <= 3) return unique.join(', ');
+    return `${unique.slice(0, 3).join(', ')} +${unique.length - 3}`;
+  }, [steps]);
+
+  const toggleStep = (stepId: string) => {
+    setOpenStepIds((prev) => ({ ...prev, [stepId]: !prev[stepId] }));
+  };
+
+  const countLabel = steps.length === 1 ? 'Used 1 tool' : `Used ${steps.length} tools`;
+
+  return (
+    <div className="tool-activity-group" data-testid="tool-activity-group">
+      <button
+        type="button"
+        className="tool-activity-pill"
+        aria-expanded={expanded}
+        aria-controls={`${groupId}-panel`}
+        data-testid="tool-activity-toggle"
+        onClick={() => setExpanded((v) => !v)}
+      >
+        <TerminalIcon size={13} />
+        <span className="tool-activity-summary">
+          <strong>{countLabel}</strong>
+          <span className="tool-activity-names"> · {summaryNames}</span>
+        </span>
+        {hasError && <span className="badge badge-danger">Error</span>}
+        <span className="tool-activity-chevron" aria-hidden="true">
+          {expanded ? <ChevronDownIcon size={13} /> : <ChevronRightIcon size={13} />}
+        </span>
+      </button>
+
+      {expanded && (
+        <div className="tool-step-list" id={`${groupId}-panel`} data-testid="tool-activity-panel">
+          {steps.map((step) => {
+            const stepOpen = Boolean(openStepIds[step.id]);
+            const hasPayload = Boolean(step.argsContent || step.outputContent);
+            return (
+              <div key={step.id} className="tool-step-item" data-testid={`tool-step-${step.toolName}`}>
+                <button
+                  type="button"
+                  className="tool-step-head"
+                  aria-expanded={stepOpen}
+                  disabled={!hasPayload}
+                  onClick={() => toggleStep(step.id)}
+                >
+                  <span className="tool-step-title">
+                    <span>{step.humanName}</span>
+                    <span className="mono tool-step-raw">{step.toolName}</span>
+                    {step.isError && <span className="badge badge-danger">Error</span>}
+                  </span>
+                  {hasPayload && (
+                    <span className="tool-step-inspect">
+                      <span>{stepOpen ? 'Hide details' : 'Details'}</span>
+                      {stepOpen ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
+                    </span>
+                  )}
+                </button>
+
+                {stepOpen && hasPayload && (
+                  <div className="tool-step-body">
+                    {step.argsContent && <ToolPayloadSection label="Input" content={step.argsContent} />}
+                    {step.outputContent && (
+                      <ToolPayloadSection label={step.isError ? 'Error Output' : 'Output'} content={step.outputContent} />
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+});
+
+const ChatMessageRow = memo(function ChatMessageRow({
+  item,
+  personaName,
+  authMode,
+  onFetchAttachmentBytes,
+}: {
+  item: ChatTimelineItem;
+  personaName: string;
+  authMode: 'web' | 'tauri';
+  onFetchAttachmentBytes?: (artifactId: string) => Promise<{ bytes: Uint8Array; mediaType: string }>;
+}) {
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const canCopy = !item.streaming && item.content.trim().length > 0 && (item.role === 'assistant' || item.role === 'user');
+
+  const handleCopy = () => {
+    if (!item.content.trim()) return;
+    void copyTextToClipboard(item.content).then((ok) => {
+      setCopyState(ok ? 'copied' : 'failed');
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopyState('idle'), 1500);
+    });
+  };
+
+  return (
+    <div className={`msg-row ${item.role}`}>
+      <div className="msg-meta">
+        <span>
+          {item.role === 'user'
+            ? 'You'
+            : item.role === 'system'
+              ? 'Command'
+              : personaName}
+        </span>
+        {item.streaming && <span className="badge badge-accent">Streaming</span>}
+        {item.isError && <span className="badge badge-danger">Error</span>}
+      </div>
+
+      <div className="msg-bubble">
+        {item.attachments && item.attachments.length > 0 && (
+          <div className="chat-attachments" data-testid={`msg-attachments-${item.id}`}>
+            {item.attachments.map((att) => (
+              <ChatAttachmentPreview
+                key={att.artifactId || att.id}
+                attachment={att}
+                authMode={authMode}
+                onFetchAttachmentBytes={onFetchAttachmentBytes}
+              />
+            ))}
+          </div>
+        )}
+        {item.content.trim().length > 0 && <MarkdownRenderer content={item.content} />}
+      </div>
+
+      {canCopy && (
+        <div className="msg-footer-actions">
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm msg-action-btn"
+            data-testid={`copy-msg-${item.id}`}
+            aria-label={item.role === 'user' ? 'Copy message' : 'Copy reply'}
+            onClick={handleCopy}
+          >
+            <CopyIcon size={12} />
+            <span>{copyState === 'copied' ? 'Copied' : copyState === 'failed' ? 'Copy failed' : 'Copy'}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
+
+function WorkingActivityIndicator({ activeToolName }: { activeToolName?: string }) {
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    setElapsedSec(0);
+    const interval = setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const verb = activeToolName ? `Using ${formatHumanToolName(activeToolName)}...` : 'Working on your reply...';
+  const elapsedLabel = elapsedSec > 0 ? `· ${elapsedSec}s` : undefined;
+
+  return <PhaseProgress label={verb} elapsedLabel={elapsedLabel} />;
+}
+
 interface ChatWorkspaceProps {
   sessionId: string;
   sessionTitle: string;
@@ -315,6 +736,18 @@ interface ChatWorkspaceProps {
   onCloseTalk: () => void;
 }
 
+const GENERAL_STARTERS = [
+  { label: 'Summarize a topic', prompt: 'Give me a clear summary of ' },
+  { label: 'Draft a message', prompt: 'Help me write a clear, concise message about ' },
+  { label: 'Plan my week', prompt: 'Help me organize my priorities for this week: ' },
+];
+
+const PROJECT_STARTERS = [
+  { label: 'Explain this project', prompt: 'Give me a quick overview of the structure and key files in this project.' },
+  { label: 'Review recent changes', prompt: 'Review the latest changes in this project and flag any risks.' },
+  { label: 'Fix an issue', prompt: 'Help me investigate and fix this issue: ' },
+];
+
 export function ChatWorkspace({
   sessionId,
   sessionTitle,
@@ -358,91 +791,174 @@ export function ChatWorkspace({
   onToggleTalk,
   onCloseTalk,
 }: ChatWorkspaceProps) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
+  const programmaticScrollRef = useRef(false);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [draftInjection, setDraftInjection] = useState<{ id: number; text: string } | null>(null);
+
+  const cancelProgrammaticScroll = useCallback(() => {
+    programmaticScrollRef.current = false;
+  }, []);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom <= 120;
+    if (programmaticScrollRef.current) {
+      if (nearBottom) {
+        programmaticScrollRef.current = false;
+        isNearBottomRef.current = true;
+        setShowScrollBottom(false);
+      }
+      return;
+    }
+    isNearBottomRef.current = nearBottom;
+    setShowScrollBottom(!nearBottom && el.scrollHeight > el.clientHeight + 160);
+  }, []);
+
+  const scrollToBottom = useCallback((requestedBehavior: ScrollBehavior = 'smooth') => {
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const behavior: ScrollBehavior = prefersReduced ? 'auto' : requestedBehavior;
+    const el = scrollRef.current;
+    if (el && typeof el.scrollTo === 'function') {
+      programmaticScrollRef.current = behavior === 'smooth';
+      el.scrollTo({ top: el.scrollHeight, behavior });
+    } else {
+      endRef.current?.scrollIntoView?.({ behavior });
+    }
+  }, []);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView?.({ behavior: 'smooth' });
-  }, [items.length, turnActive]);
+    isNearBottomRef.current = true;
+    programmaticScrollRef.current = false;
+    setShowScrollBottom(false);
+    const el = scrollRef.current;
+    if (el && typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'auto' });
+    }
+  }, [sessionId]);
 
-  const sessionApprovals = approvals.filter(
-    (a) => !a.session_id || a.session_id === sessionId,
+  const lastItemContentLen = items.length > 0 ? items[items.length - 1].content.length : 0;
+
+  useEffect(() => {
+    if (!isNearBottomRef.current) return;
+    scrollToBottom(turnActive ? 'auto' : 'smooth');
+  }, [sessionId, items.length, lastItemContentLen, turnActive, scrollToBottom]);
+
+  const entries = useMemo(() => groupTimelineEntries(items), [items]);
+
+  const activeToolName = useMemo(() => {
+    if (!turnActive || entries.length === 0) return undefined;
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const entry = entries[i];
+      if (entry.kind === 'message') {
+        if (entry.item.role === 'user') break;
+        if (entry.item.role === 'assistant' && entry.item.content.trim().length > 0) return undefined;
+        continue;
+      }
+      for (let j = entry.steps.length - 1; j >= 0; j -= 1) {
+        if (entry.steps[j].outputContent === undefined) {
+          return entry.steps[j].toolName;
+        }
+      }
+      return undefined;
+    }
+    return undefined;
+  }, [entries, turnActive]);
+
+  const sessionApprovals = useMemo(
+    () => approvals.filter((a) => !a.session_id || a.session_id === sessionId),
+    [approvals, sessionId],
   );
-  const sessionClarifications = clarifications.filter(
-    (c) => !c.session_id || c.session_id === sessionId || c.parent_session_id === sessionId,
+  const sessionClarifications = useMemo(
+    () =>
+      clarifications.filter(
+        (c) => !c.session_id || c.session_id === sessionId || c.parent_session_id === sessionId,
+      ),
+    [clarifications, sessionId],
   );
+
+  const starters = activeProject && activeProject.folders.length > 0 ? PROJECT_STARTERS : GENERAL_STARTERS;
 
   return (
     <div className="chat-stage" data-testid="chat-workspace">
-      <div className="chat-stream" role="log" aria-label="Conversation transcript">
-        {items.length === 0 ? (
-          <div className="chat-empty-hero">
-            <div className="chat-empty-mark" aria-hidden="true">
-              <AuraBrandMark size={38} />
-            </div>
-            <h1 className="chat-empty-title">{sessionTitle || `Chat with ${personaName}`}</h1>
-            <p className="chat-empty-sub">
-              Ask a question, attach files, or inspect workspace diffs and checkpoints in the Workbench.
-            </p>
-            <div className="chat-empty-hints">
-              <span className="chat-hint-pill">
-                <code className="mono">/</code> slash commands
-              </span>
-              <span className="chat-hint-pill">
-                <code className="mono">/rewind</code> checkpoints
-              </span>
-              <span className="chat-hint-pill">Drag or attach files</span>
-            </div>
-          </div>
-        ) : (
-          items.map((item) => (
-            <div key={item.id} className={`msg-row ${item.role}`}>
-              <div className="msg-meta">
-                <span>
-                  {item.role === 'user'
-                    ? 'You'
-                    : item.role === 'tool'
-                      ? `Tool · ${item.toolName || 'execution'}`
-                      : item.role === 'system'
-                        ? 'Command'
-                        : personaName}
-                </span>
-                {item.streaming && <span className="badge badge-accent">Streaming</span>}
-                {item.isError && <span className="badge badge-danger">Error</span>}
+      <div className="chat-scroll-wrap">
+        <div
+          ref={scrollRef}
+          className="chat-scroll"
+          data-testid="chat-scroll-container"
+          onScroll={handleScroll}
+          onWheel={cancelProgrammaticScroll}
+          onTouchStart={cancelProgrammaticScroll}
+          onPointerDown={cancelProgrammaticScroll}
+        >
+          <div className="chat-stream" role="log" aria-label="Conversation transcript">
+            {entries.length === 0 ? (
+              <div className="chat-empty-hero">
+                <div className="chat-empty-mark" aria-hidden="true">
+                  <AuraBrandMark size={38} />
+                </div>
+                <h1 className="chat-empty-title">{sessionTitle || `Chat with ${personaName}`}</h1>
+                <p className="chat-empty-sub">
+                  {activeProject
+                    ? `Ask questions, attach files, or work inside ${activeProject.name}.`
+                    : 'Ask anything, attach files or images, or pick a quick starter below.'}
+                </p>
+                <div className="chat-empty-hints">
+                  {starters.map((starter) => (
+                    <button
+                      key={starter.label}
+                      type="button"
+                      className="chat-hint-pill chat-starter-btn"
+                      data-testid="chat-starter-btn"
+                      onClick={() => setDraftInjection({ id: Date.now(), text: starter.prompt })}
+                    >
+                      {starter.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-
-              <div className="msg-bubble">
-                {item.role === 'tool' ? (
-                  <div className="tool-trace-block">
-                    <div className="tool-trace-head">
-                      <TerminalIcon size={13} />
-                      <span className="mono">{item.toolName || 'execution'}</span>
-                    </div>
-                    <pre className="mono tool-trace-pre">{item.content}</pre>
-                  </div>
+            ) : (
+              entries.map((entry) =>
+                entry.kind === 'tool_group' ? (
+                  <ToolActivityGroup key={entry.id} groupId={entry.id} steps={entry.steps} />
                 ) : (
-                  <>
-                    {item.attachments && item.attachments.length > 0 && (
-                      <div className="chat-attachments" data-testid={`msg-attachments-${item.id}`}>
-                        {item.attachments.map((att) => (
-                          <ChatAttachmentPreview
-                            key={att.artifactId || att.id}
-                            attachment={att}
-                            authMode={authMode}
-                            onFetchAttachmentBytes={onFetchAttachmentBytes}
-                          />
-                        ))}
-                      </div>
-                    )}
-                    {item.content.trim().length > 0 && <MarkdownRenderer content={item.content} />}
-                  </>
-                )}
-              </div>
-            </div>
-          ))
-        )}
+                  <ChatMessageRow
+                    key={entry.item.id}
+                    item={entry.item}
+                    personaName={personaName}
+                    authMode={authMode}
+                    onFetchAttachmentBytes={onFetchAttachmentBytes}
+                  />
+                ),
+              )
+            )}
 
-        {turnActive && <PhaseProgress label="Aura is working on your turn..." />}
-        <div ref={endRef} />
+            {turnActive && <WorkingActivityIndicator activeToolName={activeToolName} />}
+            <div ref={endRef} />
+          </div>
+        </div>
+
+        {showScrollBottom && (
+          <button
+            type="button"
+            className="scroll-bottom-fab"
+            data-testid="scroll-to-bottom-btn"
+            aria-label="Scroll to latest message"
+            onClick={() => scrollToBottom('smooth')}
+          >
+            <ChevronDownIcon size={14} />
+            <span>Latest</span>
+          </button>
+        )}
       </div>
 
       <div className="composer-dock">
@@ -491,6 +1007,7 @@ export function ChatWorkspace({
           onCancelTurn={onCancelTurn}
           onOpenRewind={onOpenRewind}
           onToggleTalk={onToggleTalk}
+          draftInjection={draftInjection}
         />
       </div>
     </div>

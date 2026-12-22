@@ -788,17 +788,71 @@ textarea {
   overflow: hidden;
 }
 
-.chat-stream {
+.chat-scroll-wrap {
+  position: relative;
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  padding: 28px 24px 16px;
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  overflow: hidden;
+}
+
+/* Full-width outer scroll container keeps scrollbar on far right edge */
+.chat-scroll {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+}
+
+.chat-stream {
+  padding: 28px 24px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
   max-width: 788px;
   width: 100%;
+  min-height: 100%;
   margin: 0 auto;
+}
+
+.scroll-bottom-fab {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: var(--shadow-md);
+  cursor: pointer;
+  z-index: 6;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.scroll-bottom-fab:hover {
+  background: var(--bg-subtle);
+}
+
+.chat-starter-btn {
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.chat-starter-btn:hover {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
 }
 
 .chat-empty-hero {
@@ -912,41 +966,210 @@ textarea {
   font-size: 13.5px;
 }
 
-/* Tool execution renders as a compact tactical hairline disclosure */
-.msg-row.tool .msg-bubble {
-  padding: 8px 12px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-rail);
-  border: 1px solid var(--border-subtle);
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--ink-secondary);
-  width: 100%;
-  max-width: 100%;
-}
-
-.tool-trace-block {
+/* Collapsed-by-default grouped tool activity disclosure (no nested vertical scroll trap) */
+.tool-activity-group {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
 }
 
-.tool-trace-head {
-  display: flex;
+.tool-activity-pill {
+  display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-size: 12px;
-  font-weight: 500;
+  gap: 8px;
+  max-width: 100%;
+  padding: 6px 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-rail);
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.tool-activity-pill:hover {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.tool-activity-summary {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px;
+  text-align: left;
+}
+
+.tool-activity-summary strong {
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.tool-activity-names {
   color: var(--ink-muted);
 }
 
-.tool-trace-pre {
+.tool-activity-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink-muted);
+}
+
+.tool-step-list {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.tool-step-item {
+  width: 100%;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-rail);
+  overflow: hidden;
+}
+
+.tool-step-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 11px;
+  border: none;
+  background: transparent;
+  color: var(--ink-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tool-step-head:hover:not(:disabled) {
+  background: var(--bg-subtle);
+}
+
+.tool-step-head:disabled {
+  cursor: default;
+}
+
+.tool-step-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-weight: 500;
+}
+
+.tool-step-raw {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.tool-step-inspect {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.tool-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 11px 10px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.tool-payload-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tool-payload-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tool-payload-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+}
+
+.tool-payload-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tool-inline-btn {
+  min-height: 24px;
+  padding: 2px 7px;
+  font-size: 11.5px;
+}
+
+/* Horizontal scroll only — never vertical scroll trap inside chat stream */
+.tool-payload-pre {
   margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
   white-space: pre-wrap;
-  font-size: 12px;
-  max-height: 220px;
-  overflow-y: auto;
+  word-break: break-word;
+  overflow-x: auto;
+  font-size: 11.5px;
+  line-height: 1.5;
   color: var(--ink-secondary);
+}
+
+.msg-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.msg-row:hover .msg-footer-actions,
+.msg-row:focus-within .msg-footer-actions {
+  opacity: 1;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .msg-footer-actions {
+    opacity: 1;
+  }
+}
+
+.msg-action-btn {
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.msg-action-btn:hover {
+  color: var(--ink-primary);
 }
 
 .msg-meta {

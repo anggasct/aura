@@ -645,6 +645,8 @@ function extractTurnMessageItems(params: {
         id: seq > 0 ? `ev-${seq}-tool-${idx}` : `${fallbackId}-tool-${idx}`,
         role: 'tool',
         toolName,
+        toolCallId: typeof fc.id === 'string' && fc.id ? fc.id : undefined,
+        toolKind: 'call',
         content: argsContent,
         isError: false,
         sequence,
@@ -669,6 +671,8 @@ function extractTurnMessageItems(params: {
         id: seq > 0 ? `ev-${seq}-tool-${idx}` : `${fallbackId}-tool-${idx}`,
         role: 'tool',
         toolName,
+        toolCallId: typeof fr.id === 'string' && fr.id ? fr.id : undefined,
+        toolKind: 'response',
         content: respContent,
         isError,
         sequence,
@@ -900,10 +904,20 @@ function mapSessionEventsToTimeline(events: SessionEvent[]): ChatTimelineItem[] 
         createdAt,
       });
     } else if (kind.startsWith('tool.') || ev.tool_name || typeof payload?.tool_name === 'string') {
+      const toolKind: 'call' | 'response' =
+        kind === 'tool.completed' || kind === 'tool.failed' ? 'response' : 'call';
+      const toolCallId =
+        typeof payload?.tool_call_id === 'string' && payload.tool_call_id
+          ? payload.tool_call_id
+          : typeof payload?.call_id === 'string' && payload.call_id
+            ? payload.call_id
+            : undefined;
       out.push({
         id: `ev-${seq}`,
         role: 'tool',
         toolName: ev.tool_name || (typeof payload?.tool_name === 'string' ? payload.tool_name : kind),
+        toolCallId,
+        toolKind,
         content: text || JSON.stringify(payload || {}),
         isError: ev.is_error || Boolean(payload?.is_error) || kind === 'tool.failed',
         sequence: seq,
@@ -939,7 +953,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [theme, setTheme] = useState<'light' | 'dark'>(readInitialTheme);
   const [palette, setPalette] = useState<AuraPalette>(readInitialPalette);
   const [railCollapsed, setRailCollapsed] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('workbench');
   const [workbenchTab, setWorkbenchTab] = useState<WorkbenchTab>('files');
   const [workbenchWorktree, setWorkbenchWorktree] = useState('');
@@ -1011,6 +1025,92 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const settledApprovalsRef = useRef<Set<string>>(new Set());
   const settledClarificationsRef = useRef<Set<string>>(new Set());
   const handledCommandModalsRef = useRef<Set<string>>(new Set());
+  const pendingDeltasRef = useRef<Map<string, { sessionId: string; turnId: string; delta: string }>>(new Map());
+  const deltaFlushRafRef = useRef<number | null>(null);
+
+  const applyDeltaBatch = useCallback((entries: Array<{ sessionId: string; turnId: string; delta: string }>) => {
+    const activeSid = activeSessionRef.current;
+    const filtered = entries.filter((e) => e.delta && (!e.sessionId || e.sessionId === activeSid));
+    if (filtered.length === 0) return;
+    setTimeline((prev) => {
+      let next = prev;
+      for (const { turnId, delta } of filtered) {
+        const streamId = `stream-${turnId}`;
+        const idx = next.findIndex((i) => i.id === streamId);
+        if (idx >= 0) {
+          if (next === prev) next = [...prev];
+          next[idx] = { ...next[idx], content: next[idx].content + delta, streaming: true };
+        } else {
+          if (next === prev) next = [...prev];
+          next.push({ id: streamId, role: 'assistant', content: delta, turnId, streaming: true });
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const cancelPendingDeltaFrame = useCallback(() => {
+    if (deltaFlushRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(deltaFlushRafRef.current);
+    }
+    deltaFlushRafRef.current = null;
+  }, []);
+
+  const clearPendingDeltas = useCallback(() => {
+    cancelPendingDeltaFrame();
+    pendingDeltasRef.current.clear();
+  }, [cancelPendingDeltaFrame]);
+
+  const scheduleDeltaCooldown = useCallback(() => {
+    if (typeof requestAnimationFrame !== 'function') return;
+    deltaFlushRafRef.current = requestAnimationFrame(() => {
+      deltaFlushRafRef.current = null;
+      if (pendingDeltasRef.current.size > 0) {
+        const batch = Array.from(pendingDeltasRef.current.values());
+        pendingDeltasRef.current.clear();
+        applyDeltaBatch(batch);
+        scheduleDeltaCooldown();
+      }
+    });
+  }, [applyDeltaBatch]);
+
+  const flushPendingDeltas = useCallback(() => {
+    cancelPendingDeltaFrame();
+    if (pendingDeltasRef.current.size === 0) return;
+    const batch = Array.from(pendingDeltasRef.current.values());
+    pendingDeltasRef.current.clear();
+    applyDeltaBatch(batch);
+  }, [applyDeltaBatch, cancelPendingDeltaFrame]);
+
+  const enqueueModelDelta = useCallback(
+    (sessionIdForDelta: string, turnId: string, delta: string) => {
+      if (!delta) return;
+      if (sessionIdForDelta && sessionIdForDelta !== activeSessionRef.current) return;
+      if (deltaFlushRafRef.current === null) {
+        applyDeltaBatch([{ sessionId: sessionIdForDelta, turnId, delta }]);
+        scheduleDeltaCooldown();
+        return;
+      }
+      const key = `${sessionIdForDelta}::${turnId}`;
+      const existing = pendingDeltasRef.current.get(key);
+      if (existing) {
+        existing.delta += delta;
+      } else {
+        pendingDeltasRef.current.set(key, { sessionId: sessionIdForDelta, turnId, delta });
+      }
+    },
+    [applyDeltaBatch, scheduleDeltaCooldown],
+  );
+
+  useEffect(() => {
+    clearPendingDeltas();
+  }, [activeSessionId, clearPendingDeltas]);
+
+  useEffect(() => {
+    return () => {
+      clearPendingDeltas();
+    };
+  }, [clearPendingDeltas]);
 
   const openCommandConfirmationModal = useCallback(
     (
@@ -1167,18 +1267,23 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           }
           const shouldPruneStreams =
             lifecycle.terminalAfterLastStart || mapped.some((i) => i.role === 'assistant');
+          if (shouldPruneStreams) {
+            clearPendingDeltas();
+          }
           setTimeline((prev) => mergeTimelineItems(prev, mapped, undefined, shouldPruneStreams));
         } else {
+          clearPendingDeltas();
           setTimeline(mapped);
         }
       } catch {
         if (!afterSeq && !isResync) {
+          clearPendingDeltas();
           setTimeline([]);
           setLatestSeq(0);
         }
       }
     },
-    [client],
+    [client, clearPendingDeltas],
   );
 
   useEffect(() => {
@@ -1189,6 +1294,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       setSettingsSection(parsed.settingsSection);
       setOpsTab(parsed.opsTab);
       if (parsed.sessionIdFromUrl && parsed.sessionIdFromUrl !== activeSessionRef.current) {
+        clearPendingDeltas();
         setActiveSessionId(parsed.sessionIdFromUrl);
         void loadSessionEvents(parsed.sessionIdFromUrl);
       }
@@ -1425,6 +1531,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             const remaining = sessionsRef.current.filter((s) => s.id !== sid);
             setSessions((prev) => prev.filter((s) => s.id !== sid));
             if (activeSessionRef.current === sid) {
+              clearPendingDeltas();
               setActiveTurnSessionId((curr) => (curr === sid ? null : curr));
               if (remaining[0]) {
                 const nextSession = remaining[0];
@@ -1454,6 +1561,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             frame.type === 'turn.cancelled' ||
             frame.type === 'command.result'
           ) {
+            if (!sid || sid === activeSessionRef.current) {
+              flushPendingDeltas();
+            }
             setActiveTurnSessionId((curr) => (!sid || curr === sid ? null : curr));
           }
           if (sid && sid !== activeSessionRef.current) return;
@@ -1469,17 +1579,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             const delta = String(payload.text ?? payload.delta ?? '');
             const turnId = frame.turn_id || 'stream';
             setActiveTurnSessionId(sid);
-            setTimeline((prev) => {
-              const streamId = `stream-${turnId}`;
-              const idx = prev.findIndex((i) => i.id === streamId);
-              if (idx >= 0) {
-                const next = [...prev];
-                next[idx] = { ...next[idx], content: next[idx].content + delta, streaming: true };
-                return next;
-              }
-              return [...prev, { id: streamId, role: 'assistant', content: delta, turnId, streaming: true }];
-            });
+            enqueueModelDelta(sid || activeSessionRef.current, turnId, delta);
           } else if (frame.type === 'turn.message') {
+            flushPendingDeltas();
             const turnId = frame.turn_id || '';
             if (Boolean(payload.partial)) {
               const partialText = extractEventText(payload);
@@ -1514,6 +1616,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               }
             }
           } else if (frame.type === 'message.completed' || frame.type === 'assistant.message') {
+            flushPendingDeltas();
             const text = extractEventText(payload);
             const parts = Array.isArray((payload?.content as { parts?: TurnContentPart[] } | undefined)?.parts)
               ? ((payload?.content as { parts?: TurnContentPart[] }).parts as TurnContentPart[])
@@ -1545,6 +1648,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               );
             }
           } else if (frame.type === 'image.generated') {
+            flushPendingDeltas();
             const imgObj =
               payload.image && typeof payload.image === 'object'
                 ? (payload.image as Record<string, unknown>)
@@ -1582,6 +1686,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               payload,
             });
             if (shared) {
+              flushPendingDeltas();
               setTimeline((prev) => mergeTimelineItems(prev, [shared]));
             }
           } else if (
@@ -1590,16 +1695,27 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             frame.type === 'tool.completed' ||
             frame.type === 'tool.failed'
           ) {
+            flushPendingDeltas();
             const toolId =
               typeof frame.session_seq === 'number' && frame.session_seq > 0
                 ? `ev-${frame.session_seq}`
                 : `tool-${frame.ws_seq || Date.now()}-${Math.random()}`;
+            const toolKind: 'call' | 'response' =
+              frame.type === 'tool.completed' || frame.type === 'tool.failed' ? 'response' : 'call';
+            const toolCallId =
+              typeof payload.tool_call_id === 'string' && payload.tool_call_id
+                ? payload.tool_call_id
+                : typeof payload.call_id === 'string' && payload.call_id
+                  ? payload.call_id
+                  : undefined;
             setTimeline((prev) =>
               mergeTimelineItems(prev, [
                 {
                   id: toolId,
                   role: 'tool',
                   toolName: String(payload.tool_name || frame.type),
+                  toolCallId,
+                  toolKind,
                   content: extractEventText(payload) || frame.type,
                   isError: frame.type === 'tool.failed' || Boolean(payload.is_error),
                   sequence: frame.session_seq,
@@ -1985,7 +2101,17 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       transport.close();
       transportRef.current = null;
     };
-  }, [me, client, loadSessionEvents, navigate, openCommandConfirmationModal, refreshProjectsList]);
+  }, [
+    me,
+    client,
+    loadSessionEvents,
+    navigate,
+    openCommandConfirmationModal,
+    refreshProjectsList,
+    enqueueModelDelta,
+    flushPendingDeltas,
+    clearPendingDeltas,
+  ]);
 
   const activeProjects = useMemo(
     () => sortProjects(projects.filter((p) => !p.archived)),
@@ -2096,6 +2222,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   };
 
   const handleSelectSession = async (sid: string) => {
+    clearPendingDeltas();
     setActiveSessionId(sid);
     const chosen = sessions.find((s) => s.id === sid);
     setActiveProjectId(chosen?.project_id || null);
@@ -2126,6 +2253,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         });
         const created = res.session;
         setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
+        clearPendingDeltas();
         setActiveSessionId(created.id);
         setActiveProjectId(created.project_id || targetProjectId);
         setTimeline([]);
@@ -2145,6 +2273,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     }
 
     const nextId = generateNativeSessionId(agent);
+    clearPendingDeltas();
     setActiveSessionId(nextId);
     setActiveProjectId(null);
     setTimeline([]);
@@ -2519,11 +2648,11 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
 
   const handleConfirmRewind = async (checkpoint: WorkspaceCheckpoint, preview: OperationPreviewResponse) => {
     setTrustedModal({
-      title: `Confirm /rewind to ${checkpoint.id}`,
-      description: 'Hardware Passkey or device key verification is required to rewind workspace state.',
+      title: `Restore Checkpoint${checkpoint.label ? `: ${checkpoint.label}` : ''}`,
+      description: 'Verify your identity to restore workspace files to this checkpoint.',
       domainLabel: 'aura-operation-unlock-v1',
       previewLines: preview.lines,
-      confirmLabel: 'Unlock & Rewind',
+      confirmLabel: 'Restore Checkpoint',
       execute: async () => {
         const challenge =
           preview.unlock_challenge ||

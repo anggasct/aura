@@ -64,7 +64,14 @@ interface ComposerProps {
   onCancelTurn: () => Promise<void>;
   onOpenRewind: () => void;
   onToggleTalk: () => void;
+  draftInjection?: { id: number; text: string } | null;
 }
+
+const DELIVERY_MODE_HELP: Record<DeliveryMode, string> = {
+  steer: 'Guides Aura while it is still working on the current reply.',
+  queue: 'Waits until the current reply finishes, then sends your follow-up.',
+  interrupt: 'Stops the current reply right away and answers this instead.',
+};
 
 export function Composer({
   sessionId,
@@ -91,6 +98,7 @@ export function Composer({
   onCancelTurn,
   onOpenRewind,
   onToggleTalk,
+  draftInjection,
 }: ComposerProps) {
   const [text, setText] = useState('');
   const [tierHint, setTierHint] = useState<'' | 'fast' | 'deep'>('');
@@ -103,11 +111,25 @@ export function Composer({
   const [slashIndex, setSlashIndex] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     setAttachments([]);
     setError(null);
   }, [sessionId]);
+
+  useEffect(() => {
+    if (!draftInjection) return;
+    setText(draftInjection.text);
+    const el = textareaRef.current;
+    if (el) {
+      el.focus();
+      const len = draftInjection.text.length;
+      if (typeof el.setSelectionRange === 'function') {
+        requestAnimationFrame(() => el.setSelectionRange(len, len));
+      }
+    }
+  }, [draftInjection]);
 
   const activeProjects = useMemo(
     () => sortProjects(projects.filter((p) => !p.archived)),
@@ -461,6 +483,7 @@ export function Composer({
                 </button>
               ))}
             </div>
+            <span className="field-hint">{DELIVERY_MODE_HELP[deliveryMode]}</span>
           </div>
 
           {onChangeSessionSecurity && (
@@ -562,7 +585,7 @@ export function Composer({
               }}
             >
               <HistoryIcon size={14} />
-              <span>Checkpoints (/rewind)</span>
+              <span>Checkpoints</span>
             </button>
             <button
               type="button"
@@ -657,6 +680,7 @@ export function Composer({
         />
 
         <textarea
+          ref={textareaRef}
           className="composer-input"
           rows={1}
           aria-label="Message Aura"

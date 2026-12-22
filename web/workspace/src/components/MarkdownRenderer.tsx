@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
 import { CopyIcon } from './Icons';
 import { DiffViewer } from './DiffViewer';
 
@@ -160,8 +160,8 @@ function parseBlocks(markdown: string): Block[] {
   return blocks;
 }
 
-export function MarkdownRenderer({ content }: { content: string }) {
-  const blocks = parseBlocks(content || '');
+export const MarkdownRenderer = memo(function MarkdownRenderer({ content }: { content: string }) {
+  const blocks = useMemo(() => parseBlocks(content || ''), [content]);
   return (
     <div className="markdown-prose">
       {blocks.map((block, idx) => {
@@ -210,4 +210,4 @@ export function MarkdownRenderer({ content }: { content: string }) {
       })}
     </div>
   );
-}
+});
