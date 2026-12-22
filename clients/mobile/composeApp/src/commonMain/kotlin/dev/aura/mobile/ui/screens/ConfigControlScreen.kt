@@ -89,6 +89,7 @@ data class ConfigControlCallbacks(
     val onRefresh: () -> Unit,
     val onValidateAndPreview: (patch: JsonObject, reason: String) -> Unit,
     val onConfirmPendingPatch: () -> Unit,
+    val onConfirmPendingPatchWithRestart: () -> Unit = onConfirmPendingPatch,
     val onDismissPendingPlan: () -> Unit,
     val onPutSecret: (name: String, value: String, meshScope: String) -> Unit,
     val onDeleteSecret: (name: String, force: Boolean) -> Unit,
@@ -305,7 +306,9 @@ fun ConfigControlScreen(
                     ConfigSectionTab.MEMORY_KNOWLEDGE,
                     ConfigSectionTab.VOICE_MEDIA,
                     ConfigSectionTab.TOOLS_EXTENSIONS,
-                    ConfigSectionTab.SMART_HOME_PRIVACY,
+                    ConfigSectionTab.FIDUCIARY_PRIVACY,
+                    ConfigSectionTab.NODES,
+                    ConfigSectionTab.MESH_SYNC,
                     ConfigSectionTab.OPERATIONS_RUNTIME,
                     -> DomainSchemaSectionsTab(
                         tab = state.activeTab,
@@ -315,6 +318,10 @@ fun ConfigControlScreen(
                         onOpenLegacyMigration = { showLegacyMigrationSheet = true },
                     )
                     ConfigSectionTab.SECURITY_APPROVALS -> {
+                        HostCapabilitiesCard(
+                            state = state,
+                            onValidateAndPreview = callbacks.onValidateAndPreview,
+                        )
                         SecurityApprovalsSection(
                             state = state,
                             onValidateAndPreview = callbacks.onValidateAndPreview,
@@ -323,7 +330,7 @@ fun ConfigControlScreen(
                         val secDomainSections = state.sectionsForTab(ConfigSectionTab.SECURITY_APPROVALS)
                         if (secDomainSections.isNotEmpty()) {
                             DomainSchemaAccordionCard(
-                                title = "All Security, Access, Delegation, Hooks & Purchases",
+                                title = "All Security, Access, Capabilities, Hooks & Purchases",
                                 subtitle = "Full typed schema controls for every governance and containment section.",
                                 sections = secDomainSections,
                                 state = state,
@@ -388,6 +395,7 @@ fun ConfigControlScreen(
                 plan = plan,
                 onCancel = callbacks.onDismissPendingPlan,
                 onConfirm = callbacks.onConfirmPendingPatch,
+                onConfirmWithRestart = callbacks.onConfirmPendingPatchWithRestart,
             )
         }
     }
@@ -699,6 +707,108 @@ private fun SecretsVaultSection(
                 val targetName = secret.name
                 pendingDelete = null
                 onDeleteSecret(targetName, false)
+            },
+        )
+    }
+}
+
+@Composable
+private fun HostCapabilitiesCard(
+    state: ConfigControlUiState,
+    onValidateAndPreview: (JsonObject, String) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val caps = state.hostCapabilities
+    if (caps.isEmpty()) return
+
+    val initialEnabled = remember(state.activeRevision, caps) {
+        caps.filter { it.enabled }.map { it.id }.toSet()
+    }
+    var selected by remember(state.activeRevision, caps) {
+        mutableStateOf(initialEnabled)
+    }
+    val locked = state.provenanceFor("/capabilities/enabled")?.locked == true ||
+        state.provenanceFor("/capabilities")?.locked == true
+    val hasChanges = selected != initialEnabled
+    val grouped = remember(caps) {
+        listOf(
+            "web" to "Web & Research",
+            "workspace" to "Workspace & Execution",
+            "advanced" to "Advanced Runtimes",
+        ).mapNotNull { (cat, title) ->
+            val items = caps.filter { it.category == cat }
+            if (items.isEmpty()) null else title to items
+        }
+    }
+
+    ControlCard(
+        title = "Host Capabilities",
+        subtitle = if (locked) {
+            "Host capabilities are locked by host environment or read-only config."
+        } else {
+            "Enable or disable what Aura can access on your host. Saving prompts one confirmation to save & restart."
+        },
+    ) {
+        grouped.forEach { (groupTitle, items) ->
+            Text(
+                text = groupTitle.uppercase(),
+                style = MaterialTheme.typography.labelSmall,
+                color = c.ink3,
+            )
+            items.forEach { cap ->
+                val checked = cap.id in selected
+                val usable = cap.compiled && cap.available
+                val statusLabel = when {
+                    !cap.compiled -> "Not in build"
+                    !cap.available && cap.missingDependency.isNotBlank() -> "Missing ${cap.missingDependency}"
+                    !cap.available -> cap.unavailableReason.ifBlank { "Unavailable" }
+                    cap.enabled && cap.active -> "Active"
+                    cap.enabled && !cap.active -> "Restart pending"
+                    else -> "Off"
+                }
+                val titleSuffix = if (cap.effectful) "$statusLabel · Protected" else statusLabel
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .background(c.surface2)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "${cap.label} · $titleSuffix",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = if (usable) c.ink else c.ink3,
+                        )
+                        Text(
+                            text = cap.description,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.ink3,
+                        )
+                    }
+                    Switch(
+                        checked = checked,
+                        enabled = !locked && usable,
+                        onCheckedChange = { on ->
+                            selected = if (on) selected + cap.id else selected - cap.id
+                        },
+                    )
+                }
+            }
+        }
+        AuraActionButton(
+            label = if (hasChanges) "Save Capabilities" else "No Capability Changes",
+            variant = AuraButtonVariant.Primary,
+            fullWidth = true,
+            enabled = !locked && hasChanges,
+            onClick = {
+                onValidateAndPreview(
+                    ConfigPatchBuilders.buildCapabilitiesPatch(selected),
+                    "update host capabilities",
+                )
             },
         )
     }
@@ -1045,6 +1155,7 @@ private fun DryRunDiffSheetContent(
     plan: ConfigPatchPlan,
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
+    onConfirmWithRestart: () -> Unit,
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
@@ -1055,10 +1166,19 @@ private fun DryRunDiffSheetContent(
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Dry-Run Diff Preview", style = MaterialTheme.typography.headlineSmall, color = c.ink)
         Text(
-            "Tier ${plan.tierRequired} · ${if (plan.restartRequired) "Restart Required" else "Hot-Reload"} · sha256:${plan.canonicalPatchSha256.take(12)}",
-            style = TextStyle(fontFamily = mono, fontSize = 11.5.sp, color = c.ink3),
+            if (plan.restartRequired) "Save & Restart Required" else "Review Changes",
+            style = MaterialTheme.typography.headlineSmall,
+            color = c.ink,
+        )
+        Text(
+            if (plan.restartRequired) {
+                "These settings require a brief Aura server restart. One confirmation saves your changes and restarts Aura automatically."
+            } else {
+                "Tier ${plan.tierRequired} · Hot-Reload · sha256:${plan.canonicalPatchSha256.take(12)}"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = c.ink3,
         )
         if (!plan.valid || plan.errors.isNotEmpty()) {
             Column(
@@ -1096,7 +1216,7 @@ private fun DryRunDiffSheetContent(
                 }
             }
         }
-        if (plan.biometricRequired) {
+        if (plan.biometricRequired || plan.restartRequired) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1108,7 +1228,11 @@ private fun DryRunDiffSheetContent(
             ) {
                 Icon(AuraIcons.Lock, contentDescription = null, tint = c.warn, modifier = Modifier.size(16.dp))
                 Text(
-                    "Hardware biometric verification required (aura-config-apply-v1)",
+                    if (plan.restartRequired) {
+                        "Single hardware confirmation applies settings and restarts Aura"
+                    } else {
+                        "Hardware biometric verification required"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = c.warn,
                 )
@@ -1130,22 +1254,48 @@ private fun DryRunDiffSheetContent(
                 )
             }
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (plan.restartRequired) {
             AuraActionButton(
-                label = "Cancel",
-                leadingIcon = AuraIcons.Close,
-                fullWidth = true,
-                onClick = onCancel,
-                modifier = Modifier.weight(1f),
-            )
-            AuraActionButton(
-                label = if (plan.biometricRequired) "Verify & Apply" else "Apply Now",
+                label = "Save & Restart",
                 variant = AuraButtonVariant.Primary,
                 fullWidth = true,
                 enabled = plan.valid,
-                onClick = onConfirm,
-                modifier = Modifier.weight(1.3f),
+                onClick = onConfirmWithRestart,
             )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AuraActionButton(
+                    label = "Cancel",
+                    leadingIcon = AuraIcons.Close,
+                    fullWidth = true,
+                    onClick = onCancel,
+                    modifier = Modifier.weight(1f),
+                )
+                AuraActionButton(
+                    label = "Save Only",
+                    fullWidth = true,
+                    enabled = plan.valid,
+                    onClick = onConfirm,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AuraActionButton(
+                    label = "Cancel",
+                    leadingIcon = AuraIcons.Close,
+                    fullWidth = true,
+                    onClick = onCancel,
+                    modifier = Modifier.weight(1f),
+                )
+                AuraActionButton(
+                    label = if (plan.biometricRequired) "Verify & Save" else "Save Changes",
+                    variant = AuraButtonVariant.Primary,
+                    fullWidth = true,
+                    enabled = plan.valid,
+                    onClick = onConfirm,
+                    modifier = Modifier.weight(1.3f),
+                )
+            }
         }
     }
 }

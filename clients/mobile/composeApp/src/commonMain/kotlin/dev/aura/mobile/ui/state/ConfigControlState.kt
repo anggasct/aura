@@ -9,6 +9,7 @@ import dev.aura.mobile.protocol.ConfigSchemaFieldMeta
 import dev.aura.mobile.protocol.DiscoverModelsRequest
 import dev.aura.mobile.protocol.DiscoverModelsResponse
 import dev.aura.mobile.protocol.DiscoveredModel
+import dev.aura.mobile.protocol.HostCapabilityStatus
 import dev.aura.mobile.protocol.LegacyFileSecretItem
 import dev.aura.mobile.protocol.SecretMigrateResponse
 import dev.aura.mobile.protocol.TestConnectionResponse
@@ -29,47 +30,72 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import kotlin.math.roundToLong
 
+enum class SettingsGroupId(
+    val id: String,
+    val label: String,
+    val scope: String,
+) {
+    DEVICE("device", "This Device", "local"),
+    WORKSPACE("workspace", "Workspace", "server"),
+    CONNECTIVITY("connectivity", "Connectivity", "server"),
+    GOVERNANCE("governance", "Governance & Safety", "server"),
+    FLEET("fleet", "Fleet & Devices", "server"),
+    SYSTEM("system", "System", "server"),
+}
+
+data class SurfaceSettingsDomainMeta(
+    val id: String,
+    val group: SettingsGroupId,
+    val label: String,
+    val configSections: List<String>,
+)
+
 enum class ConfigSectionTab(
+    val domainId: String,
+    val group: SettingsGroupId,
     val label: String,
     val subtitle: String,
     val sectionKeys: List<String> = emptyList(),
 ) {
     MODELS_BUDGET(
+        domainId = "models",
+        group = SettingsGroupId.WORKSPACE,
         label = "Models & Budget",
         subtitle = "Connected providers, 1-tap roles, adaptive routing & spend caps",
         sectionKeys = listOf("models", "model_routes", "usage"),
     ),
     PERSONAS_STAFF(
+        domainId = "personas",
+        group = SettingsGroupId.WORKSPACE,
         label = "Personas & Staff",
         subtitle = "Personas, bindings, Chief of Staff, subagents & Command Center",
         sectionKeys = listOf("agents", "bindings", "staff", "children", "command_center"),
     ),
-    SECRETS_VAULT(
-        label = "Secrets Vault",
-        subtitle = "Encrypted vault:// credentials & legacy file:// migration",
-    ),
-    CHANNELS(
-        label = "Channels",
-        subtitle = "Discord, Telegram, Slack, Matrix, Email multi-account, App & HTTP",
-        sectionKeys = listOf("channels"),
-    ),
-    SELF_IMPROVEMENT(
-        label = "Self-Improvement",
-        subtitle = "Live hot-reload cycles, per-zone autonomy, budgets & limitations",
-        sectionKeys = listOf("self_improvement", "limitations"),
-    ),
     MEMORY_KNOWLEDGE(
+        domainId = "memory",
+        group = SettingsGroupId.WORKSPACE,
         label = "Memory & Knowledge",
         subtitle = "Owner profile, memory, embeddings, context, skills & plans",
         sectionKeys = listOf("owner", "memory", "profile", "context", "knowledge", "skills", "plan"),
     ),
+    CHANNELS(
+        domainId = "channels",
+        group = SettingsGroupId.CONNECTIVITY,
+        label = "Channels",
+        subtitle = "Discord, Telegram, Slack, Matrix, Email multi-account, App & HTTP",
+        sectionKeys = listOf("channels"),
+    ),
     VOICE_MEDIA(
+        domainId = "voice_media",
+        group = SettingsGroupId.CONNECTIVITY,
         label = "Voice & Media",
         subtitle = "Speech STT/TTS, live talk, vision, image generation, meetings & telephony",
         sectionKeys = listOf("speech", "talk", "vision", "image_generation", "meetings", "telephony"),
     ),
     TOOLS_EXTENSIONS(
-        label = "Tools & Sandboxes",
+        domainId = "tools_extensions",
+        group = SettingsGroupId.CONNECTIVITY,
+        label = "Tools & Extensions",
         subtitle = "Tools, workflows, MCP, plugins, browser, desktop, LSP & code execution",
         sectionKeys = listOf(
             "tools",
@@ -87,33 +113,95 @@ enum class ConfigSectionTab(
         ),
     ),
     BROADCAST_QUIET_HOURS(
+        domainId = "proactive_broadcast",
+        group = SettingsGroupId.CONNECTIVITY,
         label = "Proactive & Broadcast",
         subtitle = "Broadcast destinations, quiet hours, proactive briefs, scheduler & goals",
         sectionKeys = listOf("broadcast", "proactive", "scheduler", "goals"),
     ),
-    SECURITY_APPROVALS(
-        label = "Security & Governance",
-        subtitle = "Approval mode, sandbox, reviewer, access, delegation, hooks & purchases",
-        sectionKeys = listOf("security", "reviewer", "access", "capabilities", "delegation", "constitution", "hooks", "purchases"),
+    SECRETS_VAULT(
+        domainId = "secrets",
+        group = SettingsGroupId.GOVERNANCE,
+        label = "Secrets Vault",
+        subtitle = "Encrypted vault:// credentials & legacy file:// migration",
     ),
-    SMART_HOME_PRIVACY(
-        label = "Smart Home & Privacy",
-        subtitle = "Nodes, ambient, canvas, smart home, PII privacy, mesh, archive & sync",
-        sectionKeys = listOf("nodes", "ambient", "canvas", "smarthome", "privacy", "mesh", "archive", "sync"),
+    SECURITY_APPROVALS(
+        domainId = "security_reviewer",
+        group = SettingsGroupId.GOVERNANCE,
+        label = "Security & Reviewer",
+        subtitle = "Host capabilities, approval mode, sandbox, reviewer, access, hooks & purchases",
+        sectionKeys = listOf("security", "reviewer", "access", "capabilities", "hooks", "purchases"),
+    ),
+    FIDUCIARY_PRIVACY(
+        domainId = "fiduciary_privacy",
+        group = SettingsGroupId.GOVERNANCE,
+        label = "Fiduciary & Privacy",
+        subtitle = "Constitution, delegation authority & PII privacy scrubbing",
+        sectionKeys = listOf("constitution", "delegation", "privacy"),
+    ),
+    SELF_IMPROVEMENT(
+        domainId = "self_improvement",
+        group = SettingsGroupId.GOVERNANCE,
+        label = "Self-Improvement",
+        subtitle = "Live hot-reload cycles, per-zone autonomy, budgets & limitations",
+        sectionKeys = listOf("self_improvement", "limitations"),
+    ),
+    NODES(
+        domainId = "nodes",
+        group = SettingsGroupId.FLEET,
+        label = "Nodes",
+        subtitle = "Companion nodes, ambient sensing, canvas & smart home",
+        sectionKeys = listOf("nodes", "ambient", "canvas", "smarthome"),
+    ),
+    MESH_SYNC(
+        domainId = "mesh_sync",
+        group = SettingsGroupId.FLEET,
+        label = "Mesh & Sync",
+        subtitle = "E2EE mesh peers, archival backups & cloud sync",
+        sectionKeys = listOf("mesh", "archive", "sync"),
     ),
     OPERATIONS_RUNTIME(
+        domainId = "operations_runtime",
+        group = SettingsGroupId.SYSTEM,
         label = "Operations & Runtime",
-        subtitle = "Logging, resilience, health, telemetry, server, webhooks, runtime & storage",
-        sectionKeys = listOf("logging", "resilience", "terminal", "health", "telemetry", "server", "webhook", "runtime", "replay", "storage", "diagnostics"),
+        subtitle = "Diagnostics, logging, resilience, health, telemetry, server, webhooks & storage",
+        sectionKeys = listOf("diagnostics", "logging", "resilience", "terminal", "health", "telemetry", "server", "webhook", "runtime", "replay", "storage"),
     ),
     ADVANCED_INSPECTOR(
+        domainId = "all_settings",
+        group = SettingsGroupId.SYSTEM,
         label = "All Settings",
-        subtitle = "Recursive schema form inspector for all 70 sections, provenance & YAML",
+        subtitle = "Full schema inspector for all server sections, provenance & YAML",
     ),
     REVISIONS(
+        domainId = "revisions",
+        group = SettingsGroupId.SYSTEM,
         label = "Revisions",
         subtitle = "Audit history, snapshots & forward rollback",
     ),
+}
+
+object UnifiedSettingsCatalog {
+    val SERVER_DOMAINS: List<SurfaceSettingsDomainMeta> = listOf(
+        SurfaceSettingsDomainMeta("projects", SettingsGroupId.WORKSPACE, "Projects", emptyList()),
+        SurfaceSettingsDomainMeta(ConfigSectionTab.MODELS_BUDGET.domainId, SettingsGroupId.WORKSPACE, ConfigSectionTab.MODELS_BUDGET.label, ConfigSectionTab.MODELS_BUDGET.sectionKeys),
+        SurfaceSettingsDomainMeta(ConfigSectionTab.PERSONAS_STAFF.domainId, SettingsGroupId.WORKSPACE, ConfigSectionTab.PERSONAS_STAFF.label, ConfigSectionTab.PERSONAS_STAFF.sectionKeys),
+        SurfaceSettingsDomainMeta(ConfigSectionTab.MEMORY_KNOWLEDGE.domainId, SettingsGroupId.WORKSPACE, ConfigSectionTab.MEMORY_KNOWLEDGE.label, ConfigSectionTab.MEMORY_KNOWLEDGE.sectionKeys),
+        SurfaceSettingsDomainMeta(ConfigSectionTab.CHANNELS.domainId, SettingsGroupId.CONNECTIVITY, ConfigSectionTab.CHANNELS.label, ConfigSectionTab.CHANNELS.sectionKeys),
+        SurfaceSettingsDomainMeta(ConfigSectionTab.VOICE_MEDIA.domainId, SettingsGroupId.CONNECTIVITY, ConfigSectionTab.VOICE_MEDIA.label, ConfigSectionTab.VOICE_MEDIA.sectionKeys),
+        SurfaceSettingsDomainMeta(ConfigSectionTab.TOOLS_EXTENSIONS.domainId, SettingsGroupId.CONNECTIVITY, ConfigSectionTab.TOOLS_EXTENSIONS.label, ConfigSectionTab.TOOLS_EXTENSIONS.sectionKeys),
+        SurfaceSettingsDomainMeta(ConfigSectionTab.BROADCAST_QUIET_HOURS.domainId, SettingsGroupId.CONNECTIVITY, ConfigSectionTab.BROADCAST_QUIET_HOURS.label, ConfigSectionTab.BROADCAST_QUIET_HOURS.sectionKeys),
+        SurfaceSettingsDomainMeta(ConfigSectionTab.SECRETS_VAULT.domainId, SettingsGroupId.GOVERNANCE, ConfigSectionTab.SECRETS_VAULT.label, ConfigSectionTab.SECRETS_VAULT.sectionKeys),
+        SurfaceSettingsDomainMeta(ConfigSectionTab.SECURITY_APPROVALS.domainId, SettingsGroupId.GOVERNANCE, ConfigSectionTab.SECURITY_APPROVALS.label, ConfigSectionTab.SECURITY_APPROVALS.sectionKeys),
+        SurfaceSettingsDomainMeta(ConfigSectionTab.FIDUCIARY_PRIVACY.domainId, SettingsGroupId.GOVERNANCE, ConfigSectionTab.FIDUCIARY_PRIVACY.label, ConfigSectionTab.FIDUCIARY_PRIVACY.sectionKeys),
+        SurfaceSettingsDomainMeta(ConfigSectionTab.SELF_IMPROVEMENT.domainId, SettingsGroupId.GOVERNANCE, ConfigSectionTab.SELF_IMPROVEMENT.label, ConfigSectionTab.SELF_IMPROVEMENT.sectionKeys),
+        SurfaceSettingsDomainMeta("sessions_devices", SettingsGroupId.FLEET, "Active Sessions & Apps", emptyList()),
+        SurfaceSettingsDomainMeta(ConfigSectionTab.NODES.domainId, SettingsGroupId.FLEET, ConfigSectionTab.NODES.label, ConfigSectionTab.NODES.sectionKeys),
+        SurfaceSettingsDomainMeta(ConfigSectionTab.MESH_SYNC.domainId, SettingsGroupId.FLEET, ConfigSectionTab.MESH_SYNC.label, ConfigSectionTab.MESH_SYNC.sectionKeys),
+        SurfaceSettingsDomainMeta(ConfigSectionTab.OPERATIONS_RUNTIME.domainId, SettingsGroupId.SYSTEM, ConfigSectionTab.OPERATIONS_RUNTIME.label, ConfigSectionTab.OPERATIONS_RUNTIME.sectionKeys),
+        SurfaceSettingsDomainMeta(ConfigSectionTab.ADVANCED_INSPECTOR.domainId, SettingsGroupId.SYSTEM, ConfigSectionTab.ADVANCED_INSPECTOR.label, ConfigSectionTab.ADVANCED_INSPECTOR.sectionKeys),
+        SurfaceSettingsDomainMeta(ConfigSectionTab.REVISIONS.domainId, SettingsGroupId.SYSTEM, ConfigSectionTab.REVISIONS.label, ConfigSectionTab.REVISIONS.sectionKeys),
+    )
 }
 
 object ControlPlaneDomainCatalog {
@@ -146,13 +234,41 @@ object ControlPlaneDomainCatalog {
             "tools", "extensions", "sandbox" -> ConfigSectionTab.TOOLS_EXTENSIONS
             "broadcast" -> ConfigSectionTab.BROADCAST_QUIET_HOURS
             "security" -> ConfigSectionTab.SECURITY_APPROVALS
-            "nodes", "smarthome", "canvas", "privacy" -> ConfigSectionTab.SMART_HOME_PRIVACY
+            "privacy" -> ConfigSectionTab.FIDUCIARY_PRIVACY
+            "nodes", "smarthome", "canvas" -> ConfigSectionTab.NODES
+            "mesh", "sync" -> ConfigSectionTab.MESH_SYNC
             "operations", "network", "runtime" -> ConfigSectionTab.OPERATIONS_RUNTIME
             else -> ConfigSectionTab.ADVANCED_INSPECTOR
         }
     }
 
     fun allMappedMutableSections(): Set<String> = sectionToTab.keys
+}
+
+enum class SetupCapabilityPreset(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val capabilities: Set<String>,
+) {
+    CHAT_RESEARCH(
+        id = "chat_research",
+        label = "Chat & Research",
+        subtitle = "Web search & reading (Recommended)",
+        capabilities = setOf("provider-search", "public-web"),
+    ),
+    CODING_FILES(
+        id = "coding_files",
+        label = "Coding & Files",
+        subtitle = "Web, project files & terminal",
+        capabilities = setOf("provider-search", "public-web", "workspace-read", "workspace-write", "exec-linux"),
+    ),
+    CHAT_ONLY(
+        id = "chat_only",
+        label = "Chat Only",
+        subtitle = "No web or host tools",
+        capabilities = emptySet(),
+    ),
 }
 
 enum class SetupWizardStep(val stepNumber: Int, val title: String) {
@@ -201,11 +317,14 @@ data class SetupWizardUiState(
     val defaultBudgetTokens: Int = 32000,
     val budgetTokensDraft: String = defaultBudgetTokens.toString(),
     val safetyPreset: String = "auto_safe",
+    val enabledCapabilities: Set<String> = SetupCapabilityPreset.CHAT_RESEARCH.capabilities,
     val optionalChannelKind: String = "",
     val optionalChannelToken: String = "",
     val phase: ConfigControlPhase = ConfigControlPhase.IDLE,
     val error: String? = null,
     val committedRevision: Long = 0L,
+    val restartPending: Boolean = false,
+    val restarting: Boolean = false,
 ) {
     val budgetTokensValidationError: String?
         get() {
@@ -330,6 +449,7 @@ data class ConfigControlUiState(
     val pendingRestartFields: List<String> get() = document?.pendingRestartFields.orEmpty()
     val safeMode: Boolean get() = document?.safeMode == true
     val configMode: String get() = document?.configMode ?: "ui"
+    val hostCapabilities: List<HostCapabilityStatus> get() = document?.hostCapabilities.orEmpty()
 
     fun provenanceFor(pointer: String): ConfigProvenanceEntry? = document?.provenance?.get(pointer)
 
@@ -1132,9 +1252,15 @@ object ConfigPatchBuilders {
                 put("context_tokens", ctxTokens)
                 put("tokenizer", tokenizer)
                 put("egress_zone", egressZone)
-                model.pricing?.let { p ->
-                    if (p.microsPerInputToken > 0) put("micros_per_input_token", p.microsPerInputToken)
-                    if (p.microsPerOutputToken > 0) put("micros_per_output_token", p.microsPerOutputToken)
+                val hasExplicitPricing = model.pricing != null &&
+                    (model.pricing.microsPerInputToken > 0 || model.pricing.microsPerOutputToken > 0)
+                if (hasExplicitPricing) {
+                    model.pricing?.let { p ->
+                        if (p.microsPerInputToken > 0) put("micros_per_input_token", p.microsPerInputToken)
+                        if (p.microsPerOutputToken > 0) put("micros_per_output_token", p.microsPerOutputToken)
+                    }
+                } else {
+                    put("unmetered", true)
                 }
             }
         }
@@ -1312,6 +1438,10 @@ object ConfigPatchBuilders {
             "matrix" -> {
                 val existingAccounts = existingChannel?.get("accounts") as? JsonArray
                 val firstExisting = existingAccounts?.firstOrNull() as? JsonObject
+                val existingCaps = ((existingConfig?.get("capabilities") as? JsonObject)?.get("enabled") as? JsonArray)
+                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                    ?.filter { it.isNotBlank() }
+                    .orEmpty()
                 buildJsonObject {
                     putJsonObject("channels") {
                         putJsonObject("matrix") {
@@ -1332,6 +1462,16 @@ object ConfigPatchBuilders {
                                 }
                                 put("accounts", JsonArray(mergedAccounts))
                             }
+                        }
+                    }
+                    if (view.enabled && "matrix-native" !in existingCaps) {
+                        putJsonObject("capabilities") {
+                            put(
+                                "enabled",
+                                buildJsonArray {
+                                    (existingCaps + "matrix-native").distinct().sorted().forEach { add(JsonPrimitive(it)) }
+                                },
+                            )
                         }
                     }
                 }
@@ -1608,6 +1748,7 @@ object ConfigPatchBuilders {
         dailySpendCapUsd: Double? = null,
         monthlySpendCapUsd: Double? = null,
         fallbackOrder: List<String> = emptyList(),
+        hasExplicitPricing: Boolean = false,
     ): JsonObject {
         val pid = providerId.trim().lowercase()
         val mid = modelId.trim()
@@ -1640,6 +1781,9 @@ object ConfigPatchBuilders {
                             }
                             put("context_tokens", defaultCtx)
                             put("tokenizer", defaultTok)
+                            if (!hasExplicitPricing) {
+                                put("unmetered", true)
+                            }
                         }
                     }
                 }
@@ -1769,6 +1913,20 @@ object ConfigPatchBuilders {
                         put("accounts", JsonArray(mergedAccounts))
                     }
                 }
+            }
+        }
+    }
+
+    fun buildCapabilitiesPatch(enabled: Collection<String>): JsonObject {
+        val normalized = enabled.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+        return buildJsonObject {
+            putJsonObject("capabilities") {
+                put(
+                    "enabled",
+                    buildJsonArray {
+                        normalized.forEach { add(JsonPrimitive(it)) }
+                    },
+                )
             }
         }
     }

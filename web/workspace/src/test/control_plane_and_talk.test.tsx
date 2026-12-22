@@ -124,7 +124,7 @@ describe('Control Plane Multi-Model CRUD, Operations Hub & Full-Duplex Talk Mode
       },
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Advanced Inspector' }));
+    fireEvent.click(screen.getByRole('button', { name: 'All Settings' }));
     await waitFor(() => expect(screen.getByRole('button', { name: /Export YAML/i })).toBeInTheDocument());
   });
 

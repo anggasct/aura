@@ -333,7 +333,16 @@ export function ChannelsScreen({
       const httpDiff = buildMinimalMergePatch(httpCh, httpChannelDraft);
       if (httpDiff !== undefined) channelsPatch.http = httpDiff;
 
-      await onApplyPatch({ channels: channelsPatch }, 'update channels configuration');
+      const fullPatch: Record<string, unknown> = { channels: channelsPatch };
+      if (matrixEnabled) {
+        const capsCfg = (doc.config.capabilities as Record<string, unknown> | undefined) || {};
+        const currentCaps = Array.isArray(capsCfg.enabled) ? capsCfg.enabled.map((c) => String(c)) : [];
+        if (!currentCaps.includes('matrix-native')) {
+          fullPatch.capabilities = { enabled: [...currentCaps, 'matrix-native'].sort() };
+        }
+      }
+
+      await onApplyPatch(fullPatch, 'update channels configuration');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save channels configuration');
     } finally {
@@ -759,7 +768,12 @@ export function ChannelsScreen({
         {activeTab === 'matrix' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }} data-testid="channel-matrix-panel">
             <div className="toggle-row">
-              <strong>Enable Matrix</strong>
+              <div>
+                <strong>Enable Matrix</strong>
+                <div className="field-hint">
+                  Turning on Matrix automatically includes the Matrix E2EE host capability and restarts Aura.
+                </div>
+              </div>
               <button
                 type="button"
                 role="switch"

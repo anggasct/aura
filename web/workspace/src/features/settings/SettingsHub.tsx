@@ -55,7 +55,11 @@ import { createWebAuthnCredential } from '../../platform/webauthn';
 import { AdvancedInspectorScreen } from './AdvancedInspectorScreen';
 import { BroadcastScreen } from './BroadcastScreen';
 import { ChannelsScreen } from './ChannelsScreen';
-import { SETTINGS_DOMAIN_GROUPS, SETTINGS_DOMAINS } from './configDomains';
+import {
+  SETTINGS_DOMAIN_GROUPS,
+  SETTINGS_DOMAINS,
+  normalizeSettingsSection,
+} from './configDomains';
 import { DesktopUpdatePanel } from './DesktopUpdatePanel';
 import { MeshSettingsScreen } from './MeshSettingsScreen';
 import { ModelsScreen } from './ModelsScreen';
@@ -70,7 +74,7 @@ import { SessionsSettingsScreen } from './SessionsSettingsScreen';
 
 interface SettingsHubProps {
   client: AuraWorkspaceClient;
-  initialSection?: SettingsSection;
+  initialSection?: SettingsSection | string;
   deviceId?: string;
   meshStatus?: MeshStatusSummary;
   personas?: PersonaSummary[];
@@ -78,6 +82,10 @@ interface SettingsHubProps {
   projects?: ProjectView[];
   latestConfigFrame?: HubFrame | null;
   latestSecurityFrame?: HubFrame | null;
+  themeMode?: 'system' | 'dark' | 'light';
+  palette?: 'graphite' | 'stone' | 'pine';
+  onChangeThemeMode?: (mode: 'system' | 'dark' | 'light') => void;
+  onChangePalette?: (palette: 'graphite' | 'stone' | 'pine') => void;
   onProjectsChanged?: () => Promise<void>;
   onOpenNewProject?: () => void;
   onTargetsUpdated?: (targets: NodeTarget[]) => void;
@@ -90,7 +98,10 @@ interface PendingPasskeyAction {
   description: string;
   reasons: string[];
   diffs: FieldDiff[];
+  confirmLabel?: string;
+  secondaryConfirmLabel?: string;
   execute: () => Promise<void>;
+  executeSecondary?: () => Promise<void>;
   onCancel?: () => void;
 }
 
@@ -104,37 +115,41 @@ interface AvatarProfileRecord {
 
 function SectionIcon({ id }: { id: SettingsSection }) {
   switch (id) {
+    case 'appearance':
+      return <SlidersIcon size={15} />;
     case 'projects':
       return <FolderIcon size={15} />;
     case 'models':
       return <CpuIcon size={15} />;
     case 'personas':
       return <UsersIcon size={15} />;
-    case 'secrets':
-      return <KeyVaultIcon size={15} />;
+    case 'memory':
+      return <BookOpenIcon size={15} />;
     case 'channels':
       return <RadioIcon size={15} />;
+    case 'voice_media':
+      return <VolumeIcon size={15} />;
+    case 'tools_extensions':
+      return <WrenchIcon size={15} />;
+    case 'proactive_broadcast':
+      return <ClockBellIcon size={15} />;
+    case 'secrets':
+      return <KeyVaultIcon size={15} />;
+    case 'security_reviewer':
+      return <ShieldLockIcon size={15} />;
+    case 'fiduciary_privacy':
+      return <ShieldLockIcon size={15} />;
     case 'self_improvement':
       return <SparklesIcon size={15} />;
-    case 'cognition':
-      return <BookOpenIcon size={15} />;
-    case 'media':
-      return <VolumeIcon size={15} />;
-    case 'tools':
-      return <WrenchIcon size={15} />;
-    case 'broadcast':
-      return <ClockBellIcon size={15} />;
-    case 'security':
-      return <ShieldLockIcon size={15} />;
-    case 'sessions':
+    case 'sessions_devices':
       return <MonitorSmartphoneIcon size={15} />;
     case 'nodes':
       return <ServerNodeIcon size={15} />;
-    case 'mesh':
+    case 'mesh_sync':
       return <GlobeIcon size={15} />;
-    case 'operations':
+    case 'operations_runtime':
       return <ActivityIcon size={15} />;
-    case 'advanced':
+    case 'all_settings':
       return <SlidersIcon size={15} />;
     case 'revisions':
       return <HistoryIcon size={15} />;
@@ -151,13 +166,17 @@ export function SettingsHub({
   projects = [],
   latestConfigFrame = null,
   latestSecurityFrame = null,
+  themeMode = 'system',
+  palette = 'graphite',
+  onChangeThemeMode,
+  onChangePalette,
   onProjectsChanged,
   onOpenNewProject,
   onTargetsUpdated,
   onSectionChange,
   onSignedOutCurrent,
 }: SettingsHubProps) {
-  const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [section, setSection] = useState<SettingsSection>(() => normalizeSettingsSection(initialSection));
   const [doc, setDoc] = useState<ConfigDocumentResponse | null>(null);
   const [schema, setSchema] = useState<JsonSchemaNode | null>(null);
   const [schemaETag, setSchemaETag] = useState<string | null>(null);
@@ -179,9 +198,10 @@ export function SettingsHub({
   const activeRevisionRef = useRef<number | null>(null);
   activeRevisionRef.current = doc?.active_revision ?? null;
   const lastHandledConfigFrameRef = useRef<HubFrame | null>(null);
+  const restartingRef = useRef(false);
 
   useEffect(() => {
-    setSection(initialSection);
+    setSection(normalizeSettingsSection(initialSection));
     setFormDirty(false);
     setSchemaDirty(false);
   }, [initialSection]);
@@ -211,6 +231,7 @@ export function SettingsHub({
       setAvatarProfiles(avatarList);
       setRemoteConfigStale(false);
       setFormDirty(false);
+      restartingRef.current = false;
     } catch (err) {
       setNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Failed to load configuration' });
     } finally {
@@ -225,7 +246,11 @@ export function SettingsHub({
   useEffect(() => {
     if (!latestConfigFrame || latestConfigFrame === lastHandledConfigFrameRef.current) return;
     lastHandledConfigFrameRef.current = latestConfigFrame;
-    const frameRev = (latestConfigFrame.payload as { revision?: unknown } | undefined)?.revision;
+    const payload = latestConfigFrame.payload as { revision?: unknown; restarting?: unknown } | undefined;
+    if (restartingRef.current || payload?.restarting === true) {
+      return;
+    }
+    const frameRev = payload?.revision;
     if (typeof frameRev === 'number' && activeRevisionRef.current !== null && frameRev === activeRevisionRef.current) {
       return;
     }
@@ -279,7 +304,7 @@ export function SettingsHub({
         setNotice({ kind: 'danger', text: msg });
         return false;
       }
-      if (!plan.biometric_required) {
+      if (!plan.biometric_required && !plan.restart_required) {
         const res = await client.applyPatch({
           baseRevision: doc.active_revision,
           patch,
@@ -309,50 +334,72 @@ export function SettingsHub({
         return true;
       }
 
+      const commitProtected = async (restartAfterApply: boolean, resolve: (ok: boolean) => void) => {
+        let proof;
+        if (plan.biometric_required || restartAfterApply) {
+          const ch = await client.issueChallenge('config_apply', doc.active_revision, plan.canonical_patch_sha256);
+          proof = await client.bridge.signUnlockChallenge({
+            domain: 'config',
+            nonce: ch.nonce,
+            deviceId: ch.device_id,
+            baseRevision: ch.base_revision,
+            payloadSha256: ch.payload_sha256,
+            webauthnOptions: ch.webauthn_options,
+          });
+        }
+        const res = await client.applyPatch({
+          baseRevision: doc.active_revision,
+          patch,
+          meshScope,
+          reason,
+          unlockProof: proof,
+          restartAfterApply,
+        });
+        if (res.restarting) {
+          restartingRef.current = true;
+        }
+        setPasskeyModal(null);
+        let postCommitError: string | null = null;
+        if (onCommitted && !res.restarting) {
+          try {
+            await onCommitted();
+          } catch (postErr) {
+            postCommitError = postErr instanceof Error ? postErr.message : 'Post-commit update failed';
+          }
+        }
+        setNotice(
+          postCommitError
+            ? {
+                kind: 'danger',
+                text: `Saved revision #${res.revision}, but follow-up update failed: ${postCommitError}`,
+              }
+            : res.restarting
+              ? {
+                  kind: 'success',
+                  text: `Changes saved (rev #${res.revision}). Aura is restarting and will reconnect automatically.`,
+                }
+              : { kind: 'success', text: `Saved revision #${res.revision}.` },
+        );
+        if (!res.restarting) {
+          await refreshAll();
+        }
+        resolve(true);
+      };
+
+      const needsRestart = Boolean(plan.restart_required);
       return await new Promise<boolean>((resolve) => {
         setPasskeyModal({
-          title: 'Confirm Protected Configuration Change',
-          description: 'Verify with your WebAuthn Passkey to sign this revision under aura-config-apply-v1.',
+          title: needsRestart ? 'Save & Restart Aura' : 'Confirm Protected Configuration Change',
+          description: needsRestart
+            ? 'Verify once to save your changes and restart Aura smoothly so they take effect immediately.'
+            : 'Verify with your Passkey or device key to apply this protected change.',
           reasons: plan.biometric_reasons || [],
           diffs: plan.diff,
+          confirmLabel: needsRestart ? 'Save & Restart' : 'Verify & Confirm',
+          secondaryConfirmLabel: needsRestart ? 'Save Only' : undefined,
           onCancel: () => resolve(false),
-          execute: async () => {
-            const ch = await client.issueChallenge('config_apply', doc.active_revision, plan.canonical_patch_sha256);
-            const proof = await client.bridge.signUnlockChallenge({
-              domain: 'config',
-              nonce: ch.nonce,
-              deviceId: ch.device_id,
-              baseRevision: ch.base_revision,
-              payloadSha256: ch.payload_sha256,
-              webauthnOptions: ch.webauthn_options,
-            });
-            const res = await client.applyPatch({
-              baseRevision: doc.active_revision,
-              patch,
-              meshScope,
-              reason,
-              unlockProof: proof,
-            });
-            setPasskeyModal(null);
-            let postCommitError: string | null = null;
-            if (onCommitted) {
-              try {
-                await onCommitted();
-              } catch (postErr) {
-                postCommitError = postErr instanceof Error ? postErr.message : 'Post-commit update failed';
-              }
-            }
-            setNotice(
-              postCommitError
-                ? {
-                    kind: 'danger',
-                    text: `Verified revision #${res.revision} committed, but follow-up update failed: ${postCommitError}`,
-                  }
-                : { kind: 'success', text: `Verified revision #${res.revision} committed.` },
-            );
-            await refreshAll();
-            resolve(true);
-          },
+          execute: () => commitProtected(needsRestart, resolve),
+          executeSecondary: needsRestart ? () => commitProtected(false, resolve) : undefined,
         });
       });
     } catch (err) {
@@ -828,7 +875,7 @@ export function SettingsHub({
           <div className="row-actions">
             <AlertTriangleIcon size={18} />
             <div>
-              <strong>Restart Required</strong> — Pending Tier 2 changes:{' '}
+              <strong>Restart Required</strong> — Restart Aura to activate recent changes:{' '}
               <code className="mono">{(doc.pending_restart_fields || []).join(', ') || 'runtime'}</code>
             </div>
           </div>
@@ -882,7 +929,66 @@ export function SettingsHub({
         onInputCapture={(e) => handleSettingsContentEdit(e.target)}
         onClickCapture={(e) => handleSettingsContentSwitchClick(e.target)}
       >
-      {section === 'projects' ? (
+      {section === 'appearance' ? (
+        <div className="card" data-testid="settings-appearance-screen">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Appearance &amp; Theme</h2>
+              <p className="card-subtitle">
+                Customize how Aura looks on this browser or desktop app. These preferences stay local to this device.
+              </p>
+            </div>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div className="field">
+              <span className="field-label">Color Palette</span>
+              <div className="segmented" role="group" aria-label="Color Palette">
+                {(
+                  [
+                    { id: 'graphite', label: 'Graphite' },
+                    { id: 'stone', label: 'Stone' },
+                    { id: 'pine', label: 'Pine' },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="segmented-btn"
+                    aria-pressed={palette === p.id}
+                    data-testid={`appearance-palette-${p.id}`}
+                    onClick={() => onChangePalette?.(p.id)}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="field">
+              <span className="field-label">Theme Mode</span>
+              <div className="segmented" role="group" aria-label="Theme Mode">
+                {(
+                  [
+                    { id: 'system', label: 'System' },
+                    { id: 'light', label: 'Light' },
+                    { id: 'dark', label: 'Dark' },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className="segmented-btn"
+                    aria-pressed={themeMode === m.id}
+                    data-testid={`appearance-theme-${m.id}`}
+                    onClick={() => onChangeThemeMode?.(m.id)}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : section === 'projects' ? (
         <ProjectsSettingsScreen
           client={client}
           deviceId={deviceId}
@@ -894,7 +1000,7 @@ export function SettingsHub({
           onOpenPairNode={() => selectSection('nodes')}
           onNotice={setNotice}
         />
-      ) : section === 'sessions' ? (
+      ) : section === 'sessions_devices' ? (
         <SessionsSettingsScreen
           client={client}
           currentDeviceId={deviceId}
@@ -925,7 +1031,7 @@ export function SettingsHub({
             />
           )}
         </div>
-      ) : section === 'mesh' ? (
+      ) : section === 'mesh_sync' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           <MeshSettingsScreen
             client={client}
@@ -935,8 +1041,8 @@ export function SettingsHub({
           />
           {doc && activeDomain?.schemaPanelSections && (
             <SchemaDomainPanel
-              title="Privacy, Mesh, Archive & Sync Config"
-              subtitle="Configure privacy scrubbing defaults, mesh failover parameters, archive retention, and Git/object sync."
+              title="Mesh, Archive & Sync Config"
+              subtitle="Configure multi-device sync, archive retention, and Git/object sync."
               sectionNames={activeDomain.schemaPanelSections}
               doc={doc}
               schema={schema}
@@ -1055,49 +1161,20 @@ export function SettingsHub({
           )}
 
           {doc && section === 'self_improvement' && (
-            <SelfImprovementScreen
-              key={`si-${doc.active_revision}`}
-              doc={doc}
-              schema={schema}
-              secrets={secrets}
-              onValidatePatch={(patch) => client.validatePatch(doc.active_revision, patch)}
-              onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
-              onOpenSecretMigration={openSecretsSection}
-            />
-          )}
-
-          {doc && (section === 'cognition' || section === 'media' || section === 'tools' || section === 'operations') && activeDomain?.schemaPanelSections && (
-            <SchemaDomainPanel
-              key={`${section}-${doc.active_revision}`}
-              title={activeDomain.label}
-              subtitle={activeDomain.description}
-              sectionNames={activeDomain.schemaPanelSections}
-              doc={doc}
-              schema={schema}
-              secrets={secrets}
-              onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
-              onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
-              onOpenSecretMigration={openSecretsSection}
-              onDirtyChange={setSchemaDirty}
-            />
-          )}
-
-          {doc && section === 'security' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-              <SecurityScreen
-                key={`security-${doc.active_revision}`}
-                client={client}
-                deviceId={deviceId}
+              <SelfImprovementScreen
+                key={`si-${doc.active_revision}`}
                 doc={doc}
-                passkeys={passkeys}
-                latestSecurityFrame={latestSecurityFrame}
+                schema={schema}
+                secrets={secrets}
+                onValidatePatch={(patch) => client.validatePatch(doc.active_revision, patch)}
                 onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
-                onRegisterPasskey={handleRegisterPasskey}
+                onOpenSecretMigration={openSecretsSection}
               />
               {activeDomain?.schemaPanelSections && (
                 <SchemaDomainPanel
-                  title="Capabilities, Delegation, Constitution, Hooks & Purchases"
-                  subtitle="Schema-driven governance and fiduciary guardrail policies."
+                  title="Limitations Journal"
+                  subtitle="Configure limitation tracking and evaluation promotion settings."
                   sectionNames={activeDomain.schemaPanelSections}
                   doc={doc}
                   schema={schema}
@@ -1111,7 +1188,58 @@ export function SettingsHub({
             </div>
           )}
 
-          {doc && section === 'broadcast' && (
+          {doc &&
+            (section === 'memory' ||
+              section === 'voice_media' ||
+              section === 'tools_extensions' ||
+              section === 'fiduciary_privacy' ||
+              section === 'operations_runtime') &&
+            activeDomain?.schemaPanelSections && (
+              <SchemaDomainPanel
+                key={`${section}-${doc.active_revision}`}
+                title={activeDomain.label}
+                subtitle={activeDomain.description}
+                sectionNames={activeDomain.schemaPanelSections}
+                doc={doc}
+                schema={schema}
+                secrets={secrets}
+                onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
+                onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
+                onOpenSecretMigration={openSecretsSection}
+                onDirtyChange={setSchemaDirty}
+              />
+            )}
+
+          {doc && section === 'security_reviewer' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+              <SecurityScreen
+                key={`security-${doc.active_revision}`}
+                client={client}
+                deviceId={deviceId}
+                doc={doc}
+                passkeys={passkeys}
+                latestSecurityFrame={latestSecurityFrame}
+                onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
+                onRegisterPasskey={handleRegisterPasskey}
+              />
+              {activeDomain?.schemaPanelSections && (
+                <SchemaDomainPanel
+                  title="Policy Hooks & Purchases"
+                  subtitle="Advanced guardrail hooks and spending purchase limits."
+                  sectionNames={activeDomain.schemaPanelSections}
+                  doc={doc}
+                  schema={schema}
+                  secrets={secrets}
+                  onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
+                  onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
+                  onOpenSecretMigration={openSecretsSection}
+                  onDirtyChange={setSchemaDirty}
+                />
+              )}
+            </div>
+          )}
+
+          {doc && section === 'proactive_broadcast' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
               <BroadcastScreen
                 key={`broadcast-${doc.active_revision}`}
@@ -1135,7 +1263,7 @@ export function SettingsHub({
             </div>
           )}
 
-          {doc && section === 'advanced' && (
+          {doc && section === 'all_settings' && (
             <AdvancedInspectorScreen
               key={`advanced-${doc.active_revision}`}
               doc={doc}
@@ -1168,11 +1296,20 @@ export function SettingsHub({
         description={passkeyModal?.description || ''}
         reasons={passkeyModal?.reasons}
         diffs={passkeyModal?.diffs}
+        confirmLabel={passkeyModal?.confirmLabel}
+        secondaryConfirmLabel={passkeyModal?.secondaryConfirmLabel}
         onConfirm={async () => {
           if (passkeyModal) {
             await passkeyModal.execute();
           }
         }}
+        onSecondaryConfirm={
+          passkeyModal?.executeSecondary
+            ? async () => {
+                await passkeyModal.executeSecondary?.();
+              }
+            : undefined
+        }
         onCancel={() => {
           const pending = passkeyModal;
           setPasskeyModal(null);

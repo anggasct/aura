@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/anggasct/aura/internal/app"
+	appconfig "github.com/anggasct/aura/internal/app/config"
 	appchannel "github.com/anggasct/aura/internal/channels/app"
 	"github.com/anggasct/aura/internal/platform/operation"
 )
@@ -25,6 +26,7 @@ type contractManifest struct {
 	WSFrames               appchannel.WSFramesContract       `json:"ws_frames"`
 	ApprovalResolveActions []string                          `json:"approval_resolve_actions"`
 	ErrorCodes             []string                          `json:"error_codes"`
+	SurfaceIA              appconfig.SurfaceIA               `json:"surface_ia"`
 }
 
 type operationContract struct {
@@ -128,6 +130,7 @@ func renderManifest() ([]byte, error) {
 		WSFrames:               appchannel.ContractWSFrames(),
 		ApprovalResolveActions: appchannel.ContractApprovalResolveActions(),
 		ErrorCodes:             appchannel.ContractErrorCodes(),
+		SurfaceIA:              appconfig.SurfaceIAContract(),
 	}
 	encoded, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {

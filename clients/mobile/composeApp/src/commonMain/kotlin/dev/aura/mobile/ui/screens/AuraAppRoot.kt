@@ -103,6 +103,7 @@ import dev.aura.mobile.ui.components.CanvasPanelContent
 import dev.aura.mobile.ui.components.CanvasStatusDot
 import dev.aura.mobile.ui.components.ImageLightboxOverlay
 import dev.aura.mobile.ui.components.OperationConfirmSheet
+import dev.aura.mobile.ui.state.ConfigSectionTab
 import dev.aura.mobile.ui.components.OperationDetailSheet
 import dev.aura.mobile.ui.components.PlatformBackHandler
 import dev.aura.mobile.ui.components.PlatformSystemBarEffect
@@ -1369,6 +1370,12 @@ private fun AuraOperationsAndSafetyRouteScreen(
                         )
                         callbacks.onShareText(raw)
                     },
+                    onOpenPolicySettings = {
+                        controller.openConfigControl(
+                            initialTab = ConfigSectionTab.FIDUCIARY_PRIVACY,
+                            returnTo = AppRoute.FIDUCIARY_CENTER,
+                        )
+                    },
                 ),
             )
         }
@@ -1485,6 +1492,8 @@ private fun AuraSettingsAndConfigRouteScreen(
                         onUpdateInlineSoul = { controller.updateSetupInlineSoul(it) },
                         onUpdateBudgetTokens = { controller.updateSetupBudgetTokens(it) },
                         onSelectSafetyPreset = { controller.selectSetupSafetyPreset(it) },
+                        onSelectCapabilityPreset = { controller.selectSetupCapabilityPreset(it) },
+                        onToggleCapability = { controller.toggleSetupCapability(it) },
                         onContinueToChannels = { controller.continueSetupToChannels() },
                         onSelectOptionalChannel = { controller.selectSetupOptionalChannel(it) },
                         onUpdateOptionalChannelToken = { controller.updateSetupOptionalChannelToken(it) },
@@ -1503,7 +1512,8 @@ private fun AuraSettingsAndConfigRouteScreen(
                     onSelectTab = { controller.selectConfigTab(it) },
                     onRefresh = { controller.refreshConfigControl() },
                     onValidateAndPreview = { patch, reason -> controller.validateConfigPatch(patch, reason) },
-                    onConfirmPendingPatch = { controller.confirmPendingConfigPatch() },
+                    onConfirmPendingPatch = { controller.confirmPendingConfigPatch(restartAfterApply = false) },
+                    onConfirmPendingPatchWithRestart = { controller.confirmPendingConfigPatch(restartAfterApply = true) },
                     onDismissPendingPlan = { controller.dismissPendingConfigPlan() },
                     onPutSecret = { name, value, scope -> controller.putVaultSecret(name, value, scope) },
                     onDeleteSecret = { name, force -> controller.deleteVaultSecret(name, force) },
@@ -1717,6 +1727,12 @@ private fun AuraNodesAndEdgeRouteScreen(
                 onRevokePeer = { controller.revokeMeshPeer(it) },
                 onFailoverLeader = { controller.failoverMeshLeader(it) },
                 onPairMeshNode = { controller.openAddNodeWizard(AddNodeRoleOption.STANDALONE_MESH) },
+                onOpenPolicySettings = {
+                    controller.openConfigControl(
+                        initialTab = ConfigSectionTab.MESH_SYNC,
+                        returnTo = AppRoute.MESH_SYNC,
+                    )
+                },
             )
         }
 

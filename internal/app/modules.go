@@ -20083,15 +20083,25 @@ func buildConfigControlService(ctx context.Context, w *configControlWiring) (*ap
 		return nil
 	}
 
+	runningCaps := make(map[string]bool)
+	if capReport, _, capErr := appconfig.ResolveCapabilities(w.cfg); capErr == nil {
+		for _, st := range capReport.Statuses() {
+			if st.Available && st.Enabled {
+				runningCaps[st.Name] = true
+			}
+		}
+	}
+
 	svc, err := appconfig.NewControlService(&appconfig.ControlServiceOptions{
-		BaseYAMLPath:    w.configPath,
-		SafeMode:        w.safeMode,
-		Store:           store,
-		Secrets:         secretStore,
-		Vault:           memVault,
-		Reload:          coordinator,
-		DomainOverrides: domainOverrides,
-		RestartFunc:     restartFn,
+		BaseYAMLPath:        w.configPath,
+		SafeMode:            w.safeMode,
+		Store:               store,
+		Secrets:             secretStore,
+		Vault:               memVault,
+		Reload:              coordinator,
+		DomainOverrides:     domainOverrides,
+		RestartFunc:         restartFn,
+		RunningCapabilities: runningCaps,
 	})
 	if err != nil {
 		cleanup()

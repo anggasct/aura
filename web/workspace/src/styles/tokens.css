@@ -4,6 +4,7 @@
    ========================================================================== */
 
 :root,
+[data-palette='graphite'],
 [data-palette='monochrome'] {
   --font-sans: 'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
@@ -140,6 +141,7 @@
 
 /* Monochrome Dark (base dark tokens shared by all dark palettes) */
 [data-theme='dark'],
+[data-theme='dark'][data-palette='graphite'],
 [data-theme='dark'][data-palette='monochrome'] {
   --bg-canvas: #0a0a0b;
   --bg-rail: #101012;

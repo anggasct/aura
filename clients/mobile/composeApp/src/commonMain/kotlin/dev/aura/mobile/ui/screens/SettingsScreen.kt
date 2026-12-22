@@ -167,7 +167,7 @@ fun SettingsScreen(
                 .padding(horizontal = 18.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            SettingsSection("CONNECTION & SERVER") {
+            SettingsSection("THIS DEVICE") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -210,79 +210,12 @@ fun SettingsScreen(
                 }
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
                 SettingsNavigationRow(
-                    icon = AuraIcons.Sliders,
-                    title = "Server Control Plane",
-                    subtitle = "Models, Personas, Vault, Channels & Guardrails",
-                    badgeText = if (state.configControl.pendingRestart) "Restart" else null,
-                    onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.MODELS_BUDGET) },
-                )
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                SettingsNavigationRow(
-                    icon = AuraIcons.Sparkles,
-                    title = "Self-Improvement & Autonomy",
-                    subtitle = "Live hot-reload cycles, per-zone autonomy & budgets",
-                    onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.SELF_IMPROVEMENT) },
-                )
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                SettingsNavigationRow(
-                    icon = AuraIcons.Layers,
-                    title = "All Settings (Zero-YAML)",
-                    subtitle = "All 66 mutable sections, Revisions, Rollback & YAML Export",
-                    onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.ADVANCED_INSPECTOR) },
-                )
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                val activeProjectCount = state.projects.count { !it.archived }
-                val projectSubtitle = if (activeProjectCount > 0) {
-                    "$activeProjectCount active · Instructions, defaults & attached folders"
-                } else {
-                    "Organize chats, standing instructions & attached folders"
-                }
-                SettingsNavigationRow(
-                    icon = AuraIcons.Folder,
-                    title = "Projects",
-                    subtitle = projectSubtitle,
-                    onClick = callbacks.onOpenProjects,
-                )
-            }
-
-            SettingsSection("SESSIONS, DEVICES & NODES") {
-                SettingsNavigationRow(
                     icon = AuraIcons.QrCode,
                     title = "Link Web Session",
                     subtitle = "Scan QR code on Aura Web /login to sign in a browser",
                     onClick = callbacks.onOpenLinkWebSession,
                 )
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                val computeNodes = state.nodeTargets.filter { it.isComputeNode }
-                val onlineCount = computeNodes.count { it.online }
-                val totalNodes = computeNodes.size
-                val haltedCount = computeNodes.count { it.panicHalted }
-                val webCount = state.webSessions.sessions.size
-                val devicesSubtitle = when {
-                    haltedCount > 0 -> "$haltedCount halted · Web sessions, paired apps & nodes"
-                    webCount > 0 && totalNodes > 0 -> "$webCount web · $onlineCount/$totalNodes nodes online"
-                    webCount > 0 -> "$webCount active web session${if (webCount == 1) "" else "s"} · Paired apps & nodes"
-                    totalNodes > 0 -> "$onlineCount/$totalNodes nodes online · Paired apps & web sessions"
-                    else -> "Active web sessions, paired apps & compute nodes"
-                }
-                SettingsNavigationRow(
-                    icon = AuraIcons.Layers,
-                    title = "Active Sessions & Apps",
-                    subtitle = devicesSubtitle,
-                    badgeText = if (haltedCount > 0) "$haltedCount halted" else null,
-                    onClick = callbacks.onOpenDevicesAndNodes,
-                )
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                SettingsNavigationRow(
-                    icon = AuraIcons.GitBranch,
-                    title = "Mesh & Sync",
-                    subtitle = "E2EE peers, leader lease, failover & blind relay",
-                    badgeText = if (state.meshSync.withholdingAlert) "Alert" else null,
-                    onClick = callbacks.onOpenMeshSync,
-                )
-            }
-
-            SettingsSection("SECURITY & GOVERNANCE") {
                 SettingsRow(
                     title = "App Lock",
                     subtitle = "Require biometric unlock on open",
@@ -361,37 +294,6 @@ fun SettingsScreen(
                     },
                 )
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                SettingsNavigationRow(
-                    icon = AuraIcons.Shield,
-                    title = "Reviewer, Security & Budget",
-                    subtitle = "Approval rules, sandbox posture & spend caps",
-                    onClick = callbacks.onOpenReviewerSafety,
-                )
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                SettingsNavigationRow(
-                    icon = AuraIcons.Lock,
-                    title = "Fiduciary & Emergency Halt",
-                    subtitle = "Constitution, trust ladder, estate & receipts",
-                    badgeText = if (state.fiduciaryCenter.attentionCount > 0) "${state.fiduciaryCenter.attentionCount}" else null,
-                    onClick = callbacks.onOpenFiduciaryCenter,
-                )
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                SettingsNavigationRow(
-                    icon = AuraIcons.Sparkles,
-                    title = "Privacy & Edge AI",
-                    subtitle = "PII scrub status, tester & on-device SLM",
-                    onClick = callbacks.onOpenPrivacyEdge,
-                )
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                SettingsNavigationRow(
-                    icon = AuraIcons.Plug,
-                    title = "Integrations & Trust",
-                    subtitle = "Plugins, MCP servers & A2A peers",
-                    onClick = callbacks.onOpenIntegrations,
-                )
-            }
-
-            SettingsSection("APPEARANCE & CHAT") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -492,6 +394,11 @@ fun SettingsScreen(
                     onClick = { showTalkSheet = true },
                 )
             }
+
+            SettingsServerGroupsSection(
+                state = state,
+                callbacks = callbacks,
+            )
 
             if (state.appUpdate.supported) {
                 SettingsSection("APP UPDATE") {
@@ -674,6 +581,204 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsServerGroupsSection(
+    state: AuraUiState,
+    callbacks: SettingsScreenCallbacks,
+) {
+    val c = LocalAuraColors.current
+    val restartBadge = if (state.configControl.pendingRestart) "Restart" else null
+    val activeProjectCount = state.projects.count { !it.archived }
+    val projectSubtitle = if (activeProjectCount > 0) {
+        "$activeProjectCount active · Instructions, defaults & attached folders"
+    } else {
+        "Organize chats, standing instructions & attached folders"
+    }
+
+    SettingsSection("WORKSPACE") {
+        SettingsNavigationRow(
+            icon = AuraIcons.Folder,
+            title = "Projects",
+            subtitle = projectSubtitle,
+            onClick = callbacks.onOpenProjects,
+        )
+        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+        SettingsNavigationRow(
+            icon = AuraIcons.Sliders,
+            title = ConfigSectionTab.MODELS_BUDGET.label,
+            subtitle = ConfigSectionTab.MODELS_BUDGET.subtitle,
+            badgeText = restartBadge,
+            onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.MODELS_BUDGET) },
+        )
+        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+        SettingsNavigationRow(
+            icon = AuraIcons.Sparkles,
+            title = ConfigSectionTab.PERSONAS_STAFF.label,
+            subtitle = ConfigSectionTab.PERSONAS_STAFF.subtitle,
+            onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.PERSONAS_STAFF) },
+        )
+        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+        SettingsNavigationRow(
+            icon = AuraIcons.Layers,
+            title = ConfigSectionTab.MEMORY_KNOWLEDGE.label,
+            subtitle = ConfigSectionTab.MEMORY_KNOWLEDGE.subtitle,
+            onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.MEMORY_KNOWLEDGE) },
+        )
+    }
+
+    SettingsSection("CONNECTIVITY") {
+        SettingsNavigationRow(
+            icon = AuraIcons.Plug,
+            title = ConfigSectionTab.CHANNELS.label,
+            subtitle = ConfigSectionTab.CHANNELS.subtitle,
+            onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.CHANNELS) },
+        )
+        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+        SettingsNavigationRow(
+            icon = AuraIcons.Sparkles,
+            title = ConfigSectionTab.VOICE_MEDIA.label,
+            subtitle = ConfigSectionTab.VOICE_MEDIA.subtitle,
+            onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.VOICE_MEDIA) },
+        )
+        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+        SettingsNavigationRow(
+            icon = AuraIcons.Plug,
+            title = ConfigSectionTab.TOOLS_EXTENSIONS.label,
+            subtitle = ConfigSectionTab.TOOLS_EXTENSIONS.subtitle,
+            onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.TOOLS_EXTENSIONS) },
+        )
+        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+        SettingsNavigationRow(
+            icon = AuraIcons.Sliders,
+            title = ConfigSectionTab.BROADCAST_QUIET_HOURS.label,
+            subtitle = ConfigSectionTab.BROADCAST_QUIET_HOURS.subtitle,
+            onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.BROADCAST_QUIET_HOURS) },
+        )
+        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+        SettingsNavigationRow(
+            icon = AuraIcons.Plug,
+            title = "Integrations & Trust",
+            subtitle = "Plugins, MCP servers & A2A peers",
+            onClick = callbacks.onOpenIntegrations,
+        )
+    }
+
+    SettingsGovernanceAndFleetSections(state = state, callbacks = callbacks)
+}
+
+@Composable
+private fun SettingsGovernanceAndFleetSections(
+    state: AuraUiState,
+    callbacks: SettingsScreenCallbacks,
+) {
+    val c = LocalAuraColors.current
+    val computeNodes = state.nodeTargets.filter { it.isComputeNode }
+    val onlineCount = computeNodes.count { it.online }
+    val totalNodes = computeNodes.size
+    val haltedCount = computeNodes.count { it.panicHalted }
+    val webCount = state.webSessions.sessions.size
+    val devicesSubtitle = when {
+        haltedCount > 0 -> "$haltedCount halted · Web sessions, paired apps & nodes"
+        webCount > 0 && totalNodes > 0 -> "$webCount web · $onlineCount/$totalNodes nodes online"
+        webCount > 0 -> "$webCount active web session${if (webCount == 1) "" else "s"} · Paired apps"
+        totalNodes > 0 -> "$onlineCount/$totalNodes nodes online · Paired apps & web sessions"
+        else -> "Active web sessions, paired apps & device access"
+    }
+
+    SettingsSection("GOVERNANCE & SAFETY") {
+        SettingsNavigationRow(
+            icon = AuraIcons.Lock,
+            title = ConfigSectionTab.SECRETS_VAULT.label,
+            subtitle = ConfigSectionTab.SECRETS_VAULT.subtitle,
+            onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.SECRETS_VAULT) },
+        )
+        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+        SettingsNavigationRow(
+            icon = AuraIcons.Shield,
+            title = ConfigSectionTab.SECURITY_APPROVALS.label,
+            subtitle = ConfigSectionTab.SECURITY_APPROVALS.subtitle,
+            onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.SECURITY_APPROVALS) },
+        )
+        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+        SettingsNavigationRow(
+            icon = AuraIcons.Shield,
+            title = "Reviewer & Guardrail Rules",
+            subtitle = "Live approval posture, sandbox rules & spend caps",
+            onClick = callbacks.onOpenReviewerSafety,
+        )
+        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+        SettingsNavigationRow(
+            icon = AuraIcons.Lock,
+            title = ConfigSectionTab.FIDUCIARY_PRIVACY.label,
+            subtitle = "Constitution, emergency halt, trust ladder & receipts",
+            badgeText = if (state.fiduciaryCenter.attentionCount > 0) "${state.fiduciaryCenter.attentionCount}" else null,
+            onClick = callbacks.onOpenFiduciaryCenter,
+        )
+        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+        SettingsNavigationRow(
+            icon = AuraIcons.Sparkles,
+            title = "Privacy & Edge AI",
+            subtitle = "PII scrub status, tester & on-device SLM",
+            onClick = callbacks.onOpenPrivacyEdge,
+        )
+        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+        SettingsNavigationRow(
+            icon = AuraIcons.Sparkles,
+            title = ConfigSectionTab.SELF_IMPROVEMENT.label,
+            subtitle = ConfigSectionTab.SELF_IMPROVEMENT.subtitle,
+            onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.SELF_IMPROVEMENT) },
+        )
+    }
+
+    SettingsSection("FLEET & DEVICES") {
+        SettingsNavigationRow(
+            icon = AuraIcons.Layers,
+            title = "Active Sessions & Apps",
+            subtitle = devicesSubtitle,
+            badgeText = if (haltedCount > 0) "$haltedCount halted" else null,
+            onClick = callbacks.onOpenDevicesAndNodes,
+        )
+        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+        SettingsNavigationRow(
+            icon = AuraIcons.Sliders,
+            title = ConfigSectionTab.NODES.label,
+            subtitle = ConfigSectionTab.NODES.subtitle,
+            onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.NODES) },
+        )
+        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+        SettingsNavigationRow(
+            icon = AuraIcons.GitBranch,
+            title = ConfigSectionTab.MESH_SYNC.label,
+            subtitle = "E2EE peers, leader lease, failover & blind relay",
+            badgeText = if (state.meshSync.withholdingAlert) "Alert" else null,
+            onClick = callbacks.onOpenMeshSync,
+        )
+    }
+
+    SettingsSection("SYSTEM") {
+        SettingsNavigationRow(
+            icon = AuraIcons.Sliders,
+            title = ConfigSectionTab.OPERATIONS_RUNTIME.label,
+            subtitle = ConfigSectionTab.OPERATIONS_RUNTIME.subtitle,
+            onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.OPERATIONS_RUNTIME) },
+        )
+        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+        SettingsNavigationRow(
+            icon = AuraIcons.Layers,
+            title = ConfigSectionTab.ADVANCED_INSPECTOR.label,
+            subtitle = ConfigSectionTab.ADVANCED_INSPECTOR.subtitle,
+            onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.ADVANCED_INSPECTOR) },
+        )
+        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+        SettingsNavigationRow(
+            icon = AuraIcons.GitBranch,
+            title = ConfigSectionTab.REVISIONS.label,
+            subtitle = ConfigSectionTab.REVISIONS.subtitle,
+            onClick = { callbacks.onOpenConfigControl(ConfigSectionTab.REVISIONS) },
+        )
     }
 }
 

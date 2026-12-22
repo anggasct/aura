@@ -1,10 +1,14 @@
 package config
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	appchannel "github.com/anggasct/aura/internal/channels/app"
+	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 )
 
 func TestSetupWizardPatchesValidateAgainstSchema(t *testing.T) {
@@ -128,5 +132,122 @@ func TestSetupWizardPatchesValidateAgainstSchema(t *testing.T) {
 				t.Fatalf("patch %s invalid: %+v", tc.name, plan.Errors)
 			}
 		})
+	}
+}
+
+func TestControlServiceSetupWizardApplyWithCapabilities(t *testing.T) {
+	cleanup := secret.RegisterVaultResolver(func(name string) (string, error) {
+		return "vault-resolved-" + name, nil
+	})
+	t.Cleanup(cleanup)
+
+	ctx := t.Context()
+	db := sqlitetest.OpenMigrated(t, configcontrol.Schema())
+	store, err := configcontrol.NewStore(db, configcontrol.StoreOptions{})
+	if err != nil {
+		t.Fatalf("configcontrol.NewStore: %v", err)
+	}
+	restarted := false
+	svc, err := NewControlService(&ControlServiceOptions{
+		Store: store,
+		RestartFunc: func(_ context.Context) error {
+			restarted = true
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewControlService: %v", err)
+	}
+
+	patch := map[string]any{
+		"models": map[string]any{
+			"providers": map[string]any{
+				"opencode-go": map[string]any{
+					"protocol":         "openai_responses",
+					"base_url":         "https://opencode.ai/zen/go",
+					"auth_scheme":      "bearer",
+					"session_behavior": "opencode-session",
+					"api_key_ref":      "vault://opencode_api_key",
+				},
+			},
+			"definitions": map[string]any{
+				"wizard_primary": map[string]any{
+					"provider":    "opencode-go",
+					"model":       "deepseek-v4.1-flash",
+					"api_key_ref": "vault://opencode_api_key",
+					"capabilities": map[string]any{
+						"context_tokens": 128000,
+						"tokenizer":      "cl100k_base",
+						"unmetered":      true,
+					},
+				},
+			},
+			"routing": map[string]any{
+				"agent":       "primary",
+				"summarize":   "auxiliary",
+				"title":       "auxiliary",
+				"curation":    "auxiliary",
+				"compression": "auxiliary",
+				"profiling":   "auxiliary",
+			},
+		},
+		"model_routes": map[string]any{
+			"default":   map[string]any{"candidates": []any{"wizard_primary"}},
+			"primary":   map[string]any{"candidates": []any{"wizard_primary"}},
+			"auxiliary": map[string]any{"candidates": []any{"wizard_primary"}},
+		},
+		"agents": map[string]any{
+			"definitions": []any{
+				map[string]any{
+					"id":     "main",
+					"name":   "Aura",
+					"soul":   "You are Aura.",
+					"limits": map[string]any{"budget_tokens": 16000},
+				},
+			},
+		},
+		"security": map[string]any{
+			"approval_mode": "auto_safe",
+		},
+		"capabilities": map[string]any{
+			"enabled": []any{"provider-search", "public-web"},
+		},
+		"channels": map[string]any{
+			"app": map[string]any{
+				"enabled":         true,
+				"public_base_url": "http://localhost:8285",
+			},
+		},
+	}
+
+	rawPlan, err := svc.Validate(ctx, appchannel.ConfigValidateRequest{
+		BaseRevision: 0,
+		Patch:        patch,
+	})
+	if err != nil {
+		t.Fatalf("Validate setup patch: %v", err)
+	}
+	plan, ok := rawPlan.(*PatchPlan)
+	if !ok || !plan.Valid {
+		t.Fatalf("expected valid setup plan, got %+v", rawPlan)
+	}
+	if !plan.RestartRequired {
+		t.Fatal("expected RestartRequired = true for setup patch with capabilities.enabled")
+	}
+
+	dev, sign := newTestOwnerDeviceAndSigner(t, svc)
+	proof := sign(configcontrol.ActionConfigApply, 0, patch)
+	res, err := svc.Apply(ctx, dev, appchannel.ConfigApplyRequest{
+		BaseRevision:      0,
+		Patch:             patch,
+		Reason:            "initial setup wizard",
+		UnlockProof:       proof,
+		RestartAfterApply: plan.RestartRequired,
+	})
+	if err != nil {
+		t.Fatalf("Apply setup patch: %v", err)
+	}
+	if !res.Restarting || !restarted {
+		t.Fatalf("expected setup apply to trigger restart, res=%+v restarted=%v", res, restarted)
 	}
 }

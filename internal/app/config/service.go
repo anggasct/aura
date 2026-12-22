@@ -26,17 +26,18 @@ const testConnectionTimeout = 10 * time.Second
 type DomainOverridesProvider func(ctx context.Context) map[string]any
 
 type ControlServiceOptions struct {
-	BaseYAMLPath    string
-	BaseYAMLBytes   []byte
-	SafeMode        bool
-	Store           *configcontrol.Store
-	Secrets         *configcontrol.SecretStore
-	Vault           *secret.Vault
-	Reload          *ReloadCoordinator
-	DomainOverrides DomainOverridesProvider
-	EgressResolver  egress.Resolver
-	RestartFunc     func(ctx context.Context) error
-	Clock           func() time.Time
+	BaseYAMLPath        string
+	BaseYAMLBytes       []byte
+	SafeMode            bool
+	Store               *configcontrol.Store
+	Secrets             *configcontrol.SecretStore
+	Vault               *secret.Vault
+	Reload              *ReloadCoordinator
+	DomainOverrides     DomainOverridesProvider
+	EgressResolver      egress.Resolver
+	RestartFunc         func(ctx context.Context) error
+	RunningCapabilities map[string]bool
+	Clock               func() time.Time
 }
 
 type ControlService struct {
@@ -51,6 +52,7 @@ type ControlService struct {
 	domainOverrides DomainOverridesProvider
 	egressResolver  egress.Resolver
 	restartFunc     func(ctx context.Context) error
+	runningCaps     map[string]bool
 	clock           func() time.Time
 }
 
@@ -73,6 +75,7 @@ func NewControlService(opts *ControlServiceOptions) (*ControlService, error) {
 		domainOverrides: opts.DomainOverrides,
 		egressResolver:  opts.EgressResolver,
 		restartFunc:     opts.RestartFunc,
+		runningCaps:     opts.RunningCapabilities,
 		clock:           clock,
 	}, nil
 }
@@ -172,6 +175,7 @@ func (s *ControlService) GetConfig(ctx context.Context, section string) (*appcha
 		ETag:                 etag,
 		Config:               configPayload,
 		Provenance:           provPayload,
+		HostCapabilities:     buildHostCapabilityStatuses(eff.Config, s.runningCaps, active.PendingRestartFields),
 	}, nil
 }
 
@@ -243,7 +247,25 @@ func (s *ControlService) Apply(ctx context.Context, dev *appdevice.Device, req a
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.applyPatchLocked(ctx, dev, req.BaseRevision, req.Patch, req.MeshScope, req.Reason, configcontrol.ActionConfigApply, 0, "", req.UnlockProof)
+	if req.RestartAfterApply && req.UnlockProof == nil {
+		return nil, fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric unlock_proof is required when restart_after_apply is set")
+	}
+	res, err := s.applyPatchLocked(ctx, dev, req.BaseRevision, req.Patch, req.MeshScope, req.Reason, configcontrol.ActionConfigApply, 0, "", req.UnlockProof)
+	if err != nil {
+		return nil, err
+	}
+	if req.RestartAfterApply && (res.RestartRequired || res.PendingRestart) {
+		if !res.BiometricVerified {
+			return nil, fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric verification is required to restart after apply")
+		}
+		if s.restartFunc != nil {
+			if restartErr := s.restartFunc(ctx); restartErr != nil {
+				return nil, fault.Wrap(configcontrol.ErrorCodeUnavailable, "restart failed after config apply", restartErr)
+			}
+		}
+		res.Restarting = true
+	}
+	return res, nil
 }
 
 func (s *ControlService) applyPatchLocked(

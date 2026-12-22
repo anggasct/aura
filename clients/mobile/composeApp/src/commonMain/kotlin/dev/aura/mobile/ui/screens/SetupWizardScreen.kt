@@ -60,6 +60,7 @@ import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.ConfigControlPhase
 import dev.aura.mobile.ui.state.MIN_SETUP_BUDGET_TOKENS
 import dev.aura.mobile.ui.state.ModelDiscoveryHelpers
+import dev.aura.mobile.ui.state.SetupCapabilityPreset
 import dev.aura.mobile.ui.state.SetupWizardStep
 import dev.aura.mobile.ui.state.SetupWizardUiState
 import dev.aura.mobile.ui.theme.AuraRadius
@@ -86,6 +87,8 @@ data class SetupWizardCallbacks(
     val onUpdateInlineSoul: (String) -> Unit,
     val onUpdateBudgetTokens: (String) -> Unit,
     val onSelectSafetyPreset: (String) -> Unit,
+    val onSelectCapabilityPreset: (SetupCapabilityPreset) -> Unit = {},
+    val onToggleCapability: (String) -> Unit = {},
     val onContinueToChannels: () -> Unit,
     val onSelectOptionalChannel: (String) -> Unit,
     val onUpdateOptionalChannelToken: (String) -> Unit,
@@ -468,6 +471,12 @@ fun SetupWizardScreen(
                             )
                         }
 
+                        SetupCapabilitiesPicker(
+                            enabledCapabilities = state.enabledCapabilities,
+                            onSelectPreset = callbacks.onSelectCapabilityPreset,
+                            onToggleCapability = callbacks.onToggleCapability,
+                        )
+
                         AuraActionButton(
                             label = "Continue to Channels",
                             variant = AuraButtonVariant.Primary,
@@ -528,9 +537,14 @@ fun SetupWizardScreen(
                 }
 
                 SetupWizardStep.COMPLETE -> {
+                    val readySubtitle = when {
+                        state.restarting -> "Setup is locked. Aura is restarting now to activate your selected capabilities and will reconnect automatically."
+                        state.restartPending -> "Setup is locked (rev #${state.committedRevision}). Restart your Aura server so newly enabled capabilities become active."
+                        else -> "Setup Mode is now permanently locked. Configuration revision #${state.committedRevision} is active."
+                    }
                     WizardSectionCard(
                         title = "Aura Is Ready",
-                        subtitle = "Setup Mode is now permanently locked. Configuration revision #${state.committedRevision} is active.",
+                        subtitle = readySubtitle,
                     ) {
                         Row(
                             modifier = Modifier
@@ -636,4 +650,57 @@ internal fun WizardTextField(
         keyboardOptions = keyboardOptions,
         visualTransformation = if (isSecret) PasswordVisualTransformation() else VisualTransformation.None,
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SetupCapabilitiesPicker(
+    enabledCapabilities: Set<String>,
+    onSelectPreset: (SetupCapabilityPreset) -> Unit,
+    onToggleCapability: (String) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "WHAT CAN AURA DO?",
+            style = MaterialTheme.typography.labelSmall,
+            color = c.ink3,
+        )
+        Text(
+            text = "Choose safe capabilities now so Web Search and file tools work right away. You can adjust them anytime in Security & Reviewer.",
+            style = MaterialTheme.typography.bodySmall,
+            color = c.ink2,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SetupCapabilityPreset.entries.forEach { preset ->
+                AuraPillChip(
+                    label = preset.label,
+                    selected = enabledCapabilities == preset.capabilities,
+                    onClick = { onSelectPreset(preset) },
+                )
+            }
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf(
+                "provider-search" to "Web Search",
+                "public-web" to "Web Reading",
+                "workspace-read" to "Read Files",
+                "workspace-write" to "Edit Files",
+                "exec-linux" to "Run Commands",
+            ).forEach { (id, label) ->
+                AuraPillChip(
+                    label = label,
+                    compact = true,
+                    selected = id in enabledCapabilities,
+                    onClick = { onToggleCapability(id) },
+                )
+            }
+        }
+    }
 }

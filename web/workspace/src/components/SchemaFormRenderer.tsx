@@ -715,6 +715,50 @@ export function SchemaFormRenderer({
 
   if (widget === 'string_list') {
     const items = Array.isArray(value) ? value.map((x) => String(x)) : [];
+    const enumChoices = Array.isArray(schema.items?.enum)
+      ? schema.items.enum.map((x) => String(x))
+      : [];
+
+    if (enumChoices.length > 0) {
+      const toggleChoice = (choice: string) => {
+        if (isLocked) return;
+        if (items.includes(choice)) {
+          onChange(items.filter((x) => x !== choice));
+        } else {
+          onChange([...items, choice]);
+        }
+      };
+      return (
+        <div
+          className="field"
+          data-testid={`schema-field-${pointerPrefix}`}
+          data-widget="string_list_enum"
+        >
+          {renderLabelRow(inputId)}
+          <div className="row-actions" style={{ flexWrap: 'wrap', gap: 6 }}>
+            {enumChoices.map((choice) => {
+              const selected = items.includes(choice);
+              const friendlyLabel = humanizeFieldName(choice);
+              return (
+                <button
+                  key={choice}
+                  type="button"
+                  className={`btn btn-sm ${selected ? 'btn-primary' : ''}`}
+                  aria-pressed={selected}
+                  disabled={isLocked}
+                  data-testid={`enum-chip-${pointerPrefix}-${choice}`}
+                  onClick={() => toggleChoice(choice)}
+                >
+                  <span>{friendlyLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+          {helpText && <div className="field-hint">{helpText}</div>}
+        </div>
+      );
+    }
+
     const addItem = () => {
       const clean = newListItem.trim();
       if (!clean) return;

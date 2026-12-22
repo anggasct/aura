@@ -993,6 +993,7 @@ export class AuraWorkspaceClient {
     meshScope?: 'global' | 'node_local';
     reason?: string;
     unlockProof?: UnlockProof;
+    restartAfterApply?: boolean;
   }): Promise<ConfigApplyResponse> {
     return this.bridge.request<ConfigApplyResponse>('/v1/app/config/apply', {
       method: 'POST',
@@ -1002,6 +1003,7 @@ export class AuraWorkspaceClient {
         mesh_scope: params.meshScope,
         reason: params.reason,
         unlock_proof: params.unlockProof,
+        ...(params.restartAfterApply ? { restart_after_apply: true } : {}),
       }),
     });
   }

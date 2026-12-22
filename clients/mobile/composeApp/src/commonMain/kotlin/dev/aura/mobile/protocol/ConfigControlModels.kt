@@ -65,6 +65,21 @@ data class ConfigProvenanceEntry(
 )
 
 @Serializable
+data class HostCapabilityStatus(
+    val id: String = "",
+    val label: String = "",
+    val description: String = "",
+    val category: String = "",
+    val compiled: Boolean = false,
+    val available: Boolean = false,
+    val enabled: Boolean = false,
+    val active: Boolean = false,
+    val effectful: Boolean = false,
+    @SerialName("missing_dependency") val missingDependency: String = "",
+    @SerialName("unavailable_reason") val unavailableReason: String = "",
+)
+
+@Serializable
 data class ConfigDocumentResponse(
     @SerialName("active_revision") val activeRevision: Long = 0,
     @SerialName("global_revision") val globalRevision: Long = 0,
@@ -76,6 +91,7 @@ data class ConfigDocumentResponse(
     val etag: String = "",
     val config: JsonObject = JsonObject(emptyMap()),
     val provenance: Map<String, ConfigProvenanceEntry> = emptyMap(),
+    @SerialName("host_capabilities") val hostCapabilities: List<HostCapabilityStatus> = emptyList(),
 )
 
 @Serializable
@@ -151,6 +167,7 @@ data class ConfigApplyRequest(
     @SerialName("mesh_scope") val meshScope: String? = null,
     val reason: String? = null,
     @SerialName("unlock_proof") val unlockProof: ConfigUnlockProof? = null,
+    @SerialName("restart_after_apply") val restartAfterApply: Boolean = false,
 )
 
 @Serializable
@@ -165,6 +182,7 @@ data class ConfigApplyResponse(
     @SerialName("pending_restart_fields") val pendingRestartFields: List<String> = emptyList(),
     @SerialName("biometric_verified") val biometricVerified: Boolean = false,
     @SerialName("reloaded_subsystems") val reloadedSubsystems: List<String> = emptyList(),
+    val restarting: Boolean = false,
 )
 
 @Serializable

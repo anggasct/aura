@@ -18689,6 +18689,7 @@
         "config_mode",
         "etag",
         "global_revision",
+        "host_capabilities",
         "node_local_revision",
         "pending_restart",
         "pending_restart_fields",
@@ -18705,6 +18706,7 @@
         "mesh_scope",
         "patch",
         "reason",
+        "restart_after_apply",
         "unlock_proof"
       ],
       "response_fields": [
@@ -18716,6 +18718,7 @@
         "pending_restart_fields",
         "reloaded_subsystems",
         "restart_required",
+        "restarting",
         "revision",
         "tier_applied"
       ]
@@ -18778,6 +18781,7 @@
         "pending_restart_fields",
         "reloaded_subsystems",
         "restart_required",
+        "restarting",
         "revision",
         "tier_applied"
       ]
@@ -18810,6 +18814,7 @@
         "pending_restart_fields",
         "reloaded_subsystems",
         "restart_required",
+        "restarting",
         "revision",
         "tier_applied"
       ]
@@ -20135,5 +20140,370 @@
     "web_session_not_found",
     "webauthn_invalid",
     "workspace_path_denied"
-  ]
+  ],
+  "surface_ia": {
+    "version": 1,
+    "top_destinations": [
+      {
+        "id": "chat",
+        "label": "Chat"
+      },
+      {
+        "id": "inbox",
+        "label": "Inbox"
+      },
+      {
+        "id": "live_agents",
+        "label": "Live Agents"
+      },
+      {
+        "id": "canvas",
+        "label": "Canvas"
+      },
+      {
+        "id": "operations",
+        "label": "Operations"
+      },
+      {
+        "id": "settings",
+        "label": "Settings"
+      }
+    ],
+    "inbox_tabs": [
+      {
+        "id": "pending",
+        "label": "Pending"
+      },
+      {
+        "id": "updates",
+        "label": "Updates"
+      },
+      {
+        "id": "history",
+        "label": "History"
+      }
+    ],
+    "operations_tabs": [
+      {
+        "id": "schedules",
+        "label": "Schedules"
+      },
+      {
+        "id": "workflows",
+        "label": "Workflows"
+      },
+      {
+        "id": "handoffs",
+        "label": "Handoffs"
+      },
+      {
+        "id": "goals",
+        "label": "Goals"
+      },
+      {
+        "id": "memory_vault",
+        "label": "Memory \u0026 Vault"
+      },
+      {
+        "id": "active_nodes",
+        "label": "Active Nodes"
+      },
+      {
+        "id": "health_evolution",
+        "label": "Health \u0026 Evolution"
+      }
+    ],
+    "settings_groups": [
+      {
+        "id": "device",
+        "label": "This Device",
+        "scope": "local"
+      },
+      {
+        "id": "workspace",
+        "label": "Workspace",
+        "scope": "server"
+      },
+      {
+        "id": "connectivity",
+        "label": "Connectivity",
+        "scope": "server"
+      },
+      {
+        "id": "governance",
+        "label": "Governance \u0026 Safety",
+        "scope": "server"
+      },
+      {
+        "id": "fleet",
+        "label": "Fleet \u0026 Devices",
+        "scope": "server"
+      },
+      {
+        "id": "system",
+        "label": "System",
+        "scope": "server"
+      }
+    ],
+    "settings_domains": [
+      {
+        "id": "projects",
+        "group": "workspace",
+        "label": "Projects",
+        "config_sections": []
+      },
+      {
+        "id": "models",
+        "group": "workspace",
+        "label": "Models \u0026 Budget",
+        "config_sections": [
+          "models",
+          "model_routes",
+          "usage"
+        ]
+      },
+      {
+        "id": "personas",
+        "group": "workspace",
+        "label": "Personas \u0026 Staff",
+        "config_sections": [
+          "agents",
+          "bindings",
+          "staff",
+          "children",
+          "command_center"
+        ]
+      },
+      {
+        "id": "memory",
+        "group": "workspace",
+        "label": "Memory \u0026 Knowledge",
+        "config_sections": [
+          "owner",
+          "memory",
+          "profile",
+          "context",
+          "knowledge",
+          "skills",
+          "plan"
+        ]
+      },
+      {
+        "id": "channels",
+        "group": "connectivity",
+        "label": "Channels",
+        "config_sections": [
+          "channels"
+        ]
+      },
+      {
+        "id": "voice_media",
+        "group": "connectivity",
+        "label": "Voice \u0026 Media",
+        "config_sections": [
+          "speech",
+          "talk",
+          "vision",
+          "image_generation",
+          "meetings",
+          "telephony"
+        ]
+      },
+      {
+        "id": "tools_extensions",
+        "group": "connectivity",
+        "label": "Tools \u0026 Extensions",
+        "config_sections": [
+          "tools",
+          "workflows",
+          "mcp",
+          "mcp_server",
+          "federation",
+          "plugins",
+          "registry",
+          "interpreter",
+          "browser",
+          "desktop",
+          "lsp",
+          "code_mode"
+        ]
+      },
+      {
+        "id": "proactive_broadcast",
+        "group": "connectivity",
+        "label": "Proactive \u0026 Broadcast",
+        "config_sections": [
+          "broadcast",
+          "proactive",
+          "scheduler",
+          "goals"
+        ]
+      },
+      {
+        "id": "secrets",
+        "group": "governance",
+        "label": "Secrets Vault",
+        "config_sections": []
+      },
+      {
+        "id": "security_reviewer",
+        "group": "governance",
+        "label": "Security \u0026 Reviewer",
+        "config_sections": [
+          "security",
+          "reviewer",
+          "access",
+          "capabilities",
+          "hooks",
+          "purchases"
+        ]
+      },
+      {
+        "id": "fiduciary_privacy",
+        "group": "governance",
+        "label": "Fiduciary \u0026 Privacy",
+        "config_sections": [
+          "constitution",
+          "delegation",
+          "privacy"
+        ]
+      },
+      {
+        "id": "self_improvement",
+        "group": "governance",
+        "label": "Self-Improvement",
+        "config_sections": [
+          "self_improvement",
+          "limitations"
+        ]
+      },
+      {
+        "id": "sessions_devices",
+        "group": "fleet",
+        "label": "Active Sessions \u0026 Apps",
+        "config_sections": []
+      },
+      {
+        "id": "nodes",
+        "group": "fleet",
+        "label": "Nodes",
+        "config_sections": [
+          "nodes",
+          "ambient",
+          "canvas",
+          "smarthome"
+        ]
+      },
+      {
+        "id": "mesh_sync",
+        "group": "fleet",
+        "label": "Mesh \u0026 Sync",
+        "config_sections": [
+          "mesh",
+          "archive",
+          "sync"
+        ]
+      },
+      {
+        "id": "operations_runtime",
+        "group": "system",
+        "label": "Operations \u0026 Runtime",
+        "config_sections": [
+          "diagnostics",
+          "logging",
+          "resilience",
+          "terminal",
+          "health",
+          "telemetry",
+          "server",
+          "webhook",
+          "runtime",
+          "replay",
+          "storage"
+        ]
+      },
+      {
+        "id": "all_settings",
+        "group": "system",
+        "label": "All Settings",
+        "config_sections": []
+      },
+      {
+        "id": "revisions",
+        "group": "system",
+        "label": "Revisions",
+        "config_sections": []
+      }
+    ],
+    "palettes": [
+      {
+        "id": "graphite",
+        "label": "Graphite"
+      },
+      {
+        "id": "stone",
+        "label": "Stone"
+      },
+      {
+        "id": "pine",
+        "label": "Pine"
+      }
+    ],
+    "theme_modes": [
+      "system",
+      "dark",
+      "light"
+    ],
+    "reasoning_efforts": [
+      {
+        "id": "auto",
+        "label": "Auto"
+      },
+      {
+        "id": "off",
+        "label": "Off"
+      },
+      {
+        "id": "low",
+        "label": "Low"
+      },
+      {
+        "id": "medium",
+        "label": "Medium"
+      },
+      {
+        "id": "high",
+        "label": "High"
+      },
+      {
+        "id": "max",
+        "label": "Max"
+      }
+    ],
+    "live_agent_kinds": [
+      {
+        "id": "all",
+        "label": "All"
+      },
+      {
+        "id": "command",
+        "label": "Command Runs"
+      },
+      {
+        "id": "staff",
+        "label": "Staff"
+      },
+      {
+        "id": "subagent",
+        "label": "Sub-agents"
+      }
+    ],
+    "session_row_actions": [
+      "move_to_project",
+      "rename",
+      "fork",
+      "delete"
+    ],
+    "tune_label": "Tune"
+  }
 }
