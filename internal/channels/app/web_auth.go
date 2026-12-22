@@ -260,6 +260,26 @@ func (h *Handler) validateBrowserOrigin(w http.ResponseWriter, r *http.Request) 
 	return true
 }
 
+func (h *Handler) validateSameOriginGET(w http.ResponseWriter, r *http.Request) bool {
+	if !isAllowedSecFetchSite(r) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeCSRFOrOriginRejected, "origin or fetch-site validation failed")
+		return false
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" {
+		if !h.isAllowedOrigin(origin) {
+			writeAppError(w, http.StatusForbidden, ErrorCodeCSRFOrOriginRejected, "origin or fetch-site validation failed")
+			return false
+		}
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "same-origin") {
+		return true
+	}
+	writeAppError(w, http.StatusForbidden, ErrorCodeCSRFOrOriginRejected, "origin or fetch-site validation failed")
+	return false
+}
+
 func (h *Handler) isPasskeyEnrolled(ctx context.Context, deviceID string) bool {
 	if h.webauthn == nil || strings.TrimSpace(deviceID) == "" {
 		return false

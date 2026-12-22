@@ -217,6 +217,62 @@ func doHTTPJSON(
 	}, raw
 }
 
+func TestWebQRLoginStatusAllowsSameOriginGETWithoutOriginHeader(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "aura.db")
+	sqlitetest.Seed(t, dbPath, durablesqlite.Schema(), appdevice.Schema(), configcontrol.Schema())
+
+	now := time.Date(2026, 12, 22, 6, 40, 0, 0, time.UTC)
+	srv := startLiveWebLoginServer(t, dbPath, dir, func() time.Time { return now })
+	defer srv.close()
+
+	startResp, startRaw := doHTTPJSON(t, http.MethodPost, srv.server.URL+"/v1/app/web/qr-login/start", map[string]string{
+		"Origin": srv.server.URL,
+	}, nil, nil)
+	if startResp.StatusCode != http.StatusOK {
+		t.Fatalf("start status = %d body=%s", startResp.StatusCode, string(startRaw))
+	}
+	var started struct {
+		LoginID   string `json:"login_id"`
+		PollToken string `json:"poll_token"`
+	}
+	if err := json.Unmarshal(startRaw, &started); err != nil {
+		t.Fatalf("unmarshal start: %v", err)
+	}
+
+	okResp, okRaw := doHTTPJSON(t, http.MethodGet, srv.server.URL+"/v1/app/web/qr-login/"+started.LoginID+"/status", map[string]string{
+		"Authorization":  "Bearer " + started.PollToken,
+		"Sec-Fetch-Site": "same-origin",
+	}, nil, nil)
+	if okResp.StatusCode != http.StatusOK {
+		t.Fatalf("same-origin GET without Origin = %d body=%s, want 200", okResp.StatusCode, string(okRaw))
+	}
+
+	crossResp, _ := doHTTPJSON(t, http.MethodGet, srv.server.URL+"/v1/app/web/qr-login/"+started.LoginID+"/status", map[string]string{
+		"Authorization":  "Bearer " + started.PollToken,
+		"Sec-Fetch-Site": "cross-site",
+	}, nil, nil)
+	if crossResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-site GET = %d, want 403", crossResp.StatusCode)
+	}
+
+	noHeaderResp, _ := doHTTPJSON(t, http.MethodGet, srv.server.URL+"/v1/app/web/qr-login/"+started.LoginID+"/status", map[string]string{
+		"Authorization": "Bearer " + started.PollToken,
+	}, nil, nil)
+	if noHeaderResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("GET without Origin or Sec-Fetch-Site = %d, want 403", noHeaderResp.StatusCode)
+	}
+
+	cancelNoOriginResp, _ := doHTTPJSON(t, http.MethodPost, srv.server.URL+"/v1/app/web/qr-login/"+started.LoginID+"/cancel", map[string]string{
+		"Authorization":  "Bearer " + started.PollToken,
+		"Sec-Fetch-Site": "same-origin",
+	}, nil, nil)
+	if cancelNoOriginResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("POST cancel without Origin = %d, want 403", cancelNoOriginResp.StatusCode)
+	}
+}
+
 func TestWebQRLoginRestartLifecycleAndSessionWSRevocation(t *testing.T) {
 	t.Parallel()
 	manifest := loadGoldenContractManifest(t)

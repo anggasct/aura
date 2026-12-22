@@ -214,7 +214,11 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
             continue;
           }
           pendingQrRef.current = null;
-          setQrState('expired');
+          if (pollErr instanceof AuraApiError && (pollErr.status === 404 || pollErr.status === 410)) {
+            setQrState('expired');
+          } else {
+            setQrState('error');
+          }
           setQrError(pollErr instanceof Error ? pollErr.message : 'QR login session ended. Refresh to try again.');
           return;
         }
@@ -557,6 +561,7 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
               </span>
             )}
             {qrState === 'expired' && <span className="badge badge-warn">Expired</span>}
+            {qrState === 'error' && <span className="badge badge-danger">Error</span>}
             {qrState === 'rejected' && <span className="badge badge-danger">Rejected</span>}
             {qrState === 'cancelled' && <span className="badge">Cancelled</span>}
           </div>

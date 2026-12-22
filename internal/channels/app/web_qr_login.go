@@ -232,7 +232,7 @@ func (h *Handler) handlePublicWebQRLogin(w http.ResponseWriter, r *http.Request,
 			writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "rate limit exceeded")
 			return
 		}
-		if !h.validateBrowserOrigin(w, r) {
+		if !h.validateSameOriginGET(w, r) {
 			return
 		}
 		if h.store == nil {
