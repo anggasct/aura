@@ -62,6 +62,7 @@ import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
+import dev.aura.mobile.crypto.isSupportedAuraQrUri
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import java.nio.ByteBuffer
@@ -215,7 +216,7 @@ fun AndroidQrScannerView(
                             try {
                                 if (disposed.get()) return@setAnalyzer
                                 val decoded = decodeQr(imageProxy, reader) ?: return@setAnalyzer
-                                if (decoded.startsWith("aura://pair?") || decoded.startsWith("aura://setup?")) {
+                                if (isSupportedAuraQrUri(decoded)) {
                                     if (delivered.compareAndSet(false, true)) {
                                         ContextCompat.getMainExecutor(ctx).execute { onScanned(decoded) }
                                     }

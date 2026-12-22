@@ -223,6 +223,7 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
 
     const svg = screen.getByTestId('login-qr-svg');
     expect(svg.tagName.toLowerCase()).toBe('svg');
+    expect(screen.getByTestId('copy-qr-uri-btn')).toBeInTheDocument();
     expect(Number(svg.getAttribute('data-qr-size'))).toBeGreaterThanOrEqual(21);
     expect(container.querySelectorAll('img')).toHaveLength(0);
     expect(screen.getByTestId('qr-verification-code')).toHaveTextContent('4821');
@@ -574,6 +575,84 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
 
     expect(onAuthenticated).toHaveBeenCalledTimes(1);
     expect(bridge.calls.some((c) => c.path === '/v1/app/webauthn/register/begin')).toBe(false);
+  });
+
+  it('copies aura://web-login QR URI, clears copied state on refresh, and reveals selectable fallback when clipboard fails or is unavailable', async () => {
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    try {
+      const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'));
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      });
+
+      const startMs = Date.now();
+      const bridge = new MockRuntimeBridge(
+        buildQrRoutes({
+          expiresAtMs: () => startMs + 180_000,
+          pollResponse: () => ({
+            login_id: 'qr_login_1',
+            state: 'pending',
+            expires_at: new Date(startMs + 180_000).toISOString(),
+          }),
+        }),
+      );
+      const client = new AuraWorkspaceClient(bridge);
+      render(<LoginScreen client={client} onAuthenticated={vi.fn(async () => undefined)} onNavigate={vi.fn()} />);
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const copyBtn = screen.getByTestId('copy-qr-uri-btn');
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId('copy-qr-uri-btn')).toHaveTextContent('Copied URI');
+      expect(writeText).toHaveBeenCalledWith(
+        'aura://web-login?fp=sha256:0123456789abcdef0123456789abcdef&id=qr_login_1',
+      );
+
+      // Refreshing QR clears copied state & pending timer
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh QR' }));
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId('copy-qr-uri-btn')).toHaveTextContent('Copy QR URI');
+
+      // Rejected clipboard write reveals selectable fallback input
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('copy-qr-uri-btn'));
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId('qr-uri-fallback-input')).toBeInTheDocument();
+      expect((screen.getByTestId('qr-uri-fallback-input') as HTMLInputElement).value).toBe(
+        'aura://web-login?fp=sha256:0123456789abcdef0123456789abcdef&id=qr_login_2',
+      );
+
+      // Missing navigator.clipboard also reveals fallback input on refresh + click
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: undefined,
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh QR' }));
+        await Promise.resolve();
+      });
+      expect(screen.queryByTestId('qr-uri-fallback-input')).not.toBeInTheDocument();
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('copy-qr-uri-btn'));
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId('qr-uri-fallback-input')).toBeInTheDocument();
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      } else {
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+      }
+    }
   });
 });
 

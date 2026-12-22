@@ -32,6 +32,7 @@ import dev.aura.mobile.android.AndroidPushNotifications
 import dev.aura.mobile.android.AndroidQrScannerView
 import dev.aura.mobile.android.AndroidTalkCameraPreview
 import dev.aura.mobile.android.AuraScreenShareService
+import dev.aura.mobile.crypto.isSupportedAuraQrUri
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.TalkPreferences
@@ -207,7 +208,7 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
                         AndroidQrScannerView(
                             onScanned = onScanned,
                             onNonAuraQr = {
-                                container.controller.showToast("Not an Aura pairing QR code", isError = true)
+                                container.controller.showToast("Not a valid Aura QR code", isError = true)
                             },
                             onClose = onClose,
                         )
@@ -293,7 +294,7 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
         setIntent(intent)
         val pairUri = extractPairUri(intent)
         if (!pairUri.isNullOrBlank()) {
-            container.controller.verifyPairingUri(pairUri)
+            container.controller.handleAuraUri(pairUri)
         }
         dispatchNotificationDeepLink(intent)
         dispatchIncomingShareIntent(intent)
@@ -389,7 +390,7 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
 
     private fun extractPairUri(intent: Intent?): String? {
         val data = intent?.dataString ?: return null
-        return if (data.startsWith("aura://pair?") || data.startsWith("aura://setup?")) data else null
+        return if (isSupportedAuraQrUri(data)) data else null
     }
 
     private fun dispatchNotificationDeepLink(intent: Intent?) {
