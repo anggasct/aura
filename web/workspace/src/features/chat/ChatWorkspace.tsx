@@ -10,11 +10,14 @@ import type {
   ProjectView,
 } from '../../api/types';
 import {
+  AlertTriangleIcon,
   AuraBrandMark,
   ChevronDownIcon,
   ChevronRightIcon,
   CopyIcon,
   PaperclipIcon,
+  RefreshIcon,
+  SlidersIcon,
   TerminalIcon,
 } from '../../components/Icons';
 import { MarkdownRenderer } from '../../components/MarkdownRenderer';
@@ -28,7 +31,7 @@ import {
 import { TrustedApprovalOverlay } from '../../components/TrustedApprovalOverlay';
 import { bytesToBase64 } from '../../platform/crypto';
 import type { BinaryAudioFrame, RealtimeStatus, RealtimeTransport } from '../../platform/ws';
-import { Composer, type ComposerSubmitPayload } from './Composer';
+import { Composer, type ComposerSkillOption, type ComposerSubmitPayload } from './Composer';
 
 const SAFE_RASTER_IMAGE_MIMES = new Set([
   'image/png',
@@ -589,15 +592,55 @@ const ToolActivityGroup = memo(function ToolActivityGroup({
   );
 });
 
+const CAPABILITY_BLOCK_RE =
+  /\b(?:capability_denied|unavailable_tools|requires\s+(?:provider-search|public-web|workspace-read|workspace-write|exec-linux|code-interpreter|browser-headless|matrix-native|voice-native|desktop-gui|mcp-outbound)|host capability.*not enabled)\b/i;
+
+const CAPABILITY_PLAIN_LABELS: Record<string, string> = {
+  'provider-search': 'Web Search',
+  'public-web': 'Public Web Access',
+  'workspace-read': 'Project File Reading',
+  'workspace-write': 'Project File Editing',
+  'exec-linux': 'Terminal & Command Execution',
+  'code-interpreter': 'Code Execution',
+  'browser-headless': 'Browser Automation',
+  'matrix-native': 'Matrix Messaging',
+  'voice-native': 'Live Voice',
+  'desktop-gui': 'Desktop Control',
+  'mcp-outbound': 'External Integrations',
+};
+
+function detectMissingCapabilityLabel(content: string, isError?: boolean): string | null {
+  if (!isError && !CAPABILITY_BLOCK_RE.test(content)) {
+    return null;
+  }
+  const match = content.match(
+    /\b(provider-search|public-web|workspace-read|workspace-write|exec-linux|code-interpreter|browser-headless|matrix-native|voice-native|desktop-gui|mcp-outbound)\b/i,
+  );
+  if (match) {
+    const id = match[1].toLowerCase();
+    return CAPABILITY_PLAIN_LABELS[id] || 'this capability';
+  }
+  if (CAPABILITY_BLOCK_RE.test(content)) {
+    return 'this capability';
+  }
+  return null;
+}
+
 const ChatMessageRow = memo(function ChatMessageRow({
   item,
   personaName,
   authMode,
+  isLatestAssistant,
+  onRetry,
+  onOpenCapabilitiesSettings,
   onFetchAttachmentBytes,
 }: {
   item: ChatTimelineItem;
   personaName: string;
   authMode: 'web' | 'tauri';
+  isLatestAssistant?: boolean;
+  onRetry?: () => void;
+  onOpenCapabilitiesSettings?: () => void;
   onFetchAttachmentBytes?: (artifactId: string) => Promise<{ bytes: Uint8Array; mediaType: string }>;
 }) {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
@@ -610,6 +653,13 @@ const ChatMessageRow = memo(function ChatMessageRow({
   }, []);
 
   const canCopy = !item.streaming && item.content.trim().length > 0 && (item.role === 'assistant' || item.role === 'user');
+  const canRetry = Boolean(
+    !item.streaming && onRetry && ((item.role === 'assistant' && isLatestAssistant) || item.isError),
+  );
+  const missingCapHint =
+    !item.streaming && (item.role === 'assistant' || item.role === 'system' || item.isError)
+      ? detectMissingCapabilityLabel(item.content, item.isError)
+      : null;
 
   const handleCopy = () => {
     if (!item.content.trim()) return;
@@ -648,20 +698,51 @@ const ChatMessageRow = memo(function ChatMessageRow({
           </div>
         )}
         {item.content.trim().length > 0 && <MarkdownRenderer content={item.content} />}
+        {missingCapHint && onOpenCapabilitiesSettings && (
+          <div className="capability-cta-card" data-testid="missing-capability-cta">
+            <div className="row-actions" style={{ gap: 8 }}>
+              <SlidersIcon size={15} />
+              <span>
+                This action needs the <strong>{missingCapHint}</strong> capability enabled on your Aura station.
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={onOpenCapabilitiesSettings}
+            >
+              Open Capabilities Settings
+            </button>
+          </div>
+        )}
       </div>
 
-      {canCopy && (
+      {(canCopy || canRetry) && (
         <div className="msg-footer-actions">
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm msg-action-btn"
-            data-testid={`copy-msg-${item.id}`}
-            aria-label={item.role === 'user' ? 'Copy message' : 'Copy reply'}
-            onClick={handleCopy}
-          >
-            <CopyIcon size={12} />
-            <span>{copyState === 'copied' ? 'Copied' : copyState === 'failed' ? 'Copy failed' : 'Copy'}</span>
-          </button>
+          {canCopy && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm msg-action-btn"
+              data-testid={`copy-msg-${item.id}`}
+              aria-label={item.role === 'user' ? 'Copy message' : 'Copy reply'}
+              onClick={handleCopy}
+            >
+              <CopyIcon size={12} />
+              <span>{copyState === 'copied' ? 'Copied' : copyState === 'failed' ? 'Copy failed' : 'Copy'}</span>
+            </button>
+          )}
+          {canRetry && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm msg-action-btn"
+              data-testid={`retry-msg-${item.id}`}
+              aria-label="Retry reply"
+              onClick={onRetry}
+            >
+              <RefreshIcon size={12} />
+              <span>Retry</span>
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -692,7 +773,9 @@ interface ChatWorkspaceProps {
   items: ChatTimelineItem[];
   turnActive: boolean;
   deliveryMode: DeliveryMode;
+  deliveryModeOverride?: string;
   catalog: CommandCatalogResponse;
+  availableSkills?: ComposerSkillOption[];
   projects: ProjectView[];
   activeProject: ProjectView | null;
   nodeTargets: NodeTarget[];
@@ -708,7 +791,7 @@ interface ChatWorkspaceProps {
   inboundAudioFrame: BinaryAudioFrame | null;
   wsStatus?: RealtimeStatus;
   transport: RealtimeTransport | null;
-  onChangeDeliveryMode: (mode: DeliveryMode) => Promise<void>;
+  onChangeDeliveryMode: (mode: DeliveryMode | 'default') => Promise<void>;
   sessionApprovalMode?: string;
   sessionApprovalSource?: string;
   sessionApprovalOverride?: string;
@@ -725,6 +808,11 @@ interface ChatWorkspaceProps {
   authMode?: 'web' | 'tauri';
   onFetchAttachmentBytes?: (artifactId: string) => Promise<{ bytes: Uint8Array; mediaType: string }>;
   onSubmit: (payload: ComposerSubmitPayload) => Promise<void>;
+  onRetryLastTurn?: () => Promise<void> | void;
+  onOpenCapabilitiesSettings?: () => void;
+  isCrossChannelReadOnly?: boolean;
+  onContinueInApp?: () => Promise<void> | void;
+  isTainted?: boolean;
   onCancelTurn: () => Promise<void>;
   onResolveApproval: (
     card: ApprovalCard,
@@ -755,7 +843,9 @@ export function ChatWorkspace({
   items,
   turnActive,
   deliveryMode,
+  deliveryModeOverride,
   catalog,
+  availableSkills = [],
   projects,
   activeProject,
   nodeTargets,
@@ -784,6 +874,11 @@ export function ChatWorkspace({
   authMode = 'web',
   onFetchAttachmentBytes,
   onSubmit,
+  onRetryLastTurn,
+  onOpenCapabilitiesSettings,
+  isCrossChannelReadOnly = false,
+  onContinueInApp,
+  isTainted = false,
   onCancelTurn,
   onResolveApproval,
   onAnswerClarification,
@@ -887,6 +982,15 @@ export function ChatWorkspace({
   );
 
   const starters = activeProject && activeProject.folders.length > 0 ? PROJECT_STARTERS : GENERAL_STARTERS;
+  const latestAssistantId = useMemo(() => {
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i];
+      if (entry.kind === 'message' && entry.item.role === 'assistant') {
+        return entry.item.id;
+      }
+    }
+    return null;
+  }, [entries]);
 
   return (
     <div className="chat-stage" data-testid="chat-workspace">
@@ -901,6 +1005,26 @@ export function ChatWorkspace({
           onPointerDown={cancelProgrammaticScroll}
         >
           <div className="chat-stream" role="log" aria-label="Conversation transcript">
+            {isCrossChannelReadOnly && (
+              <div className="banner" role="status" data-testid="cross-channel-readonly-banner">
+                <span>This conversation started in another channel and is shown read-only here.</span>
+                {onContinueInApp && (
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => void onContinueInApp()}>
+                    Continue in App
+                  </button>
+                )}
+              </div>
+            )}
+            {isTainted && (
+              <div className="banner banner-warn" role="status" data-testid="external-content-notice">
+                <span className="row-actions" style={{ gap: 6 }}>
+                  <AlertTriangleIcon size={14} />
+                  <span>
+                    External content is in this conversation. Sensitive actions require your explicit approval.
+                  </span>
+                </span>
+              </div>
+            )}
             {entries.length === 0 ? (
               <div className="chat-empty-hero">
                 <div className="chat-empty-mark" aria-hidden="true">
@@ -936,6 +1060,9 @@ export function ChatWorkspace({
                     item={entry.item}
                     personaName={personaName}
                     authMode={authMode}
+                    isLatestAssistant={entry.item.id === latestAssistantId}
+                    onRetry={onRetryLastTurn ? () => void onRetryLastTurn() : undefined}
+                    onOpenCapabilitiesSettings={onOpenCapabilitiesSettings}
                     onFetchAttachmentBytes={onFetchAttachmentBytes}
                   />
                 ),
@@ -982,33 +1109,46 @@ export function ChatWorkspace({
           onAnswerClarification={onAnswerClarification}
         />
 
-        <Composer
-          sessionId={sessionId}
-          turnActive={turnActive}
-          deliveryMode={deliveryMode}
-          catalog={catalog}
-          projects={projects}
-          activeProject={activeProject}
-          nodeTargets={nodeTargets}
-          onChangeProject={onChangeProject}
-          onOpenNewProject={onOpenNewProject}
-          onCheckNode={onCheckNode}
-          onChangeDeliveryMode={onChangeDeliveryMode}
-          sessionApprovalMode={sessionApprovalMode}
-          sessionApprovalSource={sessionApprovalSource}
-          sessionApprovalOverride={sessionApprovalOverride}
-          sessionSandboxMode={sessionSandboxMode}
-          sessionSandboxSource={sessionSandboxSource}
-          sessionSandboxOverride={sessionSandboxOverride}
-          sessionSandboxExpiresAt={sessionSandboxExpiresAt}
-          onChangeSessionSecurity={onChangeSessionSecurity}
-          onUploadAttachment={onUploadAttachment}
-          onSubmit={onSubmit}
-          onCancelTurn={onCancelTurn}
-          onOpenRewind={onOpenRewind}
-          onToggleTalk={onToggleTalk}
-          draftInjection={draftInjection}
-        />
+        {isCrossChannelReadOnly ? (
+          <div className="banner" role="region" aria-label="Read-only conversation notice" data-testid="cross-channel-composer-lock">
+            <span>Continue this conversation in Aura to send follow-up messages.</span>
+            {onContinueInApp && (
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => void onContinueInApp()}>
+                Continue in App
+              </button>
+            )}
+          </div>
+        ) : (
+          <Composer
+            sessionId={sessionId}
+            turnActive={turnActive}
+            deliveryMode={deliveryMode}
+            deliveryModeOverride={deliveryModeOverride}
+            catalog={catalog}
+            availableSkills={availableSkills}
+            projects={projects}
+            activeProject={activeProject}
+            nodeTargets={nodeTargets}
+            onChangeProject={onChangeProject}
+            onOpenNewProject={onOpenNewProject}
+            onCheckNode={onCheckNode}
+            onChangeDeliveryMode={onChangeDeliveryMode}
+            sessionApprovalMode={sessionApprovalMode}
+            sessionApprovalSource={sessionApprovalSource}
+            sessionApprovalOverride={sessionApprovalOverride}
+            sessionSandboxMode={sessionSandboxMode}
+            sessionSandboxSource={sessionSandboxSource}
+            sessionSandboxOverride={sessionSandboxOverride}
+            sessionSandboxExpiresAt={sessionSandboxExpiresAt}
+            onChangeSessionSecurity={onChangeSessionSecurity}
+            onUploadAttachment={onUploadAttachment}
+            onSubmit={onSubmit}
+            onCancelTurn={onCancelTurn}
+            onOpenRewind={onOpenRewind}
+            onToggleTalk={onToggleTalk}
+            draftInjection={draftInjection}
+          />
+        )}
       </div>
     </div>
   );

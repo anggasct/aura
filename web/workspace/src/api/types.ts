@@ -924,6 +924,7 @@ export interface SessionListItem {
   sandbox_source?: SecurityModeSource;
   sandbox_mode_override?: SandboxModeValue | '';
   sandbox_expires_at?: string;
+  tainted?: boolean;
 }
 
 export interface SessionPatchResponse {
@@ -936,6 +937,7 @@ export interface SessionPatchResponse {
   sandbox_source?: SecurityModeSource;
   sandbox_mode_override?: SandboxModeValue | '';
   sandbox_expires_at?: string;
+  tainted?: boolean;
 }
 
 export interface SessionEvent {
@@ -972,7 +974,7 @@ export interface SendMessageRequest {
   text: string;
   attachment_ids?: string[];
   tier_hint?: '' | 'fast' | 'deep';
-  effort_hint?: '' | 'low' | 'medium' | 'high';
+  effort_hint?: '' | 'off' | 'low' | 'medium' | 'high' | 'max';
   skill?: string;
   project_id?: string;
 }

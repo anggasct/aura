@@ -630,14 +630,14 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
             <AuraBrandMark size={32} />
           </div>
           <div>
-            <div className="brand-title">Aura Zero-YAML Setup</div>
-            <div className="brand-sub">
-              {status?.server_fingerprint ? (
-                <span className="mono">{status.server_fingerprint.slice(0, 24)}...</span>
-              ) : (
-                'First-run owner pairing and model setup'
-              )}
-            </div>
+            <div className="brand-title">Set Up Aura</div>
+            <div className="brand-sub">First-run setup for your private Aura assistant</div>
+            {status?.server_fingerprint && (
+              <details className="field-hint" style={{ marginTop: 4 }}>
+                <summary style={{ cursor: 'pointer' }}>Station fingerprint</summary>
+                <span className="mono">{status.server_fingerprint}</span>
+              </details>
+            )}
           </div>
         </div>
 
@@ -1061,7 +1061,7 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
                 onClick={() => void handleFinishSetup()}
                 disabled={phase !== null}
               >
-                Commit Revision #1 &amp; Open Workspace
+                Finish Setup &amp; Open Aura
               </button>
             </div>
           </div>

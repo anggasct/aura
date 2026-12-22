@@ -279,7 +279,7 @@ describe('Cross-Surface IA Parity Gate & End-User UX P0 (B1-B4, H3)', () => {
     expect(screen.getByTestId('setup-cap-public-web')).toHaveAttribute('aria-pressed', 'true');
 
     fireEvent.click(screen.getByRole('button', { name: /Continue to Channels/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Commit Revision #1/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Finish Setup & Open Aura/i }));
 
     await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1));
     expect(validateRequests).toHaveLength(1);

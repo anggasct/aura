@@ -25,10 +25,26 @@ import {
   sortProjects,
 } from '../projects/projectUtils';
 
+export type ReasoningEffortHint = '' | 'off' | 'low' | 'medium' | 'high' | 'max';
+
+export const CANONICAL_REASONING_EFFORTS: ReadonlyArray<{ id: ReasoningEffortHint; label: string }> = [
+  { id: '', label: 'Auto' },
+  { id: 'off', label: 'Off' },
+  { id: 'low', label: 'Low' },
+  { id: 'medium', label: 'Medium' },
+  { id: 'high', label: 'High' },
+  { id: 'max', label: 'Max' },
+];
+
+export interface ComposerSkillOption {
+  name: string;
+  description?: string;
+}
+
 export interface ComposerSubmitPayload {
   text: string;
   tierHint: '' | 'fast' | 'deep';
-  effortHint: '' | 'low' | 'medium' | 'high';
+  effortHint: ReasoningEffortHint;
   skill: string;
   attachmentIds: string[];
   attachments?: AttachmentUploadResponse[];
@@ -39,14 +55,16 @@ interface ComposerProps {
   sessionId: string;
   turnActive: boolean;
   deliveryMode: DeliveryMode;
+  deliveryModeOverride?: string;
   catalog: CommandCatalogResponse;
+  availableSkills?: ComposerSkillOption[];
   projects: ProjectView[];
   activeProject: ProjectView | null;
   nodeTargets: NodeTarget[];
   onChangeProject: (projectId: string | null) => Promise<void> | void;
   onOpenNewProject: () => void;
   onCheckNode: (deviceId: string) => void;
-  onChangeDeliveryMode: (mode: DeliveryMode) => Promise<void>;
+  onChangeDeliveryMode: (mode: DeliveryMode | 'default') => Promise<void>;
   sessionApprovalMode?: string;
   sessionApprovalSource?: string;
   sessionApprovalOverride?: string;
@@ -77,7 +95,9 @@ export function Composer({
   sessionId,
   turnActive,
   deliveryMode,
+  deliveryModeOverride,
   catalog,
+  availableSkills = [],
   projects,
   activeProject,
   nodeTargets,
@@ -102,8 +122,9 @@ export function Composer({
 }: ComposerProps) {
   const [text, setText] = useState('');
   const [tierHint, setTierHint] = useState<'' | 'fast' | 'deep'>('');
-  const [effortHint, setEffortHint] = useState<'' | 'low' | 'medium' | 'high'>('');
+  const [effortHint, setEffortHint] = useState<ReasoningEffortHint>('');
   const [skill, setSkill] = useState('');
+  const [skillQuery, setSkillQuery] = useState('');
   const [attachments, setAttachments] = useState<AttachmentUploadResponse[]>([]);
   const [tuneOpen, setTuneOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -323,9 +344,9 @@ export function Composer({
       )}
 
       {tuneOpen && (
-        <div className="tune-popover" role="dialog" aria-label="Tune turn overrides" data-testid="tune-popover">
+        <div className="tune-popover" role="dialog" aria-label="Tune" data-testid="tune-popover">
           <div className="card-header">
-            <strong style={{ fontSize: 13.5 }}>Tune Turn</strong>
+            <strong style={{ fontSize: 13.5 }}>Tune</strong>
             <button
               type="button"
               className="btn btn-ghost btn-icon"
@@ -446,15 +467,8 @@ export function Composer({
 
           <div className="field">
             <span className="field-label">Reasoning Effort</span>
-            <div className="segmented" role="group" aria-label="Reasoning Effort">
-              {(
-                [
-                  { id: '', label: 'Default' },
-                  { id: 'low', label: 'Low' },
-                  { id: 'medium', label: 'Medium' },
-                  { id: 'high', label: 'High' },
-                ] as const
-              ).map((opt) => (
+            <div className="segmented" role="group" aria-label="Reasoning Effort" style={{ flexWrap: 'wrap' }}>
+              {CANONICAL_REASONING_EFFORTS.map((opt) => (
                 <button
                   key={opt.label}
                   type="button"
@@ -469,7 +483,20 @@ export function Composer({
           </div>
 
           <div className="field">
-            <span className="field-label">Follow-up Delivery</span>
+            <div className="row-actions" style={{ justifyContent: 'space-between' }}>
+              <span className="field-label">Follow-up Delivery</span>
+              {deliveryModeOverride && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ minHeight: 24, padding: '0 6px' }}
+                  data-testid="tune-delivery-use-default"
+                  onClick={() => void onChangeDeliveryMode('default')}
+                >
+                  Use default
+                </button>
+              )}
+            </div>
             <div className="segmented" role="group" aria-label="Follow-up Delivery">
               {(['steer', 'queue', 'interrupt'] as const).map((m) => (
                 <button
@@ -563,16 +590,81 @@ export function Composer({
           )}
 
           <div className="field">
-            <label className="field-label" htmlFor="tune-skill-input">
-              Pinned Skill
-            </label>
-            <input
-              id="tune-skill-input"
-              className="input input-sm mono"
-              value={skill}
-              onChange={(e) => setSkill(e.target.value)}
-              placeholder="e.g. code-review"
-            />
+            <div className="row-actions" style={{ justifyContent: 'space-between' }}>
+              <label className="field-label" htmlFor="tune-skill-input">
+                Pinned Skill
+              </label>
+              {skill && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ minHeight: 22, padding: '0 6px' }}
+                  onClick={() => {
+                    setSkill('');
+                    setSkillQuery('');
+                  }}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            {availableSkills.length > 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }} data-testid="tune-skill-picker">
+                <input
+                  id="tune-skill-input"
+                  className="input input-sm"
+                  value={skillQuery}
+                  onChange={(e) => setSkillQuery(e.target.value)}
+                  placeholder="Search installed skills..."
+                  aria-label="Search installed skills"
+                />
+                <div className="target-picker-list" role="listbox" aria-label="Installed skills" style={{ maxHeight: 132 }}>
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={skill === ''}
+                    className={`target-picker-item ${skill === '' ? 'selected' : ''}`}
+                    onClick={() => setSkill('')}
+                  >
+                    <span>None (automatic)</span>
+                  </button>
+                  {availableSkills
+                    .filter((item) => {
+                      const q = skillQuery.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        item.name.toLowerCase().includes(q) ||
+                        (item.description || '').toLowerCase().includes(q)
+                      );
+                    })
+                    .map((item) => (
+                      <button
+                        key={item.name}
+                        type="button"
+                        role="option"
+                        aria-selected={skill === item.name}
+                        className={`target-picker-item ${skill === item.name ? 'selected' : ''}`}
+                        onClick={() => setSkill(item.name)}
+                      >
+                        <span style={{ fontWeight: 500 }}>{item.name}</span>
+                        {item.description && (
+                          <span className="field-hint" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {item.description}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                </div>
+              </div>
+            ) : (
+              <input
+                id="tune-skill-input"
+                className="input input-sm mono"
+                value={skill}
+                onChange={(e) => setSkill(e.target.value)}
+                placeholder="No skills installed yet"
+              />
+            )}
           </div>
 
           <div className="row-actions" style={{ justifyContent: 'space-between' }}>

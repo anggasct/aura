@@ -1154,7 +1154,14 @@ export function SettingsHub({
               doc={doc}
               schema={schema}
               secrets={secrets}
+              personas={personas}
               onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
+              onPutSecret={async (name, value) => {
+                const ok = await handlePutSecret(name, value, 'global');
+                if (!ok) {
+                  throw new Error('Secret save was cancelled.');
+                }
+              }}
               onTestConnection={handleTestConnection}
               onOpenSecretMigration={openSecretsSection}
             />

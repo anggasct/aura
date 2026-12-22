@@ -112,7 +112,7 @@ fun buildWorkspaceHubItems(state: WorkspaceHubState): List<WorkspaceHubItem> = b
         add(
             WorkspaceHubItem(
                 id = WorkspaceModuleId.LIVE_CANVAS,
-                title = "Live Canvas",
+                title = "Canvas",
                 subtitle = if (state.canvasPanelCount > 0) {
                     "${state.canvasPanelCount} panel${if (state.canvasPanelCount == 1) "" else "s"}"
                 } else {

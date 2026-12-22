@@ -769,7 +769,9 @@ describe('Multi-Project Workspaces, Grouped Sidebar, Multi-Root Workbench & Cano
     ).toBe(true);
 
     fireEvent.click(screen.getByText('architecture.md'));
-    await waitFor(() => expect(screen.getByTestId('workbench-file-viewer')).toHaveTextContent('# Aura Architecture'));
+    await waitFor(() => expect(screen.getByTestId('workbench-markdown-preview')).toHaveTextContent('Aura Architecture'));
+    fireEvent.click(screen.getByRole('button', { name: 'Raw' }));
+    await waitFor(() => expect(screen.getByTestId('workbench-raw-viewer')).toHaveTextContent('# Aura Architecture'));
 
     fireEvent.click(screen.getByRole('tab', { name: 'Diff' }));
     await waitFor(() => expect(screen.getByText('+new code')).toBeInTheDocument());

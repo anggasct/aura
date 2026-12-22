@@ -532,7 +532,6 @@ fun AuraAppRoot(
 
             AuraModalBottomSheet(
                 visible = state.inspectingCanvasPanelId != null &&
-                    activeCanvasPanel != null &&
                     state.confirmingOperation == null &&
                     state.inspectingApproval == null,
                 onDismiss = { controller.dismissCanvasSheet() },
@@ -561,8 +560,15 @@ fun AuraAppRoot(
                             controller.showToast("Copied")
                         },
                     )
+                } else {
+                    CanvasEmptySheetContent(
+                        onOpenChat = {
+                            controller.dismissCanvasSheet()
+                            controller.navigate(AppRoute.CHAT)
+                        },
+                    )
                 }
-                }
+            }
             }
 
             OperationConfirmSheet(
@@ -738,6 +744,11 @@ fun AuraAppRoot(
                         onRename = {
                             actionsSession = null
                             renamingSession = session
+                        },
+                        onFork = {
+                            actionsSession = null
+                            scope.launch { drawerState.close() }
+                            controller.forkSession(session.id)
                         },
                         onDelete = {
                             actionsSession = null
@@ -2320,10 +2331,41 @@ private fun AttachSheetContent(
 }
 
 @Composable
+private fun CanvasEmptySheetContent(
+    onOpenChat: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = "Canvas",
+            style = MaterialTheme.typography.titleMedium,
+            color = c.ink,
+        )
+        Text(
+            text = "Interactive checklists, charts, and live workspace panels created by Aura will appear here.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.ink2,
+        )
+        AuraActionButton(
+            label = "Back to Chat",
+            variant = AuraButtonVariant.Primary,
+            fullWidth = true,
+            onClick = onOpenChat,
+        )
+    }
+}
+
+@Composable
 private fun SessionActionsSheetContent(
     session: SessionSummary,
     onMoveToProject: () -> Unit,
     onRename: () -> Unit,
+    onFork: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val c = LocalAuraColors.current
@@ -2368,6 +2410,20 @@ private fun SessionActionsSheetContent(
         ) {
             Icon(AuraIcons.RenamePencil, contentDescription = null, tint = c.ink, modifier = Modifier.size(18.dp))
             Text("Rename", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = c.ink)
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clip(RoundedCornerShape(AuraRadius.Md))
+                .background(c.surface)
+                .clickable(role = Role.Button, onClick = onFork)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(AuraIcons.GitBranch, contentDescription = null, tint = c.ink, modifier = Modifier.size(18.dp))
+            Text("Fork", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = c.ink)
         }
         Row(
             modifier = Modifier
