@@ -4277,6 +4277,17 @@
                     "x-aura-tier": 1,
                     "x-aura-widget": "toggle"
                   },
+                  "unmetered": {
+                    "type": "boolean",
+                    "x-aura-biometric": "never",
+                    "x-aura-group": "models",
+                    "x-aura-label": "Unmetered",
+                    "x-aura-mesh-scope": "global",
+                    "x-aura-reload": "hot",
+                    "x-aura-reload-tier": "hot",
+                    "x-aura-tier": 1,
+                    "x-aura-widget": "toggle"
+                  },
                   "prompt_caching": {
                     "type": "boolean",
                     "x-aura-biometric": "never",
