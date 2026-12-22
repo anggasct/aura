@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -336,6 +337,9 @@ func requestHasVisionImageURL(req lifecycleGateLLMRequest) bool {
 }
 
 func TestLifecycleSmokeGateRealServerRestartConfigAndVisionTurn(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Build(SurfaceServer) requires Linux: the filesystem adapters refuse other systems")
+	}
 	restoreDefaultLogger(t)
 	ctx := t.Context()
 
@@ -843,6 +847,9 @@ func TestLifecycleSmokeGateRealServerRestartConfigAndVisionTurn(t *testing.T) {
 }
 
 func TestLifecycleSmokeGateSetupClaimImmediateRestartSurvives(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Build(SurfaceServer) requires Linux: the filesystem adapters refuse other systems")
+	}
 	restoreDefaultLogger(t)
 	ctx := t.Context()
 
@@ -1045,7 +1052,7 @@ func isolatedZeroYAMLEnv(home, dataDir string, extra map[string]string) []string
 	return env
 }
 
-func startRealAuraSubprocess(t *testing.T, binPath string, env []string) (stop func(), output func() string, exited <-chan error) {
+func startRealAuraSubprocess(t *testing.T, binPath string, env []string) (stop func(), output func() string, exited <-chan struct{}, exitErr func() error) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), binPath, "server")
 	cmd.Env = env
@@ -1055,9 +1062,11 @@ func startRealAuraSubprocess(t *testing.T, binPath string, env []string) (stop f
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start aura server subprocess: %v", err)
 	}
-	done := make(chan error, 1)
+	done := make(chan struct{})
+	var waitErr error
 	go func() {
-		done <- cmd.Wait()
+		waitErr = cmd.Wait()
+		close(done)
 	}()
 	var stopOnce sync.Once
 	stop = func() {
@@ -1076,7 +1085,10 @@ func startRealAuraSubprocess(t *testing.T, binPath string, env []string) (stop f
 		})
 	}
 	t.Cleanup(stop)
-	return stop, outBuf.String, done
+	return stop, outBuf.String, done, func() error {
+		<-done
+		return waitErr
+	}
 }
 
 func extractSetupTokenFromOutput(output, wantPrefix string) (string, bool) {
@@ -1097,13 +1109,13 @@ func extractSetupTokenFromOutput(output, wantPrefix string) (string, bool) {
 	return tok, tok != ""
 }
 
-func waitForHTTPStatus(t *testing.T, client *http.Client, method, targetURL string, wantStatus int, exited <-chan error, output func() string) []byte {
+func waitForHTTPStatus(t *testing.T, client *http.Client, method, targetURL string, wantStatus int, exited <-chan struct{}, exitErr func() error, output func() string) []byte {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
-		case err := <-exited:
-			t.Fatalf("aura server exited prematurely while waiting for %s %s: %v\noutput:\n%s", method, targetURL, err, output())
+		case <-exited:
+			t.Fatalf("aura server exited prematurely while waiting for %s %s: %v\noutput:\n%s", method, targetURL, exitErr(), output())
 		default:
 		}
 		req, err := http.NewRequestWithContext(t.Context(), method, targetURL, http.NoBody)
@@ -1125,6 +1137,9 @@ func waitForHTTPStatus(t *testing.T, client *http.Client, method, targetURL stri
 }
 
 func TestZeroYAMLRealBinaryFreshBootClaimRestartAndWebLogin(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Build(SurfaceServer) requires Linux: the filesystem adapters refuse other systems")
+	}
 	ctx := t.Context()
 	binPath := buildRealAuraBinaryForGate(t)
 	llmStub := newLifecycleGateLLMStub(t)
@@ -1142,12 +1157,12 @@ func TestZeroYAMLRealBinaryFreshBootClaimRestartAndWebLogin(t *testing.T) {
 		"AURA_BOOTSTRAP_LISTEN": bootstrapAddr,
 		"AURA_HEALTH_LISTEN":    healthAddr,
 	})
-	stop1, output1, exited1 := startRealAuraSubprocess(t, binPath, env1)
+	stop1, output1, exited1, exitErr1 := startRealAuraSubprocess(t, binPath, env1)
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	baseURL := "http://" + bootstrapAddr
 
-	statusBody := waitForHTTPStatus(t, client, http.MethodGet, baseURL+"/v1/app/setup/status", http.StatusOK, exited1, output1)
+	statusBody := waitForHTTPStatus(t, client, http.MethodGet, baseURL+"/v1/app/setup/status", http.StatusOK, exited1, exitErr1, output1)
 	var setupStatus appchannel.SetupStatusResponse
 	if err := json.Unmarshal(statusBody, &setupStatus); err != nil {
 		t.Fatalf("decode setup status: %v", err)
@@ -1223,9 +1238,9 @@ func TestZeroYAMLRealBinaryFreshBootClaimRestartAndWebLogin(t *testing.T) {
 	env2 := isolatedZeroYAMLEnv(home, dataDir, map[string]string{
 		"AURA_HEALTH_LISTEN": healthAddr2,
 	})
-	stop2, output2, exited2 := startRealAuraSubprocess(t, binPath, env2)
+	stop2, output2, exited2, exitErr2 := startRealAuraSubprocess(t, binPath, env2)
 
-	waitForHTTPStatus(t, client, http.MethodGet, baseURL+"/v1/app/setup/status", http.StatusGone, exited2, output2)
+	waitForHTTPStatus(t, client, http.MethodGet, baseURL+"/v1/app/setup/status", http.StatusGone, exited2, exitErr2, output2)
 
 	sessionsResp := doE2EJSON(t, client, http.MethodGet, baseURL+"/v1/app/sessions", claimBody.Credential, nil)
 	if sessionsResp.Status != http.StatusOK {
