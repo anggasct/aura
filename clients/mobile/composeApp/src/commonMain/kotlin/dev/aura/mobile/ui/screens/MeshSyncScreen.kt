@@ -66,6 +66,7 @@ fun MeshSyncScreen(
     onRevokePeer: (nodeId: String) -> Unit,
     onFailoverLeader: (targetNodeId: String) -> Unit,
     onPairMeshNode: () -> Unit = {},
+    onOpenPolicySettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalAuraColors.current
@@ -83,6 +84,13 @@ fun MeshSyncScreen(
             subtitle = "Role: ${s.localRole.ifBlank { "mobile_edge" }} · Epoch ${s.keyEpoch}",
             onNavigateBack = onBack,
             actions = {
+                onOpenPolicySettings?.let { openPolicy ->
+                    AuraIconAction(
+                        icon = AuraIcons.Sliders,
+                        contentDescription = "Mesh & Sync Settings",
+                        onClick = openPolicy,
+                    )
+                }
                 AuraIconAction(
                     icon = AuraIcons.Retry,
                     contentDescription = "Refresh",

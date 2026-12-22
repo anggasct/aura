@@ -12,7 +12,9 @@ export interface PasskeyModalProps {
   diffs?: FieldDiff[];
   previewLines?: string[];
   confirmLabel?: string;
+  secondaryConfirmLabel?: string;
   onConfirm: () => Promise<void>;
+  onSecondaryConfirm?: () => Promise<void>;
   onCancel: () => void;
 }
 
@@ -25,7 +27,9 @@ export function PasskeyModal({
   diffs = [],
   previewLines = [],
   confirmLabel = 'Verify & Confirm',
+  secondaryConfirmLabel,
   onConfirm,
+  onSecondaryConfirm,
   onCancel,
 }: PasskeyModalProps) {
   const [phase, setPhase] = useState<string | null>(null);
@@ -42,11 +46,11 @@ export function PasskeyModal({
     return null;
   }
 
-  const handleConfirm = async () => {
+  const handleConfirm = async (fn: () => Promise<void>) => {
     setError(null);
-    setPhase('Requesting hardware challenge — waiting for verification');
+    setPhase('Waiting for Passkey or biometric verification…');
     try {
-      await onConfirm();
+      await fn();
       setPhase(null);
     } catch (err) {
       setPhase(null);
@@ -125,7 +129,22 @@ export function PasskeyModal({
           <button type="button" className="btn" onClick={onCancel} disabled={phase !== null}>
             Cancel
           </button>
-          <button type="button" className="btn btn-primary" onClick={handleConfirm} disabled={phase !== null}>
+          {secondaryConfirmLabel && onSecondaryConfirm && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void handleConfirm(onSecondaryConfirm)}
+              disabled={phase !== null}
+            >
+              <span>{secondaryConfirmLabel}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => void handleConfirm(onConfirm)}
+            disabled={phase !== null}
+          >
             <FingerprintIcon size={18} />
             <span>{confirmLabel}</span>
           </button>

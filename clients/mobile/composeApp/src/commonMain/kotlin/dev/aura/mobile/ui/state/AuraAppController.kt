@@ -9528,6 +9528,20 @@ class AuraAppController(
         _state.update { it.copy(setupWizard = it.setupWizard.copy(safetyPreset = preset)) }
     }
 
+    fun selectSetupCapabilityPreset(preset: SetupCapabilityPreset) {
+        _state.update { it.copy(setupWizard = it.setupWizard.copy(enabledCapabilities = preset.capabilities)) }
+    }
+
+    fun toggleSetupCapability(capabilityId: String) {
+        val clean = capabilityId.trim()
+        if (clean.isEmpty()) return
+        _state.update { st ->
+            val cur = st.setupWizard.enabledCapabilities
+            val next = if (clean in cur) cur - clean else cur + clean
+            st.copy(setupWizard = st.setupWizard.copy(enabledCapabilities = next))
+        }
+    }
+
     fun continueSetupToChannels() {
         val wiz = _state.value.setupWizard
         val parsed = wiz.budgetTokensDraft.toIntOrNull()
@@ -9569,12 +9583,16 @@ class AuraAppController(
             runCatching {
                 val doc = coord.fetchConfig()
                 val patches = ArrayList<kotlinx.serialization.json.JsonObject>()
+                val hasPricing = wiz.selectedDiscoveredModel?.pricing?.let { p ->
+                    p.microsPerInputToken > 0 || p.microsPerOutputToken > 0
+                } == true
                 patches.add(
                     ConfigPatchBuilders.buildProviderAndModelPatch(
                         providerId = wiz.selectedProvider.id,
                         modelId = wiz.modelId,
                         baseUrl = wiz.baseUrl,
                         secretRef = wiz.savedSecretRef.ifBlank { null },
+                        hasExplicitPricing = hasPricing,
                     ),
                 )
                 patches.add(
@@ -9588,6 +9606,9 @@ class AuraAppController(
                     ),
                 )
                 patches.add(ConfigPatchBuilders.buildSecurityAndReviewerPatch(approvalMode = wiz.safetyPreset))
+                if (wiz.enabledCapabilities.isNotEmpty()) {
+                    patches.add(ConfigPatchBuilders.buildCapabilitiesPatch(wiz.enabledCapabilities))
+                }
                 val appChannelEnabled = (doc.config["channels"] as? JsonObject)
                     ?.get("app")
                     ?.let { it as? JsonObject }
@@ -9609,11 +9630,17 @@ class AuraAppController(
                     )
                 }
                 val combined = ConfigPatchBuilders.mergePatches(*patches.toTypedArray())
+                val plan = coord.validatePatch(doc.activeRevision, combined)
+                require(plan.valid) {
+                    plan.errors.joinToString("; ") { "${it.path}: ${it.message}" }.ifBlank { "Initial configuration is invalid" }
+                }
                 _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.APPLYING)) }
                 coord.applyPatch(
                     baseRevision = doc.activeRevision,
                     patch = combined,
                     reason = "initial zero-yaml onboarding setup",
+                    knownPlan = plan,
+                    restartAfterApply = plan.restartRequired,
                 )
             }.onSuccess { applied ->
                 _state.update {
@@ -9621,6 +9648,8 @@ class AuraAppController(
                         setupWizard = it.setupWizard.copy(
                             step = SetupWizardStep.COMPLETE,
                             committedRevision = applied.revision,
+                            restartPending = applied.pendingRestart,
+                            restarting = applied.restarting,
                             phase = ConfigControlPhase.IDLE,
                             error = null,
                         ),
@@ -9766,23 +9795,82 @@ class AuraAppController(
         val baseRev = _state.value.configControl.activeRevision
         scope.launch {
             _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.VALIDATING, error = null)) }
-            runCatching { coord.validatePatch(baseRev, patch) }
-                .onSuccess { plan ->
+            val plan = try {
+                coord.validatePatch(baseRev, patch)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
+                _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Validation failed")) }
+                return@launch
+            }
+            if (plan.valid && plan.diff.isEmpty()) {
+                _state.update {
+                    it.copy(
+                        configControl = it.configControl.copy(
+                            pendingPlan = null,
+                            pendingPatch = null,
+                            phase = ConfigControlPhase.IDLE,
+                            statusNotice = "No changes to save",
+                            error = null,
+                        ),
+                    )
+                }
+                return@launch
+            }
+            val autoApplySafeTier1 = plan.valid &&
+                !plan.biometricRequired &&
+                !plan.restartRequired &&
+                plan.tierRequired <= 1
+            if (autoApplySafeTier1) {
+                _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.APPLYING, error = null)) }
+                try {
+                    val applied = coord.applyPatch(
+                        baseRevision = baseRev,
+                        patch = patch,
+                        reason = reason,
+                        knownPlan = plan,
+                    )
                     _state.update {
                         it.copy(
                             configControl = it.configControl.copy(
-                                pendingPlan = plan,
-                                pendingPatch = patch,
-                                pendingPatchReason = reason,
-                                phase = ConfigControlPhase.IDLE,
-                                error = if (!plan.valid) plan.errors.joinToString("; ") { e -> "${e.path}: ${e.message}" } else null,
+                                pendingPlan = null,
+                                pendingPatch = null,
+                                phase = ConfigControlPhase.RELOADING_SUBSYSTEMS,
+                                statusNotice = "Saved (rev #${applied.revision})",
                             ),
                         )
                     }
+                    refreshConfigControl()
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (err: Exception) {
+                    _state.update {
+                        it.copy(
+                            configControl = it.configControl.copy(
+                                pendingPlan = null,
+                                pendingPatch = null,
+                                phase = ConfigControlPhase.IDLE,
+                                error = err.message ?: "Apply failed",
+                            ),
+                        )
+                    }
+                    if ((err as? AppApiException)?.statusCode == 409) {
+                        refreshConfigControl()
+                    }
                 }
-                .onFailure { err ->
-                    _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Validation failed")) }
+            } else {
+                _state.update {
+                    it.copy(
+                        configControl = it.configControl.copy(
+                            pendingPlan = plan,
+                            pendingPatch = patch,
+                            pendingPatchReason = reason,
+                            phase = ConfigControlPhase.IDLE,
+                            error = if (!plan.valid) plan.errors.joinToString("; ") { e -> "${e.path}: ${e.message}" } else null,
+                        ),
+                    )
                 }
+            }
         }
     }
 
@@ -9790,35 +9878,47 @@ class AuraAppController(
         _state.update { it.copy(configControl = it.configControl.copy(pendingPlan = null, pendingPatch = null)) }
     }
 
-    fun confirmPendingConfigPatch() {
+    fun confirmPendingConfigPatch(restartAfterApply: Boolean = false) {
         val coord = configControlCoordinator ?: return
         val cur = _state.value.configControl
         val patch = cur.pendingPatch ?: return
         val plan = cur.pendingPlan
         val baseRev = cur.activeRevision
         scope.launch {
-            val nextPhase = if (plan?.biometricRequired == true) ConfigControlPhase.SIGNING_BIOMETRIC else ConfigControlPhase.APPLYING
+            val nextPhase = if (plan?.biometricRequired == true || restartAfterApply) {
+                ConfigControlPhase.SIGNING_BIOMETRIC
+            } else {
+                ConfigControlPhase.APPLYING
+            }
             _state.update { it.copy(configControl = it.configControl.copy(phase = nextPhase, error = null)) }
-            runCatching {
-                coord.applyPatch(
+            try {
+                val applied = coord.applyPatch(
                     baseRevision = baseRev,
                     patch = patch,
                     reason = cur.pendingPatchReason,
                     knownPlan = plan,
+                    restartAfterApply = restartAfterApply,
                 )
-            }.onSuccess { applied ->
                 _state.update {
                     it.copy(
                         configControl = it.configControl.copy(
                             pendingPlan = null,
                             pendingPatch = null,
-                            phase = ConfigControlPhase.RELOADING_SUBSYSTEMS,
-                            statusNotice = "Applied revision #${applied.revision}",
+                            phase = if (applied.restarting) ConfigControlPhase.RESTARTING else ConfigControlPhase.RELOADING_SUBSYSTEMS,
+                            statusNotice = if (applied.restarting) {
+                                "Saved & restarting Aura server (rev #${applied.revision})…"
+                            } else {
+                                "Applied revision #${applied.revision}"
+                            },
                         ),
                     )
                 }
-                refreshConfigControl()
-            }.onFailure { err ->
+                if (!applied.restarting) {
+                    refreshConfigControl()
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
                 _state.update {
                     it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Apply failed"))
                 }

@@ -57,7 +57,7 @@ function contrastRatio(fgRaw: string, bgRaw: string, baseRaw?: string): number {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
-function resolveTokensFor(css: string, theme: 'light' | 'dark', palette: 'monochrome' | 'stone' | 'pine'): Record<string, string> {
+function resolveTokensFor(css: string, theme: 'light' | 'dark', palette: 'graphite' | 'stone' | 'pine'): Record<string, string> {
   const blocks: Array<{ selector: string; specificity: number; order: number; vars: Record<string, string> }> = [];
   const blockRe = /([^{}]+)\{([^{}]+)\}/g;
   let match: RegExpExecArray | null;
@@ -168,7 +168,7 @@ describe('Aura v2 Craft Web Workspace design system', () => {
     render(<App initialClient={client} />);
 
     await waitFor(() => expect(screen.getByTestId('chat-workspace')).toBeInTheDocument());
-    expect(document.documentElement.getAttribute('data-palette')).toBe('monochrome');
+    expect(document.documentElement.getAttribute('data-palette')).toBe('graphite');
     expect(document.documentElement.getAttribute('data-theme')).toBe('light');
     expect(window.localStorage.getItem('aura_ui_theme')).toBeNull();
     expect(window.localStorage.getItem('aura_ui_palette')).toBeNull();
@@ -193,10 +193,11 @@ describe('Aura v2 Craft Web Workspace design system', () => {
 
     await waitFor(() => expect(screen.getByTestId('settings-hub')).toBeInTheDocument());
     const nav = screen.getByRole('navigation', { name: 'Control Plane sections' });
+    expect(nav).toHaveTextContent('This Device');
     expect(nav).toHaveTextContent('Workspace');
     expect(nav).toHaveTextContent('Connectivity');
-    expect(nav).toHaveTextContent('Autonomy');
-    expect(nav).toHaveTextContent('Security & Fleet');
+    expect(nav).toHaveTextContent('Governance & Safety');
+    expect(nav).toHaveTextContent('Fleet & Devices');
     expect(nav).toHaveTextContent('System');
 
     await waitFor(() => expect(screen.getByTestId('settings-safe-mode-badge')).toBeInTheDocument());
@@ -216,7 +217,7 @@ describe('Aura v2 Craft Web Workspace design system', () => {
     const css = fsMod.readFileSync(pathMod.resolve('src/styles/tokens.css'), 'utf8');
     expect(css.length).toBeGreaterThan(1000);
     const modes: Array<'light' | 'dark'> = ['light', 'dark'];
-    const palettes: Array<'monochrome' | 'stone' | 'pine'> = ['monochrome', 'stone', 'pine'];
+    const palettes: Array<'graphite' | 'stone' | 'pine'> = ['graphite', 'stone', 'pine'];
 
     for (const theme of modes) {
       for (const palette of palettes) {

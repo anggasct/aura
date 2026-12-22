@@ -202,3 +202,18 @@ func (r Registry) Resolve(build Build, enabled []string, dependencies Dependenci
 
 	return Report{profile: build.Profile(), statuses: statuses}, validationErr
 }
+
+func (r Registry) Definitions() []Definition {
+	names := make([]string, 0, len(r.definitions))
+	for name := range r.definitions {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	out := make([]Definition, 0, len(names))
+	for _, name := range names {
+		def := r.definitions[name]
+		def.Profiles = slices.Clone(def.Profiles)
+		out = append(out, def)
+	}
+	return out
+}

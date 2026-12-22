@@ -2,10 +2,75 @@ import { useCallback, useEffect, useState } from 'react';
 import type { AuraWorkspaceClient } from '../../api/client';
 import type {
   ConfigDocumentResponse,
+  HostCapabilityStatus,
   HubFrame,
   SecurityStatusResponse,
   WebAuthnCredentialInfo,
 } from '../../api/types';
+
+const FALLBACK_CAPABILITIES: HostCapabilityStatus[] = [
+  {
+    id: 'provider-search',
+    label: 'Web Search',
+    description: 'Search the web for current information (uses DuckDuckGo out of the box, no API key required).',
+    category: 'web',
+    compiled: true,
+    available: true,
+    enabled: false,
+    active: false,
+    effectful: false,
+  },
+  {
+    id: 'public-web',
+    label: 'Web Reading',
+    description: 'Open and read public web pages and documentation links.',
+    category: 'web',
+    compiled: true,
+    available: true,
+    enabled: false,
+    active: false,
+    effectful: false,
+  },
+  {
+    id: 'workspace-read',
+    label: 'Read Project Files',
+    description: 'Browse folders, search code, and read files inside attached project workspaces.',
+    category: 'workspace',
+    compiled: true,
+    available: true,
+    enabled: false,
+    active: false,
+    effectful: false,
+  },
+  {
+    id: 'workspace-write',
+    label: 'Edit Project Files',
+    description: 'Create, modify, move, or delete files inside attached project workspaces.',
+    category: 'workspace',
+    compiled: true,
+    available: true,
+    enabled: false,
+    active: false,
+    effectful: true,
+  },
+  {
+    id: 'exec-linux',
+    label: 'Run Terminal Commands',
+    description: 'Execute shell commands inside an isolated Linux sandbox.',
+    category: 'workspace',
+    compiled: true,
+    available: true,
+    enabled: false,
+    active: false,
+    effectful: true,
+  },
+];
+
+const CAPABILITY_GROUPS: ReadonlyArray<{ id: string; title: string; subtitle: string }> = [
+  { id: 'web', title: 'Web & Research', subtitle: 'Safe read-only web access for search and reading links.' },
+  { id: 'workspace', title: 'Workspace & Execution', subtitle: 'Access files and run sandboxed commands inside attached projects.' },
+  { id: 'advanced', title: 'Advanced Runtimes', subtitle: 'Optional compiled runtimes such as browser automation, interpreter, and native channels.' },
+];
 import { FingerprintIcon, LockIcon, PlusIcon, ShieldLockIcon } from '../../components/Icons';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import { buildMinimalMergePatch } from '../../components/SchemaFormRenderer';
@@ -32,22 +97,31 @@ export function SecurityScreen({
   const secCfg = (doc.config.security as Record<string, unknown> | undefined) || {};
   const reviewerCfg = (doc.config.reviewer as Record<string, unknown> | undefined) || {};
   const accessCfg = (doc.config.access as Record<string, unknown> | undefined) || {};
+  const capabilitiesCfg = (doc.config.capabilities as Record<string, unknown> | undefined) || {};
 
   const baseApprovalMode = String(secCfg.approval_mode || 'auto_safe');
   const baseSandboxMode = String(secCfg.sandbox_mode || 'enforce');
   const baseReviewerEnabled = Boolean(reviewerCfg.enabled);
   const baseStandingGrantTTL = String(accessCfg.standing_grant_ttl || '24h');
+  const baseEnabledCaps = Array.isArray(capabilitiesCfg.enabled)
+    ? capabilitiesCfg.enabled.map((c) => String(c))
+    : [];
 
-  const isLocked = (path: string): boolean => Boolean(doc.provenance?.[path]?.locked);
+  const isLocked = (path: string): boolean => {
+    const pointer = path.startsWith('/') ? path : `/${path.replace(/\./g, '/')}`;
+    return Boolean(doc.provenance?.[pointer]?.locked || doc.provenance?.[path]?.locked);
+  };
   const approvalModeLocked = isLocked('security.approval_mode');
   const sandboxModeLocked = isLocked('security.sandbox_mode');
   const reviewerEnabledLocked = isLocked('reviewer.enabled');
   const standingGrantTTLLocked = isLocked('access.standing_grant_ttl');
+  const capabilitiesLocked = isLocked('capabilities.enabled') || isLocked('capabilities');
 
   const [approvalMode, setApprovalMode] = useState(baseApprovalMode);
   const [sandboxMode, setSandboxMode] = useState(baseSandboxMode);
   const [reviewerEnabled, setReviewerEnabled] = useState(baseReviewerEnabled);
   const [standingGrantTTL, setStandingGrantTTL] = useState(baseStandingGrantTTL);
+  const [selectedCaps, setSelectedCaps] = useState<string[]>(baseEnabledCaps);
   const [liveStatus, setLiveStatus] = useState<SecurityStatusResponse | null>(null);
   const [adminBusy, setAdminBusy] = useState(false);
   const [phase, setPhase] = useState<string | null>(null);
@@ -58,7 +132,45 @@ export function SecurityScreen({
     setSandboxMode(baseSandboxMode);
     setReviewerEnabled(baseReviewerEnabled);
     setStandingGrantTTL(baseStandingGrantTTL);
-  }, [doc.active_revision, baseApprovalMode, baseSandboxMode, baseReviewerEnabled, baseStandingGrantTTL]);
+    setSelectedCaps(baseEnabledCaps);
+  }, [
+    doc.active_revision,
+    baseApprovalMode,
+    baseSandboxMode,
+    baseReviewerEnabled,
+    baseStandingGrantTTL,
+    JSON.stringify(baseEnabledCaps),
+  ]);
+
+  const capabilityItems: HostCapabilityStatus[] =
+    doc.host_capabilities && doc.host_capabilities.length > 0
+      ? doc.host_capabilities
+      : FALLBACK_CAPABILITIES.map((item) => ({
+          ...item,
+          enabled: baseEnabledCaps.includes(item.id),
+          active: baseEnabledCaps.includes(item.id),
+        }));
+
+  const capsDirty =
+    JSON.stringify([...selectedCaps].sort()) !== JSON.stringify([...baseEnabledCaps].sort());
+
+  const toggleCapability = (capId: string) => {
+    if (capabilitiesLocked) return;
+    setSelectedCaps((prev) => (prev.includes(capId) ? prev.filter((id) => id !== capId) : [...prev, capId]));
+  };
+
+  const handleSaveCapabilities = async () => {
+    setError(null);
+    if (!capsDirty) return;
+    setPhase('Validating capability changes…');
+    try {
+      await onApplyPatch({ capabilities: { enabled: [...selectedCaps].sort() } }, 'update host capabilities');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save host capabilities');
+    } finally {
+      setPhase(null);
+    }
+  };
 
   const loadLiveStatus = useCallback(async () => {
     if (!client) return;
@@ -186,6 +298,87 @@ export function SecurityScreen({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <div className="card" data-testid="host-capabilities-card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Host Capabilities</h2>
+            <p className="card-subtitle">
+              Choose what Aura is allowed to do on this Station. Enabling a new capability restarts Aura smoothly after one confirmation.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            data-testid="save-capabilities-btn"
+            disabled={!capsDirty || capabilitiesLocked || phase !== null}
+            onClick={() => void handleSaveCapabilities()}
+          >
+            <span>Save &amp; Apply</span>
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {CAPABILITY_GROUPS.map((group) => {
+            const groupItems = capabilityItems.filter((item) => item.category === group.id);
+            if (groupItems.length === 0) return null;
+            return (
+              <div key={group.id} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div>
+                  <strong style={{ fontSize: 13 }}>{group.title}</strong>
+                  <div className="field-hint">{group.subtitle}</div>
+                </div>
+                {groupItems.map((cap) => {
+                  const checked = selectedCaps.includes(cap.id);
+                  const disabled = !cap.compiled || capabilitiesLocked;
+                  const statusLabel = !cap.compiled
+                    ? 'Not compiled'
+                    : cap.missing_dependency
+                      ? `Missing ${cap.missing_dependency}`
+                      : cap.active
+                        ? 'Active'
+                        : cap.enabled
+                          ? 'Restart pending'
+                          : 'Off';
+                  return (
+                    <div
+                      key={cap.id}
+                      className="toggle-row"
+                      data-testid={`host-cap-row-${cap.id}`}
+                      style={{ alignItems: 'center', gap: 12 }}
+                    >
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div className="row-actions" style={{ gap: 6, flexWrap: 'wrap' }}>
+                          <strong>{cap.label}</strong>
+                          <span
+                            className={`badge ${cap.active ? 'badge-success' : !cap.compiled ? 'badge-warn' : ''}`}
+                          >
+                            {statusLabel}
+                          </span>
+                          {cap.effectful && <span className="badge">Protected</span>}
+                        </div>
+                        <div className="field-hint">{cap.description}</div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={checked}
+                        aria-label={`Toggle ${cap.label}`}
+                        data-testid={`host-cap-toggle-${cap.id}`}
+                        className="switch"
+                        disabled={disabled}
+                        onClick={() => toggleCapability(cap.id)}
+                      >
+                        <span className="switch-thumb" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
       {client && (
         <div className="card" data-testid="runtime-admin-mode-card">
           <div className="card-header">

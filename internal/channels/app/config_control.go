@@ -25,17 +25,32 @@ const (
 	maxYAMLImportBytes          = 2 << 20
 )
 
+type HostCapabilityStatus struct {
+	ID                string `json:"id"`
+	Label             string `json:"label"`
+	Description       string `json:"description"`
+	Category          string `json:"category"`
+	Compiled          bool   `json:"compiled"`
+	Available         bool   `json:"available"`
+	Enabled           bool   `json:"enabled"`
+	Active            bool   `json:"active"`
+	Effectful         bool   `json:"effectful"`
+	MissingDependency string `json:"missing_dependency,omitempty"`
+	UnavailableReason string `json:"unavailable_reason,omitempty"`
+}
+
 type ConfigDocumentResponse struct {
-	ActiveRevision       int64          `json:"active_revision"`
-	GlobalRevision       int64          `json:"global_revision"`
-	NodeLocalRevision    int64          `json:"node_local_revision"`
-	ConfigMode           string         `json:"config_mode"`
-	SafeMode             bool           `json:"safe_mode"`
-	PendingRestart       bool           `json:"pending_restart"`
-	PendingRestartFields []string       `json:"pending_restart_fields"`
-	ETag                 string         `json:"etag"`
-	Config               any            `json:"config"`
-	Provenance           map[string]any `json:"provenance"`
+	ActiveRevision       int64                  `json:"active_revision"`
+	GlobalRevision       int64                  `json:"global_revision"`
+	NodeLocalRevision    int64                  `json:"node_local_revision"`
+	ConfigMode           string                 `json:"config_mode"`
+	SafeMode             bool                   `json:"safe_mode"`
+	PendingRestart       bool                   `json:"pending_restart"`
+	PendingRestartFields []string               `json:"pending_restart_fields"`
+	ETag                 string                 `json:"etag"`
+	Config               any                    `json:"config"`
+	Provenance           map[string]any         `json:"provenance"`
+	HostCapabilities     []HostCapabilityStatus `json:"host_capabilities,omitempty"`
 }
 
 type ConfigValidateRequest struct {
@@ -51,11 +66,12 @@ type ConfigChallengeRequest struct {
 }
 
 type ConfigApplyRequest struct {
-	BaseRevision int64                      `json:"base_revision"`
-	Patch        map[string]any             `json:"patch"`
-	MeshScope    string                     `json:"mesh_scope,omitempty"`
-	Reason       string                     `json:"reason,omitempty"`
-	UnlockProof  *configcontrol.UnlockProof `json:"unlock_proof,omitempty"`
+	BaseRevision      int64                      `json:"base_revision"`
+	Patch             map[string]any             `json:"patch"`
+	MeshScope         string                     `json:"mesh_scope,omitempty"`
+	Reason            string                     `json:"reason,omitempty"`
+	UnlockProof       *configcontrol.UnlockProof `json:"unlock_proof,omitempty"`
+	RestartAfterApply bool                       `json:"restart_after_apply,omitempty"`
 }
 
 type ConfigApplyResponse struct {
@@ -68,6 +84,7 @@ type ConfigApplyResponse struct {
 	PendingRestart       bool     `json:"pending_restart"`
 	PendingRestartFields []string `json:"pending_restart_fields"`
 	BiometricVerified    bool     `json:"biometric_verified"`
+	Restarting           bool     `json:"restarting,omitempty"`
 	ReloadedSubsystems   []string `json:"reloaded_subsystems,omitempty"`
 }
 
@@ -260,6 +277,7 @@ func (h *Handler) broadcastConfigEvents(ownerID string, res *ConfigApplyResponse
 		"global_revision":     res.GlobalRevision,
 		"node_local_revision": res.NodeLocalRevision,
 		"reloaded_subsystems": res.ReloadedSubsystems,
+		"restarting":          res.Restarting,
 	})
 	if err == nil {
 		h.hub.Publish(ownerID, &turn.HubFrame{
@@ -268,7 +286,7 @@ func (h *Handler) broadcastConfigEvents(ownerID string, res *ConfigApplyResponse
 			Payload: updatedPayload,
 		})
 	}
-	if res.RestartRequired || res.PendingRestart {
+	if (res.RestartRequired || res.PendingRestart) && !res.Restarting {
 		restartPayload, rErr := json.Marshal(map[string]any{
 			"revision":               res.Revision,
 			"pending_restart":        true,

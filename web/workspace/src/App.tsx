@@ -77,6 +77,7 @@ import {
   groupSessionsByProject,
   sortProjects,
 } from './features/projects/projectUtils';
+import { normalizeSettingsSection } from './features/settings/configDomains';
 import type { WorkbenchTab } from './features/workbench/CodingWorkbench';
 import { generateNativeSessionId } from './platform/crypto';
 import { addTelemetryBreadcrumb, attachTelemetryClient, installGlobalTelemetry } from './platform/telemetry';
@@ -101,40 +102,45 @@ const OperationsHubScreen = lazy(() =>
 
 type AuthRoute = 'login' | 'setup' | null;
 type DrawerTab = 'workbench' | 'canvas' | 'trace';
-type AuraPalette = 'monochrome' | 'stone' | 'pine';
+type AuraPalette = 'graphite' | 'stone' | 'pine';
+type AuraThemeMode = 'system' | 'dark' | 'light';
 
 const AURA_THEME_STORAGE_KEY = 'aura_ui_theme';
 const AURA_PALETTE_STORAGE_KEY = 'aura_ui_palette';
 
 const PALETTE_SWATCHES: ReadonlyArray<{ id: AuraPalette; label: string; light: string; dark: string }> = [
-  { id: 'monochrome', label: 'Monochrome', light: '#111113', dark: '#f5f5f7' },
+  { id: 'graphite', label: 'Graphite', light: '#111113', dark: '#f5f5f7' },
   { id: 'stone', label: 'Stone', light: '#a38f78', dark: '#d6c7b2' },
   { id: 'pine', label: 'Pine', light: '#2f6f4e', dark: '#6eb88d' },
 ];
 
-function readInitialTheme(): 'light' | 'dark' {
-  if (typeof window === 'undefined') return 'light';
-  try {
-    const stored = window.localStorage?.getItem(AURA_THEME_STORAGE_KEY);
-    if (stored === 'light' || stored === 'dark') return stored;
-    if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)')?.matches) {
-      return 'dark';
-    }
-  } catch {
-    // Ignore storage access errors in restricted frames.
+function resolveEffectiveTheme(mode: AuraThemeMode): 'light' | 'dark' {
+  if (mode === 'light' || mode === 'dark') return mode;
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light';
   }
   return 'light';
 }
 
+function readInitialThemeMode(): AuraThemeMode {
+  if (typeof window === 'undefined') return 'system';
+  try {
+    const stored = window.localStorage?.getItem(AURA_THEME_STORAGE_KEY);
+    if (stored === 'light' || stored === 'dark' || stored === 'system') return stored;
+  } catch {
+  }
+  return 'system';
+}
+
 function readInitialPalette(): AuraPalette {
-  if (typeof window === 'undefined') return 'monochrome';
+  if (typeof window === 'undefined') return 'graphite';
   try {
     const stored = window.localStorage?.getItem(AURA_PALETTE_STORAGE_KEY);
-    if (stored === 'monochrome' || stored === 'stone' || stored === 'pine') return stored;
+    if (stored === 'graphite' || stored === 'monochrome') return 'graphite';
+    if (stored === 'stone' || stored === 'pine') return stored;
   } catch {
-    // Ignore storage access errors in restricted frames.
   }
-  return 'monochrome';
+  return 'graphite';
 }
 
 function parsePath(pathname: string): {
@@ -180,30 +186,11 @@ function parsePath(pathname: string): {
     };
   }
   if (clean.startsWith('/settings')) {
-    const sub = clean.replace(/^\/settings\/?/, '').split('/')[0] as SettingsSection;
-    const validSettings: SettingsSection[] = [
-      'projects',
-      'models',
-      'personas',
-      'secrets',
-      'channels',
-      'self_improvement',
-      'cognition',
-      'media',
-      'tools',
-      'broadcast',
-      'security',
-      'sessions',
-      'nodes',
-      'mesh',
-      'operations',
-      'advanced',
-      'revisions',
-    ];
+    const sub = clean.replace(/^\/settings\/?/, '').split('/')[0];
     return {
       authRoute: null,
       nav: 'settings',
-      settingsSection: validSettings.includes(sub) ? sub : 'models',
+      settingsSection: normalizeSettingsSection(sub),
       opsTab: 'inbox',
     };
   }
@@ -950,7 +937,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [nav, setNav] = useState<WorkspaceNav>(initialRoute.nav);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(initialRoute.settingsSection);
   const [opsTab, setOpsTab] = useState<OpsTab>(initialRoute.opsTab);
-  const [theme, setTheme] = useState<'light' | 'dark'>(readInitialTheme);
+  const [themeMode, setThemeMode] = useState<AuraThemeMode>(readInitialThemeMode);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => resolveEffectiveTheme(readInitialThemeMode()));
   const [palette, setPalette] = useState<AuraPalette>(readInitialPalette);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -1188,12 +1176,26 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   );
 
   useEffect(() => {
+    setTheme(resolveEffectiveTheme(themeMode));
+    if (themeMode !== 'system' || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => setTheme(mq.matches ? 'dark' : 'light');
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    return undefined;
+  }, [themeMode]);
+
+  useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     document.documentElement.setAttribute('data-palette', palette);
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
       const bgMap: Record<AuraPalette, { light: string; dark: string }> = {
-        monochrome: { light: '#ffffff', dark: '#0a0a0b' },
+        graphite: { light: '#ffffff', dark: '#0a0a0b' },
         stone: { light: '#faf8f4', dark: '#11100f' },
         pine: { light: '#fbfcfb', dark: '#0b0d0c' },
       };
@@ -1201,24 +1203,25 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     }
   }, [theme, palette]);
 
-  const handleToggleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const next = prev === 'light' ? 'dark' : 'light';
-      try {
-        window.localStorage?.setItem(AURA_THEME_STORAGE_KEY, next);
-      } catch {
-        // Ignore storage persistence errors.
-      }
-      return next;
-    });
+  const handleChangeThemeMode = useCallback((next: AuraThemeMode) => {
+    setThemeMode(next);
+    setTheme(resolveEffectiveTheme(next));
+    try {
+      window.localStorage?.setItem(AURA_THEME_STORAGE_KEY, next);
+    } catch {
+    }
   }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    const next: 'light' | 'dark' = theme === 'light' ? 'dark' : 'light';
+    handleChangeThemeMode(next);
+  }, [theme, handleChangeThemeMode]);
 
   const handleSelectPalette = useCallback((next: AuraPalette) => {
     setPalette(next);
     try {
       window.localStorage?.setItem(AURA_PALETTE_STORAGE_KEY, next);
     } catch {
-      // Ignore storage persistence errors.
     }
   }, []);
 
@@ -3729,6 +3732,10 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     projects={projects}
                     latestConfigFrame={latestConfigFrame}
                     latestSecurityFrame={latestSecurityFrame}
+                    themeMode={themeMode}
+                    palette={palette}
+                    onChangeThemeMode={handleChangeThemeMode}
+                    onChangePalette={handleSelectPalette}
                     onProjectsChanged={refreshProjectsList}
                     onOpenNewProject={() => openAddProjectModal()}
                     onTargetsUpdated={setNodeTargets}

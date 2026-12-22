@@ -117,6 +117,33 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
   const [personaSoul, setPersonaSoul] = useState('You are Aura, a calm, direct personal AI assistant.');
   const [budgetTokens, setBudgetTokens] = useState('16000');
   const [safetyPreset, setSafetyPreset] = useState<'auto_safe' | 'strict'>('auto_safe');
+  const [enabledCapabilities, setEnabledCapabilities] = useState<string[]>(['provider-search', 'public-web']);
+
+  const normalizedCapsKey = [...enabledCapabilities].sort().join(',');
+  const activeCapabilityPreset: 'research' | 'assistant' | 'chat_only' | null =
+    normalizedCapsKey === 'provider-search,public-web'
+      ? 'research'
+      : normalizedCapsKey === 'exec-linux,provider-search,public-web,workspace-read,workspace-write'
+        ? 'assistant'
+        : normalizedCapsKey === ''
+          ? 'chat_only'
+          : null;
+
+  const applyCapabilityPreset = (next: 'research' | 'assistant' | 'chat_only') => {
+    if (next === 'research') {
+      setEnabledCapabilities(['provider-search', 'public-web']);
+    } else if (next === 'assistant') {
+      setEnabledCapabilities(['provider-search', 'public-web', 'workspace-read', 'workspace-write', 'exec-linux']);
+    } else {
+      setEnabledCapabilities([]);
+    }
+  };
+
+  const toggleSetupCapability = (capId: string) => {
+    setEnabledCapabilities((prev) =>
+      prev.includes(capId) ? prev.filter((c) => c !== capId) : [...prev, capId],
+    );
+  };
 
   const [telegramToken, setTelegramToken] = useState('');
   const [phase, setPhase] = useState<string | null>(null);
@@ -455,7 +482,7 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
         agents: {
           definitions: [
             {
-              id: 'aura',
+              id: 'main',
               name: personaName.trim() || 'Aura',
               soul: personaSoul.trim(),
               limits: { budget_tokens: Number(budgetTokens) || 16000 },
@@ -465,6 +492,13 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
         security: {
           approval_mode: safetyPreset,
         },
+        ...(enabledCapabilities.length > 0
+          ? {
+              capabilities: {
+                enabled: [...enabledCapabilities].sort(),
+              },
+            }
+          : {}),
       };
 
       const channelsPatch: Record<string, unknown> = {};
@@ -478,8 +512,13 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
           ? window.location.origin.replace(/\/+$/, '')
           : '';
       const resolvedPublicBaseUrl = existingPublicBaseUrl || browserOrigin || 'http://localhost:8285';
-      const appEnabledLocked = Boolean(existingProvenance['channels.app.enabled']?.locked);
-      const appUrlLocked = Boolean(existingProvenance['channels.app.public_base_url']?.locked);
+      const appEnabledLocked = Boolean(
+        existingProvenance['/channels/app/enabled']?.locked || existingProvenance['channels.app.enabled']?.locked,
+      );
+      const appUrlLocked = Boolean(
+        existingProvenance['/channels/app/public_base_url']?.locked ||
+          existingProvenance['channels.app.public_base_url']?.locked,
+      );
       if (!appAlreadyEnabled && !appEnabledLocked) {
         const appPatch: Record<string, unknown> = { enabled: true };
         if (!existingPublicBaseUrl && !appUrlLocked && resolvedPublicBaseUrl) {
@@ -499,9 +538,19 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
         patch.channels = channelsPatch;
       }
 
-      const plan = await client.validatePatch(baseRevision, patch, 'global');
+      const plan = await client.validatePatch(baseRevision, patch);
+      if (!plan.valid) {
+        const msg =
+          (plan.errors || []).map((e) => `${e.path}: ${e.message}`).join('; ') ||
+          'Initial configuration failed validation';
+        setPhase(null);
+        setError(msg);
+        return;
+      }
+
+      const restartAfterApply = Boolean(plan.restart_required);
       let proof;
-      if (plan.biometric_required) {
+      if (plan.biometric_required || restartAfterApply) {
         const ch = await client.issueChallenge('config_apply', baseRevision, plan.canonical_patch_sha256);
         proof = await client.bridge.signUnlockChallenge({
           domain: 'config',
@@ -513,13 +562,26 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
         });
       }
 
-      await client.applyPatch({
+      const applied = await client.applyPatch({
         baseRevision,
         patch,
-        meshScope: 'global',
         reason: 'initial setup wizard',
         unlockProof: proof,
+        restartAfterApply,
       });
+
+      if (applied.restarting) {
+        setPhase('Activating capabilities & restarting Aura…');
+        for (let attempt = 0; attempt < 12; attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          try {
+            await client.getMe();
+            break;
+          } catch {
+            // Daemon is mid-restart; retry until back online.
+          }
+        }
+      }
 
       setPhase(null);
       await onComplete();
@@ -895,7 +957,7 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
             </div>
             <div className="field">
               <label className="field-label" htmlFor="wizard-safety">
-                Safety Preset
+                Approval &amp; Safety Mode
               </label>
               <select
                 id="wizard-safety"
@@ -903,9 +965,64 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
                 value={safetyPreset}
                 onChange={(e) => setSafetyPreset(e.target.value as 'auto_safe' | 'strict')}
               >
-                <option value="auto_safe">Auto Safe (Balanced everyday autonomy)</option>
-                <option value="strict">Strict (Confirm all side-effect actions)</option>
+                <option value="auto_safe">Auto Safe (Ask before risky actions)</option>
+                <option value="strict">Strict (Confirm every external or write action)</option>
               </select>
+            </div>
+            <div className="field" data-testid="setup-capabilities-picker">
+              <span className="field-label">What can Aura do on this Station?</span>
+              <span className="field-hint">
+                Choose which built-in capabilities to turn on right away. You can change these anytime in Settings → Security &amp; Reviewer.
+              </span>
+              <div className="segmented" role="group" aria-label="Capability presets">
+                <button
+                  type="button"
+                  className="segmented-btn"
+                  aria-pressed={activeCapabilityPreset === 'research'}
+                  onClick={() => applyCapabilityPreset('research')}
+                >
+                  Chat &amp; Research (Recommended)
+                </button>
+                <button
+                  type="button"
+                  className="segmented-btn"
+                  aria-pressed={activeCapabilityPreset === 'assistant'}
+                  onClick={() => applyCapabilityPreset('assistant')}
+                >
+                  Coding &amp; Files
+                </button>
+                <button
+                  type="button"
+                  className="segmented-btn"
+                  aria-pressed={activeCapabilityPreset === 'chat_only'}
+                  onClick={() => applyCapabilityPreset('chat_only')}
+                >
+                  Chat Only
+                </button>
+              </div>
+              <div className="row-actions" style={{ flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                {[
+                  { id: 'provider-search', label: 'Web Search (DuckDuckGo)' },
+                  { id: 'public-web', label: 'Web Reading' },
+                  { id: 'workspace-read', label: 'Read Project Files' },
+                  { id: 'workspace-write', label: 'Edit Project Files' },
+                  { id: 'exec-linux', label: 'Run Sandboxed Commands' },
+                ].map((cap) => {
+                  const active = enabledCapabilities.includes(cap.id);
+                  return (
+                    <button
+                      key={cap.id}
+                      type="button"
+                      className={`btn btn-sm ${active ? 'btn-primary' : ''}`}
+                      aria-pressed={active}
+                      data-testid={`setup-cap-${cap.id}`}
+                      onClick={() => toggleSetupCapability(cap.id)}
+                    >
+                      {cap.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
             <div className="row-actions" style={{ justifyContent: 'space-between' }}>
               <button type="button" className="btn" onClick={() => setStep(2)}>

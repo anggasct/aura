@@ -1,12 +1,19 @@
 import type { SettingsSection } from '../../api/types';
 
-export type SettingsDomainGroup = 'Workspace' | 'Connectivity' | 'Autonomy' | 'Security & Fleet' | 'System';
+export type SettingsDomainGroup =
+  | 'This Device'
+  | 'Workspace'
+  | 'Connectivity'
+  | 'Governance & Safety'
+  | 'Fleet & Devices'
+  | 'System';
 
 export const SETTINGS_DOMAIN_GROUPS: readonly SettingsDomainGroup[] = [
+  'This Device',
   'Workspace',
   'Connectivity',
-  'Autonomy',
-  'Security & Fleet',
+  'Governance & Safety',
+  'Fleet & Devices',
   'System',
 ];
 
@@ -14,6 +21,7 @@ export interface SettingsDomainEntry {
   id: SettingsSection;
   label: string;
   group: SettingsDomainGroup;
+  scope: 'local' | 'server';
   description: string;
   configSections: string[];
   schemaPanelSections?: string[];
@@ -28,17 +36,27 @@ export const TIER3_BOOTSTRAP_SECTIONS = [
 
 export const SETTINGS_DOMAINS: SettingsDomainEntry[] = [
   {
+    id: 'appearance',
+    label: 'Appearance & Chat',
+    group: 'This Device',
+    scope: 'local',
+    description: 'Color palette, theme mode, and local browser or desktop preferences.',
+    configSections: [],
+  },
+  {
     id: 'projects',
     label: 'Projects',
     group: 'Workspace',
-    description: 'Multi-root workspaces, default personas, and host folder bindings.',
+    scope: 'server',
+    description: 'Organize chats with standing instructions, default personas, and attached folders.',
     configSections: [],
   },
   {
     id: 'models',
     label: 'Models & Budget',
     group: 'Workspace',
-    description: 'Connected providers, 1-tap Primary/Fallback/Fast roles, adaptive routing, and spend caps.',
+    scope: 'server',
+    description: 'Connected AI providers, Primary/Fallback/Fast roles, adaptive routing, and spend caps.',
     configSections: ['models', 'model_routes', 'usage'],
     schemaPanelSections: ['usage'],
   },
@@ -46,52 +64,43 @@ export const SETTINGS_DOMAINS: SettingsDomainEntry[] = [
     id: 'personas',
     label: 'Personas & Staff',
     group: 'Workspace',
-    description: 'Agent personas, avatar presence, routing bindings, staff, children, and command center.',
+    scope: 'server',
+    description: 'Assistant personas, avatar presence, channel bindings, staff, and sub-agents.',
     configSections: ['agents', 'bindings', 'staff', 'children', 'command_center'],
     schemaPanelSections: ['bindings', 'staff', 'children', 'command_center'],
   },
   {
-    id: 'secrets',
-    label: 'Secrets Vault',
-    group: 'Security & Fleet',
-    description: 'Encrypted vault:// secret storage and guided legacy file:// migration.',
-    configSections: [],
+    id: 'memory',
+    label: 'Memory & Knowledge',
+    group: 'Workspace',
+    scope: 'server',
+    description: 'Owner profile, long-term memory, context limits, knowledge base, skills, and planning.',
+    configSections: ['owner', 'memory', 'profile', 'context', 'knowledge', 'skills', 'plan'],
+    schemaPanelSections: ['owner', 'memory', 'profile', 'context', 'knowledge', 'skills', 'plan'],
   },
   {
     id: 'channels',
     label: 'Channels',
     group: 'Connectivity',
-    description: 'Discord, Telegram, Slack, Matrix, Email (IMAP/SMTP), App Push, and HTTP API channels.',
+    scope: 'server',
+    description: 'Connect Telegram, Discord, Slack, Matrix, Email, App Push, and HTTP chat.',
     configSections: ['channels'],
   },
   {
-    id: 'self_improvement',
-    label: 'Self-Improvement',
-    group: 'Autonomy',
-    description: 'Autonomous improvement cycles, per-zone autonomy levels, benchmark gate, and limitations.',
-    configSections: ['self_improvement'],
-  },
-  {
-    id: 'cognition',
-    label: 'Memory & Knowledge',
-    group: 'Workspace',
-    description: 'Owner profile, memory, context budgeting, knowledge embeddings/reranking, skills, planning, and limitations.',
-    configSections: ['owner', 'memory', 'profile', 'context', 'knowledge', 'skills', 'plan', 'limitations'],
-    schemaPanelSections: ['owner', 'memory', 'profile', 'context', 'knowledge', 'skills', 'plan', 'limitations'],
-  },
-  {
-    id: 'media',
+    id: 'voice_media',
     label: 'Voice & Media',
     group: 'Connectivity',
-    description: 'Speech STT/TTS providers, Talk realtime/cascade mode, vision, image generation, meetings, and telephony.',
+    scope: 'server',
+    description: 'Speech recognition & voice output, Talk mode, vision, image generation, meetings, and calls.',
     configSections: ['speech', 'talk', 'vision', 'image_generation', 'meetings', 'telephony'],
     schemaPanelSections: ['speech', 'talk', 'vision', 'image_generation', 'meetings', 'telephony'],
   },
   {
-    id: 'tools',
+    id: 'tools_extensions',
     label: 'Tools & Extensions',
     group: 'Connectivity',
-    description: 'Built-in tools, workflows, MCP clients/server, federation, plugins, registry, browser, interpreter, desktop, LSP, and code mode.',
+    scope: 'server',
+    description: 'Web search, workflows, MCP integrations, plugins, browser, code interpreter, and developer tools.',
     configSections: [
       'tools',
       'workflows',
@@ -122,49 +131,81 @@ export const SETTINGS_DOMAINS: SettingsDomainEntry[] = [
     ],
   },
   {
-    id: 'broadcast',
-    label: 'Broadcast & Proactive',
+    id: 'proactive_broadcast',
+    label: 'Proactive & Broadcast',
     group: 'Connectivity',
-    description: 'Quiet hours, delivery aliases, morning/evening proactive briefs, scheduler, and goals.',
+    scope: 'server',
+    description: 'Notification delivery, quiet hours, morning/evening briefs, schedules, and goals.',
     configSections: ['broadcast', 'proactive', 'scheduler', 'goals'],
     schemaPanelSections: ['proactive', 'scheduler', 'goals'],
   },
   {
-    id: 'security',
-    label: 'Security & Governance',
-    group: 'Security & Fleet',
-    description: 'Approval mode, sandbox containment, passkeys, action reviewer, access, capabilities, delegation, constitution, hooks, and purchases.',
-    configSections: ['security', 'reviewer', 'access', 'capabilities', 'delegation', 'constitution', 'hooks', 'purchases'],
-    schemaPanelSections: ['capabilities', 'delegation', 'constitution', 'hooks', 'purchases'],
+    id: 'secrets',
+    label: 'Secrets Vault',
+    group: 'Governance & Safety',
+    scope: 'server',
+    description: 'Encrypted API keys, bot tokens, and guided legacy secret migration.',
+    configSections: [],
   },
   {
-    id: 'sessions',
+    id: 'security_reviewer',
+    label: 'Security & Reviewer',
+    group: 'Governance & Safety',
+    scope: 'server',
+    description: 'Host capabilities (Web Search, Files, Tools), approval policy, sandbox, passkeys, and action reviewer.',
+    configSections: ['security', 'reviewer', 'access', 'capabilities', 'hooks', 'purchases'],
+    schemaPanelSections: ['hooks', 'purchases'],
+  },
+  {
+    id: 'fiduciary_privacy',
+    label: 'Fiduciary & Privacy',
+    group: 'Governance & Safety',
+    scope: 'server',
+    description: 'Owner constitution, scoped delegation, cloud PII scrubbing, and privacy controls.',
+    configSections: ['constitution', 'delegation', 'privacy'],
+    schemaPanelSections: ['constitution', 'delegation', 'privacy'],
+  },
+  {
+    id: 'self_improvement',
+    label: 'Self-Improvement',
+    group: 'Governance & Safety',
+    scope: 'server',
+    description: 'Autonomous improvement cycles, autonomy zones, benchmark gates, and limitations.',
+    configSections: ['self_improvement', 'limitations'],
+    schemaPanelSections: ['limitations'],
+  },
+  {
+    id: 'sessions_devices',
     label: 'Active Sessions & Apps',
-    group: 'Security & Fleet',
-    description: 'Active browser sessions, login methods, Passkey status, and paired Mobile & Desktop apps.',
+    group: 'Fleet & Devices',
+    scope: 'server',
+    description: 'Active browser sessions, Passkey status, and paired Mobile & Desktop apps.',
     configSections: [],
   },
   {
     id: 'nodes',
     label: 'Nodes',
-    group: 'Security & Fleet',
-    description: 'Compute and Mesh nodes, workspace manifests, ambient sensors, canvas, and smart home integrations.',
+    group: 'Fleet & Devices',
+    scope: 'server',
+    description: 'Compute nodes, shared folders, ambient sensors, canvas, and smart home integrations.',
     configSections: ['nodes', 'ambient', 'canvas', 'smarthome'],
     schemaPanelSections: ['nodes', 'ambient', 'canvas', 'smarthome'],
   },
   {
-    id: 'mesh',
+    id: 'mesh_sync',
     label: 'Mesh & Sync',
-    group: 'Security & Fleet',
-    description: 'E2EE Mesh failover, privacy scrubbing defaults, archive retention, and Git/object sync.',
-    configSections: ['privacy', 'mesh', 'archive', 'sync'],
-    schemaPanelSections: ['privacy', 'mesh', 'archive', 'sync'],
+    group: 'Fleet & Devices',
+    scope: 'server',
+    description: 'Multi-device encrypted sync, peer management, encrypted archives, and Git sync.',
+    configSections: ['mesh', 'archive', 'sync'],
+    schemaPanelSections: ['mesh', 'archive', 'sync'],
   },
   {
-    id: 'operations',
-    label: 'Runtime & Ops',
+    id: 'operations_runtime',
+    label: 'Operations & Runtime',
     group: 'System',
-    description: 'Client diagnostics, logging, resilience retries/circuits, terminal, health probes, telemetry, server, webhooks, runtime, replay, and storage.',
+    scope: 'server',
+    description: 'Diagnostics, logging, resilience, health checks, telemetry, webhooks, runtime, and storage.',
     configSections: [
       'diagnostics',
       'logging',
@@ -193,20 +234,43 @@ export const SETTINGS_DOMAINS: SettingsDomainEntry[] = [
     ],
   },
   {
-    id: 'advanced',
-    label: 'Advanced Inspector',
+    id: 'all_settings',
+    label: 'All Settings',
     group: 'System',
-    description: 'Recursive schema-driven form inspector across all configuration sections with dry-run diff and YAML import/export.',
+    scope: 'server',
+    description: 'Searchable inspector for every configuration option, plus safe YAML import & export.',
     configSections: [],
   },
   {
     id: 'revisions',
     label: 'Revisions',
     group: 'System',
-    description: 'Immutable revision timeline and hardware-verified forward rollback.',
+    scope: 'server',
+    description: 'Configuration history timeline and safe rollback to any previous revision.',
     configSections: [],
   },
 ];
+
+const LEGACY_SECTION_ALIASES: Record<string, SettingsSection> = {
+  cognition: 'memory',
+  media: 'voice_media',
+  tools: 'tools_extensions',
+  broadcast: 'proactive_broadcast',
+  security: 'security_reviewer',
+  sessions: 'sessions_devices',
+  mesh: 'mesh_sync',
+  operations: 'operations_runtime',
+  advanced: 'all_settings',
+};
+
+const VALID_SECTION_SET = new Set<string>(SETTINGS_DOMAINS.map((d) => d.id));
+
+export function normalizeSettingsSection(raw?: string | null): SettingsSection {
+  const clean = (raw || '').trim();
+  if (VALID_SECTION_SET.has(clean)) return clean as SettingsSection;
+  if (LEGACY_SECTION_ALIASES[clean]) return LEGACY_SECTION_ALIASES[clean];
+  return 'models';
+}
 
 export const CONFIG_SECTION_TO_DOMAIN: Record<string, SettingsSection> = (() => {
   const mapping: Record<string, SettingsSection> = {};

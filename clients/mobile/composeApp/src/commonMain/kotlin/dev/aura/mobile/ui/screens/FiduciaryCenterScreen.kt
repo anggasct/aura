@@ -76,6 +76,7 @@ data class FiduciaryCenterCallbacks(
     val onInspectReceipt: (ActionReceiptPayload) -> Unit,
     val onDismissReceiptSheet: () -> Unit,
     val onShareReceiptJson: (ActionReceiptPayload) -> Unit,
+    val onOpenPolicySettings: (() -> Unit)? = null,
 )
 
 @Composable
@@ -103,6 +104,13 @@ fun FiduciaryCenterScreen(
             subtitle = if (state.constitution.halted) "SYSTEM HALTED" else "v${state.constitution.version} signed",
             onNavigateBack = callbacks.onBack,
             actions = {
+                callbacks.onOpenPolicySettings?.let { openPolicy ->
+                    AuraIconAction(
+                        icon = AuraIcons.Sliders,
+                        contentDescription = "Policy Settings",
+                        onClick = openPolicy,
+                    )
+                }
                 AuraIconAction(
                     icon = AuraIcons.Retry,
                     contentDescription = "Refresh",

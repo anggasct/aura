@@ -7,6 +7,20 @@ export interface FieldProvenance {
   node_override?: boolean;
 }
 
+export interface HostCapabilityStatus {
+  id: string;
+  label: string;
+  description: string;
+  category: 'web' | 'workspace' | 'advanced' | string;
+  compiled: boolean;
+  available: boolean;
+  enabled: boolean;
+  active: boolean;
+  effectful: boolean;
+  missing_dependency?: string;
+  unavailable_reason?: string;
+}
+
 export interface ConfigDocumentResponse {
   active_revision: number;
   global_revision: number;
@@ -18,6 +32,7 @@ export interface ConfigDocumentResponse {
   etag: string;
   config: Record<string, unknown>;
   provenance: Record<string, FieldProvenance>;
+  host_capabilities?: HostCapabilityStatus[];
 }
 
 export interface FieldDiff {
@@ -123,6 +138,7 @@ export interface ConfigApplyResponse {
   pending_restart: boolean;
   pending_restart_fields: string[];
   biometric_verified: boolean;
+  restarting?: boolean;
   reloaded_subsystems?: string[];
 }
 
@@ -1556,20 +1572,22 @@ export interface DesktopProfile {
 export type WorkspaceNav = 'chat' | 'agents' | 'canvas' | 'inbox' | 'ops' | 'settings';
 
 export type SettingsSection =
+  | 'appearance'
   | 'projects'
   | 'models'
   | 'personas'
-  | 'secrets'
+  | 'memory'
   | 'channels'
+  | 'voice_media'
+  | 'tools_extensions'
+  | 'proactive_broadcast'
+  | 'secrets'
+  | 'security_reviewer'
+  | 'fiduciary_privacy'
   | 'self_improvement'
-  | 'cognition'
-  | 'media'
-  | 'tools'
-  | 'broadcast'
-  | 'security'
-  | 'sessions'
+  | 'sessions_devices'
   | 'nodes'
-  | 'mesh'
-  | 'operations'
-  | 'advanced'
+  | 'mesh_sync'
+  | 'operations_runtime'
+  | 'all_settings'
   | 'revisions';

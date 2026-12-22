@@ -209,20 +209,26 @@ class ConfigControlCoordinator(
         reason: String = "",
         meshScope: String? = null,
         knownPlan: ConfigPatchPlan? = null,
+        restartAfterApply: Boolean = false,
     ): ConfigApplyResponse {
         val paired = requirePaired()
         val plan = knownPlan ?: validatePatch(baseRevision, patch, meshScope)
         require(plan.valid) {
             plan.errors.joinToString("; ") { "${it.path}: ${it.message}" }.ifBlank { "Configuration patch is invalid" }
         }
-        val proof = if (plan.biometricRequired) {
+        val needsBiometric = plan.biometricRequired || restartAfterApply
+        val proof = if (needsBiometric) {
             signConfigAction(
                 actionKind = "config_apply",
                 baseRevision = baseRevision,
                 payloadForDigest = patch,
-                promptTitle = "Confirm Configuration Change",
-                promptSubtitle = plan.biometricReasons.firstOrNull()
-                    ?: "Hardware verification required for sensitive settings",
+                promptTitle = if (restartAfterApply) "Confirm Save & Restart" else "Confirm Configuration Change",
+                promptSubtitle = if (restartAfterApply) {
+                    "Single hardware confirmation to save settings and restart Aura"
+                } else {
+                    plan.biometricReasons.firstOrNull()
+                        ?: "Hardware verification required for sensitive settings"
+                },
                 precomputedDigest = plan.canonicalPatchSha256,
             )
         } else {
@@ -237,6 +243,7 @@ class ConfigControlCoordinator(
                 meshScope = meshScope,
                 reason = reason.ifBlank { null },
                 unlockProof = proof,
+                restartAfterApply = restartAfterApply,
             ),
         )
     }
