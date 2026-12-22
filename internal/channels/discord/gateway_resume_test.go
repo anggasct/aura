@@ -518,7 +518,7 @@ func TestAdapter_CorruptPersistedResumeURLFallsBackToFreshIdentify(t *testing.T)
 	go func() { done <- adapter.Start(ctx, sink) }()
 
 	ws := gateway.nextConn(5 * time.Second)
-	gateway.send(ws, opHello, helloData(30), nil, "")
+	gateway.send(ws, opHello, helloData(5000), nil, "")
 	frame := gateway.nextFrame(5 * time.Second)
 	if frameOp(t, frame) != opIdentify {
 		t.Fatalf("tampered cursor frame op = %v, want identify", frame["op"])
@@ -594,8 +594,10 @@ func TestAdapter_InvalidSessionClearsResumeURLAndDoesNotResurrectCursor(t *testi
 	go func() { done <- adapter.Start(ctx, sink) }()
 
 	ws1 := gateway.nextConn(5 * time.Second)
-	gateway.send(ws1, opHello, helloData(30), nil, "")
-	_ = gateway.nextFrame(5 * time.Second)
+	gateway.send(ws1, opHello, helloData(5000), nil, "")
+	if frameOp(t, gateway.nextFrame(5*time.Second)) != opIdentify {
+		t.Fatal("expected initial identify")
+	}
 	ready := readyData("sess-invalidated", "999")
 	ready["resume_gateway_url"] = "wss://gateway-us-east1-d.discord.gg"
 	gateway.send(ws1, opDispatch, ready, seqPtr(0), eventReady)
@@ -612,7 +614,7 @@ func TestAdapter_InvalidSessionClearsResumeURLAndDoesNotResurrectCursor(t *testi
 	close(sink.release)
 
 	ws2 := gateway.nextConn(5 * time.Second)
-	gateway.send(ws2, opHello, helloData(30), nil, "")
+	gateway.send(ws2, opHello, helloData(5000), nil, "")
 	frame := gateway.nextFrame(5 * time.Second)
 	if frameOp(t, frame) != opIdentify {
 		t.Fatalf("post-invalid-session op = %v, want identify", frame["op"])
@@ -671,7 +673,7 @@ func TestAdapter_UnreachableResumeHostFallsBackToDefaultGateway(t *testing.T) {
 	go func() { done <- adapter.Start(ctx, sink) }()
 
 	ws := gateway.nextConn(5 * time.Second)
-	gateway.send(ws, opHello, helloData(30), nil, "")
+	gateway.send(ws, opHello, helloData(5000), nil, "")
 	frame := gateway.nextFrame(5 * time.Second)
 	if frameOp(t, frame) != opResume {
 		t.Fatalf("fallback dial op = %v, want resume", frame["op"])
@@ -844,8 +846,10 @@ func TestAdapter_ResumeObservabilityAndNoSecretLeak(t *testing.T) {
 
 	const secretSessionID = "sess-secret-probe-7a6b5c"
 	ws1 := gateway.nextConn(5 * time.Second)
-	gateway.send(ws1, opHello, helloData(30), nil, "")
-	_ = gateway.nextFrame(5 * time.Second)
+	gateway.send(ws1, opHello, helloData(5000), nil, "")
+	if frameOp(t, gateway.nextFrame(5*time.Second)) != opIdentify {
+		t.Fatal("expected initial identify")
+	}
 	ready := readyData(secretSessionID, "999")
 	ready["resume_gateway_url"] = "wss://gateway-us-east1-d.discord.gg"
 	gateway.send(ws1, opDispatch, ready, seqPtr(0), eventReady)
@@ -857,13 +861,13 @@ func TestAdapter_ResumeObservabilityAndNoSecretLeak(t *testing.T) {
 
 	gateway.send(ws1, opReconnect, nil, nil, "")
 	ws2 := gateway.nextConn(5 * time.Second)
-	gateway.send(ws2, opHello, helloData(30), nil, "")
+	gateway.send(ws2, opHello, helloData(5000), nil, "")
 	_ = gateway.nextFrame(5 * time.Second)
 	gateway.send(ws2, opDispatch, map[string]any{}, seqPtr(2), eventResumed)
 	gateway.send(ws2, opInvalidSession, false, nil, "")
 
 	ws3 := gateway.nextConn(5 * time.Second)
-	gateway.send(ws3, opHello, helloData(30), nil, "")
+	gateway.send(ws3, opHello, helloData(5000), nil, "")
 	_ = gateway.nextFrame(5 * time.Second)
 	cancel()
 	<-done

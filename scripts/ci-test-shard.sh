@@ -88,6 +88,7 @@ case "$SHARD" in
       ./internal/modules/filesystem/... \
       ./internal/modules/lsptools/... \
       ./internal/channels/app/... \
+      ./internal/channels/terminal/... \
       ./internal/cli/...
     ;;
   *)
