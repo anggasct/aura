@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -180,11 +181,29 @@ func (v *ExecVersionVerifier) Verify(ctx context.Context, binaryPath string) (Bu
 	}
 	execCtx, cancel := context.WithTimeout(ctx, verifyExecTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(execCtx, binaryPath, "version", "--json")
 	var stdout bytes.Buffer
-	cmd.Stdout = &limitedBuffer{buf: &stdout, remaining: maxProbeOutputBytes}
-	if err := cmd.Run(); err != nil {
-		return BuildMeta{}, fault.Wrap(ErrorCodeBinaryInvalid, "staged binary failed version verification", err)
+	var runErr error
+	for attempt := range 5 {
+		stdout.Reset()
+		cmd := exec.CommandContext(execCtx, binaryPath, "version", "--json")
+		cmd.Stdout = &limitedBuffer{buf: &stdout, remaining: maxProbeOutputBytes}
+		runErr = cmd.Run()
+		if runErr == nil || !errors.Is(runErr, syscall.ETXTBSY) || attempt == 4 {
+			break
+		}
+		timer := time.NewTimer(20 * time.Millisecond)
+		select {
+		case <-execCtx.Done():
+			timer.Stop()
+			runErr = execCtx.Err()
+		case <-timer.C:
+		}
+		if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
+			break
+		}
+	}
+	if runErr != nil {
+		return BuildMeta{}, fault.Wrap(ErrorCodeBinaryInvalid, "staged binary failed version verification", runErr)
 	}
 	var payload struct {
 		Version  string `json:"version"`
