@@ -135,8 +135,8 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          changed="$(git diff --name-only "${BASE_SHA}" "${HEAD_SHA}")"
-          if printf '%s\n' "${changed}" | grep -Eq '(_darwin\.go$|^go\.(mod|sum)$|^Makefile$|^scripts/ci-test-shard\.sh$|^internal/platform/(storage|sandbox|capability|secret|appdevice|logging)/|^internal/modules/(shellexec|codeexec|filesystem|lsptools)/|^internal/channels/app/|^internal/cli/)'; then
+          changed="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")"
+          if printf '%s\n' "${changed}" | grep -Eq '(_darwin\.go$|^go\.(mod|sum)$|^Makefile$|^scripts/ci-test-shard\.sh$|^internal/platform/(storage|sandbox|capability|secret|appdevice|logging)/|^internal/modules/(shellexec|codeexec|filesystem|lsptools)/|^internal/channels/(app|terminal)/|^internal/cli/)'; then
             echo "run=true" >> "${GITHUB_OUTPUT}"
             echo "macOS-sensitive changes detected."
           else
