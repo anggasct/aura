@@ -558,6 +558,35 @@ class VisualCraftAndControlsTest {
         assertEquals("steer", controller.state.value.deliveryMode)
         assertEquals("steer", controller.state.value.deliveryModeOverride)
 
+        // Starting a new chat must clear the previous session's override.
+        controller.newSession()
+        runCurrent()
+        assertNull(controller.state.value.deliveryModeOverride)
+        assertEquals("steer", controller.state.value.deliveryMode)
+
+        // Re-opening sess-1 restores the persisted override.
+        controller.openSession(controller.state.value.sessions.single())
+        runCurrent()
+        assertEquals("steer", controller.state.value.deliveryMode)
+        assertEquals("steer", controller.state.value.deliveryModeOverride)
+
+        // Fresh controller instance restart from persisted localStore & creds preserves override.
+        val restarted = AuraAppController(
+            scope = backgroundScope,
+            api = api,
+            realtime = AuraRealtimeClient(api.httpClient),
+            localStore = local,
+            credentialStore = creds,
+            pairingCoordinator = PairingCoordinator(api, keys, creds),
+            outboxCoordinator = OutboxCoordinator(api, local, creds) { 1000L },
+            approvalCoordinator = ApprovalCoordinator(api, keys, creds, local),
+            revocationCoordinator = RevocationCoordinator(AuraRealtimeClient(api.httpClient), local, creds, keys),
+        )
+        restarted.start()
+        runCurrent()
+        assertEquals("steer", restarted.state.value.deliveryMode)
+        assertEquals("steer", restarted.state.value.deliveryModeOverride)
+
         // Clearing the override sends "default", restores server default, and hides the chip across reopen.
         controller.setDeliveryMode("default")
         runCurrent()

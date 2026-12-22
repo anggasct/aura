@@ -884,6 +884,8 @@ class AuraAppController(
                 activeSessionOrigin = "app",
                 activeSessionTainted = false,
                 activeProjectId = null,
+                deliveryMode = st.defaultDeliveryMode.ifBlank { "queue" },
+                deliveryModeOverride = null,
                 events = emptyList(),
                 outbox = emptyList(),
                 streamingBuffer = "",
@@ -1040,6 +1042,8 @@ class AuraAppController(
                 activeSessionId = sessionId,
                 activeSessionOrigin = "app",
                 activePersona = "main",
+                deliveryMode = it.defaultDeliveryMode.ifBlank { "queue" },
+                deliveryModeOverride = null,
             )
         }
         connectAndSync(paired)
@@ -1060,6 +1064,8 @@ class AuraAppController(
                 activeSessionOrigin = "app",
                 activeSessionTainted = false,
                 activeProjectId = null,
+                deliveryMode = st.defaultDeliveryMode.ifBlank { "queue" },
+                deliveryModeOverride = null,
                 events = emptyList(),
                 outbox = emptyList(),
                 streamingBuffer = "",
@@ -1144,11 +1150,16 @@ class AuraAppController(
                     idempotencyKey = "fork_${HexCodec.encodeLower(PlatformCrypto.randomBytes(8))}",
                 )
                 refreshSessionsAndApprovals(paired)
-                _state.update {
-                    it.copy(
+                _state.update { st ->
+                    val forkedSession = st.sessions.firstOrNull { it.id == forked.sessionId }
+                    st.copy(
                         activeSessionId = forked.sessionId,
                         activeSessionOrigin = "app",
                         activeSessionTainted = forked.tainted,
+                        deliveryMode = forkedSession?.deliveryMode?.ifBlank { st.defaultDeliveryMode.ifBlank { "queue" } }
+                            ?: st.defaultDeliveryMode.ifBlank { "queue" },
+                        deliveryModeOverride = forkedSession?.deliveryModeOverride
+                            ?.trim()?.lowercase()?.takeIf { it.isNotBlank() },
                         toastMessage = "Continued in App session",
                     )
                 }
@@ -1403,6 +1414,8 @@ class AuraAppController(
                 activeSessionId = targetSessionId,
                 activeSessionOrigin = if (needsFreshSession) "app" else st.activeSessionOrigin,
                 activeSessionTainted = if (needsFreshSession) false else st.activeSessionTainted,
+                deliveryMode = if (needsFreshSession) st.defaultDeliveryMode.ifBlank { "queue" } else st.deliveryMode,
+                deliveryModeOverride = if (needsFreshSession) null else st.deliveryModeOverride,
                 events = if (needsFreshSession) emptyList() else st.events,
                 outbox = if (needsFreshSession) emptyList() else st.outbox,
                 sessionDrafts = nextDrafts,
@@ -1484,26 +1497,30 @@ class AuraAppController(
         val normalizedOverride = sessionOverride.trim().lowercase().takeIf { it.isNotBlank() }
         val existing = _state.value.sessions.firstOrNull { it.id == sessionId }
             ?: localStore.listSessions().firstOrNull { it.id == sessionId }
-        if (existing != null) {
-            localStore.upsertSessions(
-                listOf(
-                    existing.copy(
-                        deliveryMode = normalizedEffective,
-                        deliveryModeOverride = normalizedOverride,
-                    ),
-                ),
-            )
-        }
+        val updated = (existing ?: SessionSummary(
+            id = sessionId,
+            agentId = _state.value.activePersona.ifBlank { "main" },
+            origin = _state.value.activeSessionOrigin.ifBlank { "app" },
+        )).copy(
+            deliveryMode = normalizedEffective,
+            deliveryModeOverride = normalizedOverride,
+        )
+        localStore.upsertSessions(listOf(updated))
         _state.update { st ->
-            val nextSessions = st.sessions.map { s ->
-                if (s.id == sessionId) {
-                    s.copy(
-                        deliveryMode = normalizedEffective,
-                        deliveryModeOverride = normalizedOverride,
-                    )
-                } else {
-                    s
+            val foundInState = st.sessions.any { it.id == sessionId }
+            val nextSessions = if (foundInState) {
+                st.sessions.map { s ->
+                    if (s.id == sessionId) {
+                        s.copy(
+                            deliveryMode = normalizedEffective,
+                            deliveryModeOverride = normalizedOverride,
+                        )
+                    } else {
+                        s
+                    }
                 }
+            } else {
+                listOf(updated) + st.sessions
             }
             if (st.activeSessionId == sessionId) {
                 st.copy(
@@ -3230,10 +3247,17 @@ class AuraAppController(
             val hasMore = (resp.hasMore || nextCursor != null) && resp.sessions.isNotEmpty()
             _state.update { st ->
                 val merged = mergeSessionsPreservingOrder(st.sessions, resp.sessions)
+                val activeMatch = merged.firstOrNull { it.id == st.activeSessionId }
                 st.copy(
                     sessions = merged,
                     sessionsNextCursor = nextCursor,
                     hasMoreSessions = hasMore,
+                    deliveryMode = activeMatch?.deliveryMode?.ifBlank { st.defaultDeliveryMode.ifBlank { "queue" } } ?: st.deliveryMode,
+                    deliveryModeOverride = if (activeMatch != null) {
+                        activeMatch.deliveryModeOverride?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+                    } else {
+                        st.deliveryModeOverride
+                    },
                     loadingMoreSessions = false,
                 )
             }
@@ -5011,6 +5035,9 @@ class AuraAppController(
                     activePersona = existing?.agentId?.ifBlank { it.activePersona } ?: it.activePersona,
                     activeSessionOrigin = existing?.origin?.ifBlank { "app" } ?: "app",
                     activeSessionTainted = existing?.tainted ?: false,
+                    deliveryMode = existing?.deliveryMode?.ifBlank { it.defaultDeliveryMode.ifBlank { "queue" } }
+                        ?: it.defaultDeliveryMode.ifBlank { "queue" },
+                    deliveryModeOverride = existing?.deliveryModeOverride?.trim()?.lowercase()?.takeIf { m -> m.isNotBlank() },
                     events = seeded.events,
                     sessionHasMoreBefore = nextHasMore,
                     outbox = queued,
@@ -11725,6 +11752,8 @@ class AuraAppController(
                     activeSessionOrigin = "app",
                     activeSessionTainted = false,
                     activeProjectId = cleanProjectId,
+                    deliveryMode = it.defaultDeliveryMode.ifBlank { "queue" },
+                    deliveryModeOverride = null,
                     events = emptyList(),
                     outbox = emptyList(),
                     streamingBuffer = "",
@@ -11754,6 +11783,8 @@ class AuraAppController(
                         activeSessionOrigin = created.origin.ifBlank { "app" },
                         activeSessionTainted = created.tainted,
                         activeProjectId = created.projectId?.takeIf { it.isNotBlank() } ?: cleanProjectId,
+                        deliveryMode = created.deliveryMode.ifBlank { st.defaultDeliveryMode.ifBlank { "queue" } },
+                        deliveryModeOverride = created.deliveryModeOverride?.trim()?.lowercase()?.takeIf { it.isNotBlank() },
                         sessions = nextSessions,
                         events = emptyList(),
                         outbox = emptyList(),
