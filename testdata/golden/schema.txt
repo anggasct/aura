@@ -964,6 +964,9 @@ CREATE INDEX idx_canvas_panel_owner_session_status ON canvas_panel(owner_id, ses
 index idx_config_revision_scope_created on config_revision
 CREATE INDEX idx_config_revision_scope_created ON config_revision(mesh_scope, created_at DESC)
 
+index idx_session_owner_updated_id on session
+CREATE INDEX idx_session_owner_updated_id ON session(owner_id, updated_at DESC, id DESC)
+
 index kb_chunk_source_idx on kb_chunk
 CREATE INDEX kb_chunk_source_idx ON kb_chunk(source_id)
 
