@@ -538,7 +538,9 @@ describe('Multi-Project Workspaces, Grouped Sidebar, Multi-Root Workbench & Cano
       const createCall = bridge.calls.find((c) => c.path === '/v1/app/sessions' && c.method === 'POST');
       expect(createCall?.body).toMatchObject({ project_id: 'proj_finances' });
     });
-    expect(screen.getByTestId('active-project-pill')).toHaveTextContent('Finances');
+    await waitFor(() => {
+      expect(screen.getByTestId('active-project-pill')).toHaveTextContent('Finances');
+    });
 
     fireEvent.click(screen.getByTestId('move-session-btn-main/app/sess_gen_1'));
     expect(screen.getByTestId('move-session-modal')).toBeInTheDocument();
@@ -1143,6 +1145,7 @@ describe('Multi-Project Workspaces, Grouped Sidebar, Multi-Root Workbench & Cano
     await waitFor(() => expect(sentBodies.length).toBe(1));
     expect(sentBodies[0].body).toMatchObject({ project_id: 'proj_aura' });
     await waitFor(() => expect(screen.getByTestId('active-project-pill')).toHaveTextContent('Aura'));
+    await waitFor(() => expect(composer).toHaveValue(''));
 
     fireEvent.change(composer, { target: { value: 'Turn 2 message' } });
     fireEvent.click(screen.getByLabelText('Send message'));
