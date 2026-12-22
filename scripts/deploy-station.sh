@@ -174,7 +174,7 @@ build_binary() {
 
 	local ldflags="-s -w -X ${PKG}.version=${version} -X ${PKG}.commit=${commit} -X ${PKG}.date=${build_date} -X ${CAPS_PKG}.buildProfile=${profile} -X ${CAPS_PKG}.buildCapabilities=${capabilities}"
 
-	if [ "${AURA_SKIP_WEB_BUILD:-0}" != "1" ] && [ -f "${build_dir}/web/workspace/package.json" ]; then
+	if [ "${SKIP_WEB_BUILD:-0}" != "1" ] && [ -f "${build_dir}/web/workspace/package.json" ]; then
 		require_cmd npm
 		log "Building Web Workspace assets"
 		(

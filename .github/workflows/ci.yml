@@ -84,7 +84,7 @@ jobs:
 
       - name: Static checks
         env:
-          AURA_SKIP_WEB_BUILD: '1'
+          SKIP_WEB_BUILD: '1'
         run: make ${{ matrix.target }}
 
   build-all:
@@ -109,7 +109,7 @@ jobs:
 
       - name: Build every release platform
         env:
-          AURA_SKIP_WEB_BUILD: '1'
+          SKIP_WEB_BUILD: '1'
         run: make build-all
 
       - name: Upload artifacts
@@ -139,7 +139,7 @@ jobs:
 
       - name: Build and test every capability profile
         env:
-          AURA_SKIP_WEB_BUILD: '1'
+          SKIP_WEB_BUILD: '1'
         run: make build-profiles
 
   test-linux:
@@ -175,7 +175,7 @@ jobs:
 
       - name: Race tests (${{ matrix.shard }})
         env:
-          AURA_SKIP_WEB_BUILD: '1'
+          SKIP_WEB_BUILD: '1'
         run: make test-shard SHARD=${{ matrix.shard }}
 
   test-macos-pr:
@@ -198,7 +198,7 @@ jobs:
 
       - name: Race tests (macOS OS-sensitive)
         env:
-          AURA_SKIP_WEB_BUILD: '1'
+          SKIP_WEB_BUILD: '1'
         run: make test-shard SHARD=macos-os
 
   test-macos-main:
@@ -230,7 +230,7 @@ jobs:
 
       - name: Race tests (${{ matrix.shard }})
         env:
-          AURA_SKIP_WEB_BUILD: '1'
+          SKIP_WEB_BUILD: '1'
         run: make test-shard SHARD=${{ matrix.shard }}
 
   durable:

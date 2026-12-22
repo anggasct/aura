@@ -25,8 +25,8 @@ INTERNAL_REFS := (AC|IMP|CAP|ADR)-[0-9]+|feat-[a-z0-9-]+|specs?/|project-docs|de
 .PHONY: web-build web-test build build-all build-profiles build-voice-native test-voice-native plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets plugin-google-drive plugin-google-contacts plugin-google-tasks plugins-google plugin-caldav plugin-carddav plugins-dav test test-shard e2e vet fmt-check lint refs-check model-registry-check arch-check contract-check update-contracts web-bundle-check static-check static-check-darwin verify security eval load soak integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check install deploy-station rollback-station clean
 
 web-build:
-	@if [ "$(AURA_SKIP_WEB_BUILD)" = "1" ]; then \
-		echo "skipping web-build (AURA_SKIP_WEB_BUILD=1)"; \
+	@if [ "$(SKIP_WEB_BUILD)" = "1" ]; then \
+		echo "skipping web-build (SKIP_WEB_BUILD=1)"; \
 	else \
 		if [ ! -d web/workspace/node_modules ]; then $(NPM) --prefix web/workspace ci; fi; \
 		$(NPM) --prefix web/workspace run build; \
