@@ -325,6 +325,11 @@ func (h *Handler) ActiveWSCount() int {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if shouldAttemptGzip(r) {
+		gw := &gzipResponseWriter{ResponseWriter: w}
+		defer gw.close()
+		w = gw
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	path := r.URL.Path
 	isSetupPage := path == "/setup" && (r.Method == http.MethodGet || r.Method == http.MethodHead)
@@ -1063,6 +1068,51 @@ func (p *patchString) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+func (h *Handler) populateSessionSecurityFromSnapshot(item *sessionListItem, overrideApproval, overrideSandbox string, overrideExpires *time.Time, proj *workspace.Project, snap *security.BaseSnapshot) {
+	if item == nil {
+		return
+	}
+	item.ApprovalModeOverride = overrideApproval
+	item.SandboxModeOverride = overrideSandbox
+	if h.securityPolicy != nil {
+		origin := turn.Origin(cmp.Or(strings.TrimSpace(item.Origin), string(turn.OriginApp)))
+		var scoped security.ScopedOverrides
+		if proj != nil {
+			scoped.ProjectApprovalMode = security.ApprovalMode(strings.TrimSpace(proj.DefaultApprovalMode))
+			scoped.ProjectSandboxMode = security.SandboxMode(strings.TrimSpace(proj.DefaultSandboxMode))
+		}
+		scoped.SessionApprovalMode = security.ApprovalMode(strings.TrimSpace(overrideApproval))
+		scoped.SessionSandboxMode = security.SandboxMode(strings.TrimSpace(overrideSandbox))
+		scoped.SessionSandboxExpiresAt = overrideExpires
+		eff := h.securityPolicy.ResolveEffective(snap, principal.ClassOwner, origin, scoped)
+		item.ApprovalMode = string(eff.ApprovalMode)
+		item.ApprovalSource = eff.ApprovalSource
+		item.SandboxMode = string(eff.SandboxMode)
+		item.SandboxSource = eff.SandboxSource
+		if eff.SandboxExpiresAt != nil && !eff.SandboxExpiresAt.IsZero() {
+			item.SandboxExpiresAt = eff.SandboxExpiresAt.UTC().Format(time.RFC3339Nano)
+		}
+		return
+	}
+	item.ApprovalMode = cmp.Or(overrideApproval, string(security.ApprovalModeAutoSafe))
+	if overrideApproval != "" {
+		item.ApprovalSource = security.SourceSession
+	} else {
+		item.ApprovalSource = security.SourceConfig
+	}
+	item.SandboxMode = string(security.SandboxModeEnforce)
+	item.SandboxSource = security.SourceConfig
+	if overrideSandbox != "" {
+		if overrideSandbox != string(security.SandboxModeNone) || overrideExpires == nil || h.clock().UTC().Before(overrideExpires.UTC()) {
+			item.SandboxMode = overrideSandbox
+			item.SandboxSource = security.SourceSession
+			if overrideSandbox == string(security.SandboxModeNone) && overrideExpires != nil && !overrideExpires.IsZero() {
+				item.SandboxExpiresAt = overrideExpires.UTC().Format(time.RFC3339Nano)
+			}
+		}
+	}
+}
+
 func (h *Handler) populateSessionSecurity(ctx context.Context, ownerID string, item *sessionListItem, overrideApproval, overrideSandbox string, overrideExpires *time.Time) {
 	if item == nil {
 		return
@@ -1232,7 +1282,12 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request, dev
 		writeFaultError(w, err)
 		return
 	}
-	projByID := h.projectMetadataByID(r.Context(), dev.OwnerID)
+	projByID, projErr := h.projectMetadataByID(r.Context(), dev.OwnerID)
+	var baseSecSnap *security.BaseSnapshot
+	if h.securityPolicy != nil {
+		snap := h.securityPolicy.LoadBaseSnapshot(r.Context())
+		baseSecSnap = &snap
+	}
 	items := make([]sessionListItem, len(page.Sessions))
 	for i := range page.Sessions {
 		override := page.Sessions[i].DeliveryMode
@@ -1241,15 +1296,21 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request, dev
 			DeliveryMode:         turn.ResolveDeliveryMode(override, h.defaultDeliveryMode),
 			DeliveryModeOverride: override,
 		}
+		var projPtr *workspace.Project
+		effectiveSnap := baseSecSnap
 		if pid := strings.TrimSpace(page.Sessions[i].ProjectID); pid != "" {
-			if proj, ok := projByID[pid]; ok {
+			if projErr != nil {
+				effectiveSnap = nil
+			} else if proj, ok := projByID[pid]; ok {
+				p := proj
+				projPtr = &p
 				item.ProjectSlug = proj.Slug
 				item.ProjectName = proj.Name
 				item.ProjectHostKind = proj.HostKind()
 				item.ProjectFolderCount = len(proj.Folders)
 			}
 		}
-		h.populateSessionSecurity(r.Context(), dev.OwnerID, &item, page.Sessions[i].ApprovalMode, page.Sessions[i].SandboxMode, page.Sessions[i].SandboxExpiresAt)
+		h.populateSessionSecurityFromSnapshot(&item, page.Sessions[i].ApprovalMode, page.Sessions[i].SandboxMode, page.Sessions[i].SandboxExpiresAt, projPtr, effectiveSnap)
 		items[i] = item
 	}
 	writeJSON(w, http.StatusOK, struct {

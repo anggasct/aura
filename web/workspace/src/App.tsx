@@ -1446,41 +1446,51 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     }
   }, [client, loadSessionEvents]);
 
+  const hydrateInFlightRef = useRef<Promise<void> | null>(null);
+
   const hydrateSession = useCallback(async () => {
-    setBooting(true);
-    try {
-      const profile = await client.getMe();
-      setMe(profile);
-      setDesktopDisconnectNotice(null);
-      setAuthRoute(null);
-      await loadWorkspaceData();
-    } catch (err) {
-      setMe(null);
-      if (client.bridge.mode === 'tauri') {
-        if (err instanceof AuraApiError && err.status === 401) {
-          const setup = await client.getSetupStatus().catch(() => ({ unclaimed: false }));
-          if (setup.unclaimed) {
-            navigate('/setup');
-            return;
+    if (hydrateInFlightRef.current) {
+      return hydrateInFlightRef.current;
+    }
+    const run = (async () => {
+      setBooting(true);
+      try {
+        const profile = await client.getMe();
+        setMe(profile);
+        setDesktopDisconnectNotice(null);
+        setAuthRoute(null);
+        await loadWorkspaceData();
+      } catch (err) {
+        setMe(null);
+        if (client.bridge.mode === 'tauri') {
+          if (err instanceof AuraApiError && err.status === 401) {
+            const setup = await client.getSetupStatus().catch(() => ({ unclaimed: false }));
+            if (setup.unclaimed) {
+              navigate('/setup');
+              return;
+            }
+          }
+          setDesktopDisconnectNotice(
+            err instanceof Error
+              ? err.message
+              : 'Unable to reach your active Aura Station profile. Switch profiles or reconnect.',
+          );
+          setAuthRoute('login');
+        } else if (authRoute === null) {
+          if (err instanceof AuraApiError && err.status === 401) {
+            const setup = await client.getSetupStatus().catch(() => ({ unclaimed: false }));
+            navigate(setup.unclaimed ? '/setup' : '/login');
+          } else {
+            navigate('/login');
           }
         }
-        setDesktopDisconnectNotice(
-          err instanceof Error
-            ? err.message
-            : 'Unable to reach your active Aura Station profile. Switch profiles or reconnect.',
-        );
-        setAuthRoute('login');
-      } else if (authRoute === null) {
-        if (err instanceof AuraApiError && err.status === 401) {
-          const setup = await client.getSetupStatus().catch(() => ({ unclaimed: false }));
-          navigate(setup.unclaimed ? '/setup' : '/login');
-        } else {
-          navigate('/login');
-        }
+      } finally {
+        setBooting(false);
+        hydrateInFlightRef.current = null;
       }
-    } finally {
-      setBooting(false);
-    }
+    })();
+    hydrateInFlightRef.current = run;
+    return run;
   }, [client, authRoute, loadWorkspaceData, navigate]);
 
   const handleDesktopDisconnect = useCallback(async () => {
@@ -2001,6 +2011,10 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           const changed = payload as unknown as ProjectChangedPayload;
           if (changed.project_id) {
             if (changed.action === 'deleted') {
+              const existing = projectsRef.current.find((p) => p.id === changed.project_id);
+              const deletedHadSecurityDefaults = Boolean(
+                existing?.default_approval_mode || existing?.default_sandbox_mode,
+              );
               setProjects((prev) => prev.filter((p) => p.id !== changed.project_id));
               setSessions((prev) =>
                 prev.map((s) =>
@@ -2018,8 +2032,23 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               );
               setActiveProjectId((curr) => (curr === changed.project_id ? null : curr));
               setProjectFilter((curr) => (curr === changed.project_id ? 'all' : curr));
+              if (deletedHadSecurityDefaults) {
+                void client
+                  .listSessions({ limit: 50 })
+                  .then((res) => {
+                    if (Array.isArray(res.sessions)) {
+                      setSessions(res.sessions);
+                    }
+                  })
+                  .catch(() => {});
+              }
             } else if (changed.project) {
               const nextProject = changed.project;
+              const prevProj = projectsRef.current.find((p) => p.id === nextProject.id);
+              const securityDefaultsChanged = prevProj
+                ? (prevProj.default_approval_mode || '') !== (nextProject.default_approval_mode || '') ||
+                  (prevProj.default_sandbox_mode || '') !== (nextProject.default_sandbox_mode || '')
+                : Boolean(nextProject.default_approval_mode || nextProject.default_sandbox_mode);
               setProjects((prev) => {
                 const idx = prev.findIndex((p) => p.id === nextProject.id);
                 if (idx >= 0) {
@@ -2042,17 +2071,27 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     : s,
                 ),
               );
+              if (securityDefaultsChanged) {
+                void client
+                  .listSessions({ limit: 50 })
+                  .then((res) => {
+                    if (Array.isArray(res.sessions)) {
+                      setSessions(res.sessions);
+                    }
+                  })
+                  .catch(() => {});
+              }
             } else {
               void refreshProjectsList();
+              void client
+                .listSessions({ limit: 50 })
+                .then((res) => {
+                  if (Array.isArray(res.sessions)) {
+                    setSessions(res.sessions);
+                  }
+                })
+                .catch(() => {});
             }
-            void client
-              .listSessions({ limit: 50 })
-              .then((res) => {
-                if (Array.isArray(res.sessions)) {
-                  setSessions(res.sessions);
-                }
-              })
-              .catch(() => {});
           }
         } else if (frame.stream === 'system' && frame.type === 'diagnostics.client_error') {
           setLatestDiagnosticsFrame(frame);
@@ -2988,7 +3027,6 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         client={client}
         onComplete={async () => {
           navigate('/');
-          await hydrateSession();
         }}
         onAlreadyClaimed={() => navigate('/login')}
       />
@@ -3004,7 +3042,6 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           onConnected={async () => {
             setDesktopDisconnectNotice(null);
             navigate('/');
-            await hydrateSession();
           }}
         />
       );
@@ -3014,7 +3051,6 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         client={client}
         onAuthenticated={async () => {
           navigate('/');
-          await hydrateSession();
         }}
         onNavigate={navigate}
       />

@@ -155,6 +155,11 @@ export class WebSocketRealtimeClient implements RealtimeTransport {
         this.listeners.onStatusChange?.('revoked');
         return;
       }
+      if (event.code === WS_CLOSE_TOO_MANY_SOCKETS) {
+        this.closed = true;
+        this.listeners.onStatusChange?.('closed');
+        return;
+      }
       this.scheduleReconnect();
     };
 

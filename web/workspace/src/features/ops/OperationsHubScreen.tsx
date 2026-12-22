@@ -171,10 +171,6 @@ export function OperationsHubScreen({
   }, [client, diagStatusFilter, diagPlatformFilter, diagSeverityFilter]);
 
   useEffect(() => {
-    void refreshReviewerStatus();
-  }, [refreshReviewerStatus]);
-
-  useEffect(() => {
     if (tab === 'reviewer') {
       void refreshReviewerStatus();
     } else if (tab === 'health') {

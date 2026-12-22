@@ -105,88 +105,118 @@ func (p *Policy) Effective(ctx context.Context, class principal.Class, origin tu
 			SandboxSource:  SourceConfig,
 		}
 	}
-	now := p.now().UTC()
-	configured := p.configuredSnapshot()
-	approvalMode := configured.ApprovalMode
-	approvalSource := SourceConfig
-	sandboxMode := configured.SandboxMode
-	sandboxSource := SourceConfig
-	var sandboxExpiresAt *time.Time
+	snap := p.LoadBaseSnapshot(ctx)
+	if snap.failedClosed {
+		return failClosedModes(snap.configured)
+	}
+	var scoped ScopedOverrides
+	if scope, ok := ScopeFromContext(ctx); ok && p.scopeResolver != nil {
+		var err error
+		scoped, err = p.scopeResolver.LoadScopeOverrides(ctx, scope)
+		if err != nil {
+			return failClosedModes(snap.configured)
+		}
+	}
+	return p.ResolveEffective(&snap, class, origin, scoped)
+}
+
+type BaseSnapshot struct {
+	configured   Config
+	override     Override
+	hasOverride  bool
+	failedClosed bool
+}
+
+func (p *Policy) LoadBaseSnapshot(ctx context.Context) BaseSnapshot {
+	if p == nil {
+		return BaseSnapshot{configured: Default()}
+	}
+	p.mu.RLock()
+	configured := p.configured
+	memOverride := p.override
+	p.mu.RUnlock()
 
 	if p.store != nil {
 		override, found, err := p.store.Load(ctx)
 		if err != nil {
-			return failClosedModes(configured)
+			return BaseSnapshot{configured: configured, failedClosed: true}
 		}
-		if found {
-			if override.ApprovalMode.Valid() {
-				approvalMode = override.ApprovalMode
-				approvalSource = SourceOverride
-			}
-			if override.SandboxMode.Valid() {
-				if override.SandboxMode == SandboxModeNone && isExpiredAt(now, override.SandboxExpiresAt) {
-					sandboxMode = SandboxModeEnforce
-					sandboxSource = SourceConfig
-					sandboxExpiresAt = nil
-				} else {
-					sandboxMode = override.SandboxMode
-					sandboxSource = SourceOverride
-					if sandboxMode == SandboxModeNone {
-						sandboxExpiresAt = cloneTimePtr(override.SandboxExpiresAt)
-					}
-				}
-			}
+		return BaseSnapshot{
+			configured:  configured,
+			override:    override,
+			hasOverride: found,
 		}
-	} else {
-		p.mu.RLock()
-		override := p.override
-		p.mu.RUnlock()
-		if override.ApprovalMode.Valid() {
-			approvalMode = override.ApprovalMode
+	}
+	return BaseSnapshot{
+		configured:  configured,
+		override:    memOverride,
+		hasOverride: memOverride.ApprovalMode != "" || memOverride.SandboxMode != "",
+	}
+}
+
+func (p *Policy) ResolveEffective(snap *BaseSnapshot, class principal.Class, origin turn.Origin, scoped ScopedOverrides) EffectiveModes {
+	if snap == nil {
+		configured := Default()
+		if p != nil {
+			configured = p.configuredSnapshot()
+		}
+		return failClosedModes(configured)
+	}
+	if snap.failedClosed {
+		return failClosedModes(snap.configured)
+	}
+	now := time.Now().UTC()
+	if p != nil && p.now != nil {
+		now = p.now().UTC()
+	}
+
+	approvalMode := snap.configured.ApprovalMode
+	approvalSource := SourceConfig
+	sandboxMode := snap.configured.SandboxMode
+	sandboxSource := SourceConfig
+	var sandboxExpiresAt *time.Time
+
+	if snap.hasOverride {
+		if snap.override.ApprovalMode.Valid() {
+			approvalMode = snap.override.ApprovalMode
 			approvalSource = SourceOverride
 		}
-		if override.SandboxMode.Valid() {
-			if override.SandboxMode == SandboxModeNone && isExpiredAt(now, override.SandboxExpiresAt) {
+		if snap.override.SandboxMode.Valid() {
+			if snap.override.SandboxMode == SandboxModeNone && isExpiredAt(now, snap.override.SandboxExpiresAt) {
 				sandboxMode = SandboxModeEnforce
 				sandboxSource = SourceConfig
 				sandboxExpiresAt = nil
 			} else {
-				sandboxMode = override.SandboxMode
+				sandboxMode = snap.override.SandboxMode
 				sandboxSource = SourceOverride
 				if sandboxMode == SandboxModeNone {
-					sandboxExpiresAt = cloneTimePtr(override.SandboxExpiresAt)
+					sandboxExpiresAt = cloneTimePtr(snap.override.SandboxExpiresAt)
 				}
 			}
 		}
 	}
 
-	if scope, ok := ScopeFromContext(ctx); ok && p.scopeResolver != nil {
-		scoped, err := p.scopeResolver.LoadScopeOverrides(ctx, scope)
-		if err != nil {
-			return failClosedModes(configured)
-		}
-		if scoped.ProjectApprovalMode.Valid() {
-			approvalMode = scoped.ProjectApprovalMode
-			approvalSource = SourceProject
-		}
-		if scoped.ProjectSandboxMode.Valid() {
-			sandboxMode = scoped.ProjectSandboxMode
-			sandboxSource = SourceProject
-			sandboxExpiresAt = nil
-		}
-		if scoped.SessionApprovalMode.Valid() {
-			approvalMode = scoped.SessionApprovalMode
-			approvalSource = SourceSession
-		}
-		if scoped.SessionSandboxMode.Valid() {
-			if scoped.SessionSandboxMode != SandboxModeNone || !isExpiredAt(now, scoped.SessionSandboxExpiresAt) {
-				sandboxMode = scoped.SessionSandboxMode
-				sandboxSource = SourceSession
-				if sandboxMode == SandboxModeNone {
-					sandboxExpiresAt = cloneTimePtr(scoped.SessionSandboxExpiresAt)
-				} else {
-					sandboxExpiresAt = nil
-				}
+	if scoped.ProjectApprovalMode.Valid() {
+		approvalMode = scoped.ProjectApprovalMode
+		approvalSource = SourceProject
+	}
+	if scoped.ProjectSandboxMode.Valid() {
+		sandboxMode = scoped.ProjectSandboxMode
+		sandboxSource = SourceProject
+		sandboxExpiresAt = nil
+	}
+	if scoped.SessionApprovalMode.Valid() {
+		approvalMode = scoped.SessionApprovalMode
+		approvalSource = SourceSession
+	}
+	if scoped.SessionSandboxMode.Valid() {
+		if scoped.SessionSandboxMode != SandboxModeNone || !isExpiredAt(now, scoped.SessionSandboxExpiresAt) {
+			sandboxMode = scoped.SessionSandboxMode
+			sandboxSource = SourceSession
+			if sandboxMode == SandboxModeNone {
+				sandboxExpiresAt = cloneTimePtr(scoped.SessionSandboxExpiresAt)
+			} else {
+				sandboxExpiresAt = nil
 			}
 		}
 	}

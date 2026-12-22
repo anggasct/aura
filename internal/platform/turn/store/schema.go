@@ -141,6 +141,13 @@ ALTER TABLE session ADD COLUMN sandbox_expires_at TEXT
     CHECK (sandbox_expires_at IS NULL OR length(trim(sandbox_expires_at)) > 0);
 `
 
+const sessionOwnerUpdatedIndexStepVersion = 133
+
+const sessionOwnerUpdatedIndexStepSQL = `
+CREATE INDEX IF NOT EXISTS idx_session_owner_updated_id
+    ON session(owner_id, updated_at DESC, id DESC);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "turn",
@@ -154,6 +161,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: sessionTitleStepVersion, SQL: sessionTitleStepSQL},
 			{Version: sessionProjectStepVersion, SQL: sessionProjectStepSQL},
 			{Version: sessionSecurityModesStepVersion, SQL: sessionSecurityModesStepSQL},
+			{Version: sessionOwnerUpdatedIndexStepVersion, SQL: sessionOwnerUpdatedIndexStepSQL},
 		},
 	}
 }
