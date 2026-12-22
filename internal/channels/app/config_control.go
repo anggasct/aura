@@ -267,6 +267,55 @@ func writeConfigControlError(w http.ResponseWriter, err error) {
 	}
 }
 
+func matchesIfNoneMatchValues(headerValues []string, etag string) bool {
+	for _, hv := range headerValues {
+		if matchesIfNoneMatch(hv, etag) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesIfNoneMatch(headerVal, etag string) bool {
+	target := normalizeWeakETag(etag)
+	if target == "" {
+		return false
+	}
+	trimmed := strings.TrimSpace(headerVal)
+	if trimmed == "" {
+		return false
+	}
+	if trimmed == "*" {
+		return true
+	}
+	inQuotes := false
+	start := 0
+	for i := 0; i <= len(trimmed); i++ {
+		if i < len(trimmed) {
+			if trimmed[i] == '"' && (i == 0 || trimmed[i-1] != '\\') {
+				inQuotes = !inQuotes
+			}
+			if trimmed[i] != ',' || inQuotes {
+				continue
+			}
+		}
+		candidate := strings.TrimSpace(trimmed[start:i])
+		if candidate == "*" || normalizeWeakETag(candidate) == target {
+			return true
+		}
+		start = i + 1
+	}
+	return false
+}
+
+func normalizeWeakETag(raw string) string {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "W/") || strings.HasPrefix(s, "w/") {
+		s = strings.TrimSpace(s[2:])
+	}
+	return s
+}
+
 func (h *Handler) broadcastConfigEvents(ownerID string, res *ConfigApplyResponse) {
 	if h.hub == nil || res == nil || strings.TrimSpace(ownerID) == "" {
 		return
@@ -318,6 +367,10 @@ func (h *Handler) routeConfig(w http.ResponseWriter, r *http.Request, dev *appde
 		}
 		if res.ETag != "" {
 			w.Header().Set("ETag", res.ETag)
+			if matchesIfNoneMatchValues(r.Header.Values("If-None-Match"), res.ETag) {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, res)
 
@@ -331,7 +384,7 @@ func (h *Handler) routeConfig(w http.ResponseWriter, r *http.Request, dev *appde
 		etag := `"` + hex.EncodeToString(sum[:16]) + `"`
 		w.Header().Set("ETag", etag)
 		w.Header().Set("Content-Type", "application/schema+json")
-		if strings.TrimSpace(r.Header.Get("If-None-Match")) == etag {
+		if matchesIfNoneMatchValues(r.Header.Values("If-None-Match"), etag) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}

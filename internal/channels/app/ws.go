@@ -45,6 +45,7 @@ const (
 	maxVideoDimension    = 1024
 	maxTextFrameBytes    = 128 * 1024
 	wsReadLimitBytes     = 256 * 1024
+	wsWriteTimeout       = 5 * time.Second
 )
 
 type wsClient struct {
@@ -54,6 +55,13 @@ type wsClient struct {
 	writeMu       sync.Mutex
 }
 
+func withWSWriteDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= wsWriteTimeout {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, wsWriteTimeout)
+}
+
 func (c *wsClient) writeJSON(ctx context.Context, frame *turn.HubFrame) error {
 	raw, err := json.Marshal(frame)
 	if err != nil {
@@ -61,13 +69,17 @@ func (c *wsClient) writeJSON(ctx context.Context, frame *turn.HubFrame) error {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	return c.conn.Write(ctx, websocket.MessageText, raw)
+	writeCtx, cancel := withWSWriteDeadline(ctx)
+	defer cancel()
+	return c.conn.Write(writeCtx, websocket.MessageText, raw)
 }
 
 func (c *wsClient) writeBinary(ctx context.Context, payload []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	return c.conn.Write(ctx, websocket.MessageBinary, payload)
+	writeCtx, cancel := withWSWriteDeadline(ctx)
+	defer cancel()
+	return c.conn.Write(writeCtx, websocket.MessageBinary, payload)
 }
 
 type wsManager struct {
@@ -132,15 +144,30 @@ func (m *wsManager) sendToDevice(ctx context.Context, deviceID string, frame *tu
 	if len(clients) == 0 {
 		return fault.New(ErrorCodeUnavailable, "device has no active websocket connection")
 	}
-	var lastErr error
-	sent := false
-	for _, c := range clients {
-		if err := c.writeJSON(ctx, frame); err != nil {
-			lastErr = err
-		} else {
-			sent = true
-		}
+	if len(clients) == 1 {
+		return clients[0].writeJSON(ctx, frame)
 	}
+	var (
+		wg      sync.WaitGroup
+		resMu   sync.Mutex
+		lastErr error
+		sent    bool
+	)
+	for _, c := range clients {
+		wg.Add(1)
+		go func(client *wsClient) {
+			defer wg.Done()
+			err := client.writeJSON(ctx, frame)
+			resMu.Lock()
+			if err != nil {
+				lastErr = err
+			} else {
+				sent = true
+			}
+			resMu.Unlock()
+		}(c)
+	}
+	wg.Wait()
 	if !sent && lastErr != nil {
 		return lastErr
 	}

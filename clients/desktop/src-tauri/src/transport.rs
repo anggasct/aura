@@ -33,6 +33,7 @@ const MAX_API_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_CONTROL_JSON_BYTES: usize = 64 * 1024;
 const WS_OUTBOUND_CHANNEL_CAP: usize = 256;
 const WS_CLOSE_DEVICE_REVOKED: u16 = 4001;
+const WS_CLOSE_TOO_MANY_SOCKETS: u16 = 4008;
 const IDENTITY_CACHE_TTL: Duration = Duration::from_secs(300);
 
 const ED25519_SMALL_ORDER_POINTS: [[u8; 32]; 8] = [
@@ -208,6 +209,7 @@ pub fn decode_api_request_body(
 pub fn classify_ws_close_reason(frame: Option<&CloseFrame>) -> &'static str {
     match frame {
         Some(f) if u16::from(f.code) == WS_CLOSE_DEVICE_REVOKED => "device_revoked",
+        Some(f) if u16::from(f.code) == WS_CLOSE_TOO_MANY_SOCKETS => "too_many_sockets",
         _ => "closed",
     }
 }

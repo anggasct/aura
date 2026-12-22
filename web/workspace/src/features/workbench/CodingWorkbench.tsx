@@ -207,36 +207,59 @@ export function CodingWorkbench({
     }
   };
 
+  const activeProjectId = activeProject?.id || '';
+  const diffAbortRef = useRef<AbortController | null>(null);
+  const lastDiffWorktreeRef = useRef(diffWorktree);
+
   const loadDiff = useCallback(
     async (folderAlias: string, opts?: { checkpointId?: string; worktree?: string }) => {
-      if (!activeProject || !folderAlias) return;
+      if (!activeProjectId || !folderAlias) return;
+      diffAbortRef.current?.abort();
+      const controller = new AbortController();
+      diffAbortRef.current = controller;
       setError(null);
       setPhase(`Loading diff for ${folderAlias}`);
       try {
         const res = await client.getWorkspaceDiff({
-          projectId: activeProject.id,
+          projectId: activeProjectId,
           folder: folderAlias,
           checkpointId: opts?.checkpointId,
           worktree: opts?.worktree,
+          signal: controller.signal,
         });
-        setDiff(res);
+        if (!controller.signal.aborted) {
+          setDiff(res);
+        }
       } catch (err) {
+        if (controller.signal.aborted) {
+          return;
+        }
         setError(err instanceof Error ? err.message : 'Failed to load workspace diff');
       } finally {
-        setPhase(null);
+        if (diffAbortRef.current === controller) {
+          diffAbortRef.current = null;
+          setPhase(null);
+        }
       }
     },
-    [client, activeProject],
+    [client, activeProjectId],
   );
+
+  useEffect(() => {
+    return () => {
+      diffAbortRef.current?.abort();
+      diffAbortRef.current = null;
+    };
+  }, []);
 
   const loadCheckpoints = useCallback(
     async (folderAlias?: string) => {
-      if (!sessionId || !activeProject) return;
+      if (!sessionId || !activeProjectId) return;
       setError(null);
       setPhase('Loading session checkpoints');
       try {
         const list = await client.listWorkspaceCheckpoints(sessionId, {
-          projectId: activeProject.id,
+          projectId: activeProjectId,
           folder: folderAlias || undefined,
         });
         setCheckpoints(list);
@@ -246,34 +269,41 @@ export function CodingWorkbench({
         setPhase(null);
       }
     },
-    [client, sessionId, activeProject],
+    [client, sessionId, activeProjectId],
   );
 
   useEffect(() => {
-    if (!hasFolders || !activeProject) return;
-    if (tab === 'files' && primaryAlias && !folderTrees[primaryAlias]) {
+    if (!hasFolders || !activeProjectId || tab !== 'files') return;
+    if (primaryAlias && !folderTrees[primaryAlias]) {
       void loadFolderTree(primaryAlias, '');
-    } else if (tab === 'diff') {
-      const targetFolder = diffFolder || primaryAlias;
-      if (targetFolder) {
-        void loadDiff(targetFolder, diffWorktree ? { worktree: diffWorktree } : undefined);
-      }
-    } else if (tab === 'checkpoints') {
-      void loadCheckpoints(checkpointsFolder || undefined);
     }
-  }, [
-    hasFolders,
-    activeProject,
-    tab,
-    primaryAlias,
-    folderTrees,
-    diffFolder,
-    diffWorktree,
-    checkpointsFolder,
-    loadFolderTree,
-    loadDiff,
-    loadCheckpoints,
-  ]);
+  }, [hasFolders, activeProjectId, tab, primaryAlias, folderTrees, loadFolderTree]);
+
+  const effectiveDiffFolder = diffFolder || primaryAlias;
+
+  useEffect(() => {
+    if (!hasFolders || !activeProjectId || tab !== 'diff') {
+      diffAbortRef.current?.abort();
+      diffAbortRef.current = null;
+      return;
+    }
+    if (!effectiveDiffFolder) return;
+    const worktreeChanged = lastDiffWorktreeRef.current !== diffWorktree;
+    if (!worktreeChanged) {
+      void loadDiff(effectiveDiffFolder, diffWorktree ? { worktree: diffWorktree } : undefined);
+      return;
+    }
+    const timer = setTimeout(() => {
+      lastDiffWorktreeRef.current = diffWorktree;
+      void loadDiff(effectiveDiffFolder, diffWorktree ? { worktree: diffWorktree } : undefined);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [hasFolders, activeProjectId, tab, effectiveDiffFolder, diffWorktree, loadDiff]);
+
+  useEffect(() => {
+    if (!hasFolders || !activeProjectId || tab !== 'checkpoints') return;
+    void loadCheckpoints(checkpointsFolder || undefined);
+  }, [hasFolders, activeProjectId, tab, checkpointsFolder, loadCheckpoints]);
 
   const handleToggleFolderRoot = (folder: ProjectFolderView) => {
     const nextExpanded = !expandedFolders[folder.alias];

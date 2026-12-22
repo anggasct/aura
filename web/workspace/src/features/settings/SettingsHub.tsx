@@ -206,35 +206,100 @@ export function SettingsHub({
     setSchemaDirty(false);
   }, [initialSection]);
 
+  const sectionRef = useRef<SettingsSection>(section);
+  sectionRef.current = section;
+  const loadedAuxRef = useRef({
+    schema: false,
+    secrets: false,
+    revisions: false,
+    passkeys: false,
+    avatars: false,
+  });
+  const inFlightAuxRef = useRef({
+    schema: false,
+    secrets: false,
+    revisions: false,
+    passkeys: false,
+    avatars: false,
+  });
+
+  const needsSchemaForSection = (s: SettingsSection): boolean =>
+    s !== 'appearance' && s !== 'projects' && s !== 'sessions_devices' && s !== 'revisions' && s !== 'secrets';
+  const needsSecretsForSection = (s: SettingsSection): boolean =>
+    s !== 'appearance' && s !== 'projects' && s !== 'sessions_devices' && s !== 'revisions';
+  const needsRevisionsForSection = (s: SettingsSection): boolean => s === 'revisions' || s === 'all_settings';
+  const needsPasskeysForSection = (s: SettingsSection): boolean => s === 'security_reviewer';
+  const needsAvatarsForSection = (s: SettingsSection): boolean => s === 'personas';
+
   const refreshAll = useCallback(async () => {
+    const activeSec = sectionRef.current;
     setLoading(true);
+    loadedAuxRef.current.secrets = false;
+    loadedAuxRef.current.revisions = false;
+    loadedAuxRef.current.passkeys = false;
+    loadedAuxRef.current.avatars = false;
+
+    const fetchSchema = !loadedAuxRef.current.schema && !inFlightAuxRef.current.schema && needsSchemaForSection(activeSec);
+    const fetchSecrets = needsSecretsForSection(activeSec);
+    const fetchRevisions = needsRevisionsForSection(activeSec);
+    const fetchPasskeys = needsPasskeysForSection(activeSec);
+    const fetchAvatars = needsAvatarsForSection(activeSec);
+
+    if (fetchSchema) inFlightAuxRef.current.schema = true;
+    if (fetchSecrets) inFlightAuxRef.current.secrets = true;
+    if (fetchRevisions) inFlightAuxRef.current.revisions = true;
+    if (fetchPasskeys) inFlightAuxRef.current.passkeys = true;
+    if (fetchAvatars) inFlightAuxRef.current.avatars = true;
+
     try {
       const [cfgDoc, schemaRes, secList, legacyRes, revList, pkList, avatarList] = await Promise.all([
         client.getConfig(),
-        client.getSchema().catch(() => ({ schema: null, etag: null })),
-        client.listSecrets().catch(() => []),
-        client.listLegacySecrets().catch(() => ({ count: 0, items: [] })),
-        client.listRevisions(50).catch(() => []),
-        client.listWebAuthnCredentials().catch(() => []),
-        client.bridge
-          .request<{ profiles?: AvatarProfileRecord[] }>('/v1/app/avatars/profiles', { method: 'GET' })
-          .then((res) => res.profiles || [])
-          .catch(() => []),
+        fetchSchema ? client.getSchema().catch(() => null) : Promise.resolve(null),
+        fetchSecrets ? client.listSecrets().catch(() => null) : Promise.resolve(null),
+        fetchSecrets ? client.listLegacySecrets().catch(() => null) : Promise.resolve(null),
+        fetchRevisions ? client.listRevisions(50).catch(() => null) : Promise.resolve(null),
+        fetchPasskeys ? client.listWebAuthnCredentials().catch(() => null) : Promise.resolve(null),
+        fetchAvatars
+          ? client.bridge
+              .request<{ profiles?: AvatarProfileRecord[] }>('/v1/app/avatars/profiles', { method: 'GET' })
+              .then((res) => res.profiles || [])
+              .catch(() => null)
+          : Promise.resolve(null),
       ]);
       setDoc(cfgDoc);
-      setSchema(schemaRes.schema);
-      setSchemaETag(schemaRes.etag);
-      setSecrets(secList);
-      setLegacySecrets(legacyRes);
-      setRevisions(revList);
-      setPasskeys(pkList);
-      setAvatarProfiles(avatarList);
+      if (schemaRes) {
+        loadedAuxRef.current.schema = true;
+        if (schemaRes.schema) setSchema(schemaRes.schema);
+        if (schemaRes.etag) setSchemaETag(schemaRes.etag);
+      }
+      if (secList !== null) {
+        loadedAuxRef.current.secrets = true;
+        setSecrets(secList);
+      }
+      if (legacyRes !== null) setLegacySecrets(legacyRes);
+      if (revList !== null) {
+        loadedAuxRef.current.revisions = true;
+        setRevisions(revList);
+      }
+      if (pkList !== null) {
+        loadedAuxRef.current.passkeys = true;
+        setPasskeys(pkList);
+      }
+      if (avatarList !== null) {
+        loadedAuxRef.current.avatars = true;
+        setAvatarProfiles(avatarList);
+      }
       setRemoteConfigStale(false);
       setFormDirty(false);
       restartingRef.current = false;
     } catch (err) {
       setNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Failed to load configuration' });
     } finally {
+      if (fetchSchema) inFlightAuxRef.current.schema = false;
+      if (fetchSecrets) inFlightAuxRef.current.secrets = false;
+      if (fetchRevisions) inFlightAuxRef.current.revisions = false;
+      if (fetchPasskeys) inFlightAuxRef.current.passkeys = false;
+      if (fetchAvatars) inFlightAuxRef.current.avatars = false;
       setLoading(false);
     }
   }, [client]);
@@ -242,6 +307,102 @@ export function SettingsHub({
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const tasks: Array<Promise<void>> = [];
+    if (needsSchemaForSection(section) && !loadedAuxRef.current.schema && !inFlightAuxRef.current.schema) {
+      inFlightAuxRef.current.schema = true;
+      tasks.push(
+        client
+          .getSchema()
+          .then((res) => {
+            if (cancelled) return;
+            loadedAuxRef.current.schema = true;
+            if (res.schema) setSchema(res.schema);
+            if (res.etag) setSchemaETag(res.etag);
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            inFlightAuxRef.current.schema = false;
+          }),
+      );
+    }
+    if (needsSecretsForSection(section) && !loadedAuxRef.current.secrets && !inFlightAuxRef.current.secrets) {
+      inFlightAuxRef.current.secrets = true;
+      tasks.push(
+        Promise.all([
+          client.listSecrets().catch(() => null),
+          client.listLegacySecrets().catch(() => null),
+        ])
+          .then(([secList, legacyRes]) => {
+            if (cancelled) return;
+            if (secList !== null) {
+              loadedAuxRef.current.secrets = true;
+              setSecrets(secList);
+            }
+            if (legacyRes !== null) setLegacySecrets(legacyRes);
+          })
+          .finally(() => {
+            inFlightAuxRef.current.secrets = false;
+          }),
+      );
+    }
+    if (needsRevisionsForSection(section) && !loadedAuxRef.current.revisions && !inFlightAuxRef.current.revisions) {
+      inFlightAuxRef.current.revisions = true;
+      tasks.push(
+        client
+          .listRevisions(50)
+          .then((revList) => {
+            if (cancelled) return;
+            loadedAuxRef.current.revisions = true;
+            setRevisions(revList);
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            inFlightAuxRef.current.revisions = false;
+          }),
+      );
+    }
+    if (needsPasskeysForSection(section) && !loadedAuxRef.current.passkeys && !inFlightAuxRef.current.passkeys) {
+      inFlightAuxRef.current.passkeys = true;
+      tasks.push(
+        client
+          .listWebAuthnCredentials()
+          .then((pkList) => {
+            if (cancelled) return;
+            loadedAuxRef.current.passkeys = true;
+            setPasskeys(pkList);
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            inFlightAuxRef.current.passkeys = false;
+          }),
+      );
+    }
+    if (needsAvatarsForSection(section) && !loadedAuxRef.current.avatars && !inFlightAuxRef.current.avatars) {
+      inFlightAuxRef.current.avatars = true;
+      tasks.push(
+        client.bridge
+          .request<{ profiles?: AvatarProfileRecord[] }>('/v1/app/avatars/profiles', { method: 'GET' })
+          .then((res) => {
+            if (cancelled) return;
+            loadedAuxRef.current.avatars = true;
+            setAvatarProfiles(res.profiles || []);
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            inFlightAuxRef.current.avatars = false;
+          }),
+      );
+    }
+    if (tasks.length > 0) {
+      void Promise.all(tasks);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [client, section]);
 
   useEffect(() => {
     if (!latestConfigFrame || latestConfigFrame === lastHandledConfigFrameRef.current) return;

@@ -723,6 +723,7 @@ export class AuraWorkspaceClient {
     projectId?: string;
     sessionId?: string;
     folder?: string;
+    signal?: AbortSignal;
   }): Promise<WorkspaceDiffResponse> {
     const q = new URLSearchParams();
     if (params?.projectId) q.set('project_id', params.projectId);
@@ -733,6 +734,7 @@ export class AuraWorkspaceClient {
     const qs = q.toString();
     return this.bridge.request<WorkspaceDiffResponse>(`/v1/app/workspace/diff${qs ? `?${qs}` : ''}`, {
       method: 'GET',
+      signal: params?.signal,
     });
   }
 

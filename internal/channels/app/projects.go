@@ -1355,17 +1355,17 @@ func (h *Handler) preflightProjectForTurn(ctx context.Context, dev *appdevice.De
 	return nil
 }
 
-func (h *Handler) projectMetadataByID(ctx context.Context, ownerID string) map[string]workspace.Project {
-	if h == nil || h.projects == nil || strings.TrimSpace(ownerID) == "" {
-		return nil
+func (h *Handler) projectMetadataByID(ctx context.Context, ownerID string) (map[string]workspace.Project, error) {
+	if h.projects == nil || strings.TrimSpace(ownerID) == "" {
+		return map[string]workspace.Project{}, nil
 	}
 	projects, err := h.projects.ListProjects(ctx, ownerID, true)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	out := make(map[string]workspace.Project, len(projects))
 	for i := range projects {
 		out[projects[i].ID] = projects[i]
 	}
-	return out
+	return out, nil
 }

@@ -113,6 +113,38 @@ export interface BridgeRequestOptions {
   rawResponse?: boolean;
   oneTimeBearer?: string;
   keepalive?: boolean;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+
+function withTimeoutSignal(
+  callerSignal?: AbortSignal,
+  timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+      return { signal: controller.signal, cleanup: () => undefined };
+    }
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          controller.abort(new DOMException('Request timed out', 'TimeoutError'));
+        }, timeoutMs)
+      : null;
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      if (timer !== null) clearTimeout(timer);
+      if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
+    },
+  };
 }
 
 export interface UnlockSignRequest {
@@ -247,19 +279,25 @@ export class WebRuntimeBridge implements RuntimeBridge {
     if (options.body && typeof options.body === 'string' && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
-    const resp = await fetch(path, {
-      method,
-      headers,
-      body: options.body ?? undefined,
-      credentials: 'include',
-      keepalive: options.keepalive,
-    });
-    return {
-      status: resp.status,
-      headers: resp.headers,
-      text: () => resp.text(),
-      json: <T>() => resp.json() as Promise<T>,
-    };
+    const { signal, cleanup } = withTimeoutSignal(options.signal, options.timeoutMs);
+    try {
+      const resp = await fetch(path, {
+        method,
+        headers,
+        body: options.body ?? undefined,
+        credentials: 'include',
+        keepalive: options.keepalive,
+        signal,
+      });
+      return {
+        status: resp.status,
+        headers: resp.headers,
+        text: () => resp.text(),
+        json: <T>() => resp.json() as Promise<T>,
+      };
+    } finally {
+      cleanup();
+    }
   }
 
   async requestBinary(
@@ -274,19 +312,25 @@ export class WebRuntimeBridge implements RuntimeBridge {
     if (MUTATING_METHODS.has(method) && this.csrfToken && !options.oneTimeBearer) {
       headers.set('X-Aura-CSRF', this.csrfToken);
     }
-    const resp = await fetch(path, {
-      method,
-      headers,
-      body: options.body ?? undefined,
-      credentials: 'include',
-      keepalive: options.keepalive,
-    });
-    const buf = await resp.arrayBuffer();
-    return {
-      status: resp.status,
-      headers: resp.headers,
-      bytes: new Uint8Array(buf),
-    };
+    const { signal, cleanup } = withTimeoutSignal(options.signal, options.timeoutMs);
+    try {
+      const resp = await fetch(path, {
+        method,
+        headers,
+        body: options.body ?? undefined,
+        credentials: 'include',
+        keepalive: options.keepalive,
+        signal,
+      });
+      const buf = await resp.arrayBuffer();
+      return {
+        status: resp.status,
+        headers: resp.headers,
+        bytes: new Uint8Array(buf),
+      };
+    } finally {
+      cleanup();
+    }
   }
 
   async request<T>(path: string, options: BridgeRequestOptions = {}): Promise<T> {
@@ -651,6 +695,12 @@ export class TauriRuntimeBridge implements RuntimeBridge {
         closed = true;
         clearRetryTimer();
         listeners.onStatusChange?.('revoked');
+        return;
+      }
+      if (payload.reason === 'too_many_sockets' || payload.reason === '4008') {
+        closed = true;
+        clearRetryTimer();
+        listeners.onStatusChange?.('closed');
         return;
       }
       scheduleReconnect();
