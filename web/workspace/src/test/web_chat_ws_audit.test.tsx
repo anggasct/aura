@@ -778,6 +778,7 @@ describe('Web Chat, Live WS, Clarifications, Commands, Command Center & Talk Mod
     await waitFor(() =>
       expect(bridge.calls.some((c) => c.path.includes('/center/run_2/trace'))).toBe(true),
     );
+    fireEvent.click(screen.getByRole('tab', { name: /Board/i }));
 
     const listCallsAfterClick = bridge.calls.filter(
       (c) => c.path.startsWith('/v1/app/activity/runs') && !c.path.includes('/trace'),

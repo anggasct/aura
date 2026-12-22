@@ -942,13 +942,9 @@ describe('Multi-Project Workspaces, Grouped Sidebar, Multi-Root Workbench & Cano
           platform: 'web',
           capabilities: ['chat', 'approvals'],
         }}
-        initialTab="nodes"
-        approvals={[]}
-        clarifications={[]}
+        initialTab="active_nodes"
         nodeTargets={makeNodeFixture()}
         activeSessionId="main/app/s1"
-        onResolveApproval={vi.fn(async () => undefined)}
-        onAnswerClarification={vi.fn(async () => undefined)}
         onDesktopPanic={vi.fn(async () => undefined)}
       />,
     );

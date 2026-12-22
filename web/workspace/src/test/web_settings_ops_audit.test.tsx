@@ -7,6 +7,7 @@ import { PairScreen } from '../features/auth/PairScreen';
 import { SetupWizard } from '../features/auth/SetupWizard';
 import { A2UIRenderer } from '../features/canvas/A2UIRenderer';
 import { OperationsHubScreen } from '../features/ops/OperationsHubScreen';
+import { ActionReviewerRuntimePanel } from '../features/settings/ActionReviewerRuntimePanel';
 import { AdvancedInspectorScreen } from '../features/settings/AdvancedInspectorScreen';
 import { BroadcastScreen } from '../features/settings/BroadcastScreen';
 import { ChannelsScreen } from '../features/settings/ChannelsScreen';
@@ -143,36 +144,22 @@ describe('OperationsHubScreen desktop panic and reviewer status', () => {
     const client = new AuraWorkspaceClient(bridge);
     const onPanic = vi.fn(async () => undefined);
 
+    const { unmount } = render(<ActionReviewerRuntimePanel client={client} deviceId="dev_1" />);
+    await waitFor(() => expect(screen.getByText('Paused')).toBeInTheDocument());
+    unmount();
+
     render(
       <OperationsHubScreen
         client={client}
         me={BASE_ME}
-        initialTab="reviewer"
-        approvals={[]}
-        clarifications={[]}
+        initialTab="active_nodes"
         activeSessionId="main/app/chat_session_123"
-        onResolveApproval={vi.fn(async () => undefined)}
-        onAnswerClarification={vi.fn(async () => undefined)}
         onDesktopPanic={onPanic}
       />,
     );
 
-    await waitFor(() => expect(screen.getByText('Paused')).toBeInTheDocument());
-
-    fireEvent.click(screen.getByRole('button', { name: 'Desktop Panic' }));
-    const input = screen.getByLabelText('Target Desktop Session ID') as HTMLInputElement;
-    expect(input.value).toBe('desktop_active');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Pause Desktop Session' }));
-    await waitFor(() => expect(screen.getByText('desktop session not active')).toBeInTheDocument());
-
-    fireEvent.click(screen.getByRole('button', { name: 'Resume Desktop Session' }));
-    await waitFor(() => expect(screen.getByText('Desktop session desktop_active resumed.')).toBeInTheDocument());
-
-    fireEvent.change(input, { target: { value: 'main/app/bad' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Pause Desktop Session' }));
-    await waitFor(() => expect(screen.getByText(/must not contain "\/"/i)).toBeInTheDocument());
-    expect(bridge.calls.some((c) => c.path.includes('main%2Fapp%2Fbad'))).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: /Emergency Desktop Stop/i }));
+    await waitFor(() => expect(onPanic).toHaveBeenCalledTimes(1));
   });
 });
 

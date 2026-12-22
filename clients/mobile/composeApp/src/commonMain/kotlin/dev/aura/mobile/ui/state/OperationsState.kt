@@ -4,6 +4,7 @@ import dev.aura.mobile.protocol.CronJobItem
 import dev.aura.mobile.protocol.CronRunItem
 import dev.aura.mobile.protocol.FederationPeerItem
 import dev.aura.mobile.protocol.FederationTaskItem
+import dev.aura.mobile.protocol.GoalItem
 import dev.aura.mobile.protocol.HandoffItem
 import dev.aura.mobile.protocol.McpServerItem
 import dev.aura.mobile.protocol.MemoryEntryItem
@@ -14,16 +15,20 @@ import dev.aura.mobile.protocol.WorkflowProposalItem
 import dev.aura.mobile.protocol.WorkflowRunItem
 import kotlinx.serialization.json.JsonElement
 
-enum class OperationsHubTab(val label: String) {
-    HANDOFFS("Handoffs"),
-    WORKFLOWS("Workflows"),
-    SCHEDULES("Schedules"),
-    MEMORY_PROFILE("Memory & Profile"),
+enum class OperationsHubTab(val id: String, val label: String) {
+    SCHEDULES("schedules", "Schedules"),
+    WORKFLOWS("workflows", "Workflows"),
+    HANDOFFS("handoffs", "Handoffs"),
+    GOALS("goals", "Goals"),
+    MEMORY_VAULT("memory_vault", "Memory & Vault"),
+    ACTIVE_NODES("active_nodes", "Active Nodes"),
+    HEALTH_EVOLUTION("health_evolution", "Health & Evolution"),
 }
 
-enum class InboxTab(val label: String) {
-    APPROVALS("Approvals"),
-    UPDATES("Updates"),
+enum class InboxTab(val id: String, val label: String) {
+    PENDING("pending", "Pending"),
+    UPDATES("updates", "Updates"),
+    HISTORY("history", "History"),
 }
 
 enum class WorkflowProposalAction {
@@ -50,7 +55,7 @@ enum class IntegrationsTab(val label: String) {
 }
 
 data class OperationsHubState(
-    val activeTab: OperationsHubTab = OperationsHubTab.HANDOFFS,
+    val activeTab: OperationsHubTab = OperationsHubTab.SCHEDULES,
     val loading: Boolean = false,
     val error: String? = null,
     val handoffs: List<HandoffItem> = emptyList(),
@@ -61,6 +66,7 @@ data class OperationsHubState(
     val expandedCronJobIds: Set<String> = emptySet(),
     val loadingCronRunsJobId: String? = null,
     val pollingCronJobId: String? = null,
+    val goals: List<GoalItem> = emptyList(),
     val memoryQuery: String = "",
     val memoryEntries: List<MemoryEntryItem> = emptyList(),
     val memorySearching: Boolean = false,
@@ -72,7 +78,10 @@ data class OperationsHubState(
         OperationsHubTab.HANDOFFS -> handoffs.isNotEmpty()
         OperationsHubTab.WORKFLOWS -> workflowRuns.isNotEmpty() || workflowProposals.isNotEmpty()
         OperationsHubTab.SCHEDULES -> cronJobs.isNotEmpty()
-        OperationsHubTab.MEMORY_PROFILE -> memoryEntries.isNotEmpty() || profileFacts.isNotEmpty()
+        OperationsHubTab.GOALS -> goals.isNotEmpty()
+        OperationsHubTab.MEMORY_VAULT -> memoryEntries.isNotEmpty() || profileFacts.isNotEmpty()
+        OperationsHubTab.ACTIVE_NODES -> true
+        OperationsHubTab.HEALTH_EVOLUTION -> true
     }
     fun tabBadgeCount(tab: OperationsHubTab): Int = when (tab) {
         OperationsHubTab.HANDOFFS -> handoffs.count {
@@ -81,15 +90,18 @@ data class OperationsHubState(
         OperationsHubTab.WORKFLOWS -> workflowProposals.count { it.isPendingDecision } +
             workflowRuns.count { it.isWaitingApproval }
         OperationsHubTab.SCHEDULES -> cronJobs.count { it.tainted }
-        OperationsHubTab.MEMORY_PROFILE -> profileFacts.count {
+        OperationsHubTab.GOALS -> goals.count { it.status.equals("active", ignoreCase = true) }
+        OperationsHubTab.MEMORY_VAULT -> profileFacts.count {
             it.conflict || it.status.lowercase() in setOf("candidate", "unverified", "conflict", "pending")
         }
+        OperationsHubTab.ACTIVE_NODES -> 0
+        OperationsHubTab.HEALTH_EVOLUTION -> 0
     }
 
     val badgeCount: Int
         get() = tabBadgeCount(OperationsHubTab.HANDOFFS) +
             tabBadgeCount(OperationsHubTab.WORKFLOWS) +
-            tabBadgeCount(OperationsHubTab.MEMORY_PROFILE)
+            tabBadgeCount(OperationsHubTab.MEMORY_VAULT)
 }
 
 data class IntegrationsHubState(

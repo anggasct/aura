@@ -105,6 +105,10 @@ export function SessionsSettingsScreen({
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [appsError, setAppsError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [grantingId, setGrantingId] = useState<string | null>(null);
+  const [grantSelection, setGrantSelection] = useState<string[]>(['approvals']);
 
   const refreshSessions = useCallback(async () => {
     setLoadingSessions(true);
@@ -228,6 +232,51 @@ export function SessionsSettingsScreen({
     }
   };
 
+  const handleRenamePairedApp = async (app: PairedAppDeviceItem) => {
+    const nextName = renameDraft.trim();
+    if (!nextName) return;
+    setBusyKey(`rename:${app.id}`);
+    try {
+      await client.executeOperation('devices.rename', { input: { id: app.id, name: nextName } });
+      setPairedDevices((prev) => prev.map((d) => (d.id === app.id ? { ...d, name: nextName } : d)));
+      setRenamingId(null);
+      setRenameDraft('');
+      onNotice?.({ kind: 'success', text: `Renamed device to "${nextName}".` });
+    } catch (err) {
+      onNotice?.({
+        kind: 'danger',
+        text: err instanceof Error ? err.message : 'Failed to rename device',
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleGrantCapabilities = async (app: PairedAppDeviceItem) => {
+    if (grantSelection.length === 0) return;
+    setBusyKey(`grant:${app.id}`);
+    try {
+      await client.executeUnlockedOperation(
+        'devices.grant',
+        { id: app.id, capabilities: grantSelection.join(',') },
+        { deviceId: currentDeviceId },
+      );
+      setGrantingId(null);
+      onNotice?.({
+        kind: 'success',
+        text: `Requested capability grant (${grantSelection.join(', ')}) for ${app.name || app.id}.`,
+      });
+      await refreshPairedApps();
+    } catch (err) {
+      onNotice?.({
+        kind: 'danger',
+        text: err instanceof Error ? err.message : 'Failed to grant device capabilities',
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }} data-testid="settings-sessions-screen">
       <div className="card" data-testid="active-web-sessions-card">
@@ -235,8 +284,7 @@ export function SessionsSettingsScreen({
           <div>
             <h2 className="card-title">Active Web Sessions</h2>
             <p className="card-subtitle">
-              Browsers currently signed into Aura Workspace via HttpOnly cookies. Signing out terminates live
-              WebSockets immediately.
+              Browsers currently signed into Aura Workspace. Signing out disconnects that browser immediately.
             </p>
           </div>
           <div className="row-actions">
@@ -333,8 +381,8 @@ export function SessionsSettingsScreen({
           <div>
             <h2 className="card-title">Paired Mobile &amp; Desktop Apps</h2>
             <p className="card-subtitle">
-              First-party companion apps authenticated with hardware Ed25519 keys. Compute and Mesh nodes are managed
-              separately under Nodes.
+              Companion apps linked to your Aura station. Compute and Mesh workstations are managed separately under
+              Nodes.
             </p>
           </div>
           <MonitorSmartphoneIcon size={18} />
@@ -366,8 +414,7 @@ export function SessionsSettingsScreen({
                   <div className="card-header">
                     <div className="row-actions" style={{ gap: 8 }}>
                       <SmartphoneIcon size={16} />
-                      <strong>{app.name || app.id}</strong>
-                      <code className="mono field-hint">{app.id}</code>
+                      <strong>{app.name || 'Paired App'}</strong>
                       <span className="badge">{formatPlatformLabel(app.platform)}</span>
                       <span className={`badge ${app.status === 'active' ? 'badge-success' : 'badge-warn'}`}>
                         {app.status === 'active' ? 'Active' : app.status}
@@ -375,19 +422,93 @@ export function SessionsSettingsScreen({
                       {isCurrentDevice && <span className="badge badge-accent">This Device</span>}
                     </div>
 
-                    {!isCurrentDevice && (
+                    <div className="row-actions">
                       <button
                         type="button"
                         className="btn btn-sm"
-                        disabled={busyKey === `app:${app.id}`}
-                        onClick={() => void handleRevokePairedApp(app)}
-                        data-testid={`revoke-paired-app-${app.id}`}
+                        disabled={busyKey !== null}
+                        onClick={() => {
+                          setRenamingId(renamingId === app.id ? null : app.id);
+                          setRenameDraft(app.name || '');
+                        }}
+                        data-testid={`rename-paired-app-${app.id}`}
                       >
-                        <TrashIcon size={14} />
-                        <span>Revoke</span>
+                        Rename
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busyKey !== null}
+                        onClick={() => setGrantingId(grantingId === app.id ? null : app.id)}
+                        data-testid={`grant-paired-app-${app.id}`}
+                      >
+                        Grant Access
+                      </button>
+                      {!isCurrentDevice && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={busyKey === `app:${app.id}`}
+                          onClick={() => void handleRevokePairedApp(app)}
+                          data-testid={`revoke-paired-app-${app.id}`}
+                        >
+                          <TrashIcon size={14} />
+                          <span>Revoke</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
+
+                  {renamingId === app.id && (
+                    <div className="row-actions" style={{ marginTop: 6 }}>
+                      <input
+                        className="input input-sm"
+                        aria-label={`New name for ${app.name || app.id}`}
+                        value={renameDraft}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        placeholder="Enter device display name"
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={busyKey !== null || !renameDraft.trim()}
+                        onClick={() => void handleRenamePairedApp(app)}
+                      >
+                        Save Name
+                      </button>
+                    </div>
+                  )}
+
+                  {grantingId === app.id && (
+                    <div className="row-actions" style={{ marginTop: 6, flexWrap: 'wrap' }}>
+                      {(['chat', 'approvals', 'config_admin', 'voice'] as const).map((cap) => {
+                        const checked = grantSelection.includes(cap);
+                        return (
+                          <button
+                            key={cap}
+                            type="button"
+                            className={`btn btn-sm ${checked ? 'btn-primary' : ''}`}
+                            aria-pressed={checked}
+                            onClick={() =>
+                              setGrantSelection((prev) =>
+                                prev.includes(cap) ? prev.filter((c) => c !== cap) : [...prev, cap],
+                              )
+                            }
+                          >
+                            {cap.replace(/_/g, ' ')}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={busyKey !== null || grantSelection.length === 0}
+                        onClick={() => void handleGrantCapabilities(app)}
+                      >
+                        Confirm Grant
+                      </button>
+                    </div>
+                  )}
 
                   <div className="row-actions" style={{ gap: 14 }}>
                     <span className="field-hint">Last seen: {formatTimestamp(app.last_seen_at)}</span>

@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.BroadcastInboxItem
+import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.ReviewerAssessmentView
 import dev.aura.mobile.protocol.sanitizeUntrustedDisplay
 import dev.aura.mobile.ui.components.AuraActionButton
@@ -70,11 +71,13 @@ import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 @Composable
 fun ApprovalsInboxScreen(
     approvals: List<ApprovalCardView>,
+    clarifications: List<ClarificationView> = emptyList(),
     onBack: () -> Unit,
     onInspect: (String) -> Unit,
+    onOpenClarificationSession: (String) -> Unit = {},
     showReviewerAction: Boolean = false,
     onOpenReviewerSafety: () -> Unit = {},
-    activeTab: InboxTab = InboxTab.APPROVALS,
+    activeTab: InboxTab = InboxTab.PENDING,
     broadcastItems: List<BroadcastInboxItem> = emptyList(),
     broadcastLoading: Boolean = false,
     onSelectTab: (InboxTab) -> Unit = {},
@@ -84,6 +87,7 @@ fun ApprovalsInboxScreen(
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
     val pending = approvals.filter { it.state == "opening" || it.state == "pending" }
+    val openClarifications = clarifications.filter { it.state == "pending" || it.state.isBlank() }
     val settled = approvals.filterNot { it.state == "opening" || it.state == "pending" }
     val unreadBroadcasts = broadcastItems.count { it.unread }
 
@@ -119,8 +123,13 @@ fun ApprovalsInboxScreen(
 
         AuraTabStrip(
             tabs = listOf(
-                AuraTabItem(id = InboxTab.APPROVALS, label = InboxTab.APPROVALS.label, badgeCount = pending.size),
+                AuraTabItem(
+                    id = InboxTab.PENDING,
+                    label = InboxTab.PENDING.label,
+                    badgeCount = pending.size + openClarifications.size,
+                ),
                 AuraTabItem(id = InboxTab.UPDATES, label = InboxTab.UPDATES.label, badgeCount = unreadBroadcasts),
+                AuraTabItem(id = InboxTab.HISTORY, label = InboxTab.HISTORY.label, badgeCount = settled.size),
             ),
             selected = activeTab,
             onSelect = onSelectTab,
@@ -137,34 +146,72 @@ fun ApprovalsInboxScreen(
         }
 
         when (activeTab) {
-            InboxTab.APPROVALS -> {
+            InboxTab.PENDING -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    item {
-                        Text("Pending", style = MaterialTheme.typography.labelSmall, color = c.ink3)
-                    }
-                    if (pending.isEmpty()) {
+                    if (pending.isEmpty() && openClarifications.isEmpty()) {
                         item {
-                            Text("No open approvals.", style = MaterialTheme.typography.bodyMedium, color = c.ink3)
+                            Text(
+                                "All caught up. No open approvals or questions right now.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.ink3,
+                            )
                         }
                     } else {
                         items(items = pending, key = { it.tokenId }) { card ->
                             InlineApprovalBlock(card = card, onClick = { onInspect(card.tokenId) })
                         }
+                        items(items = openClarifications, key = { "clar:${it.tokenId}" }) { item ->
+                            val question = item.questions.getOrNull(item.currentIndex) ?: item.questions.firstOrNull()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(AuraRadius.Lg))
+                                    .background(c.surface)
+                                    .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg))
+                                    .clickable(role = Role.Button) { onOpenClarificationSession(item.sessionId) }
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "Clarification Needed",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.primaryBg,
+                                )
+                                Text(
+                                    text = question?.prompt.orEmpty().ifBlank { "Aura needs your input to continue." },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = c.ink,
+                                )
+                                Text(
+                                    text = "Tap to answer in chat",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.ink3,
+                                )
+                            }
+                        }
                     }
+                }
+            }
 
-                    if (settled.isNotEmpty()) {
+            InboxTab.HISTORY -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    if (settled.isEmpty()) {
                         item {
                             Text(
-                                "Settled",
-                                style = MaterialTheme.typography.labelSmall,
+                                "No settled approvals yet.",
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = c.ink3,
-                                modifier = Modifier.padding(top = 8.dp),
                             )
                         }
+                    } else {
                         items(items = settled, key = { "settled:${it.tokenId}" }) { card ->
                             Column(
                                 modifier = Modifier

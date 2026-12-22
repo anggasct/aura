@@ -61,6 +61,8 @@ import {
   normalizeSettingsSection,
 } from './configDomains';
 import { DesktopUpdatePanel } from './DesktopUpdatePanel';
+import { FiduciaryPrivacyPanel } from './FiduciaryPrivacyPanel';
+import { IntegrationsTrustPanel } from './IntegrationsTrustPanel';
 import { MeshSettingsScreen } from './MeshSettingsScreen';
 import { ModelsScreen } from './ModelsScreen';
 import { NodesSettingsScreen } from './NodesSettingsScreen';
@@ -1196,6 +1198,7 @@ export function SettingsHub({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           <MeshSettingsScreen
             client={client}
+            deviceId={deviceId}
             meshStatus={meshStatus}
             initialTargets={nodeTargets}
             onTargetsUpdated={onTargetsUpdated}
@@ -1361,21 +1364,30 @@ export function SettingsHub({
               section === 'voice_media' ||
               section === 'tools_extensions' ||
               section === 'fiduciary_privacy' ||
-              section === 'operations_runtime') &&
-            activeDomain?.schemaPanelSections && (
-              <SchemaDomainPanel
-                key={`${section}-${doc.active_revision}`}
-                title={activeDomain.label}
-                subtitle={activeDomain.description}
-                sectionNames={activeDomain.schemaPanelSections}
-                doc={doc}
-                schema={schema}
-                secrets={secrets}
-                onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
-                onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
-                onOpenSecretMigration={openSecretsSection}
-                onDirtyChange={setSchemaDirty}
-              />
+              section === 'operations_runtime') && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+                {section === 'tools_extensions' && (
+                  <IntegrationsTrustPanel client={client} deviceId={deviceId} />
+                )}
+                {section === 'fiduciary_privacy' && (
+                  <FiduciaryPrivacyPanel client={client} deviceId={deviceId} />
+                )}
+                {activeDomain?.schemaPanelSections && (
+                  <SchemaDomainPanel
+                    key={`${section}-${doc.active_revision}`}
+                    title={activeDomain.label}
+                    subtitle={activeDomain.description}
+                    sectionNames={activeDomain.schemaPanelSections}
+                    doc={doc}
+                    schema={schema}
+                    secrets={secrets}
+                    onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
+                    onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
+                    onOpenSecretMigration={openSecretsSection}
+                    onDirtyChange={setSchemaDirty}
+                  />
+                )}
+              </div>
             )}
 
           {doc && section === 'security_reviewer' && (

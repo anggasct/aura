@@ -74,6 +74,7 @@ const CAPABILITY_GROUPS: ReadonlyArray<{ id: string; title: string; subtitle: st
 import { FingerprintIcon, LockIcon, PlusIcon, ShieldLockIcon } from '../../components/Icons';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import { buildMinimalMergePatch } from '../../components/SchemaFormRenderer';
+import { ActionReviewerRuntimePanel } from './ActionReviewerRuntimePanel';
 
 interface SecurityScreenProps {
   client?: AuraWorkspaceClient;
@@ -537,6 +538,8 @@ export function SecurityScreen({
           </button>
         </div>
       </div>
+
+      {client && <ActionReviewerRuntimePanel client={client} deviceId={deviceId} />}
 
       <div className="card">
         <div className="card-header">

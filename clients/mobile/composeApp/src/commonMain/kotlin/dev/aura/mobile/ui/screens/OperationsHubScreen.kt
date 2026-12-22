@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.protocol.CronJobItem
 import dev.aura.mobile.protocol.CronRunItem
+import dev.aura.mobile.protocol.GoalItem
 import dev.aura.mobile.protocol.HandoffItem
 import dev.aura.mobile.protocol.MemoryEntryItem
 import dev.aura.mobile.protocol.ProfileFactItem
@@ -118,6 +119,12 @@ data class OperationsHubCallbacks(
     val onRetirePlaybook: (String) -> Unit = {},
     val onCryptographicForget: (targetKind: String, targetId: String) -> Unit = { _, _ -> },
     val onRebuildDerivedIndices: () -> Unit = {},
+    val onPauseGoal: (String) -> Unit = {},
+    val onResumeGoal: (String) -> Unit = {},
+    val onCheckGoal: (String) -> Unit = {},
+    val onContinueGoalInChat: (GoalItem) -> Unit = {},
+    val onOpenActiveNodes: () -> Unit = {},
+    val onOpenHealthEvolution: () -> Unit = {},
 )
 
 @Composable
@@ -134,7 +141,7 @@ fun OperationsHubScreen(
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
         AuraTopBar(
-            title = "Operations Hub",
+            title = "Operations",
             onNavigateBack = callbacks.onBack,
             showBottomDivider = false,
             actions = {
@@ -218,7 +225,15 @@ fun OperationsHubScreen(
                     onRunNow = callbacks.onRunCronJobNow,
                     onConfirm = callbacks.onConfirmCronJob,
                 )
-                OperationsHubTab.MEMORY_PROFILE -> Column(modifier = Modifier.fillMaxSize()) {
+                OperationsHubTab.GOALS -> GoalsTabContent(
+                    goals = state.goals,
+                    busyId = state.busyActionId,
+                    onPause = callbacks.onPauseGoal,
+                    onResume = callbacks.onResumeGoal,
+                    onCheckNow = callbacks.onCheckGoal,
+                    onContinueInChat = callbacks.onContinueGoalInChat,
+                )
+                OperationsHubTab.MEMORY_VAULT -> Column(modifier = Modifier.fillMaxSize()) {
                     MemorySovereignSubTabBar(
                         state = state.memorySovereign,
                         onSelectSubTab = callbacks.onSelectMemorySubTab,
@@ -261,7 +276,146 @@ fun OperationsHubScreen(
                         )
                     }
                 }
+                OperationsHubTab.ACTIVE_NODES -> HubQuickDestinationCard(
+                    title = "Active Nodes, Spatial Bus & Smart Home",
+                    subtitle = "Inspect remote workstations, trigger Panic Halt, or manage ambient sensors and smart home controls.",
+                    actionLabel = "Open Active Nodes",
+                    onAction = callbacks.onOpenActiveNodes,
+                )
+                OperationsHubTab.HEALTH_EVOLUTION -> HubQuickDestinationCard(
+                    title = "Station Health, Limitations & Evals",
+                    subtitle = "Triage scrubbed client errors, review the Limitation Journal, and run capability evaluations.",
+                    actionLabel = "Open Health & Evolution",
+                    onAction = callbacks.onOpenHealthEvolution,
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun GoalsTabContent(
+    goals: List<GoalItem>,
+    busyId: String?,
+    onPause: (String) -> Unit,
+    onResume: (String) -> Unit,
+    onCheckNow: (String) -> Unit,
+    onContinueInChat: (GoalItem) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    if (goals.isEmpty()) {
+        HubEmptyState(
+            title = "No active goals",
+            subtitle = "Tell Aura in Chat about a multi-step goal you want tracked over time.",
+        )
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        items(items = goals, key = { it.id }) { goal ->
+            val busy = busyId == "goal:${goal.id}"
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(AuraRadius.Lg))
+                    .background(c.surface)
+                    .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = goal.title.ifBlank { goal.id },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = c.ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = goal.status.replaceFirstChar { it.uppercase() },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (goal.isPaused) c.warn else c.ok,
+                    )
+                }
+                if (goal.summary.isNotBlank()) {
+                    Text(text = goal.summary, style = MaterialTheme.typography.bodySmall, color = c.ink2)
+                }
+                val metaParts = buildList {
+                    if (goal.deadlineAt.isNotBlank()) add("Due ${goal.deadlineAt}")
+                    if (goal.budgetMicros > 0L) {
+                        val cents = (goal.budgetMicros + 5_000L) / 10_000L
+                        val dollars = cents / 100L
+                        val rem = (cents % 100L).toString().padStart(2, '0')
+                        add("Budget $$dollars.$rem")
+                    }
+                }
+                if (metaParts.isNotEmpty()) {
+                    Text(text = metaParts.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AuraActionButton(
+                        label = "Check Now",
+                        onClick = { onCheckNow(goal.id) },
+                        enabled = !busy,
+                        variant = AuraButtonVariant.Secondary,
+                        compact = true,
+                    )
+                    AuraActionButton(
+                        label = if (goal.isPaused) "Resume" else "Pause",
+                        onClick = { if (goal.isPaused) onResume(goal.id) else onPause(goal.id) },
+                        enabled = !busy,
+                        variant = AuraButtonVariant.Secondary,
+                        compact = true,
+                    )
+                    AuraActionButton(
+                        label = "Chat",
+                        onClick = { onContinueInChat(goal) },
+                        enabled = !busy,
+                        variant = AuraButtonVariant.Primary,
+                        compact = true,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HubQuickDestinationCard(
+    title: String,
+    subtitle: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Box(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(AuraRadius.Lg))
+                .background(c.surface)
+                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(text = title, style = MaterialTheme.typography.titleSmall, color = c.ink)
+            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = c.ink2)
+            AuraActionButton(
+                label = actionLabel,
+                onClick = onAction,
+                variant = AuraButtonVariant.Primary,
+            )
         }
     }
 }

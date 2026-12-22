@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AuraWorkspaceClient } from '../api/client';
 import { TalkDrawer } from '../components/TalkDrawer';
 import { OperationsHubScreen } from '../features/ops/OperationsHubScreen';
+import { ActionReviewerRuntimePanel } from '../features/settings/ActionReviewerRuntimePanel';
 import { SettingsHub } from '../features/settings/SettingsHub';
 import { MockRuntimeBridge } from './mockBridge';
 
@@ -128,12 +129,18 @@ describe('Control Plane Multi-Model CRUD, Operations Hub & Full-Duplex Talk Mode
     await waitFor(() => expect(screen.getByRole('button', { name: /Export YAML/i })).toBeInTheDocument());
   });
 
-  it('operates Operations Hub (Action Reviewer, Schedules, Goals, Active Nodes, Desktop Panic)', async () => {
+  it('operates Operations Hub (Schedules, Workflows, Goals, Active Nodes, Desktop Panic) and Action Reviewer', async () => {
     const bridge = new MockRuntimeBridge((path, method) => {
       if (path === '/v1/app/reviewer/pause' && method === 'POST') return { paused: true };
-      if (path === '/v1/app/operations/cron.list') return { lines: ['daily-briefing @ 08:00'] };
-      if (path === '/v1/app/operations/workflow.runs') return { lines: ['wf-nightly: succeeded'] };
-      if (path === '/v1/app/operations/goals.list') return { lines: ['Ship Unified Workspace'] };
+      if (path === '/v1/app/operations/cron.list') {
+        return { data: { rows: [{ id: 'cron_1', name: 'daily-briefing', schedule: '0 8 * * *', state: 'active' }] } };
+      }
+      if (path === '/v1/app/operations/workflow.runs') {
+        return { data: { rows: [{ id: 'wf_1', definition: 'wf-nightly', status: 'succeeded' }] } };
+      }
+      if (path === '/v1/app/operations/goals.list') {
+        return { data: { rows: [{ id: 'goal_1', title: 'Ship Unified Workspace', status: 'active' }] } };
+      }
       if (path === '/v1/app/node/targets') {
         return {
           targets: [
@@ -165,6 +172,11 @@ describe('Control Plane Multi-Model CRUD, Operations Hub & Full-Duplex Talk Mode
     const client = new AuraWorkspaceClient(bridge);
     const onPanic = vi.fn(async () => undefined);
 
+    const { unmount } = render(<ActionReviewerRuntimePanel client={client} deviceId="dev_1" />);
+    fireEvent.click(screen.getByTestId('reviewer-pause-btn'));
+    await waitFor(() => expect(screen.getByText('Action Reviewer paused.')).toBeInTheDocument());
+    unmount();
+
     render(
       <OperationsHubScreen
         client={client}
@@ -184,32 +196,25 @@ describe('Control Plane Multi-Model CRUD, Operations Hub & Full-Duplex Talk Mode
             peer_count: 2,
           },
         }}
-        initialTab="reviewer"
-        approvals={[]}
-        clarifications={[]}
+        initialTab="schedules"
         activeSessionId="main/app/s1"
-        onResolveApproval={vi.fn(async () => undefined)}
-        onAnswerClarification={vi.fn(async () => undefined)}
         onDesktopPanic={onPanic}
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Pause Action Reviewer' }));
-    await waitFor(() => expect(screen.getByText('Action Reviewer paused.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('daily-briefing')).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole('button', { name: 'Schedules & Workflows' }));
-    await waitFor(() => expect(screen.getByText('daily-briefing @ 08:00')).toBeInTheDocument());
-    expect(screen.getByText('wf-nightly: succeeded')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Workflows' }));
+    await waitFor(() => expect(screen.getByText('wf-nightly')).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole('button', { name: 'Goals' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Goals' }));
     await waitFor(() => expect(screen.getByText('Ship Unified Workspace')).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole('button', { name: /Active Nodes/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Active Nodes/i }));
     await waitFor(() => expect(screen.getByText('MacBook Pro')).toBeInTheDocument());
     expect(screen.getByText('host_os_core')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Desktop Panic' }));
-    fireEvent.click(screen.getByRole('button', { name: /Emergency Panic Abort/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Emergency Desktop Stop/i }));
     await waitFor(() => expect(onPanic).toHaveBeenCalledTimes(1));
   });
 

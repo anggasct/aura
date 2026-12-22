@@ -5,7 +5,7 @@ import { AuraWorkspaceClient } from '../api/client';
 import { WebRuntimeBridge } from '../platform/bridge';
 import { WS_CLOSE_TOO_MANY_SOCKETS, WebSocketRealtimeClient, type RealtimeStatus } from '../platform/ws';
 import { CodingWorkbench } from '../features/workbench/CodingWorkbench';
-import { OperationsHubScreen } from '../features/ops/OperationsHubScreen';
+import { ActionReviewerRuntimePanel } from '../features/settings/ActionReviewerRuntimePanel';
 import { SettingsHub } from '../features/settings/SettingsHub';
 import { MockRuntimeBridge } from './mockBridge';
 
@@ -169,7 +169,7 @@ describe('Web / Desktop API & Runtime Performance Hygiene', () => {
     expect(diffCalls[1]).toContain('worktree=feat-abc');
   });
 
-  it('fetches reviewer status only once on OperationsHubScreen mount', async () => {
+  it('fetches reviewer status only once on ActionReviewerRuntimePanel mount', async () => {
     let reviewerCalls = 0;
     const bridge = new MockRuntimeBridge((path, _method, body) => {
       if (
@@ -186,29 +186,7 @@ describe('Web / Desktop API & Runtime Performance Hygiene', () => {
       return {};
     });
 
-    render(
-      <OperationsHubScreen
-        client={new AuraWorkspaceClient(bridge)}
-        me={{
-          device_id: 'dev_1',
-          device_name: 'Web',
-          owner_id: 'owner',
-          platform: 'web',
-          capabilities: ['chat', 'config_admin'],
-          csrf_token: 'csrf',
-          session_id: 'ws_1',
-          passkey_enrolled: true,
-        }}
-        approvals={[]}
-        clarifications={[]}
-        nodeTargets={[]}
-        activeSessionId="sess_1"
-        initialTab="reviewer"
-        onResolveApproval={vi.fn(async () => undefined)}
-        onAnswerClarification={vi.fn(async () => undefined)}
-        onDesktopPanic={vi.fn(async () => undefined)}
-      />,
-    );
+    render(<ActionReviewerRuntimePanel client={new AuraWorkspaceClient(bridge)} deviceId="dev_1" />);
     await waitFor(() => expect(reviewerCalls).toBe(1));
     await new Promise((r) => setTimeout(r, 30));
     expect(reviewerCalls).toBe(1);

@@ -4,6 +4,9 @@ import { AuraWorkspaceClient } from '../api/client';
 import type { JsonSchemaNode } from '../api/types';
 import { SchemaFormRenderer } from '../components/SchemaFormRenderer';
 import { SetupWizard } from '../features/auth/SetupWizard';
+import { LIVE_AGENT_KINDS } from '../features/agents/CommandCenterScreen';
+import { INBOX_TABS } from '../features/inbox/InboxScreen';
+import { OPERATIONS_TABS } from '../features/ops/OperationsHubScreen';
 import {
   SETTINGS_DOMAIN_GROUPS,
   SETTINGS_DOMAINS,
@@ -13,6 +16,9 @@ import { MockRuntimeBridge } from './mockBridge';
 
 interface SurfaceIAContract {
   version: number;
+  inbox_tabs: Array<{ id: string; label: string }>;
+  operations_tabs: Array<{ id: string; label: string }>;
+  live_agent_kinds: Array<{ id: string; label: string }>;
   settings_groups: Array<{ id: string; label: string; scope: string }>;
   settings_domains: Array<{ id: string; group: string; label: string; config_sections: string[] }>;
   palettes: Array<{ id: string; label: string }>;
@@ -290,5 +296,12 @@ describe('Cross-Surface IA Parity Gate & End-User UX P0 (B1-B4, H3)', () => {
     const patch = (applyRequests[0].patch || {}) as Record<string, unknown>;
     expect(patch.capabilities).toEqual({ enabled: ['provider-search', 'public-web'] });
     expect((patch.agents as { definitions: Array<{ id: string }> }).definitions[0].id).toBe('main');
+  });
+
+  it('matches canonical Inbox tabs, 7 Operations tabs, and Live Agent kinds from app-contracts.json', async () => {
+    const surfaceIa = await loadGoldenSurfaceIA();
+    expect(INBOX_TABS.map((t) => ({ id: t.id, label: t.label }))).toEqual(surfaceIa.inbox_tabs);
+    expect(OPERATIONS_TABS.map((t) => ({ id: t.id, label: t.label }))).toEqual(surfaceIa.operations_tabs);
+    expect(LIVE_AGENT_KINDS.map((k) => ({ id: k.id, label: k.label }))).toEqual(surfaceIa.live_agent_kinds);
   });
 });
