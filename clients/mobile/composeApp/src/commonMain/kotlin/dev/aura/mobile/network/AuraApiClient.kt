@@ -146,6 +146,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.request.delete
@@ -175,9 +176,18 @@ class AuraApiClient(
 ) {
     companion object {
         const val MAX_ATTACHMENT_BYTES: Int = 25 * 1024 * 1024
+        const val HTTP_CONNECT_TIMEOUT_MS: Long = 15_000L
+        const val HTTP_REQUEST_TIMEOUT_MS: Long = 30_000L
+        const val HTTP_SOCKET_TIMEOUT_MS: Long = 60_000L
+        const val WS_PING_INTERVAL_SECONDS: Long = 30L
     }
 
     internal val httpClient: HttpClient = HttpClient(engine) {
+        install(HttpTimeout) {
+            connectTimeoutMillis = HTTP_CONNECT_TIMEOUT_MS
+            requestTimeoutMillis = HTTP_REQUEST_TIMEOUT_MS
+            socketTimeoutMillis = HTTP_SOCKET_TIMEOUT_MS
+        }
         install(ContentNegotiation) {
             json(AuraWireJson)
         }

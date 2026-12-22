@@ -13,6 +13,7 @@ import dev.aura.mobile.protocol.TalkStartPayload
 import dev.aura.mobile.protocol.TalkUtterancePayload
 import dev.aura.mobile.protocol.TalkWorkerCancelPayload
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.ResponseException
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.client.request.header
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -58,6 +60,7 @@ sealed interface RealtimeEvent {
     data class FrameReceived(val frame: HubFrame) : RealtimeEvent
     data class AudioReceived(val frame: BinaryAudioFrame) : RealtimeEvent
     data object DeviceRevoked : RealtimeEvent
+    data object ConnectionLimited : RealtimeEvent
 }
 
 class AuraRealtimeClient(
@@ -91,8 +94,27 @@ class AuraRealtimeClient(
         val credential: String,
     )
 
+    private data class LifecycleIntent(
+        val generation: Long = 0L,
+        val pausedForBackground: Boolean = false,
+    )
+
     private val _state = MutableStateFlow(RealtimeConnectionState.DISCONNECTED)
     val state: StateFlow<RealtimeConnectionState> = _state.asStateFlow()
+
+    private val lifecycleIntent = MutableStateFlow(LifecycleIntent())
+
+    val isPausedForBackground: Boolean
+        get() = lifecycleIntent.value.pausedForBackground
+
+    @Volatile
+    private var connectionLimitedFlag: Boolean = false
+
+    val isConnectionLimited: Boolean
+        get() = connectionLimitedFlag
+
+    @Volatile
+    private var activeLoopGeneration: Long = 0L
 
     private val controlChannel = Channel<RealtimeEvent>(capacity = CONTROL_CHANNEL_CAPACITY)
     val controlEvents: Flow<RealtimeEvent> = controlChannel.receiveAsFlow()
@@ -125,6 +147,24 @@ class AuraRealtimeClient(
     var disconnectCount: Int = 0
         private set
 
+    @Volatile
+    var backgroundPauseCount: Int = 0
+        private set
+
+    internal fun isUnauthorizedHandshakeError(err: Throwable): Boolean =
+        generateSequence(err) { it.cause }.any { cause ->
+            if (cause is ResponseException && cause.response.status.value == 401) {
+                return@any true
+            }
+            val msg = cause.message.orEmpty()
+            msg.contains("401") && (
+                msg.contains("Unauthorized", ignoreCase = true) ||
+                    msg.contains("HTTP", ignoreCase = true) ||
+                    msg.contains("status code 101", ignoreCase = true) ||
+                    msg.contains("status code 401", ignoreCase = true)
+                )
+        }
+
     fun connect(
         scope: CoroutineScope,
         baseUrl: String,
@@ -135,32 +175,71 @@ class AuraRealtimeClient(
         val wsUrl = toWebSocketUrl(baseUrl)
         val params = ConnectionParams(scope, baseUrl, credential)
         lastParams = params
+        connectionLimitedFlag = false
+        val intent = lifecycleIntent.updateAndGet {
+            it.copy(generation = it.generation + 1L, pausedForBackground = false)
+        }
+        scope.launch {
+            lifecycleMutex.withLock {
+                if (lifecycleIntent.value.generation != intent.generation ||
+                    lifecycleIntent.value.pausedForBackground
+                ) {
+                    return@withLock
+                }
+                launchLoopLocked(
+                    params = params,
+                    wsUrl = wsUrl,
+                    initialHubEpoch = initialHubEpoch,
+                    initialLastWsSeq = initialLastWsSeq,
+                )
+            }
+        }
+    }
+
+    private suspend fun launchLoopLocked(
+        params: ConnectionParams,
+        wsUrl: String,
+        initialHubEpoch: String,
+        initialLastWsSeq: Long,
+    ) {
+        val loopGen = ++activeLoopGeneration
         val previousJob = loopJob
         val previousSession = activeSession
+        loopJob = null
         activeSession = null
         previousJob?.cancel()
+        if (previousSession != null) {
+            closeSessionBounded(previousSession)
+        }
+        cursorDebouncer.seed(initialHubEpoch, initialLastWsSeq)
 
-        loopJob = scope.launch {
-            if (previousSession != null) {
-                closeSessionBounded(previousSession)
-            }
-            cursorDebouncer.seed(initialHubEpoch, initialLastWsSeq)
+        loopJob = params.scope.launch {
             var backoffMs = 1_000L
 
-            while (isActive) {
+            while (isActive &&
+                activeLoopGeneration == loopGen &&
+                !lifecycleIntent.value.pausedForBackground
+            ) {
                 _state.value = RealtimeConnectionState.CONNECTING
                 var revoked = false
+                var connectionLimited = false
                 try {
                     val cursor = cursorDebouncer.current()
                     val session = httpClient.webSocketSession {
                         url(wsUrl)
-                        header(HttpHeaders.Authorization, "Bearer $credential")
+                        header(HttpHeaders.Authorization, "Bearer ${params.credential}")
                         if (cursor.hubEpoch.isNotBlank()) {
                             header("X-Aura-Hub-Epoch", cursor.hubEpoch)
                         }
                         if (cursor.wsSeq > 0L) {
                             header("X-Aura-Last-WS-Seq", cursor.wsSeq.toString())
                         }
+                    }
+                    if (activeLoopGeneration != loopGen ||
+                        lifecycleIntent.value.pausedForBackground
+                    ) {
+                        closeSessionBounded(session)
+                        return@launch
                     }
                     activeSession = session
                     _state.value = RealtimeConnectionState.CONNECTED
@@ -175,20 +254,37 @@ class AuraRealtimeClient(
                     }
 
                     val closeReason: CloseReason? = session.closeReason.await()
-                    if (closeReason?.code == CLOSE_DEVICE_REVOKED) {
-                        revoked = true
+                    when (closeReason?.code) {
+                        CLOSE_DEVICE_REVOKED -> revoked = true
+                        CLOSE_TOO_MANY_SOCKETS -> connectionLimited = true
                     }
                 } catch (c: CancellationException) {
                     throw c
-                } catch (_: Exception) {
+                } catch (err: Exception) {
+                    if (isUnauthorizedHandshakeError(err)) {
+                        revoked = true
+                    }
                 } finally {
                     activeSession = null
+                }
+
+                if (activeLoopGeneration != loopGen ||
+                    lifecycleIntent.value.pausedForBackground
+                ) {
+                    return@launch
                 }
 
                 if (revoked) {
                     _state.value = RealtimeConnectionState.REVOKED
                     controlChannel.send(RealtimeEvent.DeviceRevoked)
                     onDeviceRevoked()
+                    break
+                }
+
+                if (connectionLimited) {
+                    connectionLimitedFlag = true
+                    _state.value = RealtimeConnectionState.DISCONNECTED
+                    controlChannel.send(RealtimeEvent.ConnectionLimited)
                     break
                 }
 
@@ -207,6 +303,9 @@ class AuraRealtimeClient(
     }
 
     fun reconnectIfNeeded() {
+        if (lifecycleIntent.value.pausedForBackground || connectionLimitedFlag) {
+            return
+        }
         val currentState = _state.value
         if (currentState == RealtimeConnectionState.CONNECTED ||
             currentState == RealtimeConnectionState.CONNECTING ||
@@ -230,6 +329,39 @@ class AuraRealtimeClient(
         )
     }
 
+    fun resumeFromBackground() {
+        val intent = lifecycleIntent.updateAndGet {
+            it.copy(generation = it.generation + 1L, pausedForBackground = false)
+        }
+        connectionLimitedFlag = false
+        if (_state.value == RealtimeConnectionState.REVOKED) {
+            return
+        }
+        val params = lastParams ?: return
+        params.scope.launch {
+            lifecycleMutex.withLock {
+                if (lifecycleIntent.value.generation != intent.generation ||
+                    lifecycleIntent.value.pausedForBackground ||
+                    _state.value == RealtimeConnectionState.REVOKED
+                ) {
+                    return@withLock
+                }
+                val activeLoop = loopJob
+                if (activeLoop != null && activeLoop.isActive) {
+                    reconnectSignal.trySend(Unit)
+                    return@withLock
+                }
+                val cursor = cursorDebouncer.current()
+                launchLoopLocked(
+                    params = params,
+                    wsUrl = toWebSocketUrl(params.baseUrl),
+                    initialHubEpoch = cursor.hubEpoch,
+                    initialLastWsSeq = cursor.wsSeq,
+                )
+            }
+        }
+    }
+
     suspend fun flushCursor() {
         cursorDebouncer.flush()
     }
@@ -242,9 +374,56 @@ class AuraRealtimeClient(
 
     fun currentCursor(): CursorSnapshot = cursorDebouncer.current()
 
+    suspend fun pauseForBackground() {
+        val intent = lifecycleIntent.updateAndGet {
+            it.copy(generation = it.generation + 1L, pausedForBackground = true)
+        }
+        performPauseForBackground(intent.generation)
+    }
+
+    fun pauseForBackgroundAsync(scope: CoroutineScope): Job {
+        val intent = lifecycleIntent.updateAndGet {
+            it.copy(generation = it.generation + 1L, pausedForBackground = true)
+        }
+        return scope.launch(ioDispatcher) {
+            performPauseForBackground(intent.generation)
+        }
+    }
+
+    private suspend fun performPauseForBackground(expectedGeneration: Long) {
+        lifecycleMutex.withLock {
+            if (lifecycleIntent.value.generation != expectedGeneration ||
+                !lifecycleIntent.value.pausedForBackground
+            ) {
+                return@withLock
+            }
+            backgroundPauseCount++
+            activeLoopGeneration++
+            val job = loopJob
+            loopJob = null
+            job?.cancel()
+            val session = activeSession
+            activeSession = null
+            if (session != null) {
+                closeSessionBounded(session)
+            }
+            cursorDebouncer.cancelScheduled()
+            cursorDebouncer.flush()
+            if (_state.value != RealtimeConnectionState.REVOKED) {
+                _state.value = RealtimeConnectionState.DISCONNECTED
+            }
+        }
+    }
+
     suspend fun disconnect() {
+        lifecycleIntent.updateAndGet {
+            it.copy(generation = it.generation + 1L, pausedForBackground = false)
+        }
+        connectionLimitedFlag = false
         lifecycleMutex.withLock {
             disconnectCount++
+            activeLoopGeneration++
+            lastParams = null
             val job = loopJob
             loopJob = null
             job?.cancel()

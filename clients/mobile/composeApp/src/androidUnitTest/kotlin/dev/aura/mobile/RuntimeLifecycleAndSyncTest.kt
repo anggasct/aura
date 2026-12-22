@@ -231,6 +231,7 @@ class RuntimeLifecycleAndSyncTest {
                 )
                 realtime.emitControlEventForTest(RealtimeEvent.FrameReceived(frame))
             }
+            advanceTimeBy(40L)
             runCurrent()
 
             assertEquals(300, controller.state.value.streamingBuffer.length)

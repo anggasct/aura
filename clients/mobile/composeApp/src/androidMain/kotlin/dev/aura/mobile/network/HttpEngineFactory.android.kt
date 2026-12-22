@@ -6,9 +6,9 @@ import java.util.concurrent.TimeUnit
 
 actual fun createPlatformHttpEngine(): HttpClientEngine = OkHttp.create {
     config {
-        pingInterval(15, TimeUnit.SECONDS)
-        connectTimeout(15, TimeUnit.SECONDS)
-        readTimeout(60, TimeUnit.SECONDS)
-        writeTimeout(60, TimeUnit.SECONDS)
+        pingInterval(AuraApiClient.WS_PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
+        connectTimeout(AuraApiClient.HTTP_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        readTimeout(AuraApiClient.HTTP_SOCKET_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        writeTimeout(AuraApiClient.HTTP_SOCKET_TIMEOUT_MS, TimeUnit.MILLISECONDS)
     }
 }
