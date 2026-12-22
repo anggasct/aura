@@ -180,6 +180,13 @@ private val WEB_LOGIN_FINGERPRINT_REGEX = Regex("^sha256:[0-9a-f]{64}$")
 
 fun isWebLoginQrUri(raw: String): Boolean = raw.trim().startsWith("aura://web-login?")
 
+fun isSupportedAuraQrUri(raw: String): Boolean {
+    val trimmed = raw.trim()
+    return trimmed.startsWith("aura://pair?") ||
+        trimmed.startsWith("aura://setup?") ||
+        isWebLoginQrUri(trimmed)
+}
+
 fun parseWebLoginQrUri(raw: String): WebLoginQrUri {
     val trimmed = raw.trim()
     require(trimmed.startsWith("aura://web-login?")) { "web login QR URI must start with aura://web-login?" }

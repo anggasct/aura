@@ -528,6 +528,7 @@ class AuraAppController(
     private val videoRateLimiter = VideoFrameRateLimiter(maxFps = 1)
     private var lastBackgroundedAtMs: Long? = null
     private var pendingDeepLink: PendingDeepLink? = null
+    private var pendingWebLoginUri: String? = null
     private var pendingShare: PendingIncomingShare? = null
     private var pairingJob: Job? = null
     private var smartHomeCanvasRefreshJob: Job? = null
@@ -589,14 +590,31 @@ class AuraAppController(
         }
     }
 
+    fun handleAuraUri(rawUri: String) {
+        val trimmed = rawUri.trim()
+        if (trimmed.isBlank()) return
+        val current = _state.value
+        if (isWebLoginQrUri(trimmed)) {
+            if (current.appLocked || current.route == AppRoute.LOADING) {
+                pendingWebLoginUri = trimmed
+                return
+            }
+            if (current.paired != null) {
+                openLinkWebSessionSheet(trimmed)
+            } else {
+                showToast("Pair this device with your Aura station first before signing in a web browser.", isError = true)
+            }
+            return
+        }
+        if (current.paired == null && !current.appLocked && current.route != AppRoute.LOADING) {
+            verifyPairingUri(trimmed)
+        }
+    }
+
     fun ensureStarted(deepLinkPairUri: String? = null) {
         if (hasStarted && _state.value.route != AppRoute.LOADING) {
             if (!deepLinkPairUri.isNullOrBlank()) {
-                if (isWebLoginQrUri(deepLinkPairUri) && _state.value.paired != null) {
-                    openLinkWebSessionSheet(deepLinkPairUri)
-                } else if (_state.value.paired == null) {
-                    verifyPairingUri(deepLinkPairUri)
-                }
+                handleAuraUri(deepLinkPairUri)
             }
             return
         }
@@ -608,6 +626,7 @@ class AuraAppController(
         scope.launch {
             val paired = credentialStore.load()
             if (paired == null) {
+                pendingWebLoginUri = null
                 _state.update {
                     it.copy(
                         route = AppRoute.ONBOARDING,
@@ -616,7 +635,7 @@ class AuraAppController(
                     )
                 }
                 if (!deepLinkPairUri.isNullOrBlank()) {
-                    verifyPairingUri(deepLinkPairUri)
+                    handleAuraUri(deepLinkPairUri)
                 }
                 return@launch
             }
@@ -669,6 +688,10 @@ class AuraAppController(
                     },
                     talk = it.talk.copy(visionCapabilityGranted = hasVisionCap),
                 )
+            }
+
+            if (!deepLinkPairUri.isNullOrBlank() && isWebLoginQrUri(deepLinkPairUri)) {
+                pendingWebLoginUri = deepLinkPairUri.trim()
             }
 
             connectAndSync(paired)
@@ -2107,8 +2130,13 @@ class AuraAppController(
     }
 
     private fun flushPendingDeepLink() {
-        val queued = pendingDeepLink ?: return
         if (_state.value.appLocked || _state.value.route == AppRoute.LOADING) return
+        val queuedWebLogin = pendingWebLoginUri
+        if (queuedWebLogin != null && _state.value.paired != null) {
+            pendingWebLoginUri = null
+            openLinkWebSessionSheet(queuedWebLogin)
+        }
+        val queued = pendingDeepLink ?: return
         pendingDeepLink = null
         dispatchDeepLinkNow(queued)
     }
@@ -2806,6 +2834,7 @@ class AuraAppController(
             assistantTranscriptGenerationId = -1L
             talkStartInFlight = false
             pendingDeepLink = null
+            pendingWebLoginUri = null
             pendingShare = null
             pairingJob?.cancel()
             pairingJob = null

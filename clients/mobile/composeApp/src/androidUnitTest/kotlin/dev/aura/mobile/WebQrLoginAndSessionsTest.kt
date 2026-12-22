@@ -1,6 +1,7 @@
 package dev.aura.mobile
 
 import dev.aura.mobile.crypto.AuraCrypto
+import dev.aura.mobile.crypto.isSupportedAuraQrUri
 import dev.aura.mobile.crypto.isWebLoginQrUri
 import dev.aura.mobile.crypto.parseWebLoginQrUri
 import dev.aura.mobile.crypto.verifyWebLoginServerFingerprint
@@ -61,6 +62,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -86,6 +88,11 @@ class WebQrLoginAndSessionsTest {
         assertEquals(PAIRED_FP, parsedRev.serverFingerprint)
 
         assertFalse(isWebLoginQrUri("aura://pair?v=1&code=abcd"))
+        assertTrue(isSupportedAuraQrUri("aura://pair?v=1&code=abcd"))
+        assertTrue(isSupportedAuraQrUri("aura://setup?url=http%3A%2F%2F127.0.0.1%3A8285&fp=$PAIRED_FP&token=tok"))
+        assertTrue(isSupportedAuraQrUri(encoded))
+        assertFalse(isSupportedAuraQrUri("https://example.com/web-login?id=$LOGIN_ID&fp=$PAIRED_FP"))
+        assertFalse(isSupportedAuraQrUri("aura://unknown?id=$LOGIN_ID"))
         assertFailsWith<IllegalArgumentException> { parseWebLoginQrUri("https://example.com/web-login?id=$LOGIN_ID&fp=$PAIRED_FP") }
         assertFailsWith<IllegalArgumentException> { parseWebLoginQrUri("aura://web-login?fp=$PAIRED_FP") }
         assertFailsWith<IllegalArgumentException> { parseWebLoginQrUri("aura://web-login?id=$LOGIN_ID") }
@@ -102,6 +109,130 @@ class WebQrLoginAndSessionsTest {
         assertFalse(verifyWebLoginServerFingerprint("", PAIRED_FP))
         assertFalse(verifyWebLoginServerFingerprint(PAIRED_FP, ""))
         assertFalse(verifyWebLoginServerFingerprint("sha256:nothex", "sha256:nothex"))
+    }
+
+    @Test
+    fun coldAndWarmWebLoginDeepLinksRouteToLinkWebSessionSheet() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val webLoginUri = "aura://web-login?fp=sha256%3A0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=$LOGIN_ID"
+        val (controller, realtime) = createController(
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+        ) { req ->
+            when {
+                req.method == HttpMethod.Get && req.url.encodedPath == "/v1/app/web/qr-login/$LOGIN_ID/inspect" -> {
+                    respondJson(
+                        """{"login_id":"$LOGIN_ID","state":"pending","browser_label":"Brave on macOS","client_ip_prefix":"203.0.113.0/24","expires_at":"2099-01-01T00:03:00Z"}""",
+                    )
+                }
+                else -> defaultMockResponse(req)
+            }
+        }
+
+        // Cold start with aura://web-login? deep link opens LinkWebSessionSheet and inspects session
+        controller.ensureStarted(deepLinkPairUri = webLoginUri)
+        runCurrent()
+        assertTrue(controller.state.value.linkWebSessionSheet.visible)
+        assertEquals(LinkWebSessionStep.VERIFY, controller.state.value.linkWebSessionSheet.step)
+        assertEquals("Brave on macOS", controller.state.value.linkWebSessionSheet.inspected?.browserLabel)
+
+        // Dismiss then trigger warm onNewIntent via handleAuraUri
+        controller.dismissLinkWebSessionSheet()
+        assertFalse(controller.state.value.linkWebSessionSheet.visible)
+
+        controller.handleAuraUri(webLoginUri)
+        runCurrent()
+        assertTrue(controller.state.value.linkWebSessionSheet.visible)
+        assertEquals(LinkWebSessionStep.VERIFY, controller.state.value.linkWebSessionSheet.step)
+
+        realtime.disconnect()
+    }
+
+    @Test
+    fun webLoginDeepLinkRespectsAppLockClearsOnRevocationAndRejectsUnpaired() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val webLoginUri = "aura://web-login?fp=sha256%3A0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=$LOGIN_ID"
+        var inspectCalls = 0
+        val (lockedController, lockedRealtime) = createController(
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+            appLockEnabled = true,
+        ) { req ->
+            when {
+                req.method == HttpMethod.Get && req.url.encodedPath == "/v1/app/web/qr-login/$LOGIN_ID/inspect" -> {
+                    inspectCalls++
+                    respondJson(
+                        """{"login_id":"$LOGIN_ID","state":"pending","browser_label":"Brave on macOS","client_ip_prefix":"203.0.113.0/24","expires_at":"2099-01-01T00:03:00Z"}""",
+                    )
+                }
+                else -> defaultMockResponse(req)
+            }
+        }
+
+        // Cold start while AppLock is enabled must NOT open LinkWebSessionSheet or call /inspect
+        lockedController.ensureStarted(deepLinkPairUri = webLoginUri)
+        runCurrent()
+        assertTrue(lockedController.state.value.appLocked)
+        assertFalse(lockedController.state.value.linkWebSessionSheet.visible)
+        assertEquals(0, inspectCalls)
+
+        // Unlocking flushes the queued web-login URI
+        lockedController.unlockAppLock()
+        runCurrent()
+        assertFalse(lockedController.state.value.appLocked)
+        assertTrue(lockedController.state.value.linkWebSessionSheet.visible)
+        assertEquals(LinkWebSessionStep.VERIFY, lockedController.state.value.linkWebSessionSheet.step)
+        assertEquals(1, inspectCalls)
+
+        // Warm deep link while locked queues without inspecting, and handleRevoked clears it cleanly
+        lockedController.dismissLinkWebSessionSheet()
+        lockedRealtime.disconnect()
+
+        var lockedWarmInspects = 0
+        val (lockedWarmController, lockedWarmRealtime) = createController(
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+            appLockEnabled = true,
+        ) { req ->
+            when {
+                req.method == HttpMethod.Get && req.url.encodedPath == "/v1/app/web/qr-login/$LOGIN_ID/inspect" -> {
+                    lockedWarmInspects++
+                    respondJson(
+                        """{"login_id":"$LOGIN_ID","state":"pending","browser_label":"Brave on macOS","client_ip_prefix":"203.0.113.0/24","expires_at":"2099-01-01T00:03:00Z"}""",
+                    )
+                }
+                else -> defaultMockResponse(req)
+            }
+        }
+        lockedWarmController.ensureStarted()
+        runCurrent()
+        assertTrue(lockedWarmController.state.value.appLocked)
+        lockedWarmController.handleAuraUri(webLoginUri)
+        runCurrent()
+        assertFalse(lockedWarmController.state.value.linkWebSessionSheet.visible)
+        assertEquals(0, lockedWarmInspects)
+
+        lockedWarmController.handleRevoked()
+        runCurrent()
+        assertNull(lockedWarmController.state.value.paired)
+        assertFalse(lockedWarmController.state.value.linkWebSessionSheet.visible)
+        assertEquals(0, lockedWarmInspects)
+        lockedWarmRealtime.disconnect()
+
+        // Unpaired device receiving aura://web-login? shows error toast and does not open sheet
+        val (unpairedController, unpairedRealtime) = createController(
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+            paired = false,
+        ) { req -> defaultMockResponse(req) }
+        unpairedController.ensureStarted()
+        runCurrent()
+        unpairedController.handleAuraUri(webLoginUri)
+        runCurrent()
+        assertFalse(unpairedController.state.value.linkWebSessionSheet.visible)
+        assertTrue(unpairedController.state.value.toastIsError)
+        assertTrue(unpairedController.state.value.toastMessage?.contains("Pair this device", ignoreCase = true) == true)
+        unpairedRealtime.disconnect()
     }
 
     @Test
@@ -478,6 +609,8 @@ class WebQrLoginAndSessionsTest {
         scope: CoroutineScope,
         dispatcher: kotlinx.coroutines.CoroutineDispatcher,
         onSign: suspend (ByteArray) -> Unit = {},
+        appLockEnabled: Boolean = false,
+        paired: Boolean = true,
         handler: suspend MockRequestHandleScope.(HttpRequestData) -> io.ktor.client.request.HttpResponseData,
     ): Pair<AuraAppController, AuraRealtimeClient> {
         val engine = MockEngine(
@@ -490,14 +623,19 @@ class WebQrLoginAndSessionsTest {
         val realtime = AuraRealtimeClient(api.httpClient, ioDispatcher = dispatcher)
         val local = InMemoryStore()
         val creds = InMemoryCredentials(
-            PairedDeviceState(
-                baseUrl = "https://aura.example.com",
-                serverFingerprint = PAIRED_FP,
-                deviceId = "dev_mobile01",
-                credential = "cred_secret",
-                deviceName = "Pixel 9",
-                publicKeyAlg = "ecdsa_p256",
-            ),
+            if (paired) {
+                PairedDeviceState(
+                    baseUrl = "https://aura.example.com",
+                    serverFingerprint = PAIRED_FP,
+                    deviceId = "dev_mobile01",
+                    credential = "cred_secret",
+                    deviceName = "Pixel 9",
+                    publicKeyAlg = "ecdsa_p256",
+                    appLockEnabled = appLockEnabled,
+                )
+            } else {
+                null
+            },
         )
         val hw = FakeHardwareKeyStore(onSign)
         val controller = AuraAppController(

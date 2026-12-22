@@ -6,6 +6,7 @@ import {
   CheckCircleIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CopyIcon,
   FingerprintIcon,
   QrCodeIcon,
   RefreshIcon,
@@ -84,6 +85,9 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
   const [qrDeadlineMs, setQrDeadlineMs] = useState<number>(0);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [qrError, setQrError] = useState<string | null>(null);
+  const [qrUriCopied, setQrUriCopied] = useState(false);
+  const [showQrUriFallback, setShowQrUriFallback] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [recoveryOpen, setRecoveryOpen] = useState<boolean>(hasRecoveryQueryMode);
   const [recoveryCode, setRecoveryCode] = useState('');
@@ -101,6 +105,13 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pollResolveRef = useRef<(() => void) | null>(null);
   const conditionalAbortRef = useRef<AbortController | null>(null);
+
+  const clearCopyTimer = useCallback(() => {
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
 
   const clearPollSleep = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -169,8 +180,11 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
     const isStale = () => unmountedRef.current || qrAttemptRef.current !== attemptId;
 
     clearPollSleep();
+    clearCopyTimer();
     cancelPendingQr({ keepalive: true });
     setQrError(null);
+    setQrUriCopied(false);
+    setShowQrUriFallback(false);
     setQrState('loading');
 
     try {
@@ -186,6 +200,8 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
       const deadlineMs = resolveQrDeadline(started.expires_at, startedAtMs);
       pendingQrRef.current = { loginId: started.login_id, pollToken: started.poll_token };
       setQrSession(started);
+      setQrUriCopied(false);
+      setShowQrUriFallback(false);
       setQrDeadlineMs(deadlineMs);
       setNowMs(startedAtMs);
       setQrState('pending');
@@ -257,7 +273,7 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
       setQrState('error');
       setQrError(err instanceof Error ? err.message : 'Unable to start QR sign-in');
     }
-  }, [cancelPendingQr, clearPollSleep, client, handleSessionEstablished, waitForPollTick]);
+  }, [cancelPendingQr, clearCopyTimer, clearPollSleep, client, handleSessionEstablished, waitForPollTick]);
 
   useEffect(() => {
     unmountedRef.current = false;
@@ -277,10 +293,11 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
       unmountedRef.current = true;
       qrAttemptRef.current += 1;
       clearPollSleep();
+      clearCopyTimer();
       abortConditionalPasskey();
       cancelPendingQr({ keepalive: true });
     };
-  }, [abortConditionalPasskey, cancelPendingQr, clearPollSleep, startQrSession]);
+  }, [abortConditionalPasskey, cancelPendingQr, clearCopyTimer, clearPollSleep, startQrSession]);
 
   useEffect(() => {
     if (pendingPasskeySession || qrState !== 'pending' || qrDeadlineMs <= 0) {
@@ -389,8 +406,11 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
   const handleCancelQr = () => {
     qrAttemptRef.current += 1;
     clearPollSleep();
+    clearCopyTimer();
     cancelPendingQr({ keepalive: true });
     setQrState('cancelled');
+    setQrUriCopied(false);
+    setShowQrUriFallback(false);
     setQrError(null);
   };
 
@@ -626,6 +646,42 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
                 </p>
 
                 <div className="row-actions" style={{ gap: 8 }}>
+                  {qrSession.qr_uri && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      data-testid="copy-qr-uri-btn"
+                      aria-label="Copy QR login URI"
+                      onClick={() => {
+                        const uri = qrSession.qr_uri;
+                        const attemptId = qrAttemptRef.current;
+                        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                          void navigator.clipboard
+                            .writeText(uri)
+                            .then(() => {
+                              if (unmountedRef.current || qrAttemptRef.current !== attemptId) return;
+                              setShowQrUriFallback(false);
+                              setQrUriCopied(true);
+                              clearCopyTimer();
+                              copyTimerRef.current = setTimeout(() => {
+                                copyTimerRef.current = null;
+                                if (unmountedRef.current || qrAttemptRef.current !== attemptId) return;
+                                setQrUriCopied(false);
+                              }, 1800);
+                            })
+                            .catch(() => {
+                              if (unmountedRef.current || qrAttemptRef.current !== attemptId) return;
+                              setShowQrUriFallback(true);
+                            });
+                        } else {
+                          setShowQrUriFallback(true);
+                        }
+                      }}
+                    >
+                      <CopyIcon size={14} />
+                      <span>{qrUriCopied ? 'Copied URI' : 'Copy QR URI'}</span>
+                    </button>
+                  )}
                   <button type="button" className="btn btn-sm" onClick={() => void startQrSession()}>
                     <RefreshIcon size={14} />
                     <span>Refresh QR</span>
@@ -634,6 +690,18 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
                     Cancel
                   </button>
                 </div>
+
+                {showQrUriFallback && qrSession.qr_uri && (
+                  <input
+                    type="text"
+                    readOnly
+                    className="input input-sm mono"
+                    aria-label="Web login QR URI"
+                    data-testid="qr-uri-fallback-input"
+                    value={qrSession.qr_uri}
+                    onFocus={(e) => e.currentTarget.select()}
+                  />
+                )}
               </div>
             </div>
           ) : (
