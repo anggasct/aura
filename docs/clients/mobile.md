@@ -21,7 +21,7 @@ The Aura Mobile App brings your personal assistant, approvals, voice chat, and f
 
 - Open the navigation drawer to switch between **Projects** (with your chats neatly grouped per project) and **General** chats.
 - Scroll smoothly back through long conversation histories, attach photos or files, run slash commands, switch message delivery modes (**Queue**, **Steer**, **Interrupt**), cancel active replies, and choose whether coding tasks run on your server or a paired computer.
-- View formatted code blocks, interactive **Canvas** panels, and isolated external tool views right inline.
+- View full rich message formatting inline—aligned scrollable **tables** with **Copy** and wide-table **Expand**, syntax-highlighted code blocks, color-coded unified **diffs**, semantic **callouts** (`NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`), native **LaTeX math** equations, native **Mermaid diagrams** (`flowchart`, `sequenceDiagram`, `stateDiagram`, `pie`) with **Diagram / Source** toggle, interactive **Canvas** panels, and isolated external tool views—all rendered offline with zero external network fetches.
 
 ### Hands-Free Talk Mode & Persona Avatars
 

@@ -37,6 +37,61 @@ fun hasUnclosedCodeFence(markdown: String): Boolean {
     return openFenceChar != null
 }
 
+fun hasUnclosedDisplayMath(markdown: String): Boolean {
+    var inFenceChar: Char? = null
+    var inFenceLen = 0
+    var openDisplay = false
+    for (rawLine in markdown.lineSequence()) {
+        val trimmed = rawLine.trimStart()
+        if (trimmed.length >= 3 && (trimmed[0] == '`' || trimmed[0] == '~')) {
+            val ch = trimmed[0]
+            var run = 0
+            while (run < trimmed.length && trimmed[run] == ch) run++
+            val rest = trimmed.substring(run).trim()
+            if (run >= 3) {
+                if (inFenceChar == null && !(ch == '`' && '`' in rest)) {
+                    inFenceChar = ch
+                    inFenceLen = run
+                    continue
+                }
+                if (inFenceChar == ch && run >= inFenceLen && rest.isEmpty()) {
+                    inFenceChar = null
+                    inFenceLen = 0
+                    continue
+                }
+            }
+        }
+        if (inFenceChar != null) continue
+        var idx = 0
+        var inCodeTicks = 0
+        while (idx < rawLine.length) {
+            val ch = rawLine[idx]
+            if (ch == '`') {
+                var run = 0
+                while (idx + run < rawLine.length && rawLine[idx + run] == '`') run++
+                if (inCodeTicks == 0) inCodeTicks = run else if (inCodeTicks == run) inCodeTicks = 0
+                idx += run
+                continue
+            }
+            if (inCodeTicks > 0) {
+                idx++
+                continue
+            }
+            if (ch == '\\') {
+                idx += 2
+                continue
+            }
+            if (ch == '$' && idx + 1 < rawLine.length && rawLine[idx + 1] == '$') {
+                openDisplay = !openDisplay
+                idx += 2
+                continue
+            }
+            idx++
+        }
+    }
+    return openDisplay
+}
+
 fun shouldHighlightCodeBlock(markdown: String, isStreaming: Boolean): Boolean {
     if (!isStreaming) return true
     return !hasUnclosedCodeFence(markdown)

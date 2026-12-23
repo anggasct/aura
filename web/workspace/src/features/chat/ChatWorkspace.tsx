@@ -697,7 +697,9 @@ const ChatMessageRow = memo(function ChatMessageRow({
             ))}
           </div>
         )}
-        {item.content.trim().length > 0 && <MarkdownRenderer content={item.content} />}
+        {item.content.trim().length > 0 && (
+          <MarkdownRenderer content={item.content} streaming={Boolean(item.streaming)} />
+        )}
         {missingCapHint && onOpenCapabilitiesSettings && (
           <div className="capability-cta-card" data-testid="missing-capability-cta">
             <div className="row-actions" style={{ gap: 8 }}>
