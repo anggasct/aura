@@ -47,7 +47,7 @@ Aura keeps facts you explicitly declare separate from preferences it infers from
 
 Index your own local documents—**Markdown, plain text, PDF, and office files**—into named collections and attach them to any persona:
 
-- **Automatic or On-Demand Retrieval:** Choose whether Aura automatically pulls relevant passages before each reply, or only searches your documents when needed (zero overhead on everyday chats). You can set this globally in **Settings → Memory & Knowledge** or per persona in **Settings → Personas & Staff**.
+- **Automatic or On-Demand Retrieval:** Choose whether Aura automatically pulls relevant passages before each reply, or only searches your documents when needed (zero overhead on everyday chats). You can set this globally in **Settings → Memory & Knowledge** or per persona in **Settings → Personas**.
 - **Optional Semantic Embeddings:** Share the same Gemini, OpenAI, or local Ollama embedding setup across your knowledge base, memory, and profile.
 - **Vouching for Trusted Folders:** By default, text loaded from external files is treated cautiously. If you own and trust a local reference folder, you can vouch for it (`aura kb trust`)—Aura fingerprints every file and automatically revokes trust if a file is modified until you review it again.
 - **Maintenance:** Check collection health with `aura kb check` or rebuild indexes with `aura kb rebuild`.

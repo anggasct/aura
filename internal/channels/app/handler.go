@@ -72,12 +72,20 @@ type TurnSubmitter interface {
 }
 
 type PersonaSummary struct {
-	ID          string         `json:"id"`
-	Name        string         `json:"name"`
-	Description string         `json:"description,omitempty"`
-	IsDefault   bool           `json:"is_default"`
-	ModelRoute  string         `json:"model_route,omitempty"`
-	Avatar      *AvatarSummary `json:"avatar,omitempty"`
+	ID           string         `json:"id"`
+	Name         string         `json:"name"`
+	Description  string         `json:"description,omitempty"`
+	Instructions string         `json:"instructions,omitempty"`
+	IsDefault    bool           `json:"is_default"`
+	IsBuiltin    bool           `json:"is_builtin"`
+	IsCustomized bool           `json:"is_customized"`
+	Enabled      bool           `json:"enabled"`
+	ShowInChat   bool           `json:"show_in_chat"`
+	ModelRoute   string         `json:"model_route,omitempty"`
+	Audience     string         `json:"audience,omitempty"`
+	BudgetTokens int            `json:"budget_tokens,omitempty"`
+	Tools        []string       `json:"tools,omitempty"`
+	Avatar       *AvatarSummary `json:"avatar,omitempty"`
 }
 
 type PersonaLookup interface {
@@ -978,9 +986,13 @@ func (h *Handler) handleListPersonas(w http.ResponseWriter, r *http.Request, dev
 	var personas []PersonaSummary
 	if h.personas == nil {
 		personas = []PersonaSummary{{
-			ID:        defaultAgentID,
-			Name:      "Aura",
-			IsDefault: true,
+			ID:         defaultAgentID,
+			Name:       "Aura",
+			IsDefault:  true,
+			IsBuiltin:  true,
+			Enabled:    true,
+			ShowInChat: true,
+			Audience:   "owner",
 		}}
 	} else {
 		if id := strings.TrimSpace(h.personas.DefaultAgentID()); id != "" {
@@ -1003,6 +1015,16 @@ func (h *Handler) handleListPersonas(w http.ResponseWriter, r *http.Request, dev
 					strings.Compare(a.ID, b.ID),
 				)
 			})
+		}
+	}
+	canReadAdmin := dev != nil && dev.HasCapability(appdevice.CapabilityConfigAdmin)
+	if !canReadAdmin {
+		for i := range personas {
+			personas[i].Instructions = ""
+			personas[i].Tools = nil
+			personas[i].Audience = ""
+			personas[i].BudgetTokens = 0
+			personas[i].IsCustomized = false
 		}
 	}
 	if h.avatar != nil && dev != nil {

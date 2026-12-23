@@ -5923,8 +5923,8 @@ func (p *appPersonaLookup) HasAgent(agentID string) bool {
 	if p == nil || p.registry == nil {
 		return agentID == auraagent.DefaultID
 	}
-	_, ok := p.registry.Lookup(agentID)
-	return ok
+	def, ok := p.registry.Lookup(agentID)
+	return ok && def.Enabled
 }
 
 func (p *appPersonaLookup) DefaultAgentID() string {
@@ -5934,9 +5934,13 @@ func (p *appPersonaLookup) DefaultAgentID() string {
 func (p *appPersonaLookup) ListPersonas() []appchannel.PersonaSummary {
 	if p == nil || p.registry == nil {
 		return []appchannel.PersonaSummary{{
-			ID:        auraagent.DefaultID,
-			Name:      auraagent.DefaultName,
-			IsDefault: true,
+			ID:         auraagent.DefaultID,
+			Name:       auraagent.DefaultName,
+			IsDefault:  true,
+			IsBuiltin:  true,
+			Enabled:    true,
+			ShowInChat: true,
+			Audience:   auraagent.AudienceOwner,
 		}}
 	}
 	defs := p.registry.List()
@@ -5947,12 +5951,25 @@ func (p *appPersonaLookup) ListPersonas() []appchannel.PersonaSummary {
 		if name == "" {
 			name = capitalizePersonaID(def.ID)
 		}
+		budget := def.Limits.BudgetTokens
+		if budget <= 0 && def.Limits.DefaultBudgetTokens > 0 && def.Limits.DefaultBudgetTokens <= int64(^uint(0)>>1) {
+			budget = int(def.Limits.DefaultBudgetTokens)
+		}
+		baseInstructions, _ := p.registry.BaseInstructions(def.ID)
 		out = append(out, appchannel.PersonaSummary{
-			ID:          def.ID,
-			Name:        name,
-			Description: strings.TrimSpace(def.Description),
-			IsDefault:   def.ID == auraagent.DefaultID,
-			ModelRoute:  strings.TrimSpace(def.ModelRoute),
+			ID:           def.ID,
+			Name:         name,
+			Description:  strings.TrimSpace(def.Description),
+			Instructions: strings.TrimSpace(baseInstructions),
+			IsDefault:    def.ID == auraagent.DefaultID,
+			IsBuiltin:    def.IsBuiltin,
+			IsCustomized: def.IsCustomized,
+			Enabled:      def.Enabled,
+			ShowInChat:   def.ShowInChat,
+			ModelRoute:   strings.TrimSpace(def.ModelRoute),
+			Audience:     strings.TrimSpace(def.Audience),
+			BudgetTokens: budget,
+			Tools:        slices.Clone(def.Tools),
 		})
 	}
 	slices.SortFunc(out, func(a, b appchannel.PersonaSummary) int {

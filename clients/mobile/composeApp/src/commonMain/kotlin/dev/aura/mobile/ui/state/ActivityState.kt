@@ -19,7 +19,7 @@ import kotlin.math.roundToLong
 enum class ActivityFilterKind(val label: String) {
     ALL("All"),
     CENTER("Command Runs"),
-    STAFF("Staff"),
+    STAFF("Delegated"),
     CHILD("Sub-agents"),
 }
 

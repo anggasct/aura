@@ -16,6 +16,10 @@ import (
 type Definition struct {
 	ID              string
 	Name            string
+	IsBuiltin       bool
+	IsCustomized    bool
+	Enabled         bool
+	ShowInChat      bool
 	Description     string
 	Instructions    string
 	SoulFile        string
@@ -306,6 +310,10 @@ func (d *Definition) clone() Definition {
 	return Definition{
 		ID:              d.ID,
 		Name:            d.Name,
+		IsBuiltin:       d.IsBuiltin,
+		IsCustomized:    d.IsCustomized,
+		Enabled:         d.Enabled,
+		ShowInChat:      d.ShowInChat,
 		Description:     d.Description,
 		Instructions:    d.Instructions,
 		SoulFile:        d.SoulFile,

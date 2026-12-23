@@ -84,7 +84,7 @@ func (r *Registry) ExposedA2APersonas() []Definition {
 	defer r.mu.RUnlock()
 	var out []Definition
 	for i := range r.definitions {
-		if r.definitions[i].ExposesA2A() {
+		if r.definitions[i].Enabled && r.definitions[i].ExposesA2A() {
 			out = append(out, r.definitions[i].clone())
 		}
 	}
@@ -260,6 +260,9 @@ func (r *Registry) Resolve(required []string, preferID *string) (Definition, err
 		if !ok {
 			return Definition{}, codedError(ErrorCodeNotFound, fmt.Sprintf("agent %q is not registered", *preferID))
 		}
+		if !definition.Enabled {
+			return Definition{}, codedError(ErrorCodePersonaInvalid, fmt.Sprintf("agent %q is disabled", *preferID))
+		}
 		return definition, nil
 	}
 	if r == nil {
@@ -271,7 +274,7 @@ func (r *Registry) Resolve(required []string, preferID *string) (Definition, err
 	bestUnused := 0
 	for index := range r.definitions {
 		definition := &r.definitions[index]
-		if !definition.supports(required) {
+		if !definition.Enabled || !definition.supports(required) {
 			continue
 		}
 		unused := definition.unusedRoutingTagCount(required)
@@ -293,7 +296,7 @@ func (r *Registry) SpecialistsFor(coordinatorID string) []Definition {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	coordIdx, ok := r.byID[coordID]
-	if !ok || r.definitions[coordIdx].Audience != AudienceOwner {
+	if !ok || !r.definitions[coordIdx].Enabled || r.definitions[coordIdx].Audience != AudienceOwner {
 		return nil
 	}
 	coord := &r.definitions[coordIdx]
@@ -301,7 +304,7 @@ func (r *Registry) SpecialistsFor(coordinatorID string) []Definition {
 	out := make([]Definition, 0, len(r.definitions))
 	for i := range r.definitions {
 		def := &r.definitions[i]
-		if def.ID == coord.ID || def.Audience != AudienceOwner {
+		if def.ID == coord.ID || def.Audience != AudienceOwner || !def.Enabled {
 			continue
 		}
 		if explicit && !coord.MayDelegateTo(def.ID) {
@@ -328,8 +331,10 @@ func (r *Registry) ResolveSpecialist(coordinatorID string, required []string, pr
 				return specialists[i].clone(), nil
 			}
 		}
-		if _, exists := r.Lookup(target); !exists {
+		if def, exists := r.Lookup(target); !exists {
 			return Definition{}, codedError(ErrorCodeNotFound, fmt.Sprintf("agent %q is not registered", target))
+		} else if !def.Enabled {
+			return Definition{}, codedError(ErrorCodePersonaInvalid, fmt.Sprintf("agent %q is disabled", target))
 		}
 		return Definition{}, codedError(ErrorCodePersonaInvalid, fmt.Sprintf("agent %q is not an eligible specialist for %q", target, coordID))
 	}
@@ -481,12 +486,30 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 		return nil, codedError(ErrorCodePersonaInvalid, field+`.privacy_mode must be "hybrid", "scrub_cloud" or "local_only"`)
 	}
 	builtin, isBuiltin := builtinByID(override.ID)
+	definition.IsBuiltin = isBuiltin
+	definition.IsCustomized = isBuiltin
+	definition.Enabled = true
+	if override.Enabled != nil {
+		if override.ID == DefaultID && !*override.Enabled {
+			return nil, codedError(ErrorCodeDefinitionInvalid, field+".enabled: default persona \"main\" cannot be disabled")
+		}
+		definition.Enabled = *override.Enabled
+	}
 	if isBuiltin {
 		definition.Name = builtin.Name
+		definition.Description = cmp.Or(strings.TrimSpace(override.Description), builtin.Description)
 		definition.Tools = inheritedTools(builtin.Tools, definition.Audience)
 		definition.Instructions = builtin.Instructions
+		definition.ShowInChat = builtin.ShowInChat
 	} else {
 		definition.Instructions = override.Instructions
+		definition.ShowInChat = true
+	}
+	if override.ShowInChat != nil {
+		if override.ID == DefaultID && !*override.ShowInChat {
+			return nil, codedError(ErrorCodeDefinitionInvalid, field+".show_in_chat: default persona \"main\" cannot be hidden from chat")
+		}
+		definition.ShowInChat = *override.ShowInChat
 	}
 	if strings.TrimSpace(override.Instructions) != "" {
 		definition.Instructions = override.Instructions

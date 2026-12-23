@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -151,7 +152,7 @@ func TestAppPersonasEndpointAuthCapabilityAndOrdering(t *testing.T) {
 			ModelRoute:  "creative",
 		},
 	}
-	if !slices.Equal(out.Personas, want) {
+	if !reflect.DeepEqual(out.Personas, want) {
 		t.Fatalf("personas = %+v, want %+v", out.Personas, want)
 	}
 }
@@ -205,5 +206,67 @@ func TestAppPersonasEndpointNilAndEmptyFallbacks(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"personas":[]`) {
 		t.Fatalf("expected non-null empty personas array, got %s", string(raw))
+	}
+}
+
+func TestAppPersonasEndpointStripsAdminFieldsWithoutConfigAdminCapability(t *testing.T) {
+	t.Parallel()
+	rig := newTestRigWithPersonas(t, stubPersonaLookup{
+		defaultID: "main",
+		personas: []appchannel.PersonaSummary{
+			{
+				ID:           "engineer",
+				Name:         "Engineer",
+				Description:  "Builds and tests code",
+				Instructions: "Sensitive admin prompt",
+				IsBuiltin:    true,
+				IsCustomized: true,
+				Enabled:      true,
+				ShowInChat:   false,
+				Audience:     "owner",
+				BudgetTokens: 32000,
+				Tools:        []string{"read_file", "write_file"},
+			},
+		},
+	})
+
+	fetch := func(caps []string) appchannel.PersonaSummary {
+		_, cred, _ := rig.pairDevice(t, caps)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, rig.server.URL+"/v1/app/personas", http.NoBody)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+cred)
+		resp, err := rig.server.Client().Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+		var out struct {
+			Personas []appchannel.PersonaSummary `json:"personas"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+		if len(out.Personas) != 1 {
+			t.Fatalf("personas len = %d, want 1", len(out.Personas))
+		}
+		return out.Personas[0]
+	}
+
+	chatOnly := fetch([]string{appdevice.CapabilityChat})
+	if chatOnly.Instructions != "" || len(chatOnly.Tools) != 0 || chatOnly.Audience != "" || chatOnly.BudgetTokens != 0 || chatOnly.IsCustomized {
+		t.Fatalf("chat-only device received admin fields: %+v", chatOnly)
+	}
+	if !chatOnly.IsBuiltin || !chatOnly.Enabled || chatOnly.ShowInChat {
+		t.Fatalf("chat-only device missing basic visibility fields: %+v", chatOnly)
+	}
+
+	admin := fetch([]string{appdevice.CapabilityChat, appdevice.CapabilityConfigAdmin})
+	if admin.Instructions != "Sensitive admin prompt" || len(admin.Tools) != 2 || admin.Audience != "owner" || admin.BudgetTokens != 32000 || !admin.IsCustomized {
+		t.Fatalf("config_admin device missing admin fields: %+v", admin)
 	}
 }

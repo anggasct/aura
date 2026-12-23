@@ -128,7 +128,7 @@ describe('Command Center Live Agents, Trace, Worktree & Staff Clarifications', (
     await waitFor(() => expect(screen.getByText('Zero data races confirmed')).toBeInTheDocument());
 
     fireEvent.change(screen.getByLabelText('Answer for DB Specialist'), { target: { value: 'Yes, keep NORMAL' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Answer Staff' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Answer Clarification' }));
     await waitFor(() => expect(screen.queryByTestId('staff-clarification-staff_tok_1')).not.toBeInTheDocument());
     expect(bridge.calls.some((c) => c.path === '/v1/app/clarifications/staff_tok_1/answer')).toBe(true);
   });

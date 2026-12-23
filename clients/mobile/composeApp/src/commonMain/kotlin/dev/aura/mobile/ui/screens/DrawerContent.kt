@@ -87,6 +87,7 @@ import dev.aura.mobile.ui.state.availableDrawerChannels
 import dev.aura.mobile.ui.state.buildDrawerSessionSections
 import dev.aura.mobile.ui.state.defaultDrawerGroupingMode
 import dev.aura.mobile.ui.state.displayName
+import dev.aura.mobile.ui.state.visibleChatPersonas
 import dev.aura.mobile.ui.state.projectAccentColor
 import dev.aura.mobile.ui.state.projectIconVector
 import dev.aura.mobile.ui.state.sortProjectsForDisplay
@@ -169,9 +170,10 @@ fun DrawerContent(
     val effectiveChannelFilter = remember(availableChannels, channelFilter) {
         if (availableChannels.any { it.first == channelFilter }) channelFilter else "all"
     }
-    val personaOptions = remember(state.personas) {
-        if (state.personas.size > 1) {
-            listOf("all" to "All") + state.personas.map { it.id to it.displayName() }
+    val personaOptions = remember(state.personas, state.activePersona, state.sessions) {
+        val visible = visibleChatPersonas(state.personas, state.activePersona, state.sessions)
+        if (visible.size > 1) {
+            listOf("all" to "All") + visible.map { it.id to it.displayName() }
         } else {
             emptyList()
         }

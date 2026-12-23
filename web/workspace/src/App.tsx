@@ -79,6 +79,7 @@ import {
   sortProjects,
 } from './features/projects/projectUtils';
 import { normalizeSettingsSection } from './features/settings/configDomains';
+import { filterVisibleChatPersonas } from './features/settings/personaUtils';
 import type { WorkbenchTab } from './features/workbench/CodingWorkbench';
 import { generateNativeSessionId } from './platform/crypto';
 import { addTelemetryBreadcrumb, attachTelemetryClient, installGlobalTelemetry } from './platform/telemetry';
@@ -1464,6 +1465,15 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     }
   }, [client, loadSessionEvents]);
 
+  const refreshPersonasList = useCallback(async () => {
+    try {
+      const personaRes = await client.listPersonas();
+      setDefaultAgentId(personaRes.default_agent_id || 'main');
+      setPersonas(personaRes.personas || []);
+    } catch {
+    }
+  }, [client]);
+
   const hydrateInFlightRef = useRef<Promise<void> | null>(null);
 
   const hydrateSession = useCallback(async () => {
@@ -2043,6 +2053,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           }).catch(() => {});
         } else if (frame.stream === 'system' && frame.type === 'config.updated') {
           setLatestConfigFrame(frame);
+          void refreshPersonasList();
         } else if (frame.stream === 'system' && frame.type === 'project.changed') {
           const changed = payload as unknown as ProjectChangedPayload;
           if (changed.project_id) {
@@ -2364,10 +2375,25 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     personas.find((p) => p.id === (activeSession?.agent_id || activeProject?.default_persona_id || defaultAgentId)) ||
     personas[0] || { id: defaultAgentId, name: 'Aura', is_default: true };
 
+  const visibleChatPersonas = useMemo(() => {
+    const sessionPersonaIds = new Set(sessions.map((s) => s.agent_id).filter(Boolean));
+    return filterVisibleChatPersonas(personas, activePersona.id, sessionPersonaIds);
+  }, [personas, activePersona.id, sessions]);
+
+  const enabledPersonas = useMemo(
+    () => personas.filter((p) => p.enabled !== false),
+    [personas],
+  );
+
+  const effectivePersonaFilter = useMemo(
+    () => (personaFilter && visibleChatPersonas.some((p) => p.id === personaFilter) ? personaFilter : ''),
+    [personaFilter, visibleChatPersonas],
+  );
+
   const filteredSessions = useMemo(() => {
     const q = sessionSearch.trim().toLowerCase();
     return sessions.filter((s) => {
-      if (personaFilter && s.agent_id !== personaFilter) return false;
+      if (effectivePersonaFilter && s.agent_id !== effectivePersonaFilter) return false;
       if (projectFilter === 'general' && s.project_id) return false;
       if (projectFilter !== 'all' && projectFilter !== 'general' && s.project_id !== projectFilter) return false;
       if (!q) return true;
@@ -2378,7 +2404,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         s.id.toLowerCase().includes(q)
       );
     });
-  }, [sessions, personaFilter, projectFilter, sessionSearch]);
+  }, [sessions, effectivePersonaFilter, projectFilter, sessionSearch]);
 
   const groupedSessions = useMemo(
     () => groupSessionsByProject(filteredSessions, projects),
@@ -2412,7 +2438,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           ? projectFilter
           : null;
     const targetProject = targetProjectId ? projects.find((p) => p.id === targetProjectId) || null : null;
-    const agent = targetProject?.default_persona_id || personaFilter || defaultAgentId || 'main';
+    const agent = targetProject?.default_persona_id || effectivePersonaFilter || defaultAgentId || 'main';
     setProjectSwitcherOpen(false);
 
     if (targetProjectId) {
@@ -3385,15 +3411,15 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 </button>
               </div>
 
-              {personas.length > 1 && (
+              {visibleChatPersonas.length > 1 && (
                 <select
                   className="select select-sm"
                   aria-label="Filter by persona"
-                  value={personaFilter}
+                  value={effectivePersonaFilter}
                   onChange={(e) => setPersonaFilter(e.target.value)}
                 >
                   <option value="">All Personas</option>
-                  {personas.map((p) => (
+                  {visibleChatPersonas.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
                     </option>
@@ -3661,7 +3687,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         <header className="stage-topbar">
           <div className="topbar-meta">
             {nav === 'chat' ? (
-              personas.length > 1 ? (
+              visibleChatPersonas.length > 1 ? (
                 <div className="persona-switcher-wrap" ref={personaSwitcherRef}>
                   <button
                     type="button"
@@ -3689,7 +3715,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                         value={personaSearchQuery}
                         onChange={(e) => setPersonaSearchQuery(e.target.value)}
                       />
-                      {personas
+                      {visibleChatPersonas
                         .filter((p) => {
                           const q = personaSearchQuery.trim().toLowerCase();
                           if (!q) return true;
@@ -4243,6 +4269,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     palette={palette}
                     onChangeThemeMode={handleChangeThemeMode}
                     onChangePalette={handleSelectPalette}
+                    onPersonasChanged={refreshPersonasList}
                     onProjectsChanged={refreshProjectsList}
                     onOpenNewProject={() => openAddProjectModal()}
                     onTargetsUpdated={setNodeTargets}
@@ -4379,7 +4406,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         open={addProjectOpen}
         client={client}
         deviceId={me.device_id}
-        personas={personas}
+        personas={enabledPersonas}
         nodeTargets={nodeTargets}
         initialNodeDeviceId={addProjectInitialNodeId}
         onCreated={(created) => {

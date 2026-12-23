@@ -4,7 +4,7 @@ Aura lets you control exactly what information is allowed to leave your home net
 
 ## Cloud Privacy & Automatic Personal Data Masking
 
-Configure your privacy rules globally in **Settings → Mesh & Sync** (or per persona in **Settings → Personas & Staff**) so sensitive details are scrubbed—or kept completely local—before any prompt is sent to a cloud AI provider:
+Configure your privacy rules globally in **Settings → Mesh & Sync** (or per persona in **Settings → Personas**) so sensitive details are scrubbed—or kept completely local—before any prompt is sent to a cloud AI provider:
 
 | Privacy Mode | What It Does |
 | --- | --- |
@@ -39,7 +39,7 @@ You can run a local model server such as **Ollama**, **llama.cpp**, or **vLLM** 
 
 1. Click **Connect Provider**, pick **Local Ollama** (or **Custom Endpoint**), enter your local server address (for example `http://127.0.0.1:11434/v1`), and select your local model.
 2. Under **Adaptive Routing**, set your local model as your **Edge / Local** route and turn on **Offline Fallback**.
-3. For especially private personas (such as health notes, finances, or a personal journal), set that persona's privacy mode to **Local Only** in **Settings → Personas & Staff**.
+3. For especially private personas (such as health notes, finances, or a personal journal), set that persona's privacy mode to **Local Only** in **Settings → Personas**.
 
 With this setup, private personas never leave your local network, simple everyday tasks can stay fast and free on your local hardware, and if your internet connection drops, Aura automatically falls back to your local model.
 

@@ -37,7 +37,7 @@ Collapsed by default during everyday General chats (toggle from the top-right he
 
 ### Live Agents (`/agents`)
 
-Watch coordinated multi-agent runs (**Command Runs**, **Staff**, **Sub-agents**) in real time across **This Chat** or **All Chats**. Inspect **Timeline**, **Workers**, **Board**, and **Output**, send **Steer** notes, **Cancel** or **Retry** runs, **Harvest** or **Discard** worker Git worktrees, jump to the parent session, or copy diagnostics.
+Watch coordinated multi-agent runs (**Command Runs**, **Delegated**, **Sub-agents**) in real time across **This Chat** or **All Chats**. Inspect **Timeline**, **Workers**, **Board**, and **Output**, send **Steer** notes, **Cancel** or **Retry** runs, **Harvest** or **Discard** worker Git worktrees, jump to the parent session, or copy diagnostics.
 
 ### Canvas (`/canvas`)
 
@@ -61,7 +61,7 @@ Web, Desktop, and Mobile share the **exact same 6-group Settings hierarchy**—z
 | Group | Domains |
 | --- | --- |
 | **This Device** | **Appearance & Chat** (`Graphite` / `Stone` / `Pine`, `System` / `Dark` / `Light`, default follow-up mode, local Talk preferences). *(Desktop app updates appear in the Settings header banner; Passkeys and paired apps live under **Security & Reviewer** and **Active Sessions & Apps**.)* |
-| **Workspace** | **Projects**, **Models & Budget** (provider auto-discovery, 1-click Primary/Fallback/Fast, spend caps & usage ledger), **Personas & Staff**, **Memory & Knowledge** |
+| **Workspace** | **Projects**, **Models & Budget** (provider auto-discovery, 1-click Primary/Fallback/Fast, spend caps & usage ledger), **Personas** (view, edit, enable/disable, or reset built-in personas, control **Show in Chat** visibility, and create custom personas from starter templates), **Memory & Knowledge** |
 | **Connectivity** | **Channels** (with inline encrypted secret creation), **Voice & Media**, **Tools & Extensions** (includes live Plugins, MCP & Federation trust), **Proactive & Broadcast** |
 | **Governance & Safety** | **Secrets Vault**, **Security & Reviewer** (Admin Mode, Passkeys, live **Host Capabilities Checklist**, live Action Reviewer rules/suggestions/decisions), **Fiduciary & Privacy** (Emergency Halt & Resume, Constitution, Trust Ladder, Estate Check-In, Delegation Grants, PII Scrub Tester), **Self-Improvement** |
 | **Fleet & Devices** | **Active Sessions & Apps** (Web sessions + paired Mobile/Desktop rename/grant/revoke), **Nodes**, **Mesh & Sync** (`Sync Now`, peer approve/revoke, leader failover) |

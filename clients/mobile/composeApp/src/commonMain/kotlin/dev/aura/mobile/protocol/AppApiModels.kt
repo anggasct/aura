@@ -148,8 +148,16 @@ data class PersonaSummary(
     val id: String,
     val name: String = "",
     val description: String = "",
+    val instructions: String = "",
     @SerialName("is_default") val isDefault: Boolean = false,
+    @SerialName("is_builtin") val isBuiltin: Boolean = false,
+    @SerialName("is_customized") val isCustomized: Boolean = false,
+    val enabled: Boolean = true,
+    @SerialName("show_in_chat") val showInChat: Boolean = true,
     @SerialName("model_route") val modelRoute: String = "",
+    val audience: String = "owner",
+    @SerialName("budget_tokens") val budgetTokens: Int = 0,
+    val tools: List<String> = emptyList(),
 )
 
 @Serializable

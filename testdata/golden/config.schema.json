@@ -2075,6 +2075,28 @@
                 "x-aura-tier": 1,
                 "x-aura-widget": "text"
               },
+              "enabled": {
+                "type": "boolean",
+                "x-aura-biometric": "never",
+                "x-aura-group": "personas",
+                "x-aura-label": "Enabled",
+                "x-aura-mesh-scope": "global",
+                "x-aura-reload": "hot",
+                "x-aura-reload-tier": "hot",
+                "x-aura-tier": 1,
+                "x-aura-widget": "toggle"
+              },
+              "show_in_chat": {
+                "type": "boolean",
+                "x-aura-biometric": "never",
+                "x-aura-group": "personas",
+                "x-aura-label": "Show In Chat",
+                "x-aura-mesh-scope": "global",
+                "x-aura-reload": "hot",
+                "x-aura-reload-tier": "hot",
+                "x-aura-tier": 1,
+                "x-aura-widget": "toggle"
+              },
               "description": {
                 "type": "string",
                 "x-aura-biometric": "never",

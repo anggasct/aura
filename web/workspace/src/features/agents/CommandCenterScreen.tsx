@@ -29,7 +29,7 @@ export const LIVE_AGENT_KINDS: ReadonlyArray<{
 }> = [
   { id: 'all', apiKind: 'all', label: 'All' },
   { id: 'command', apiKind: 'center', label: 'Command Runs' },
-  { id: 'staff', apiKind: 'staff', label: 'Staff' },
+  { id: 'staff', apiKind: 'staff', label: 'Delegated' },
   { id: 'subagent', apiKind: 'child', label: 'Sub-agents' },
 ];
 
@@ -53,7 +53,7 @@ function formatRunKindLabel(kind: string): string {
     case 'command':
       return 'Command Run';
     case 'staff':
-      return 'Staff';
+      return 'Delegated';
     case 'child':
     case 'subagent':
       return 'Sub-agent';
@@ -384,7 +384,7 @@ export function CommandCenterScreen({
           <div>
             <h1 className="card-title">Live Agents</h1>
             <p className="card-subtitle">
-              Track active command runs, specialist staff, sub-agents, checklists, and git worktrees in real time.
+              Track active command runs, delegated personas, sub-agents, checklists, and git worktrees in real time.
             </p>
           </div>
           <div className="row-actions" style={{ flexWrap: 'wrap' }}>
@@ -491,7 +491,7 @@ export function CommandCenterScreen({
                     className="btn btn-primary btn-sm"
                     onClick={() => void handleAnswerStaff(item)}
                   >
-                    Answer Staff
+                    Answer Clarification
                   </button>
                 </div>
               </div>

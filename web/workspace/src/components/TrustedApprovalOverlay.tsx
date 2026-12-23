@@ -339,7 +339,7 @@ export function TrustedApprovalOverlay({
                 <ShieldLockIcon size={13} />
                 <span>
                   {item.kind === 'staff'
-                    ? `Specialist Clarification · ${item.specialist_name || item.specialist_id || 'Staff'}`
+                    ? `Delegated Clarification · ${item.specialist_name || item.specialist_id || 'Persona'}`
                     : 'Clarification Needed'}
                 </span>
               </span>

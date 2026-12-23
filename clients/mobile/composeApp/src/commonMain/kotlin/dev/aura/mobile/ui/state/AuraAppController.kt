@@ -4195,6 +4195,7 @@ class AuraAppController(
                                     ),
                                 )
                             }
+                            refreshPersonasAsync()
                         }
                     }
                     "diagnostics.client_error" -> {
@@ -9997,6 +9998,7 @@ class AuraAppController(
                 }
                 if (!applied.restarting) {
                     refreshConfigControl()
+                    refreshPersonasAsync()
                 }
             } catch (c: CancellationException) {
                 throw c
@@ -10004,6 +10006,30 @@ class AuraAppController(
                 _state.update {
                     it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Apply failed"))
                 }
+            }
+        }
+    }
+
+    private fun refreshPersonasAsync() {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            try {
+                val resp = api.listPersonas(paired.baseUrl, paired.credential)
+                _state.update { st ->
+                    val normalized = normalizeServerPersonas(
+                        personas = resp.personas,
+                        defaultAgentId = resp.defaultAgentId,
+                        sessions = st.sessions,
+                        activePersona = st.activePersona,
+                    )
+                    st.copy(
+                        personas = normalized,
+                        configControl = st.configControl.copy(runtimePersonas = normalized),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
             }
         }
     }

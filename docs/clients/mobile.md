@@ -33,7 +33,7 @@ The Aura Mobile App brings your personal assistant, approvals, voice chat, and f
 Open **Hub** for quick access to Aura's active tools and dashboards, using the exact same structure as the Web and Desktop apps:
 
 - **Inbox:** Resolve pending action approvals and open clarifications together under **Pending**, read scheduled briefs and alerts under **Updates**, and review **History**.
-- **Live Agents:** Monitor, steer, cancel, or retry running multi-agent tasks (`Command Runs`, `Staff`, `Sub-agents`).
+- **Live Agents:** Monitor, steer, cancel, or retry running multi-agent tasks (`Command Runs`, `Delegated`, `Sub-agents`).
 - **Canvas:** Jump to active interactive panels and forms.
 - **Operations (7 Tabs):** Manage **Schedules**, **Workflows**, **Handoffs**, **Goals**, **Memory & Vault**, **Active Nodes** (paired devices & Smart Home), and **Health & Evolution** (diagnostics, limitations, self-improvement, evals).
 
@@ -43,6 +43,7 @@ Mobile **Settings** shares the **exact same 6 groups** as Web and Desktop (**Thi
 
 - **Quick QR Onboarding & Capabilities Setup:** Scan the QR code from your terminal Setup Card or Web App to claim a new server, pick safe starting capabilities (such as Web Search & Research), or approve a Web Browser QR sign-in.
 - **Projects & Sessions:** Create projects, edit slugs and Station folder paths, filter chats by persona, and fork conversations directly from the session drawer.
+- **Personas:** View, customize, enable/disable, or reset built-in personas (`Aura`, `Engineer`, `Reviewer`, `Researcher`), control **Show in Chat** visibility so everyday chat pickers stay clean, and create custom personas from cross-domain starter templates.
 - **Models & Budget:** Connect AI providers, discover models automatically, assign Primary/Fallback/Fast roles, view the usage spend ledger, and set spending caps.
 - **Host Capabilities Checklist & Single-Confirmation `Save & Restart`:** Toggle compiled server capabilities with clear readiness status and apply restart-requiring changes under a single biometric prompt.
 - **Secrets Vault, Channels, Governance & Fleet:** Manage encrypted API keys, messaging channels, Action Reviewer, Fiduciary & Privacy (Emergency Halt, Trust Ladder, Estate Check-In), Active Sessions & Apps, Nodes, and encrypted Mesh sync.
