@@ -413,8 +413,8 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			Method:         http.MethodPatch,
 			Path:           "/v1/app/sessions/:session_id",
 			Auth:           "owner_chat",
-			RequestFields:  sortedFields("project_id"),
-			ResponseFields: sortedFields("project_id", "session_id"),
+			RequestFields:  sortedFields("approval_mode", "project_id", "sandbox_mode", "sandbox_ttl"),
+			ResponseFields: fieldsOf[sessionUpdatedPayload](),
 		},
 		{
 			Method:         http.MethodDelete,

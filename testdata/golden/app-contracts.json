@@ -19738,10 +19738,24 @@
       "path": "/v1/app/sessions/:session_id",
       "auth": "owner_chat",
       "request_fields": [
-        "project_id"
+        "approval_mode",
+        "project_id",
+        "sandbox_mode",
+        "sandbox_ttl"
       ],
       "response_fields": [
+        "approval_mode",
+        "approval_mode_override",
+        "approval_source",
+        "project_folder_count",
+        "project_host_kind",
         "project_id",
+        "project_name",
+        "project_slug",
+        "sandbox_expires_at",
+        "sandbox_mode",
+        "sandbox_mode_override",
+        "sandbox_source",
         "session_id"
       ]
     },

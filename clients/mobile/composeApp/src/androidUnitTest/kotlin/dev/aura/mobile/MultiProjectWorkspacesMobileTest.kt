@@ -18,6 +18,7 @@ import dev.aura.mobile.protocol.ProjectChangedPayload
 import dev.aura.mobile.protocol.ProjectFolderSummary
 import dev.aura.mobile.protocol.ProjectSummary
 import dev.aura.mobile.protocol.SessionSummary
+import dev.aura.mobile.protocol.SessionUpdatedPayload
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.security.AuraPalette
 import dev.aura.mobile.security.AuraThemeMode
@@ -1012,9 +1013,451 @@ class MultiProjectWorkspacesMobileTest {
         assertEquals(listOf<String?>("proj_aura", "proj_aura"), sentProjectIds)
     }
 
+    @Test
+    fun sessionUpdatedPreservesProjectNameAndTriggersBackgroundProjectRefresh() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        var projectFetchCount = 0
+        var serveProjects = false
+
+        val (controller, realtime, _) = createController(
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+        ) { req ->
+            when {
+                req.url.encodedPath == "/v1/app/sessions" -> respondJson(
+                    """
+                    {
+                      "sessions": [
+                        {
+                          "id": "main/app/s1",
+                          "agent_id": "main",
+                          "origin": "app",
+                          "title": "Aura Chat",
+                          "project_id": "proj_123",
+                          "project_slug": "aura",
+                          "project_name": "Aura",
+                          "project_host_kind": "station",
+                          "project_folder_count": 2
+                        }
+                      ],
+                      "has_more": false
+                    }
+                    """.trimIndent(),
+                )
+                req.url.encodedPath == "/v1/app/projects" -> {
+                    projectFetchCount++
+                    if (!serveProjects) {
+                        respondJson("""{"projects":[],"general_session_count":0}""")
+                    } else {
+                        respondJson(
+                            """
+                            {
+                              "projects": [
+                                {
+                                  "id": "proj_123",
+                                  "slug": "aura",
+                                  "name": "Aura",
+                                  "color": "cobalt",
+                                  "icon": "code",
+                                  "host_kind": "station",
+                                  "online": true,
+                                  "folders": [
+                                    {"id":"f1","alias":"code","location":"station","root_path":"/srv/aura","is_primary":true}
+                                  ]
+                                },
+                                {
+                                  "id": "proj_beta",
+                                  "slug": "beta",
+                                  "name": "Beta",
+                                  "host_kind": "station",
+                                  "online": true,
+                                  "folders": [
+                                    {"id":"f2","alias":"app","location":"station","root_path":"/srv/beta","is_primary":true}
+                                  ]
+                                }
+                              ],
+                              "general_session_count": 0
+                            }
+                            """.trimIndent(),
+                        )
+                    }
+                }
+                else -> defaultMockResponse(req)
+            }
+        }
+        realtime.setStateForTest(RealtimeConnectionState.CONNECTED)
+        controller.start()
+        runCurrent()
+
+        assertTrue(controller.state.value.projects.isEmpty())
+        val initialFetches = projectFetchCount
+        serveProjects = true
+
+        controller.handleHubFrame(
+            HubFrame(
+                stream = "chat",
+                type = "session.updated",
+                sessionId = "main/app/s1",
+                payload = AuraWireJson.parseToJsonElement(
+                    """{"session_id":"main/app/s1","project_id":"proj_123"}""",
+                ),
+            ),
+        )
+        runCurrent()
+
+        val afterMinimalUpdate = controller.state.value.sessions.single { it.id == "main/app/s1" }
+        assertEquals("proj_123", afterMinimalUpdate.projectId)
+        assertEquals("Aura", afterMinimalUpdate.projectName)
+        assertEquals("aura", afterMinimalUpdate.projectSlug)
+        assertEquals("station", afterMinimalUpdate.projectHostKind)
+        assertEquals(2, afterMinimalUpdate.projectFolderCount)
+        assertTrue("unknown project_id must trigger background GET /v1/app/projects", projectFetchCount > initialFetches)
+        assertEquals(2, controller.state.value.projects.size)
+
+        val fetchesBeforeEnriched = projectFetchCount
+        controller.handleHubFrame(
+            HubFrame(
+                stream = "chat",
+                type = "session.updated",
+                sessionId = "main/app/s1",
+                payload = AuraWireJson.encodeToJsonElement(
+                    SessionUpdatedPayload.serializer(),
+                    SessionUpdatedPayload(
+                        sessionId = "main/app/s1",
+                        projectId = "proj_gamma",
+                        projectSlug = "gamma",
+                        projectName = "Gamma",
+                        projectHostKind = "station",
+                        projectFolderCount = 3,
+                    ),
+                ),
+            ),
+        )
+        runCurrent()
+
+        val afterEnriched = controller.state.value.sessions.single { it.id == "main/app/s1" }
+        assertEquals("proj_gamma", afterEnriched.projectId)
+        assertEquals("Gamma", afterEnriched.projectName)
+        assertEquals("gamma", afterEnriched.projectSlug)
+        assertEquals("station", afterEnriched.projectHostKind)
+        assertEquals(3, afterEnriched.projectFolderCount)
+        assertTrue(projectFetchCount > fetchesBeforeEnriched)
+
+        controller.handleHubFrame(
+            HubFrame(
+                stream = "chat",
+                type = "session.updated",
+                sessionId = "main/app/s1",
+                payload = AuraWireJson.parseToJsonElement(
+                    """{"session_id":"main/app/s1","project_id":null}""",
+                ),
+            ),
+        )
+        runCurrent()
+
+        val afterReset = controller.state.value.sessions.single { it.id == "main/app/s1" }
+        assertNull(afterReset.projectId)
+        assertNull(afterReset.projectName)
+        assertNull(afterReset.projectSlug)
+        assertNull(afterReset.projectHostKind)
+        assertEquals(0, afterReset.projectFolderCount)
+        assertNull(controller.state.value.activeProjectId)
+    }
+
+    @Test
+    fun coldStartRestoresCachedProjectsAndResilientRefreshSurvivesSiblingFailures() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val sharedStore = InMemoryStore()
+
+        val (firstController, firstRealtime, _) = createController(
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+            localStore = sharedStore,
+        ) { req ->
+            when {
+                req.url.encodedPath == "/v1/app/sessions" -> respondJson(
+                    """
+                    {
+                      "sessions": [
+                        {
+                          "id": "main/app/s1",
+                          "agent_id": "main",
+                          "origin": "app",
+                          "title": "Cached Chat",
+                          "project_id": "proj_aura",
+                          "project_slug": "aura",
+                          "project_name": "Aura",
+                          "project_host_kind": "station",
+                          "project_folder_count": 1
+                        }
+                      ],
+                      "has_more": false
+                    }
+                    """.trimIndent(),
+                )
+                req.url.encodedPath == "/v1/app/projects" -> respondJson(
+                    """
+                    {
+                      "projects": [
+                        {
+                          "id": "proj_aura",
+                          "slug": "aura",
+                          "name": "Aura",
+                          "host_kind": "station",
+                          "online": true,
+                          "folders": [
+                            {"id":"f1","alias":"code","location":"station","root_path":"/srv/aura","is_primary":true}
+                          ]
+                        }
+                      ],
+                      "general_session_count": 4
+                    }
+                    """.trimIndent(),
+                )
+                else -> defaultMockResponse(req)
+            }
+        }
+        firstRealtime.setStateForTest(RealtimeConnectionState.CONNECTED)
+        firstController.start()
+        runCurrent()
+
+        val persisted = requireNotNull(sharedStore.loadProjectsSnapshot())
+        assertEquals(listOf("proj_aura"), persisted.projects.map { it.id })
+        assertEquals(4, persisted.generalSessionCount)
+
+        val (coldController, coldRealtime, _) = createController(
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+            localStore = sharedStore,
+        ) { req ->
+            when (req.url.encodedPath) {
+                "/v1/app/projects", "/v1/app/sessions", "/v1/app/approvals", "/v1/app/clarifications" -> respondJson(
+                    """{"error":{"code":"unavailable","message":"offline"}}""",
+                    HttpStatusCode.ServiceUnavailable,
+                )
+                else -> defaultMockResponse(req)
+            }
+        }
+        coldRealtime.setStateForTest(RealtimeConnectionState.DISCONNECTED)
+        coldController.start()
+        runCurrent()
+
+        assertEquals(listOf("Aura"), coldController.state.value.projects.map { it.name })
+        assertEquals(4, coldController.state.value.generalSessionCount)
+        assertEquals("proj_aura", coldController.state.value.activeProjectId)
+
+        val resilientStore = InMemoryStore()
+        resilientStore.upsertSessions(
+            listOf(
+                SessionSummary(
+                    id = "main/app/s_sync",
+                    agentId = "main",
+                    origin = "app",
+                    title = "Initial General",
+                    projectId = null,
+                ),
+            ),
+        )
+        val (resilientController, resilientRealtime, _) = createController(
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+            localStore = resilientStore,
+        ) { req ->
+            when (req.url.encodedPath) {
+                "/v1/app/approvals" -> respondJson(
+                    """{"error":{"code":"internal","message":"approvals down"}}""",
+                    HttpStatusCode.InternalServerError,
+                )
+                "/v1/app/clarifications" -> respondJson(
+                    """{"error":{"code":"internal","message":"clarifications down"}}""",
+                    HttpStatusCode.InternalServerError,
+                )
+                "/v1/app/sessions" -> respondJson(
+                    """
+                    {
+                      "sessions": [
+                        {
+                          "id": "main/app/s_sync",
+                          "agent_id": "main",
+                          "origin": "app",
+                          "title": "Moved on Web",
+                          "project_id": "proj_aura",
+                          "project_slug": "aura",
+                          "project_name": "Aura",
+                          "project_host_kind": "station",
+                          "project_folder_count": 1
+                        }
+                      ],
+                      "has_more": false
+                    }
+                    """.trimIndent(),
+                )
+                "/v1/app/projects" -> respondJson(
+                    """
+                    {
+                      "projects": [
+                        {
+                          "id": "proj_aura",
+                          "slug": "aura",
+                          "name": "Aura",
+                          "host_kind": "station",
+                          "online": true,
+                          "folders": []
+                        }
+                      ],
+                      "general_session_count": 2
+                    }
+                    """.trimIndent(),
+                )
+                else -> defaultMockResponse(req)
+            }
+        }
+        resilientRealtime.setStateForTest(RealtimeConnectionState.CONNECTED)
+        resilientController.start()
+        runCurrent()
+
+        assertEquals(listOf("Aura"), resilientController.state.value.projects.map { it.name })
+        assertEquals(2, resilientController.state.value.generalSessionCount)
+        assertEquals("proj_aura", resilientController.state.value.activeProjectId)
+        assertNull(resilientController.state.value.projectsManagement.error)
+
+        val (failingProjectsController, failingRealtime, _) = createController(
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+        ) { req ->
+            when (req.url.encodedPath) {
+                "/v1/app/projects" -> respondJson(
+                    """{"error":{"code":"internal","message":"projects db offline"}}""",
+                    HttpStatusCode.InternalServerError,
+                )
+                else -> defaultMockResponse(req)
+            }
+        }
+        failingRealtime.setStateForTest(RealtimeConnectionState.CONNECTED)
+        failingProjectsController.start()
+        runCurrent()
+
+        assertTrue(failingProjectsController.state.value.projects.isEmpty())
+        assertNotNull(failingProjectsController.state.value.projectsManagement.error)
+    }
+
+    @Test
+    fun drawerGroupingAndTopbarTargetNeverLeakRawProjectIds() {
+        val nowMillis = Instant.parse("2026-12-23T10:00:00Z").toEpochMilli()
+        val orphanSessions = listOf(
+            SessionSummary(
+                id = "s_named",
+                title = "Named Orphan",
+                projectId = "proj_named_111",
+                projectName = "Aura",
+                projectSlug = "aura",
+                updatedAt = "2026-12-23T09:50:00Z",
+            ),
+            SessionSummary(
+                id = "s_slug",
+                title = "Slug Orphan",
+                projectId = "proj_slug_222",
+                projectName = null,
+                projectSlug = "finances",
+                updatedAt = "2026-12-23T09:40:00Z",
+            ),
+            SessionSummary(
+                id = "s_raw",
+                title = "Metadata-less Orphan",
+                projectId = "proj_raw_999999",
+                projectName = null,
+                projectSlug = null,
+                updatedAt = "2026-12-23T09:30:00Z",
+            ),
+        )
+
+        val orphanSections = buildDrawerSessionSections(
+            sessions = orphanSessions,
+            nowEpochMillis = nowMillis,
+            activeSessionId = "",
+            runningTurnSessionIds = emptySet(),
+            pendingActionSessionIds = emptySet(),
+            timezoneOffsetProvider = { 0L },
+            groupingMode = SessionDrawerGroupingMode.BY_PROJECT,
+            projects = emptyList(),
+            selectedProjectFilter = PROJECT_FILTER_ALL,
+        )
+        val labelsByProjectId = orphanSections.associate { it.projectId to it.label }
+        assertEquals("Aura", labelsByProjectId["proj_named_111"])
+        assertEquals("finances", labelsByProjectId["proj_slug_222"])
+        assertEquals("Project", labelsByProjectId["proj_raw_999999"])
+        assertTrue(orphanSections.none { it.label.startsWith("proj_") })
+
+        val blankKnownProject = ProjectSummary(id = "proj_blank_777", slug = "", name = "")
+        val knownSections = buildDrawerSessionSections(
+            sessions = listOf(
+                SessionSummary(id = "s_known", title = "Blank metadata", projectId = "proj_blank_777", updatedAt = "2026-12-23T09:00:00Z"),
+            ),
+            nowEpochMillis = nowMillis,
+            activeSessionId = "",
+            runningTurnSessionIds = emptySet(),
+            pendingActionSessionIds = emptySet(),
+            timezoneOffsetProvider = { 0L },
+            groupingMode = SessionDrawerGroupingMode.BY_PROJECT,
+            projects = listOf(blankKnownProject),
+            selectedProjectFilter = PROJECT_FILTER_ALL,
+        )
+        assertEquals("Project", knownSections.single { it.projectId == "proj_blank_777" }.label)
+
+        val topbarWithNameFallback = resolveActiveProjectTargetState(
+            activeProjectId = "proj_aura_123",
+            projects = emptyList(),
+            nodeTargets = emptyList(),
+            fallbackProjectName = "Aura",
+            fallbackProjectSlug = "aura",
+        )
+        assertEquals("Aura", topbarWithNameFallback.pillLabel)
+        assertFalse(topbarWithNameFallback.isGeneral)
+        assertEquals(ProjectTargetStatus.NO_FOLDERS, topbarWithNameFallback.status)
+
+        val topbarWithSlugFallback = resolveActiveProjectTargetState(
+            activeProjectId = "proj_aura_123",
+            projects = emptyList(),
+            nodeTargets = emptyList(),
+            fallbackProjectName = null,
+            fallbackProjectSlug = "aura",
+        )
+        assertEquals("aura", topbarWithSlugFallback.pillLabel)
+        assertFalse(topbarWithSlugFallback.isGeneral)
+
+        val topbarWithGenericFallback = resolveActiveProjectTargetState(
+            activeProjectId = "proj_raw_999999",
+            projects = emptyList(),
+            nodeTargets = emptyList(),
+            fallbackProjectName = null,
+            fallbackProjectSlug = null,
+        )
+        assertEquals("Project", topbarWithGenericFallback.pillLabel)
+        assertFalse(topbarWithGenericFallback.pillLabel.startsWith("proj_"))
+        assertFalse(topbarWithGenericFallback.isGeneral)
+
+        val topbarGeneral = resolveActiveProjectTargetState(
+            activeProjectId = null,
+            projects = emptyList(),
+            nodeTargets = emptyList(),
+            fallbackProjectName = "Aura",
+        )
+        assertEquals("General", topbarGeneral.pillLabel)
+        assertTrue(topbarGeneral.isGeneral)
+
+        val topbarKnownBlank = resolveActiveProjectTargetState(
+            activeProjectId = "proj_blank_777",
+            projects = listOf(blankKnownProject),
+            nodeTargets = emptyList(),
+        )
+        assertEquals("Project", topbarKnownBlank.pillLabel)
+        assertFalse(topbarKnownBlank.pillLabel.startsWith("proj_"))
+    }
+
     private fun createController(
         scope: CoroutineScope,
         dispatcher: kotlinx.coroutines.CoroutineDispatcher,
+        localStore: InMemoryStore = InMemoryStore(),
         onSign: (ByteArray) -> Unit = {},
         onSignSubtitle: (String) -> Unit = {},
         handler: suspend MockRequestHandleScope.(HttpRequestData) -> io.ktor.client.request.HttpResponseData,
@@ -1027,7 +1470,7 @@ class MultiProjectWorkspacesMobileTest {
         )
         val api = AuraApiClient(engine)
         val realtime = AuraRealtimeClient(api.httpClient, ioDispatcher = dispatcher)
-        val local = InMemoryStore()
+        val local = localStore
         val creds = InMemoryCredentials(
             PairedDeviceState(
                 baseUrl = "https://aura.example.com",
@@ -1123,6 +1566,7 @@ class MultiProjectWorkspacesMobileTest {
         private val approvals = linkedMapOf<String, ApprovalCardView>()
         private val clarifications = linkedMapOf<String, ClarificationView>()
         private val outbox = linkedMapOf<String, OutboxMessage>()
+        private var projectsSnapshot: ListProjectsResponse? = null
 
         override suspend fun upsertSessions(sessions: List<SessionSummary>) {
             sessions.forEach { this.sessions[it.id] = it }
@@ -1153,6 +1597,10 @@ class MultiProjectWorkspacesMobileTest {
                 outbox[idempotencyKey] = it.copy(state = state, attempts = attempts, lastError = lastError)
             }
         }
+        override suspend fun saveProjectsSnapshot(snapshot: ListProjectsResponse, updatedAtMs: Long) {
+            projectsSnapshot = snapshot
+        }
+        override suspend fun loadProjectsSnapshot(): ListProjectsResponse? = projectsSnapshot
         override suspend fun deleteOutbox(idempotencyKey: String) { outbox.remove(idempotencyKey) }
         override suspend fun wipeAll() {
             sessions.clear()
@@ -1160,6 +1608,7 @@ class MultiProjectWorkspacesMobileTest {
             approvals.clear()
             clarifications.clear()
             outbox.clear()
+            projectsSnapshot = null
         }
     }
 }

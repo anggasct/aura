@@ -459,7 +459,7 @@ fun DrawerContent(
             )
             activeProjects.forEach { proj ->
                 AuraPillChip(
-                    label = proj.name.ifBlank { proj.slug },
+                    label = proj.name.ifBlank { proj.slug.ifBlank { "Project" } },
                     selected = effectiveProjectFilter == proj.id,
                     compact = true,
                     leadingIcon = projectIconVector(proj.icon),
@@ -548,7 +548,11 @@ fun DrawerContent(
                             val hasPending = session.id in pendingActionSessionIds
                             val projectTag = if (groupingMode == SessionDrawerGroupingMode.ALL && !session.projectId.isNullOrBlank()) {
                                 session.projectName?.takeIf { it.isNotBlank() }
-                                    ?: state.projects.firstOrNull { it.id == session.projectId }?.name
+                                    ?: session.projectSlug?.takeIf { it.isNotBlank() }
+                                    ?: state.projects.firstOrNull { it.id == session.projectId }?.let { p ->
+                                        p.name.ifBlank { p.slug.ifBlank { "Project" } }
+                                    }
+                                    ?: "Project"
                             } else {
                                 null
                             }

@@ -207,7 +207,7 @@ fun buildDrawerSessionSections(
                 sections.add(
                     DrawerSessionSection(
                         key = "project:${proj.id}",
-                        label = proj.name.ifBlank { proj.slug.ifBlank { proj.id } },
+                        label = proj.name.ifBlank { proj.slug.ifBlank { "Project" } },
                         sessions = groupSessions,
                         isLiveActive = false,
                         projectId = proj.id,
@@ -225,7 +225,7 @@ fun buildDrawerSessionSections(
             val sample = groupSessions.firstOrNull()
             val label = sample?.projectName?.takeIf { it.isNotBlank() }
                 ?: sample?.projectSlug?.takeIf { it.isNotBlank() }
-                ?: pid
+                ?: "Project"
             sections.add(
                 DrawerSessionSection(
                     key = "project:$pid",

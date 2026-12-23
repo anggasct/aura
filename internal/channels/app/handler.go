@@ -1723,6 +1723,7 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 	if !decodeJSONBody(w, r, &body) {
 		return
 	}
+	var validatedProj *workspace.Project
 	projectID := ""
 	if body.ProjectID.Present {
 		projectID = body.ProjectID.Value
@@ -1740,6 +1741,8 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 				writeAppError(w, http.StatusConflict, ErrorCode(workspace.ErrorCodeProjectArchived), "project is archived")
 				return
 			}
+			projCopy := proj
+			validatedProj = &projCopy
 		}
 	}
 
@@ -1863,39 +1866,14 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 		overrideExpires = savedModes.SandboxExpiresAt
 	}
 
-	secView := sessionListItem{
-		SessionSummary: turnstore.SessionSummary{
-			ID:        sess.ID,
-			ProjectID: effectiveProjectID,
-		},
-	}
-	h.populateSessionSecurity(r.Context(), dev.OwnerID, &secView, overrideApproval, overrideSandbox, overrideExpires)
-
-	var respProjID *string
-	if effectiveProjectID != "" {
-		respProjID = &effectiveProjectID
-	}
-	resp := struct {
-		SessionID            string  `json:"session_id"`
-		ProjectID            *string `json:"project_id"`
-		ApprovalMode         string  `json:"approval_mode,omitempty"`
-		ApprovalSource       string  `json:"approval_source,omitempty"`
-		ApprovalModeOverride string  `json:"approval_mode_override,omitempty"`
-		SandboxMode          string  `json:"sandbox_mode,omitempty"`
-		SandboxSource        string  `json:"sandbox_source,omitempty"`
-		SandboxModeOverride  string  `json:"sandbox_mode_override,omitempty"`
-		SandboxExpiresAt     string  `json:"sandbox_expires_at,omitempty"`
-	}{
-		SessionID:            sess.ID,
-		ProjectID:            respProjID,
-		ApprovalMode:         secView.ApprovalMode,
-		ApprovalSource:       secView.ApprovalSource,
-		ApprovalModeOverride: secView.ApprovalModeOverride,
-		SandboxMode:          secView.SandboxMode,
-		SandboxSource:        secView.SandboxSource,
-		SandboxModeOverride:  secView.SandboxModeOverride,
-		SandboxExpiresAt:     secView.SandboxExpiresAt,
-	}
+	resp := h.buildSessionUpdatedPayload(r.Context(), dev.OwnerID, &turn.Session{
+		ID:               sess.ID,
+		Origin:           sess.Origin,
+		ProjectID:        effectiveProjectID,
+		ApprovalMode:     overrideApproval,
+		SandboxMode:      overrideSandbox,
+		SandboxExpiresAt: overrideExpires,
+	}, validatedProj)
 	if h.hub != nil {
 		if raw, mErr := json.Marshal(resp); mErr == nil {
 			h.hub.Publish(dev.OwnerID, &turn.HubFrame{
@@ -1909,35 +1887,58 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (h *Handler) publishSessionProjectUpdate(ctx context.Context, ownerID string, sess *turn.Session) {
-	if h == nil || h.hub == nil || sess == nil {
-		return
-	}
+type sessionUpdatedPayload struct {
+	SessionID            string  `json:"session_id"`
+	ProjectID            *string `json:"project_id"`
+	ProjectSlug          string  `json:"project_slug,omitempty"`
+	ProjectName          string  `json:"project_name,omitempty"`
+	ProjectHostKind      string  `json:"project_host_kind,omitempty"`
+	ProjectFolderCount   int     `json:"project_folder_count,omitempty"`
+	ApprovalMode         string  `json:"approval_mode,omitempty"`
+	ApprovalSource       string  `json:"approval_source,omitempty"`
+	ApprovalModeOverride string  `json:"approval_mode_override,omitempty"`
+	SandboxMode          string  `json:"sandbox_mode,omitempty"`
+	SandboxSource        string  `json:"sandbox_source,omitempty"`
+	SandboxModeOverride  string  `json:"sandbox_mode_override,omitempty"`
+	SandboxExpiresAt     string  `json:"sandbox_expires_at,omitempty"`
+}
+
+func (h *Handler) buildSessionUpdatedPayload(ctx context.Context, ownerID string, sess *turn.Session, knownProject *workspace.Project) sessionUpdatedPayload {
 	effectiveProjectID := strings.TrimSpace(sess.ProjectID)
 	secView := sessionListItem{
 		SessionSummary: turnstore.SessionSummary{
 			ID:        sess.ID,
+			Origin:    sess.Origin,
 			ProjectID: effectiveProjectID,
 		},
 	}
 	h.populateSessionSecurity(ctx, ownerID, &secView, sess.ApprovalMode, sess.SandboxMode, sess.SandboxExpiresAt)
+
 	var respProjID *string
+	var projSlug, projName, projHostKind string
+	var projFolderCount int
 	if effectiveProjectID != "" {
 		respProjID = &effectiveProjectID
+		proj := knownProject
+		if proj == nil && h.projects != nil {
+			if loaded, err := h.projects.GetProject(ctx, ownerID, effectiveProjectID); err == nil {
+				proj = &loaded
+			}
+		}
+		if proj != nil {
+			projSlug = proj.Slug
+			projName = proj.Name
+			projHostKind = proj.HostKind()
+			projFolderCount = len(proj.Folders)
+		}
 	}
-	payload := struct {
-		SessionID            string  `json:"session_id"`
-		ProjectID            *string `json:"project_id"`
-		ApprovalMode         string  `json:"approval_mode,omitempty"`
-		ApprovalSource       string  `json:"approval_source,omitempty"`
-		ApprovalModeOverride string  `json:"approval_mode_override,omitempty"`
-		SandboxMode          string  `json:"sandbox_mode,omitempty"`
-		SandboxSource        string  `json:"sandbox_source,omitempty"`
-		SandboxModeOverride  string  `json:"sandbox_mode_override,omitempty"`
-		SandboxExpiresAt     string  `json:"sandbox_expires_at,omitempty"`
-	}{
+	return sessionUpdatedPayload{
 		SessionID:            sess.ID,
 		ProjectID:            respProjID,
+		ProjectSlug:          projSlug,
+		ProjectName:          projName,
+		ProjectHostKind:      projHostKind,
+		ProjectFolderCount:   projFolderCount,
 		ApprovalMode:         secView.ApprovalMode,
 		ApprovalSource:       secView.ApprovalSource,
 		ApprovalModeOverride: secView.ApprovalModeOverride,
@@ -1946,6 +1947,13 @@ func (h *Handler) publishSessionProjectUpdate(ctx context.Context, ownerID strin
 		SandboxModeOverride:  secView.SandboxModeOverride,
 		SandboxExpiresAt:     secView.SandboxExpiresAt,
 	}
+}
+
+func (h *Handler) publishSessionProjectUpdate(ctx context.Context, ownerID string, sess *turn.Session) {
+	if h == nil || h.hub == nil || sess == nil {
+		return
+	}
+	payload := h.buildSessionUpdatedPayload(ctx, ownerID, sess, nil)
 	if raw, mErr := json.Marshal(payload); mErr == nil {
 		h.hub.Publish(ownerID, &turn.HubFrame{
 			Stream:    turn.HubStreamChat,

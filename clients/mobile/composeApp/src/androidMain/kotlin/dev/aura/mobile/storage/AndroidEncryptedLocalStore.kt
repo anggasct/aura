@@ -8,6 +8,7 @@ import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.CommandCatalog
 import dev.aura.mobile.protocol.CommandCatalogSnapshot
+import dev.aura.mobile.protocol.ListProjectsResponse
 import dev.aura.mobile.protocol.NodeEventFrame
 import dev.aura.mobile.protocol.NodeGeofence
 import dev.aura.mobile.protocol.NodeNotificationFilter
@@ -497,6 +498,32 @@ class AndroidEncryptedLocalStore(
         }
     }
 
+    override suspend fun saveProjectsSnapshot(snapshot: ListProjectsResponse, updatedAtMs: Long) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val cv = ContentValues().apply {
+                put("id", "default")
+                put("payload_json", AuraWireJson.encodeToString(ListProjectsResponse.serializer(), snapshot))
+                put("updated_at_ms", updatedAtMs)
+            }
+            db().insertWithOnConflict("projects_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            Unit
+        }
+    }
+
+    override suspend fun loadProjectsSnapshot(): ListProjectsResponse? = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            db().rawQuery(
+                "SELECT payload_json FROM projects_cache WHERE id = 'default'",
+                null,
+            ).use { c ->
+                if (!c.moveToFirst()) return@use null
+                runCatching {
+                    AuraWireJson.decodeFromString(ListProjectsResponse.serializer(), c.getString(0))
+                }.getOrNull()
+            }
+        }
+    }
+
     override suspend fun upsertMeshKeyEpoch(record: MeshKeyEpochRecord) = mutex.withLock {
         withContext(Dispatchers.IO) {
             val cv = ContentValues().apply {
@@ -903,6 +930,9 @@ class AndroidEncryptedLocalStore(
             )
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS activity_runs_cache (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)",
+            )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS projects_cache (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)",
             )
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS mesh_key_epoch_cache (epoch INTEGER PRIMARY KEY, crypto_suite TEXT NOT NULL, unwrapped_key_b64 TEXT NOT NULL, created_at_ms INTEGER NOT NULL)",

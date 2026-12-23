@@ -4,6 +4,7 @@ import dev.aura.mobile.protocol.ActivityRunsResponse
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.CommandCatalogSnapshot
+import dev.aura.mobile.protocol.ListProjectsResponse
 import dev.aura.mobile.protocol.NodeEventFrame
 import dev.aura.mobile.protocol.NodeGeofence
 import dev.aura.mobile.protocol.NodeNotificationFilter
@@ -131,6 +132,9 @@ interface AuraLocalStore {
 
     suspend fun saveActivitySnapshot(snapshot: ActivityRunsResponse, updatedAtMs: Long = 0L) = Unit
     suspend fun loadActivitySnapshot(): ActivityRunsResponse? = null
+
+    suspend fun saveProjectsSnapshot(snapshot: ListProjectsResponse, updatedAtMs: Long = 0L) = Unit
+    suspend fun loadProjectsSnapshot(): ListProjectsResponse? = null
 
     suspend fun upsertMeshKeyEpoch(record: MeshKeyEpochRecord) = Unit
     suspend fun getMeshKeyEpoch(epoch: Long): MeshKeyEpochRecord? = null

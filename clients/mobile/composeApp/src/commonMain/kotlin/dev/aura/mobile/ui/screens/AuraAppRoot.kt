@@ -2532,7 +2532,7 @@ private fun MoveSessionToProjectSheetContent(
                     Icon(projectIconVector(proj.icon), contentDescription = null, tint = accent, modifier = Modifier.size(17.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = proj.name.ifBlank { proj.slug },
+                            text = proj.name.ifBlank { proj.slug.ifBlank { "Project" } },
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = c.ink,
                             maxLines = 1,
