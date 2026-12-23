@@ -1,6 +1,7 @@
 package compaction
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"regexp"
@@ -224,6 +225,7 @@ func (s *LLMSummarizer) Summarize(ctx context.Context, req *SummarizeRequest) (*
 			ThinkingBudget:  &zero,
 		}
 	}
+	ctx = model.EnsureSessionID(ctx, cmp.Or(req.SessionID, "bg:compaction"))
 	var collected strings.Builder
 	oversized := false
 	for response, err := range s.llm.GenerateContent(ctx, &aurallm.LLMRequest{

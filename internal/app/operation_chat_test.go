@@ -277,7 +277,7 @@ func TestOperationDescriptionOnAMessengerTurnNamesTheChatCommandsAndNew(t *testi
 			if err != nil {
 				t.Fatalf("Describe(%s, %s): %v", origin, kind, err)
 			}
-			for _, want := range []string{"the chat command /<group> <verb>", "the owner can start a new one with /new."} {
+			for _, want := range []string{"the chat command /<group> <verb>", "compact the session with /compact (or sessions.compact) or start a new one with /new."} {
 				if !strings.Contains(text, want) {
 					t.Errorf("%s %s description lacks %q:\n%s", origin, kind, want, text)
 				}

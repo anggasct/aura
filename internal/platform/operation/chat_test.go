@@ -335,8 +335,8 @@ func TestChatCanonicalInputEqualsTheCLIAndToolInput(t *testing.T) {
 }
 
 func TestSessionFullSentenceNamesNewOnlyWhereTheCommandExists(t *testing.T) {
-	const withNew = "the owner can start a new one with /new."
-	const without = "tell the owner so they can continue in a new session."
+	const withNew = "compact the session with /compact (or sessions.compact) or start a new one with /new."
+	const without = "compact the session or tell the owner so they can continue in a new session."
 	tests := []struct {
 		name   string
 		chat   bool

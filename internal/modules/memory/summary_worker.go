@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/model"
 )
 
 const (
@@ -147,6 +149,7 @@ func (w *SummaryWorker) execute(ctx context.Context, job summaryJob) {
 	defer w.complete(job)
 	jobCtx, cancel := context.WithTimeout(ctx, w.jobTimeout)
 	defer cancel()
+	jobCtx = model.EnsureSessionID(jobCtx, cmp.Or(job.sessionID, "bg:memory-summary"))
 	summaryModel := w.summaryModel
 	summarizer := w.summarizer
 	if w.resolver != nil {

@@ -53,6 +53,7 @@ type turnLoop struct {
 	stopVerifier         StopVerifierFunc
 	maxStopRetries       int
 	isAuthorizedDeferred func(name string) bool
+	searchToolName       string
 	sessions             *SessionService
 	callRunner           *toolCallRunner
 	stream               bool
@@ -494,7 +495,11 @@ func (l *turnLoop) executeToolCalls(
 			if !found {
 				msg := fmt.Sprintf("tool %q not found", call.Name)
 				if l.isAuthorizedDeferred != nil && l.isAuthorizedDeferred(call.Name) {
-					msg = fmt.Sprintf("tool_not_hydrated: call %s to load %s", auratools.ToolSearchToolName, call.Name)
+					if l.searchToolName == auratools.OperationSearchToolName {
+						msg = fmt.Sprintf("tool_not_hydrated: call %s with hydrate=[%q] to load %s", auratools.OperationSearchToolName, call.Name, call.Name)
+					} else {
+						msg = fmt.Sprintf("tool_not_hydrated: call %s to load %s", auratools.ToolSearchToolName, call.Name)
+					}
 				}
 				results[idx] = &llm.FunctionResponse{
 					ID:       call.ID,

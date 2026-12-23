@@ -1,6 +1,7 @@
 package runtimesessions
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"strings"
@@ -201,6 +202,7 @@ func (t *SessionTitler) generateWithModel(ctx context.Context, model llm.LLM, jo
 			},
 		},
 	}
+	ctx = llm.EnsureSessionID(ctx, cmp.Or(job.SessionID, "bg:session-title"))
 	var out strings.Builder
 	for resp, err := range model.GenerateContent(ctx, req, false) {
 		if err != nil {

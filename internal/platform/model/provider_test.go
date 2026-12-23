@@ -2,6 +2,7 @@ package model
 
 import (
 	"bytes"
+	"context"
 	"github.com/anggasct/aura/internal/platform/llm"
 	"log/slog"
 	"net/http"
@@ -281,5 +282,24 @@ func TestOpencodeGoPreset_BaseURLOverrideStillWins(t *testing.T) {
 	}
 	if paths[0] != "/v1/responses" {
 		t.Errorf("path = %q, want %q", paths[0], "/v1/responses")
+	}
+}
+
+func TestEnsureSessionID(t *testing.T) {
+	var nilCtx context.Context
+	if got := EnsureSessionID(nilCtx, "bg:test"); got != nil {
+		t.Fatalf("EnsureSessionID(nil) = %v, want nil", got)
+	}
+	ctx := t.Context()
+	if got := SessionIDFromContext(EnsureSessionID(ctx, "")); got != "" {
+		t.Fatalf("blank fallback set session id %q", got)
+	}
+	withFallback := EnsureSessionID(ctx, "bg:memory-summary")
+	if got := SessionIDFromContext(withFallback); got != "bg:memory-summary" {
+		t.Fatalf("fallback session id = %q, want bg:memory-summary", got)
+	}
+	preserved := EnsureSessionID(WithSessionID(ctx, "sess-real"), "bg:memory-summary")
+	if got := SessionIDFromContext(preserved); got != "sess-real" {
+		t.Fatalf("existing session id overwritten: got %q, want sess-real", got)
 	}
 }

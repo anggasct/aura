@@ -23,7 +23,7 @@ const (
 	DefaultDeferredThreshold        = 24
 	MinDeferredThreshold            = 1
 	MaxDeferredThreshold            = 1000
-	DefaultMaxHydratedPerTurn       = 32
+	DefaultMaxHydratedPerTurn       = 64
 	MinMaxHydratedPerTurn           = 1
 	MaxMaxHydratedPerTurn           = 256
 	DefaultAutoHydrateLimit         = 5

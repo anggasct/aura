@@ -1,11 +1,13 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
@@ -42,7 +44,8 @@ func runAfterTurnProjection(ctx context.Context, service *Service, logger *slog.
 func runAfterTurn(ctx context.Context, service *Service, summaryModel *SummaryModel, summarizer Summarizer, logger *slog.Logger, req *turn.TurnRequest, events []turn.Event) error {
 	err := runAfterTurnProjection(ctx, service, logger, req, events)
 	if req != nil && summaryModel != nil && summarizer != nil {
-		if _, _, summaryErr := service.SummarizeClosedRange(ctx, req.PrincipalID, req.SessionID, summaryModel, summarizer); summaryErr != nil && logger != nil {
+		summaryCtx := model.EnsureSessionID(ctx, cmp.Or(req.SessionID, "bg:memory-summary"))
+		if _, _, summaryErr := service.SummarizeClosedRange(summaryCtx, req.PrincipalID, req.SessionID, summaryModel, summarizer); summaryErr != nil && logger != nil {
 			logger.WarnContext(ctx, "memory range summary failed", "error", summaryErr, "turn_id", req.TurnID)
 		}
 	}

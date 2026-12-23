@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	aurallm "github.com/anggasct/aura/internal/platform/llm"
@@ -150,6 +151,7 @@ func (c *llmCaller) Extract(ctx context.Context, req *ExtractRequest) (*ExtractR
 		fmt.Fprintf(&message, "\n---\n[sequence=%d]\n", source.Sequence)
 		message.WriteString(source.Text)
 	}
+	ctx = model.EnsureSessionID(ctx, cmp.Or(req.SessionID, "bg:profile-extract"))
 	var collected strings.Builder
 	oversized := false
 	for response, err := range c.llm.GenerateContent(ctx, &aurallm.LLMRequest{

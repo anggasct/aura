@@ -16,20 +16,16 @@ func WithTask(ctx context.Context, task string) context.Context {
 	return context.WithValue(ctx, taskContextKey{}, task)
 }
 
-type sessionContextKey struct{}
-
 func WithSessionID(ctx context.Context, sessionID string) context.Context {
-	return context.WithValue(ctx, sessionContextKey{}, sessionID)
+	return llm.WithSessionID(ctx, sessionID)
+}
+
+func EnsureSessionID(ctx context.Context, fallback string) context.Context {
+	return llm.EnsureSessionID(ctx, fallback)
 }
 
 func SessionIDFromContext(ctx context.Context) string {
-	if ctx == nil {
-		return ""
-	}
-	if sessionID, ok := ctx.Value(sessionContextKey{}).(string); ok {
-		return sessionID
-	}
-	return ""
+	return llm.SessionIDFromContext(ctx)
 }
 
 type modelTelemetry struct {

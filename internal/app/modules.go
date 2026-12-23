@@ -11020,6 +11020,7 @@ func (m *behaviorModels) judge(route string) personaeval.Judge {
 				judgeModel = wrapped
 			}
 		}
+		ctx = model.EnsureSessionID(ctx, "bg:persona-eval")
 		var temperature float32
 		var collected strings.Builder
 		for response, err := range judgeModel.GenerateContent(ctx, &aurallm.LLMRequest{
@@ -11535,6 +11536,7 @@ func judgeMetered(bm *behaviorModels, cfg *appconfig.Config, prices *usage.Price
 			}
 			judgeModel = wrapped
 		}
+		ctx = model.EnsureSessionID(ctx, "bg:eval-judge")
 		var temperature float32
 		var collected strings.Builder
 		var totalCost int64
@@ -15955,6 +15957,7 @@ func (a *selfImproveModelsAdapter) InvokeZeroTool(ctx context.Context, req *self
 	if strings.TrimSpace(req.System) != "" {
 		genCfg.SystemInstruction = aurallm.NewContentFromText(req.System, aurallm.RoleUser)
 	}
+	callCtx = model.EnsureSessionID(callCtx, "bg:self-improve")
 	var collected strings.Builder
 	var promptTokens, completionTokens, cachedTokens, cacheWriteTokens, reasoningTokens int64
 	for resp, rerr := range llmModel.GenerateContent(callCtx, &aurallm.LLMRequest{
@@ -17604,6 +17607,7 @@ func (a *reviewerModelsAdapter) InvokeZeroTool(ctx context.Context, req *reviewe
 	if strings.TrimSpace(req.System) != "" {
 		genCfg.SystemInstruction = aurallm.NewContentFromText(req.System, aurallm.RoleUser)
 	}
+	callCtx = model.EnsureSessionID(callCtx, "bg:action-reviewer")
 	var collected strings.Builder
 	var promptTokens, completionTokens int64
 	for resp, rerr := range llmModel.GenerateContent(callCtx, &aurallm.LLMRequest{

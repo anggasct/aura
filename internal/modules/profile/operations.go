@@ -230,6 +230,7 @@ type listInput struct {
 	AsOf           string `json:"as_of"`
 	IncludeHistory bool   `json:"include_history"`
 	IncludeFaded   bool   `json:"include_faded"`
+	Limit          int    `json:"limit"`
 }
 
 func (o *Operations) list(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -245,6 +246,13 @@ func (o *Operations) list(ctx context.Context, call *operation.Call) (operation.
 	if err := parseRFC3339Param("as_of", in.AsOf, &asOf); err != nil {
 		return operation.Result{}, err
 	}
+	limit := in.Limit
+	if limit == 0 {
+		limit = 50
+	}
+	if limit < 1 || limit > maxListLimit {
+		return operation.Result{}, usage("limit must be between 1 and 500")
+	}
 	var facts []Fact
 	if asOf != nil || strings.TrimSpace(in.Entity) != "" || in.IncludeHistory || in.IncludeFaded {
 		facts, err = o.service.QueryFacts(ctx, &TemporalQuery{
@@ -256,10 +264,10 @@ func (o *Operations) list(ctx context.Context, call *operation.Call) (operation.
 			AsOf:           asOf,
 			IncludeHistory: in.IncludeHistory || in.Status != "",
 			IncludeFaded:   in.IncludeFaded || in.Status != "",
-			Limit:          reviewedFactsCap,
+			Limit:          limit,
 		}, o.now().UTC())
 	} else {
-		facts, err = o.service.ListFactsScoped(ctx, principal.OwnerID, scope, in.Status, in.Category, reviewedFactsCap)
+		facts, err = o.service.ListFactsScoped(ctx, principal.OwnerID, scope, in.Status, in.Category, limit)
 	}
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)

@@ -18,7 +18,7 @@ const (
 	headingWithheld = "# Other Aura tools not enabled for this persona"
 
 	introSentence        = "You run inside Aura and can operate Aura itself. Each line is a group: name, summary, verbs. "
-	searchSentence       = "Call " + tools.OperationSearchToolName + " with a group or with words to load the operations you need, then call them. "
+	searchSentence       = "Call " + tools.OperationSearchToolName + " with a group or with words to load the operations you need (use load=false to browse without loading, or hydrate=[...] to load selected tools), then call them. "
 	listedSentence       = "Call the operation tools you have been given to run them. "
 	attendedAsks         = "A verb marked ^ always needs the owner's approval card; a verb marked ? asks the owner first; other verbs run without a card unless this conversation carries untrusted input. "
 	attendedTracked      = "A verb marked ^ always needs the owner's approval card; other verbs run without a card unless this conversation carries untrusted input. "
@@ -33,8 +33,8 @@ const (
 	ownerHostChat        = "A verb marked (owner) only the owner can run: give them the chat command /<group> <verb> in a direct chat. A verb marked (host) only runs on the host: give them aura <group> <verb>. "
 	ownerHostTerminal    = "A verb marked (owner) or (host) is not yours to run: give the owner the command aura <group> <verb> to run it in a terminal on the host. "
 	honestySentence      = "Do not say you lack a capability listed here, and do not say you did something you did not call."
-	sessionFullNew       = " Loaded operations stay for this session; when a search says the session is full, the owner can start a new one with /new."
-	sessionFullElsewhere = " Loaded operations stay for this session; when a search says the session is full, tell the owner so they can continue in a new session."
+	sessionFullNew       = " Loaded operations stay for this session; when a search says the session is full, compact the session with /compact (or sessions.compact) or start a new one with /new."
+	sessionFullElsewhere = " Loaded operations stay for this session; when a search says the session is full, compact the session or tell the owner so they can continue in a new session."
 )
 
 type DescriptionInput struct {

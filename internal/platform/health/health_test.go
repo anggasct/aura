@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -270,5 +271,60 @@ func TestDurableHostCheckerAndReadinessBlocking(t *testing.T) {
 				t.Fatalf("Probe = (%t, %q), want (%t, %q)", ready, code, tc.wantReady, tc.wantProbe)
 			}
 		})
+	}
+}
+
+func TestBackupMissingRemediationAndRegistryChecks(t *testing.T) {
+	missingReg, err := health.NewRegistry(
+		health.RegisteredCheck{
+			ID: "backup",
+			Checker: health.BackupChecker{
+				LastBackup: func(context.Context) (time.Time, error) { return time.Time{}, errors.New("no backup") },
+				MaxAge:     24 * time.Hour,
+				Now:        fixedNow,
+			},
+			Remediation: health.RemediationRestoreBackup,
+		},
+		health.RegisteredCheck{
+			ID:      "provider",
+			Checker: health.ProviderChecker{Probe: func(context.Context) error { return nil }},
+		},
+	)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	if !missingReg.HasCheck("backup") || missingReg.HasCheck("nonexistent") {
+		t.Fatalf("HasCheck mismatch: backup=%t nonexistent=%t", missingReg.HasCheck("backup"), missingReg.HasCheck("nonexistent"))
+	}
+	if got := missingReg.CheckIDs(); !slices.Equal(got, []string{"backup", "provider"}) {
+		t.Fatalf("CheckIDs = %v, want [backup provider]", got)
+	}
+	findings := missingReg.Evaluate(t.Context())
+	backupFindings := health.FilterFindingsByCheck(findings, "backup")
+	if len(backupFindings) != 1 {
+		t.Fatalf("backup findings = %+v, want 1", backupFindings)
+	}
+	if backupFindings[0].Code != "backup_missing" || backupFindings[0].Remediation != health.RemediationCreateBackup {
+		t.Fatalf("backup_missing finding = %+v, want remediation %q", backupFindings[0], health.RemediationCreateBackup)
+	}
+	if !strings.Contains(backupFindings[0].Detail, "aura storage backup") {
+		t.Fatalf("backup_missing detail = %q, want aura storage backup hint", backupFindings[0].Detail)
+	}
+
+	staleReg, err := health.NewRegistry(health.RegisteredCheck{
+		ID: "backup",
+		Checker: health.BackupChecker{
+			LastBackup: func(context.Context) (time.Time, error) { return fixedNow().Add(-48 * time.Hour), nil },
+			MaxAge:     24 * time.Hour,
+			Now:        fixedNow,
+		},
+		Remediation: health.RemediationRestoreBackup,
+	})
+	if err != nil {
+		t.Fatalf("NewRegistry stale: %v", err)
+	}
+	staleFindings := staleReg.Evaluate(t.Context())
+	if len(staleFindings) != 1 || staleFindings[0].Code != "backup_stale" || staleFindings[0].Remediation != health.RemediationRestoreBackup {
+		t.Fatalf("backup_stale finding = %+v, want remediation %q", staleFindings, health.RemediationRestoreBackup)
 	}
 }

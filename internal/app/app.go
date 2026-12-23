@@ -457,10 +457,14 @@ func runDoctorCommand(cmd *cobra.Command, gf *GlobalFlags, flags DoctorCommandFl
 	}
 	findings := registry.Evaluate(ctx)
 	if flags.CheckID != "" {
-		findings = health.FilterFindingsByCheck(findings, flags.CheckID)
-		if len(findings) == 0 {
+		filtered := health.FilterFindingsByCheck(findings, flags.CheckID)
+		if len(filtered) == 0 {
+			if !registry.HasCheck(flags.CheckID) {
+				return clikit.NewExitCodeError(health.ExitCommand, fmt.Errorf("unknown health check %q (available: %s)", flags.CheckID, strings.Join(registry.CheckIDs(), ", ")))
+			}
 			return clikit.NewExitCodeError(health.ExitCommand, fmt.Errorf("no findings for check %q", flags.CheckID))
 		}
+		findings = filtered
 	}
 	out := cmd.OutOrStdout()
 	if flags.AsJSON {

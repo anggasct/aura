@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -47,11 +48,12 @@ func Catalog() operation.Catalog {
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitNone,
 				Params: []operation.Param{
-					{Name: "output", Kind: operation.KindString, Summary: "backup destination directory (default: storage.backup_directory)"},
+					{Name: "output", Kind: operation.KindString, Summary: "backup destination directory (default: timestamped subdirectory under storage.backup_directory)"},
 				},
 				Output: operation.Output{
 					Kind: operation.OutputRecord,
 					Fields: []operation.OutputField{
+						{Name: "path"},
 						{Name: "blobs"},
 						{Name: "verified_blobs"},
 						{Name: "sessions"},
@@ -255,7 +257,7 @@ func (o *Operations) handleBackup(ctx context.Context, call *operation.Call) (op
 	}
 	destDir := in.Output
 	if destDir == "" {
-		destDir = backupDir
+		destDir = filepath.Join(backupDir, "backup-"+time.Now().UTC().Format("20060102T150405.000000000Z"))
 	}
 	start := time.Now()
 	manifest, err := storage.Backup(ctx, o.db, destDir)
@@ -276,6 +278,7 @@ func (o *Operations) handleBackup(ctx context.Context, call *operation.Call) (op
 		"events", report.Events,
 	)
 	return marshalRecord(map[string]any{
+		"path":           destDir,
 		"blobs":          len(manifest.Blobs),
 		"verified_blobs": report.VerifiedBlobs,
 		"sessions":       report.Sessions,

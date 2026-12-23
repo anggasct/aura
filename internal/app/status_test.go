@@ -17,8 +17,10 @@ import (
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/clikit"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/model"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
@@ -520,5 +522,48 @@ func TestStatusReportsInterpreterRuntimeStates(t *testing.T) {
 	_, output, _ = statusFromLoadedConfig(t, []string{}, appconfig.LoadOptions{Build: build, Registry: registry, Dependencies: dependencies})
 	if strings.Contains(output, "interpreter_runtime") {
 		t.Errorf("status reports interpreter runtimes while the capability is disabled:\n%s", output)
+	}
+}
+
+func TestDoctorUnknownCheckListsAvailableChecks(t *testing.T) {
+	t.Parallel()
+	dataRoot := t.TempDir()
+	seedHealthyStorage(t, dataRoot)
+	cfg := appconfig.Default()
+	cfg.Storage.Path = dataRoot
+	cfg.Models.Definitions = map[string]model.Definition{
+		"primary": {Protocol: "anthropic", Model: "claude-sonnet-4"},
+	}
+	_, err := evaluateHealthRecord(t.Context(), &cfg, nil, capability.Report{}, nil, "does-not-exist")
+	if err == nil {
+		t.Fatal("evaluateHealthRecord with unknown check returned nil error")
+	}
+	if !fault.HasCode(err, operation.ErrorCodeInputInvalid) {
+		t.Fatalf("error = %v, want operation_input_invalid", err)
+	}
+	for _, want := range []string{`unknown health check "does-not-exist"`, "available:", "backup", "migration"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q missing %q", err.Error(), want)
+		}
+	}
+
+	cfgDir := t.TempDir()
+	cfgPath := filepath.Join(cfgDir, "config.yaml")
+	rawCfg := []byte("version: 1\nstorage:\n  path: " + dataRoot + "\n")
+	if wErr := os.WriteFile(cfgPath, rawCfg, 0o600); wErr != nil {
+		t.Fatalf("write cfg: %v", wErr)
+	}
+	cmd := &cobra.Command{Use: "doctor"}
+	cmd.SetContext(t.Context())
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cliErr := RunDoctor(cmd, &GlobalFlags{ConfigPath: cfgPath}, DoctorCommandFlags{CheckID: "does-not-exist"})
+	if code, ok := clikit.ExitCodeOf(cliErr); !ok || code != health.ExitCommand {
+		t.Fatalf("RunDoctor error = %v, want exit code %d", cliErr, health.ExitCommand)
+	}
+	for _, want := range []string{`unknown health check "does-not-exist"`, "available:", "backup", "migration"} {
+		if !strings.Contains(cliErr.Error(), want) {
+			t.Errorf("CLI error %q missing %q", cliErr.Error(), want)
+		}
 	}
 }

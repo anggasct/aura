@@ -1,10 +1,14 @@
 package storageops_test
 
 import (
+	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/storage"
@@ -58,12 +62,21 @@ func TestStorageOperationsLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("storage.backup: %v", err)
 	}
-	var backupOut map[string]int
+	var backupOut struct {
+		Path          string `json:"path"`
+		Blobs         int    `json:"blobs"`
+		VerifiedBlobs int    `json:"verified_blobs"`
+		Sessions      int    `json:"sessions"`
+		Events        int    `json:"events"`
+	}
 	if err := json.Unmarshal(res.Data, &backupOut); err != nil {
 		t.Fatalf("unmarshal backup output: %v", err)
 	}
-	if backupOut["verified_blobs"] != 0 {
-		t.Fatalf("verified_blobs = %d, want 0", backupOut["verified_blobs"])
+	if backupOut.Path != backupDir {
+		t.Fatalf("path = %q, want %q", backupOut.Path, backupDir)
+	}
+	if backupOut.VerifiedBlobs != 0 {
+		t.Fatalf("verified_blobs = %d, want 0", backupOut.VerifiedBlobs)
 	}
 
 	verifyInput := mustJSON(t, map[string]any{"input": backupDir})
@@ -161,5 +174,79 @@ func TestStorageOperationsLifecycle(t *testing.T) {
 	}
 	if upgradeOut["status"] != "ok" {
 		t.Fatalf("upgrade status = %q, want ok", upgradeOut["status"])
+	}
+}
+
+func TestStorageBackupDefaultTimestampedSubdirsClearHealthCheck(t *testing.T) {
+	t.Parallel()
+	migrations, err := sqlite.History(turnstore.Schema(), storage.Schema())
+	if err != nil {
+		t.Fatalf("sqlite.History: %v", err)
+	}
+
+	root := t.TempDir()
+	cfgVal := storage.Default()
+	cfgVal.Path = filepath.Join(root, "aura.db")
+	cfgVal.BackupDirectory = filepath.Join(root, "backups")
+	cfg := &cfgVal
+	db, err := storage.OpenAndMigrate(t.Context(), cfg, migrations)
+	if err != nil {
+		t.Fatalf("OpenAndMigrate: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	_, _, backupRoot, err := storage.ResolvePaths(cfg)
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+
+	ops := storageops.NewOperations(&storageops.OperationDeps{Config: cfg, DB: db})
+	bindings := map[string]operation.Handler{}
+	for _, b := range ops.Bindings() {
+		bindings[b.ID] = b.Handle
+	}
+
+	runDefaultBackup := func() string {
+		t.Helper()
+		res, bErr := bindings["storage.backup"](t.Context(), &operation.Call{Input: json.RawMessage(`{}`)})
+		if bErr != nil {
+			t.Fatalf("storage.backup: %v", bErr)
+		}
+		var out struct {
+			Path string `json:"path"`
+		}
+		if uErr := json.Unmarshal(res.Data, &out); uErr != nil {
+			t.Fatalf("unmarshal backup output: %v", uErr)
+		}
+		if out.Path == "" {
+			t.Fatal("backup output missing path")
+		}
+		if filepath.Dir(out.Path) != backupRoot {
+			t.Fatalf("backup path = %q, want child of %q", out.Path, backupRoot)
+		}
+		if !strings.HasPrefix(filepath.Base(out.Path), "backup-") {
+			t.Fatalf("backup subdir = %q, want backup-* prefix", filepath.Base(out.Path))
+		}
+		return out.Path
+	}
+
+	first := runDefaultBackup()
+	time.Sleep(2 * time.Millisecond)
+	second := runDefaultBackup()
+	if first == second {
+		t.Fatalf("two default backups produced identical path %q", first)
+	}
+
+	lastBackup, err := health.LastBackupTime(backupRoot)
+	if err != nil || lastBackup.IsZero() {
+		t.Fatalf("LastBackupTime(%q) = (%v, %v), want valid backup timestamp", backupRoot, lastBackup, err)
+	}
+	checker := health.BackupChecker{
+		LastBackup: func(context.Context) (time.Time, error) { return health.LastBackupTime(backupRoot) },
+		MaxAge:     24 * time.Hour,
+	}
+	findings := checker.Check(t.Context())
+	if len(findings) != 1 || findings[0].Status != health.StatusUp || findings[0].Code != "ok" {
+		t.Fatalf("backup checker findings = %+v, want status up ok", findings)
 	}
 }

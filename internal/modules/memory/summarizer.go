@@ -111,6 +111,7 @@ func (s *llmSummarizer) Summarize(ctx context.Context, prompt *SummaryPrompt) (s
 			prompt.Documents[i].FromSequence, prompt.Documents[i].ToSequence,
 			prompt.Documents[i].Trust, prompt.Documents[i].Content)
 	}
+	ctx = model.EnsureSessionID(ctx, "bg:memory-summary")
 	var collected strings.Builder
 	for response, err := range s.llm.GenerateContent(ctx, &aurallm.LLMRequest{
 		Contents: []*aurallm.Content{{Role: "user", Parts: []*aurallm.Part{{Text: request.String()}}}},

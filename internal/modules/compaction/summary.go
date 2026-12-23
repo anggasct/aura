@@ -70,6 +70,7 @@ type Summary struct {
 }
 
 type SummarizeRequest struct {
+	SessionID       string
 	Task            string
 	Prompt          string
 	Sources         []string
@@ -261,6 +262,7 @@ func (s *Service) ResolveRange(ctx stdcontext.Context, sessionID string, target 
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, fault.New(ErrorCodeInvalidArgument, "session must not be empty")
 	}
+	ctx = model.EnsureSessionID(ctx, sessionID)
 	events := RangeEvents(target, groups)
 	if len(events) == 0 {
 		return nil, fault.New(ErrorCodeInvalidArgument, "summary range matches no events")
@@ -303,6 +305,7 @@ func (s *Service) ResolveSpan(ctx stdcontext.Context, sessionID string, target S
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, fault.New(ErrorCodeInvalidArgument, "session must not be empty")
 	}
+	ctx = model.EnsureSessionID(ctx, sessionID)
 	events := RangeEvents(target, groups)
 	if len(events) == 0 {
 		return nil, fault.New(ErrorCodeInvalidArgument, "summary range matches no events")
@@ -450,7 +453,7 @@ func (s *Service) resolveEventsWithCache(ctx stdcontext.Context, sessionID strin
 	}
 	started := time.Now()
 	invKey := fmt.Sprintf("compaction:%s:%d-%d:%s", sessionID, startSeq, endSeq, digest[:min(12, len(digest))])
-	content, producer, err := s.summarizeWithRetry(ctx, invKey, eventTexts(events))
+	content, producer, err := s.summarizeWithRetry(ctx, sessionID, invKey, eventTexts(events))
 	if err != nil {
 		if fault.HasCode(err, ErrorCodeSummaryInvalid) {
 			s.logger.WarnContext(ctx, "context summary rejected", "component", "context", "error", err)
@@ -536,7 +539,7 @@ func randomInvocationNonce() string {
 	return hex.EncodeToString(raw[:])
 }
 
-func (s *Service) summarizeWithRetry(ctx stdcontext.Context, invocationKey string, sources []string) (*SummaryContent, Producer, error) {
+func (s *Service) summarizeWithRetry(ctx stdcontext.Context, sessionID, invocationKey string, sources []string) (*SummaryContent, Producer, error) {
 	retries := max(s.maxRetries, 0)
 	scopedKey := invocationKey + ":" + randomInvocationNonce()
 	var lastReason string
@@ -550,6 +553,7 @@ func (s *Service) summarizeWithRetry(ctx stdcontext.Context, invocationKey strin
 		}
 		attemptCtx := usage.WithInvocation(ctx, scopedKey, attempt)
 		result, err := s.summarizer.Summarize(attemptCtx, &SummarizeRequest{
+			SessionID:       cmp.Or(sessionID, model.SessionIDFromContext(ctx)),
 			Task:            s.task,
 			Prompt:          prompt,
 			Sources:         sources,
@@ -616,7 +620,7 @@ func (s *Service) combineChunkSummaries(ctx stdcontext.Context, sessionID string
 		}
 		digest := sourceDigest(events)
 		invKey := fmt.Sprintf("compaction-combine:%s:%d-%d:%s", sessionID, target.StartSequence, target.EndSequence, digest[:min(12, len(digest))])
-		rebuilt, rebuiltProducer, serr := s.summarizeWithRetry(ctx, invKey, sources)
+		rebuilt, rebuiltProducer, serr := s.summarizeWithRetry(ctx, sessionID, invKey, sources)
 		if serr != nil {
 			return nil, serr
 		}
