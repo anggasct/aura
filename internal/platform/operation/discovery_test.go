@@ -527,7 +527,7 @@ func TestOperationSearch(t *testing.T) {
 			})
 		}
 	})
-	t.Run("the session fills at 32 loaded tools", func(t *testing.T) {
+	t.Run("the session fills at 64 loaded tools", func(t *testing.T) {
 		already := make([]string, 0, operation.MaxLoaded)
 		for i := range operation.MaxLoaded {
 			already = append(already, fmt.Sprintf("aura_other_tool_%d", i))
@@ -896,6 +896,58 @@ func TestOperationSearchBrowseHydrateAndHonestOffered(t *testing.T) {
 			op := &response.Operations[i]
 			if op.Offered == nil || !*op.Offered {
 				t.Fatalf("operation %s offered = %v, want true", op.ID, op.Offered)
+			}
+		}
+	})
+
+	t.Run("statically offered generated tools report offered true and are never re-loaded", func(t *testing.T) {
+		scope := &operation.SearchScope{
+			Kind:    operation.TurnAttended,
+			Offered: []string{"aura_stub_read"},
+		}
+		browseOutcome, browseResp := searchWith(t, rig, scope, `{"group":"`+operationtest.Group+`","load":false}`, nil)
+		if browseOutcome.Class != toolbroker.ResultOK {
+			t.Fatalf("browse outcome = %+v, want ok", browseOutcome)
+		}
+		if len(browseResp.Loaded) != 0 {
+			t.Fatalf("browse loaded = %v, want empty", browseResp.Loaded)
+		}
+		for i := range browseResp.Operations {
+			op := &browseResp.Operations[i]
+			if op.Tool == "" {
+				continue
+			}
+			wantOffered := op.Tool == "aura_stub_read"
+			if op.Offered == nil || *op.Offered != wantOffered {
+				t.Errorf("browse %s offered = %v, want %t", op.ID, op.Offered, wantOffered)
+			}
+		}
+
+		loadOutcome, loadResp := searchWith(t, rig, scope, `{"group":"`+operationtest.Group+`","load":true}`, nil)
+		if loadOutcome.Class != toolbroker.ResultOK {
+			t.Fatalf("load outcome = %+v, want ok", loadOutcome)
+		}
+		if slices.Contains(loadResp.Loaded, "aura_stub_read") {
+			t.Fatalf("load=true re-loaded statically offered tool: %v", loadResp.Loaded)
+		}
+		for i := range loadResp.Operations {
+			op := &loadResp.Operations[i]
+			if op.Tool == "aura_stub_read" && (op.Offered == nil || !*op.Offered) {
+				t.Fatalf("load=true aura_stub_read offered = %v, want true", op.Offered)
+			}
+		}
+
+		hydrateOutcome, hydrateResp := searchWith(t, rig, scope, `{"hydrate":["stub.read","stub.change"]}`, nil)
+		if hydrateOutcome.Class != toolbroker.ResultOK {
+			t.Fatalf("hydrate outcome = %+v, want ok", hydrateOutcome)
+		}
+		if !slices.Equal(hydrateResp.Loaded, []string{"aura_stub_change"}) {
+			t.Fatalf("hydrate loaded = %v, want [aura_stub_change] without statically offered aura_stub_read", hydrateResp.Loaded)
+		}
+		for i := range hydrateResp.Operations {
+			op := &hydrateResp.Operations[i]
+			if op.Offered == nil || !*op.Offered {
+				t.Errorf("hydrate %s offered = %v, want true", op.ID, op.Offered)
 			}
 		}
 	})

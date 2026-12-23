@@ -398,7 +398,8 @@ func (d *Discovery) result(matches []match, arguments *searchArguments, view *Tu
 			entry.Offered = &offered
 		case descriptor.GeneratesTool():
 			entry.Tool = ToolName(descriptor.ID)
-			alreadyLoaded := slices.Contains(loaded, entry.Tool)
+			alreadyOffered := slices.Contains(scope.Offered, entry.Tool)
+			alreadyLoaded := alreadyOffered || slices.Contains(loaded, entry.Tool)
 			wantLoad := allowLoad && (len(hydrateSet) == 0 || hydrateSet[descriptor.ID] || hydrateSet[entry.Tool])
 			offered := alreadyLoaded
 			if wantLoad && !alreadyLoaded {
