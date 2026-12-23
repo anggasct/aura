@@ -396,7 +396,7 @@ private fun LiveAgentsEmptyCard() {
             color = c.ink,
         )
         Text(
-            text = "Active sub-agents, delegated personas, and Command Center runs stream here in real time.",
+            text = "Active delegated personas and Command Center runs stream here in real time.",
             style = MaterialTheme.typography.bodySmall,
             color = c.ink3,
         )
@@ -670,9 +670,8 @@ private fun ActivityRunCard(
     val subtitle = remember(run) { resolveRunCardSubtitle(run) }
     val kindLabel = when (run.kind.lowercase()) {
         "center" -> "Command Run"
-        "staff" -> "Delegated"
         "worker" -> "Worker"
-        else -> "Sub-agent"
+        else -> "Delegated"
     }
 
     val summaryWorkerIds = remember(run.workers) {

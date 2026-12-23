@@ -11,16 +11,16 @@ func TestConfigDefaultAndValidate(t *testing.T) {
 	t.Parallel()
 
 	cfg := Default()
-	if cfg.Enabled {
-		t.Fatal("default config must be disabled")
+	if !cfg.Enabled {
+		t.Fatal("default config must be enabled")
 	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("default disabled config failed validation: %v", err)
-	}
-
-	cfg.Enabled = true
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("default enabled config failed validation: %v", err)
+	}
+
+	cfg.Enabled = false
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("disabled opt-out config failed validation: %v", err)
 	}
 
 	cases := []struct {

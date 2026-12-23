@@ -16,31 +16,32 @@ import (
 )
 
 type ModuleDeps struct {
-	DB              *sql.DB
-	Config          *Config
-	Sessions        SessionStore
-	Events          EventStore
-	Turns           TurnRunner
-	Runtime         durable.Runtime
-	Launcher        Launcher
-	Signaler        Signaler
-	Bus             *SettlementBus
-	TaintReader     TaintReader
-	AgentTools      AgentToolResolver
-	ExtraChildTools []string
-	Vault           *secret.Vault
-	WakeupAdmit     ParentTurnAdmitter
-	Logger          *slog.Logger
-	Prices          *aurausage.PriceRegistry
-	Currency        string
-	Personas        PersonaKnowledge
-	Now             func() time.Time
-	ModelName       string
-	ResolveModel    func(agentID string) (definitionID, modelName string)
-	Worktrees       *WorktreeManager
-	Checkpoints     *workspace.CheckpointManager
-	Tracker         *workspace.Tracker
-	Unconfined      UnconfinedFunc
+	DB                *sql.DB
+	Config            *Config
+	Sessions          SessionStore
+	Events            EventStore
+	Turns             TurnRunner
+	Runtime           durable.Runtime
+	Launcher          Launcher
+	Signaler          Signaler
+	Bus               *SettlementBus
+	TaintReader       TaintReader
+	AgentTools        AgentToolResolver
+	ExtraChildTools   []string
+	Vault             *secret.Vault
+	WakeupAdmit       ParentTurnAdmitter
+	Logger            *slog.Logger
+	Prices            *aurausage.PriceRegistry
+	Currency          string
+	Personas          PersonaKnowledge
+	Now               func() time.Time
+	ModelName         string
+	ResolveModel      func(agentID string) (definitionID, modelName string)
+	Worktrees         *WorktreeManager
+	Checkpoints       *workspace.CheckpointManager
+	Tracker           *workspace.Tracker
+	Unconfined        UnconfinedFunc
+	ExposeDirectTools *bool
 }
 
 type Module struct {
@@ -204,7 +205,8 @@ func New(deps *ModuleDeps) (*Module, error) {
 		return nil, err
 	}
 	var toolProv toolbroker.ToolProvider
-	if launcher != nil && cfg.Enabled {
+	exposeDirectTools := deps.ExposeDirectTools == nil || *deps.ExposeDirectTools
+	if launcher != nil && cfg.Enabled && exposeDirectTools {
 		toolProv, err = NewToolProvider(&ToolProviderDeps{
 			Store:           store,
 			Registry:        registry,
@@ -286,6 +288,32 @@ func (m *Module) Messages() *MessageService {
 		return nil
 	}
 	return m.messages
+}
+
+func (m *Module) WaitForMessage(ctx context.Context, outcome *MessageOutcome, deadline time.Time) (Run, bool, error) {
+	if m == nil || m.store == nil {
+		return Run{}, false, errNilArgument("module")
+	}
+	if outcome == nil {
+		return Run{}, false, errNilArgument("outcome")
+	}
+	var (
+		run      Run
+		timedOut bool
+		err      error
+	)
+	if outcome.DeliveredMode == DeliveredModeQueuedFollowup {
+		run, timedOut, err = waitForQueuedMessage(ctx, m.store, m.bus, outcome.ChildID, outcome.MessageID, deadline, time.Now)
+	} else {
+		run, timedOut, err = waitForChildGeneration(ctx, m.store, m.bus, outcome.ChildID, max(outcome.Generation, 1), deadline, time.Now)
+	}
+	if err != nil {
+		return Run{}, false, err
+	}
+	if isTerminalState(run.State) {
+		_ = m.store.MarkOutboxDelivered(ctx, run.ID, max(run.Generation, 1), time.Now().UTC())
+	}
+	return run, timedOut, nil
 }
 
 func (m *Module) CancelTree(ctx context.Context, parentSessionID string, now time.Time, leaveBackground bool) (map[string]string, error) {

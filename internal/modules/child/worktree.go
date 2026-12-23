@@ -199,7 +199,7 @@ func (m *WorktreeManager) CleanupAfterFinish(ctx context.Context, run *Run) erro
 	return workspace.RemoveWorktree(ctx, run.WorktreeRepo, run.WorkspaceRoot, run.WorktreeBranch, deleteBranch)
 }
 
-func allowWorktreeUnconfined(ctx context.Context, fn UnconfinedFunc, class principal.Class, origin turn.Origin) bool {
+func AllowWorktreeUnconfined(ctx context.Context, fn UnconfinedFunc, class principal.Class, origin turn.Origin) bool {
 	if fn == nil || !security.OwnerEligible(class, origin) {
 		return false
 	}

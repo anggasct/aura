@@ -434,7 +434,7 @@ command_center:
   max_verification_rounds: 2
   retention_ttl: 336h0m0s
 staff:
-  enabled: false
+  enabled: true
   max_fan_out: 4
   clarification_timeout: 10m0s
   max_clarifications_per_child: 3

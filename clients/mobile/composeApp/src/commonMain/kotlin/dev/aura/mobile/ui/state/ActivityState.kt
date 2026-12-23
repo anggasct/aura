@@ -18,9 +18,8 @@ import kotlin.math.roundToLong
 
 enum class ActivityFilterKind(val label: String) {
     ALL("All"),
-    CENTER("Command Runs"),
     STAFF("Delegated"),
-    CHILD("Sub-agents"),
+    CENTER("Command Runs"),
 }
 
 enum class ActivityScopeFilter(val label: String) {
@@ -434,9 +433,8 @@ fun buildLiveAgentsDisplayModel(
         if (run.stableKey in nestedWorkerKeys) return@filter false
         when (activity.filterKind) {
             ActivityFilterKind.ALL -> true
+            ActivityFilterKind.STAFF -> run.kind.equals("staff", ignoreCase = true) || run.kind.equals("child", ignoreCase = true)
             ActivityFilterKind.CENTER -> run.kind.equals("center", ignoreCase = true)
-            ActivityFilterKind.STAFF -> run.kind.equals("staff", ignoreCase = true)
-            ActivityFilterKind.CHILD -> run.kind.equals("child", ignoreCase = true) || run.kind.equals("worker", ignoreCase = true)
         }
     }
 

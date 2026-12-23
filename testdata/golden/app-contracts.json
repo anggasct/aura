@@ -16570,10 +16570,24 @@
           "required": false
         },
         {
+          "name": "base_ref",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 256
+        },
+        {
           "name": "budget_tokens",
           "kind": "integer",
           "required": false,
           "minimum": 4000
+        },
+        {
+          "name": "repo_path",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 512
         },
         {
           "name": "routing_tags",
@@ -16603,6 +16617,15 @@
           "name": "tools",
           "kind": "strings",
           "required": false
+        },
+        {
+          "name": "workspace_mode",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "shared",
+            "worktree"
+          ]
         }
       ],
       "output": {
@@ -16672,7 +16695,82 @@
           "pending_clarification",
           "error_code",
           "error_message",
-          "failed_tool"
+          "failed_tool",
+          "workspace_root",
+          "worktree_branch",
+          "changed_files",
+          "commits_ahead",
+          "dirty",
+          "diff_stat"
+        ]
+      }
+    },
+    {
+      "id": "staff.message",
+      "group": "staff",
+      "exposure": "agent",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "agent",
+        "chat"
+      ],
+      "params": [
+        {
+          "name": "additional_tokens",
+          "kind": "integer",
+          "required": false,
+          "minimum": 0,
+          "maximum": 500000
+        },
+        {
+          "name": "background",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "child_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        },
+        {
+          "name": "interrupt",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "message",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 16000
+        },
+        {
+          "name": "timeout_seconds",
+          "kind": "integer",
+          "required": false,
+          "minimum": 10,
+          "maximum": 3600
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "child_id",
+          "child_session_id",
+          "generation",
+          "state",
+          "delivered_mode",
+          "status",
+          "output",
+          "tokens_used",
+          "cost_micros",
+          "timed_out",
+          "tainted"
         ]
       }
     },
@@ -20583,16 +20681,12 @@
         "label": "All"
       },
       {
-        "id": "command",
-        "label": "Command Runs"
-      },
-      {
         "id": "staff",
         "label": "Delegated"
       },
       {
-        "id": "subagent",
-        "label": "Sub-agents"
+        "id": "command",
+        "label": "Command Runs"
       }
     ],
     "session_row_actions": [

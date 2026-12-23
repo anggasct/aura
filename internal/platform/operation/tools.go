@@ -11,6 +11,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 func (r *Registry) buildTools() error {
@@ -102,6 +103,12 @@ func agentCall(request *toolbroker.ToolRequest) *Call {
 	if taintSource == "" && request.TaintMark.Source != "" {
 		taintSource = request.TaintMark.Label()
 	}
+	var execTarget *turn.ExecutionTarget
+	if request.ExecutionTarget != nil {
+		execTarget = request.ExecutionTarget.Clone()
+	} else if request.Delegation != nil && request.Delegation.ExecutionTarget != nil {
+		execTarget = request.Delegation.ExecutionTarget.Clone()
+	}
 	return &Call{
 		Caller: Caller{
 			Surface:             SurfaceAgent,
@@ -120,6 +127,7 @@ func agentCall(request *toolbroker.ToolRequest) *Call {
 			BudgetMaxTokens:     request.TurnBudget.MaxTokens,
 			BudgetMaxCost:       request.TurnBudget.MaxCost,
 			BudgetMaxTools:      request.TurnBudget.MaxTools,
+			ExecutionTarget:     execTarget,
 		},
 		Input:          request.Arguments,
 		IdempotencyKey: request.IdempotencyKey,

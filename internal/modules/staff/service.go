@@ -13,6 +13,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/turn"
+	"github.com/anggasct/aura/internal/platform/workspace"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -34,6 +35,9 @@ type DelegationTaskSpec struct {
 	Timeout        time.Duration `json:"-"`
 	TimeoutSeconds int           `json:"timeout_seconds,omitempty"`
 	IdempotencyKey string        `json:"idempotency_key,omitempty"`
+	WorkspaceMode  string        `json:"workspace_mode,omitempty"`
+	RepoPath       string        `json:"repo_path,omitempty"`
+	BaseRef        string        `json:"base_ref,omitempty"`
 }
 
 type DelegateRequest struct {
@@ -53,28 +57,67 @@ type DelegateRequest struct {
 	ParentBudgetTokens int64
 	ParentBudgetCost   float64
 	ParentBudgetTools  int
+	ExecutionTarget    *turn.ExecutionTarget
 	Background         bool
 	Timeout            time.Duration
 	Tasks              []DelegationTaskSpec
 }
 
-type DelegationOutcome struct {
+type MessageRequest struct {
+	IdempotencyKey       string
+	PrincipalClass       principal.Class
+	OwnerID              string
+	ParentSessionID      string
+	RequireParentSession bool
+	ParentOrigin         turn.Origin
+	ParentTainted        bool
+	ParentTaintSource    string
+	ParentDeadline       time.Time
+	ChildID              string
+	Message              string
+	Interrupt            bool
+	Background           bool
+	AdditionalTokens     int64
+	Timeout              time.Duration
+}
+
+type MessageResponse struct {
 	ChildID        string `json:"child_id"`
 	ChildSessionID string `json:"child_session_id,omitempty"`
-	SpecialistID   string `json:"specialist_id"`
-	SpecialistName string `json:"specialist_name"`
-	TaskSummary    string `json:"task_summary"`
+	Generation     int    `json:"generation"`
 	State          string `json:"state"`
+	DeliveredMode  string `json:"delivered_mode"`
 	Status         string `json:"status,omitempty"`
 	Output         string `json:"output,omitempty"`
-	Background     bool   `json:"background"`
-	BudgetTokens   int64  `json:"budget_tokens,omitempty"`
-	TokensUsed     int64  `json:"tokens_used"`
-	CostMicros     int64  `json:"cost_micros"`
+	TokensUsed     int64  `json:"tokens_used,omitempty"`
+	CostMicros     int64  `json:"cost_micros,omitempty"`
+	TimedOut       bool   `json:"timed_out,omitempty"`
 	Tainted        bool   `json:"tainted"`
-	ErrorCode      string `json:"error_code,omitempty"`
-	ErrorMessage   string `json:"error_message,omitempty"`
-	FailedTool     string `json:"failed_tool,omitempty"`
+}
+
+type DelegationOutcome struct {
+	ChildID        string   `json:"child_id"`
+	ChildSessionID string   `json:"child_session_id,omitempty"`
+	SpecialistID   string   `json:"specialist_id"`
+	SpecialistName string   `json:"specialist_name"`
+	TaskSummary    string   `json:"task_summary"`
+	State          string   `json:"state"`
+	Status         string   `json:"status,omitempty"`
+	Output         string   `json:"output,omitempty"`
+	Background     bool     `json:"background"`
+	BudgetTokens   int64    `json:"budget_tokens,omitempty"`
+	TokensUsed     int64    `json:"tokens_used"`
+	CostMicros     int64    `json:"cost_micros"`
+	Tainted        bool     `json:"tainted"`
+	ErrorCode      string   `json:"error_code,omitempty"`
+	ErrorMessage   string   `json:"error_message,omitempty"`
+	FailedTool     string   `json:"failed_tool,omitempty"`
+	WorkspaceRoot  string   `json:"workspace_root,omitempty"`
+	WorktreeBranch string   `json:"worktree_branch,omitempty"`
+	ChangedFiles   []string `json:"changed_files,omitempty"`
+	CommitsAhead   int      `json:"commits_ahead,omitempty"`
+	Dirty          bool     `json:"dirty,omitempty"`
+	DiffStat       string   `json:"diff_stat,omitempty"`
 }
 
 type PendingClarificationView struct {
@@ -124,21 +167,27 @@ type ListFilter struct {
 }
 
 type StaffSnapshotItem struct {
-	ChildID              string `json:"child_id"`
-	ChildSessionID       string `json:"child_session_id,omitempty"`
-	SpecialistID         string `json:"specialist_id"`
-	SpecialistName       string `json:"specialist_name"`
-	TaskSummary          string `json:"task_summary"`
-	State                string `json:"state"`
-	Background           bool   `json:"background"`
-	BudgetTokens         int64  `json:"budget_tokens,omitempty"`
-	TokensUsed           int64  `json:"tokens_used"`
-	CostMicros           int64  `json:"cost_micros"`
-	Tainted              bool   `json:"tainted"`
-	PendingClarification string `json:"pending_clarification"`
-	ErrorCode            string `json:"error_code,omitempty"`
-	ErrorMessage         string `json:"error_message,omitempty"`
-	FailedTool           string `json:"failed_tool,omitempty"`
+	ChildID              string   `json:"child_id"`
+	ChildSessionID       string   `json:"child_session_id,omitempty"`
+	SpecialistID         string   `json:"specialist_id"`
+	SpecialistName       string   `json:"specialist_name"`
+	TaskSummary          string   `json:"task_summary"`
+	State                string   `json:"state"`
+	Background           bool     `json:"background"`
+	BudgetTokens         int64    `json:"budget_tokens,omitempty"`
+	TokensUsed           int64    `json:"tokens_used"`
+	CostMicros           int64    `json:"cost_micros"`
+	Tainted              bool     `json:"tainted"`
+	PendingClarification string   `json:"pending_clarification"`
+	ErrorCode            string   `json:"error_code,omitempty"`
+	ErrorMessage         string   `json:"error_message,omitempty"`
+	FailedTool           string   `json:"failed_tool,omitempty"`
+	WorkspaceRoot        string   `json:"workspace_root,omitempty"`
+	WorktreeBranch       string   `json:"worktree_branch,omitempty"`
+	ChangedFiles         []string `json:"changed_files,omitempty"`
+	CommitsAhead         int      `json:"commits_ahead,omitempty"`
+	Dirty                bool     `json:"dirty,omitempty"`
+	DiffStat             string   `json:"diff_stat,omitempty"`
 }
 
 type StaffSnapshot struct {
@@ -224,16 +273,19 @@ func (s *Service) ListSpecialists(coordinatorID string) []SpecialistInfo {
 }
 
 type resolvedTaskPlan struct {
-	spec         SpecialistInfo
-	task         string
-	summary      string
-	tools        []string
-	allowedTools []string
-	budgetTokens int64
-	budgetCost   int64
-	budgetTools  int
-	timeout      time.Duration
-	idempKey     string
+	spec          SpecialistInfo
+	task          string
+	summary       string
+	tools         []string
+	allowedTools  []string
+	budgetTokens  int64
+	budgetCost    int64
+	budgetTools   int
+	timeout       time.Duration
+	idempKey      string
+	workspaceMode string
+	repoPath      string
+	baseRef       string
 }
 
 func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateResponse, error) {
@@ -306,7 +358,8 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 
 	plans := make([]resolvedTaskPlan, len(req.Tasks))
 	seenIdemp := make(map[string]struct{}, len(req.Tasks))
-	for i, t := range req.Tasks {
+	for i := range req.Tasks {
+		t := &req.Tasks[i]
 		taskText := strings.TrimSpace(t.Task)
 		if taskText == "" || utf8.RuneCountInString(taskText) > maxTaskRunes {
 			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d must be between 1 and %d runes", i+1, maxTaskRunes))
@@ -369,17 +422,41 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 		} else if strings.TrimSpace(req.IdempotencyKey) != "" {
 			idempKey = fmt.Sprintf("%s:%d", strings.TrimSpace(req.IdempotencyKey), i)
 		}
+		workspaceMode := strings.TrimSpace(t.WorkspaceMode)
+		repoPath := strings.TrimSpace(t.RepoPath)
+		baseRef := strings.TrimSpace(t.BaseRef)
+		if workspaceMode != "" && workspaceMode != "shared" && workspaceMode != "worktree" {
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d workspace_mode must be shared or worktree", i+1))
+		}
+		if workspaceMode != "worktree" && (repoPath != "" || baseRef != "") {
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d repo_path and base_ref require workspace_mode=worktree", i+1))
+		}
+		if len(repoPath) > maxRepoPathBytes {
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d repo_path exceeds %d bytes", i+1, maxRepoPathBytes))
+		}
+		if strings.ContainsRune(repoPath, 0) {
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d repo_path contains NUL byte", i+1))
+		}
+		if len(baseRef) > maxBaseRefBytes {
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d base_ref exceeds %d bytes", i+1, maxBaseRefBytes))
+		}
+		if err := workspace.ValidateWorktreeBaseRef(baseRef); err != nil {
+			return DelegateResponse{}, markPreFlight(Wrapf(ErrorCodeInvalidArgument, err, "task %d invalid base_ref", i+1))
+		}
 		plans[i] = resolvedTaskPlan{
-			spec:         spec,
-			task:         taskText,
-			summary:      summarizeDelegationTask(taskText, screen),
-			tools:        requestedTools,
-			allowedTools: allowedTools,
-			budgetTokens: budgetTokens,
-			budgetCost:   perTaskCostMicros,
-			budgetTools:  perTaskToolsCap,
-			timeout:      timeout,
-			idempKey:     idempKey,
+			spec:          spec,
+			task:          taskText,
+			summary:       summarizeDelegationTask(taskText, screen),
+			tools:         requestedTools,
+			allowedTools:  allowedTools,
+			budgetTokens:  budgetTokens,
+			budgetCost:    perTaskCostMicros,
+			budgetTools:   perTaskToolsCap,
+			timeout:       timeout,
+			idempKey:      idempKey,
+			workspaceMode: workspaceMode,
+			repoPath:      repoPath,
+			baseRef:       baseRef,
 		}
 	}
 
@@ -474,7 +551,244 @@ func (s *Service) spawnOne(
 		ParentWakeupDepth:        req.ParentWakeupDepth,
 		ParentTainted:            parentTainted,
 		ParentTaintSource:        parentTaintSource,
+		PrincipalClass:           req.PrincipalClass,
+		ExecutionTarget:          req.ExecutionTarget.Clone(),
+		WorkspaceMode:            plan.workspaceMode,
+		RepoPath:                 plan.repoPath,
+		BaseRef:                  plan.baseRef,
 	})
+}
+
+func (s *Service) Message(ctx context.Context, req *MessageRequest) (MessageResponse, error) {
+	if s == nil || s.backend == nil || s.store == nil {
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodeUnavailable, "staff service is unavailable"))
+	}
+	if req == nil {
+		return MessageResponse{}, markPreFlight(errNilArgument("request"))
+	}
+	if req.PrincipalClass != principal.ClassOwner {
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "only owner principals may steer delegations"))
+	}
+	if req.ParentOrigin == turn.OriginChild || req.ParentOrigin == turn.OriginWorkflow {
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "nested delegation steering from %s origin is not permitted", req.ParentOrigin))
+	}
+	childID := strings.TrimSpace(req.ChildID)
+	if childID == "" || len(childID) > maxChildIDBytes {
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "child_id is required"))
+	}
+	msgText := strings.TrimSpace(req.Message)
+	if msgText == "" || utf8.RuneCountInString(msgText) > maxTaskRunes {
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "message must be between 1 and %d runes", maxTaskRunes))
+	}
+	if req.AdditionalTokens < 0 || req.AdditionalTokens > maxAdditionalTokens {
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "additional_tokens must be between 0 and %d", maxAdditionalTokens))
+	}
+	var snap secret.Screen
+	if s.secrets != nil {
+		var err error
+		snap, err = s.secrets.Snapshot(ctx)
+		if err != nil {
+			return MessageResponse{}, markPreFlight(Wrapf(ErrorCodePermissionDenied, err, "secret screening failed closed"))
+		}
+	}
+	if _, matched := secret.MatchSensitive(msgText, snap); matched {
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "message contains sensitive secret material and was blocked"))
+	}
+	target, found, err := s.backend.Get(ctx, childID)
+	if err != nil {
+		return MessageResponse{}, markPreFlight(err)
+	}
+	if !found {
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodeNotFound, "delegation %q was not found", childID))
+	}
+	parentSessionID := strings.TrimSpace(req.ParentSessionID)
+	if req.RequireParentSession && parentSessionID == "" {
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "agent session is required"))
+	}
+	if parentSessionID != "" && target.ParentSessionID != parentSessionID {
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "delegation %q does not belong to the active session", childID))
+	}
+	effectiveParentSession := parentSessionID
+	if effectiveParentSession == "" {
+		effectiveParentSession = target.ParentSessionID
+	}
+
+	parentTainted := req.ParentTainted
+	parentTaintSource := strings.TrimSpace(req.ParentTaintSource)
+	if !parentTainted && s.taintReader != nil && effectiveParentSession != "" {
+		mark, ok, tErr := s.taintReader.SessionTaint(ctx, effectiveParentSession, "", req.OwnerID)
+		if tErr != nil {
+			return MessageResponse{}, markPreFlight(Wrapf(ErrorCodeUnavailable, tErr, "check parent session taint"))
+		}
+		if ok {
+			parentTainted = true
+			parentTaintSource = string(mark.Source)
+		}
+	}
+
+	reqTimeout := req.Timeout
+	now := s.now().UTC()
+	if !req.ParentDeadline.IsZero() {
+		remaining := req.ParentDeadline.UTC().Sub(now)
+		if remaining <= 0 {
+			return MessageResponse{}, markPreFlight(Errorf(ErrorCodeBudgetExceeded, "parent turn deadline already expired"))
+		}
+		if reqTimeout > 0 && reqTimeout > remaining {
+			reqTimeout = remaining
+		}
+	}
+
+	idemKey := strings.TrimSpace(req.IdempotencyKey)
+	if idemKey == "" {
+		idemKey = fmt.Sprintf("staff-msg:%s:%d", childID, now.UnixNano())
+	}
+
+	outcome, err := s.backend.Message(ctx, &MessageDelegationRequest{
+		ChildID:           childID,
+		ParentSessionID:   effectiveParentSession,
+		IdempotencyKey:    idemKey,
+		Message:           msgText,
+		Interrupt:         req.Interrupt,
+		Background:        req.Background,
+		Timeout:           reqTimeout,
+		AdditionalTokens:  req.AdditionalTokens,
+		ParentTainted:     parentTainted,
+		ParentTaintSource: parentTaintSource,
+	})
+	if err != nil {
+		return MessageResponse{}, err
+	}
+
+	if req.Background {
+		return MessageResponse{
+			ChildID:        outcome.ChildID,
+			ChildSessionID: outcome.SessionID,
+			Generation:     outcome.Generation,
+			State:          outcome.State,
+			DeliveredMode:  outcome.DeliveredMode,
+			Tainted:        parentTainted || target.Tainted,
+		}, nil
+	}
+
+	waitTimeout := reqTimeout
+	if waitTimeout <= 0 {
+		waitTimeout = defaultDelegationTimeout
+	}
+	waitDeadline := s.now().UTC().Add(waitTimeout)
+	if !req.ParentDeadline.IsZero() && req.ParentDeadline.UTC().Before(waitDeadline) {
+		waitDeadline = req.ParentDeadline.UTC()
+	}
+	return s.waitForMessageSettlement(ctx, &outcome, parentTainted, waitDeadline)
+}
+
+func (s *Service) waitForMessageSettlement(
+	ctx context.Context,
+	outcome *MessageDelegationOutcome,
+	parentTainted bool,
+	waitDeadline time.Time,
+) (MessageResponse, error) {
+	if outcome == nil {
+		return MessageResponse{}, errNilArgument("outcome")
+	}
+	if waiter, ok := s.backend.(MessageWaiter); ok {
+		rec, timedOut, err := waiter.WaitMessage(ctx, outcome, waitDeadline)
+		if err != nil {
+			return MessageResponse{}, err
+		}
+		gen := max(rec.Generation, max(outcome.Generation, 1))
+		return MessageResponse{
+			ChildID:        rec.ChildID,
+			ChildSessionID: rec.ChildSessionID,
+			Generation:     gen,
+			State:          rec.State,
+			DeliveredMode:  outcome.DeliveredMode,
+			Status:         rec.Status,
+			Output:         rec.Output,
+			TokensUsed:     rec.TokensUsed,
+			CostMicros:     rec.CostMicros,
+			TimedOut:       timedOut,
+			Tainted:        parentTainted || rec.Tainted,
+		}, nil
+	}
+
+	notify := make(chan struct{}, 1)
+	unsub := s.backend.SubscribeSettlement(func(id string) {
+		if id != outcome.ChildID {
+			return
+		}
+		select {
+		case notify <- struct{}{}:
+		default:
+		}
+	})
+	defer unsub()
+
+	waitDur := waitDeadline.Sub(s.now().UTC())
+	if waitDur < 0 {
+		waitDur = 0
+	}
+	timer := time.NewTimer(waitDur)
+	defer timer.Stop()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	minGen := max(outcome.Generation, 1)
+	for {
+		rec, found, err := s.backend.Get(ctx, outcome.ChildID)
+		if err != nil {
+			return MessageResponse{}, err
+		}
+		if !found {
+			return MessageResponse{}, Errorf(ErrorCodeNotFound, "delegation %q was not found", outcome.ChildID)
+		}
+		gen := max(rec.Generation, 1)
+		if gen >= minGen && isTerminalChildState(rec.State) {
+			return MessageResponse{
+				ChildID:        rec.ChildID,
+				ChildSessionID: rec.ChildSessionID,
+				Generation:     gen,
+				State:          rec.State,
+				DeliveredMode:  outcome.DeliveredMode,
+				Status:         rec.Status,
+				Output:         rec.Output,
+				TokensUsed:     rec.TokensUsed,
+				CostMicros:     rec.CostMicros,
+				Tainted:        parentTainted || rec.Tainted,
+			}, nil
+		}
+		select {
+		case <-notify:
+		case <-ticker.C:
+		case <-timer.C:
+			return MessageResponse{
+				ChildID:        outcome.ChildID,
+				ChildSessionID: outcome.SessionID,
+				Generation:     max(rec.Generation, minGen),
+				State:          rec.State,
+				DeliveredMode:  outcome.DeliveredMode,
+				TokensUsed:     rec.TokensUsed,
+				CostMicros:     rec.CostMicros,
+				TimedOut:       true,
+				Tainted:        parentTainted || rec.Tainted,
+			}, nil
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				finalRec, _, _ := s.backend.Get(context.WithoutCancel(ctx), outcome.ChildID)
+				return MessageResponse{
+					ChildID:        outcome.ChildID,
+					ChildSessionID: outcome.SessionID,
+					Generation:     max(finalRec.Generation, minGen),
+					State:          finalRec.State,
+					DeliveredMode:  outcome.DeliveredMode,
+					TokensUsed:     finalRec.TokensUsed,
+					CostMicros:     finalRec.CostMicros,
+					TimedOut:       true,
+					Tainted:        parentTainted || finalRec.Tainted,
+				}, nil
+			}
+			return MessageResponse{}, ctx.Err()
+		}
+	}
 }
 
 func (s *Service) waitForDelegations(
@@ -608,6 +922,8 @@ func buildBackgroundResponse(plans []resolvedTaskPlan, spawned []SpawnedDelegati
 			Background:     true,
 			BudgetTokens:   plan.budgetTokens,
 			Tainted:        parentTainted,
+			WorkspaceRoot:  sp.WorkspaceRoot,
+			WorktreeBranch: sp.WorktreeBranch,
 		})
 		resp.Attribution = append(resp.Attribution, AttributionEntry{
 			ChildID:        sp.ChildID,
@@ -616,7 +932,7 @@ func buildBackgroundResponse(plans []resolvedTaskPlan, spawned []SpawnedDelegati
 			State:          sp.State,
 		})
 	}
-	resp.Guidance = "Background specialist delegations are running. Continue conversing with the owner, inspect progress with aura_staff_list, or stop a delegation with aura_staff_cancel."
+	resp.Guidance = "Background persona delegations are running. Continue conversing with the owner, steer an active run with aura_staff_message, inspect progress with aura_staff_list, or stop a delegation with aura_staff_cancel."
 	return resp
 }
 
@@ -680,6 +996,12 @@ func (s *Service) buildCollectedResponse(
 			ErrorCode:      rec.ErrorCode,
 			ErrorMessage:   rec.ErrorMessage,
 			FailedTool:     rec.FailedTool,
+			WorkspaceRoot:  rec.WorkspaceRoot,
+			WorktreeBranch: rec.WorktreeBranch,
+			ChangedFiles:   slices.Clone(rec.ChangedFiles),
+			CommitsAhead:   rec.CommitsAhead,
+			Dirty:          rec.Dirty,
+			DiffStat:       rec.DiffStat,
 		}
 		resp.Delegations = append(resp.Delegations, outcome)
 		resp.Attribution = append(resp.Attribution, AttributionEntry{
@@ -825,6 +1147,12 @@ func (s *Service) Snapshot(ctx context.Context, filter *ListFilter) (StaffSnapsh
 			ErrorCode:            rec.ErrorCode,
 			ErrorMessage:         rec.ErrorMessage,
 			FailedTool:           rec.FailedTool,
+			WorkspaceRoot:        rec.WorkspaceRoot,
+			WorktreeBranch:       rec.WorktreeBranch,
+			ChangedFiles:         slices.Clone(rec.ChangedFiles),
+			CommitsAhead:         rec.CommitsAhead,
+			Dirty:                rec.Dirty,
+			DiffStat:             rec.DiffStat,
 		})
 	}
 	return StaffSnapshot{

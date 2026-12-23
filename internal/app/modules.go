@@ -787,26 +787,28 @@ func (b *build) buildServerChildren(_ context.Context) error {
 	if b.securityPolicy != nil {
 		unconfinedFunc = b.securityPolicy.UnconfinedFor
 	}
+	exposeDirectChildTools := !operationGroupEnabled(b.cfg, staff.GroupName)
 	childMod, err := child.New(&child.ModuleDeps{
-		DB:              b.db,
-		Config:          b.cfg.Children,
-		Sessions:        b.sessions,
-		Events:          b.events,
-		Runtime:         runtime,
-		TaintReader:     turnstore.NewTaintReader(b.db),
-		AgentTools:      childAgentToolResolver{registry: b.registry, broker: b.broker},
-		ExtraChildTools: extraChildTools,
-		Vault:           b.sharedSecretVault(),
-		Logger:          b.logger,
-		Prices:          b.prices,
-		Currency:        b.cfg.Usage.Currency,
-		Personas:        personas,
-		ModelName:       b.primaryModel(),
-		ResolveModel:    childModelResolverLive(b.registry, b.liveCfg, b.cfg),
-		Worktrees:       b.childWorktreeManager(),
-		Checkpoints:     b.checkpoints,
-		Tracker:         b.workspaceTracker,
-		Unconfined:      unconfinedFunc,
+		DB:                b.db,
+		Config:            b.cfg.Children,
+		Sessions:          b.sessions,
+		Events:            b.events,
+		Runtime:           runtime,
+		TaintReader:       turnstore.NewTaintReader(b.db),
+		AgentTools:        childAgentToolResolver{registry: b.registry, broker: b.broker},
+		ExtraChildTools:   extraChildTools,
+		Vault:             b.sharedSecretVault(),
+		Logger:            b.logger,
+		Prices:            b.prices,
+		Currency:          b.cfg.Usage.Currency,
+		Personas:          personas,
+		ModelName:         b.primaryModel(),
+		ResolveModel:      childModelResolverLive(b.registry, b.liveCfg, b.cfg),
+		Worktrees:         b.childWorktreeManager(),
+		Checkpoints:       b.checkpoints,
+		Tracker:           b.workspaceTracker,
+		Unconfined:        unconfinedFunc,
+		ExposeDirectTools: &exposeDirectChildTools,
 	})
 	if err != nil {
 		return err
@@ -915,6 +917,10 @@ func (b *build) buildServerStaff(_ context.Context) error {
 		return err
 	}
 	vault := b.sharedSecretVault()
+	var unconfinedFunc child.UnconfinedFunc
+	if b.securityPolicy != nil {
+		unconfinedFunc = b.securityPolicy.UnconfinedFor
+	}
 	backend := &staffDelegationBackend{
 		childMod:        b.childMod,
 		childStore:      b.childMod.Store(),
@@ -924,6 +930,8 @@ func (b *build) buildServerStaff(_ context.Context) error {
 		vault:           vault,
 		extraChildTools: []string{staff.AskCoordinatorToolName},
 		cfg:             b.cfg.Children,
+		worktrees:       b.childWorktreeManager(),
+		unconfined:      unconfinedFunc,
 	}
 	catalog := staffSpecialistCatalog{
 		registry:     b.registry,
@@ -1088,6 +1096,8 @@ type staffDelegationBackend struct {
 	vault           *secret.Vault
 	extraChildTools []string
 	cfg             *child.Config
+	worktrees       *child.WorktreeManager
+	unconfined      child.UnconfinedFunc
 }
 
 func (b *staffDelegationBackend) store() *child.SQLiteStore {
@@ -1121,13 +1131,14 @@ func (b *staffDelegationBackend) toDelegationRecord(ctx context.Context, run *ch
 			budgetTokens = budget.MaxTokens
 		}
 	}
-	return staff.DelegationRecord{
+	rec := staff.DelegationRecord{
 		ChildID:                run.ID,
 		ChildSessionID:         run.ChildSessionID,
 		ParentSessionID:        run.ParentSessionID,
 		ParentTurnID:           run.ParentTurnID,
 		ParentAgentID:          run.ParentAgentID,
 		AgentID:                run.AgentID,
+		Generation:             max(run.Generation, 1),
 		TaskSummary:            run.TaskSummary,
 		DurableKey:             run.DurableKey,
 		State:                  run.State,
@@ -1147,7 +1158,18 @@ func (b *staffDelegationBackend) toDelegationRecord(ctx context.Context, run *ch
 		Deadline:               run.Deadline,
 		CreatedAt:              run.CreatedAt,
 		CompletedAt:            run.CompletedAt,
+		WorkspaceRoot:          run.WorkspaceRoot,
+		WorktreeBranch:         run.WorktreeBranch,
 	}
+	if isTerminalChildRunState(run.State) && strings.TrimSpace(run.WorktreeBranch) != "" && strings.TrimSpace(run.WorkspaceRoot) != "" {
+		if inspected, err := workspace.InspectWorktree(ctx, run.WorkspaceRoot, run.WorktreeBaseCommit); err == nil {
+			rec.ChangedFiles = slices.Clone(inspected.ChangedFiles)
+			rec.CommitsAhead = inspected.CommitsAhead
+			rec.Dirty = inspected.Dirty
+			rec.DiffStat = inspected.DiffStat
+		}
+	}
+	return rec
 }
 
 func mapChildErrorToStaff(err error) error {
@@ -1240,6 +1262,56 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 	if taskSummary == "" {
 		taskSummary = child.SummarizeTask(req.Task, b.vault)
 	}
+	budget := child.Budget{
+		MaxTokens: budgetTokens,
+		MaxCost:   req.BudgetCostMicros,
+		MaxTools:  budgetTools,
+		Timeout:   timeout,
+	}
+	if attr, ok := usage.AttributionFromContext(ctx); ok {
+		budget.BudgetPool = attr.BudgetPool
+		budget.BudgetScopeKey = attr.ScopeKey
+	}
+	if restriction := turn.ToolRestrictionFrom(ctx); restriction != nil {
+		budget.AllowedRecipients = slices.Clone(restriction.AllowedRecipients)
+		budget.AllowedDomains = slices.Clone(restriction.AllowedDomains)
+		budget.DenyDestructive = restriction.DenyDestructive
+		budget.DenyTrustGrant = restriction.DenyTrustGrant
+	}
+	if req.ExecutionTarget != nil {
+		budget.ExecutionTarget = req.ExecutionTarget.Clone()
+	}
+
+	var wtInfo workspace.WorktreeInfo
+	if strings.TrimSpace(req.WorkspaceMode) == child.WorkspaceModeWorktree {
+		if b.worktrees == nil || !b.worktrees.Enabled() {
+			return staff.SpawnedDelegation{}, staff.Errorf(staff.ErrorCodeUnavailable, "worktree isolation is unavailable")
+		}
+		wtRoot := ""
+		repoArg := req.RepoPath
+		if req.ExecutionTarget != nil && req.ExecutionTarget.HasFolders() {
+			folder, _, fErr := toolbroker.ResolveStationFolder(&toolbroker.ToolRequest{ExecutionTarget: req.ExecutionTarget}, "", req.RepoPath)
+			if fErr != nil {
+				return staff.SpawnedDelegation{}, staff.Wrapf(staff.ErrorCodePermissionDenied, fErr, "%s", fErr.Error())
+			}
+			wtRoot = folder.RootPath
+			if rel, rErr := toolbroker.RelativePathInFolder(folder.RootPath, req.RepoPath); rErr == nil {
+				repoArg = rel
+			}
+		}
+		var wtErr error
+		wtInfo, wtErr = b.worktrees.Provision(ctx, childID, child.WorktreeRequest{
+			WorkspaceMode: req.WorkspaceMode,
+			WorkspaceRoot: wtRoot,
+			RepoPath:      repoArg,
+			BaseRef:       req.BaseRef,
+			Unconfined:    child.AllowWorktreeUnconfined(ctx, b.unconfined, req.PrincipalClass, req.ParentOrigin),
+		})
+		if wtErr != nil {
+			return staff.SpawnedDelegation{}, mapChildErrorToStaff(wtErr)
+		}
+	}
+
 	spec := &child.Spec{
 		ID:                       childID,
 		ChildSessionID:           "child:" + childID,
@@ -1261,25 +1333,42 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 		ParentTaintSource:        req.ParentTaintSource,
 		ParentAgentID:            req.ParentAgentID,
 		TaskSummary:              taskSummary,
-		Budget: child.Budget{
-			MaxTokens: budgetTokens,
-			MaxCost:   req.BudgetCostMicros,
-			MaxTools:  budgetTools,
-			Timeout:   timeout,
-		},
+		Budget:                   budget,
+		WorkspaceRoot:            wtInfo.Path,
+		WorktreeBranch:           wtInfo.Branch,
+		WorktreeRepo:             wtInfo.RepoRoot,
+		WorktreeBaseCommit:       wtInfo.BaseCommit,
 	}
-	spawn, _, err := b.starter.StartChild(ctx, spec, time.Now().UTC())
+	spawn, created, err := b.starter.StartChild(ctx, spec, time.Now().UTC())
 	if err != nil {
+		if wtInfo.Path != "" {
+			_ = workspace.RemoveWorktree(context.WithoutCancel(ctx), wtInfo.RepoRoot, wtInfo.Path, wtInfo.Branch, true)
+		}
 		return staff.SpawnedDelegation{}, mapChildErrorToStaff(err)
 	}
-	return staff.SpawnedDelegation{
+	if !created && wtInfo.Path != "" {
+		_ = workspace.RemoveWorktree(context.WithoutCancel(ctx), wtInfo.RepoRoot, wtInfo.Path, wtInfo.Branch, true)
+	}
+	res := staff.SpawnedDelegation{
 		ChildID:        spawn.ID,
 		ChildSessionID: spawn.SessionID,
 		AgentID:        spawn.AgentID,
 		DurableKey:     spawn.DurableKey,
 		State:          child.StatusQueued,
 		Deadline:       spawn.Deadline,
-	}, nil
+		WorkspaceRoot:  spawn.WorkspaceRoot,
+		WorktreeBranch: spawn.WorktreeBranch,
+	}
+	if !created {
+		if store := b.store(); store != nil {
+			if run, found, getErr := store.GetRun(ctx, spawn.ID); getErr == nil && found {
+				res.State = run.State
+				res.WorkspaceRoot = run.WorkspaceRoot
+				res.WorktreeBranch = run.WorktreeBranch
+			}
+		}
+	}
+	return res, nil
 }
 
 func (b *staffDelegationBackend) Get(ctx context.Context, childID string) (staff.DelegationRecord, bool, error) {
@@ -1386,6 +1475,65 @@ func (b *staffDelegationBackend) CancelDurable(ctx context.Context, durableKey s
 		return mapChildErrorToStaff(b.canceller.CancelRun(ctx, durableKey))
 	}
 	return nil
+}
+
+func (b *staffDelegationBackend) Message(ctx context.Context, req *staff.MessageDelegationRequest) (staff.MessageDelegationOutcome, error) {
+	if b == nil || b.childMod == nil || b.childMod.Messages() == nil || req == nil {
+		return staff.MessageDelegationOutcome{}, staff.Errorf(staff.ErrorCodeUnavailable, "staff message backend is unavailable")
+	}
+	if b.cfg == nil || !b.cfg.Enabled {
+		return staff.MessageDelegationOutcome{}, staff.Errorf(staff.ErrorCodeUnavailable, "child runs are disabled")
+	}
+	timeout := req.Timeout
+	if maxTimeout := time.Duration(b.cfg.MaxTimeout); maxTimeout > 0 && timeout > maxTimeout {
+		timeout = maxTimeout
+	}
+	out, err := b.childMod.Messages().Send(ctx, &child.MessageRequest{
+		ChildID:           req.ChildID,
+		ParentSessionID:   req.ParentSessionID,
+		IdempotencyKey:    req.IdempotencyKey,
+		Body:              req.Message,
+		Interrupt:         req.Interrupt,
+		Background:        req.Background,
+		Timeout:           timeout,
+		AdditionalTokens:  req.AdditionalTokens,
+		ParentTainted:     req.ParentTainted,
+		ParentTaintSource: req.ParentTaintSource,
+	})
+	if err != nil {
+		return staff.MessageDelegationOutcome{}, mapChildErrorToStaff(err)
+	}
+	return staff.MessageDelegationOutcome{
+		ChildID:       out.ChildID,
+		SessionID:     out.SessionID,
+		MessageID:     out.MessageID,
+		Generation:    out.Generation,
+		State:         out.State,
+		DeliveredMode: out.DeliveredMode,
+		Created:       out.Created,
+	}, nil
+}
+
+func (b *staffDelegationBackend) WaitMessage(ctx context.Context, outcome *staff.MessageDelegationOutcome, deadline time.Time) (staff.DelegationRecord, bool, error) {
+	if b == nil || b.childMod == nil {
+		return staff.DelegationRecord{}, false, staff.Errorf(staff.ErrorCodeUnavailable, "staff wait backend is unavailable")
+	}
+	if outcome == nil {
+		return staff.DelegationRecord{}, false, staff.Errorf(staff.ErrorCodeInvalidArgument, "outcome is required")
+	}
+	run, timedOut, err := b.childMod.WaitForMessage(ctx, &child.MessageOutcome{
+		ChildID:       outcome.ChildID,
+		SessionID:     outcome.SessionID,
+		MessageID:     outcome.MessageID,
+		Generation:    outcome.Generation,
+		State:         outcome.State,
+		DeliveredMode: outcome.DeliveredMode,
+		Created:       outcome.Created,
+	}, deadline)
+	if err != nil {
+		return staff.DelegationRecord{}, false, mapChildErrorToStaff(err)
+	}
+	return b.toDelegationRecord(ctx, &run), timedOut, nil
 }
 
 type commandCenterLiveChecker struct {
@@ -18974,7 +19122,7 @@ func (s *appActivityService) ListRuns(ctx context.Context, filter *appchannel.Ac
 				}
 				parentRunID := workerChildRunIDs[run.ID]
 				runKind := classifyChildRunKind(run, parentRunID, s.staffMod != nil)
-				if kindFilter == "staff" && runKind != "staff" {
+				if kindFilter == "staff" && runKind != "staff" && runKind != "child" {
 					continue
 				}
 				if kindFilter == "child" && runKind != "child" && runKind != "worker" {

@@ -37,7 +37,7 @@ Collapsed by default during everyday General chats (toggle from the top-right he
 
 ### Live Agents (`/agents`)
 
-Watch coordinated multi-agent runs (**Command Runs**, **Delegated**, **Sub-agents**) in real time across **This Chat** or **All Chats**. Inspect **Timeline**, **Workers**, **Board**, and **Output**, send **Steer** notes, **Cancel** or **Retry** runs, **Harvest** or **Discard** worker Git worktrees, jump to the parent session, or copy diagnostics.
+Watch coordinated multi-agent runs (**Delegated** personas and **Command Runs**) in real time across **This Chat** or **All Chats**. Inspect **Timeline**, **Workers**, **Board**, and **Output**, send live **Steer** or **Interrupt** guidance to active runs, **Cancel** or **Retry** runs, **Harvest** or **Discard** worker Git worktrees, jump to the parent session, or copy diagnostics.
 
 ### Canvas (`/canvas`)
 
