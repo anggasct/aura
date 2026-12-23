@@ -58,6 +58,7 @@ func (o *Operations) Bindings() []operation.Binding {
 	return []operation.Binding{
 		{ID: operationSpecialists, Handle: o.specialists},
 		{ID: operationDelegate, Handle: o.delegate},
+		{ID: operationMessage, Handle: o.message},
 		{ID: operationList, Handle: o.list},
 		{ID: operationCancel, Handle: o.cancel},
 		{ID: operationAnswer, Handle: o.answer, RateLimit: o.answerRateLimit},
@@ -151,6 +152,18 @@ type delegateOpInput struct {
 	BudgetTokens   int64           `json:"budget_tokens"`
 	Background     *bool           `json:"background"`
 	TimeoutSeconds int             `json:"timeout_seconds"`
+	WorkspaceMode  string          `json:"workspace_mode"`
+	RepoPath       string          `json:"repo_path"`
+	BaseRef        string          `json:"base_ref"`
+}
+
+type messageOpInput struct {
+	ChildID          string `json:"child_id"`
+	Message          string `json:"message"`
+	Interrupt        bool   `json:"interrupt"`
+	Background       *bool  `json:"background"`
+	AdditionalTokens int64  `json:"additional_tokens"`
+	TimeoutSeconds   int    `json:"timeout_seconds"`
 }
 
 type listOpInput struct {
@@ -231,6 +244,9 @@ func (o *Operations) delegate(ctx context.Context, call *operation.Call) (operat
 			Tools:          in.Tools,
 			BudgetTokens:   in.BudgetTokens,
 			TimeoutSeconds: in.TimeoutSeconds,
+			WorkspaceMode:  strings.TrimSpace(in.WorkspaceMode),
+			RepoPath:       strings.TrimSpace(in.RepoPath),
+			BaseRef:        strings.TrimSpace(in.BaseRef),
 		}}
 	}
 
@@ -269,9 +285,64 @@ func (o *Operations) delegate(ctx context.Context, call *operation.Call) (operat
 		ParentBudgetTokens: call.Caller.BudgetMaxTokens,
 		ParentBudgetCost:   call.Caller.BudgetMaxCost,
 		ParentBudgetTools:  call.Caller.BudgetMaxTools,
+		ExecutionTarget:    call.Caller.ExecutionTarget.Clone(),
 		Background:         background,
 		Timeout:            reqTimeout,
 		Tasks:              tasks,
+	})
+	if err != nil {
+		return operation.Result{}, delegateFailure(err)
+	}
+	return operation.JSONResult(resp)
+}
+
+func (o *Operations) message(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if o == nil || o.service == nil {
+		err := Errorf(ErrorCodeUnavailable, "staff module is disabled")
+		return operation.Result{}, operation.NotPerformed(ErrorCodeUnavailable, operation.RenderedOnce[ErrorCode](err))
+	}
+	var in messageOpInput
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	if strings.TrimSpace(in.ChildID) == "" {
+		return operation.Result{}, usage("child_id is required")
+	}
+	if strings.TrimSpace(in.Message) == "" {
+		return operation.Result{}, usage("message is required")
+	}
+	var reqTimeout time.Duration
+	if in.TimeoutSeconds > 0 {
+		reqTimeout = time.Duration(in.TimeoutSeconds) * time.Second
+	}
+	ownerID := strings.TrimSpace(call.Caller.PrincipalID)
+	if ownerID == "" {
+		ownerID = principal.OwnerID
+	}
+	class := call.Caller.Class
+	if class == "" && call.Caller.Surface != operation.SurfaceAgent {
+		class = principal.ClassOwner
+	}
+	background := true
+	if in.Background != nil {
+		background = *in.Background
+	}
+	resp, err := o.service.Message(ctx, &MessageRequest{
+		IdempotencyKey:       call.IdempotencyKey,
+		PrincipalClass:       class,
+		OwnerID:              ownerID,
+		ParentSessionID:      call.Caller.SessionID,
+		RequireParentSession: call.Caller.Surface == operation.SurfaceAgent,
+		ParentOrigin:         turn.Origin(call.Caller.Origin),
+		ParentTainted:        call.Caller.Tainted,
+		ParentTaintSource:    call.Caller.TaintSource,
+		ParentDeadline:       call.Caller.Deadline,
+		ChildID:              in.ChildID,
+		Message:              in.Message,
+		Interrupt:            in.Interrupt,
+		Background:           background,
+		AdditionalTokens:     in.AdditionalTokens,
+		Timeout:              reqTimeout,
 	})
 	if err != nil {
 		return operation.Result{}, delegateFailure(err)

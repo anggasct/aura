@@ -11,6 +11,7 @@ const (
 
 	operationSpecialists = "staff.specialists"
 	operationDelegate    = "staff.delegate"
+	operationMessage     = "staff.message"
 	operationList        = "staff.list"
 	operationCancel      = "staff.cancel"
 	operationAnswer      = "staff.answer"
@@ -20,9 +21,12 @@ const (
 	maxChildIDBytes       = 128
 	maxTokenIDBytes       = 64
 	maxDelegateTasksJSON  = 32 * 1024
+	maxRepoPathBytes      = 512
+	maxBaseRefBytes       = 256
+	maxAdditionalTokens   = 500000
 )
 
-const delegateTasksParamSchema = `{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"agent_id":{"type":"string","maxLength":64},"routing_tags":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}},"task":{"type":"string","minLength":1,"maxLength":16000},"tools":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}},"budget_tokens":{"type":"integer","minimum":4000},"timeout_seconds":{"type":"integer","minimum":10,"maximum":3600},"idempotency_key":{"type":"string","maxLength":128}},"required":["task"],"additionalProperties":false}}`
+const delegateTasksParamSchema = `{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"agent_id":{"type":"string","maxLength":64},"routing_tags":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}},"task":{"type":"string","minLength":1,"maxLength":16000},"tools":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}},"budget_tokens":{"type":"integer","minimum":4000},"timeout_seconds":{"type":"integer","minimum":10,"maximum":3600},"idempotency_key":{"type":"string","maxLength":128},"workspace_mode":{"type":"string","enum":["shared","worktree"]},"repo_path":{"type":"string","minLength":1,"maxLength":512},"base_ref":{"type":"string","minLength":1,"maxLength":256}},"required":["task"],"additionalProperties":false}}`
 
 func fieldsOutput(kind operation.OutputKind, names ...string) operation.Output {
 	fields := make([]operation.OutputField, 0, len(names))
@@ -45,9 +49,16 @@ func delegationStateEnum() []operation.EnumValue {
 	return values
 }
 
+func workspaceModeEnum() []operation.EnumValue {
+	return []operation.EnumValue{
+		{Value: "shared"},
+		{Value: "worktree"},
+	}
+}
+
 func Catalog() operation.Catalog {
 	return operation.Catalog{
-		Group: operation.Group{Name: GroupName, Summary: "Delegate tasks to specialist personas and manage clarifications"},
+		Group: operation.Group{Name: GroupName, Summary: "Delegate tasks to personas, steer active runs, and manage clarifications"},
 		Descriptors: []operation.Descriptor{
 			{
 				ID:          operationSpecialists,
@@ -73,21 +84,50 @@ func Catalog() operation.Catalog {
 				Surfaces:        []operation.Surface{operation.SurfaceAgent, operation.SurfaceChat},
 				SurfaceReason:   "delegation requires an active owner conversation session",
 				Needs:           []string{"durable"},
-				Display:         []string{"agent_id", "routing_tags", "background", "timeout_seconds", "task", "tasks"},
+				Display:         []string{"agent_id", "routing_tags", "background", "workspace_mode", "repo_path", "base_ref", "timeout_seconds", "task", "tasks"},
 				Params: []operation.Param{
-					{Name: "tasks", Kind: operation.KindJSON, Summary: "parallel specialist tasks JSON array", Schema: json.RawMessage(delegateTasksParamSchema)},
+					{Name: "tasks", Kind: operation.KindJSON, Summary: "parallel persona tasks JSON array", Schema: json.RawMessage(delegateTasksParamSchema)},
 					{Name: "task", Kind: operation.KindString, Summary: "single task prompt", MinLength: 1, MaxLength: maxTaskRunes},
-					{Name: "agent_id", Kind: operation.KindString, Summary: "target specialist agent id", MaxLength: maxCoordinatorIDBytes},
-					{Name: "routing_tags", Kind: operation.KindStrings, Summary: "required specialist routing tags"},
+					{Name: "agent_id", Kind: operation.KindString, Summary: "target persona id", MaxLength: maxCoordinatorIDBytes},
+					{Name: "routing_tags", Kind: operation.KindStrings, Summary: "required persona routing tags"},
 					{Name: "tools", Kind: operation.KindStrings, Summary: "optional narrowed tool subset"},
 					{Name: "budget_tokens", Kind: operation.KindInteger, Summary: "token budget cap", Minimum: int64Ptr(4000)},
 					{Name: "background", Kind: operation.KindBoolean, Summary: "run asynchronously", Default: json.RawMessage("true")},
 					{Name: "timeout_seconds", Kind: operation.KindInteger, Summary: "timeout in seconds", Minimum: int64Ptr(10), Maximum: int64Ptr(3600)},
+					{Name: "workspace_mode", Kind: operation.KindEnum, Summary: "shared or isolated git worktree", Enum: workspaceModeEnum()},
+					{Name: "repo_path", Kind: operation.KindString, Summary: "git repository path for worktree mode", MinLength: 1, MaxLength: maxRepoPathBytes},
+					{Name: "base_ref", Kind: operation.KindString, Summary: "git base ref for worktree mode", MinLength: 1, MaxLength: maxBaseRefBytes},
 				},
 				Output: fieldsOutput(operation.OutputRecord,
 					"delegations", "pending_clarifications", "awaiting_clarification",
 					"completed_count", "failed_count", "timed_out_count",
 					"tainted", "missing", "attribution",
+				),
+			},
+			{
+				ID:              operationMessage,
+				Summary:         "Steer or follow up with a delegated persona",
+				Description:     "Sends a follow-up note or interrupting steering instruction to an active or completed delegated persona run.",
+				Exposure:        operation.ExposureAgent,
+				Risk:            operation.RiskChange,
+				Commit:          operation.CommitExternalIdempotent,
+				Sink:            true,
+				UntrustedOutput: true,
+				Surfaces:        []operation.Surface{operation.SurfaceAgent, operation.SurfaceChat},
+				SurfaceReason:   "steering a delegated run requires an active owner conversation session",
+				Needs:           []string{"durable"},
+				Display:         []string{"child_id", "interrupt", "background", "additional_tokens", "message"},
+				Params: []operation.Param{
+					{Name: "child_id", Kind: operation.KindString, Summary: "delegation child id", Required: true, Position: 1, MinLength: 1, MaxLength: maxChildIDBytes},
+					{Name: "message", Kind: operation.KindString, Summary: "follow-up or steering guidance", Required: true, Position: 2, MinLength: 1, MaxLength: maxTaskRunes},
+					{Name: "interrupt", Kind: operation.KindBoolean, Summary: "interrupt active turn and steer immediately", Default: json.RawMessage("false")},
+					{Name: "background", Kind: operation.KindBoolean, Summary: "return immediately without waiting", Default: json.RawMessage("true")},
+					{Name: "additional_tokens", Kind: operation.KindInteger, Summary: "optional additional token budget", Minimum: int64Ptr(0), Maximum: int64Ptr(maxAdditionalTokens)},
+					{Name: "timeout_seconds", Kind: operation.KindInteger, Summary: "timeout in seconds", Minimum: int64Ptr(10), Maximum: int64Ptr(3600)},
+				},
+				Output: fieldsOutput(operation.OutputRecord,
+					"child_id", "child_session_id", "generation", "state", "delivered_mode",
+					"status", "output", "tokens_used", "cost_micros", "timed_out", "tainted",
 				),
 			},
 			{
@@ -105,6 +145,7 @@ func Catalog() operation.Catalog {
 					"child_id", "child_session_id", "specialist_id", "specialist_name", "task_summary",
 					"state", "background", "budget_tokens", "tokens_used", "cost_micros", "tainted",
 					"pending_clarification", "error_code", "error_message", "failed_tool",
+					"workspace_root", "worktree_branch", "changed_files", "commits_ahead", "dirty", "diff_stat",
 				),
 			},
 			{

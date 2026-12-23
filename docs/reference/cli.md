@@ -66,8 +66,8 @@ These flags work with any `aura` command:
 | `aura persona` | Inspect personas and run persona behavior evaluations |
 | `aura bindings` | Inspect which channels and accounts route to each persona |
 | `aura center` | Inspect, steer, and cancel Live Agent (Command Center) runs |
-| `aura children` | Inspect and manage background subagent tasks |
-| `aura staff` | Delegate tasks to specialist personas and manage clarifications |
+| `aura children` | Inspect background worker runs and diff, merge, or discard isolated Git worktrees |
+| `aura staff` | Delegate tasks to personas, steer active delegations, and manage clarifications |
 | `aura handoff` | Inspect, reply to, and release handed-off conversations |
 | `aura plan` | Control Plan Mode (plan first, then approve, then execute) |
 | `aura todo` | Inspect or clear the current chat's todo checklist |

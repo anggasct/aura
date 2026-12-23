@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
@@ -48,6 +49,11 @@ type SpawnDelegationRequest struct {
 	ParentWakeupDepth        int
 	ParentTainted            bool
 	ParentTaintSource        string
+	PrincipalClass           principal.Class
+	ExecutionTarget          *turn.ExecutionTarget
+	WorkspaceMode            string
+	RepoPath                 string
+	BaseRef                  string
 }
 
 type SpawnedDelegation struct {
@@ -57,6 +63,31 @@ type SpawnedDelegation struct {
 	DurableKey     string
 	State          string
 	Deadline       time.Time
+	WorkspaceRoot  string
+	WorktreeBranch string
+}
+
+type MessageDelegationRequest struct {
+	ChildID           string
+	ParentSessionID   string
+	IdempotencyKey    string
+	Message           string
+	Interrupt         bool
+	Background        bool
+	Timeout           time.Duration
+	AdditionalTokens  int64
+	ParentTainted     bool
+	ParentTaintSource string
+}
+
+type MessageDelegationOutcome struct {
+	ChildID       string
+	SessionID     string
+	MessageID     string
+	Generation    int
+	State         string
+	DeliveredMode string
+	Created       bool
 }
 
 type DelegationRecord struct {
@@ -66,6 +97,7 @@ type DelegationRecord struct {
 	ParentTurnID           string
 	ParentAgentID          string
 	AgentID                string
+	Generation             int
 	TaskSummary            string
 	DurableKey             string
 	State                  string
@@ -85,6 +117,12 @@ type DelegationRecord struct {
 	Deadline               time.Time
 	CreatedAt              time.Time
 	CompletedAt            time.Time
+	WorkspaceRoot          string
+	WorktreeBranch         string
+	ChangedFiles           []string
+	CommitsAhead           int
+	Dirty                  bool
+	DiffStat               string
 }
 
 type DelegationFilter struct {
@@ -108,6 +146,11 @@ type DelegationBackend interface {
 	PrepareCancelOne(ctx context.Context, parentSessionID, childID string, now time.Time) (CancelTarget, error)
 	PrepareCancelAll(ctx context.Context, parentSessionID, parentTurnID string, now time.Time) ([]CancelTarget, error)
 	CancelDurable(ctx context.Context, durableKey string) error
+	Message(ctx context.Context, req *MessageDelegationRequest) (MessageDelegationOutcome, error)
+}
+
+type MessageWaiter interface {
+	WaitMessage(ctx context.Context, outcome *MessageDelegationOutcome, deadline time.Time) (DelegationRecord, bool, error)
 }
 
 type SignalSender interface {

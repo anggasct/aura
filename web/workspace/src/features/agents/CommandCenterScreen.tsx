@@ -19,8 +19,8 @@ import {
 } from '../../components/Icons';
 import { CardSkeleton } from '../../components/PhaseProgress';
 
-export type LiveAgentKindId = 'all' | 'command' | 'staff' | 'subagent';
-export type LiveAgentApiKind = 'all' | 'center' | 'staff' | 'child';
+export type LiveAgentKindId = 'all' | 'staff' | 'command';
+export type LiveAgentApiKind = 'all' | 'staff' | 'center';
 
 export const LIVE_AGENT_KINDS: ReadonlyArray<{
   id: LiveAgentKindId;
@@ -28,9 +28,8 @@ export const LIVE_AGENT_KINDS: ReadonlyArray<{
   label: string;
 }> = [
   { id: 'all', apiKind: 'all', label: 'All' },
-  { id: 'command', apiKind: 'center', label: 'Command Runs' },
   { id: 'staff', apiKind: 'staff', label: 'Delegated' },
-  { id: 'subagent', apiKind: 'child', label: 'Sub-agents' },
+  { id: 'command', apiKind: 'center', label: 'Command Runs' },
 ];
 
 type DetailTab = 'timeline' | 'workers' | 'board' | 'output';
@@ -53,10 +52,11 @@ function formatRunKindLabel(kind: string): string {
     case 'command':
       return 'Command Run';
     case 'staff':
-      return 'Delegated';
     case 'child':
     case 'subagent':
-      return 'Sub-agent';
+      return 'Delegated';
+    case 'worker':
+      return 'Worker';
     default:
       return kind || 'Agent';
   }
@@ -93,6 +93,7 @@ export function CommandCenterScreen({
   const [clarificationAnswers, setClarificationAnswers] = useState<Record<string, string>>({});
   const [steerMessage, setSteerMessage] = useState('');
   const [steerTarget, setSteerTarget] = useState('');
+  const [steerInterrupt, setSteerInterrupt] = useState(false);
   const [mergeStrategy, setMergeStrategy] = useState<MergeStrategy>('squash');
   const [copiedDiag, setCopiedDiag] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -146,6 +147,9 @@ export function CommandCenterScreen({
   selectedRunIdRef.current = selectedRun?.id || '';
 
   useEffect(() => {
+    setSteerInterrupt(false);
+    setSteerMessage('');
+    setSteerTarget('');
     if (!selectedRun) {
       setTrace(null);
       setLiveBoardMessages([]);
@@ -185,6 +189,7 @@ export function CommandCenterScreen({
           {
             kind: String(payload.kind || 'child'),
             id,
+            parent_session_id: payload.parent_session_id ? String(payload.parent_session_id) : undefined,
             title: String(payload.title || payload.name || id),
             state: String(payload.state || 'running'),
             focus: payload.focus ? String(payload.focus) : undefined,
@@ -271,18 +276,37 @@ export function CommandCenterScreen({
     setNotice(null);
     setBusyAction('steer');
     try {
-      await client.executeOperation('center.steer', {
-        input: {
-          run_id: selectedRun.id,
-          message: steerMessage.trim(),
-          ...(steerTarget ? { target: steerTarget } : {}),
-        },
-      });
-      setSteerMessage('');
-      setNotice({
-        kind: 'success',
-        text: steerTarget ? `Sent steering guidance to ${steerTarget}.` : 'Sent steering guidance to run.',
-      });
+      if (selectedRun.kind === 'center') {
+        await client.executeOperation('center.steer', {
+          input: {
+            run_id: selectedRun.id,
+            message: steerMessage.trim(),
+            ...(steerTarget ? { target: steerTarget } : {}),
+          },
+        });
+        setSteerMessage('');
+        setNotice({
+          kind: 'success',
+          text: steerTarget ? `Sent steering guidance to ${steerTarget}.` : 'Sent steering guidance to run.',
+        });
+      } else {
+        await client.executeOperation('staff.message', {
+          input: {
+            child_id: selectedRun.id,
+            message: steerMessage.trim(),
+            interrupt: steerInterrupt,
+            background: true,
+          },
+          session_id: selectedRun.parent_session_id || undefined,
+        });
+        setSteerMessage('');
+        setNotice({
+          kind: 'success',
+          text: steerInterrupt
+            ? 'Interrupted and sent steering guidance to delegated persona.'
+            : 'Sent follow-up guidance to delegated persona.',
+        });
+      }
     } catch (err) {
       setNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Failed to steer run.' });
     } finally {
@@ -384,7 +408,7 @@ export function CommandCenterScreen({
           <div>
             <h1 className="card-title">Live Agents</h1>
             <p className="card-subtitle">
-              Track active command runs, delegated personas, sub-agents, checklists, and git worktrees in real time.
+              Track active delegated personas, Command Runs, checklists, and git worktrees in real time.
             </p>
           </div>
           <div className="row-actions" style={{ flexWrap: 'wrap' }}>
@@ -634,9 +658,10 @@ export function CommandCenterScreen({
             </div>
           </div>
 
-          {selectedRun.kind === 'center' && !isTerminalState(selectedRun.state) && (
+          {(selectedRun.kind === 'center' || selectedRun.kind === 'staff' || selectedRun.kind === 'child') &&
+            !isTerminalState(selectedRun.state) && (
             <div className="row-actions" style={{ flexWrap: 'wrap' }} data-testid="steer-run-bar">
-              {selectedRun.workers && selectedRun.workers.length > 0 && (
+              {selectedRun.kind === 'center' && selectedRun.workers && selectedRun.workers.length > 0 && (
                 <select
                   className="select select-sm"
                   aria-label="Steer target worker"
@@ -651,22 +676,54 @@ export function CommandCenterScreen({
                   ))}
                 </select>
               )}
+              {selectedRun.kind !== 'center' && (
+                <div className="segmented" role="radiogroup" aria-label="Follow-up delivery mode">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!steerInterrupt}
+                    className={`segmented-btn ${!steerInterrupt ? 'active' : ''}`}
+                    onClick={() => setSteerInterrupt(false)}
+                    data-testid="steer-mode-queue"
+                  >
+                    Queue
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={steerInterrupt}
+                    className={`segmented-btn ${steerInterrupt ? 'active' : ''}`}
+                    onClick={() => setSteerInterrupt(true)}
+                    data-testid="steer-mode-interrupt"
+                  >
+                    Interrupt
+                  </button>
+                </div>
+              )}
               <input
                 className="input input-sm"
                 aria-label="Steer run guidance"
-                placeholder="Send live steering guidance to this run..."
+                placeholder={
+                  selectedRun.kind === 'center'
+                    ? 'Send live steering guidance to this run...'
+                    : 'Send follow-up or steering guidance to this persona...'
+                }
                 value={steerMessage}
                 onChange={(e) => setSteerMessage(e.target.value)}
                 data-testid="steer-run-input"
               />
               <button
                 type="button"
-                className="btn btn-primary btn-sm"
+                className={`btn btn-sm ${selectedRun.kind !== 'center' && steerInterrupt ? 'btn-danger' : 'btn-primary'}`}
                 disabled={busyAction !== null || !steerMessage.trim()}
                 onClick={() => void handleSteerRun()}
                 data-testid="steer-run-btn"
               >
-                Steer
+                {selectedRun.kind === 'center'
+                  ? 'Steer'
+                  : steerInterrupt
+                    ? 'Interrupt & Steer'
+                    : 'Send Follow-up'}
               </button>
             </div>
           )}
@@ -785,7 +842,7 @@ export function CommandCenterScreen({
                 </div>
               )}
 
-              {trace && trace.events.length > 0 ? (
+              {trace && Array.isArray(trace.events) && trace.events.length > 0 ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <strong style={{ fontSize: 13.5 }}>Tool Trace ({trace.events.length})</strong>
                   <div className="diff-list">

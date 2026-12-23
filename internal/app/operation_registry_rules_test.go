@@ -1899,6 +1899,7 @@ var registrySampleInput = map[string]string{
 	"aura_staff_cancel":                  `{"child_id":"ch-sample"}`,
 	"aura_staff_delegate":                `{"task":"Summarize findings","background":true}`,
 	"aura_staff_list":                    `{}`,
+	"aura_staff_message":                 `{"child_id":"ch-sample","message":"Focus on tests","background":true}`,
 	"aura_staff_specialists":             `{}`,
 	"aura_sessions_compact":              `{}`,
 	"aura_storage_reconcile":             `{}`,

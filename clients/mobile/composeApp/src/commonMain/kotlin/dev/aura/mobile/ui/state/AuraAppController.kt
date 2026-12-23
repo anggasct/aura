@@ -9080,6 +9080,73 @@ class AuraAppController(
         }
     }
 
+    fun steerDelegatedRun(childId: String, message: String, interrupt: Boolean = false) {
+        val clean = message.trim()
+        val ops = operationCoordinator ?: return
+        if (childId.isBlank() || clean.isEmpty()) return
+        scope.launch {
+            _state.update { st ->
+                val cur = st.activity.detail ?: return@update st
+                st.copy(
+                    activity = st.activity.copy(
+                        detail = cur.copy(
+                            busyAction = true,
+                            actionMessage = null,
+                            actionIsError = false,
+                        ),
+                    ),
+                )
+            }
+            val runKind = _state.value.activity.detail?.run?.kind?.ifBlank { "staff" } ?: "staff"
+            try {
+                val parentSession = _state.value.activity.detail?.run?.parentSessionId?.ifBlank { null }
+                ops.execute(
+                    "staff.message",
+                    input = buildJsonObject {
+                        put("child_id", childId)
+                        put("message", clean)
+                        put("interrupt", interrupt)
+                        put("background", true)
+                    },
+                    sessionId = parentSession,
+                )
+                _state.update { st ->
+                    val cur = st.activity.detail ?: return@update st
+                    if (cur.run.id != childId) return@update st
+                    st.copy(
+                        activity = st.activity.copy(
+                            detail = cur.copy(
+                                busyAction = false,
+                                actionMessage = if (interrupt) "Interrupted and steered persona" else "Follow-up sent",
+                                actionIsError = false,
+                                steerSuccessSeq = cur.steerSuccessSeq + 1L,
+                            ),
+                        ),
+                    )
+                }
+                if (_state.value.activity.detail?.run?.id == childId) {
+                    refreshRunTrace(runKind, childId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { st ->
+                    val cur = st.activity.detail ?: return@update st
+                    if (cur.run.id != childId) return@update st
+                    st.copy(
+                        activity = st.activity.copy(
+                            detail = cur.copy(
+                                busyAction = false,
+                                actionMessage = e.message ?: "Follow-up failed",
+                                actionIsError = true,
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
     fun cancelActivityRun(kind: String, id: String, worker: String = "") {
         val ops = operationCoordinator ?: return
         val cleanWorker = worker.trim()

@@ -9,6 +9,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 type Exposure string
@@ -194,6 +195,7 @@ type Caller struct {
 	BudgetMaxTokens     int64
 	BudgetMaxCost       float64
 	BudgetMaxTools      int
+	ExecutionTarget     *turn.ExecutionTarget
 }
 
 type Call struct {

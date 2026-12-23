@@ -33,7 +33,7 @@ The Aura Mobile App brings your personal assistant, approvals, voice chat, and f
 Open **Hub** for quick access to Aura's active tools and dashboards, using the exact same structure as the Web and Desktop apps:
 
 - **Inbox:** Resolve pending action approvals and open clarifications together under **Pending**, read scheduled briefs and alerts under **Updates**, and review **History**.
-- **Live Agents:** Monitor, steer, cancel, or retry running multi-agent tasks (`Command Runs`, `Delegated`, `Sub-agents`).
+- **Live Agents:** Monitor, steer or interrupt, cancel, or retry running multi-agent tasks (`Delegated` personas and `Command Runs`).
 - **Canvas:** Jump to active interactive panels and forms.
 - **Operations (7 Tabs):** Manage **Schedules**, **Workflows**, **Handoffs**, **Goals**, **Memory & Vault**, **Active Nodes** (paired devices & Smart Home), and **Health & Evolution** (diagnostics, limitations, self-improvement, evals).
 

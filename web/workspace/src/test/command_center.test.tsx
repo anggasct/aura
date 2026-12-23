@@ -132,4 +132,94 @@ describe('Command Center Live Agents, Trace, Worktree & Staff Clarifications', (
     await waitFor(() => expect(screen.queryByTestId('staff-clarification-staff_tok_1')).not.toBeInTheDocument());
     expect(bridge.calls.some((c) => c.path === '/v1/app/clarifications/staff_tok_1/answer')).toBe(true);
   });
+
+  it('steers active delegated persona runs via staff.message with optional interrupt', async () => {
+    const executed: Array<Record<string, unknown>> = [];
+    const bridge = new MockRuntimeBridge((path, method, body) => {
+      if (path.startsWith('/v1/app/activity/runs') && method === 'GET') {
+        return {
+          runs: [
+            {
+              kind: 'staff',
+              id: 'child_eng_1',
+              parent_session_id: 'sess_owner_1',
+              name: 'Engineer',
+              state: 'running',
+              focus: 'Running unit tests',
+              background: true,
+              tokens_used: 1800,
+              cost_micros: 400,
+              tainted: false,
+              created_at: '2026-12-23T08:00:00Z',
+              updated_at: '2026-12-23T08:01:00Z',
+            },
+            {
+              kind: 'staff',
+              id: 'child_res_2',
+              name: 'Researcher',
+              state: 'running',
+              focus: 'Checking docs',
+              background: true,
+              tokens_used: 400,
+              cost_micros: 100,
+              tainted: false,
+              created_at: '2026-12-23T08:02:00Z',
+              updated_at: '2026-12-23T08:03:00Z',
+            },
+          ],
+          pending_staff_clarifications: [],
+        };
+      }
+      if (path.startsWith('/v1/app/activity/trace')) {
+        return { kind: 'staff', id: 'child_eng_1', state: 'running', events: [] };
+      }
+      if (path === '/v1/app/operations/staff.message' && method === 'POST') {
+        executed.push((body || {}) as Record<string, unknown>);
+        return { ok: true, data: { child_id: 'child_eng_1', delivered_mode: 'interrupted', state: 'running' } };
+      }
+      return {};
+    });
+
+    render(
+      <CommandCenterScreen
+        client={new AuraWorkspaceClient(bridge)}
+        activeSessionId="sess_unrelated_active"
+        latestActivityFrame={null}
+      />,
+    );
+    await waitFor(() => expect(screen.getByTestId('steer-run-bar')).toBeInTheDocument());
+    expect(screen.getByTestId('steer-run-btn')).toHaveTextContent('Send Follow-up');
+    fireEvent.click(screen.getByTestId('steer-mode-interrupt'));
+    expect(screen.getByTestId('steer-run-btn')).toHaveTextContent('Interrupt & Steer');
+    fireEvent.change(screen.getByTestId('steer-run-input'), { target: { value: 'Skip integration tests for now' } });
+    fireEvent.click(screen.getByTestId('steer-run-btn'));
+
+    await waitFor(() => expect(executed).toHaveLength(1));
+    expect(executed[0]).toMatchObject({
+      session_id: 'sess_owner_1',
+      input: {
+        child_id: 'child_eng_1',
+        message: 'Skip integration tests for now',
+        interrupt: true,
+        background: true,
+      },
+    });
+
+    fireEvent.click(screen.getByTestId('activity-run-child_res_2'));
+    await waitFor(() => expect(screen.getByTestId('steer-run-btn')).toHaveTextContent('Send Follow-up'));
+    expect((screen.getByTestId('steer-run-input') as HTMLInputElement).value).toBe('');
+    fireEvent.change(screen.getByTestId('steer-run-input'), { target: { value: 'All chats follow-up' } });
+    fireEvent.click(screen.getByTestId('steer-run-btn'));
+
+    await waitFor(() => expect(executed).toHaveLength(2));
+    expect(executed[1]).toMatchObject({
+      input: {
+        child_id: 'child_res_2',
+        message: 'All chats follow-up',
+        interrupt: false,
+        background: true,
+      },
+    });
+    expect(executed[1].session_id).toBeUndefined();
+  });
 });

@@ -298,7 +298,7 @@ class MobileCommandCenterParityTest {
 
         val stateStaffFilter = stateAll.copy(filterKind = ActivityFilterKind.STAFF)
         val modelStaff = buildLiveAgentsDisplayModel(stateStaffFilter, "s1")
-        assertEquals(listOf("staff-fail"), modelStaff.topLevelRuns.map { it.id })
+        assertEquals(listOf("staff-fail", "child-appr"), modelStaff.topLevelRuns.map { it.id })
 
         val errorModel = buildLiveAgentsDisplayModel(
             ActivityUiState(runs = emptyList(), loading = false, error = "503 Service Unavailable", showingCachedOffline = false),
@@ -634,6 +634,99 @@ class MobileCommandCenterParityTest {
         controller.steerCommandRun("c-cancel", "hello")
         runCurrent()
         assertNull(controller.state.value.activity.detail?.actionMessage)
+
+        controller.steerDelegatedRun("c-cancel", "hello", interrupt = true)
+        runCurrent()
+        assertNull(controller.state.value.activity.detail?.actionMessage)
+    }
+
+    @Test
+    fun steerDelegatedRunSendsStaffMessageWithoutLeakingUnrelatedSessionAndGuardsErrors() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val credStore = FakeCredStore(testPairedState())
+        val localStore = FakeLocalStore()
+        val capturedBodies = mutableListOf<String>()
+        var failNextSteer = false
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { request ->
+                    when {
+                        request.url.encodedPath == "/v1/app/operations/staff.message" -> {
+                            val body = (request.body as? TextContent)?.text.orEmpty()
+                            capturedBodies += body
+                            if (failNextSteer) {
+                                respond(
+                                    content = """{"error":"steer failed"}""",
+                                    status = HttpStatusCode.InternalServerError,
+                                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            } else {
+                                respond(
+                                    content = """{"ok":true,"data":{"child_id":"ch-steer-1","delivered_mode":"interrupted","state":"running"}}""",
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            }
+                        }
+                        request.url.encodedPath.startsWith("/v1/app/activity/trace") -> {
+                            respond(
+                                content = """{"kind":"staff","id":"ch-steer-1","state":"running","events":[]}""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                        else -> respond(
+                            content = """{}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                }
+            },
+        )
+        val api = AuraApiClient(engine)
+        val realtime = AuraRealtimeClient(api.httpClient, ioDispatcher = dispatcher)
+        val hw = FakeHardwareKeyStore()
+        val ops = OperationCoordinator(api, hw, credStore, localStore)
+        val controller = AuraAppController(
+            scope = backgroundScope,
+            api = api,
+            realtime = realtime,
+            localStore = localStore,
+            credentialStore = credStore,
+            pairingCoordinator = PairingCoordinator(api, hw, credStore),
+            outboxCoordinator = OutboxCoordinator(api, localStore, credStore) { 1_000L },
+            approvalCoordinator = ApprovalCoordinator(api, hw, credStore, localStore),
+            revocationCoordinator = RevocationCoordinator(realtime, localStore, credStore, hw),
+            operationCoordinator = ops,
+        )
+
+        val runWithParent = ActivityRunItem(kind = "staff", id = "ch-steer-1", parentSessionId = "sess-parent-1", state = "running")
+        controller.openRunDetail(runWithParent)
+        runCurrent()
+        controller.steerDelegatedRun("ch-steer-1", "Focus on tests", interrupt = true)
+        runCurrent()
+
+        assertEquals(1, capturedBodies.size)
+        assertTrue(capturedBodies[0].contains(""""child_id":"ch-steer-1""""))
+        assertTrue(capturedBodies[0].contains(""""interrupt":true"""))
+        assertTrue(capturedBodies[0].contains(""""session_id":"sess-parent-1""""))
+        assertEquals(1L, controller.state.value.activity.detail?.steerSuccessSeq)
+        assertEquals("Interrupted and steered persona", controller.state.value.activity.detail?.actionMessage)
+        assertFalse(controller.state.value.activity.detail?.actionIsError == true)
+
+        val runWithoutParent = ActivityRunItem(kind = "child", id = "ch-steer-2", parentSessionId = "", state = "running")
+        controller.openRunDetail(runWithoutParent)
+        runCurrent()
+        failNextSteer = true
+        controller.steerDelegatedRun("ch-steer-2", "Queue follow-up", interrupt = false)
+        runCurrent()
+
+        assertEquals(2, capturedBodies.size)
+        assertFalse(capturedBodies[1].contains("session_id"))
+        assertEquals(0L, controller.state.value.activity.detail?.steerSuccessSeq)
+        assertTrue(controller.state.value.activity.detail?.actionIsError == true)
     }
 
     @Test

@@ -3,6 +3,7 @@ package staff
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,7 +12,9 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
@@ -21,6 +24,7 @@ type fakeBackend struct {
 	t              *testing.T
 	nextID         int
 	spawnRequests  []SpawnDelegationRequest
+	msgRequests    []MessageDelegationRequest
 	records        map[string]DelegationRecord
 	bySession      map[string]string
 	settlementSubs map[int]func(string)
@@ -202,6 +206,39 @@ func (b *fakeBackend) CancelDurable(_ context.Context, durableKey string) error 
 	b.cancelledKeys = append(b.cancelledKeys, durableKey)
 	b.mu.Unlock()
 	return nil
+}
+
+func (b *fakeBackend) Message(_ context.Context, req *MessageDelegationRequest) (MessageDelegationOutcome, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.msgRequests = append(b.msgRequests, *req)
+	rec, ok := b.records[req.ChildID]
+	if !ok {
+		return MessageDelegationOutcome{}, Errorf(ErrorCodeNotFound, "child %q not found", req.ChildID)
+	}
+	if req.ParentSessionID != "" && rec.ParentSessionID != req.ParentSessionID {
+		return MessageDelegationOutcome{}, Errorf(ErrorCodePermissionDenied, "session does not own child %q", req.ChildID)
+	}
+	if req.ParentTainted {
+		rec.Tainted = true
+	}
+	mode := "queued_followup"
+	if req.Interrupt {
+		mode = "interrupted"
+	} else if isTerminalChildState(rec.State) {
+		mode = "new_generation"
+		rec.State = "running"
+	}
+	b.records[req.ChildID] = rec
+	return MessageDelegationOutcome{
+		ChildID:       rec.ChildID,
+		SessionID:     rec.ChildSessionID,
+		MessageID:     "msg-" + req.ChildID,
+		Generation:    2,
+		State:         rec.State,
+		DeliveredMode: mode,
+		Created:       true,
+	}, nil
 }
 
 func testSpecialistCatalog() *stubCatalog {
@@ -574,5 +611,298 @@ func TestServiceSyncWaitPropagatesContextCancellation(t *testing.T) {
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled on parent cancel, got %v", err)
+	}
+}
+
+func TestDelegateWorktreeValidationAndExecutionTargetPassthrough(t *testing.T) {
+	t.Parallel()
+	db := openStaffTestDB(t)
+	store, err := NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	backend := newFakeBackend(db, t)
+	svc, err := NewService(&ServiceDeps{
+		Config:  Default(),
+		Catalog: testSpecialistCatalog(),
+		Backend: backend,
+		Store:   store,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	if _, err := svc.Delegate(t.Context(), &DelegateRequest{
+		PrincipalClass:     principal.ClassOwner,
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "sess-parent",
+		ParentOrigin:       turn.OriginTerminal,
+		Background:         true,
+		Tasks: []DelegationTaskSpec{{
+			AgentID:       "coder",
+			Task:          "Edit files",
+			WorkspaceMode: "invalid-mode",
+		}},
+	}); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Fatalf("invalid workspace_mode err = %v, want %s", err, ErrorCodeInvalidArgument)
+	}
+
+	if _, err := svc.Delegate(t.Context(), &DelegateRequest{
+		PrincipalClass:     principal.ClassOwner,
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "sess-parent",
+		ParentOrigin:       turn.OriginTerminal,
+		Background:         true,
+		Tasks: []DelegationTaskSpec{{
+			AgentID:  "coder",
+			Task:     "Edit files",
+			RepoPath: "/repo",
+		}},
+	}); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Fatalf("repo_path without worktree mode err = %v, want %s", err, ErrorCodeInvalidArgument)
+	}
+
+	target := &turn.ExecutionTarget{ProjectID: "proj_1", Folders: []turn.ResolvedProjectFolder{{Alias: "app", RootPath: "/srv/app"}}}
+	resp, err := svc.Delegate(t.Context(), &DelegateRequest{
+		PrincipalClass:     principal.ClassOwner,
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "sess-parent",
+		ParentOrigin:       turn.OriginTerminal,
+		ExecutionTarget:    target,
+		Background:         true,
+		Tasks: []DelegationTaskSpec{{
+			AgentID:       "coder",
+			Task:          "Implement feature in worktree",
+			WorkspaceMode: "worktree",
+			RepoPath:      "/srv/app",
+			BaseRef:       "main",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Delegate worktree: %v", err)
+	}
+	if len(resp.Delegations) != 1 || len(backend.spawnRequests) != 1 {
+		t.Fatalf("unexpected delegations/spawns: %+v", resp)
+	}
+	gotSpawn := backend.spawnRequests[0]
+	if gotSpawn.WorkspaceMode != "worktree" || gotSpawn.RepoPath != "/srv/app" || gotSpawn.BaseRef != "main" {
+		t.Fatalf("spawn worktree fields = %+v", gotSpawn)
+	}
+	if gotSpawn.ExecutionTarget == nil || gotSpawn.ExecutionTarget.ProjectID != "proj_1" {
+		t.Fatalf("spawn ExecutionTarget = %+v, want proj_1", gotSpawn.ExecutionTarget)
+	}
+
+	spawnCountBefore := len(backend.spawnRequests)
+	if _, err := svc.Delegate(t.Context(), &DelegateRequest{
+		PrincipalClass:     principal.ClassOwner,
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "sess-parent",
+		ParentOrigin:       turn.OriginTerminal,
+		Background:         true,
+		Tasks: []DelegationTaskSpec{
+			{AgentID: "coder", Task: "Valid first task", WorkspaceMode: "worktree", BaseRef: "main"},
+			{AgentID: "coder", Task: "Bad ref task", WorkspaceMode: "worktree", BaseRef: "--upload-pack=evil"},
+		},
+	}); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Fatalf("invalid base_ref err = %v, want %s", err, ErrorCodeInvalidArgument)
+	}
+	if len(backend.spawnRequests) != spawnCountBefore {
+		t.Fatalf("pre-flight invalid base_ref spawned %d tasks, want 0", len(backend.spawnRequests)-spawnCountBefore)
+	}
+	if _, err := svc.Delegate(t.Context(), &DelegateRequest{
+		PrincipalClass:     principal.ClassOwner,
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "sess-parent",
+		ParentOrigin:       turn.OriginTerminal,
+		Background:         true,
+		Tasks: []DelegationTaskSpec{
+			{AgentID: "coder", Task: "Bad repo path", WorkspaceMode: "worktree", RepoPath: "/srv/\x00bad"},
+		},
+	}); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Fatalf("NUL byte repo_path err = %v, want %s", err, ErrorCodeInvalidArgument)
+	}
+}
+
+type staticTestSecretSource struct {
+	values []string
+}
+
+func (s staticTestSecretSource) Contains(text string) bool {
+	for _, v := range s.values {
+		if v != "" && strings.Contains(text, v) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s staticTestSecretSource) Snapshot(context.Context) (secret.Screen, error) {
+	return s, nil
+}
+
+func TestMessageSteerValidationIsolationTaintAndSecretScreening(t *testing.T) {
+	t.Parallel()
+	db := openStaffTestDB(t)
+	store, err := NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	backend := newFakeBackend(db, t)
+	svc, err := NewService(&ServiceDeps{
+		Config:  Default(),
+		Catalog: testSpecialistCatalog(),
+		Backend: backend,
+		Store:   store,
+		Secrets: staticTestSecretSource{values: []string{"sk-live-secret-token-999"}},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	delResp, err := svc.Delegate(t.Context(), &DelegateRequest{
+		PrincipalClass:     principal.ClassOwner,
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "sess-owner",
+		ParentOrigin:       turn.OriginTerminal,
+		Background:         true,
+		Tasks:              []DelegationTaskSpec{{AgentID: "researcher", Task: "Research topic"}},
+	})
+	if err != nil {
+		t.Fatalf("Delegate: %v", err)
+	}
+	childID := delResp.Delegations[0].ChildID
+
+	if _, err := svc.Message(t.Context(), &MessageRequest{
+		PrincipalClass:  principal.ClassPublic,
+		ParentSessionID: "sess-owner",
+		ChildID:         childID,
+		Message:         "Steer",
+		Background:      true,
+	}); !fault.HasCode(err, ErrorCodePermissionDenied) {
+		t.Fatalf("non-owner Message err = %v, want %s", err, ErrorCodePermissionDenied)
+	}
+
+	if _, err := svc.Message(t.Context(), &MessageRequest{
+		PrincipalClass:       principal.ClassOwner,
+		ParentSessionID:      "sess-other",
+		RequireParentSession: true,
+		ParentOrigin:         turn.OriginTerminal,
+		ChildID:              childID,
+		Message:              "Cross-session steer",
+		Background:           true,
+	}); !fault.HasCode(err, ErrorCodePermissionDenied) {
+		t.Fatalf("cross-session Message err = %v, want %s", err, ErrorCodePermissionDenied)
+	}
+
+	if _, err := svc.Message(t.Context(), &MessageRequest{
+		PrincipalClass:  principal.ClassOwner,
+		ParentSessionID: "sess-owner",
+		ParentOrigin:    turn.OriginTerminal,
+		ChildID:         childID,
+		Message:         "Use key sk-live-secret-token-999",
+		Background:      true,
+	}); !fault.HasCode(err, ErrorCodePermissionDenied) {
+		t.Fatalf("secret-bearing Message err = %v, want %s", err, ErrorCodePermissionDenied)
+	}
+
+	msgResp, err := svc.Message(t.Context(), &MessageRequest{
+		PrincipalClass:       principal.ClassOwner,
+		ParentSessionID:      "sess-owner",
+		RequireParentSession: true,
+		ParentOrigin:         turn.OriginTerminal,
+		ParentTainted:        true,
+		ParentTaintSource:    "web_fetch",
+		ChildID:              childID,
+		Message:              "Focus on benchmarks only",
+		Interrupt:            true,
+		Background:           true,
+	})
+	if err != nil {
+		t.Fatalf("Message steer: %v", err)
+	}
+	if msgResp.ChildID != childID || msgResp.DeliveredMode != "interrupted" || !msgResp.Tainted {
+		t.Fatalf("unexpected MessageResponse: %+v", msgResp)
+	}
+	if len(backend.msgRequests) != 1 || backend.msgRequests[0].Timeout != 0 {
+		t.Fatalf("omitted timeout must pass 0 to backend so child inherits config default, got %+v", backend.msgRequests)
+	}
+
+	ops := NewOperations(svc, nil)
+	var msgHandle operation.Handler
+	for _, b := range ops.Bindings() {
+		if b.ID == operationMessage {
+			msgHandle = b.Handle
+			break
+		}
+	}
+	if msgHandle == nil {
+		t.Fatal("staff.message binding missing")
+	}
+	if _, err := msgHandle(t.Context(), &operation.Call{
+		Caller: operation.Caller{Surface: operation.SurfaceAgent, Class: principal.ClassOwner, Origin: string(turn.OriginTerminal)},
+		Input:  json.RawMessage(`{"child_id":"` + childID + `","message":"No session on agent"}`),
+	}); !fault.HasCode(err, ErrorCodePermissionDenied) {
+		t.Fatalf("SurfaceAgent without session err = %v, want %s", err, ErrorCodePermissionDenied)
+	}
+	if _, err := msgHandle(t.Context(), &operation.Call{
+		Caller: operation.Caller{Surface: operation.SurfaceChat, Class: principal.ClassOwner, Origin: string(turn.OriginApp)},
+		Input:  json.RawMessage(`{"child_id":"` + childID + `","message":"All Chats owner steer","background":true}`),
+	}); err != nil {
+		t.Fatalf("SurfaceChat All Chats steer err = %v", err)
+	}
+
+	backend.mu.Lock()
+	rec := backend.records[childID]
+	rec.Generation = 1
+	rec.State = "cancelled"
+	rec.Output = "stale gen1 output"
+	backend.records[childID] = rec
+	backend.mu.Unlock()
+
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		backend.mu.Lock()
+		r := backend.records[childID]
+		r.Generation = 2
+		r.State = "succeeded"
+		r.Status = "completed"
+		r.Output = "gen2 settled output"
+		backend.records[childID] = r
+		subs := make([]func(string), 0, len(backend.settlementSubs))
+		for _, fn := range backend.settlementSubs {
+			subs = append(subs, fn)
+		}
+		backend.mu.Unlock()
+		for _, fn := range subs {
+			fn(childID)
+		}
+	}()
+
+	syncResp, err := svc.Message(t.Context(), &MessageRequest{
+		PrincipalClass:  principal.ClassOwner,
+		ParentSessionID: "sess-owner",
+		ParentOrigin:    turn.OriginTerminal,
+		ChildID:         childID,
+		Message:         "Wait for gen2",
+		Interrupt:       true,
+		Background:      false,
+		Timeout:         2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("sync Message err = %v", err)
+	}
+	if syncResp.TimedOut || syncResp.Generation != 2 || syncResp.Output != "gen2 settled output" {
+		t.Fatalf("sync Message waited on wrong generation: %+v", syncResp)
+	}
+
+	backend.mu.Lock()
+	delete(backend.records, childID)
+	backend.mu.Unlock()
+	if _, err := svc.waitForMessageSettlement(t.Context(), &MessageDelegationOutcome{
+		ChildID:    childID,
+		SessionID:  "child:" + childID,
+		Generation: 2,
+	}, false, time.Now().UTC().Add(time.Second)); !fault.HasCode(err, ErrorCodeNotFound) {
+		t.Fatalf("missing child wait err = %v, want %s", err, ErrorCodeNotFound)
 	}
 }

@@ -665,6 +665,7 @@ fun AuraAppRoot(
                             onCancelRun = { run -> controller.cancelActivityRun(run.kind, run.id) },
                             onCancelWorker = { runId, workerName -> controller.cancelActivityRun("center", runId, worker = workerName) },
                             onSteerCommandRun = { runId, msg, target -> controller.steerCommandRun(runId, msg, target) },
+                            onSteerDelegation = { childId, msg, interrupt -> controller.steerDelegatedRun(childId, msg, interrupt) },
                             onSelectSteerTarget = { target, switchToBoard -> controller.selectSteerTarget(target, switchToBoard) },
                             onOpenWorkerDetail = { parent, worker -> controller.openWorkerDetail(parent, worker) },
                             onBackToParentRun = { controller.backToParentRun() },

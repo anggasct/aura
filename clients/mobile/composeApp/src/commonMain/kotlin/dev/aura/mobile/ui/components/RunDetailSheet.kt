@@ -91,6 +91,7 @@ data class RunDetailSheetCallbacks(
     val onCancelRun: (ActivityRunItem) -> Unit,
     val onCancelWorker: (String, String) -> Unit,
     val onSteerCommandRun: (String, String, String) -> Unit,
+    val onSteerDelegation: (String, String, Boolean) -> Unit = { _, _, _ -> },
     val onSelectSteerTarget: (String, Boolean) -> Unit,
     val onOpenWorkerDetail: (ActivityRunItem, CommandWorkerSummary) -> Unit,
     val onBackToParentRun: () -> Unit,
@@ -203,6 +204,15 @@ fun RunDetailSheetContent(
             }
 
             RunDetailTelemetryRow(run = run)
+
+            if (!isCenter && !offline && running && (run.kind.equals("staff", ignoreCase = true) || run.kind.equals("child", ignoreCase = true))) {
+                RunDetailDelegatedSteerCard(
+                    childId = run.id,
+                    busy = detail.busyAction,
+                    steerSuccessSeq = detail.steerSuccessSeq,
+                    onSteer = callbacks.onSteerDelegation,
+                )
+            }
 
             if (isFailureActivityState(run.state)) {
                 RunDetailFailureCard(
@@ -342,7 +352,13 @@ private fun RunDetailHeader(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     RunStateChip(state = run.state)
-                    MetadataTag(text = run.kind.uppercase(), mono = true)
+                    MetadataTag(
+                        text = when (run.kind.lowercase()) {
+                            "center" -> "Command Run"
+                            "worker" -> "Worker"
+                            else -> "Delegated"
+                        },
+                    )
                     if (run.agentId.isNotBlank()) {
                         MetadataTag(text = sanitizeUntrustedDisplay(run.agentId, 48))
                     }
@@ -648,6 +664,65 @@ private fun VerificationFindingRow(finding: CommandVerificationFinding) {
                 color = c.ink3,
             )
         }
+    }
+}
+
+@Composable
+private fun RunDetailDelegatedSteerCard(
+    childId: String,
+    busy: Boolean,
+    steerSuccessSeq: Long,
+    onSteer: (String, String, Boolean) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    var draft by remember(childId) { mutableStateOf("") }
+    var interrupt by remember(childId) { mutableStateOf(false) }
+
+    LaunchedEffect(steerSuccessSeq) {
+        if (steerSuccessSeq > 0L) {
+            draft = ""
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Md))
+            .background(c.surface)
+            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Steer Delegated Persona",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = c.ink,
+        )
+        AuraSegmentedControl(
+            options = listOf(
+                AuraSegmentOption(value = false, label = "Queue"),
+                AuraSegmentOption(value = true, label = "Interrupt", accentColor = c.danger),
+            ),
+            selected = interrupt,
+            onSelect = { interrupt = it },
+            compact = true,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        AuraTextField(
+            value = draft,
+            onValueChange = { draft = it },
+            placeholder = "Send follow-up or steering guidance…",
+            modifier = Modifier.fillMaxWidth(),
+        )
+        AuraActionButton(
+            label = if (interrupt) "Interrupt & Steer" else "Send Follow-up",
+            variant = if (interrupt) AuraButtonVariant.Destructive else AuraButtonVariant.Primary,
+            compact = true,
+            fullWidth = true,
+            enabled = !busy && draft.trim().isNotEmpty(),
+            onClick = { onSteer(childId, draft.trim(), interrupt) },
+        )
     }
 }
 

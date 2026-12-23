@@ -118,9 +118,8 @@ func SurfaceIAContract() SurfaceIA {
 		},
 		LiveAgentKinds: []SurfaceNamedItem{
 			{ID: "all", Label: "All"},
-			{ID: "command", Label: "Command Runs"},
 			{ID: "staff", Label: "Delegated"},
-			{ID: "subagent", Label: "Sub-agents"},
+			{ID: "command", Label: "Command Runs"},
 		},
 		SessionRowActions: []string{"move_to_project", "rename", "fork", "delete"},
 		TuneLabel:         "Tune",

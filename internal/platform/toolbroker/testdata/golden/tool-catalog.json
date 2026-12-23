@@ -11258,6 +11258,23 @@
                 "idempotency_key": {
                   "type": "string",
                   "maxLength": 128
+                },
+                "workspace_mode": {
+                  "type": "string",
+                  "enum": [
+                    "shared",
+                    "worktree"
+                  ]
+                },
+                "repo_path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "base_ref": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
                 }
               },
               "required": [
@@ -11275,7 +11292,7 @@
           "agent_id": {
             "type": "string",
             "maxLength": 64,
-            "description": "target specialist agent id"
+            "description": "target persona id"
           },
           "routing_tags": {
             "type": "array",
@@ -11283,7 +11300,7 @@
               "type": "string"
             },
             "maxItems": 32,
-            "description": "required specialist routing tags"
+            "description": "required persona routing tags"
           },
           "tools": {
             "type": "array",
@@ -11308,6 +11325,26 @@
             "minimum": 10,
             "maximum": 3600,
             "description": "timeout in seconds"
+          },
+          "workspace_mode": {
+            "type": "string",
+            "enum": [
+              "shared",
+              "worktree"
+            ],
+            "description": "shared or isolated git worktree"
+          },
+          "repo_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "git repository path for worktree mode"
+          },
+          "base_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "git base ref for worktree mode"
           }
         },
         "additionalProperties": false
@@ -11325,6 +11362,9 @@
         "agent_id",
         "routing_tags",
         "background",
+        "workspace_mode",
+        "repo_path",
+        "base_ref",
         "timeout_seconds",
         "task",
         "tasks"
@@ -11388,6 +11428,82 @@
       "fresh_approval": false,
       "owner_notice": false,
       "untrusted_output": false
+    },
+    {
+      "key": "aura_staff_message@v1",
+      "name": "aura_staff_message",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Steer or follow up with a delegated persona\n\nSends a follow-up note or interrupting steering instruction to an active or completed delegated persona run.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/staff.message/v1",
+        "type": "object",
+        "properties": {
+          "child_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "delegation child id"
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16000,
+            "description": "follow-up or steering guidance"
+          },
+          "interrupt": {
+            "type": "boolean",
+            "description": "interrupt active turn and steer immediately",
+            "default": false
+          },
+          "background": {
+            "type": "boolean",
+            "description": "return immediately without waiting",
+            "default": true
+          },
+          "additional_tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 500000,
+            "description": "optional additional token budget"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 3600,
+            "description": "timeout in seconds"
+          }
+        },
+        "required": [
+          "child_id",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "child_id",
+        "interrupt",
+        "background",
+        "additional_tokens",
+        "message"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "staff.message",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
     },
     {
       "key": "aura_staff_specialists@v1",
@@ -18573,6 +18689,22 @@
     },
     {
       "tool_name": "aura_staff_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_staff_message",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

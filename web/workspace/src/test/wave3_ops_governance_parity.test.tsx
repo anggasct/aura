@@ -353,8 +353,9 @@ describe('Wave 3 Standalone Inbox, 7-Tab Operations, Governance & Live Agents Pa
     );
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Live Agents' })).toBeInTheDocument());
+    expect(screen.getByTestId('live-agents-kind-staff')).toHaveTextContent('Delegated');
     expect(screen.getByTestId('live-agents-kind-command')).toHaveTextContent('Command Runs');
-    expect(screen.getByTestId('live-agents-kind-subagent')).toHaveTextContent('Sub-agents');
+    expect(screen.queryByTestId('live-agents-kind-subagent')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('open-parent-session-btn'));
     expect(onOpenParent).toHaveBeenCalledWith('main/app/parent_1');

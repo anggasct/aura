@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,9 +16,11 @@ import (
 	"github.com/anggasct/aura/internal/modules/staff"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	"github.com/anggasct/aura/internal/platform/effect"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
@@ -25,6 +30,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 func buildChiefOfStaffTestRegistry(t *testing.T, includeDelegatesTo bool) *auraagent.Registry {
@@ -33,7 +39,7 @@ func buildChiefOfStaffTestRegistry(t *testing.T, includeDelegatesTo bool) *auraa
 		ID:       "main",
 		Name:     "Chief of Staff",
 		Audience: auraagent.AudienceOwner,
-		Tools:    []string{"read_file", "aura_operation_search", "aura_staff_delegate", "aura_staff_list", "aura_staff_cancel", "aura_staff_answer", "aura_staff_specialists"},
+		Tools:    []string{"read_file", "aura_operation_search", "aura_staff_delegate", "aura_staff_message", "aura_staff_list", "aura_staff_cancel", "aura_staff_answer", "aura_staff_specialists"},
 	}
 	if includeDelegatesTo {
 		mainPersona.DelegatesTo = []string{"researcher", "coder"}
@@ -75,7 +81,7 @@ func buildChiefOfStaffTestRegistry(t *testing.T, includeDelegatesTo bool) *auraa
 	known := []string{
 		"read_file", "write_file", "edit_file", "delete_file", "list_dir", "find_files", "grep_search", "move_file",
 		"exec", "web_fetch", "web_search", "kb_search", "kb_read", "ask_question", "ask_coordinator",
-		"aura_operation_search", "aura_staff_delegate", "aura_staff_list",
+		"aura_operation_search", "aura_staff_delegate", "aura_staff_message", "aura_staff_list",
 		"aura_staff_cancel", "aura_staff_answer", "aura_staff_specialists",
 	}
 	reg, err := auraagent.Build(overrides, known, nil, []string{"primary"}, "en")
@@ -203,20 +209,28 @@ func TestChiefOfStaffParallelDelegationTaintClarificationAndCascade(t *testing.T
 
 	childCfg := child.Default()
 	childCfg.Enabled = true
+	exposeDirectTools := false
 	childMod, err := child.New(&child.ModuleDeps{
-		DB:              db,
-		Config:          childCfg,
-		Sessions:        sessions,
-		Events:          events,
-		Runtime:         fakeRuntime,
-		TaintReader:     taintReader,
-		AgentTools:      childAgentToolResolver{registry: agentReg, broker: broker},
-		ExtraChildTools: []string{staff.AskCoordinatorToolName},
-		Logger:          slog.New(slog.DiscardHandler),
-		Personas:        auraagent.RegistryPersonas{Registry: agentReg},
+		DB:                db,
+		Config:            childCfg,
+		Sessions:          sessions,
+		Events:            events,
+		Runtime:           fakeRuntime,
+		TaintReader:       taintReader,
+		AgentTools:        childAgentToolResolver{registry: agentReg, broker: broker},
+		ExtraChildTools:   []string{staff.AskCoordinatorToolName},
+		Logger:            slog.New(slog.DiscardHandler),
+		Personas:          auraagent.RegistryPersonas{Registry: agentReg},
+		ExposeDirectTools: &exposeDirectTools,
 	})
 	if err != nil {
 		t.Fatalf("child.New: %v", err)
+	}
+	if childMod.Tools() != nil {
+		t.Fatal("child.New with ExposeDirectTools=false must suppress direct spawn_child tools")
+	}
+	if childMod.Messages() == nil || len(childMod.Bindings()) == 0 {
+		t.Fatal("child.New with ExposeDirectTools=false must keep Messages() and operation bindings active")
 	}
 
 	childSvc, err := child.NewService(childMod.Registry())
@@ -391,6 +405,19 @@ func TestChiefOfStaffParallelDelegationTaintClarificationAndCascade(t *testing.T
 		t.Fatalf("unexpected answer output: %s", string(ansRes.Output))
 	}
 
+	msgRes, err := execStaffTool("turn-bg", "req-msg-2", "aura_staff_message", "k-msg-2", false,
+		`{"child_id":"`+child2.ChildID+`","message":"Focus on allocation benchmarks","background":true}`)
+	if err != nil {
+		t.Fatalf("aura_staff_message(child2): %v", err)
+	}
+	var msgOut staff.MessageResponse
+	if err := json.Unmarshal(msgRes.Output, &msgOut); err != nil {
+		t.Fatalf("unmarshal aura_staff_message output: %v (%s)", err, string(msgRes.Output))
+	}
+	if msgOut.ChildID != child2.ChildID || msgOut.DeliveredMode == "" {
+		t.Fatalf("unexpected aura_staff_message output: %+v", msgOut)
+	}
+
 	if _, err := execStaffTool("turn-bg", "req-cancel-1", "aura_staff_cancel", "k-cancel-1", false,
 		`{"child_id":"`+child1.ChildID+`"}`); err != nil {
 		t.Fatalf("aura_staff_cancel(child1): %v", err)
@@ -499,5 +526,288 @@ func TestChiefOfStaffSpecialistApprovalRouteHTTPPriorityAndNoStandingGrant(t *te
 	tgOrigin, tgReply := effectiveApprovalRoute(turn.OriginChild, nil, tgDeleg)
 	if tgOrigin != turn.Origin("telegram:default") || strings.TrimSpace(string(tgReply)) != `{"chat_id":42}` {
 		t.Fatalf("telegram effectiveApprovalRoute = (%q, %s)", tgOrigin, string(tgReply))
+	}
+}
+
+func runGitCmd(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+	}
+}
+
+func TestStaffDelegationWorktreeBudgetPropagationAndToolVisibility(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := sqlitetest.OpenMigrated(t, Schemas()...)
+	now := time.Now().UTC()
+	nowText := sqlite.FormatTime(now)
+
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO session (id, owner_id, agent_id, created_at, updated_at) VALUES (?, ?, 'main', ?, ?)`,
+		"sess-wt", principal.OwnerID, nowText, nowText,
+	); err != nil {
+		t.Fatalf("seed parent session: %v", err)
+	}
+
+	tmpRoot := t.TempDir()
+	repoDir := filepath.Join(tmpRoot, "repo")
+	outsideDir := filepath.Join(tmpRoot, "outside")
+	wtBaseDir := filepath.Join(tmpRoot, "worktrees")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatalf("mkdir repo: %v", err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatalf("mkdir outside: %v", err)
+	}
+	runGitCmd(t, repoDir, "init")
+	runGitCmd(t, repoDir, "config", "user.email", "test@aura.local")
+	runGitCmd(t, repoDir, "config", "user.name", "Aura Test")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	runGitCmd(t, repoDir, "add", "README.md")
+	runGitCmd(t, repoDir, "commit", "-m", "initial")
+
+	fakeRuntime := durabletest.NewFake()
+	fakeRuntime.RegisterHandler(child.HandlerName, func(context.Context, durable.Invocation) error {
+		return nil
+	})
+	sessions := turnstore.NewSessionService(db)
+	events := turnstore.NewEventStore(db)
+	taintReader := turnstore.NewTaintReader(db)
+	agentReg := buildChiefOfStaffTestRegistry(t, true)
+	broker := newChiefOfStaffTestBroker(t, nil)
+
+	childCfg := child.Default()
+	childCfg.Enabled = true
+	childCfg.DefaultTimeout = configkit.Duration(45 * time.Second)
+	childCfg.MaxTimeout = configkit.Duration(2 * time.Minute)
+	wtMgr := &child.WorktreeManager{
+		DefaultWorkspace: repoDir,
+		WorktreeBaseDir:  wtBaseDir,
+	}
+
+	exposeFalse := false
+	hiddenChildMod, err := child.New(&child.ModuleDeps{
+		DB:                db,
+		Config:            childCfg,
+		Sessions:          sessions,
+		Events:            events,
+		Runtime:           fakeRuntime,
+		TaintReader:       taintReader,
+		AgentTools:        childAgentToolResolver{registry: agentReg, broker: broker},
+		ExtraChildTools:   []string{staff.AskCoordinatorToolName},
+		Logger:            slog.New(slog.DiscardHandler),
+		Personas:          auraagent.RegistryPersonas{Registry: agentReg},
+		Worktrees:         wtMgr,
+		ExposeDirectTools: &exposeFalse,
+	})
+	if err != nil {
+		t.Fatalf("child.New(hidden): %v", err)
+	}
+	if err := broker.RegisterProvider(hiddenChildMod); err != nil {
+		t.Fatalf("RegisterProvider(hiddenChildMod): %v", err)
+	}
+	for _, hiddenTool := range []string{child.SpawnToolName, child.WaitToolName, child.MessageToolName} {
+		if _, ok := broker.Definition(hiddenTool, tools.Version); ok {
+			t.Fatalf("tool %q must not be registered in broker when ExposeDirectTools=false", hiddenTool)
+		}
+	}
+
+	fallbackBroker := newChiefOfStaffTestBroker(t, nil)
+	exposeTrue := true
+	visibleChildMod, err := child.New(&child.ModuleDeps{
+		DB:                db,
+		Config:            childCfg,
+		Sessions:          sessions,
+		Events:            events,
+		Runtime:           fakeRuntime,
+		TaintReader:       taintReader,
+		AgentTools:        childAgentToolResolver{registry: agentReg, broker: fallbackBroker},
+		Logger:            slog.New(slog.DiscardHandler),
+		Personas:          auraagent.RegistryPersonas{Registry: agentReg},
+		Worktrees:         wtMgr,
+		ExposeDirectTools: &exposeTrue,
+	})
+	if err != nil {
+		t.Fatalf("child.New(visible): %v", err)
+	}
+	if err := fallbackBroker.RegisterProvider(visibleChildMod); err != nil {
+		t.Fatalf("RegisterProvider(visibleChildMod): %v", err)
+	}
+	for _, directTool := range []string{child.SpawnToolName, child.WaitToolName, child.MessageToolName} {
+		if _, ok := fallbackBroker.Definition(directTool, tools.Version); !ok {
+			t.Fatalf("tool %q must be registered in broker when ExposeDirectTools=true", directTool)
+		}
+	}
+
+	childSvc, err := child.NewService(hiddenChildMod.Registry())
+	if err != nil {
+		t.Fatalf("child.NewService: %v", err)
+	}
+	durableLauncher, err := child.AdaptRuntime(fakeRuntime)
+	if err != nil {
+		t.Fatalf("child.AdaptRuntime: %v", err)
+	}
+	starter, err := child.NewStarter(childSvc, durableLauncher, nil)
+	if err != nil {
+		t.Fatalf("child.NewStarter: %v", err)
+	}
+	backend := &staffDelegationBackend{
+		childMod:        hiddenChildMod,
+		childStore:      hiddenChildMod.Store(),
+		starter:         starter,
+		taintReader:     taintReader,
+		extraChildTools: []string{staff.AskCoordinatorToolName},
+		cfg:             childCfg,
+		worktrees:       wtMgr,
+	}
+
+	target := &turn.ExecutionTarget{
+		ProjectID: "proj_wt",
+		Folders: []turn.ResolvedProjectFolder{{
+			Alias:     "repo",
+			Location:  turn.ExecutionTargetModeStation,
+			RootPath:  repoDir,
+			IsPrimary: true,
+		}},
+	}
+	reqCtx := usage.WithAttribution(ctx, &usage.Attribution{BudgetPool: "owner-pool", ScopeKey: "scope-wt"})
+	reqCtx = turn.WithToolRestriction(reqCtx, &turn.ToolRestriction{
+		AllowedDomains:  []string{"example.com"},
+		DenyDestructive: true,
+	})
+
+	if _, err := backend.Spawn(reqCtx, &staff.SpawnDelegationRequest{
+		PrincipalClass:  principal.ClassOwner,
+		ParentSessionID: "sess-wt",
+		ParentTurnID:    "turn-wt-deny",
+		ParentAgentID:   "main",
+		TargetAgentID:   "coder",
+		Task:            "Try outside folder",
+		AllowedTools:    []string{"read_file"},
+		IdempotencyKey:  "wt-deny-1",
+		ParentOrigin:    turn.OriginTerminal,
+		ExecutionTarget: target,
+		WorkspaceMode:   child.WorkspaceModeWorktree,
+		RepoPath:        outsideDir,
+	}); !fault.HasCode(err, staff.ErrorCodePermissionDenied) {
+		t.Fatalf("outside-folder worktree err = %v, want %s", err, staff.ErrorCodePermissionDenied)
+	}
+
+	spawned, err := backend.Spawn(reqCtx, &staff.SpawnDelegationRequest{
+		PrincipalClass:  principal.ClassOwner,
+		ParentSessionID: "sess-wt",
+		ParentTurnID:    "turn-wt-1",
+		ParentAgentID:   "main",
+		TargetAgentID:   "coder",
+		Task:            "Edit README in isolated worktree",
+		AllowedTools:    []string{"read_file", "write_file"},
+		IdempotencyKey:  "wt-key-1",
+		ParentOrigin:    turn.OriginTerminal,
+		ExecutionTarget: target,
+		WorkspaceMode:   child.WorkspaceModeWorktree,
+		RepoPath:        repoDir,
+		Background:      true,
+	})
+	if err != nil {
+		t.Fatalf("Spawn worktree: %v", err)
+	}
+	if spawned.WorkspaceRoot == "" || spawned.WorktreeBranch == "" {
+		t.Fatalf("expected worktree root & branch, got %+v", spawned)
+	}
+
+	replayed, err := backend.Spawn(reqCtx, &staff.SpawnDelegationRequest{
+		PrincipalClass:  principal.ClassOwner,
+		ParentSessionID: "sess-wt",
+		ParentTurnID:    "turn-wt-1",
+		ParentAgentID:   "main",
+		TargetAgentID:   "coder",
+		Task:            "Edit README in isolated worktree",
+		AllowedTools:    []string{"read_file", "write_file"},
+		IdempotencyKey:  "wt-key-1",
+		ParentOrigin:    turn.OriginTerminal,
+		ExecutionTarget: target,
+		WorkspaceMode:   child.WorkspaceModeWorktree,
+		RepoPath:        repoDir,
+		Background:      true,
+	})
+	if err != nil {
+		t.Fatalf("Replay worktree spawn: %v", err)
+	}
+	if replayed.ChildID != spawned.ChildID || replayed.WorkspaceRoot != spawned.WorkspaceRoot || replayed.WorktreeBranch != spawned.WorktreeBranch {
+		t.Fatalf("replayed worktree mismatch: got %+v, want %+v", replayed, spawned)
+	}
+	entries, err := os.ReadDir(wtBaseDir)
+	if err != nil {
+		t.Fatalf("readdir worktree base: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("expected replay duplicate worktree cleaned up (1 remaining), found %d", len(entries))
+	}
+
+	run, found, err := hiddenChildMod.Store().GetRun(ctx, spawned.ChildID)
+	if err != nil || !found {
+		t.Fatalf("GetRun: found=%v err=%v", found, err)
+	}
+	var persistedBudget child.Budget
+	if err := json.Unmarshal([]byte(run.BudgetJSON), &persistedBudget); err != nil {
+		t.Fatalf("unmarshal budget: %v", err)
+	}
+	if persistedBudget.ExecutionTarget == nil || persistedBudget.ExecutionTarget.ProjectID != "proj_wt" {
+		t.Fatalf("persisted ExecutionTarget = %+v, want proj_wt", persistedBudget.ExecutionTarget)
+	}
+	if persistedBudget.BudgetPool != "owner-pool" || persistedBudget.BudgetScopeKey != "scope-wt" {
+		t.Fatalf("persisted usage attribution = (%q, %q)", persistedBudget.BudgetPool, persistedBudget.BudgetScopeKey)
+	}
+	if !persistedBudget.DenyDestructive || len(persistedBudget.AllowedDomains) != 1 || persistedBudget.AllowedDomains[0] != "example.com" {
+		t.Fatalf("persisted tool restriction = %+v", persistedBudget)
+	}
+
+	if err := os.WriteFile(filepath.Join(spawned.WorkspaceRoot, "README.md"), []byte("hello\nupdated\n"), 0o600); err != nil {
+		t.Fatalf("modify worktree file: %v", err)
+	}
+	activeRec, ok, err := backend.Get(ctx, spawned.ChildID)
+	if err != nil || !ok {
+		t.Fatalf("Get active worktree run: ok=%v err=%v", ok, err)
+	}
+	if activeRec.Dirty || len(activeRec.ChangedFiles) != 0 {
+		t.Fatalf("active run Get must skip git worktree inspection, got dirty=%v files=%v", activeRec.Dirty, activeRec.ChangedFiles)
+	}
+
+	if _, err := backend.Message(ctx, &staff.MessageDelegationRequest{
+		ChildID:         spawned.ChildID,
+		ParentSessionID: "sess-wt",
+		IdempotencyKey:  "msg-clamp-1",
+		Message:         "Proceed with edit",
+		Background:      true,
+		Timeout:         10 * time.Minute,
+	}); err != nil {
+		t.Fatalf("Message with timeout > MaxTimeout must clamp instead of failing: %v", err)
+	}
+	if _, err := backend.Message(ctx, &staff.MessageDelegationRequest{
+		ChildID:         spawned.ChildID,
+		ParentSessionID: "sess-wt",
+		IdempotencyKey:  "msg-default-timeout-1",
+		Message:         "Second follow-up",
+		Background:      true,
+		Timeout:         0,
+	}); err != nil {
+		t.Fatalf("Message with omitted timeout on MaxTimeout<5m must succeed: %v", err)
+	}
+
+	if _, err := db.ExecContext(ctx, `UPDATE child_run SET state = ? WHERE id = ?`, child.StatusSucceeded, spawned.ChildID); err != nil {
+		t.Fatalf("mark child succeeded: %v", err)
+	}
+	termRec, ok, err := backend.Get(ctx, spawned.ChildID)
+	if err != nil || !ok {
+		t.Fatalf("Get terminal worktree run: ok=%v err=%v", ok, err)
+	}
+	if !termRec.Dirty || len(termRec.ChangedFiles) == 0 {
+		t.Fatalf("terminal run Get must populate worktree diff metadata, got dirty=%v files=%v stat=%q", termRec.Dirty, termRec.ChangedFiles, termRec.DiffStat)
 	}
 }

@@ -365,7 +365,7 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 			WorkspaceRoot: wtRoot,
 			RepoPath:      repoArg,
 			BaseRef:       args.BaseRef,
-			Unconfined:    allowWorktreeUnconfined(ctx, p.deps.Unconfined, request.PrincipalClass, request.Origin),
+			Unconfined:    AllowWorktreeUnconfined(ctx, p.deps.Unconfined, request.PrincipalClass, request.Origin),
 		})
 		if wtErr != nil {
 			return toolbroker.ToolResult{}, mapChildToolError(wtErr)

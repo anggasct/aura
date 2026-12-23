@@ -186,7 +186,7 @@ func TestAPersonaMayListAModuleToolWhileTheModuleIsDisabled(t *testing.T) {
 
 	names := personaToolNames()
 
-	for _, want := range []string{"aura_profile_accept", "aura_profile_list", "aura_profile_set", "aura_memory_inspect", "aura_memory_search", "aura_memory_forget", "aura_children_list", "aura_children_show", "aura_children_cancel", "aura_center_status", "aura_center_log", "aura_center_cancel"} {
+	for _, want := range []string{"aura_profile_accept", "aura_profile_list", "aura_profile_set", "aura_memory_inspect", "aura_memory_search", "aura_memory_forget", "aura_children_list", "aura_children_show", "aura_children_cancel", "aura_center_status", "aura_center_log", "aura_center_cancel", "aura_staff_delegate", "aura_staff_message"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("the persona tool names lack %s, so a persona that lists it would stop validating when the module is switched off", want)
 		}
@@ -195,5 +195,28 @@ func TestAPersonaMayListAModuleToolWhileTheModuleIsDisabled(t *testing.T) {
 		if slices.Contains(names, forbidden) {
 			t.Errorf("the persona tool names hold an owner-only tool %s", forbidden)
 		}
+	}
+}
+
+func TestDefaultConfigEnablesStaffDelegationAndHidesDirectChildTools(t *testing.T) {
+	t.Parallel()
+	cfg := appconfig.Default()
+	if !operationGroupEnabled(&cfg, staff.GroupName) {
+		t.Fatal("default config must enable staff delegation group")
+	}
+	if !operationGroupEnabled(&cfg, child.GroupName) {
+		t.Fatal("default config must keep child engine operations enabled for worktree harvest and inspection")
+	}
+
+	exposeDirect := !operationGroupEnabled(&cfg, staff.GroupName)
+	if exposeDirect {
+		t.Fatal("direct spawn_child tools must be hidden when staff delegation is enabled")
+	}
+	cfg.Staff.Enabled = false
+	if operationGroupEnabled(&cfg, staff.GroupName) {
+		t.Fatal("explicit staff.enabled=false must disable staff group")
+	}
+	if operationGroupEnabled(&cfg, staff.GroupName) || !operationGroupEnabled(&cfg, child.GroupName) {
+		t.Fatal("explicit staff.enabled=false with children.enabled=true must restore direct child tools fallback")
 	}
 }

@@ -7,7 +7,7 @@ flowchart TB
     Trigger["Where Requests Come From<br/>Web · Desktop · Mobile · Terminal · Chat Apps · Schedules"] --> Engine["Aura Assistant Engine<br/>Queues · Crash Recovery · Approvals"]
     Engine --> Router["AI Model Routing<br/>Primary · Fast · Deep · Local Fallback"]
     Engine --> Tools["Tools & Extensions<br/>Projects · Search · Plugins · MCP"]
-    Engine --> Orch["Automation & Multi-Agent<br/>Subagents · Specialists · Live Agents · Workflows"]
+    Engine --> Orch["Automation & Multi-Agent<br/>Persona Delegation · Live Agents · Workflows"]
     Engine --> Store[("Built-In Local Database<br/>History · Memory · Checkpoints")]
 ```
 
@@ -52,12 +52,11 @@ Long-running conversations naturally grow over time. Aura keeps token usage unde
 
 ## Working with Multiple Agents
 
-For bigger tasks, Aura supports three ways to split work—all respecting your safety rules and spending limits:
+For bigger tasks, Aura supports two clear ways to delegate work—all respecting your safety rules and spending limits:
 
 | Feature | Where to Manage It | Best For |
 | --- | --- | --- |
-| **Background Subagents** | **Settings → Personas** · `aura children` | Handing off a quick background task (like researching a topic or summarizing files) while you keep chatting. Subagents never get broader permissions than the main assistant. |
-| **Delegated Personas** | **Settings → Personas** · `aura staff` | Setting up a main assistant that delegates specific tasks to specialized personas (built-in `Engineer`, `Reviewer`, `Researcher`, or custom personas from starter templates). Built-in specialists stay hidden from everyday Chat dropdowns by default until you turn on **Show in Chat**, and any built-in can be customized, reset to default, or disabled. |
+| **Persona Delegation** *(enabled by default)* | **Settings → Personas** · **Live Agents** (`Delegated`) · `aura staff` | Handing off single or parallel tasks to specialized personas (built-in `Engineer`, `Reviewer`, `Researcher`, or custom personas from starter templates). Supports isolated Git worktrees (`aura children diff/merge/discard`), live follow-up steering, and structured clarifications. Built-in specialists stay hidden from everyday Chat dropdowns until you turn on **Show in Chat**, and any built-in can be customized, reset to default, or disabled. |
 | **Live Agents (Command Center)** | **Live Agents** (`/agents`) · `aura center` | Coordinating multiple worker agents on a larger project with a shared message board, live progress checklist, and a separate read-only reviewer before finishing. You can steer or cancel a run anytime. |
 
 ## Workflows, Schedules, Goals & Daily Briefings

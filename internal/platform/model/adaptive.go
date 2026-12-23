@@ -107,6 +107,8 @@ var defaultForceDeepTools = []string{
 	"code_execute",
 	"exec",
 	"spawn_child",
+	"aura_staff_delegate",
+	"aura_staff_message",
 	"workflow_start",
 	"cc_start_run",
 	"cc_verify_proposal",

@@ -39,7 +39,7 @@ type Config struct {
 
 func Default() *Config {
 	return &Config{
-		Enabled:                   false,
+		Enabled:                   true,
 		MaxFanOut:                 defaultMaxFanOut,
 		ClarificationTimeout:      configkit.Duration(defaultClarificationTimeout),
 		MaxClarificationsPerChild: defaultMaxClarificationsPerRun,
