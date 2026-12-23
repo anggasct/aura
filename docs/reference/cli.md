@@ -21,7 +21,7 @@ These flags work with any `aura` command:
 | `aura server` | Start the Aura server and built-in Web App (`--json`) |
 | `aura chat` | Open an interactive terminal chat (`--persona <id>`, `--session <id>`, `--plain`, `--json`) |
 | `aura status` | Show system health, enabled features, and sandbox status (`--offline`, `--probe live\|ready`, `--json`) |
-| `aura doctor` | Run diagnostics on storage, configuration, and OS sandboxing (`--check <id>`, `--json`) |
+| `aura doctor` | Run diagnostics on storage, configuration, and OS sandboxing (`--check <id>` validates registered check IDs and lists available checks on error, `--json`) |
 | `aura diagnostics` | `errors`, `resolve`, `prune` — view, triage, and clean up self-hosted client error logs |
 | `aura update` | Check for, install, or roll back Aura binary updates with SHA-256 verification and auto-rollback (`--check`, `--version <tag>`, `--rollback`, `--force`, `--no-restart`, `--json`) |
 | `aura version` | Print Aura version, build info, and compiled profile (`--json`) |
@@ -33,7 +33,7 @@ These flags work with any `aura` command:
 | --- | --- |
 | `aura projects` | `list`, `add`, `update`, `archive`, `remove`, `folder add\|update\|remove` — manage multi-folder projects |
 | `aura config` | `check` (validate config), `init` (create starter `minimal` or `full` YAML), `inspect` (redacted active summary), `export` (export YAML with secret references only), `rollback` (revert in-app settings revision), `schema` (print JSON Schema) |
-| `aura storage` | `upgrade` (back up, verify, and upgrade database), `backup` (live verified backup), `verify` (check database and backups), `reconcile` (find missing/unused artifacts), `gc` (clean up unused blobs), `restore` (offline restore) |
+| `aura storage` | `upgrade` (back up, verify, and upgrade database), `backup` (live verified backup into a timestamped subdirectory under `storage.backup_directory` by default, or explicit `--output <dir>`), `verify` (check database and backups), `reconcile` (find missing/unused artifacts), `gc` (clean up unused blobs), `restore` (offline restore) |
 | `aura secrets` | `rotate-kek` — rotate the vault's master encryption key offline |
 | `aura archive` | `export`, `verify`, `import`, `rewrap`, `forget`, `rebuild-indices` — portable signed/encrypted archives and permanent deletion |
 | `aura sync` | Synchronize reviewed text assets (skills, persona prompts, notes) with a Git remote |
@@ -97,7 +97,7 @@ These flags work with any `aura` command:
 | `aura plugin` | `search`, `install`, `list`, `review`, `approve`, `login`, `logout`, `disable`, `reload`, `remove` — manage connector plugins |
 | `aura mcp` | `list`, `trust`, `serve` — review external MCP tool servers and serve allowlisted Aura features over MCP |
 | `aura memory` | Inspect, search, consolidate, approve/retire playbooks, and delete memories |
-| `aura profile` | Inspect, confirm, and manage learned owner preferences |
+| `aura profile` | Inspect (`list [--limit 1..500]`, `show`, `query`, `timeline`, `entities`), confirm, and manage learned owner preferences |
 | `aura kb` | Manage personal knowledge base collections, trust vouching, and rebuilds |
 | `aura attachments` | List, inspect, and share uploaded file attachments |
 | `aura canvas` | Manage interactive Canvas panels |

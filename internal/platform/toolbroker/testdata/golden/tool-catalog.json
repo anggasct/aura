@@ -7872,7 +7872,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Find Aura operations by words or by group and load the ones you can call. Results also give the aura command of operations only the owner or the host can run.",
+      "description": "Find Aura operations by words or by group and load the ones you can call. Use load=false to browse without loading tools, or hydrate=[...] to load specific operations. Results also give the aura command of operations only the owner or the host can run.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/aura_operation_search/v1",
@@ -7892,6 +7892,19 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 10
+          },
+          "load": {
+            "type": "boolean"
+          },
+          "hydrate": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "minItems": 1,
+            "maxItems": 16
           }
         },
         "additionalProperties": false
@@ -9487,6 +9500,13 @@
           "include_faded": {
             "type": "boolean",
             "description": "include faded low-confidence facts"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "description": "maximum facts to return",
+            "default": 50
           }
         },
         "additionalProperties": false
@@ -9507,7 +9527,8 @@
         "entity",
         "as_of",
         "include_history",
-        "include_faded"
+        "include_faded",
+        "limit"
       ],
       "has_validator": false,
       "risk": "read",

@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/anggasct/aura/internal/platform/llm"
+	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/multimodal"
 	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/vision"
@@ -542,9 +543,10 @@ func (s *cascadeSession) runModelAndSpeak(ctx context.Context, gen uint64, conte
 		}
 	}
 
+	callCtx := model.EnsureSessionID(ctx, "bg:cascade:"+cmp.Or(s.cfg.SessionID, "session"))
 	var assistantText strings.Builder
 	var inTokens, outTokens int64
-	for resp, err := range s.adapter.model.GenerateContent(ctx, req, true) {
+	for resp, err := range s.adapter.model.GenerateContent(callCtx, req, true) {
 		if ctx.Err() != nil || s.currentGeneration() != gen {
 			return
 		}

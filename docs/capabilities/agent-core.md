@@ -47,6 +47,7 @@ Connect a provider once, save its API key into Aura's encrypted **Secrets Vault*
 Long-running conversations naturally grow over time. Aura keeps token usage under control automatically:
 
 - **Prompt Caching:** On supported providers (Anthropic, OpenAI, and Google Gemini), Aura keeps stable instructions cached so repeated turns cost less and respond faster.
+- **Cache-Safe Deferred Tool Discovery:** Rather than loading every tool schema up front, Aura keeps a small core toolset and loads additional operation tools on demand up to `tools.max_hydrated_per_turn` (default `64`, configurable up to `256`). The assistant can browse tool groups without loading schemas (`load: false`) to preserve prompt-cache prefixes, selectively load individual operations (`hydrate: [...]`), and automatically receive a fresh tool budget whenever context compaction resets the session history.
 - **Automatic Context Compaction:** When a conversation gets long, Aura trims old oversized tool outputs first and summarizes older parts of the chat in the background while keeping your recent messages intact. You can adjust compaction settings in **Settings → Memory & Knowledge** or compact a chat anytime from the chat controls.
 
 ## Working with Multiple Agents

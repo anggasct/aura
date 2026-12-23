@@ -34,6 +34,7 @@ func SeverityFor(s Status) Severity {
 const (
 	RemediationNone              = ""
 	RemediationRunMigrations     = "run-migrations"
+	RemediationCreateBackup      = "create-backup"
 	RemediationRestoreBackup     = "restore-backup"
 	RemediationConfigureModels   = "configure-models"
 	RemediationReviewSandbox     = "review-sandbox-host"
@@ -109,6 +110,30 @@ const (
 	timeoutCode           = "check_timeout"
 	ErrorCodeInvalidCheck = "invalid_check"
 )
+
+func (r *Registry) HasCheck(id string) bool {
+	if r == nil || id == "" {
+		return false
+	}
+	for i := range r.checks {
+		if r.checks[i].ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Registry) CheckIDs() []string {
+	if r == nil || len(r.checks) == 0 {
+		return nil
+	}
+	ids := make([]string, len(r.checks))
+	for i := range r.checks {
+		ids[i] = r.checks[i].ID
+	}
+	slices.Sort(ids)
+	return ids
+}
 
 func (r *Registry) Evaluate(ctx context.Context) []Finding {
 	type result struct {

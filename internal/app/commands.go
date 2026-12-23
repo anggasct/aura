@@ -2452,10 +2452,14 @@ func evaluateHealthRecord(ctx context.Context, cfg *appconfig.Config, db *sql.DB
 	}
 	findings := registry.Evaluate(ctx)
 	if checkID != "" {
-		findings = health.FilterFindingsByCheck(findings, checkID)
-		if len(findings) == 0 {
+		filtered := health.FilterFindingsByCheck(findings, checkID)
+		if len(filtered) == 0 {
+			if !registry.HasCheck(checkID) {
+				return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, fmt.Sprintf("unknown health check %q (available: %s)", checkID, strings.Join(registry.CheckIDs(), ", ")))
+			}
 			return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, fmt.Sprintf("no findings for check %q", checkID))
 		}
+		findings = filtered
 	}
 	if findings == nil {
 		findings = []health.Finding{}

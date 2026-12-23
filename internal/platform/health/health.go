@@ -234,7 +234,14 @@ func (c BackupChecker) Check(ctx context.Context) []Finding {
 	now := nowFunc()
 	at, err := c.LastBackup(ctx)
 	if err != nil {
-		return []Finding{{Component: ComponentBackup, Code: "backup_missing", Status: StatusDown, Detail: "no backup found", CheckedAt: now}}
+		return []Finding{{
+			Component:   ComponentBackup,
+			Code:        "backup_missing",
+			Status:      StatusDown,
+			Detail:      "no backup found (run aura storage backup)",
+			Remediation: RemediationCreateBackup,
+			CheckedAt:   now,
+		}}
 	}
 	if now.Sub(at) > c.MaxAge {
 		return []Finding{{Component: ComponentBackup, Code: "backup_stale", Status: StatusDegraded, Detail: fmt.Sprintf("backup older than %s", c.MaxAge), CheckedAt: now}}

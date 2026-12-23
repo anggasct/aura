@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -617,7 +618,8 @@ func (c *Consolidator) distillScopeEpisodes(ctx context.Context, caller Consolid
 		return 0, 0, afterAt, afterID, err
 	}
 	filteredExisting := filterExistingFactsForPrompt(existing, c.scanner, consolidationMaxExistingFacts)
-	candidates, producer, err := caller.DistillEpisodes(ctx, now, filteredExisting, sendable)
+	distillCtx := auramodel.EnsureSessionID(ctx, "bg:profile-consolidate:"+cmp.Or(agentID, DefaultAgentID))
+	candidates, producer, err := caller.DistillEpisodes(distillCtx, now, filteredExisting, sendable)
 	if err != nil {
 		return 0, 0, afterAt, afterID, err
 	}
@@ -721,7 +723,8 @@ func (c *Consolidator) resolveScopeContradictions(ctx context.Context, caller Co
 	if len(pairs) == 0 {
 		return 0, 0, 0, nil
 	}
-	decisions, err := caller.ClassifyContradictions(ctx, pairs)
+	classifyCtx := auramodel.EnsureSessionID(ctx, "bg:profile-consolidate:"+cmp.Or(agentID, DefaultAgentID))
+	decisions, err := caller.ClassifyContradictions(classifyCtx, pairs)
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -1021,6 +1024,7 @@ func (m *ModelConsolidationCaller) ClassifyContradictions(ctx context.Context, p
 }
 
 func invokeConsolidationLLM(ctx context.Context, model aurallm.LLM, instruction, input string) (string, error) {
+	ctx = auramodel.EnsureSessionID(ctx, "bg:profile-consolidate")
 	req := &aurallm.LLMRequest{
 		Config: &aurallm.GenerateContentConfig{
 			SystemInstruction: aurallm.NewContentFromText(instruction, aurallm.RoleUser),

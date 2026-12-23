@@ -93,6 +93,7 @@ func (s *LLMSynthesizer) selectModel(ctx context.Context, meeting *Meeting) (llm
 }
 
 func (s *LLMSynthesizer) generateZeroTool(ctx context.Context, target llm.LLM, systemPrompt, userPrompt string) (text, modelName string, err error) {
+	ctx = model.EnsureSessionID(ctx, "bg:meeting")
 	req := &llm.LLMRequest{
 		Model: target.Name(),
 		Contents: []*llm.Content{
@@ -170,6 +171,7 @@ func (s *LLMSynthesizer) UpdateRollingNotes(ctx context.Context, meeting *Meetin
 	}
 	userPrompt.WriteString("New transcript segments:\n")
 	userPrompt.WriteString(fenceTranscript(newSegments))
+	ctx = model.EnsureSessionID(ctx, "bg:meeting:"+meeting.ID)
 	text, _, err := s.generateZeroTool(ctx, target, systemPrompt, userPrompt.String())
 	if err != nil {
 		return nil, wrapError(ErrorCodeUnavailable, "rolling notes generation failed", err)
@@ -198,6 +200,7 @@ func (s *LLMSynthesizer) AnswerPrivateQuestion(ctx context.Context, meeting *Mee
 	var userPrompt strings.Builder
 	fmt.Fprintf(&userPrompt, "Meeting title: %s\nOwner question: %s\n\n", meeting.Title, q)
 	userPrompt.WriteString(fenceTranscript(segments))
+	ctx = model.EnsureSessionID(ctx, "bg:meeting:"+meeting.ID)
 	answer, modelName, err := s.generateZeroTool(ctx, target, systemPrompt, userPrompt.String())
 	if err != nil {
 		return nil, wrapError(ErrorCodeUnavailable, "private meeting Q&A failed", err)
@@ -276,6 +279,7 @@ func (s *LLMSynthesizer) SynthesizePostMeeting(ctx context.Context, meeting *Mee
 	userPrompt.WriteString("\nTranscript:\n")
 	userPrompt.WriteString(fenceTranscript(segments))
 
+	ctx = model.EnsureSessionID(ctx, "bg:meeting:"+meeting.ID)
 	raw, modelName, err := s.generateZeroTool(ctx, target, systemPrompt, userPrompt.String())
 	if err != nil {
 		return nil, nil, wrapError(ErrorCodeUnavailable, "post-meeting synthesis failed", err)

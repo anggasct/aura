@@ -22,6 +22,8 @@ aura doctor
 aura doctor --check <check-id>
 ```
 
+- **Targeted Check Validation:** Passing an unknown name to `aura doctor --check <id>` fails immediately with the list of available check IDs (for example `backup`, `capability`, `disk`, `migration`, `process`, `provider`, `sandbox`, `storage`).
+
 - **Graceful Degradation:** If a single external plugin or MCP tool server stops working, Aura isolates that integration automatically and reports a `degraded` finding while keeping chat, memory, and your other tools running normally.
 - **Automatic Recovery:** Aura retries temporary failures on safe read-only calls and uses automatic cooldowns (circuit breakers) for failing AI providers, plugins, or external tool servers. It never blindly retries an uncertain external write action.
 
@@ -97,10 +99,11 @@ All of Aura's durable data lives in its local storage folder (database plus save
 
 ```bash
 # Run a safe verified backup while Aura is running
+# Creates a unique timestamped snapshot folder under storage.backup_directory (safe to run repeatedly)
 aura storage backup
 
 # Verify database integrity, backups, and saved artifacts
-aura storage verify
+aura storage verify --input <backup-dir>
 
 # Check for missing or leftover files and clean up old unused blobs
 aura storage reconcile
@@ -110,8 +113,10 @@ aura storage gc
 aura storage upgrade
 
 # Restore from a verified backup (stop aura server first)
-aura storage restore ...
+aura storage restore --input <backup-dir>
 ```
+
+- **Timestamped Snapshots & Health Check:** Running `aura storage backup` without `--output` creates a new UTC timestamped subdirectory (`backup-<YYYYMMDDTHHMMSS.nnnnnnnnnZ>`) inside your configured backup directory, prints its `path`, and immediately clears the `backup/backup_missing` (`create-backup`) health finding. Pass `--output <dir>` when you want to write to a specific empty directory.
 
 - **Moving to a New Computer:** Use `aura archive export` and `aura archive import` to create portable, signed, encrypted archives of your conversations, memory, profile, goals, and playbooks.
 - **Syncing Text Assets with Git:** Use `aura sync` to synchronize reviewed text assets (skills, persona instructions, and workspace notes) with a Git repository while automatically blocking secret files.

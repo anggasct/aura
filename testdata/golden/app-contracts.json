@@ -13682,6 +13682,13 @@
           "required": false
         },
         {
+          "name": "limit",
+          "kind": "integer",
+          "required": false,
+          "minimum": 1,
+          "maximum": 500
+        },
+        {
           "name": "status",
           "kind": "enum",
           "required": false,
@@ -16723,6 +16730,7 @@
       "output": {
         "kind": "record",
         "fields": [
+          "path",
           "blobs",
           "verified_blobs",
           "sessions",

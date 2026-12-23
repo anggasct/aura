@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/usage"
@@ -90,9 +91,10 @@ func (p *ModelPlanner) PlanNext(ctx context.Context, req *PlanNextRequest) (*Pla
 	}
 
 	prompt := buildPlannerPrompt(req)
+	planCtx := model.EnsureSessionID(ctx, "bg:goal-plan:"+cmp.Or(req.Goal.ID, "goal"))
 	var collected strings.Builder
 	oversized := false
-	for resp, gerr := range activeLLM.GenerateContent(ctx, &llm.LLMRequest{
+	for resp, gerr := range activeLLM.GenerateContent(planCtx, &llm.LLMRequest{
 		Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: prompt}}}},
 		Config: &llm.GenerateContentConfig{
 			MaxOutputTokens: maxPlannerOutputTokens,

@@ -29,6 +29,8 @@ const (
 	maxEntityFilterBytes = 128
 	maxTopicFilterBytes  = 256
 	reviewedFactsCap     = 1000
+	defaultListLimit     = "50"
+	maxListLimit         = 500
 	defaultQueryLimit    = "20"
 	maxQueryLimit        = 200
 	defaultEntitiesLimit = "50"
@@ -189,6 +191,7 @@ func Catalog() operation.Catalog {
 					{Name: "as_of", Kind: operation.KindString, Summary: "RFC3339 point-in-time validity filter", MinLength: 1, MaxLength: maxTimestampBytes},
 					{Name: "include_history", Kind: operation.KindBoolean, Summary: "include superseded and expired facts"},
 					{Name: "include_faded", Kind: operation.KindBoolean, Summary: "include faded low-confidence facts"},
+					{Name: "limit", Kind: operation.KindInteger, Summary: "maximum facts to return", Minimum: int64Ptr(1), Maximum: int64Ptr(maxListLimit), Default: json.RawMessage(defaultListLimit)},
 				},
 				Output: fieldsOutput(operation.OutputTable, "id", "agent", "category", "key", "value", "status", "valid_from", "valid_until", "superseded_by", "confidence", "origin", "verified", "faded", "conflicts_with"),
 			},

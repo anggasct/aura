@@ -261,7 +261,7 @@ func TestRecordedLoadsStopAtTheSessionCap(t *testing.T) {
 	if len(got) != operation.MaxLoaded {
 		t.Fatalf("loaded %d tools, want the cap of %d", len(got), operation.MaxLoaded)
 	}
-	if got[0] != "aura_group0_tool0" || got[operation.MaxLoaded-1] != "aura_group3_tool1" {
+	if got[0] != "aura_group0_tool0" || got[operation.MaxLoaded-1] != "aura_group3_tool15" {
 		t.Fatalf("loaded %v ... %v, want first-load order", got[0], got[operation.MaxLoaded-1])
 	}
 }
@@ -433,5 +433,92 @@ func TestAPersonaWithoutOperationEntriesKeepsItsInstructionAndTools(t *testing.T
 	}
 	if names := operationToolNames(bound[0].Tools); len(names) != 0 {
 		t.Errorf("declared %v, want no operation tool", names)
+	}
+}
+
+func TestOperationSearchLoadFalsePreservesToolsPrefix(t *testing.T) {
+	h := newOperationHarness(t, ownerDefinition(searchTool))
+	browse := operationtest.CallOf(searchTool, map[string]any{"group": operationtest.Group, "load": false})
+
+	first := h.run(nil, browse)
+	if len(first) != 2 {
+		t.Fatalf("model calls = %d, want 2", len(first))
+	}
+	if !slices.Equal(first[0].Tools, first[1].Tools) {
+		t.Fatalf("load=false changed tools prefix: %v -> %v", first[0].Tools, first[1].Tools)
+	}
+	if got := operationToolNames(first[1].Tools); !slices.Equal(got, []string{searchTool}) {
+		t.Fatalf("load=false hydrated tools unexpectedly: %v", got)
+	}
+
+	nextTurn := h.run(nil)
+	if !slices.Equal(first[0].Tools, nextTurn[0].Tools) {
+		t.Fatalf("next turn tools prefix drifted after load=false: %v -> %v", first[0].Tools, nextTurn[0].Tools)
+	}
+}
+
+func TestOperationSearchNotHydratedHintIsZeroOracle(t *testing.T) {
+	h := newOperationHarness(t, ownerDefinition(searchTool))
+	unhydratedAuthorized := operationtest.CallOf("aura_stub_read", map[string]any{"subject": "notes"})
+	unauthorizedUnknown := operationtest.CallOf("aura_nonexistent_secret", map[string]any{})
+
+	h.run(nil, unhydratedAuthorized, unauthorizedUnknown)
+
+	events, err := h.sessions.ListEvents(t.Context(), operationtest.SessionID, 0, 100)
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	var gotAuthorizedErr, gotUnknownErr string
+	for i := range events {
+		if !strings.Contains(string(events[i].Payload), "functionResponse") && !strings.Contains(string(events[i].Payload), "aura_stub_read") && !strings.Contains(string(events[i].Payload), "aura_nonexistent_secret") {
+			continue
+		}
+		payload := string(events[i].Payload)
+		if strings.Contains(payload, "tool_not_hydrated:") && strings.Contains(payload, "aura_stub_read") {
+			gotAuthorizedErr = payload
+		}
+		if strings.Contains(payload, "aura_nonexistent_secret") && strings.Contains(payload, "not found") {
+			gotUnknownErr = payload
+		}
+	}
+	wantHint := `tool_not_hydrated: call aura_operation_search with hydrate=[\"aura_stub_read\"] to load aura_stub_read`
+	if !strings.Contains(gotAuthorizedErr, wantHint) {
+		t.Fatalf("authorized unhydrated error payload = %q, want substring %q", gotAuthorizedErr, wantHint)
+	}
+	if gotUnknownErr == "" || strings.Contains(gotUnknownErr, "tool_not_hydrated") {
+		t.Fatalf("unauthorized unknown error payload = %q, want generic not found without oracle hint", gotUnknownErr)
+	}
+}
+
+func TestCompactionBoundaryRefreshesHydratedToolBudget(t *testing.T) {
+	var preCompaction []*llm.Event
+	for batch := range 4 {
+		id := fmt.Sprintf("call_pre_%d", batch)
+		names := make([]any, 0, operation.MaxLoadedPerSearch)
+		for i := range operation.MaxLoadedPerSearch {
+			names = append(names, fmt.Sprintf("aura_pre%d_op%d", batch, i))
+		}
+		preCompaction = append(
+			preCompaction,
+			functionCallEvent("model", id, searchTool),
+			functionResponseEvent("model", id, searchTool, map[string]any{"loaded": names}),
+		)
+	}
+	before := recordedLoadsByCallFor(preCompaction, searchTool, operation.MaxLoaded, func(string) bool { return true }, nil)
+	if len(before.ordered) != operation.MaxLoaded {
+		t.Fatalf("pre-compaction loaded = %d, want full cap %d", len(before.ordered), operation.MaxLoaded)
+	}
+
+	compactedSummary := llm.NewEvent("inv-compact")
+	compactedSummary.Author = userAuthor
+	compactedSummary.Content = llm.NewContentFromText("compacted summary", llm.RoleUser)
+	postCompaction := []*llm.Event{
+		compactedSummary,
+		functionCallEvent("model", "call_post_1", searchTool),
+		functionResponseEvent("model", "call_post_1", searchTool, map[string]any{"loaded": []any{"aura_post_op1", "aura_post_op2"}}),
+	}
+	after := recordedLoadsByCallFor(postCompaction, searchTool, operation.MaxLoaded, func(string) bool { return true }, nil)
+	if !slices.Equal(after.ordered, []string{"aura_post_op1", "aura_post_op2"}) {
+		t.Fatalf("post-compaction loaded = %v, want only post-compaction tools", after.ordered)
 	}
 }

@@ -1582,11 +1582,22 @@ func buildAgent(name string, definition *auraagent.Definition, model llm.LLM, to
 		withLoopReflectionNudge(extra.toolBudget),
 	)
 	var isAuthorizedDeferred func(name string) bool
-	if extra.plan != nil && extra.plan.searchToolName == auratools.ToolSearchToolName && len(extra.plan.authorizedDeferred) > 0 {
-		deferred := extra.plan.authorizedDeferred
-		isAuthorizedDeferred = func(name string) bool {
-			_, ok := deferred[name]
-			return ok
+	var searchToolName string
+	if extra.plan != nil && extra.plan.searchToolName != "" {
+		searchToolName = extra.plan.searchToolName
+		switch searchToolName {
+		case auratools.ToolSearchToolName:
+			if len(extra.plan.authorizedDeferred) > 0 {
+				deferred := extra.plan.authorizedDeferred
+				isAuthorizedDeferred = func(name string) bool {
+					_, ok := deferred[name]
+					return ok
+				}
+			}
+		case auratools.OperationSearchToolName:
+			if extra.plan.visible != nil {
+				isAuthorizedDeferred = extra.plan.visible
+			}
 		}
 	}
 	var effortState *directEffortState
@@ -1604,6 +1615,7 @@ func buildAgent(name string, definition *auraagent.Definition, model llm.LLM, to
 		beforeModel:          beforeModel,
 		beforeTool:           gate,
 		isAuthorizedDeferred: isAuthorizedDeferred,
+		searchToolName:       searchToolName,
 		effortState:          effortState,
 	}, nil
 }

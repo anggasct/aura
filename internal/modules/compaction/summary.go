@@ -70,6 +70,7 @@ type Summary struct {
 }
 
 type SummarizeRequest struct {
+	SessionID       string
 	Task            string
 	Prompt          string
 	Sources         []string
@@ -261,6 +262,7 @@ func (s *Service) ResolveRange(ctx stdcontext.Context, sessionID string, target 
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, fault.New(ErrorCodeInvalidArgument, "session must not be empty")
 	}
+	ctx = model.EnsureSessionID(ctx, sessionID)
 	events := RangeEvents(target, groups)
 	if len(events) == 0 {
 		return nil, fault.New(ErrorCodeInvalidArgument, "summary range matches no events")
@@ -303,6 +305,7 @@ func (s *Service) ResolveSpan(ctx stdcontext.Context, sessionID string, target S
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, fault.New(ErrorCodeInvalidArgument, "session must not be empty")
 	}
+	ctx = model.EnsureSessionID(ctx, sessionID)
 	events := RangeEvents(target, groups)
 	if len(events) == 0 {
 		return nil, fault.New(ErrorCodeInvalidArgument, "summary range matches no events")

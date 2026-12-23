@@ -1,6 +1,7 @@
 package benchmark
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -18,6 +19,7 @@ import (
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/llm"
+	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
@@ -664,9 +666,10 @@ func executeDefaultOfflineReplay(ctx context.Context, in *TrialExecutionInput) (
 	maxSteps := max(len(in.Spec.RecordedModel), 1)
 	now := time.Now().UTC()
 
+	replayCtx := auramodel.EnsureSessionID(ctx, cmp.Or(in.SessionID, "bg:benchmark:"+turnID))
 	for step := range maxSteps {
 		var resp *llm.LLMResponse
-		for r, err := range model.GenerateContent(ctx, &llm.LLMRequest{}, false) {
+		for r, err := range model.GenerateContent(replayCtx, &llm.LLMRequest{}, false) {
 			if err != nil {
 				return TrialExecutionResult{}, wrapError(ErrorCodeRunFailed, "offline replay model step", err)
 			}

@@ -730,3 +730,194 @@ func TestRecordedLoadsReadsOnlyWellFormedResults(t *testing.T) {
 		})
 	}
 }
+
+func TestOperationSearchBrowseHydrateAndHonestOffered(t *testing.T) {
+	rig := discoveryRig(t, nil)
+
+	t.Run("load false browses without loading and reports honest offered flags", func(t *testing.T) {
+		scope := &operation.SearchScope{
+			Kind:   operation.TurnAttended,
+			Loaded: []string{"aura_stub_read"},
+		}
+		outcome, response := searchWith(t, rig, scope, `{"group":"`+operationtest.Group+`","load":false}`, nil)
+		if outcome.Class != toolbroker.ResultOK {
+			t.Fatalf("browse outcome = %+v, want ok", outcome)
+		}
+		if len(response.Loaded) != 0 {
+			t.Fatalf("browse loaded = %v, want empty", response.Loaded)
+		}
+		for i := range response.Operations {
+			op := &response.Operations[i]
+			if op.Tool == "" {
+				continue
+			}
+			if op.Offered == nil {
+				t.Fatalf("operation %s has nil offered flag", op.ID)
+			}
+			wantOffered := op.Tool == "aura_stub_read"
+			if *op.Offered != wantOffered {
+				t.Errorf("operation %s offered = %t, want %t", op.ID, *op.Offered, wantOffered)
+			}
+		}
+	})
+
+	t.Run("hydrate loads only requested ids or tool names and ignores unknown targets", func(t *testing.T) {
+		scope := &operation.SearchScope{Kind: operation.TurnAttended}
+		outcome, response := searchWith(t, rig, scope, `{"hydrate":["stub.read","aura_stub_change","stub.nonexistent"]}`, nil)
+		if outcome.Class != toolbroker.ResultOK {
+			t.Fatalf("hydrate outcome = %+v, want ok", outcome)
+		}
+		wantLoaded := []string{"aura_stub_read", "aura_stub_change"}
+		if !slices.Equal(response.Loaded, wantLoaded) {
+			t.Fatalf("loaded = %v, want %v", response.Loaded, wantLoaded)
+		}
+		if len(response.Operations) != 2 {
+			t.Fatalf("operations = %d, want 2", len(response.Operations))
+		}
+		for i := range response.Operations {
+			if response.Operations[i].Offered == nil || !*response.Operations[i].Offered {
+				t.Errorf("operation %s offered = %v, want true", response.Operations[i].ID, response.Operations[i].Offered)
+			}
+		}
+	})
+
+	t.Run("group plus hydrate returns full group metadata but loads only hydrate targets", func(t *testing.T) {
+		scope := &operation.SearchScope{Kind: operation.TurnAttended}
+		outcome, response := searchWith(t, rig, scope, `{"group":"`+operationtest.Group+`","hydrate":["stub.read"]}`, nil)
+		if outcome.Class != toolbroker.ResultOK {
+			t.Fatalf("outcome = %+v, want ok", outcome)
+		}
+		if !slices.Equal(response.Loaded, []string{"aura_stub_read"}) {
+			t.Fatalf("loaded = %v, want [aura_stub_read]", response.Loaded)
+		}
+		for i := range response.Operations {
+			op := &response.Operations[i]
+			if op.Tool == "" {
+				continue
+			}
+			wantOffered := op.Tool == "aura_stub_read"
+			if op.Offered == nil || *op.Offered != wantOffered {
+				t.Errorf("operation %s offered = %v, want %t", op.ID, op.Offered, wantOffered)
+			}
+		}
+	})
+
+	t.Run("custom SearchScope MaxLoaded sets session_full and offered false on overflow", func(t *testing.T) {
+		scope := &operation.SearchScope{Kind: operation.TurnAttended, MaxLoaded: 2}
+		outcome, response := searchWith(t, rig, scope, `{"group":"`+operationtest.Group+`"}`, nil)
+		if outcome.Class != toolbroker.ResultOK {
+			t.Fatalf("outcome = %+v, want ok", outcome)
+		}
+		if !response.SessionFull || len(response.Loaded) != 2 {
+			t.Fatalf("response = %+v, want 2 loaded and session_full=true", response)
+		}
+		offeredCount := 0
+		unofferedCount := 0
+		for i := range response.Operations {
+			op := &response.Operations[i]
+			if op.Tool == "" {
+				continue
+			}
+			if op.Offered == nil {
+				t.Fatalf("operation %s has nil offered flag", op.ID)
+			}
+			if *op.Offered {
+				offeredCount++
+			} else {
+				unofferedCount++
+			}
+		}
+		if offeredCount != 2 || unofferedCount != 6 {
+			t.Fatalf("offered = %d, unoffered = %d, want 2 and 6", offeredCount, unofferedCount)
+		}
+	})
+
+	t.Run("hydrate accepts up to MaxLoadedPerSearch across groups and RecordedLoads accepts the response", func(t *testing.T) {
+		makeGroup := func(name string, count int) (operation.Catalog, []string) {
+			descriptors := make([]operation.Descriptor, 0, count)
+			ids := make([]string, 0, count)
+			for i := range count {
+				id := fmt.Sprintf("%s.op%02d", name, i)
+				ids = append(ids, id)
+				descriptors = append(descriptors, operation.Descriptor{
+					ID:          id,
+					Summary:     fmt.Sprintf("Op %s %d", name, i),
+					Description: "Group operation.",
+					Exposure:    operation.ExposureAgent,
+					Risk:        operation.RiskRead,
+					Commit:      operation.CommitNone,
+					Output:      operation.Output{Kind: operation.OutputRecord, Fields: []operation.OutputField{{Name: "ok"}}},
+				})
+			}
+			return operation.Catalog{Group: operation.Group{Name: name, Summary: name + " group"}, Descriptors: descriptors}, ids
+		}
+		catA, idsA := makeGroup("alpha", 10)
+		catB, idsB := makeGroup("beta", 6)
+		allIDs := slices.Concat(idsA, idsB)
+		bigRig := operationtest.NewRig(t, &operationtest.Options{
+			Catalogs:      []operation.Catalog{catA, catB},
+			WithDiscovery: true,
+			Bindings: func(*operationtest.Stubs) []operation.Binding {
+				bindings := make([]operation.Binding, 0, len(allIDs))
+				for _, id := range allIDs {
+					bindings = append(bindings, operation.Binding{
+						ID: id,
+						Handle: func(context.Context, *operation.Call) (operation.Result, error) {
+							return operation.JSONResult(map[string]any{"ok": true})
+						},
+					})
+				}
+				return bindings
+			},
+		})
+		argsBytes, err := json.Marshal(map[string]any{"hydrate": allIDs})
+		if err != nil {
+			t.Fatalf("marshal hydrate args: %v", err)
+		}
+		scope := &operation.SearchScope{Kind: operation.TurnAttended, MaxLoaded: operation.MaxLoaded}
+		outcome, response := searchWith(t, bigRig, scope, string(argsBytes), nil)
+		if outcome.Class != toolbroker.ResultOK {
+			t.Fatalf("outcome = %+v, want ok", outcome)
+		}
+		if len(response.Loaded) != operation.MaxLoadedPerSearch {
+			t.Fatalf("loaded = %d, want MaxLoadedPerSearch (%d)", len(response.Loaded), operation.MaxLoadedPerSearch)
+		}
+		if response.SessionFull {
+			t.Fatal("session_full should be false when under session cap")
+		}
+		var rawMap map[string]any
+		if err := json.Unmarshal([]byte(outcome.Output), &rawMap); err != nil {
+			t.Fatalf("unmarshal raw search response: %v", err)
+		}
+		if recorded := operation.RecordedLoads(rawMap); !slices.Equal(recorded, response.Loaded) {
+			t.Fatalf("RecordedLoads = %v, want %v", recorded, response.Loaded)
+		}
+		for i := range response.Operations {
+			op := &response.Operations[i]
+			if op.Offered == nil || !*op.Offered {
+				t.Fatalf("operation %s offered = %v, want true", op.ID, op.Offered)
+			}
+		}
+	})
+
+	t.Run("bad load and hydrate arguments are refused", func(t *testing.T) {
+		tooMany := make([]string, 0, 17)
+		for i := range 17 {
+			tooMany = append(tooMany, fmt.Sprintf(`"stub.op%d"`, i))
+		}
+		badArgs := []string{
+			`{"group":"stub","load":"yes"}`,
+			`{"hydrate":[]}`,
+			`{"hydrate":[""]}`,
+			`{"hydrate":[123]}`,
+			`{"hydrate":[` + strings.Join(tooMany, ",") + `]}`,
+		}
+		scope := &operation.SearchScope{Kind: operation.TurnAttended}
+		for _, raw := range badArgs {
+			outcome, _ := searchWith(t, rig, scope, raw, nil)
+			if outcome.Class != toolbroker.ResultInvalidArgument {
+				t.Errorf("args %s => class %s, want invalid_argument", raw, outcome.Class)
+			}
+		}
+	})
+}

@@ -1,6 +1,7 @@
 package consolidation
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	aurallm "github.com/anggasct/aura/internal/platform/llm"
+	auramodel "github.com/anggasct/aura/internal/platform/model"
 	platformusage "github.com/anggasct/aura/internal/platform/usage"
 )
 
@@ -213,6 +215,7 @@ func (e *LLMExtractor) Extract(ctx context.Context, input *ExtractionInput) (Ext
 		AgentID:    input.AgentID,
 		BudgetPool: platformusage.PoolConsolidation,
 	})
+	callCtx = auramodel.EnsureSessionID(callCtx, "bg:memory-consolidate:"+cmp.Or(input.AgentID, "default"))
 	var collected strings.Builder
 	var tokensUsed int
 	for resp, err := range e.model.GenerateContent(callCtx, req, false) {

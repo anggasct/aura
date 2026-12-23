@@ -38,6 +38,7 @@ type ExistingFact struct {
 }
 
 type ExtractRequest struct {
+	SessionID       string
 	Task            string
 	Prompt          string
 	ReferenceDate   time.Time
@@ -224,7 +225,7 @@ func (e *Extractor) handle(ctx stdcontext.Context, job Job, queueAge time.Durati
 	now := time.Now().UTC()
 	agentID := normalizeAgentID(job.AgentID)
 	existingFacts := e.loadExistingFacts(ctx, job.OwnerID, agentID, now)
-	result, attempts, err := e.callWithRetry(ctx, now, sources, existingFacts)
+	result, attempts, err := e.callWithRetry(ctx, job.SessionID, now, sources, existingFacts)
 	outcome.Attempt = attempts
 	if err != nil {
 		outcome.Failed = true
@@ -382,13 +383,14 @@ func existingFactRunes(fact *ExistingFact) int {
 	return utf8.RuneCountInString(formatExistingFactLine(fact))
 }
 
-func (e *Extractor) callWithRetry(ctx stdcontext.Context, refDate time.Time, sources []ExtractSource, existingFacts []ExistingFact) (*ExtractResult, int, error) {
+func (e *Extractor) callWithRetry(ctx stdcontext.Context, sessionID string, refDate time.Time, sources []ExtractSource, existingFacts []ExistingFact) (*ExtractResult, int, error) {
 	var err error
 	var result *ExtractResult
 	attempts := 0
 	for attempt := 1; attempt <= extractorMaxAttempts; attempt++ {
 		attempts = attempt
 		result, err = e.caller.Extract(ctx, &ExtractRequest{
+			SessionID:       sessionID,
 			Task:            e.task,
 			Prompt:          e.prompt,
 			ReferenceDate:   refDate,

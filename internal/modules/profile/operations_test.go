@@ -3,6 +3,7 @@ package profile_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -921,5 +922,35 @@ func TestEachSurfaceReadsTheSetDescriptionThatIsTrueThere(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProfileListLimitParameter(t *testing.T) {
+	rig := newOpsRig(t)
+	now := time.Now().UTC()
+	for i := range 3 {
+		if _, err := rig.profile.Service.SetFact(t.Context(), principal.OwnerID, "communication", fmt.Sprintf("pref_%d", i), fmt.Sprintf("val_%d", i), nil, now); err != nil {
+			t.Fatalf("SetFact %d: %v", i, err)
+		}
+	}
+
+	res, err := rig.invoke(t, operation.SurfaceCLI, "profile.list", `{"limit":2}`)
+	if err != nil {
+		t.Fatalf("profile.list with limit=2: %v", err)
+	}
+	var decoded struct {
+		Rows []map[string]any `json:"rows"`
+	}
+	if err := json.Unmarshal(res.Data, &decoded); err != nil {
+		t.Fatalf("unmarshal rows: %v", err)
+	}
+	if len(decoded.Rows) != 2 {
+		t.Fatalf("rows = %d, want 2", len(decoded.Rows))
+	}
+
+	for _, bad := range []string{`{"limit":0}`, `{"limit":-5}`, `{"limit":501}`} {
+		if _, err := rig.invoke(t, operation.SurfaceCLI, "profile.list", bad); !fault.HasCode(err, operation.ErrorCodeInputInvalid) {
+			t.Errorf("profile.list %s = %v, want operation_input_invalid", bad, err)
+		}
 	}
 }

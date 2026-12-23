@@ -175,7 +175,7 @@ func (x *Executor) planOperations(ctx context.Context, in *planInput) *operation
 	plan.description = description
 	if searchOffered && extra.history != nil {
 		plan.searchToolName = auratools.OperationSearchToolName
-		plan.maxHydrated = operation.MaxLoaded
+		plan.maxHydrated = cfg.MaxHydratedPerTurn
 		plan.history = extra.history
 		plan.visible = binding.generates
 		plan.toolset = &operationToolset{plan: plan, core: plan.core, binding: binding, logger: x.logger, turnID: req.TurnID}
@@ -548,5 +548,6 @@ func (x *Executor) withSearchScope(ctx context.Context, sessionID string, access
 		ContentTaintTracked: access.contentTaintTracked,
 		Offered:             plan.offeredNames(),
 		Loaded:              loaded,
+		MaxLoaded:           plan.effectiveMaxHydrated(),
 	}), nil
 }

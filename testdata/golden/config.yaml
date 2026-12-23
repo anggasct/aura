@@ -46,7 +46,7 @@ tools:
   workspace_taint_scan_entries: 50000
   deferred_discovery: true
   deferred_threshold: 24
-  max_hydrated_per_turn: 32
+  max_hydrated_per_turn: 64
   auto_hydrate_limit: 5
   exec:
     timeout: 30s

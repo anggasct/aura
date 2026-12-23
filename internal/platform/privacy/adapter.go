@@ -485,6 +485,7 @@ func (a *ScrubbingAdapter) extractLocalNERTerms(ctx context.Context, req *llm.LL
 	}
 	nerCtx, cancel := context.WithTimeout(ctx, a.cfg.EffectiveLocalNERTimeout())
 	defer cancel()
+	nerCtx = model.EnsureSessionID(nerCtx, "bg:privacy-ner")
 
 	var textBuf strings.Builder
 	collectRequestText(req, &textBuf)
