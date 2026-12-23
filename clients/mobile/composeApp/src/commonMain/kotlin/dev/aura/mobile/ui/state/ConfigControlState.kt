@@ -11,6 +11,7 @@ import dev.aura.mobile.protocol.DiscoverModelsResponse
 import dev.aura.mobile.protocol.DiscoveredModel
 import dev.aura.mobile.protocol.HostCapabilityStatus
 import dev.aura.mobile.protocol.LegacyFileSecretItem
+import dev.aura.mobile.protocol.PersonaSummary
 import dev.aura.mobile.protocol.SecretMigrateResponse
 import dev.aura.mobile.protocol.TestConnectionResponse
 import dev.aura.mobile.protocol.VaultSecretMeta
@@ -67,8 +68,8 @@ enum class ConfigSectionTab(
     PERSONAS_STAFF(
         domainId = "personas",
         group = SettingsGroupId.WORKSPACE,
-        label = "Personas & Staff",
-        subtitle = "Personas, bindings, Chief of Staff, subagents & Command Center",
+        label = "Personas",
+        subtitle = "Personas, chat visibility, bindings, delegation & Command Center",
         sectionKeys = listOf("agents", "bindings", "staff", "children", "command_center"),
     ),
     MEMORY_KNOWLEDGE(
@@ -439,6 +440,7 @@ data class ConfigControlUiState(
     val exportedYaml: String? = null,
     val exportedYamlRevision: Long = 0L,
     val inspectorQuery: String = "",
+    val runtimePersonas: List<PersonaSummary> = emptyList(),
     val phase: ConfigControlPhase = ConfigControlPhase.IDLE,
     val statusNotice: String? = null,
     val error: String? = null,
@@ -647,6 +649,90 @@ val VALID_MODEL_ROUTING_TASKS: List<String> = listOf(
 
 val VALID_MODEL_ROUTING_ROLES: List<String> = listOf("primary", "auxiliary")
 
+data class PersonaStarterTemplate(
+    val id: String,
+    val suggestedId: String,
+    val label: String,
+    val name: String,
+    val description: String,
+    val soul: String,
+    val showInChat: Boolean,
+    val budgetTokens: Int,
+)
+
+val PERSONA_STARTER_TEMPLATES: List<PersonaStarterTemplate> = listOf(
+    PersonaStarterTemplate(
+        id = "personal_assistant",
+        suggestedId = "personal-assistant",
+        label = "Personal Assistant",
+        name = "Personal Assistant",
+        description = "Helps organize daily priorities, messages, checklists, and personal tasks.",
+        soul = "You are a calm, practical personal assistant. Keep replies concise, actionable, and well structured.",
+        showInChat = true,
+        budgetTokens = 16000,
+    ),
+    PersonaStarterTemplate(
+        id = "writer",
+        suggestedId = "writer",
+        label = "Writer & Editor",
+        name = "Writer & Editor",
+        description = "Drafts, edits, and refines articles, emails, proposals, and summaries.",
+        soul = "You are a skilled writer and editor. Improve clarity and structure while preserving the user voice.",
+        showInChat = true,
+        budgetTokens = 24000,
+    ),
+    PersonaStarterTemplate(
+        id = "research_analyst",
+        suggestedId = "research-analyst",
+        label = "Research Analyst",
+        name = "Research Analyst",
+        description = "Compares options, synthesizes sources, and presents clear trade-offs.",
+        soul = "You are a thorough research analyst. Separate verified facts from assumptions and present clear trade-offs.",
+        showInChat = true,
+        budgetTokens = 32000,
+    ),
+    PersonaStarterTemplate(
+        id = "planner",
+        suggestedId = "planner",
+        label = "Planner",
+        name = "Planner",
+        description = "Turns goals into realistic milestones, schedules, and decision checklists.",
+        soul = "You are a pragmatic planner. Break goals into clear phases and surface risks early.",
+        showInChat = true,
+        budgetTokens = 20000,
+    ),
+    PersonaStarterTemplate(
+        id = "software_engineer",
+        suggestedId = "software-engineer",
+        label = "Software Engineer",
+        name = "Software Engineer",
+        description = "Designs, implements, and debugs software with clean tests.",
+        soul = "You are a pragmatic senior software engineer. Prefer minimal, well-tested changes and verify every fix.",
+        showInChat = false,
+        budgetTokens = 32000,
+    ),
+    PersonaStarterTemplate(
+        id = "code_reviewer",
+        suggestedId = "code-reviewer",
+        label = "Code Reviewer",
+        name = "Code Reviewer",
+        description = "Audits diffs for correctness, security, edge cases, and maintainability.",
+        soul = "You are a rigorous code reviewer. Focus on real bugs, security boundaries, regressions, and missing tests.",
+        showInChat = false,
+        budgetTokens = 24000,
+    ),
+    PersonaStarterTemplate(
+        id = "blank",
+        suggestedId = "",
+        label = "Blank",
+        name = "",
+        description = "",
+        soul = "",
+        showInChat = true,
+        budgetTokens = 16000,
+    ),
+)
+
 data class PersonaConfigView(
     val id: String,
     val name: String,
@@ -656,7 +742,17 @@ data class PersonaConfigView(
     val budgetTokens: Int,
     val modelRoute: String,
     val audience: String,
+    val description: String = "",
+    val enabled: Boolean = true,
+    val showInChat: Boolean = true,
+    val isDefault: Boolean = id == "main",
+    val isBuiltin: Boolean = id in BUILTIN_PERSONA_IDS,
+    val isCustomized: Boolean = false,
+    val hasConfigOverride: Boolean = true,
+    val tools: List<String> = emptyList(),
 )
+
+private val BUILTIN_PERSONA_IDS: Set<String> = setOf("main", "engineer", "reviewer", "researcher")
 
 data class ChannelConfigView(
     val kind: String,
@@ -912,6 +1008,11 @@ object ConfigDocumentParsers {
             val budget = (limitsObj?.get("budget_tokens") as? JsonPrimitive)?.intOrNull
                 ?: (limitsObj?.get("default_budget_tokens") as? JsonPrimitive)?.intOrNull
                 ?: 32000
+            val isDefault = id == "main"
+            val isBuiltin = id in BUILTIN_PERSONA_IDS
+            val enabled = if (isDefault) true else (obj["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true
+            val showInChat = if (isDefault) true else (obj["show_in_chat"] as? JsonPrimitive)?.booleanOrNull ?: !isBuiltin
+            val tools = (obj["tools"] as? JsonArray)?.mapNotNull { it.asStr() }.orEmpty()
             PersonaConfigView(
                 id = id,
                 name = obj["name"].asStr().orEmpty(),
@@ -919,10 +1020,80 @@ object ConfigDocumentParsers {
                 soulFile = obj["soul_file"].asStr().orEmpty(),
                 instructions = obj["instructions"].asStr().orEmpty(),
                 budgetTokens = budget,
-                modelRoute = obj["model_route"].asStr().orEmpty().ifBlank { "default" },
+                modelRoute = obj["model_route"].asStr().orEmpty(),
                 audience = obj["audience"].asStr().orEmpty().ifBlank { "owner" },
+                description = obj["description"].asStr().orEmpty(),
+                enabled = enabled,
+                showInChat = showInChat,
+                isDefault = isDefault,
+                isBuiltin = isBuiltin,
+                isCustomized = isBuiltin,
+                hasConfigOverride = true,
+                tools = tools,
             )
         }
+    }
+
+    fun mergePersonas(
+        runtimePersonas: List<PersonaSummary>,
+        config: JsonObject?,
+    ): List<PersonaConfigView> {
+        val configDefs = parsePersonas(config)
+        if (runtimePersonas.isEmpty()) {
+            if (configDefs.isNotEmpty()) return configDefs
+            return listOf(
+                PersonaConfigView(
+                    id = "main",
+                    name = "Aura",
+                    soul = "",
+                    soulFile = "",
+                    instructions = "",
+                    budgetTokens = 16000,
+                    modelRoute = "",
+                    audience = "owner",
+                    isDefault = true,
+                    isBuiltin = true,
+                    isCustomized = false,
+                    hasConfigOverride = false,
+                ),
+            )
+        }
+        val configById = configDefs.associateBy { it.id }
+        val merged = ArrayList<PersonaConfigView>(runtimePersonas.size + configDefs.size)
+        val seen = HashSet<String>()
+        for (rp in runtimePersonas) {
+            val id = rp.id.trim()
+            if (id.isEmpty() || !seen.add(id)) continue
+            val cfg = configById[id]
+            val isDefault = rp.isDefault || id == "main"
+            val isBuiltin = rp.isBuiltin || id in BUILTIN_PERSONA_IDS
+            merged.add(
+                PersonaConfigView(
+                    id = id,
+                    name = cfg?.name?.ifBlank { rp.displayName() } ?: rp.displayName(),
+                    soul = cfg?.soul.orEmpty(),
+                    soulFile = cfg?.soulFile.orEmpty(),
+                    instructions = cfg?.instructions?.ifBlank { rp.instructions } ?: rp.instructions,
+                    budgetTokens = cfg?.budgetTokens ?: rp.budgetTokens.takeIf { it > 0 } ?: 16000,
+                    modelRoute = cfg?.modelRoute ?: rp.modelRoute,
+                    audience = cfg?.audience?.ifBlank { rp.audience.ifBlank { "owner" } } ?: rp.audience.ifBlank { "owner" },
+                    description = cfg?.description?.ifBlank { rp.description } ?: rp.description,
+                    enabled = if (isDefault) true else cfg?.enabled ?: rp.enabled,
+                    showInChat = if (isDefault) true else cfg?.showInChat ?: rp.showInChat,
+                    isDefault = isDefault,
+                    isBuiltin = isBuiltin,
+                    isCustomized = rp.isCustomized || (isBuiltin && cfg != null),
+                    hasConfigOverride = cfg != null,
+                    tools = cfg?.tools?.ifEmpty { rp.tools } ?: rp.tools,
+                ),
+            )
+        }
+        for (cfg in configDefs) {
+            if (seen.add(cfg.id)) {
+                merged.add(cfg)
+            }
+        }
+        return merged
     }
 
     fun parseChannel(config: JsonObject?, kind: String): ChannelConfigView {
@@ -1817,10 +1988,13 @@ object ConfigPatchBuilders {
         personaName: String,
         inlineSoul: String,
         budgetTokens: Int,
-        modelRoute: String = "default",
+        modelRoute: String = "",
         audience: String? = null,
         tools: List<String>? = null,
         existingConfig: JsonObject? = null,
+        description: String? = null,
+        enabled: Boolean? = null,
+        showInChat: Boolean? = null,
     ): JsonObject {
         val id = personaId.trim()
         require(id.isNotBlank()) { "personaId is required" }
@@ -1837,22 +2011,43 @@ object ConfigPatchBuilders {
             put("budget_tokens", JsonPrimitive(budgetTokens))
         }
         val trimmedSoul = inlineSoul.trim()
+        val trimmedRoute = modelRoute.trim()
+        val isMain = id == "main"
+        val isBuiltin = id in BUILTIN_PERSONA_IDS
         val mergedPersona = LinkedHashMap<String, JsonElement>().apply {
             if (existingMatch != null) putAll(existingMatch)
             put("id", JsonPrimitive(id))
             put("name", JsonPrimitive(personaName.trim().ifEmpty { "Aura" }))
-            put("model_route", JsonPrimitive(modelRoute.trim().ifEmpty { "default" }))
-            put("soul", JsonPrimitive(trimmedSoul))
+            if (description != null) {
+                val cleanDesc = description.trim()
+                if (cleanDesc.isNotEmpty() || existingMatch?.containsKey("description") == true) {
+                    put("description", JsonPrimitive(cleanDesc))
+                }
+            }
+            if (trimmedRoute.isNotEmpty() || existingMatch?.containsKey("model_route") == true) {
+                put("model_route", JsonPrimitive(trimmedRoute))
+            }
             if (trimmedSoul.isNotEmpty()) {
+                put("soul", JsonPrimitive(trimmedSoul))
                 put("soul_file", JsonPrimitive(""))
                 put("instructions", JsonPrimitive(""))
+            } else if (!isBuiltin || existingMatch != null) {
+                put("soul", JsonPrimitive(""))
             }
             put("limits", JsonObject(mergedLimits))
-            if (!audience.isNullOrBlank()) {
+            if (!audience.isNullOrBlank() && (!isBuiltin || existingMatch != null || audience.trim() != "owner")) {
                 put("audience", JsonPrimitive(audience.trim()))
             }
             if (tools != null) {
                 put("tools", buildJsonArray { tools.forEach { add(JsonPrimitive(it)) } })
+            }
+            if (!isMain) {
+                if (enabled != null) {
+                    put("enabled", JsonPrimitive(enabled))
+                }
+                if (showInChat != null) {
+                    put("show_in_chat", JsonPrimitive(showInChat))
+                }
             }
         }
         val updatedDef = JsonObject(mergedPersona)
@@ -1864,7 +2059,7 @@ object ConfigPatchBuilders {
                 mergedList.add(updatedDef)
                 replaced = true
             } else {
-                mergedList.add(entry)
+                mergedList.add(stripHydratedSoulFromSibling(entry))
             }
         }
         if (!replaced) {
@@ -1875,6 +2070,41 @@ object ConfigPatchBuilders {
                 put("definitions", JsonArray(mergedList))
             }
         }
+    }
+
+    fun buildPersonaRemovePatch(
+        personaId: String,
+        existingConfig: JsonObject? = null,
+    ): JsonObject {
+        val id = personaId.trim()
+        require(id.isNotBlank()) { "personaId is required" }
+        val existingDefs = (existingConfig?.get("agents") as? JsonObject)
+            ?.get("definitions") as? JsonArray
+            ?: JsonArray(emptyList())
+        val filtered = ArrayList<JsonElement>()
+        for (entry in existingDefs) {
+            val obj = entry as? JsonObject
+            if (obj != null && obj["id"]?.jsonPrimitive?.contentOrNull == id) {
+                continue
+            }
+            filtered.add(stripHydratedSoulFromSibling(entry))
+        }
+        return buildJsonObject {
+            putJsonObject("agents") {
+                put("definitions", JsonArray(filtered))
+            }
+        }
+    }
+
+    private fun stripHydratedSoulFromSibling(entry: JsonElement): JsonElement {
+        val obj = entry as? JsonObject ?: return entry
+        val soulFile = obj["soul_file"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+        if (soulFile.isEmpty() || !obj.containsKey("soul")) return entry
+        val cleaned = LinkedHashMap<String, JsonElement>(obj.size)
+        for ((k, v) in obj) {
+            if (k != "soul") cleaned[k] = v
+        }
+        return JsonObject(cleaned)
     }
 
     fun buildChannelPatch(

@@ -10,12 +10,19 @@ const defaultModelRoute = "primary"
 
 var builtins = []Definition{
 	{
-		ID:    DefaultID,
-		Name:  DefaultName,
-		Tools: []string{"read_file", "write_file", "edit_file", "multi_edit", "delete_file", "move_file", "list_dir", "grep_search", "find_files", "exec", "web_fetch", "web_search", "todo_update", "plan_submit", "plan_step", tools.OperationSearchToolName},
+		ID:         DefaultID,
+		Name:       DefaultName,
+		IsBuiltin:  true,
+		Enabled:    true,
+		ShowInChat: true,
+		Tools:      []string{"read_file", "write_file", "edit_file", "multi_edit", "delete_file", "move_file", "list_dir", "grep_search", "find_files", "exec", "web_fetch", "web_search", "todo_update", "plan_submit", "plan_step", tools.OperationSearchToolName},
 	},
 	{
 		ID:           "engineer",
+		Name:         "Engineer",
+		IsBuiltin:    true,
+		Enabled:      true,
+		ShowInChat:   false,
 		Description:  "Software engineering agent for inspecting, modifying, and validating source repositories.",
 		Instructions: "You are a software engineering agent. Inspect the repository before changing it, keep edits scoped to the task, and validate your work with the project's own build and test commands before reporting done.",
 		Tools:        []string{"read_file", "write_file", "edit_file", "multi_edit", "delete_file", "move_file", "list_dir", "grep_search", "find_files", "exec", "todo_update", "plan_submit", "plan_step"},
@@ -24,6 +31,10 @@ var builtins = []Definition{
 	},
 	{
 		ID:           "reviewer",
+		Name:         "Reviewer",
+		IsBuiltin:    true,
+		Enabled:      true,
+		ShowInChat:   false,
 		Description:  "Code review agent for reading changes and reporting defects and risks.",
 		Instructions: "You are a code review agent. Read the change under review in full, report concrete defects with file and line references, and rank findings by severity. You do not modify code.",
 		Tools:        []string{"read_file", "list_dir", "grep_search", "find_files"},
@@ -32,6 +43,10 @@ var builtins = []Definition{
 	},
 	{
 		ID:           "researcher",
+		Name:         "Researcher",
+		IsBuiltin:    true,
+		Enabled:      true,
+		ShowInChat:   false,
 		Description:  "Research agent for gathering and summarizing sources from the web and local documents.",
 		Instructions: "You are a research agent. Gather sources before concluding, attribute every claim to a source, and distinguish verified facts from inference.",
 		Tools:        []string{"web_fetch", "web_search", "read_file"},

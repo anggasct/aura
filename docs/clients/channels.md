@@ -12,7 +12,7 @@ Aura separates people who message your bots into three clear permission tiers:
 - **Trusted Contacts:** People you explicitly approve (via allowlists or DM pairing with `aura pairing`) who can chat with designated personas without seeing your private owner profile or owner memory.
 - **Public Users (Optional):** If you open a persona to others, you can set per-person token budgets, rate limits, operator handoff (`aura handoff`), and let users erase their own chat data with `/forgetme`.
 
-You can create multiple personas and map specific bot accounts, servers, or chats to each persona under **Settings → Personas & Staff**. All approval requests always go exclusively to you—never to other chat users.
+You can create multiple personas and map specific bot accounts, servers, or chats to each persona under **Settings → Personas**. All approval requests always go exclusively to you—never to other chat users.
 
 ### Common Slash Commands Across Chat Apps
 

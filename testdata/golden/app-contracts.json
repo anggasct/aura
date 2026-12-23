@@ -20348,7 +20348,7 @@
       {
         "id": "personas",
         "group": "workspace",
-        "label": "Personas \u0026 Staff",
+        "label": "Personas",
         "config_sections": [
           "agents",
           "bindings",
@@ -20574,7 +20574,7 @@
       },
       {
         "id": "staff",
-        "label": "Staff"
+        "label": "Delegated"
       },
       {
         "id": "subagent",

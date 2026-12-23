@@ -124,6 +124,7 @@ import dev.aura.mobile.ui.state.displayName
 import dev.aura.mobile.ui.state.filterPersonas
 import dev.aura.mobile.ui.state.monogramLetter
 import dev.aura.mobile.ui.state.orderPersonas
+import dev.aura.mobile.ui.state.visibleChatPersonas
 import dev.aura.mobile.ui.state.panelsForSession
 import dev.aura.mobile.ui.state.projectAccentColor
 import dev.aura.mobile.ui.state.projectIconVector
@@ -447,7 +448,7 @@ fun AuraAppRoot(
             ) {
                 AddProjectSheetContent(
                     sheet = state.addProjectSheet,
-                    personas = state.personas,
+                    personas = state.personas.filter { it.enabled },
                     nodeTargets = state.nodeTargets,
                     callbacks = AddProjectSheetCallbacks(
                         onUpdateSheet = { transform -> controller.updateAddProjectSheet(transform) },
@@ -623,9 +624,12 @@ fun AuraAppRoot(
                 visible = showPersonaSheet,
                 onDismiss = { showPersonaSheet = false },
             ) {
+                val chatPersonas = remember(state.personas, state.activePersona, state.sessions) {
+                    visibleChatPersonas(state.personas, state.activePersona, state.sessions)
+                }
                 PersonaPickerSheetContent(
                     visible = showPersonaSheet,
-                    personas = state.personas,
+                    personas = chatPersonas,
                     activePersona = state.activePersona,
                     recentPersonaIds = state.recentPersonaIds,
                     onPick = { p ->
@@ -1528,7 +1532,7 @@ private fun AuraSettingsAndConfigRouteScreen(
 
         AppRoute.CONFIG_CONTROL -> {
             ConfigControlScreen(
-                state = state.configControl,
+                state = state.configControl.copy(runtimePersonas = state.personas),
                 callbacks = ConfigControlCallbacks(
                     onBack = { controller.navigateBack() },
                     onSelectTab = { controller.selectConfigTab(it) },

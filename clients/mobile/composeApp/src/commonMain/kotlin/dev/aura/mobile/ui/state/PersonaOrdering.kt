@@ -116,6 +116,24 @@ fun orderPersonas(
     )
 }
 
+fun visibleChatPersonas(
+    personas: List<PersonaSummary>,
+    activePersona: String = "main",
+    sessions: List<SessionSummary> = emptyList(),
+): List<PersonaSummary> {
+    val sessionIds = sessions.mapNotNull { it.agentId.trim().lowercase().takeIf(String::isNotEmpty) }.toSet()
+    val activeKey = activePersona.trim().lowercase()
+    return personas.filter { p ->
+        if (!p.enabled) return@filter false
+        val key = p.id.trim().lowercase()
+        p.isDefault ||
+            key == "main" ||
+            (activeKey.isNotEmpty() && key == activeKey) ||
+            key in sessionIds ||
+            p.showInChat
+    }
+}
+
 fun filterPersonas(
     personas: List<PersonaSummary>,
     query: String,

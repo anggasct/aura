@@ -73,6 +73,8 @@ type PersonaLimits struct {
 type Persona struct {
 	ID              string                  `json:"id"`
 	Name            string                  `json:"name,omitempty"`
+	Enabled         *bool                   `json:"enabled,omitempty"`
+	ShowInChat      *bool                   `json:"show_in_chat,omitempty"`
 	Description     string                  `json:"description"`
 	Instructions    string                  `json:"instructions"`
 	SoulFile        string                  `json:"soul_file"`
@@ -183,6 +185,14 @@ func (c Config) validateAccess() error {
 	for i := range c.Definitions {
 		definition := &c.Definitions[i]
 		field := fmt.Sprintf("definitions[%d]", i)
+		if definition.ID == DefaultID {
+			if definition.Enabled != nil && !*definition.Enabled {
+				return configkit.Field(field+".enabled", fault.New(ErrorCodeDefinitionInvalid, "default persona \"main\" cannot be disabled"))
+			}
+			if definition.ShowInChat != nil && !*definition.ShowInChat {
+				return configkit.Field(field+".show_in_chat", fault.New(ErrorCodeDefinitionInvalid, "default persona \"main\" cannot be hidden from chat"))
+			}
+		}
 		switch definition.Audience {
 		case "", AudienceOwner, AudienceTrusted, AudiencePublic:
 		default:

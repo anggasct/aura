@@ -38,7 +38,7 @@ This page gives a quick overview of every app, messaging channel, built-in tool,
 - **Web Reading & Search:** Fetch public web pages and search with DuckDuckGo out of the box, or configure SearXNG, Brave Search, and Tavily fallback in **Settings → Tools & Extensions**.
 - **Memory & Profile:** Built-in local conversation search, optional semantic search, idle topic graph and draft playbooks, static and learned owner profiles, and signed encrypted archive exports.
 - **Personal Knowledge Base:** Index local Markdown, text, PDF, and office documents with automatic or on-demand retrieval and folder trust vouching.
-- **Planning, Workflows & Multi-Agent:** Plan Mode (`/plan`), Todo lists (`/todo`), Lasting Goals, Workflows & Routines, Reusable Skills, Subagents, Specialist Personas (Staff), and Live Agents (Command Center).
+- **Planning, Workflows & Multi-Agent:** Plan Mode (`/plan`), Todo lists (`/todo`), Lasting Goals, Workflows & Routines, Reusable Skills, Subagents, Delegated Personas, and Live Agents (Command Center).
 
 ### Voice, Vision & Real-World Integrations
 

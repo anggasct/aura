@@ -506,11 +506,20 @@ func TestBuildResolvesPersonaNames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	for id, want := range map[string]string{DefaultID: DefaultName, "kuma": "kuma", "engineer": "Eng", "reviewer": "reviewer"} {
+	for id, want := range map[string]string{DefaultID: DefaultName, "kuma": "kuma", "engineer": "Eng", "reviewer": "Reviewer", "researcher": "Researcher"} {
 		definition, ok := registry.Lookup(id)
 		if !ok || definition.Name != want {
 			t.Errorf("%s name = %q (registered %v), want %q", id, definition.Name, ok, want)
 		}
+	}
+	if def, _ := registry.Lookup("engineer"); !def.IsBuiltin || !def.IsCustomized || !def.Enabled || def.ShowInChat {
+		t.Fatalf("customized builtin engineer flags = %+v", def)
+	}
+	if def, _ := registry.Lookup("reviewer"); !def.IsBuiltin || def.IsCustomized || !def.Enabled || def.ShowInChat {
+		t.Fatalf("default builtin reviewer flags = %+v", def)
+	}
+	if def, _ := registry.Lookup("kuma"); def.IsBuiltin || def.IsCustomized || !def.Enabled || !def.ShowInChat {
+		t.Fatalf("custom persona kuma flags = %+v", def)
 	}
 	renamed, err := Build([]Persona{{ID: DefaultID, Name: "Mira"}}, validTools, validToolCatalog, []string{"primary"}, "en")
 	if err != nil {
@@ -525,6 +534,55 @@ func TestBuildResolvesPersonaNames(t *testing.T) {
 	}
 	if main, _ := unnamed.Lookup(DefaultID); main.Name != DefaultName {
 		t.Fatalf("main override without a name = %q, want %q", main.Name, DefaultName)
+	}
+}
+
+func TestPersonaVisibilityEnablementAndMainGuard(t *testing.T) {
+	t.Parallel()
+	falseVal := false
+	trueVal := true
+
+	if _, err := Build([]Persona{{ID: DefaultID, Enabled: &falseVal}}, validTools, validToolCatalog, []string{"primary"}, "en"); !fault.HasCode(err, ErrorCodeDefinitionInvalid) {
+		t.Fatalf("disabling main error = %v, want %s", err, ErrorCodeDefinitionInvalid)
+	}
+	if _, err := Build([]Persona{{ID: DefaultID, ShowInChat: &falseVal}}, validTools, validToolCatalog, []string{"primary"}, "en"); !fault.HasCode(err, ErrorCodeDefinitionInvalid) {
+		t.Fatalf("hiding main error = %v, want %s", err, ErrorCodeDefinitionInvalid)
+	}
+	if err := (Config{Definitions: []Persona{{ID: DefaultID, Enabled: &falseVal}}}).Validate(); !fault.HasCode(err, ErrorCodeDefinitionInvalid) {
+		t.Fatalf("Config.Validate disabling main = %v, want %s", err, ErrorCodeDefinitionInvalid)
+	}
+	if err := (Config{Definitions: []Persona{{ID: DefaultID, ShowInChat: &falseVal}}}).Validate(); !fault.HasCode(err, ErrorCodeDefinitionInvalid) {
+		t.Fatalf("Config.Validate hiding main = %v, want %s", err, ErrorCodeDefinitionInvalid)
+	}
+
+	reg, err := Build([]Persona{
+		{ID: "engineer", Enabled: &falseVal},
+		{ID: "researcher", ShowInChat: &trueVal},
+		{ID: "writer", Description: "Drafts clear prose", Instructions: "Write clearly."},
+	}, validTools, validToolCatalog, []string{"primary"}, "en")
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	if eng, ok := reg.Lookup("engineer"); !ok || eng.Enabled {
+		t.Fatalf("engineer lookup = (%+v, %v), want disabled", eng, ok)
+	}
+	if res, ok := reg.Lookup("researcher"); !ok || !res.Enabled || !res.ShowInChat || !res.IsCustomized {
+		t.Fatalf("researcher lookup = (%+v, %v), want enabled+showInChat+customized", res, ok)
+	}
+	if wr, ok := reg.Lookup("writer"); !ok || !wr.Enabled || !wr.ShowInChat || wr.IsBuiltin {
+		t.Fatalf("writer lookup = (%+v, %v), want custom enabled+showInChat", wr, ok)
+	}
+
+	specialists := reg.SpecialistsFor(DefaultID)
+	for _, sp := range specialists {
+		if sp.ID == "engineer" {
+			t.Fatal("disabled persona engineer must not appear in SpecialistsFor")
+		}
+	}
+	engID := "engineer"
+	if _, err := reg.ResolveSpecialist(DefaultID, nil, &engID); !fault.HasCode(err, ErrorCodePersonaInvalid) {
+		t.Fatalf("ResolveSpecialist disabled engineer = %v, want %s", err, ErrorCodePersonaInvalid)
 	}
 }
 
@@ -686,5 +744,30 @@ func TestBuildTreatsToolsAbsentFromCatalogAsEffectfulForPublicPrincipals(t *test
 	}
 	if _, err := Build([]Persona{persona}, []string{"custom_tool"}, nil, nil, "en"); !fault.HasCode(err, ErrorCodePersonaInvalid) {
 		t.Fatalf("Build with absent catalog tool = %v, want %s", err, ErrorCodePersonaInvalid)
+	}
+}
+
+func TestDisabledPersonaBlockedFromResolveCoordinatorAndA2A(t *testing.T) {
+	disabled := false
+	registry, err := Build([]Persona{
+		{
+			ID:      "engineer",
+			Enabled: &disabled,
+			A2A:     &PersonaA2A{Expose: true, Skills: []string{"code"}},
+		},
+	}, validTools, validToolCatalog, nil, "en")
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	engID := "engineer"
+	if _, err := registry.Resolve(nil, &engID); !fault.HasCode(err, ErrorCodePersonaInvalid) {
+		t.Fatalf("Resolve(preferID=disabled) = %v, want %s", err, ErrorCodePersonaInvalid)
+	}
+	if specs := registry.SpecialistsFor("engineer"); len(specs) != 0 {
+		t.Fatalf("SpecialistsFor(disabled coordinator) = %+v, want empty", specs)
+	}
+	if exposed := registry.ExposedA2APersonas(); len(exposed) != 0 {
+		t.Fatalf("ExposedA2APersonas() = %+v, want empty for disabled persona", exposed)
 	}
 }

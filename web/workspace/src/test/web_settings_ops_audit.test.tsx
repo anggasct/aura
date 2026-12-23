@@ -364,13 +364,13 @@ describe('PersonasScreen avatar loading, preservation, and passkey commit gating
     fireEvent.click(screen.getByRole('button', { name: /Verify & Confirm/i }));
 
     await waitFor(() =>
-      expect(bridge.calls.some((c) => c.path === '/v1/app/avatars/profiles/aura' && c.method === 'PUT')).toBe(true),
+      expect(bridge.calls.some((c) => c.path === '/v1/app/avatars/profiles/coder' && c.method === 'PUT')).toBe(true),
     );
     let applyIdx = -1;
     let avatarPutIdx = -1;
     bridge.calls.forEach((c, idx) => {
       if (c.path === '/v1/app/config/apply') applyIdx = idx;
-      if (c.path === '/v1/app/avatars/profiles/aura' && c.method === 'PUT') avatarPutIdx = idx;
+      if (c.path === '/v1/app/avatars/profiles/coder' && c.method === 'PUT') avatarPutIdx = idx;
     });
     expect(avatarPutIdx).toBeGreaterThan(applyIdx);
   });

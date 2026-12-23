@@ -45,7 +45,7 @@ Manage media features under **Settings → Voice & Media**:
 
 - **Image Inspection:** Attach screenshots, receipts, diagrams, or photos in chat (Web, Desktop, Mobile, Discord, Telegram, Email, or Terminal). Aura checks images safely before sending them to a vision-capable model and strips unnecessary file metadata.
 - **Image Generation & Editing:** Connect **Google Imagen**, **OpenAI Images**, an OpenAI-compatible image endpoint, or a self-hosted **ComfyUI** server to generate or edit images with its own separate budget limit.
-- **Animated Avatars:** Optionally enable smooth, audio-synced visual avatars for your personas under **Settings → Personas & Staff**.
+- **Animated Avatars:** Optionally enable smooth, audio-synced visual avatars for your personas under **Settings → Personas**.
 
 ## Voice, Live Talk Mode, Calls & Meetings
 

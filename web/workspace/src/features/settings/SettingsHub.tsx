@@ -88,6 +88,7 @@ interface SettingsHubProps {
   palette?: 'graphite' | 'stone' | 'pine';
   onChangeThemeMode?: (mode: 'system' | 'dark' | 'light') => void;
   onChangePalette?: (palette: 'graphite' | 'stone' | 'pine') => void;
+  onPersonasChanged?: () => Promise<void>;
   onProjectsChanged?: () => Promise<void>;
   onOpenNewProject?: () => void;
   onTargetsUpdated?: (targets: NodeTarget[]) => void;
@@ -172,6 +173,7 @@ export function SettingsHub({
   palette = 'graphite',
   onChangeThemeMode,
   onChangePalette,
+  onPersonasChanged,
   onProjectsChanged,
   onOpenNewProject,
   onTargetsUpdated,
@@ -1255,11 +1257,18 @@ export function SettingsHub({
           {doc && section === 'personas' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
               <PersonasScreen
-                key={`personas-${doc.active_revision}`}
                 doc={doc}
+                personas={personas}
                 avatarProfiles={avatarProfiles}
                 onApplyPatch={(patch, reason, onCommitted) =>
-                  applyWithOptionalPasskey(patch, reason, undefined, onCommitted)
+                  applyWithOptionalPasskey(patch, reason, undefined, async () => {
+                    if (onCommitted) {
+                      await onCommitted();
+                    }
+                    if (onPersonasChanged) {
+                      await onPersonasChanged();
+                    }
+                  })
                 }
                 onSaveAvatar={async (agentId, payload) => {
                   try {
@@ -1275,6 +1284,9 @@ export function SettingsHub({
                         accent_token: String(saved.accent_token || payload.accent_token),
                       },
                     ]);
+                    if (onPersonasChanged) {
+                      await onPersonasChanged();
+                    }
                     setNotice({ kind: 'success', text: `Updated avatar profile for ${agentId}.` });
                   } catch (err) {
                     const msg = err instanceof Error ? err.message : 'Failed to save avatar profile';
@@ -1285,8 +1297,8 @@ export function SettingsHub({
               />
               {activeDomain?.schemaPanelSections && (
                 <SchemaDomainPanel
-                  title="Bindings, Staff, Children & Command Center"
-                  subtitle="Configure persona channel bindings, staff fan-out limits, child budgets, and Command Center."
+                  title="Channel Bindings, Delegation & Command Center"
+                  subtitle="Configure persona channel bindings, delegation fan-out limits, background worker budgets, and Command Center."
                   sectionNames={activeDomain.schemaPanelSections}
                   doc={doc}
                   schema={schema}

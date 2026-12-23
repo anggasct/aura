@@ -85,7 +85,7 @@ func SurfaceIAContract() SurfaceIA {
 		SettingsDomains: []SurfaceSettingsDomain{
 			{ID: "projects", Group: "workspace", Label: "Projects", ConfigSections: []string{}},
 			{ID: "models", Group: "workspace", Label: "Models & Budget", ConfigSections: []string{"models", "model_routes", "usage"}},
-			{ID: "personas", Group: "workspace", Label: "Personas & Staff", ConfigSections: []string{"agents", "bindings", "staff", "children", "command_center"}},
+			{ID: "personas", Group: "workspace", Label: "Personas", ConfigSections: []string{"agents", "bindings", "staff", "children", "command_center"}},
 			{ID: "memory", Group: "workspace", Label: "Memory & Knowledge", ConfigSections: []string{"owner", "memory", "profile", "context", "knowledge", "skills", "plan"}},
 			{ID: "channels", Group: "connectivity", Label: "Channels", ConfigSections: []string{"channels"}},
 			{ID: "voice_media", Group: "connectivity", Label: "Voice & Media", ConfigSections: []string{"speech", "talk", "vision", "image_generation", "meetings", "telephony"}},
@@ -119,7 +119,7 @@ func SurfaceIAContract() SurfaceIA {
 		LiveAgentKinds: []SurfaceNamedItem{
 			{ID: "all", Label: "All"},
 			{ID: "command", Label: "Command Runs"},
-			{ID: "staff", Label: "Staff"},
+			{ID: "staff", Label: "Delegated"},
 			{ID: "subagent", Label: "Sub-agents"},
 		},
 		SessionRowActions: []string{"move_to_project", "rename", "fork", "delete"},

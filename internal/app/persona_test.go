@@ -69,7 +69,7 @@ func TestPersonaListShowsSoulSourceAndDigest(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^ID\tNAME\tSOUL\tSOUL_SHA256\tMODEL_ROUTE$`).MatchString(out.String()) {
 		t.Errorf("persona list header:\n%s", out)
 	}
-	for _, row := range []string{`(?m)^main\s+Aura\s+\(none\)`, `(?m)^engineer\s+engineer\s+inline`} {
+	for _, row := range []string{`(?m)^main\s+Aura\s+\(none\)`, `(?m)^engineer\s+Engineer\s+inline`, `(?m)^reviewer\s+Reviewer\s+inline`, `(?m)^researcher\s+Researcher\s+inline`} {
 		if !regexp.MustCompile(row).MatchString(out.String()) {
 			t.Errorf("persona list output lacks %s:\n%s", row, out)
 		}
@@ -177,5 +177,56 @@ func TestChatRejectsUnknownPersona(t *testing.T) {
 	_, err = Build(t.Context(), opts)
 	if !fault.HasCode(err, turn.ErrorCodePersonaNotFound) {
 		t.Fatalf("chat --persona ghost error = %v, want persona_not_found", err)
+	}
+}
+
+func TestUnifiedPersonaConfigLifecycleAndDisabledEnforcement(t *testing.T) {
+	t.Parallel()
+	path := writeAgentsConfig(t, `storage:
+  path: `+t.TempDir()+`
+agents:
+  definitions:
+    - id: engineer
+      name: Staff Engineer
+      show_in_chat: true
+    - id: reviewer
+      enabled: false
+    - id: writer
+      name: Writer & Editor
+      description: Drafts and polishes prose
+      soul: Write clearly and concisely.
+      model_route: ""
+      audience: owner
+      enabled: true
+      show_in_chat: true
+      limits:
+        budget_tokens: 24000
+`)
+	registry := personaRegistry(t, path)
+	lookup := &appPersonaLookup{registry: registry}
+
+	if !lookup.HasAgent("engineer") || !lookup.HasAgent("writer") {
+		t.Fatal("expected enabled engineer and custom writer to be available")
+	}
+	if lookup.HasAgent("reviewer") {
+		t.Fatal("disabled reviewer must not pass HasAgent")
+	}
+
+	listed := lookup.ListPersonas()
+	byID := make(map[string]int, len(listed))
+	for i := range listed {
+		byID[listed[i].ID] = i
+	}
+	eng := listed[byID["engineer"]]
+	if !eng.IsBuiltin || !eng.IsCustomized || !eng.ShowInChat || eng.Name != "Staff Engineer" {
+		t.Fatalf("engineer summary = %+v", eng)
+	}
+	rev := listed[byID["reviewer"]]
+	if rev.Enabled {
+		t.Fatalf("reviewer summary should report enabled=false: %+v", rev)
+	}
+	writer := listed[byID["writer"]]
+	if writer.IsBuiltin || !writer.Enabled || !writer.ShowInChat || writer.ModelRoute != "" {
+		t.Fatalf("writer summary = %+v", writer)
 	}
 }

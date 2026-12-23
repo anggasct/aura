@@ -56,8 +56,8 @@ For bigger tasks, Aura supports three ways to split work—all respecting your s
 
 | Feature | Where to Manage It | Best For |
 | --- | --- | --- |
-| **Background Subagents** | **Settings → Personas & Staff** · `aura children` | Handing off a quick background task (like researching a topic or summarizing files) while you keep chatting. Subagents never get broader permissions than the main assistant. |
-| **Specialist Personas (Staff)** | **Settings → Personas & Staff** · `aura staff` | Setting up a main assistant that delegates specific tasks to specialized personas (for example, a coding helper, writing editor, or research analyst). |
+| **Background Subagents** | **Settings → Personas** · `aura children` | Handing off a quick background task (like researching a topic or summarizing files) while you keep chatting. Subagents never get broader permissions than the main assistant. |
+| **Delegated Personas** | **Settings → Personas** · `aura staff` | Setting up a main assistant that delegates specific tasks to specialized personas (built-in `Engineer`, `Reviewer`, `Researcher`, or custom personas from starter templates). Built-in specialists stay hidden from everyday Chat dropdowns by default until you turn on **Show in Chat**, and any built-in can be customized, reset to default, or disabled. |
 | **Live Agents (Command Center)** | **Live Agents** (`/agents`) · `aura center` | Coordinating multiple worker agents on a larger project with a shared message board, live progress checklist, and a separate read-only reviewer before finishing. You can steer or cancel a run anytime. |
 
 ## Workflows, Schedules, Goals & Daily Briefings

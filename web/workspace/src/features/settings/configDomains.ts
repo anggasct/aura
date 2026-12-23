@@ -62,10 +62,10 @@ export const SETTINGS_DOMAINS: SettingsDomainEntry[] = [
   },
   {
     id: 'personas',
-    label: 'Personas & Staff',
+    label: 'Personas',
     group: 'Workspace',
     scope: 'server',
-    description: 'Assistant personas, avatar presence, channel bindings, staff, and sub-agents.',
+    description: 'Assistant personas, chat visibility, avatar presence, channel bindings, delegation, and sub-agents.',
     configSections: ['agents', 'bindings', 'staff', 'children', 'command_center'],
     schemaPanelSections: ['bindings', 'staff', 'children', 'command_center'],
   },

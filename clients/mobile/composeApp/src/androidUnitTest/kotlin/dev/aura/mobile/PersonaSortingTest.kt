@@ -24,9 +24,16 @@ import dev.aura.mobile.storage.AuraLocalStore
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
 import dev.aura.mobile.ui.state.AuraAppController
+import dev.aura.mobile.ui.state.ConfigDocumentParsers
+import dev.aura.mobile.ui.state.ConfigPatchBuilders
 import dev.aura.mobile.ui.state.filterPersonas
 import dev.aura.mobile.ui.state.orderPersonas
 import dev.aura.mobile.ui.state.recordRecentPersona
+import dev.aura.mobile.ui.state.visibleChatPersonas
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.respond
@@ -205,6 +212,94 @@ class PersonaSortingTest {
         assertEquals(listOf("main", "design"), fallbackIds)
         assertFalse("engineer" in fallbackIds)
         assertFalse("reviewer" in fallbackIds)
+    }
+
+    @Test
+    fun filtersChatPersonasByVisibilityAndMergesBuiltinsForSettings() {
+        val raw = """
+            {
+              "default_agent_id": "main",
+              "personas": [
+                {
+                  "id": "main",
+                  "name": "Aura",
+                  "is_default": true,
+                  "is_builtin": true,
+                  "enabled": true,
+                  "show_in_chat": true,
+                  "budget_tokens": 16000
+                },
+                {
+                  "id": "engineer",
+                  "name": "Engineer",
+                  "description": "Coding specialist",
+                  "is_default": false,
+                  "is_builtin": true,
+                  "enabled": true,
+                  "show_in_chat": false,
+                  "budget_tokens": 32000,
+                  "tools": ["read_file", "write_file"]
+                },
+                {
+                  "id": "writer",
+                  "name": "Writer",
+                  "is_default": false,
+                  "is_builtin": false,
+                  "enabled": true,
+                  "show_in_chat": true
+                },
+                {
+                  "id": "paused",
+                  "name": "Paused",
+                  "is_default": false,
+                  "is_builtin": false,
+                  "enabled": false,
+                  "show_in_chat": true
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val decoded = AuraWireJson.decodeFromString(PersonasResponse.serializer(), raw)
+        assertEquals(listOf("main", "writer"), visibleChatPersonas(decoded.personas).map { it.id })
+        assertEquals(
+            listOf("main", "engineer", "writer"),
+            visibleChatPersonas(decoded.personas, activePersona = "engineer").map { it.id },
+        )
+        assertEquals(
+            listOf("main", "engineer", "writer"),
+            visibleChatPersonas(
+                decoded.personas,
+                activePersona = "main",
+                sessions = listOf(SessionSummary(id = "s1", agentId = "engineer")),
+            ).map { it.id },
+        )
+
+        val merged = ConfigDocumentParsers.mergePersonas(decoded.personas, null)
+        assertEquals(listOf("main", "engineer", "writer", "paused"), merged.map { it.id })
+        val eng = merged.first { it.id == "engineer" }
+        assertTrue(eng.isBuiltin)
+        assertFalse(eng.showInChat)
+        assertEquals(listOf("read_file", "write_file"), eng.tools)
+
+        val updatePatch = ConfigPatchBuilders.buildPersonaInlineSoulAndBudgetPatch(
+            personaId = "engineer",
+            personaName = "Staff Engineer",
+            inlineSoul = "Concise engineering voice",
+            budgetTokens = 40000,
+            description = "Builds and verifies code",
+            enabled = true,
+            showInChat = true,
+        )
+        val defs = updatePatch["agents"]?.jsonObject?.get("definitions") as JsonArray
+        assertEquals(1, defs.size)
+        val updatedObj = defs[0].jsonObject
+        assertEquals("engineer", updatedObj["id"]?.jsonPrimitive?.content)
+        assertEquals(true, updatedObj["show_in_chat"]?.jsonPrimitive?.booleanOrNull)
+
+        val resetPatch = ConfigPatchBuilders.buildPersonaRemovePatch("engineer", updatePatch)
+        val remaining = resetPatch["agents"]?.jsonObject?.get("definitions") as JsonArray
+        assertTrue(remaining.isEmpty())
     }
 
     private class TestKeyStore : HardwareKeyStore {

@@ -648,7 +648,16 @@ export interface PersonaSummary {
   id: string;
   name: string;
   description?: string;
+  instructions?: string;
   is_default: boolean;
+  is_builtin?: boolean;
+  is_customized?: boolean;
+  enabled?: boolean;
+  show_in_chat?: boolean;
+  model_route?: string;
+  audience?: string;
+  budget_tokens?: number;
+  tools?: string[];
   avatar?: AvatarSummary;
 }
 

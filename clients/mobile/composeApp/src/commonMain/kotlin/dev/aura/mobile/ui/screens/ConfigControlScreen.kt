@@ -77,6 +77,9 @@ import dev.aura.mobile.ui.state.ConfigControlUiState
 import dev.aura.mobile.ui.state.ConfigDocumentParsers
 import dev.aura.mobile.ui.state.ConfigPatchBuilders
 import dev.aura.mobile.ui.state.ConfigSectionTab
+import dev.aura.mobile.ui.state.PERSONA_STARTER_TEMPLATES
+import dev.aura.mobile.ui.state.PersonaConfigView
+import dev.aura.mobile.ui.state.PersonaStarterTemplate
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
@@ -503,38 +506,51 @@ private fun PersonasStaffSection(
 ) {
     val c = LocalAuraColors.current
     val cfg = state.document?.config
-    val personas = remember(state.activeRevision, cfg) {
-        ConfigDocumentParsers.parsePersonas(cfg)
+    val personas = remember(state.activeRevision, cfg, state.runtimePersonas) {
+        ConfigDocumentParsers.mergePersonas(state.runtimePersonas, cfg)
     }
     var selectedPersonaId by remember(state.activeRevision, personas) {
         mutableStateOf(personas.firstOrNull()?.id ?: "main")
     }
-    var creatingNew by remember(state.activeRevision) { mutableStateOf(personas.isEmpty()) }
-    val activePersona = personas.firstOrNull { it.id == selectedPersonaId }
+    var creatingNew by remember(state.activeRevision) { mutableStateOf(false) }
+    var confirmDelete by remember(state.activeRevision, selectedPersonaId, creatingNew) { mutableStateOf(false) }
+    val activePersona = personas.firstOrNull { it.id == selectedPersonaId } ?: personas.firstOrNull()
 
-    var personaId by remember(state.activeRevision, selectedPersonaId, creatingNew) {
+    var personaId by remember(state.activeRevision, selectedPersonaId, creatingNew, activePersona) {
         mutableStateOf(if (creatingNew) "" else activePersona?.id ?: "main")
     }
-    var personaName by remember(state.activeRevision, selectedPersonaId, creatingNew) {
+    var personaName by remember(state.activeRevision, selectedPersonaId, creatingNew, activePersona) {
         mutableStateOf(if (creatingNew) "" else activePersona?.name.orEmpty())
     }
-    var inlineSoul by remember(state.activeRevision, selectedPersonaId, creatingNew) {
+    var description by remember(state.activeRevision, selectedPersonaId, creatingNew, activePersona) {
+        mutableStateOf(if (creatingNew) "" else activePersona?.description.orEmpty())
+    }
+    var inlineSoul by remember(state.activeRevision, selectedPersonaId, creatingNew, activePersona) {
         mutableStateOf(
-            if (creatingNew) {
+            if (creatingNew || !activePersona?.soulFile.isNullOrBlank()) {
                 ""
             } else {
-                activePersona?.soul?.ifBlank { activePersona.instructions }.orEmpty()
+                activePersona?.soul.orEmpty()
             },
         )
     }
-    var budgetTokens by remember(state.activeRevision, selectedPersonaId, creatingNew) {
-        mutableStateOf((activePersona?.budgetTokens ?: 32000).toString())
+    var budgetTokens by remember(state.activeRevision, selectedPersonaId, creatingNew, activePersona) {
+        mutableStateOf((activePersona?.budgetTokens ?: 16000).toString())
     }
-    var modelRoute by remember(state.activeRevision, selectedPersonaId, creatingNew) {
-        mutableStateOf(activePersona?.modelRoute ?: "default")
+    var modelRoute by remember(state.activeRevision, selectedPersonaId, creatingNew, activePersona) {
+        mutableStateOf(activePersona?.modelRoute.orEmpty())
     }
-    var audience by remember(state.activeRevision, selectedPersonaId, creatingNew) {
+    var audience by remember(state.activeRevision, selectedPersonaId, creatingNew, activePersona) {
         mutableStateOf(activePersona?.audience ?: "owner")
+    }
+    var enabled by remember(state.activeRevision, selectedPersonaId, creatingNew, activePersona) {
+        mutableStateOf(if (creatingNew) true else activePersona?.enabled ?: true)
+    }
+    var showInChat by remember(state.activeRevision, selectedPersonaId, creatingNew, activePersona) {
+        mutableStateOf(if (creatingNew) true else activePersona?.showInChat ?: true)
+    }
+    var validationError by remember(state.activeRevision, selectedPersonaId, creatingNew) {
+        mutableStateOf<String?>(null)
     }
     var avatarSheetOpen by remember { mutableStateOf(false) }
     var avatarProfile by remember(personaId) {
@@ -542,8 +558,8 @@ private fun PersonasStaffSection(
     }
 
     ControlCard(
-        title = "Personas, Inline Soul & Staff (${personas.size})",
-        subtitle = "Select an existing persona or add a new one. Edits preserve untouched tools, bindings, and limits.",
+        title = "Personas (${personas.size})",
+        subtitle = "Edit built-in and custom personas, control Chat visibility, or start from a template.",
     ) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -566,21 +582,72 @@ private fun PersonasStaffSection(
                 onClick = { creatingNew = true },
             )
         }
-        if (!creatingNew && !activePersona?.soulFile.isNullOrBlank() && activePersona?.soul.isNullOrBlank()) {
-            StatusCard(
-                text = "Currently loaded from soul_file: ${activePersona?.soulFile}. Saving inline soul replaces soul_file.",
-                isError = false,
+
+        if (creatingNew) {
+            PersonaStarterTemplateRow(
+                existingIds = personas.map { it.id }.toSet(),
+                onSelect = { tpl, resolvedId ->
+                    personaId = resolvedId
+                    personaName = tpl.name
+                    description = tpl.description
+                    inlineSoul = tpl.soul
+                    showInChat = tpl.showInChat
+                    budgetTokens = tpl.budgetTokens.toString()
+                    enabled = true
+                },
             )
+        } else if (activePersona != null) {
+            PersonaStatusRow(
+                persona = activePersona,
+                onResetToDefault = {
+                    val patch = ConfigPatchBuilders.buildPersonaRemovePatch(activePersona.id, cfg)
+                    onValidateAndPreview(patch, "reset persona ${activePersona.id} to default")
+                },
+                onRequestDelete = { confirmDelete = true },
+            )
+            if (confirmDelete && !activePersona.isBuiltin && !activePersona.isDefault) {
+                PersonaDeleteConfirmRow(
+                    personaName = activePersona.name.ifBlank { activePersona.id },
+                    onCancel = { confirmDelete = false },
+                    onConfirm = {
+                        confirmDelete = false
+                        val patch = ConfigPatchBuilders.buildPersonaRemovePatch(activePersona.id, cfg)
+                        onValidateAndPreview(patch, "delete persona ${activePersona.id}")
+                    },
+                )
+            }
+            if (activePersona.soulFile.isNotBlank() && activePersona.soul.isBlank()) {
+                StatusCard(
+                    text = "This persona currently loads instructions from a file (${activePersona.soulFile}). Entering custom instructions below will replace the file reference.",
+                    isError = false,
+                )
+            }
         }
-        WizardTextField("PERSONA ID", personaId, { personaId = it.trim().lowercase() }, "main", useMono = true)
+
+        if (!validationError.isNullOrBlank()) {
+            StatusCard(text = validationError.orEmpty(), isError = true)
+        }
+
+        PersonaVisibilityToggles(
+            isDefault = !creatingNew && (activePersona?.isDefault == true || personaId == "main"),
+            enabled = enabled,
+            showInChat = showInChat,
+            onEnabledChange = { enabled = it },
+            onShowInChatChange = { showInChat = it },
+        )
+
+        if (creatingNew) {
+            WizardTextField("PERSONA ID", personaId, { personaId = it.trim().lowercase() }, "writer", useMono = true)
+        }
         WizardTextField("DISPLAY NAME", personaName, { personaName = it }, "Aura")
-        WizardTextField("INLINE SOUL (DB-STORED)", inlineSoul, { inlineSoul = it }, "Persona instructions…", minLines = 4)
+        WizardTextField("SHORT DESCRIPTION", description, { description = it }, "What this persona specializes in…")
+        WizardTextField("INSTRUCTIONS & PERSONALITY", inlineSoul, { inlineSoul = it }, "Describe tone, priorities, and how this persona should help…", minLines = 4)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(modifier = Modifier.weight(1f)) {
-                WizardTextField("BUDGET TOKENS", budgetTokens, { budgetTokens = it.filter(Char::isDigit) }, "32000", useMono = true)
+                WizardTextField("TOKEN BUDGET", budgetTokens, { budgetTokens = it.filter(Char::isDigit) }, "16000", useMono = true)
             }
             Box(modifier = Modifier.weight(1f)) {
-                WizardTextField("MODEL ROUTE", modelRoute, { modelRoute = it }, "default", useMono = true)
+                WizardTextField("MODEL ROUTE", modelRoute, { modelRoute = it }, "Default (primary)", useMono = true)
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -596,21 +663,41 @@ private fun PersonasStaffSection(
             )
         }
         AuraActionButton(
-            label = "Preview Persona Update",
+            label = if (creatingNew) "Preview New Persona" else "Preview Persona Update",
             variant = AuraButtonVariant.Primary,
             fullWidth = true,
             enabled = personaId.isNotBlank() && (budgetTokens.toIntOrNull() ?: 0) > 0,
             onClick = {
+                val cleanId = personaId.trim().lowercase()
+                if (creatingNew) {
+                    if (!MOBILE_PERSONA_ID_REGEX.matches(cleanId)) {
+                        validationError = "Persona ID must start with a lowercase letter and use only letters, digits, hyphens, or underscores."
+                        return@AuraActionButton
+                    }
+                    if (personas.any { it.id.equals(cleanId, ignoreCase = true) }) {
+                        validationError = "Persona \"$cleanId\" already exists. Choose a different ID."
+                        return@AuraActionButton
+                    }
+                    if (description.trim().isEmpty() || inlineSoul.trim().isEmpty()) {
+                        validationError = "Enter both a short description and instructions for your new persona."
+                        return@AuraActionButton
+                    }
+                }
+                validationError = null
+                val isMain = cleanId == "main"
                 val patch = ConfigPatchBuilders.buildPersonaInlineSoulAndBudgetPatch(
-                    personaId = personaId,
-                    personaName = personaName.ifBlank { personaId },
+                    personaId = cleanId,
+                    personaName = personaName.ifBlank { cleanId },
                     inlineSoul = inlineSoul,
-                    budgetTokens = budgetTokens.toIntOrNull() ?: 32000,
+                    budgetTokens = budgetTokens.toIntOrNull() ?: 16000,
                     modelRoute = modelRoute,
                     audience = audience.ifBlank { null },
                     existingConfig = cfg,
+                    description = description,
+                    enabled = if (isMain) null else enabled,
+                    showInChat = if (isMain) null else showInChat,
                 )
-                onValidateAndPreview(patch, "update persona $personaId")
+                onValidateAndPreview(patch, if (creatingNew) "create persona $cleanId" else "update persona $cleanId")
             },
         )
         AuraActionButton(
@@ -631,6 +718,160 @@ private fun PersonasStaffSection(
             avatarSheetOpen = false
         },
     )
+}
+
+private val MOBILE_PERSONA_ID_REGEX = Regex("^[a-z][a-z0-9_-]{0,63}$")
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PersonaStarterTemplateRow(
+    existingIds: Set<String>,
+    onSelect: (PersonaStarterTemplate, String) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("START FROM A TEMPLATE", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            PERSONA_STARTER_TEMPLATES.forEach { tpl ->
+                AuraPillChip(
+                    label = tpl.label,
+                    selected = false,
+                    onClick = {
+                        var candidate = tpl.suggestedId
+                        if (candidate.isNotEmpty() && candidate in existingIds) {
+                            var n = 2
+                            while ("$candidate-$n" in existingIds) n++
+                            candidate = "$candidate-$n"
+                        }
+                        onSelect(tpl, candidate)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PersonaStatusRow(
+    persona: PersonaConfigView,
+    onResetToDefault: () -> Unit,
+    onRequestDelete: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val badges = buildList {
+        if (persona.isDefault) add("Default")
+        add(if (persona.isBuiltin) "Built-in" else "Custom")
+        if (persona.isBuiltin && (persona.isCustomized || persona.hasConfigOverride)) add("Customized")
+        if (!persona.enabled) add("Disabled") else if (!persona.showInChat) add("Delegation Only")
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            badges.forEach { label ->
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(c.surface2)
+                        .border(1.dp, c.hairline, RoundedCornerShape(99.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Text(label, style = MaterialTheme.typography.labelSmall, color = c.ink2)
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (persona.isBuiltin && (persona.isCustomized || persona.hasConfigOverride)) {
+                AuraActionButton(
+                    label = "Reset to Default",
+                    variant = AuraButtonVariant.Secondary,
+                    onClick = onResetToDefault,
+                )
+            }
+            if (!persona.isBuiltin && !persona.isDefault) {
+                AuraActionButton(
+                    label = "Delete Persona",
+                    variant = AuraButtonVariant.Destructive,
+                    onClick = onRequestDelete,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PersonaDeleteConfirmRow(
+    personaName: String,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Md))
+            .background(c.dangerBg)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            "Delete custom persona \"$personaName\"? Past chats stay in history.",
+            style = MaterialTheme.typography.bodySmall,
+            color = c.danger,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AuraActionButton(label = "Cancel", variant = AuraButtonVariant.Secondary, onClick = onCancel)
+            AuraActionButton(label = "Confirm Delete", variant = AuraButtonVariant.Destructive, onClick = onConfirm)
+        }
+    }
+}
+
+@Composable
+private fun PersonaVisibilityToggles(
+    isDefault: Boolean,
+    enabled: Boolean,
+    showInChat: Boolean,
+    onEnabledChange: (Boolean) -> Unit,
+    onShowInChatChange: (Boolean) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Enabled", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+                Text(
+                    if (isDefault) "Default persona Aura is always enabled." else "Include in Chat and delegation.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.ink3,
+                )
+            }
+            Switch(checked = enabled, onCheckedChange = onEnabledChange, enabled = !isDefault)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Show in Chat", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+                Text(
+                    if (isDefault) "Default persona Aura always appears in Chat." else "Off keeps this persona delegation-only.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.ink3,
+                )
+            }
+            Switch(checked = showInChat, onCheckedChange = onShowInChatChange, enabled = !isDefault && enabled)
+        }
+    }
 }
 
 @Composable
