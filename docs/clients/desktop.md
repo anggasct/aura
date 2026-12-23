@@ -1,6 +1,6 @@
 # Desktop App
 
-The Aura Desktop App is a native application for **macOS**, **Linux**, and **Windows**. It gives you the full Aura workspace in a fast desktop window, adds system tray access and a global quick-summon hotkey, stores credentials in your operating system's keychain, and can let your main Aura server work safely on local folders on your computer.
+The Aura Desktop App is a native application for **macOS**, **Linux**, and **Windows**. It gives you the full Aura workspace in a fast desktop window—including rich chat rendering (aligned tables with Copy/CSV, syntax-highlighted code, color-coded diffs, callouts, local LaTeX math, and Mermaid diagrams), adds system tray access and a global quick-summon hotkey, stores credentials in your operating system's keychain, and can let your main Aura server work safely on local folders on your computer.
 
 ## Installers & Updates
 

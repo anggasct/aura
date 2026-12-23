@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "gfm-aligned-table",
+      "kind": "table",
+      "markdown": "| Component | Status | Latency |\n| :--- | :---: | ---: |\n| Web Workspace | **Ready** | `12ms` |\n| Mobile App | [Docs](https://aura.example.com/docs) | 18ms |",
+      "expectedHeaders": ["Component", "Status", "Latency"],
+      "expectedAlignments": ["left", "center", "right"],
+      "expectedRowCount": 2
+    },
+    {
+      "id": "lists-tasks-and-rules",
+      "kind": "gfm_lists",
+      "markdown": "# Heading 1\n##### Heading 5\n\n- Top bullet\n  - Nested bullet\n- [x] Done task\n- [ ] Open task\n\n1. First step\n2. Second step\n\n~~Deprecated~~ and **bold with `inline.go`** and **[link](https://example.com/a)** and https://example.com/auto\n\n---"
+    },
+    {
+      "id": "code-highlight-languages",
+      "kind": "code",
+      "languages": [
+        { "lang": "go", "code": "package main\nfunc main() { println(\"hi\") }" },
+        { "lang": "yaml", "code": "server:\n  port: 8285\n  enabled: true # comment" },
+        { "lang": "sql", "code": "SELECT id, title FROM sessions WHERE active = 1 -- filter" },
+        { "lang": "dockerfile", "code": "FROM alpine:3.21\nRUN echo ok" },
+        { "lang": "json", "code": "{\"name\": \"aura\", \"count\": 3}" }
+      ]
+    },
+    {
+      "id": "unified-diff",
+      "kind": "diff",
+      "markdown": "```diff\n--- a/app.go\n+++ b/app.go\n@@ -1,2 +1,2 @@\n-oldLine()\n+newLine()\n contextLine()\n```",
+      "expectedAdded": "+newLine()",
+      "expectedRemoved": "-oldLine()",
+      "expectedHunk": "@@ -1,2 +1,2 @@"
+    },
+    {
+      "id": "callouts",
+      "kind": "callout",
+      "items": [
+        { "calloutKind": "note", "markdown": "> [!NOTE]\n> Saved to encrypted storage." },
+        { "calloutKind": "tip", "markdown": "> [!TIP] Quick Shortcut\n> Press Ctrl+K to jump." },
+        { "calloutKind": "important", "markdown": "> [!IMPORTANT]\n> Requires explicit approval." },
+        { "calloutKind": "warning", "markdown": "> [!WARNING]\n> Restart applies this change." },
+        { "calloutKind": "caution", "markdown": "> [!CAUTION]\n> Destructive action cannot be undone." }
+      ]
+    },
+    {
+      "id": "latex-math-and-currency",
+      "kind": "math",
+      "inlineMarkdown": "Energy is $E = mc^2$ and Greek $\\alpha + \\beta \\le \\gamma$.",
+      "displayMarkdown": "Before\n\n$$\n\\frac{a + b}{\\sqrt{c^2 + 1}}\n$$\n\nAfter",
+      "currencyMarkdown": "Budget is $100 today, between $50 and $75 per item, and \\$200 total."
+    },
+    {
+      "id": "mermaid-diagrams",
+      "kind": "mermaid",
+      "diagrams": [
+        {
+          "expectedKind": "flowchart",
+          "code": "flowchart TD\n  A[Start] --> B{Valid?}\n  B -->|Yes| C[Run]\n  B -.->|No| D((Stop))"
+        },
+        {
+          "expectedKind": "sequence",
+          "code": "sequenceDiagram\n  participant U as User\n  participant A as Aura\n  U->>A: Send prompt\n  A-->>U: Stream reply"
+        },
+        {
+          "expectedKind": "state",
+          "code": "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Running : start\n  Running --> [*]"
+        },
+        {
+          "expectedKind": "pie",
+          "code": "pie showData\n  title Usage Share\n  \"Chat\" : 60\n  \"Tools\" : 40"
+        }
+      ],
+      "unsupportedCode": "gantt\n  title Roadmap\n  section Alpha\n  Task :a1, 2026-01-01, 5d"
+    },
+    {
+      "id": "streaming-unclosed",
+      "kind": "streaming",
+      "unclosedCode": "Working:\n```go\nfunc partial() {",
+      "unclosedMath": "Computing:\n$$\n\\frac{1}{2}"
+    },
+    {
+      "id": "hostile-untrusted",
+      "kind": "security",
+      "markdown": "<script>window.__xss=1</script>\n\n<img src=x onerror=alert(1) />\n\n[evil](javascript:alert(1))\n\n[data](data:text/html,<script>alert(1)</script>)\n\n![tracker](https://evil.example.com/pixel.png)"
+    }
+  ]
+}

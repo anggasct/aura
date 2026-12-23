@@ -7,14 +7,12 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
@@ -23,6 +21,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +35,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -50,8 +51,6 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.mikepenz.markdown.annotator.annotatorSettings
-import com.mikepenz.markdown.annotator.buildMarkdownAnnotatedString
 import com.mikepenz.markdown.compose.components.markdownComponents
 import com.mikepenz.markdown.compose.elements.MarkdownBlockQuote
 import com.mikepenz.markdown.compose.elements.MarkdownCodeBlock
@@ -64,6 +63,7 @@ import com.mikepenz.markdown.model.markdownDimens
 import com.mikepenz.markdown.model.markdownPadding
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.theme.AuraColors
+import dev.aura.mobile.ui.theme.AuraTouchTarget
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 import dev.snipme.highlights.Highlights
@@ -74,12 +74,17 @@ import dev.snipme.highlights.model.SyntaxThemes
 import kotlinx.coroutines.delay
 import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.ast.getTextInNode
-import org.intellij.markdown.flavours.gfm.GFMElementTypes
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
-import org.intellij.markdown.flavours.gfm.GFMTokenTypes
 import org.intellij.markdown.parser.MarkdownParser
 
 private val SharedGfmFlavour: GFMFlavourDescriptor = GFMFlavourDescriptor()
+
+fun isSafeMarkdownUrl(raw: String): Boolean {
+    val cleaned = raw.trim().lowercase()
+    return cleaned.startsWith("https://") ||
+        cleaned.startsWith("http://") ||
+        cleaned.startsWith("mailto:")
+}
 
 fun parseGfmMarkdownAst(raw: String): ASTNode =
     MarkdownParser(SharedGfmFlavour).buildMarkdownTreeFromString(raw)
@@ -215,29 +220,49 @@ fun MarkdownContent(
     val allowSyntaxHighlight = remember(displayText, isStreaming) {
         shouldHighlightCodeBlock(displayText, isStreaming)
     }
+    val segments = remember(displayText, isStreaming) {
+        splitMarkdownMathSegments(displayText, isStreaming = isStreaming)
+    }
     val c = LocalAuraColors.current
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        segments.forEach { segment ->
+            when (segment) {
+                is MarkdownMathSegment.DisplayMath -> {
+                    AuraMathDisplayCard(
+                        latex = segment.latex,
+                        c = c,
+                        onCopyLatex = onCopyCode,
+                    )
+                }
+                is MarkdownMathSegment.Markdown -> {
+                    MarkdownProseBlock(
+                        content = segment.content,
+                        c = c,
+                        muted = muted,
+                        allowSyntaxHighlight = allowSyntaxHighlight,
+                        onCopyCode = onCopyCode,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownProseBlock(
+    content: String,
+    c: AuraColors,
+    muted: Boolean,
+    allowSyntaxHighlight: Boolean,
+    onCopyCode: (String) -> Unit,
+) {
     val monoFont = LocalAuraMonoFont.current
     val textColor = if (muted) c.ink2 else c.ink
-
-    val bodyStyle = if (muted) {
-        TextStyle(
-            fontFamily = FontFamily.SansSerif,
-            fontWeight = FontWeight.Normal,
-            fontSize = 13.5.sp,
-            lineHeight = 20.sp,
-            color = textColor,
-        )
-    } else {
-        TextStyle(
-            fontFamily = FontFamily.SansSerif,
-            fontWeight = FontWeight.Normal,
-            fontSize = 15.sp,
-            lineHeight = 23.5.sp,
-            letterSpacing = (-0.1).sp,
-            color = textColor,
-        )
-    }
-
+    val bodyStyle = buildBodyTextStyle(muted = muted, textColor = textColor)
     val linkStyle = bodyStyle.copy(
         color = textColor,
         fontWeight = FontWeight.Medium,
@@ -252,81 +277,13 @@ fun MarkdownContent(
         tableBackground = c.surface,
     )
 
-    val typography = markdownTypography(
-        h1 = TextStyle(
-            fontFamily = FontFamily.SansSerif,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 19.5.sp,
-            lineHeight = 26.sp,
-            letterSpacing = (-0.3).sp,
-            color = textColor,
-        ),
-        h2 = TextStyle(
-            fontFamily = FontFamily.SansSerif,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 17.sp,
-            lineHeight = 24.sp,
-            letterSpacing = (-0.2).sp,
-            color = textColor,
-        ),
-        h3 = TextStyle(
-            fontFamily = FontFamily.SansSerif,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 15.5.sp,
-            lineHeight = 22.sp,
-            color = textColor,
-        ),
-        h4 = TextStyle(
-            fontFamily = FontFamily.SansSerif,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 14.5.sp,
-            lineHeight = 21.sp,
-            color = c.ink2,
-        ),
-        h5 = TextStyle(
-            fontFamily = FontFamily.SansSerif,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 13.5.sp,
-            lineHeight = 20.sp,
-            color = c.ink2,
-        ),
-        h6 = TextStyle(
-            fontFamily = FontFamily.SansSerif,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 13.sp,
-            lineHeight = 19.sp,
-            color = c.ink2,
-        ),
-        text = bodyStyle,
-        code = TextStyle(
-            fontFamily = monoFont,
-            fontWeight = FontWeight.Normal,
-            fontSize = 12.5.sp,
-            lineHeight = 19.sp,
-            color = c.ink,
-        ),
-        inlineCode = bodyStyle.copy(
-            fontFamily = monoFont,
-            fontSize = if (muted) 12.sp else 13.sp,
-            color = textColor,
-        ),
-        quote = bodyStyle.copy(
-            fontStyle = FontStyle.Italic,
-            color = c.ink2,
-        ),
-        paragraph = bodyStyle,
-        ordered = bodyStyle,
-        bullet = bodyStyle,
-        list = bodyStyle,
-        link = linkStyle,
-        textLink = TextLinkStyles(style = linkStyle.toSpanStyle()),
-        table = TextStyle(
-            fontFamily = FontFamily.SansSerif,
-            fontWeight = FontWeight.Normal,
-            fontSize = 13.5.sp,
-            lineHeight = 20.sp,
-            color = textColor,
-        ),
+    val typography = buildAuraMarkdownTypography(
+        bodyStyle = bodyStyle,
+        linkStyle = linkStyle,
+        textColor = textColor,
+        c = c,
+        monoFont = monoFont,
+        muted = muted,
     )
 
     val padding = markdownPadding(
@@ -351,7 +308,7 @@ fun MarkdownContent(
     val components = markdownComponents(
         codeFence = { model ->
             MarkdownCodeFence(model.content, model.node, model.typography.code) { code, language, style ->
-                AuraCodeCard(
+                AuraFencedBlockDispatcher(
                     code = code,
                     language = language,
                     style = style,
@@ -374,12 +331,23 @@ fun MarkdownContent(
             }
         },
         blockQuote = { model ->
-            AuraMarkdownBlockQuote(
-                content = model.content,
-                node = model.node,
-                style = model.typography.quote,
-                c = c,
-            )
+            val rawQuote = model.node.getTextInNode(model.content).toString()
+            val callout = detectMarkdownCallout(rawQuote)
+            if (callout != null) {
+                AuraCalloutCard(
+                    match = callout,
+                    c = c,
+                    muted = muted,
+                    onCopyCode = onCopyCode,
+                )
+            } else {
+                AuraMarkdownBlockQuote(
+                    content = model.content,
+                    node = model.node,
+                    style = model.typography.quote,
+                    c = c,
+                )
+            }
         },
         table = { model ->
             AuraMarkdownTable(
@@ -387,6 +355,7 @@ fun MarkdownContent(
                 node = model.node,
                 style = model.typography.table,
                 c = c,
+                onCopyTable = onCopyCode,
             )
         },
         horizontalRule = {
@@ -402,16 +371,163 @@ fun MarkdownContent(
         },
     )
 
-    Markdown(
-        content = displayText,
-        colors = colors,
-        typography = typography,
-        modifier = modifier.fillMaxWidth(),
-        padding = padding,
-        dimens = dimens,
-        flavour = SharedGfmFlavour,
-        components = components,
-    )
+    val baseUriHandler = LocalUriHandler.current
+    val safeUriHandler = remember(baseUriHandler) {
+        object : UriHandler {
+            override fun openUri(uri: String) {
+                if (isSafeMarkdownUrl(uri)) {
+                    runCatching { baseUriHandler.openUri(uri) }
+                }
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalUriHandler provides safeUriHandler) {
+        Markdown(
+            content = content,
+            colors = colors,
+            typography = typography,
+            modifier = Modifier.fillMaxWidth(),
+            padding = padding,
+            dimens = dimens,
+            flavour = SharedGfmFlavour,
+            components = components,
+        )
+    }
+}
+
+private fun buildBodyTextStyle(muted: Boolean, textColor: Color): TextStyle =
+    if (muted) {
+        TextStyle(
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.Normal,
+            fontSize = 13.5.sp,
+            lineHeight = 20.sp,
+            color = textColor,
+        )
+    } else {
+        TextStyle(
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.Normal,
+            fontSize = 15.sp,
+            lineHeight = 23.5.sp,
+            letterSpacing = (-0.1).sp,
+            color = textColor,
+        )
+    }
+
+@Composable
+private fun buildAuraMarkdownTypography(
+    bodyStyle: TextStyle,
+    linkStyle: TextStyle,
+    textColor: Color,
+    c: AuraColors,
+    monoFont: FontFamily,
+    muted: Boolean,
+) = markdownTypography(
+    h1 = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 19.5.sp,
+        lineHeight = 26.sp,
+        letterSpacing = (-0.3).sp,
+        color = textColor,
+    ),
+    h2 = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 17.sp,
+        lineHeight = 24.sp,
+        letterSpacing = (-0.2).sp,
+        color = textColor,
+    ),
+    h3 = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 15.5.sp,
+        lineHeight = 22.sp,
+        color = textColor,
+    ),
+    h4 = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.5.sp,
+        lineHeight = 21.sp,
+        color = c.ink2,
+    ),
+    h5 = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.5.sp,
+        lineHeight = 20.sp,
+        color = c.ink2,
+    ),
+    h6 = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.sp,
+        lineHeight = 19.sp,
+        color = c.ink2,
+    ),
+    text = bodyStyle,
+    code = TextStyle(
+        fontFamily = monoFont,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.5.sp,
+        lineHeight = 19.sp,
+        color = c.ink,
+    ),
+    inlineCode = bodyStyle.copy(
+        fontFamily = monoFont,
+        fontSize = if (muted) 12.sp else 13.sp,
+        color = textColor,
+    ),
+    quote = bodyStyle.copy(
+        fontStyle = FontStyle.Italic,
+        color = c.ink2,
+    ),
+    paragraph = bodyStyle,
+    ordered = bodyStyle,
+    bullet = bodyStyle,
+    list = bodyStyle,
+    link = linkStyle,
+    textLink = TextLinkStyles(style = linkStyle.toSpanStyle()),
+    table = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 13.5.sp,
+        lineHeight = 20.sp,
+        color = textColor,
+    ),
+)
+
+@Composable
+private fun AuraFencedBlockDispatcher(
+    code: String,
+    language: String?,
+    style: TextStyle,
+    c: AuraColors,
+    highlightSyntax: Boolean,
+    onCopyCode: (String) -> Unit,
+) {
+    when (language?.trim()?.lowercase()?.substringBefore(' ')) {
+        "diff" -> AuraDiffCard(code = code, style = style, c = c, onCopyCode = onCopyCode)
+        "mermaid" -> AuraMermaidCard(
+            code = code,
+            deferred = !highlightSyntax,
+            style = style,
+            c = c,
+            onCopyCode = onCopyCode,
+        )
+        else -> AuraCodeCard(
+            code = code,
+            language = language,
+            style = style,
+            c = c,
+            highlightSyntax = highlightSyntax,
+            onCopyCode = onCopyCode,
+        )
+    }
 }
 
 @Composable
@@ -435,7 +551,7 @@ private fun AuraCodeCard(
 
     val highlighted = remember(code, language, c.isDark, highlightSyntax) {
         if (highlightSyntax) {
-            buildSyntaxHighlightedCode(code = code, language = language, isDark = c.isDark)
+            buildRichSyntaxHighlightedCode(code = code, language = language, isDark = c.isDark)
         } else {
             AnnotatedString(code)
         }
@@ -455,7 +571,7 @@ private fun AuraCodeCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                    .padding(start = 12.dp, end = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -465,30 +581,35 @@ private fun AuraCodeCard(
                     fontSize = 11.sp,
                     color = c.ink3,
                 )
-                Row(
+                Box(
                     modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .defaultMinSize(minWidth = AuraTouchTarget, minHeight = AuraTouchTarget)
                         .clickable(role = Role.Button) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onCopyCode(code)
                             copied = true
-                        }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = if (copied) AuraIcons.Check else AuraIcons.Copy,
-                        contentDescription = if (copied) "Copied" else "Copy code",
-                        tint = if (copied) c.ok else c.ink2,
-                        modifier = Modifier.size(12.dp),
-                    )
-                    Text(
-                        text = if (copied) "Copied" else "Copy",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (copied) c.ok else c.ink2,
-                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (copied) AuraIcons.Check else AuraIcons.Copy,
+                            contentDescription = if (copied) "Copied" else "Copy code",
+                            tint = if (copied) c.ok else c.ink2,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = if (copied) "Copied" else "Copy",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (copied) c.ok else c.ink2,
+                        )
+                    }
                 }
             }
         }
@@ -533,112 +654,5 @@ private fun AuraMarkdownBlockQuote(
             },
     ) {
         MarkdownBlockQuote(content = content, node = node, style = style)
-    }
-}
-
-@Composable
-private fun AuraMarkdownTable(
-    content: String,
-    node: ASTNode,
-    style: TextStyle,
-    c: AuraColors,
-) {
-    val annotator = annotatorSettings()
-    val headerNode = remember(node) {
-        node.children.firstOrNull { it.type == GFMElementTypes.HEADER }
-    }
-    val rowNodes = remember(node) {
-        node.children.filter { it.type == GFMElementTypes.ROW }
-    }
-    val headerCells = remember(headerNode) {
-        headerNode?.children?.filter { it.type == GFMTokenTypes.CELL }.orEmpty()
-    }
-    val colCount = headerCells.size
-    if (colCount == 0) return
-
-    val colWidths = remember(content, node) {
-        List(colCount) { col ->
-            val headerLen = headerCells.getOrNull(col)?.getTextInNode(content)?.toString()?.trim()?.length ?: 0
-            val maxRowLen = rowNodes.maxOfOrNull { row ->
-                row.children.filter { it.type == GFMTokenTypes.CELL }
-                    .getOrNull(col)
-                    ?.getTextInNode(content)
-                    ?.toString()
-                    ?.trim()
-                    ?.length
-                    ?: 0
-            } ?: 0
-            val chars = maxOf(headerLen, maxRowLen).coerceIn(8, 28)
-            (chars * 8 + 28).dp
-        }
-    }
-
-    val headerStyle = style.copy(
-        fontSize = 12.5.sp,
-        lineHeight = 18.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = c.ink,
-    )
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(c.surface)
-            .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
-            .horizontalScroll(rememberScrollState()),
-    ) {
-        Column(modifier = Modifier.width(IntrinsicSize.Max)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(c.surface2),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                headerCells.forEachIndexed { colIdx, cell ->
-                    val cellText = content.buildMarkdownAnnotatedString(
-                        textNode = cell,
-                        style = headerStyle,
-                        annotatorSettings = annotator,
-                    )
-                    Text(
-                        text = cellText,
-                        style = headerStyle,
-                        modifier = Modifier
-                            .width(colWidths[colIdx])
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                    )
-                }
-            }
-            rowNodes.forEach { row ->
-                HorizontalDivider(color = c.hairline)
-                val cells = row.children.filter { it.type == GFMTokenTypes.CELL }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    for (colIdx in 0 until colCount) {
-                        val cell = cells.getOrNull(colIdx)
-                        val cellText = if (cell != null) {
-                            content.buildMarkdownAnnotatedString(
-                                textNode = cell,
-                                style = style,
-                                annotatorSettings = annotator,
-                            )
-                        } else {
-                            AnnotatedString("")
-                        }
-                        Text(
-                            text = cellText,
-                            style = style,
-                            modifier = Modifier
-                                .width(colWidths[colIdx])
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
-                    }
-                }
-            }
-        }
     }
 }

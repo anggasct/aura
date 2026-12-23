@@ -19,13 +19,30 @@ function preserveDistGitkeep(): Plugin {
   };
 }
 
+function stripLegacyKatexFonts(): Plugin {
+  return {
+    name: 'strip-legacy-katex-fonts',
+    enforce: 'pre',
+    transform(code, id) {
+      if (!id.replace(/\\/g, '/').endsWith('katex/dist/katex.min.css')) {
+        return null;
+      }
+      const next = code.replace(
+        /,url\(fonts\/KaTeX_[^)]+\.(?:woff|ttf)\)\s*format\("[^"]+"\)/g,
+        '',
+      );
+      return { code: next, map: null };
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), preserveDistGitkeep()],
+  plugins: [react(), stripLegacyKatexFonts(), preserveDistGitkeep()],
   base: '/',
   build: {
     outDir: 'dist',
     emptyOutDir: true,
     sourcemap: false,
-    assetsInlineLimit: 4096,
+    assetsInlineLimit: (filePath: string) => (filePath.endsWith('.woff2') ? false : undefined),
   },
 });

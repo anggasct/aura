@@ -1,213 +1,435 @@
-import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
-import { CopyIcon } from './Icons';
+import {
+  Children,
+  cloneElement,
+  isValidElement,
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentPropsWithoutRef,
+  type ReactElement,
+  type ReactNode,
+} from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import {
+  AlertTriangleIcon,
+  BookOpenIcon,
+  CopyIcon,
+  ShieldAlertIcon,
+  SparklesIcon,
+} from './Icons';
 import { DiffViewer } from './DiffViewer';
+import { MermaidDiagram } from './MermaidDiagram';
+import {
+  copyTextSafely,
+  detectCalloutHeader,
+  extractTableCsv,
+  extractTableMarkdown,
+  hasUnclosedCodeFence,
+  preprocessMarkdownForMath,
+  type CalloutKind,
+} from './markdownPreprocess';
+import { highlightCodeToReact, normalizeHighlightLanguage } from './syntaxHighlight';
 
-function isSafeHref(raw: string): boolean {
+function isSafeHref(raw?: string): boolean {
+  if (!raw) return false;
   const cleaned = raw.trim().toLowerCase();
-  return cleaned.startsWith('https://') || cleaned.startsWith('http://') || cleaned.startsWith('mailto:');
+  return (
+    cleaned.startsWith('https://') ||
+    cleaned.startsWith('http://') ||
+    cleaned.startsWith('mailto:')
+  );
 }
 
-function renderInline(text: string): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[([^\]]+)\]\(([^)]+)\))/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let keyIdx = 0;
-
-  while ((match = tokenRe.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
-    }
-    const token = match[0];
-    if (token.startsWith('`')) {
-      nodes.push(
-        <code key={`c-${keyIdx++}`} className="mono markdown-inline-code">
-          {token.slice(1, -1)}
-        </code>,
-      );
-    } else if (token.startsWith('**')) {
-      nodes.push(<strong key={`b-${keyIdx++}`}>{token.slice(2, -2)}</strong>);
-    } else if (token.startsWith('*')) {
-      nodes.push(<em key={`i-${keyIdx++}`}>{token.slice(1, -1)}</em>);
-    } else if (match[2] !== undefined && match[3] !== undefined) {
-      const label = match[2];
-      const href = match[3];
-      if (isSafeHref(href)) {
-        nodes.push(
-          <a
-            key={`a-${keyIdx++}`}
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="markdown-link"
-          >
-            {label}
-          </a>,
-        );
-      } else {
-        nodes.push(<span key={`s-${keyIdx++}`}>{label}</span>);
-      }
-    }
-    lastIndex = tokenRe.lastIndex;
-  }
-
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
-  }
-  return nodes;
+function isSafeRelativeAttachmentImage(raw?: string): boolean {
+  if (!raw) return false;
+  const cleaned = raw.trim();
+  return cleaned.startsWith('/v1/app/attachments/') && !cleaned.includes('..');
 }
 
-function CodeBlock({ lang, code }: { lang: string; code: string }) {
+function DiffCodeCard({ code }: { code: string }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  if (lang.toLowerCase() === 'diff') {
-    return <DiffViewer diff={code} />;
-  }
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
 
   const handleCopy = () => {
-    if (navigator.clipboard) {
-      void navigator.clipboard.writeText(code).then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
-      });
-    }
+    void copyTextSafely(code).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopied(false), 1500);
+    });
   };
 
   return (
-    <div className="code-block">
+    <div className="code-block" data-testid="markdown-diff-card">
       <div className="code-block-header">
-        <span className="mono">{lang || 'text'}</span>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={handleCopy} style={{ minHeight: 24 }}>
-          <CopyIcon size={13} />
-          <span>{copied ? 'Copied' : 'Copy'}</span>
-        </button>
+        <span className="mono">diff</span>
+        <div className="code-block-actions">
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={handleCopy}
+            style={{ minHeight: 24 }}
+          >
+            <CopyIcon size={13} />
+            <span>{copied ? 'Copied' : 'Copy'}</span>
+          </button>
+        </div>
       </div>
-      <pre>
-        <code>{code}</code>
+      <DiffViewer diff={code} />
+    </div>
+  );
+}
+
+function HighlightedCodeCard({
+  lang,
+  code,
+  deferHighlight,
+}: {
+  lang: string;
+  code: string;
+  deferHighlight: boolean;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [wrapped, setWrapped] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const displayLang = lang.trim() || 'text';
+  const highlighted = useMemo(() => {
+    if (deferHighlight) return code;
+    return highlightCodeToReact(code, displayLang);
+  }, [code, displayLang, deferHighlight]);
+
+  const resolvedLang = normalizeHighlightLanguage(displayLang);
+
+  const handleCopy = () => {
+    void copyTextSafely(code).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopied(false), 1500);
+    });
+  };
+
+  return (
+    <div className="code-block" data-testid="markdown-code-block" data-lang={resolvedLang}>
+      <div className="code-block-header">
+        <span className="mono">{displayLang}</span>
+        <div className="code-block-actions">
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setWrapped((v) => !v)}
+            style={{ minHeight: 24 }}
+            aria-pressed={wrapped}
+          >
+            <span>{wrapped ? 'Unwrap' : 'Wrap'}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={handleCopy}
+            style={{ minHeight: 24 }}
+          >
+            <CopyIcon size={13} />
+            <span>{copied ? 'Copied' : 'Copy'}</span>
+          </button>
+        </div>
+      </div>
+      <pre className={wrapped ? 'code-block-pre-wrap' : undefined}>
+        <code className={resolvedLang !== 'plaintext' ? `hljs language-${resolvedLang}` : undefined}>
+          {highlighted}
+        </code>
       </pre>
     </div>
   );
 }
 
-interface Block {
-  kind: 'code' | 'heading' | 'list' | 'blockquote' | 'paragraph';
-  lang?: string;
-  level?: number;
-  lines: string[];
-}
-
-function parseBlocks(markdown: string): Block[] {
-  const rawLines = markdown.replace(/\r\n/g, '\n').split('\n');
-  const blocks: Block[] = [];
-  let i = 0;
-
-  while (i < rawLines.length) {
-    const line = rawLines[i];
-    if (line.trim() === '') {
-      i += 1;
-      continue;
-    }
-    if (line.startsWith('```')) {
-      const lang = line.slice(3).trim();
-      const codeLines: string[] = [];
-      i += 1;
-      while (i < rawLines.length && !rawLines[i].startsWith('```')) {
-        codeLines.push(rawLines[i]);
-        i += 1;
-      }
-      i += 1;
-      blocks.push({ kind: 'code', lang, lines: codeLines });
-      continue;
-    }
-    const headingMatch = /^(#{1,4})\s+(.*)$/.exec(line);
-    if (headingMatch) {
-      blocks.push({ kind: 'heading', level: headingMatch[1].length, lines: [headingMatch[2]] });
-      i += 1;
-      continue;
-    }
-    if (/^\s*[-*]\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < rawLines.length && /^\s*[-*]\s+/.test(rawLines[i])) {
-        items.push(rawLines[i].replace(/^\s*[-*]\s+/, ''));
-        i += 1;
-      }
-      blocks.push({ kind: 'list', lines: items });
-      continue;
-    }
-    if (line.startsWith('> ')) {
-      const qLines: string[] = [];
-      while (i < rawLines.length && rawLines[i].startsWith('> ')) {
-        qLines.push(rawLines[i].slice(2));
-        i += 1;
-      }
-      blocks.push({ kind: 'blockquote', lines: qLines });
-      continue;
-    }
-    const paraLines: string[] = [];
-    while (
-      i < rawLines.length &&
-      rawLines[i].trim() !== '' &&
-      !rawLines[i].startsWith('```') &&
-      !/^#{1,4}\s+/.test(rawLines[i]) &&
-      !/^\s*[-*]\s+/.test(rawLines[i]) &&
-      !rawLines[i].startsWith('> ')
-    ) {
-      paraLines.push(rawLines[i]);
-      i += 1;
-    }
-    blocks.push({ kind: 'paragraph', lines: paraLines });
+function CodeBlock({
+  lang,
+  code,
+  deferHighlight,
+}: {
+  lang: string;
+  code: string;
+  deferHighlight: boolean;
+}) {
+  const normalized = lang.trim().toLowerCase();
+  if (normalized === 'mermaid') {
+    return <MermaidDiagram code={code} deferred={deferHighlight} />;
   }
-  return blocks;
+  if (normalized === 'diff') {
+    return <DiffCodeCard code={code} />;
+  }
+  return <HighlightedCodeCard lang={lang} code={code} deferHighlight={deferHighlight} />;
 }
 
-export const MarkdownRenderer = memo(function MarkdownRenderer({ content }: { content: string }) {
-  const blocks = useMemo(() => parseBlocks(content || ''), [content]);
+function MarkdownTableCard({ children }: { children?: ReactNode }) {
+  const tableRef = useRef<HTMLTableElement | null>(null);
+  const [copyMode, setCopyMode] = useState<'idle' | 'md' | 'csv'>('idle');
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const handleCopy = (mode: 'md' | 'csv') => {
+    const el = tableRef.current;
+    if (!el) return;
+    const payload = mode === 'csv' ? extractTableCsv(el) : extractTableMarkdown(el);
+    if (!payload) return;
+    void copyTextSafely(payload).then((ok) => {
+      if (!ok) return;
+      setCopyMode(mode);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopyMode('idle'), 1500);
+    });
+  };
+
   return (
-    <div className="markdown-prose">
-      {blocks.map((block, idx) => {
-        if (block.kind === 'code') {
-          return <CodeBlock key={idx} lang={block.lang || ''} code={block.lines.join('\n')} />;
+    <div className="markdown-table-card" data-testid="markdown-table-card">
+      <div className="markdown-table-toolbar">
+        <span className="markdown-table-label">Table</span>
+        <div className="code-block-actions">
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            style={{ minHeight: 24 }}
+            onClick={() => handleCopy('md')}
+          >
+            <CopyIcon size={12} />
+            <span>{copyMode === 'md' ? 'Copied' : 'Copy'}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            style={{ minHeight: 24 }}
+            onClick={() => handleCopy('csv')}
+          >
+            <span>{copyMode === 'csv' ? 'Copied CSV' : 'CSV'}</span>
+          </button>
+        </div>
+      </div>
+      <div className="markdown-table-scroll">
+        <table ref={tableRef} className="markdown-table">
+          {children}
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function extractLeadingText(node: ReactNode): { text: string; rest: ReactNode[] } | null {
+  const arr = Children.toArray(node);
+  for (let i = 0; i < arr.length; i += 1) {
+    const child = arr[i];
+    if (typeof child === 'string' && child.trim() === '') continue;
+    if (isValidElement<{ children?: ReactNode }>(child) && child.type === 'p') {
+      const pChildren = Children.toArray(child.props.children);
+      const firstTextIdx = pChildren.findIndex((c) => typeof c === 'string' && c.trim().length > 0);
+      if (firstTextIdx === 0 && typeof pChildren[0] === 'string') {
+        const match = detectCalloutHeader(pChildren[0]);
+        if (!match) return null;
+        const remainingInP: ReactNode[] = [];
+        if (match.remainder) remainingInP.push(match.remainder);
+        const afterFirst = pChildren.slice(1);
+        if (afterFirst.length > 0) {
+          if (remainingInP.length === 0 && isValidElement(afterFirst[0]) && afterFirst[0].type === 'br') {
+            remainingInP.push(...afterFirst.slice(1));
+          } else {
+            remainingInP.push(...afterFirst);
+          }
         }
-        if (block.kind === 'heading') {
-          const size = block.level === 1 ? 18 : block.level === 2 ? 15.5 : 14.5;
+        const rest: ReactNode[] = [];
+        if (remainingInP.length > 0) {
+          rest.push(cloneElement(child as ReactElement<{ children?: ReactNode }>, { key: 'callout-p0' }, remainingInP));
+        }
+        rest.push(...arr.slice(i + 1));
+        return { text: pChildren[0], rest };
+      }
+      return null;
+    }
+    return null;
+  }
+  return null;
+}
+
+function CalloutIcon({ kind }: { kind: CalloutKind }) {
+  if (kind === 'warning') return <AlertTriangleIcon size={14} />;
+  if (kind === 'caution') return <ShieldAlertIcon size={14} />;
+  if (kind === 'tip' || kind === 'important') return <SparklesIcon size={14} />;
+  return <BookOpenIcon size={14} />;
+}
+
+function MarkdownBlockquote({ children }: { children?: ReactNode }) {
+  const leading = extractLeadingText(children);
+  if (leading) {
+    const callout = detectCalloutHeader(leading.text);
+    if (callout) {
+      return (
+        <aside
+          className={`markdown-callout markdown-callout-${callout.kind}`}
+          data-testid={`markdown-callout-${callout.kind}`}
+        >
+          <div className="markdown-callout-title">
+            <CalloutIcon kind={callout.kind} />
+            <span>{callout.title}</span>
+          </div>
+          {leading.rest.length > 0 && <div className="markdown-callout-body">{leading.rest}</div>}
+        </aside>
+      );
+    }
+  }
+  return <blockquote className="markdown-blockquote">{children}</blockquote>;
+}
+
+const REMARK_PLUGINS = [
+  remarkGfm,
+  [remarkMath, { singleDollarTextMath: true }] as [typeof remarkMath, { singleDollarTextMath: boolean }],
+];
+
+const REHYPE_PLUGINS = [
+  [rehypeKatex, { strict: 'ignore', throwOnError: false, trust: false }] as [
+    typeof rehypeKatex,
+    { strict: string; throwOnError: boolean; trust: boolean },
+  ],
+];
+
+export const MarkdownRenderer = memo(function MarkdownRenderer({
+  content,
+  streaming = false,
+}: {
+  content: string;
+  streaming?: boolean;
+}) {
+  const prepared = useMemo(
+    () => preprocessMarkdownForMath(content || '', streaming),
+    [content, streaming],
+  );
+  const deferHeavyBlocks = useMemo(
+    () => streaming && hasUnclosedCodeFence(content || ''),
+    [content, streaming],
+  );
+
+  const components = useMemo<Components>(
+    () => ({
+      a({ href, children }) {
+        if (isSafeHref(href)) {
           return (
-            <div key={idx} style={{ fontWeight: 650, fontSize: size, letterSpacing: '-0.02em', marginTop: 6 }}>
-              {renderInline(block.lines[0])}
-            </div>
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="markdown-link"
+            >
+              {children}
+            </a>
           );
         }
-        if (block.kind === 'list') {
+        return <span className="markdown-unsafe-link">{children}</span>;
+      },
+      img({ src, alt }) {
+        const label = (alt || 'Image').trim();
+        if (isSafeRelativeAttachmentImage(src)) {
+          return <img src={src} alt={label} loading="lazy" className="markdown-inline-img" />;
+        }
+        if (isSafeHref(src)) {
           return (
-            <ul key={idx}>
-              {block.lines.map((item, j) => (
-                <li key={j}>{renderInline(item)}</li>
-              ))}
-            </ul>
+            <a
+              href={src}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="markdown-external-img-link"
+              data-testid="markdown-external-image-link"
+            >
+              {label}
+            </a>
           );
         }
-        if (block.kind === 'blockquote') {
+        return <span className="markdown-unsafe-link">{label}</span>;
+      },
+      pre({ children }) {
+        const arr = Children.toArray(children);
+        const first = arr[0];
+        if (isValidElement<ComponentPropsWithoutRef<'code'>>(first)) {
+          const className = first.props.className || '';
+          const match = /language-([^\s]+)/.exec(className);
+          const lang = match ? match[1] : '';
+          const rawCode = String(first.props.children ?? '').replace(/\n$/, '');
+          return <CodeBlock lang={lang} code={rawCode} deferHighlight={deferHeavyBlocks} />;
+        }
+        return <pre className="code-block-fallback">{children}</pre>;
+      },
+      code({ className, children, ...rest }) {
+        const isMathClass = Boolean(className && /\bmath\b/.test(className));
+        if (isMathClass) {
           return (
-            <blockquote key={idx} className="markdown-blockquote">
-              {block.lines.map((l, j) => (
-                <Fragment key={j}>
-                  {renderInline(l)}
-                  {j < block.lines.length - 1 && <br />}
-                </Fragment>
-              ))}
-            </blockquote>
+            <code className={className} {...rest}>
+              {children}
+            </code>
           );
         }
         return (
-          <p key={idx}>
-            {block.lines.map((l, j) => (
-              <Fragment key={j}>
-                {renderInline(l)}
-                {j < block.lines.length - 1 && <br />}
-              </Fragment>
-            ))}
-          </p>
+          <code className="mono markdown-inline-code" {...rest}>
+            {children}
+          </code>
         );
-      })}
+      },
+      table({ children }) {
+        return <MarkdownTableCard>{children}</MarkdownTableCard>;
+      },
+      blockquote({ children }) {
+        return <MarkdownBlockquote>{children}</MarkdownBlockquote>;
+      },
+      hr() {
+        return <hr className="markdown-hr" />;
+      },
+      input({ type, checked, ...rest }) {
+        if (type === 'checkbox') {
+          return (
+            <input
+              type="checkbox"
+              checked={Boolean(checked)}
+              disabled
+              readOnly
+              className="markdown-task-checkbox"
+              aria-label={checked ? 'Completed task' : 'Incomplete task'}
+            />
+          );
+        }
+        return <input type={type} checked={checked} {...rest} />;
+      },
+    }),
+    [deferHeavyBlocks],
+  );
+
+  return (
+    <div className="markdown-prose">
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
+        components={components}
+      >
+        {prepared}
+      </ReactMarkdown>
     </div>
   );
 });
