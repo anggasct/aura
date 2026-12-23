@@ -1005,3 +1005,149 @@ func TestWorkspaceCheckpointsAllFoldersAndCheckpointDiffAuthorization(t *testing
 		}
 	})
 }
+
+func TestPatchSessionAndPublishProjectUpdateEnrichProjectMetadata(t *testing.T) {
+	t.Parallel()
+	manifest := loadGoldenContractManifest(t)
+
+	var projStore *workspace.ProjectStore
+	rig := newTestRigWithOptions(t, nil, func(opts *appchannel.HandlerOptions) {
+		projStore = opts.Projects
+	})
+	_, tok, _ := rig.pairDevice(t, []string{appdevice.CapabilityChat, appdevice.CapabilityApprovals})
+
+	dirCode := t.TempDir()
+	dirDocs := t.TempDir()
+	proj, err := projStore.CreateProject(t.Context(), &workspace.CreateProjectRequest{
+		OwnerID: principal.OwnerID,
+		Name:    "Aura Platform",
+		Slug:    "aura-platform",
+		Folders: []workspace.AddProjectFolderInput{
+			{
+				Alias:         "code",
+				Location:      workspace.FolderLocationStation,
+				RootPath:      dirCode,
+				IsPrimary:     true,
+				OwnerApproved: true,
+			},
+			{
+				Alias:         "docs",
+				Location:      workspace.FolderLocationStation,
+				RootPath:      dirDocs,
+				ReadOnly:      true,
+				OwnerApproved: true,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	sub := rig.hub.Subscribe(t.Context(), principal.OwnerID, "", 0)
+	t.Cleanup(sub.Close)
+	<-sub.Frames()
+
+	waitSessionUpdated := func(t *testing.T, sid string) map[string]any {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case frame := <-sub.Frames():
+				if frame.Stream == turn.HubStreamChat && frame.Type == "session.updated" && frame.SessionID == sid {
+					var m map[string]any
+					if err := json.Unmarshal(frame.Payload, &m); err != nil {
+						t.Fatalf("unmarshal session.updated payload: %v", err)
+					}
+					return m
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for session.updated frame for %s", sid)
+			}
+		}
+	}
+
+	assertBoundMetadata := func(t *testing.T, label string, m map[string]any) {
+		t.Helper()
+		if got, _ := m["project_id"].(string); got != proj.ID {
+			t.Fatalf("%s project_id = %v, want %q", label, m["project_id"], proj.ID)
+		}
+		if got, _ := m["project_slug"].(string); got != "aura-platform" {
+			t.Fatalf("%s project_slug = %v, want %q", label, m["project_slug"], "aura-platform")
+		}
+		if got, _ := m["project_name"].(string); got != "Aura Platform" {
+			t.Fatalf("%s project_name = %v, want %q", label, m["project_name"], "Aura Platform")
+		}
+		if got, _ := m["project_host_kind"].(string); got != "station" {
+			t.Fatalf("%s project_host_kind = %v, want %q", label, m["project_host_kind"], "station")
+		}
+		if got, _ := m["project_folder_count"].(float64); int(got) != 2 {
+			t.Fatalf("%s project_folder_count = %v, want 2", label, m["project_folder_count"])
+		}
+	}
+
+	assertGeneralMetadataOmitted := func(t *testing.T, label string, m map[string]any) {
+		t.Helper()
+		if val, exists := m["project_id"]; !exists || val != nil {
+			t.Fatalf("%s project_id = %v (exists=%v), want null", label, val, exists)
+		}
+		for _, k := range []string{"project_slug", "project_name", "project_host_kind", "project_folder_count"} {
+			if val, exists := m[k]; exists {
+				t.Fatalf("%s unexpectedly included %s=%v when unassigned", label, k, val)
+			}
+		}
+	}
+
+	patchSID := "main/app/cccccccccccccccccccccccccc"
+	patchCases := []struct {
+		name      string
+		body      map[string]any
+		wantBound bool
+	}{
+		{
+			name:      "bind session to project enriches http response and ws frame",
+			body:      map[string]any{"project_id": proj.ID},
+			wantBound: true,
+		},
+		{
+			name:      "security-only patch preserves enriched project metadata",
+			body:      map[string]any{"approval_mode": "strict"},
+			wantBound: true,
+		},
+		{
+			name:      "reset project_id to null omits project metadata",
+			body:      map[string]any{"project_id": nil},
+			wantBound: false,
+		},
+	}
+
+	for _, tc := range patchCases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, _, raw := doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/sessions/"+url.PathEscape(patchSID), tok, tc.body, nil)
+			if status != http.StatusOK {
+				t.Fatalf("PATCH status = %d body=%s", status, raw)
+			}
+			httpPayload := assertResponseFieldsMatchManifest(t, &manifest, http.MethodPatch, "/v1/app/sessions/:session_id", raw)
+			wsPayload := waitSessionUpdated(t, patchSID)
+			if tc.wantBound {
+				assertBoundMetadata(t, "http", httpPayload)
+				assertBoundMetadata(t, "ws", wsPayload)
+			} else {
+				assertGeneralMetadataOmitted(t, "http", httpPayload)
+				assertGeneralMetadataOmitted(t, "ws", wsPayload)
+			}
+		})
+	}
+
+	t.Run("turn-driven publishSessionProjectUpdate enriches ws frame", func(t *testing.T) {
+		turnSID := "main/app/dddddddddddddddddddddddddd"
+		status, _, raw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/sessions/"+url.PathEscape(turnSID)+"/messages", tok, map[string]any{
+			"text":       "check project sync",
+			"project_id": proj.ID,
+		}, nil)
+		if status != http.StatusAccepted {
+			t.Fatalf("POST messages status = %d body=%s", status, raw)
+		}
+		wsPayload := waitSessionUpdated(t, turnSID)
+		assertBoundMetadata(t, "turn ws", wsPayload)
+	})
+}

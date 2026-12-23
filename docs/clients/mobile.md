@@ -13,7 +13,7 @@ The Aura Mobile App brings your personal assistant, approvals, voice chat, and f
 
 - **Fingerprint & Face ID Approvals:** Approving risky tool actions, pairing devices, or changing sensitive settings uses a hardware-backed key protected by your phone's biometric prompt (or device PIN/passcode).
 - **Optional App Lock:** Turn on App Lock in Mobile **Settings** to require biometrics whenever you reopen the app.
-- **Encrypted Offline Cache:** Recent conversations, pending approvals, and state are stored in an encrypted local database on your phone so you can browse history even when offline.
+- **Encrypted Offline Cache:** Recent conversations, projects, pending approvals, and state are stored in an encrypted local database on your phone so you can browse history even when offline.
 
 ## Everyday Features
 

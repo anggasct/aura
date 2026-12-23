@@ -29,7 +29,7 @@ data class ActiveProjectTargetState(
     val sendBlocked: Boolean = false,
     val blockReason: String? = null,
 ) {
-    val isGeneral: Boolean get() = project == null
+    val isGeneral: Boolean get() = status == ProjectTargetStatus.GENERAL
     val isNodeHosted: Boolean get() = project?.isNodeHosted == true
     val isAlert: Boolean
         get() = status == ProjectTargetStatus.NODE_OFFLINE ||
@@ -42,6 +42,8 @@ fun resolveActiveProjectTargetState(
     activeProjectId: String?,
     projects: List<ProjectSummary>,
     nodeTargets: List<NodeTargetItem>,
+    fallbackProjectName: String? = null,
+    fallbackProjectSlug: String? = null,
 ): ActiveProjectTargetState {
     val cleanId = activeProjectId?.trim()?.takeIf { it.isNotEmpty() }
         ?: return ActiveProjectTargetState(
@@ -56,25 +58,27 @@ fun resolveActiveProjectTargetState(
     val project = projects.firstOrNull { it.id == cleanId }
         ?: return ActiveProjectTargetState(
             project = null,
-            status = ProjectTargetStatus.GENERAL,
-            pillLabel = "General",
+            status = ProjectTargetStatus.NO_FOLDERS,
+            pillLabel = fallbackProjectName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: fallbackProjectSlug?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "Project",
             pillBadge = null,
             sendBlocked = false,
             blockReason = null,
         )
 
+    val label = project.name.ifBlank { project.slug.ifBlank { "Project" } }
+
     if (project.archived) {
         return ActiveProjectTargetState(
             project = project,
             status = ProjectTargetStatus.ARCHIVED,
-            pillLabel = project.name.ifBlank { project.slug.ifBlank { project.id } },
+            pillLabel = label,
             pillBadge = "Archived",
             sendBlocked = true,
-            blockReason = "${project.name} is archived. Unarchive it in Settings -> Projects or switch to General.",
+            blockReason = "$label is archived. Unarchive it in Settings -> Projects or switch to General.",
         )
     }
-
-    val label = project.name.ifBlank { project.slug.ifBlank { project.id } }
 
     if (!project.hasFolders) {
         return ActiveProjectTargetState(

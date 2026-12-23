@@ -83,6 +83,7 @@ import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.GovernanceParsers
 import dev.aura.mobile.protocol.HubFrame
 import dev.aura.mobile.protocol.IssuePairCodeRequest
+import dev.aura.mobile.protocol.ListProjectsResponse
 import dev.aura.mobile.protocol.NativeSessionId
 import dev.aura.mobile.protocol.NodeArtifactUploadResponse
 import dev.aura.mobile.protocol.NodeCapabilitiesResponse
@@ -192,6 +193,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -888,6 +890,9 @@ class AuraAppController(
             val cachedApprovals = localStore.listApprovals()
             val cachedClarifications = localStore.listClarifications()
             val cachedActivity = localStore.loadActivitySnapshot()
+            val cachedProjects = localStore.loadProjectsSnapshot()
+            val seededProjects = cachedProjects?.projects?.let(::sortProjectsForDisplay).orEmpty()
+            val seededGeneralCount = cachedProjects?.generalSessionCount ?: 0
             val fallbackPersonas = synthesizeFallbackPersonas(cachedSessions, activePersonaId)
             val hasVisionCap = paired.capabilities.any { it.equals("vision", ignoreCase = true) }
 
@@ -909,6 +914,8 @@ class AuraAppController(
                     deliveryModeOverride = firstSession?.deliveryModeOverride?.trim()?.lowercase()?.takeIf { m -> m.isNotBlank() },
                     defaultDeliveryMode = paired.defaultDeliveryMode,
                     sessions = cachedSessions,
+                    projects = seededProjects,
+                    generalSessionCount = seededGeneralCount,
                     events = seeded.events,
                     sessionHasMoreBefore = it.sessionHasMoreBefore + initialHasMoreBefore,
                     outbox = cachedOutbox,
@@ -3293,7 +3300,11 @@ class AuraAppController(
                             val activeMatch = storedSessions.firstOrNull { it.id == st.activeSessionId }
                             st.copy(
                                 sessions = storedSessions,
-                                activeProjectId = activeMatch?.projectId?.takeIf { it.isNotBlank() } ?: st.activeProjectId,
+                                activeProjectId = if (activeMatch != null) {
+                                    activeMatch.projectId?.takeIf { it.isNotBlank() }
+                                } else {
+                                    st.activeProjectId
+                                },
                                 deliveryMode = activeMatch?.deliveryMode?.ifBlank { st.defaultDeliveryMode.ifBlank { "queue" } } ?: st.deliveryMode,
                                 deliveryModeOverride = if (activeMatch != null) {
                                     activeMatch.deliveryModeOverride?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
@@ -3422,6 +3433,11 @@ class AuraAppController(
                     sessions = storedSessions,
                     sessionsNextCursor = if (preservePaginatedCursor) st.sessionsNextCursor else page1NextCursor,
                     hasMoreSessions = if (preservePaginatedCursor) st.hasMoreSessions else page1HasMore,
+                    activeProjectId = if (activeMatch != null) {
+                        activeMatch.projectId?.takeIf { it.isNotBlank() }
+                    } else {
+                        st.activeProjectId
+                    },
                     deliveryMode = activeMatch?.deliveryMode?.ifBlank { st.defaultDeliveryMode.ifBlank { "queue" } } ?: st.deliveryMode,
                     deliveryModeOverride = if (activeMatch != null) {
                         activeMatch.deliveryModeOverride?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
@@ -3438,10 +3454,34 @@ class AuraAppController(
 
     private suspend fun refreshSessionsAndApprovals(paired: PairedDeviceState) {
         try {
-            val snapshot = coroutineScope {
-                val sessionsDeferred = async { api.listSessions(paired.baseUrl, paired.credential, limit = SESSION_PAGE_LIMIT) }
-                val approvalsDeferred = async { api.listApprovals(paired.baseUrl, paired.credential).approvals }
-                val clarificationsDeferred = async { api.listClarifications(paired.baseUrl, paired.credential).clarifications }
+            val snapshot = supervisorScope {
+                val sessionsDeferred = async {
+                    try {
+                        api.listSessions(paired.baseUrl, paired.credential, limit = SESSION_PAGE_LIMIT)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                val approvalsDeferred = async {
+                    try {
+                        api.listApprovals(paired.baseUrl, paired.credential).approvals
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                val clarificationsDeferred = async {
+                    try {
+                        api.listClarifications(paired.baseUrl, paired.credential).clarifications
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
                 val personasDeferred = async {
                     try {
                         api.listPersonas(paired.baseUrl, paired.credential)
@@ -3480,11 +3520,11 @@ class AuraAppController(
                 }
                 val projectsDeferred = async {
                     try {
-                        api.listProjects(paired.baseUrl, paired.credential, includeArchived = _state.value.projectsManagement.showArchived)
+                        api.listProjects(paired.baseUrl, paired.credential, includeArchived = _state.value.projectsManagement.showArchived) to null
                     } catch (c: CancellationException) {
                         throw c
-                    } catch (_: Exception) {
-                        null
+                    } catch (e: Exception) {
+                        null to (e.message?.takeIf { it.isNotBlank() } ?: "Failed to load projects")
                     }
                 }
                 val sessionsResp = sessionsDeferred.await()
@@ -3494,13 +3534,24 @@ class AuraAppController(
                 val canvasResp = canvasDeferred.await()
                 val activityResp = activityDeferred.await()
                 val nodeTargetsResp = nodeTargetsDeferred.await()
-                val projectsResp = projectsDeferred.await()
+                val (projectsResp, projectsErr) = projectsDeferred.await()
                 if (projectsResp != null) {
+                    val sortedProjects = sortProjectsForDisplay(projectsResp.projects)
+                    persistProjectsSnapshot(sortedProjects, projectsResp.generalSessionCount)
                     _state.update { st ->
                         st.copy(
-                            projects = sortProjectsForDisplay(projectsResp.projects),
+                            projects = sortedProjects,
                             generalSessionCount = projectsResp.generalSessionCount,
                             projectsManagement = st.projectsManagement.copy(loading = false, error = null),
+                        )
+                    }
+                } else if (projectsErr != null) {
+                    _state.update { st ->
+                        st.copy(
+                            projectsManagement = st.projectsManagement.copy(
+                                loading = false,
+                                error = if (st.projects.isEmpty()) projectsErr else st.projectsManagement.error,
+                            ),
                         )
                     }
                 }
@@ -3535,17 +3586,29 @@ class AuraAppController(
                 }
                 SyncSnapshot(sessionsResp, approvals, clarifications, personasResp, canvasResp)
             }
-            localStore.upsertSessions(snapshot.sessionsResp.sessions)
-            localStore.replaceOpenApprovals(snapshot.approvals)
-            localStore.replaceOpenClarifications(snapshot.clarifications)
-            val storedSessions = localStore.listSessions()
-            val page1NextCursor = snapshot.sessionsResp.nextCursor?.takeIf { it.isNotBlank() }
-            val page1HasMore = snapshot.sessionsResp.hasMore || page1NextCursor != null
-            if (!page1HasMore) {
+            val storedSessions = if (snapshot.sessionsResp != null) {
+                localStore.upsertSessions(snapshot.sessionsResp.sessions)
+                localStore.listSessions()
+            } else {
+                _state.value.sessions
+            }
+            if (snapshot.approvals != null) {
+                localStore.replaceOpenApprovals(snapshot.approvals)
+            }
+            if (snapshot.clarifications != null) {
+                localStore.replaceOpenClarifications(snapshot.clarifications)
+            }
+            val page1NextCursor = snapshot.sessionsResp?.nextCursor?.takeIf { it.isNotBlank() }
+            val page1HasMore = if (snapshot.sessionsResp != null) {
+                snapshot.sessionsResp.hasMore || page1NextCursor != null
+            } else {
+                _state.value.hasMoreSessions
+            }
+            if (snapshot.sessionsResp != null && !page1HasMore) {
                 sessionsPaginatedBeyondFirstPage = false
             }
-            val storedApprovals = localStore.listApprovals()
-            val storedClarifications = localStore.listClarifications()
+            val storedApprovals = if (snapshot.approvals != null) localStore.listApprovals() else _state.value.approvals
+            val storedClarifications = if (snapshot.clarifications != null) localStore.listClarifications() else _state.value.clarifications
             val resolvedPersonas = if (snapshot.personasResp != null && snapshot.personasResp.personas.isNotEmpty()) {
                 hasServerPersonas = true
                 normalizeServerPersonas(
@@ -3571,11 +3634,20 @@ class AuraAppController(
                     resolvedCanvas.any { it.id == id }
                 }
                 val preservePaginatedCursor = sessionsPaginatedBeyondFirstPage && page1HasMore
-                val activeMatch = storedSessions.firstOrNull { it.id == st.activeSessionId }
+                val activeMatch = if (snapshot.sessionsResp != null) {
+                    storedSessions.firstOrNull { it.id == st.activeSessionId }
+                } else {
+                    null
+                }
                 st.copy(
                     sessions = storedSessions,
-                    sessionsNextCursor = if (preservePaginatedCursor) st.sessionsNextCursor else page1NextCursor,
-                    hasMoreSessions = if (preservePaginatedCursor) st.hasMoreSessions else page1HasMore,
+                    sessionsNextCursor = if (snapshot.sessionsResp == null || preservePaginatedCursor) st.sessionsNextCursor else page1NextCursor,
+                    hasMoreSessions = if (snapshot.sessionsResp == null || preservePaginatedCursor) st.hasMoreSessions else page1HasMore,
+                    activeProjectId = if (activeMatch != null) {
+                        activeMatch.projectId?.takeIf { it.isNotBlank() }
+                    } else {
+                        st.activeProjectId
+                    },
                     deliveryMode = activeMatch?.deliveryMode?.ifBlank { st.defaultDeliveryMode.ifBlank { "queue" } } ?: st.deliveryMode,
                     deliveryModeOverride = if (activeMatch != null) {
                         activeMatch.deliveryModeOverride?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
@@ -3598,9 +3670,9 @@ class AuraAppController(
     }
 
     private data class SyncSnapshot(
-        val sessionsResp: dev.aura.mobile.protocol.ListSessionsResponse,
-        val approvals: List<ApprovalCardView>,
-        val clarifications: List<ClarificationView>,
+        val sessionsResp: dev.aura.mobile.protocol.ListSessionsResponse?,
+        val approvals: List<ApprovalCardView>?,
+        val clarifications: List<ClarificationView>?,
         val personasResp: dev.aura.mobile.protocol.PersonasResponse?,
         val canvasResp: dev.aura.mobile.protocol.CanvasPanelsResponse?,
     )
@@ -4318,6 +4390,10 @@ class AuraAppController(
                                     activeProjectId = nextActiveProjectId,
                                 )
                             }
+                            val snap = _state.value
+                            scope.launch {
+                                persistProjectsSnapshot(snap.projects, snap.generalSessionCount)
+                            }
                         }
                     }
                     "config.restart_required" -> {
@@ -4482,13 +4558,40 @@ class AuraAppController(
                                         sessions = st.sessions.map { sess ->
                                             if (sess.id == upd.sessionId) {
                                                 val withProject = if (hasProjectIdField) {
-                                                    sess.copy(
-                                                        projectId = cleanProjectId,
-                                                        projectSlug = targetProj?.slug,
-                                                        projectName = targetProj?.name,
-                                                        projectHostKind = targetProj?.hostKind,
-                                                        projectFolderCount = targetProj?.folders?.size ?: 0,
-                                                    )
+                                                    if (cleanProjectId == null) {
+                                                        sess.copy(
+                                                            projectId = null,
+                                                            projectSlug = null,
+                                                            projectName = null,
+                                                            projectHostKind = null,
+                                                            projectFolderCount = 0,
+                                                        )
+                                                    } else {
+                                                        val sameProject = sess.projectId == cleanProjectId
+                                                        val nextSlug = upd.projectSlug?.trim()?.takeIf { it.isNotEmpty() }
+                                                            ?: targetProj?.slug?.takeIf { it.isNotBlank() }
+                                                            ?: if (sameProject) sess.projectSlug else null
+                                                        val nextName = upd.projectName?.trim()?.takeIf { it.isNotEmpty() }
+                                                            ?: targetProj?.name?.takeIf { it.isNotBlank() }
+                                                            ?: if (sameProject) sess.projectName else null
+                                                        val nextHostKind = upd.projectHostKind?.trim()?.takeIf { it.isNotEmpty() }
+                                                            ?: targetProj?.hostKind?.takeIf { it.isNotBlank() }
+                                                            ?: if (sameProject) sess.projectHostKind else null
+                                                        val nextFolderCount = when {
+                                                            upd.projectFolderCount > 0 -> upd.projectFolderCount
+                                                            targetProj != null -> targetProj.folders.size
+                                                            nextHostKind == ProjectSummary.HOST_NONE -> 0
+                                                            sameProject -> sess.projectFolderCount
+                                                            else -> 0
+                                                        }
+                                                        sess.copy(
+                                                            projectId = cleanProjectId,
+                                                            projectSlug = nextSlug,
+                                                            projectName = nextName,
+                                                            projectHostKind = nextHostKind,
+                                                            projectFolderCount = nextFolderCount,
+                                                        )
+                                                    }
                                                 } else {
                                                     sess
                                                 }
@@ -4510,6 +4613,13 @@ class AuraAppController(
                                             }
                                         },
                                     )
+                                }
+                                val updatedSnap = _state.value
+                                updatedSnap.sessions.firstOrNull { it.id == upd.sessionId }?.let { persisted ->
+                                    scope.launch { localStore.upsertSessions(listOf(persisted)) }
+                                }
+                                if (hasProjectIdField && cleanProjectId != null && updatedSnap.projects.none { it.id == cleanProjectId }) {
+                                    refreshProjects()
                                 }
                             }
                         }
@@ -12050,27 +12160,47 @@ class AuraAppController(
                     sessionId = sessionId,
                     projectId = cleanId,
                 )
-                if (res.approvalMode != null || res.sandboxMode != null) {
-                    _state.update { st ->
-                        st.copy(
-                            sessions = st.sessions.map { s ->
-                                if (s.id == sessionId) {
+                _state.update { st ->
+                    st.copy(
+                        sessions = st.sessions.map { s ->
+                            if (s.id == sessionId) {
+                                val withProject = if (cleanId == null) {
                                     s.copy(
-                                        approvalMode = res.approvalMode ?: s.approvalMode,
-                                        approvalSource = res.approvalSource ?: s.approvalSource,
-                                        approvalModeOverride = if (res.approvalMode != null) res.approvalModeOverride else s.approvalModeOverride,
-                                        sandboxMode = res.sandboxMode ?: s.sandboxMode,
-                                        sandboxSource = res.sandboxSource ?: s.sandboxSource,
-                                        sandboxModeOverride = if (res.sandboxMode != null) res.sandboxModeOverride else s.sandboxModeOverride,
-                                        sandboxExpiresAt = if (res.sandboxMode != null) res.sandboxExpiresAt else s.sandboxExpiresAt,
+                                        projectId = null,
+                                        projectSlug = null,
+                                        projectName = null,
+                                        projectHostKind = null,
+                                        projectFolderCount = 0,
                                     )
                                 } else {
-                                    s
+                                    s.copy(
+                                        projectId = cleanId,
+                                        projectSlug = res.projectSlug?.trim()?.takeIf { it.isNotEmpty() } ?: s.projectSlug,
+                                        projectName = res.projectName?.trim()?.takeIf { it.isNotEmpty() } ?: s.projectName,
+                                        projectHostKind = res.projectHostKind?.trim()?.takeIf { it.isNotEmpty() } ?: s.projectHostKind,
+                                        projectFolderCount = if (res.projectFolderCount > 0) res.projectFolderCount else s.projectFolderCount,
+                                    )
                                 }
-                            },
-                        )
-                    }
+                                if (res.approvalMode != null || res.sandboxMode != null) {
+                                    withProject.copy(
+                                        approvalMode = res.approvalMode ?: withProject.approvalMode,
+                                        approvalSource = res.approvalSource ?: withProject.approvalSource,
+                                        approvalModeOverride = if (res.approvalMode != null) res.approvalModeOverride else withProject.approvalModeOverride,
+                                        sandboxMode = res.sandboxMode ?: withProject.sandboxMode,
+                                        sandboxSource = res.sandboxSource ?: withProject.sandboxSource,
+                                        sandboxModeOverride = if (res.sandboxMode != null) res.sandboxModeOverride else withProject.sandboxModeOverride,
+                                        sandboxExpiresAt = if (res.sandboxMode != null) res.sandboxExpiresAt else withProject.sandboxExpiresAt,
+                                    )
+                                } else {
+                                    withProject
+                                }
+                            } else {
+                                s
+                            }
+                        },
+                    )
                 }
+                _state.value.sessions.firstOrNull { it.id == sessionId }?.let { localStore.upsertSessions(listOf(it)) }
             } catch (c: CancellationException) {
                 throw c
             } catch (e: AppApiException) {
@@ -12350,6 +12480,24 @@ class AuraAppController(
         refreshProjects(includeArchived = showArchived)
     }
 
+    private suspend fun persistProjectsSnapshot(
+        projects: List<ProjectSummary> = _state.value.projects,
+        generalSessionCount: Int = _state.value.generalSessionCount,
+    ) {
+        try {
+            localStore.saveProjectsSnapshot(
+                ListProjectsResponse(
+                    projects = projects,
+                    generalSessionCount = generalSessionCount,
+                ),
+                nowMs(),
+            )
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+        }
+    }
+
     fun refreshProjects(includeArchived: Boolean = _state.value.projectsManagement.showArchived) {
         val paired = _state.value.paired ?: return
         scope.launch {
@@ -12358,9 +12506,11 @@ class AuraAppController(
             }
             try {
                 val resp = api.listProjects(paired.baseUrl, paired.credential, includeArchived = includeArchived)
+                val sortedProjects = sortProjectsForDisplay(resp.projects)
+                persistProjectsSnapshot(sortedProjects, resp.generalSessionCount)
                 _state.update {
                     it.copy(
-                        projects = sortProjectsForDisplay(resp.projects),
+                        projects = sortedProjects,
                         generalSessionCount = resp.generalSessionCount,
                         projectsManagement = it.projectsManagement.copy(loading = false, error = null),
                     )
@@ -12476,34 +12626,72 @@ class AuraAppController(
         val targetProject = cleanProjectId?.let { pid -> _state.value.projects.firstOrNull { it.id == pid } }
         scope.launch {
             try {
-                api.updateSessionProject(
+                val res = api.updateSessionProject(
                     baseUrl = paired.baseUrl,
                     credential = paired.credential,
                     sessionId = sessionId,
                     projectId = cleanProjectId,
                 )
-                val updatedList = _state.value.sessions.map { s ->
-                    if (s.id != sessionId) {
-                        s
-                    } else {
-                        s.copy(
-                            projectId = cleanProjectId,
-                            projectSlug = targetProject?.slug,
-                            projectName = targetProject?.name,
-                            projectHostKind = targetProject?.hostKind,
-                            projectFolderCount = targetProject?.folders?.size ?: 0,
-                        )
-                    }
+                val resolvedSlug = if (cleanProjectId == null) {
+                    null
+                } else {
+                    res.projectSlug?.trim()?.takeIf { it.isNotEmpty() } ?: targetProject?.slug
                 }
-                updatedList.firstOrNull { it.id == sessionId }?.let { localStore.upsertSessions(listOf(it)) }
+                val resolvedName = if (cleanProjectId == null) {
+                    null
+                } else {
+                    res.projectName?.trim()?.takeIf { it.isNotEmpty() } ?: targetProject?.name
+                }
+                val resolvedHostKind = if (cleanProjectId == null) {
+                    null
+                } else {
+                    res.projectHostKind?.trim()?.takeIf { it.isNotEmpty() } ?: targetProject?.hostKind
+                }
+                val resolvedFolderCount = when {
+                    cleanProjectId == null -> 0
+                    res.projectFolderCount > 0 -> res.projectFolderCount
+                    targetProject != null -> targetProject.folders.size
+                    else -> 0
+                }
                 _state.update { st ->
+                    val updatedList = st.sessions.map { s ->
+                        if (s.id != sessionId) {
+                            s
+                        } else {
+                            val withProject = s.copy(
+                                projectId = cleanProjectId,
+                                projectSlug = resolvedSlug,
+                                projectName = resolvedName,
+                                projectHostKind = resolvedHostKind,
+                                projectFolderCount = resolvedFolderCount,
+                            )
+                            if (res.approvalMode != null || res.sandboxMode != null) {
+                                withProject.copy(
+                                    approvalMode = res.approvalMode ?: withProject.approvalMode,
+                                    approvalSource = res.approvalSource ?: withProject.approvalSource,
+                                    approvalModeOverride = if (res.approvalMode != null) res.approvalModeOverride else withProject.approvalModeOverride,
+                                    sandboxMode = res.sandboxMode ?: withProject.sandboxMode,
+                                    sandboxSource = res.sandboxSource ?: withProject.sandboxSource,
+                                    sandboxModeOverride = if (res.sandboxMode != null) res.sandboxModeOverride else withProject.sandboxModeOverride,
+                                    sandboxExpiresAt = if (res.sandboxMode != null) res.sandboxExpiresAt else withProject.sandboxExpiresAt,
+                                )
+                            } else {
+                                withProject
+                            }
+                        }
+                    }
                     st.copy(
                         sessions = updatedList,
                         activeProjectId = if (st.activeSessionId == sessionId) cleanProjectId else st.activeProjectId,
-                        toastMessage = if (targetProject != null) "Moved to ${targetProject.name}" else "Moved to General",
+                        toastMessage = if (cleanProjectId != null) {
+                            "Moved to ${resolvedName ?: resolvedSlug ?: "Project"}"
+                        } else {
+                            "Moved to General"
+                        },
                         toastIsError = false,
                     )
                 }
+                _state.value.sessions.firstOrNull { it.id == sessionId }?.let { localStore.upsertSessions(listOf(it)) }
             } catch (c: CancellationException) {
                 throw c
             } catch (e: AppApiException) {
@@ -12777,6 +12965,7 @@ class AuraAppController(
                             toastIsError = false,
                         )
                     }
+                    persistProjectsSnapshot()
                     return@launch
                 }
 
@@ -12859,6 +13048,7 @@ class AuraAppController(
                         toastIsError = false,
                     )
                 }
+                persistProjectsSnapshot()
             } catch (c: CancellationException) {
                 throw c
             } catch (e: AppApiException) {
@@ -12903,6 +13093,7 @@ class AuraAppController(
                         projects = sortProjectsForDisplay(st.projects.filterNot { it.id == updated.id } + updated),
                     )
                 }
+                persistProjectsSnapshot()
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -12931,6 +13122,7 @@ class AuraAppController(
                         toastIsError = false,
                     )
                 }
+                persistProjectsSnapshot()
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -12974,6 +13166,7 @@ class AuraAppController(
                         toastIsError = false,
                     )
                 }
+                persistProjectsSnapshot()
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -13104,6 +13297,7 @@ class AuraAppController(
                         toastIsError = false,
                     )
                 }
+                persistProjectsSnapshot()
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -13147,6 +13341,7 @@ class AuraAppController(
                         toastIsError = false,
                     )
                 }
+                persistProjectsSnapshot()
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -13171,6 +13366,7 @@ class AuraAppController(
                 _state.update { st ->
                     st.copy(projects = sortProjectsForDisplay(st.projects.filterNot { it.id == updated.id } + updated))
                 }
+                persistProjectsSnapshot()
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -13237,6 +13433,7 @@ class AuraAppController(
                         toastIsError = false,
                     )
                 }
+                persistProjectsSnapshot()
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -13295,6 +13492,7 @@ class AuraAppController(
                         toastIsError = false,
                     )
                 }
+                persistProjectsSnapshot()
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -13326,6 +13524,7 @@ class AuraAppController(
                         toastIsError = false,
                     )
                 }
+                persistProjectsSnapshot()
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -13349,6 +13548,7 @@ class AuraAppController(
                         toastIsError = false,
                     )
                 }
+                persistProjectsSnapshot()
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {

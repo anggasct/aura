@@ -341,7 +341,7 @@ private fun ProjectManagementCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = project.name.ifBlank { project.slug },
+                        text = project.name.ifBlank { project.slug.ifBlank { "Project" } },
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = c.ink,
                         maxLines = 1,
@@ -357,8 +357,11 @@ private fun ProjectManagementCard(
                 }
                 Text(
                     text = buildString {
-                        append(project.slug.ifBlank { project.id })
-                        append(" · ")
+                        val cleanSlug = project.slug.trim()
+                        if (cleanSlug.isNotEmpty()) {
+                            append(cleanSlug)
+                            append(" · ")
+                        }
                         append("${project.sessionCount} chat${if (project.sessionCount == 1) "" else "s"}")
                         project.hostBadgeLabel?.let {
                             append(" · ")

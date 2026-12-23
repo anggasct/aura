@@ -591,7 +591,7 @@ private fun TurnControlsProjectSection(
                 }
             }
             ProjectSelectorOptionRow(
-                title = project.name.ifBlank { project.slug.ifBlank { project.id } },
+                title = project.name.ifBlank { project.slug.ifBlank { "Project" } },
                 subtitle = subtitle,
                 icon = projectIconVector(project.icon),
                 iconTint = accent,

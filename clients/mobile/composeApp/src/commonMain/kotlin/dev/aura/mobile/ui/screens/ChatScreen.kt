@@ -409,8 +409,24 @@ fun ChatScreen(
     }
 
     var showTurnControlsSheet by remember { mutableStateOf(false) }
-    val activeProjectTarget = remember(state.activeProjectId, state.projects, state.nodeTargets) {
-        resolveActiveProjectTargetState(state.activeProjectId, state.projects, state.nodeTargets)
+    val activeProjectTarget = remember(
+        state.activeProjectId,
+        state.projects,
+        state.nodeTargets,
+        activeSession?.projectId,
+        activeSession?.projectName,
+        activeSession?.projectSlug,
+    ) {
+        val matchingSession = activeSession?.takeIf {
+            !state.activeProjectId.isNullOrBlank() && it.projectId == state.activeProjectId
+        }
+        resolveActiveProjectTargetState(
+            activeProjectId = state.activeProjectId,
+            projects = state.projects,
+            nodeTargets = state.nodeTargets,
+            fallbackProjectName = matchingSession?.projectName,
+            fallbackProjectSlug = matchingSession?.projectSlug,
+        )
     }
 
     Column(
