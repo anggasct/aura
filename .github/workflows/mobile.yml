@@ -106,16 +106,16 @@ jobs:
             RELEASE_NOTES="Signed Android directFoss release ${REF_NAME} (commit ${SHORT_SHA})."
           else
             RELEASE_TAG="mobile-latest"
-            VERSION_NAME="0.1.0-${SHORT_SHA}"
+            VERSION_NAME="0.1.0+${SHORT_SHA}"
             APK_FILENAME="aura-mobile-debug.apk"
             RELEASE_NOTES="Rolling Android directFoss preview built from ${SHORT_SHA}."
           fi
+          GRADLE_ARGS+=("-PauraVersionName=${VERSION_NAME}")
           if [ "${EVENT_NAME}" != "pull_request" ]; then
             GRADLE_ARGS+=(
               :composeApp:assembleDirectFossDebug
               :composeApp:assemblePlayStoreDebug
               "-PauraVersionCode=${RUN_NUMBER}"
-              "-PauraVersionName=${VERSION_NAME}"
             )
           fi
           GRADLE_ARGS+=(--stacktrace)
