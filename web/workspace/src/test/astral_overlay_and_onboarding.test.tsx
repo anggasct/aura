@@ -852,7 +852,13 @@ describe('Aura Astral Overlay HUD & End-User Onboarding', () => {
 
     render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
 
-    await waitFor(() => expect(screen.getByTestId('approval-card-tok_other')).toBeInTheDocument(), { timeout: 4000 });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('approval-card-tok_other')).toBeInTheDocument();
+        expect(bridge.hasAstralFocusListener()).toBe(true);
+      },
+      { timeout: 4000 },
+    );
 
     act(() => {
       bridge.emitAstralFocusApproval({
