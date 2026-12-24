@@ -132,7 +132,7 @@ func (s *Store) UpsertNodePolicy(ctx context.Context, policy *NodePolicy) error 
 		boolToInt(policy.OwnerEnabled),
 		string(appsJSON),
 		string(sensitiveJSON),
-		boolToInt(policy.BuiltinDenylistEnabled),
+		boolToInt(policy.EffectiveBuiltinDenylistEnabled()),
 		policy.ManifestSHA256,
 		boolToInt(policy.RequireScreenUnlocked),
 		hotkey,
@@ -182,7 +182,8 @@ func (s *Store) GetNodePolicy(ctx context.Context, deviceID string) (NodePolicy,
 		return NodePolicy{}, false, mapSQLiteErr(err, "get desktop node policy")
 	}
 	p.OwnerEnabled = ownerEnabled == 1
-	p.BuiltinDenylistEnabled = builtinDenylist == 1
+	builtinEnabled := builtinDenylist == 1
+	p.BuiltinDenylistEnabled = &builtinEnabled
 	p.RequireScreenUnlocked = requireUnlocked == 1
 	p.ApprovedAt = parseUTCNano(approvedAt)
 	p.RevokedAt = parseUTCNano(revokedAt)

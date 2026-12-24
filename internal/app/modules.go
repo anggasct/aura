@@ -22366,7 +22366,7 @@ func (a *appDesktopServiceAdapter) RequestPolicyUpdate(ctx context.Context, dev 
 		OwnerEnabled:           true,
 		AllowedApps:            req.AllowedApps,
 		SensitiveApps:          req.SensitiveApps,
-		BuiltinDenylistEnabled: builtinDenylist,
+		BuiltinDenylistEnabled: &builtinDenylist,
 		ManifestSHA256:         req.ManifestSHA256,
 		RequireScreenUnlocked:  requireUnlocked,
 		PanicHotkey:            req.PanicHotkey,

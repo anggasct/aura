@@ -22,9 +22,12 @@ var builtinSensitiveAppTokens = []string{
 	"org.keepassxc",
 	"keepass",
 	"keychainaccess",
+	"keychain access",
 	"com.apple.keychainaccess",
 	"com.apple.passwords",
+	"apple passwords",
 	"credentialmanager",
+	"credential manager",
 	"gnome-keyring",
 	"seahorse",
 	"kwallet",
@@ -35,16 +38,24 @@ var builtinSensitiveAppTokens = []string{
 	"protonpass",
 }
 
-var builtinIncognitoTitleTokens = []string{
+var builtinSensitiveTitleTokens = []string{
 	"incognito",
 	"inprivate",
 	"private browsing",
 	"private window",
+	"credential manager",
+	"keychain access",
+	"1password",
+	"bitwarden",
+	"keepassxc",
 }
 
 func IsBuiltinSensitiveApp(appID, windowTitle string) bool {
 	appLower := strings.ToLower(strings.TrimSpace(appID))
 	if appLower != "" {
+		if appLower == "passwords" {
+			return true
+		}
 		for _, tok := range builtinSensitiveAppTokens {
 			if strings.Contains(appLower, tok) {
 				return true
@@ -53,7 +64,7 @@ func IsBuiltinSensitiveApp(appID, windowTitle string) bool {
 	}
 	titleLower := strings.ToLower(strings.TrimSpace(windowTitle))
 	if titleLower != "" {
-		for _, tok := range builtinIncognitoTitleTokens {
+		for _, tok := range builtinSensitiveTitleTokens {
 			if strings.Contains(titleLower, tok) {
 				return true
 			}
@@ -113,7 +124,7 @@ func CollectMaskRectsWithPolicy(snap *AccessibilitySnapshot, allowedApps, sensit
 		for i := range nodes {
 			n := &nodes[i]
 			shouldMask := n.PasswordField
-			if !shouldMask && len(allowedApps) > 0 && n.AppID != "" && !MatchesAppList(n.AppID, allowedApps) {
+			if !shouldMask && len(allowedApps) > 0 && !MatchesAppList(n.AppID, allowedApps) {
 				shouldMask = true
 			}
 			if !shouldMask && MatchesAppList(n.AppID, sensitiveApps) {

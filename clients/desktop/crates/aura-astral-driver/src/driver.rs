@@ -225,6 +225,7 @@ impl<D: AstralOsDriver + ?Sized> AstralRuntime<D> {
                 )),
             })?;
         let raw = self.driver.capture_raw_frame(session_id)?;
+        raw.validate()?;
         if overlay_visible && !raw.overlay_excluded {
             return Err(AstralError::overlay_exclusion_failed(
                 "captured frame did not confirm overlay exclusion",

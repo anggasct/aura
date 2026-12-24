@@ -209,7 +209,7 @@ type NodePolicy struct {
 	OwnerEnabled           bool      `json:"owner_enabled"`
 	AllowedApps            []string  `json:"allowed_apps"`
 	SensitiveApps          []string  `json:"sensitive_apps"`
-	BuiltinDenylistEnabled bool      `json:"builtin_denylist_enabled"`
+	BuiltinDenylistEnabled *bool     `json:"builtin_denylist_enabled"`
 	ManifestSHA256         string    `json:"manifest_sha256"`
 	RequireScreenUnlocked  bool      `json:"require_screen_unlocked"`
 	PanicHotkey            string    `json:"panic_hotkey"`
@@ -218,6 +218,17 @@ type NodePolicy struct {
 	ApprovalTokenID        string    `json:"approval_token_id,omitempty"`
 	RevokedAt              time.Time `json:"revoked_at,omitempty"`
 	UpdatedAt              time.Time `json:"updated_at"`
+}
+
+func (p *NodePolicy) EffectiveBuiltinDenylistEnabled() bool {
+	if p == nil || p.BuiltinDenylistEnabled == nil {
+		return true
+	}
+	return *p.BuiltinDenylistEnabled
+}
+
+func BoolPtr(v bool) *bool {
+	return &v
 }
 
 type SessionRecord struct {

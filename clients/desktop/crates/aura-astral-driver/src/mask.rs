@@ -19,9 +19,12 @@ const BUILTIN_SENSITIVE_APP_TOKENS: &[&str] = &[
     "org.keepassxc",
     "keepass",
     "keychainaccess",
+    "keychain access",
     "com.apple.keychainaccess",
     "com.apple.passwords",
+    "apple passwords",
     "credentialmanager",
+    "credential manager",
     "gnome-keyring",
     "seahorse",
     "kwallet",
@@ -32,26 +35,32 @@ const BUILTIN_SENSITIVE_APP_TOKENS: &[&str] = &[
     "protonpass",
 ];
 
-const BUILTIN_INCOGNITO_TITLE_TOKENS: &[&str] = &[
+const BUILTIN_SENSITIVE_TITLE_TOKENS: &[&str] = &[
     "incognito",
     "inprivate",
     "private browsing",
     "private window",
+    "credential manager",
+    "keychain access",
+    "1password",
+    "bitwarden",
+    "keepassxc",
 ];
 
 #[must_use]
 pub fn is_builtin_sensitive_app(app_id: &str, window_title: &str) -> bool {
     let app_lower = app_id.trim().to_ascii_lowercase();
     if !app_lower.is_empty()
-        && BUILTIN_SENSITIVE_APP_TOKENS
-            .iter()
-            .any(|token| app_lower.contains(token))
+        && (app_lower == "passwords"
+            || BUILTIN_SENSITIVE_APP_TOKENS
+                .iter()
+                .any(|token| app_lower.contains(token)))
     {
         return true;
     }
     let title_lower = window_title.trim().to_ascii_lowercase();
     !title_lower.is_empty()
-        && BUILTIN_INCOGNITO_TITLE_TOKENS
+        && BUILTIN_SENSITIVE_TITLE_TOKENS
             .iter()
             .any(|token| title_lower.contains(token))
 }
@@ -109,6 +118,12 @@ impl PrivacyShield {
                 "logical display dimensions must be positive for privacy shielding",
             ));
         }
+        let focused = snap.focused_app.trim();
+        if focused.is_empty() && snap.elements.is_empty() {
+            return Err(AstralError::privacy_mask_failed(
+                "accessibility snapshot has neither focused app nor window geometry",
+            ));
+        }
         let mut rects = collect_mask_rects(
             &snap.elements,
             &self.allowed_apps,
@@ -116,10 +131,21 @@ impl PrivacyShield {
             self.builtin_denylist_enabled,
             self.mask_padding_px,
         );
-        let focused = snap.focused_app.trim();
-        let focused_blocked = !focused.is_empty()
-            && (!matches_app_list(focused, &self.allowed_apps)
-                || self.is_app_sensitive(focused, ""));
+        let focused_title = snap
+            .elements
+            .iter()
+            .find(|el| !snap.focused_ref.is_empty() && el.ref_id == snap.focused_ref)
+            .or_else(|| {
+                snap.elements.iter().find(|el| {
+                    !focused.is_empty()
+                        && el.app_id.trim().eq_ignore_ascii_case(focused)
+                        && !el.window_title.trim().is_empty()
+                })
+            })
+            .map_or("", |el| el.window_title.as_str());
+        let focused_blocked = focused.is_empty()
+            || !matches_app_list(focused, &self.allowed_apps)
+            || self.is_app_sensitive(focused, focused_title);
         if focused_blocked {
             let full_w = i32::try_from(logical_width)
                 .map_err(|_| AstralError::privacy_mask_failed("logical width overflow"))?;
@@ -671,12 +697,52 @@ mod tests {
         assert!(shield.is_app_sensitive("com.bitwarden.desktop", ""));
         assert!(shield.is_app_sensitive("org.keepassxc.KeePassXC", ""));
         assert!(shield.is_app_sensitive("com.apple.keychainaccess", ""));
+        assert!(shield.is_app_sensitive("Keychain Access", ""));
+        assert!(shield.is_app_sensitive("Passwords", ""));
+        assert!(shield.is_app_sensitive("Apple Passwords", ""));
         assert!(shield.is_app_sensitive("CredentialManager", ""));
+        assert!(shield.is_app_sensitive("explorer.exe", "Windows Credential Manager"));
         assert!(shield.is_app_sensitive("gnome-keyring", ""));
         assert!(shield.is_app_sensitive("com.example.browser", "Portal - InPrivate"));
         assert!(shield.is_app_sensitive("com.example.browser", "Private Browsing"));
         assert!(shield.is_app_sensitive("com.mybank.app", "Checking"));
         assert!(!shield.is_app_sensitive("com.example.browser", "Docs"));
+
+        let empty_snap = AccessibilitySnapshot {
+            focused_app: String::new(),
+            focused_ref: String::new(),
+            elements: Vec::new(),
+            truncated: false,
+        };
+        assert_eq!(
+            shield
+                .collect_snapshot_mask_rects(&empty_snap, 640, 480)
+                .err()
+                .map(|e| e.code()),
+            Some(crate::error::AstralErrorCode::PrivacyMaskFailed)
+        );
+
+        let sparse_incognito = AccessibilitySnapshot {
+            focused_app: "com.example.browser".to_string(),
+            focused_ref: "win_1".to_string(),
+            elements: vec![AccessibilityNode {
+                ref_id: "win_1".to_string(),
+                role: "window".to_string(),
+                name: "Incognito".to_string(),
+                app_id: "com.example.browser".to_string(),
+                window_title: "Bank - Incognito".to_string(),
+                bounds: RectI32::new(0, 0, 0, 0),
+                editable: false,
+                password_field: false,
+                depth: 0,
+            }],
+            truncated: false,
+        };
+        let incog_rects = match shield.collect_snapshot_mask_rects(&sparse_incognito, 640, 480) {
+            Ok(r) => r,
+            Err(err) => panic!("sparse incognito mask failed: {err}"),
+        };
+        assert_eq!(incog_rects, vec![RectI32::new(0, 0, 640, 480)]);
 
         let sparse_sensitive = AccessibilitySnapshot {
             focused_app: "com.bitwarden.desktop".to_string(),

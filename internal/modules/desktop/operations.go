@@ -487,7 +487,12 @@ func (o *Operations) previewPolicySet(_ context.Context, call *operation.Call) (
 	}
 	lines := []string{
 		fmt.Sprintf("Enable live desktop control on %s for apps: %s", in.DeviceID, strings.Join(in.AllowedApps, ", ")),
-		fmt.Sprintf("Built-in privacy shield: %t; custom sensitive apps: %s", builtinEnabled, strings.Join(in.SensitiveApps, ", ")),
+	}
+	if len(in.SensitiveApps) > 0 {
+		lines = append(lines, "Always masked apps: "+strings.Join(in.SensitiveApps, ", "))
+	}
+	if !builtinEnabled {
+		lines = append(lines, "WARNING: built-in password manager and incognito privacy shield will be disabled")
 	}
 	return operation.Preview{
 		Lines:  lines,
@@ -510,17 +515,13 @@ func (o *Operations) handlePolicySet(ctx context.Context, call *operation.Call) 
 	if err := json.Unmarshal(call.Input, &in); err != nil {
 		return operation.Result{}, Wrapf(ErrorCodeInvalidArgument, err, "decode desktop.policy.set input")
 	}
-	builtinEnabled := true
-	if in.BuiltinDenylistEnabled != nil {
-		builtinEnabled = *in.BuiltinDenylistEnabled
-	}
 	pol, err := o.svc.SetNodePolicy(ctx, &NodePolicy{
 		DeviceID:               in.DeviceID,
 		OwnerID:                call.Caller.PrincipalID,
 		OwnerEnabled:           true,
 		AllowedApps:            in.AllowedApps,
 		SensitiveApps:          in.SensitiveApps,
-		BuiltinDenylistEnabled: builtinEnabled,
+		BuiltinDenylistEnabled: in.BuiltinDenylistEnabled,
 		ManifestSHA256:         in.ManifestSHA256,
 		RequireScreenUnlocked:  true,
 		PanicHotkey:            in.PanicHotkey,
