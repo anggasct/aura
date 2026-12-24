@@ -79,13 +79,14 @@ class BuildMobileReleaseJsonTest(unittest.TestCase):
                 MODULE.MobileReleaseManifestInput(
                     apk_path=apk,
                     version_code=7,
-                    version_name="0.1.0-abc123456",
+                    version_name="0.1.0+abc123456",
                     tag="mobile-latest",
                     repo="anggasct/aura",
                     signing_cert_sha256="c" * 64,
                 ),
                 source_date_epoch="1797724800",
             )
+            self.assertEqual(manifest["version_name"], "0.1.0+abc123456")
             self.assertEqual(manifest["pub_date"], "2026-12-20T00:00:00Z")
 
     def test_rejects_checksums_mismatch(self) -> None:

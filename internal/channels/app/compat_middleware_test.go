@@ -341,3 +341,15 @@ func TestClientCompat426EnforcementExemptionsAndPassThrough(t *testing.T) {
 		})
 	}
 }
+
+func TestEvaluateClientCompatBuildMetadataVsPrerelease(t *testing.T) {
+	t.Parallel()
+
+	floors := map[string]string{"android": "0.1.0"}
+	if got := appchannel.EvaluateClientCompat("android", "0.1.0+06232c89", floors); got.Status != appchannel.ClientCompatStatusOK {
+		t.Fatalf("build metadata version got status %q, want ok (%+v)", got.Status, got)
+	}
+	if got := appchannel.EvaluateClientCompat("android", "0.1.0-06232c89", floors); got.Status != appchannel.ClientCompatStatusUpgradeRequired {
+		t.Fatalf("prerelease version below floor got status %q, want client_upgrade_required (%+v)", got.Status, got)
+	}
+}
