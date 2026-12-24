@@ -68,8 +68,11 @@ func NewHygieneRunner(opts *HygieneOptions) (*HygieneRunner, error) {
 	if opts.BackupInterval < 0 {
 		return nil, fault.New(ErrorCodeInvalidArgument, "backup interval must not be negative")
 	}
+	if opts.BackupRetention < 0 {
+		return nil, fault.New(ErrorCodeInvalidArgument, "backup retention must not be negative")
+	}
 	backupRetention := opts.BackupRetention
-	if opts.BackupInterval > 0 && backupRetention <= 0 {
+	if opts.BackupInterval > 0 && backupRetention == 0 {
 		backupRetention = DefaultBackupRetention
 	}
 	logger := opts.Logger

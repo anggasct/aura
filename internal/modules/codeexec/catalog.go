@@ -66,6 +66,7 @@ func Catalog() operation.Catalog {
 				Exposure:             operation.ExposureOwner,
 				Risk:                 operation.RiskChange,
 				Commit:               operation.CommitExternalIdempotent,
+				LongRunning:          true,
 				RequiredCapabilities: caps,
 				Params: []operation.Param{
 					installRuntimeParam(),

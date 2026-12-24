@@ -49,6 +49,32 @@ interface InterpreterRuntimeRowView {
   state: string;
 }
 
+function formatRuntimeLabel(id: string): string {
+  switch (id.toLowerCase()) {
+    case 'python':
+      return 'Python';
+    case 'javascript':
+      return 'JavaScript';
+    case 'go':
+      return 'Go';
+    default:
+      return id ? id.charAt(0).toUpperCase() + id.slice(1) : 'Runtime';
+  }
+}
+
+function formatRuntimeState(state: string): string {
+  switch (state.toLowerCase()) {
+    case 'installed':
+      return 'Ready';
+    case 'pending':
+      return 'Checking…';
+    case 'invalid':
+      return 'Needs repair';
+    default:
+      return 'Not installed';
+  }
+}
+
 interface HealthEvolutionOpsPanelProps {
   client: AuraWorkspaceClient;
   deviceId?: string;
@@ -143,14 +169,21 @@ export function HealthEvolutionOpsPanel({
     setBusyKey('runtime.browser.install');
     try {
       const res = await client.executeOperation('browser.install', { input: {} });
-      const data = (res.data as Record<string, unknown> | undefined) || {};
-      const ver = String(data.version || '').trim();
-      setNotice({
-        kind: 'success',
-        text: ver
-          ? `Browser Automation runtime (${ver}) installed and verified.`
-          : 'Browser Automation runtime installed and verified.',
-      });
+      if (res.kind === 'operation_async') {
+        setNotice({
+          kind: 'success',
+          text: 'Browser Automation runtime install started in background. Click Refresh in a moment to confirm Ready.',
+        });
+      } else {
+        const data = (res.data as Record<string, unknown> | undefined) || {};
+        const ver = String(data.version || '').trim();
+        setNotice({
+          kind: 'success',
+          text: ver
+            ? `Browser Automation runtime (${ver}) installed and verified.`
+            : 'Browser Automation runtime installed and verified.',
+        });
+      }
       await refreshDiagnostics();
     } catch (err) {
       setNotice({
@@ -166,11 +199,18 @@ export function HealthEvolutionOpsPanel({
     setNotice(null);
     setBusyKey('runtime.interpreter.install');
     try {
-      await client.executeOperation('interpreter.install', { input: { runtime: 'all' } });
-      setNotice({
-        kind: 'success',
-        text: 'Code Interpreter runtimes (Python, JavaScript, Go) installed and verified.',
-      });
+      const res = await client.executeOperation('interpreter.install', { input: { runtime: 'all' } });
+      if (res.kind === 'operation_async') {
+        setNotice({
+          kind: 'success',
+          text: 'Code Interpreter runtimes install started in background. Click Refresh in a moment to confirm Ready.',
+        });
+      } else {
+        setNotice({
+          kind: 'success',
+          text: 'Code Interpreter runtimes (Python, JavaScript, Go) installed and verified.',
+        });
+      }
       await refreshDiagnostics();
     } catch (err) {
       setNotice({
@@ -554,7 +594,7 @@ export function HealthEvolutionOpsPanel({
                     <div className="muted" style={{ fontSize: 12 }}>
                       {interpreterRuntimes.length > 0
                         ? interpreterRuntimes
-                            .map((rt) => `${rt.runtime}: ${rt.state === 'installed' ? 'Ready' : 'Not installed'}`)
+                            .map((rt) => `${formatRuntimeLabel(rt.runtime)}: ${formatRuntimeState(rt.state)}`)
                             .join(' · ')
                         : 'Python, JavaScript, and Go sandboxed runtimes'}
                     </div>

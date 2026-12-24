@@ -47,15 +47,15 @@ describe('Station Runtimes & Backup 1-click controls', () => {
         }
         if (opId === 'browser.install') {
           browserVerified = true;
-          return { data: { id: 'chrome-headless-shell', version: '158.0.8127.107', verified: true } };
+          return { kind: 'operation_async', data: {}, lines: ['Browser install queued'] };
         }
         if (opId === 'interpreter.install') {
           interpreterInstalled = true;
-          return { data: { runtime: 'all', version: 'all', verified: true } };
+          return { kind: 'operation_async', data: {}, lines: ['Interpreter install queued'] };
         }
         if (opId === 'storage.backup') {
           hasBackup = true;
-          return { data: { path: '/backups/backup-1', blobs: 2, verified_blobs: 2, sessions: 3, events: 12, pruned: 0 } };
+          return { kind: 'operation_result', data: { path: 'backup-1', blobs: 2, verified_blobs: 2, sessions: 3, events: 12, pruned: 0 } };
         }
         return { data: {}, lines: [] };
       }),
@@ -66,20 +66,20 @@ describe('Station Runtimes & Backup 1-click controls', () => {
     await waitFor(() => {
       expect(screen.getByTestId('station-runtimes-backup-card')).toBeInTheDocument();
       expect(screen.getByText(/Not installed yet/i)).toBeInTheDocument();
-      expect(screen.getByText(/python: Not installed/i)).toBeInTheDocument();
+      expect(screen.getByText(/Python: Not installed/i)).toBeInTheDocument();
       expect(screen.getByText(/Backup attention needed/i)).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByTestId('install-browser-runtime-btn'));
     await waitFor(() => {
-      expect(screen.getByText(/Browser Automation runtime \(158\.0\.8127\.107\) installed and verified/i)).toBeInTheDocument();
+      expect(screen.getByText(/Browser Automation runtime install started in background/i)).toBeInTheDocument();
       expect(screen.getByText(/Ready \(158\.0\.8127\.107\)/i)).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByTestId('install-interpreter-runtimes-btn'));
     await waitFor(() => {
-      expect(screen.getByText(/Code Interpreter runtimes \(Python, JavaScript, Go\) installed and verified/i)).toBeInTheDocument();
-      expect(screen.getByText(/python: Ready/i)).toBeInTheDocument();
+      expect(screen.getByText(/Code Interpreter runtimes install started in background/i)).toBeInTheDocument();
+      expect(screen.getByText(/Python: Ready · JavaScript: Ready · Go: Ready/i)).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByTestId('create-station-backup-btn'));

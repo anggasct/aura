@@ -36,18 +36,21 @@ assert_contains() {
 	local haystack="$1"
 	local needle="$2"
 	local msg="$3"
-	if ! printf '%s\n' "$haystack" | grep -Fq -- "$needle"; then
-		fail "${msg}: expected output to contain '${needle}'; got:\n${haystack}"
-	fi
+	case "$haystack" in
+		*"$needle"*) return 0 ;;
+	esac
+	fail "${msg}: expected output to contain '${needle}'; got:\n${haystack}"
 }
 
 assert_not_contains() {
 	local haystack="$1"
 	local needle="$2"
 	local msg="$3"
-	if printf '%s\n' "$haystack" | grep -Fq -- "$needle"; then
-		fail "${msg}: expected output NOT to contain '${needle}'; got:\n${haystack}"
-	fi
+	case "$haystack" in
+		*"$needle"*)
+			fail "${msg}: expected output NOT to contain '${needle}'; got:\n${haystack}"
+			;;
+	esac
 }
 
 assert_file_exists() {

@@ -528,7 +528,7 @@ provision_station_defaults() {
 		cfg_args=(--config "$cfg_path")
 	fi
 
-	if [ "$MINIMAL" -eq 1 ]; then
+	if [ "$MINIMAL" = "1" ]; then
 		log "Skipping managed runtime downloads (--minimal); run 'aura browser install' and 'aura interpreter install all' anytime"
 	elif [ "$target_arch" = "amd64" ]; then
 		log "Provisioning Browser Automation runtime (chrome-headless-shell)..."
@@ -596,7 +596,7 @@ main() {
 		render_unit "${target_bin}" "${AURA_CONFIG}" "${AURA_STATE_DIR}" "${AURA_BIN_DIR%/}"
 		if [ "$NO_START" -eq 0 ]; then
 			log "[dry-run] Would run systemctl --user daemon-reload, enable, restart ${AURA_SERVICE_NAME}, and verify aura status"
-			if [ "$MINIMAL" -eq 0 ]; then
+			if [ "$MINIMAL" = "0" ]; then
 				log "[dry-run] Would provision managed runtimes (aura browser install, aura interpreter install all) and initial backup (aura storage backup)"
 			else
 				log "[dry-run] Would skip managed runtime provisioning (--minimal)"

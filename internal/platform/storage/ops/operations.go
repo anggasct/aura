@@ -58,7 +58,7 @@ func Catalog() operation.Catalog {
 				Output: operation.Output{
 					Kind: operation.OutputRecord,
 					Fields: []operation.OutputField{
-						{Name: "path"},
+						{Name: "path", Surfaces: []operation.Surface{operation.SurfaceCLI}},
 						{Name: "blobs"},
 						{Name: "verified_blobs"},
 						{Name: "sessions"},
@@ -299,8 +299,12 @@ func (o *Operations) handleBackup(ctx context.Context, call *operation.Call) (op
 		"events", report.Events,
 		"pruned_backups", pruned,
 	)
+	reportedPath := destDir
+	if call.Caller.Surface != "" && call.Caller.Surface != operation.SurfaceCLI {
+		reportedPath = filepath.Base(destDir)
+	}
 	return marshalRecord(map[string]any{
-		"path":           destDir,
+		"path":           reportedPath,
 		"blobs":          len(manifest.Blobs),
 		"verified_blobs": report.VerifiedBlobs,
 		"sessions":       report.Sessions,

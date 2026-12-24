@@ -272,7 +272,7 @@ func validateDownloadFields(label string, runtime *Runtime) []error {
 	var problems []error
 	if runtime.DownloadURL != "" {
 		parsed, err := url.Parse(runtime.DownloadURL)
-		if err != nil || parsed.Scheme != "https" || strings.TrimSpace(parsed.Hostname()) == "" || parsed.User != nil {
+		if err != nil || parsed.Scheme != "https" || strings.TrimSpace(parsed.Hostname()) == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 			problems = append(problems, fmt.Errorf("%s download_url must be a clean https URL", label))
 		}
 	}

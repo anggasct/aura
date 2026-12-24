@@ -301,6 +301,7 @@ func (s *Store) InstallFromUpstream(ctx context.Context, id string) (InstallResu
 	client := s.httpClient
 	if client == nil {
 		client = egress.NewAllowedHostsClient(s.resolver, runtime.AllowedHosts(), maxUpstreamRedirects)
+		defer client.CloseIdleConnections()
 	}
 	dlCtx, cancel := context.WithTimeout(ctx, defaultUpstreamTime)
 	defer cancel()
@@ -322,7 +323,7 @@ func (s *Store) InstallFromUpstream(ctx context.Context, id string) (InstallResu
 	if resp.StatusCode != http.StatusOK {
 		return InstallResult{}, Errorf(ErrorCodeDownloadFailed, "download %s runtime archive returned HTTP %d", runtime.ID, resp.StatusCode)
 	}
-	return s.InstallFromReader(ctx, runtime.ID, resp.Body)
+	return s.InstallFromReader(dlCtx, runtime.ID, resp.Body)
 }
 
 func (s *Store) InstallFromReader(ctx context.Context, id string, archive io.Reader) (InstallResult, error) {

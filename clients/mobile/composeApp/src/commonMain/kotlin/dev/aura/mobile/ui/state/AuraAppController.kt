@@ -8270,6 +8270,7 @@ class AuraAppController(
 
     fun refreshDiagnosticsClientErrors() {
         val paired = _state.value.paired ?: return
+        val ops = operationCoordinator
         val cur = _state.value.healthEvolution
         scope.launch {
             _state.update { it.copy(healthEvolution = it.healthEvolution.copy(loading = true, error = null)) }
@@ -8284,21 +8285,29 @@ class AuraAppController(
                         )
                     }
                     val browserDeferred = async {
-                        try {
-                            ops.execute("browser.status")
-                        } catch (c: CancellationException) {
-                            throw c
-                        } catch (_: Exception) {
+                        if (ops == null) {
                             null
+                        } else {
+                            try {
+                                ops.execute("browser.status")
+                            } catch (c: CancellationException) {
+                                throw c
+                            } catch (_: Exception) {
+                                null
+                            }
                         }
                     }
                     val interpDeferred = async {
-                        try {
-                            ops.execute("interpreter.list")
-                        } catch (c: CancellationException) {
-                            throw c
-                        } catch (_: Exception) {
+                        if (ops == null) {
                             null
+                        } else {
+                            try {
+                                ops.execute("interpreter.list")
+                            } catch (c: CancellationException) {
+                                throw c
+                            } catch (_: Exception) {
+                                null
+                            }
                         }
                     }
                     Triple(errDeferred.await(), browserDeferred.await(), interpDeferred.await())
@@ -8382,6 +8391,7 @@ class AuraAppController(
         failureFallback: String,
     ) {
         if (_state.value.paired == null) return
+        val ops = operationCoordinator ?: return
         scope.launch {
             _state.update { it.copy(healthEvolution = it.healthEvolution.copy(busyAction = busyKey, error = null)) }
             try {

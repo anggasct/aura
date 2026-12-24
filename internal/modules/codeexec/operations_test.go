@@ -20,6 +20,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/storage"
 )
 
 func TestInterpreterOperationsListAndPreview(t *testing.T) {
@@ -198,5 +199,66 @@ func TestInterpreterInstallAllAndLiveVerify(t *testing.T) {
 	}
 	if out.Runtime != "all" || !out.Verified || len(out.Installed) != 2 {
 		t.Fatalf("unexpected install result: %+v", out)
+	}
+}
+
+type stubArtifactStore struct {
+	storage.ArtifactStore
+}
+
+type passProber struct{}
+
+func (passProber) Probe(context.Context, *interpreter.Bundle) error { return nil }
+
+func TestRunnerExecuteRefreshesExternallyInstalledRuntime(t *testing.T) {
+	pyBytes, pySHA := buildTestTarGz(t, "python/bin/python")
+	manifestJSON, err := json.Marshal(map[string]any{
+		"runtimes": []map[string]any{{
+			"id":         "python",
+			"version":    "3.12.0",
+			"archive":    "python.tar.gz",
+			"sha256":     pySHA,
+			"executable": "python/bin/python",
+			"argv":       []string{"{executable}", "{source}"},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	manifest, err := interpreter.ParseManifest(manifestJSON)
+	if err != nil {
+		t.Fatalf("ParseManifest: %v", err)
+	}
+	cfg := codeexec.Default()
+	mod, err := codeexec.New(t.Context(), &codeexec.ModuleDeps{
+		Config:    &cfg,
+		DataRoot:  t.TempDir(),
+		Manifest:  manifest,
+		Artifacts: stubArtifactStore{},
+		Prober:    passProber{},
+	})
+	if err != nil {
+		t.Fatalf("codeexec.New: %v", err)
+	}
+	t.Cleanup(func() { _, _ = mod.Store().Remove(context.Background(), "python", true) })
+
+	mod.VerifyRun(t.Context())
+	if mod.Verified().Verified("python") {
+		t.Fatal("python should be absent before external install")
+	}
+
+	if _, err := mod.Store().InstallFromReader(t.Context(), "python", bytes.NewReader(pyBytes)); err != nil {
+		t.Fatalf("external InstallFromReader: %v", err)
+	}
+
+	_, execErr := mod.Runner().Execute(t.Context(), &codeexec.Request{
+		Runtime: "python",
+		Source:  "print(1)",
+	})
+	if fault.HasCode(execErr, codeexec.ErrorCodeUnavailable) {
+		t.Fatalf("Runner.Execute returned %v after external install; want refreshAbsent to promote runtime", execErr)
+	}
+	if !mod.Verified().Verified("python") {
+		t.Fatal("Runner.Execute did not promote externally installed python runtime to verified")
 	}
 }

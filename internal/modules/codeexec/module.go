@@ -71,14 +71,21 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	mod := &Module{
+		store:        store,
+		verified:     verified,
+		checkTimeout: deps.CheckTimeout,
+		logger:       logger,
+	}
 	runner, err := NewRunner(&Options{
-		Store:      store,
-		Verified:   verified,
-		Artifacts:  storageArtifactSink{store: deps.Artifacts},
-		Observer:   deps.Observer,
-		RunRoot:    filepath.Join(absDataRoot, RunsDirName),
-		Limits:     deps.Config.Limits(),
-		Unconfined: deps.Unconfined,
+		Store:         store,
+		Verified:      verified,
+		Artifacts:     storageArtifactSink{store: deps.Artifacts},
+		Observer:      deps.Observer,
+		RunRoot:       filepath.Join(absDataRoot, RunsDirName),
+		Limits:        deps.Config.Limits(),
+		Unconfined:    deps.Unconfined,
+		RefreshAbsent: mod.refreshAbsent,
 	})
 	if err != nil {
 		return nil, err
@@ -98,14 +105,9 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Module{
-		store:        store,
-		verified:     verified,
-		runner:       runner,
-		verifier:     verifier,
-		checkTimeout: deps.CheckTimeout,
-		logger:       logger,
-	}, nil
+	mod.runner = runner
+	mod.verifier = verifier
+	return mod, nil
 }
 
 func (m *Module) Tools() []toolbroker.ToolRegistration {

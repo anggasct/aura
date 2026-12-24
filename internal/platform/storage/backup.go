@@ -129,9 +129,8 @@ func PruneBackups(backupDir string, retention int) (int, error) {
 	})
 	pruned := 0
 	for _, old := range backups[retention:] {
-		target := filepath.Join(backupDir, old.name)
-		if rmErr := os.RemoveAll(target); rmErr != nil {
-			return pruned, backupFail("prune old backup", rmErr, target)
+		if rmErr := root.RemoveAll(old.name); rmErr != nil {
+			return pruned, backupFail("prune old backup", rmErr, backupDir, old.name)
 		}
 		pruned++
 	}
