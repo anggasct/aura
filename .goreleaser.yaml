@@ -3,13 +3,32 @@ version: 2
 project_name: aura
 
 builds:
-  - id: aura
+  - id: aura-linux
     main: ./cmd/aura
     binary: aura
     env:
       - CGO_ENABLED=0
     goos:
       - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/anggasct/aura/internal/app.version={{.Version}}
+      - -X github.com/anggasct/aura/internal/app.commit={{.ShortCommit}}
+      - -X github.com/anggasct/aura/internal/app.date={{.Date}}
+      - -X github.com/anggasct/aura/internal/platform/capability.buildProfile=native-linux
+      - -X github.com/anggasct/aura/internal/platform/capability.buildCapabilities=browser-linux,code-interpreter,desktop-linux,exec-linux,matrix-native,provider-search,public-web,workspace-read,workspace-write
+      - -X github.com/anggasct/aura/internal/platform/selfupdate.pinnedReleasePubKeyB64={{ if index .Env "AURA_SERVER_MINISIGN_PUBKEY" }}{{ .Env.AURA_SERVER_MINISIGN_PUBKEY }}{{ end }}
+  - id: aura-darwin
+    main: ./cmd/aura
+    binary: aura
+    env:
+      - CGO_ENABLED=0
+    goos:
       - darwin
     goarch:
       - amd64
@@ -23,6 +42,7 @@ builds:
       - -X github.com/anggasct/aura/internal/app.date={{.Date}}
       - -X github.com/anggasct/aura/internal/platform/capability.buildProfile=core
       - -X github.com/anggasct/aura/internal/platform/capability.buildCapabilities=
+      - -X github.com/anggasct/aura/internal/platform/selfupdate.pinnedReleasePubKeyB64={{ if index .Env "AURA_SERVER_MINISIGN_PUBKEY" }}{{ .Env.AURA_SERVER_MINISIGN_PUBKEY }}{{ end }}
   - id: plugin-gmail
     main: ./cmd/aura-connector-gmail
     binary: bin/aura-connector-gmail
@@ -161,7 +181,7 @@ builds:
 
 archives:
   - id: aura
-    ids: [aura]
+    ids: [aura-linux, aura-darwin]
     formats: [tar.gz]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
   - id: plugin-gmail
@@ -243,10 +263,11 @@ checksum:
 sboms:
   - artifacts: archive
 
-# Cosign keyless signing: in CI the OIDC token (id-token: write) makes cosign
-# sign without a long-lived key. Locally `make release-snapshot` skips signing.
+# Cosign keyless signing + Minisign Ed25519 release manifest signing.
+# Locally `make release-snapshot` skips signing (`--skip=sign`).
 signs:
-  - cmd: cosign
+  - id: cosign
+    cmd: cosign
     signature: "${artifact}.sig"
     certificate: "${artifact}.pem"
     args:
@@ -255,6 +276,21 @@ signs:
       - "--output-certificate=${certificate}"
       - "${artifact}"
       - "--yes"
+    artifacts: checksum
+    output: true
+  - id: minisign
+    cmd: minisign
+    signature: "${artifact}.minisig"
+    args:
+      - "-S"
+      - "-s"
+      - "{{ .Env.AURA_MINISIGN_KEY_FILE }}"
+      - "-m"
+      - "${artifact}"
+      - "-x"
+      - "${signature}"
+      - "-t"
+      - "aura-release-v1 repo=anggasct/aura tag={{ .Tag }} version={{ .Version }} commit={{ .FullCommit }} profile=native-linux timestamp={{ .Timestamp }}"
     artifacts: checksum
     output: true
 

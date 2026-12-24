@@ -34,9 +34,9 @@ const (
 
 const DaemonSandboxUnavailableCode = ComponentSandbox + ".sandbox_unavailable"
 
-func DaemonSandboxState(live ProbeBody, reachable bool) DaemonSandbox {
+func DaemonSandboxState(live *ProbeBody, reachable bool) DaemonSandbox {
 	switch {
-	case !reachable:
+	case !reachable || live == nil:
 		return DaemonSandboxUnknown
 	case live.Status == ProbeStatusReady:
 		return DaemonSandboxUp

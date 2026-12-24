@@ -1251,6 +1251,11 @@
           "required": false
         },
         {
+          "name": "finalize_job",
+          "kind": "boolean",
+          "required": false
+        },
+        {
           "name": "force",
           "kind": "boolean",
           "required": false

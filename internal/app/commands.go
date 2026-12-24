@@ -1975,7 +1975,7 @@ func auraCatalog() operation.Catalog {
 			{
 				ID:             "aura.update",
 				Summary:        "Check for, install, or roll back Aura binary updates",
-				Description:    "Download and verify the latest Aura release archive via SHA-256, swap the binary atomically with backup retention, restart systemd if active, and roll back automatically on failed readiness checks.",
+				Description:    "Download and verify the latest Aura release archive via Minisign Ed25519 signature and SHA-256, swap the binary atomically with backup retention, restart systemd if active, and roll back automatically on failed readiness checks.",
 				Exposure:       operation.ExposureHost,
 				Risk:           operation.RiskChange,
 				Commit:         operation.CommitNone,
@@ -1986,6 +1986,7 @@ func auraCatalog() operation.Catalog {
 					{Name: "rollback", Kind: operation.KindBoolean, Summary: "restore the most recent backup binary and restart the service if active"},
 					{Name: "force", Kind: operation.KindBoolean, Summary: "reinstall even when the current build already matches the target release"},
 					{Name: "no_restart", Kind: operation.KindBoolean, Summary: "replace the binary without restarting the systemd user service"},
+					{Name: "finalize_job", Kind: operation.KindBoolean, Summary: "finalize a pending self-update job from storage state"},
 					{Name: "service", Kind: operation.KindString, Default: json.RawMessage(`"aura.service"`), Summary: "systemd user unit name to restart if active"},
 					{Name: "ready_timeout", Kind: operation.KindDuration, Default: json.RawMessage(`"20s"`), Summary: "readiness probe timeout after service restart"},
 					{Name: "keep_backups", Kind: operation.KindInteger, Default: json.RawMessage(`3`), Summary: "number of .bak.<sha> binary backups to retain"},
@@ -2234,16 +2235,18 @@ func writeVersionText(cmd *cobra.Command) error {
 }
 
 type UpdateCommandFlags struct {
-	CheckOnly    bool
-	Version      string
-	Rollback     bool
-	Force        bool
-	NoRestart    bool
-	ServiceName  string
-	ReadyTimeout time.Duration
-	KeepBackups  int
-	Repo         string
-	AsJSON       bool
+	CheckOnly       bool
+	Version         string
+	Rollback        bool
+	Force           bool
+	NoRestart       bool
+	FinalizeJob     bool
+	ServiceName     string
+	ReadyTimeout    time.Duration
+	KeepBackups     int
+	Repo            string
+	AsJSON          bool
+	PinnedPublicKey string
 }
 
 func runUpdateCommand(cmd *cobra.Command, gf *GlobalFlags) error {
@@ -2252,11 +2255,15 @@ func runUpdateCommand(cmd *cobra.Command, gf *GlobalFlags) error {
 	rollback, _ := cmd.Flags().GetBool("rollback")
 	force, _ := cmd.Flags().GetBool("force")
 	noRestart, _ := cmd.Flags().GetBool("no-restart")
+	finalizeJob, _ := cmd.Flags().GetBool("finalize-job")
 	serviceName, _ := cmd.Flags().GetString("service")
 	repo, _ := cmd.Flags().GetString("repo")
 	asJSON, _ := cmd.Flags().GetBool("json")
 
 	readyTimeout := 20 * time.Second
+	if finalizeJob {
+		readyTimeout = 30 * time.Second
+	}
 	if rawTimeout, changed := flagValueText(cmd, "ready-timeout"); changed {
 		parsed, err := time.ParseDuration(rawTimeout)
 		if err != nil || parsed <= 0 {
@@ -2279,6 +2286,7 @@ func runUpdateCommand(cmd *cobra.Command, gf *GlobalFlags) error {
 		Rollback:     rollback,
 		Force:        force,
 		NoRestart:    noRestart,
+		FinalizeJob:  finalizeJob,
 		ServiceName:  serviceName,
 		ReadyTimeout: readyTimeout,
 		KeepBackups:  keepBackups,
@@ -2302,6 +2310,12 @@ func RunUpdate(cmd *cobra.Command, gf *GlobalFlags, flags *UpdateCommandFlags) e
 	if flags == nil {
 		return fault.New(selfupdate.ErrorCodeInvalidArgument, "update flags must not be nil")
 	}
+	if flags.FinalizeJob {
+		if flags.CheckOnly || flags.Rollback {
+			return NewUsageError(fault.New(selfupdate.ErrorCodeInvalidArgument, "--finalize-job cannot be combined with --check or --rollback"))
+		}
+		return runFinalizeUpdateJob(cmd, gf, flags)
+	}
 	info, err := BuildInfo()
 	if err != nil {
 		return err
@@ -2311,8 +2325,9 @@ func RunUpdate(cmd *cobra.Command, gf *GlobalFlags, flags *UpdateCommandFlags) e
 		probeURL = resolveConfiguredProbeURL(gf)
 	}
 	updater, err := selfupdate.New(&selfupdate.Deps{
-		APIBaseURL: strings.TrimSpace(os.Getenv("AURA_API_BASE_URL")),
-		BinaryPath: strings.TrimSpace(os.Getenv("AURA_UPDATE_BINARY")),
+		APIBaseURL:      strings.TrimSpace(os.Getenv("AURA_API_BASE_URL")),
+		BinaryPath:      strings.TrimSpace(os.Getenv("AURA_UPDATE_BINARY")),
+		PinnedPublicKey: strings.TrimSpace(flags.PinnedPublicKey),
 		Current: selfupdate.BuildMeta{
 			Version:  info.Version,
 			Commit:   info.Commit,
@@ -2349,6 +2364,52 @@ func RunUpdate(cmd *cobra.Command, gf *GlobalFlags, flags *UpdateCommandFlags) e
 		return writeUpdateJSON(cmd, &res)
 	}
 	return writeUpdateText(cmd, &res)
+}
+
+func runFinalizeUpdateJob(cmd *cobra.Command, gf *GlobalFlags, flags *UpdateCommandFlags) error {
+	storagePath, liveDBPath, artifactRoot, err := resolveFinalizeStoragePaths(gf)
+	if err != nil {
+		return err
+	}
+	return selfupdate.RunFinalizeJob(cmd.Context(), &selfupdate.FinalizeOptions{
+		StoragePath:  storagePath,
+		LiveDBPath:   liveDBPath,
+		ArtifactRoot: artifactRoot,
+		ReadyTimeout: flags.ReadyTimeout,
+	})
+}
+
+func resolveFinalizeStoragePaths(gf *GlobalFlags) (storagePath, liveDBPath, artifactRoot string, err error) {
+	configPath := ""
+	if gf != nil {
+		configPath = strings.TrimSpace(gf.ConfigPath)
+	}
+	if loaded, loadErr := appconfig.Load(configPath); loadErr == nil && loaded.Config != nil {
+		dataRoot, rootErr := storage.ResolveDataRoot(&loaded.Config.Storage)
+		if rootErr != nil {
+			return "", "", "", rootErr
+		}
+		dbPath, artRoot, _, pathErr := storage.ResolvePaths(&loaded.Config.Storage)
+		if pathErr != nil {
+			return "", "", "", pathErr
+		}
+		return dataRoot, dbPath, artRoot, nil
+	} else if configPath != "" {
+		return "", "", "", loadErr
+	}
+	if envPath := strings.TrimSpace(os.Getenv("AURA_STORAGE_PATH")); envPath != "" {
+		cfg := &storage.Config{Path: envPath}
+		dbPath, artRoot, _, pathErr := storage.ResolvePaths(cfg)
+		if pathErr != nil {
+			return "", "", "", pathErr
+		}
+		return envPath, dbPath, artRoot, nil
+	}
+	dataRoot, rootErr := storage.DefaultDataRoot()
+	if rootErr != nil {
+		return "", "", "", rootErr
+	}
+	return dataRoot, filepath.Join(dataRoot, storage.LiveDatabaseFilename), dataRoot, nil
 }
 
 func resolveConfiguredProbeURL(gf *GlobalFlags) string {

@@ -22,25 +22,31 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 )
 
 const (
-	DefaultRepo         = "anggasct/aura"
-	DefaultAPIBaseURL   = "https://api.github.com"
-	DefaultFallbackTag  = "server-latest"
-	DefaultServiceName  = "aura.service"
-	DefaultProbeURL     = "http://127.0.0.1:8281/readyz"
-	DefaultKeepBackups  = 3
-	defaultReadyTimeout = 20 * time.Second
-	defaultHTTPTimeout  = 2 * time.Minute
-	rollbackTimeout     = 30 * time.Second
+	DefaultRepo             = "anggasct/aura"
+	DefaultAPIBaseURL       = "https://api.github.com"
+	DefaultFallbackTag      = "server-latest"
+	DefaultServiceName      = "aura.service"
+	DefaultProbeURL         = "http://127.0.0.1:8281/readyz"
+	DefaultKeepBackups      = 3
+	defaultReadyTimeout     = 20 * time.Second
+	defaultHTTPTimeout      = 2 * time.Minute
+	rollbackTimeout         = 30 * time.Second
+	checkCacheTTL           = 5 * time.Minute
+	refreshThrottleInterval = 30 * time.Second
+	maxCheckCacheEntries    = 32
 
 	maxAPIBytes             = 4 << 20
 	maxChecksumBytes        = 1 << 20
+	maxSignatureBytes       = 64 << 10
 	maxArchiveBytes         = 256 << 20
 	maxBinaryBytes          = 256 << 20
 	maxDecompressedTarBytes = 512 << 20
@@ -52,14 +58,20 @@ const (
 	StatusUpdated         = "updated"
 	StatusRolledBack      = "rolled_back"
 	StatusRollbackFailed  = "rollback_failed"
+
+	ChannelStable  = "stable"
+	ChannelPreview = "preview"
 )
 
 var (
 	validRepoPattern    = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	validVersionPattern = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,128}$`)
 	validHexCommit      = regexp.MustCompile(`^[0-9a-fA-F]{7,40}$`)
+	validSHA256Pattern  = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 	bodyCommitPattern   = regexp.MustCompile("`([0-9a-fA-F]{7,40})`")
 )
+
+type downloadRepoContextKey struct{}
 
 type BuildMeta struct {
 	Version  string `json:"version"`
@@ -70,28 +82,63 @@ type BuildMeta struct {
 }
 
 type Deps struct {
-	HTTPClient  *http.Client
-	APIBaseURL  string
-	Service     ServiceController
-	Verifier    BinaryVerifier
-	Current     BuildMeta
-	GOOS        string
-	GOARCH      string
-	BinaryPath  string
-	FallbackTag string
+	HTTPClient      *http.Client
+	APIBaseURL      string
+	PinnedPublicKey string
+	Service         ServiceController
+	Verifier        BinaryVerifier
+	Current         BuildMeta
+	GOOS            string
+	GOARCH          string
+	BinaryPath      string
+	FallbackTag     string
+	Now             func() time.Time
 }
 
 type Request struct {
-	Repo         string
-	Version      string
-	CheckOnly    bool
-	Rollback     bool
-	Force        bool
-	NoRestart    bool
-	ServiceName  string
-	ProbeURL     string
-	ReadyTimeout time.Duration
-	KeepBackups  int
+	Repo           string
+	Channel        string
+	Version        string
+	ExpectedSHA256 string
+	CheckOnly      bool
+	Rollback       bool
+	Force          bool
+	NoRestart      bool
+	ServiceName    string
+	ProbeURL       string
+	ReadyTimeout   time.Duration
+	KeepBackups    int
+}
+
+type CheckRequest struct {
+	Repo    string
+	Channel string
+	Version string
+	Refresh bool
+}
+
+type CheckResult struct {
+	CurrentVersion  string `json:"current_version"`
+	CurrentCommit   string `json:"current_commit"`
+	LatestVersion   string `json:"latest_version"`
+	LatestCommit    string `json:"latest_commit"`
+	TargetTag       string `json:"target_tag"`
+	AssetName       string `json:"asset_name"`
+	SHA256          string `json:"sha256"`
+	ReleaseNotes    string `json:"release_notes"`
+	PublishedAt     string `json:"published_at,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
+	SignatureValid  bool   `json:"signature_verified"`
+	SignedTimestamp int64  `json:"signed_timestamp,omitempty"`
+	SignedProfile   string `json:"signed_profile,omitempty"`
+}
+
+type BackupInfo struct {
+	Path      string `json:"path"`
+	Version   string `json:"version"`
+	Commit    string `json:"commit"`
+	SHA256    string `json:"sha256"`
+	Available bool   `json:"available"`
 }
 
 type Result struct {
@@ -110,16 +157,28 @@ type Result struct {
 	UpdateAvailable  bool   `json:"update_available"`
 }
 
+type checkCacheEntry struct {
+	cachedAt      time.Time
+	lastRefreshAt time.Time
+	etag          string
+	result        CheckResult
+}
+
 type Updater struct {
-	client      *http.Client
-	apiBaseURL  string
-	service     ServiceController
-	verifier    BinaryVerifier
-	current     BuildMeta
-	goos        string
-	goarch      string
-	binaryPath  string
-	fallbackTag string
+	client       *http.Client
+	apiBaseURL   string
+	pinnedPubKey string
+	service      ServiceController
+	verifier     BinaryVerifier
+	current      BuildMeta
+	goos         string
+	goarch       string
+	binaryPath   string
+	fallbackTag  string
+	now          func() time.Time
+
+	cacheMu    sync.Mutex
+	checkCache map[string]*checkCacheEntry
 }
 
 func New(deps *Deps) (*Updater, error) {
@@ -148,22 +207,34 @@ func New(deps *Deps) (*Updater, error) {
 	goos := cmp.Or(strings.TrimSpace(deps.GOOS), runtime.GOOS)
 	goarch := cmp.Or(strings.TrimSpace(deps.GOARCH), runtime.GOARCH)
 	fallbackTag := cmp.Or(strings.TrimSpace(deps.FallbackTag), DefaultFallbackTag)
+	pinnedPubKey := cmp.Or(strings.TrimSpace(deps.PinnedPublicKey), PinnedReleasePublicKey())
+	nowFn := deps.Now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
 	updater := &Updater{
-		apiBaseURL:  apiBase,
-		service:     service,
-		verifier:    verifier,
-		current:     deps.Current,
-		goos:        goos,
-		goarch:      goarch,
-		binaryPath:  strings.TrimSpace(deps.BinaryPath),
-		fallbackTag: fallbackTag,
+		apiBaseURL:   apiBase,
+		pinnedPubKey: pinnedPubKey,
+		service:      service,
+		verifier:     verifier,
+		current:      deps.Current,
+		goos:         goos,
+		goarch:       goarch,
+		binaryPath:   strings.TrimSpace(deps.BinaryPath),
+		fallbackTag:  fallbackTag,
+		now:          nowFn,
+		checkCache:   make(map[string]*checkCacheEntry),
 	}
 	clonedClient := *baseClient
 	clonedClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= maxRedirectHops {
 			return fault.New(ErrorCodeNetworkFailed, "too many HTTP redirects")
 		}
-		if err := updater.validateDownloadURL(req.URL.String()); err != nil {
+		repo := DefaultRepo
+		if ctxRepo, ok := req.Context().Value(downloadRepoContextKey{}).(string); ok && ctxRepo != "" {
+			repo = ctxRepo
+		}
+		if err := updater.validateDownloadURL(req.URL.String(), repo); err != nil {
 			return err
 		}
 		if baseClient.CheckRedirect != nil {
@@ -173,6 +244,119 @@ func New(deps *Deps) (*Updater, error) {
 	}
 	updater.client = &clonedClient
 	return updater, nil
+}
+
+func (u *Updater) Check(ctx context.Context, req *CheckRequest) (CheckResult, error) {
+	if u == nil {
+		return CheckResult{}, fault.New(ErrorCodeInvalidArgument, "updater is nil")
+	}
+	if req == nil {
+		req = &CheckRequest{}
+	}
+	repo := cmp.Or(strings.TrimSpace(req.Repo), DefaultRepo)
+	if !validRepoPattern.MatchString(repo) {
+		return CheckResult{}, fault.New(ErrorCodeInvalidArgument, "repo must use owner/name format")
+	}
+	version, allowFallback, err := resolveRequestedTarget(req.Channel, req.Version, u.fallbackTag)
+	if err != nil {
+		return CheckResult{}, err
+	}
+	if u.goos != "linux" && u.goos != "darwin" {
+		return CheckResult{}, fault.New(ErrorCodeUnsupportedPlatform, fmt.Sprintf("self-update is not supported on %s/%s", u.goos, u.goarch))
+	}
+
+	now := u.now()
+	cacheKey := repo + "|" + strings.ToLower(strings.TrimSpace(req.Channel)) + "|" + version
+	var cached checkCacheEntry
+	var hasCached bool
+	u.cacheMu.Lock()
+	if ptr, ok := u.checkCache[cacheKey]; ok && ptr != nil {
+		cached = *ptr
+		hasCached = true
+	}
+	u.cacheMu.Unlock()
+
+	if hasCached {
+		if !req.Refresh && now.Sub(cached.cachedAt) < checkCacheTTL {
+			return cached.result, nil
+		}
+		if req.Refresh && !cached.lastRefreshAt.IsZero() && now.Sub(cached.lastRefreshAt) < refreshThrottleInterval {
+			return cached.result, nil
+		}
+	}
+
+	release, etag, notModified, err := u.fetchReleaseWithETag(ctx, repo, version, allowFallback, cached.etag)
+	if err != nil {
+		return CheckResult{}, err
+	}
+	if notModified && hasCached {
+		cached.cachedAt = now
+		if req.Refresh {
+			cached.lastRefreshAt = now
+		}
+		u.storeCheckCacheEntry(cacheKey, &cached, now)
+		return cached.result, nil
+	}
+
+	verified, err := u.verifyReleaseManifest(ctx, repo, release)
+	if err != nil {
+		return CheckResult{}, err
+	}
+
+	eligible, _ := evaluateUpgradeEligibility(&u.current, release.TagName, &verified.comment)
+	result := CheckResult{
+		CurrentVersion:  u.current.Version,
+		CurrentCommit:   u.current.Commit,
+		LatestVersion:   cmp.Or(verified.comment.Version, release.TagName),
+		LatestCommit:    shortCommit(verified.comment.Commit),
+		TargetTag:       release.TagName,
+		AssetName:       verified.archive.Name,
+		SHA256:          verified.expectedHash,
+		ReleaseNotes:    release.Body,
+		PublishedAt:     release.PublishedAt,
+		UpdateAvailable: eligible,
+		SignatureValid:  true,
+		SignedTimestamp: verified.comment.Timestamp,
+		SignedProfile:   verified.comment.Profile,
+	}
+
+	entry := checkCacheEntry{
+		cachedAt: now,
+		etag:     etag,
+		result:   result,
+	}
+	if req.Refresh {
+		entry.lastRefreshAt = now
+	}
+	u.storeCheckCacheEntry(cacheKey, &entry, now)
+	return result, nil
+}
+
+func (u *Updater) storeCheckCacheEntry(key string, entry *checkCacheEntry, now time.Time) {
+	u.cacheMu.Lock()
+	defer u.cacheMu.Unlock()
+	for k, existing := range u.checkCache {
+		if existing == nil || now.Sub(existing.cachedAt) >= checkCacheTTL {
+			delete(u.checkCache, k)
+		}
+	}
+	if _, exists := u.checkCache[key]; !exists && len(u.checkCache) >= maxCheckCacheEntries {
+		var oldestKey string
+		var oldestTime time.Time
+		first := true
+		for k, existing := range u.checkCache {
+			if first || existing.cachedAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = existing.cachedAt
+				first = false
+			}
+		}
+		if oldestKey != "" {
+			delete(u.checkCache, oldestKey)
+		}
+	}
+	copied := *entry
+	u.checkCache[key] = &copied
 }
 
 func (u *Updater) Run(ctx context.Context, req *Request) (Result, error) {
@@ -200,60 +384,64 @@ func (u *Updater) Run(ctx context.Context, req *Request) (Result, error) {
 		keepBackups = DefaultKeepBackups
 	}
 	if req.Rollback {
-		return u.rollback(ctx, targetPath, serviceName, probeURL, readyTimeout, req.NoRestart)
+		return u.rollback(ctx, targetPath, req.ExpectedSHA256, serviceName, probeURL, readyTimeout, req.NoRestart)
 	}
 
 	repo := cmp.Or(strings.TrimSpace(req.Repo), DefaultRepo)
 	if !validRepoPattern.MatchString(repo) {
 		return Result{}, fault.New(ErrorCodeInvalidArgument, "repo must use owner/name format")
 	}
-	version := cmp.Or(strings.TrimSpace(req.Version), "latest")
-	if !validVersionPattern.MatchString(version) {
-		return Result{}, fault.New(ErrorCodeInvalidArgument, "invalid version tag")
+	version, allowFallback, err := resolveRequestedTarget(req.Channel, req.Version, u.fallbackTag)
+	if err != nil {
+		return Result{}, err
 	}
 	if u.goos != "linux" && u.goos != "darwin" {
 		return Result{}, fault.New(ErrorCodeUnsupportedPlatform, fmt.Sprintf("self-update is not supported on %s/%s", u.goos, u.goarch))
 	}
 
-	release, err := u.fetchRelease(ctx, repo, version)
+	release, _, _, err := u.fetchReleaseWithETag(ctx, repo, version, allowFallback, "")
 	if err != nil {
 		return Result{}, err
 	}
-	archiveAsset, checksumAsset, err := selectReleaseAssets(release, u.goos, u.goarch)
+	verified, err := u.verifyReleaseManifest(ctx, repo, release)
 	if err != nil {
 		return Result{}, err
 	}
-	targetCommit := extractReleaseCommit(release)
-	upToDate := isAlreadyUpToDate(&u.current, release.TagName, targetCommit)
 
+	eligible, downgrade := evaluateUpgradeEligibility(&u.current, release.TagName, &verified.comment)
 	res := Result{
 		PreviousVersion: u.current.Version,
 		PreviousCommit:  u.current.Commit,
 		TargetTag:       release.TagName,
-		TargetVersion:   release.TagName,
-		TargetCommit:    shortCommit(targetCommit),
+		TargetVersion:   cmp.Or(verified.comment.Version, release.TagName),
+		TargetCommit:    shortCommit(verified.comment.Commit),
 		BinaryPath:      targetPath,
-		AssetName:       archiveAsset.Name,
-		UpdateAvailable: !upToDate,
+		AssetName:       verified.archive.Name,
+		SHA256:          verified.expectedHash,
+		UpdateAvailable: eligible,
 	}
 	if req.CheckOnly {
-		if upToDate {
-			res.Status = StatusUpToDate
-		} else {
+		if eligible {
 			res.Status = StatusUpdateAvailable
+		} else {
+			res.Status = StatusUpToDate
 		}
 		return res, nil
 	}
-	if upToDate && !req.Force {
+	if downgrade {
+		return Result{}, fault.New(ErrorCodeDowngradeRejected, "refusing downgrade via apply; use explicit rollback instead")
+	}
+	if !eligible && !req.Force {
 		res.Status = StatusUpToDate
 		return res, nil
 	}
-
-	if err := u.validateDownloadURL(archiveAsset.DownloadURL); err != nil {
-		return Result{}, err
-	}
-	if err := u.validateDownloadURL(checksumAsset.DownloadURL); err != nil {
-		return Result{}, err
+	if wantSHA := strings.ToLower(strings.TrimSpace(req.ExpectedSHA256)); wantSHA != "" {
+		if !validSHA256Pattern.MatchString(wantSHA) {
+			return Result{}, fault.New(ErrorCodeInvalidArgument, "expected SHA-256 must be 64 hex characters")
+		}
+		if subtle.ConstantTimeCompare([]byte(wantSHA), []byte(strings.ToLower(verified.expectedHash))) != 1 {
+			return Result{}, fault.New(ErrorCodeTargetChanged, "target release archive changed since check")
+		}
 	}
 
 	stageDir, err := os.MkdirTemp(filepath.Dir(targetPath), ".aura-update-*")
@@ -264,33 +452,11 @@ func (u *Updater) Run(ctx context.Context, req *Request) (Result, error) {
 		_ = os.RemoveAll(stageDir)
 	}()
 
-	checksums, err := u.downloadChecksums(ctx, checksumAsset.DownloadURL)
+	stagedBinary, newMeta, actualHash, err := u.downloadAndStage(ctx, repo, verified, stageDir, req.ExpectedSHA256)
 	if err != nil {
 		return Result{}, err
-	}
-	expectedHash, ok := checksums[archiveAsset.Name]
-	if !ok {
-		return Result{}, fault.New(ErrorCodeChecksumMismatch, "checksum manifest does not list "+archiveAsset.Name)
-	}
-
-	archivePath := filepath.Join(stageDir, "release.tar.gz")
-	actualHash, err := u.downloadToFile(ctx, archiveAsset.DownloadURL, archivePath, maxArchiveBytes)
-	if err != nil {
-		return Result{}, err
-	}
-	if subtle.ConstantTimeCompare([]byte(strings.ToLower(actualHash)), []byte(strings.ToLower(expectedHash))) != 1 {
-		return Result{}, fault.New(ErrorCodeChecksumMismatch, "SHA-256 mismatch for "+archiveAsset.Name)
 	}
 	res.SHA256 = actualHash
-
-	stagedBinary := filepath.Join(stageDir, "aura")
-	if err := extractAuraBinary(archivePath, stagedBinary); err != nil {
-		return Result{}, err
-	}
-	newMeta, err := u.verifier.Verify(ctx, stagedBinary)
-	if err != nil {
-		return Result{}, err
-	}
 	if newMeta.Version != "" {
 		res.TargetVersion = newMeta.Version
 	}
@@ -340,16 +506,114 @@ func (u *Updater) Run(ctx context.Context, req *Request) (Result, error) {
 	return res, nil
 }
 
-func (u *Updater) rollback(ctx context.Context, targetPath, serviceName, probeURL string, readyTimeout time.Duration, noRestart bool) (Result, error) {
-	backups, err := listBackups(targetPath)
+type verifiedRelease struct {
+	release      *githubRelease
+	archive      githubAsset
+	checksum     githubAsset
+	signature    githubAsset
+	expectedHash string
+	comment      TrustedComment
+}
+
+func (u *Updater) verifyReleaseManifest(ctx context.Context, repo string, release *githubRelease) (*verifiedRelease, error) {
+	archiveAsset, checksumAsset, sigAsset, err := selectReleaseAssets(release, u.goos, u.goarch)
 	if err != nil {
-		return Result{}, fault.Wrap(ErrorCodeRollbackUnavailable, "failed to inspect backup binaries", err)
+		return nil, err
 	}
-	if len(backups) == 0 {
-		return Result{}, fault.New(ErrorCodeRollbackUnavailable, "no backup binary available for rollback")
+	for _, rawURL := range []string{archiveAsset.DownloadURL, checksumAsset.DownloadURL, sigAsset.DownloadURL} {
+		if err := u.validateDownloadURL(rawURL, repo); err != nil {
+			return nil, err
+		}
 	}
-	latestBackup := backups[0]
-	meta, err := u.verifier.Verify(ctx, latestBackup)
+	dlCtx := context.WithValue(ctx, downloadRepoContextKey{}, repo)
+	checksumRaw, err := u.downloadBytes(dlCtx, checksumAsset.DownloadURL, maxChecksumBytes, "checksum manifest")
+	if err != nil {
+		return nil, err
+	}
+	sigRaw, err := u.downloadBytes(dlCtx, sigAsset.DownloadURL, maxSignatureBytes, "release signature")
+	if err != nil {
+		return nil, err
+	}
+	releaseCommit := extractReleaseCommit(release)
+	expectedProfile := u.current.Profile
+	if u.goos == "darwin" && expectedProfile == "core" && strings.HasPrefix(release.TagName, "v") {
+		expectedProfile = ""
+	}
+	comment, err := VerifyMinisignRelease(u.pinnedPubKey, sigRaw, checksumRaw, TrustedCommentExpectation{
+		Repo:    repo,
+		Tag:     release.TagName,
+		Commit:  releaseCommit,
+		Profile: expectedProfile,
+	})
+	if err != nil {
+		return nil, err
+	}
+	checksums, err := parseChecksums(string(checksumRaw))
+	if err != nil {
+		return nil, err
+	}
+	expectedHash, ok := checksums[archiveAsset.Name]
+	if !ok {
+		return nil, fault.New(ErrorCodeChecksumMismatch, "checksum manifest does not list "+archiveAsset.Name)
+	}
+	return &verifiedRelease{
+		release:      release,
+		archive:      archiveAsset,
+		checksum:     checksumAsset,
+		signature:    sigAsset,
+		expectedHash: expectedHash,
+		comment:      comment,
+	}, nil
+}
+
+func (u *Updater) downloadAndStage(ctx context.Context, repo string, verified *verifiedRelease, stageDir, expectedSHA string) (stagedPath string, meta BuildMeta, actualHash string, err error) {
+	dlCtx := context.WithValue(ctx, downloadRepoContextKey{}, repo)
+	archivePath := filepath.Join(stageDir, "release.tar.gz")
+	actualHash, err = u.downloadToFile(dlCtx, verified.archive.DownloadURL, archivePath, maxArchiveBytes)
+	if err != nil {
+		return "", BuildMeta{}, "", err
+	}
+	if subtle.ConstantTimeCompare([]byte(strings.ToLower(actualHash)), []byte(strings.ToLower(verified.expectedHash))) != 1 {
+		return "", BuildMeta{}, "", fault.New(ErrorCodeChecksumMismatch, "SHA-256 mismatch for "+verified.archive.Name)
+	}
+	if wantSHA := strings.ToLower(strings.TrimSpace(expectedSHA)); wantSHA != "" {
+		if subtle.ConstantTimeCompare([]byte(strings.ToLower(actualHash)), []byte(wantSHA)) != 1 {
+			return "", BuildMeta{}, "", fault.New(ErrorCodeTargetChanged, "downloaded archive SHA-256 does not match expected target")
+		}
+	}
+	stagedPath = filepath.Join(stageDir, "aura")
+	if err := extractAuraBinary(archivePath, stagedPath); err != nil {
+		return "", BuildMeta{}, "", err
+	}
+	meta, err = u.verifier.Verify(ctx, stagedPath)
+	if err != nil {
+		return "", BuildMeta{}, "", err
+	}
+	if u.current.Profile != "" && meta.Profile != u.current.Profile {
+		return "", BuildMeta{}, "", fault.New(ErrorCodeProfileMismatch, fmt.Sprintf("staged binary profile %q does not match running profile %q", meta.Profile, u.current.Profile))
+	}
+	return stagedPath, meta, actualHash, nil
+}
+
+func (u *Updater) rollback(ctx context.Context, targetPath, expectedSHA, serviceName, probeURL string, readyTimeout time.Duration, noRestart bool) (Result, error) {
+	var selectedBackup string
+	if wantSHA := strings.TrimSpace(expectedSHA); wantSHA != "" {
+		matched, err := FindBackupBySHA256(targetPath, wantSHA)
+		if err != nil {
+			return Result{}, err
+		}
+		selectedBackup = matched
+	} else {
+		backups, err := listBackups(targetPath)
+		if err != nil {
+			return Result{}, fault.Wrap(ErrorCodeRollbackUnavailable, "failed to inspect backup binaries", err)
+		}
+		if len(backups) == 0 {
+			return Result{}, fault.New(ErrorCodeRollbackUnavailable, "no backup binary available for rollback")
+		}
+		selectedBackup = backups[0]
+	}
+	meta, err := u.verifier.Verify(ctx, selectedBackup)
 	if err != nil {
 		return Result{}, fault.Wrap(ErrorCodeBinaryInvalid, "backup binary failed verification", err)
 	}
@@ -362,7 +626,7 @@ func (u *Updater) rollback(ctx context.Context, targetPath, serviceName, probeUR
 		_ = os.RemoveAll(stageDir)
 	}()
 	staged := filepath.Join(stageDir, "aura")
-	if err := copyExecutable(latestBackup, staged); err != nil {
+	if err := copyExecutable(selectedBackup, staged); err != nil {
 		return Result{}, fault.Wrap(ErrorCodeSwapFailed, "failed to stage backup binary for rollback", err)
 	}
 
@@ -386,7 +650,7 @@ func (u *Updater) rollback(ctx context.Context, targetPath, serviceName, probeUR
 		TargetVersion:   meta.Version,
 		TargetCommit:    shortCommit(meta.Commit),
 		BinaryPath:      targetPath,
-		BackupPath:      latestBackup,
+		BackupPath:      selectedBackup,
 		RolledBack:      true,
 	}
 
@@ -407,6 +671,15 @@ func (u *Updater) restartAndVerify(ctx context.Context, serviceName, probeURL st
 }
 
 func restoreAndRestart(ctx context.Context, backupPath, targetPath, serviceName string, svc ServiceController) error {
+	if err := atomicRestoreBinary(backupPath, targetPath); err != nil {
+		return err
+	}
+	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+	defer cancel()
+	return svc.Restart(rbCtx, serviceName)
+}
+
+func atomicRestoreBinary(backupPath, targetPath string) error {
 	stageDir, err := os.MkdirTemp(filepath.Dir(targetPath), ".aura-auto-rb-*")
 	if err != nil {
 		return err
@@ -422,15 +695,14 @@ func restoreAndRestart(ctx context.Context, backupPath, targetPath, serviceName 
 		return err
 	}
 	_ = syncDir(filepath.Dir(targetPath))
-	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
-	defer cancel()
-	return svc.Restart(rbCtx, serviceName)
+	return nil
 }
 
 type githubRelease struct {
 	TagName         string        `json:"tag_name"`
 	TargetCommitish string        `json:"target_commitish"`
 	Prerelease      bool          `json:"prerelease"`
+	PublishedAt     string        `json:"published_at,omitempty"`
 	Body            string        `json:"body"`
 	Assets          []githubAsset `json:"assets"`
 }
@@ -441,73 +713,103 @@ type githubAsset struct {
 	Size        int64  `json:"size"`
 }
 
-func (u *Updater) fetchRelease(ctx context.Context, repo, version string) (*githubRelease, error) {
-	if version == "latest" {
-		rel, statusCode, err := u.fetchReleaseURL(ctx, fmt.Sprintf("%s/repos/%s/releases/latest", u.apiBaseURL, repo))
-		if err == nil {
-			return rel, nil
+func resolveRequestedTarget(channel, version, fallbackTag string) (target string, allowFallback bool, err error) {
+	ch := strings.ToLower(strings.TrimSpace(channel))
+	ver := strings.TrimSpace(version)
+	if ver != "" {
+		if !validVersionPattern.MatchString(ver) {
+			return "", false, fault.New(ErrorCodeInvalidArgument, "invalid version tag")
 		}
-		if statusCode != http.StatusNotFound {
-			return nil, err
-		}
-		fallbackRel, _, fallbackErr := u.fetchReleaseURL(ctx, fmt.Sprintf("%s/repos/%s/releases/tags/%s", u.apiBaseURL, repo, url.PathEscape(u.fallbackTag)))
-		if fallbackErr != nil {
-			return nil, fallbackErr
-		}
-		return fallbackRel, nil
+		return ver, ver == "latest" && ch != ChannelStable, nil
 	}
-	rel, _, err := u.fetchReleaseURL(ctx, fmt.Sprintf("%s/repos/%s/releases/tags/%s", u.apiBaseURL, repo, url.PathEscape(version)))
-	if err != nil {
-		return nil, err
+	switch ch {
+	case "":
+		return "latest", true, nil
+	case ChannelStable:
+		return "latest", false, nil
+	case ChannelPreview:
+		return fallbackTag, false, nil
+	default:
+		return "", false, fault.New(ErrorCodeInvalidArgument, "channel must be stable or preview")
 	}
-	return rel, nil
 }
 
-func (u *Updater) fetchReleaseURL(ctx context.Context, endpoint string) (*githubRelease, int, error) {
+func (u *Updater) fetchReleaseWithETag(ctx context.Context, repo, version string, allowFallback bool, etag string) (rel *githubRelease, newETag string, notModified bool, err error) {
+	if version == "latest" {
+		rel, statusCode, respETag, fetchErr := u.fetchReleaseURL(ctx, fmt.Sprintf("%s/repos/%s/releases/latest", u.apiBaseURL, repo), etag)
+		if fetchErr == nil {
+			return rel, respETag, statusCode == http.StatusNotModified, nil
+		}
+		if statusCode != http.StatusNotFound || !allowFallback {
+			return nil, "", false, fetchErr
+		}
+		fallbackRel, fbStatus, fbETag, fallbackErr := u.fetchReleaseURL(ctx, fmt.Sprintf("%s/repos/%s/releases/tags/%s", u.apiBaseURL, repo, url.PathEscape(u.fallbackTag)), etag)
+		if fallbackErr != nil {
+			return nil, "", false, fallbackErr
+		}
+		return fallbackRel, fbETag, fbStatus == http.StatusNotModified, nil
+	}
+	rel, statusCode, respETag, err := u.fetchReleaseURL(ctx, fmt.Sprintf("%s/repos/%s/releases/tags/%s", u.apiBaseURL, repo, url.PathEscape(version)), etag)
+	if err != nil {
+		return nil, "", false, err
+	}
+	return rel, respETag, statusCode == http.StatusNotModified, nil
+}
+
+func (u *Updater) fetchReleaseURL(ctx context.Context, endpoint, etag string) (rel *githubRelease, statusCode int, respETag string, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
-		return nil, 0, fault.Wrap(ErrorCodeNetworkFailed, "failed to construct release request", err)
+		return nil, 0, "", fault.Wrap(ErrorCodeNetworkFailed, "failed to construct release request", err)
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", userAgent(u.current.Version))
+	if strings.TrimSpace(etag) != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
 	resp, err := u.client.Do(req)
 	if err != nil {
-		return nil, 0, fault.Wrap(ErrorCodeNetworkFailed, "failed to query release metadata", err)
+		return nil, 0, "", fault.Wrap(ErrorCodeNetworkFailed, "failed to query release metadata", err)
 	}
 	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 	}()
+	if resp.StatusCode == http.StatusNotModified {
+		return nil, resp.StatusCode, cmp.Or(resp.Header.Get("ETag"), etag), nil
+	}
 	body, err := readBounded(resp.Body, maxAPIBytes)
 	if err != nil {
-		return nil, resp.StatusCode, fault.Wrap(ErrorCodeNetworkFailed, "failed to read release metadata", err)
+		return nil, resp.StatusCode, "", fault.Wrap(ErrorCodeNetworkFailed, "failed to read release metadata", err)
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, resp.StatusCode, fault.New(ErrorCodeReleaseNotFound, "requested release was not found")
+		return nil, resp.StatusCode, "", fault.New(ErrorCodeReleaseNotFound, "requested release was not found")
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, resp.StatusCode, fault.New(ErrorCodeNetworkFailed, fmt.Sprintf("release server returned HTTP %d", resp.StatusCode))
+		return nil, resp.StatusCode, "", fault.New(ErrorCodeNetworkFailed, fmt.Sprintf("release server returned HTTP %d", resp.StatusCode))
 	}
 	var release githubRelease
 	if err := json.Unmarshal(body, &release); err != nil {
-		return nil, resp.StatusCode, fault.Wrap(ErrorCodeNetworkFailed, "release metadata response is invalid JSON", err)
+		return nil, resp.StatusCode, "", fault.Wrap(ErrorCodeNetworkFailed, "release metadata response is invalid JSON", err)
 	}
 	if strings.TrimSpace(release.TagName) == "" {
-		return nil, resp.StatusCode, fault.New(ErrorCodeReleaseNotFound, "release metadata is missing tag_name")
+		return nil, resp.StatusCode, "", fault.New(ErrorCodeReleaseNotFound, "release metadata is missing tag_name")
 	}
-	return &release, resp.StatusCode, nil
+	return &release, resp.StatusCode, resp.Header.Get("ETag"), nil
 }
 
-func selectReleaseAssets(release *githubRelease, goos, goarch string) (archive, checksum githubAsset, err error) {
+func selectReleaseAssets(release *githubRelease, goos, goarch string) (archive, checksum, signature githubAsset, err error) {
 	if release == nil {
-		return githubAsset{}, githubAsset{}, fault.New(ErrorCodeReleaseNotFound, "release metadata is nil")
+		return githubAsset{}, githubAsset{}, githubAsset{}, fault.New(ErrorCodeReleaseNotFound, "release metadata is nil")
 	}
 	canonicalArchive := fmt.Sprintf("aura-%s-%s.tar.gz", goos, goarch)
 	suffixArchive := fmt.Sprintf("_%s_%s.tar.gz", goos, goarch)
+	assetsByName := make(map[string]githubAsset, len(release.Assets))
 	for i := range release.Assets {
 		asset := release.Assets[i]
 		if !isSafeAssetName(asset.Name) {
 			continue
 		}
+		assetsByName[asset.Name] = asset
 		switch {
 		case asset.Name == canonicalArchive:
 			archive = asset
@@ -520,35 +822,40 @@ func selectReleaseAssets(release *githubRelease, goos, goarch string) (archive, 
 		}
 	}
 	if archive.Name == "" || archive.DownloadURL == "" {
-		return githubAsset{}, githubAsset{}, fault.New(ErrorCodeUnsupportedPlatform, fmt.Sprintf("release %s does not include a prebuilt archive for %s/%s", release.TagName, goos, goarch))
+		return githubAsset{}, githubAsset{}, githubAsset{}, fault.New(ErrorCodeUnsupportedPlatform, fmt.Sprintf("release %s does not include a prebuilt archive for %s/%s", release.TagName, goos, goarch))
 	}
 	if checksum.Name == "" || checksum.DownloadURL == "" {
-		return githubAsset{}, githubAsset{}, fault.New(ErrorCodeChecksumMismatch, fmt.Sprintf("release %s is missing a SHA-256 checksum manifest", release.TagName))
+		return githubAsset{}, githubAsset{}, githubAsset{}, fault.New(ErrorCodeChecksumMismatch, fmt.Sprintf("release %s is missing a SHA-256 checksum manifest", release.TagName))
 	}
-	return archive, checksum, nil
+	sigAsset, hasSig := assetsByName[checksum.Name+".minisig"]
+	if !hasSig || sigAsset.DownloadURL == "" {
+		return githubAsset{}, githubAsset{}, githubAsset{}, fault.New(ErrorCodeSignatureInvalid, fmt.Sprintf("release %s is missing Minisign signature for %s", release.TagName, checksum.Name))
+	}
+	return archive, checksum, sigAsset, nil
 }
 
-func (u *Updater) downloadChecksums(ctx context.Context, rawURL string) (map[string]string, error) {
+func (u *Updater) downloadBytes(ctx context.Context, rawURL string, maxBytes int64, label string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, http.NoBody)
 	if err != nil {
-		return nil, fault.Wrap(ErrorCodeNetworkFailed, "failed to construct checksum request", err)
+		return nil, fault.Wrap(ErrorCodeNetworkFailed, "failed to construct "+label+" request", err)
 	}
 	req.Header.Set("User-Agent", userAgent(u.current.Version))
 	resp, err := u.client.Do(req)
 	if err != nil {
-		return nil, fault.Wrap(ErrorCodeNetworkFailed, "failed to download checksum manifest", err)
+		return nil, fault.Wrap(ErrorCodeNetworkFailed, "failed to download "+label, err)
 	}
 	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 	}()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fault.New(ErrorCodeNetworkFailed, fmt.Sprintf("checksum download returned HTTP %d", resp.StatusCode))
+		return nil, fault.New(ErrorCodeNetworkFailed, fmt.Sprintf("%s download returned HTTP %d", label, resp.StatusCode))
 	}
-	raw, err := readBounded(resp.Body, maxChecksumBytes)
+	raw, err := readBounded(resp.Body, maxBytes)
 	if err != nil {
-		return nil, fault.Wrap(ErrorCodeNetworkFailed, "failed to read checksum manifest", err)
+		return nil, fault.Wrap(ErrorCodeNetworkFailed, "failed to read "+label, err)
 	}
-	return parseChecksums(string(raw))
+	return raw, nil
 }
 
 func parseChecksums(content string) (map[string]string, error) {
@@ -594,6 +901,7 @@ func (u *Updater) downloadToFile(ctx context.Context, rawURL, dstPath string, ma
 		return "", fault.Wrap(ErrorCodeNetworkFailed, "failed to download release archive", err)
 	}
 	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 	}()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
@@ -730,16 +1038,36 @@ func isSafeTarEntryName(name string) bool {
 }
 
 func createBackup(targetPath string) (string, error) {
-	root, err := os.OpenRoot(filepath.Dir(targetPath))
+	sum, err := hashRegularFile(targetPath)
 	if err != nil {
-		return "", fault.Wrap(ErrorCodeSwapFailed, "failed to open aura binary directory", err)
+		return "", fault.Wrap(ErrorCodeSwapFailed, "failed to hash current aura binary", err)
+	}
+	backupPath := fmt.Sprintf("%s.bak.%s", targetPath, sum[:12])
+	if err := copyExecutable(targetPath, backupPath); err != nil {
+		return "", fault.Wrap(ErrorCodeSwapFailed, "failed to write backup binary", err)
+	}
+	return backupPath, nil
+}
+
+func hashRegularFile(filePath string) (string, error) {
+	root, err := os.OpenRoot(filepath.Dir(filePath))
+	if err != nil {
+		return "", err
 	}
 	defer func() {
 		_ = root.Close()
 	}()
-	f, err := root.Open(filepath.Base(targetPath))
+	base := filepath.Base(filePath)
+	info, err := root.Lstat(base)
 	if err != nil {
-		return "", fault.Wrap(ErrorCodeSwapFailed, "failed to read current aura binary for backup", err)
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fault.New(ErrorCodeBinaryInvalid, "target binary is not a regular file")
+	}
+	f, err := root.Open(base)
+	if err != nil {
+		return "", err
 	}
 	defer func() {
 		_ = f.Close()
@@ -747,17 +1075,97 @@ func createBackup(targetPath string) (string, error) {
 	hasher := sha256.New()
 	written, err := io.Copy(hasher, io.LimitReader(f, maxBinaryBytes+1))
 	if err != nil {
-		return "", fault.Wrap(ErrorCodeSwapFailed, "failed to hash current aura binary", err)
+		return "", err
 	}
 	if written > maxBinaryBytes {
-		return "", fault.New(ErrorCodeSwapFailed, "current aura binary exceeds maximum supported size")
+		return "", fault.New(ErrorCodeSwapFailed, "binary exceeds maximum supported size")
 	}
-	sum := hex.EncodeToString(hasher.Sum(nil))
-	backupPath := fmt.Sprintf("%s.bak.%s", targetPath, sum[:12])
-	if err := copyExecutable(targetPath, backupPath); err != nil {
-		return "", fault.Wrap(ErrorCodeSwapFailed, "failed to write backup binary", err)
+	return hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+func FindBackupBySHA256(targetPath, wantSHA256 string) (string, error) {
+	want := strings.ToLower(strings.TrimSpace(wantSHA256))
+	if !validSHA256Pattern.MatchString(want) {
+		return "", fault.New(ErrorCodeInvalidArgument, "rollback target SHA-256 must be 64 hex characters")
 	}
-	return backupPath, nil
+	dir := filepath.Dir(targetPath)
+	prefix := filepath.Base(targetPath) + ".bak."
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", fault.Wrap(ErrorCodeRollbackUnavailable, "failed to open binary directory for rollback", err)
+	}
+	defer func() {
+		_ = root.Close()
+	}()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", fault.Wrap(ErrorCodeRollbackUnavailable, "failed to scan backup binaries", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		info, statErr := root.Lstat(name)
+		if statErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		sum, hashErr := hashRootFile(root, name)
+		if hashErr != nil {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(strings.ToLower(sum)), []byte(want)) == 1 {
+			return filepath.Join(dir, name), nil
+		}
+	}
+	return "", fault.New(ErrorCodeRollbackUnavailable, "no backup binary matches requested SHA-256")
+}
+
+func LatestBackupSummary(ctx context.Context, targetPath string, verifier BinaryVerifier) BackupInfo {
+	if verifier == nil {
+		verifier = NewExecVersionVerifier()
+	}
+	backups, err := listBackups(targetPath)
+	if err != nil || len(backups) == 0 {
+		return BackupInfo{}
+	}
+	for _, candidate := range backups {
+		sum, hashErr := hashRegularFile(candidate)
+		if hashErr != nil {
+			continue
+		}
+		meta, verifyErr := verifier.Verify(ctx, candidate)
+		if verifyErr != nil {
+			continue
+		}
+		return BackupInfo{
+			Path:      candidate,
+			Version:   meta.Version,
+			Commit:    shortCommit(meta.Commit),
+			SHA256:    sum,
+			Available: true,
+		}
+	}
+	return BackupInfo{}
+}
+
+func hashRootFile(root *os.Root, name string) (string, error) {
+	f, err := root.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_ = f.Close()
+	}()
+	hasher := sha256.New()
+	written, err := io.Copy(hasher, io.LimitReader(f, maxBinaryBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if written > maxBinaryBytes {
+		return "", fault.New(ErrorCodeSwapFailed, "backup binary exceeds maximum supported size")
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 func copyExecutable(srcPath, dstPath string) error {
@@ -840,6 +1248,13 @@ func syncDir(dir string) error {
 func listBackups(targetPath string) ([]string, error) {
 	dir := filepath.Dir(targetPath)
 	prefix := filepath.Base(targetPath) + ".bak."
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = root.Close()
+	}()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -850,15 +1265,16 @@ func listBackups(targetPath string) ([]string, error) {
 	}
 	var items []candidate
 	for _, entry := range entries {
-		if !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), prefix) {
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix) {
 			continue
 		}
-		info, err := entry.Info()
-		if err != nil {
+		info, statErr := root.Lstat(name)
+		if statErr != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		items = append(items, candidate{
-			path:    filepath.Join(dir, entry.Name()),
+			path:    filepath.Join(dir, name),
 			modTime: info.ModTime(),
 		})
 	}
@@ -927,19 +1343,159 @@ func extractReleaseCommit(release *githubRelease) string {
 	return ""
 }
 
-func isAlreadyUpToDate(current *BuildMeta, targetTag, targetCommit string) bool {
-	if current == nil {
+type parsedSemver struct {
+	major      int
+	minor      int
+	patch      int
+	prerelease string
+}
+
+func parseSemver(raw string) (parsedSemver, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return parsedSemver{}, false
+	}
+	body := strings.TrimPrefix(trimmed, "v")
+	if plus := strings.IndexByte(body, '+'); plus >= 0 {
+		body = body[:plus]
+	}
+	core, pre, hasPre := strings.Cut(body, "-")
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return parsedSemver{}, false
+	}
+	for _, part := range parts {
+		if !isASCIIDigits(part) {
+			return parsedSemver{}, false
+		}
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(parts[1])
+	patch, err3 := strconv.Atoi(parts[2])
+	if err1 != nil || err2 != nil || err3 != nil || major < 0 || minor < 0 || patch < 0 {
+		return parsedSemver{}, false
+	}
+	if hasPre {
+		if pre == "" {
+			return parsedSemver{}, false
+		}
+		for _, id := range strings.Split(pre, ".") {
+			if id == "" {
+				return parsedSemver{}, false
+			}
+		}
+	}
+	return parsedSemver{major: major, minor: minor, patch: patch, prerelease: pre}, true
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
 		return false
 	}
-	curCommit := strings.ToLower(strings.TrimSpace(current.Commit))
-	curVersion := strings.TrimSpace(current.Version)
-	if strings.HasPrefix(targetTag, "v") && strings.HasPrefix(curVersion, "v") {
-		return strings.TrimPrefix(curVersion, "v") == strings.TrimPrefix(targetTag, "v")
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
 	}
-	if targetCommit != "" && validHexCommit.MatchString(curCommit) {
-		return strings.HasPrefix(targetCommit, curCommit) || strings.HasPrefix(curCommit, targetCommit)
+	return true
+}
+
+func compareNumericIdentifiers(a, b string) int {
+	aTrim := strings.TrimLeft(a, "0")
+	bTrim := strings.TrimLeft(b, "0")
+	if c := cmp.Compare(len(aTrim), len(bTrim)); c != 0 {
+		return c
 	}
-	return false
+	return cmp.Compare(aTrim, bTrim)
+}
+
+func compareSemver(a, b parsedSemver) int {
+	if c := cmp.Compare(a.major, b.major); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.minor, b.minor); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.patch, b.patch); c != 0 {
+		return c
+	}
+	switch {
+	case a.prerelease == b.prerelease:
+		return 0
+	case a.prerelease == "":
+		return 1
+	case b.prerelease == "":
+		return -1
+	}
+	partsA := strings.Split(a.prerelease, ".")
+	partsB := strings.Split(b.prerelease, ".")
+	for i := range min(len(partsA), len(partsB)) {
+		pa, pb := partsA[i], partsB[i]
+		if pa == pb {
+			continue
+		}
+		aNum := isASCIIDigits(pa)
+		bNum := isASCIIDigits(pb)
+		switch {
+		case aNum && bNum:
+			if c := compareNumericIdentifiers(pa, pb); c != 0 {
+				return c
+			}
+		case aNum && !bNum:
+			return -1
+		case !aNum && bNum:
+			return 1
+		default:
+			return cmp.Compare(pa, pb)
+		}
+	}
+	return cmp.Compare(len(partsA), len(partsB))
+}
+
+func evaluateUpgradeEligibility(current *BuildMeta, targetTag string, tc *TrustedComment) (eligible, downgrade bool) {
+	if current == nil {
+		return true, false
+	}
+	if targetSem, ok := parseSemver(targetTag); ok {
+		if curSem, curOK := parseSemver(current.Version); curOK {
+			order := compareSemver(targetSem, curSem)
+			if order > 0 {
+				return true, false
+			}
+			if order < 0 {
+				return false, true
+			}
+			return false, false
+		}
+		if commitsMatch(tc.Commit, current.Commit) {
+			return false, false
+		}
+		return true, false
+	}
+
+	if commitsMatch(tc.Commit, current.Commit) {
+		return false, false
+	}
+	if builtTS, ok := parseBuildTimestamp(current.Built); ok {
+		if tc.Timestamp <= builtTS {
+			return false, true
+		}
+	}
+	return true, false
+}
+
+func parseBuildTimestamp(raw string) (int64, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "unknown" {
+		return 0, false
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return parsed.Unix(), true
+	}
+	if parsed, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return parsed.Unix(), true
+	}
+	return 0, false
 }
 
 func shortCommit(commit string) string {
@@ -969,21 +1525,42 @@ func validateBaseURL(raw string) error {
 	return fault.New(ErrorCodeInvalidArgument, "API base URL must use https or loopback http")
 }
 
-func (u *Updater) validateDownloadURL(raw string) error {
+func (u *Updater) validateDownloadURL(raw, repo string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Host == "" || parsed.User != nil {
 		return fault.New(ErrorCodeNetworkFailed, "release asset URL is invalid")
 	}
-	if parsed.Scheme == "https" {
-		return nil
-	}
-	if parsed.Scheme == "http" && isLoopbackHost(parsed.Hostname()) {
+	host := strings.ToLower(parsed.Hostname())
+	if parsed.Scheme == "http" && isLoopbackHost(host) {
 		apiParsed, parseErr := url.Parse(u.apiBaseURL)
 		if parseErr == nil && apiParsed.Scheme == "http" && isLoopbackHost(apiParsed.Hostname()) {
 			return nil
 		}
+		return fault.New(ErrorCodeNetworkFailed, "refusing insecure non-HTTPS release asset download")
 	}
-	return fault.New(ErrorCodeNetworkFailed, "refusing insecure non-HTTPS release asset download")
+	if parsed.Scheme != "https" {
+		return fault.New(ErrorCodeNetworkFailed, "refusing insecure non-HTTPS release asset download")
+	}
+	if host == "github.com" {
+		lowerRawPath := strings.ToLower(parsed.RawPath)
+		if strings.Contains(lowerRawPath, "%2e") || strings.Contains(lowerRawPath, "%2f") || strings.Contains(lowerRawPath, "%5c") || strings.Contains(parsed.Path, "\\") {
+			return fault.New(ErrorCodeNetworkFailed, "refusing download with encoded or unsafe GitHub path")
+		}
+		cleaned := path.Clean(parsed.Path)
+		allowedPrefix := "/" + cmp.Or(strings.TrimSpace(repo), DefaultRepo) + "/releases/download/"
+		if parsed.Path == cleaned && strings.HasPrefix(cleaned, allowedPrefix) && len(cleaned) > len(allowedPrefix) {
+			return nil
+		}
+		return fault.New(ErrorCodeNetworkFailed, "refusing download from unpinned GitHub path")
+	}
+	switch host {
+	case "objects.githubusercontent.com",
+		"release-assets.githubusercontent.com",
+		"github-releases.githubusercontent.com":
+		return nil
+	default:
+		return fault.New(ErrorCodeNetworkFailed, "refusing download from unpinned host")
+	}
 }
 
 func isLoopbackHost(host string) bool {

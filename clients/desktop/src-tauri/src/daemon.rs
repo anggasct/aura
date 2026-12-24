@@ -419,6 +419,7 @@ pub fn build_sidecar_server_env(
         ("AURA_CHANNELS_APP_ENABLED", OsString::from("true")),
         ("AURA_CHANNELS_APP_LISTEN_ADDRESS", listen_addr),
         ("AURA_CHANNELS_APP_PUBLIC_BASE_URL", public_base_url),
+        ("AURA_UPDATE_MODE", OsString::from("desktop_sidecar")),
         ("XDG_CONFIG_HOME", config_dir),
     ];
     if let Some(mesh) = hybrid_mesh {
@@ -1807,6 +1808,7 @@ mod tests {
         assert_env(&map, "AURA_CHANNELS_APP_ENABLED", "true");
         assert_env(&map, "AURA_CHANNELS_APP_LISTEN_ADDRESS", want_listen);
         assert_env(&map, "AURA_CHANNELS_APP_PUBLIC_BASE_URL", want_base);
+        assert_env(&map, "AURA_UPDATE_MODE", "desktop_sidecar");
         assert_env(&map, "AURA_MESH_ENABLED", "true");
         assert_env(&map, "AURA_MESH_NODE_NAME", "ws-1");
         assert_env(&map, "AURA_MESH_ROLE", "standby");

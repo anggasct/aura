@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -30,10 +31,38 @@ func Restore(ctx context.Context, backupDir, artifactRoot, liveDBPath string, op
 		}
 	}
 	src := filepath.Join(backupDir, backupDatabaseFilename)
+	if err := removeWALSidecars(liveDBPath); err != nil {
+		return RestoreReport{}, fmt.Errorf("remove stale WAL sidecars: %w", err)
+	}
 	if err := copyFileSynced(ctx, src, liveDBPath); err != nil {
 		return RestoreReport{}, fmt.Errorf("restore live database: %w", err)
 	}
+	if err := removeWALSidecars(liveDBPath); err != nil {
+		return RestoreReport{}, fmt.Errorf("clean WAL sidecars after restore: %w", err)
+	}
+	if err := syncPath(filepath.Dir(liveDBPath)); err != nil {
+		return RestoreReport{}, fmt.Errorf("fsync live database directory: %w", err)
+	}
 	return report, nil
+}
+
+func removeWALSidecars(liveDBPath string) error {
+	dir := filepath.Dir(liveDBPath)
+	base := filepath.Base(liveDBPath)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := root.Remove(base + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 func copyFileSynced(ctx context.Context, src, dst string) error {

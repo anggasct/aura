@@ -41,6 +41,28 @@ jobs:
 
       - uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
 
+      - name: Install Minisign and prepare signing key
+        env:
+          AURA_SERVER_MINISIGN_KEY: ${{ secrets.AURA_SERVER_MINISIGN_KEY }}
+          AURA_SERVER_MINISIGN_PUBKEY: ${{ secrets.AURA_SERVER_MINISIGN_PUBKEY }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+          if [ -z "${AURA_SERVER_MINISIGN_KEY:-}" ]; then
+            echo "AURA_SERVER_MINISIGN_KEY secret is required to sign checksums.txt" >&2
+            exit 1
+          fi
+          if [ -z "${AURA_SERVER_MINISIGN_PUBKEY:-}" ]; then
+            echo "AURA_SERVER_MINISIGN_PUBKEY secret is required to embed pinned release public key" >&2
+            exit 1
+          fi
+          KEY_FILE="${RUNNER_TEMP}/aura-minisign.key"
+          umask 077
+          printf '%s\n' "${AURA_SERVER_MINISIGN_KEY}" > "${KEY_FILE}"
+          chmod 0600 "${KEY_FILE}"
+          echo "AURA_MINISIGN_KEY_FILE=${KEY_FILE}" >> "${GITHUB_ENV}"
+
       - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
         with:
           distribution: goreleaser
@@ -48,6 +70,11 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AURA_SERVER_MINISIGN_PUBKEY: ${{ secrets.AURA_SERVER_MINISIGN_PUBKEY }}
+
+      - name: Remove temporary Minisign key
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/aura-minisign.key"
 
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:

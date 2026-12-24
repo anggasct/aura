@@ -49,18 +49,34 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Install Minisign
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+
       - name: Build Linux server archives and checksums
         env:
           PKG: github.com/anggasct/aura/internal/app
           CAPS_PKG: github.com/anggasct/aura/internal/platform/capability
+          SELFUPDATE_PKG: github.com/anggasct/aura/internal/platform/selfupdate
           PROFILE: native-linux
           CAPABILITIES: browser-linux,code-interpreter,desktop-linux,exec-linux,matrix-native,provider-search,public-web,workspace-read,workspace-write
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          AURA_SERVER_MINISIGN_KEY: ${{ secrets.AURA_SERVER_MINISIGN_KEY }}
+          AURA_SERVER_MINISIGN_PUBKEY: ${{ secrets.AURA_SERVER_MINISIGN_PUBKEY }}
         run: |
           set -euo pipefail
           VERSION="$(git describe --tags --always --match 'v*' 2>/dev/null || echo dev)"
           COMMIT="$(git rev-parse --short HEAD)"
           BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          LDFLAGS="-s -w -X ${PKG}.version=${VERSION} -X ${PKG}.commit=${COMMIT} -X ${PKG}.date=${BUILD_DATE} -X ${CAPS_PKG}.buildProfile=${PROFILE} -X ${CAPS_PKG}.buildCapabilities=${CAPABILITIES}"
+          BUILD_UNIX="$(date -u +%s)"
+          if [ -z "${AURA_SERVER_MINISIGN_PUBKEY:-}" ]; then
+            echo "AURA_SERVER_MINISIGN_PUBKEY secret is required to embed pinned release public key" >&2
+            exit 1
+          fi
+          LDFLAGS="-s -w -X ${PKG}.version=${VERSION} -X ${PKG}.commit=${COMMIT} -X ${PKG}.date=${BUILD_DATE} -X ${CAPS_PKG}.buildProfile=${PROFILE} -X ${CAPS_PKG}.buildCapabilities=${CAPABILITIES} -X ${SELFUPDATE_PKG}.pinnedReleasePubKeyB64=${AURA_SERVER_MINISIGN_PUBKEY}"
 
           rm -rf dist/server-release
           mkdir -p dist/server-release
@@ -86,6 +102,18 @@ jobs:
             sha256sum aura-linux-amd64.tar.gz aura-linux-arm64.tar.gz install-aura-server.sh > SHA256SUMS.txt
           )
           cat dist/server-release/SHA256SUMS.txt
+
+          if [ -z "${AURA_SERVER_MINISIGN_KEY:-}" ]; then
+            echo "AURA_SERVER_MINISIGN_KEY secret is required to sign SHA256SUMS.txt" >&2
+            exit 1
+          fi
+          KEY_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/aura-minisign.XXXXXX")"
+          trap 'rm -f "${KEY_FILE}"' EXIT
+          chmod 0600 "${KEY_FILE}"
+          printf '%s\n' "${AURA_SERVER_MINISIGN_KEY}" > "${KEY_FILE}"
+          TRUSTED_COMMENT="aura-release-v1 repo=${REPO} tag=server-latest version=${VERSION} commit=${COMMIT_SHA} profile=${PROFILE} timestamp=${BUILD_UNIX}"
+          minisign -S -s "${KEY_FILE}" -m dist/server-release/SHA256SUMS.txt -x dist/server-release/SHA256SUMS.txt.minisig -t "${TRUSTED_COMMENT}"
+          cat dist/server-release/SHA256SUMS.txt.minisig
 
       - name: Publish rolling server-latest pre-release
         env:
@@ -118,6 +146,7 @@ jobs:
             dist/server-release/aura-linux-arm64.tar.gz
             dist/server-release/install-aura-server.sh
             dist/server-release/SHA256SUMS.txt
+            dist/server-release/SHA256SUMS.txt.minisig
           )
 
           retry_gh() {

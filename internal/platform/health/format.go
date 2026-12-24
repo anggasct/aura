@@ -83,11 +83,11 @@ func FormatFindingLine(f *Finding) string {
 	return b.String()
 }
 
-func WriteStatusText(out io.Writer, sandboxText string, sandboxAvailable bool, findings []Finding, live ProbeBody, liveReachable bool) error {
+func WriteStatusText(out io.Writer, sandboxText string, sandboxAvailable bool, findings []Finding, live *ProbeBody, liveReachable bool) error {
 	if _, err := fmt.Fprintln(out, sandboxText); err != nil {
 		return err
 	}
-	if liveReachable {
+	if liveReachable && live != nil {
 		liveLine := "live: " + live.Status + " (" + live.Code + ")"
 		if _, err := fmt.Fprintln(out, liveLine); err != nil {
 			return err
@@ -105,15 +105,16 @@ func WriteStatusText(out io.Writer, sandboxText string, sandboxAvailable bool, f
 	return StatusExit(findings, sandboxAvailable)
 }
 
-func WriteStatusJSON(out io.Writer, sandboxAvailable bool, findings []Finding, live ProbeBody, liveReachable bool) error {
+func WriteStatusJSON(out io.Writer, sandboxAvailable bool, findings []Finding, live *ProbeBody, liveReachable bool) error {
+	liveStatus := LiveStatusJSON{Reachable: liveReachable}
+	if live != nil {
+		liveStatus.Status = live.Status
+		liveStatus.Code = live.Code
+	}
 	payload := StatusJSON{
 		Status:   string(WorstStatus(findings)),
 		Severity: string(WorstSeverity(findings)),
-		Live: LiveStatusJSON{
-			Reachable: liveReachable,
-			Status:    live.Status,
-			Code:      live.Code,
-		},
+		Live:     liveStatus,
 		Findings: findings,
 	}
 	encoded, err := json.MarshalIndent(payload, "", "  ")
