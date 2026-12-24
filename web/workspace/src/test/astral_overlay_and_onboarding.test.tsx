@@ -334,7 +334,11 @@ describe('Aura Astral Overlay HUD & End-User Onboarding', () => {
     await waitFor(() => expect(applyBodies).toHaveLength(1));
     expect(applyBodies[0].restart_after_apply).toBe(true);
     expect(applyBodies[0].patch).toEqual({
-      desktop: { enabled: true, live_node: { enabled: true } },
+      desktop: {
+        enabled: true,
+        live_node: { enabled: true },
+        astral: { default_live_mode: 'guide' },
+      },
       talk: { realtime: { vision_enabled: true } },
     });
     expect(policyBodies).toHaveLength(0);
@@ -431,6 +435,199 @@ describe('Aura Astral Overlay HUD & End-User Onboarding', () => {
 
     await waitFor(() => expect(screen.getByTestId('astral-desktop-app-notice')).toBeInTheDocument());
     expect(screen.queryByTestId('astral-companion-notice')).not.toBeInTheDocument();
+  });
+
+  it('displays the auto-detected Live AI Profile, remediation guidance, and default live mode selector', async () => {
+    const applyBodies: Array<Record<string, unknown>> = [];
+    const bridge = new MockRuntimeBridge(
+      (path, method, body) => {
+        if (path === '/v1/app/config' && method === 'GET') {
+          return {
+            active_revision: 4,
+            global_revision: 4,
+            node_local_revision: 0,
+            config_mode: 'ui',
+            safe_mode: false,
+            pending_restart: false,
+            pending_restart_fields: [],
+            etag: '"rev-4"',
+            config: {
+              desktop: {
+                enabled: false,
+                live_node: { enabled: false },
+                astral: { default_live_mode: 'guide' },
+              },
+              talk: { realtime: { vision_enabled: false } },
+            },
+            provenance: {},
+          };
+        }
+        if (path === '/v1/app/desktop/astral/profile' && method === 'GET') {
+          return {
+            transport: 'gemini_live',
+            voice_mode: 'full_duplex',
+            vision_mode: 'native_live',
+            display_label: 'Gemini Live (Live Voice & Vision)',
+            zero_gpu_ready: true,
+          };
+        }
+        if (path === '/v1/app/desktop/sessions/dsess_1/mode' && method === 'POST') {
+          return {
+            session_id: 'dsess_1',
+            mode: 'guide',
+            state: 'active',
+          };
+        }
+        if (path === '/v1/app/config/validate' && method === 'POST') {
+          return {
+            valid: true,
+            tier_required: 2,
+            biometric_required: true,
+            biometric_reasons: ['desktop.live_node.enabled'],
+            restart_required: true,
+            restart_fields: ['desktop.enabled', 'desktop.live_node.enabled'],
+            canonical_patch_sha256: 'c'.repeat(64),
+            diff: [],
+          };
+        }
+        if (path === '/v1/app/config/challenge' && method === 'POST') {
+          return {
+            nonce: 'f'.repeat(32),
+            domain: 'aura-config-apply-v1',
+            device_id: 'dev_local_2',
+            action_kind: 'config_apply',
+            base_revision: 4,
+            payload_sha256: 'c'.repeat(64),
+            expires_at: '2026-12-24T12:00:00Z',
+          };
+        }
+        if (path === '/v1/app/config/apply' && method === 'POST') {
+          applyBodies.push((body || {}) as Record<string, unknown>);
+          return {
+            revision: 5,
+            active_revision: 5,
+            global_revision: 5,
+            node_local_revision: 0,
+            tier_applied: 2,
+            restart_required: true,
+            pending_restart: true,
+            pending_restart_fields: ['desktop.enabled'],
+            biometric_verified: true,
+            restarting: true,
+          };
+        }
+        return {};
+      },
+      {
+        mode: 'tauri',
+        getActiveProfile: async () => ({
+          id: 'local_2',
+          name: 'This Computer',
+          mode: 'local',
+          base_url: 'http://127.0.0.1:8285',
+          device_role: 'companion',
+        }),
+        getAstralPermissionStatus: async () => ({
+          os: 'macos',
+          accessibility_granted: true,
+          screen_recording_granted: true,
+          input_monitoring_granted: true,
+          screen_unlocked: true,
+          overlay_exclusion_supported: true,
+          physical_mouse_hook_supported: true,
+          remediation_steps: [],
+        }),
+        listAstralRunningApps: async () => [{ app_id: 'com.apple.Safari', display_name: 'Safari' }],
+      },
+    );
+
+    const { unmount } = render(
+      <SettingsHub
+        client={new AuraWorkspaceClient(bridge)}
+        initialSection="aura_astral"
+        deviceId="dev_local_2"
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('astral-ai-profile-card')).toBeInTheDocument());
+    expect(screen.getByTestId('astral-ai-profile-label')).toHaveTextContent(
+      'Gemini Live (Live Voice & Vision)',
+    );
+    expect(screen.getByText('Live Voice Ready')).toBeInTheDocument();
+    expect(screen.getByText('Live Vision')).toBeInTheDocument();
+    expect(screen.getByText('No GPU required')).toBeInTheDocument();
+    expect(screen.queryByTestId('astral-ai-profile-remediation')).not.toBeInTheDocument();
+
+    const wsClient = new AuraWorkspaceClient(bridge);
+    const modeRes = await wsClient.transitionDesktopSessionMode('dsess_1', 'guide');
+    expect(modeRes).toEqual({ session_id: 'dsess_1', mode: 'guide', state: 'active' });
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Safari' })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Co-Pilot (Interactive)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Safari' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Enable Aura Astral' }));
+    await waitFor(() => expect(screen.getByTestId('trusted-passkey-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Save & Restart' }));
+
+    await waitFor(() => expect(applyBodies).toHaveLength(1));
+    expect(applyBodies[0].patch).toEqual({
+      desktop: {
+        enabled: true,
+        live_node: { enabled: true },
+        astral: { default_live_mode: 'copilot' },
+      },
+      talk: { realtime: { vision_enabled: true } },
+    });
+    unmount();
+
+    const unavailableBridge = new MockRuntimeBridge(
+      (path, method) => {
+        if (path === '/v1/app/config' && method === 'GET') {
+          return {
+            active_revision: 1,
+            global_revision: 1,
+            node_local_revision: 0,
+            config_mode: 'ui',
+            safe_mode: false,
+            pending_restart: false,
+            pending_restart_fields: [],
+            etag: '"rev-1"',
+            config: {},
+            provenance: {},
+          };
+        }
+        if (path === '/v1/app/desktop/astral/profile' && method === 'GET') {
+          return {
+            transport: 'unavailable',
+            voice_mode: 'text_only',
+            vision_mode: 'disabled',
+            display_label: 'No AI model configured',
+            zero_gpu_ready: true,
+            remediation:
+              'Add a Gemini, OpenAI, Anthropic, or OpenRouter API key in Settings → Models & Budget to enable Aura Astral.',
+          };
+        }
+        return {};
+      },
+      { mode: 'web' },
+    );
+
+    render(
+      <SettingsHub
+        client={new AuraWorkspaceClient(unavailableBridge)}
+        initialSection="aura_astral"
+        deviceId="dev_web_2"
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('astral-ai-profile-remediation')).toBeInTheDocument());
+    expect(screen.getByText('Setup needed')).toBeInTheDocument();
+    expect(screen.queryByText('No GPU required')).not.toBeInTheDocument();
+    expect(screen.queryByText('Text Guidance')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open Models & Budget' })).toBeInTheDocument();
+    expect(screen.getByTestId('astral-ai-profile-remediation')).toHaveTextContent(
+      /Models & Budget/i,
+    );
   });
 
   it('routes aura://astral-focus-approval from overlay to Inbox and highlights the target approval card in main App', async () => {

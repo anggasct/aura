@@ -25,8 +25,10 @@ import type {
   ConfigRevision,
   CreateProjectInput,
   DeliveryMode,
+  AstralProfileResponse,
   DesktopPolicyPendingResponse,
   DesktopPolicyUpdateRequest,
+  DesktopSessionModeResponse,
   DiscoverModelsRequest,
   DiscoverModelsResponse,
   IdentityProofResponse,
@@ -1279,6 +1281,25 @@ export class AuraWorkspaceClient {
       {
         method: 'POST',
         body: JSON.stringify(payload),
+      },
+    );
+  }
+
+  async getAstralProfile(): Promise<AstralProfileResponse> {
+    return this.bridge.request<AstralProfileResponse>('/v1/app/desktop/astral/profile', {
+      method: 'GET',
+    });
+  }
+
+  async transitionDesktopSessionMode(
+    sessionId: string,
+    mode: 'guide' | 'copilot' | 'background',
+  ): Promise<DesktopSessionModeResponse> {
+    return this.bridge.request<DesktopSessionModeResponse>(
+      `/v1/app/desktop/sessions/${encodeURIComponent(sessionId)}/mode`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ mode }),
       },
     );
   }

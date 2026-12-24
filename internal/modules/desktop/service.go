@@ -151,6 +151,11 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		vaultResolver:    deps.VaultResolver,
 		taintRecorder:    deps.TaintRecorder,
 		astral: NewAstralCoordinator(&AstralCoordinatorDeps{
+			FPS: AdaptiveFPSConfig{
+				ActiveFPS:           deps.Config.Astral.AdaptiveFPSActive,
+				MotionBurstFPS:      deps.Config.Astral.AdaptiveFPSMotionBurst,
+				MotionBurstDuration: time.Duration(deps.Config.Astral.MotionBurstDuration),
+			},
 			TaintRecorder: deps.TaintRecorder,
 			TalkBridge:    deps.TalkBridge,
 			Hub:           deps.Hub,
@@ -243,7 +248,13 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 	if target != TargetVirtual && target != TargetNode {
 		return SessionRecord{}, Errorf(ErrorCodeInvalidArgument, "unsupported desktop target")
 	}
-	mode, err := resolveSessionMode(target, in.Mode)
+	requestedMode := in.Mode
+	if target == TargetNode && strings.TrimSpace(string(requestedMode)) == "" {
+		if defMode := strings.ToLower(strings.TrimSpace(s.cfg.Astral.DefaultLiveMode)); defMode != "" {
+			requestedMode = SessionMode(defMode)
+		}
+	}
+	mode, err := resolveSessionMode(target, requestedMode)
 	if err != nil {
 		return SessionRecord{}, err
 	}
@@ -438,6 +449,9 @@ func (s *Service) TransitionSessionMode(ctx context.Context, in *TransitionModeI
 		return ModeTransitionResult{}, Errorf(ErrorCodeSessionNotFound, "desktop session is not active")
 	}
 
+	if strings.TrimSpace(string(in.RequestedMode)) == "" {
+		return ModeTransitionResult{}, Errorf(ErrorCodeInvalidArgument, "mode is required")
+	}
 	nextMode, err := resolveSessionMode(target, in.RequestedMode)
 	if err != nil {
 		return ModeTransitionResult{}, err

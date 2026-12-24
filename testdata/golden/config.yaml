@@ -738,6 +738,12 @@ desktop:
     doom_loop_window: 5
     doom_loop_repeat_limit: 3
     audit_artifact_retention: 168h0m0s
+  astral:
+    default_live_mode: guide
+    max_batch_steps: 5
+    adaptive_fps_active: 1
+    adaptive_fps_motion_burst: 3
+    motion_burst_duration: 3s
 lsp:
   enabled: false
   profiles:

@@ -260,8 +260,12 @@ func (s *Service) ActBatch(ctx context.Context, req *ActBatchRequest) (ActBatchR
 	if !isValidSnapshotHash(expectedHash) {
 		return ActBatchResult{}, Errorf(ErrorCodeInvalidArgument, "expected_snapshot_hash must be a 16-character hex digest")
 	}
-	if len(req.Steps) < 1 || len(req.Steps) > MaxBatchSteps {
-		return ActBatchResult{}, Errorf(ErrorCodeInvalidArgument, "steps must contain between 1 and %d items", MaxBatchSteps)
+	maxStepsAllowed := s.cfg.Astral.MaxBatchSteps
+	if maxStepsAllowed < 1 || maxStepsAllowed > MaxBatchSteps {
+		maxStepsAllowed = MaxBatchSteps
+	}
+	if len(req.Steps) < 1 || len(req.Steps) > maxStepsAllowed {
+		return ActBatchResult{}, Errorf(ErrorCodeInvalidArgument, "steps must contain between 1 and %d items", maxStepsAllowed)
 	}
 	for i := range req.Steps {
 		if err := validateBatchStep(&req.Steps[i]); err != nil {

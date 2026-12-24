@@ -60,18 +60,12 @@ func ResolveAstralProfile(candidates []AstralProviderCandidate, preferredAdapter
 	if pref == multimodal.AdapterOpenAIWS && hasOpenAIRealtime {
 		return openAIRealtimeProfile()
 	}
-	if pref == multimodal.AdapterCascade && hasAnyModel {
-		return cascadeProfile(hasCascadeVision, speechConfigured)
+	if pref == multimodal.AdapterGeminiLive && hasGeminiLive {
+		return geminiLiveProfile()
 	}
 
 	if hasGeminiLive {
-		return AstralProfile{
-			Transport:    multimodal.AdapterGeminiLive,
-			VoiceMode:    "full_duplex",
-			VisionMode:   "native_live",
-			DisplayLabel: "Gemini Live (Full-Duplex Voice & Live Vision)",
-			ZeroGPUReady: true,
-		}
+		return geminiLiveProfile()
 	}
 	if hasOpenAIRealtime {
 		return openAIRealtimeProfile()
@@ -85,7 +79,17 @@ func ResolveAstralProfile(candidates []AstralProviderCandidate, preferredAdapter
 		VisionMode:   "disabled",
 		DisplayLabel: "No AI model configured",
 		ZeroGPUReady: true,
-		Remediation:  "Add a Gemini, OpenAI, Anthropic, or OpenRouter API key in Settings → Models to enable Aura Astral.",
+		Remediation:  "Add a Gemini, OpenAI, Anthropic, or OpenRouter API key in Settings → Models & Budget to enable Aura Astral.",
+	}
+}
+
+func geminiLiveProfile() AstralProfile {
+	return AstralProfile{
+		Transport:    multimodal.AdapterGeminiLive,
+		VoiceMode:    "full_duplex",
+		VisionMode:   "native_live",
+		DisplayLabel: "Gemini Live (Live Voice & Vision)",
+		ZeroGPUReady: true,
 	}
 }
 
@@ -94,21 +98,28 @@ func openAIRealtimeProfile() AstralProfile {
 		Transport:    multimodal.AdapterOpenAIWS,
 		VoiceMode:    "full_duplex",
 		VisionMode:   "on_demand",
-		DisplayLabel: "OpenAI Realtime (Full-Duplex Voice + On-Demand Vision)",
+		DisplayLabel: "OpenAI Realtime (Live Voice + On-Demand Vision)",
 		ZeroGPUReady: true,
 	}
 }
 
 func cascadeProfile(hasVision, speechConfigured bool) AstralProfile {
 	voiceMode := "text_only"
-	label := "Adaptive Co-Pilot (Text + Accessibility & Vision)"
 	if speechConfigured {
 		voiceMode = "cascade"
-		label = "Adaptive Co-Pilot (Voice Cascade + Accessibility & Vision)"
 	}
 	visionMode := "disabled"
 	if hasVision {
 		visionMode = "adaptive_keyframe"
+	}
+	label := "Adaptive Co-Pilot (Text & Accessibility)"
+	switch {
+	case speechConfigured && hasVision:
+		label = "Adaptive Co-Pilot (Voice & Screen Vision)"
+	case speechConfigured:
+		label = "Adaptive Co-Pilot (Voice & Accessibility)"
+	case hasVision:
+		label = "Adaptive Co-Pilot (Text & Screen Vision)"
 	}
 	return AstralProfile{
 		Transport:    multimodal.AdapterCascade,

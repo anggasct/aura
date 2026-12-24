@@ -631,3 +631,94 @@ func TestActBatchModeGuideRejectsDeescalationHaltsAndOwnerCheck(t *testing.T) {
 		t.Fatalf("HaltedReason after de-escalation = %q, want mode_deescalated", res.HaltedReason)
 	}
 }
+
+func TestAstralConfigStrictValidationAndDefaultLiveModeWiring(t *testing.T) {
+	t.Parallel()
+	cfg := Default()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Default() must validate: %v", err)
+	}
+	badMode := Default()
+	badMode.Astral.DefaultLiveMode = ""
+	if err := badMode.Validate(); err == nil {
+		t.Fatal("empty astral.default_live_mode must fail validation")
+	}
+	badSteps := Default()
+	badSteps.Astral.MaxBatchSteps = 0
+	if err := badSteps.Validate(); err == nil {
+		t.Fatal("zero astral.max_batch_steps must fail validation")
+	}
+	badFPS := Default()
+	badFPS.Astral.AdaptiveFPSActive = 2
+	badFPS.Astral.AdaptiveFPSMotionBurst = 1
+	if err := badFPS.Validate(); err == nil {
+		t.Fatal("motion_burst < active fps must fail validation")
+	}
+
+	db, _ := openTestDB(t)
+	store, err := NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	nodeInspector := &staticNodeInspector{
+		status: NodeDeviceStatus{
+			DeviceID:                 "dev000000001",
+			OwnerID:                  "owner-1",
+			Active:                   true,
+			HasDesktopUseCapability:  true,
+			ManifestSHA256:           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			AccessibilityPermission:  "granted",
+			ScreenRecordingPerm:      "granted",
+			ScreenUnlocked:           true,
+			InputMonitoringAvailable: true,
+		},
+	}
+	if err := store.UpsertNodePolicy(t.Context(), &NodePolicy{
+		DeviceID:              "dev000000001",
+		OwnerID:               "owner-1",
+		OwnerEnabled:          true,
+		AllowedApps:           []string{"com.example.app"},
+		ManifestSHA256:        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		RequireScreenUnlocked: true,
+		ApprovedAt:            time.Now().UTC(),
+		ApprovedBy:            "owner-1",
+		UpdatedAt:             time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("UpsertNodePolicy: %v", err)
+	}
+	copilotCfg := Default()
+	copilotCfg.Enabled = true
+	copilotCfg.LiveNode.Enabled = true
+	copilotCfg.Astral.DefaultLiveMode = string(ModeCopilot)
+	svc, err := NewService(&ServiceDeps{
+		Config:        copilotCfg,
+		Store:         store,
+		NodeBackend:   &dynamicBatchBackend{},
+		NodeInspector: nodeInspector,
+		TaintRecorder: &fakeTaintRecorder{},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	rec, err := svc.StartSession(t.Context(), &StartSessionInput{
+		OwnerID:               "owner-1",
+		ConversationSessionID: "conv-default-copilot",
+		Target:                TargetNode,
+		DeviceID:              "dev000000001",
+		FreshApproved:         true,
+		IsOwnerPersona:        true,
+	})
+	if err != nil {
+		t.Fatalf("StartSession with DefaultLiveMode=copilot: %v", err)
+	}
+	if rec.Mode != ModeCopilot {
+		t.Fatalf("StartSession mode = %q, want %q", rec.Mode, ModeCopilot)
+	}
+	if _, err := svc.TransitionSessionMode(t.Context(), &TransitionModeInput{
+		OwnerID:       "owner-1",
+		SessionID:     rec.ID,
+		RequestedMode: "",
+	}); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Fatalf("empty mode transition must fail invalid_argument, got %v", err)
+	}
+}

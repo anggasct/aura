@@ -1642,6 +1642,23 @@ export interface DesktopPolicyPendingResponse {
   expires_at?: string;
 }
 
+export interface AstralProfileResponse {
+  transport: 'gemini_live' | 'openai_realtime' | 'cascade' | 'unavailable';
+  voice_mode: 'full_duplex' | 'cascade' | 'text_only';
+  vision_mode: 'native_live' | 'on_demand' | 'adaptive_keyframe' | 'disabled';
+  display_label: string;
+  zero_gpu_ready: boolean;
+  remediation?: string;
+}
+
+export interface DesktopSessionModeResponse {
+  session_id: string;
+  mode?: 'guide' | 'copilot' | 'background';
+  state?: string;
+  approval_token_id?: string;
+  requested_mode?: 'guide' | 'copilot' | 'background';
+}
+
 export type WorkspaceNav = 'chat' | 'agents' | 'canvas' | 'inbox' | 'ops' | 'settings';
 
 export type SettingsSection =
