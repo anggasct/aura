@@ -54,6 +54,9 @@ import type {
   PluginsCatalogResponse,
   ProjectFolderView,
   ProjectView,
+  RelayDisconnectResponse,
+  RelayReconnectResponse,
+  RelayStatusResponse,
   RevokeAllWebSessionsResponse,
   RevokeWebSessionResponse,
   SecretMeta,
@@ -244,6 +247,24 @@ export class AuraWorkspaceClient {
     return this.bridge.request<PairCodeResponse>('/v1/app/pair/code', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  }
+
+  async getRelayStatus(): Promise<RelayStatusResponse> {
+    return this.bridge.request<RelayStatusResponse>('/v1/app/relay/status', {
+      method: 'GET',
+    });
+  }
+
+  async disconnectRelay(): Promise<RelayDisconnectResponse> {
+    return this.bridge.request<RelayDisconnectResponse>('/v1/app/relay/disconnect', {
+      method: 'POST',
+    });
+  }
+
+  async reconnectRelay(): Promise<RelayReconnectResponse> {
+    return this.bridge.request<RelayReconnectResponse>('/v1/app/relay/reconnect', {
+      method: 'POST',
     });
   }
 

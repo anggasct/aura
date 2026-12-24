@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::daemon::DaemonSupervisor;
 use crate::error::{DesktopError, ErrorCode};
-use crate::profiles::DesktopProfile;
+use crate::profiles::{ConnectionMode, DesktopProfile};
 use crate::transport::{TransportService, WsManager};
 
 pub const DEFAULT_HOTKEY_MACOS: &str = "Cmd+Shift+Space";
@@ -159,6 +159,8 @@ pub struct PanicKillSwitchReport {
     pub remote_panic_dispatched: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_panic_device_id: Option<String>,
+    #[serde(default)]
+    pub relay_disconnected: bool,
 }
 
 pub async fn execute_panic_kill_switch(
@@ -243,6 +245,24 @@ pub async fn execute_panic_kill_switch_with_station(
         (false, None)
     };
 
+    let relay_disconnect_fut = async {
+        if let (Some(profile), Some(tx)) = (active_profile, transport) {
+            if matches!(profile.mode, ConnectionMode::Local | ConnectionMode::Hybrid) {
+                if let Ok(Ok(resp)) = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    tx.dispatch_relay_disconnect(profile),
+                )
+                .await
+                {
+                    if (200..300).contains(&resp.status) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    };
+
     let stop_local_fut = async {
         if req.stop_local_daemon {
             daemon.stop().await?;
@@ -252,8 +272,8 @@ pub async fn execute_panic_kill_switch_with_station(
         }
     };
 
-    let (stop_res, (remote_panic_dispatched, remote_panic_device_id)) =
-        tokio::join!(stop_local_fut, remote_panic_fut);
+    let (stop_res, (remote_panic_dispatched, remote_panic_device_id), relay_disconnected) =
+        tokio::join!(stop_local_fut, remote_panic_fut, relay_disconnect_fut);
     let daemon_stopped = stop_res?;
 
     Ok(PanicKillSwitchReport {
@@ -263,6 +283,7 @@ pub async fn execute_panic_kill_switch_with_station(
         local_daemon_stopped: daemon_stopped,
         remote_panic_dispatched,
         remote_panic_device_id,
+        relay_disconnected,
     })
 }
 
@@ -370,7 +391,137 @@ pub fn reveal_path_in_os(path: &Path, allowed_roots: &[PathBuf]) -> Result<(), D
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use base64::Engine;
+    use ed25519_dalek::{Signer, SigningKey};
+    use rand::rngs::OsRng;
+    use sha2::{Digest, Sha256};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
     use super::*;
+    use crate::keychain::{KeychainService, MemorySecretStore};
+    use crate::profiles::DeviceRole;
+    use crate::transport::IdentityProof;
+
+    fn make_test_profile(
+        id: &str,
+        mode: ConnectionMode,
+        base_url: String,
+        fp: String,
+    ) -> DesktopProfile {
+        DesktopProfile {
+            id: id.to_string(),
+            name: "Local Engine".to_string(),
+            mode,
+            base_url,
+            workspace_path: None,
+            mesh_remote_url: if mode == ConnectionMode::Hybrid {
+                Some("https://aura.example.com".to_string())
+            } else {
+                None
+            },
+            device_id: None,
+            pinned_fingerprint: Some(fp),
+            device_role: DeviceRole::Companion,
+            remote_exec_enabled: false,
+            workspaces: Vec::new(),
+            primary_station_url: None,
+            created_at: "2026-12-24T00:00:00Z".to_string(),
+            updated_at: "2026-12-24T00:00:00Z".to_string(),
+        }
+    }
+
+    async fn spawn_mock_relay_server(
+        expected_bearer: &'static str,
+    ) -> (
+        String,
+        String,
+        Arc<Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let server_key = SigningKey::generate(&mut OsRng);
+        let pub_bytes = server_key.verifying_key().to_bytes();
+        let fp = format!("sha256:{}", hex::encode(Sha256::digest(pub_bytes)));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+        let base_url_clone = base_url.clone();
+        let fp_clone = fp.clone();
+        let seen_paths = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_clone = Arc::clone(&seen_paths);
+
+        let handle = tokio::spawn(async move {
+            let expected_auth = format!("authorization: bearer {expected_bearer}");
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 4096];
+                let Ok(n) = sock.read(&mut buf).await else {
+                    continue;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first = req.lines().next().unwrap_or("");
+                let mut parts = first.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let target = parts.next().unwrap_or("");
+
+                let (status, body) =
+                    if method == "GET" && target.starts_with("/v1/app/identity?nonce=") {
+                        let nonce = target.trim_start_matches("/v1/app/identity?nonce=");
+                        let nonce_bytes = hex::decode(nonce).unwrap();
+                        let mut msg = Vec::new();
+                        msg.extend_from_slice(b"aura-app-identity-v1");
+                        msg.push(0);
+                        msg.extend_from_slice(&nonce_bytes);
+                        msg.push(0);
+                        msg.extend_from_slice(base_url_clone.as_bytes());
+                        let sig = server_key.sign(&msg);
+                        let payload = serde_json::to_string(&IdentityProof {
+                            protocol_version: 1,
+                            fingerprint: fp_clone.clone(),
+                            public_key_ed25519: BASE64.encode(pub_bytes),
+                            public_base_url: base_url_clone.clone(),
+                            nonce: nonce.to_string(),
+                            signature: BASE64.encode(sig.to_bytes()),
+                        })
+                        .unwrap();
+                        ("200 OK", payload)
+                    } else if method == "POST" && target == "/v1/app/relay/disconnect" {
+                        let authed = req
+                            .lines()
+                            .any(|line| line.eq_ignore_ascii_case(&expected_auth));
+                        if authed {
+                            seen_clone.lock().unwrap().push(target.to_string());
+                            (
+                                "200 OK",
+                                r#"{"disconnected":true,"state":"paused","closed_sessions":1}"#
+                                    .to_string(),
+                            )
+                        } else {
+                            (
+                                "401 Unauthorized",
+                                r#"{"error":"unauthorized"}"#.to_string(),
+                            )
+                        }
+                    } else {
+                        ("404 Not Found", r#"{"error":"not_found"}"#.to_string())
+                    };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        (base_url, fp, seen_paths, handle)
+    }
 
     #[test]
     fn format_windows_explorer_target_strips_verbatim_prefixes() {
@@ -390,5 +541,138 @@ mod tests {
             format_windows_explorer_target(r"C:\Users\alice\repo\main.rs"),
             r"C:\Users\alice\repo\main.rs"
         );
+    }
+
+    #[tokio::test]
+    async fn panic_kill_switch_disconnects_relay_for_local_profile_without_stopping_daemon() {
+        let (base_url, fp, seen_paths, server) =
+            spawn_mock_relay_server("aura_local_panic_tok").await;
+        let mem = Arc::new(MemorySecretStore::new());
+        let keychain = KeychainService::new(mem);
+        keychain
+            .store_bearer_token("local_prof", "aura_local_panic_tok")
+            .unwrap();
+        keychain
+            .store_pinned_fingerprint("local_prof", &fp)
+            .unwrap();
+
+        let transport = TransportService::new(keychain.clone()).unwrap();
+        let ws = WsManager::new(keychain);
+        let daemon = DaemonSupervisor::new(Duration::from_secs(2));
+        let profile = make_test_profile("local_prof", ConnectionMode::Local, base_url, fp);
+
+        let report = execute_panic_kill_switch_with_station(
+            PanicKillSwitchRequest {
+                stop_local_daemon: false,
+                active_session_ids: vec![],
+                reason: Some("panic_relay_cut".to_string()),
+            },
+            &ws,
+            &daemon,
+            Some(&profile),
+            Some(&transport),
+        )
+        .await
+        .unwrap();
+
+        assert!(!report.local_daemon_stopped);
+        assert!(report.relay_disconnected);
+        assert_eq!(
+            seen_paths.lock().unwrap().as_slice(),
+            ["/v1/app/relay/disconnect"]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn panic_kill_switch_disconnects_relay_for_hybrid_profile_and_fails_safe_when_offline() {
+        let (base_url, fp, seen_paths, server) =
+            spawn_mock_relay_server("aura_hybrid_panic_tok").await;
+        let mem = Arc::new(MemorySecretStore::new());
+        let keychain = KeychainService::new(mem);
+        keychain
+            .store_bearer_token("hybrid_prof", "aura_hybrid_panic_tok")
+            .unwrap();
+        keychain
+            .store_pinned_fingerprint("hybrid_prof", &fp)
+            .unwrap();
+
+        let transport = TransportService::new(keychain.clone()).unwrap();
+        let ws = WsManager::new(keychain.clone());
+        let daemon = DaemonSupervisor::new(Duration::from_secs(2));
+        let hybrid = make_test_profile("hybrid_prof", ConnectionMode::Hybrid, base_url, fp.clone());
+
+        let hybrid_report = execute_panic_kill_switch_with_station(
+            PanicKillSwitchRequest {
+                stop_local_daemon: false,
+                active_session_ids: vec![],
+                reason: None,
+            },
+            &ws,
+            &daemon,
+            Some(&hybrid),
+            Some(&transport),
+        )
+        .await
+        .unwrap();
+
+        assert!(!hybrid_report.local_daemon_stopped);
+        assert!(hybrid_report.relay_disconnected);
+        assert_eq!(
+            seen_paths.lock().unwrap().as_slice(),
+            ["/v1/app/relay/disconnect"]
+        );
+        server.abort();
+
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+        keychain
+            .store_bearer_token("offline_prof", "aura_offline_tok")
+            .unwrap();
+        keychain
+            .store_pinned_fingerprint("offline_prof", &fp)
+            .unwrap();
+        let offline = make_test_profile(
+            "offline_prof",
+            ConnectionMode::Local,
+            format!("http://{closed_addr}"),
+            fp.clone(),
+        );
+        let offline_report = execute_panic_kill_switch_with_station(
+            PanicKillSwitchRequest {
+                stop_local_daemon: false,
+                active_session_ids: vec![],
+                reason: None,
+            },
+            &ws,
+            &daemon,
+            Some(&offline),
+            Some(&transport),
+        )
+        .await
+        .unwrap();
+        assert!(!offline_report.relay_disconnected);
+
+        let remote = make_test_profile(
+            "remote_prof",
+            ConnectionMode::Remote,
+            "https://aura.example.com".to_string(),
+            fp,
+        );
+        let remote_report = execute_panic_kill_switch_with_station(
+            PanicKillSwitchRequest {
+                stop_local_daemon: false,
+                active_session_ids: vec![],
+                reason: None,
+            },
+            &ws,
+            &daemon,
+            Some(&remote),
+            Some(&transport),
+        )
+        .await
+        .unwrap();
+        assert!(!remote_report.relay_disconnected);
     }
 }

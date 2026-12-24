@@ -18,11 +18,16 @@ export interface PasskeyModalProps {
   onCancel: () => void;
 }
 
+const REASON_PREFIXES = ['biometric_always:', 'sensitive_tier1_field:', 'guardrail_lowering:'] as const;
+
 const REASON_LABELS: Record<string, string> = {
   'desktop.enabled': 'Enable Aura Astral',
   'desktop.live_node.enabled': 'Live screen control',
   'talk.realtime.vision_enabled': 'Live screen vision',
   'capabilities.enabled': 'Host capabilities',
+  'channels.app.relay.enabled': 'Enable encrypted mobile relay',
+  'channels.app.relay.url': 'Relay server address',
+  'channels.app.relay.allowed_public_relay': 'Public relay setting',
   secret_write: 'Vault secret update',
   secret_delete: 'Vault secret removal',
   config_rollback: 'Configuration rollback',
@@ -33,7 +38,21 @@ const REASON_LABELS: Record<string, string> = {
 };
 
 function formatReasonLabel(raw: string): string {
-  return REASON_LABELS[raw] || raw.replace(/[_.]/g, ' ');
+  let stripped = raw.trim();
+  for (const prefix of REASON_PREFIXES) {
+    if (stripped.startsWith(prefix)) {
+      stripped = stripped.slice(prefix.length);
+      break;
+    }
+  }
+  if (REASON_LABELS[stripped]) {
+    return REASON_LABELS[stripped];
+  }
+  const humanized = stripped.replace(/[_.]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!humanized) {
+    return 'Protected setting';
+  }
+  return humanized.charAt(0).toUpperCase() + humanized.slice(1);
 }
 
 export function PasskeyModal({
