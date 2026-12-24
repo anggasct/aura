@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
@@ -26,6 +27,8 @@ type spyDesktopService struct {
 	profileCalled  bool
 	probeCalls     int
 	probeErr       error
+	panicAllCalls  int
+	listNodesCalls int
 	relayedInputs  int
 	rejectInputErr error
 	revokedDevice  string
@@ -77,6 +80,20 @@ func (s *spyDesktopService) ProbeLocalGrounder(_ context.Context, _ *appdevice.D
 		return nil, s.probeErr
 	}
 	return json.RawMessage(`{"reachable":true,"latency_ms":18,"discovered_models":[{"id":"qwen3-vl:8b","label":"qwen3-vl:8b","vision_capable":true}],"egress_zone":"local"}`), nil
+}
+
+func (s *spyDesktopService) ListDesktopNodes(_ context.Context, _ *appdevice.Device) (json.RawMessage, error) {
+	s.listNodesCalls++
+	return json.RawMessage(`{"nodes":[{"device_id":"dev_win1","display_name":"Office Windows PC","os":"windows","online":true,"astral_enabled":true,"screen_unlocked":true,"active_session_id":"","active_mode":"","allowed_apps_count":4,"has_local_grounder":false}]}`), nil
+}
+
+func (s *spyDesktopService) ListDesktopSessions(_ context.Context, _ *appdevice.Device, _ int) (json.RawMessage, error) {
+	return json.RawMessage(`{"sessions":[]}`), nil
+}
+
+func (s *spyDesktopService) PanicAllSessions(_ context.Context, _ *appdevice.Device, _ string) (json.RawMessage, error) {
+	s.panicAllCalls++
+	return json.RawMessage(`{"aborted_session_ids":["ds_1","ds_2"],"aborted_count":2}`), nil
 }
 
 func (s *spyDesktopService) RelayOwnerInput(_ context.Context, _ *appdevice.Device, _ string, _ *DesktopInputRelay) error {
@@ -185,6 +202,27 @@ func TestDesktopLivePreviewStreamAndTakeover(t *testing.T) {
 	h.routeDesktop(wProfileChat, reqProfileChat, chatOnlyDev, "astral/profile")
 	if wProfileChat.Code != http.StatusOK || !spy.profileCalled {
 		t.Fatalf("chat-only device must read astral/profile: status=%d called=%v", wProfileChat.Code, spy.profileCalled)
+	}
+
+	reqNodesChat := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/app/desktop/nodes", http.NoBody)
+	wNodesChat := httptest.NewRecorder()
+	h.routeDesktop(wNodesChat, reqNodesChat, chatOnlyDev, "nodes")
+	if wNodesChat.Code != http.StatusOK || spy.listNodesCalls != 1 {
+		t.Fatalf("chat-only device must read desktop/nodes: status=%d calls=%d", wNodesChat.Code, spy.listNodesCalls)
+	}
+
+	reqPanicChat := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/panic", http.NoBody)
+	wPanicChat := httptest.NewRecorder()
+	h.routeDesktop(wPanicChat, reqPanicChat, chatOnlyDev, "panic")
+	if wPanicChat.Code != http.StatusForbidden {
+		t.Fatalf("chat-only device must be forbidden on desktop/panic: status=%d", wPanicChat.Code)
+	}
+
+	reqPanic := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/panic", bytes.NewBufferString(`{"reason":"emergency"}`))
+	wPanic := httptest.NewRecorder()
+	h.routeDesktop(wPanic, reqPanic, approvalsDev, "panic")
+	if wPanic.Code != http.StatusOK || spy.panicAllCalls != 1 {
+		t.Fatalf("desktop/panic expected 200 OK: status=%d calls=%d", wPanic.Code, spy.panicAllCalls)
 	}
 
 	reqModeChat := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/sessions/ds_1/mode", bytes.NewBufferString(`{"mode":"copilot"}`))
@@ -297,5 +335,36 @@ func TestDesktopLivePreviewStreamAndTakeover(t *testing.T) {
 	h.routeDesktop(wProbeLimited, reqProbeLimited, adminDev, "astral/grounder/probe")
 	if wProbeLimited.Code != http.StatusTooManyRequests {
 		t.Fatalf("11th grounder probe within 1m must fail 429 rate_limited, got %d", wProbeLimited.Code)
+	}
+}
+
+func TestToApprovalViewExtractsDesktopTargetMetadataAndStripsRawTag(t *testing.T) {
+	t.Parallel()
+	card := &durable.ApprovalCard{
+		TokenID:  "tok_commit_1",
+		ToolName: "aura_desktop_commit",
+		State:    durable.ApprovalCardStatePending,
+		CardText: "Execute desktop commit click on n_submit\ntarget_metadata:{\"preview_artifact_id\":\"art_99\",\"target_rect\":{\"x\":120,\"y\":80,\"width\":90,\"height\":32}}",
+	}
+	view := toApprovalView(card, false)
+	if view.PreviewArtifactID != "art_99" {
+		t.Fatalf("PreviewArtifactID = %q, want art_99", view.PreviewArtifactID)
+	}
+	if string(view.TargetRect) != `{"x":120,"y":80,"width":90,"height":32}` {
+		t.Fatalf("TargetRect = %s", string(view.TargetRect))
+	}
+	if strings.Contains(view.CardText, "target_metadata:") {
+		t.Fatalf("CardText must strip raw target_metadata line: %q", view.CardText)
+	}
+
+	nonDesktop := &durable.ApprovalCard{
+		TokenID:  "tok_exec_1",
+		ToolName: "aura_exec",
+		State:    durable.ApprovalCardStatePending,
+		CardText: "Run command\ntarget_metadata:{\"preview_artifact_id\":\"spoof\",\"target_rect\":{\"x\":1,\"y\":1,\"width\":10,\"height\":10}}",
+	}
+	nonView := toApprovalView(nonDesktop, false)
+	if nonView.PreviewArtifactID != "" || len(nonView.TargetRect) > 0 {
+		t.Fatalf("non-desktop card must ignore spoofed target_metadata: %+v", nonView)
 	}
 }

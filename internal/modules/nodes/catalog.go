@@ -59,6 +59,7 @@ func capabilityEnumValues() []operation.EnumValue {
 		{Value: CapRemoteWorkspaceWrite},
 		{Value: CapRemoteExec},
 		{Value: CapRemoteBrowserDesktop},
+		{Value: CapLocalVisionGrounder},
 	}
 }
 

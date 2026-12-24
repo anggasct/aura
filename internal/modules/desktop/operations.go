@@ -35,6 +35,7 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: OpPolicyRevoke, Handle: o.handlePolicyRevoke, DynamicPolicy: o.policyOwnerOnly},
 		{ID: OpAudit, Handle: o.handleAudit, DynamicPolicy: o.policyOwnerOnly},
 		{ID: OpSkillCompile, Handle: o.handleSkillCompile, DynamicPolicy: o.policyOwnerOnly},
+		{ID: OpPanicAll, Handle: o.handlePanicAll, DynamicPolicy: o.policyOwnerOnly},
 	}
 }
 
@@ -81,7 +82,7 @@ func (o *Operations) policyStrictL0(_ context.Context, call *operation.Call) (op
 	}, nil
 }
 
-func (o *Operations) policySessionStart(_ context.Context, call *operation.Call) (operation.PolicyDecision, error) {
+func (o *Operations) policySessionStart(ctx context.Context, call *operation.Call) (operation.PolicyDecision, error) {
 	dec, ok := o.checkOwnerAndOrigin(call)
 	if !ok {
 		return dec, nil
@@ -98,12 +99,36 @@ func (o *Operations) policySessionStart(_ context.Context, call *operation.Call)
 		effectiveTarget = o.svc.cfg.DefaultTarget
 	}
 	if effectiveTarget == TargetNode {
+		previewLines := []string{"Start live desktop session on device " + in.DeviceID}
+		if o.svc != nil && o.svc.nodeDirectory != nil {
+			resolved, err := o.svc.ResolveStartNodeTarget(ctx, call.Caller.PrincipalID, in.DeviceID)
+			if err != nil {
+				code := faultCode(err)
+				if code == "" {
+					code = string(ErrorCodePolicyDenied)
+				}
+				return operation.PolicyDecision{
+					Outcome:    operation.PolicyDeny,
+					ReasonCode: code,
+					DenyErr:    err,
+				}, nil
+			}
+			label := resolved.DisplayName
+			if label == "" {
+				label = resolved.DeviceID
+			}
+			previewLines = []string{
+				fmt.Sprintf("Start live desktop session on %s (%s, %s)", label, resolved.DeviceID, resolved.OS),
+				"Pinned manifest digest: " + resolved.ManifestSHA256,
+			}
+			o.svc.RecordPendingStartTarget(call.Caller.PrincipalID, call.Caller.SessionID, in.DeviceID, resolved.DeviceID, resolved.ManifestSHA256)
+		}
 		return operation.PolicyDecision{
 			Outcome:         operation.PolicyRequireApproval,
 			ReasonCode:      "desktop_live_node_opt_in",
 			FreshApproval:   true,
 			NoStandingGrant: true,
-			PreviewLines:    []string{"Start live desktop session on device " + in.DeviceID},
+			PreviewLines:    previewLines,
 		}, nil
 	}
 	return operation.PolicyDecision{Outcome: operation.PolicyAllow}, nil
@@ -125,6 +150,14 @@ func (o *Operations) handleSessionStart(ctx context.Context, call *operation.Cal
 			return operation.Result{}, Wrapf(ErrorCodeInvalidArgument, err, "decode desktop.session.start input")
 		}
 	}
+	effectiveTarget := in.Target
+	if effectiveTarget == "" {
+		effectiveTarget = o.svc.cfg.DefaultTarget
+	}
+	pinnedDeviceID, pinnedManifest := o.svc.ConsumePendingStartTarget(call.Caller.PrincipalID, call.Caller.SessionID, in.DeviceID)
+	if effectiveTarget == TargetNode && o.svc.nodeDirectory != nil && call.Caller.Surface == operation.SurfaceAgent && pinnedDeviceID == "" {
+		return operation.Result{}, Errorf(ErrorCodePolicyDenied, "live desktop session start requires fresh pre-approval target binding")
+	}
 	rec, err := o.svc.StartSession(ctx, &StartSessionInput{
 		OwnerID:               call.Caller.PrincipalID,
 		ConversationSessionID: call.Caller.SessionID,
@@ -132,6 +165,8 @@ func (o *Operations) handleSessionStart(ctx context.Context, call *operation.Cal
 		Mode:                  in.Mode,
 		TalkSessionID:         in.TalkSessionID,
 		DeviceID:              in.DeviceID,
+		PinnedDeviceID:        pinnedDeviceID,
+		PinnedManifestSHA256:  pinnedManifest,
 		Resolution:            in.Resolution,
 		FreshApproved:         true,
 		Origin:                call.Caller.Origin,
@@ -424,6 +459,20 @@ func (o *Operations) previewCommit(ctx context.Context, call *operation.Call) (o
 			lines = append(lines, "Masked crosshair screenshot artifact: "+artID)
 		}
 		lines = append(lines, fmt.Sprintf("Target bounds: (%d,%d)-(%d,%d)", rect.Min.X, rect.Min.Y, rect.Max.X, rect.Max.Y))
+		if rectMeta, mErr := json.Marshal(struct {
+			PreviewArtifactID string     `json:"preview_artifact_id,omitempty"`
+			TargetRect        TargetRect `json:"target_rect"`
+		}{
+			PreviewArtifactID: artID,
+			TargetRect: TargetRect{
+				X:      rect.Min.X,
+				Y:      rect.Min.Y,
+				Width:  rect.Dx(),
+				Height: rect.Dy(),
+			},
+		}); mErr == nil {
+			lines = append(lines, "target_metadata:"+string(rectMeta))
+		}
 	}
 	if digest == "" {
 		digest = previewDigest(lines...)
@@ -597,6 +646,29 @@ func (o *Operations) handleSkillCompile(ctx context.Context, call *operation.Cal
 		Description: in.Description,
 		ForceNew:    in.ForceNew,
 	})
+	if err != nil {
+		return operation.Result{}, err
+	}
+	return marshalResult(res)
+}
+
+func (o *Operations) handlePanicAll(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if o.svc == nil {
+		return operation.Result{}, Errorf(ErrorCodeCapabilityUnavailable, "desktop service unavailable")
+	}
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if len(call.Input) > 0 {
+		if err := json.Unmarshal(call.Input, &in); err != nil {
+			return operation.Result{}, Wrapf(ErrorCodeInvalidArgument, err, "decode desktop.panic-all input")
+		}
+	}
+	reason := strings.TrimSpace(in.Reason)
+	if reason == "" {
+		reason = "owner global panic stop"
+	}
+	res, err := o.svc.AbortAllActiveSessions(ctx, call.Caller.PrincipalID, reason)
 	if err != nil {
 		return operation.Result{}, err
 	}

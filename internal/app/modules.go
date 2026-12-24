@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base32"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18419,6 +18420,7 @@ type nodesModuleWiring struct {
 	haltGate          nodes.HaltGate
 	presencePublisher func(ownerID string, frame *turn.HubFrame)
 	meshStatusLookup  func(ctx context.Context, ownerID, meshNodeID string) string
+	onDevicePanic     func(ctx context.Context, ownerID, deviceID string)
 	secrets           func() []string
 	clock             func() time.Time
 	logger            *slog.Logger
@@ -18477,6 +18479,7 @@ func buildNodesModule(w *nodesModuleWiring) (*nodes.Module, error) {
 		HaltGate:          w.haltGate,
 		PresencePublisher: w.presencePublisher,
 		MeshStatusLookup:  w.meshStatusLookup,
+		OnDevicePanic:     w.onDevicePanic,
 		Secrets:           w.secrets,
 		EdgeTriage:        edgeTriage,
 		Clock:             w.clock,
@@ -20735,6 +20738,7 @@ type constitutionModuleWiring struct {
 	broadcastCfg   *broadcast.Config
 	durableRuntime durable.Runtime
 	execJobs       *shellexec.JobManager
+	desktopSvc     *desktop.Service
 	now            func() time.Time
 	logger         *slog.Logger
 }
@@ -20773,6 +20777,7 @@ func buildConstitutionModule(w *constitutionModuleWiring) (*constitution.Module,
 			db:             w.db,
 			durableRuntime: w.durableRuntime,
 			execJobs:       w.execJobs,
+			desktopSvc:     w.desktopSvc,
 			now:            w.now,
 			logger:         w.logger,
 		},
@@ -21064,6 +21069,7 @@ type appConstitutionInFlightCanceller struct {
 	db             *sql.DB
 	durableRuntime durable.Runtime
 	execJobs       *shellexec.JobManager
+	desktopSvc     *desktop.Service
 	now            func() time.Time
 	logger         *slog.Logger
 }
@@ -21130,6 +21136,12 @@ func (c *appConstitutionInFlightCanceller) CancelOwnerInFlight(ctx context.Conte
 		errs = append(errs, err)
 	} else if n, nErr := res.RowsAffected(); nErr == nil {
 		out.ChildRunsCancelled = int(n)
+	}
+
+	if c.desktopSvc != nil {
+		if _, dErr := c.desktopSvc.AbortAllActiveSessions(ctx, ownerID, "constitution_halt:"+reason); dErr != nil {
+			errs = append(errs, dErr)
+		}
 	}
 
 	return out, errors.Join(errs...)
@@ -22133,12 +22145,14 @@ func (b *localAstralNodeBackend) RunEvents(ctx context.Context) {
 }
 
 type appDesktopNodeInspector struct {
-	devices *appdevice.Store
+	devices     *appdevice.Store
+	nodesSvc    *nodes.Service
+	meshService func() *mesh.Service
 }
 
 func (i *appDesktopNodeInspector) InspectDesktopNode(ctx context.Context, deviceID string) (desktop.NodeDeviceStatus, error) {
-	if i == nil || i.devices == nil {
-		return desktop.NodeDeviceStatus{}, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "device store unavailable")
+	if i == nil || i.devices == nil || i.nodesSvc == nil || i.nodesSvc.Store() == nil {
+		return desktop.NodeDeviceStatus{}, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "desktop node inspector unavailable")
 	}
 	dev, found, err := i.devices.GetDevice(ctx, deviceID)
 	if err != nil {
@@ -22147,46 +22161,606 @@ func (i *appDesktopNodeInspector) InspectDesktopNode(ctx context.Context, device
 	if !found {
 		return desktop.NodeDeviceStatus{}, desktop.Errorf(desktop.ErrorCodePolicyDenied, "desktop device not found")
 	}
-	return desktop.NodeDeviceStatus{
+	nodeRec, nodeFound, nErr := i.nodesSvc.Store().GetNode(ctx, deviceID)
+	if nErr != nil {
+		return desktop.NodeDeviceStatus{}, desktop.Wrapf(desktop.ErrorCodePolicyDenied, nErr, "lookup desktop node record")
+	}
+	status := desktop.NodeDeviceStatus{
 		DeviceID:                dev.ID,
 		OwnerID:                 dev.OwnerID,
-		Active:                  dev.Active(),
+		Active:                  false,
 		HasDesktopUseCapability: dev.HasCapability(appdevice.CapabilityDesktopUse),
+	}
+	if !nodeFound {
+		return status, nil
+	}
+	transportOnline := i.nodesSvc.TransportOnline(deviceID)
+	status.Active = dev.Active() && nodeRec.Online && transportOnline && !nodeRec.PanicHalted
+	status.ManifestSHA256 = cmp.Or(nodeRec.ExecutionManifestSHA256, nodeRec.CapabilitiesSHA256)
+	status.ScreenUnlocked = nodeRec.Online && transportOnline && !nodeRec.PanicHalted
+	caps, cErr := i.nodesSvc.Store().ListCapabilities(ctx, deviceID)
+	if cErr != nil {
+		return desktop.NodeDeviceStatus{}, desktop.Wrapf(desktop.ErrorCodePolicyDenied, cErr, "list desktop node capabilities")
+	}
+	for idx := range caps {
+		c := &caps[idx]
+		switch c.CapabilityID {
+		case nodes.CapScreenSnapshot:
+			status.ScreenRecordingPerm = c.OSPermission
+		case nodes.CapCommandsDesktopAction, nodes.CapRemoteBrowserDesktop:
+			if status.AccessibilityPermission == "" || c.OSPermission == nodes.OSPermGranted {
+				status.AccessibilityPermission = c.OSPermission
+			}
+			if c.OSPermission == nodes.OSPermGranted {
+				status.InputMonitoringAvailable = true
+			}
+		}
+	}
+	if i.meshService != nil {
+		if mSvc := i.meshService(); mSvc != nil {
+			if peers, pErr := mSvc.ListPeers(ctx, dev.OwnerID); pErr == nil {
+				meshID := cmp.Or(strings.TrimSpace(nodeRec.MeshNodeID), deviceID)
+				for idx := range peers {
+					p := &peers[idx]
+					if p.NodeID == meshID && p.Status == mesh.PeerStatusActive && strings.EqualFold(p.KEMAlg, mesh.KEMAlgX25519) {
+						if rawKEM, dErr := base64.StdEncoding.DecodeString(strings.TrimSpace(p.PubKeyKEMB64)); dErr == nil && len(rawKEM) == 32 {
+							status.EncryptionPublicKey = rawKEM
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+	return status, nil
+}
+
+type CompositeDesktopNodeInspector struct {
+	local         desktop.NodeDeviceInspector
+	localDeviceID string
+	remote        desktop.NodeDeviceInspector
+	nodesSvc      *nodes.Service
+}
+
+func NewCompositeDesktopNodeInspector(local desktop.NodeDeviceInspector, localDeviceID string, remote desktop.NodeDeviceInspector, nodesSvc *nodes.Service) *CompositeDesktopNodeInspector {
+	return &CompositeDesktopNodeInspector{
+		local:         local,
+		localDeviceID: strings.TrimSpace(localDeviceID),
+		remote:        remote,
+		nodesSvc:      nodesSvc,
+	}
+}
+
+func isRegisteredRemoteDesktopNode(ctx context.Context, nodesSvc *nodes.Service, deviceID string) bool {
+	if nodesSvc == nil || nodesSvc.Store() == nil || strings.TrimSpace(deviceID) == "" {
+		return false
+	}
+	rec, found, err := nodesSvc.Store().GetNode(ctx, strings.TrimSpace(deviceID))
+	return err == nil && found && rec.NodeClass == nodes.NodeClassDesktop
+}
+
+func (c *CompositeDesktopNodeInspector) InspectDesktopNode(ctx context.Context, deviceID string) (desktop.NodeDeviceStatus, error) {
+	if c == nil {
+		return desktop.NodeDeviceStatus{}, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "desktop node inspector unavailable")
+	}
+	trimmed := strings.TrimSpace(deviceID)
+	if c.local != nil {
+		if c.localDeviceID != "" && trimmed == c.localDeviceID {
+			return c.local.InspectDesktopNode(ctx, deviceID)
+		}
+		if c.remote == nil || (c.localDeviceID == "" && !isRegisteredRemoteDesktopNode(ctx, c.nodesSvc, trimmed)) {
+			return c.local.InspectDesktopNode(ctx, deviceID)
+		}
+	}
+	if c.remote != nil {
+		return c.remote.InspectDesktopNode(ctx, deviceID)
+	}
+	return desktop.NodeDeviceStatus{}, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "desktop node inspector unavailable")
+}
+
+type remoteDesktopSessionTarget struct {
+	ownerID  string
+	deviceID string
+}
+
+type remoteNodeDesktopBackend struct {
+	nodesSvc *nodes.Service
+	timeout  time.Duration
+	now      func() time.Time
+
+	mu       sync.Mutex
+	sessions map[string]remoteDesktopSessionTarget
+	unsubs   map[string]func()
+}
+
+func newRemoteNodeDesktopBackend(nodesSvc *nodes.Service, timeout time.Duration, now func() time.Time) *remoteNodeDesktopBackend {
+	if now == nil {
+		now = time.Now
+	}
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	return &remoteNodeDesktopBackend{
+		nodesSvc: nodesSvc,
+		timeout:  timeout,
+		now:      now,
+		sessions: make(map[string]remoteDesktopSessionTarget),
+		unsubs:   make(map[string]func()),
+	}
+}
+
+func (b *remoteNodeDesktopBackend) callRPC(ctx context.Context, ownerID, deviceID, sessionID, method string, payload any) (json.RawMessage, error) {
+	if b == nil || b.nodesSvc == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node transport is not connected")
+	}
+	var raw json.RawMessage
+	if payload != nil {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return nil, desktop.Wrapf(desktop.ErrorCodeInvalidArgument, err, "marshal remote desktop rpc %s", method)
+		}
+		raw = encoded
+	}
+	res, err := b.nodesSvc.SendDesktopRPC(ctx, ownerID, deviceID, sessionID, method, raw, b.timeout)
+	if err != nil {
+		return nil, desktop.Wrapf(desktop.ErrorCodeBackendFailed, err, "remote desktop rpc %s", method)
+	}
+	if !res.OK {
+		code := desktop.ErrorCodeBackendFailed
+		if strings.TrimSpace(res.ErrorCode) != "" {
+			code = desktop.ErrorCode(strings.TrimSpace(res.ErrorCode))
+		}
+		return nil, desktop.Errorf(code, "%s", cmp.Or(strings.TrimSpace(res.ErrorMessage), "remote desktop rpc failed"))
+	}
+	return res.Payload, nil
+}
+
+func (b *remoteNodeDesktopBackend) sessionTarget(sessionID string) (remoteDesktopSessionTarget, error) {
+	if b == nil {
+		return remoteDesktopSessionTarget{}, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "remote desktop backend unavailable")
+	}
+	b.mu.Lock()
+	target, ok := b.sessions[sessionID]
+	b.mu.Unlock()
+	if !ok {
+		return remoteDesktopSessionTarget{}, desktop.Errorf(desktop.ErrorCodeSessionNotFound, "remote desktop session not registered")
+	}
+	return target, nil
+}
+
+func (b *remoteNodeDesktopBackend) Start(ctx context.Context, req *desktop.StartBackendRequest) (desktop.BackendSession, error) {
+	if req == nil || strings.TrimSpace(req.DeviceID) == "" {
+		return desktop.BackendSession{}, desktop.Errorf(desktop.ErrorCodeInvalidArgument, "device_id is required for remote desktop session")
+	}
+	raw, err := b.callRPC(ctx, req.OwnerID, req.DeviceID, req.SessionID, "desktop.start", req)
+	if err != nil {
+		return desktop.BackendSession{}, err
+	}
+	b.mu.Lock()
+	b.sessions[req.SessionID] = remoteDesktopSessionTarget{
+		ownerID:  req.OwnerID,
+		deviceID: req.DeviceID,
+	}
+	b.mu.Unlock()
+	var sess desktop.BackendSession
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &sess)
+	}
+	if sess.SessionID == "" {
+		sess.SessionID = req.SessionID
+	}
+	sess.Target = desktop.TargetNode
+	sess.DeviceID = req.DeviceID
+	if sess.DisplayWidth <= 0 || sess.DisplayHeight <= 0 {
+		sess.DisplayWidth = 1280
+		sess.DisplayHeight = 800
+	}
+	if sess.StartedAt.IsZero() {
+		sess.StartedAt = b.now().UTC()
+	}
+	return sess, nil
+}
+
+func (b *remoteNodeDesktopBackend) Inspect(ctx context.Context, sessionID string) (*desktop.AccessibilitySnapshot, error) {
+	target, err := b.sessionTarget(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := b.callRPC(ctx, target.ownerID, target.deviceID, sessionID, "desktop.inspect", nil)
+	if err != nil {
+		return nil, err
+	}
+	var snap desktop.AccessibilitySnapshot
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		return nil, desktop.Wrapf(desktop.ErrorCodeBackendFailed, err, "decode remote accessibility snapshot")
+	}
+	return &snap, nil
+}
+
+func (b *remoteNodeDesktopBackend) CaptureMasked(ctx context.Context, sessionID string) (*desktop.MaskedCapture, error) {
+	target, err := b.sessionTarget(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := b.callRPC(ctx, target.ownerID, target.deviceID, sessionID, "desktop.capture_masked", nil)
+	if err != nil {
+		return nil, err
+	}
+	var capFrame desktop.MaskedCapture
+	if err := json.Unmarshal(raw, &capFrame); err != nil {
+		return nil, desktop.Wrapf(desktop.ErrorCodeBackendFailed, err, "decode remote masked capture")
+	}
+	return &capFrame, nil
+}
+
+func (b *remoteNodeDesktopBackend) PerformAction(ctx context.Context, req *desktop.ActionRequest) error {
+	if req == nil {
+		return desktop.Errorf(desktop.ErrorCodeInvalidArgument, "action request required")
+	}
+	target, err := b.sessionTarget(req.SessionID)
+	if err != nil {
+		return err
+	}
+	_, err = b.callRPC(ctx, target.ownerID, target.deviceID, req.SessionID, "desktop.action", req)
+	return err
+}
+
+func (b *remoteNodeDesktopBackend) InjectSecret(ctx context.Context, req *desktop.SecretInjectRequest) error {
+	if req == nil {
+		return desktop.Errorf(desktop.ErrorCodeInvalidArgument, "secret inject request required")
+	}
+	target, err := b.sessionTarget(req.SessionID)
+	if err != nil {
+		return err
+	}
+	_, err = b.callRPC(ctx, target.ownerID, target.deviceID, req.SessionID, "desktop.inject_secret", req)
+	return err
+}
+
+func (b *remoteNodeDesktopBackend) UpdateMode(ctx context.Context, sessionID string, mode desktop.SessionMode) error {
+	target, err := b.sessionTarget(sessionID)
+	if err != nil {
+		return err
+	}
+	_, err = b.callRPC(ctx, target.ownerID, target.deviceID, sessionID, "desktop.mode", map[string]string{"mode": string(mode)})
+	return err
+}
+
+func (b *remoteNodeDesktopBackend) SubscribePreview(ctx context.Context, sessionID string, _ int) (<-chan desktop.PreviewFrame, error) {
+	target, err := b.sessionTarget(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if b.nodesSvc == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "node preview transport unavailable")
+	}
+	nodeCh, unsub := b.nodesSvc.SubscribeDesktopPreview(target.deviceID, sessionID)
+	b.mu.Lock()
+	if prev := b.unsubs[sessionID]; prev != nil {
+		prev()
+	}
+	b.unsubs[sessionID] = unsub
+	b.mu.Unlock()
+	return desktop.BridgePreviewFrames(ctx, nodeCh, unsub, func(frame nodes.DesktopPreviewFrame) desktop.PreviewFrame {
+		return desktop.PreviewFrame{
+			SessionID:  frame.SessionID,
+			Seq:        frame.Seq,
+			MediaType:  "image/jpeg",
+			Bytes:      frame.JPEGBytes,
+			Width:      frame.Width,
+			Height:     frame.Height,
+			CapturedAt: b.now().UTC(),
+		}
+	}), nil
+}
+
+func (b *remoteNodeDesktopBackend) Abort(ctx context.Context, sessionID, _ string) error {
+	b.mu.Lock()
+	target, ok := b.sessions[sessionID]
+	delete(b.sessions, sessionID)
+	if unsub := b.unsubs[sessionID]; unsub != nil {
+		delete(b.unsubs, sessionID)
+		unsub()
+	}
+	b.mu.Unlock()
+	if !ok || b.nodesSvc == nil {
+		return nil
+	}
+	return b.nodesSvc.SendSignedAbort(ctx, target.deviceID)
+}
+
+func (b *remoteNodeDesktopBackend) Close(ctx context.Context, sessionID string) error {
+	b.mu.Lock()
+	target, ok := b.sessions[sessionID]
+	delete(b.sessions, sessionID)
+	if unsub := b.unsubs[sessionID]; unsub != nil {
+		delete(b.unsubs, sessionID)
+		unsub()
+	}
+	b.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	_, _ = b.callRPC(ctx, target.ownerID, target.deviceID, sessionID, "desktop.close", nil)
+	return nil
+}
+
+type CompositeDesktopNodeBackend struct {
+	local         *localAstralNodeBackend
+	localDeviceID string
+	remote        *remoteNodeDesktopBackend
+
+	mu         sync.Mutex
+	isLocalSes map[string]bool
+}
+
+func NewCompositeDesktopNodeBackend(local *localAstralNodeBackend, localDeviceID string, remote *remoteNodeDesktopBackend) *CompositeDesktopNodeBackend {
+	return &CompositeDesktopNodeBackend{
+		local:         local,
+		localDeviceID: strings.TrimSpace(localDeviceID),
+		remote:        remote,
+		isLocalSes:    make(map[string]bool),
+	}
+}
+
+func (c *CompositeDesktopNodeBackend) routeLocal(ctx context.Context, deviceID string) bool {
+	if c == nil || c.local == nil {
+		return false
+	}
+	trimmed := strings.TrimSpace(deviceID)
+	if c.localDeviceID != "" {
+		return trimmed == c.localDeviceID
+	}
+	if c.remote == nil {
+		return true
+	}
+	return !isRegisteredRemoteDesktopNode(ctx, c.remote.nodesSvc, trimmed)
+}
+
+func (c *CompositeDesktopNodeBackend) backendForSession(sessionID string) desktop.DesktopBackend {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	useLocal := c.isLocalSes[sessionID]
+	c.mu.Unlock()
+	if useLocal && c.local != nil {
+		return c.local
+	}
+	if c.remote != nil {
+		return c.remote
+	}
+	if c.local != nil {
+		return c.local
+	}
+	return nil
+}
+
+func (c *CompositeDesktopNodeBackend) Start(ctx context.Context, req *desktop.StartBackendRequest) (desktop.BackendSession, error) {
+	if c == nil {
+		return desktop.BackendSession{}, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node backend unavailable")
+	}
+	if req == nil {
+		return desktop.BackendSession{}, desktop.Errorf(desktop.ErrorCodeInvalidArgument, "start request required")
+	}
+	if c.routeLocal(ctx, req.DeviceID) {
+		sess, err := c.local.Start(ctx, req)
+		if err != nil {
+			return desktop.BackendSession{}, err
+		}
+		c.mu.Lock()
+		c.isLocalSes[req.SessionID] = true
+		c.mu.Unlock()
+		return sess, nil
+	}
+	if c.remote == nil {
+		return desktop.BackendSession{}, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node transport is not connected")
+	}
+	sess, err := c.remote.Start(ctx, req)
+	if err != nil {
+		return desktop.BackendSession{}, err
+	}
+	c.mu.Lock()
+	c.isLocalSes[req.SessionID] = false
+	c.mu.Unlock()
+	return sess, nil
+}
+
+func (c *CompositeDesktopNodeBackend) Inspect(ctx context.Context, sessionID string) (*desktop.AccessibilitySnapshot, error) {
+	b := c.backendForSession(sessionID)
+	if b == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node backend unavailable")
+	}
+	return b.Inspect(ctx, sessionID)
+}
+
+func (c *CompositeDesktopNodeBackend) CaptureMasked(ctx context.Context, sessionID string) (*desktop.MaskedCapture, error) {
+	b := c.backendForSession(sessionID)
+	if b == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node backend unavailable")
+	}
+	return b.CaptureMasked(ctx, sessionID)
+}
+
+func (c *CompositeDesktopNodeBackend) PerformAction(ctx context.Context, req *desktop.ActionRequest) error {
+	if req == nil {
+		return desktop.Errorf(desktop.ErrorCodeInvalidArgument, "action request required")
+	}
+	b := c.backendForSession(req.SessionID)
+	if b == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node backend unavailable")
+	}
+	return b.PerformAction(ctx, req)
+}
+
+func (c *CompositeDesktopNodeBackend) InjectSecret(ctx context.Context, req *desktop.SecretInjectRequest) error {
+	if req == nil {
+		return desktop.Errorf(desktop.ErrorCodeInvalidArgument, "secret inject request required")
+	}
+	b := c.backendForSession(req.SessionID)
+	if b == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node backend unavailable")
+	}
+	return b.InjectSecret(ctx, req)
+}
+
+func (c *CompositeDesktopNodeBackend) SubscribePreview(ctx context.Context, sessionID string, fps int) (<-chan desktop.PreviewFrame, error) {
+	b := c.backendForSession(sessionID)
+	if b == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node backend unavailable")
+	}
+	return b.SubscribePreview(ctx, sessionID, fps)
+}
+
+func (c *CompositeDesktopNodeBackend) UpdateMode(ctx context.Context, sessionID string, mode desktop.SessionMode) error {
+	b := c.backendForSession(sessionID)
+	if b == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node backend unavailable")
+	}
+	if aware, ok := b.(desktop.ModeAwareBackend); ok {
+		return aware.UpdateMode(ctx, sessionID, mode)
+	}
+	return nil
+}
+
+func (c *CompositeDesktopNodeBackend) Abort(ctx context.Context, sessionID, reason string) error {
+	if c == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node backend unavailable")
+	}
+	b := c.backendForSession(sessionID)
+	c.mu.Lock()
+	delete(c.isLocalSes, sessionID)
+	c.mu.Unlock()
+	if b == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node backend unavailable")
+	}
+	return b.Abort(ctx, sessionID, reason)
+}
+
+func (c *CompositeDesktopNodeBackend) Close(ctx context.Context, sessionID string) error {
+	if c == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node backend unavailable")
+	}
+	b := c.backendForSession(sessionID)
+	c.mu.Lock()
+	delete(c.isLocalSes, sessionID)
+	c.mu.Unlock()
+	if b == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node backend unavailable")
+	}
+	return b.Close(ctx, sessionID)
+}
+
+type appDesktopNodeDirectory struct {
+	devices        *appdevice.Store
+	nodesSvc       *nodes.Service
+	localInspector desktop.NodeDeviceInspector
+}
+
+func (d *appDesktopNodeDirectory) ListPairedDesktopNodes(ctx context.Context, ownerID string) ([]desktop.DesktopNodeInfo, error) {
+	if d == nil || d.devices == nil || d.nodesSvc == nil || d.nodesSvc.Store() == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "desktop node directory unavailable")
+	}
+	recs, err := d.nodesSvc.Store().ListNodes(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(recs))
+	out := make([]desktop.DesktopNodeInfo, 0, len(recs))
+	for i := range recs {
+		n := &recs[i]
+		if n.NodeClass != nodes.NodeClassDesktop {
+			continue
+		}
+		dev, found, dErr := d.devices.GetDevice(ctx, n.DeviceID)
+		if dErr != nil || !found || dev == nil || !dev.Active() || !dev.HasCapability(appdevice.CapabilityDesktopUse) {
+			continue
+		}
+		displayName := cmp.Or(strings.TrimSpace(dev.Name), n.DeviceID)
+		hasGrounder := false
+		if caps, cErr := d.nodesSvc.Store().ListCapabilities(ctx, n.DeviceID); cErr == nil {
+			for idx := range caps {
+				if caps[idx].CapabilityID == nodes.CapLocalVisionGrounder && caps[idx].OwnerEnabled && caps[idx].OSSupported {
+					hasGrounder = true
+					break
+				}
+			}
+		}
+		online := n.Online && d.nodesSvc.TransportOnline(n.DeviceID) && !n.PanicHalted
+		seen[n.DeviceID] = struct{}{}
+		out = append(out, desktop.DesktopNodeInfo{
+			DeviceID:         n.DeviceID,
+			DisplayName:      displayName,
+			OS:               n.OSPlatform,
+			Online:           online,
+			ScreenUnlocked:   online,
+			HasLocalGrounder: hasGrounder,
+			ManifestSHA256:   cmp.Or(n.ExecutionManifestSHA256, n.CapabilitiesSHA256),
+		})
+	}
+	if d.localInspector != nil {
+		devs, lErr := d.devices.ListDevices(ctx, ownerID)
+		if lErr == nil {
+			for i := range devs {
+				dev := &devs[i]
+				if _, already := seen[dev.ID]; already {
+					continue
+				}
+				if !dev.Active() || !dev.HasCapability(appdevice.CapabilityDesktopUse) {
+					continue
+				}
+				status, iErr := d.localInspector.InspectDesktopNode(ctx, dev.ID)
+				if iErr != nil {
+					continue
+				}
+				seen[dev.ID] = struct{}{}
+				out = append(out, desktop.DesktopNodeInfo{
+					DeviceID:       dev.ID,
+					DisplayName:    cmp.Or(strings.TrimSpace(dev.Name), dev.ID),
+					OS:             goruntime.GOOS,
+					Online:         status.Active,
+					ScreenUnlocked: status.ScreenUnlocked,
+					ManifestSHA256: status.ManifestSHA256,
+				})
+			}
+		}
+	}
+	return out, nil
+}
+
+type appRemoteAbortBroadcaster struct {
+	nodesSvc *nodes.Service
+}
+
+func (b *appRemoteAbortBroadcaster) BroadcastNodeAbort(ctx context.Context, deviceID string) error {
+	if b == nil || b.nodesSvc == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "remote node abort broadcaster unavailable")
+	}
+	return b.nodesSvc.SendSignedAbort(ctx, deviceID)
+}
+
+type appNodeGrounderTransport struct {
+	nodesSvc *nodes.Service
+}
+
+func (t *appNodeGrounderTransport) GroundOnNode(ctx context.Context, ownerID, nodeID, targetDescription string, jpegBytes []byte, timeout time.Duration) (desktop.GroundResult, error) {
+	if t == nil || t.nodesSvc == nil {
+		return desktop.GroundResult{}, desktop.Errorf(desktop.ErrorCodeLocalGrounderUnavailable, "node grounder transport unavailable")
+	}
+	res, err := t.nodesSvc.SendGrounderRPC(ctx, ownerID, nodeID, targetDescription, jpegBytes, timeout)
+	if err != nil {
+		return desktop.GroundResult{}, desktop.Wrapf(desktop.ErrorCodeLocalGrounderUnavailable, err, "remote node vision grounder failed")
+	}
+	if !res.OK {
+		return desktop.GroundResult{}, desktop.Errorf(desktop.ErrorCodeLocalGrounderUnavailable, "%s", cmp.Or(strings.TrimSpace(res.ErrorMessage), "remote node vision grounder returned error"))
+	}
+	return desktop.GroundResult{
+		XNorm:        res.XNorm,
+		YNorm:        res.YNorm,
+		Confidence:   res.Confidence,
+		ElementLabel: res.ElementLabel,
+		Provider:     "remote_node_grounder",
 	}, nil
-}
-
-type appDesktopNodeBackend struct{}
-
-func (*appDesktopNodeBackend) Start(_ context.Context, _ *desktop.StartBackendRequest) (desktop.BackendSession, error) {
-	return desktop.BackendSession{}, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node transport is not connected")
-}
-
-func (*appDesktopNodeBackend) Inspect(_ context.Context, _ string) (*desktop.AccessibilitySnapshot, error) {
-	return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node transport is not connected")
-}
-
-func (*appDesktopNodeBackend) CaptureMasked(_ context.Context, _ string) (*desktop.MaskedCapture, error) {
-	return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node transport is not connected")
-}
-
-func (*appDesktopNodeBackend) PerformAction(_ context.Context, _ *desktop.ActionRequest) error {
-	return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node transport is not connected")
-}
-
-func (*appDesktopNodeBackend) InjectSecret(_ context.Context, _ *desktop.SecretInjectRequest) error {
-	return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node transport is not connected")
-}
-
-func (*appDesktopNodeBackend) SubscribePreview(_ context.Context, _ string, _ int) (<-chan desktop.PreviewFrame, error) {
-	return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node transport is not connected")
-}
-
-func (*appDesktopNodeBackend) Abort(_ context.Context, _, _ string) error {
-	return nil
-}
-
-func (*appDesktopNodeBackend) Close(_ context.Context, _ string) error {
-	return nil
 }
 
 type appDesktopServiceAdapter struct {
@@ -22499,6 +23073,58 @@ func (a *appDesktopServiceAdapter) ProbeLocalGrounder(ctx context.Context, dev *
 	return json.Marshal(res)
 }
 
+func (a *appDesktopServiceAdapter) ListDesktopNodes(ctx context.Context, dev *appdevice.Device) (json.RawMessage, error) {
+	if dev == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
+	}
+	if a == nil || a.svc == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "desktop service is unavailable")
+	}
+	list, err := a.svc.ListDesktopNodes(ctx, dev.OwnerID)
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		list = []desktop.DesktopNodeInfo{}
+	}
+	return json.Marshal(struct {
+		Nodes []desktop.DesktopNodeInfo `json:"nodes"`
+	}{Nodes: list})
+}
+
+func (a *appDesktopServiceAdapter) ListDesktopSessions(ctx context.Context, dev *appdevice.Device, limit int) (json.RawMessage, error) {
+	if dev == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
+	}
+	if a == nil || a.svc == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "desktop service is unavailable")
+	}
+	list, err := a.svc.ListDesktopSessions(ctx, dev.OwnerID, limit)
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		list = []desktop.SessionRecord{}
+	}
+	return json.Marshal(struct {
+		Sessions []desktop.SessionRecord `json:"sessions"`
+	}{Sessions: list})
+}
+
+func (a *appDesktopServiceAdapter) PanicAllSessions(ctx context.Context, dev *appdevice.Device, reason string) (json.RawMessage, error) {
+	if dev == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
+	}
+	if a == nil || a.svc == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "desktop service is unavailable")
+	}
+	res, err := a.svc.AbortAllActiveSessions(ctx, dev.OwnerID, reason)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(res)
+}
+
 type appGroundingSecretResolver struct {
 	vault *secret.Vault
 }
@@ -22610,6 +23236,7 @@ type appLocalOnlyEgressChecker struct {
 	liveCfg   *atomic.Pointer[appconfig.Config]
 	cfg       *appconfig.Config
 	peerIPsFn func(context.Context) []netip.Addr
+	nodesSvc  *nodes.Service
 }
 
 func (c *appLocalOnlyEgressChecker) VerifyLocalOnlyEgress(ctx context.Context) error {
@@ -22718,6 +23345,27 @@ func (c *appLocalOnlyEgressChecker) VerifyLocalOnlyEgress(ctx context.Context) e
 		}
 	default:
 		return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode forbids unknown realtime adapter %q", adapter)
+	}
+	grounderNodeID := strings.TrimSpace(cur.Desktop.Grounding.GrounderNodeID)
+	if grounderNodeID != "" && strings.TrimSpace(cur.Desktop.Grounding.LocalEndpointURL) == "" {
+		if c.nodesSvc == nil || c.nodesSvc.Store() == nil {
+			return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "nodes service unavailable to verify paired grounder node %q", grounderNodeID)
+		}
+		nodeRec, found, err := c.nodesSvc.Store().GetNode(ctx, grounderNodeID)
+		if err != nil {
+			return desktop.Wrapf(desktop.ErrorCodeLocalEgressRequired, err, "verify paired grounder node")
+		}
+		if !found || nodeRec.PanicHalted {
+			return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires an active paired grounder node %q", grounderNodeID)
+		}
+		capRec, capFound, cErr := c.nodesSvc.Store().GetCapability(ctx, grounderNodeID, nodes.CapLocalVisionGrounder)
+		if cErr != nil {
+			return desktop.Wrapf(desktop.ErrorCodeLocalEgressRequired, cErr, "verify vision.grounder capability on node %q", grounderNodeID)
+		}
+		if !capFound || !capRec.OwnerEnabled || !capRec.OSSupported {
+			return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires vision.grounder enabled on paired node %q", grounderNodeID)
+		}
+		return nil
 	}
 	if err := desktop.ValidateLocalGrounderURL(cur.Desktop.Grounding.LocalEndpointURL, allowLAN, peerIPs); err != nil {
 		return desktop.Wrapf(desktop.ErrorCodeLocalEgressRequired, err, "100%% local mode requires a valid local grounder endpoint")

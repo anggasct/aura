@@ -453,6 +453,7 @@ func schemaEnrichmentRegistry() map[string]schemaEnrichment {
 		"desktop.astral.motion_burst_duration":                {Label: "Motion Burst Duration", Help: "Maximum duration (1s to 5s) of elevated motion-verification frame bursts."},
 		"desktop.grounding.preset":                            {Label: "Visual Grounding Preset", Enum: []string{"cloud_live", "hybrid_turbo", "local_only"}},
 		"desktop.grounding.local_endpoint_url":                {Label: "Local Grounder Endpoint URL", Help: "OpenAI-compatible local or homelab vision server URL (http:// or https://)."},
+		"desktop.grounding.grounder_node_id":                  {Label: "Homelab Grounder Node ID", Help: "Paired desktop node with vision.grounder enabled for split-compute grounding (mutually exclusive with local_endpoint_url)."},
 		"desktop.grounding.local_model":                       {Label: "Local Vision Model", Help: "Vision model served by your local or homelab server (for example Qwen3-VL or UI-TARS)."},
 		"desktop.grounding.local_api_key_ref":                 {Label: "Local Grounder API Key"},
 		"desktop.grounding.allow_lan_local_http":              {Label: "Allow LAN / Homelab Local HTTP", Help: "Permit RFC1918 LAN and paired mesh endpoints in addition to loopback."},

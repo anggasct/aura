@@ -13817,6 +13817,19 @@
               "x-aura-tier": 2,
               "x-aura-widget": "text"
             },
+            "grounder_node_id": {
+              "type": "string",
+              "description": "Paired desktop node with vision.grounder enabled for split-compute grounding (mutually exclusive with local_endpoint_url).",
+              "x-aura-biometric": "always",
+              "x-aura-group": "sandbox",
+              "x-aura-help": "Paired desktop node with vision.grounder enabled for split-compute grounding (mutually exclusive with local_endpoint_url).",
+              "x-aura-label": "Homelab Grounder Node ID",
+              "x-aura-mesh-scope": "node_local",
+              "x-aura-reload": "restart",
+              "x-aura-reload-tier": "restart",
+              "x-aura-tier": 2,
+              "x-aura-widget": "text"
+            },
             "local_model": {
               "type": "string",
               "description": "Vision model served by your local or homelab server (for example Qwen3-VL or UI-TARS).",

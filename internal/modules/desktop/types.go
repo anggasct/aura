@@ -84,15 +84,15 @@ type AccessibilitySnapshot struct {
 }
 
 type MaskedCapture struct {
-	PNGBytes       []byte
-	Width          int
-	Height         int
-	ScaleFactor    float32
-	DownscaleRatio float32
-	MaskedRects    []image.Rectangle
-	Perceptual     string
-	MaskedCount    int
-	CapturedAt     time.Time
+	PNGBytes       []byte            `json:"png_bytes"`
+	Width          int               `json:"width"`
+	Height         int               `json:"height"`
+	ScaleFactor    float32           `json:"scale_factor"`
+	DownscaleRatio float32           `json:"downscale_ratio,omitempty"`
+	MaskedRects    []image.Rectangle `json:"masked_rects,omitempty"`
+	Perceptual     string            `json:"perceptual,omitempty"`
+	MaskedCount    int               `json:"masked_count,omitempty"`
+	CapturedAt     time.Time         `json:"captured_at"`
 }
 
 type StartBackendRequest struct {
@@ -109,12 +109,12 @@ type StartBackendRequest struct {
 }
 
 type BackendSession struct {
-	SessionID     string
-	Target        TargetKind
-	DeviceID      string
-	DisplayWidth  int
-	DisplayHeight int
-	StartedAt     time.Time
+	SessionID     string     `json:"session_id"`
+	Target        TargetKind `json:"target"`
+	DeviceID      string     `json:"device_id,omitempty"`
+	DisplayWidth  int        `json:"display_width"`
+	DisplayHeight int        `json:"display_height"`
+	StartedAt     time.Time  `json:"started_at"`
 }
 
 type ActionRequest struct {
@@ -319,6 +319,44 @@ type CompileSkillResult struct {
 	ParameterizedInputs []string `json:"parameterized_inputs"`
 	RequiresCommitSteps bool     `json:"requires_commit_steps"`
 	AlreadyCompiled     bool     `json:"already_compiled"`
+}
+
+type DesktopNodeInfo struct {
+	DeviceID         string `json:"device_id"`
+	DisplayName      string `json:"display_name"`
+	OS               string `json:"os"`
+	Online           bool   `json:"online"`
+	AstralEnabled    bool   `json:"astral_enabled"`
+	ScreenUnlocked   bool   `json:"screen_unlocked"`
+	ActiveSessionID  string `json:"active_session_id"`
+	ActiveMode       string `json:"active_mode"`
+	AllowedAppsCount int    `json:"allowed_apps_count"`
+	HasLocalGrounder bool   `json:"has_local_grounder"`
+	ManifestSHA256   string `json:"manifest_sha256,omitempty"`
+}
+
+type DesktopNodeDirectory interface {
+	ListPairedDesktopNodes(ctx context.Context, ownerID string) ([]DesktopNodeInfo, error)
+}
+
+type RemoteAbortBroadcaster interface {
+	BroadcastNodeAbort(ctx context.Context, deviceID string) error
+}
+
+type NodeGrounderTransport interface {
+	GroundOnNode(ctx context.Context, ownerID, nodeID, targetDescription string, jpegBytes []byte, timeout time.Duration) (GroundResult, error)
+}
+
+type PanicAllResult struct {
+	AbortedSessionIDs []string `json:"aborted_session_ids"`
+	AbortedCount      int      `json:"aborted_count"`
+}
+
+type TargetRect struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
 }
 
 type ActionAuditEntry struct {

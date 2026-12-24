@@ -57,6 +57,8 @@ type ServiceDeps struct {
 	VirtualBackend   DesktopBackend
 	NodeBackend      DesktopBackend
 	NodeInspector    NodeDeviceInspector
+	NodeDirectory    DesktopNodeDirectory
+	RemoteAbort      RemoteAbortBroadcaster
 	Artifacts        storage.ArtifactStore
 	ApprovalCards    ApprovalCardCreator
 	OnApprovalOpened func(ctx context.Context, card *durable.ApprovalCard)
@@ -88,12 +90,20 @@ type pendingModeEscalation struct {
 	expiresAt time.Time
 }
 
+type pendingStartTarget struct {
+	deviceID       string
+	manifestSHA256 string
+	expiresAt      time.Time
+}
+
 type Service struct {
 	cfg              Config
 	store            *Store
 	virtualBackend   DesktopBackend
 	nodeBackend      DesktopBackend
 	nodeInspector    NodeDeviceInspector
+	nodeDirectory    DesktopNodeDirectory
+	remoteAbort      RemoteAbortBroadcaster
 	artifacts        storage.ArtifactStore
 	approvalCards    ApprovalCardCreator
 	onApprovalOpened func(ctx context.Context, card *durable.ApprovalCard)
@@ -112,12 +122,16 @@ type Service struct {
 	logger           *slog.Logger
 	now              func() time.Time
 
-	mu                 sync.Mutex
-	sessions           map[string]*activeSession
-	pendingPolicies    map[string]pendingPolicyGrant
-	pendingEscalations map[string]pendingModeEscalation
-	batchCancels       map[string]map[uint64]batchCancelEntry
-	nextBatchID        uint64
+	mu                  sync.Mutex
+	sessions            map[string]*activeSession
+	activeNodeLeases    map[string]string
+	pendingStartTargets map[string]pendingStartTarget
+	panicGen            uint64
+	devicePanicGen      map[string]uint64
+	pendingPolicies     map[string]pendingPolicyGrant
+	pendingEscalations  map[string]pendingModeEscalation
+	batchCancels        map[string]map[uint64]batchCancelEntry
+	nextBatchID         uint64
 }
 
 func NewService(deps *ServiceDeps) (*Service, error) {
@@ -152,6 +166,8 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		virtualBackend:   deps.VirtualBackend,
 		nodeBackend:      deps.NodeBackend,
 		nodeInspector:    deps.NodeInspector,
+		nodeDirectory:    deps.NodeDirectory,
+		remoteAbort:      deps.RemoteAbort,
 		artifacts:        deps.Artifacts,
 		approvalCards:    deps.ApprovalCards,
 		onApprovalOpened: deps.OnApprovalOpened,
@@ -172,18 +188,101 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 			Hub:           deps.Hub,
 			Now:           now,
 		}),
-		classifier:         classifier,
-		doomDetector:       doom,
-		rateLimiter:        newActionRateLimiter(deps.Config.Safety.MaxActionsPerMinute, now),
-		hub:                deps.Hub,
-		telemetry:          deps.Telemetry,
-		logger:             logger,
-		now:                now,
-		sessions:           make(map[string]*activeSession),
-		pendingPolicies:    make(map[string]pendingPolicyGrant),
-		pendingEscalations: make(map[string]pendingModeEscalation),
-		batchCancels:       make(map[string]map[uint64]batchCancelEntry),
+		classifier:          classifier,
+		doomDetector:        doom,
+		rateLimiter:         newActionRateLimiter(deps.Config.Safety.MaxActionsPerMinute, now),
+		hub:                 deps.Hub,
+		telemetry:           deps.Telemetry,
+		logger:              logger,
+		now:                 now,
+		sessions:            make(map[string]*activeSession),
+		activeNodeLeases:    make(map[string]string),
+		pendingStartTargets: make(map[string]pendingStartTarget),
+		devicePanicGen:      make(map[string]uint64),
+		pendingPolicies:     make(map[string]pendingPolicyGrant),
+		pendingEscalations:  make(map[string]pendingModeEscalation),
+		batchCancels:        make(map[string]map[uint64]batchCancelEntry),
 	}, nil
+}
+
+func pendingStartKey(ownerID, convSessionID, requested string) string {
+	return strings.TrimSpace(ownerID) + "|" + strings.TrimSpace(convSessionID) + "|" + strings.TrimSpace(requested)
+}
+
+func (s *Service) RecordPendingStartTarget(ownerID, convSessionID, requested, deviceID, manifestSHA256 string) {
+	if s == nil || strings.TrimSpace(deviceID) == "" {
+		return
+	}
+	now := s.now().UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range s.pendingStartTargets {
+		if now.After(v.expiresAt) {
+			delete(s.pendingStartTargets, k)
+		}
+	}
+	if len(s.pendingStartTargets) >= maxPendingPolicyRequests {
+		for k := range s.pendingStartTargets {
+			delete(s.pendingStartTargets, k)
+			break
+		}
+	}
+	s.pendingStartTargets[pendingStartKey(ownerID, convSessionID, requested)] = pendingStartTarget{
+		deviceID:       strings.TrimSpace(deviceID),
+		manifestSHA256: strings.TrimSpace(manifestSHA256),
+		expiresAt:      now.Add(defaultPolicyApprovalTTL),
+	}
+}
+
+func (s *Service) ConsumePendingStartTarget(ownerID, convSessionID, requested string) (deviceID, manifestSHA256 string) {
+	if s == nil {
+		return "", ""
+	}
+	now := s.now().UTC()
+	key := pendingStartKey(ownerID, convSessionID, requested)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.pendingStartTargets[key]
+	if !ok {
+		return "", ""
+	}
+	delete(s.pendingStartTargets, key)
+	if now.After(entry.expiresAt) {
+		return "", ""
+	}
+	return entry.deviceID, entry.manifestSHA256
+}
+
+func BridgePreviewFrames[T any](ctx context.Context, src <-chan T, onDone func(), convert func(T) PreviewFrame) <-chan PreviewFrame {
+	out := make(chan PreviewFrame, 8)
+	go func() {
+		defer close(out)
+		if onDone != nil {
+			defer onDone()
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case item, ok := <-src:
+				if !ok {
+					return
+				}
+				select {
+				case out <- convert(item):
+				default:
+				}
+			}
+		}
+	}()
+	return out
+}
+
+func (s *Service) ListDesktopSessions(ctx context.Context, ownerID string, limit int) ([]SessionRecord, error) {
+	if s == nil || s.store == nil {
+		return nil, Errorf(ErrorCodeCapabilityUnavailable, "desktop service unavailable")
+	}
+	return s.store.ListOwnerSessions(ctx, ownerID, limit)
 }
 
 func (s *Service) Astral() *AstralCoordinator {
@@ -200,6 +299,8 @@ type StartSessionInput struct {
 	Mode                  SessionMode
 	TalkSessionID         string
 	DeviceID              string
+	PinnedDeviceID        string
+	PinnedManifestSHA256  string
 	Resolution            string
 	FreshApproved         bool
 	Origin                string
@@ -287,6 +388,7 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 			return SessionRecord{}, err
 		}
 	}
+	targetDeviceID := strings.TrimSpace(in.DeviceID)
 	if target == TargetVirtual {
 		if s.virtualBackend == nil {
 			return SessionRecord{}, Errorf(ErrorCodeCapabilityUnavailable, "virtual desktop backend is unavailable")
@@ -302,9 +404,64 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 		if !in.FreshApproved {
 			return SessionRecord{}, Errorf(ErrorCodePolicyDenied, "live desktop session requires fresh owner approval")
 		}
-		policy, status, gateErr := s.verifyLiveNodeGates(ctx, in.OwnerID, in.DeviceID, "", mode == ModeCopilot)
+		pinnedDeviceID := strings.TrimSpace(in.PinnedDeviceID)
+		if pinnedDeviceID != "" {
+			if targetDeviceID != "" && targetDeviceID != pinnedDeviceID && s.nodeDirectory != nil {
+				resolved, rErr := s.ResolveStartNodeTarget(ctx, in.OwnerID, targetDeviceID)
+				if rErr != nil {
+					return SessionRecord{}, rErr
+				}
+				if resolved.DeviceID != pinnedDeviceID {
+					return SessionRecord{}, Errorf(ErrorCodePolicyDenied, "approved target desktop device changed before session start")
+				}
+			}
+			targetDeviceID = pinnedDeviceID
+		} else if s.nodeDirectory != nil {
+			resolved, rErr := s.ResolveStartNodeTarget(ctx, in.OwnerID, targetDeviceID)
+			if rErr != nil {
+				return SessionRecord{}, rErr
+			}
+			targetDeviceID = resolved.DeviceID
+		}
+		backend = s.nodeBackend
+	}
+
+	now := s.now().UTC()
+	sessionID := "dsess_" + rand.Text()
+	leaseAcquired := false
+	s.mu.Lock()
+	startPanicGen := s.panicGen
+	startDevicePanicGen := s.devicePanicGen[targetDeviceID]
+	if target == TargetNode && targetDeviceID != "" {
+		if existingID, busy := s.activeNodeLeases[targetDeviceID]; busy && existingID != "" {
+			s.mu.Unlock()
+			return SessionRecord{}, Errorf(ErrorCodeNodeBusy, "desktop node %q already has an active session (%s)", targetDeviceID, existingID)
+		}
+		s.activeNodeLeases[targetDeviceID] = sessionID
+		leaseAcquired = true
+	}
+	s.mu.Unlock()
+	releaseLease := func() {
+		if !leaseAcquired {
+			return
+		}
+		s.mu.Lock()
+		if s.activeNodeLeases[targetDeviceID] == sessionID {
+			delete(s.activeNodeLeases, targetDeviceID)
+		}
+		s.mu.Unlock()
+	}
+
+	if target == TargetNode {
+		policy, status, gateErr := s.verifyLiveNodeGates(ctx, in.OwnerID, targetDeviceID, "", mode == ModeCopilot)
 		if gateErr != nil {
+			releaseLease()
 			return SessionRecord{}, gateErr
+		}
+		pinnedManifest := strings.TrimSpace(in.PinnedManifestSHA256)
+		if pinnedManifest != "" && (status.ManifestSHA256 != pinnedManifest || policy.ManifestSHA256 != pinnedManifest) {
+			releaseLease()
+			return SessionRecord{}, Errorf(ErrorCodePolicyDenied, "approved desktop node manifest changed before session start")
 		}
 		allowedApps = slices.Clone(policy.AllowedApps)
 		sensitiveApps = slices.Clone(policy.SensitiveApps)
@@ -313,11 +470,8 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 		if policy.PanicHotkey != "" {
 			panicHotkey = policy.PanicHotkey
 		}
-		backend = s.nodeBackend
 	}
 
-	now := s.now().UTC()
-	sessionID := "dsess_" + rand.Text()
 	rec := SessionRecord{
 		ID:                    sessionID,
 		OwnerID:               in.OwnerID,
@@ -325,7 +479,7 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 		TargetKind:            target,
 		Mode:                  mode,
 		TalkSessionID:         strings.TrimSpace(in.TalkSessionID),
-		DeviceID:              in.DeviceID,
+		DeviceID:              targetDeviceID,
 		State:                 StateStarting,
 		StepCount:             0,
 		MaxSteps:              s.cfg.Safety.MaxStepsPerSession,
@@ -333,6 +487,7 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 		UpdatedAt:             now,
 	}
 	if err := s.store.CreateSession(ctx, &rec); err != nil {
+		releaseLease()
 		return SessionRecord{}, err
 	}
 
@@ -345,24 +500,41 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 		OwnerID:                in.OwnerID,
 		Target:                 target,
 		Mode:                   string(mode),
-		DeviceID:               in.DeviceID,
+		DeviceID:               targetDeviceID,
 		AllowedApps:            allowedApps,
 		SensitiveApps:          sensitiveApps,
 		BuiltinDenylistEnabled: builtinDenylistEnabled,
 		Resolution:             res,
 		PanicHotkey:            panicHotkey,
 	}); err != nil {
+		releaseLease()
 		endTime := s.now().UTC()
-		_ = s.store.UpdateSessionState(ctx, sessionID, StateFailed, 0, "backend_start_failed", endTime, endTime)
+		_, _ = s.store.UpdateSessionStateIfCurrent(ctx, sessionID, StateStarting, StateFailed, 0, "backend_start_failed", endTime, endTime)
 		s.telemetry.recordSession(ctx, target, StateFailed)
 		return SessionRecord{}, err
 	}
 
+	s.mu.Lock()
+	abortedDuringStart := s.panicGen != startPanicGen || s.devicePanicGen[targetDeviceID] != startDevicePanicGen
+	s.mu.Unlock()
+	if abortedDuringStart {
+		releaseLease()
+		_ = backend.Abort(ctx, sessionID, "panic_during_start")
+		return SessionRecord{}, Errorf(ErrorCodePanicAborted, "desktop session aborted by panic during startup")
+	}
+
 	rec.State = StateActive
 	rec.UpdatedAt = s.now().UTC()
-	if err := s.store.UpdateSessionState(ctx, sessionID, StateActive, 0, "", time.Time{}, rec.UpdatedAt); err != nil {
+	promoted, err := s.store.UpdateSessionStateIfCurrent(ctx, sessionID, StateStarting, StateActive, 0, "", time.Time{}, rec.UpdatedAt)
+	if err != nil {
+		releaseLease()
 		_ = backend.Close(ctx, sessionID)
 		return SessionRecord{}, err
+	}
+	if !promoted {
+		releaseLease()
+		_ = backend.Abort(ctx, sessionID, "panic_during_start")
+		return SessionRecord{}, Errorf(ErrorCodePanicAborted, "desktop session aborted before activation")
 	}
 
 	sess := &activeSession{
@@ -716,6 +888,9 @@ func (s *Service) stopSessionChecked(ctx context.Context, ownerID, conversationS
 	backend := sess.backend
 	previewCancel := sess.previewCancel
 	delete(s.sessions, sessionID)
+	if rec.DeviceID != "" && s.activeNodeLeases[rec.DeviceID] == sessionID {
+		delete(s.activeNodeLeases, rec.DeviceID)
+	}
 	for k, esc := range s.pendingEscalations {
 		if esc.sessionID == sessionID {
 			delete(s.pendingEscalations, k)
@@ -732,7 +907,9 @@ func (s *Service) stopSessionChecked(ctx context.Context, ownerID, conversationS
 	s.doomDetector.Reset(sessionID)
 	s.rateLimiter.Reset(sessionID)
 
-	_ = s.store.UpdateSessionState(ctx, sessionID, StateCompleted, rec.StepCount, "", now, now)
+	if err := s.store.UpdateSessionState(ctx, sessionID, StateCompleted, rec.StepCount, "", now, now); err != nil {
+		return SessionRecord{}, err
+	}
 	s.telemetry.recordSession(ctx, rec.TargetKind, StateCompleted)
 	s.publishSessionState(rec.OwnerID, sessionID, StateCompleted, "")
 	return rec, nil
@@ -779,6 +956,9 @@ func (s *Service) abortSessionChecked(ctx context.Context, ownerID, sessionID, s
 	backend := sess.backend
 	previewCancel := sess.previewCancel
 	delete(s.sessions, sessionID)
+	if rec.DeviceID != "" && s.activeNodeLeases[rec.DeviceID] == sessionID {
+		delete(s.activeNodeLeases, rec.DeviceID)
+	}
 	for k, esc := range s.pendingEscalations {
 		if esc.sessionID == sessionID {
 			delete(s.pendingEscalations, k)
@@ -795,12 +975,283 @@ func (s *Service) abortSessionChecked(ctx context.Context, ownerID, sessionID, s
 	s.doomDetector.Reset(sessionID)
 	s.rateLimiter.Reset(sessionID)
 
-	_ = s.store.UpdateSessionState(ctx, sessionID, StateAbortedPanic, rec.StepCount, reason, now, now)
+	if err := s.store.UpdateSessionState(ctx, sessionID, StateAbortedPanic, rec.StepCount, reason, now, now); err != nil {
+		return SessionRecord{}, err
+	}
 	s.telemetry.recordPanicAbort(ctx, source)
 	s.telemetry.recordSession(ctx, rec.TargetKind, StateAbortedPanic)
 	s.publishSessionState(rec.OwnerID, sessionID, StateAbortedPanic, reason)
 	s.logger.WarnContext(ctx, "desktop session panic aborted", "component", ComponentDesktop, "session_id", sessionID, "source", source, "reason", reason)
 	return rec, nil
+}
+
+func (s *Service) ListDesktopNodes(ctx context.Context, ownerID string) ([]DesktopNodeInfo, error) {
+	if s == nil {
+		return nil, Errorf(ErrorCodeCapabilityUnavailable, "desktop service unavailable")
+	}
+	if s.nodeDirectory == nil {
+		return []DesktopNodeInfo{}, nil
+	}
+	nodes, err := s.nodeDirectory.ListPairedDesktopNodes(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	policies, err := s.store.ListNodePolicies(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	policyByDevice := make(map[string]NodePolicy, len(policies))
+	for i := range policies {
+		policyByDevice[policies[i].DeviceID] = policies[i]
+	}
+
+	s.mu.Lock()
+	activeByDevice := make(map[string]SessionRecord)
+	for _, sess := range s.sessions {
+		if sess.rec.OwnerID == ownerID && sess.rec.DeviceID != "" {
+			activeByDevice[sess.rec.DeviceID] = sess.rec
+		}
+	}
+	s.mu.Unlock()
+
+	out := make([]DesktopNodeInfo, 0, len(nodes))
+	for i := range nodes {
+		n := nodes[i]
+		if pol, ok := policyByDevice[n.DeviceID]; ok {
+			n.AstralEnabled = pol.OwnerEnabled && pol.RevokedAt.IsZero()
+			n.AllowedAppsCount = len(pol.AllowedApps)
+			if n.ManifestSHA256 == "" {
+				n.ManifestSHA256 = pol.ManifestSHA256
+			}
+		} else {
+			n.AstralEnabled = false
+			n.AllowedAppsCount = 0
+		}
+		if active, ok := activeByDevice[n.DeviceID]; ok {
+			n.ActiveSessionID = active.ID
+			n.ActiveMode = string(active.Mode)
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+func (s *Service) ResolveStartNodeTarget(ctx context.Context, ownerID, requested string) (DesktopNodeInfo, error) {
+	nodes, err := s.ListDesktopNodes(ctx, ownerID)
+	if err != nil {
+		return DesktopNodeInfo{}, err
+	}
+	var eligible []DesktopNodeInfo
+	for i := range nodes {
+		if nodes[i].AstralEnabled {
+			eligible = append(eligible, nodes[i])
+		}
+	}
+	if len(eligible) == 0 {
+		return DesktopNodeInfo{}, Errorf(ErrorCodePolicyDenied, "no paired desktop nodes have Aura Astral enabled")
+	}
+	trimmed := strings.TrimSpace(requested)
+	if trimmed != "" {
+		for i := range eligible {
+			if eligible[i].DeviceID == trimmed {
+				return eligible[i], nil
+			}
+		}
+		var nameMatches []DesktopNodeInfo
+		for i := range eligible {
+			if strings.EqualFold(strings.TrimSpace(eligible[i].DisplayName), trimmed) {
+				nameMatches = append(nameMatches, eligible[i])
+			}
+		}
+		if len(nameMatches) == 1 {
+			return nameMatches[0], nil
+		}
+		if len(nameMatches) > 1 {
+			return DesktopNodeInfo{}, buildAmbiguousTargetError(nameMatches)
+		}
+		return DesktopNodeInfo{}, Errorf(ErrorCodePolicyDenied, "desktop node %q is not opted in for Aura Astral", trimmed)
+	}
+	var onlineEligible []DesktopNodeInfo
+	for i := range eligible {
+		if eligible[i].Online {
+			onlineEligible = append(onlineEligible, eligible[i])
+		}
+	}
+	if len(onlineEligible) == 0 {
+		return DesktopNodeInfo{}, Errorf(ErrorCodePolicyDenied, "no opted-in desktop nodes are currently online")
+	}
+	if len(onlineEligible) == 1 {
+		return onlineEligible[0], nil
+	}
+	return DesktopNodeInfo{}, buildAmbiguousTargetError(onlineEligible)
+}
+
+func buildAmbiguousTargetError(candidates []DesktopNodeInfo) error {
+	type candidate struct {
+		DeviceID    string `json:"device_id"`
+		DisplayName string `json:"display_name"`
+		OS          string `json:"os"`
+	}
+	cands := make([]candidate, 0, len(candidates))
+	names := make([]string, 0, len(candidates))
+	for i := range candidates {
+		cands = append(cands, candidate{
+			DeviceID:    candidates[i].DeviceID,
+			DisplayName: candidates[i].DisplayName,
+			OS:          candidates[i].OS,
+		})
+		names = append(names, fmt.Sprintf("%s (%s)", candidates[i].DisplayName, candidates[i].OS))
+	}
+	rawCands, mErr := json.Marshal(cands)
+	if mErr != nil {
+		rawCands = []byte("[]")
+	}
+	return Errorf(ErrorCodeTargetNodeAmbiguous, "multiple opted-in desktop nodes match (%s); specify target device: %s", strings.Join(names, ", "), string(rawCands))
+}
+
+func (s *Service) AbortDeviceSessions(ctx context.Context, ownerID, deviceID, reason string) (PanicAllResult, error) {
+	if s == nil || s.store == nil {
+		return PanicAllResult{}, Errorf(ErrorCodeCapabilityUnavailable, "desktop service unavailable")
+	}
+	trimmedDevice := strings.TrimSpace(deviceID)
+	if trimmedDevice == "" {
+		return PanicAllResult{AbortedSessionIDs: []string{}}, nil
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "device panic halted"
+	}
+	now := s.now().UTC()
+	abortedRows, err := s.store.AbortDeviceNonTerminalSessions(ctx, ownerID, trimmedDevice, reason, now)
+	if err != nil {
+		return PanicAllResult{}, err
+	}
+
+	s.mu.Lock()
+	s.devicePanicGen[trimmedDevice]++
+	delete(s.activeNodeLeases, trimmedDevice)
+	var activeToTearDown []*activeSession
+	for id, sess := range s.sessions {
+		if sess.rec.DeviceID == trimmedDevice && (ownerID == "" || sess.rec.OwnerID == ownerID) {
+			activeToTearDown = append(activeToTearDown, sess)
+			delete(s.sessions, id)
+		}
+	}
+	for k, esc := range s.pendingEscalations {
+		if esc.deviceID == trimmedDevice && (ownerID == "" || esc.ownerID == ownerID) {
+			delete(s.pendingEscalations, k)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, sess := range activeToTearDown {
+		if sess.previewCancel != nil {
+			sess.previewCancel()
+		}
+		if sess.backend != nil {
+			_ = sess.backend.Abort(ctx, sess.rec.ID, reason)
+		}
+		s.cancelActiveBatches(sess.rec.ID, "physical_override")
+		s.astral.UnbindSession(sess.rec.ID)
+		s.doomDetector.Reset(sess.rec.ID)
+		s.rateLimiter.Reset(sess.rec.ID)
+	}
+
+	abortedIDs := make([]string, 0, len(abortedRows))
+	for i := range abortedRows {
+		r := &abortedRows[i]
+		abortedIDs = append(abortedIDs, r.ID)
+		s.telemetry.recordPanicAbort(ctx, "node_panic")
+		s.telemetry.recordSession(ctx, r.TargetKind, StateAbortedPanic)
+		s.publishSessionState(r.OwnerID, r.ID, StateAbortedPanic, reason)
+	}
+	return PanicAllResult{
+		AbortedSessionIDs: abortedIDs,
+		AbortedCount:      len(abortedIDs),
+	}, nil
+}
+
+func (s *Service) AbortAllActiveSessions(ctx context.Context, ownerID, reason string) (PanicAllResult, error) {
+	if s == nil || s.store == nil {
+		return PanicAllResult{}, Errorf(ErrorCodeCapabilityUnavailable, "desktop service unavailable")
+	}
+	now := s.now().UTC()
+	if strings.TrimSpace(reason) == "" {
+		reason = "global panic stop"
+	}
+	abortedRows, err := s.store.AbortAllNonTerminalSessions(ctx, ownerID, reason, now)
+	if err != nil {
+		return PanicAllResult{}, err
+	}
+
+	s.mu.Lock()
+	s.panicGen++
+	var activeToTearDown []*activeSession
+	for id, sess := range s.sessions {
+		if ownerID == "" || sess.rec.OwnerID == ownerID {
+			activeToTearDown = append(activeToTearDown, sess)
+			delete(s.sessions, id)
+		}
+	}
+	if ownerID == "" {
+		clear(s.activeNodeLeases)
+	} else {
+		abortedSet := make(map[string]struct{}, len(abortedRows)+len(activeToTearDown))
+		for i := range abortedRows {
+			abortedSet[abortedRows[i].ID] = struct{}{}
+		}
+		for _, sess := range activeToTearDown {
+			abortedSet[sess.rec.ID] = struct{}{}
+		}
+		for devID, leaseSessID := range s.activeNodeLeases {
+			if _, hit := abortedSet[leaseSessID]; hit {
+				delete(s.activeNodeLeases, devID)
+			}
+		}
+	}
+	for k, esc := range s.pendingEscalations {
+		if ownerID == "" || esc.ownerID == ownerID {
+			delete(s.pendingEscalations, k)
+		}
+	}
+	s.mu.Unlock()
+
+	remoteDevices := make(map[string]struct{})
+	for _, sess := range activeToTearDown {
+		if sess.previewCancel != nil {
+			sess.previewCancel()
+		}
+		if sess.backend != nil {
+			_ = sess.backend.Abort(ctx, sess.rec.ID, reason)
+		}
+		s.cancelActiveBatches(sess.rec.ID, "physical_override")
+		s.astral.UnbindSession(sess.rec.ID)
+		s.doomDetector.Reset(sess.rec.ID)
+		s.rateLimiter.Reset(sess.rec.ID)
+		if sess.rec.TargetKind == TargetNode && sess.rec.DeviceID != "" {
+			remoteDevices[sess.rec.DeviceID] = struct{}{}
+		}
+	}
+
+	abortedIDs := make([]string, 0, len(abortedRows))
+	for i := range abortedRows {
+		r := &abortedRows[i]
+		abortedIDs = append(abortedIDs, r.ID)
+		if r.TargetKind == TargetNode && r.DeviceID != "" {
+			remoteDevices[r.DeviceID] = struct{}{}
+		}
+		s.telemetry.recordPanicAbort(ctx, "global_panic")
+		s.telemetry.recordSession(ctx, r.TargetKind, StateAbortedPanic)
+		s.publishSessionState(r.OwnerID, r.ID, StateAbortedPanic, reason)
+	}
+	if s.remoteAbort != nil {
+		for devID := range remoteDevices {
+			_ = s.remoteAbort.BroadcastNodeAbort(ctx, devID)
+		}
+	}
+	return PanicAllResult{
+		AbortedSessionIDs: abortedIDs,
+		AbortedCount:      len(abortedIDs),
+	}, nil
 }
 
 func (s *Service) PauseSession(ctx context.Context, sessionID string) (SessionRecord, error) {

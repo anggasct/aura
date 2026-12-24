@@ -38,14 +38,15 @@ const (
 
 	VideoCodecJPEG uint16 = 1
 
-	audioHeaderBytes     = 8
-	videoHeaderBytes     = 12
-	maxAudioPayloadBytes = 64 * 1024
-	maxVideoPayloadBytes = 128 * 1024
-	maxVideoDimension    = 1024
-	maxTextFrameBytes    = 128 * 1024
-	wsReadLimitBytes     = 256 * 1024
-	wsWriteTimeout       = 5 * time.Second
+	audioHeaderBytes      = 8
+	videoHeaderBytes      = 12
+	maxAudioPayloadBytes  = 64 * 1024
+	maxVideoPayloadBytes  = 128 * 1024
+	maxVideoDimension     = 1024
+	maxTextFrameBytes     = 128 * 1024
+	maxNodeTextFrameBytes = 1024 * 1024
+	wsReadLimitBytes      = 1024 * 1024
+	wsWriteTimeout        = 5 * time.Second
 )
 
 type wsClient struct {
@@ -510,8 +511,13 @@ func (h *Handler) handleRealtimeWS(w http.ResponseWriter, r *http.Request, dev *
 		switch msgType {
 		case websocket.MessageText:
 			if len(data) > maxTextFrameBytes {
-				h.writeWSError(wsCtx, client, turn.HubStreamSystem, string(ErrorCodeInvalidArgument), "text frame exceeds 128 KiB limit")
-				continue
+				var peek struct {
+					Stream string `json:"stream"`
+				}
+				if len(data) > maxNodeTextFrameBytes || json.Unmarshal(data, &peek) != nil || peek.Stream != turn.HubStreamNode {
+					h.writeWSError(wsCtx, client, turn.HubStreamSystem, string(ErrorCodeInvalidArgument), "text frame exceeds 128 KiB limit")
+					continue
+				}
 			}
 			h.handleInboundWSJSON(wsCtx, client, dev, data, audioState)
 		case websocket.MessageBinary:

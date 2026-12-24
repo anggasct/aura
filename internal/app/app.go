@@ -2759,6 +2759,13 @@ func (b *build) buildSchedule(ctx context.Context) error {
 			}
 			return s.meshMod.Service().PeerStatus(lookupCtx, ownerID, meshNodeID)
 		},
+		onDevicePanic: func(panicCtx context.Context, ownerID, deviceID string) {
+			if s.desktopMod != nil && s.desktopMod.Service() != nil {
+				if _, pErr := s.desktopMod.Service().AbortDeviceSessions(panicCtx, ownerID, deviceID, "device panic halted"); pErr != nil {
+					logger.WarnContext(panicCtx, "abort desktop sessions on device panic failed", "device_id", deviceID, "err", pErr)
+				}
+			}
+		},
 		secrets: func() []string { return nodeSecrets },
 		clock:   b.clock.Now,
 		logger:  logger,
@@ -2789,10 +2796,22 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	if mp := b.meters(); mp != nil {
 		desktopMeter = mp.Meter("aura.desktop")
 	}
-	var desktopNodeBackend desktop.DesktopBackend = &appDesktopNodeBackend{}
-	var desktopNodeInspector desktop.NodeDeviceInspector = &appDesktopNodeInspector{devices: s.appStore}
+	remoteDesktopBackend := newRemoteNodeDesktopBackend(s.nodesMod.Service(), time.Duration(cfg.Desktop.LiveNode.CommandTimeout), b.clock.Now)
+	remoteDesktopInspector := &appDesktopNodeInspector{
+		devices:  s.appStore,
+		nodesSvc: s.nodesMod.Service(),
+		meshService: func() *mesh.Service {
+			if s.meshMod == nil {
+				return nil
+			}
+			return s.meshMod.Service()
+		},
+	}
+	var desktopNodeBackend desktop.DesktopBackend = remoteDesktopBackend
+	var desktopNodeInspector desktop.NodeDeviceInspector = remoteDesktopInspector
 	var localAstralAbort *localAstralAbortHook
 	var localAstralBackend *localAstralNodeBackend
+	var localInspector desktop.NodeDeviceInspector
 
 	astralDriver := b.opts.Server.AstralDriver
 	var ownedAstralIPC *nodeclientdesktop.IPCDriver
@@ -2837,12 +2856,18 @@ func (b *build) buildSchedule(ctx context.Context) error {
 			now:             b.clock.Now,
 			onOverlayAction: localAstralAbort.onOverlayAction,
 		}
-		desktopNodeBackend = localAstralBackend
-		desktopNodeInspector = &localAstralNodeInspector{
+		localInspector = &localAstralNodeInspector{
 			devices: s.appStore,
 			driver:  astralDriver,
 			pubKey:  privKey.PublicKey().Bytes(),
 		}
+		desktopNodeBackend = NewCompositeDesktopNodeBackend(localAstralBackend, "", remoteDesktopBackend)
+		desktopNodeInspector = NewCompositeDesktopNodeInspector(
+			localInspector,
+			"",
+			remoteDesktopInspector,
+			s.nodesMod.Service(),
+		)
 	}
 
 	pairedPeerIPsFn := func(lookupCtx context.Context) []netip.Addr {
@@ -2855,12 +2880,21 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		}
 		return extractPeerIPsFromEndpoints(endpoints)
 	}
-	localGrounder := desktop.NewOpenAICompatLocalGrounder(
-		&cfg.Desktop.Grounding,
-		nil,
-		&appGroundingSecretResolver{vault: b.sharedSecretVault()},
-		nil,
-	).WithPairedPeerIPsProvider(pairedPeerIPsFn)
+	var localGrounder desktop.UIGrounder
+	if strings.TrimSpace(cfg.Desktop.Grounding.GrounderNodeID) != "" {
+		localGrounder = desktop.NewRemoteNodeGrounder(
+			&cfg.Desktop.Grounding,
+			&appNodeGrounderTransport{nodesSvc: s.nodesMod.Service()},
+			principal.OwnerID,
+		)
+	} else {
+		localGrounder = desktop.NewOpenAICompatLocalGrounder(
+			&cfg.Desktop.Grounding,
+			nil,
+			&appGroundingSecretResolver{vault: b.sharedSecretVault()},
+			nil,
+		).WithPairedPeerIPsProvider(pairedPeerIPsFn)
+	}
 	var cloudGrounder desktop.UIGrounder
 	if b.models != nil {
 		cloudGrounder = &appCloudVisionGrounder{
@@ -2874,6 +2908,8 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		DB:               db,
 		NodeBackend:      desktopNodeBackend,
 		NodeInspector:    desktopNodeInspector,
+		NodeDirectory:    &appDesktopNodeDirectory{devices: s.appStore, nodesSvc: s.nodesMod.Service(), localInspector: localInspector},
+		RemoteAbort:      &appRemoteAbortBroadcaster{nodesSvc: s.nodesMod.Service()},
 		Artifacts:        b.artifacts,
 		ApprovalCards:    nodeApprovalCards,
 		OnApprovalOpened: onExternalApprovalOpened,
@@ -2896,6 +2932,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 			liveCfg:   b.liveCfg,
 			cfg:       cfg,
 			peerIPsFn: pairedPeerIPsFn,
+			nodesSvc:  s.nodesMod.Service(),
 		},
 		Grounder: desktop.NewGroundingRouter(
 			&cfg.Desktop.Grounding,
@@ -3423,6 +3460,10 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	if b.shellMod != nil {
 		constExecJobs = b.shellMod.Jobs()
 	}
+	var constDesktopSvc *desktop.Service
+	if s.desktopMod != nil {
+		constDesktopSvc = s.desktopMod.Service()
+	}
 	constitutionMod, err := buildConstitutionModule(&constitutionModuleWiring{
 		cfg:            cfg.Constitution,
 		artifactRoot:   b.artifactRoot,
@@ -3432,6 +3473,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		broadcastCfg:   &cfg.Broadcast,
 		durableRuntime: s.broadcastRuntime,
 		execJobs:       constExecJobs,
+		desktopSvc:     constDesktopSvc,
 		now:            b.clock.Now,
 		logger:         logger,
 	})
