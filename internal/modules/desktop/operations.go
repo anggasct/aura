@@ -473,14 +473,26 @@ func (o *Operations) handleCommit(ctx context.Context, call *operation.Call) (op
 
 func (o *Operations) previewPolicySet(_ context.Context, call *operation.Call) (operation.Preview, error) {
 	var in struct {
-		DeviceID    string   `json:"device_id"`
-		AllowedApps []string `json:"allowed_apps"`
+		DeviceID               string   `json:"device_id"`
+		AllowedApps            []string `json:"allowed_apps"`
+		SensitiveApps          []string `json:"sensitive_apps"`
+		BuiltinDenylistEnabled *bool    `json:"builtin_denylist_enabled"`
 	}
 	if err := json.Unmarshal(call.Input, &in); err != nil {
 		return operation.Preview{}, Wrapf(ErrorCodeInvalidArgument, err, "decode desktop.policy.set preview input")
 	}
+	builtinEnabled := true
+	if in.BuiltinDenylistEnabled != nil {
+		builtinEnabled = *in.BuiltinDenylistEnabled
+	}
 	lines := []string{
 		fmt.Sprintf("Enable live desktop control on %s for apps: %s", in.DeviceID, strings.Join(in.AllowedApps, ", ")),
+	}
+	if len(in.SensitiveApps) > 0 {
+		lines = append(lines, "Always masked apps: "+strings.Join(in.SensitiveApps, ", "))
+	}
+	if !builtinEnabled {
+		lines = append(lines, "WARNING: built-in password manager and incognito privacy shield will be disabled")
 	}
 	return operation.Preview{
 		Lines:  lines,
@@ -493,23 +505,27 @@ func (o *Operations) handlePolicySet(ctx context.Context, call *operation.Call) 
 		return operation.Result{}, Errorf(ErrorCodeCapabilityUnavailable, "desktop service unavailable")
 	}
 	var in struct {
-		DeviceID       string   `json:"device_id"`
-		AllowedApps    []string `json:"allowed_apps"`
-		ManifestSHA256 string   `json:"manifest_sha256"`
-		PanicHotkey    string   `json:"panic_hotkey"`
+		DeviceID               string   `json:"device_id"`
+		AllowedApps            []string `json:"allowed_apps"`
+		SensitiveApps          []string `json:"sensitive_apps"`
+		BuiltinDenylistEnabled *bool    `json:"builtin_denylist_enabled"`
+		ManifestSHA256         string   `json:"manifest_sha256"`
+		PanicHotkey            string   `json:"panic_hotkey"`
 	}
 	if err := json.Unmarshal(call.Input, &in); err != nil {
 		return operation.Result{}, Wrapf(ErrorCodeInvalidArgument, err, "decode desktop.policy.set input")
 	}
 	pol, err := o.svc.SetNodePolicy(ctx, &NodePolicy{
-		DeviceID:              in.DeviceID,
-		OwnerID:               call.Caller.PrincipalID,
-		OwnerEnabled:          true,
-		AllowedApps:           in.AllowedApps,
-		ManifestSHA256:        in.ManifestSHA256,
-		RequireScreenUnlocked: true,
-		PanicHotkey:           in.PanicHotkey,
-		ApprovedBy:            call.Caller.PrincipalID,
+		DeviceID:               in.DeviceID,
+		OwnerID:                call.Caller.PrincipalID,
+		OwnerEnabled:           true,
+		AllowedApps:            in.AllowedApps,
+		SensitiveApps:          in.SensitiveApps,
+		BuiltinDenylistEnabled: in.BuiltinDenylistEnabled,
+		ManifestSHA256:         in.ManifestSHA256,
+		RequireScreenUnlocked:  true,
+		PanicHotkey:            in.PanicHotkey,
+		ApprovedBy:             call.Caller.PrincipalID,
 	})
 	if err != nil {
 		return operation.Result{}, err

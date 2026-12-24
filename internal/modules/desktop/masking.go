@@ -10,9 +10,108 @@ import (
 	"image/jpeg"
 	"image/png"
 	"slices"
+	"strings"
 )
 
+var builtinSensitiveAppTokens = []string{
+	"1password",
+	"com.1password",
+	"bitwarden",
+	"com.bitwarden",
+	"keepassxc",
+	"org.keepassxc",
+	"keepass",
+	"keychainaccess",
+	"keychain access",
+	"com.apple.keychainaccess",
+	"com.apple.passwords",
+	"apple passwords",
+	"credentialmanager",
+	"credential manager",
+	"gnome-keyring",
+	"seahorse",
+	"kwallet",
+	"lastpass",
+	"dashlane",
+	"enpass",
+	"nordpass",
+	"protonpass",
+}
+
+var builtinSensitiveTitleTokens = []string{
+	"incognito",
+	"inprivate",
+	"private browsing",
+	"private window",
+	"credential manager",
+	"keychain access",
+	"1password",
+	"bitwarden",
+	"keepassxc",
+}
+
+func IsBuiltinSensitiveApp(appID, windowTitle string) bool {
+	appLower := strings.ToLower(strings.TrimSpace(appID))
+	if appLower != "" {
+		if appLower == "passwords" {
+			return true
+		}
+		for _, tok := range builtinSensitiveAppTokens {
+			if strings.Contains(appLower, tok) {
+				return true
+			}
+		}
+	}
+	titleLower := strings.ToLower(strings.TrimSpace(windowTitle))
+	if titleLower != "" {
+		for _, tok := range builtinSensitiveTitleTokens {
+			if strings.Contains(titleLower, tok) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func MatchesAppList(appID string, list []string) bool {
+	candidate := strings.TrimSpace(appID)
+	if candidate == "" {
+		return false
+	}
+	for _, entry := range list {
+		if strings.EqualFold(strings.TrimSpace(entry), candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+func NormalizeSensitiveApps(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return []string{}, nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" || strings.Contains(trimmed, "*") {
+			return nil, Errorf(ErrorCodeInvalidArgument, "sensitive_apps entries must be non-empty and must not contain wildcards")
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
 func CollectMaskRects(snap *AccessibilitySnapshot, allowedApps []string, paddingPx int) []image.Rectangle {
+	return CollectMaskRectsWithPolicy(snap, allowedApps, nil, true, paddingPx)
+}
+
+func CollectMaskRectsWithPolicy(snap *AccessibilitySnapshot, allowedApps, sensitiveApps []string, builtinDenylistEnabled bool, paddingPx int) []image.Rectangle {
 	if snap == nil {
 		return nil
 	}
@@ -25,7 +124,13 @@ func CollectMaskRects(snap *AccessibilitySnapshot, allowedApps []string, padding
 		for i := range nodes {
 			n := &nodes[i]
 			shouldMask := n.PasswordField
-			if !shouldMask && len(allowedApps) > 0 && n.AppID != "" && !slices.Contains(allowedApps, n.AppID) {
+			if !shouldMask && len(allowedApps) > 0 && !MatchesAppList(n.AppID, allowedApps) {
+				shouldMask = true
+			}
+			if !shouldMask && MatchesAppList(n.AppID, sensitiveApps) {
+				shouldMask = true
+			}
+			if !shouldMask && builtinDenylistEnabled && IsBuiltinSensitiveApp(n.AppID, n.WindowTitle) {
 				shouldMask = true
 			}
 			if shouldMask && !n.Bounds.Empty() {
@@ -37,6 +142,32 @@ func CollectMaskRects(snap *AccessibilitySnapshot, allowedApps []string, padding
 		}
 	}
 	walk(snap.Nodes)
+
+	focusedBlocked := false
+	if snap.FocusedAppID != "" {
+		if len(allowedApps) > 0 && !MatchesAppList(snap.FocusedAppID, allowedApps) {
+			focusedBlocked = true
+		}
+		if MatchesAppList(snap.FocusedAppID, sensitiveApps) {
+			focusedBlocked = true
+		}
+	}
+	if !focusedBlocked && builtinDenylistEnabled && IsBuiltinSensitiveApp(snap.FocusedAppID, snap.FocusedWindow) {
+		focusedBlocked = true
+	}
+	if focusedBlocked && snap.DisplayWidth > 0 && snap.DisplayHeight > 0 {
+		full := image.Rect(0, 0, snap.DisplayWidth, snap.DisplayHeight)
+		covers := false
+		for _, r := range rects {
+			if full.In(r) {
+				covers = true
+				break
+			}
+		}
+		if !covers {
+			rects = append(rects, full)
+		}
+	}
 	return rects
 }
 

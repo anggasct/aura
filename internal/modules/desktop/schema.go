@@ -5,6 +5,7 @@ import "github.com/anggasct/aura/internal/platform/sqlite"
 const (
 	desktopSchemaStepVersion    = 122
 	desktopSchemaStep134Version = 134
+	desktopSchemaStep135Version = 135
 )
 
 const schemaStep122SQL = `
@@ -88,12 +89,23 @@ ALTER TABLE desktop_session
     ADD COLUMN talk_session_id TEXT NOT NULL DEFAULT '';
 `
 
+const schemaStep135SQL = `
+ALTER TABLE desktop_node_policy
+    ADD COLUMN sensitive_apps_json TEXT NOT NULL DEFAULT '[]'
+    CHECK (json_valid(sensitive_apps_json));
+
+ALTER TABLE desktop_node_policy
+    ADD COLUMN builtin_denylist_enabled INTEGER NOT NULL DEFAULT 1
+    CHECK (builtin_denylist_enabled IN (0, 1));
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "desktop",
 		Steps: []sqlite.Step{
 			{Version: desktopSchemaStepVersion, SQL: schemaStep122SQL},
 			{Version: desktopSchemaStep134Version, SQL: schemaStep134SQL},
+			{Version: desktopSchemaStep135Version, SQL: schemaStep135SQL},
 		},
 	}
 }

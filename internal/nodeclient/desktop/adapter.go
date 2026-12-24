@@ -468,8 +468,8 @@ func (a *LiveAdapter) ExecuteAction(ctx context.Context, params *ActionParams) e
 	if err != nil {
 		return Wrapf(ErrorCodeBackendFailed, err, "verify focused app")
 	}
-	if !slices.Contains(cfg.AllowedApps, snap.FocusedApp) {
-		return Errorf(ErrorCodeAppNotAllowed, "focused application %q is not in allowlist", snap.FocusedApp)
+	if !isAllowedLiveApp(cfg, snap) {
+		return Errorf(ErrorCodeAppNotAllowed, "focused application %q is blocked by allowlist or privacy shield", snap.FocusedApp)
 	}
 	if err := guard.CheckActive(); err != nil {
 		return err
@@ -497,8 +497,8 @@ func (a *LiveAdapter) InjectSealedSecret(ctx context.Context, intentID, nodeRefI
 	if err != nil {
 		return Wrapf(ErrorCodeBackendFailed, err, "verify focused password element")
 	}
-	if !slices.Contains(cfg.AllowedApps, snap.FocusedApp) {
-		return Errorf(ErrorCodeAppNotAllowed, "focused application %q is not in allowlist", snap.FocusedApp)
+	if !isAllowedLiveApp(cfg, snap) {
+		return Errorf(ErrorCodeAppNotAllowed, "focused application %q is blocked by allowlist or privacy shield", snap.FocusedApp)
 	}
 	verified := false
 	for i := range snap.Elements {
@@ -548,6 +548,86 @@ func (a *LiveAdapter) Abort(ctx context.Context, reason string) error {
 
 func (a *LiveAdapter) Close(ctx context.Context) error {
 	return a.Abort(ctx, "session_closed")
+}
+
+var liveBuiltinSensitiveApps = []string{
+	"1password", "com.1password", "bitwarden", "com.bitwarden",
+	"keepassxc", "org.keepassxc", "keepass",
+	"keychainaccess", "keychain access", "com.apple.keychainaccess",
+	"com.apple.passwords", "apple passwords",
+	"credentialmanager", "credential manager",
+	"gnome-keyring", "seahorse", "kwallet",
+	"lastpass", "dashlane", "enpass", "nordpass", "protonpass",
+}
+
+var liveBuiltinSensitiveTitles = []string{
+	"incognito", "inprivate", "private browsing", "private window",
+	"credential manager", "keychain access", "1password", "bitwarden", "keepassxc",
+}
+
+func matchesLiveAppList(appID string, list []string) bool {
+	c := strings.TrimSpace(appID)
+	if c == "" {
+		return false
+	}
+	for _, entry := range list {
+		if strings.EqualFold(strings.TrimSpace(entry), c) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLiveBuiltinSensitive(appID, windowTitle string) bool {
+	al := strings.ToLower(strings.TrimSpace(appID))
+	if al != "" {
+		if al == "passwords" {
+			return true
+		}
+		for _, tok := range liveBuiltinSensitiveApps {
+			if strings.Contains(al, tok) {
+				return true
+			}
+		}
+	}
+	tl := strings.ToLower(strings.TrimSpace(windowTitle))
+	if tl != "" {
+		for _, tok := range liveBuiltinSensitiveTitles {
+			if strings.Contains(tl, tok) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isAllowedLiveApp(cfg *LiveSessionConfig, snap *DriverSnapshot) bool {
+	if cfg == nil || snap == nil {
+		return false
+	}
+	if !matchesLiveAppList(snap.FocusedApp, cfg.AllowedApps) {
+		return false
+	}
+	if matchesLiveAppList(snap.FocusedApp, cfg.SensitiveApps) {
+		return false
+	}
+	if cfg.BuiltinDenylistEnabled {
+		focusedTitle := ""
+		for i := range snap.Elements {
+			el := &snap.Elements[i]
+			if snap.FocusedRef != "" && el.RefID == snap.FocusedRef {
+				focusedTitle = el.WindowTitle
+				break
+			}
+			if focusedTitle == "" && strings.EqualFold(strings.TrimSpace(el.AppID), strings.TrimSpace(snap.FocusedApp)) && strings.TrimSpace(el.WindowTitle) != "" {
+				focusedTitle = el.WindowTitle
+			}
+		}
+		if isLiveBuiltinSensitive(snap.FocusedApp, focusedTitle) {
+			return false
+		}
+	}
+	return true
 }
 
 func NowUTC() time.Time {

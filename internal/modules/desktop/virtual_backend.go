@@ -46,16 +46,19 @@ type virtualAgentResponse struct {
 }
 
 type virtualSessionHandle struct {
-	sessionID string
-	workDir   string
-	proc      *sandbox.DesktopProcess
-	mediator  *SOCKS5Mediator
-	cancel    context.CancelFunc
-	ioMu      sync.Mutex
-	scanner   *bufio.Scanner
-	idleMu    sync.Mutex
-	idleTimer *time.Timer
-	closeOnce sync.Once
+	sessionID              string
+	workDir                string
+	proc                   *sandbox.DesktopProcess
+	mediator               *SOCKS5Mediator
+	cancel                 context.CancelFunc
+	allowedApps            []string
+	sensitiveApps          []string
+	builtinDenylistEnabled bool
+	ioMu                   sync.Mutex
+	scanner                *bufio.Scanner
+	idleMu                 sync.Mutex
+	idleTimer              *time.Timer
+	closeOnce              sync.Once
 }
 
 func (h *virtualSessionHandle) touchIdle(idleTimeout time.Duration) {
@@ -270,12 +273,15 @@ func (b *VirtualDesktopBackend) Start(ctx context.Context, req *StartBackendRequ
 	scanner.Buffer(make([]byte, 64<<10), 24<<20)
 
 	handle := &virtualSessionHandle{
-		sessionID: req.SessionID,
-		workDir:   workDir,
-		proc:      proc,
-		mediator:  mediator,
-		cancel:    cancel,
-		scanner:   scanner,
+		sessionID:              req.SessionID,
+		workDir:                workDir,
+		proc:                   proc,
+		mediator:               mediator,
+		cancel:                 cancel,
+		allowedApps:            append([]string(nil), req.AllowedApps...),
+		sensitiveApps:          append([]string(nil), req.SensitiveApps...),
+		builtinDenylistEnabled: req.BuiltinDenylistEnabled,
+		scanner:                scanner,
 	}
 	if idle := time.Duration(b.cfg.SessionIdleTimeout); idle > 0 {
 		sid := req.SessionID
@@ -337,12 +343,59 @@ func (b *VirtualDesktopBackend) CaptureMasked(_ context.Context, sessionID strin
 	if err != nil {
 		return nil, Wrapf(ErrorCodeBackendFailed, err, "decode masked png payload")
 	}
+	snap := resp.Snapshot
+	if snap == nil {
+		inspResp, inspErr := h.roundTrip(&virtualAgentRequest{Op: "inspect", SessionID: sessionID})
+		if inspErr != nil || inspResp == nil || inspResp.Snapshot == nil {
+			return nil, Errorf(ErrorCodePrivacyMaskFailed, "virtual desktop snapshot unavailable for privacy shielding")
+		}
+		snap = inspResp.Snapshot
+	}
+	return b.applyVirtualPrivacyMask(h, pngBytes, resp.Width, resp.Height, resp.Perceptual, resp.MaskedCount, snap)
+}
+
+func (b *VirtualDesktopBackend) applyVirtualPrivacyMask(h *virtualSessionHandle, pngBytes []byte, width, height int, perceptual string, maskedCount int, snap *AccessibilitySnapshot) (*MaskedCapture, error) {
+	if snap == nil {
+		return nil, Errorf(ErrorCodePrivacyMaskFailed, "virtual desktop snapshot unavailable for privacy shielding")
+	}
+	snapCopy := *snap
+	decoded, decErr := png.Decode(bytes.NewReader(pngBytes))
+	if decErr != nil {
+		return nil, Wrapf(ErrorCodePrivacyMaskFailed, decErr, "decode virtual frame for privacy mask")
+	}
+	bounds := decoded.Bounds()
+	if snapCopy.DisplayWidth <= 0 {
+		if width > 0 {
+			snapCopy.DisplayWidth = width
+		} else {
+			snapCopy.DisplayWidth = bounds.Dx()
+		}
+	}
+	if snapCopy.DisplayHeight <= 0 {
+		if height > 0 {
+			snapCopy.DisplayHeight = height
+		} else {
+			snapCopy.DisplayHeight = bounds.Dy()
+		}
+	}
+	maskRects := CollectMaskRectsWithPolicy(&snapCopy, h.allowedApps, h.sensitiveApps, h.builtinDenylistEnabled, b.maskPaddingPx)
+	if len(maskRects) > 0 {
+		encoded, encErr := EncodeMaskedPNG(decoded, maskRects, 0)
+		if encErr != nil {
+			return nil, encErr
+		}
+		encoded.MaskedRects = maskRects
+		encoded.ScaleFactor = 1.0
+		encoded.CapturedAt = b.now().UTC()
+		return encoded, nil
+	}
 	return &MaskedCapture{
 		PNGBytes:    pngBytes,
-		Width:       resp.Width,
-		Height:      resp.Height,
-		Perceptual:  resp.Perceptual,
-		MaskedCount: resp.MaskedCount,
+		Width:       bounds.Dx(),
+		Height:      bounds.Dy(),
+		ScaleFactor: 1.0,
+		Perceptual:  perceptual,
+		MaskedCount: maskedCount,
 		CapturedAt:  b.now().UTC(),
 	}, nil
 }

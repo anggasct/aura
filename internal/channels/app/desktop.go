@@ -23,10 +23,12 @@ type DesktopInputRelay struct {
 }
 
 type DesktopPolicyRequest struct {
-	AllowedApps           []string `json:"allowed_apps"`
-	ManifestSHA256        string   `json:"manifest_sha256"`
-	RequireScreenUnlocked *bool    `json:"require_screen_unlocked,omitempty"`
-	PanicHotkey           string   `json:"panic_hotkey,omitempty"`
+	AllowedApps            []string `json:"allowed_apps"`
+	SensitiveApps          []string `json:"sensitive_apps,omitempty"`
+	BuiltinDenylistEnabled *bool    `json:"builtin_denylist_enabled,omitempty"`
+	ManifestSHA256         string   `json:"manifest_sha256"`
+	RequireScreenUnlocked  *bool    `json:"require_screen_unlocked,omitempty"`
+	PanicHotkey            string   `json:"panic_hotkey,omitempty"`
 }
 
 type DesktopModeRequest struct {
@@ -235,6 +237,8 @@ func writeDesktopServiceError(w http.ResponseWriter, err error) {
 		writeAppError(w, http.StatusBadRequest, ErrorCode(code), err.Error())
 	case "desktop_session_paused", "desktop_panic_aborted", "desktop_doom_loop_detected", "desktop_unexpected_dialog":
 		writeAppError(w, http.StatusConflict, ErrorCode(code), err.Error())
+	case "astral_privacy_mask_failed":
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCode(code), err.Error())
 	default:
 		writeFaultError(w, err)
 	}

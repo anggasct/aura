@@ -21961,7 +21961,8 @@ func (b *localAstralNodeBackend) Start(ctx context.Context, req *desktop.StartBa
 		DeviceID:               req.DeviceID,
 		Mode:                   mode,
 		AllowedApps:            req.AllowedApps,
-		BuiltinDenylistEnabled: true,
+		SensitiveApps:          req.SensitiveApps,
+		BuiltinDenylistEnabled: req.BuiltinDenylistEnabled,
 		PanicHotkey:            cmp.Or(strings.TrimSpace(req.PanicHotkey), b.cfg.LiveNode.PanicHotkey),
 		PhysicalOverridePx:     b.cfg.LiveNode.PhysicalOverridePx,
 		MaskPaddingPx:          b.cfg.Perception.MaskPaddingPx,
@@ -22355,15 +22356,21 @@ func (a *appDesktopServiceAdapter) RequestPolicyUpdate(ctx context.Context, dev 
 	if req.RequireScreenUnlocked != nil {
 		requireUnlocked = *req.RequireScreenUnlocked
 	}
+	builtinDenylist := true
+	if req.BuiltinDenylistEnabled != nil {
+		builtinDenylist = *req.BuiltinDenylistEnabled
+	}
 	pending, err := a.svc.RequestNodePolicyUpdate(ctx, &desktop.NodePolicy{
-		DeviceID:              deviceID,
-		OwnerID:               dev.OwnerID,
-		OwnerEnabled:          true,
-		AllowedApps:           req.AllowedApps,
-		ManifestSHA256:        req.ManifestSHA256,
-		RequireScreenUnlocked: requireUnlocked,
-		PanicHotkey:           req.PanicHotkey,
-		ApprovedBy:            dev.PrincipalID,
+		DeviceID:               deviceID,
+		OwnerID:                dev.OwnerID,
+		OwnerEnabled:           true,
+		AllowedApps:            req.AllowedApps,
+		SensitiveApps:          req.SensitiveApps,
+		BuiltinDenylistEnabled: &builtinDenylist,
+		ManifestSHA256:         req.ManifestSHA256,
+		RequireScreenUnlocked:  requireUnlocked,
+		PanicHotkey:            req.PanicHotkey,
+		ApprovedBy:             dev.PrincipalID,
 	})
 	if err != nil {
 		return nil, err

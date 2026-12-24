@@ -35,14 +35,16 @@ const (
 )
 
 type activeSession struct {
-	rec           SessionRecord
-	backend       DesktopBackend
-	allowedApps   []string
-	devicePubKey  []byte
-	lastSnap      *AccessibilitySnapshot
-	visionTainted bool
-	previewCancel context.CancelFunc
-	batchMu       sync.Mutex
+	rec                    SessionRecord
+	backend                DesktopBackend
+	allowedApps            []string
+	sensitiveApps          []string
+	builtinDenylistEnabled bool
+	devicePubKey           []byte
+	lastSnap               *AccessibilitySnapshot
+	visionTainted          bool
+	previewCancel          context.CancelFunc
+	batchMu                sync.Mutex
 }
 
 type ApprovalCardCreator interface {
@@ -260,10 +262,12 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 	}
 
 	var (
-		backend      DesktopBackend
-		allowedApps  []string
-		devicePubKey []byte
-		panicHotkey  = s.cfg.LiveNode.PanicHotkey
+		backend                DesktopBackend
+		allowedApps            []string
+		sensitiveApps          []string
+		builtinDenylistEnabled = true
+		devicePubKey           []byte
+		panicHotkey            = s.cfg.LiveNode.PanicHotkey
 	)
 
 	if target == TargetVirtual {
@@ -286,6 +290,8 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 			return SessionRecord{}, gateErr
 		}
 		allowedApps = slices.Clone(policy.AllowedApps)
+		sensitiveApps = slices.Clone(policy.SensitiveApps)
+		builtinDenylistEnabled = policy.EffectiveBuiltinDenylistEnabled()
 		devicePubKey = slices.Clone(status.EncryptionPublicKey)
 		if policy.PanicHotkey != "" {
 			panicHotkey = policy.PanicHotkey
@@ -318,14 +324,16 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 		res = s.cfg.Virtual.Resolution
 	}
 	if _, err := backend.Start(ctx, &StartBackendRequest{
-		SessionID:   sessionID,
-		OwnerID:     in.OwnerID,
-		Target:      target,
-		Mode:        string(mode),
-		DeviceID:    in.DeviceID,
-		AllowedApps: allowedApps,
-		Resolution:  res,
-		PanicHotkey: panicHotkey,
+		SessionID:              sessionID,
+		OwnerID:                in.OwnerID,
+		Target:                 target,
+		Mode:                   string(mode),
+		DeviceID:               in.DeviceID,
+		AllowedApps:            allowedApps,
+		SensitiveApps:          sensitiveApps,
+		BuiltinDenylistEnabled: builtinDenylistEnabled,
+		Resolution:             res,
+		PanicHotkey:            panicHotkey,
 	}); err != nil {
 		endTime := s.now().UTC()
 		_ = s.store.UpdateSessionState(ctx, sessionID, StateFailed, 0, "backend_start_failed", endTime, endTime)
@@ -341,10 +349,12 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 	}
 
 	sess := &activeSession{
-		rec:          rec,
-		backend:      backend,
-		allowedApps:  allowedApps,
-		devicePubKey: devicePubKey,
+		rec:                    rec,
+		backend:                backend,
+		allowedApps:            allowedApps,
+		sensitiveApps:          sensitiveApps,
+		builtinDenylistEnabled: builtinDenylistEnabled,
+		devicePubKey:           devicePubKey,
 	}
 	if s.cfg.Preview.Enabled && s.hub != nil {
 		pCtx, pCancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -402,8 +412,13 @@ func (s *Service) verifyLiveNodeGates(ctx context.Context, ownerID, deviceID, ta
 	if (policy.RequireScreenUnlocked || requireInputMonitoring) && !status.ScreenUnlocked {
 		return NodePolicy{}, NodeDeviceStatus{}, Errorf(ErrorCodeDeviceLocked, "target desktop device screen is locked")
 	}
-	if targetAppID != "" && !slices.Contains(policy.AllowedApps, targetAppID) {
-		return NodePolicy{}, NodeDeviceStatus{}, Errorf(ErrorCodeAppNotAllowed, "target application is not in device allowlist")
+	if targetAppID != "" {
+		if !MatchesAppList(targetAppID, policy.AllowedApps) {
+			return NodePolicy{}, NodeDeviceStatus{}, Errorf(ErrorCodeAppNotAllowed, "target application is not in device allowlist")
+		}
+		if MatchesAppList(targetAppID, policy.SensitiveApps) || (policy.EffectiveBuiltinDenylistEnabled() && IsBuiltinSensitiveApp(targetAppID, "")) {
+			return NodePolicy{}, NodeDeviceStatus{}, Errorf(ErrorCodeAppNotAllowed, "target application is protected by privacy shield")
+		}
 	}
 	return policy, status, nil
 }
@@ -1225,8 +1240,8 @@ func (s *Service) Commit(ctx context.Context, in *CommitActionInput) error {
 	if err != nil {
 		return err
 	}
-	if sess.rec.TargetKind == TargetNode && snap.FocusedAppID != "" && !slices.Contains(sess.allowedApps, snap.FocusedAppID) {
-		return Errorf(ErrorCodeAppNotAllowed, "focused application is not in device allowlist")
+	if err := s.checkFocusedAppPolicy(sess, snap); err != nil {
+		return err
 	}
 	return s.executeTrackedAction(ctx, sess, "desktop.commit", CommitClassCommit, in.ApprovalTokenID, &in.Action, snap, start)
 }
@@ -1291,13 +1306,27 @@ func (s *Service) BuildCommitPreviewArtifact(ctx context.Context, req *ActionReq
 	return artifactID, digest, target, nil
 }
 
+func (s *Service) checkFocusedAppPolicy(sess *activeSession, snap *AccessibilitySnapshot) error {
+	if sess == nil || snap == nil {
+		return nil
+	}
+	if sess.rec.TargetKind == TargetNode && snap.FocusedAppID != "" && !MatchesAppList(snap.FocusedAppID, sess.allowedApps) {
+		return Errorf(ErrorCodeAppNotAllowed, "focused application is not in device allowlist")
+	}
+	if MatchesAppList(snap.FocusedAppID, sess.sensitiveApps) ||
+		(sess.builtinDenylistEnabled && IsBuiltinSensitiveApp(snap.FocusedAppID, snap.FocusedWindow)) {
+		return Errorf(ErrorCodeAppNotAllowed, "focused application is protected by privacy shield")
+	}
+	return nil
+}
+
 func (s *Service) checkUnexpectedDialogAndAllowlist(ctx context.Context, sess *activeSession, snap *AccessibilitySnapshot) error {
 	if snap == nil {
 		return nil
 	}
-	if sess.rec.TargetKind == TargetNode && snap.FocusedAppID != "" && !slices.Contains(sess.allowedApps, snap.FocusedAppID) {
+	if err := s.checkFocusedAppPolicy(sess, snap); err != nil {
 		_, _ = s.transitionPause(ctx, "", sess.rec.ID, StatePausedUnexpectedDialog, "unallowed_app_focused")
-		return Errorf(ErrorCodeAppNotAllowed, "focused application is not in device allowlist")
+		return err
 	}
 	if snap.UnexpectedModal {
 		_, _ = s.transitionPause(ctx, "", sess.rec.ID, StatePausedUnexpectedDialog, "unexpected_modal")
@@ -1376,8 +1405,15 @@ func (s *Service) SetNodePolicy(ctx context.Context, policy *NodePolicy) (NodePo
 	if err != nil {
 		return NodePolicy{}, err
 	}
+	sensitiveApps, err := NormalizeSensitiveApps(policy.SensitiveApps)
+	if err != nil {
+		return NodePolicy{}, err
+	}
 	cp := *policy
 	cp.AllowedApps = apps
+	cp.SensitiveApps = sensitiveApps
+	builtinEnabled := policy.EffectiveBuiltinDenylistEnabled()
+	cp.BuiltinDenylistEnabled = &builtinEnabled
 	cp.UpdatedAt = s.now().UTC()
 	if cp.OwnerEnabled && cp.ApprovedAt.IsZero() {
 		cp.ApprovedAt = cp.UpdatedAt
@@ -1389,12 +1425,14 @@ func (s *Service) SetNodePolicy(ctx context.Context, policy *NodePolicy) (NodePo
 }
 
 type PendingPolicyResponse struct {
-	ApprovalID   string   `json:"approval_id"`
-	TokenID      string   `json:"token_id"`
-	DeviceID     string   `json:"device_id"`
-	State        string   `json:"state"`
-	AllowedApps  []string `json:"allowed_apps"`
-	OwnerEnabled bool     `json:"owner_enabled"`
+	ApprovalID             string   `json:"approval_id"`
+	TokenID                string   `json:"token_id"`
+	DeviceID               string   `json:"device_id"`
+	State                  string   `json:"state"`
+	AllowedApps            []string `json:"allowed_apps"`
+	SensitiveApps          []string `json:"sensitive_apps"`
+	BuiltinDenylistEnabled bool     `json:"builtin_denylist_enabled"`
+	OwnerEnabled           bool     `json:"owner_enabled"`
 }
 
 func (s *Service) RequestNodePolicyUpdate(ctx context.Context, policy *NodePolicy) (PendingPolicyResponse, error) {
@@ -1405,6 +1443,10 @@ func (s *Service) RequestNodePolicyUpdate(ctx context.Context, policy *NodePolic
 		return PendingPolicyResponse{}, Errorf(ErrorCodeInvalidArgument, "device_id and owner_id are required")
 	}
 	apps, err := NormalizeAllowedApps(policy.AllowedApps)
+	if err != nil {
+		return PendingPolicyResponse{}, err
+	}
+	sensitiveApps, err := NormalizeSensitiveApps(policy.SensitiveApps)
 	if err != nil {
 		return PendingPolicyResponse{}, err
 	}
@@ -1431,6 +1473,9 @@ func (s *Service) RequestNodePolicyUpdate(ctx context.Context, policy *NodePolic
 
 	cp := *policy
 	cp.AllowedApps = apps
+	cp.SensitiveApps = sensitiveApps
+	builtinEnabled := policy.EffectiveBuiltinDenylistEnabled()
+	cp.BuiltinDenylistEnabled = &builtinEnabled
 	cp.OwnerEnabled = true
 	cp.ApprovalTokenID = tokenID
 	if strings.TrimSpace(cp.ManifestSHA256) == "" && inspectedManifest != "" {
@@ -1441,21 +1486,33 @@ func (s *Service) RequestNodePolicyUpdate(ctx context.Context, policy *NodePolic
 	}
 
 	rawArgs, err := json.Marshal(struct {
-		DeviceID       string   `json:"device_id"`
-		AllowedApps    []string `json:"allowed_apps"`
-		ManifestSHA256 string   `json:"manifest_sha256"`
-		PanicHotkey    string   `json:"panic_hotkey"`
+		DeviceID               string   `json:"device_id"`
+		AllowedApps            []string `json:"allowed_apps"`
+		SensitiveApps          []string `json:"sensitive_apps"`
+		BuiltinDenylistEnabled bool     `json:"builtin_denylist_enabled"`
+		ManifestSHA256         string   `json:"manifest_sha256"`
+		PanicHotkey            string   `json:"panic_hotkey"`
 	}{
-		DeviceID:       cp.DeviceID,
-		AllowedApps:    cp.AllowedApps,
-		ManifestSHA256: cp.ManifestSHA256,
-		PanicHotkey:    cp.PanicHotkey,
+		DeviceID:               cp.DeviceID,
+		AllowedApps:            cp.AllowedApps,
+		SensitiveApps:          cp.SensitiveApps,
+		BuiltinDenylistEnabled: builtinEnabled,
+		ManifestSHA256:         cp.ManifestSHA256,
+		PanicHotkey:            cp.PanicHotkey,
 	})
 	if err != nil {
 		return PendingPolicyResponse{}, Wrapf(ErrorCodeInvalidArgument, err, "encode policy approval payload")
 	}
 	sum := sha256.Sum256(rawArgs)
 	argsText := string(rawArgs)
+
+	cardText := fmt.Sprintf("Enable live desktop control on device %s for apps: %s", cp.DeviceID, strings.Join(cp.AllowedApps, ", "))
+	if len(cp.SensitiveApps) > 0 {
+		cardText += fmt.Sprintf(" (always masked: %s)", strings.Join(cp.SensitiveApps, ", "))
+	}
+	if !builtinEnabled {
+		cardText += " [WARNING: built-in password manager & incognito shield disabled]"
+	}
 
 	card := &durable.ApprovalCard{
 		TokenID:           tokenID,
@@ -1473,7 +1530,7 @@ func (s *Service) RequestNodePolicyUpdate(ctx context.Context, policy *NodePolic
 		RequesterClass:    string(principal.ClassOwner),
 		PersonaID:         "main",
 		Channel:           durable.ApprovalChannelApp,
-		CardText:          fmt.Sprintf("Enable live desktop control on device %s for apps: %s", cp.DeviceID, strings.Join(cp.AllowedApps, ", ")),
+		CardText:          cardText,
 		FullArgumentsText: &argsText,
 		State:             durable.ApprovalCardStatePending,
 		CreatedAt:         now,
@@ -1500,12 +1557,14 @@ func (s *Service) RequestNodePolicyUpdate(ctx context.Context, policy *NodePolic
 	}
 
 	return PendingPolicyResponse{
-		ApprovalID:   approvalID,
-		TokenID:      tokenID,
-		DeviceID:     cp.DeviceID,
-		State:        "pending_approval",
-		AllowedApps:  cp.AllowedApps,
-		OwnerEnabled: false,
+		ApprovalID:             approvalID,
+		TokenID:                tokenID,
+		DeviceID:               cp.DeviceID,
+		State:                  "pending_approval",
+		AllowedApps:            cp.AllowedApps,
+		SensitiveApps:          cp.SensitiveApps,
+		BuiltinDenylistEnabled: builtinEnabled,
+		OwnerEnabled:           false,
 	}, nil
 }
 

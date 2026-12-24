@@ -4862,6 +4862,11 @@
           "required": true
         },
         {
+          "name": "builtin_denylist_enabled",
+          "kind": "boolean",
+          "required": false
+        },
+        {
           "name": "device_id",
           "kind": "string",
           "required": true,
@@ -4878,6 +4883,11 @@
           "kind": "string",
           "required": false,
           "max_length": 64
+        },
+        {
+          "name": "sensitive_apps",
+          "kind": "strings",
+          "required": false
         }
       ],
       "output": {
@@ -4886,6 +4896,8 @@
           "device_id",
           "owner_enabled",
           "allowed_apps",
+          "sensitive_apps",
+          "builtin_denylist_enabled",
           "manifest_sha256"
         ]
       }
@@ -19123,9 +19135,11 @@
       "auth": "owner_approvals",
       "request_fields": [
         "allowed_apps",
+        "builtin_denylist_enabled",
         "manifest_sha256",
         "panic_hotkey",
-        "require_screen_unlocked"
+        "require_screen_unlocked",
+        "sensitive_apps"
       ]
     },
     {

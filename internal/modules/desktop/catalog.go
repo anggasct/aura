@@ -248,10 +248,12 @@ func Catalog() operation.Catalog {
 				Params: []operation.Param{
 					{Name: "device_id", Kind: operation.KindString, Required: true, MaxLength: 128, Summary: "paired desktop device id"},
 					{Name: "allowed_apps", Kind: operation.KindStrings, Required: true, Summary: "exact allowed application identifiers"},
+					{Name: "sensitive_apps", Kind: operation.KindStrings, Summary: "exact sensitive application identifiers always masked"},
+					{Name: "builtin_denylist_enabled", Kind: operation.KindBoolean, Summary: "enable built-in password manager and incognito masking (default true)"},
 					{Name: "manifest_sha256", Kind: operation.KindString, Required: true, MaxLength: 64, Summary: "64-hex capability manifest digest"},
 					{Name: "panic_hotkey", Kind: operation.KindString, MaxLength: 64, Summary: "local panic abort hotkey"},
 				},
-				Output: recordOutput("device_id", "owner_enabled", "allowed_apps", "manifest_sha256"),
+				Output: recordOutput("device_id", "owner_enabled", "allowed_apps", "sensitive_apps", "builtin_denylist_enabled", "manifest_sha256"),
 			},
 			{
 				ID:          OpPolicyRevoke,

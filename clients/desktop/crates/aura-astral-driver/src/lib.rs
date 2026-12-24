@@ -11,6 +11,7 @@ pub mod override_gate;
 pub use driver::{AstralOsDriver, AstralRuntime, OverrideEventSink};
 pub use error::{AstralError, AstralErrorCode};
 pub use fake::FakeAstralDriver;
+pub use mask::PrivacyShield;
 pub use model::{
     AccessibilityNode, AccessibilitySnapshot, ActionKind, ActionRequest, CaptureFormat,
     CaptureOptions, CapturedFrame, CapturedFrameOutput, DriverEvent, OsPermissionStatus,

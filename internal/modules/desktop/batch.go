@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -305,7 +304,6 @@ func (s *Service) ActBatch(ctx context.Context, req *ActBatchRequest) (ActBatchR
 	deviceID := sess.rec.DeviceID
 	stepCount := sess.rec.StepCount
 	maxSteps := sess.rec.MaxSteps
-	allowedApps := slices.Clone(sess.allowedApps)
 	s.mu.Unlock()
 
 	switch state {
@@ -436,7 +434,7 @@ func (s *Service) ActBatch(ctx context.Context, req *ActBatchRequest) (ActBatchR
 				haltedReason = "unexpected_modal"
 				break
 			}
-			if freshSnap.FocusedAppID != req.ExpectedAppID || (target == TargetNode && freshSnap.FocusedAppID != "" && !slices.Contains(allowedApps, freshSnap.FocusedAppID)) {
+			if freshSnap.FocusedAppID != req.ExpectedAppID || s.checkFocusedAppPolicy(sess, freshSnap) != nil {
 				haltedReason = "stale_state"
 				break
 			}
