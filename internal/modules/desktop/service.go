@@ -136,18 +136,23 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		doom = NewDoomLoopDetector(deps.Config.Safety.DoomLoopWindow, deps.Config.Safety.DoomLoopRepeatLimit)
 	}
 	return &Service{
-		cfg:                deps.Config,
-		store:              deps.Store,
-		virtualBackend:     deps.VirtualBackend,
-		nodeBackend:        deps.NodeBackend,
-		nodeInspector:      deps.NodeInspector,
-		artifacts:          deps.Artifacts,
-		approvalCards:      deps.ApprovalCards,
-		onApprovalOpened:   deps.OnApprovalOpened,
-		secretSource:       deps.SecretSource,
-		vaultResolver:      deps.VaultResolver,
-		taintRecorder:      deps.TaintRecorder,
-		astral:             NewAstralCoordinator(AdaptiveFPSConfig{}, deps.TaintRecorder, deps.TalkBridge, deps.Hub, now),
+		cfg:              deps.Config,
+		store:            deps.Store,
+		virtualBackend:   deps.VirtualBackend,
+		nodeBackend:      deps.NodeBackend,
+		nodeInspector:    deps.NodeInspector,
+		artifacts:        deps.Artifacts,
+		approvalCards:    deps.ApprovalCards,
+		onApprovalOpened: deps.OnApprovalOpened,
+		secretSource:     deps.SecretSource,
+		vaultResolver:    deps.VaultResolver,
+		taintRecorder:    deps.TaintRecorder,
+		astral: NewAstralCoordinator(&AstralCoordinatorDeps{
+			TaintRecorder: deps.TaintRecorder,
+			TalkBridge:    deps.TalkBridge,
+			Hub:           deps.Hub,
+			Now:           now,
+		}),
 		classifier:         classifier,
 		doomDetector:       doom,
 		rateLimiter:        newActionRateLimiter(deps.Config.Safety.MaxActionsPerMinute, now),
@@ -335,7 +340,13 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 	s.mu.Lock()
 	s.sessions[sessionID] = sess
 	s.mu.Unlock()
-	s.astral.BindSession(rec.ID, rec.OwnerID, rec.ConversationSessionID, rec.TalkSessionID, rec.Mode)
+	s.astral.BindSession(&AstralBindInput{
+		SessionID:             rec.ID,
+		OwnerID:               rec.OwnerID,
+		ConversationSessionID: rec.ConversationSessionID,
+		TalkSessionID:         rec.TalkSessionID,
+		Mode:                  rec.Mode,
+	})
 
 	s.publishSessionState(rec.OwnerID, rec.ID, rec.State, "")
 	s.logger.InfoContext(ctx, "desktop session started", "component", ComponentDesktop, "session_id", sessionID, "target_kind", string(target), "mode", string(mode))
@@ -373,7 +384,7 @@ func (s *Service) verifyLiveNodeGates(ctx context.Context, ownerID, deviceID, ta
 	if requireInputMonitoring && !status.InputMonitoringAvailable {
 		return NodePolicy{}, NodeDeviceStatus{}, Errorf(ErrorCodePolicyDenied, "OS input monitoring for physical kill-switch is unavailable")
 	}
-	if policy.RequireScreenUnlocked && !status.ScreenUnlocked {
+	if (policy.RequireScreenUnlocked || requireInputMonitoring) && !status.ScreenUnlocked {
 		return NodePolicy{}, NodeDeviceStatus{}, Errorf(ErrorCodeDeviceLocked, "target desktop device screen is locked")
 	}
 	if targetAppID != "" && !slices.Contains(policy.AllowedApps, targetAppID) {
@@ -382,11 +393,20 @@ func (s *Service) verifyLiveNodeGates(ctx context.Context, ownerID, deviceID, ta
 	return policy, status, nil
 }
 
-func (s *Service) TransitionSessionMode(ctx context.Context, ownerID, sessionID string, requestedMode SessionMode, freshApproved bool) (ModeTransitionResult, error) {
-	if s == nil {
-		return ModeTransitionResult{}, Errorf(ErrorCodeInvalidArgument, "desktop service must not be nil")
+type TransitionModeInput struct {
+	OwnerID       string
+	SessionID     string
+	RequestedMode SessionMode
+	FreshApproved bool
+}
+
+func (s *Service) TransitionSessionMode(ctx context.Context, in *TransitionModeInput) (ModeTransitionResult, error) {
+	if s == nil || in == nil {
+		return ModeTransitionResult{}, Errorf(ErrorCodeInvalidArgument, "desktop service and transition input must not be nil")
 	}
-	if strings.TrimSpace(ownerID) == "" || strings.TrimSpace(sessionID) == "" {
+	ownerID := strings.TrimSpace(in.OwnerID)
+	sessionID := strings.TrimSpace(in.SessionID)
+	if ownerID == "" || sessionID == "" {
 		return ModeTransitionResult{}, Errorf(ErrorCodeInvalidArgument, "owner_id and session_id are required")
 	}
 	s.mu.Lock()
@@ -404,6 +424,7 @@ func (s *Service) TransitionSessionMode(ctx context.Context, ownerID, sessionID 
 	curMode := sess.rec.Mode
 	deviceID := sess.rec.DeviceID
 	convSessionID := sess.rec.ConversationSessionID
+	backend := sess.backend
 	s.mu.Unlock()
 
 	if state == StateAbortedPanic {
@@ -413,7 +434,7 @@ func (s *Service) TransitionSessionMode(ctx context.Context, ownerID, sessionID 
 		return ModeTransitionResult{}, Errorf(ErrorCodeSessionNotFound, "desktop session is not active")
 	}
 
-	nextMode, err := resolveSessionMode(target, requestedMode)
+	nextMode, err := resolveSessionMode(target, in.RequestedMode)
 	if err != nil {
 		return ModeTransitionResult{}, err
 	}
@@ -425,7 +446,7 @@ func (s *Service) TransitionSessionMode(ctx context.Context, ownerID, sessionID 
 		}, nil
 	}
 
-	if curMode == ModeGuide && nextMode == ModeCopilot && !freshApproved {
+	if curMode == ModeGuide && nextMode == ModeCopilot && !in.FreshApproved {
 		if _, _, gateErr := s.verifyLiveNodeGates(ctx, ownerID, deviceID, "", true); gateErr != nil {
 			return ModeTransitionResult{}, gateErr
 		}
@@ -433,6 +454,18 @@ func (s *Service) TransitionSessionMode(ctx context.Context, ownerID, sessionID 
 			return ModeTransitionResult{}, Errorf(ErrorCodePolicyDenied, "escalating from guide to copilot requires fresh owner approval")
 		}
 		now := s.now().UTC()
+		s.mu.Lock()
+		for k := range s.pendingEscalations {
+			if now.After(s.pendingEscalations[k].expiresAt) {
+				delete(s.pendingEscalations, k)
+			}
+		}
+		if len(s.pendingEscalations) >= maxPendingPolicyRequests {
+			s.mu.Unlock()
+			return ModeTransitionResult{}, Errorf(ErrorCodeResourceExhausted, "too many pending desktop mode escalation requests")
+		}
+		s.mu.Unlock()
+
 		reqID := rand.Text()
 		approvalID := DesktopModeApprovalPrefix + reqID
 		tokenID := "dtok_" + rand.Text()
@@ -489,16 +522,30 @@ func (s *Service) TransitionSessionMode(ctx context.Context, ownerID, sessionID 
 		}
 	}
 
+	if modeAware, ok := backend.(ModeAwareBackend); ok {
+		if upErr := modeAware.UpdateMode(ctx, sessionID, nextMode); upErr != nil {
+			return ModeTransitionResult{}, upErr
+		}
+	}
+
 	now := s.now().UTC()
+	s.mu.Lock()
+	cur := s.sessions[sessionID]
+	if cur == nil {
+		s.mu.Unlock()
+		return ModeTransitionResult{}, Errorf(ErrorCodeSessionNotFound, "desktop session is no longer active")
+	}
+	if cur.rec.State == StateAbortedPanic {
+		s.mu.Unlock()
+		return ModeTransitionResult{}, Errorf(ErrorCodePanicAborted, "desktop session was panic aborted")
+	}
 	if err := s.store.UpdateSessionMode(ctx, sessionID, nextMode, now); err != nil {
+		s.mu.Unlock()
 		return ModeTransitionResult{}, err
 	}
-	s.mu.Lock()
-	if cur := s.sessions[sessionID]; cur != nil {
-		cur.rec.Mode = nextMode
-		cur.rec.UpdatedAt = now
-		state = cur.rec.State
-	}
+	cur.rec.Mode = nextMode
+	cur.rec.UpdatedAt = now
+	state = cur.rec.State
 	s.mu.Unlock()
 	s.astral.UpdateMode(sessionID, nextMode)
 	return ModeTransitionResult{
@@ -519,6 +566,14 @@ func (s *Service) getActiveSession(sessionID string) (*activeSession, error) {
 }
 
 func (s *Service) requireRunnableSession(ctx context.Context, sessionID, targetAppID string) (*activeSession, error) {
+	return s.requireSessionChecked(ctx, sessionID, targetAppID, false)
+}
+
+func (s *Service) requireMutatingSession(ctx context.Context, sessionID, targetAppID string) (*activeSession, error) {
+	return s.requireSessionChecked(ctx, sessionID, targetAppID, true)
+}
+
+func (s *Service) requireSessionChecked(ctx context.Context, sessionID, targetAppID string, mutating bool) (*activeSession, error) {
 	s.mu.Lock()
 	sess := s.sessions[sessionID]
 	if sess == nil {
@@ -544,6 +599,9 @@ func (s *Service) requireRunnableSession(ctx context.Context, sessionID, targetA
 		return nil, Errorf(ErrorCodeSessionNotFound, "desktop session is not active (%s)", state)
 	}
 
+	if mutating && mode == ModeGuide {
+		return nil, Errorf(ErrorCodeGuideModeReadOnly, "guide mode is read-only; switch to copilot mode to perform input actions")
+	}
 	if stepCount >= maxSteps {
 		return nil, Errorf(ErrorCodeStepLimitExceeded, "desktop session step limit (%d) exceeded", maxSteps)
 	}
@@ -554,20 +612,6 @@ func (s *Service) requireRunnableSession(ctx context.Context, sessionID, targetA
 		if _, _, err := s.verifyLiveNodeGates(ctx, ownerID, deviceID, targetAppID, mode == ModeCopilot); err != nil {
 			return nil, err
 		}
-	}
-	return sess, nil
-}
-
-func (s *Service) requireMutatingSession(ctx context.Context, sessionID, targetAppID string) (*activeSession, error) {
-	sess, err := s.requireRunnableSession(ctx, sessionID, targetAppID)
-	if err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	mode := sess.rec.Mode
-	s.mu.Unlock()
-	if mode == ModeGuide {
-		return nil, Errorf(ErrorCodeGuideModeReadOnly, "guide mode is read-only; switch to copilot mode to perform input actions")
 	}
 	return sess, nil
 }
@@ -619,6 +663,11 @@ func (s *Service) stopSessionChecked(ctx context.Context, ownerID, conversationS
 	backend := sess.backend
 	previewCancel := sess.previewCancel
 	delete(s.sessions, sessionID)
+	for k, esc := range s.pendingEscalations {
+		if esc.sessionID == sessionID {
+			delete(s.pendingEscalations, k)
+		}
+	}
 	s.mu.Unlock()
 
 	if previewCancel != nil {
@@ -676,6 +725,11 @@ func (s *Service) abortSessionChecked(ctx context.Context, ownerID, sessionID, s
 	backend := sess.backend
 	previewCancel := sess.previewCancel
 	delete(s.sessions, sessionID)
+	for k, esc := range s.pendingEscalations {
+		if esc.sessionID == sessionID {
+			delete(s.pendingEscalations, k)
+		}
+	}
 	s.mu.Unlock()
 
 	if previewCancel != nil {
@@ -920,7 +974,13 @@ func (s *Service) captureAndStore(ctx context.Context, sess *activeSession) (*Ma
 		}
 		artifactID = ref.ID
 	}
-	if s.taintRecorder != nil && len(capture.PNGBytes) > 0 && sess.rec.ConversationSessionID != "" {
+	if len(capture.PNGBytes) > 0 {
+		if s.taintRecorder == nil {
+			return nil, "", Errorf(ErrorCodeCapabilityUnavailable, "vision taint recorder is unavailable")
+		}
+		if strings.TrimSpace(sess.rec.ConversationSessionID) == "" {
+			return nil, "", Errorf(ErrorCodeInvalidArgument, "conversation_session_id is required to record vision taint")
+		}
 		s.mu.Lock()
 		needTaint := !sess.visionTainted
 		s.mu.Unlock()
@@ -1072,7 +1132,10 @@ func (s *Service) TypeSecret(ctx context.Context, in *TypeSecretInput) error {
 	if !found || !node.PasswordField {
 		return Errorf(ErrorCodePolicyDenied, "target element is not a verified password field")
 	}
-	preCap, preArtID, _ := s.captureAndStore(ctx, sess)
+	preCap, preArtID, capErr := s.captureAndStore(ctx, sess)
+	if capErr != nil {
+		return capErr
+	}
 
 	plaintext, err := s.vaultResolver.LookupVaultSecret(ctx, vaultName)
 	if err != nil {
@@ -1220,7 +1283,10 @@ func (s *Service) checkUnexpectedDialogAndAllowlist(ctx context.Context, sess *a
 }
 
 func (s *Service) executeTrackedAction(ctx context.Context, sess *activeSession, opID string, commitClass CommitClass, approvalTokenID string, req *ActionRequest, snap *AccessibilitySnapshot, start time.Time) error {
-	preCap, preArtID, _ := s.captureAndStore(ctx, sess)
+	preCap, preArtID, capErr := s.captureAndStore(ctx, sess)
+	if capErr != nil {
+		return capErr
+	}
 	preHash := hashOf(preCap)
 
 	if err := sess.backend.PerformAction(ctx, req); err != nil {
@@ -1437,7 +1503,12 @@ func (s *Service) OnResolved(ctx context.Context, card *durable.ApprovalCard, de
 		if s.now().UTC().After(esc.expiresAt) {
 			return Errorf(ErrorCodeTimeout, "desktop mode escalation approval expired")
 		}
-		_, err := s.TransitionSessionMode(ctx, esc.ownerID, esc.sessionID, esc.mode, true)
+		_, err := s.TransitionSessionMode(ctx, &TransitionModeInput{
+			OwnerID:       esc.ownerID,
+			SessionID:     esc.sessionID,
+			RequestedMode: esc.mode,
+			FreshApproved: true,
+		})
 		return err
 	}
 	if !strings.HasPrefix(card.ApprovalID, DesktopPolicyApprovalPrefix) && !strings.HasPrefix(card.ToolName, DesktopPolicyApprovalPrefix) {

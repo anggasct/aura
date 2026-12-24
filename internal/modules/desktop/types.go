@@ -161,6 +161,10 @@ type DesktopBackend interface {
 	Close(ctx context.Context, sessionID string) error
 }
 
+type ModeAwareBackend interface {
+	UpdateMode(ctx context.Context, sessionID string, mode SessionMode) error
+}
+
 type CommitClassification struct {
 	IsCommitStep bool
 	ReasonCode   string

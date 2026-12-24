@@ -339,6 +339,7 @@ func TestDesktopLiveNodeFiveGateOptInAndAllowlist(t *testing.T) {
 		Store:         store,
 		NodeBackend:   nodeBackend,
 		NodeInspector: inspector,
+		TaintRecorder: &fakeTaintRecorder{},
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -598,6 +599,7 @@ func TestDesktopVaultSecretInjectionZeroLeak(t *testing.T) {
 		NodeInspector: inspector,
 		SecretSource:  staticSecretScreen{secrets: []string{secretVal}},
 		VaultResolver: &staticVaultResolver{values: map[string]string{"bank_login": secretVal}},
+		TaintRecorder: &fakeTaintRecorder{},
 		Logger:        logger,
 	})
 	if err != nil {
@@ -733,6 +735,7 @@ func TestDesktopDoomLoopRateLimitAndUnexpectedDialog(t *testing.T) {
 		Config:         cfg,
 		Store:          store,
 		VirtualBackend: vBackend,
+		TaintRecorder:  &fakeTaintRecorder{},
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -812,6 +815,7 @@ func TestDesktopAuditImmutabilityAndSchemaMigration(t *testing.T) {
 		Store:          store,
 		VirtualBackend: vBackend,
 		Artifacts:      artStore,
+		TaintRecorder:  &fakeTaintRecorder{},
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -974,7 +978,7 @@ func TestDesktopReviewRegressions(t *testing.T) {
 		cfg := Default()
 		cfg.Enabled = true
 		vBackend := &memoryBackend{}
-		svc, err := NewService(&ServiceDeps{Config: cfg, Store: store, VirtualBackend: vBackend})
+		svc, err := NewService(&ServiceDeps{Config: cfg, Store: store, VirtualBackend: vBackend, TaintRecorder: &fakeTaintRecorder{}})
 		if err != nil {
 			t.Fatalf("NewService: %v", err)
 		}
@@ -1021,6 +1025,7 @@ func TestDesktopReviewRegressions(t *testing.T) {
 			Store:          store,
 			VirtualBackend: vBackend,
 			VaultResolver:  &staticVaultResolver{values: map[string]string{"k": "v"}},
+			TaintRecorder:  &fakeTaintRecorder{},
 		})
 		if err != nil {
 			t.Fatalf("NewService: %v", err)
@@ -1069,6 +1074,7 @@ func TestDesktopReviewRegressions(t *testing.T) {
 			Store:          store,
 			VirtualBackend: vBackend,
 			Artifacts:      artStore,
+			TaintRecorder:  &fakeTaintRecorder{},
 			Now:            func() time.Time { return now },
 		})
 		if err != nil {

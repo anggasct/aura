@@ -22002,6 +22002,13 @@ func (b *localAstralNodeBackend) Abort(ctx context.Context, _, reason string) er
 	return b.adapter.Abort(ctx, reason)
 }
 
+func (b *localAstralNodeBackend) UpdateMode(ctx context.Context, sessionID string, mode desktop.SessionMode) error {
+	if b == nil || b.adapter == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "local astral backend unavailable")
+	}
+	return b.adapter.UpdateMode(ctx, sessionID, string(mode))
+}
+
 func (b *localAstralNodeBackend) Close(ctx context.Context, _ string) error {
 	if b == nil || b.adapter == nil {
 		return nil

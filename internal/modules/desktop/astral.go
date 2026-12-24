@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +16,8 @@ import (
 
 const (
 	MaxAXDiffBytes               = 16 * 1024
+	MaxAstralFrameBytes          = 128 * 1024
+	MaxAstralFrameDimension      = 1024
 	DefaultAdaptiveFPSActive     = 1
 	MaxAdaptiveFPSActive         = 2
 	DefaultAdaptiveFPSMotion     = 3
@@ -25,6 +26,10 @@ const (
 	MinMotionBurstDuration       = 1 * time.Second
 	MaxMotionBurstDuration       = 5 * time.Second
 	MinInteractiveAXNodesForTree = 3
+	maxAXFlattenNodes            = 1000
+	maxAXFlattenDepth            = 24
+	maxAXHeaderFieldRunes        = 256
+	maxAXNodeFieldRunes          = 256
 )
 
 type AdaptiveFPSState string
@@ -67,7 +72,60 @@ func (d *AXDiff) HasChanges() bool {
 	if d == nil {
 		return false
 	}
-	return d.FocusedAppChanged || len(d.Added) > 0 || len(d.Removed) > 0 || len(d.Changed) > 0
+	return d.FocusedAppChanged || len(d.Added) > 0 || len(d.Removed) > 0 || len(d.Changed) > 0 || d.Truncated || (d.PrevHash != "" && d.PrevHash != d.CurrHash)
+}
+
+func clampAXString(raw string, maxRunes int) string {
+	r := []rune(raw)
+	if len(r) <= maxRunes {
+		return raw
+	}
+	return string(r[:maxRunes])
+}
+
+func flattenA11yNodes(nodes []A11yNode) []A11yNode {
+	var out []A11yNode
+	var walk func(list []A11yNode, depth int)
+	walk = func(list []A11yNode, depth int) {
+		if depth > maxAXFlattenDepth || len(out) >= maxAXFlattenNodes {
+			return
+		}
+		for i := range list {
+			if len(out) >= maxAXFlattenNodes {
+				return
+			}
+			cp := list[i]
+			children := cp.Children
+			cp.Children = nil
+			out = append(out, cp)
+			if len(children) > 0 {
+				walk(children, depth+1)
+			}
+		}
+	}
+	walk(nodes, 0)
+	return out
+}
+
+func sortAXNodesDeterministic(nodes []A11yNode) {
+	slices.SortFunc(nodes, func(a, b A11yNode) int {
+		if c := cmp.Compare(a.RefID, b.RefID); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.AppID, b.AppID); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Role, b.Role); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Bounds.Min.X, b.Bounds.Min.X); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Bounds.Min.Y, b.Bounds.Min.Y)
+	})
 }
 
 func SnapshotHash(snap *AccessibilitySnapshot) string {
@@ -79,12 +137,10 @@ func SnapshotHash(snap *AccessibilitySnapshot) string {
 	_, _ = h.Write([]byte{0})
 	_, _ = h.Write([]byte(snap.FocusedRefID))
 	_, _ = h.Write([]byte{0})
-	nodes := slices.Clone(snap.Nodes)
-	slices.SortFunc(nodes, func(a, b A11yNode) int {
-		return cmp.Compare(a.RefID, b.RefID)
-	})
-	for i := range nodes {
-		raw, err := json.Marshal(axNodeChangeFrom(&nodes[i]))
+	flat := flattenA11yNodes(snap.Nodes)
+	sortAXNodesDeterministic(flat)
+	for i := range flat {
+		raw, err := json.Marshal(axNodeChangeFrom(&flat[i]))
 		if err != nil {
 			continue
 		}
@@ -96,12 +152,16 @@ func SnapshotHash(snap *AccessibilitySnapshot) string {
 }
 
 func axNodeChangeFrom(n *A11yNode) AXNodeChange {
+	name := clampAXString(n.Name, maxAXNodeFieldRunes)
+	if n.PasswordField {
+		name = "[redacted]"
+	}
 	return AXNodeChange{
-		RefID:         n.RefID,
-		Role:          n.Role,
-		Name:          n.Name,
-		AppID:         n.AppID,
-		WindowTitle:   n.WindowTitle,
+		RefID:         clampAXString(n.RefID, maxAXNodeFieldRunes),
+		Role:          clampAXString(n.Role, maxAXNodeFieldRunes),
+		Name:          name,
+		AppID:         clampAXString(n.AppID, maxAXNodeFieldRunes),
+		WindowTitle:   clampAXString(n.WindowTitle, maxAXNodeFieldRunes),
 		X:             n.Bounds.Min.X,
 		Y:             n.Bounds.Min.Y,
 		Width:         n.Bounds.Dx(),
@@ -142,24 +202,23 @@ func ComputeAXDiff(prev, curr *AccessibilitySnapshot) (AXDiff, []byte, error) {
 		return diff, raw, nil
 	}
 
-	diff.FocusedAppID = curr.FocusedAppID
-	diff.FocusedRefID = curr.FocusedRefID
+	diff.FocusedAppID = clampAXString(curr.FocusedAppID, maxAXHeaderFieldRunes)
+	diff.FocusedRefID = clampAXString(curr.FocusedRefID, maxAXHeaderFieldRunes)
 	if prev == nil || prev.FocusedAppID != curr.FocusedAppID {
 		diff.FocusedAppChanged = true
 	}
 
 	prevMap := make(map[string]AXNodeChange)
 	if prev != nil {
-		for i := range prev.Nodes {
-			c := axNodeChangeFrom(&prev.Nodes[i])
+		prevFlat := flattenA11yNodes(prev.Nodes)
+		for i := range prevFlat {
+			c := axNodeChangeFrom(&prevFlat[i])
 			prevMap[c.RefID] = c
 		}
 	}
 
-	currNodes := slices.Clone(curr.Nodes)
-	slices.SortFunc(currNodes, func(a, b A11yNode) int {
-		return cmp.Compare(a.RefID, b.RefID)
-	})
+	currNodes := flattenA11yNodes(curr.Nodes)
+	sortAXNodesDeterministic(currNodes)
 	currMap := make(map[string]struct{}, len(currNodes))
 
 	for i := range currNodes {
@@ -213,7 +272,17 @@ func marshalBoundedAXDiff(diff *AXDiff, maxBytes int) ([]byte, error) {
 		case len(diff.Removed) > 0:
 			cut := max(1, len(diff.Removed)/2)
 			diff.Removed = diff.Removed[:len(diff.Removed)-cut]
+		case len(diff.FocusedAppID) > 64:
+			diff.FocusedAppID = clampAXString(diff.FocusedAppID, 64)
+		case len(diff.FocusedRefID) > 64:
+			diff.FocusedRefID = clampAXString(diff.FocusedRefID, 64)
 		default:
+			diff.FocusedAppID = ""
+			diff.FocusedRefID = ""
+			raw, err = json.Marshal(diff)
+			if err != nil {
+				return nil, Wrapf(ErrorCodeBackendFailed, err, "encode minimal ax diff")
+			}
 			return raw, nil
 		}
 		raw, err = json.Marshal(diff)
@@ -287,11 +356,11 @@ func (b *fpsBucket) allow(rate int, now time.Time) bool {
 	}
 	if b.rate != rate {
 		b.rate = rate
-		b.tokens = math.Min(b.tokens, float64(rate))
+		b.tokens = min(b.tokens, 1.0)
 	}
 	elapsed := now.Sub(b.lastRefill).Seconds()
 	if elapsed > 0 {
-		b.tokens = math.Min(float64(rate), b.tokens+elapsed*float64(rate))
+		b.tokens = min(1.0, b.tokens+elapsed*float64(rate))
 		b.lastRefill = now
 	}
 	if b.tokens < 1.0 {
@@ -329,6 +398,7 @@ func (g *AdaptiveFPSGate) Evaluate(now time.Time, sig *AdaptiveFPSSignal) Adapti
 	if g == nil || sig == nil {
 		return AdaptiveFPSDecision{State: AdaptiveStateIdle}
 	}
+	prevState := g.state
 	if sig.MotionActive {
 		if g.motionStarted.IsZero() {
 			g.motionStarted = now
@@ -360,7 +430,8 @@ func (g *AdaptiveFPSGate) Evaluate(now time.Time, sig *AdaptiveFPSSignal) Adapti
 	}
 
 	g.state = AdaptiveStateActiveVisual
-	emit := sig.FrameChanged && g.bucket.allow(g.cfg.ActiveFPS, now)
+	enteredSpeechVisual := sig.SpeechAboutScreen && prevState != AdaptiveStateActiveVisual
+	emit := (sig.FrameChanged || enteredSpeechVisual) && g.bucket.allow(g.cfg.ActiveFPS, now)
 	return AdaptiveFPSDecision{
 		State:     AdaptiveStateActiveVisual,
 		TargetFPS: g.cfg.ActiveFPS,
@@ -387,6 +458,22 @@ type AstralTickOutcome struct {
 	TaintMarked  bool
 }
 
+type AstralCoordinatorDeps struct {
+	FPS           AdaptiveFPSConfig
+	TaintRecorder SessionTaintRecorder
+	TalkBridge    TalkBridge
+	Hub           *turn.SessionHub
+	Now           func() time.Time
+}
+
+type AstralBindInput struct {
+	SessionID             string
+	OwnerID               string
+	ConversationSessionID string
+	TalkSessionID         string
+	Mode                  SessionMode
+}
+
 type astralSessionState struct {
 	ownerID               string
 	conversationSessionID string
@@ -410,31 +497,35 @@ type AstralCoordinator struct {
 	sessions map[string]*astralSessionState
 }
 
-func NewAstralCoordinator(cfg AdaptiveFPSConfig, taintRecorder SessionTaintRecorder, talkBridge TalkBridge, hub *turn.SessionHub, now func() time.Time) *AstralCoordinator {
-	if now == nil {
-		now = time.Now
+func NewAstralCoordinator(deps *AstralCoordinatorDeps) *AstralCoordinator {
+	var d AstralCoordinatorDeps
+	if deps != nil {
+		d = *deps
+	}
+	if d.Now == nil {
+		d.Now = time.Now
 	}
 	return &AstralCoordinator{
-		taintRecorder: taintRecorder,
-		talkBridge:    talkBridge,
-		hub:           hub,
-		fpsCfg:        normalizeAdaptiveFPSConfig(cfg),
-		now:           now,
+		taintRecorder: d.TaintRecorder,
+		talkBridge:    d.TalkBridge,
+		hub:           d.Hub,
+		fpsCfg:        normalizeAdaptiveFPSConfig(d.FPS),
+		now:           d.Now,
 		sessions:      make(map[string]*astralSessionState),
 	}
 }
 
-func (c *AstralCoordinator) BindSession(sessionID, ownerID, conversationSessionID, talkSessionID string, mode SessionMode) {
-	if c == nil || strings.TrimSpace(sessionID) == "" {
+func (c *AstralCoordinator) BindSession(in *AstralBindInput) {
+	if c == nil || in == nil || strings.TrimSpace(in.SessionID) == "" {
 		return
 	}
 	now := c.now().UTC()
 	c.mu.Lock()
-	c.sessions[sessionID] = &astralSessionState{
-		ownerID:               ownerID,
-		conversationSessionID: conversationSessionID,
-		talkSessionID:         strings.TrimSpace(talkSessionID),
-		mode:                  mode,
+	c.sessions[in.SessionID] = &astralSessionState{
+		ownerID:               in.OwnerID,
+		conversationSessionID: in.ConversationSessionID,
+		talkSessionID:         strings.TrimSpace(in.TalkSessionID),
+		mode:                  in.Mode,
 		gate:                  NewAdaptiveFPSGate(c.fpsCfg, now),
 		lastFPSState:          AdaptiveStateIdle,
 	}
@@ -551,7 +642,20 @@ func (c *AstralCoordinator) ProcessFrameTick(ctx context.Context, sessionID stri
 		return outcome, nil
 	}
 
-	if needTaint && c.taintRecorder != nil && convSessionID != "" {
+	if len(tick.JPEGBytes) > MaxAstralFrameBytes {
+		return AstralTickOutcome{}, Errorf(ErrorCodeInvalidArgument, "astral vision frame exceeds 128 KiB limit")
+	}
+	if tick.Width < 1 || tick.Height < 1 || tick.Width > MaxAstralFrameDimension || tick.Height > MaxAstralFrameDimension {
+		return AstralTickOutcome{}, Errorf(ErrorCodeInvalidArgument, "astral vision frame dimensions must be between 1 and 1024")
+	}
+
+	if needTaint {
+		if c.taintRecorder == nil {
+			return AstralTickOutcome{}, Errorf(ErrorCodeCapabilityUnavailable, "vision taint recorder is unavailable")
+		}
+		if strings.TrimSpace(convSessionID) == "" {
+			return AstralTickOutcome{}, Errorf(ErrorCodeInvalidArgument, "conversation_session_id is required to record vision taint")
+		}
 		if taintErr := c.taintRecorder.RecordSessionTaint(ctx, convSessionID, turn.TaintMark{
 			Source:    turn.TaintSourceLiveVision,
 			Detail:    "astral_live_vision_frame",
@@ -567,7 +671,10 @@ func (c *AstralCoordinator) ProcessFrameTick(ctx context.Context, sessionID stri
 		outcome.TaintMarked = true
 	}
 
-	if talkSessionID != "" && c.talkBridge != nil {
+	if talkSessionID != "" {
+		if c.talkBridge == nil {
+			return AstralTickOutcome{}, Errorf(ErrorCodeCapabilityUnavailable, "talk screen-share bridge is unavailable")
+		}
 		if pushErr := c.talkBridge.PushScreenShareFrame(ctx, ownerID, talkSessionID, tick.JPEGBytes, tick.Width, tick.Height, seq); pushErr != nil {
 			return AstralTickOutcome{}, pushErr
 		}

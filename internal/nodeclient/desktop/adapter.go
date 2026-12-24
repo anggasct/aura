@@ -290,6 +290,27 @@ func (a *LiveAdapter) StartSession(ctx context.Context, cfg *LiveSessionConfig) 
 	return nil
 }
 
+func (a *LiveAdapter) UpdateMode(ctx context.Context, sessionID, mode string) error {
+	a.mu.Lock()
+	cur := a.active
+	a.mu.Unlock()
+	if cur == nil || cur.SessionID != strings.TrimSpace(sessionID) {
+		return Errorf(ErrorCodePanicAborted, "no active live desktop session matching session_id")
+	}
+	nextMode := strings.ToLower(strings.TrimSpace(mode))
+	if nextMode != SessionModeGuide && nextMode != SessionModeCopilot {
+		return Errorf(ErrorCodeInvalidArgument, "live desktop session mode must be guide or copilot")
+	}
+	if cur.Mode == nextMode {
+		return nil
+	}
+	nextCfg := *cur
+	nextCfg.Mode = nextMode
+	nextCfg.AllowedApps = slices.Clone(cur.AllowedApps)
+	nextCfg.SensitiveApps = slices.Clone(cur.SensitiveApps)
+	return a.StartSession(ctx, &nextCfg)
+}
+
 func (a *LiveAdapter) WatchEvents(ctx context.Context) error {
 	ch := a.driver.Events()
 	if ch == nil {
