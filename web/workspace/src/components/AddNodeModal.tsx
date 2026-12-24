@@ -11,6 +11,7 @@ import {
   ShieldLockIcon,
   XIcon,
 } from './Icons';
+import { ModalDialog } from './ModalDialog';
 
 interface AddNodeModalProps {
   open: boolean;
@@ -140,218 +141,210 @@ export function AddNodeModal({
   const countdown = issued ? formatCountdown(issued.expires_at, nowMs) : '';
 
   return (
-    <div
-      className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="add-node-modal-title"
-      data-testid="add-node-modal"
-    >
-      <div className="modal-card" style={{ width: 'min(620px, 100%)' }}>
-        <div className="card-header">
-          <div className="row-actions">
-            <QrCodeIcon size={18} />
-            <h2 id="add-node-modal-title" className="card-title">
-              Add / Pair Node
-            </h2>
-          </div>
-          <button type="button" className="btn btn-ghost btn-icon" aria-label="Close Add Node Modal" onClick={onClose}>
-            <XIcon size={16} />
+    <ModalDialog labelledBy="add-node-modal-title" testId="add-node-modal" style={{ maxWidth: 620 }} onDismiss={onClose}>
+      <div className="card-header">
+        <div className="row-actions">
+          <QrCodeIcon size={18} />
+          <h2 id="add-node-modal-title" className="card-title">
+            Add / Pair Node
+          </h2>
+        </div>
+        <button type="button" className="btn btn-ghost btn-icon" aria-label="Close Add Node Modal" onClick={onClose}>
+          <XIcon size={16} />
+        </button>
+      </div>
+
+      <p className="card-subtitle">
+        Choose the device role, generate a 5-minute single-use pairing code pinned to this Primary Station&apos;s
+        Ed25519 identity, then approve the device once in your Approvals Inbox.
+      </p>
+
+      {error && (
+        <div className="banner banner-danger" role="alert">
+          <span>{error}</span>
+        </div>
+      )}
+
+      <div className="role-option-grid" role="radiogroup" aria-label="Device role">
+        {ROLE_OPTIONS.map((opt) => {
+          const active = selectedRole === opt.role;
+          return (
+            <button
+              key={opt.role}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              className={`role-option-card ${active ? 'selected' : ''}`}
+              data-testid={`pair-role-${opt.role}`}
+              onClick={() => {
+                setSelectedRole(opt.role);
+                setIncludeMesh(opt.includeMesh);
+                setIssued(null);
+              }}
+            >
+              <div className="row-actions" style={{ justifyContent: 'space-between', width: '100%' }}>
+                <span className="row-actions">
+                  {opt.role === 'standalone' ? <GlobeIcon size={15} /> : <ServerNodeIcon size={15} />}
+                  <strong>{opt.title}</strong>
+                </span>
+                <span className={`badge ${opt.role === 'standalone' ? 'badge-global' : 'badge-node'}`}>
+                  {opt.badge}
+                </span>
+              </div>
+              <span className="field-hint" style={{ textAlign: 'left' }}>
+                {opt.description}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="field">
+        <label className="field-label" htmlFor="add-node-suggested-name">
+          Suggested Device Name (optional)
+        </label>
+        <input
+          id="add-node-suggested-name"
+          className="input input-sm"
+          placeholder="e.g. MacBook Pro or Home Mini-PC"
+          value={suggestedName}
+          onChange={(e) => setSuggestedName(e.target.value)}
+        />
+      </div>
+
+      {!issued ? (
+        <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={issuing}
+            onClick={() => void handleGenerate()}
+            data-testid="generate-pair-code-btn"
+          >
+            <QrCodeIcon size={15} />
+            <span>{issuing ? 'Generating...' : 'Generate Pairing Code'}</span>
           </button>
         </div>
-
-        <p className="card-subtitle">
-          Choose the device role, generate a 5-minute single-use pairing code pinned to this Primary Station&apos;s
-          Ed25519 identity, then approve the device once in your Approvals Inbox.
-        </p>
-
-        {error && (
-          <div className="banner banner-danger" role="alert">
-            <span>{error}</span>
-          </div>
-        )}
-
-        <div className="role-option-grid" role="radiogroup" aria-label="Device role">
-          {ROLE_OPTIONS.map((opt) => {
-            const active = selectedRole === opt.role;
-            return (
-              <button
-                key={opt.role}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                className={`role-option-card ${active ? 'selected' : ''}`}
-                data-testid={`pair-role-${opt.role}`}
-                onClick={() => {
-                  setSelectedRole(opt.role);
-                  setIncludeMesh(opt.includeMesh);
-                  setIssued(null);
-                }}
-              >
-                <div className="row-actions" style={{ justifyContent: 'space-between', width: '100%' }}>
-                  <span className="row-actions">
-                    {opt.role === 'standalone' ? <GlobeIcon size={15} /> : <ServerNodeIcon size={15} />}
-                    <strong>{opt.title}</strong>
-                  </span>
-                  <span className={`badge ${opt.role === 'standalone' ? 'badge-global' : 'badge-node'}`}>
-                    {opt.badge}
-                  </span>
-                </div>
-                <span className="field-hint" style={{ textAlign: 'left' }}>
-                  {opt.description}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="field">
-          <label className="field-label" htmlFor="add-node-suggested-name">
-            Suggested Device Name (optional)
-          </label>
-          <input
-            id="add-node-suggested-name"
-            className="input input-sm"
-            placeholder="e.g. MacBook Pro or Home Mini-PC"
-            value={suggestedName}
-            onChange={(e) => setSuggestedName(e.target.value)}
-          />
-        </div>
-
-        {!issued ? (
-          <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
-            <button type="button" className="btn" onClick={onClose}>
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={issuing}
-              onClick={() => void handleGenerate()}
-              data-testid="generate-pair-code-btn"
-            >
-              <QrCodeIcon size={15} />
-              <span>{issuing ? 'Generating...' : 'Generate Pairing Code'}</span>
-            </button>
-          </div>
-        ) : (
-          <div className="pair-result-card" data-testid="pair-code-result">
-            <div className="pair-result-grid">
-              <div className="qr-preview-box" aria-label="Pairing QR code">
-                {qrEncoded && (
-                  <svg
-                    viewBox={`0 0 ${qrEncoded.size + QR_QUIET_ZONE * 2} ${qrEncoded.size + QR_QUIET_ZONE * 2}`}
-                    width={132}
-                    height={132}
-                    shapeRendering="crispEdges"
-                    data-testid="pair-qr-svg"
-                    data-qr-version={qrEncoded.version}
-                    data-qr-size={qrEncoded.size}
-                  >
-                    <rect
-                      width={qrEncoded.size + QR_QUIET_ZONE * 2}
-                      height={qrEncoded.size + QR_QUIET_ZONE * 2}
-                      fill="#ffffff"
-                    />
-                    {qrEncoded.modules.map((row, r) =>
-                      row.map((cell, c) =>
-                        cell ? (
-                          <rect
-                            key={`${r}-${c}`}
-                            x={c + QR_QUIET_ZONE}
-                            y={r + QR_QUIET_ZONE}
-                            width={1}
-                            height={1}
-                            fill="#111113"
-                          />
-                        ) : null,
-                      ),
-                    )}
-                  </svg>
-                )}
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
-                <div className="row-actions" style={{ justifyContent: 'space-between' }}>
-                  <span className="badge badge-accent mono">
-                    Role: {issued.requested_role}
-                    {issued.include_mesh ? ' + E2EE Mesh' : ''}
-                  </span>
-                  <span
-                    className={`badge mono ${countdown === 'Expired' ? 'badge-danger' : 'badge-warn'}`}
-                    data-testid="pair-code-countdown"
-                  >
-                    {countdown === 'Expired' ? 'Expired' : `Expires in ${countdown}`}
-                  </span>
-                </div>
-
-                <div className="field">
-                  <span className="field-label">Setup Code</span>
-                  <div className="row-actions">
-                    <code className="mono pair-code-value" data-testid="pair-setup-code">
-                      {issued.code}
-                    </code>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void copyText('code', issued.code)}
-                    >
-                      {copiedField === 'code' ? <CheckCircleIcon size={14} /> : <CopyIcon size={14} />}
-                      <span>{copiedField === 'code' ? 'Copied' : 'Copy'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="field">
-                  <span className="field-label">Server Ed25519 Fingerprint</span>
-                  <code className="mono field-hint" style={{ wordBreak: 'break-all' }} data-testid="pair-fingerprint">
-                    <ShieldLockIcon size={12} /> {issued.fingerprint}
-                  </code>
-                </div>
-              </div>
-            </div>
-
-            <div className="field">
-              <span className="field-label">Pairing URI</span>
-              <div className="row-actions">
-                <code className="mono pair-cli-box" data-testid="pair-uri-value">
-                  {issued.uri}
-                </code>
-                <button type="button" className="btn btn-sm" onClick={() => void copyText('uri', issued.uri)}>
-                  {copiedField === 'uri' ? <CheckCircleIcon size={14} /> : <CopyIcon size={14} />}
-                  <span>{copiedField === 'uri' ? 'Copied' : 'Copy URI'}</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="field">
-              <span className="field-label">CLI Command</span>
-              <div className="row-actions">
-                <code className="mono pair-cli-box" data-testid="pair-cli-command">
-                  {issued.cli_command}
-                </code>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => void copyText('cli', issued.cli_command)}
+      ) : (
+        <div className="pair-result-card" data-testid="pair-code-result">
+          <div className="pair-result-grid">
+            <div className="qr-preview-box" aria-label="Pairing QR code">
+              {qrEncoded && (
+                <svg
+                  viewBox={`0 0 ${qrEncoded.size + QR_QUIET_ZONE * 2} ${qrEncoded.size + QR_QUIET_ZONE * 2}`}
+                  width={132}
+                  height={132}
+                  shapeRendering="crispEdges"
+                  data-testid="pair-qr-svg"
+                  data-qr-version={qrEncoded.version}
+                  data-qr-size={qrEncoded.size}
                 >
-                  {copiedField === 'cli' ? <CheckCircleIcon size={14} /> : <CopyIcon size={14} />}
-                  <span>{copiedField === 'cli' ? 'Copied' : 'Copy CLI'}</span>
-                </button>
-              </div>
+                  <rect
+                    width={qrEncoded.size + QR_QUIET_ZONE * 2}
+                    height={qrEncoded.size + QR_QUIET_ZONE * 2}
+                    fill="#ffffff"
+                  />
+                  {qrEncoded.modules.map((row, r) =>
+                    row.map((cell, c) =>
+                      cell ? (
+                        <rect
+                          key={`${r}-${c}`}
+                          x={c + QR_QUIET_ZONE}
+                          y={r + QR_QUIET_ZONE}
+                          width={1}
+                          height={1}
+                          fill="#111113"
+                        />
+                      ) : null,
+                    ),
+                  )}
+                </svg>
+              )}
             </div>
 
-            <div className="row-actions" style={{ justifyContent: 'space-between' }}>
-              <button type="button" className="btn btn-sm" onClick={() => void handleGenerate()} disabled={issuing}>
-                Regenerate Code
-              </button>
-              <button type="button" className="btn btn-primary btn-sm" onClick={onClose}>
-                Done
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
+              <div className="row-actions" style={{ justifyContent: 'space-between' }}>
+                <span className="badge badge-accent mono">
+                  Role: {issued.requested_role}
+                  {issued.include_mesh ? ' + E2EE Mesh' : ''}
+                </span>
+                <span
+                  className={`badge mono ${countdown === 'Expired' ? 'badge-danger' : 'badge-warn'}`}
+                  data-testid="pair-code-countdown"
+                >
+                  {countdown === 'Expired' ? 'Expired' : `Expires in ${countdown}`}
+                </span>
+              </div>
+
+              <div className="field">
+                <span className="field-label">Setup Code</span>
+                <div className="row-actions">
+                  <code className="mono pair-code-value" data-testid="pair-setup-code">
+                    {issued.code}
+                  </code>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void copyText('code', issued.code)}
+                  >
+                    {copiedField === 'code' ? <CheckCircleIcon size={14} /> : <CopyIcon size={14} />}
+                    <span>{copiedField === 'code' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="field">
+                <span className="field-label">Server Ed25519 Fingerprint</span>
+                <code className="mono field-hint" style={{ wordBreak: 'break-all' }} data-testid="pair-fingerprint">
+                  <ShieldLockIcon size={12} /> {issued.fingerprint}
+                </code>
+              </div>
+            </div>
+          </div>
+
+          <div className="field">
+            <span className="field-label">Pairing URI</span>
+            <div className="row-actions">
+              <code className="mono pair-cli-box" data-testid="pair-uri-value">
+                {issued.uri}
+              </code>
+              <button type="button" className="btn btn-sm" onClick={() => void copyText('uri', issued.uri)}>
+                {copiedField === 'uri' ? <CheckCircleIcon size={14} /> : <CopyIcon size={14} />}
+                <span>{copiedField === 'uri' ? 'Copied' : 'Copy URI'}</span>
               </button>
             </div>
           </div>
-        )}
-      </div>
-    </div>
+
+          <div className="field">
+            <span className="field-label">CLI Command</span>
+            <div className="row-actions">
+              <code className="mono pair-cli-box" data-testid="pair-cli-command">
+                {issued.cli_command}
+              </code>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void copyText('cli', issued.cli_command)}
+              >
+                {copiedField === 'cli' ? <CheckCircleIcon size={14} /> : <CopyIcon size={14} />}
+                <span>{copiedField === 'cli' ? 'Copied' : 'Copy CLI'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="row-actions" style={{ justifyContent: 'space-between' }}>
+            <button type="button" className="btn btn-sm" onClick={() => void handleGenerate()} disabled={issuing}>
+              Regenerate Code
+            </button>
+            <button type="button" className="btn btn-primary btn-sm" onClick={onClose}>
+              Done
+            </button>
+          </div>
+        </div>
+      )}
+    </ModalDialog>
   );
 }

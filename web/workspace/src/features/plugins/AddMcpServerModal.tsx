@@ -7,6 +7,7 @@ import {
   buildAddMcpServerPatch,
   signAndStoreVaultSecret,
 } from './pluginConfigHelpers';
+import { ModalDialog } from '../../components/ModalDialog';
 
 export type AddModalMode = 'mcp' | 'local_plugin';
 
@@ -183,174 +184,181 @@ export function AddMcpServerModal({
         : 'Add Custom MCP Server';
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={title} data-testid="add-mcp-modal">
-      <div className="modal-card" style={{ maxWidth: 520 }}>
-        <div className="modal-header">
-          <h3 className="modal-title">{title}</h3>
-          <button type="button" className="btn btn-ghost btn-icon" aria-label="Close" onClick={onClose}>
-            <XIcon size={15} />
-          </button>
-        </div>
+    <ModalDialog
+      label={title}
+      testId="add-mcp-modal"
+      style={{ maxWidth: 520 }}
+      onDismiss={() => {
+        if (!busy) onClose();
+      }}
+    >
+      <div className="modal-header">
+        <h3 className="modal-title">{title}</h3>
+        <button type="button" className="btn btn-ghost btn-icon" aria-label="Close" onClick={onClose}>
+          <XIcon size={15} />
+        </button>
+      </div>
 
-        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {error && (
-            <div className="banner banner-danger" role="alert">
-              <span>{error}</span>
+      <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {error && (
+          <div className="banner banner-danger" role="alert">
+            <span>{error}</span>
+          </div>
+        )}
+
+        {mode === 'local_plugin' ? (
+          <form onSubmit={(e) => void handleInstallPlugin(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <label className="field">
+              <span className="field-label">Plugin Registry Reference</span>
+              <input
+                className="input"
+                placeholder="gmail or github@0.1.0"
+                value={localPluginRef}
+                data-testid="install-plugin-ref-input"
+                data-autofocus
+                onChange={(e) => setLocalPluginRef(e.target.value)}
+              />
+              <span className="field-hint">
+                Installs from Aura&apos;s signed curated registry into quarantine. Nothing runs until you review and approve.
+              </span>
+            </label>
+            <div className="row-actions" style={{ justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn" onClick={onClose} disabled={busy}>
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={busy} data-testid="install-plugin-submit-btn">
+                {busy ? 'Installing…' : 'Install into Quarantine'}
+              </button>
             </div>
-          )}
+          </form>
+        ) : (
+          <form onSubmit={(e) => void handleSubmitMcp(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {preset?.description && <p className="field-hint" style={{ margin: 0 }}>{preset.description}</p>}
 
-          {mode === 'local_plugin' ? (
-            <form onSubmit={(e) => void handleInstallPlugin(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <label className="field">
-                <span className="field-label">Plugin Registry Reference</span>
-                <input
-                  className="input"
-                  placeholder="gmail or github@0.1.0"
-                  value={localPluginRef}
-                  data-testid="install-plugin-ref-input"
-                  onChange={(e) => setLocalPluginRef(e.target.value)}
-                />
-                <span className="field-hint">
-                  Installs from Aura&apos;s signed curated registry into quarantine. Nothing runs until you review and approve.
-                </span>
-              </label>
-              <div className="row-actions" style={{ justifyContent: 'flex-end', gap: 8 }}>
-                <button type="button" className="btn" onClick={onClose} disabled={busy}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary" disabled={busy} data-testid="install-plugin-submit-btn">
-                  {busy ? 'Installing…' : 'Install into Quarantine'}
-                </button>
-              </div>
-            </form>
-          ) : (
-            <form onSubmit={(e) => void handleSubmitMcp(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {preset?.description && <p className="field-hint" style={{ margin: 0 }}>{preset.description}</p>}
+            <label className="field">
+              <span className="field-label">Server Name</span>
+              <input
+                className="input"
+                placeholder="context7"
+                value={name}
+                data-testid="mcp-name-input"
+                data-autofocus
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
 
-              <label className="field">
-                <span className="field-label">Server Name</span>
-                <input
-                  className="input"
-                  placeholder="context7"
-                  value={name}
-                  data-testid="mcp-name-input"
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </label>
+            <label className="field">
+              <span className="field-label">Transport</span>
+              <select
+                className="select"
+                value={transport}
+                data-testid="mcp-transport-select"
+                onChange={(e) =>
+                  setTransport(e.target.value as 'stdio' | 'streamable_http' | 'legacy_sse')
+                }
+              >
+                <option value="streamable_http">Remote HTTP (Streamable HTTP)</option>
+                <option value="stdio">Local Command (stdio)</option>
+                <option value="legacy_sse">Legacy SSE</option>
+              </select>
+            </label>
 
-              <label className="field">
-                <span className="field-label">Transport</span>
-                <select
-                  className="select"
-                  value={transport}
-                  data-testid="mcp-transport-select"
-                  onChange={(e) =>
-                    setTransport(e.target.value as 'stdio' | 'streamable_http' | 'legacy_sse')
-                  }
-                >
-                  <option value="streamable_http">Remote HTTP (Streamable HTTP)</option>
-                  <option value="stdio">Local Command (stdio)</option>
-                  <option value="legacy_sse">Legacy SSE</option>
-                </select>
-              </label>
-
-              {transport === 'stdio' ? (
-                <>
-                  <label className="field">
-                    <span className="field-label">Executable Path (Absolute)</span>
-                    <input
-                      className="input mono"
-                      placeholder="/usr/local/bin/npx"
-                      value={command}
-                      data-testid="mcp-command-input"
-                      onChange={(e) => setCommand(e.target.value)}
-                    />
-                    {!command && (
-                      <span className="field-hint">
-                        Enter the absolute path to npx or your MCP binary on the Aura server (e.g. /usr/local/bin/npx).
-                      </span>
-                    )}
-                  </label>
-                  <label className="field">
-                    <span className="field-label">Arguments (space-separated)</span>
-                    <input
-                      className="input mono"
-                      placeholder="-y @upstash/context7-mcp"
-                      value={argsText}
-                      data-testid="mcp-args-input"
-                      onChange={(e) => setArgsText(e.target.value)}
-                    />
-                  </label>
-                </>
-              ) : (
-                <>
-                  <label className="field">
-                    <span className="field-label">Endpoint URL</span>
-                    <input
-                      className="input mono"
-                      type="url"
-                      placeholder="https://mcp.example.com/mcp"
-                      value={url}
-                      data-testid="mcp-url-input"
-                      onChange={(e) => setUrl(e.target.value)}
-                    />
-                  </label>
-                  {transport === 'legacy_sse' && (
-                    <label className="row-actions" style={{ gap: 8, cursor: 'pointer', fontSize: 13 }}>
-                      <input
-                        type="checkbox"
-                        checked={compatibilityAck}
-                        data-testid="mcp-legacy-sse-ack-checkbox"
-                        onChange={(e) => setCompatibilityAck(e.target.checked)}
-                      />
-                      <span>I acknowledge this server uses deprecated Legacy SSE transport</span>
-                    </label>
-                  )}
-                </>
-              )}
-
-              {envPlaceholders.map((ph) => (
-                <label key={ph.vault_name} className="field">
-                  <span className="field-label">{ph.label}</span>
+            {transport === 'stdio' ? (
+              <>
+                <label className="field">
+                  <span className="field-label">Executable Path (Absolute)</span>
                   <input
-                    className="input"
-                    type="password"
-                    autoComplete="off"
-                    placeholder={ph.placeholder || 'Optional API token'}
-                    value={tokenValues[ph.vault_name] || ''}
-                    data-testid={`mcp-secret-input-${ph.vault_name}`}
-                    onChange={(e) =>
-                      setTokenValues((prev) => ({
-                        ...prev,
-                        [ph.vault_name]: e.target.value,
-                      }))
-                    }
+                    className="input mono"
+                    placeholder="/usr/local/bin/npx"
+                    value={command}
+                    data-testid="mcp-command-input"
+                    onChange={(e) => setCommand(e.target.value)}
+                  />
+                  {!command && (
+                    <span className="field-hint">
+                      Enter the absolute path to npx or your MCP binary on the Aura server (e.g. /usr/local/bin/npx).
+                    </span>
+                  )}
+                </label>
+                <label className="field">
+                  <span className="field-label">Arguments (space-separated)</span>
+                  <input
+                    className="input mono"
+                    placeholder="-y @upstash/context7-mcp"
+                    value={argsText}
+                    data-testid="mcp-args-input"
+                    onChange={(e) => setArgsText(e.target.value)}
                   />
                 </label>
-              ))}
+              </>
+            ) : (
+              <>
+                <label className="field">
+                  <span className="field-label">Endpoint URL</span>
+                  <input
+                    className="input mono"
+                    type="url"
+                    placeholder="https://mcp.example.com/mcp"
+                    value={url}
+                    data-testid="mcp-url-input"
+                    onChange={(e) => setUrl(e.target.value)}
+                  />
+                </label>
+                {transport === 'legacy_sse' && (
+                  <label className="row-actions" style={{ gap: 8, cursor: 'pointer', fontSize: 13 }}>
+                    <input
+                      type="checkbox"
+                      checked={compatibilityAck}
+                      data-testid="mcp-legacy-sse-ack-checkbox"
+                      onChange={(e) => setCompatibilityAck(e.target.checked)}
+                    />
+                    <span>I acknowledge this server uses deprecated Legacy SSE transport</span>
+                  </label>
+                )}
+              </>
+            )}
 
-              <label className="row-actions" style={{ gap: 8, cursor: 'pointer', fontSize: 13 }}>
+            {envPlaceholders.map((ph) => (
+              <label key={ph.vault_name} className="field">
+                <span className="field-label">{ph.label}</span>
                 <input
-                  type="checkbox"
-                  checked={enableForAura}
-                  data-testid="mcp-enable-for-aura-checkbox"
-                  onChange={(e) => setEnableForAura(e.target.checked)}
+                  className="input"
+                  type="password"
+                  autoComplete="off"
+                  placeholder={ph.placeholder || 'Optional API token'}
+                  value={tokenValues[ph.vault_name] || ''}
+                  data-testid={`mcp-secret-input-${ph.vault_name}`}
+                  onChange={(e) =>
+                    setTokenValues((prev) => ({
+                      ...prev,
+                      [ph.vault_name]: e.target.value,
+                    }))
+                  }
                 />
-                <span>Enable for Aura (default assistant)</span>
               </label>
+            ))}
 
-              <div className="row-actions" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
-                <button type="button" className="btn" onClick={onClose} disabled={busy}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary" disabled={busy} data-testid="add-mcp-submit-btn">
-                  {busy ? 'Adding…' : 'Add MCP Server'}
-                </button>
-              </div>
-            </form>
-          )}
-        </div>
+            <label className="row-actions" style={{ gap: 8, cursor: 'pointer', fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={enableForAura}
+                data-testid="mcp-enable-for-aura-checkbox"
+                onChange={(e) => setEnableForAura(e.target.checked)}
+              />
+              <span>Enable for Aura (default assistant)</span>
+            </label>
+
+            <div className="row-actions" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+              <button type="button" className="btn" onClick={onClose} disabled={busy}>
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={busy} data-testid="add-mcp-submit-btn">
+                {busy ? 'Adding…' : 'Add MCP Server'}
+              </button>
+            </div>
+          </form>
+        )}
       </div>
-    </div>
+    </ModalDialog>
   );
 }

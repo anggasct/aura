@@ -55,6 +55,7 @@ import {
   XIcon,
 } from './components/Icons';
 import { PasskeyModal } from './components/PasskeyModal';
+import { ConfirmDialog } from './components/ConfirmDialog';
 import { CardSkeleton } from './components/PhaseProgress';
 import { SplitPaneHandle } from './components/SplitPaneHandle';
 import type { TalkSpeakTextEvent, TalkStartedEvent, TalkTranscriptEntry } from './components/TalkDrawer';
@@ -997,6 +998,17 @@ function sessionDateBucketLabel(iso?: string): 'Today' | 'Yesterday' | 'Previous
   return 'Older';
 }
 
+function deleteFailureMessage(err: unknown, cascade: boolean): string {
+  if (!(err instanceof AuraApiError)) {
+    return 'This chat could not be deleted. Check that Aura is running, then try again.';
+  }
+  if (err.code === 'session_busy') {
+    const where = cascade ? 'in this chat or one of its forks' : 'in this chat';
+    return `Aura is still replying ${where}. Stop the reply or wait for it to finish, then delete.`;
+  }
+  return 'Aura could not delete this chat. Try again.';
+}
+
 export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) {
   const client = useMemo(() => initialClient || new AuraWorkspaceClient(), [initialClient]);
 
@@ -1071,6 +1083,10 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [projectFilter, setProjectFilter] = useState<string>('all');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [movingSessionId, setMovingSessionId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string; cascade: boolean } | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const newChatButtonRef = useRef<HTMLButtonElement>(null);
   const [addProjectOpen, setAddProjectOpen] = useState(false);
   const [addProjectInitialNodeId, setAddProjectInitialNodeId] = useState<string | undefined>(undefined);
   const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false);
@@ -1680,11 +1696,13 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             return;
           }
           if (frame.type === 'session.deleted' && sid) {
-            const remaining = sessionsRef.current.filter((s) => s.id !== sid);
-            setSessions((prev) => prev.filter((s) => s.id !== sid));
-            if (activeSessionRef.current === sid) {
+            const deleted = (frame.payload as { deleted_session_ids?: string[] } | undefined)?.deleted_session_ids;
+            const removedIds = new Set([sid, ...(deleted ?? [])]);
+            const remaining = sessionsRef.current.filter((s) => !removedIds.has(s.id));
+            setSessions((prev) => prev.filter((s) => !removedIds.has(s.id)));
+            if (activeSessionRef.current && removedIds.has(activeSessionRef.current)) {
               clearPendingDeltas();
-              setActiveTurnSessionId((curr) => (curr === sid ? null : curr));
+              setActiveTurnSessionId((curr) => (curr && removedIds.has(curr) ? null : curr));
               if (remaining[0]) {
                 const nextSession = remaining[0];
                 setActiveSessionId(nextSession.id);
@@ -2641,11 +2659,38 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     await handleSelectSession(forked.session_id);
   };
 
-  const handleDeleteSession = async (sid: string) => {
-    await client.deleteSession(sid, false);
-    const remaining = sessions.filter((s) => s.id !== sid);
+  const closeDeletePrompt = () => {
+    setPendingDelete(null);
+    setDeleteError(null);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete) return;
+    const { id, cascade } = pendingDelete;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    let removed: Set<string>;
+    try {
+      const result = await client.deleteSession(id, cascade);
+      removed = new Set(result.deleted_session_ids?.length ? result.deleted_session_ids : [id]);
+    } catch (err) {
+      if (err instanceof AuraApiError && err.code === 'not_found') {
+        removed = new Set([id]);
+      } else {
+        if (!cascade && err instanceof AuraApiError && err.code === 'session_has_forks') {
+          setPendingDelete({ ...pendingDelete, cascade: true });
+        } else {
+          setDeleteError(deleteFailureMessage(err, cascade));
+        }
+        return;
+      }
+    } finally {
+      setDeleteBusy(false);
+    }
+    const remaining = sessions.filter((s) => !removed.has(s.id));
     setSessions(remaining);
-    if (activeSessionId === sid) {
+    closeDeletePrompt();
+    if (activeSessionId && removed.has(activeSessionId)) {
       if (remaining[0]) {
         await handleSelectSession(remaining[0].id);
       } else {
@@ -3292,7 +3337,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               className="btn btn-ghost btn-icon"
               style={{ minWidth: 26, minHeight: 26 }}
               aria-label={`Delete ${s.title || s.id}`}
-              onClick={() => void handleDeleteSession(s.id)}
+              onClick={() => setPendingDelete({ id: s.id, title: s.title || 'Untitled chat', cascade: false })}
             >
               <TrashIcon size={13} />
             </button>
@@ -3371,6 +3416,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               <div className="row-actions" style={{ justifyContent: 'space-between', gap: 6 }}>
                 <button
                   type="button"
+                  ref={newChatButtonRef}
                   className="btn btn-primary btn-sm"
                   style={{ flex: 1 }}
                   onClick={() => void handleNewChat()}
@@ -4618,6 +4664,23 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         </div>
       )}
 
+      {pendingDelete && (
+        <ConfirmDialog
+          key={pendingDelete.cascade ? 'forks' : 'single'}
+          title={pendingDelete.cascade ? 'Session has forked chats' : 'Delete session?'}
+          body={
+            pendingDelete.cascade
+              ? `Other sessions were forked from "${pendingDelete.title}". Delete this session and all of its forked chats?`
+              : `This permanently removes "${pendingDelete.title}" and its messages across your devices.`
+          }
+          confirmLabel={pendingDelete.cascade ? 'Delete session and forked chats' : 'Delete'}
+          busy={deleteBusy}
+          error={deleteError}
+          onConfirm={() => void handleConfirmDelete()}
+          onCancel={closeDeletePrompt}
+          fallbackFocus={() => newChatButtonRef.current}
+        />
+      )}
       <PasskeyModal
         open={trustedModal !== null}
         title={trustedModal?.title || ''}

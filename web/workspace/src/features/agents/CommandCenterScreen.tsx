@@ -682,7 +682,7 @@ export function CommandCenterScreen({
                     type="button"
                     role="radio"
                     aria-checked={!steerInterrupt}
-                    className={`segmented-btn ${!steerInterrupt ? 'active' : ''}`}
+                    className="segmented-btn"
                     onClick={() => setSteerInterrupt(false)}
                     data-testid="steer-mode-queue"
                   >
@@ -692,7 +692,7 @@ export function CommandCenterScreen({
                     type="button"
                     role="radio"
                     aria-checked={steerInterrupt}
-                    className={`segmented-btn ${steerInterrupt ? 'active' : ''}`}
+                    className="segmented-btn"
                     onClick={() => setSteerInterrupt(true)}
                     data-testid="steer-mode-interrupt"
                   >

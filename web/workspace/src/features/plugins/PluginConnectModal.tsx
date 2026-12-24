@@ -7,6 +7,7 @@ import type {
 } from '../../api/types';
 import { CheckCircleIcon, KeyVaultIcon, XIcon } from '../../components/Icons';
 import { signAndStoreVaultSecret } from './pluginConfigHelpers';
+import { ModalDialog } from '../../components/ModalDialog';
 
 interface PluginConnectModalProps {
   client: AuraWorkspaceClient;
@@ -212,176 +213,182 @@ export function PluginConnectModal({
     : `Connect ${plugin?.name || ''}`;
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={title} data-testid="plugin-connect-modal">
-      <div className="modal-card" style={{ maxWidth: 520 }}>
-        <div className="modal-header">
-          <div className="row-actions" style={{ gap: 8 }}>
-            <KeyVaultIcon size={18} />
-            <h3 className="modal-title">{title}</h3>
-          </div>
-          <button type="button" className="btn btn-ghost btn-icon" aria-label="Close" onClick={handleClose}>
-            <XIcon size={15} />
-          </button>
+    <ModalDialog
+      label={title}
+      testId="plugin-connect-modal"
+      style={{ maxWidth: 520 }}
+      onDismiss={() => {
+        if (!busy) handleClose();
+      }}
+    >
+      <div className="modal-header">
+        <div className="row-actions" style={{ gap: 8 }}>
+          <KeyVaultIcon size={18} />
+          <h3 className="modal-title">{title}</h3>
         </div>
+        <button type="button" className="btn btn-ghost btn-icon" aria-label="Close" onClick={handleClose}>
+          <XIcon size={15} />
+        </button>
+      </div>
 
-        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {error && (
-            <div className="banner banner-danger" role="alert" data-testid="plugin-connect-error">
-              <span>{error}</span>
+      <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        {error && (
+          <div className="banner banner-danger" role="alert" data-testid="plugin-connect-error">
+            <span>{error}</span>
+          </div>
+        )}
+
+        {needsSecretSetup ? (
+          <form onSubmit={(e) => void handleSaveSecrets(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <p className="field-hint" style={{ margin: 0 }}>
+              {googleSetupOnly
+                ? 'Enter your self-hosted Google Cloud OAuth Client ID and Secret once. Aura encrypts them in your local Secret Vault and shares them across Gmail, Drive, Calendar, Sheets, Contacts, and Tasks.'
+                : isOAuth
+                  ? `Before signing in with ${plugin?.name}, save your OAuth client credentials securely in Aura Vault.`
+                  : `Enter your ${plugin?.name} credentials below. They are encrypted in Aura Vault and never stored in plaintext config.`}
+            </p>
+
+            {requirements.map((req, index) => (
+              <label key={req.vault_name || req.name} className="field">
+                <span className="field-label">
+                  {req.label}{' '}
+                  {req.configured && (
+                    <span className="badge badge-success" style={{ marginLeft: 6 }}>
+                      Saved
+                    </span>
+                  )}
+                </span>
+                <input
+                  className="input"
+                  type={req.secret ? 'password' : 'text'}
+                  autoComplete="off"
+                  placeholder={req.configured ? 'Leave blank to keep current value' : req.placeholder || ''}
+                  value={secretValues[req.vault_name] || ''}
+                  data-testid={`plugin-secret-input-${req.vault_name}`}
+                  data-autofocus={index === 0 || undefined}
+                  onChange={(e) =>
+                    setSecretValues((prev) => ({
+                      ...prev,
+                      [req.vault_name]: e.target.value,
+                    }))
+                  }
+                />
+                {req.help_text && <span className="field-hint">{req.help_text}</span>}
+              </label>
+            ))}
+
+            <div className="row-actions" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+              <button type="button" className="btn" onClick={handleClose} disabled={busy}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={busy}
+                data-testid="plugin-connect-save-secrets-btn"
+              >
+                {busy ? 'Saving…' : googleSetupOnly ? 'Save Google Credentials' : isOAuth ? 'Save & Continue to Sign In' : 'Save & Connect'}
+              </button>
             </div>
-          )}
+          </form>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <p className="field-hint" style={{ margin: 0 }}>
+              Authorize <strong>{plugin?.name}</strong> in your browser using PKCE OAuth2. Tokens stay isolated inside your Aura station.
+            </p>
 
-          {needsSecretSetup ? (
-            <form onSubmit={(e) => void handleSaveSecrets(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <p className="field-hint" style={{ margin: 0 }}>
-                {googleSetupOnly
-                  ? 'Enter your self-hosted Google Cloud OAuth Client ID and Secret once. Aura encrypts them in your local Secret Vault and shares them across Gmail, Drive, Calendar, Sheets, Contacts, and Tasks.'
-                  : isOAuth
-                    ? `Before signing in with ${plugin?.name}, save your OAuth client credentials securely in Aura Vault.`
-                    : `Enter your ${plugin?.name} credentials below. They are encrypted in Aura Vault and never stored in plaintext config.`}
-              </p>
+            {oauthState?.status === 'ready' && oauthState.authorize_url ? (
+              <div className="card card-compact" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div className="row-actions" style={{ gap: 8 }}>
+                  <CheckCircleIcon size={16} />
+                  <strong>Browser authorization started</strong>
+                </div>
+                <p className="field-hint" style={{ margin: 0 }}>
+                  Complete sign-in in the browser window. If it didn&apos;t open automatically, open it manually below.
+                </p>
+                {oauthState.redirect_uri && (
+                  <div className="field-hint mono" style={{ fontSize: 11.5, wordBreak: 'break-all' }}>
+                    Redirect URI: {oauthState.redirect_uri}
+                  </div>
+                )}
+                <div className="row-actions" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <a
+                    href={oauthState.authorize_url}
+                    target="_blank"
+                    className="btn btn-primary btn-sm"
+                    data-testid="plugin-oauth-open-link"
+                  >
+                    Open Sign-In Page
+                  </a>
+                  {oauthState.mode === 'callback' && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={busy}
+                      data-testid="plugin-oauth-prefer-paste-btn"
+                      onClick={() => void handleStartOAuth(true)}
+                    >
+                      Use Desktop Loopback Paste
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setShowPasteFallback((v) => !v)}
+                    data-testid="plugin-oauth-toggle-paste"
+                  >
+                    {showPasteFallback ? 'Hide Paste Callback URL' : 'Paste Callback URL Instead'}
+                  </button>
+                </div>
 
-              {requirements.map((req) => (
-                <label key={req.vault_name || req.name} className="field">
-                  <span className="field-label">
-                    {req.label}{' '}
-                    {req.configured && (
-                      <span className="badge badge-success" style={{ marginLeft: 6 }}>
-                        Saved
+                {showPasteFallback && (
+                  <form onSubmit={(e) => void handleCompletePaste(e)} style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+                    <label className="field">
+                      <span className="field-label">Redirected Callback URL</span>
+                      <input
+                        className="input input-sm"
+                        type="url"
+                        placeholder={oauthState.redirect_uri ? `${oauthState.redirect_uri}?code=...&state=...` : 'http://127.0.0.1:.../callback?code=...'}
+                        value={pasteUrl}
+                        data-testid="plugin-oauth-paste-input"
+                        onChange={(e) => setPasteUrl(e.target.value)}
+                      />
+                      <span className="field-hint">
+                        After approving in the browser, copy the full URL from the address bar and paste it here.
                       </span>
-                    )}
-                  </span>
-                  <input
-                    className="input"
-                    type={req.secret ? 'password' : 'text'}
-                    autoComplete="off"
-                    placeholder={req.configured ? 'Leave blank to keep current value' : req.placeholder || ''}
-                    value={secretValues[req.vault_name] || ''}
-                    data-testid={`plugin-secret-input-${req.vault_name}`}
-                    onChange={(e) =>
-                      setSecretValues((prev) => ({
-                        ...prev,
-                        [req.vault_name]: e.target.value,
-                      }))
-                    }
-                  />
-                  {req.help_text && <span className="field-hint">{req.help_text}</span>}
-                </label>
-              ))}
-
-              <div className="row-actions" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+                    </label>
+                    <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
+                      <button
+                        type="submit"
+                        className="btn btn-primary btn-sm"
+                        disabled={busy}
+                        data-testid="plugin-oauth-complete-btn"
+                      >
+                        {busy ? 'Verifying…' : 'Complete Connection'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            ) : (
+              <div className="row-actions" style={{ justifyContent: 'flex-end', gap: 8 }}>
                 <button type="button" className="btn" onClick={handleClose} disabled={busy}>
                   Cancel
                 </button>
                 <button
-                  type="submit"
+                  type="button"
                   className="btn btn-primary"
                   disabled={busy}
-                  data-testid="plugin-connect-save-secrets-btn"
+                  data-testid="plugin-oauth-start-btn"
+                  onClick={() => void handleStartOAuth()}
                 >
-                  {busy ? 'Saving…' : googleSetupOnly ? 'Save Google Credentials' : isOAuth ? 'Save & Continue to Sign In' : 'Save & Connect'}
+                  {busy ? 'Starting…' : `Continue to ${plugin?.name}`}
                 </button>
               </div>
-            </form>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <p className="field-hint" style={{ margin: 0 }}>
-                Authorize <strong>{plugin?.name}</strong> in your browser using PKCE OAuth2. Tokens stay isolated inside your Aura station.
-              </p>
-
-              {oauthState?.status === 'ready' && oauthState.authorize_url ? (
-                <div className="card card-compact" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  <div className="row-actions" style={{ gap: 8 }}>
-                    <CheckCircleIcon size={16} />
-                    <strong>Browser authorization started</strong>
-                  </div>
-                  <p className="field-hint" style={{ margin: 0 }}>
-                    Complete sign-in in the browser window. If it didn&apos;t open automatically, open it manually below.
-                  </p>
-                  {oauthState.redirect_uri && (
-                    <div className="field-hint mono" style={{ fontSize: 11.5, wordBreak: 'break-all' }}>
-                      Redirect URI: {oauthState.redirect_uri}
-                    </div>
-                  )}
-                  <div className="row-actions" style={{ gap: 8, flexWrap: 'wrap' }}>
-                    <a
-                      href={oauthState.authorize_url}
-                      target="_blank"
-                      className="btn btn-primary btn-sm"
-                      data-testid="plugin-oauth-open-link"
-                    >
-                      Open Sign-In Page
-                    </a>
-                    {oauthState.mode === 'callback' && (
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        disabled={busy}
-                        data-testid="plugin-oauth-prefer-paste-btn"
-                        onClick={() => void handleStartOAuth(true)}
-                      >
-                        Use Desktop Loopback Paste
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => setShowPasteFallback((v) => !v)}
-                      data-testid="plugin-oauth-toggle-paste"
-                    >
-                      {showPasteFallback ? 'Hide Paste Callback URL' : 'Paste Callback URL Instead'}
-                    </button>
-                  </div>
-
-                  {showPasteFallback && (
-                    <form onSubmit={(e) => void handleCompletePaste(e)} style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
-                      <label className="field">
-                        <span className="field-label">Redirected Callback URL</span>
-                        <input
-                          className="input input-sm"
-                          type="url"
-                          placeholder={oauthState.redirect_uri ? `${oauthState.redirect_uri}?code=...&state=...` : 'http://127.0.0.1:.../callback?code=...'}
-                          value={pasteUrl}
-                          data-testid="plugin-oauth-paste-input"
-                          onChange={(e) => setPasteUrl(e.target.value)}
-                        />
-                        <span className="field-hint">
-                          After approving in the browser, copy the full URL from the address bar and paste it here.
-                        </span>
-                      </label>
-                      <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
-                        <button
-                          type="submit"
-                          className="btn btn-primary btn-sm"
-                          disabled={busy}
-                          data-testid="plugin-oauth-complete-btn"
-                        >
-                          {busy ? 'Verifying…' : 'Complete Connection'}
-                        </button>
-                      </div>
-                    </form>
-                  )}
-                </div>
-              ) : (
-                <div className="row-actions" style={{ justifyContent: 'flex-end', gap: 8 }}>
-                  <button type="button" className="btn" onClick={handleClose} disabled={busy}>
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={busy}
-                    data-testid="plugin-oauth-start-btn"
-                    onClick={() => void handleStartOAuth()}
-                  >
-                    {busy ? 'Starting…' : `Continue to ${plugin?.name}`}
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </div>
-    </div>
+    </ModalDialog>
   );
 }

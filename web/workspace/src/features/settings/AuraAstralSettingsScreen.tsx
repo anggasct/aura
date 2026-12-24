@@ -728,7 +728,6 @@ export function AuraAstralSettingsScreen({
           {checklist.map((item) => (
             <div
               key={item.kind}
-              className="list-row"
               data-testid={`astral-perm-${item.kind}`}
               style={{
                 display: 'flex',
