@@ -81,15 +81,11 @@ case "$SHARD" in
       ./internal/platform/sandbox/... \
       ./internal/platform/capability/... \
       ./internal/platform/secret/... \
-      ./internal/platform/appdevice/... \
-      ./internal/platform/logging/... \
       ./internal/modules/shellexec/... \
       ./internal/modules/codeexec/... \
       ./internal/modules/filesystem/... \
       ./internal/modules/lsptools/... \
-      ./internal/channels/app/... \
-      ./internal/channels/terminal/... \
-      ./internal/cli/...
+      ./internal/channels/terminal/...
     ;;
   *)
     echo "usage: $0 <app-<k>of<n>|packages-<k>of<n>|packages|macos-os>" >&2

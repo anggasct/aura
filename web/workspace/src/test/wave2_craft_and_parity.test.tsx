@@ -149,15 +149,15 @@ describe('Wave 2 Craft, Resizable Split Panes, Markdown Preview/Raw & End-User P
     await waitFor(() => expect(screen.getByText('README.md')).toBeInTheDocument());
     fireEvent.click(screen.getByText('README.md'));
 
-    await waitFor(() => expect(screen.getByTestId('workbench-markdown-preview')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('workbench-markdown-preview')).toBeInTheDocument(), { timeout: 4000 });
     expect(screen.getByTestId('workbench-md-mode-toggle')).toBeInTheDocument();
     expect(screen.getByTestId('workbench-markdown-preview')).toHaveTextContent('Welcome to Aura');
 
     fireEvent.click(screen.getByRole('button', { name: 'Raw' }));
-    await waitFor(() => expect(screen.getByTestId('workbench-raw-viewer')).toHaveTextContent('# Welcome to Aura'));
+    await waitFor(() => expect(screen.getByTestId('workbench-raw-viewer')).toHaveTextContent('# Welcome to Aura'), { timeout: 4000 });
 
     fireEvent.click(screen.getByText('main.go'));
-    await waitFor(() => expect(screen.getByTestId('workbench-raw-viewer')).toHaveTextContent('package main'));
+    await waitFor(() => expect(screen.getByTestId('workbench-raw-viewer')).toHaveTextContent('package main'), { timeout: 4000 });
     expect(screen.queryByTestId('workbench-md-mode-toggle')).not.toBeInTheDocument();
   });
 

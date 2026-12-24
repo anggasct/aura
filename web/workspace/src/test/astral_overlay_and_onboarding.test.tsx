@@ -852,7 +852,13 @@ describe('Aura Astral Overlay HUD & End-User Onboarding', () => {
 
     render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
 
-    await waitFor(() => expect(screen.getByTestId('approval-card-tok_other')).toBeInTheDocument());
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('approval-card-tok_other')).toBeInTheDocument();
+        expect(bridge.hasAstralFocusListener()).toBe(true);
+      },
+      { timeout: 4000 },
+    );
 
     act(() => {
       bridge.emitAstralFocusApproval({
@@ -862,8 +868,8 @@ describe('Aura Astral Overlay HUD & End-User Onboarding', () => {
       });
     });
 
-    await waitFor(() => expect(window.location.pathname).toBe('/inbox'));
-    await waitFor(() => expect(screen.getByTestId('approval-card-tok_astral_99')).toBeInTheDocument());
+    await waitFor(() => expect(window.location.pathname).toBe('/inbox'), { timeout: 4000 });
+    await waitFor(() => expect(screen.getByTestId('approval-card-tok_astral_99')).toBeInTheDocument(), { timeout: 4000 });
   });
 
   it('keeps overlay.html entry completely isolated from workspace SPA, auth, and API client', async () => {

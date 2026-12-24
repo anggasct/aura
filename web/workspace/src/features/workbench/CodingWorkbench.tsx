@@ -121,12 +121,6 @@ export function CodingWorkbench({
   );
 
   useEffect(() => {
-    if (!selectedFile) return;
-    setFileCopied(false);
-    setFileViewMode(isMarkdownFilePath(selectedFile.file.path) ? 'preview' : 'raw');
-  }, [selectedFile]);
-
-  useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
 
@@ -200,6 +194,8 @@ export function CodingWorkbench({
         folder: folderAlias,
       });
       setSelectedFile({ folderAlias, file: res });
+      setFileCopied(false);
+      setFileViewMode(isMarkdownFilePath(res.path) ? 'preview' : 'raw');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to inspect file');
     } finally {

@@ -303,6 +303,10 @@ export class MockRuntimeBridge implements RuntimeBridge {
     };
   }
 
+  hasAstralFocusListener(): boolean {
+    return this.astralFocusListeners.size > 0;
+  }
+
   emitAstralFocusApproval(event: AstralFocusApprovalEvent) {
     for (const listener of this.astralFocusListeners) {
       listener(event);

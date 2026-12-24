@@ -503,8 +503,10 @@ describe('Remote Node Execution, Unified Project Picker, Offline Fail-Closed, Ad
       />,
     );
 
-    await waitFor(() => expect(screen.getByTestId('settings-nodes-screen')).toBeInTheDocument());
-    expect(screen.getByText('MacBook Pro')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-nodes-screen')).toBeInTheDocument();
+      expect(screen.getByText('MacBook Pro')).toBeInTheDocument();
+    });
 
     fireEvent.click(screen.getByTestId('open-add-node-modal-btn'));
     expect(screen.getByTestId('add-node-modal')).toBeInTheDocument();
