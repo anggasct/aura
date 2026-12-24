@@ -233,6 +233,30 @@ ORDER BY created_at ASC, node_id ASC`, ownerID)
 	return peers, nil
 }
 
+func (s *SQLiteStore) ListAllActivePeerEndpoints(ctx context.Context) ([]string, error) {
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+SELECT DISTINCT endpoint
+FROM mesh_peer
+WHERE status = 'active' AND endpoint != ''
+ORDER BY endpoint ASC`)
+	if err != nil {
+		return nil, classifyDBErr("list active peer endpoints", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var endpoints []string
+	for rows.Next() {
+		var ep string
+		if err := rows.Scan(&ep); err != nil {
+			return nil, classifyDBErr("scan active peer endpoint", err)
+		}
+		endpoints = append(endpoints, ep)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyDBErr("list active peer endpoints", err)
+	}
+	return endpoints, nil
+}
+
 func (s *SQLiteStore) UpdatePeerStatus(ctx context.Context, ownerID, nodeID, status string) error {
 	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 UPDATE mesh_peer SET status = ?, updated_at = ?

@@ -3,6 +3,7 @@ package desktop
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/egress"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/secret"
 )
 
@@ -40,6 +42,7 @@ const (
 var (
 	metadataV4Prefix = netip.MustParsePrefix("169.254.0.0/16")
 	linkLocalV6      = netip.MustParsePrefix("fe80::/10")
+	cgnatPrefix      = netip.MustParsePrefix("100.64.0.0/10")
 	awsIMDSv6Addr    = netip.MustParseAddr("fd00:ec2::254")
 )
 
@@ -113,6 +116,16 @@ func isForbiddenMetadataIP(addr netip.Addr) bool {
 	return linkLocalV6.Contains(addr)
 }
 
+func containsUnmappedPeer(peers []netip.Addr, target netip.Addr) bool {
+	target = target.Unmap()
+	for _, p := range peers {
+		if p.Unmap() == target {
+			return true
+		}
+	}
+	return false
+}
+
 func isAllowedGrounderIP(ip net.IP, allowLAN bool, pairedPeerIPs []netip.Addr) bool {
 	if len(ip) == 0 {
 		return false
@@ -134,10 +147,18 @@ func isAllowedGrounderIP(ip net.IP, allowLAN bool, pairedPeerIPs []netip.Addr) b
 	if egress.IsAllowedLocalIP(ip, true) {
 		return true
 	}
-	return slices.Contains(pairedPeerIPs, addr)
+	return containsUnmappedPeer(pairedPeerIPs, addr)
 }
 
 func ValidateLocalGrounderURL(raw string, allowLAN bool, pairedPeerIPs []netip.Addr) error {
+	return validateLocalGrounderURL(raw, allowLAN, pairedPeerIPs, false)
+}
+
+func ValidateConfigLocalGrounderURL(raw string, allowLAN bool) error {
+	return validateLocalGrounderURL(raw, allowLAN, nil, true)
+}
+
+func validateLocalGrounderURL(raw string, allowLAN bool, pairedPeerIPs []netip.Addr, allowCGNATInStaticConfig bool) error {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return Errorf(ErrorCodeInvalidArgument, "local_endpoint_url is required")
@@ -152,14 +173,28 @@ func ValidateLocalGrounderURL(raw string, allowLAN bool, pairedPeerIPs []netip.A
 	if u.User != nil {
 		return Errorf(ErrorCodeEgressBlocked, "local_endpoint_url must not contain userinfo")
 	}
-	if u.RawQuery != "" || u.Fragment != "" {
+	if u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
 		return Errorf(ErrorCodeInvalidArgument, "local_endpoint_url must not contain query or fragment")
 	}
 	if u.Host == "" {
 		return Errorf(ErrorCodeInvalidArgument, "local_endpoint_url must include a host")
 	}
 	host := strings.TrimSuffix(u.Hostname(), ".")
-	if ip := net.ParseIP(host); ip != nil {
+	if strings.Contains(host, "%") {
+		return Errorf(ErrorCodeEgressBlocked, "local_endpoint_url must not contain an IPv6 zone identifier")
+	}
+	if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
+		if addr.Zone() != "" {
+			return Errorf(ErrorCodeEgressBlocked, "local_endpoint_url must not contain an IPv6 zone identifier")
+		}
+		addr = addr.Unmap()
+		if isForbiddenMetadataIP(addr) {
+			return Errorf(ErrorCodeEgressBlocked, "local_endpoint_url target IP %s is blocked by local egress policy", host)
+		}
+		if allowCGNATInStaticConfig && allowLAN && addr.Is4() && cgnatPrefix.Contains(addr) {
+			return nil
+		}
+		ip := net.IP(addr.AsSlice())
 		if !isAllowedGrounderIP(ip, allowLAN, pairedPeerIPs) {
 			return Errorf(ErrorCodeEgressBlocked, "local_endpoint_url target IP %s is blocked by local egress policy", host)
 		}
@@ -180,12 +215,19 @@ func newHardenedLocalHTTPClient(allowLAN bool, resolver egress.Resolver, pairedP
 		if err != nil {
 			return nil, Errorf(ErrorCodeEgressBlocked, "invalid dial address %q", address)
 		}
+		if strings.Contains(host, "%") {
+			return nil, Errorf(ErrorCodeEgressBlocked, "IPv6 zone identifier blocked in dial host %q", host)
+		}
 		port, err := strconv.Atoi(portStr)
 		if err != nil || port < 1 || port > 65535 {
 			return nil, Errorf(ErrorCodeEgressBlocked, "invalid dial port %q", portStr)
 		}
 		var ips []net.IP
-		if ip := net.ParseIP(host); ip != nil {
+		if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
+			if addr.Zone() != "" {
+				return nil, Errorf(ErrorCodeEgressBlocked, "IPv6 zone identifier blocked in dial host %q", host)
+			}
+			ip := net.IP(addr.Unmap().AsSlice())
 			if !isAllowedGrounderIP(ip, allowLAN, pairedPeerIPs) {
 				return nil, Errorf(ErrorCodeEgressBlocked, "blocked non-local IP %s", ip.String())
 			}
@@ -227,6 +269,7 @@ func newHardenedLocalHTTPClient(allowLAN bool, resolver egress.Resolver, pairedP
 	transport := &http.Transport{
 		Proxy:                 nil,
 		DialContext:           dialCtx,
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
 		ForceAttemptHTTP2:     false,
 		MaxIdleConns:          4,
 		IdleConnTimeout:       30 * time.Second,
@@ -253,11 +296,7 @@ func isLikelyVisionModel(id string) bool {
 }
 
 func formatModelLabel(id string) string {
-	trimmed := strings.TrimSpace(id)
-	if trimmed == "" {
-		return ""
-	}
-	return trimmed
+	return strings.TrimSpace(id)
 }
 
 func ProbeLocalGrounder(ctx context.Context, req *ProbeGrounderRequest) (ProbeGrounderResult, error) {
@@ -285,6 +324,7 @@ func ProbeLocalGrounder(ctx context.Context, req *ProbeGrounderRequest) (ProbeGr
 		timeout = 4 * time.Second
 	}
 	client := newHardenedLocalHTTPClient(req.AllowLANLocalHTTP, req.Resolver, req.PairedPeerIPs, timeout)
+	defer client.CloseIdleConnections()
 	modelsURL := strings.TrimRight(strings.TrimSpace(req.EndpointURL), "/") + "/models"
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, modelsURL, http.NoBody)
@@ -299,7 +339,7 @@ func ProbeLocalGrounder(ctx context.Context, req *ProbeGrounderRequest) (ProbeGr
 	start := time.Now()
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		if strings.Contains(err.Error(), string(ErrorCodeEgressBlocked)) {
+		if fault.HasCode(err, ErrorCodeEgressBlocked) {
 			return ProbeGrounderResult{}, Wrapf(ErrorCodeEgressBlocked, err, "grounder endpoint blocked")
 		}
 		return ProbeGrounderResult{}, Wrapf(ErrorCodeLocalGrounderUnavailable, err, "local grounding server is unreachable")
@@ -351,10 +391,11 @@ func ProbeLocalGrounder(ctx context.Context, req *ProbeGrounderRequest) (ProbeGr
 }
 
 type OpenAICompatLocalGrounder struct {
-	cfg            GroundingConfig
-	pairedPeerIPs  []netip.Addr
-	resolver       egress.Resolver
-	secretResolver GroundingSecretResolver
+	cfg             GroundingConfig
+	pairedPeerIPs   []netip.Addr
+	pairedPeerIPsFn func(context.Context) []netip.Addr
+	resolver        egress.Resolver
+	secretResolver  GroundingSecretResolver
 }
 
 func NewOpenAICompatLocalGrounder(cfg *GroundingConfig, resolver egress.Resolver, secretResolver GroundingSecretResolver, pairedPeerIPs []netip.Addr) *OpenAICompatLocalGrounder {
@@ -370,7 +411,31 @@ func NewOpenAICompatLocalGrounder(cfg *GroundingConfig, resolver egress.Resolver
 	}
 }
 
-func downscaleMaskedFrameForGrounder(pngBytes []byte) ([]byte, error) {
+func (g *OpenAICompatLocalGrounder) WithPairedPeerIPsProvider(fn func(context.Context) []netip.Addr) *OpenAICompatLocalGrounder {
+	if g != nil {
+		g.pairedPeerIPsFn = fn
+	}
+	return g
+}
+
+func (g *OpenAICompatLocalGrounder) effectivePairedPeerIPs(ctx context.Context) []netip.Addr {
+	if g == nil {
+		return nil
+	}
+	if g.pairedPeerIPsFn == nil {
+		return g.pairedPeerIPs
+	}
+	dynamic := g.pairedPeerIPsFn(ctx)
+	if len(dynamic) == 0 {
+		return g.pairedPeerIPs
+	}
+	merged := make([]netip.Addr, 0, len(g.pairedPeerIPs)+len(dynamic))
+	merged = append(merged, g.pairedPeerIPs...)
+	merged = append(merged, dynamic...)
+	return merged
+}
+
+func DownscaleMaskedFrameForGrounder(pngBytes []byte) ([]byte, error) {
 	if len(pngBytes) == 0 {
 		return nil, Errorf(ErrorCodeInvalidArgument, "masked frame bytes are required for grounding")
 	}
@@ -394,45 +459,56 @@ func downscaleMaskedFrameForGrounder(pngBytes []byte) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-type rawGroundJSON struct {
-	XNorm        float64 `json:"x_norm"`
-	YNorm        float64 `json:"y_norm"`
-	Confidence   float64 `json:"confidence"`
-	ElementLabel string  `json:"element_label"`
+type ParsedGroundJSON struct {
+	XNorm        float64
+	YNorm        float64
+	Confidence   float64
+	ElementLabel string
 }
 
-func parseGroundResponseContent(content string) (rawGroundJSON, error) {
+func ParseGroundResponseContent(content string) (ParsedGroundJSON, error) {
 	trimmed := strings.TrimSpace(content)
 	trimmed = strings.TrimPrefix(trimmed, "```json")
 	trimmed = strings.TrimPrefix(trimmed, "```")
 	trimmed = strings.TrimSuffix(trimmed, "```")
 	trimmed = strings.TrimSpace(trimmed)
 
-	var out rawGroundJSON
-	if err := json.Unmarshal([]byte(trimmed), &out); err != nil {
-		return rawGroundJSON{}, Wrapf(ErrorCodeLocalGrounderUnavailable, err, "parse grounder JSON payload")
+	var raw struct {
+		XNorm        *float64 `json:"x_norm"`
+		YNorm        *float64 `json:"y_norm"`
+		Confidence   *float64 `json:"confidence"`
+		ElementLabel string   `json:"element_label"`
 	}
-	if math.IsNaN(out.XNorm) || math.IsInf(out.XNorm, 0) || out.XNorm < 0 || out.XNorm > 1000 {
-		return rawGroundJSON{}, Errorf(ErrorCodeLocalGrounderUnavailable, "grounder x_norm out of [0,1000] range")
+	if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
+		return ParsedGroundJSON{}, Wrapf(ErrorCodeLocalGrounderUnavailable, err, "parse grounder JSON payload")
 	}
-	if math.IsNaN(out.YNorm) || math.IsInf(out.YNorm, 0) || out.YNorm < 0 || out.YNorm > 1000 {
-		return rawGroundJSON{}, Errorf(ErrorCodeLocalGrounderUnavailable, "grounder y_norm out of [0,1000] range")
+	if raw.XNorm == nil || raw.YNorm == nil || raw.Confidence == nil {
+		return ParsedGroundJSON{}, Errorf(ErrorCodeLocalGrounderUnavailable, "grounder response missing x_norm, y_norm, or confidence")
 	}
-	if math.IsNaN(out.Confidence) || math.IsInf(out.Confidence, 0) || out.Confidence < 0 || out.Confidence > 1 {
-		return rawGrounderResultErr("grounder confidence out of [0,1] range")
+	xVal, yVal, conf := *raw.XNorm, *raw.YNorm, *raw.Confidence
+	if math.IsNaN(xVal) || math.IsInf(xVal, 0) || xVal < 0 || xVal > 1000 {
+		return ParsedGroundJSON{}, Errorf(ErrorCodeLocalGrounderUnavailable, "grounder x_norm out of [0,1000] range")
 	}
-	return out, nil
-}
-
-func rawGrounderResultErr(msg string) (rawGroundJSON, error) {
-	return rawGroundJSON{}, Errorf(ErrorCodeLocalGrounderUnavailable, "%s", msg)
+	if math.IsNaN(yVal) || math.IsInf(yVal, 0) || yVal < 0 || yVal > 1000 {
+		return ParsedGroundJSON{}, Errorf(ErrorCodeLocalGrounderUnavailable, "grounder y_norm out of [0,1000] range")
+	}
+	if math.IsNaN(conf) || math.IsInf(conf, 0) || conf < 0 || conf > 1 {
+		return ParsedGroundJSON{}, Errorf(ErrorCodeLocalGrounderUnavailable, "grounder confidence out of [0,1] range")
+	}
+	return ParsedGroundJSON{
+		XNorm:        xVal,
+		YNorm:        yVal,
+		Confidence:   conf,
+		ElementLabel: strings.TrimSpace(raw.ElementLabel),
+	}, nil
 }
 
 func (g *OpenAICompatLocalGrounder) Ground(ctx context.Context, req *GroundRequest) (GroundResult, error) {
 	if g == nil || req == nil || req.MaskedFrame == nil {
 		return GroundResult{}, Errorf(ErrorCodeInvalidArgument, "grounding request and masked frame are required")
 	}
-	if err := ValidateLocalGrounderURL(g.cfg.LocalEndpointURL, g.cfg.AllowLANLocalHTTP, g.pairedPeerIPs); err != nil {
+	peerIPs := g.effectivePairedPeerIPs(ctx)
+	if err := ValidateLocalGrounderURL(g.cfg.LocalEndpointURL, g.cfg.AllowLANLocalHTTP, peerIPs); err != nil {
 		return GroundResult{}, err
 	}
 	if strings.TrimSpace(g.cfg.LocalModel) == "" {
@@ -451,7 +527,7 @@ func (g *OpenAICompatLocalGrounder) Ground(ctx context.Context, req *GroundReque
 		apiKey = strings.TrimSpace(resolved)
 	}
 
-	frameBytes, err := downscaleMaskedFrameForGrounder(req.MaskedFrame.PNGBytes)
+	frameBytes, err := DownscaleMaskedFrameForGrounder(req.MaskedFrame.PNGBytes)
 	if err != nil {
 		return GroundResult{}, err
 	}
@@ -492,7 +568,8 @@ func (g *OpenAICompatLocalGrounder) Ground(ctx context.Context, req *GroundReque
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	client := newHardenedLocalHTTPClient(g.cfg.AllowLANLocalHTTP, g.resolver, g.pairedPeerIPs, timeout)
+	client := newHardenedLocalHTTPClient(g.cfg.AllowLANLocalHTTP, g.resolver, peerIPs, timeout)
+	defer client.CloseIdleConnections()
 	chatURL := strings.TrimRight(strings.TrimSpace(g.cfg.LocalEndpointURL), "/") + "/chat/completions"
 	httpReq, err := http.NewRequestWithContext(callCtx, http.MethodPost, chatURL, bytes.NewReader(bodyBytes))
 	if err != nil {
@@ -505,7 +582,7 @@ func (g *OpenAICompatLocalGrounder) Ground(ctx context.Context, req *GroundReque
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		if strings.Contains(err.Error(), "egress_blocked") {
+		if fault.HasCode(err, ErrorCodeEgressBlocked) {
 			return GroundResult{}, Wrapf(ErrorCodeEgressBlocked, err, "local grounder egress blocked")
 		}
 		return GroundResult{}, Wrapf(ErrorCodeLocalGrounderUnavailable, err, "local grounder request failed")
@@ -538,25 +615,25 @@ func (g *OpenAICompatLocalGrounder) Ground(ctx context.Context, req *GroundReque
 		return GroundResult{}, Errorf(ErrorCodeLocalGrounderUnavailable, "invalid local grounder completion response")
 	}
 
-	parsed, err := parseGroundResponseContent(completion.Choices[0].Message.Content)
+	parsed, err := ParseGroundResponseContent(completion.Choices[0].Message.Content)
 	if err != nil {
 		return GroundResult{}, err
 	}
-	xNorm := int(math.Round(parsed.XNorm))
-	yNorm := int(math.Round(parsed.YNorm))
-	res := GroundResult{
-		XNorm:        xNorm,
-		YNorm:        yNorm,
+	return GroundResult{
+		XNorm:        int(math.Round(parsed.XNorm)),
+		YNorm:        int(math.Round(parsed.YNorm)),
 		Confidence:   parsed.Confidence,
-		ElementLabel: strings.TrimSpace(parsed.ElementLabel),
+		ElementLabel: parsed.ElementLabel,
 		Provider:     "local_openai_compat",
-	}
-	return ResolveAndVerifyGroundedPoint(req, &res)
+	}, nil
 }
 
 func ResolveAndVerifyGroundedPoint(req *GroundRequest, res *GroundResult) (GroundResult, error) {
 	if req == nil || res == nil {
 		return GroundResult{}, Errorf(ErrorCodeInvalidArgument, "ground request and result are required")
+	}
+	if res.XNorm < 0 || res.XNorm > 1000 || res.YNorm < 0 || res.YNorm > 1000 {
+		return GroundResult{}, Errorf(ErrorCodeInvalidArgument, "normalized coordinates (%d,%d) must be within [0,1000]", res.XNorm, res.YNorm)
 	}
 	dispW := req.DisplayWidth
 	dispH := req.DisplayHeight
@@ -569,8 +646,13 @@ func ResolveAndVerifyGroundedPoint(req *GroundRequest, res *GroundResult) (Groun
 		if scale <= 0 {
 			scale = 1.0
 		}
-		dispW = int(math.Round(float64(req.MaskedFrame.Width) / scale))
-		dispH = int(math.Round(float64(req.MaskedFrame.Height) / scale))
+		downscale := float64(req.MaskedFrame.DownscaleRatio)
+		if downscale <= 0 {
+			downscale = 1.0
+		}
+		effScale := scale * downscale
+		dispW = int(math.Round(float64(req.MaskedFrame.Width) / effScale))
+		dispH = int(math.Round(float64(req.MaskedFrame.Height) / effScale))
 	}
 	if dispW <= 0 || dispH <= 0 {
 		return GroundResult{}, Errorf(ErrorCodeInvalidArgument, "logical display dimensions are required for coordinate conversion")
@@ -610,7 +692,6 @@ func ResolveAndVerifyGroundedPoint(req *GroundRequest, res *GroundResult) (Groun
 	}
 
 	if len(req.AllowedApps) > 0 && req.Snapshot != nil && len(req.Snapshot.Nodes) > 0 {
-		hasAllowlistedBounds := false
 		insideAllowlisted := false
 		var walk func(nodes []A11yNode) error
 		walk = func(nodes []A11yNode) error {
@@ -621,7 +702,6 @@ func ResolveAndVerifyGroundedPoint(req *GroundRequest, res *GroundResult) (Groun
 						!MatchesAppList(n.AppID, req.SensitiveApps) &&
 						(!req.BuiltinDenylistEnabled || !IsBuiltinSensitiveApp(n.AppID, n.WindowTitle))
 					if allowed {
-						hasAllowlistedBounds = true
 						if pt.In(n.Bounds) {
 							insideAllowlisted = true
 						}
@@ -640,7 +720,7 @@ func ResolveAndVerifyGroundedPoint(req *GroundRequest, res *GroundResult) (Groun
 		if err := walk(req.Snapshot.Nodes); err != nil {
 			return GroundResult{}, err
 		}
-		if hasAllowlistedBounds && !insideAllowlisted {
+		if !insideAllowlisted {
 			return GroundResult{}, Errorf(ErrorCodeAppNotAllowed, "grounded coordinate (%d,%d) lands outside allowlisted windows", x, y)
 		}
 	}

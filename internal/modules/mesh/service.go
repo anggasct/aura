@@ -1601,6 +1601,10 @@ func (s *Service) ListPeers(ctx context.Context, ownerID string) ([]Peer, error)
 	return s.store.ListPeers(ctx, ownerID)
 }
 
+func (s *Service) ActivePeerEndpoints(ctx context.Context) ([]string, error) {
+	return s.store.ListAllActivePeerEndpoints(ctx)
+}
+
 func (s *Service) recordRelayReachability(ok bool) {
 	s.mu.Lock()
 	s.relayChecked = true

@@ -406,3 +406,107 @@ func TestSessionWideLocalOnlyEgressEnforcementAndProfile(t *testing.T) {
 		t.Fatalf("local_only with local model must resolve local cascade (never gemini_live), got %+v", profLocal)
 	}
 }
+
+func TestGroundingHardeningEdgeCasesAndServiceGroundTarget(t *testing.T) {
+	t.Parallel()
+	keyRef, err := secret.ParseRef("vault://local_grounder_key")
+	if err != nil {
+		t.Fatalf("ParseRef: %v", err)
+	}
+	secRes := &trackingSecretResolver{val: "secret-val"}
+	for _, zoneURL := range []string{
+		"http://[::1%25eth0]:11434/v1",
+		"http://[fe80::1%25eth0]:11434/v1",
+	} {
+		if _, zErr := ProbeLocalGrounder(t.Context(), &ProbeGrounderRequest{
+			EndpointURL:       zoneURL,
+			AllowLANLocalHTTP: true,
+			APIKeyRef:         keyRef,
+			SecretResolver:    secRes,
+		}); !fault.HasCode(zErr, ErrorCodeEgressBlocked) {
+			t.Fatalf("IPv6 zone-ID URL %q must fail egress_blocked, got %v", zoneURL, zErr)
+		}
+	}
+	if secRes.calls.Load() != 0 {
+		t.Fatalf("SecretResolver must never be called for IPv6 zone-ID URLs, got %d", secRes.calls.Load())
+	}
+
+	for _, badJSON := range []string{
+		`{"x_norm": 100}`,
+		`{"x_norm": 100, "y_norm": 200}`,
+		`{"x_norm": 1200, "y_norm": 200, "confidence": 0.9}`,
+		`{"x_norm": -5, "y_norm": 200, "confidence": 0.9}`,
+		`{"x_norm": 500, "y_norm": 500, "confidence": 1.5}`,
+	} {
+		if _, pErr := ParseGroundResponseContent(badJSON); pErr == nil {
+			t.Fatalf("ParseGroundResponseContent(%s) must reject invalid payload", badJSON)
+		}
+	}
+
+	hidpiRes, err := ResolveAndVerifyGroundedPoint(&GroundRequest{
+		MaskedFrame: &MaskedCapture{
+			Width:          1280,
+			Height:         800,
+			ScaleFactor:    2.0,
+			DownscaleRatio: 0.5,
+		},
+	}, &GroundResult{XNorm: 500, YNorm: 500, Confidence: 0.95})
+	if err != nil {
+		t.Fatalf("ResolveAndVerifyGroundedPoint downscaled HiDPI: %v", err)
+	}
+	if hidpiRes.X != 640 || hidpiRes.Y != 400 {
+		t.Fatalf("downscaled 2x HiDPI (0.5 downscale) must resolve (640,400), got (%d,%d)", hidpiRes.X, hidpiRes.Y)
+	}
+
+	if _, outsideErr := ResolveAndVerifyGroundedPoint(&GroundRequest{
+		DisplayWidth:  1000,
+		DisplayHeight: 1000,
+		AllowedApps:   []string{"com.figma.Desktop"},
+		Snapshot: &AccessibilitySnapshot{
+			Nodes: []A11yNode{
+				{RefID: "n1", AppID: "com.figma.Desktop", Bounds: image.Rect(0, 0, 200, 200)},
+			},
+		},
+	}, &GroundResult{XNorm: 900, YNorm: 900, Confidence: 0.95}); !fault.HasCode(outsideErr, ErrorCodeAppNotAllowed) {
+		t.Fatalf("coordinate outside allowlisted window must fail desktop_app_not_allowed, got %v", outsideErr)
+	}
+
+	db, _ := openTestDB(t)
+	store, err := NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := Default()
+	cfg.Enabled = true
+	cfg.Grounding.Preset = GroundingPresetCloudLive
+	svc, err := NewService(&ServiceDeps{
+		Config:         cfg,
+		Store:          store,
+		VirtualBackend: &dynamicBatchBackend{},
+		Grounder: NewGroundingRouter(&cfg.Grounding, nil, &stubGrounder{
+			fn: func(_ context.Context, _ *GroundRequest) (GroundResult, error) {
+				return GroundResult{XNorm: 250, YNorm: 500, Confidence: 0.93, ElementLabel: "Export", Provider: "cloud_vision"}, nil
+			},
+		}),
+		TaintRecorder: &fakeTaintRecorder{},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	rec, err := svc.StartSession(t.Context(), &StartSessionInput{
+		OwnerID:               "owner-1",
+		ConversationSessionID: "conv-ground-target",
+		Target:                TargetVirtual,
+		IsOwnerPersona:        true,
+	})
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	grounded, err := svc.GroundTarget(t.Context(), rec.ID, "Export button")
+	if err != nil {
+		t.Fatalf("Service.GroundTarget: %v", err)
+	}
+	if grounded.Provider != "cloud_vision" || grounded.ElementLabel != "Export" {
+		t.Fatalf("unexpected GroundTarget result: %+v", grounded)
+	}
+}

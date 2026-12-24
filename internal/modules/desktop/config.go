@@ -268,14 +268,14 @@ func (g *GroundingConfig) validate() []error {
 	if preset == GroundingPresetHybridTurbo || preset == GroundingPresetLocalOnly {
 		if strings.TrimSpace(g.LocalEndpointURL) == "" {
 			problems = append(problems, configkit.Invalid("grounding.local_endpoint_url", "is required for hybrid_turbo and local_only presets"))
-		} else if err := ValidateLocalGrounderURL(g.LocalEndpointURL, g.AllowLANLocalHTTP, nil); err != nil {
+		} else if err := ValidateConfigLocalGrounderURL(g.LocalEndpointURL, g.AllowLANLocalHTTP); err != nil {
 			problems = append(problems, configkit.Invalid("grounding.local_endpoint_url", err.Error()))
 		}
 		if strings.TrimSpace(g.LocalModel) == "" {
 			problems = append(problems, configkit.Invalid("grounding.local_model", "is required for hybrid_turbo and local_only presets"))
 		}
 	} else if strings.TrimSpace(g.LocalEndpointURL) != "" {
-		if err := ValidateLocalGrounderURL(g.LocalEndpointURL, g.AllowLANLocalHTTP, nil); err != nil {
+		if err := ValidateConfigLocalGrounderURL(g.LocalEndpointURL, g.AllowLANLocalHTTP); err != nil {
 			problems = append(problems, configkit.Invalid("grounding.local_endpoint_url", err.Error()))
 		}
 	}

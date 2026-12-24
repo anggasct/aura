@@ -84,14 +84,15 @@ type AccessibilitySnapshot struct {
 }
 
 type MaskedCapture struct {
-	PNGBytes    []byte
-	Width       int
-	Height      int
-	ScaleFactor float32
-	MaskedRects []image.Rectangle
-	Perceptual  string
-	MaskedCount int
-	CapturedAt  time.Time
+	PNGBytes       []byte
+	Width          int
+	Height         int
+	ScaleFactor    float32
+	DownscaleRatio float32
+	MaskedRects    []image.Rectangle
+	Perceptual     string
+	MaskedCount    int
+	CapturedAt     time.Time
 }
 
 type StartBackendRequest struct {

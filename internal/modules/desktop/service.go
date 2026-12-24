@@ -973,6 +973,40 @@ func (s *Service) Inspect(ctx context.Context, sessionID string) (*Accessibility
 	return bounded, nil
 }
 
+func (s *Service) GroundTarget(ctx context.Context, sessionID, targetDescription string) (GroundResult, error) {
+	if s.grounder == nil {
+		return GroundResult{}, Errorf(ErrorCodeCapabilityUnavailable, "visual grounder is unavailable")
+	}
+	if strings.TrimSpace(targetDescription) == "" {
+		return GroundResult{}, Errorf(ErrorCodeInvalidArgument, "target description is required")
+	}
+	sess, err := s.requireRunnableSession(ctx, sessionID, "")
+	if err != nil {
+		return GroundResult{}, err
+	}
+	snap, err := sess.backend.Inspect(ctx, sessionID)
+	if err != nil {
+		return GroundResult{}, err
+	}
+	bounded := SanitizeAndBoundSnapshot(snap, s.cfg.Perception.MaxA11yNodes, s.cfg.Perception.MaxA11yDepth, int(s.cfg.Perception.MaxA11yBytes))
+	capture, _, capErr := s.captureAndStore(ctx, sess)
+	if capErr != nil {
+		return GroundResult{}, capErr
+	}
+	return s.grounder.Ground(ctx, &GroundRequest{
+		SessionID:              sessionID,
+		TargetDescription:      targetDescription,
+		MaskedFrame:            capture,
+		Snapshot:               bounded,
+		DisplayWidth:           bounded.DisplayWidth,
+		DisplayHeight:          bounded.DisplayHeight,
+		AllowedApps:            slices.Clone(sess.allowedApps),
+		SensitiveApps:          slices.Clone(sess.sensitiveApps),
+		BuiltinDenylistEnabled: sess.builtinDenylistEnabled,
+		MaskPaddingPx:          s.cfg.Perception.MaskPaddingPx,
+	})
+}
+
 type ScreenshotResult struct {
 	ArtifactID  string    `json:"artifact_id,omitempty"`
 	Width       int       `json:"width"`
