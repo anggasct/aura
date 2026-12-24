@@ -160,6 +160,7 @@ import kotlinx.serialization.json.contentOrNull
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.timeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.request.delete
@@ -192,6 +193,7 @@ class AuraApiClient(
         const val HTTP_CONNECT_TIMEOUT_MS: Long = 15_000L
         const val HTTP_REQUEST_TIMEOUT_MS: Long = 30_000L
         const val HTTP_SOCKET_TIMEOUT_MS: Long = 60_000L
+        const val HTTP_UPLOAD_REQUEST_TIMEOUT_MS: Long = 300_000L
         const val WS_PING_INTERVAL_SECONDS: Long = 30L
     }
 
@@ -874,6 +876,10 @@ class AuraApiClient(
         val sha256Hex = HexCodec.encodeLower(PlatformCrypto.sha256(bytes))
         val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/attachments"
         val response = httpClient.post(url) {
+            timeout {
+                requestTimeoutMillis = HTTP_UPLOAD_REQUEST_TIMEOUT_MS
+                socketTimeoutMillis = HTTP_UPLOAD_REQUEST_TIMEOUT_MS
+            }
             header(HttpHeaders.Authorization, "Bearer $credential")
             header("X-Aura-Session", sessionId)
             header("X-Aura-Upload-Key", uploadKey)
@@ -1183,6 +1189,10 @@ class AuraApiClient(
     ): NodeArtifactUploadResponse {
         val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/artifacts"
         val response = httpClient.post(url) {
+            timeout {
+                requestTimeoutMillis = HTTP_UPLOAD_REQUEST_TIMEOUT_MS
+                socketTimeoutMillis = HTTP_UPLOAD_REQUEST_TIMEOUT_MS
+            }
             header(HttpHeaders.Authorization, "Bearer $credential")
             header("X-Aura-Intent-ID", intentId)
             header("X-Aura-Command-ID", commandId)

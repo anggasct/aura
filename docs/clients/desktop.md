@@ -48,7 +48,15 @@ Before you can share a folder with your Aura server, the Desktop App checks it a
   - **Windows & Linux:** `Ctrl+Shift+Space`
   - You can customize this shortcut in the Desktop App settings.
 - **Native Confirmation Dialogs:** Approving a sensitive action or unlocking protected settings triggers a native OS confirmation prompt before your computer signs the approval.
-- **Panic Kill-Switch:** Available in the system tray menu and in **Operations → Panic**. One click cancels active replies, disconnects live streams, notifies your server if paired, and stops any local Aura server running on your computer.
+- **Panic Kill-Switch:** Available in the system tray menu and in **Operations → Panic**. One click cancels active replies, disconnects live streams, immediately severs and pauses any active Encrypted Relay tunnel (zeroing Noise session keys in `<50ms`), notifies your server if paired, and optionally stops any local Aura server running on your computer.
+
+## Remote Mobile Access via Public Encrypted Relay
+
+On **Local Engine** and **Hybrid Standby** profiles, you can pair **Aura Mobile** without opening inbound ports, setting up a domain, or running a VPN:
+
+- Open **Settings → This Device → Remote Access** and turn on **Mobile Access via Encrypted Relay** (opt-in; off by default).
+- Choose an **Aura Public Relay** region or enter your own self-hosted `wss://` relay URL, then click **Pair Mobile (QR Code)**.
+- Your Local Engine stays strictly bound to `127.0.0.1` and maintains one outbound end-to-end encrypted (`Noise_NK`) tunnel. Your computer must stay awake and online while you use Aura on your phone. See the [Public Encrypted Relay guide](/guides/public-relay) for details and self-hosting instructions.
 
 ## Honest Sandbox Status Indicator
 

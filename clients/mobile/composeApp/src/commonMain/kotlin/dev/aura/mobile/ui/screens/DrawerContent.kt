@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.protocol.ProjectSummary
 import dev.aura.mobile.protocol.SessionSummary
+import dev.aura.mobile.relay.RelayProtocol
 import dev.aura.mobile.ui.components.AuraActionButton
 import dev.aura.mobile.ui.components.AuraBrandMark
 import dev.aura.mobile.ui.components.AuraButtonVariant
@@ -709,12 +710,16 @@ fun DrawerContent(
         }
 
         val hostLabel = remember(state.paired?.baseUrl) {
-            state.paired?.baseUrl
-                ?.removePrefix("https://")
-                ?.removePrefix("http://")
-                ?.substringBefore('/')
-                ?.ifBlank { "Local server" }
-                ?: "Not connected"
+            val rawUrl = state.paired?.baseUrl
+            when {
+                rawUrl == null -> "Not connected"
+                RelayProtocol.isRelaySyntheticUrl(rawUrl) -> "Aura Encrypted Relay"
+                else -> rawUrl
+                    .removePrefix("https://")
+                    .removePrefix("http://")
+                    .substringBefore('/')
+                    .ifBlank { "Local server" }
+            }
         }
         val statusText = when (state.connectionState) {
             RealtimeConnectionState.CONNECTED -> "Connected · $hostLabel"

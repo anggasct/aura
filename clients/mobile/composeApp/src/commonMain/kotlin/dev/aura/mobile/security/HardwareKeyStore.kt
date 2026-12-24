@@ -65,6 +65,9 @@ data class PairedDeviceState(
     val serverPublicKeyB64: String? = null,
     val capabilities: List<String> = emptyList(),
     val defaultDeliveryMode: String = "queue",
+    val relayUrl: String? = null,
+    val relayRouteId: String? = null,
+    val relayStaticPubKeyB64: String? = null,
 )
 
 interface SecureCredentialStore {

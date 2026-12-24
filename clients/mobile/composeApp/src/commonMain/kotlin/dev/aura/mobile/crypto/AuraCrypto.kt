@@ -1,6 +1,7 @@
 package dev.aura.mobile.crypto
 
 import dev.aura.mobile.protocol.IdentityProof
+import dev.aura.mobile.relay.RelayProtocol
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -102,6 +103,8 @@ object AuraCrypto {
         expectedNonceHex: String,
         expectedFingerprint: String,
         expectedBaseUrl: String,
+        expectedRelayRouteId: String? = null,
+        expectedRelayStaticPubKeyB64Url: String? = null,
     ) {
         if (proof.protocolVersion != 1) {
             throw IdentityVerificationException("unsupported protocol version: ${proof.protocolVersion}")
@@ -138,6 +141,44 @@ object AuraCrypto {
         val message = buildIdentityChallengeMessage(expectedNonceHex, canonicalExpectedUrl)
         if (!PlatformCrypto.verifyEd25519(pubBytes, message, sigBytes)) {
             throw IdentityVerificationException("server Ed25519 identity signature invalid")
+        }
+
+        if (expectedRelayRouteId != null || expectedRelayStaticPubKeyB64Url != null) {
+            val expectedRoute = expectedRelayRouteId?.trim()?.lowercase()
+                ?: throw IdentityVerificationException("missing expected relay route_id")
+            val expectedRpkB64Url = expectedRelayStaticPubKeyB64Url?.trim()
+                ?: throw IdentityVerificationException("missing expected relay static X25519 key")
+            val proofRoute = proof.relayRouteId?.trim()?.lowercase()
+                ?: throw IdentityVerificationException("server identity proof missing relay_route_id")
+            val proofRpkB64 = proof.relayStaticX25519B64?.trim()
+                ?: throw IdentityVerificationException("server identity proof missing relay_static_x25519_b64")
+            val proofBindSigB64 = proof.relayBindingSignatureB64?.trim()
+                ?: throw IdentityVerificationException("server identity proof missing relay_binding_signature_b64")
+
+            if (proofRoute != expectedRoute) {
+                throw IdentityVerificationException("server relay route_id mismatch")
+            }
+            val expectedRpkBytes = try {
+                PlatformCrypto.base64UrlDecode(expectedRpkB64Url)
+            } catch (_: Exception) {
+                throw IdentityVerificationException("invalid expected relay static X25519 key encoding")
+            }
+            val proofRpkBytes = try {
+                PlatformCrypto.base64Decode(proofRpkB64)
+            } catch (_: Exception) {
+                throw IdentityVerificationException("invalid server relay static X25519 key encoding")
+            }
+            if (expectedRpkBytes.size != 32 || proofRpkBytes.size != 32 || !expectedRpkBytes.contentEquals(proofRpkBytes)) {
+                throw IdentityVerificationException("server relay static X25519 key mismatch")
+            }
+            val bindSigBytes = try {
+                PlatformCrypto.base64Decode(proofBindSigB64)
+            } catch (_: Exception) {
+                throw IdentityVerificationException("invalid server relay binding signature encoding")
+            }
+            if (bindSigBytes.size != 64 || !RelayProtocol.verifyRelayX25519Binding(pubBytes, expectedRoute, proofRpkBytes, bindSigBytes)) {
+                throw IdentityVerificationException("server relay X25519 binding signature invalid")
+            }
         }
     }
 

@@ -50,8 +50,11 @@ import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.protocol.TalkMode
 import dev.aura.mobile.protocol.TalkPreferences
 import dev.aura.mobile.protocol.TalkTtsMode
+import dev.aura.mobile.relay.ActiveTransportMode
+import dev.aura.mobile.relay.RelayProtocol
 import dev.aura.mobile.security.AuraPalette
 import dev.aura.mobile.security.AuraThemeMode
+import dev.aura.mobile.security.PairedDeviceState
 import dev.aura.mobile.security.QuietHoursPolicy
 import dev.aura.mobile.ui.components.AuraActionButton
 import dev.aura.mobile.ui.components.AuraButtonVariant
@@ -194,11 +197,17 @@ fun SettingsScreen(
                                     .background(connectionColor),
                             )
                             Text(
-                                text = "$connectionLabel · ${paired?.baseUrl ?: "Not connected"}",
+                                text = "$connectionLabel · ${formatConnectionEndpointLabel(paired)}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = c.ink3,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (paired != null) {
+                            DeviceTransportModeBadge(
+                                paired = paired,
+                                activeTransportMode = state.activeTransportMode,
                             )
                         }
                     }
@@ -1235,6 +1244,43 @@ private fun formatTenths(value: Double): String {
     val whole = scaled / 10L
     val frac = kotlin.math.abs(scaled % 10L)
     return "$whole.$frac"
+}
+
+@Composable
+private fun DeviceTransportModeBadge(
+    paired: PairedDeviceState,
+    activeTransportMode: ActiveTransportMode,
+) {
+    val c = LocalAuraColors.current
+    val usingRelay = activeTransportMode == ActiveTransportMode.ENCRYPTED_RELAY_E2EE ||
+        (activeTransportMode == ActiveTransportMode.OFFLINE && RelayProtocol.isRelaySyntheticUrl(paired.baseUrl))
+    val label = if (usingRelay) "Encrypted Relay · E2EE" else "Direct HTTPS"
+    val tint = if (usingRelay) c.ok else c.ink2
+    Box(
+        modifier = Modifier
+            .padding(top = 2.dp)
+            .clip(CircleShape)
+            .background(c.surface2)
+            .border(1.dp, c.hairline, CircleShape)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private fun formatConnectionEndpointLabel(paired: PairedDeviceState?): String {
+    if (paired == null) return "Not connected"
+    return if (RelayProtocol.isRelaySyntheticUrl(paired.baseUrl)) {
+        "Aura Encrypted Relay"
+    } else {
+        paired.baseUrl
+    }
 }
 
 @Composable

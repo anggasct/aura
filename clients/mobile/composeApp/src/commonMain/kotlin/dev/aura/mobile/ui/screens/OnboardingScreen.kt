@@ -90,7 +90,7 @@ fun OnboardingScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Scan setup QR code", style = MaterialTheme.typography.headlineSmall, color = c.ink)
                     Text(
-                        text = "Run aura devices pair or /devices pair on Discord or Telegram, then scan the QR code or paste the aura://pair URI.",
+                        text = "Open Settings → This Device → Remote Access on Aura Desktop, or run aura devices pair, then scan the QR code or paste the pairing link.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = c.ink2,
                     )
@@ -134,7 +134,11 @@ fun OnboardingScreen(
                     )
 
                     AuraActionButton(
-                        label = if (state.onboardingBusy) "Verifying server identity…" else "Verify & Pair",
+                        label = when {
+                            state.onboardingBusy && state.onboardingViaRelay -> "Connecting via Encrypted Relay (E2EE)…"
+                            state.onboardingBusy -> "Verifying server identity…"
+                            else -> "Verify & Pair"
+                        },
                         onClick = { onSubmitUri(manualUri) },
                         variant = AuraButtonVariant.Secondary,
                         fullWidth = true,
@@ -150,7 +154,7 @@ fun OnboardingScreen(
             2 -> {
                 Text("Approve on existing surface", style = MaterialTheme.typography.headlineSmall, color = c.ink)
                 Text(
-                    text = "Hardware unlock key registered. Confirm this pairing request on your CLI, Discord DM, or Telegram private chat.",
+                    text = "Hardware unlock key registered. Confirm this pairing request on Aura Desktop or Web (or via CLI, Discord DM, or Telegram private chat).",
                     style = MaterialTheme.typography.bodyMedium,
                     color = c.ink2,
                 )
@@ -158,6 +162,9 @@ fun OnboardingScreen(
                     HorizontalDivider(color = c.hairline)
                     PairingInfoRow("Request", state.pendingPairing?.requestId ?: "—")
                     PairingInfoRow("Server Pin", state.verifiedServer?.serverFingerprint?.take(22)?.plus("…") ?: "—")
+                    if (state.verifiedServer?.uri?.hasRelay == true) {
+                        PairingInfoRow("Transport", "Encrypted Relay · E2EE")
+                    }
                     PairingInfoRow("Unlock Key", state.pendingPairing?.publicKeyAlg ?: "ecdsa_p256")
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

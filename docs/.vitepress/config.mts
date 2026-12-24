@@ -47,6 +47,7 @@ export default withMermaid({
           { text: 'Owner Rules & Approvals', link: '/security/constitution-and-governance' },
           { text: 'Privacy, Local AI & Smart Home', link: '/security/privacy-and-ambient' },
           { text: 'Sync & Connected Devices', link: '/guides/multi-node-mesh' },
+          { text: 'Public Encrypted Relay', link: '/guides/public-relay' },
         ],
       },
       {
@@ -102,6 +103,7 @@ export default withMermaid({
           { text: 'Owner Rules & Approvals', link: '/security/constitution-and-governance' },
           { text: 'Privacy, Local AI & Smart Home', link: '/security/privacy-and-ambient' },
           { text: 'Sync & Connected Devices', link: '/guides/multi-node-mesh' },
+          { text: 'Public Encrypted Relay', link: '/guides/public-relay' },
         ],
       },
       {
