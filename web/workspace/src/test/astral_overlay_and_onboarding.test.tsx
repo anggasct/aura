@@ -1,0 +1,533 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AuraWorkspaceClient } from '../api/client';
+import type { AstralPermissionKind } from '../api/types';
+import { App } from '../App';
+import {
+  AstralOverlayHud,
+  OVERLAY_DWELL_DELAY_MS,
+  OVERLAY_STATE_EVENT,
+  type OverlayHudState,
+} from '../features/astral/AstralOverlayHud';
+import { SettingsHub } from '../features/settings/SettingsHub';
+import { MockRuntimeBridge } from './mockBridge';
+
+describe('Aura Astral Overlay HUD & End-User Onboarding', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
+
+  it('renders Guide highlights, Co-Pilot cursor, 32/48dp pill, reduced-motion, surface split, error handling, and >= 500ms anti-clickjacking dwell delay', async () => {
+    vi.useFakeTimers();
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('prefers-reduced-motion'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    const invoked: Array<{ sessionId: string; action: string; approvalId?: string }> = [];
+    const guideState: OverlayHudState = {
+      session_id: 'sess_guide_1',
+      mode: 'guide',
+      visible: true,
+      highlights: [{ rect: { x: 100, y: 120, width: 240, height: 48 }, label: 'Click Submit' }],
+      banner_text: 'Aura Guide active',
+      physical_mouse_hook_supported: false,
+    };
+
+    try {
+      const { rerender } = render(
+        <AstralOverlayHud
+          initialState={guideState}
+          onActionInvoke={(payload) => {
+            invoked.push(payload);
+          }}
+        />,
+      );
+
+      const stage = screen.getByTestId('astral-overlay-stage');
+      expect(stage).toHaveAttribute('data-reduced-motion', 'true');
+      expect(screen.getByTestId('astral-highlight-0')).toHaveTextContent('Click Submit');
+      expect(screen.getByTestId('astral-wayland-disclosure')).toHaveTextContent('Press Ctrl+Alt+Esc to stop');
+      expect(screen.queryByTestId('astral-virtual-cursor')).not.toBeInTheDocument();
+
+      const pill = screen.getByTestId('astral-status-pill');
+      expect(pill).toHaveAttribute('data-pill-height', '32');
+      expect(pill).toHaveAttribute('data-controls-armed', 'false');
+
+      const stopBtn = screen.getByRole('button', { name: 'Stop' });
+      expect(stopBtn).toBeDisabled();
+
+      act(() => {
+        vi.advanceTimersByTime(OVERLAY_DWELL_DELAY_MS - 50);
+      });
+      expect(stopBtn).toBeDisabled();
+
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
+      expect(pill).toHaveAttribute('data-controls-armed', 'true');
+      expect(stopBtn).not.toBeDisabled();
+
+      await act(async () => {
+        fireEvent.click(stopBtn);
+      });
+      expect(invoked).toEqual([{ sessionId: 'sess_guide_1', action: 'stop', approvalId: undefined }]);
+
+      const copilotApprovalState: OverlayHudState = {
+        session_id: 'sess_copilot_2',
+        mode: 'copilot',
+        visible: true,
+        cursor: { x: 420, y: 310, visible: true, clicking: true },
+        highlights: [],
+        banner_text: 'Aura Co-Pilot waiting for review',
+        pending_approval_id: 'apr_99',
+        pending_approval_summary: 'Click Send Email in Mail',
+        pending_target_rect: { x: 400, y: 290, width: 140, height: 36 },
+        physical_mouse_hook_supported: true,
+      };
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent(OVERLAY_STATE_EVENT, { detail: copilotApprovalState }));
+      });
+
+      expect(screen.getByTestId('astral-virtual-cursor')).toHaveAttribute('data-clicking', 'true');
+      expect(screen.getByTestId('astral-approval-target-rect')).toBeInTheDocument();
+      expect(screen.getByTestId('astral-status-pill')).toHaveAttribute('data-pill-height', '48');
+
+      const reviewBtn = screen.getByRole('button', { name: 'Review & Approve' });
+      expect(reviewBtn).toBeDisabled();
+
+      act(() => {
+        vi.advanceTimersByTime(OVERLAY_DWELL_DELAY_MS);
+      });
+      expect(reviewBtn).not.toBeDisabled();
+
+      await act(async () => {
+        fireEvent.click(reviewBtn);
+      });
+      expect(invoked[1]).toEqual({
+        sessionId: 'sess_copilot_2',
+        action: 'focus_approval',
+        approvalId: 'apr_99',
+      });
+      expect(invoked.some((entry) => entry.action === 'approve')).toBe(false);
+
+      rerender(
+        <AstralOverlayHud
+          surface="canvas"
+          initialState={{ ...copilotApprovalState, cursor: { x: 10, y: 20, visible: false, clicking: false } }}
+        />,
+      );
+      expect(screen.queryByTestId('astral-status-pill')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('astral-virtual-cursor')).not.toBeInTheDocument();
+      expect(screen.getByTestId('astral-approval-target-rect')).toBeInTheDocument();
+
+      rerender(<AstralOverlayHud initialState={{ ...copilotApprovalState, visible: false }} />);
+      expect(screen.queryByTestId('astral-overlay-stage')).not.toBeInTheDocument();
+
+      rerender(
+        <AstralOverlayHud
+          surface="pill"
+          initialState={copilotApprovalState}
+          onActionInvoke={async () => {
+            throw new Error('Overlay channel unavailable');
+          }}
+        />,
+      );
+      act(() => {
+        vi.advanceTimersByTime(OVERLAY_DWELL_DELAY_MS);
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+      });
+      expect(screen.getByTestId('astral-pill-error')).toHaveTextContent('Overlay channel unavailable');
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
+
+  it('works for default Local Engine profiles (device_role=companion), requires app selection, and commits cleanly without swallowing policy errors', async () => {
+    const openedSettings: AstralPermissionKind[] = [];
+    const applyBodies: Array<Record<string, unknown>> = [];
+    const policyBodies: Array<Record<string, unknown>> = [];
+
+    const bridge = new MockRuntimeBridge(
+      (path, method, body) => {
+        if (path === '/v1/app/config' && method === 'GET') {
+          return {
+            active_revision: 12,
+            global_revision: 12,
+            node_local_revision: 0,
+            config_mode: 'ui',
+            safe_mode: false,
+            pending_restart: false,
+            pending_restart_fields: [],
+            etag: '"rev-12"',
+            config: {
+              desktop: { enabled: false, live_node: { enabled: false } },
+              talk: { realtime: { vision_enabled: false } },
+            },
+            provenance: {},
+          };
+        }
+        if (path === '/v1/app/config/validate' && method === 'POST') {
+          return {
+            valid: true,
+            tier_required: 2,
+            biometric_required: true,
+            biometric_reasons: ['desktop.live_node.enabled'],
+            restart_required: true,
+            restart_fields: ['desktop.enabled', 'desktop.live_node.enabled'],
+            canonical_patch_sha256: 'd'.repeat(64),
+            diff: [
+              {
+                path: 'desktop.enabled',
+                pointer: '/desktop/enabled',
+                before: false,
+                after: true,
+                tier: 2,
+                biometric: 'always',
+                reload: 'restart',
+              },
+            ],
+          };
+        }
+        if (path === '/v1/app/config/challenge' && method === 'POST') {
+          return {
+            nonce: 'e'.repeat(32),
+            domain: 'aura-config-apply-v1',
+            device_id: 'dev_local_1',
+            action_kind: 'config_apply',
+            base_revision: 12,
+            payload_sha256: 'd'.repeat(64),
+            expires_at: '2026-12-24T12:00:00Z',
+          };
+        }
+        if (path === '/v1/app/config/apply' && method === 'POST') {
+          applyBodies.push((body || {}) as Record<string, unknown>);
+          const restarting = Boolean((body as Record<string, unknown>)?.restart_after_apply);
+          return {
+            revision: 13,
+            active_revision: 13,
+            global_revision: 13,
+            node_local_revision: 0,
+            tier_applied: 2,
+            restart_required: true,
+            pending_restart: true,
+            pending_restart_fields: ['desktop.enabled'],
+            biometric_verified: true,
+            restarting,
+          };
+        }
+        if (path === '/v1/app/desktop/nodes/dev_local_1/policy' && method === 'POST') {
+          policyBodies.push((body || {}) as Record<string, unknown>);
+          return {
+            state: 'pending_approval',
+            device_id: 'dev_local_1',
+            allowed_apps: ['com.apple.Safari'],
+            owner_enabled: false,
+            approval_id: 'desktop_policy:dpol_1',
+            token_id: 'aprdpol_1',
+          };
+        }
+        return {};
+      },
+      {
+        mode: 'tauri',
+        getActiveProfile: async () => ({
+          id: 'local_1',
+          name: 'This Computer',
+          mode: 'local',
+          base_url: 'http://127.0.0.1:8285',
+          device_role: 'companion',
+        }),
+        listProfiles: async () => [
+          {
+            id: 'local_1',
+            name: 'This Computer',
+            mode: 'local',
+            base_url: 'http://127.0.0.1:8285',
+            device_role: 'companion',
+          },
+        ],
+        getAstralPermissionStatus: async () => ({
+          os: 'macos',
+          accessibility_granted: true,
+          screen_recording_granted: false,
+          input_monitoring_granted: false,
+          screen_unlocked: true,
+          overlay_exclusion_supported: true,
+          physical_mouse_hook_supported: true,
+          remediation_steps: [],
+        }),
+        listAstralRunningApps: async () => [
+          { app_id: 'com.apple.Safari', display_name: 'Safari' },
+          { app_id: 'com.figma.Desktop', display_name: 'Figma' },
+        ],
+        openAstralPermissionSettings: async (perm) => {
+          openedSettings.push(perm);
+        },
+        testAstralOverlayExclusion: async () => ({
+          os: 'macos',
+          overlay_exclusion_supported: true,
+          overlay_excluded: true,
+          physical_mouse_hook_supported: true,
+          detail: "Aura's overlay is protected and hidden from screen captures on this system.",
+        }),
+      },
+    );
+
+    render(
+      <SettingsHub
+        client={new AuraWorkspaceClient(bridge)}
+        initialSection="aura_astral"
+        deviceId="dev_local_1"
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('aura-astral-settings')).toBeInTheDocument());
+    expect(screen.queryByTestId('astral-companion-notice')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('astral-desktop-app-notice')).not.toBeInTheDocument();
+
+    expect(screen.getByText('See your screen')).toBeInTheDocument();
+    expect(screen.getByText('Read app buttons')).toBeInTheDocument();
+    expect(screen.getByText('Control mouse & keyboard')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Refresh Apps' })).toBeInTheDocument();
+
+    const enableBtn = screen.getByRole('button', { name: 'Enable Aura Astral' });
+    expect(enableBtn).toBeDisabled();
+
+    const openButtons = screen.getAllByRole('button', { name: 'Open System Settings' });
+    fireEvent.click(openButtons[0]);
+    await waitFor(() => expect(openedSettings).toEqual(['screen_recording']));
+
+    expect(screen.getByRole('button', { name: 'Safari' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Figma' })).toBeInTheDocument();
+    expect(screen.queryByText(/com\.apple\.Safari/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/manifest_sha256/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Safari' }));
+    expect(enableBtn).not.toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Test Overlay' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('astral-overlay-test-result')).toHaveTextContent(
+        'hidden from screen captures',
+      ),
+    );
+
+    fireEvent.click(enableBtn);
+    await waitFor(() => expect(screen.getByTestId('trusted-passkey-modal')).toBeInTheDocument());
+    expect(screen.getByText('Live screen control')).toBeInTheDocument();
+    expect(screen.queryByText('desktop.live node.enabled')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save & Restart' }));
+
+    await waitFor(() => expect(applyBodies).toHaveLength(1));
+    expect(applyBodies[0].restart_after_apply).toBe(true);
+    expect(applyBodies[0].patch).toEqual({
+      desktop: { enabled: true, live_node: { enabled: true } },
+      talk: { realtime: { vision_enabled: true } },
+    });
+    expect(policyBodies).toHaveLength(0);
+    await waitFor(() =>
+      expect(screen.getByTestId('astral-policy-notice')).toHaveTextContent(/Aura is restarting/i),
+    );
+  });
+
+  it('shows distinct honest notices for remote Companion Desktop profiles vs regular Web browsers', async () => {
+    const remoteBridge = new MockRuntimeBridge(
+      (path) => {
+        if (path === '/v1/app/config') {
+          return {
+            active_revision: 1,
+            global_revision: 1,
+            node_local_revision: 0,
+            config_mode: 'ui',
+            safe_mode: false,
+            pending_restart: false,
+            pending_restart_fields: [],
+            etag: '"rev-1"',
+            config: {},
+            provenance: {},
+          };
+        }
+        return {};
+      },
+      {
+        mode: 'tauri',
+        getActiveProfile: async () => ({
+          id: 'remote_station',
+          name: 'Home Station',
+          mode: 'remote',
+          base_url: 'https://station.example.com',
+          device_role: 'companion',
+        }),
+        getAstralPermissionStatus: async () => ({
+          os: 'linux_wayland',
+          accessibility_granted: true,
+          screen_recording_granted: true,
+          input_monitoring_granted: false,
+          screen_unlocked: true,
+          overlay_exclusion_supported: false,
+          physical_mouse_hook_supported: false,
+          remediation_steps: [],
+        }),
+        listAstralRunningApps: async () => [],
+      },
+    );
+
+    const { unmount } = render(
+      <SettingsHub
+        client={new AuraWorkspaceClient(remoteBridge)}
+        initialSection="aura_astral"
+        deviceId="dev_comp_1"
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('astral-companion-notice')).toBeInTheDocument());
+    expect(screen.getByTestId('astral-companion-notice')).toHaveTextContent(
+      /Live screen control on remote servers arrives in a future update/i,
+    );
+    expect(screen.getByRole('button', { name: 'Enable Aura Astral' })).toBeDisabled();
+    unmount();
+
+    const webBridge = new MockRuntimeBridge(
+      (path) => {
+        if (path === '/v1/app/config') {
+          return {
+            active_revision: 1,
+            global_revision: 1,
+            node_local_revision: 0,
+            config_mode: 'ui',
+            safe_mode: false,
+            pending_restart: false,
+            pending_restart_fields: [],
+            etag: '"rev-1"',
+            config: {},
+            provenance: {},
+          };
+        }
+        return {};
+      },
+      { mode: 'web' },
+    );
+
+    render(
+      <SettingsHub
+        client={new AuraWorkspaceClient(webBridge)}
+        initialSection="aura_astral"
+        deviceId="dev_web_1"
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('astral-desktop-app-notice')).toBeInTheDocument());
+    expect(screen.queryByTestId('astral-companion-notice')).not.toBeInTheDocument();
+  });
+
+  it('routes aura://astral-focus-approval from overlay to Inbox and highlights the target approval card in main App', async () => {
+    const bridge = new MockRuntimeBridge(
+      (path) => {
+        if (path === '/v1/app/auth/session') {
+          return {
+            authenticated: true,
+            device_id: 'dev_local_1',
+            owner_id: 'local-owner',
+            csrf_token: 'csrf_1',
+          };
+        }
+        if (path === '/v1/app/personas') {
+          return { default_agent_id: 'main', personas: [{ id: 'main', name: 'Aura', default: true }] };
+        }
+        if (path === '/v1/app/sessions?limit=50') {
+          return { sessions: [], has_more: false };
+        }
+        if (path === '/v1/app/approvals') {
+          return {
+            approvals: [
+              {
+                token_id: 'tok_other',
+                approval_id: 'apr_other',
+                tool_name: 'shell.exec',
+                risk_class: 'high',
+                arguments_digest: 'a'.repeat(64),
+                card_text: 'Run another command',
+                state: 'pending',
+              },
+              {
+                token_id: 'tok_astral_99',
+                approval_id: 'apr_astral_99',
+                tool_name: 'desktop.commit',
+                risk_class: 'high',
+                arguments_digest: 'b'.repeat(64),
+                card_text: 'Click Send Email in Mail',
+                state: 'pending',
+              },
+            ],
+          };
+        }
+        if (path === '/v1/app/clarifications') return { clarifications: [] };
+        if (path === '/v1/app/commands') return { commands: [], groups: [] };
+        if (path === '/v1/app/canvas/panels') return { panels: [] };
+        if (path === '/v1/app/nodes') return { targets: [] };
+        if (path === '/v1/app/projects?include_archived=false') {
+          return { projects: [], general_session_count: 0 };
+        }
+        return {};
+      },
+      { mode: 'tauri' },
+    );
+
+    render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
+
+    await waitFor(() => expect(screen.getByTestId('approval-card-tok_other')).toBeInTheDocument());
+
+    act(() => {
+      bridge.emitAstralFocusApproval({
+        session_id: 'sess_copilot_2',
+        action: 'focus_approval',
+        approval_id: 'apr_astral_99',
+      });
+    });
+
+    await waitFor(() => expect(window.location.pathname).toBe('/inbox'));
+    await waitFor(() => expect(screen.getByTestId('approval-card-tok_astral_99')).toBeInTheDocument());
+  });
+
+  it('keeps overlay.html entry completely isolated from workspace SPA, auth, and API client', async () => {
+    const fsSpec = 'node:' + 'fs';
+    const pathSpec = 'node:' + 'path';
+    const fsMod = (await import(/* @vite-ignore */ fsSpec)) as {
+      readFileSync: (p: string, enc: 'utf8') => string;
+    };
+    const pathMod = (await import(/* @vite-ignore */ pathSpec)) as {
+      resolve: (...parts: string[]) => string;
+    };
+
+    const overlayHtml = fsMod.readFileSync(pathMod.resolve('overlay.html'), 'utf8');
+    const overlayMain = fsMod.readFileSync(pathMod.resolve('src/overlay-main.tsx'), 'utf8');
+    const overlayHud = fsMod.readFileSync(
+      pathMod.resolve('src/features/astral/AstralOverlayHud.tsx'),
+      'utf8',
+    );
+
+    expect(overlayHtml).toContain('/src/overlay-main.tsx');
+    expect(overlayHtml).not.toContain('/src/main.tsx');
+
+    for (const src of [overlayMain, overlayHud]) {
+      expect(src).not.toMatch(/api\/client/);
+      expect(src).not.toMatch(/platform\/bridge/);
+      expect(src).not.toMatch(/\bApp\b/);
+      expect(src).not.toContain('api_request');
+      expect(src).not.toContain('keychain_pair_remote');
+    }
+  });
+});

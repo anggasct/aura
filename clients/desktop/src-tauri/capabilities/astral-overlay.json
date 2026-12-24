@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "astral-overlay",
+  "description": "Strict zero-privilege capability ACL for the transparent click-through Aura Astral overlay window",
+  "windows": ["astral-overlay"],
+  "permissions": [
+    "core:event:default",
+    "allow-astral-overlay-action"
+  ]
+}

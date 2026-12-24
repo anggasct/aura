@@ -25,6 +25,8 @@ import type {
   ConfigRevision,
   CreateProjectInput,
   DeliveryMode,
+  DesktopPolicyPendingResponse,
+  DesktopPolicyUpdateRequest,
   DiscoverModelsRequest,
   DiscoverModelsResponse,
   IdentityProofResponse,
@@ -1266,5 +1268,18 @@ export class AuraWorkspaceClient {
       method: 'GET',
     });
     return res.credentials || [];
+  }
+
+  async requestDesktopNodePolicy(
+    deviceId: string,
+    payload: DesktopPolicyUpdateRequest,
+  ): Promise<DesktopPolicyPendingResponse> {
+    return this.bridge.request<DesktopPolicyPendingResponse>(
+      `/v1/app/desktop/nodes/${encodeURIComponent(deviceId)}/policy`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
   }
 }

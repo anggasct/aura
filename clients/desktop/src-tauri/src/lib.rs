@@ -1,3 +1,4 @@
+pub mod astral;
 pub mod crash_report;
 pub mod daemon;
 pub mod desktop_ops;
@@ -14,13 +15,19 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
+use aura_astral_driver::{OsPermissionStatus, RunningApp};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::{Update, UpdaterExt};
 
+use crate::astral::{
+    ensure_main_window, ensure_overlay_window, handle_overlay_action, open_permission_settings,
+    AstralController, AstralOverlayActionResult, AstralPermissionKind, OverlayExclusionTestResult,
+    MAIN_WINDOW_LABEL,
+};
 use crate::daemon::{
     build_node_credentials_from_keychain, ensure_role_allows_local_server,
     honest_containment_profile, perform_loopback_setup_claim, remove_profile_node_credentials,
@@ -73,6 +80,7 @@ pub struct AppState {
     pub hotkey: HotkeyState,
     pub updater: UpdaterService,
     pub staged_tauri_update: tokio::sync::Mutex<Option<Arc<StagedTauriUpdate>>>,
+    pub astral: Arc<AstralController>,
 }
 
 impl AppState {
@@ -86,6 +94,7 @@ impl AppState {
         let hotkey = HotkeyState::default();
         let pubkey = pinned_updater_pubkey()?;
         let updater = UpdaterService::new(pubkey, env!("CARGO_PKG_VERSION"));
+        let astral = Arc::new(AstralController::new());
         Ok(Self {
             config_dir,
             profiles,
@@ -97,6 +106,7 @@ impl AppState {
             hotkey,
             updater,
             staged_tauri_update: tokio::sync::Mutex::new(None),
+            astral,
         })
     }
 }
@@ -125,7 +135,8 @@ struct WsClosedEvent {
 
 impl WsFrameSink for TauriWsSink {
     fn on_text(&self, connection_id: &str, text: String) {
-        let _ = self.app.emit(
+        let _ = self.app.emit_to(
+            MAIN_WINDOW_LABEL,
             "aura://ws-text",
             WsTextEvent {
                 connection_id: connection_id.to_string(),
@@ -135,7 +146,8 @@ impl WsFrameSink for TauriWsSink {
     }
 
     fn on_binary(&self, connection_id: &str, bytes: Vec<u8>) {
-        let _ = self.app.emit(
+        let _ = self.app.emit_to(
+            MAIN_WINDOW_LABEL,
             "aura://ws-binary",
             WsBinaryEvent {
                 connection_id: connection_id.to_string(),
@@ -145,7 +157,8 @@ impl WsFrameSink for TauriWsSink {
     }
 
     fn on_closed(&self, connection_id: &str, reason: String) {
-        let _ = self.app.emit(
+        let _ = self.app.emit_to(
+            MAIN_WINDOW_LABEL,
             "aura://ws-closed",
             WsClosedEvent {
                 connection_id: connection_id.to_string(),
@@ -216,7 +229,7 @@ fn register_summon_shortcut(app: &AppHandle, shortcut: &str) -> Result<(), Deskt
                         let _ = win.unminimize();
                         let _ = win.show();
                         let _ = win.set_focus();
-                        let _ = app_handle.emit("aura://quick-summon", true);
+                        let _ = app_handle.emit_to(MAIN_WINDOW_LABEL, "aura://quick-summon", true);
                     }
                 }
             }
@@ -230,15 +243,21 @@ fn register_summon_shortcut(app: &AppHandle, shortcut: &str) -> Result<(), Deskt
 }
 
 #[tauri::command]
-fn profiles_list(state: State<'_, AppState>) -> Result<ProfilesSnapshot, DesktopError> {
+fn profiles_list(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<ProfilesSnapshot, DesktopError> {
+    ensure_main_window(window.label())?;
     state.profiles.list()
 }
 
 #[tauri::command]
 fn profile_upsert(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     input: ProfileUpsertInput,
 ) -> Result<DesktopProfile, DesktopError> {
+    ensure_main_window(window.label())?;
     let profile_id = input.id.clone();
     let result = state.profiles.upsert(input)?;
     state.transport.invalidate_profile(&profile_id);
@@ -247,9 +266,11 @@ fn profile_upsert(
 
 #[tauri::command]
 fn profile_delete(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     profile_id: String,
 ) -> Result<ProfilesSnapshot, DesktopError> {
+    ensure_main_window(window.label())?;
     state.transport.invalidate_profile(&profile_id);
     remove_profile_node_credentials(&state.config_dir.join("profiles").join(&profile_id));
     state.profiles.delete(&profile_id, &state.keychain)
@@ -257,9 +278,11 @@ fn profile_delete(
 
 #[tauri::command]
 async fn profile_switch(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     profile_id: String,
 ) -> Result<DesktopProfile, DesktopError> {
+    ensure_main_window(window.label())?;
     let _ = state.ws.close_all().await;
     state.transport.invalidate_profile(&profile_id);
     state.profiles.switch(&profile_id)
@@ -267,10 +290,12 @@ async fn profile_switch(
 
 #[tauri::command]
 async fn profile_disconnect(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     profile_id: Option<String>,
     clear_credentials: Option<bool>,
 ) -> Result<ProfilesSnapshot, DesktopError> {
+    ensure_main_window(window.label())?;
     let resolved_id = match profile_id {
         Some(id) => id,
         None => {
@@ -330,9 +355,11 @@ async fn resolve_profile_node_credentials(
 
 #[tauri::command]
 fn device_role_get(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     profile_id: Option<String>,
 ) -> Result<DeviceRoleSnapshot, DesktopError> {
+    ensure_main_window(window.label())?;
     let resolved_id = match profile_id {
         Some(id) => id,
         None => {
@@ -348,9 +375,11 @@ fn device_role_get(
 
 #[tauri::command]
 fn device_role_update(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     input: DeviceRoleUpdateInput,
 ) -> Result<DeviceRoleSnapshot, DesktopError> {
+    ensure_main_window(window.label())?;
     let profile_id = input.profile_id.clone();
     let updated = state.profiles.update_device_role_config(input)?;
     if !updated.remote_exec_enabled || updated.device_role == DeviceRole::Companion {
@@ -362,9 +391,11 @@ fn device_role_update(
 
 #[tauri::command]
 async fn keychain_pair_remote(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     request: PairRemoteRequest,
 ) -> Result<PairRemoteResult, DesktopError> {
+    ensure_main_window(window.label())?;
     state
         .transport
         .pair_remote(request, Some(&state.profiles))
@@ -373,10 +404,12 @@ async fn keychain_pair_remote(
 
 #[tauri::command]
 async fn daemon_start(
+    window: WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     request: DaemonStartIpcRequest,
 ) -> Result<DaemonStatus, DesktopError> {
+    ensure_main_window(window.label())?;
     validate_profile_id(&request.profile_id)?;
     let profile = state.profiles.get(&request.profile_id).ok();
     if let Some(ref p) = profile {
@@ -448,10 +481,12 @@ async fn daemon_start(
 
 #[tauri::command]
 async fn executor_tunnel_start(
+    window: WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     request: ExecutorTunnelStartIpcRequest,
 ) -> Result<DaemonStatus, DesktopError> {
+    ensure_main_window(window.label())?;
     validate_profile_id(&request.profile_id)?;
     let profile = state.profiles.get(&request.profile_id)?;
     if profile.device_role != DeviceRole::ExecutorNode {
@@ -492,11 +527,13 @@ async fn executor_tunnel_start(
 
 #[tauri::command]
 async fn daemon_setup_claim(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     profile_id: String,
     setup_token: String,
     device_name: String,
 ) -> Result<SetupClaimResult, DesktopError> {
+    ensure_main_window(window.label())?;
     validate_profile_id(&profile_id)?;
     let status = state.daemon.status()?;
     let bind_raw = status.bind_address.ok_or_else(|| {
@@ -528,19 +565,29 @@ async fn daemon_setup_claim(
 }
 
 #[tauri::command]
-async fn daemon_stop(state: State<'_, AppState>) -> Result<DaemonStatus, DesktopError> {
+async fn daemon_stop(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<DaemonStatus, DesktopError> {
+    ensure_main_window(window.label())?;
     state.daemon.stop().await
 }
 
 #[tauri::command]
-fn daemon_status(state: State<'_, AppState>) -> Result<DaemonStatus, DesktopError> {
+fn daemon_status(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<DaemonStatus, DesktopError> {
+    ensure_main_window(window.label())?;
     state.daemon.status()
 }
 
 #[tauri::command]
 async fn daemon_restart_safe_mode(
+    window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<DaemonStatus, DesktopError> {
+    ensure_main_window(window.label())?;
     if let Some(profile) = state.profiles.active()? {
         ensure_role_allows_local_server(profile.device_role)?;
     }
@@ -549,21 +596,25 @@ async fn daemon_restart_safe_mode(
 
 #[tauri::command]
 async fn api_request(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     input: ApiRequestInput,
 ) -> Result<ApiResponseOutput, DesktopError> {
+    ensure_main_window(window.label())?;
     let profile = state.profiles.get(&input.profile_id)?;
     state.transport.api_request(&profile, input).await
 }
 
 #[tauri::command]
 async fn ws_connect(
+    window: WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     connection_id: String,
     profile_id: String,
     path: String,
 ) -> Result<(), DesktopError> {
+    ensure_main_window(window.label())?;
     let profile = state.profiles.get(&profile_id)?;
     let sink = Arc::new(TauriWsSink { app });
     state
@@ -574,34 +625,45 @@ async fn ws_connect(
 
 #[tauri::command]
 async fn ws_send_text(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     connection_id: String,
     text: String,
 ) -> Result<(), DesktopError> {
+    ensure_main_window(window.label())?;
     state.ws.send_text(&connection_id, text).await
 }
 
 #[tauri::command]
 async fn ws_send_binary(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     connection_id: String,
     bytes: Vec<u8>,
 ) -> Result<(), DesktopError> {
+    ensure_main_window(window.label())?;
     state.ws.send_binary(&connection_id, bytes).await
 }
 
 #[tauri::command]
-async fn ws_close(state: State<'_, AppState>, connection_id: String) -> Result<(), DesktopError> {
+async fn ws_close(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<(), DesktopError> {
+    ensure_main_window(window.label())?;
     state.ws.close(&connection_id).await
 }
 
 #[tauri::command]
 async fn sign_unlock_challenge(
+    window: WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     profile_id: String,
     challenge: UnlockChallenge,
 ) -> Result<UnlockSignature, DesktopError> {
+    ensure_main_window(window.label())?;
     let keychain = state.keychain.clone();
     tokio::task::spawn_blocking(move || {
         let prompter = TauriDialogPrompter { app };
@@ -617,7 +679,11 @@ async fn sign_unlock_challenge(
 }
 
 #[tauri::command]
-async fn workspace_pick_folder(app: AppHandle) -> Result<Option<String>, DesktopError> {
+async fn workspace_pick_folder(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<Option<String>, DesktopError> {
+    ensure_main_window(window.label())?;
     let picked = tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
         .await
         .map_err(|_| DesktopError::new(ErrorCode::Internal, "folder picker task failed"))?;
@@ -634,7 +700,12 @@ async fn workspace_pick_folder(app: AppHandle) -> Result<Option<String>, Desktop
 }
 
 #[tauri::command]
-fn workspace_reveal_in_os(state: State<'_, AppState>, path: String) -> Result<(), DesktopError> {
+fn workspace_reveal_in_os(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<(), DesktopError> {
+    ensure_main_window(window.label())?;
     let mut allowed_roots: Vec<PathBuf> = Vec::new();
     for p in state.profiles.list()?.profiles {
         if let Some(ws) = p.workspace_path {
@@ -654,11 +725,13 @@ fn workspace_reveal_in_os(state: State<'_, AppState>, path: String) -> Result<()
 
 #[tauri::command]
 fn tray_update_state(
+    window: WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     tray_state: TrayState,
     detail: Option<String>,
 ) -> Result<TraySnapshot, DesktopError> {
+    ensure_main_window(window.label())?;
     let snapshot = state.tray.update(tray_state, detail.as_deref())?;
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let _ = tray.set_tooltip(Some(&snapshot.tooltip));
@@ -668,10 +741,12 @@ fn tray_update_state(
 
 #[tauri::command]
 fn hotkey_set(
+    window: WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     shortcut: String,
 ) -> Result<String, DesktopError> {
+    ensure_main_window(window.label())?;
     let normalized = validate_hotkey(&shortcut)?;
     let previous = state.hotkey.current()?;
     if previous != normalized {
@@ -683,9 +758,11 @@ fn hotkey_set(
 
 #[tauri::command]
 fn notify_operator(
+    window: WebviewWindow,
     app: AppHandle,
     request: NotifyOperatorRequest,
 ) -> Result<DispatchedNotification, DesktopError> {
+    ensure_main_window(window.label())?;
     let dispatched = build_operator_notification(request)?;
     let _ = app
         .notification()
@@ -693,16 +770,22 @@ fn notify_operator(
         .title(&dispatched.title)
         .body(&dispatched.body)
         .show();
-    let _ = app.emit("aura://notification-dispatched", &dispatched);
+    let _ = app.emit_to(
+        MAIN_WINDOW_LABEL,
+        "aura://notification-dispatched",
+        &dispatched,
+    );
     Ok(dispatched)
 }
 
 #[tauri::command]
 async fn panic_kill_switch(
+    window: WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     request: PanicKillSwitchRequest,
 ) -> Result<PanicKillSwitchReport, DesktopError> {
+    ensure_main_window(window.label())?;
     let active_profile = state.profiles.active().ok().flatten();
     let report = execute_panic_kill_switch_with_station(
         request,
@@ -715,16 +798,18 @@ async fn panic_kill_switch(
     let _ = state
         .tray
         .update(TrayState::Idle, Some("Panic kill-switch executed"));
-    let _ = app.emit("aura://panic-executed", &report);
+    let _ = app.emit_to(MAIN_WINDOW_LABEL, "aura://panic-executed", &report);
     Ok(report)
 }
 
 #[tauri::command]
 async fn updater_check(
+    window: WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     channel: Option<String>,
 ) -> Result<Option<VerifiedUpdate>, DesktopError> {
+    ensure_main_window(window.label())?;
     let selected_channel = UpdateChannel::parse(channel.as_deref())?;
     let endpoint = validate_pinned_endpoint_url(selected_channel.endpoint_url())?;
     let pubkey_b64 = pinned_updater_pubkey_b64()?;
@@ -768,11 +853,13 @@ async fn updater_check(
 
 #[tauri::command]
 async fn updater_install(
+    window: WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     confirmed_by_operator: bool,
     channel: Option<String>,
 ) -> Result<UpdateInstallResult, DesktopError> {
+    ensure_main_window(window.label())?;
     if !confirmed_by_operator {
         return Err(DesktopError::new(
             ErrorCode::UserPresenceRequired,
@@ -834,7 +921,8 @@ async fn updater_install(
                                     }
                                     None => None,
                                 };
-                                let _ = app_chunk.emit(
+                                let _ = app_chunk.emit_to(
+                                    MAIN_WINDOW_LABEL,
                                     UPDATE_PROGRESS_EVENT,
                                     UpdateProgressEvent {
                                         downloaded_bytes: current,
@@ -865,7 +953,7 @@ async fn updater_install(
                     })
                 },
                 move |event| {
-                    let _ = app_for_emit.emit(UPDATE_PROGRESS_EVENT, event);
+                    let _ = app_for_emit.emit_to(MAIN_WINDOW_LABEL, UPDATE_PROGRESS_EVENT, event);
                 },
                 move || async move {
                     daemon.stop().await?;
@@ -894,33 +982,44 @@ async fn updater_install(
 
 #[tauri::command]
 fn diagnostics_peek_pending_crash(
+    window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<Option<crash_report::PendingCrashReport>, DesktopError> {
+    ensure_main_window(window.label())?;
     crash_report::peek_pending_crash(&state.config_dir)
 }
 
 #[tauri::command]
-fn diagnostics_clear_pending_crash(state: State<'_, AppState>) -> Result<(), DesktopError> {
+fn diagnostics_clear_pending_crash(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<(), DesktopError> {
+    ensure_main_window(window.label())?;
     crash_report::clear_pending_crash(&state.config_dir)
 }
 
 #[tauri::command]
 fn diagnostics_take_pending_crash(
+    window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<Option<crash_report::PendingCrashReport>, DesktopError> {
+    ensure_main_window(window.label())?;
     crash_report::take_pending_crash(&state.config_dir)
 }
 
 #[tauri::command]
-fn containment_profile() -> ContainmentProfileInfo {
-    honest_containment_profile()
+fn containment_profile(window: WebviewWindow) -> Result<ContainmentProfileInfo, DesktopError> {
+    ensure_main_window(window.label())?;
+    Ok(honest_containment_profile())
 }
 
 #[tauri::command]
 fn hybrid_mesh_status(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     profile_id: Option<String>,
 ) -> Result<MeshSyncStatus, DesktopError> {
+    ensure_main_window(window.label())?;
     let profile = match profile_id {
         Some(id) => state.profiles.get(&id)?,
         None => state
@@ -940,6 +1039,57 @@ fn hybrid_mesh_status(
     let cfg = HybridMeshConfig::new_standby(remote_url, &profile.id, "mesh-default", false)?;
     let _ = state.daemon.status()?;
     cfg.status_summary(0, 0)
+}
+
+#[tauri::command]
+fn astral_get_permission_status(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<OsPermissionStatus, DesktopError> {
+    ensure_main_window(window.label())?;
+    state.astral.permission_status()
+}
+
+#[tauri::command]
+fn astral_list_running_apps(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<Vec<RunningApp>, DesktopError> {
+    ensure_main_window(window.label())?;
+    state.astral.list_running_apps()
+}
+
+#[tauri::command]
+fn astral_open_permission_settings(
+    window: WebviewWindow,
+    permission: String,
+) -> Result<(), DesktopError> {
+    ensure_main_window(window.label())?;
+    let parsed = AstralPermissionKind::parse(&permission)?;
+    open_permission_settings(parsed)
+}
+
+#[tauri::command]
+fn astral_test_overlay_exclusion(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<OverlayExclusionTestResult, DesktopError> {
+    ensure_main_window(window.label())?;
+    state.astral.test_overlay_exclusion(&app)
+}
+
+#[tauri::command]
+fn astral_overlay_action(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    action: String,
+    approval_id: Option<String>,
+) -> Result<AstralOverlayActionResult, DesktopError> {
+    ensure_overlay_window(window.label())?;
+    handle_overlay_action(&app, &state.astral, &session_id, &action, approval_id)
 }
 
 pub fn run() {
@@ -992,6 +1142,11 @@ pub fn run() {
             diagnostics_take_pending_crash,
             containment_profile,
             hybrid_mesh_status,
+            astral_get_permission_status,
+            astral_list_running_apps,
+            astral_open_permission_settings,
+            astral_test_overlay_exclusion,
+            astral_overlay_action,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Aura Desktop");

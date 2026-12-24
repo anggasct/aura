@@ -1,5 +1,14 @@
 import { vi } from 'vitest';
-import type { DesktopProfile, HubFrame, UnlockProof } from '../api/types';
+import type {
+  AstralFocusApprovalEvent,
+  AstralOverlayExclusionResult,
+  AstralPermissionKind,
+  AstralPermissionStatus,
+  AstralRunningApp,
+  DesktopProfile,
+  HubFrame,
+  UnlockProof,
+} from '../api/types';
 import {
   AuraApiError,
   type BridgeRequestOptions,
@@ -48,6 +57,12 @@ export class MockRuntimeBridge implements RuntimeBridge {
     device_name: string;
     expected_fingerprint?: string;
   }) => Promise<{ profile_id: string; device_id: string; server_fingerprint: string; paired: boolean }>;
+  getActiveProfile?: () => Promise<DesktopProfile | null>;
+  getAstralPermissionStatus?: () => Promise<AstralPermissionStatus>;
+  listAstralRunningApps?: () => Promise<AstralRunningApp[]>;
+  openAstralPermissionSettings?: (permission: AstralPermissionKind) => Promise<void>;
+  testAstralOverlayExclusion?: () => Promise<AstralOverlayExclusionResult>;
+  private readonly astralFocusListeners = new Set<(event: AstralFocusApprovalEvent) => void>();
   private readonly updateProgressListeners = new Set<(event: DesktopUpdateProgressEvent) => void>();
   private readonly checkForUpdateImpl?: (channel: DesktopUpdateChannel) => Promise<DesktopUpdateCheckResult>;
   private readonly installUpdateImpl?: (channel?: DesktopUpdateChannel) => Promise<DesktopUpdateInstallResult | null>;
@@ -80,6 +95,11 @@ export class MockRuntimeBridge implements RuntimeBridge {
       }) => Promise<{ profile_id: string; device_id: string; server_fingerprint: string; paired: boolean }>;
       checkForUpdate?: (channel: DesktopUpdateChannel) => Promise<DesktopUpdateCheckResult>;
       installUpdate?: (channel?: DesktopUpdateChannel) => Promise<DesktopUpdateInstallResult | null>;
+      getActiveProfile?: () => Promise<DesktopProfile | null>;
+      getAstralPermissionStatus?: () => Promise<AstralPermissionStatus>;
+      listAstralRunningApps?: () => Promise<AstralRunningApp[]>;
+      openAstralPermissionSettings?: (permission: AstralPermissionKind) => Promise<void>;
+      testAstralOverlayExclusion?: () => Promise<AstralOverlayExclusionResult>;
     },
   ) {
     this.routes = routes;
@@ -92,6 +112,11 @@ export class MockRuntimeBridge implements RuntimeBridge {
     this.pairRemoteStation = opts?.pairRemoteStation;
     this.checkForUpdateImpl = opts?.checkForUpdate;
     this.installUpdateImpl = opts?.installUpdate;
+    this.getActiveProfile = opts?.getActiveProfile;
+    this.getAstralPermissionStatus = opts?.getAstralPermissionStatus;
+    this.listAstralRunningApps = opts?.listAstralRunningApps;
+    this.openAstralPermissionSettings = opts?.openAstralPermissionSettings;
+    this.testAstralOverlayExclusion = opts?.testAstralOverlayExclusion;
   }
 
   getCsrfToken(): string | null {
@@ -267,6 +292,19 @@ export class MockRuntimeBridge implements RuntimeBridge {
 
   emitUpdateProgress(event: DesktopUpdateProgressEvent) {
     for (const listener of this.updateProgressListeners) {
+      listener(event);
+    }
+  }
+
+  onAstralFocusApproval(listener: (event: AstralFocusApprovalEvent) => void): () => void {
+    this.astralFocusListeners.add(listener);
+    return () => {
+      this.astralFocusListeners.delete(listener);
+    };
+  }
+
+  emitAstralFocusApproval(event: AstralFocusApprovalEvent) {
+    for (const listener of this.astralFocusListeners) {
       listener(event);
     }
   }

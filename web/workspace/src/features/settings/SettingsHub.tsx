@@ -53,6 +53,7 @@ import {
 } from '../../platform/probeDigest';
 import { createWebAuthnCredential } from '../../platform/webauthn';
 import { AdvancedInspectorScreen } from './AdvancedInspectorScreen';
+import { AuraAstralSettingsScreen } from './AuraAstralSettingsScreen';
 import { BroadcastScreen } from './BroadcastScreen';
 import { ChannelsScreen } from './ChannelsScreen';
 import {
@@ -120,6 +121,8 @@ function SectionIcon({ id }: { id: SettingsSection }) {
   switch (id) {
     case 'appearance':
       return <SlidersIcon size={15} />;
+    case 'aura_astral':
+      return <MonitorSmartphoneIcon size={15} />;
     case 'projects':
       return <FolderIcon size={15} />;
     case 'models':
@@ -228,9 +231,18 @@ export function SettingsHub({
   });
 
   const needsSchemaForSection = (s: SettingsSection): boolean =>
-    s !== 'appearance' && s !== 'projects' && s !== 'sessions_devices' && s !== 'revisions' && s !== 'secrets';
+    s !== 'appearance' &&
+    s !== 'aura_astral' &&
+    s !== 'projects' &&
+    s !== 'sessions_devices' &&
+    s !== 'revisions' &&
+    s !== 'secrets';
   const needsSecretsForSection = (s: SettingsSection): boolean =>
-    s !== 'appearance' && s !== 'projects' && s !== 'sessions_devices' && s !== 'revisions';
+    s !== 'appearance' &&
+    s !== 'aura_astral' &&
+    s !== 'projects' &&
+    s !== 'sessions_devices' &&
+    s !== 'revisions';
   const needsRevisionsForSection = (s: SettingsSection): boolean => s === 'revisions' || s === 'all_settings';
   const needsPasskeysForSection = (s: SettingsSection): boolean => s === 'security_reviewer';
   const needsAvatarsForSection = (s: SettingsSection): boolean => s === 'personas';
@@ -1153,6 +1165,16 @@ export function SettingsHub({
             </div>
           </div>
         </div>
+      ) : section === 'aura_astral' ? (
+        <AuraAstralSettingsScreen
+          client={client}
+          doc={doc}
+          deviceId={deviceId}
+          onApplyPatch={(patch, reason, onCommitted) =>
+            applyWithOptionalPasskey(patch, reason, undefined, onCommitted)
+          }
+          onNotice={setNotice}
+        />
       ) : section === 'projects' ? (
         <ProjectsSettingsScreen
           client={client}

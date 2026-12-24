@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
+const WORKSPACE_ROOT = fileURLToPath(new URL('.', import.meta.url));
+
 function preserveDistGitkeep(): Plugin {
   let outDir = fileURLToPath(new URL('./dist', import.meta.url));
   return {
@@ -44,5 +46,11 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: false,
     assetsInlineLimit: (filePath: string) => (filePath.endsWith('.woff2') ? false : undefined),
+    rollupOptions: {
+      input: {
+        main: path.resolve(WORKSPACE_ROOT, 'index.html'),
+        overlay: path.resolve(WORKSPACE_ROOT, 'overlay.html'),
+      },
+    },
   },
 });

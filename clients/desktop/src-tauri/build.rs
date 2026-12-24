@@ -2,6 +2,47 @@ use std::env;
 use std::fs;
 use std::path::Path;
 
+const APP_COMMANDS: &[&str] = &[
+    "profiles_list",
+    "profile_upsert",
+    "profile_delete",
+    "profile_switch",
+    "profile_disconnect",
+    "device_role_get",
+    "device_role_update",
+    "keychain_pair_remote",
+    "daemon_start",
+    "executor_tunnel_start",
+    "daemon_setup_claim",
+    "daemon_stop",
+    "daemon_status",
+    "daemon_restart_safe_mode",
+    "api_request",
+    "ws_connect",
+    "ws_send_text",
+    "ws_send_binary",
+    "ws_close",
+    "sign_unlock_challenge",
+    "workspace_pick_folder",
+    "workspace_reveal_in_os",
+    "tray_update_state",
+    "hotkey_set",
+    "notify_operator",
+    "panic_kill_switch",
+    "updater_check",
+    "updater_install",
+    "diagnostics_peek_pending_crash",
+    "diagnostics_clear_pending_crash",
+    "diagnostics_take_pending_crash",
+    "containment_profile",
+    "hybrid_mesh_status",
+    "astral_get_permission_status",
+    "astral_list_running_apps",
+    "astral_open_permission_settings",
+    "astral_test_overlay_exclusion",
+    "astral_overlay_action",
+];
+
 fn main() {
     println!("cargo:rerun-if-env-changed=AURA_SIDECAR_SHA256");
     let digest_path = Path::new("binaries/aura.sha256");
@@ -34,5 +75,10 @@ fn main() {
         }
     }
 
-    tauri_build::build();
+    let attributes = tauri_build::Attributes::new()
+        .app_manifest(tauri_build::AppManifest::new().commands(APP_COMMANDS));
+    if let Err(err) = tauri_build::try_build(attributes) {
+        eprintln!("failed to run tauri-build: {err}");
+        std::process::exit(1);
+    }
 }
