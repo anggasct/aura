@@ -45,6 +45,7 @@ import {
   PanelRightIcon,
   PinIcon,
   PlusIcon,
+  PuzzleIcon,
   ServerNodeIcon,
   SettingsIcon,
   ShieldAlertIcon,
@@ -103,6 +104,9 @@ const OperationsHubScreen = lazy(() =>
 );
 const InboxScreen = lazy(() =>
   import('./features/inbox/InboxScreen').then((m) => ({ default: m.InboxScreen })),
+);
+const PluginsHubScreen = lazy(() =>
+  import('./features/plugins/PluginsHubScreen').then((m) => ({ default: m.PluginsHubScreen })),
 );
 
 type AuthRoute = 'login' | 'setup' | null;
@@ -176,6 +180,9 @@ function parsePath(pathname: string): {
   }
   if (clean.startsWith('/agents')) {
     return { authRoute: null, nav: 'agents', settingsSection: 'models', opsTab: 'schedules' };
+  }
+  if (clean.startsWith('/plugins')) {
+    return { authRoute: null, nav: 'plugins', settingsSection: 'models', opsTab: 'schedules' };
   }
   if (clean.startsWith('/canvas')) {
     return { authRoute: null, nav: 'canvas', settingsSection: 'models', opsTab: 'schedules' };
@@ -3305,6 +3312,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               { id: 'chat', label: 'Chat', path: '/chat', icon: <MessageSquareIcon size={16} /> },
               { id: 'inbox', label: 'Inbox', path: '/inbox', icon: <InboxIcon size={16} />, badge: inboxCount },
               { id: 'agents', label: 'Live Agents', path: '/agents', icon: <ActivityIcon size={16} /> },
+              { id: 'plugins', label: 'Plugins', path: '/plugins', icon: <PuzzleIcon size={16} /> },
               { id: 'canvas', label: 'Canvas', path: '/canvas', icon: <LayoutIcon size={16} /> },
               { id: 'ops', label: 'Operations', path: '/operations', icon: <ShieldAlertIcon size={16} /> },
               { id: 'settings', label: 'Settings', path: '/settings/models', icon: <SettingsIcon size={16} /> },
@@ -4216,6 +4224,14 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                         sessionId,
                       );
                     }}
+                  />
+                )}
+                {nav === 'plugins' && (
+                  <PluginsHubScreen
+                    client={client}
+                    personas={personas}
+                    deviceId={me.device_id}
+                    onPersonasChanged={refreshPersonasList}
                   />
                 )}
                 {nav === 'canvas' && (

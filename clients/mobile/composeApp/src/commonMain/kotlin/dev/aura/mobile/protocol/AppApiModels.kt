@@ -217,6 +217,159 @@ data class PersonaCapabilitiesCatalog(
 )
 
 @Serializable
+data class PluginSecretRequirement(
+    val name: String = "",
+    val label: String = "",
+    val ref: String = "",
+    @SerialName("vault_name") val vaultName: String = "",
+    val configured: Boolean = false,
+    val secret: Boolean = true,
+    val placeholder: String = "",
+    @SerialName("help_text") val helpText: String = "",
+)
+
+@Serializable
+data class PluginToolSummary(
+    val id: String = "",
+    val name: String = "",
+    val label: String = "",
+    val description: String = "",
+    val tier: String = "read",
+)
+
+@Serializable
+data class InstalledPluginItem(
+    val id: String = "",
+    val name: String = "",
+    val version: String = "",
+    val description: String = "",
+    val state: String = "",
+    val enabled: Boolean = false,
+    @SerialName("pending_approval") val pendingApproval: Boolean = false,
+    val digest: String = "",
+    @SerialName("auth_kind") val authKind: String = "none",
+    @SerialName("auth_status") val authStatus: String = "none",
+    @SerialName("required_secrets") val requiredSecrets: List<PluginSecretRequirement> = emptyList(),
+    val egress: List<String> = emptyList(),
+    val tools: List<PluginToolSummary> = emptyList(),
+    @SerialName("enabled_personas") val enabledPersonas: List<String> = emptyList(),
+)
+
+@Serializable
+data class InstalledMCPServerItem(
+    val name: String = "",
+    val entry: String = "",
+    val transport: String = "",
+    @SerialName("target_summary") val targetSummary: String = "",
+    @SerialName("trust_state") val trustState: String = "",
+    val trusted: Boolean = false,
+    @SerialName("pinned_tool_count") val pinnedToolCount: Int = 0,
+    val tools: List<String> = emptyList(),
+    @SerialName("enabled_personas") val enabledPersonas: List<String> = emptyList(),
+)
+
+@Serializable
+data class InstalledSkillItem(
+    val id: String = "",
+    val name: String = "",
+    val description: String = "",
+    val origin: String = "",
+    val state: String = "",
+    val enabled: Boolean = false,
+)
+
+@Serializable
+data class InstalledPluginsBundle(
+    val plugins: List<InstalledPluginItem> = emptyList(),
+    @SerialName("mcp_servers") val mcpServers: List<InstalledMCPServerItem> = emptyList(),
+    val skills: List<InstalledSkillItem> = emptyList(),
+)
+
+@Serializable
+data class MCPPresetEnvPlaceholder(
+    val key: String = "",
+    val label: String = "",
+    @SerialName("vault_name") val vaultName: String = "",
+    val placeholder: String = "",
+    val required: Boolean = false,
+)
+
+@Serializable
+data class MCPPresetTemplate(
+    val name: String = "",
+    val transport: String = "streamable_http",
+    val command: String = "",
+    val args: List<String> = emptyList(),
+    val url: String = "",
+    @SerialName("requires_local_runtime") val requiresLocalRuntime: Boolean = false,
+    @SerialName("env_placeholders") val envPlaceholders: List<MCPPresetEnvPlaceholder> = emptyList(),
+)
+
+@Serializable
+data class DiscoverPluginItem(
+    val id: String = "",
+    val kind: String = "",
+    val category: String = "",
+    @SerialName("category_label") val categoryLabel: String = "",
+    val name: String = "",
+    val description: String = "",
+    @SerialName("icon_key") val iconKey: String = "",
+    @SerialName("auth_kind") val authKind: String = "none",
+    @SerialName("install_source") val installSource: String = "",
+    @SerialName("registry_ref") val registryRef: String = "",
+    val version: String = "",
+    val installed: Boolean = false,
+    @SerialName("mcp_preset") val mcpPreset: MCPPresetTemplate? = null,
+    @SerialName("required_secrets") val requiredSecrets: List<PluginSecretRequirement> = emptyList(),
+    val egress: List<String> = emptyList(),
+    @SerialName("tools_preview") val toolsPreview: List<String> = emptyList(),
+)
+
+@Serializable
+data class PluginRegistryStatus(
+    val enabled: Boolean = false,
+    val reachable: Boolean = false,
+    @SerialName("error_hint") val errorHint: String = "",
+)
+
+@Serializable
+data class PluginsCatalogResponse(
+    val installed: InstalledPluginsBundle = InstalledPluginsBundle(),
+    val discover: List<DiscoverPluginItem> = emptyList(),
+    @SerialName("registry_status") val registryStatus: PluginRegistryStatus = PluginRegistryStatus(),
+    @SerialName("google_oauth_configured") val googleOAuthConfigured: Boolean = false,
+)
+
+@Serializable
+data class PluginOAuthStartRequest(
+    @SerialName("prefer_paste") val preferPaste: Boolean = false,
+)
+
+@Serializable
+data class PluginOAuthStartResponse(
+    val status: String = "",
+    @SerialName("authorize_url") val authorizeUrl: String = "",
+    val state: String = "",
+    @SerialName("redirect_uri") val redirectUri: String = "",
+    val mode: String = "",
+    @SerialName("expires_at") val expiresAt: String = "",
+    @SerialName("required_secrets") val requiredSecrets: List<PluginSecretRequirement> = emptyList(),
+)
+
+@Serializable
+data class PluginOAuthCompleteRequest(
+    val state: String,
+    @SerialName("callback_url") val callbackUrl: String,
+)
+
+@Serializable
+data class PluginOAuthCompleteResponse(
+    @SerialName("plugin_id") val pluginId: String = "",
+    val connected: Boolean = false,
+    val reloaded: Boolean = false,
+)
+
+@Serializable
 data class PersonasResponse(
     @SerialName("default_agent_id") val defaultAgentId: String = "main",
     val personas: List<PersonaSummary> = emptyList(),

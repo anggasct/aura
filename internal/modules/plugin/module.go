@@ -359,6 +359,26 @@ func (m *Module) HeldSnapshot() []Held {
 	return out
 }
 
+func (m *Module) ReconcilePlugin(ctx context.Context, pluginID string) (bool, error) {
+	if m == nil {
+		return false, Errorf(ErrInvalidArgument, "plugin module is not initialized")
+	}
+	if !m.hotReload.Enabled {
+		return false, nil
+	}
+	m.mu.RLock()
+	r := m.reconciler
+	m.mu.RUnlock()
+	if r == nil {
+		return false, nil
+	}
+	summary, err := r.ReconcilePlugin(ctx, pluginID)
+	if err != nil {
+		return false, err
+	}
+	return len(summary.Reloaded) > 0, nil
+}
+
 func (m *Module) reconcileMutation(ctx context.Context, pluginID string) error {
 	if m == nil || !m.hotReload.Enabled {
 		return errHotReloadDisabled

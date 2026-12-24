@@ -147,6 +147,7 @@ internal fun isHorizontalSubRoute(route: AppRoute): Boolean = when (route) {
     AppRoute.SETTINGS,
     AppRoute.INBOX,
     AppRoute.OPERATIONS,
+    AppRoute.PLUGINS_HUB,
     AppRoute.INTEGRATIONS,
     AppRoute.WORKSPACE_HUB,
     AppRoute.LIVE_AGENTS,
@@ -290,6 +291,7 @@ fun AuraAppRoot(
             state.route == AppRoute.INBOX ||
             state.route == AppRoute.LIVE_AGENTS ||
             state.route == AppRoute.OPERATIONS ||
+            state.route == AppRoute.PLUGINS_HUB ||
             state.route == AppRoute.ACTIVE_NODES ||
             state.route == AppRoute.ASTRAL_REMOTE ||
             state.route == AppRoute.INTEGRATIONS ||
@@ -977,6 +979,7 @@ private fun AuraRouteScreenContent(
         )
 
         AppRoute.OPERATIONS,
+        AppRoute.PLUGINS_HUB,
         AppRoute.INTEGRATIONS,
         AppRoute.REVIEWER_SAFETY,
         AppRoute.HEALTH_EVOLUTION,
@@ -1194,6 +1197,7 @@ private fun AuraCoreRouteScreen(
                 onSelectModule = { module ->
                     when (module) {
                         WorkspaceModuleId.LIVE_AGENTS -> controller.openLiveAgents(returnTo = AppRoute.WORKSPACE_HUB)
+                        WorkspaceModuleId.PLUGINS_HUB -> controller.openPluginsHub(returnTo = AppRoute.WORKSPACE_HUB)
                         WorkspaceModuleId.LIVE_CANVAS -> {
                             controller.navigate(AppRoute.CHAT)
                             controller.openCanvasPanel()
@@ -1267,6 +1271,44 @@ private fun AuraOperationsAndSafetyRouteScreen(
                     onContinueGoalInChat = { controller.continueGoalInChat(it) },
                     onOpenActiveNodes = { controller.openActiveNodes(returnTo = AppRoute.OPERATIONS) },
                     onOpenHealthEvolution = { controller.openHealthEvolution() },
+                ),
+            )
+        }
+
+        AppRoute.PLUGINS_HUB -> {
+            PluginsHubScreen(
+                state = state.pluginsHub,
+                personas = state.personas,
+                callbacks = PluginsHubCallbacks(
+                    onBack = { controller.navigateBack() },
+                    onRefresh = { controller.refreshPluginsHub() },
+                    onSearchChange = { controller.setPluginsHubSearch(it) },
+                    onFilterChange = { controller.setPluginsHubFilter(it) },
+                    onInstallPluginRef = { controller.installPluginFromHub(it) },
+                    onApprovePlugin = { id, digest, enableAura ->
+                        controller.approvePluginFromHub(id, digest, enableAura)
+                    },
+                    onDisablePlugin = { controller.disablePlugin(it) },
+                    onRemovePlugin = { controller.removePlugin(it) },
+                    onApproveMcpTrust = { controller.approveMcpTrust(it) },
+                    onRevokeMcpTrust = { controller.revokeMcpTrust(it) },
+                    onTogglePluginPersona = { pluginId, personaId, enable ->
+                        controller.togglePluginPersonaFromHub(pluginId, personaId, enable)
+                    },
+                    onToggleMcpPersona = { entry, personaId, enable ->
+                        controller.toggleMcpPersonaFromHub(entry, personaId, enable)
+                    },
+                    onSavePluginSecrets = { pluginId, isOAuth, secrets ->
+                        controller.savePluginSecretsFromHub(pluginId, isOAuth, secrets)
+                    },
+                    onStartOAuth = { controller.startPluginOAuthFromHub(it) },
+                    onCompleteOAuthPaste = { pluginId, st, url ->
+                        controller.completePluginOAuthPasteFromHub(pluginId, st, url)
+                    },
+                    onAddMcpServer = { name, transport, cmd, args, url, secVault, secVal, enableAura ->
+                        controller.addMcpServerFromHub(name, transport, cmd, args, url, secVault, secVal, enableAura)
+                    },
+                    onDismissNotice = { controller.dismissPluginsHubNotice() },
                 ),
             )
         }

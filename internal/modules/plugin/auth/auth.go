@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
@@ -52,6 +53,42 @@ type Strategy interface {
 type Interactive interface {
 	Strategy
 	Login(ctx context.Context, opts *LoginOptions) error
+}
+
+const (
+	WebLoginModeCallback = "callback"
+	WebLoginModePaste    = "paste"
+)
+
+type WebLoginStartOptions struct {
+	CallbackURL string
+}
+
+type WebLoginStart struct {
+	AuthorizeURL string
+	State        string
+	RedirectURI  string
+	Mode         string
+	ExpiresAt    time.Time
+}
+
+type WebLoginCallbackInput struct {
+	State         string
+	Code          string
+	Issuers       []string
+	ProviderError bool
+}
+
+type WebLoginCompleteOptions struct {
+	State       string
+	CallbackURL string
+}
+
+type WebInteractive interface {
+	Strategy
+	BeginWebLogin(ctx context.Context, opts *WebLoginStartOptions) (WebLoginStart, error)
+	CompleteWebLoginCallback(ctx context.Context, input WebLoginCallbackInput) error
+	CompleteWebLoginPaste(ctx context.Context, opts *WebLoginCompleteOptions) error
 }
 
 type LoginOptions struct {
@@ -118,6 +155,9 @@ type Registry struct {
 	now       func() time.Time
 	listen    func(ctx context.Context, address string) (net.Listener, error)
 	factories map[string]factory
+
+	webMu      sync.Mutex
+	webPending map[string]pendingWebLogin
 }
 
 func NewRegistry(opts *Options) (*Registry, error) {
@@ -152,6 +192,7 @@ func NewRegistry(opts *Options) (*Registry, error) {
 			KindOAuth2:         newOAuth2,
 			KindBrowserSession: newBrowserSession,
 		},
+		webPending: make(map[string]pendingWebLogin),
 	}, nil
 }
 

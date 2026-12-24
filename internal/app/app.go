@@ -942,6 +942,7 @@ type build struct {
 	profile          *profile.Service
 	profileStore     *profile.SQLiteStore
 	plugins          *plugin.Service
+	pluginMod        *plugin.Module
 	registryClient   *auraregistry.Client
 	skillsEngine     *skills.Engine
 	skillsRoot       string
@@ -2267,6 +2268,7 @@ func (b *build) buildServerTools(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	b.pluginMod = pluginMod
 	if err := b.registerModule("plugin", pluginMod); err != nil {
 		return err
 	}
@@ -4255,6 +4257,10 @@ func (b *build) buildProbe() error {
 				liveCfg:            b.liveCfg,
 				activeCapabilities: b.result.CapabilityReport.Active(),
 				plugins:            b.plugins,
+				pluginMod:          b.pluginMod,
+				registryClient:     b.registryClient,
+				skillsEngine:       b.skillsEngine,
+				agentRegistry:      b.registry,
 				mcpMod:             s.mcp,
 				knowledgeSvc:       b.knowledge,
 			},

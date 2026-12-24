@@ -590,6 +590,113 @@ func (s *Service) Login(ctx context.Context, id string, opts *auth.LoginOptions)
 	return interactive.Login(ctx, opts)
 }
 
+func (s *Service) activeWebInteractive(ctx context.Context, id string) (auth.WebInteractive, error) {
+	if ctx == nil || !auraagent.ValidPluginID(id) {
+		return nil, Errorf(ErrInvalidArgument, "a valid plugin id is required")
+	}
+	record, err := s.registry.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if record.State != StateActive {
+		return nil, Errorf(ErrSurfacePending, "the plugin must be approved and active before it can log in")
+	}
+	plugins, err := s.openPlugins()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = plugins.Close() }()
+	active, err := s.activate(ctx, plugins, &record)
+	if err != nil {
+		return nil, err
+	}
+	web, ok := active.Auth.(auth.WebInteractive)
+	if !ok {
+		return nil, Errorf(ErrInvalidArgument, "the plugin does not support browser oauth login")
+	}
+	return web, nil
+}
+
+func (s *Service) BeginWebOAuthLogin(ctx context.Context, id, callbackURL string) (auth.WebLoginStart, error) {
+	web, err := s.activeWebInteractive(ctx, id)
+	if err != nil {
+		return auth.WebLoginStart{}, err
+	}
+	return web.BeginWebLogin(ctx, &auth.WebLoginStartOptions{CallbackURL: callbackURL})
+}
+
+func (s *Service) CompleteWebOAuthCallback(ctx context.Context, id string, input auth.WebLoginCallbackInput) error {
+	web, err := s.activeWebInteractive(ctx, id)
+	if err != nil {
+		return err
+	}
+	return web.CompleteWebLoginCallback(ctx, input)
+}
+
+func (s *Service) CompleteWebOAuthPaste(ctx context.Context, id, state, callbackURL string) error {
+	web, err := s.activeWebInteractive(ctx, id)
+	if err != nil {
+		return err
+	}
+	return web.CompleteWebLoginPaste(ctx, &auth.WebLoginCompleteOptions{
+		State:       state,
+		CallbackURL: callbackURL,
+	})
+}
+
+func (s *Service) HasSecret(ctx context.Context, ref string) bool {
+	if s == nil || s.auth == nil || strings.TrimSpace(ref) == "" {
+		return false
+	}
+	val, err := s.auth.ResolveSecret(ctx, ref)
+	return err == nil && strings.TrimSpace(val) != ""
+}
+
+func (s *Service) CheckAuthStatus(ctx context.Context, id string) (string, error) {
+	if ctx == nil || !auraagent.ValidPluginID(id) {
+		return "", Errorf(ErrInvalidArgument, "a valid plugin id is required")
+	}
+	record, _, manifest, err := s.load(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	kind := manifest.Auth.Kind
+	if kind == "" || kind == AuthNone {
+		return "none", nil
+	}
+	for i := range manifest.Secrets {
+		if !s.HasSecret(ctx, manifest.Secrets[i].Ref) {
+			return "needs_credentials", nil
+		}
+	}
+	if record.State != StateActive {
+		if kind == AuthOAuth2 || kind == AuthBrowserSession {
+			return "needs_login", nil
+		}
+		return "connected", nil
+	}
+	plugins, err := s.openPlugins()
+	if err != nil {
+		return "error", nil
+	}
+	defer func() { _ = plugins.Close() }()
+	active, err := s.activate(ctx, plugins, &record)
+	if err != nil {
+		return "error", nil
+	}
+	rerr := readiness(ctx, active)
+	if rerr == nil {
+		return "connected", nil
+	}
+	if fault.HasCode(rerr, ErrAuthFailed) {
+		return "error", nil
+	}
+	if kind == AuthStaticSecret || kind == AuthBasic {
+		return "needs_credentials", nil
+	}
+	return "needs_login", nil
+}
+
 func (s *Service) Logout(ctx context.Context, id string) error {
 	_, err := s.logoutWithOutcome(ctx, id)
 	return err

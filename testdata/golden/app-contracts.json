@@ -1211,12 +1211,18 @@
         {
           "name": "offline",
           "kind": "boolean",
-          "required": false
+          "required": false,
+          "surfaces": [
+            "cli"
+          ]
         },
         {
           "name": "probe",
           "kind": "string",
-          "required": false
+          "required": false,
+          "surfaces": [
+            "cli"
+          ]
         }
       ],
       "output": {
@@ -1820,7 +1826,10 @@
         {
           "name": "fail_on_regression",
           "kind": "boolean",
-          "required": false
+          "required": false,
+          "surfaces": [
+            "cli"
+          ]
         },
         {
           "name": "max_cache_hit_ratio_drop",
@@ -2045,7 +2054,10 @@
         {
           "name": "fail_on_regression",
           "kind": "boolean",
-          "required": false
+          "required": false,
+          "surfaces": [
+            "cli"
+          ]
         },
         {
           "name": "fixture",
@@ -4033,6 +4045,10 @@
           "name": "channel",
           "kind": "string",
           "required": true,
+          "surfaces": [
+            "chat",
+            "cli"
+          ],
           "min_length": 1,
           "max_length": 256
         },
@@ -4049,6 +4065,10 @@
           "name": "destination",
           "kind": "string",
           "required": true,
+          "surfaces": [
+            "chat",
+            "cli"
+          ],
           "min_length": 1,
           "max_length": 256
         },
@@ -5266,12 +5286,18 @@
         {
           "name": "qr",
           "kind": "boolean",
-          "required": false
+          "required": false,
+          "surfaces": [
+            "cli"
+          ]
         },
         {
           "name": "wait",
           "kind": "boolean",
-          "required": false
+          "required": false,
+          "surfaces": [
+            "cli"
+          ]
         }
       ],
       "output": {
@@ -5815,7 +5841,10 @@
         {
           "name": "fail_on_regression",
           "kind": "boolean",
-          "required": false
+          "required": false,
+          "surfaces": [
+            "cli"
+          ]
         },
         {
           "name": "target",
@@ -7539,7 +7568,11 @@
         {
           "name": "include_pending",
           "kind": "boolean",
-          "required": false
+          "required": false,
+          "surfaces": [
+            "chat",
+            "cli"
+          ]
         },
         {
           "name": "state",
@@ -8742,12 +8775,19 @@
         {
           "name": "source",
           "kind": "path",
-          "required": true
+          "required": true,
+          "surfaces": [
+            "agent",
+            "cli"
+          ]
         },
         {
           "name": "url",
           "kind": "string",
           "required": true,
+          "surfaces": [
+            "chat"
+          ],
           "min_length": 1,
           "max_length": 2048
         }
@@ -11679,7 +11719,11 @@
         {
           "name": "all",
           "kind": "boolean",
-          "required": false
+          "required": false,
+          "surfaces": [
+            "chat",
+            "cli"
+          ]
         }
       ],
       "output": {
@@ -12562,12 +12606,19 @@
         {
           "name": "path",
           "kind": "path",
-          "required": true
+          "required": true,
+          "surfaces": [
+            "agent",
+            "cli"
+          ]
         },
         {
           "name": "ref",
           "kind": "string",
           "required": true,
+          "surfaces": [
+            "chat"
+          ],
           "min_length": 2,
           "max_length": 113
         }
@@ -16262,6 +16313,9 @@
           "name": "root",
           "kind": "string",
           "required": false,
+          "surfaces": [
+            "cli"
+          ],
           "min_length": 1,
           "max_length": 4096
         },
@@ -16361,12 +16415,18 @@
         {
           "name": "path",
           "kind": "path",
-          "required": true
+          "required": true,
+          "surfaces": [
+            "cli"
+          ]
         },
         {
           "name": "ref",
           "kind": "string",
           "required": true,
+          "surfaces": [
+            "chat"
+          ],
           "min_length": 2,
           "max_length": 129
         },
@@ -16374,6 +16434,9 @@
           "name": "root",
           "kind": "string",
           "required": false,
+          "surfaces": [
+            "cli"
+          ],
           "min_length": 1,
           "max_length": 4096
         }
@@ -16692,6 +16755,9 @@
           "name": "session_id",
           "kind": "string",
           "required": false,
+          "surfaces": [
+            "cli"
+          ],
           "max_length": 256
         }
       ],
@@ -17910,7 +17976,10 @@
         {
           "name": "prices",
           "kind": "path",
-          "required": false
+          "required": false,
+          "surfaces": [
+            "cli"
+          ]
         }
       ],
       "output": {
@@ -18695,7 +18764,10 @@
         {
           "name": "artifacts",
           "kind": "json",
-          "required": false
+          "required": false,
+          "surfaces": [
+            "cli"
+          ]
         },
         {
           "name": "id",
@@ -18706,7 +18778,10 @@
         {
           "name": "metadata",
           "kind": "json",
-          "required": false
+          "required": false,
+          "surfaces": [
+            "cli"
+          ]
         },
         {
           "name": "objective",
@@ -18717,12 +18792,18 @@
         {
           "name": "permissions",
           "kind": "strings",
-          "required": false
+          "required": false,
+          "surfaces": [
+            "cli"
+          ]
         },
         {
           "name": "resources",
           "kind": "json",
-          "required": false
+          "required": false,
+          "surfaces": [
+            "cli"
+          ]
         }
       ],
       "output": {
@@ -19787,6 +19868,53 @@
         "mcp_servers",
         "plugins",
         "tools"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/plugins/:id/oauth/callback",
+      "auth": "public"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/plugins/:id/oauth/complete",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "callback_url",
+        "state"
+      ],
+      "response_fields": [
+        "connected",
+        "plugin_id",
+        "reloaded"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/plugins/:id/oauth/start",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "prefer_paste"
+      ],
+      "response_fields": [
+        "authorize_url",
+        "expires_at",
+        "mode",
+        "redirect_uri",
+        "required_secrets",
+        "state",
+        "status"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/plugins/catalog",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "discover",
+        "google_oauth_configured",
+        "installed",
+        "registry_status"
       ]
     },
     {

@@ -49,6 +49,9 @@ import type {
   PatchPlan,
   PersonaCapabilitiesCatalog,
   PersonaSummary,
+  PluginOAuthCompleteResponse,
+  PluginOAuthStartResponse,
+  PluginsCatalogResponse,
   ProjectFolderView,
   ProjectView,
   RevokeAllWebSessionsResponse,
@@ -304,6 +307,35 @@ export class AuraWorkspaceClient {
     return this.bridge.request<PersonaCapabilitiesCatalog>('/v1/app/personas/capabilities-catalog', {
       method: 'GET',
     });
+  }
+
+  async getPluginsCatalog(): Promise<PluginsCatalogResponse> {
+    return this.bridge.request<PluginsCatalogResponse>('/v1/app/plugins/catalog', {
+      method: 'GET',
+    });
+  }
+
+  async startPluginOAuth(pluginId: string, preferPaste = false): Promise<PluginOAuthStartResponse> {
+    return this.bridge.request<PluginOAuthStartResponse>(
+      `/v1/app/plugins/${encodeURIComponent(pluginId)}/oauth/start`,
+      {
+        method: 'POST',
+        body: JSON.stringify(preferPaste ? { prefer_paste: true } : {}),
+      },
+    );
+  }
+
+  async completePluginOAuth(
+    pluginId: string,
+    payload: { state: string; callback_url: string },
+  ): Promise<PluginOAuthCompleteResponse> {
+    return this.bridge.request<PluginOAuthCompleteResponse>(
+      `/v1/app/plugins/${encodeURIComponent(pluginId)}/oauth/complete`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
   }
 
   async listProjects(includeArchived = false): Promise<ListProjectsResponse> {

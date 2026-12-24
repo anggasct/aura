@@ -6,6 +6,7 @@ type ParamContract = {
   name: string;
   kind: string;
   required: boolean;
+  surfaces?: string[];
   enum?: string[];
 };
 
@@ -342,7 +343,8 @@ describe('Cross-surface contract gate (Web <-> Go app-contracts.json)', () => {
           }
 
           for (const param of spec.params) {
-            if (param.required && !providedKeys.has(param.name)) {
+            const appliesToChat = !param.surfaces || param.surfaces.length === 0 || param.surfaces.includes('chat');
+            if (param.required && appliesToChat && !providedKeys.has(param.name)) {
               violations.push(`${rel}: ${fnName}('${opId}') omits required param '${param.name}'`);
             }
           }

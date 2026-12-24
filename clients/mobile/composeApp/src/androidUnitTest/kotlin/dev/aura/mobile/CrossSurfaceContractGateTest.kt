@@ -21,6 +21,7 @@ class CrossSurfaceContractGateTest {
         val name: String,
         val kind: String,
         val required: Boolean,
+        val surfaces: Set<String>,
         val enumValues: Set<String>,
     )
 
@@ -78,11 +79,15 @@ class CrossSurfaceContractGateTest {
                 val pName = pObj["name"]?.jsonPrimitive?.content ?: continue
                 val pKind = pObj["kind"]?.jsonPrimitive?.content ?: ""
                 val required = pObj["required"]?.jsonPrimitive?.booleanOrNull ?: false
+                val surfaces = (pObj["surfaces"] as? JsonArray)
+                    ?.mapNotNull { it.jsonPrimitive.content }
+                    ?.toSet()
+                    ?: emptySet()
                 val enumValues = (pObj["enum"] as? JsonArray)
                     ?.mapNotNull { it.jsonPrimitive.content }
                     ?.toSet()
                     ?: emptySet()
-                params[pName] = ParamContract(pName, pKind, required, enumValues)
+                params[pName] = ParamContract(pName, pKind, required, surfaces, enumValues)
             }
             val outputFields = (obj["output"]?.jsonObject?.get("fields") as? JsonArray)
                 ?.mapNotNull { it.jsonPrimitive.content }
@@ -351,7 +356,8 @@ class CrossSurfaceContractGateTest {
                             }
                         }
                         for ((pName, pSpec) in spec.params) {
-                            if (pSpec.required && pName !in providedKeys) {
+                            val appliesToChat = pSpec.surfaces.isEmpty() || "chat" in pSpec.surfaces
+                            if (pSpec.required && appliesToChat && pName !in providedKeys) {
                                 violations += "$relPath: operation '$opId' omits required input key '$pName'"
                             }
                         }

@@ -46,6 +46,7 @@ type paramContract struct {
 	Name      string   `json:"name"`
 	Kind      string   `json:"kind"`
 	Required  bool     `json:"required"`
+	Surfaces  []string `json:"surfaces,omitempty"`
 	Enum      []string `json:"enum,omitempty"`
 	MinLength int      `json:"min_length,omitempty"`
 	MaxLength int      `json:"max_length,omitempty"`
@@ -153,6 +154,13 @@ func buildOperationContract(d *operation.Descriptor) operationContract {
 			MaxLength: p.MaxLength,
 			Minimum:   p.Minimum,
 			Maximum:   p.Maximum,
+		}
+		if len(p.Surfaces) > 0 {
+			pc.Surfaces = make([]string, 0, len(p.Surfaces))
+			for _, sf := range p.Surfaces {
+				pc.Surfaces = append(pc.Surfaces, string(sf))
+			}
+			slices.Sort(pc.Surfaces)
 		}
 		if len(p.Enum) > 0 {
 			pc.Enum = make([]string, 0, len(p.Enum))
