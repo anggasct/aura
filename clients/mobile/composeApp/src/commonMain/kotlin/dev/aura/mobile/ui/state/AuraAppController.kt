@@ -8270,21 +8270,68 @@ class AuraAppController(
 
     fun refreshDiagnosticsClientErrors() {
         val paired = _state.value.paired ?: return
+        val ops = operationCoordinator
         val cur = _state.value.healthEvolution
         scope.launch {
             _state.update { it.copy(healthEvolution = it.healthEvolution.copy(loading = true, error = null)) }
             try {
-                val res = api.listClientErrors(
-                    baseUrl = paired.baseUrl,
-                    credential = paired.credential,
-                    status = cur.clientErrorStatusFilter,
-                    platform = cur.clientErrorPlatformFilter.takeIf { it != "all" },
-                )
+                val (res, browserOut, interpOut) = coroutineScope {
+                    val errDeferred = async {
+                        api.listClientErrors(
+                            baseUrl = paired.baseUrl,
+                            credential = paired.credential,
+                            status = cur.clientErrorStatusFilter,
+                            platform = cur.clientErrorPlatformFilter.takeIf { it != "all" },
+                        )
+                    }
+                    val browserDeferred = async {
+                        if (ops == null) {
+                            null
+                        } else {
+                            try {
+                                ops.execute("browser.status")
+                            } catch (c: CancellationException) {
+                                throw c
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                    }
+                    val interpDeferred = async {
+                        if (ops == null) {
+                            null
+                        } else {
+                            try {
+                                ops.execute("interpreter.list")
+                            } catch (c: CancellationException) {
+                                throw c
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                    }
+                    Triple(errDeferred.await(), browserDeferred.await(), interpDeferred.await())
+                }
+                val browserData = (browserOut as? OperationExecuteOutcome.Completed)?.result?.data as? JsonObject
+                val browserActive = (browserData?.get("capability_active") as? JsonPrimitive)?.booleanOrNull
+                val browserVerified = (browserData?.get("verified") as? JsonPrimitive)?.booleanOrNull ?: false
+                val browserVer = browserData?.get("installed_version")?.asStringOrNull().orEmpty()
+                val interpRows = ((interpOut as? OperationExecuteOutcome.Completed)?.result?.data as? JsonObject)
+                    ?.get("rows") as? JsonArray
+                val interpTotal = interpRows?.size ?: 0
+                val interpReady = interpRows?.count { el ->
+                    (el as? JsonObject)?.get("state")?.asStringOrNull() == "installed"
+                } ?: 0
                 _state.update {
                     it.copy(
                         healthEvolution = it.healthEvolution.copy(
                             clientErrorSummary = res.summary,
                             diagnosticsHealthFindings = res.healthFindings,
+                            browserRuntimeActive = browserActive,
+                            browserRuntimeVerified = browserVerified,
+                            browserRuntimeVersion = browserVer,
+                            interpreterReadyCount = interpReady,
+                            interpreterTotalCount = interpTotal,
                             clientErrorGroups = res.groups,
                             error = null,
                         ),
@@ -8302,6 +8349,68 @@ class AuraAppController(
                 }
             } finally {
                 _state.update { it.copy(healthEvolution = it.healthEvolution.copy(loading = false)) }
+            }
+        }
+    }
+
+    fun installBrowserRuntime() {
+        runStationMaintenanceAction(
+            busyKey = "runtime.browser.install",
+            operationId = "browser.install",
+            input = buildJsonObject {},
+            successMessage = "Browser Automation runtime installed and verified.",
+            failureFallback = "Failed to install Browser Automation runtime",
+        )
+    }
+
+    fun installCodeRuntimes() {
+        runStationMaintenanceAction(
+            busyKey = "runtime.interpreter.install",
+            operationId = "interpreter.install",
+            input = buildJsonObject { put("runtime", "all") },
+            successMessage = "Code Interpreter runtimes (Python, JavaScript, Go) installed.",
+            failureFallback = "Failed to install Code Interpreter runtimes",
+        )
+    }
+
+    fun createStationBackup() {
+        runStationMaintenanceAction(
+            busyKey = "storage.backup",
+            operationId = "storage.backup",
+            input = buildJsonObject {},
+            successMessage = "Verified Station backup created.",
+            failureFallback = "Failed to create Station backup",
+        )
+    }
+
+    private fun runStationMaintenanceAction(
+        busyKey: String,
+        operationId: String,
+        input: JsonObject,
+        successMessage: String,
+        failureFallback: String,
+    ) {
+        if (_state.value.paired == null) return
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(healthEvolution = it.healthEvolution.copy(busyAction = busyKey, error = null)) }
+            try {
+                when (ops.execute(operationId, input = input)) {
+                    is OperationExecuteOutcome.Completed -> {
+                        showToast(successMessage, isError = false)
+                        refreshDiagnosticsClientErrors()
+                    }
+                    is OperationExecuteOutcome.Async -> {
+                        showToast("Action started in background…", isError = false)
+                        refreshDiagnosticsClientErrors()
+                    }
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
+                showToast(err.message ?: failureFallback, isError = true)
+            } finally {
+                _state.update { it.copy(healthEvolution = it.healthEvolution.copy(busyAction = null)) }
             }
         }
     }

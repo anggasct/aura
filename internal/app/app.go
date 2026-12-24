@@ -4642,6 +4642,8 @@ func (b *build) registerSweeps() error {
 			Logger:               logger,
 			CheckpointInterval:   storage.DefaultWALCheckpointInterval,
 			RestoreDrillInterval: storage.DefaultRestoreDrillInterval,
+			BackupInterval:       time.Duration(cfg.Storage.BackupInterval),
+			BackupRetention:      cfg.Storage.BackupRetention,
 		})
 		if hygieneErr != nil {
 			return hygieneErr

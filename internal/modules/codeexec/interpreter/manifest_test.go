@@ -281,8 +281,9 @@ func FuzzParseManifest(f *testing.F) {
 			}
 			return
 		}
-		for _, runtime := range manifest.Runtimes() {
-			if problems := validateRuntime(&runtime); len(problems) != 0 {
+		runtimes := manifest.Runtimes()
+		for i := range runtimes {
+			if problems := validateRuntime(&runtimes[i]); len(problems) != 0 {
 				t.Fatalf("accepted runtime fails validation: %v", problems)
 			}
 		}

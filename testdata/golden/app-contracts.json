@@ -2412,19 +2412,23 @@
     {
       "id": "browser.install",
       "group": "browser",
-      "exposure": "host",
+      "exposure": "owner",
       "risk": "change",
       "preview": false,
       "confirmation": "",
       "fresh_approval": false,
       "surfaces": [
+        "chat",
         "cli"
       ],
       "params": [
         {
           "name": "archive",
           "kind": "path",
-          "required": false
+          "required": false,
+          "surfaces": [
+            "cli"
+          ]
         },
         {
           "name": "id",
@@ -8664,25 +8668,30 @@
     {
       "id": "interpreter.install",
       "group": "interpreter",
-      "exposure": "host",
+      "exposure": "owner",
       "risk": "change",
       "preview": false,
       "confirmation": "",
       "fresh_approval": false,
       "surfaces": [
+        "chat",
         "cli"
       ],
       "params": [
         {
           "name": "archive",
           "kind": "path",
-          "required": true
+          "required": false,
+          "surfaces": [
+            "cli"
+          ]
         },
         {
           "name": "runtime",
           "kind": "enum",
           "required": true,
           "enum": [
+            "all",
             "go",
             "javascript",
             "python"
@@ -8694,7 +8703,8 @@
         "fields": [
           "runtime",
           "version",
-          "note"
+          "installed",
+          "verified"
         ]
       }
     },
@@ -17039,19 +17049,23 @@
     {
       "id": "storage.backup",
       "group": "storage",
-      "exposure": "host",
+      "exposure": "owner",
       "risk": "change",
       "preview": false,
       "confirmation": "",
       "fresh_approval": false,
       "surfaces": [
+        "chat",
         "cli"
       ],
       "params": [
         {
           "name": "output",
           "kind": "string",
-          "required": false
+          "required": false,
+          "surfaces": [
+            "cli"
+          ]
         }
       ],
       "output": {
@@ -17061,7 +17075,8 @@
           "blobs",
           "verified_blobs",
           "sessions",
-          "events"
+          "events",
+          "pruned"
         ]
       }
     },

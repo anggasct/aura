@@ -19,12 +19,14 @@ AURA_RELEASE_BASE_URL="${AURA_RELEASE_BASE_URL:-}"
 AURA_API_BASE_URL="${AURA_API_BASE_URL:-https://api.github.com}"
 AURA_FALLBACK_TAG="${AURA_FALLBACK_TAG:-server-latest}"
 AURA_KEEP_BACKUPS="${AURA_KEEP_BACKUPS:-3}"
+AURA_MINIMAL="${AURA_MINIMAL:-0}"
 
 BINARY_PATH=""
 VERSION=""
 ROLLBACK=0
 DRY_RUN=0
 NO_START=0
+MINIMAL="${AURA_MINIMAL}"
 WORK_DIR=""
 INSTALL_TMP=""
 UNIT_TMP=""
@@ -54,6 +56,7 @@ Options:
   --repo <owner/name>   GitHub repository (default: \${AURA_REPO:-anggasct/aura})
   --ready-timeout <sec> Readiness probe timeout in seconds (default: ${AURA_READY_TIMEOUT})
   --keep-backups <n>    Number of .bak.<sha> backups to retain (default: ${AURA_KEEP_BACKUPS})
+  --minimal             Skip automatic Browser & Code Interpreter runtime downloads
   --no-start            Install binary and unit without starting/restarting service
   --dry-run             Print planned actions without modifying system state
   -h, --help            Show this help message
@@ -457,6 +460,10 @@ parse_args() {
 				AURA_KEEP_BACKUPS="$2"
 				shift 2
 				;;
+			--minimal)
+				MINIMAL=1
+				shift
+				;;
 			--no-start)
 				NO_START=1
 				shift
@@ -511,6 +518,37 @@ parse_args() {
 	fi
 }
 
+provision_station_defaults() {
+	local target_bin="$1"
+	local cfg_path="$2"
+	local state_dir="$3"
+	local target_arch="$4"
+	local cfg_args=()
+	if [ -n "$cfg_path" ]; then
+		cfg_args=(--config "$cfg_path")
+	fi
+
+	if [ "$MINIMAL" = "1" ]; then
+		log "Skipping managed runtime downloads (--minimal); run 'aura browser install' and 'aura interpreter install all' anytime"
+	elif [ "$target_arch" = "amd64" ]; then
+		log "Provisioning Browser Automation runtime (chrome-headless-shell)..."
+		if ! (cd "$state_dir" && "${target_bin}" browser install "${cfg_args[@]}"); then
+			warn "Browser runtime install skipped; retry anytime with 'aura browser install' or from Web/Mobile Operations"
+		fi
+		log "Provisioning Code Interpreter runtimes (python, javascript, go)..."
+		if ! (cd "$state_dir" && "${target_bin}" interpreter install all "${cfg_args[@]}"); then
+			warn "Code Interpreter runtime install skipped; retry anytime with 'aura interpreter install all' or from Web/Mobile Operations"
+		fi
+	else
+		log "Skipping amd64-only managed runtimes on ${target_arch}"
+	fi
+
+	log "Creating initial verified backup..."
+	if ! (cd "$state_dir" && "${target_bin}" storage backup "${cfg_args[@]}"); then
+		warn "Initial backup skipped; Aura also runs automatic daily backups in the background"
+	fi
+}
+
 main() {
 	parse_args "$@"
 
@@ -558,6 +596,11 @@ main() {
 		render_unit "${target_bin}" "${AURA_CONFIG}" "${AURA_STATE_DIR}" "${AURA_BIN_DIR%/}"
 		if [ "$NO_START" -eq 0 ]; then
 			log "[dry-run] Would run systemctl --user daemon-reload, enable, restart ${AURA_SERVICE_NAME}, and verify aura status"
+			if [ "$MINIMAL" = "0" ]; then
+				log "[dry-run] Would provision managed runtimes (aura browser install, aura interpreter install all) and initial backup (aura storage backup)"
+			else
+				log "[dry-run] Would skip managed runtime provisioning (--minimal)"
+			fi
 		fi
 		exit 0
 	fi
@@ -630,6 +673,7 @@ main() {
 				warn "systemd user lingering is disabled; run 'sudo loginctl enable-linger ${USER:-$(id -un)}' so Aura starts on boot"
 			fi
 		fi
+		provision_station_defaults "${target_bin}" "${AURA_CONFIG}" "${AURA_STATE_DIR}" "${target_arch}"
 		print_setup_card_if_unclaimed "${AURA_SERVICE_NAME}"
 		exit 0
 	fi

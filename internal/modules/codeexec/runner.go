@@ -68,13 +68,14 @@ func (l *Limits) validate() error {
 }
 
 type Options struct {
-	Store      *interpreter.Store
-	Verified   *interpreter.VerifiedSet
-	Artifacts  ArtifactSink
-	Observer   Observer
-	RunRoot    string
-	Limits     Limits
-	Unconfined UnconfinedFunc
+	Store         *interpreter.Store
+	Verified      *interpreter.VerifiedSet
+	Artifacts     ArtifactSink
+	Observer      Observer
+	RunRoot       string
+	Limits        Limits
+	Unconfined    UnconfinedFunc
+	RefreshAbsent func(context.Context)
 }
 
 type sandboxRunner func(ctx context.Context, spec *sandbox.Spec, command string, args ...string) (sandbox.Result, error)
@@ -87,6 +88,7 @@ type Runner struct {
 	runRoot           string
 	limits            Limits
 	unconfined        UnconfinedFunc
+	refreshAbsent     func(context.Context)
 	sandbox           sandboxRunner
 	unconfinedSandbox sandboxRunner
 	slots             chan struct{}
@@ -104,7 +106,7 @@ func NewRunner(options *Options) (*Runner, error) {
 	}
 	return &Runner{
 		store: options.Store, verified: options.Verified, artifacts: options.Artifacts, observer: options.Observer, runRoot: options.RunRoot, limits: options.Limits,
-		unconfined: options.Unconfined, sandbox: sandbox.Run, unconfinedSandbox: sandbox.RunUnconfined, slots: make(chan struct{}, maxConcurrentRuns),
+		unconfined: options.Unconfined, refreshAbsent: options.RefreshAbsent, sandbox: sandbox.Run, unconfinedSandbox: sandbox.RunUnconfined, slots: make(chan struct{}, maxConcurrentRuns),
 	}, nil
 }
 
@@ -160,6 +162,11 @@ func (r *Runner) Execute(ctx context.Context, request *Request) (Outcome, error)
 		return Outcome{}, fault.Wrap(ErrorCodeInvalidArgument, "", err)
 	}
 	language, supported := languageFor(request.Runtime)
+	if supported && !r.verified.Verified(request.Runtime) && r.refreshAbsent != nil {
+		if status, ok := r.verified.Status(request.Runtime); ok && status.State == interpreter.StateAbsent {
+			r.refreshAbsent(ctx)
+		}
+	}
 	if !supported || !r.verified.Verified(request.Runtime) {
 		return Outcome{}, Errorf(ErrorCodeUnavailable, "the %s runtime is not available", request.Runtime)
 	}

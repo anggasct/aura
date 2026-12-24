@@ -43,21 +43,27 @@ func Catalog() operation.Catalog {
 			{
 				ID:          "storage.backup",
 				Summary:     "Create and verify an online database and artifact-manifest backup",
-				Description: "Create an online SQLite backup and artifact manifest, then verify the backup.",
-				Exposure:    operation.ExposureHost,
+				Description: "Create an online SQLite backup and artifact manifest, verify the backup, and prune snapshots beyond storage.backup_retention.",
+				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskChange,
-				Commit:      operation.CommitNone,
+				Commit:      operation.CommitExternalIdempotent,
 				Params: []operation.Param{
-					{Name: "output", Kind: operation.KindString, Summary: "backup destination directory (default: timestamped subdirectory under storage.backup_directory)"},
+					{
+						Name:     "output",
+						Kind:     operation.KindString,
+						Surfaces: []operation.Surface{operation.SurfaceCLI},
+						Summary:  "backup destination directory (default: timestamped subdirectory under storage.backup_directory)",
+					},
 				},
 				Output: operation.Output{
 					Kind: operation.OutputRecord,
 					Fields: []operation.OutputField{
-						{Name: "path"},
+						{Name: "path", Surfaces: []operation.Surface{operation.SurfaceCLI}},
 						{Name: "blobs"},
 						{Name: "verified_blobs"},
 						{Name: "sessions"},
 						{Name: "events"},
+						{Name: "pruned"},
 					},
 				},
 			},
@@ -248,16 +254,19 @@ func (o *Operations) handleBackup(ctx context.Context, call *operation.Call) (op
 	var in struct {
 		Output string `json:"output"`
 	}
-	if err := json.Unmarshal(call.Input, &in); err != nil {
-		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "invalid backup input")
+	if len(call.Input) > 0 {
+		if err := json.Unmarshal(call.Input, &in); err != nil {
+			return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "invalid backup input")
+		}
 	}
 	_, artifactRoot, backupDir, err := storage.ResolvePaths(o.cfg)
 	if err != nil {
 		return operation.Result{}, err
 	}
 	destDir := in.Output
-	if destDir == "" {
-		destDir = filepath.Join(backupDir, "backup-"+time.Now().UTC().Format("20060102T150405.000000000Z"))
+	managedDir := destDir == ""
+	if managedDir {
+		destDir = filepath.Join(backupDir, storage.BackupSnapshotDirName(time.Now().UTC()))
 	}
 	start := time.Now()
 	manifest, err := storage.Backup(ctx, o.db, destDir)
@@ -268,6 +277,18 @@ func (o *Operations) handleBackup(ctx context.Context, call *operation.Call) (op
 	if err != nil {
 		return operation.Result{}, err
 	}
+	pruned := 0
+	if managedDir {
+		retention := o.cfg.BackupRetention
+		if retention < 1 {
+			retention = storage.DefaultBackupRetention
+		}
+		if n, pruneErr := storage.PruneBackups(backupDir, retention); pruneErr == nil {
+			pruned = n
+		} else {
+			o.logger.WarnContext(ctx, "storage backup retention prune failed", "component", "storage", "error", pruneErr.Error())
+		}
+	}
 	o.logger.InfoContext(ctx, "storage backup complete",
 		"component", "storage",
 		"operation", "backup",
@@ -276,13 +297,19 @@ func (o *Operations) handleBackup(ctx context.Context, call *operation.Call) (op
 		"verified_blobs", report.VerifiedBlobs,
 		"sessions", report.Sessions,
 		"events", report.Events,
+		"pruned_backups", pruned,
 	)
+	reportedPath := destDir
+	if call.Caller.Surface != "" && call.Caller.Surface != operation.SurfaceCLI {
+		reportedPath = filepath.Base(destDir)
+	}
 	return marshalRecord(map[string]any{
-		"path":           destDir,
+		"path":           reportedPath,
 		"blobs":          len(manifest.Blobs),
 		"verified_blobs": report.VerifiedBlobs,
 		"sessions":       report.Sessions,
 		"events":         report.Events,
+		"pruned":         pruned,
 	})
 }
 

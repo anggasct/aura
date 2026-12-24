@@ -36,6 +36,45 @@ function parseBreadcrumbs(event: {
   return [];
 }
 
+interface BrowserRuntimeStatusView {
+  capabilityActive: boolean;
+  runtimeId: string;
+  installedVersion: string;
+  verified: boolean;
+}
+
+interface InterpreterRuntimeRowView {
+  runtime: string;
+  version: string;
+  state: string;
+}
+
+function formatRuntimeLabel(id: string): string {
+  switch (id.toLowerCase()) {
+    case 'python':
+      return 'Python';
+    case 'javascript':
+      return 'JavaScript';
+    case 'go':
+      return 'Go';
+    default:
+      return id ? id.charAt(0).toUpperCase() + id.slice(1) : 'Runtime';
+  }
+}
+
+function formatRuntimeState(state: string): string {
+  switch (state.toLowerCase()) {
+    case 'installed':
+      return 'Ready';
+    case 'pending':
+      return 'Checking…';
+    case 'invalid':
+      return 'Needs repair';
+    default:
+      return 'Not installed';
+  }
+}
+
 interface HealthEvolutionOpsPanelProps {
   client: AuraWorkspaceClient;
   deviceId?: string;
@@ -57,6 +96,8 @@ export function HealthEvolutionOpsPanel({
   const [selectedDiagDetail, setSelectedDiagDetail] = useState<ClientErrorDetailResponse | null>(null);
   const [diagDetailLoading, setDiagDetailLoading] = useState(false);
   const [diagBusyId, setDiagBusyId] = useState<string | null>(null);
+  const [browserRuntime, setBrowserRuntime] = useState<BrowserRuntimeStatusView | null>(null);
+  const [interpreterRuntimes, setInterpreterRuntimes] = useState<InterpreterRuntimeRowView[]>([]);
 
   const [limitations, setLimitations] = useState<LimitationView[]>([]);
   const [newLimTitle, setNewLimTitle] = useState('');
@@ -77,7 +118,7 @@ export function HealthEvolutionOpsPanel({
   const refreshDiagnostics = useCallback(async () => {
     setDiagLoading(true);
     try {
-      const [errRes, healthRes] = await Promise.all([
+      const [errRes, healthRes, browserRes, interpreterRes] = await Promise.all([
         client.listClientErrors({
           status: diagStatusFilter,
           platform: diagPlatformFilter !== 'all' ? diagPlatformFilter : undefined,
@@ -85,9 +126,34 @@ export function HealthEvolutionOpsPanel({
           limit: 50,
         }),
         client.executeOperation('aura.doctor', { input: {} }).catch(() => null),
+        client.executeOperation('browser.status', { input: {} }).catch(() => null),
+        client.executeOperation('interpreter.list', { input: {} }).catch(() => null),
       ]);
       setDiagData(errRes);
       setHealthLines(healthRes?.lines || []);
+      const browserData = (browserRes?.data as Record<string, unknown> | undefined) || null;
+      if (browserData && typeof browserData === 'object') {
+        setBrowserRuntime({
+          capabilityActive: Boolean(browserData.capability_active),
+          runtimeId: String(browserData.runtime_id || 'chrome-headless-shell'),
+          installedVersion: String(browserData.installed_version || ''),
+          verified: Boolean(browserData.verified),
+        });
+      } else {
+        setBrowserRuntime(null);
+      }
+      const interpData = (interpreterRes?.data as { rows?: Array<Record<string, unknown>> } | undefined) || null;
+      if (interpData && Array.isArray(interpData.rows)) {
+        setInterpreterRuntimes(
+          interpData.rows.map((row) => ({
+            runtime: String(row.runtime || ''),
+            version: String(row.version || ''),
+            state: String(row.state || 'absent'),
+          })),
+        );
+      } else {
+        setInterpreterRuntimes([]);
+      }
     } catch (err) {
       setNotice({
         kind: 'danger',
@@ -97,6 +163,87 @@ export function HealthEvolutionOpsPanel({
       setDiagLoading(false);
     }
   }, [client, diagStatusFilter, diagPlatformFilter, diagSeverityFilter]);
+
+  const handleInstallBrowserRuntime = async () => {
+    setNotice(null);
+    setBusyKey('runtime.browser.install');
+    try {
+      const res = await client.executeOperation('browser.install', { input: {} });
+      if (res.kind === 'operation_async') {
+        setNotice({
+          kind: 'success',
+          text: 'Browser Automation runtime install started in background. Click Refresh in a moment to confirm Ready.',
+        });
+      } else {
+        const data = (res.data as Record<string, unknown> | undefined) || {};
+        const ver = String(data.version || '').trim();
+        setNotice({
+          kind: 'success',
+          text: ver
+            ? `Browser Automation runtime (${ver}) installed and verified.`
+            : 'Browser Automation runtime installed and verified.',
+        });
+      }
+      await refreshDiagnostics();
+    } catch (err) {
+      setNotice({
+        kind: 'danger',
+        text: err instanceof Error ? err.message : 'Failed to install Browser Automation runtime.',
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleInstallCodeRuntimes = async () => {
+    setNotice(null);
+    setBusyKey('runtime.interpreter.install');
+    try {
+      const res = await client.executeOperation('interpreter.install', { input: { runtime: 'all' } });
+      if (res.kind === 'operation_async') {
+        setNotice({
+          kind: 'success',
+          text: 'Code Interpreter runtimes install started in background. Click Refresh in a moment to confirm Ready.',
+        });
+      } else {
+        setNotice({
+          kind: 'success',
+          text: 'Code Interpreter runtimes (Python, JavaScript, Go) installed and verified.',
+        });
+      }
+      await refreshDiagnostics();
+    } catch (err) {
+      setNotice({
+        kind: 'danger',
+        text: err instanceof Error ? err.message : 'Failed to install Code Interpreter runtimes.',
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleCreateBackupNow = async () => {
+    setNotice(null);
+    setBusyKey('storage.backup');
+    try {
+      const res = await client.executeOperation('storage.backup', { input: {} });
+      const data = (res.data as Record<string, unknown> | undefined) || {};
+      const sessions = Number(data.sessions ?? 0);
+      const blobs = Number(data.verified_blobs ?? data.blobs ?? 0);
+      setNotice({
+        kind: 'success',
+        text: `Verified backup created (${sessions} sessions, ${blobs} files verified).`,
+      });
+      await refreshDiagnostics();
+    } catch (err) {
+      setNotice({
+        kind: 'danger',
+        text: err instanceof Error ? err.message : 'Failed to create backup.',
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   const refreshLimitations = useCallback(async () => {
     try {
@@ -402,6 +549,92 @@ export function HealthEvolutionOpsPanel({
                 ))}
               </div>
             )}
+
+            <div className="card card-compact" style={{ background: 'var(--bg-subtle)' }} data-testid="station-runtimes-backup-card">
+              <div className="card-header" style={{ marginBottom: 8 }}>
+                <div>
+                  <h3 className="card-title" style={{ fontSize: 13.5 }}>Station Runtimes &amp; Backup</h3>
+                  <p className="card-subtitle">
+                    One-click SHA-256 verified runtime setup and automatic daily backups.
+                  </p>
+                </div>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>Browser Automation Runtime</div>
+                    <div className="card-subtitle" style={{ fontSize: 12 }}>
+                      {browserRuntime
+                        ? browserRuntime.verified
+                          ? `Ready (${browserRuntime.installedVersion || browserRuntime.runtimeId})`
+                          : browserRuntime.capabilityActive
+                            ? 'Not installed yet — required for interactive browser control'
+                            : 'Not active on this host'
+                        : 'Status unavailable or not enabled on this host'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-testid="install-browser-runtime-btn"
+                    disabled={busyKey !== null || (browserRuntime !== null && !browserRuntime.capabilityActive)}
+                    onClick={() => void handleInstallBrowserRuntime()}
+                  >
+                    {busyKey === 'runtime.browser.install'
+                      ? 'Installing…'
+                      : browserRuntime?.verified
+                        ? 'Re-verify Browser'
+                        : 'Install Browser Runtime'}
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>Code Interpreter Runtimes</div>
+                    <div className="card-subtitle" style={{ fontSize: 12 }}>
+                      {interpreterRuntimes.length > 0
+                        ? interpreterRuntimes
+                            .map((rt) => `${formatRuntimeLabel(rt.runtime)}: ${formatRuntimeState(rt.state)}`)
+                            .join(' · ')
+                        : 'Python, JavaScript, and Go sandboxed runtimes'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-testid="install-interpreter-runtimes-btn"
+                    disabled={busyKey !== null}
+                    onClick={() => void handleInstallCodeRuntimes()}
+                  >
+                    {busyKey === 'runtime.interpreter.install'
+                      ? 'Installing…'
+                      : interpreterRuntimes.length > 0 && interpreterRuntimes.every((rt) => rt.state === 'installed')
+                        ? 'All Ready'
+                        : 'Install Code Runtimes'}
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>Station Backup</div>
+                    <div className="card-subtitle" style={{ fontSize: 12 }}>
+                      {(diagData?.health_findings || []).some((f) => f.code === 'backup_missing' || f.code === 'backup_stale')
+                        ? 'Backup attention needed — create a verified snapshot now'
+                        : 'Automatic daily verified snapshots with retention enabled'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-testid="create-station-backup-btn"
+                    disabled={busyKey !== null}
+                    onClick={() => void handleCreateBackupNow()}
+                  >
+                    {busyKey === 'storage.backup' ? 'Creating Backup…' : 'Create Backup Now'}
+                  </button>
+                </div>
+              </div>
+            </div>
 
             <div className="row-actions" style={{ flexWrap: 'wrap' }}>
               <select

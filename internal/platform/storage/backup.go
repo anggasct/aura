@@ -1,15 +1,19 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,7 +25,137 @@ import (
 const (
 	backupDatabaseFilename = "aura.db"
 	backupManifestFilename = "manifest.json"
+	backupDirPrefix        = "backup-"
 )
+
+func BackupSnapshotDirName(now time.Time) string {
+	return backupDirPrefix + now.UTC().Format("20060102T150405.000000000Z")
+}
+
+func LastBackupTime(backupDir string) (time.Time, error) {
+	if strings.TrimSpace(backupDir) == "" {
+		return time.Time{}, fs.ErrNotExist
+	}
+	root, err := os.OpenRoot(backupDir)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer func() { _ = root.Close() }()
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return time.Time{}, err
+	}
+	var newest time.Time
+	for _, entry := range entries {
+		if !entry.IsDir() || !hasCompleteBackupFiles(root, entry.Name()) {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			continue
+		}
+		if info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+	}
+	if newest.IsZero() {
+		return time.Time{}, fs.ErrNotExist
+	}
+	return newest, nil
+}
+
+func hasCompleteBackupFiles(root *os.Root, dirName string) bool {
+	sub, err := root.OpenRoot(dirName)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = sub.Close() }()
+	if _, err := sub.Stat(backupDatabaseFilename); err != nil {
+		return false
+	}
+	if _, err := sub.Stat(backupManifestFilename); err != nil {
+		return false
+	}
+	return true
+}
+
+func PruneBackups(backupDir string, retention int) (int, error) {
+	if strings.TrimSpace(backupDir) == "" {
+		return 0, fault.New(ErrorCodeInvalidArgument, "backup directory is required")
+	}
+	if retention < 1 {
+		return 0, fault.New(ErrorCodeInvalidArgument, "backup retention must be at least 1")
+	}
+	root, err := os.OpenRoot(backupDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, backupFail("open backup directory", err, backupDir)
+	}
+	defer func() { _ = root.Close() }()
+
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return 0, backupFail("list backup directory", err, backupDir)
+	}
+	type backupEntry struct {
+		name    string
+		modTime time.Time
+	}
+	var backups []backupEntry
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || !strings.HasPrefix(name, backupDirPrefix) || strings.ContainsAny(name, `/\`) {
+			continue
+		}
+		if !hasBackupSnapshotFiles(root, name) {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			continue
+		}
+		backups = append(backups, backupEntry{name: name, modTime: info.ModTime()})
+	}
+	if len(backups) <= retention {
+		return 0, nil
+	}
+	slices.SortFunc(backups, func(a, b backupEntry) int {
+		if c := b.modTime.Compare(a.modTime); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.name, a.name)
+	})
+	pruned := 0
+	for _, old := range backups[retention:] {
+		if rmErr := root.RemoveAll(old.name); rmErr != nil {
+			return pruned, backupFail("prune old backup", rmErr, backupDir, old.name)
+		}
+		pruned++
+	}
+	if pruned > 0 {
+		if syncErr := syncPath(backupDir); syncErr != nil {
+			return pruned, backupFail("fsync backup directory", syncErr, backupDir)
+		}
+	}
+	return pruned, nil
+}
+
+func hasBackupSnapshotFiles(root *os.Root, dirName string) bool {
+	sub, err := root.OpenRoot(dirName)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = sub.Close() }()
+	if _, err := sub.Stat(backupDatabaseFilename); err == nil {
+		return true
+	}
+	if _, err := sub.Stat(backupManifestFilename); err == nil {
+		return true
+	}
+	return false
+}
 
 type BackupBlobEntry struct {
 	Digest       string `json:"Digest"`

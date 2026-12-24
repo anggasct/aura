@@ -145,7 +145,8 @@ aura storage upgrade
 aura storage restore --input <backup-dir>
 ```
 
-- **Timestamped Snapshots & Health Check:** Running `aura storage backup` without `--output` creates a new UTC timestamped subdirectory (`backup-<YYYYMMDDTHHMMSS.nnnnnnnnnZ>`) inside your configured backup directory, prints its `path`, and immediately clears the `backup/backup_missing` (`create-backup`) health finding. Pass `--output <dir>` when you want to write to a specific empty directory.
+- **Automatic Daily Backups, Retention & 1-Click UI:** Aura's background hygiene runner automatically creates a verified backup on first startup when no recent snapshot exists and runs daily backups thereafter (`storage.backup_interval`, default `24h`), pruning older timestamped snapshots to `storage.backup_retention` (default `7`). You can also trigger a backup or install Browser and Code Interpreter runtimes with one click from **Operations → Health → Diagnostics (Station Runtimes & Backup)** in Web Workspace or the Mobile App.
+- **Timestamped Snapshots & Health Check:** Running `aura storage backup` without `--output` creates a new UTC timestamped subdirectory (`backup-<YYYYMMDDTHHMMSS.nnnnnnnnnZ>`) inside your configured backup directory, prunes older snapshots beyond `storage.backup_retention`, prints its `path`, and immediately clears the `backup/backup_missing` (`create-backup`) health finding. Pass `--output <dir>` when you want to write to a specific empty directory.
 
 - **Moving to a New Computer:** Use `aura archive export` and `aura archive import` to create portable, signed, encrypted archives of your conversations, memory, profile, goals, and playbooks.
 - **Syncing Text Assets with Git:** Use `aura sync` to synchronize reviewed text assets (skills, persona instructions, and workspace notes) with a Git repository while automatically blocking secret files.

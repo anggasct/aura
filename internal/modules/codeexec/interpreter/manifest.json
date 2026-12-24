@@ -4,6 +4,13 @@
       "id": "python",
       "version": "3.12.16+20261026",
       "archive": "cpython-3.12.16+20261026-x86_64-unknown-linux-gnu-install_only.tar.gz",
+      "download_url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.12.16%2B20261026-x86_64-unknown-linux-gnu-install_only.tar.gz",
+      "allowed_download_hosts": [
+        "github.com",
+        "release-assets.githubusercontent.com",
+        "objects.githubusercontent.com"
+      ],
+      "max_archive_bytes": 268435456,
       "sha256": "6a79e922e50006b601f29e688407659da1c2b86ebcd4e9c7254cf234be8b89de",
       "executable": "python/bin/python3.12",
       "argv": ["{executable}", "-I", "-B", "-X", "utf8", "{source}"]
@@ -12,6 +19,11 @@
       "id": "javascript",
       "version": "26.13.0",
       "archive": "node-v26.13.0-linux-x64.tar.gz",
+      "download_url": "https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-x64.tar.gz",
+      "allowed_download_hosts": [
+        "nodejs.org"
+      ],
+      "max_archive_bytes": 268435456,
       "sha256": "5848553868b402d3fabb5b09270649977780a390f832155721025a08b5104455",
       "executable": "node-v26.13.0-linux-x64/bin/node",
       "argv": ["{executable}", "{source}"],
@@ -23,6 +35,12 @@
       "id": "go",
       "version": "1.27.3",
       "archive": "go1.27.3.linux-amd64.tar.gz",
+      "download_url": "https://dl.google.com/go/go1.27.3.linux-amd64.tar.gz",
+      "allowed_download_hosts": [
+        "dl.google.com",
+        "go.dev"
+      ],
+      "max_archive_bytes": 268435456,
       "sha256": "65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40",
       "executable": "go/bin/go",
       "argv": ["{program}"],

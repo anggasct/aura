@@ -39,11 +39,14 @@ aura update --version server-latest
 What the installer and `aura update` do automatically:
 - Download the Linux `amd64`/`arm64` archive from GitHub Releases and verify its **SHA-256** checksum (failing closed on mismatch) plus verify the staged binary runs cleanly before replacing anything.
 - Back up your existing binary (`aura.bak.<sha>`, retaining the last 3 versions), swap atomically, preserve your SQLite database and settings, and **roll back automatically** if the `/readyz` readiness probe fails after restart.
-- On initial install, write and enable a hardened `systemd --user` unit (`aura.service`), check `loginctl enable-linger`, and print your one-time **Setup Card** (plus an `ssh -L` hint when run over SSH) if the server has not been claimed yet.
+- On initial install, write and enable a hardened `systemd --user` unit (`aura.service`), check `loginctl enable-linger`, automatically provision the SHA-256-verified **Browser Automation** (`aura browser install`) and **Code Interpreter** (`aura interpreter install all`) runtimes plus an initial verified backup (`aura storage backup`), and print your one-time **Setup Card** (plus an `ssh -L` hint when run over SSH) if the server has not been claimed yet. Pass `--minimal` to skip automatic runtime downloads on constrained or air-gapped hosts.
 
-Optional installer flags (when installing from a local binary or rolling back before `aura` is on `PATH`):
+Optional installer flags (when installing from a local binary, skipping runtime downloads, or rolling back before `aura` is on `PATH`):
 
 ```bash
+# Install without automatic Browser & Code Interpreter runtime downloads
+curl -fsSL https://raw.githubusercontent.com/anggasct/aura/main/scripts/install-aura-server.sh | bash -s -- --minimal
+
 # Install from a binary you already downloaded or built locally
 bash scripts/install-aura-server.sh --binary ./dist/aura-linux-amd64
 
@@ -151,11 +154,13 @@ make build-voice-native
 If you enabled the code runner or headless browser on Linux, install their pinned runtimes once:
 
 ```bash
-# View or install local code runner runtimes (python, javascript, go)
+# View or install pinned code runner runtimes (python, javascript, go) — downloads & SHA-256 verifies automatically
 aura interpreter list
-aura interpreter install python --archive /path/to/runtime-archive.tar.gz
+aura interpreter install all
+# Or install a single runtime (add --archive /path/to/archive.tar.gz for offline/air-gapped hosts)
+aura interpreter install python
 
-# Install and check the headless browser
+# Install and check the headless browser (also available 1-click in Operations → Health → Station Runtimes & Backup)
 aura browser install
 aura browser status
 ```

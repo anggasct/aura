@@ -48,15 +48,17 @@ func Catalog() operation.Catalog {
 				ID:                   operationInstall,
 				Summary:              "Install the pinned headless browser runtime",
 				Description:          "Installs and SHA-256 verifies the pinned chrome-headless-shell .zip runtime from Google Chrome for Testing or a local --archive file.",
-				Exposure:             operation.ExposureHost,
+				Exposure:             operation.ExposureOwner,
 				Risk:                 operation.RiskChange,
-				Commit:               operation.CommitNone,
+				Commit:               operation.CommitExternalIdempotent,
+				LongRunning:          true,
 				RequiredCapabilities: caps,
 				Params: []operation.Param{
 					{
-						Name:    "archive",
-						Kind:    operation.KindPath,
-						Summary: "optional path to a local chrome-headless-shell .zip archive",
+						Name:     "archive",
+						Kind:     operation.KindPath,
+						Surfaces: []operation.Surface{operation.SurfaceCLI},
+						Summary:  "optional path to a local chrome-headless-shell .zip archive",
 					},
 					{
 						Name:      "id",

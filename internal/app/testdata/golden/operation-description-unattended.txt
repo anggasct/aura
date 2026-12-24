@@ -11,7 +11,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - benchmarks: Capture replay trajectory fixtures and run A/B regression benchmarks: capture (owner), activate (owner), list, show, run (owner), compare, retire (owner)
 - bindings: Inspect persona channel bindings: explain
 - broadcast: Inspect and send proactive owner notifications: notify, reconcile (owner), status
-- browser: Manage pinned headless browser runtime and active browser sessions: status, install (host), remove (host), close?
+- browser: Manage pinned headless browser runtime and active browser sessions: status, install (owner), remove (host), close?
 - canvas: Render and manage interactive native HUD panels: present?, present-a2ui?, present-mcp-app?, interact (owner), update?, dismiss?, list
 - center: Inspect, steer, and cancel Command Center orchestration runs: status, log, cancel?, steer (owner)
 - children: Inspect and manage durable child agent runs: cancel?, list, show, diff, merge^, discard^
@@ -33,7 +33,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - hooks: Inspect and dry-run declarative lifecycle hooks: list (owner), test (owner)
 - images: Generate, edit, and inspect AI-generated image artifacts: generate?, edit?, list, show
 - improve: Inspect and control Aura's measured runtime self-improvement loop: status, list, show, runs, zone (owner), control (owner), run (owner), decide (owner), undo (owner)
-- interpreter: Manage pinned code interpreter runtimes: install (host), list, remove (host)
+- interpreter: Manage pinned code interpreter runtimes: install (owner), list, remove (host)
 - kb: Manage knowledge collections: list, show, check, rebuild (owner), add?, refresh?, remove^, embed^, unembed^, trust (host), untrust (owner), folder add (host), folder list (host), folder sync?, folder remove (host)
 - limitations: Inspect, report, and triage recorded Aura limitations: list, show, summary, report?, add (owner), triage (owner), promote-eval (owner)
 - mcp: Review configured MCP servers and their trust state: list, trust approve^, trust revoke?, serve (host)
@@ -60,7 +60,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - sessions: Fork, replay, compact, and export durable sessions: fork (host), replay (host), transcript (host), export (host), compact?, mode (owner), rewind (owner)
 - skills: Inspect and review agent skills: accept^, create?, disable?, doctor, install (owner), list, reject?, review, search, show, validate
 - staff: Delegate tasks to personas, steer active runs, and manage clarifications: specialists, delegate?, message?, list, cancel?, answer
-- storage: SQLite storage, backup, and reconciliation operations: backup (host), checkpoint (host), drill (host), gc (host), reconcile, restore (host), upgrade (host), verify (host)
+- storage: SQLite storage, backup, and reconciliation operations: backup (owner), checkpoint (host), drill (host), gc (host), reconcile, restore (host), upgrade (host), verify (host)
 - sync: Synchronize reviewed text assets with a Git remote: doctor, run?, status
 - talk: Manage realtime Talk Mode preferences and active voice sessions: status (owner), configure (owner), sessions (owner)
 - telephony: Manage two-direction voice telephony calls, disclosure policies, and live call controls: status (owner), configure (owner), call-owner?, call-outbound^, calls (owner), transcript (owner), hangup (owner), takeover (owner)

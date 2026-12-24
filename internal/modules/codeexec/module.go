@@ -71,14 +71,21 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	mod := &Module{
+		store:        store,
+		verified:     verified,
+		checkTimeout: deps.CheckTimeout,
+		logger:       logger,
+	}
 	runner, err := NewRunner(&Options{
-		Store:      store,
-		Verified:   verified,
-		Artifacts:  storageArtifactSink{store: deps.Artifacts},
-		Observer:   deps.Observer,
-		RunRoot:    filepath.Join(absDataRoot, RunsDirName),
-		Limits:     deps.Config.Limits(),
-		Unconfined: deps.Unconfined,
+		Store:         store,
+		Verified:      verified,
+		Artifacts:     storageArtifactSink{store: deps.Artifacts},
+		Observer:      deps.Observer,
+		RunRoot:       filepath.Join(absDataRoot, RunsDirName),
+		Limits:        deps.Config.Limits(),
+		Unconfined:    deps.Unconfined,
+		RefreshAbsent: mod.refreshAbsent,
 	})
 	if err != nil {
 		return nil, err
@@ -98,14 +105,9 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Module{
-		store:        store,
-		verified:     verified,
-		runner:       runner,
-		verifier:     verifier,
-		checkTimeout: deps.CheckTimeout,
-		logger:       logger,
-	}, nil
+	mod.runner = runner
+	mod.verifier = verifier
+	return mod, nil
 }
 
 func (m *Module) Tools() []toolbroker.ToolRegistration {
@@ -124,7 +126,7 @@ func (m *Module) Bindings() []operation.Binding {
 	if m == nil || m.store == nil {
 		return UnavailableOperations(nil).Bindings()
 	}
-	return NewOperations(&OperationDeps{Store: m.store, Logger: m.logger}).Bindings()
+	return NewOperations(&OperationDeps{Store: m.store, Logger: m.logger, Verify: m.VerifyRun}).Bindings()
 }
 
 func (m *Module) HealthChecks() []health.RegisteredCheck {
@@ -133,12 +135,32 @@ func (m *Module) HealthChecks() []health.RegisteredCheck {
 	}
 	return []health.RegisteredCheck{{
 		ID: ComponentInterpreter,
-		Checker: HealthChecker{Runtimes: func(context.Context) ([]RuntimeHealth, error) {
+		Checker: HealthChecker{Runtimes: func(ctx context.Context) ([]RuntimeHealth, error) {
+			m.refreshAbsent(ctx)
 			return healthRuntimes(m.verified.Statuses()), nil
 		}},
 		Timeout:     m.checkTimeout,
 		Remediation: RemediationInstallInterpreter,
 	}}
+}
+
+func (m *Module) refreshAbsent(ctx context.Context) {
+	if m == nil || m.store == nil || m.verified == nil || m.verifier == nil {
+		return
+	}
+	needsVerify := false
+	for _, status := range m.verified.Statuses() {
+		if status.State != interpreter.StateAbsent {
+			continue
+		}
+		if current, err := m.store.Verify(ctx, status.Runtime); err == nil && current.State != interpreter.StateAbsent {
+			needsVerify = true
+			break
+		}
+	}
+	if needsVerify {
+		m.VerifyRun(ctx)
+	}
 }
 
 func (m *Module) VerifyRun(ctx context.Context) {

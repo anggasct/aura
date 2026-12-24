@@ -102,6 +102,9 @@ data class HealthEvolutionCallbacks(
     val onUpdateClientErrorStatus: (groupId: String, status: String) -> Unit = { _, _ -> },
     val onPromoteClientErrorToLimitation: (groupId: String, note: String?) -> Unit = { _, _ -> },
     val onDeleteClientError: (groupId: String) -> Unit = {},
+    val onInstallBrowserRuntime: () -> Unit = {},
+    val onInstallCodeRuntimes: () -> Unit = {},
+    val onCreateStationBackup: () -> Unit = {},
 )
 
 @Composable
@@ -220,14 +223,8 @@ fun HealthEvolutionScreen(
                     onCompareEvals = callbacks.onCompareEvals,
                 )
                 HealthEvolutionTab.CLIENT_ERRORS -> DiagnosticsClientErrorsTabContent(
-                    summary = state.clientErrorSummary,
-                    healthFindings = state.diagnosticsHealthFindings,
-                    groups = state.clientErrorGroups,
-                    statusFilter = state.clientErrorStatusFilter,
-                    platformFilter = state.clientErrorPlatformFilter,
-                    onFilterStatus = callbacks.onFilterClientErrorsStatus,
-                    onFilterPlatform = callbacks.onFilterClientErrorsPlatform,
-                    onInspect = callbacks.onInspectClientError,
+                    state = state,
+                    callbacks = callbacks,
                 )
             }
         }
@@ -925,23 +922,26 @@ private fun ProposalDetailSheet(
 
 @Composable
 private fun DiagnosticsClientErrorsTabContent(
-    summary: ClientErrorSummary,
-    healthFindings: List<DiagnosticsHealthFinding>,
-    groups: List<ClientErrorGroupView>,
-    statusFilter: String,
-    platformFilter: String,
-    onFilterStatus: (String) -> Unit,
-    onFilterPlatform: (String) -> Unit,
-    onInspect: (String) -> Unit,
+    state: HealthEvolutionState,
+    callbacks: HealthEvolutionCallbacks,
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
+    val summary = state.clientErrorSummary
+    val healthFindings = state.diagnosticsHealthFindings
+    val groups = state.clientErrorGroups
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item {
+            StationRuntimesBackupCard(
+                state = state,
+                callbacks = callbacks,
+            )
+        }
         item {
             val forwardLabel = if (summary.sentryForwardingEnabled) " · Forwarder ON" else ""
             Text(
@@ -982,8 +982,8 @@ private fun DiagnosticsClientErrorsTabContent(
                 for (st in listOf("open", "resolved", "ignored", "all")) {
                     AuraPillChip(
                         label = st.replaceFirstChar { it.uppercase() },
-                        selected = statusFilter == st,
-                        onClick = { onFilterStatus(st) },
+                        selected = state.clientErrorStatusFilter == st,
+                        onClick = { callbacks.onFilterClientErrorsStatus(st) },
                     )
                 }
             }
@@ -1001,8 +1001,8 @@ private fun DiagnosticsClientErrorsTabContent(
                             else -> plat.replaceFirstChar { it.uppercase() }
                         },
                         compact = true,
-                        selected = platformFilter == plat,
-                        onClick = { onFilterPlatform(plat) },
+                        selected = state.clientErrorPlatformFilter == plat,
+                        onClick = { callbacks.onFilterClientErrorsPlatform(plat) },
                     )
                 }
             }
@@ -1026,7 +1026,7 @@ private fun DiagnosticsClientErrorsTabContent(
                             if (group.severity == "fatal") c.danger.copy(alpha = 0.55f) else c.hairline,
                             RoundedCornerShape(AuraRadius.Lg),
                         )
-                        .clickable { onInspect(group.id) }
+                        .clickable { callbacks.onInspectClientError(group.id) }
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -1217,5 +1217,106 @@ private fun ClientErrorDetailSheet(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun StationRuntimesBackupCard(
+    state: HealthEvolutionState,
+    callbacks: HealthEvolutionCallbacks,
+) {
+    val c = LocalAuraColors.current
+    val busy = state.busyAction != null
+    val browserSubtitle = when {
+        state.browserRuntimeActive == false -> "Not active on this host"
+        state.browserRuntimeVerified -> "Ready (${state.browserRuntimeVersion.ifBlank { "verified" }})"
+        state.browserRuntimeActive == true -> "Not installed yet — tap to install"
+        else -> "Managed headless Chrome runtime"
+    }
+    val interpSubtitle = when {
+        state.interpreterTotalCount > 0 && state.interpreterReadyCount == state.interpreterTotalCount ->
+            "All ready (${state.interpreterReadyCount}/${state.interpreterTotalCount})"
+        state.interpreterTotalCount > 0 ->
+            "${state.interpreterReadyCount}/${state.interpreterTotalCount} installed — Python, JavaScript, Go"
+        else -> "Python, JavaScript, and Go sandboxed runtimes"
+    }
+    val backupNeedsAttention = state.diagnosticsHealthFindings.any {
+        it.code == "backup_missing" || it.code == "backup_stale"
+    }
+    val backupSubtitle = if (backupNeedsAttention) {
+        "Backup attention needed — create a verified snapshot now"
+    } else {
+        "Automatic daily verified snapshots with retention enabled"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Lg))
+            .background(c.surface)
+            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "Station Runtimes & Backup",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = c.ink,
+        )
+        Text(
+            text = "One-tap SHA-256 verified runtime setup and automatic daily backups.",
+            style = MaterialTheme.typography.bodySmall,
+            color = c.ink2,
+        )
+        StationMaintenanceRow(
+            title = "Browser Automation Runtime",
+            subtitle = browserSubtitle,
+            actionLabel = if (state.busyAction == "runtime.browser.install") "Installing…" else if (state.browserRuntimeVerified) "Re-verify" else "Install",
+            enabled = !busy && state.browserRuntimeActive != false,
+            onClick = callbacks.onInstallBrowserRuntime,
+        )
+        HorizontalDivider(color = c.hairline)
+        StationMaintenanceRow(
+            title = "Code Interpreter Runtimes",
+            subtitle = interpSubtitle,
+            actionLabel = if (state.busyAction == "runtime.interpreter.install") "Installing…" else if (state.interpreterTotalCount > 0 && state.interpreterReadyCount == state.interpreterTotalCount) "All Ready" else "Install All",
+            enabled = !busy,
+            onClick = callbacks.onInstallCodeRuntimes,
+        )
+        HorizontalDivider(color = c.hairline)
+        StationMaintenanceRow(
+            title = "Station Backup",
+            subtitle = backupSubtitle,
+            actionLabel = if (state.busyAction == "storage.backup") "Backing up…" else "Backup Now",
+            enabled = !busy,
+            onClick = callbacks.onCreateStationBackup,
+        )
+    }
+}
+
+@Composable
+private fun StationMaintenanceRow(
+    title: String,
+    subtitle: String,
+    actionLabel: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.labelLarge, color = c.ink)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.ink2)
+        }
+        AuraActionButton(
+            label = actionLabel,
+            compact = true,
+            enabled = enabled,
+            onClick = onClick,
+        )
     }
 }
