@@ -20,6 +20,7 @@ const (
 	ErrorCodeDigestMismatch      ErrorCode = "interpreter_digest_mismatch"
 	ErrorCodeAlreadyInstalled    ErrorCode = "interpreter_already_installed"
 	ErrorCodeInstallBusy         ErrorCode = "interpreter_install_busy"
+	ErrorCodeDownloadFailed      ErrorCode = "interpreter_download_failed"
 	ErrorCodeIO                  ErrorCode = "interpreter_io_failed"
 )
 

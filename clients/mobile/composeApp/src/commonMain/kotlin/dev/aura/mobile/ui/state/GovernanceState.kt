@@ -101,6 +101,11 @@ data class HealthEvolutionState(
     val clientErrorPlatformFilter: String = "all",
     val clientErrorSummary: ClientErrorSummary = ClientErrorSummary(),
     val diagnosticsHealthFindings: List<DiagnosticsHealthFinding> = emptyList(),
+    val browserRuntimeActive: Boolean? = null,
+    val browserRuntimeVerified: Boolean = false,
+    val browserRuntimeVersion: String = "",
+    val interpreterReadyCount: Int = 0,
+    val interpreterTotalCount: Int = 0,
     val clientErrorGroups: List<ClientErrorGroupView> = emptyList(),
     val selectedClientErrorDetail: ClientErrorDetailResponse? = null,
 )

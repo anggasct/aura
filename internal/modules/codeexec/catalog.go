@@ -35,6 +35,22 @@ func runtimeParam() operation.Param {
 	}
 }
 
+func installRuntimeParam() operation.Param {
+	return operation.Param{
+		Name:     "runtime",
+		Kind:     operation.KindEnum,
+		Required: true,
+		Position: 1,
+		Summary:  "interpreter runtime name (python, javascript, go, or all)",
+		Enum: []operation.EnumValue{
+			{Value: "python"},
+			{Value: "javascript"},
+			{Value: "go"},
+			{Value: "all"},
+		},
+	}
+}
+
 func Catalog() operation.Catalog {
 	caps := []string{CapabilityName}
 	return operation.Catalog{
@@ -45,22 +61,22 @@ func Catalog() operation.Catalog {
 		Descriptors: []operation.Descriptor{
 			{
 				ID:                   operationInstall,
-				Summary:              "Install a pinned interpreter runtime from a local archive",
-				Description:          "Installs a pinned code interpreter runtime from a local .tar.gz archive whose SHA-256 matches the binary manifest.",
-				Exposure:             operation.ExposureHost,
+				Summary:              "Install pinned interpreter runtimes from official releases or a local archive",
+				Description:          "Downloads and SHA-256 verifies pinned code interpreter runtimes (python, javascript, go, or all) from official releases or an optional local --archive .tar.gz file.",
+				Exposure:             operation.ExposureOwner,
 				Risk:                 operation.RiskChange,
-				Commit:               operation.CommitNone,
+				Commit:               operation.CommitExternalIdempotent,
 				RequiredCapabilities: caps,
 				Params: []operation.Param{
-					runtimeParam(),
+					installRuntimeParam(),
 					{
 						Name:     "archive",
 						Kind:     operation.KindPath,
-						Required: true,
-						Summary:  "path to the local .tar.gz archive",
+						Surfaces: []operation.Surface{operation.SurfaceCLI},
+						Summary:  "optional path to a local .tar.gz archive (cannot be combined with all)",
 					},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "runtime", "version", "note"),
+				Output: fieldsOutput(operation.OutputRecord, "runtime", "version", "installed", "verified"),
 			},
 			{
 				ID:                   operationList,

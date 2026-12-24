@@ -1435,6 +1435,9 @@ private fun AuraOperationsAndSafetyRouteScreen(
                     onUpdateClientErrorStatus = { id, st -> controller.updateClientErrorStatus(id, st) },
                     onPromoteClientErrorToLimitation = { id, note -> controller.promoteClientErrorToLimitation(id, note) },
                     onDeleteClientError = { controller.deleteClientError(it) },
+                    onInstallBrowserRuntime = { controller.installBrowserRuntime() },
+                    onInstallCodeRuntimes = { controller.installCodeRuntimes() },
+                    onCreateStationBackup = { controller.createStationBackup() },
                 ),
             )
         }

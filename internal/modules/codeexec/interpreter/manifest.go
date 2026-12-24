@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -23,13 +24,15 @@ const (
 	PlaceholderSource     = "{source}"
 	PlaceholderProgram    = "{program}"
 
-	maxManifestBytes     = 64 << 10
-	maxManifestRuntimes  = 8
-	maxArgvEntries       = 32
-	maxArgvEntryLength   = 256
-	maxEnvironmentKeys   = 32
-	maxEnvironmentValue  = 1024
-	maxExecutablePathLen = 256
+	maxManifestBytes      = 64 << 10
+	maxManifestRuntimes   = 8
+	maxArgvEntries        = 32
+	maxArgvEntryLength    = 256
+	maxEnvironmentKeys    = 32
+	maxEnvironmentValue   = 1024
+	maxExecutablePathLen  = 256
+	minArchiveCapBytes    = 1024
+	maxAllowedDownloadHst = 8
 )
 
 //go:embed manifest.json
@@ -42,6 +45,7 @@ var (
 	sha256HexPattern    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	executablePattern   = regexp.MustCompile(`^[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*$`)
 	environmentKeyRegex = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+	downloadHostPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
 )
 
 type Build struct {
@@ -51,14 +55,50 @@ type Build struct {
 }
 
 type Runtime struct {
-	ID          string            `json:"id"`
-	Version     string            `json:"version"`
-	Archive     string            `json:"archive"`
-	SHA256      string            `json:"sha256"`
-	Executable  string            `json:"executable"`
-	Argv        []string          `json:"argv"`
-	Environment map[string]string `json:"environment"`
-	Build       *Build            `json:"build,omitempty"`
+	ID                   string            `json:"id"`
+	Version              string            `json:"version"`
+	Archive              string            `json:"archive"`
+	DownloadURL          string            `json:"download_url,omitempty"`
+	AllowedDownloadHosts []string          `json:"allowed_download_hosts,omitempty"`
+	MaxArchiveBytes      int64             `json:"max_archive_bytes,omitempty"`
+	SHA256               string            `json:"sha256"`
+	Executable           string            `json:"executable"`
+	Argv                 []string          `json:"argv"`
+	Environment          map[string]string `json:"environment"`
+	Build                *Build            `json:"build,omitempty"`
+}
+
+func (r *Runtime) EffectiveMaxArchiveBytes() int64 {
+	if r != nil && r.MaxArchiveBytes > 0 {
+		return r.MaxArchiveBytes
+	}
+	return maxArchiveBytes
+}
+
+func (r *Runtime) AllowedHosts() []string {
+	if r == nil {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(r.AllowedDownloadHosts)+1)
+	var hosts []string
+	if parsed, err := url.Parse(r.DownloadURL); err == nil {
+		if host := strings.ToLower(strings.TrimSpace(parsed.Hostname())); host != "" {
+			seen[host] = struct{}{}
+			hosts = append(hosts, host)
+		}
+	}
+	for _, raw := range r.AllowedDownloadHosts {
+		host := strings.ToLower(strings.TrimSpace(raw))
+		if host == "" {
+			continue
+		}
+		if _, exists := seen[host]; exists {
+			continue
+		}
+		seen[host] = struct{}{}
+		hosts = append(hosts, host)
+	}
+	return hosts
 }
 
 func expandArgv(template []string, executable, source, program string) []string {
@@ -114,6 +154,7 @@ func environmentEntries(environment map[string]string) []string {
 
 func (r *Runtime) clone() Runtime {
 	out := *r
+	out.AllowedDownloadHosts = slices.Clone(r.AllowedDownloadHosts)
 	out.Argv = slices.Clone(r.Argv)
 	out.Environment = maps.Clone(r.Environment)
 	if r.Build != nil {
@@ -209,6 +250,7 @@ func validateRuntime(runtime *Runtime) []error {
 	if !sha256HexPattern.MatchString(runtime.SHA256) {
 		problems = append(problems, fmt.Errorf("%s sha256 must be 64 lowercase hex characters", label))
 	}
+	problems = append(problems, validateDownloadFields(label, runtime)...)
 	if !validExecutablePath(runtime.Executable) {
 		problems = append(problems, fmt.Errorf("%s executable must be a clean relative path", label))
 	}
@@ -222,6 +264,28 @@ func validateRuntime(runtime *Runtime) []error {
 	problems = append(problems, validateEnvironment(buildLabel, runtime.Build.Environment)...)
 	if !validExecutablePath(runtime.Build.Program) {
 		problems = append(problems, fmt.Errorf("%s program must be a clean relative path", buildLabel))
+	}
+	return problems
+}
+
+func validateDownloadFields(label string, runtime *Runtime) []error {
+	var problems []error
+	if runtime.DownloadURL != "" {
+		parsed, err := url.Parse(runtime.DownloadURL)
+		if err != nil || parsed.Scheme != "https" || strings.TrimSpace(parsed.Hostname()) == "" || parsed.User != nil {
+			problems = append(problems, fmt.Errorf("%s download_url must be a clean https URL", label))
+		}
+	}
+	if len(runtime.AllowedDownloadHosts) > maxAllowedDownloadHst {
+		problems = append(problems, fmt.Errorf("%s allowed_download_hosts has more than %d entries", label, maxAllowedDownloadHst))
+	}
+	for _, host := range runtime.AllowedDownloadHosts {
+		if !downloadHostPattern.MatchString(host) {
+			problems = append(problems, fmt.Errorf("%s allowed_download_hosts entry %q is not a valid lowercase hostname", label, host))
+		}
+	}
+	if runtime.MaxArchiveBytes != 0 && (runtime.MaxArchiveBytes < minArchiveCapBytes || runtime.MaxArchiveBytes > maxArchiveBytes) {
+		problems = append(problems, fmt.Errorf("%s max_archive_bytes must be between %d and %d", label, minArchiveCapBytes, maxArchiveBytes))
 	}
 	return problems
 }

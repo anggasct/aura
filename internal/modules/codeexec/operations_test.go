@@ -1,7 +1,16 @@
 package codeexec_test
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/anggasct/aura/internal/modules/codeexec"
@@ -64,5 +73,130 @@ func TestInterpreterOperationsListAndPreview(t *testing.T) {
 	})
 	if _, err := rigOff.Registry.Invoke(t.Context(), "interpreter.list", &operation.Call{Caller: caller, Input: json.RawMessage(`{}`)}); !fault.HasCode(err, capability.ErrorCodeCapabilityUnavailable) {
 		t.Fatalf("unavailable interpreter.list = %v, want %s", err, capability.ErrorCodeCapabilityUnavailable)
+	}
+}
+
+func buildTestTarGz(t *testing.T, execPath string) (archive []byte, digest string) {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	body := []byte("#!/bin/sh\necho ok\n")
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     execPath,
+		Mode:     0o755,
+		Size:     int64(len(body)),
+		Typeflag: tar.TypeReg,
+	}); err != nil {
+		t.Fatalf("write tar header: %v", err)
+	}
+	if _, err := tw.Write(body); err != nil {
+		t.Fatalf("write tar body: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("close tar: %v", err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatalf("close gzip: %v", err)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	return buf.Bytes(), hex.EncodeToString(sum[:])
+}
+
+func TestInterpreterInstallAllAndLiveVerify(t *testing.T) {
+	pyBytes, pySHA := buildTestTarGz(t, "python/bin/python")
+	jsBytes, jsSHA := buildTestTarGz(t, "node/bin/node")
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/python.tar.gz":
+			_, _ = w.Write(pyBytes)
+		case "/node.tar.gz":
+			_, _ = w.Write(jsBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	manifestJSON, err := json.Marshal(map[string]any{
+		"runtimes": []map[string]any{
+			{
+				"id":           "python",
+				"version":      "3.12.0",
+				"archive":      "python.tar.gz",
+				"download_url": srv.URL + "/python.tar.gz",
+				"sha256":       pySHA,
+				"executable":   "python/bin/python",
+				"argv":         []string{"{executable}", "{source}"},
+			},
+			{
+				"id":           "javascript",
+				"version":      "26.0.0",
+				"archive":      "node.tar.gz",
+				"download_url": srv.URL + "/node.tar.gz",
+				"sha256":       jsSHA,
+				"executable":   "node/bin/node",
+				"argv":         []string{"{executable}", "{source}"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	manifest, err := interpreter.ParseManifest(manifestJSON)
+	if err != nil {
+		t.Fatalf("ParseManifest: %v", err)
+	}
+	store, err := interpreter.NewStore(t.TempDir(), manifest, interpreter.WithHTTPClient(srv.Client()))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = store.Remove(context.Background(), "python", true)
+		_, _ = store.Remove(context.Background(), "javascript", true)
+	})
+	var verifiedCalls atomic.Int32
+	ops := codeexec.NewOperations(&codeexec.OperationDeps{
+		Store: store,
+		Verify: func(context.Context) {
+			verifiedCalls.Add(1)
+		},
+	})
+	db := operationtest.OpenDatabase(t)
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{codeexec.Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return ops.Bindings() },
+	})
+	caller := operation.Caller{
+		Surface:     operation.SurfaceChat,
+		PrincipalID: principal.OwnerID,
+		Class:       principal.ClassOwner,
+		Direct:      true,
+	}
+
+	res, err := rig.Registry.Invoke(t.Context(), "interpreter.install", &operation.Call{
+		Caller: caller,
+		Input:  json.RawMessage(`{"runtime":"all"}`),
+	})
+	if err != nil {
+		t.Fatalf("interpreter.install all: %v", err)
+	}
+	if verifiedCalls.Load() != 1 {
+		t.Fatalf("live verify calls = %d, want 1", verifiedCalls.Load())
+	}
+	var out struct {
+		Runtime   string `json:"runtime"`
+		Verified  bool   `json:"verified"`
+		Installed []struct {
+			Runtime string `json:"runtime"`
+			Version string `json:"version"`
+		} `json:"installed"`
+	}
+	if err := json.Unmarshal(res.Data, &out); err != nil {
+		t.Fatalf("decode install result: %v", err)
+	}
+	if out.Runtime != "all" || !out.Verified || len(out.Installed) != 2 {
+		t.Fatalf("unexpected install result: %+v", out)
 	}
 }

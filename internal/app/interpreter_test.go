@@ -322,8 +322,12 @@ func TestInterpreterInstallReportsCodedFailures(t *testing.T) {
 		t.Fatalf("unknown runtime = %v, want %s", err, operation.ErrorCodeInputInvalid)
 	}
 
-	if _, err := rig.run(t, "install", "python"); err == nil {
-		t.Fatal("install without --archive succeeded")
+	if _, err := rig.run(t, "install", "all", "--archive", rig.archivePath); !fault.HasCode(err, operation.ErrorCodeInputInvalid) {
+		t.Fatalf("install all with --archive = %v, want %s", err, operation.ErrorCodeInputInvalid)
+	}
+
+	if _, err := rig.run(t, "install", "python"); err != nil {
+		t.Fatalf("idempotent install without --archive failed: %v", err)
 	}
 }
 

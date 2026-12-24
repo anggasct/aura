@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"path/filepath"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -15,6 +16,8 @@ const (
 	MinWALCheckpointInterval     = 15 * time.Minute
 	MaxWALCheckpointInterval     = 24 * time.Hour
 	DefaultRestoreDrillInterval  = 7 * 24 * time.Hour
+	DefaultBackupInterval        = 24 * time.Hour
+	DefaultBackupRetention       = 7
 )
 
 type HygieneOptions struct {
@@ -26,6 +29,8 @@ type HygieneOptions struct {
 	Logger               *slog.Logger
 	CheckpointInterval   time.Duration
 	RestoreDrillInterval time.Duration
+	BackupInterval       time.Duration
+	BackupRetention      int
 	Clock                func() time.Time
 }
 
@@ -38,6 +43,8 @@ type HygieneRunner struct {
 	logger               *slog.Logger
 	checkpointInterval   time.Duration
 	restoreDrillInterval time.Duration
+	backupInterval       time.Duration
+	backupRetention      int
 	clock                func() time.Time
 }
 
@@ -58,6 +65,13 @@ func NewHygieneRunner(opts *HygieneOptions) (*HygieneRunner, error) {
 	if opts.RestoreDrillInterval < 0 {
 		return nil, fault.New(ErrorCodeInvalidArgument, "restore drill interval must not be negative")
 	}
+	if opts.BackupInterval < 0 {
+		return nil, fault.New(ErrorCodeInvalidArgument, "backup interval must not be negative")
+	}
+	backupRetention := opts.BackupRetention
+	if opts.BackupInterval > 0 && backupRetention <= 0 {
+		backupRetention = DefaultBackupRetention
+	}
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
@@ -75,6 +89,8 @@ func NewHygieneRunner(opts *HygieneOptions) (*HygieneRunner, error) {
 		logger:               logger,
 		checkpointInterval:   interval,
 		restoreDrillInterval: opts.RestoreDrillInterval,
+		backupInterval:       opts.BackupInterval,
+		backupRetention:      backupRetention,
 		clock:                clock,
 	}, nil
 }
@@ -107,6 +123,33 @@ func (r *HygieneRunner) RunOnce(ctx context.Context) (sqlite.WALCheckpointResult
 	return res, nil
 }
 
+func (r *HygieneRunner) RunBackupOnce(ctx context.Context) (backupPath string, prunedCount int, err error) {
+	if r == nil || r.db == nil {
+		return "", 0, errNilArgument("hygiene runner")
+	}
+	if r.backupDir == "" {
+		return "", 0, fault.New(ErrorCodeInvalidArgument, "backup directory is required")
+	}
+	destDir := filepath.Join(r.backupDir, BackupSnapshotDirName(r.clock()))
+	if _, err := Backup(ctx, r.db, destDir); err != nil {
+		return "", 0, err
+	}
+	if r.artifactRoot != "" {
+		if _, err := VerifyRestore(ctx, destDir, r.artifactRoot); err != nil {
+			return destDir, 0, err
+		}
+	}
+	retention := r.backupRetention
+	if retention < 1 {
+		retention = DefaultBackupRetention
+	}
+	pruned, err := PruneBackups(r.backupDir, retention)
+	if err != nil {
+		return destDir, pruned, err
+	}
+	return destDir, pruned, nil
+}
+
 func (r *HygieneRunner) Run(ctx context.Context) error {
 	if r == nil || r.db == nil {
 		return errNilArgument("hygiene runner")
@@ -122,6 +165,18 @@ func (r *HygieneRunner) Run(ctx context.Context) error {
 		drillC = drillTicker.C
 	}
 
+	var backupTicker *time.Ticker
+	var backupC <-chan time.Time
+	if r.backupInterval > 0 && r.backupDir != "" {
+		lastBackup, lastErr := LastBackupTime(r.backupDir)
+		if lastErr != nil || r.clock().Sub(lastBackup) >= r.backupInterval {
+			r.runScheduledBackup(ctx)
+		}
+		backupTicker = time.NewTicker(r.backupInterval)
+		defer backupTicker.Stop()
+		backupC = backupTicker.C
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -130,8 +185,31 @@ func (r *HygieneRunner) Run(ctx context.Context) error {
 			_, _ = r.RunOnce(ctx)
 		case <-drillC:
 			r.runScheduledDrill(ctx)
+		case <-backupC:
+			r.runScheduledBackup(ctx)
 		}
 	}
+}
+
+func (r *HygieneRunner) runScheduledBackup(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	start := time.Now()
+	_, pruned, err := r.RunBackupOnce(ctx)
+	if err != nil {
+		r.logger.WarnContext(ctx, "scheduled storage backup failed",
+			"component", "storage",
+			"latency_ms", time.Since(start).Milliseconds(),
+			"error", err.Error(),
+		)
+		return
+	}
+	r.logger.InfoContext(ctx, "scheduled storage backup complete",
+		"component", "storage",
+		"pruned_backups", pruned,
+		"latency_ms", time.Since(start).Milliseconds(),
+	)
 }
 
 func (r *HygieneRunner) runScheduledDrill(ctx context.Context) {

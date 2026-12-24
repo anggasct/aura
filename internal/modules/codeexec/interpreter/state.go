@@ -48,9 +48,11 @@ func NewVerifiedSet(manifest *Manifest) (*VerifiedSet, error) {
 		return nil, Errorf(ErrorCodeInvalidArgument, "manifest is required")
 	}
 	set := &VerifiedSet{status: map[string]Verification{}}
-	for _, runtime := range manifest.Runtimes() {
-		set.order = append(set.order, runtime.ID)
-		set.status[runtime.ID] = Verification{Runtime: runtime.ID, Version: runtime.Version, State: StatePending}
+	runtimes := manifest.Runtimes()
+	for i := range runtimes {
+		rt := &runtimes[i]
+		set.order = append(set.order, rt.ID)
+		set.status[rt.ID] = Verification{Runtime: rt.ID, Version: rt.Version, State: StatePending}
 	}
 	return set, nil
 }

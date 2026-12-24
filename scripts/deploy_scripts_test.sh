@@ -110,6 +110,16 @@ case "\${1:-}" in
 			exit 2
 		fi
 		;;
+	browser|interpreter|storage)
+		if [ -n "\${FAKE_AURA_PROVISION_LOG:-}" ]; then
+			echo "\$*" >>"\${FAKE_AURA_PROVISION_LOG}"
+		fi
+		if [ "\${FAKE_AURA_PROVISION_FAIL:-0}" = "1" ] && [ "\$1" != "storage" ]; then
+			echo "simulated upstream error" >&2
+			exit 1
+		fi
+		exit 0
+		;;
 	*)
 		exit 0
 		;;
@@ -858,12 +868,54 @@ test_install_auto_rollback_and_manual_rollback() {
 	assert_eq "$("${fake_home}/.local/bin/aura" version)" "aura v1.0.0" "explicit --rollback should restore v1.0.0"
 }
 
+test_install_battery_included_provisioning_and_minimal_opt_out() {
+	local case_dir="${TEST_ROOT}/install-provision"
+	local shim_dir="${case_dir}/shims"
+	local state_dir="${case_dir}/state"
+	local fake_home="${case_dir}/home"
+	mkdir -p "${fake_home}"
+	create_shims "${shim_dir}" "${state_dir}"
+
+	local bin_v1="${case_dir}/aura-v1"
+	make_fake_aura "${bin_v1}" "v2.0.0" "healthy"
+
+	# Default install provisions browser, interpreter all, and initial storage backup
+	HOME="${fake_home}" PATH="${shim_dir}:${PATH}" AURA_OS=Linux AURA_ARCH=x86_64 AURA_POLL_INTERVAL=0 \
+		FAKE_AURA_PROVISION_LOG="${state_dir}/provision-default.log" \
+		bash "${INSTALL_SCRIPT}" --binary "${bin_v1}" >/dev/null
+	local default_log
+	default_log="$(cat "${state_dir}/provision-default.log")"
+	assert_contains "${default_log}" "browser install" "default install must run browser install"
+	assert_contains "${default_log}" "interpreter install all" "default install must run interpreter install all"
+	assert_contains "${default_log}" "storage backup" "default install must create initial backup"
+
+	# --minimal skips browser and interpreter downloads while still creating initial backup
+	HOME="${fake_home}" PATH="${shim_dir}:${PATH}" AURA_OS=Linux AURA_ARCH=x86_64 AURA_POLL_INTERVAL=0 \
+		FAKE_AURA_PROVISION_LOG="${state_dir}/provision-minimal.log" \
+		bash "${INSTALL_SCRIPT}" --binary "${bin_v1}" --minimal >/dev/null
+	local minimal_log
+	minimal_log="$(cat "${state_dir}/provision-minimal.log")"
+	assert_not_contains "${minimal_log}" "browser install" "--minimal must skip browser install"
+	assert_not_contains "${minimal_log}" "interpreter install" "--minimal must skip interpreter install"
+	assert_contains "${minimal_log}" "storage backup" "--minimal should still run initial backup"
+
+	# Upstream runtime download failure emits warning without rolling back healthy binary
+	local warn_out=""
+	warn_out="$(HOME="${fake_home}" PATH="${shim_dir}:${PATH}" AURA_OS=Linux AURA_ARCH=x86_64 AURA_POLL_INTERVAL=0 \
+		FAKE_AURA_PROVISION_FAIL=1 \
+		bash "${INSTALL_SCRIPT}" --binary "${bin_v1}" 2>&1)"
+	assert_contains "${warn_out}" "Browser runtime install skipped" "must warn when browser install fails"
+	assert_contains "${warn_out}" "Code Interpreter runtime install skipped" "must warn when interpreter install fails"
+	assert_eq "$("${fake_home}/.local/bin/aura" version)" "aura v2.0.0" "must keep healthy binary on runtime download failure"
+}
+
 run_test "bash -n syntax check" test_syntax
 run_test "install-aura-server.sh --dry-run" test_install_dry_run
 run_test "install-aura-server.sh local install, unit hardening & config preservation" test_install_local_binary_and_idempotency
 run_test "install-aura-server.sh release SHA-256 pass & fail-closed mismatch" test_install_release_checksum_pass_and_fail_closed
 run_test "install-aura-server.sh default latest, Setup Card & SSH hint" test_install_default_version_and_setup_card
 run_test "install-aura-server.sh automatic rollback & explicit --rollback" test_install_auto_rollback_and_manual_rollback
+run_test "install-aura-server.sh battery-included provisioning & --minimal opt-out" test_install_battery_included_provisioning_and_minimal_opt_out
 run_test "deploy-station.sh happy path, ldflags, SHA-256 mismatch & backup pruning" test_deploy_happy_path_checksum_and_pruning
 run_test "deploy-station.sh automatic rollback on failure & explicit --rollback" test_deploy_auto_rollback_and_manual_rollback
 run_test "deploy-station.sh profile normalization & validation" test_deploy_profile_validation

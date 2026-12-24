@@ -101,7 +101,6 @@ func TestAdministrationOperationsParity(t *testing.T) {
 		for _, text := range []string{
 			"/apikey create --persona main --class trusted --label x",
 			"/owner rekey",
-			"/interpreter install python --archive /tmp/a.tar.gz",
 			"/interpreter remove python",
 		} {
 			lines := chatRig.say(t, ownerDM, text)

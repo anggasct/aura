@@ -26,12 +26,14 @@ type ListRow struct {
 type OperationDeps struct {
 	Store       *interpreter.Store
 	Logger      *slog.Logger
+	Verify      func(context.Context)
 	Unavailable error
 }
 
 type Operations struct {
 	store       *interpreter.Store
 	logger      *slog.Logger
+	verify      func(context.Context)
 	unavailable error
 }
 
@@ -46,6 +48,7 @@ func NewOperations(deps *OperationDeps) *Operations {
 	return &Operations{
 		store:       deps.Store,
 		logger:      logger,
+		verify:      deps.Verify,
 		unavailable: deps.Unavailable,
 	}
 }
@@ -101,22 +104,67 @@ func (o *Operations) install(ctx context.Context, call *operation.Call) (operati
 	if err := call.Decode(&in); err != nil {
 		return operation.Result{}, err
 	}
-	file, err := call.File(ctx, "archive")
-	if err != nil {
-		return operation.Result{}, err
+	if in.Runtime == "all" {
+		if call.HasFile("archive") {
+			return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "archive cannot be combined with runtime all")
+		}
+		ids := o.store.Manifest().IDs()
+		installed := make([]map[string]any, 0, len(ids))
+		for _, id := range ids {
+			result, err := o.store.InstallFromUpstream(ctx, id)
+			if err != nil {
+				return operation.Result{}, moduleFailure(err)
+			}
+			o.logger.InfoContext(ctx, "interpreter runtime installed",
+				"component", ComponentInterpreter, "runtime", result.Runtime, "version", result.Version)
+			installed = append(installed, map[string]any{
+				"runtime":  result.Runtime,
+				"version":  result.Version,
+				"verified": true,
+			})
+		}
+		if o.verify != nil {
+			o.verify(ctx)
+		}
+		return operation.JSONResult(map[string]any{
+			"runtime":   "all",
+			"version":   "all",
+			"installed": installed,
+			"verified":  true,
+		})
 	}
-	archivePath := file.Reference()
-	_ = file.Close()
-	result, err := o.store.Install(ctx, in.Runtime, archivePath)
+	var (
+		result interpreter.InstallResult
+		err    error
+	)
+	if call.HasFile("archive") {
+		file, fileErr := call.File(ctx, "archive")
+		if fileErr != nil {
+			return operation.Result{}, fileErr
+		}
+		archivePath := file.Reference()
+		_ = file.Close()
+		result, err = o.store.Install(ctx, in.Runtime, archivePath)
+	} else {
+		result, err = o.store.InstallFromUpstream(ctx, in.Runtime)
+	}
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
+	}
+	if o.verify != nil {
+		o.verify(ctx)
 	}
 	o.logger.InfoContext(ctx, "interpreter runtime installed",
 		"component", ComponentInterpreter, "runtime", result.Runtime, "version", result.Version)
 	return operation.JSONResult(map[string]any{
 		"runtime": result.Runtime,
 		"version": result.Version,
-		"note":    "restart a running server so it verifies the new runtime",
+		"installed": []map[string]any{{
+			"runtime":  result.Runtime,
+			"version":  result.Version,
+			"verified": true,
+		}},
+		"verified": true,
 	})
 }
 

@@ -9,31 +9,53 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/egress"
 )
 
 const (
-	runtimesDirName = "runtimes"
-	bundleDirName   = "bundle"
-	digestFileName  = "tree.sha256"
-	archiveCopyName = "archive.tar.gz"
-	tempPrefix      = ".install-"
-	digestFileBytes = 65
-	runtimeDirMode  = fs.FileMode(0o700)
-	sealedDirMode   = fs.FileMode(0o555)
-	sealedFileMode  = fs.FileMode(0o444)
-	writableDirMode = fs.FileMode(0o700)
-	archiveCopyMode = fs.FileMode(0o600)
+	runtimesDirName      = "runtimes"
+	bundleDirName        = "bundle"
+	digestFileName       = "tree.sha256"
+	archiveCopyName      = "archive.tar.gz"
+	tempPrefix           = ".install-"
+	digestFileBytes      = 65
+	runtimeDirMode       = fs.FileMode(0o700)
+	sealedDirMode        = fs.FileMode(0o555)
+	sealedFileMode       = fs.FileMode(0o444)
+	writableDirMode      = fs.FileMode(0o700)
+	archiveCopyMode      = fs.FileMode(0o600)
+	maxUpstreamRedirects = 3
+	defaultUpstreamTime  = 10 * time.Minute
 )
 
 var errNotRegular = errors.New("not a regular file")
 
+type StoreOption func(*Store)
+
+func WithHTTPClient(client *http.Client) StoreOption {
+	return func(s *Store) {
+		s.httpClient = client
+	}
+}
+
+func WithResolver(resolver egress.Resolver) StoreOption {
+	return func(s *Store) {
+		s.resolver = resolver
+	}
+}
+
 type Store struct {
-	dataRoot string
-	manifest *Manifest
-	limits   extractLimits
+	dataRoot   string
+	manifest   *Manifest
+	limits     extractLimits
+	httpClient *http.Client
+	resolver   egress.Resolver
 }
 
 type InstallResult struct {
@@ -48,7 +70,7 @@ type Removal struct {
 	Applied   bool
 }
 
-func NewStore(dataRoot string, manifest *Manifest) (*Store, error) {
+func NewStore(dataRoot string, manifest *Manifest, opts ...StoreOption) (*Store, error) {
 	if manifest == nil {
 		return nil, Errorf(ErrorCodeInvalidArgument, "manifest is required")
 	}
@@ -59,7 +81,13 @@ func NewStore(dataRoot string, manifest *Manifest) (*Store, error) {
 	if err != nil {
 		return nil, ioError("resolve data directory", err)
 	}
-	return &Store{dataRoot: absolute, manifest: manifest, limits: defaultExtractLimits()}, nil
+	store := &Store{dataRoot: absolute, manifest: manifest, limits: defaultExtractLimits()}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(store)
+		}
+	}
+	return store, nil
 }
 
 func (s *Store) Manifest() *Manifest {
@@ -256,6 +284,98 @@ func (s *Store) Install(ctx context.Context, id, archivePath string) (InstallRes
 	return InstallResult{Runtime: runtime.ID, Version: runtime.Version}, nil
 }
 
+func (s *Store) InstallFromUpstream(ctx context.Context, id string) (InstallResult, error) {
+	if ctx == nil {
+		return InstallResult{}, Errorf(ErrorCodeInvalidArgument, "context is required")
+	}
+	runtime, err := s.lookup(id)
+	if err != nil {
+		return InstallResult{}, err
+	}
+	if existing, vErr := s.Verify(ctx, runtime.ID); vErr == nil && existing.State == StateInstalled {
+		return InstallResult{Runtime: runtime.ID, Version: runtime.Version}, nil
+	}
+	if runtime.DownloadURL == "" {
+		return InstallResult{}, Errorf(ErrorCodeDownloadFailed, "no download URL is pinned for %s %s; supply a local archive", runtime.ID, runtime.Version)
+	}
+	client := s.httpClient
+	if client == nil {
+		client = egress.NewAllowedHostsClient(s.resolver, runtime.AllowedHosts(), maxUpstreamRedirects)
+	}
+	dlCtx, cancel := context.WithTimeout(ctx, defaultUpstreamTime)
+	defer cancel()
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, runtime.DownloadURL, http.NoBody)
+	if err != nil {
+		return InstallResult{}, Errorf(ErrorCodeDownloadFailed, "build download request for %s: %v", runtime.ID, err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return InstallResult{}, ctxErr
+		}
+		return InstallResult{}, Errorf(ErrorCodeDownloadFailed, "download %s runtime archive failed: %v", runtime.ID, pathFree(err))
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
+	if resp.StatusCode != http.StatusOK {
+		return InstallResult{}, Errorf(ErrorCodeDownloadFailed, "download %s runtime archive returned HTTP %d", runtime.ID, resp.StatusCode)
+	}
+	return s.InstallFromReader(ctx, runtime.ID, resp.Body)
+}
+
+func (s *Store) InstallFromReader(ctx context.Context, id string, archive io.Reader) (InstallResult, error) {
+	if ctx == nil {
+		return InstallResult{}, Errorf(ErrorCodeInvalidArgument, "context is required")
+	}
+	if archive == nil {
+		return InstallResult{}, Errorf(ErrorCodeInvalidArgument, "archive reader is required")
+	}
+	runtime, err := s.lookup(id)
+	if err != nil {
+		return InstallResult{}, err
+	}
+	runtimesRoot, err := s.openRuntimesRoot()
+	if err != nil {
+		return InstallResult{}, err
+	}
+	defer func() { _ = runtimesRoot.Close() }()
+	lock, err := acquireInstallLock(runtimesRoot)
+	if err != nil {
+		return InstallResult{}, err
+	}
+	defer lock.release()
+	idRoot, err := openRuntimeDir(runtimesRoot, runtime.ID)
+	if err != nil {
+		return InstallResult{}, err
+	}
+	defer func() { _ = idRoot.Close() }()
+	if err := sweepTemporary(idRoot); err != nil {
+		return InstallResult{}, err
+	}
+	if existing, vErr := s.Verify(ctx, runtime.ID); vErr == nil && existing.State == StateInstalled {
+		return InstallResult{Runtime: runtime.ID, Version: runtime.Version}, nil
+	}
+	staged, err := s.stageReader(ctx, idRoot, &runtime, archive)
+	if err != nil {
+		return InstallResult{}, err
+	}
+	if _, statErr := idRoot.Lstat(runtime.Version); statErr == nil {
+		if rmErr := removeTree(idRoot, runtime.Version); rmErr != nil {
+			_ = removeTree(idRoot, staged)
+			return InstallResult{}, ioError("replace damaged runtime", rmErr)
+		}
+	} else if !errors.Is(statErr, fs.ErrNotExist) {
+		_ = removeTree(idRoot, staged)
+		return InstallResult{}, ioError("inspect installed runtimes", statErr)
+	}
+	if err := commitStaged(idRoot, staged, runtime.Version); err != nil {
+		return InstallResult{}, err
+	}
+	return InstallResult{Runtime: runtime.ID, Version: runtime.Version}, nil
+}
+
 func (s *Store) openRuntimesRoot() (*os.Root, error) {
 	if err := os.MkdirAll(s.runtimesPath(), runtimeDirMode); err != nil {
 		return nil, ioError("create runtimes directory", err)
@@ -310,6 +430,18 @@ func (s *Store) stage(ctx context.Context, idRoot *os.Root, runtime *Runtime, ar
 	return name, nil
 }
 
+func (s *Store) stageReader(ctx context.Context, idRoot *os.Root, runtime *Runtime, archive io.Reader) (string, error) {
+	name := temporaryName()
+	if err := idRoot.Mkdir(name, runtimeDirMode); err != nil {
+		return "", ioError("create install directory", err)
+	}
+	if err := s.fillReader(ctx, idRoot, name, runtime, archive); err != nil {
+		_ = removeTree(idRoot, name)
+		return "", err
+	}
+	return name, nil
+}
+
 func (s *Store) fill(ctx context.Context, idRoot *os.Root, name string, runtime *Runtime, archivePath string) error {
 	staging, err := idRoot.OpenRoot(name)
 	if err != nil {
@@ -317,6 +449,27 @@ func (s *Store) fill(ctx context.Context, idRoot *os.Root, name string, runtime 
 	}
 	defer func() { _ = staging.Close() }()
 	if err := copyVerifiedArchive(ctx, staging, runtime, archivePath); err != nil {
+		return err
+	}
+	if err := s.extractStaged(ctx, staging, runtime); err != nil {
+		return err
+	}
+	if err := staging.Remove(archiveCopyName); err != nil {
+		return ioError("remove archive copy", err)
+	}
+	if err := idRoot.Chmod(name, sealedDirMode); err != nil {
+		return ioError("seal install directory", err)
+	}
+	return nil
+}
+
+func (s *Store) fillReader(ctx context.Context, idRoot *os.Root, name string, runtime *Runtime, archive io.Reader) error {
+	staging, err := idRoot.OpenRoot(name)
+	if err != nil {
+		return ioError("open install directory", err)
+	}
+	defer func() { _ = staging.Close() }()
+	if err := copyVerifiedReader(ctx, staging, runtime, archive, runtime.EffectiveMaxArchiveBytes()); err != nil {
 		return err
 	}
 	if err := s.extractStaged(ctx, staging, runtime); err != nil {
@@ -396,15 +549,20 @@ func copyVerifiedArchive(ctx context.Context, staging *os.Root, runtime *Runtime
 	if err != nil || !info.Mode().IsRegular() {
 		return Errorf(ErrorCodeArchiveInvalid, "archive %q is not a regular file", filepath.Base(archivePath))
 	}
-	if info.Size() > maxArchiveBytes {
-		return Errorf(ErrorCodeArchiveInvalid, "archive is larger than %d bytes", maxArchiveBytes)
+	limit := runtime.EffectiveMaxArchiveBytes()
+	if info.Size() > limit {
+		return Errorf(ErrorCodeArchiveInvalid, "archive is larger than %d bytes", limit)
 	}
+	return copyVerifiedReader(ctx, staging, runtime, source, limit)
+}
+
+func copyVerifiedReader(ctx context.Context, staging *os.Root, runtime *Runtime, source io.Reader, limit int64) error {
 	target, err := staging.OpenFile(archiveCopyName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, archiveCopyMode)
 	if err != nil {
 		return ioError("copy archive", err)
 	}
 	hash := sha256.New()
-	written, copyErr := copyWithContext(ctx, io.MultiWriter(target, hash), io.LimitReader(source, maxArchiveBytes+1))
+	written, copyErr := copyWithContext(ctx, io.MultiWriter(target, hash), io.LimitReader(source, limit+1))
 	closeErr := target.Close()
 	switch {
 	case copyErr != nil:
@@ -414,8 +572,8 @@ func copyVerifiedArchive(ctx context.Context, staging *os.Root, runtime *Runtime
 		return ioError("copy archive", copyErr)
 	case closeErr != nil:
 		return ioError("copy archive", closeErr)
-	case written > maxArchiveBytes:
-		return Errorf(ErrorCodeArchiveInvalid, "archive is larger than %d bytes", maxArchiveBytes)
+	case written > limit:
+		return Errorf(ErrorCodeArchiveInvalid, "archive is larger than %d bytes", limit)
 	}
 	got := hex.EncodeToString(hash.Sum(nil))
 	if subtle.ConstantTimeCompare([]byte(got), []byte(runtime.SHA256)) != 1 {

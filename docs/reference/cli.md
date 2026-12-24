@@ -91,8 +91,8 @@ These flags work with any `aura` command:
 | Command | Subcommands / Purpose |
 | --- | --- |
 | `aura exec` | Manage allowed shell commands and background jobs |
-| `aura interpreter` | `list`, `install`, `remove` — manage local Python, JavaScript, and Go code runner runtimes |
-| `aura browser` | `install`, `status`, `close`, `remove` — manage the local headless Chromium browser |
+| `aura interpreter` | `list`, `install <python\|javascript\|go\|all> [--archive <path>]`, `remove` — auto-download, SHA-256 verify, and manage Python, JavaScript, and Go code interpreter runtimes (also callable 1-click from Web/Mobile Operations) |
+| `aura browser` | `install [--archive <path>]`, `status`, `close`, `remove` — auto-download, SHA-256 verify, and manage the headless Chromium browser runtime (also callable 1-click from Web/Mobile Operations) |
 | `aura desktop` | `session`, `policy`, `inspect`, `screenshot`, `navigate`, `type`, `type-secret`, `act-batch`, `commit`, `audit`, `skill compile`, `panic-all` — manage virtual desktops and opt-in Aura Astral sessions across local and remote nodes |
 | `aura plugin` | `search`, `install`, `list`, `review`, `approve`, `login`, `logout`, `disable`, `reload`, `remove` — manage connector plugins |
 | `aura mcp` | `list`, `trust`, `serve` — review external MCP tool servers and serve allowlisted Aura features over MCP |
