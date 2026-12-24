@@ -89,6 +89,14 @@ func (s *Store) UpsertNodePolicy(ctx context.Context, policy *NodePolicy) error 
 	if err != nil {
 		return Wrapf(ErrorCodeInvalidArgument, err, "encode allowed_apps")
 	}
+	sensitiveApps, err := NormalizeSensitiveApps(policy.SensitiveApps)
+	if err != nil {
+		return err
+	}
+	sensitiveJSON, err := json.Marshal(sensitiveApps)
+	if err != nil {
+		return Wrapf(ErrorCodeInvalidArgument, err, "encode sensitive_apps")
+	}
 	hotkey := strings.TrimSpace(policy.PanicHotkey)
 	if hotkey == "" {
 		hotkey = "Ctrl+Alt+Esc"
@@ -99,14 +107,17 @@ func (s *Store) UpsertNodePolicy(ctx context.Context, policy *NodePolicy) error 
 	}
 	_, err = sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		INSERT INTO desktop_node_policy (
-			device_id, owner_id, owner_enabled, allowed_apps_json, manifest_sha256,
+			device_id, owner_id, owner_enabled, allowed_apps_json, sensitive_apps_json,
+			builtin_denylist_enabled, manifest_sha256,
 			require_screen_unlocked, panic_hotkey, approved_at, approved_by,
 			approval_token_id, revoked_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(device_id) DO UPDATE SET
 			owner_id = excluded.owner_id,
 			owner_enabled = excluded.owner_enabled,
 			allowed_apps_json = excluded.allowed_apps_json,
+			sensitive_apps_json = excluded.sensitive_apps_json,
+			builtin_denylist_enabled = excluded.builtin_denylist_enabled,
 			manifest_sha256 = excluded.manifest_sha256,
 			require_screen_unlocked = excluded.require_screen_unlocked,
 			panic_hotkey = excluded.panic_hotkey,
@@ -120,6 +131,8 @@ func (s *Store) UpsertNodePolicy(ctx context.Context, policy *NodePolicy) error 
 		policy.OwnerID,
 		boolToInt(policy.OwnerEnabled),
 		string(appsJSON),
+		string(sensitiveJSON),
+		boolToInt(policy.BuiltinDenylistEnabled),
 		policy.ManifestSHA256,
 		boolToInt(policy.RequireScreenUnlocked),
 		hotkey,
@@ -137,7 +150,8 @@ func (s *Store) GetNodePolicy(ctx context.Context, deviceID string) (NodePolicy,
 		return NodePolicy{}, false, Errorf(ErrorCodeInvalidArgument, "device_id is required")
 	}
 	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
-		SELECT device_id, owner_id, owner_enabled, allowed_apps_json, manifest_sha256,
+		SELECT device_id, owner_id, owner_enabled, allowed_apps_json, sensitive_apps_json,
+		       builtin_denylist_enabled, manifest_sha256,
 		       require_screen_unlocked, panic_hotkey, approved_at, approved_by,
 		       approval_token_id, revoked_at, updated_at
 		FROM desktop_node_policy
@@ -148,13 +162,16 @@ func (s *Store) GetNodePolicy(ctx context.Context, deviceID string) (NodePolicy,
 		p               NodePolicy
 		ownerEnabled    int
 		appsJSON        string
+		sensitiveJSON   string
+		builtinDenylist int
 		requireUnlocked int
 		approvedAt      string
 		revokedAt       string
 		updatedAt       string
 	)
 	err := row.Scan(
-		&p.DeviceID, &p.OwnerID, &ownerEnabled, &appsJSON, &p.ManifestSHA256,
+		&p.DeviceID, &p.OwnerID, &ownerEnabled, &appsJSON, &sensitiveJSON,
+		&builtinDenylist, &p.ManifestSHA256,
 		&requireUnlocked, &p.PanicHotkey, &approvedAt, &p.ApprovedBy,
 		&p.ApprovalTokenID, &revokedAt, &updatedAt,
 	)
@@ -165,12 +182,16 @@ func (s *Store) GetNodePolicy(ctx context.Context, deviceID string) (NodePolicy,
 		return NodePolicy{}, false, mapSQLiteErr(err, "get desktop node policy")
 	}
 	p.OwnerEnabled = ownerEnabled == 1
+	p.BuiltinDenylistEnabled = builtinDenylist == 1
 	p.RequireScreenUnlocked = requireUnlocked == 1
 	p.ApprovedAt = parseUTCNano(approvedAt)
 	p.RevokedAt = parseUTCNano(revokedAt)
 	p.UpdatedAt = parseUTCNano(updatedAt)
 	if err := json.Unmarshal([]byte(appsJSON), &p.AllowedApps); err != nil {
 		return NodePolicy{}, false, Wrapf(ErrorCodeStorageFailed, err, "decode allowed_apps_json")
+	}
+	if err := json.Unmarshal([]byte(sensitiveJSON), &p.SensitiveApps); err != nil {
+		return NodePolicy{}, false, Wrapf(ErrorCodeStorageFailed, err, "decode sensitive_apps_json")
 	}
 	return p, true, nil
 }

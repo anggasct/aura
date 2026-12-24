@@ -46,16 +46,19 @@ type virtualAgentResponse struct {
 }
 
 type virtualSessionHandle struct {
-	sessionID string
-	workDir   string
-	proc      *sandbox.DesktopProcess
-	mediator  *SOCKS5Mediator
-	cancel    context.CancelFunc
-	ioMu      sync.Mutex
-	scanner   *bufio.Scanner
-	idleMu    sync.Mutex
-	idleTimer *time.Timer
-	closeOnce sync.Once
+	sessionID              string
+	workDir                string
+	proc                   *sandbox.DesktopProcess
+	mediator               *SOCKS5Mediator
+	cancel                 context.CancelFunc
+	allowedApps            []string
+	sensitiveApps          []string
+	builtinDenylistEnabled bool
+	ioMu                   sync.Mutex
+	scanner                *bufio.Scanner
+	idleMu                 sync.Mutex
+	idleTimer              *time.Timer
+	closeOnce              sync.Once
 }
 
 func (h *virtualSessionHandle) touchIdle(idleTimeout time.Duration) {
@@ -270,12 +273,15 @@ func (b *VirtualDesktopBackend) Start(ctx context.Context, req *StartBackendRequ
 	scanner.Buffer(make([]byte, 64<<10), 24<<20)
 
 	handle := &virtualSessionHandle{
-		sessionID: req.SessionID,
-		workDir:   workDir,
-		proc:      proc,
-		mediator:  mediator,
-		cancel:    cancel,
-		scanner:   scanner,
+		sessionID:              req.SessionID,
+		workDir:                workDir,
+		proc:                   proc,
+		mediator:               mediator,
+		cancel:                 cancel,
+		allowedApps:            append([]string(nil), req.AllowedApps...),
+		sensitiveApps:          append([]string(nil), req.SensitiveApps...),
+		builtinDenylistEnabled: req.BuiltinDenylistEnabled,
+		scanner:                scanner,
 	}
 	if idle := time.Duration(b.cfg.SessionIdleTimeout); idle > 0 {
 		sid := req.SessionID
@@ -337,10 +343,28 @@ func (b *VirtualDesktopBackend) CaptureMasked(_ context.Context, sessionID strin
 	if err != nil {
 		return nil, Wrapf(ErrorCodeBackendFailed, err, "decode masked png payload")
 	}
+	if resp.Snapshot != nil {
+		maskRects := CollectMaskRectsWithPolicy(resp.Snapshot, h.allowedApps, h.sensitiveApps, h.builtinDenylistEnabled, b.maskPaddingPx)
+		if len(maskRects) > 0 {
+			decoded, decErr := png.Decode(bytes.NewReader(pngBytes))
+			if decErr != nil {
+				return nil, Wrapf(ErrorCodePrivacyMaskFailed, decErr, "decode virtual frame for privacy mask")
+			}
+			encoded, encErr := EncodeMaskedPNG(decoded, maskRects, 0)
+			if encErr != nil {
+				return nil, encErr
+			}
+			encoded.MaskedRects = maskRects
+			encoded.ScaleFactor = 1.0
+			encoded.CapturedAt = b.now().UTC()
+			return encoded, nil
+		}
+	}
 	return &MaskedCapture{
 		PNGBytes:    pngBytes,
 		Width:       resp.Width,
 		Height:      resp.Height,
+		ScaleFactor: 1.0,
 		Perceptual:  resp.Perceptual,
 		MaskedCount: resp.MaskedCount,
 		CapturedAt:  b.now().UTC(),

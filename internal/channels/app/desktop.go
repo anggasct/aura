@@ -23,10 +23,12 @@ type DesktopInputRelay struct {
 }
 
 type DesktopPolicyRequest struct {
-	AllowedApps           []string `json:"allowed_apps"`
-	ManifestSHA256        string   `json:"manifest_sha256"`
-	RequireScreenUnlocked *bool    `json:"require_screen_unlocked,omitempty"`
-	PanicHotkey           string   `json:"panic_hotkey,omitempty"`
+	AllowedApps            []string `json:"allowed_apps"`
+	SensitiveApps          []string `json:"sensitive_apps,omitempty"`
+	BuiltinDenylistEnabled *bool    `json:"builtin_denylist_enabled,omitempty"`
+	ManifestSHA256         string   `json:"manifest_sha256"`
+	RequireScreenUnlocked  *bool    `json:"require_screen_unlocked,omitempty"`
+	PanicHotkey            string   `json:"panic_hotkey,omitempty"`
 }
 
 type DesktopModeRequest struct {

@@ -95,14 +95,16 @@ type MaskedCapture struct {
 }
 
 type StartBackendRequest struct {
-	SessionID   string
-	OwnerID     string
-	Target      TargetKind
-	DeviceID    string
-	Mode        string
-	AllowedApps []string
-	Resolution  string
-	PanicHotkey string
+	SessionID              string
+	OwnerID                string
+	Target                 TargetKind
+	DeviceID               string
+	Mode                   string
+	AllowedApps            []string
+	SensitiveApps          []string
+	BuiltinDenylistEnabled bool
+	Resolution             string
+	PanicHotkey            string
 }
 
 type BackendSession struct {
@@ -202,18 +204,20 @@ type NodeDeviceInspector interface {
 }
 
 type NodePolicy struct {
-	DeviceID              string    `json:"device_id"`
-	OwnerID               string    `json:"owner_id"`
-	OwnerEnabled          bool      `json:"owner_enabled"`
-	AllowedApps           []string  `json:"allowed_apps"`
-	ManifestSHA256        string    `json:"manifest_sha256"`
-	RequireScreenUnlocked bool      `json:"require_screen_unlocked"`
-	PanicHotkey           string    `json:"panic_hotkey"`
-	ApprovedAt            time.Time `json:"approved_at,omitempty"`
-	ApprovedBy            string    `json:"approved_by,omitempty"`
-	ApprovalTokenID       string    `json:"approval_token_id,omitempty"`
-	RevokedAt             time.Time `json:"revoked_at,omitempty"`
-	UpdatedAt             time.Time `json:"updated_at"`
+	DeviceID               string    `json:"device_id"`
+	OwnerID                string    `json:"owner_id"`
+	OwnerEnabled           bool      `json:"owner_enabled"`
+	AllowedApps            []string  `json:"allowed_apps"`
+	SensitiveApps          []string  `json:"sensitive_apps"`
+	BuiltinDenylistEnabled bool      `json:"builtin_denylist_enabled"`
+	ManifestSHA256         string    `json:"manifest_sha256"`
+	RequireScreenUnlocked  bool      `json:"require_screen_unlocked"`
+	PanicHotkey            string    `json:"panic_hotkey"`
+	ApprovedAt             time.Time `json:"approved_at,omitempty"`
+	ApprovedBy             string    `json:"approved_by,omitempty"`
+	ApprovalTokenID        string    `json:"approval_token_id,omitempty"`
+	RevokedAt              time.Time `json:"revoked_at,omitempty"`
+	UpdatedAt              time.Time `json:"updated_at"`
 }
 
 type SessionRecord struct {

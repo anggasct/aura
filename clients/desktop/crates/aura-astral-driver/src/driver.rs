@@ -5,8 +5,8 @@ use tokio::sync::broadcast;
 use zeroize::Zeroize;
 
 use crate::differ::FrameDiffer;
-use crate::error::AstralError;
-use crate::mask::{collect_mask_rects, encode_bgra_image, prepare_masked_buffer};
+use crate::error::{AstralError, AstralErrorCode};
+use crate::mask::{encode_bgra_image, prepare_masked_buffer, PrivacyShield};
 use crate::model::{
     AccessibilitySnapshot, ActionRequest, CaptureOptions, CapturedFrame, CapturedFrameOutput,
     DriverEvent, OsPermissionStatus, OverlayState, RawBgraFrame, RunningApp,
@@ -206,13 +206,24 @@ impl<D: AstralOsDriver + ?Sized> AstralRuntime<D> {
         };
         gate.check_active()?;
 
-        let snap = self.driver.snapshot(
-            session_id,
-            SnapshotOptions {
-                max_nodes: MAX_SNAPSHOT_NODES_MAX,
-                max_depth: MAX_SNAPSHOT_DEPTH_MAX,
-            },
-        )?;
+        let snap = self
+            .driver
+            .snapshot(
+                session_id,
+                SnapshotOptions {
+                    max_nodes: MAX_SNAPSHOT_NODES_MAX,
+                    max_depth: MAX_SNAPSHOT_DEPTH_MAX,
+                },
+            )
+            .map_err(|err| match err.code() {
+                AstralErrorCode::SessionAborted
+                | AstralErrorCode::DeviceLocked
+                | AstralErrorCode::PermissionDenied => err,
+                _ => AstralError::privacy_mask_failed(format!(
+                    "window geometry enumeration failed: {}",
+                    err.message()
+                )),
+            })?;
         let raw = self.driver.capture_raw_frame(session_id)?;
         if overlay_visible && !raw.overlay_excluded {
             return Err(AstralError::overlay_exclusion_failed(
@@ -220,13 +231,18 @@ impl<D: AstralOsDriver + ?Sized> AstralRuntime<D> {
             ));
         }
 
-        let mask_rects = collect_mask_rects(
-            &snap.elements,
-            &cfg.allowed_apps,
-            &cfg.sensitive_apps,
+        let logical_width =
+            ((f64::from(raw.width) / f64::from(raw.scale_factor)).ceil() as u32).max(1);
+        let logical_height =
+            ((f64::from(raw.height) / f64::from(raw.scale_factor)).ceil() as u32).max(1);
+        let shield = PrivacyShield::new(
+            cfg.allowed_apps.clone(),
+            cfg.sensitive_apps.clone(),
             cfg.builtin_denylist_enabled,
             cfg.mask_padding_px,
         );
+        let mask_rects =
+            shield.collect_snapshot_mask_rects(&snap, logical_width, logical_height)?;
         let prepared = prepare_masked_buffer(&raw, &mask_rects, opts.max_width)?;
 
         let (seq, diff) = {
@@ -399,5 +415,116 @@ pub fn enforce_snapshot_bounds(snap: &mut AccessibilitySnapshot, opts: SnapshotO
     if snap.elements.len() > max_nodes {
         snap.elements.truncate(max_nodes);
         snap.truncated = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::driver::{AstralOsDriver, AstralRuntime, OverrideEventSink};
+    use crate::error::{AstralError, AstralErrorCode};
+    use crate::model::{
+        AccessibilitySnapshot, ActionRequest, CaptureOptions, OsPermissionStatus, OverlayState,
+        RawBgraFrame, RunningApp, SecretInjectionRequest, SessionMode, SessionStartConfig,
+        SnapshotOptions,
+    };
+
+    struct FailingSnapshotDriver;
+
+    impl AstralOsDriver for FailingSnapshotDriver {
+        fn os_status(&self) -> Result<OsPermissionStatus, AstralError> {
+            Ok(OsPermissionStatus {
+                os: "linux".to_string(),
+                accessibility_granted: true,
+                screen_recording_granted: true,
+                input_monitoring_granted: true,
+                screen_unlocked: true,
+                overlay_exclusion_supported: true,
+                physical_mouse_hook_supported: true,
+                remediation_steps: Vec::new(),
+            })
+        }
+
+        fn list_running_apps(&self) -> Result<Vec<RunningApp>, AstralError> {
+            Ok(Vec::new())
+        }
+
+        fn start_session(&self, _cfg: &SessionStartConfig) -> Result<(), AstralError> {
+            Ok(())
+        }
+
+        fn stop_session(&self, _session_id: &str, _reason: &str) -> Result<(), AstralError> {
+            Ok(())
+        }
+
+        fn snapshot(
+            &self,
+            _session_id: &str,
+            _opts: SnapshotOptions,
+        ) -> Result<AccessibilitySnapshot, AstralError> {
+            Err(AstralError::internal("window enumeration backend error"))
+        }
+
+        fn capture_raw_frame(&self, _session_id: &str) -> Result<RawBgraFrame, AstralError> {
+            Ok(RawBgraFrame {
+                width: 100,
+                height: 100,
+                scale_factor: 1.0,
+                overlay_excluded: true,
+                pixels_bgra: vec![255u8; 100 * 100 * 4],
+            })
+        }
+
+        fn perform_action(&self, _req: &ActionRequest) -> Result<(), AstralError> {
+            Ok(())
+        }
+
+        fn inject_secret(&self, _req: &mut SecretInjectionRequest) -> Result<(), AstralError> {
+            Ok(())
+        }
+
+        fn update_overlay(&self, _state: &OverlayState) -> Result<(), AstralError> {
+            Ok(())
+        }
+
+        fn set_override_sink(&self, _sink: Option<OverrideEventSink>) {}
+    }
+
+    #[test]
+    fn capture_masked_frame_fails_closed_with_privacy_mask_failed_on_geometry_error() {
+        let rt = AstralRuntime::new(Arc::new(FailingSnapshotDriver));
+        let bad_cfg = SessionStartConfig {
+            session_id: "sess_bad".to_string(),
+            mode: SessionMode::Guide,
+            allowed_apps: vec!["com.example.app".to_string()],
+            sensitive_apps: vec!["com.bank.*".to_string()],
+            builtin_denylist_enabled: true,
+            mask_padding_px: 4,
+            panic_hotkey: "Ctrl+Alt+Esc".to_string(),
+            physical_override_px: 16,
+        };
+        assert_eq!(
+            bad_cfg.validate().err().map(|e| e.code()),
+            Some(AstralErrorCode::InvalidArgument)
+        );
+
+        let cfg = SessionStartConfig {
+            session_id: "sess_fail_closed".to_string(),
+            mode: SessionMode::Guide,
+            allowed_apps: vec!["com.example.app".to_string()],
+            sensitive_apps: vec!["com.mybank.app".to_string()],
+            builtin_denylist_enabled: true,
+            mask_padding_px: 4,
+            panic_hotkey: "Ctrl+Alt+Esc".to_string(),
+            physical_override_px: 16,
+        };
+        assert!(rt.start_session(cfg).is_ok());
+
+        let err = rt.capture_masked_frame("sess_fail_closed", CaptureOptions::default());
+        assert_eq!(
+            err.err().map(|e| e.code()),
+            Some(AstralErrorCode::PrivacyMaskFailed)
+        );
     }
 }

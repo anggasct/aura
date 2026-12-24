@@ -180,6 +180,15 @@ impl SessionStartConfig {
                 "allowed_apps must contain at least one non-empty app id",
             ));
         }
+        if self
+            .sensitive_apps
+            .iter()
+            .any(|app| app.trim().is_empty() || app.contains('*'))
+        {
+            return Err(AstralError::invalid_argument(
+                "sensitive_apps entries must be non-empty and must not contain wildcards",
+            ));
+        }
         if self.mask_padding_px > MAX_MASK_PADDING_PX {
             return Err(AstralError::invalid_argument(
                 "mask_padding_px must be between 0 and 16",

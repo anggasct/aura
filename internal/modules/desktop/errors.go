@@ -29,6 +29,7 @@ const (
 	ErrorCodeTimeout               ErrorCode = "desktop_timeout"
 	ErrorCodeBackendFailed         ErrorCode = "desktop_backend_failed"
 	ErrorCodeGuideModeReadOnly     ErrorCode = "astral_guide_mode_readonly"
+	ErrorCodePrivacyMaskFailed     ErrorCode = "astral_privacy_mask_failed"
 )
 
 func Errorf(code ErrorCode, format string, args ...any) error {

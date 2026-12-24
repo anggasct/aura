@@ -5,7 +5,10 @@ use image::codecs::png::PngEncoder;
 use image::{ColorType, ImageEncoder};
 
 use crate::error::AstralError;
-use crate::model::{AccessibilityNode, CaptureFormat, RawBgraFrame, RectI32, DEFAULT_JPEG_QUALITY};
+use crate::model::{
+    AccessibilityNode, AccessibilitySnapshot, CaptureFormat, RawBgraFrame, RectI32,
+    DEFAULT_JPEG_QUALITY,
+};
 
 const BUILTIN_SENSITIVE_APP_TOKENS: &[&str] = &[
     "1password",
@@ -61,6 +64,79 @@ pub fn matches_app_list(app_id: &str, list: &[String]) -> bool {
     }
     list.iter()
         .any(|entry| entry.trim().eq_ignore_ascii_case(candidate))
+}
+
+#[derive(Debug, Clone)]
+pub struct PrivacyShield {
+    allowed_apps: Vec<String>,
+    sensitive_apps: Vec<String>,
+    builtin_denylist_enabled: bool,
+    mask_padding_px: u32,
+}
+
+impl PrivacyShield {
+    #[must_use]
+    pub fn new(
+        allowed_apps: Vec<String>,
+        sensitive_apps: Vec<String>,
+        builtin_denylist_enabled: bool,
+        mask_padding_px: u32,
+    ) -> Self {
+        Self {
+            allowed_apps,
+            sensitive_apps,
+            builtin_denylist_enabled,
+            mask_padding_px,
+        }
+    }
+
+    #[must_use]
+    pub fn is_app_sensitive(&self, app_id: &str, window_title: &str) -> bool {
+        if matches_app_list(app_id, &self.sensitive_apps) {
+            return true;
+        }
+        self.builtin_denylist_enabled && is_builtin_sensitive_app(app_id, window_title)
+    }
+
+    pub fn collect_snapshot_mask_rects(
+        &self,
+        snap: &AccessibilitySnapshot,
+        logical_width: u32,
+        logical_height: u32,
+    ) -> Result<Vec<RectI32>, AstralError> {
+        if logical_width == 0 || logical_height == 0 {
+            return Err(AstralError::privacy_mask_failed(
+                "logical display dimensions must be positive for privacy shielding",
+            ));
+        }
+        let mut rects = collect_mask_rects(
+            &snap.elements,
+            &self.allowed_apps,
+            &self.sensitive_apps,
+            self.builtin_denylist_enabled,
+            self.mask_padding_px,
+        );
+        let focused = snap.focused_app.trim();
+        let focused_blocked = !focused.is_empty()
+            && (!matches_app_list(focused, &self.allowed_apps)
+                || self.is_app_sensitive(focused, ""));
+        if focused_blocked {
+            let full_w = i32::try_from(logical_width)
+                .map_err(|_| AstralError::privacy_mask_failed("logical width overflow"))?;
+            let full_h = i32::try_from(logical_height)
+                .map_err(|_| AstralError::privacy_mask_failed("logical height overflow"))?;
+            let covers_full = rects.iter().any(|r| {
+                r.x <= 0
+                    && r.y <= 0
+                    && r.x.saturating_add(r.width) >= full_w
+                    && r.y.saturating_add(r.height) >= full_h
+            });
+            if !covers_full {
+                rects.push(RectI32::new(0, 0, full_w, full_h));
+            }
+        }
+        Ok(rects)
+    }
 }
 
 #[must_use]
@@ -578,5 +654,56 @@ mod tests {
             0,
         );
         assert_eq!(masked_empty, vec![RectI32::new(0, 0, 50, 50)]);
+    }
+
+    #[test]
+    fn privacy_shield_masks_builtin_managers_custom_sensitive_and_fails_closed_on_sparse_ax() {
+        let shield = PrivacyShield::new(
+            vec![
+                "com.example.browser".to_string(),
+                "com.bitwarden.desktop".to_string(),
+            ],
+            vec!["com.mybank.app".to_string()],
+            true,
+            2,
+        );
+        assert!(shield.is_app_sensitive("com.1password.1password", ""));
+        assert!(shield.is_app_sensitive("com.bitwarden.desktop", ""));
+        assert!(shield.is_app_sensitive("org.keepassxc.KeePassXC", ""));
+        assert!(shield.is_app_sensitive("com.apple.keychainaccess", ""));
+        assert!(shield.is_app_sensitive("CredentialManager", ""));
+        assert!(shield.is_app_sensitive("gnome-keyring", ""));
+        assert!(shield.is_app_sensitive("com.example.browser", "Portal - InPrivate"));
+        assert!(shield.is_app_sensitive("com.example.browser", "Private Browsing"));
+        assert!(shield.is_app_sensitive("com.mybank.app", "Checking"));
+        assert!(!shield.is_app_sensitive("com.example.browser", "Docs"));
+
+        let sparse_sensitive = AccessibilitySnapshot {
+            focused_app: "com.bitwarden.desktop".to_string(),
+            focused_ref: String::new(),
+            elements: Vec::new(),
+            truncated: false,
+        };
+        let rects = match shield.collect_snapshot_mask_rects(&sparse_sensitive, 640, 480) {
+            Ok(r) => r,
+            Err(err) => panic!("collect_snapshot_mask_rects failed: {err}"),
+        };
+        assert_eq!(rects, vec![RectI32::new(0, 0, 640, 480)]);
+
+        let raw = make_solid_bgra(640, 480, 1.0, [240, 120, 60, 255]);
+        let prepared = match prepare_masked_buffer(&raw, &rects, None) {
+            Ok(p) => p,
+            Err(err) => panic!("prepare_masked_buffer failed: {err}"),
+        };
+        assert!(prepared.bgra.chunks_exact(4).all(|px| px == [0, 0, 0, 255]));
+
+        let disabled_shield = PrivacyShield::new(
+            vec!["com.bitwarden.desktop".to_string()],
+            vec!["com.mybank.app".to_string()],
+            false,
+            0,
+        );
+        assert!(!disabled_shield.is_app_sensitive("com.bitwarden.desktop", ""));
+        assert!(disabled_shield.is_app_sensitive("com.mybank.app", ""));
     }
 }
