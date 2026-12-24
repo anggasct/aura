@@ -19,6 +19,7 @@ import {
   buildConfigApplyMessage,
   buildOperationUnlockMessage,
   buildReviewerResumeMessage,
+  buildSystemUpdateMessage,
   base64ToBytes,
   bytesToBase64,
   generateRandomHex,
@@ -152,8 +153,23 @@ function withTimeoutSignal(
   };
 }
 
+export const WEB_CLIENT_PLATFORM = 'web';
+export const WEB_CLIENT_VERSION = '1.0.0';
+
+export interface ServerVersionDriftEvent {
+  reason: 'server_updated' | 'upgrade_required';
+  previousVersion?: string;
+  currentVersion?: string;
+  previousApiLevel?: string;
+  currentApiLevel?: string;
+  minVersion?: string;
+  platform?: string;
+  downloadUrl?: string;
+  message?: string;
+}
+
 export interface UnlockSignRequest {
-  domain: 'approval' | 'operation' | 'config' | 'reviewer_resume';
+  domain: 'approval' | 'operation' | 'config' | 'reviewer_resume' | 'system_update';
   nonce: string;
   deviceId: string;
   tokenId?: string;
@@ -164,6 +180,8 @@ export interface UnlockSignRequest {
   previewDigest?: string;
   baseRevision?: number;
   payloadSha256?: string;
+  targetVersion?: string;
+  targetSha256?: string;
   webauthnOptions?: WebAuthnRequestOptions;
 }
 
@@ -221,6 +239,7 @@ export interface RuntimeBridge {
   checkForUpdate(channel?: DesktopUpdateChannel): Promise<DesktopUpdateCheckResult>;
   installUpdate(channel?: DesktopUpdateChannel): Promise<DesktopUpdateInstallResult | null>;
   onUpdateProgress(listener: (event: DesktopUpdateProgressEvent) => void): () => void;
+  onServerVersionDrift?: (listener: (event: ServerVersionDriftEvent) => void) => () => void;
   listProfiles?: () => Promise<DesktopProfile[]>;
   upsertProfile?: (input: {
     id: string;
@@ -263,9 +282,74 @@ export interface RuntimeBridge {
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
+class ServerVersionTracker {
+  private lastServerVersion: string | null = null;
+  private lastApiLevel: string | null = null;
+  private readonly listeners = new Set<(event: ServerVersionDriftEvent) => void>();
+
+  subscribe(listener: (event: ServerVersionDriftEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  reset() {
+    this.lastServerVersion = null;
+    this.lastApiLevel = null;
+  }
+
+  observeHeaders(headers: Headers) {
+    const version = headers.get('X-Aura-Server-Version')?.trim() || '';
+    const apiLevel = headers.get('X-Aura-Api-Level')?.trim() || '';
+    const versionChanged = Boolean(version && this.lastServerVersion && version !== this.lastServerVersion);
+    const apiLevelChanged = Boolean(apiLevel && this.lastApiLevel && apiLevel !== this.lastApiLevel);
+    if (versionChanged || apiLevelChanged) {
+      const event: ServerVersionDriftEvent = {
+        reason: 'server_updated',
+        previousVersion: this.lastServerVersion || undefined,
+        currentVersion: version || this.lastServerVersion || undefined,
+        previousApiLevel: this.lastApiLevel || undefined,
+        currentApiLevel: apiLevel || this.lastApiLevel || undefined,
+        message: 'Aura Server has updated. Reload to load the matching workspace.',
+      };
+      if (version) this.lastServerVersion = version;
+      if (apiLevel) this.lastApiLevel = apiLevel;
+      this.emit(event);
+      return;
+    }
+    if (version && !this.lastServerVersion) {
+      this.lastServerVersion = version;
+    }
+    if (apiLevel && !this.lastApiLevel) {
+      this.lastApiLevel = apiLevel;
+    }
+  }
+
+  observeUpgradeRequired(err: AuraApiError) {
+    if (err.status !== 426) return;
+    const details = err.details || {};
+    this.emit({
+      reason: 'upgrade_required',
+      minVersion: typeof details.min_version === 'string' ? details.min_version : undefined,
+      currentVersion: typeof details.current_version === 'string' ? details.current_version : undefined,
+      platform: typeof details.platform === 'string' ? details.platform : undefined,
+      downloadUrl: typeof details.download_url === 'string' ? details.download_url : undefined,
+      message: err.message,
+    });
+  }
+
+  private emit(event: ServerVersionDriftEvent) {
+    for (const listener of this.listeners) {
+      listener(event);
+    }
+  }
+}
+
 export class WebRuntimeBridge implements RuntimeBridge {
   readonly mode = 'web' as const;
   private csrfToken: string | null = null;
+  private readonly versionTracker = new ServerVersionTracker();
 
   getCsrfToken(): string | null {
     return this.csrfToken;
@@ -275,12 +359,18 @@ export class WebRuntimeBridge implements RuntimeBridge {
     this.csrfToken = token;
   }
 
+  onServerVersionDrift(listener: (event: ServerVersionDriftEvent) => void): () => void {
+    return this.versionTracker.subscribe(listener);
+  }
+
   async requestRaw(
     path: string,
     options: BridgeRequestOptions = {},
   ): Promise<{ status: number; headers: Headers; text: () => Promise<string>; json: <T>() => Promise<T> }> {
     const method = (options.method || 'GET').toUpperCase();
     const headers = new Headers(options.headers);
+    headers.set('X-Aura-Client-Platform', WEB_CLIENT_PLATFORM);
+    headers.set('X-Aura-Client-Version', WEB_CLIENT_VERSION);
     if (options.oneTimeBearer) {
       headers.set('Authorization', `Bearer ${options.oneTimeBearer}`);
     }
@@ -300,6 +390,7 @@ export class WebRuntimeBridge implements RuntimeBridge {
         keepalive: options.keepalive,
         signal,
       });
+      this.versionTracker.observeHeaders(resp.headers);
       return {
         status: resp.status,
         headers: resp.headers,
@@ -317,6 +408,8 @@ export class WebRuntimeBridge implements RuntimeBridge {
   ): Promise<{ status: number; headers: Headers; bytes: Uint8Array }> {
     const method = (options.method || 'GET').toUpperCase();
     const headers = new Headers(options.headers);
+    headers.set('X-Aura-Client-Platform', WEB_CLIENT_PLATFORM);
+    headers.set('X-Aura-Client-Version', WEB_CLIENT_VERSION);
     if (options.oneTimeBearer) {
       headers.set('Authorization', `Bearer ${options.oneTimeBearer}`);
     }
@@ -333,6 +426,7 @@ export class WebRuntimeBridge implements RuntimeBridge {
         keepalive: options.keepalive,
         signal,
       });
+      this.versionTracker.observeHeaders(resp.headers);
       const buf = await resp.arrayBuffer();
       return {
         status: resp.status,
@@ -348,6 +442,9 @@ export class WebRuntimeBridge implements RuntimeBridge {
     const resp = await this.requestRaw(path, options);
     if (resp.status < 200 || resp.status >= 300) {
       const err = await parseApiErrorResponse(resp);
+      if (err.status === 426) {
+        this.versionTracker.observeUpgradeRequired(err);
+      }
       if (err.status >= 500) {
         reportApiFailure({ path, status: err.status, code: err.code, message: err.message });
       }
@@ -373,6 +470,23 @@ export class WebRuntimeBridge implements RuntimeBridge {
         nonce: req.nonce,
         baseRevision: req.baseRevision ?? 0,
         payloadSha256: req.payloadSha256 || '',
+      });
+      const sig = await signPayloadP256(msg);
+      const proof: ConfigUnlockProof = {
+        nonce: req.nonce,
+        sig_format: sig.sig_format,
+        signature: sig.signature_b64,
+      };
+      return proof;
+    }
+    if (req.domain === 'system_update') {
+      const action = req.action === 'rollback' ? 'rollback' : 'apply';
+      const msg = buildSystemUpdateMessage({
+        deviceId: req.deviceId,
+        nonce: req.nonce,
+        action,
+        targetVersion: req.targetVersion || '',
+        targetSha256: req.targetSha256 || '',
       });
       const sig = await signPayloadP256(msg);
       const proof: ConfigUnlockProof = {
@@ -462,9 +576,14 @@ export class TauriRuntimeBridge implements RuntimeBridge {
   private readonly internals: TauriInternals;
   private csrfToken: string | null = null;
   private activeProfileId: string | null = null;
+  private readonly versionTracker = new ServerVersionTracker();
 
   constructor(internals: TauriInternals) {
     this.internals = internals;
+  }
+
+  onServerVersionDrift(listener: (event: ServerVersionDriftEvent) => void): () => void {
+    return this.versionTracker.subscribe(listener);
   }
 
   getCsrfToken(): string | null {
@@ -584,6 +703,9 @@ export class TauriRuntimeBridge implements RuntimeBridge {
     const resp = await this.requestRaw(path, options);
     if (resp.status < 200 || resp.status >= 300) {
       const err = await parseApiErrorResponse(resp);
+      if (err.status === 426) {
+        this.versionTracker.observeUpgradeRequired(err);
+      }
       if (err.status >= 500) {
         reportApiFailure({ path, status: err.status, code: err.code, message: err.message });
       }
@@ -802,6 +924,15 @@ export class TauriRuntimeBridge implements RuntimeBridge {
         preview_digest: req.previewDigest || '',
         nonce: req.nonce,
       };
+    } else if (req.domain === 'system_update') {
+      challenge = {
+        domain: 'aura-system-update-v1',
+        device_id: req.deviceId,
+        nonce: req.nonce,
+        action: req.action === 'rollback' ? 'rollback' : 'apply',
+        target_version: req.targetVersion || '',
+        target_sha256: (req.targetSha256 || '').trim().toLowerCase(),
+      };
     } else if (req.domain === 'reviewer_resume') {
       challenge = {
         domain: 'aura-reviewer-resume-v1',
@@ -823,7 +954,7 @@ export class TauriRuntimeBridge implements RuntimeBridge {
       'sign_unlock_challenge',
       { profileId, challenge },
     );
-    if (req.domain === 'config') {
+    if (req.domain === 'config' || req.domain === 'system_update') {
       const configProof: ConfigUnlockProof = {
         nonce: sig.nonce,
         sig_format: sig.sig_format,
@@ -867,6 +998,7 @@ export class TauriRuntimeBridge implements RuntimeBridge {
   switchProfile = async (profileId: string): Promise<void> => {
     await this.invoke('profile_switch', { profileId });
     this.activeProfileId = profileId;
+    this.versionTracker.reset();
   };
 
   disconnectProfile = async (options?: {
@@ -879,6 +1011,7 @@ export class TauriRuntimeBridge implements RuntimeBridge {
       clearCredentials: Boolean(options?.clearCredentials),
     });
     this.activeProfileId = snap?.active_profile_id || snap?.profiles?.[0]?.id || null;
+    this.versionTracker.reset();
     return snap?.profiles || [];
   };
 

@@ -15,6 +15,7 @@ const APPROVAL_UNLOCK_PREFIX: &str = "aura-approval-unlock-v1";
 const OPERATION_UNLOCK_PREFIX: &str = "aura-operation-unlock-v1";
 const CONFIG_APPLY_PREFIX: &str = "aura-config-apply-v1";
 const REVIEWER_RESUME_PREFIX: &str = "aura-reviewer-resume-v1";
+const SYSTEM_UPDATE_PREFIX: &str = "aura-system-update-v1";
 
 pub trait SecretStore: Send + Sync {
     fn get(&self, account: &str) -> Result<Option<Zeroizing<String>>, DesktopError>;
@@ -158,6 +159,14 @@ pub enum UnlockChallenge {
     },
     #[serde(rename = "aura-reviewer-resume-v1")]
     ReviewerResume { device_id: String, nonce: String },
+    #[serde(rename = "aura-system-update-v1")]
+    SystemUpdate {
+        device_id: String,
+        nonce: String,
+        action: String,
+        target_version: String,
+        target_sha256: String,
+    },
 }
 
 pub trait UserPresencePrompter: Send + Sync {
@@ -199,6 +208,20 @@ pub fn format_unlock_confirmation_summary(challenge: &UnlockChallenge) -> String
         }
         UnlockChallenge::ReviewerResume { device_id, .. } => {
             format!("Confirm Aura action reviewer resume\nDevice: {device_id}")
+        }
+        UnlockChallenge::SystemUpdate {
+            action,
+            target_version,
+            target_sha256,
+            ..
+        } => {
+            let prefix = &target_sha256[..target_sha256.len().min(12)];
+            let verb = if action == "rollback" {
+                "server rollback"
+            } else {
+                "server update"
+            };
+            format!("Confirm Aura {verb}\nTarget version: {target_version}\nDigest: {prefix}...")
         }
     }
 }
@@ -361,7 +384,8 @@ impl KeychainService {
             UnlockChallenge::Approval { nonce, .. }
             | UnlockChallenge::Operation { nonce, .. }
             | UnlockChallenge::ConfigApply { nonce, .. }
-            | UnlockChallenge::ReviewerResume { nonce, .. } => nonce.clone(),
+            | UnlockChallenge::ReviewerResume { nonce, .. }
+            | UnlockChallenge::SystemUpdate { nonce, .. } => nonce.clone(),
         };
         Ok(UnlockSignature {
             nonce,
@@ -540,6 +564,43 @@ pub fn build_unlock_message(challenge: &UnlockChallenge) -> Result<Vec<u8>, Desk
                 &[device_id.as_str(), nonce.as_str()],
             )
         }
+        UnlockChallenge::SystemUpdate {
+            device_id,
+            nonce,
+            action,
+            target_version,
+            target_sha256,
+        } => {
+            if !matches!(action.as_str(), "apply" | "rollback") {
+                return Err(DesktopError::invalid_argument(
+                    "system update action must be apply or rollback",
+                ));
+            }
+            let digest_lower = target_sha256.trim().to_ascii_lowercase();
+            let valid_hex = digest_lower.len() == 64
+                && digest_lower
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+            if device_id.trim().is_empty()
+                || nonce.len() < 32
+                || target_version.trim().is_empty()
+                || !valid_hex
+            {
+                return Err(DesktopError::invalid_argument(
+                    "system update unlock challenge fields are incomplete",
+                ));
+            }
+            join_nul_fields(
+                SYSTEM_UPDATE_PREFIX,
+                &[
+                    device_id.as_str(),
+                    nonce.as_str(),
+                    action.as_str(),
+                    target_version.as_str(),
+                    digest_lower.as_str(),
+                ],
+            )
+        }
     }
 }
 
@@ -624,6 +685,84 @@ mod tests {
         };
         assert_eq!(
             build_unlock_message(&empty_device).unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
+    }
+
+    #[test]
+    fn system_update_unlock_challenge_matches_canonical_go_message_and_signs() {
+        let digest_upper = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789";
+        let digest_lower = digest_upper.to_ascii_lowercase();
+        let json = format!(
+            r#"{{
+                "domain": "aura-system-update-v1",
+                "device_id": "dev-owner-1",
+                "nonce": "0123456789abcdef0123456789abcdef",
+                "action": "apply",
+                "target_version": "v0.5.0",
+                "target_sha256": "{digest_upper}"
+            }}"#
+        );
+        let challenge: UnlockChallenge = serde_json::from_str(&json).unwrap();
+        let msg = build_unlock_message(&challenge).unwrap();
+        let expected = format!(
+            "aura-system-update-v1\x00dev-owner-1\x000123456789abcdef0123456789abcdef\x00apply\x00v0.5.0\x00{digest_lower}"
+        );
+        assert_eq!(msg, expected.as_bytes());
+
+        let keychain = KeychainService::new(Arc::new(MemorySecretStore::new()));
+        let pub_b64 = keychain
+            .generate_or_load_ed25519_pubkey("sysupdate")
+            .unwrap();
+        let pub_bytes: [u8; 32] = BASE64.decode(&pub_b64).unwrap().try_into().unwrap();
+        let vk = VerifyingKey::from_bytes(&pub_bytes).unwrap();
+
+        let signed = keychain
+            .sign_unlock_challenge_with_prompter("sysupdate", &challenge, &AllowPrompter)
+            .unwrap();
+        assert_eq!(signed.nonce, "0123456789abcdef0123456789abcdef");
+        assert_eq!(signed.sig_format, "ed25519");
+        let sig_bytes: [u8; 64] = BASE64
+            .decode(&signed.signature_b64)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        vk.verify_strict(&msg, &Signature::from_bytes(&sig_bytes))
+            .unwrap();
+
+        let bad_action = UnlockChallenge::SystemUpdate {
+            device_id: "dev-owner-1".to_string(),
+            nonce: "0123456789abcdef0123456789abcdef".to_string(),
+            action: "restart".to_string(),
+            target_version: "v0.5.0".to_string(),
+            target_sha256: digest_lower.clone(),
+        };
+        assert_eq!(
+            build_unlock_message(&bad_action).unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
+
+        let bad_hex = UnlockChallenge::SystemUpdate {
+            device_id: "dev-owner-1".to_string(),
+            nonce: "0123456789abcdef0123456789abcdef".to_string(),
+            action: "rollback".to_string(),
+            target_version: "v0.4.0".to_string(),
+            target_sha256: "z".repeat(64),
+        };
+        assert_eq!(
+            build_unlock_message(&bad_hex).unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
+
+        let nul_version = UnlockChallenge::SystemUpdate {
+            device_id: "dev-owner-1".to_string(),
+            nonce: "0123456789abcdef0123456789abcdef".to_string(),
+            action: "rollback".to_string(),
+            target_version: "v0.4.0\0extra".to_string(),
+            target_sha256: digest_lower,
+        };
+        assert_eq!(
+            build_unlock_message(&nul_version).unwrap_err().code,
             ErrorCode::InvalidArgument
         );
     }

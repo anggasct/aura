@@ -217,6 +217,7 @@ fun defaultBackRouteFor(route: AppRoute): AppRoute = when (route) {
     AppRoute.REVIEWER_SAFETY,
     AppRoute.FIDUCIARY_CENTER,
     AppRoute.PRIVACY_EDGE,
+    AppRoute.SERVER_UPDATES,
     -> AppRoute.SETTINGS
 
     AppRoute.DEVICE_ACTIVITY_LOG -> AppRoute.DEVICES_AND_NODES

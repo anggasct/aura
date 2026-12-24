@@ -283,6 +283,14 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
                         )
                     },
                     onOpenAppSettings = { openAppSettings() },
+                    onOpenExternalUrl = { rawUrl ->
+                        val parsed = runCatching { Uri.parse(rawUrl) }.getOrNull()
+                        if (parsed != null && (parsed.scheme == "https" || parsed.scheme == "http")) {
+                            runCatching {
+                                startActivity(Intent(Intent.ACTION_VIEW, parsed))
+                            }
+                        }
+                    },
                     onDismissCrashReport = { AndroidCrashReporter.clearLastCrash(applicationContext) },
                 ),
             )

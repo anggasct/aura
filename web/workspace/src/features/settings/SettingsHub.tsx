@@ -75,6 +75,7 @@ import { RevisionsScreen } from './RevisionsScreen';
 import { SecretsScreen } from './SecretsScreen';
 import { SecurityScreen } from './SecurityScreen';
 import { SelfImprovementScreen } from './SelfImprovementScreen';
+import { ServerUpdatePanel } from './ServerUpdatePanel';
 import { SessionsSettingsScreen } from './SessionsSettingsScreen';
 
 interface SettingsHubProps {
@@ -87,6 +88,7 @@ interface SettingsHubProps {
   projects?: ProjectView[];
   latestConfigFrame?: HubFrame | null;
   latestSecurityFrame?: HubFrame | null;
+  latestSystemUpdateFrame?: HubFrame | null;
   themeMode?: 'system' | 'dark' | 'light';
   palette?: 'graphite' | 'stone' | 'pine';
   onChangeThemeMode?: (mode: 'system' | 'dark' | 'light') => void;
@@ -176,6 +178,7 @@ export function SettingsHub({
   projects = [],
   latestConfigFrame = null,
   latestSecurityFrame = null,
+  latestSystemUpdateFrame = null,
   themeMode = 'system',
   palette = 'graphite',
   onChangeThemeMode,
@@ -1422,6 +1425,13 @@ export function SettingsHub({
                 )}
                 {section === 'fiduciary_privacy' && (
                   <FiduciaryPrivacyPanel client={client} deviceId={deviceId} />
+                )}
+                {section === 'operations_runtime' && (
+                  <ServerUpdatePanel
+                    client={client}
+                    deviceId={deviceId}
+                    latestSystemUpdateFrame={latestSystemUpdateFrame}
+                  />
                 )}
                 {activeDomain?.schemaPanelSections && (
                   <SchemaDomainPanel

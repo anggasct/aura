@@ -105,6 +105,7 @@ data class SettingsScreenCallbacks(
     val onOpenFiduciaryCenter: () -> Unit = {},
     val onOpenPrivacyEdge: () -> Unit = {},
     val onOpenMeshSync: () -> Unit = {},
+    val onOpenServerUpdates: () -> Unit = {},
     val onCheckForAppUpdate: () -> Unit = {},
     val onDownloadAppUpdate: () -> Unit = {},
     val onInstallAppUpdate: () -> Unit = {},
@@ -129,12 +130,14 @@ fun SettingsScreen(
         RealtimeConnectionState.CONNECTING -> "Reconnecting…"
         RealtimeConnectionState.DISCONNECTED -> "Offline"
         RealtimeConnectionState.REVOKED -> "Signed out"
+        RealtimeConnectionState.UPGRADE_REQUIRED -> "Update required"
     }
     val connectionColor = when (state.connectionState) {
         RealtimeConnectionState.CONNECTED -> c.ok
         RealtimeConnectionState.CONNECTING -> c.warn
         RealtimeConnectionState.DISCONNECTED,
         RealtimeConnectionState.REVOKED,
+        RealtimeConnectionState.UPGRADE_REQUIRED,
         -> c.danger
     }
     val activeDeliveryTitle = DeliveryModeOptions.firstOrNull {
@@ -768,6 +771,14 @@ private fun SettingsGovernanceAndFleetSections(
     }
 
     SettingsSection("SYSTEM") {
+        SettingsNavigationRow(
+            icon = AuraIcons.Download,
+            title = "Server Updates",
+            subtitle = "Check for signed server updates or restore a backup",
+            badgeText = if (state.serverUpdate.checkResult?.updateAvailable == true) "Update" else null,
+            onClick = callbacks.onOpenServerUpdates,
+        )
+        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
         SettingsNavigationRow(
             icon = AuraIcons.Sliders,
             title = ConfigSectionTab.OPERATIONS_RUNTIME.label,

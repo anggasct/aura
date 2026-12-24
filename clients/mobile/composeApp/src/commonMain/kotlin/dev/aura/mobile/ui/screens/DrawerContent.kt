@@ -726,6 +726,7 @@ fun DrawerContent(
             RealtimeConnectionState.CONNECTING -> "Reconnecting · $hostLabel"
             RealtimeConnectionState.DISCONNECTED -> "Offline · $hostLabel"
             RealtimeConnectionState.REVOKED -> "Signed out"
+            RealtimeConnectionState.UPGRADE_REQUIRED -> "Update required"
         }
         HorizontalDivider(color = c.hairline)
         Row(

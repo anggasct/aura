@@ -93,11 +93,23 @@ class AuraAppContainer(
                 onUnexpectedError = { statusCode, errorCode, path, message ->
                     appController.reportClientApiError(statusCode, errorCode, path, message)
                 },
+                onClientUpgradeRequired = { err ->
+                    appController.handleClientUpgradeRequired(err)
+                },
             )
             val realtimeClient = AuraRealtimeClient(
                 httpClient = apiClient.httpClient,
                 onCursorAdvance = { epoch, seq -> credentialStore.updateCursor(epoch, seq) },
                 onDeviceRevoked = { appController.handleRevoked() },
+                onUpgradeRequired = { event ->
+                    appController.handleClientUpgradeRequired(
+                        minVersion = event.minVersion,
+                        currentVersion = event.currentVersion,
+                        platform = event.platform,
+                        downloadUrl = event.downloadUrl,
+                        message = event.message,
+                    )
+                },
                 ioDispatcher = Dispatchers.IO,
             )
 

@@ -124,6 +124,16 @@ import dev.aura.mobile.protocol.StationGrantChallengeRequest
 import dev.aura.mobile.protocol.StationGrantChallengeResponse
 import dev.aura.mobile.protocol.SystemRestartRequest
 import dev.aura.mobile.protocol.SystemRestartResponse
+import dev.aura.mobile.protocol.ClientUpgradeRequiredEnvelope
+import dev.aura.mobile.protocol.ClientUpgradeRequiredException
+import dev.aura.mobile.protocol.SystemCapabilitiesResponse
+import dev.aura.mobile.protocol.SystemUpdateApplyRequest
+import dev.aura.mobile.protocol.SystemUpdateChallengeRequest
+import dev.aura.mobile.protocol.SystemUpdateChallengeResponse
+import dev.aura.mobile.protocol.SystemUpdateCheckResponse
+import dev.aura.mobile.protocol.SystemUpdateJobAcceptedResponse
+import dev.aura.mobile.protocol.SystemUpdateRollbackRequest
+import dev.aura.mobile.protocol.SystemUpdateStatusResponse
 import dev.aura.mobile.protocol.DiscoverModelsRequest
 import dev.aura.mobile.protocol.DiscoverModelsResponse
 import dev.aura.mobile.protocol.TestConnectionRequest
@@ -159,6 +169,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.plugins.DefaultRequest
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.timeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -186,9 +197,14 @@ expect fun createPlatformHttpEngine(): HttpClientEngine
 class AuraApiClient(
     engine: HttpClientEngine = createPlatformHttpEngine(),
     private val onUnexpectedError: ((statusCode: Int, errorCode: String, path: String, message: String) -> Unit)? = null,
+    private val clientPlatform: String = ClientRuntimeInfo.platform,
+    private val clientVersion: String = ClientRuntimeInfo.versionName,
+    private val onClientUpgradeRequired: ((ClientUpgradeRequiredException) -> Unit)? = null,
     private val onDeviceRevoked: suspend () -> Unit = {},
 ) {
     companion object {
+        const val HEADER_CLIENT_PLATFORM: String = "X-Aura-Client-Platform"
+        const val HEADER_CLIENT_VERSION: String = "X-Aura-Client-Version"
         const val MAX_ATTACHMENT_BYTES: Int = 25 * 1024 * 1024
         const val HTTP_CONNECT_TIMEOUT_MS: Long = 15_000L
         const val HTTP_REQUEST_TIMEOUT_MS: Long = 30_000L
@@ -198,6 +214,14 @@ class AuraApiClient(
     }
 
     internal val httpClient: HttpClient = HttpClient(engine) {
+        install(DefaultRequest) {
+            if (clientPlatform.isNotBlank()) {
+                header(HEADER_CLIENT_PLATFORM, clientPlatform)
+            }
+            if (clientVersion.isNotBlank()) {
+                header(HEADER_CLIENT_VERSION, clientVersion)
+            }
+        }
         install(HttpTimeout) {
             connectTimeoutMillis = HTTP_CONNECT_TIMEOUT_MS
             requestTimeoutMillis = HTTP_REQUEST_TIMEOUT_MS
@@ -1857,6 +1881,93 @@ class AuraApiClient(
         return decodeOrThrow(response)
     }
 
+    suspend fun getSystemCapabilities(
+        baseUrl: String,
+        credential: String,
+    ): SystemCapabilitiesResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/system/capabilities"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun checkServerUpdate(
+        baseUrl: String,
+        credential: String,
+        refresh: Boolean = false,
+        channel: String? = null,
+    ): SystemUpdateCheckResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/system/update/check"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (refresh) {
+                parameter("refresh", "true")
+            }
+            if (!channel.isNullOrBlank()) {
+                parameter("channel", channel)
+            }
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun createServerUpdateChallenge(
+        baseUrl: String,
+        credential: String,
+        request: SystemUpdateChallengeRequest,
+    ): SystemUpdateChallengeResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/system/update/challenge"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(SystemUpdateChallengeRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun applyServerUpdate(
+        baseUrl: String,
+        credential: String,
+        request: SystemUpdateApplyRequest,
+        idempotencyKey: String,
+    ): SystemUpdateJobAcceptedResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/system/update/apply"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            header("Idempotency-Key", idempotencyKey)
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(SystemUpdateApplyRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun getServerUpdateStatus(
+        baseUrl: String,
+        credential: String,
+    ): SystemUpdateStatusResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/system/update/status"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun rollbackServerUpdate(
+        baseUrl: String,
+        credential: String,
+        request: SystemUpdateRollbackRequest,
+        idempotencyKey: String,
+    ): SystemUpdateJobAcceptedResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/system/update/rollback"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            header("Idempotency-Key", idempotencyKey)
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(SystemUpdateRollbackRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
     private fun requireSafePathSegment(raw: String, label: String): String {
         require(raw.isNotEmpty() && raw.length <= 128) { "invalid $label" }
         require(raw != "." && raw != "..") { "invalid $label" }
@@ -1904,6 +2015,22 @@ class AuraApiClient(
     private suspend fun throwParsedError(response: HttpResponse): Nothing {
         val status = response.status.value
         val raw = runCatching { response.bodyAsText() }.getOrDefault("")
+        if (status == 426) {
+            val upgrade = runCatching {
+                AuraWireJson.decodeFromString<ClientUpgradeRequiredEnvelope>(raw)
+            }.getOrNull()
+            val msg = upgrade?.error?.message?.ifBlank { null }
+                ?: raw.ifBlank { "Please update Aura Mobile to connect to this server." }
+            val ex = ClientUpgradeRequiredException(
+                minVersion = upgrade?.minVersion.orEmpty(),
+                currentVersion = upgrade?.currentVersion?.ifBlank { clientVersion } ?: clientVersion,
+                platform = upgrade?.platform?.ifBlank { clientPlatform } ?: clientPlatform,
+                downloadUrl = upgrade?.downloadUrl.orEmpty(),
+                message = msg,
+            )
+            runCatching { onClientUpgradeRequired?.invoke(ex) }
+            throw ex
+        }
         val parsed = runCatching {
             AuraWireJson.decodeFromString<ApiErrorEnvelope>(raw)
         }.getOrNull()
