@@ -621,6 +621,9 @@ export interface IdentityProofResponse {
   public_base_url: string;
   nonce: string;
   signature: string;
+  relay_route_id?: string;
+  relay_static_x25519_b64?: string;
+  relay_binding_signature_b64?: string;
 }
 
 export interface PairRedeemResponse {
@@ -1047,6 +1050,8 @@ export interface PairCodeRequest {
   suggested_name?: string;
 }
 
+export type PairTransportMode = 'direct' | 'relay' | 'hybrid';
+
 export interface PairCodeResponse {
   code: string;
   uri: string;
@@ -1055,6 +1060,32 @@ export interface PairCodeResponse {
   include_mesh: boolean;
   fingerprint: string;
   expires_at: string;
+  relay_url?: string;
+  relay_route_id?: string;
+  transport_mode?: PairTransportMode;
+}
+
+export type RelayConnectionState = 'connected' | 'reconnecting' | 'paused' | 'disabled';
+
+export interface RelayStatusResponse {
+  enabled: boolean;
+  state: RelayConnectionState;
+  relay_url?: string;
+  route_id?: string;
+  active_clients: number;
+  last_connected_at?: string;
+  last_error?: string;
+}
+
+export interface RelayDisconnectResponse {
+  disconnected: boolean;
+  state: RelayConnectionState;
+  closed_sessions: number;
+}
+
+export interface RelayReconnectResponse {
+  reconnecting: boolean;
+  state: RelayConnectionState;
 }
 
 export interface NodePresenceChangedPayload {
@@ -1867,6 +1898,7 @@ export type WorkspaceNav = 'chat' | 'agents' | 'plugins' | 'canvas' | 'inbox' | 
 export type SettingsSection =
   | 'appearance'
   | 'aura_astral'
+  | 'remote_access'
   | 'projects'
   | 'models'
   | 'personas'

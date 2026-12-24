@@ -720,6 +720,26 @@ impl TransportService {
         .await
     }
 
+    pub async fn dispatch_relay_disconnect(
+        &self,
+        profile: &DesktopProfile,
+    ) -> Result<ApiResponseOutput, DesktopError> {
+        self.api_request(
+            profile,
+            ApiRequestInput {
+                profile_id: profile.id.clone(),
+                method: "POST".to_string(),
+                path: "/v1/app/relay/disconnect".to_string(),
+                headers: HashMap::new(),
+                body: None,
+                body_base64: None,
+                response_encoding: None,
+                skip_identity_cache: false,
+            },
+        )
+        .await
+    }
+
     pub async fn api_request(
         &self,
         profile: &DesktopProfile,

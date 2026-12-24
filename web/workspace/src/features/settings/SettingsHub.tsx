@@ -37,6 +37,7 @@ import {
   ServerNodeIcon,
   ShieldLockIcon,
   SlidersIcon,
+  SmartphoneIcon,
   SparklesIcon,
   UsersIcon,
   VolumeIcon,
@@ -69,6 +70,7 @@ import { ModelsScreen } from './ModelsScreen';
 import { NodesSettingsScreen } from './NodesSettingsScreen';
 import { PersonasScreen } from './PersonasScreen';
 import { ProjectsSettingsScreen } from './ProjectsSettingsScreen';
+import { RemoteAccessSettingsPanel } from './RemoteAccessSettingsPanel';
 import { RevisionsScreen } from './RevisionsScreen';
 import { SecretsScreen } from './SecretsScreen';
 import { SecurityScreen } from './SecurityScreen';
@@ -123,6 +125,8 @@ function SectionIcon({ id }: { id: SettingsSection }) {
       return <SlidersIcon size={15} />;
     case 'aura_astral':
       return <MonitorSmartphoneIcon size={15} />;
+    case 'remote_access':
+      return <SmartphoneIcon size={15} />;
     case 'projects':
       return <FolderIcon size={15} />;
     case 'models':
@@ -233,6 +237,7 @@ export function SettingsHub({
   const needsSchemaForSection = (s: SettingsSection): boolean =>
     s !== 'appearance' &&
     s !== 'aura_astral' &&
+    s !== 'remote_access' &&
     s !== 'projects' &&
     s !== 'sessions_devices' &&
     s !== 'revisions' &&
@@ -240,6 +245,7 @@ export function SettingsHub({
   const needsSecretsForSection = (s: SettingsSection): boolean =>
     s !== 'appearance' &&
     s !== 'aura_astral' &&
+    s !== 'remote_access' &&
     s !== 'projects' &&
     s !== 'sessions_devices' &&
     s !== 'revisions';
@@ -1174,6 +1180,15 @@ export function SettingsHub({
             applyWithOptionalPasskey(patch, reason, undefined, onCommitted)
           }
           onOpenModels={() => selectSection('models')}
+          onNotice={setNotice}
+        />
+      ) : section === 'remote_access' ? (
+        <RemoteAccessSettingsPanel
+          client={client}
+          doc={doc}
+          onApplyPatch={(patch, reason, onCommitted) =>
+            applyWithOptionalPasskey(patch, reason, 'node_local', onCommitted)
+          }
           onNotice={setNotice}
         />
       ) : section === 'projects' ? (

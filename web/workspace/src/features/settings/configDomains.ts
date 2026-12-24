@@ -52,6 +52,14 @@ export const SETTINGS_DOMAINS: SettingsDomainEntry[] = [
     configSections: [],
   },
   {
+    id: 'remote_access',
+    label: 'Remote Access',
+    group: 'This Device',
+    scope: 'local',
+    description: 'Connect Aura Mobile from anywhere using an end-to-end encrypted relay without opening ports or a VPN.',
+    configSections: [],
+  },
+  {
     id: 'projects',
     label: 'Projects',
     group: 'Workspace',

@@ -1996,4 +1996,36 @@ mod tests {
         let err = write_node_credentials_json(&profile_dir, &bad_creds).unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidArgument);
     }
+
+    #[test]
+    fn resolve_loopback_bind_enforces_ipv4_loopback_and_preserves_relay_sqlite_storage() {
+        let addr = resolve_loopback_bind("127.0.0.1:0").unwrap();
+        assert_eq!(addr.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_ne!(addr.port(), 0);
+
+        let fixed = resolve_loopback_bind("127.0.0.1:18443").unwrap();
+        assert_eq!(fixed.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_eq!(fixed.port(), 18443);
+
+        for invalid in [
+            "0.0.0.0:8285",
+            "192.168.1.20:8285",
+            "[::]:8285",
+            "[::1]:8285",
+        ] {
+            let err = resolve_loopback_bind(invalid).unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidArgument);
+        }
+
+        let dir = tempdir().unwrap();
+        let profile_dir = dir.path().join("local-profile");
+        let envs = build_sidecar_server_env(&profile_dir, fixed, None).unwrap();
+        let map: HashMap<&'static str, OsString> = envs.into_iter().collect();
+        assert_env(&map, "AURA_STORAGE_PATH", profile_dir.join("data"));
+        assert_env(&map, "AURA_CHANNELS_APP_LISTEN_ADDRESS", "127.0.0.1:18443");
+        assert!(
+            !map.keys().any(|k| k.starts_with("AURA_CHANNELS_APP_RELAY")),
+            "sidecar env must not override SQLite-persisted relay config"
+        );
+    }
 }
