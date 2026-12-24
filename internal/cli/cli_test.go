@@ -126,6 +126,15 @@ func TestUpdateCommandCheckAndFlags(t *testing.T) {
 	if code := exitCodeOf(t, "update", "--check", "--rollback"); code != 2 {
 		t.Fatalf("--check --rollback exit code = %d, want 2", code)
 	}
+	if code := exitCodeOf(t, "update", "--finalize-job", "--check"); code != 2 {
+		t.Fatalf("--finalize-job --check exit code = %d, want 2", code)
+	}
+	if code := exitCodeOf(t, "update", "--finalize-job", "--rollback"); code != 2 {
+		t.Fatalf("--finalize-job --rollback exit code = %d, want 2", code)
+	}
+	if !strings.Contains(helpOut, "--finalize-job") {
+		t.Errorf("update --help missing --finalize-job:\n%s", helpOut)
+	}
 
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		return
@@ -153,20 +162,7 @@ func TestUpdateCommandCheckAndFlags(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Setenv("AURA_API_BASE_URL", srv.URL)
 
-	out, err := execute(t, "update", "--check", "--json")
-	if err != nil {
-		t.Fatalf("update --check --json: %v", err)
-	}
-	var payload struct {
-		Status          string `json:"status"`
-		TargetTag       string `json:"target_tag"`
-		TargetCommit    string `json:"target_commit"`
-		UpdateAvailable bool   `json:"update_available"`
-	}
-	if err := json.Unmarshal([]byte(out), &payload); err != nil {
-		t.Fatalf("parse update json: %v\n%s", err, out)
-	}
-	if payload.Status != "update_available" || payload.TargetTag != "server-latest" || payload.TargetCommit != "fc1d09f7" || !payload.UpdateAvailable {
-		t.Fatalf("unexpected update check payload: %+v", payload)
+	if _, err := execute(t, "update", "--check", "--json"); err == nil || !strings.Contains(err.Error(), "selfupdate_signature_invalid") {
+		t.Fatalf("expected unsigned update --check to fail closed with selfupdate_signature_invalid, got %v", err)
 	}
 }

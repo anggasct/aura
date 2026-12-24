@@ -382,3 +382,28 @@ func TestProbeBodyExcludesFindingDetail(t *testing.T) {
 		t.Errorf("probe body grew beyond the minimal contract: %s", recorder.Body.String())
 	}
 }
+
+func TestReadinessHandlerWithCommitPreservesMinimalContract(t *testing.T) {
+	ready := NewReadiness()
+	ready.SetStarted()
+	handler := ReadinessHandlerWithCommit(ready, func(context.Context) []Finding {
+		return nil
+	}, "v0.4.0", "fc29484e", nil)
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", http.NoBody)
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("readyz status = %d, want 200", recorder.Code)
+	}
+	var body ProbeBody
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if body.Version != "v0.4.0" || body.Commit != "fc29484e" {
+		t.Fatalf("body = %+v, want version=v0.4.0 commit=fc29484e", body)
+	}
+	if len(strings.Fields(recorder.Body.String())) > 12 {
+		t.Errorf("probe body grew beyond the minimal contract: %s", recorder.Body.String())
+	}
+}

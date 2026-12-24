@@ -14,6 +14,7 @@ import (
 type ProbeServerOptions struct {
 	Listen        string
 	Version       string
+	Commit        string
 	Registry      *Registry
 	Evaluate      func(ctx context.Context) []Finding
 	CheckTimeout  time.Duration
@@ -51,9 +52,9 @@ func NewProbeServer(opts *ProbeServerOptions) (*ProbeServer, error) {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/livez", LivenessHandler(NewLiveness(), opts.Version, nil))
-	mux.HandleFunc("/readyz", ReadinessHandler(readiness, evaluate, opts.Version, nil))
-	mux.HandleFunc("/findings", FindingsHandler(readiness, evaluate, opts.Version, nil))
+	mux.HandleFunc("/livez", LivenessHandlerWithCommit(NewLiveness(), opts.Version, opts.Commit, nil))
+	mux.HandleFunc("/readyz", ReadinessHandlerWithCommit(readiness, evaluate, opts.Version, opts.Commit, nil))
+	mux.HandleFunc("/findings", FindingsHandlerWithCommit(readiness, evaluate, opts.Version, opts.Commit, nil))
 	return &ProbeServer{
 		listen:    opts.Listen,
 		handler:   mux,

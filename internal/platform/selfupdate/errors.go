@@ -13,4 +13,11 @@ const (
 	ErrorCodeSwapFailed          ErrorCode = "selfupdate_swap_failed"
 	ErrorCodeRollbackUnavailable ErrorCode = "selfupdate_rollback_unavailable"
 	ErrorCodeHealthCheckFailed   ErrorCode = "selfupdate_health_check_failed"
+	ErrorCodeSignatureInvalid    ErrorCode = "selfupdate_signature_invalid"
+	ErrorCodeModeUnsupported     ErrorCode = "selfupdate_mode_unsupported"
+	ErrorCodeInProgress          ErrorCode = "selfupdate_in_progress"
+	ErrorCodeTargetChanged       ErrorCode = "selfupdate_target_changed"
+	ErrorCodeBackupFailed        ErrorCode = "selfupdate_backup_failed"
+	ErrorCodeDowngradeRejected   ErrorCode = "selfupdate_downgrade_rejected"
+	ErrorCodeProfileMismatch     ErrorCode = "selfupdate_profile_mismatch"
 )

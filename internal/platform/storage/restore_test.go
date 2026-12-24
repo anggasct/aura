@@ -151,6 +151,98 @@ func TestRestoreForceReplacesLiveDB(t *testing.T) {
 	}
 }
 
+func TestRestoreForceUnlinksStaleWALAndSHMSidecarsWithoutReplay(t *testing.T) {
+	ctx := t.Context()
+	liveDir := t.TempDir()
+	liveDB := filepath.Join(liveDir, "aura.db")
+	artifactRoot := t.TempDir()
+
+	db, err := sqlite.Open(ctx, liveDB, sqlite.Options{})
+	if err != nil {
+		t.Fatalf("open live db: %v", err)
+	}
+	if err := sqlite.Migrate(ctx, db, storageBaselineMigrations(t)); err != nil {
+		_ = db.Close()
+		t.Fatalf("migrate live db: %v", err)
+	}
+	mustCreateSession(t, db, "session-before")
+	e1 := newEvent("session-before", 1)
+	if err := turnstore.NewEventStore(db).Append(ctx, &e1); err != nil {
+		_ = db.Close()
+		t.Fatalf("append before event: %v", err)
+	}
+
+	backupDir := filepath.Join(t.TempDir(), "backup")
+	if _, err := Backup(ctx, db, backupDir); err != nil {
+		_ = db.Close()
+		t.Fatalf("Backup: %v", err)
+	}
+
+	if _, err := db.ExecContext(ctx, `PRAGMA wal_autocheckpoint = 0`); err != nil {
+		_ = db.Close()
+		t.Fatalf("disable autocheckpoint: %v", err)
+	}
+	mustCreateSession(t, db, "session-after-wal")
+	e2 := newEvent("session-after-wal", 1)
+	if err := turnstore.NewEventStore(db).Append(ctx, &e2); err != nil {
+		_ = db.Close()
+		t.Fatalf("append after event: %v", err)
+	}
+	walBytes, err := os.ReadFile(liveDB + "-wal")
+	if err != nil || len(walBytes) == 0 {
+		_ = db.Close()
+		t.Fatalf("expected non-empty WAL sidecar before close, len=%d err=%v", len(walBytes), err)
+	}
+	var shmBytes []byte
+	if rawSHM, shmErr := os.ReadFile(liveDB + "-shm"); shmErr == nil {
+		shmBytes = rawSHM
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close live db: %v", err)
+	}
+	if err := os.WriteFile(liveDB+"-wal", walBytes, 0o600); err != nil {
+		t.Fatalf("seed stale WAL sidecar: %v", err)
+	}
+	if len(shmBytes) == 0 {
+		shmBytes = make([]byte, 32)
+	}
+	if err := os.WriteFile(liveDB+"-shm", shmBytes, 0o600); err != nil {
+		t.Fatalf("seed stale SHM sidecar: %v", err)
+	}
+
+	if _, err := Restore(ctx, backupDir, artifactRoot, liveDB, RestoreOptions{Force: true}); err != nil {
+		t.Fatalf("Restore force over WAL sidecars: %v", err)
+	}
+
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, statErr := os.Stat(liveDB + suffix); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("expected %s sidecar to be unlinked, stat err = %v", suffix, statErr)
+		}
+	}
+
+	reopened, err := sqlite.Open(ctx, liveDB, sqlite.Options{})
+	if err != nil {
+		t.Fatalf("reopen restored db: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	var integrity string
+	if err := reopened.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&integrity); err != nil {
+		t.Fatalf("integrity_check: %v", err)
+	}
+	if integrity != "ok" {
+		t.Fatalf("integrity_check = %q, want ok", integrity)
+	}
+
+	sessions := turnstore.NewSessionService(reopened)
+	if _, err := sessions.Get(ctx, "session-before"); err != nil {
+		t.Fatalf("expected session-before to be restored: %v", err)
+	}
+	if _, err := sessions.Get(ctx, "session-after-wal"); err == nil {
+		t.Fatalf("stale WAL session-after-wal replayed into restored database")
+	}
+}
+
 func TestRestoreRejectsCorruptedBackup(t *testing.T) {
 	ctx := context.Background()
 	db := newTestDB(t)

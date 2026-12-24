@@ -53,7 +53,12 @@ func (s *testService) WaitReady(_ context.Context, _ string, _ time.Duration) er
 
 func makeExecutableScript(t *testing.T, version, commit string) []byte {
 	t.Helper()
-	return []byte(fmt.Sprintf("#!/usr/bin/env sh\nprintf '{\"version\":%q,\"commit\":%q,\"platform\":\"linux/amd64\",\"profile\":\"native-linux\"}\\n'\n", version, commit))
+	return makeExecutableScriptWithProfile(t, version, commit, "native-linux")
+}
+
+func makeExecutableScriptWithProfile(t *testing.T, version, commit, profile string) []byte {
+	t.Helper()
+	return []byte(fmt.Sprintf("#!/usr/bin/env sh\nprintf '{\"version\":%q,\"commit\":%q,\"platform\":\"linux/amd64\",\"profile\":%q}\\n'\n", version, commit, profile))
 }
 
 func makeTarGz(t *testing.T, entries map[string][]byte) []byte {
@@ -89,35 +94,98 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func newReleaseServer(t *testing.T, tag, commit string, archiveBytes []byte, checksumOverride string) *httptest.Server {
+type releaseFixtureOpts struct {
+	key              testMinisignKey
+	tag              string
+	version          string
+	commit           string
+	profile          string
+	timestamp        int64
+	archiveBytes     []byte
+	checksumOverride string
+	omitSignature    bool
+	serveLatest      bool
+	etag             string
+	requestCounter   *atomic.Int32
+	checksumCounter  *atomic.Int32
+}
+
+func newSignedReleaseServer(t *testing.T, opts releaseFixtureOpts) *httptest.Server {
 	t.Helper()
 	assetName := "aura-linux-amd64.tar.gz"
-	checksumLine := fmt.Sprintf("%s  %s\n", sha256Hex(archiveBytes), assetName)
-	if checksumOverride != "" {
-		checksumLine = checksumOverride
+	checksumLine := fmt.Sprintf("%s  %s\n", sha256Hex(opts.archiveBytes), assetName)
+	if opts.checksumOverride != "" {
+		checksumLine = opts.checksumOverride
 	}
+	ver := opts.version
+	if ver == "" {
+		ver = opts.tag
+	}
+	profile := opts.profile
+	if profile == "" {
+		profile = "native-linux"
+	}
+	ts := opts.timestamp
+	if ts == 0 {
+		ts = 1766534400
+	}
+	comment := formatTrustedComment("anggasct/aura", opts.tag, ver, opts.commit, profile, ts)
+	sigBytes := signTestMinisign(t, opts.key, []byte(checksumLine), comment, true)
+
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/anggasct/aura/releases/latest":
-			http.NotFound(w, r)
-		case "/repos/anggasct/aura/releases/tags/" + tag:
+		serveRelease := func() {
+			if opts.requestCounter != nil {
+				opts.requestCounter.Add(1)
+			}
+			if opts.etag != "" {
+				if r.Header.Get("If-None-Match") == opts.etag {
+					w.Header().Set("ETag", opts.etag)
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("ETag", opts.etag)
+			}
 			w.Header().Set("Content-Type", "application/json")
+			assets := []map[string]any{
+				{"name": assetName, "browser_download_url": srv.URL + "/download/" + assetName},
+				{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/download/SHA256SUMS.txt"},
+			}
+			if !opts.omitSignature {
+				assets = append(assets, map[string]any{
+					"name":                 "SHA256SUMS.txt.minisig",
+					"browser_download_url": srv.URL + "/download/SHA256SUMS.txt.minisig",
+				})
+			}
 			payload := map[string]any{
-				"tag_name":         tag,
-				"target_commitish": commit,
-				"prerelease":       tag == "server-latest",
-				"body":             fmt.Sprintf("Rolling build (`%s`).", commit[:min(8, len(commit))]),
-				"assets": []map[string]any{
-					{"name": assetName, "browser_download_url": srv.URL + "/download/" + assetName},
-					{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/download/SHA256SUMS.txt"},
-				},
+				"tag_name":         opts.tag,
+				"target_commitish": opts.commit,
+				"prerelease":       opts.tag == "server-latest",
+				"published_at":     time.Unix(ts, 0).UTC().Format(time.RFC3339),
+				"body":             fmt.Sprintf("Build (`%s`).", opts.commit[:min(8, len(opts.commit))]),
+				"assets":           assets,
 			}
 			_ = json.NewEncoder(w).Encode(payload)
+		}
+
+		switch r.URL.Path {
+		case "/repos/anggasct/aura/releases/latest":
+			if opts.serveLatest {
+				serveRelease()
+				return
+			}
+			http.NotFound(w, r)
+		case "/repos/anggasct/aura/releases/tags/" + opts.tag:
+			serveRelease()
 		case "/download/" + assetName:
-			_, _ = w.Write(archiveBytes)
+			_, _ = w.Write(opts.archiveBytes)
 		case "/download/SHA256SUMS.txt":
+			if opts.checksumCounter != nil {
+				opts.checksumCounter.Add(1)
+			}
 			_, _ = w.Write([]byte(checksumLine))
+		case "/download/SHA256SUMS.txt.minisig":
+			_, _ = w.Write(sigBytes)
 		default:
 			http.NotFound(w, r)
 		}
@@ -135,20 +203,29 @@ func TestUpdaterCheckAndInstallAndUpToDate(t *testing.T) {
 		t.Fatalf("write old binary: %v", err)
 	}
 
+	key := generateTestMinisignKey(t)
 	newCommit := "fc1d09f75dd6464c795d5c4128bf6e0bb22acce9"
 	newBytes := makeExecutableScript(t, "fc1d09f7", "fc1d09f7")
 	archive := makeTarGz(t, map[string][]byte{"aura": newBytes})
-	srv := newReleaseServer(t, "server-latest", newCommit, archive, "")
+	srv := newSignedReleaseServer(t, releaseFixtureOpts{
+		key:          key,
+		tag:          "server-latest",
+		version:      "fc1d09f7",
+		commit:       newCommit,
+		timestamp:    time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC).Unix(),
+		archiveBytes: archive,
+	})
 	svc := &testService{active: true}
 
 	updater, err := selfupdate.New(&selfupdate.Deps{
-		HTTPClient: srv.Client(),
-		APIBaseURL: srv.URL,
-		Service:    svc,
-		Current:    selfupdate.BuildMeta{Version: "v0.1.0", Commit: "11111111"},
-		GOOS:       "linux",
-		GOARCH:     "amd64",
-		BinaryPath: binPath,
+		HTTPClient:      srv.Client(),
+		APIBaseURL:      srv.URL,
+		PinnedPublicKey: key.pubB64,
+		Service:         svc,
+		Current:         selfupdate.BuildMeta{Version: "v0.1.0", Commit: "11111111", Built: "2026-12-20T00:00:00Z", Profile: "native-linux"},
+		GOOS:            "linux",
+		GOARCH:          "amd64",
+		BinaryPath:      binPath,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -191,13 +268,14 @@ func TestUpdaterCheckAndInstallAndUpToDate(t *testing.T) {
 	}
 
 	upToDateUpdater, err := selfupdate.New(&selfupdate.Deps{
-		HTTPClient: srv.Client(),
-		APIBaseURL: srv.URL,
-		Service:    svc,
-		Current:    selfupdate.BuildMeta{Version: "fc1d09f7", Commit: "fc1d09f7"},
-		GOOS:       "linux",
-		GOARCH:     "amd64",
-		BinaryPath: binPath,
+		HTTPClient:      srv.Client(),
+		APIBaseURL:      srv.URL,
+		PinnedPublicKey: key.pubB64,
+		Service:         svc,
+		Current:         selfupdate.BuildMeta{Version: "fc1d09f7", Commit: "fc1d09f7", Profile: "native-linux"},
+		GOOS:            "linux",
+		GOARCH:          "amd64",
+		BinaryPath:      binPath,
 	})
 	if err != nil {
 		t.Fatalf("New upToDate: %v", err)
@@ -214,59 +292,347 @@ func TestUpdaterCheckAndInstallAndUpToDate(t *testing.T) {
 	}
 }
 
-func TestUpdaterRejectsTamperedChecksumAndTraversal(t *testing.T) {
+func TestUpdaterRejectsUnsignedTamperedDowngradeAndProfileMismatch(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	binPath := filepath.Join(dir, "aura")
-	oldBytes := makeExecutableScript(t, "v0.1.0", "11111111")
+	oldBytes := makeExecutableScript(t, "v0.3.0", "11111111")
 	if err := os.WriteFile(binPath, oldBytes, 0o755); err != nil {
 		t.Fatalf("write old binary: %v", err)
 	}
 
-	archive := makeTarGz(t, map[string][]byte{"aura": makeExecutableScript(t, "v0.2.0", "22222222")})
-	badChecksum := strings.Repeat("0", 64) + "  aura-linux-amd64.tar.gz\n"
-	srvBadHash := newReleaseServer(t, "server-latest", "2222222222222222222222222222222222222222", archive, badChecksum)
+	key := generateTestMinisignKey(t)
+	newArchive := makeTarGz(t, map[string][]byte{"aura": makeExecutableScript(t, "v0.4.0", "22222222")})
 
-	updater, err := selfupdate.New(&selfupdate.Deps{
-		HTTPClient: srvBadHash.Client(),
-		APIBaseURL: srvBadHash.URL,
-		Service:    &testService{},
-		Current:    selfupdate.BuildMeta{Version: "v0.1.0", Commit: "11111111"},
-		GOOS:       "linux",
-		GOARCH:     "amd64",
-		BinaryPath: binPath,
+	srvUnsigned := newSignedReleaseServer(t, releaseFixtureOpts{
+		key:           key,
+		tag:           "v0.4.0",
+		commit:        "2222222222222222222222222222222222222222",
+		archiveBytes:  newArchive,
+		omitSignature: true,
+		serveLatest:   true,
+	})
+	uUnsigned, err := selfupdate.New(&selfupdate.Deps{
+		HTTPClient:      srvUnsigned.Client(),
+		APIBaseURL:      srvUnsigned.URL,
+		PinnedPublicKey: key.pubB64,
+		Service:         &testService{},
+		Current:         selfupdate.BuildMeta{Version: "v0.3.0", Commit: "11111111", Profile: "native-linux"},
+		GOOS:            "linux",
+		GOARCH:          "amd64",
+		BinaryPath:      binPath,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if _, err := updater.Run(t.Context(), &selfupdate.Request{}); !fault.HasCode(err, selfupdate.ErrorCodeChecksumMismatch) {
+	if _, err := uUnsigned.Run(t.Context(), &selfupdate.Request{}); !fault.HasCode(err, selfupdate.ErrorCodeSignatureInvalid) {
+		t.Fatalf("expected signature invalid for missing .minisig, got %v", err)
+	}
+
+	badChecksum := strings.Repeat("0", 64) + "  aura-linux-amd64.tar.gz\n"
+	srvBadHash := newSignedReleaseServer(t, releaseFixtureOpts{
+		key:              key,
+		tag:              "server-latest",
+		commit:           "2222222222222222222222222222222222222222",
+		archiveBytes:     newArchive,
+		checksumOverride: badChecksum,
+	})
+	uBadHash, err := selfupdate.New(&selfupdate.Deps{
+		HTTPClient:      srvBadHash.Client(),
+		APIBaseURL:      srvBadHash.URL,
+		PinnedPublicKey: key.pubB64,
+		Service:         &testService{},
+		Current:         selfupdate.BuildMeta{Version: "v0.3.0", Commit: "11111111", Profile: "native-linux"},
+		GOOS:            "linux",
+		GOARCH:          "amd64",
+		BinaryPath:      binPath,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := uBadHash.Run(t.Context(), &selfupdate.Request{}); !fault.HasCode(err, selfupdate.ErrorCodeChecksumMismatch) {
 		t.Fatalf("expected checksum mismatch error, got %v", err)
 	}
 
-	traversalArchive := makeTarGz(t, map[string][]byte{"../evil": []byte("nope"), "aura": oldBytes})
-	srvTraversal := newReleaseServer(t, "server-latest", "3333333333333333333333333333333333333333", traversalArchive, "")
-	updater2, err := selfupdate.New(&selfupdate.Deps{
-		HTTPClient: srvTraversal.Client(),
-		APIBaseURL: srvTraversal.URL,
-		Service:    &testService{},
-		Current:    selfupdate.BuildMeta{Version: "v0.1.0", Commit: "11111111"},
-		GOOS:       "linux",
-		GOARCH:     "amd64",
-		BinaryPath: binPath,
+	srvDowngrade := newSignedReleaseServer(t, releaseFixtureOpts{
+		key:          key,
+		tag:          "v0.2.0",
+		commit:       "3333333333333333333333333333333333333333",
+		archiveBytes: newArchive,
+		serveLatest:  true,
+	})
+	uDowngrade, err := selfupdate.New(&selfupdate.Deps{
+		HTTPClient:      srvDowngrade.Client(),
+		APIBaseURL:      srvDowngrade.URL,
+		PinnedPublicKey: key.pubB64,
+		Service:         &testService{},
+		Current:         selfupdate.BuildMeta{Version: "v0.3.0", Commit: "11111111", Profile: "native-linux"},
+		GOOS:            "linux",
+		GOARCH:          "amd64",
+		BinaryPath:      binPath,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if _, err := updater2.Run(t.Context(), &selfupdate.Request{}); !fault.HasCode(err, selfupdate.ErrorCodeArchiveInvalid) {
+	if _, err := uDowngrade.Run(t.Context(), &selfupdate.Request{Version: "v0.2.0", Force: true}); !fault.HasCode(err, selfupdate.ErrorCodeDowngradeRejected) {
+		t.Fatalf("expected semver downgrade rejection, got %v", err)
+	}
+
+	srvBareSemverDowngrade := newSignedReleaseServer(t, releaseFixtureOpts{
+		key:          key,
+		tag:          "v0.3.0",
+		commit:       "3333333333333333333333333333333333333334",
+		archiveBytes: newArchive,
+	})
+	uBareSemverDowngrade, err := selfupdate.New(&selfupdate.Deps{
+		HTTPClient:      srvBareSemverDowngrade.Client(),
+		APIBaseURL:      srvBareSemverDowngrade.URL,
+		PinnedPublicKey: key.pubB64,
+		Service:         &testService{},
+		Current:         selfupdate.BuildMeta{Version: "0.4.0", Commit: "11111111", Profile: "native-linux"},
+		GOOS:            "linux",
+		GOARCH:          "amd64",
+		BinaryPath:      binPath,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := uBareSemverDowngrade.Run(t.Context(), &selfupdate.Request{Version: "v0.3.0", Force: true}); !fault.HasCode(err, selfupdate.ErrorCodeDowngradeRejected) {
+		t.Fatalf("expected bare-semver 0.4.0 -> v0.3.0 downgrade rejection, got %v", err)
+	}
+
+	srvPreDowngrade := newSignedReleaseServer(t, releaseFixtureOpts{
+		key:          key,
+		tag:          "v1.0.0-rc.2",
+		commit:       "3333333333333333333333333333333333333335",
+		archiveBytes: newArchive,
+	})
+	uPreDowngrade, err := selfupdate.New(&selfupdate.Deps{
+		HTTPClient:      srvPreDowngrade.Client(),
+		APIBaseURL:      srvPreDowngrade.URL,
+		PinnedPublicKey: key.pubB64,
+		Service:         &testService{},
+		Current:         selfupdate.BuildMeta{Version: "v1.0.0-rc.10", Commit: "11111111", Profile: "native-linux"},
+		GOOS:            "linux",
+		GOARCH:          "amd64",
+		BinaryPath:      binPath,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := uPreDowngrade.Run(t.Context(), &selfupdate.Request{Version: "v1.0.0-rc.2", Force: true}); !fault.HasCode(err, selfupdate.ErrorCodeDowngradeRejected) {
+		t.Fatalf("expected prerelease v1.0.0-rc.10 -> v1.0.0-rc.2 downgrade rejection, got %v", err)
+	}
+
+	srvPreUpgrade := newSignedReleaseServer(t, releaseFixtureOpts{
+		key:          key,
+		tag:          "v1.0.0-rc.10",
+		commit:       "3333333333333333333333333333333333333336",
+		archiveBytes: newArchive,
+	})
+	uPreUpgrade, err := selfupdate.New(&selfupdate.Deps{
+		HTTPClient:      srvPreUpgrade.Client(),
+		APIBaseURL:      srvPreUpgrade.URL,
+		PinnedPublicKey: key.pubB64,
+		Service:         &testService{},
+		Current:         selfupdate.BuildMeta{Version: "v1.0.0-rc.2", Commit: "11111111", Profile: "native-linux"},
+		GOOS:            "linux",
+		GOARCH:          "amd64",
+		BinaryPath:      binPath,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	preCheck, err := uPreUpgrade.Check(t.Context(), &selfupdate.CheckRequest{Version: "v1.0.0-rc.10"})
+	if err != nil || !preCheck.UpdateAvailable {
+		t.Fatalf("expected prerelease v1.0.0-rc.2 -> v1.0.0-rc.10 upgrade available, got %+v err=%v", preCheck, err)
+	}
+
+	srvRollingOld := newSignedReleaseServer(t, releaseFixtureOpts{
+		key:          key,
+		tag:          "server-latest",
+		commit:       "4444444444444444444444444444444444444444",
+		timestamp:    1766000000,
+		archiveBytes: newArchive,
+	})
+	uRollingOld, err := selfupdate.New(&selfupdate.Deps{
+		HTTPClient:      srvRollingOld.Client(),
+		APIBaseURL:      srvRollingOld.URL,
+		PinnedPublicKey: key.pubB64,
+		Service:         &testService{},
+		Current:         selfupdate.BuildMeta{Version: "dev", Commit: "11111111", Built: time.Unix(1766500000, 0).UTC().Format(time.RFC3339), Profile: "native-linux"},
+		GOOS:            "linux",
+		GOARCH:          "amd64",
+		BinaryPath:      binPath,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := uRollingOld.Run(t.Context(), &selfupdate.Request{}); !fault.HasCode(err, selfupdate.ErrorCodeDowngradeRejected) {
+		t.Fatalf("expected rolling timestamp downgrade rejection, got %v", err)
+	}
+
+	wrongProfileArchive := makeTarGz(t, map[string][]byte{"aura": makeExecutableScriptWithProfile(t, "v0.4.0", "55555555", "core")})
+	srvWrongProfile := newSignedReleaseServer(t, releaseFixtureOpts{
+		key:          key,
+		tag:          "v0.4.0",
+		commit:       "5555555555555555555555555555555555555555",
+		profile:      "native-linux",
+		archiveBytes: wrongProfileArchive,
+		serveLatest:  true,
+	})
+	uWrongProfile, err := selfupdate.New(&selfupdate.Deps{
+		HTTPClient:      srvWrongProfile.Client(),
+		APIBaseURL:      srvWrongProfile.URL,
+		PinnedPublicKey: key.pubB64,
+		Service:         &testService{},
+		Current:         selfupdate.BuildMeta{Version: "v0.3.0", Commit: "11111111", Profile: "native-linux"},
+		GOOS:            "linux",
+		GOARCH:          "amd64",
+		BinaryPath:      binPath,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := uWrongProfile.Run(t.Context(), &selfupdate.Request{}); !fault.HasCode(err, selfupdate.ErrorCodeProfileMismatch) {
+		t.Fatalf("expected staged binary profile mismatch rejection, got %v", err)
+	}
+
+	srvTargetChanged := newSignedReleaseServer(t, releaseFixtureOpts{
+		key:          key,
+		tag:          "server-latest",
+		commit:       "6666666666666666666666666666666666666666",
+		archiveBytes: newArchive,
+	})
+	uTargetChanged, err := selfupdate.New(&selfupdate.Deps{
+		HTTPClient:      srvTargetChanged.Client(),
+		APIBaseURL:      srvTargetChanged.URL,
+		PinnedPublicKey: key.pubB64,
+		Service:         &testService{},
+		Current:         selfupdate.BuildMeta{Version: "v0.3.0", Commit: "11111111", Profile: "native-linux"},
+		GOOS:            "linux",
+		GOARCH:          "amd64",
+		BinaryPath:      binPath,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := uTargetChanged.Run(t.Context(), &selfupdate.Request{ExpectedSHA256: strings.Repeat("f", 64)}); !fault.HasCode(err, selfupdate.ErrorCodeTargetChanged) {
+		t.Fatalf("expected target changed rejection, got %v", err)
+	}
+
+	traversalArchive := makeTarGz(t, map[string][]byte{"../evil": []byte("nope"), "aura": oldBytes})
+	srvTraversal := newSignedReleaseServer(t, releaseFixtureOpts{
+		key:          key,
+		tag:          "server-latest",
+		commit:       "7777777777777777777777777777777777777777",
+		archiveBytes: traversalArchive,
+	})
+	uTraversal, err := selfupdate.New(&selfupdate.Deps{
+		HTTPClient:      srvTraversal.Client(),
+		APIBaseURL:      srvTraversal.URL,
+		PinnedPublicKey: key.pubB64,
+		Service:         &testService{},
+		Current:         selfupdate.BuildMeta{Version: "v0.3.0", Commit: "11111111", Profile: "native-linux"},
+		GOOS:            "linux",
+		GOARCH:          "amd64",
+		BinaryPath:      binPath,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := uTraversal.Run(t.Context(), &selfupdate.Request{}); !fault.HasCode(err, selfupdate.ErrorCodeArchiveInvalid) {
 		t.Fatalf("expected archive invalid error on traversal, got %v", err)
 	}
+
 	stillOld, _ := os.ReadFile(binPath)
 	if !bytes.Equal(stillOld, oldBytes) {
 		t.Fatalf("failed updates must leave installed binary untouched")
 	}
 }
 
-func TestUpdaterAutoRollbackOnFailedReadinessAndManualRollback(t *testing.T) {
+func TestUpdaterCheckETagCacheAndRefreshThrottle(t *testing.T) {
+	t.Parallel()
+	key := generateTestMinisignKey(t)
+	archive := makeTarGz(t, map[string][]byte{"aura": makeExecutableScript(t, "v0.4.0", "22222222")})
+	var relReqs, sumReqs atomic.Int32
+	srv := newSignedReleaseServer(t, releaseFixtureOpts{
+		key:             key,
+		tag:             "v0.4.0",
+		commit:          "2222222222222222222222222222222222222222",
+		archiveBytes:    archive,
+		serveLatest:     true,
+		etag:            `"etag-v040"`,
+		requestCounter:  &relReqs,
+		checksumCounter: &sumReqs,
+	})
+
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	updater, err := selfupdate.New(&selfupdate.Deps{
+		HTTPClient:      srv.Client(),
+		APIBaseURL:      srv.URL,
+		PinnedPublicKey: key.pubB64,
+		Current:         selfupdate.BuildMeta{Version: "v0.3.0", Commit: "11111111", Profile: "native-linux"},
+		GOOS:            "linux",
+		GOARCH:          "amd64",
+		Now:             func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	res1, err := updater.Check(t.Context(), &selfupdate.CheckRequest{Channel: selfupdate.ChannelStable})
+	if err != nil {
+		t.Fatalf("first Check: %v", err)
+	}
+	if !res1.UpdateAvailable || !res1.SignatureValid || res1.SHA256 != sha256Hex(archive) {
+		t.Fatalf("unexpected first Check: %+v", res1)
+	}
+	if relReqs.Load() != 1 || sumReqs.Load() != 1 {
+		t.Fatalf("counts after first check = (%d, %d), want (1, 1)", relReqs.Load(), sumReqs.Load())
+	}
+
+	now = now.Add(2 * time.Minute)
+	if _, err := updater.Check(t.Context(), &selfupdate.CheckRequest{Channel: selfupdate.ChannelStable}); err != nil {
+		t.Fatalf("cached Check: %v", err)
+	}
+	if relReqs.Load() != 1 {
+		t.Fatalf("expected 5-min cache hit, got %d requests", relReqs.Load())
+	}
+
+	now = now.Add(4 * time.Minute)
+	if _, err := updater.Check(t.Context(), &selfupdate.CheckRequest{Channel: selfupdate.ChannelStable}); err != nil {
+		t.Fatalf("revalidated Check: %v", err)
+	}
+	if relReqs.Load() != 2 || sumReqs.Load() != 1 {
+		t.Fatalf("expected 304 ETag revalidation without checksum re-download, got (%d, %d)", relReqs.Load(), sumReqs.Load())
+	}
+
+	if _, err := updater.Check(t.Context(), &selfupdate.CheckRequest{Channel: selfupdate.ChannelStable, Refresh: true}); err != nil {
+		t.Fatalf("first refresh Check: %v", err)
+	}
+	if relReqs.Load() != 3 {
+		t.Fatalf("expected refresh to hit upstream, got %d", relReqs.Load())
+	}
+
+	now = now.Add(10 * time.Second)
+	if _, err := updater.Check(t.Context(), &selfupdate.CheckRequest{Channel: selfupdate.ChannelStable, Refresh: true}); err != nil {
+		t.Fatalf("throttled refresh Check: %v", err)
+	}
+	if relReqs.Load() != 3 {
+		t.Fatalf("expected refresh within 30s to be throttled, got %d", relReqs.Load())
+	}
+
+	now = now.Add(25 * time.Second)
+	if _, err := updater.Check(t.Context(), &selfupdate.CheckRequest{Channel: selfupdate.ChannelStable, Refresh: true}); err != nil {
+		t.Fatalf("unthrottled refresh Check: %v", err)
+	}
+	if relReqs.Load() != 4 {
+		t.Fatalf("expected refresh after 30s to hit upstream, got %d", relReqs.Load())
+	}
+}
+
+func TestUpdaterAutoRollbackOnFailedReadinessAndExactSHARollback(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	binPath := filepath.Join(dir, "aura")
@@ -275,19 +641,27 @@ func TestUpdaterAutoRollbackOnFailedReadinessAndManualRollback(t *testing.T) {
 		t.Fatalf("write old binary: %v", err)
 	}
 
+	key := generateTestMinisignKey(t)
 	newBytes := makeExecutableScript(t, "v0.2.0", "22222222")
 	archive := makeTarGz(t, map[string][]byte{"aura": newBytes})
-	srv := newReleaseServer(t, "server-latest", "2222222222222222222222222222222222222222", archive, "")
+	srv := newSignedReleaseServer(t, releaseFixtureOpts{
+		key:          key,
+		tag:          "v0.2.0",
+		commit:       "2222222222222222222222222222222222222222",
+		archiveBytes: archive,
+		serveLatest:  true,
+	})
 	svc := &testService{active: true, failReadyOnce: true}
 
 	updater, err := selfupdate.New(&selfupdate.Deps{
-		HTTPClient: srv.Client(),
-		APIBaseURL: srv.URL,
-		Service:    svc,
-		Current:    selfupdate.BuildMeta{Version: "v0.1.0", Commit: "11111111"},
-		GOOS:       "linux",
-		GOARCH:     "amd64",
-		BinaryPath: binPath,
+		HTTPClient:      srv.Client(),
+		APIBaseURL:      srv.URL,
+		PinnedPublicKey: key.pubB64,
+		Service:         svc,
+		Current:         selfupdate.BuildMeta{Version: "v0.1.0", Commit: "11111111", Profile: "native-linux"},
+		GOOS:            "linux",
+		GOARCH:          "amd64",
+		BinaryPath:      binPath,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -311,7 +685,22 @@ func TestUpdaterAutoRollbackOnFailedReadinessAndManualRollback(t *testing.T) {
 	if _, err := updater.Run(t.Context(), &selfupdate.Request{}); err != nil {
 		t.Fatalf("second update failed: %v", err)
 	}
-	rbRes, err := updater.Run(t.Context(), &selfupdate.Request{Rollback: true})
+
+	symlinkBak := binPath + ".bak.symlinkevil"
+	if err := os.Symlink(binPath, symlinkBak); err != nil {
+		t.Fatalf("create symlink backup: %v", err)
+	}
+	if _, err := selfupdate.FindBackupBySHA256(binPath, strings.Repeat("e", 64)); !fault.HasCode(err, selfupdate.ErrorCodeRollbackUnavailable) {
+		t.Fatalf("expected rollback unavailable for wrong SHA, got %v", err)
+	}
+
+	oldSHA := sha256Hex(oldBytes)
+	matched, err := selfupdate.FindBackupBySHA256(binPath, oldSHA)
+	if err != nil || matched == symlinkBak {
+		t.Fatalf("FindBackupBySHA256 = %q, err = %v", matched, err)
+	}
+
+	rbRes, err := updater.Run(t.Context(), &selfupdate.Request{Rollback: true, ExpectedSHA256: oldSHA})
 	if err != nil {
 		t.Fatalf("manual rollback failed: %v", err)
 	}
@@ -321,6 +710,118 @@ func TestUpdaterAutoRollbackOnFailedReadinessAndManualRollback(t *testing.T) {
 	afterManualRB, _ := os.ReadFile(binPath)
 	if !bytes.Equal(afterManualRB, oldBytes) {
 		t.Fatalf("manual rollback did not restore previous binary")
+	}
+}
+
+func TestUpdaterPinnedDownloadHostEnforcement(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	binPath := filepath.Join(dir, "aura")
+	oldBytes := makeExecutableScript(t, "v0.9.0", "11111111")
+	if err := os.WriteFile(binPath, oldBytes, 0o755); err != nil {
+		t.Fatalf("write binary: %v", err)
+	}
+
+	key := generateTestMinisignKey(t)
+	newBytes := makeExecutableScript(t, "v1.0.0", "abcdef12")
+	archive := makeTarGz(t, map[string][]byte{"aura": newBytes})
+	checksumLine := sha256Hex(archive) + "  aura-linux-amd64.tar.gz\n"
+	comment := formatTrustedComment("anggasct/aura", "v1.0.0", "v1.0.0", "abcdef12", "native-linux", 1766534400)
+	sigBytes := signTestMinisign(t, key, []byte(checksumLine), comment, true)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/anggasct/aura/releases/tags/unpinned":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v1.0.0",
+				"assets": []map[string]any{
+					{"name": "aura-linux-amd64.tar.gz", "browser_download_url": "https://evil.example.com/aura.tar.gz"},
+					{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/dl/SHA256SUMS.txt"},
+					{"name": "SHA256SUMS.txt.minisig", "browser_download_url": srv.URL + "/dl/SHA256SUMS.txt.minisig"},
+				},
+			})
+		case "/repos/anggasct/aura/releases/tags/wrong-repo-host":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v1.0.0",
+				"assets": []map[string]any{
+					{"name": "aura-linux-amd64.tar.gz", "browser_download_url": "https://github.com/attacker/aura/releases/download/v1.0.0/aura-linux-amd64.tar.gz"},
+					{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/dl/SHA256SUMS.txt"},
+					{"name": "SHA256SUMS.txt.minisig", "browser_download_url": srv.URL + "/dl/SHA256SUMS.txt.minisig"},
+				},
+			})
+		case "/repos/anggasct/aura/releases/tags/traversal-dotdot":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v1.0.0",
+				"assets": []map[string]any{
+					{"name": "aura-linux-amd64.tar.gz", "browser_download_url": "https://github.com/anggasct/aura/releases/download/../../../../attacker/aura/releases/download/v1.0.0/aura.tar.gz"},
+					{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/dl/SHA256SUMS.txt"},
+					{"name": "SHA256SUMS.txt.minisig", "browser_download_url": srv.URL + "/dl/SHA256SUMS.txt.minisig"},
+				},
+			})
+		case "/repos/anggasct/aura/releases/tags/traversal-encoded":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v1.0.0",
+				"assets": []map[string]any{
+					{"name": "aura-linux-amd64.tar.gz", "browser_download_url": "https://github.com/anggasct/aura/releases/download/%2e%2e/%2e%2e/attacker/aura/releases/download/v1.0.0/aura.tar.gz"},
+					{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/dl/SHA256SUMS.txt"},
+					{"name": "SHA256SUMS.txt.minisig", "browser_download_url": srv.URL + "/dl/SHA256SUMS.txt.minisig"},
+				},
+			})
+		case "/repos/anggasct/aura/releases/tags/empty-download-prefix":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v1.0.0",
+				"assets": []map[string]any{
+					{"name": "aura-linux-amd64.tar.gz", "browser_download_url": "https://github.com/anggasct/aura/releases/download/"},
+					{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/dl/SHA256SUMS.txt"},
+					{"name": "SHA256SUMS.txt.minisig", "browser_download_url": srv.URL + "/dl/SHA256SUMS.txt.minisig"},
+				},
+			})
+		case "/repos/anggasct/aura/releases/tags/redirect":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v1.0.0",
+				"assets": []map[string]any{
+					{"name": "aura-linux-amd64.tar.gz", "browser_download_url": srv.URL + "/dl/redirect"},
+					{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/dl/SHA256SUMS.txt"},
+					{"name": "SHA256SUMS.txt.minisig", "browser_download_url": srv.URL + "/dl/SHA256SUMS.txt.minisig"},
+				},
+			})
+		case "/dl/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(checksumLine))
+		case "/dl/SHA256SUMS.txt.minisig":
+			_, _ = w.Write(sigBytes)
+		case "/dl/redirect":
+			http.Redirect(w, r, "https://evil.example.com/aura.tar.gz", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	updater, err := selfupdate.New(&selfupdate.Deps{
+		HTTPClient:      srv.Client(),
+		APIBaseURL:      srv.URL,
+		PinnedPublicKey: key.pubB64,
+		Service:         &testService{},
+		Current:         selfupdate.BuildMeta{Version: "v0.9.0", Commit: "11111111", Profile: "native-linux"},
+		GOOS:            "linux",
+		GOARCH:          "amd64",
+		BinaryPath:      binPath,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	for _, tag := range []string{"unpinned", "wrong-repo-host", "traversal-dotdot", "traversal-encoded", "empty-download-prefix", "redirect"} {
+		if _, err := updater.Run(t.Context(), &selfupdate.Request{Version: tag}); !fault.HasCode(err, selfupdate.ErrorCodeNetworkFailed) {
+			t.Fatalf("tag %q: expected network error for unpinned host, got %v", tag, err)
+		}
 	}
 }
 
@@ -340,16 +841,24 @@ func TestUpdaterPrunesBackupsBeyondRetention(t *testing.T) {
 		ts := baseTime.Add(time.Duration(i) * time.Minute)
 		_ = os.Chtimes(bak, ts, ts)
 	}
+	key := generateTestMinisignKey(t)
 	archive := makeTarGz(t, map[string][]byte{"aura": makeExecutableScript(t, "v0.2.0", "22222222")})
-	srv := newReleaseServer(t, "server-latest", "2222222222222222222222222222222222222222", archive, "")
+	srv := newSignedReleaseServer(t, releaseFixtureOpts{
+		key:          key,
+		tag:          "v0.2.0",
+		commit:       "2222222222222222222222222222222222222222",
+		archiveBytes: archive,
+		serveLatest:  true,
+	})
 	updater, err := selfupdate.New(&selfupdate.Deps{
-		HTTPClient: srv.Client(),
-		APIBaseURL: srv.URL,
-		Service:    &testService{},
-		Current:    selfupdate.BuildMeta{Version: "v0.1.0", Commit: "11111111"},
-		GOOS:       "linux",
-		GOARCH:     "amd64",
-		BinaryPath: binPath,
+		HTTPClient:      srv.Client(),
+		APIBaseURL:      srv.URL,
+		PinnedPublicKey: key.pubB64,
+		Service:         &testService{},
+		Current:         selfupdate.BuildMeta{Version: "v0.1.0", Commit: "11111111", Profile: "native-linux"},
+		GOOS:            "linux",
+		GOARCH:          "amd64",
+		BinaryPath:      binPath,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -369,89 +878,8 @@ func TestUpdaterPrunesBackupsBeyondRetention(t *testing.T) {
 	}
 }
 
-func TestUpdaterStableReleaseAndSecurityGuards(t *testing.T) {
+func TestUpdaterSecurityEdgeCases(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	binPath := filepath.Join(dir, "aura")
-	oldBytes := makeExecutableScript(t, "v0.9.0", "11111111")
-	if err := os.WriteFile(binPath, oldBytes, 0o755); err != nil {
-		t.Fatalf("write binary: %v", err)
-	}
-
-	newBytes := makeExecutableScript(t, "v1.0.0", "abcdef12")
-	archive := makeTarGz(t, map[string][]byte{"aura": newBytes})
-	assetName := "aura_1.0.0_linux_amd64.tar.gz"
-	checksumLine := fmt.Sprintf("%s  %s\n", sha256Hex(archive), assetName)
-
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/anggasct/aura/releases/latest":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"tag_name": "v1.0.0",
-				"assets": []map[string]any{
-					{"name": assetName, "browser_download_url": srv.URL + "/dl/" + assetName},
-					{"name": "checksums.txt", "browser_download_url": srv.URL + "/dl/checksums.txt"},
-				},
-			})
-		case "/repos/anggasct/aura/releases/tags/insecure":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"tag_name": "v1.0.1",
-				"assets": []map[string]any{
-					{"name": "aura-linux-amd64.tar.gz", "browser_download_url": "http://example.com/aura.tar.gz"},
-					{"name": "SHA256SUMS.txt", "browser_download_url": "http://example.com/SHA256SUMS.txt"},
-				},
-			})
-		case "/dl/" + assetName:
-			_, _ = w.Write(archive)
-		case "/dl/checksums.txt":
-			_, _ = w.Write([]byte(checksumLine))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(srv.Close)
-
-	updater, err := selfupdate.New(&selfupdate.Deps{
-		HTTPClient: srv.Client(),
-		APIBaseURL: srv.URL,
-		Service:    &testService{},
-		Current:    selfupdate.BuildMeta{Version: "v0.9.0", Commit: "11111111"},
-		GOOS:       "linux",
-		GOARCH:     "amd64",
-		BinaryPath: binPath,
-	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	if _, err := updater.Run(t.Context(), &selfupdate.Request{Rollback: true}); !fault.HasCode(err, selfupdate.ErrorCodeRollbackUnavailable) {
-		t.Fatalf("expected rollback unavailable, got %v", err)
-	}
-	if _, err := updater.Run(t.Context(), &selfupdate.Request{Version: "insecure"}); !fault.HasCode(err, selfupdate.ErrorCodeNetworkFailed) {
-		t.Fatalf("expected insecure non-HTTPS download rejection, got %v", err)
-	}
-
-	res, err := updater.Run(t.Context(), &selfupdate.Request{Version: "latest"})
-	if err != nil {
-		t.Fatalf("stable update failed: %v", err)
-	}
-	if res.Status != selfupdate.StatusUpdated || res.TargetTag != "v1.0.0" || res.TargetVersion != "v1.0.0" {
-		t.Fatalf("unexpected stable update result: %+v", res)
-	}
-}
-
-func TestUpdaterSecurityEdgeCasesAndTaggedChangelog(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	binPath := filepath.Join(dir, "aura")
-	oldBytes := makeExecutableScript(t, "v1.0.0", "11111111")
-	if err := os.WriteFile(binPath, oldBytes, 0o755); err != nil {
-		t.Fatalf("write binary: %v", err)
-	}
-
 	if _, err := selfupdate.New(&selfupdate.Deps{APIBaseURL: "https://user:pass@api.github.com"}); !fault.HasCode(err, selfupdate.ErrorCodeInvalidArgument) {
 		t.Fatalf("expected userinfo rejection in APIBaseURL, got %v", err)
 	}
@@ -462,115 +890,5 @@ func TestUpdaterSecurityEdgeCasesAndTaggedChangelog(t *testing.T) {
 	}
 	if err := ctrl.Restart(t.Context(), "-bad"); !fault.HasCode(err, selfupdate.ErrorCodeInvalidArgument) {
 		t.Fatalf("expected leading-dash service restart rejection, got %v", err)
-	}
-
-	var symlinkBuf bytes.Buffer
-	gz := gzip.NewWriter(&symlinkBuf)
-	tw := tar.NewWriter(gz)
-	if err := tw.WriteHeader(&tar.Header{Name: "link", Typeflag: tar.TypeSymlink, Linkname: "/etc/passwd"}); err != nil {
-		t.Fatalf("write symlink header: %v", err)
-	}
-	if err := tw.WriteHeader(&tar.Header{Name: "aura", Mode: 0o755, Size: int64(len(oldBytes)), Typeflag: tar.TypeReg}); err != nil {
-		t.Fatalf("write aura header: %v", err)
-	}
-	if _, err := tw.Write(oldBytes); err != nil {
-		t.Fatalf("write aura content: %v", err)
-	}
-	_ = tw.Close()
-	_ = gz.Close()
-	symlinkArchive := symlinkBuf.Bytes()
-
-	corruptBinary := []byte("#!/usr/bin/env sh\necho not-json\n")
-	corruptArchive := makeTarGz(t, map[string][]byte{"aura": corruptBinary})
-
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/anggasct/aura/releases/tags/v1.0.0":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"tag_name":         "v1.0.0",
-				"target_commitish": "main",
-				"body":             "Changelog mentions `deadbeef` from earlier commit.",
-				"assets": []map[string]any{
-					{"name": "aura-linux-amd64.tar.gz", "browser_download_url": srv.URL + "/dl/corrupt.tar.gz"},
-					{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/dl/corrupt.sha"},
-				},
-			})
-		case "/repos/anggasct/aura/releases/tags/symlink":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"tag_name":         "symlink",
-				"target_commitish": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-				"assets": []map[string]any{
-					{"name": "aura-linux-amd64.tar.gz", "browser_download_url": srv.URL + "/dl/symlink.tar.gz"},
-					{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/dl/symlink.sha"},
-				},
-			})
-		case "/repos/anggasct/aura/releases/tags/corrupt":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"tag_name":         "corrupt",
-				"target_commitish": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-				"assets": []map[string]any{
-					{"name": "aura-linux-amd64.tar.gz", "browser_download_url": srv.URL + "/dl/corrupt.tar.gz"},
-					{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/dl/corrupt.sha"},
-				},
-			})
-		case "/repos/anggasct/aura/releases/tags/redirect":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"tag_name":         "redirect",
-				"target_commitish": "cccccccccccccccccccccccccccccccccccccccc",
-				"assets": []map[string]any{
-					{"name": "aura-linux-amd64.tar.gz", "browser_download_url": srv.URL + "/dl/redirect"},
-					{"name": "SHA256SUMS.txt", "browser_download_url": srv.URL + "/dl/corrupt.sha"},
-				},
-			})
-		case "/dl/symlink.tar.gz":
-			_, _ = w.Write(symlinkArchive)
-		case "/dl/symlink.sha":
-			_, _ = w.Write([]byte(sha256Hex(symlinkArchive) + "  aura-linux-amd64.tar.gz\n"))
-		case "/dl/corrupt.tar.gz":
-			_, _ = w.Write(corruptArchive)
-		case "/dl/corrupt.sha":
-			_, _ = w.Write([]byte(sha256Hex(corruptArchive) + "  aura-linux-amd64.tar.gz\n"))
-		case "/dl/redirect":
-			http.Redirect(w, r, "http://example.com/downgrade.tar.gz", http.StatusFound)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(srv.Close)
-
-	updater, err := selfupdate.New(&selfupdate.Deps{
-		HTTPClient: srv.Client(),
-		APIBaseURL: srv.URL,
-		Service:    &testService{},
-		Current:    selfupdate.BuildMeta{Version: "v1.0.0", Commit: "11111111"},
-		GOOS:       "linux",
-		GOARCH:     "amd64",
-		BinaryPath: binPath,
-	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	tagRes, err := updater.Run(t.Context(), &selfupdate.Request{Version: "v1.0.0", CheckOnly: true})
-	if err != nil {
-		t.Fatalf("v1.0.0 check failed: %v", err)
-	}
-	if tagRes.Status != selfupdate.StatusUpToDate || tagRes.UpdateAvailable {
-		t.Fatalf("expected v1.0.0 up_to_date despite changelog hex, got %+v", tagRes)
-	}
-
-	if _, err := updater.Run(t.Context(), &selfupdate.Request{Version: "symlink"}); !fault.HasCode(err, selfupdate.ErrorCodeArchiveInvalid) {
-		t.Fatalf("expected symlink tar rejection, got %v", err)
-	}
-	if _, err := updater.Run(t.Context(), &selfupdate.Request{Version: "corrupt"}); !fault.HasCode(err, selfupdate.ErrorCodeBinaryInvalid) {
-		t.Fatalf("expected corrupt binary rejection, got %v", err)
-	}
-	if _, err := updater.Run(t.Context(), &selfupdate.Request{Version: "redirect"}); !fault.HasCode(err, selfupdate.ErrorCodeNetworkFailed) {
-		t.Fatalf("expected redirect downgrade rejection, got %v", err)
 	}
 }

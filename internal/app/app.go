@@ -5038,6 +5038,7 @@ func buildProbeServer(cfg *appconfig.Config, db *sql.DB, capabilities []health.C
 	return health.NewProbeServer(&health.ProbeServerOptions{
 		Listen:        cfg.Health.Listen,
 		Version:       version,
+		Commit:        commit,
 		Registry:      registry,
 		CheckTimeout:  time.Duration(cfg.Health.CheckTimeout),
 		CheckInterval: time.Duration(cfg.Health.CheckInterval),
@@ -5052,17 +5053,18 @@ func runStatus(cmd *cobra.Command, cfg *appconfig.Config, report capability.Repo
 			Status:    fb.Status,
 			Code:      fb.Code,
 			Version:   fb.Version,
+			Commit:    fb.Commit,
 			CheckedAt: fb.CheckedAt,
 		}
 		findings := health.ProbeFindingsToFindings(fb.Findings)
-		sandboxText, sandboxAvailable := daemonSandboxLine(findings, live)
+		sandboxText, sandboxAvailable := daemonSandboxLine(findings, &live)
 		if asJSON {
-			return health.WriteStatusJSON(cmd.OutOrStdout(), sandboxAvailable, findings, live, true)
+			return health.WriteStatusJSON(cmd.OutOrStdout(), sandboxAvailable, findings, &live, true)
 		}
-		return health.WriteStatusText(cmd.OutOrStdout(), sandboxText, sandboxAvailable, findings, live, true)
+		return health.WriteStatusText(cmd.OutOrStdout(), sandboxText, sandboxAvailable, findings, &live, true)
 	}
 	live, liveReachable := health.LiveReadiness(ctx, offline, cfg.Health.Listen)
-	daemon := health.DaemonSandboxState(live, liveReachable)
+	daemon := health.DaemonSandboxState(&live, liveReachable)
 	interpreterChecks, err := interpreterStatusChecks(cfg, report)
 	if err != nil {
 		return clikit.NewExitCodeError(health.ExitCommand, err)
@@ -5085,12 +5087,12 @@ func runStatus(cmd *cobra.Command, cfg *appconfig.Config, report capability.Repo
 	primitives, negotiateErr := negotiate()
 	sandboxText, sandboxAvailable := statusSandboxLine(primitives, negotiateErr, daemon)
 	if asJSON {
-		return health.WriteStatusJSON(cmd.OutOrStdout(), sandboxAvailable, findings, live, liveReachable)
+		return health.WriteStatusJSON(cmd.OutOrStdout(), sandboxAvailable, findings, &live, liveReachable)
 	}
-	return health.WriteStatusText(cmd.OutOrStdout(), sandboxText, sandboxAvailable, findings, live, liveReachable)
+	return health.WriteStatusText(cmd.OutOrStdout(), sandboxText, sandboxAvailable, findings, &live, liveReachable)
 }
 
-func daemonSandboxLine(findings []health.Finding, live health.ProbeBody) (text string, available bool) {
+func daemonSandboxLine(findings []health.Finding, live *health.ProbeBody) (text string, available bool) {
 	for i := range findings {
 		if findings[i].Component == health.ComponentSandbox {
 			if findings[i].Status == health.StatusUp {
@@ -5099,7 +5101,7 @@ func daemonSandboxLine(findings []health.Finding, live health.ProbeBody) (text s
 			return "sandbox: unavailable\nreason: reported by running daemon", false
 		}
 	}
-	if live.Status == health.ProbeStatusReady {
+	if live != nil && live.Status == health.ProbeStatusReady {
 		return "sandbox: available", true
 	}
 	return "sandbox: unavailable\nreason: reported by running daemon", false

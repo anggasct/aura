@@ -15,6 +15,7 @@ type ProbeBody struct {
 	Status    string    `json:"status"`
 	Code      string    `json:"code"`
 	Version   string    `json:"version,omitempty"`
+	Commit    string    `json:"commit,omitempty"`
 	CheckedAt time.Time `json:"checked_at"`
 }
 
@@ -34,6 +35,7 @@ type FindingsBody struct {
 	Status    string         `json:"status"`
 	Code      string         `json:"code"`
 	Version   string         `json:"version,omitempty"`
+	Commit    string         `json:"commit,omitempty"`
 	CheckedAt time.Time      `json:"checked_at"`
 	Findings  []ProbeFinding `json:"findings"`
 }
@@ -118,6 +120,10 @@ func FindBlocking(findings []Finding) []Finding {
 }
 
 func LivenessHandler(live *Liveness, version string, now func() time.Time) http.HandlerFunc {
+	return LivenessHandlerWithCommit(live, version, "", now)
+}
+
+func LivenessHandlerWithCommit(live *Liveness, version, commit string, now func() time.Time) http.HandlerFunc {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
@@ -127,7 +133,7 @@ func LivenessHandler(live *Liveness, version string, now func() time.Time) http.
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		body := ProbeBody{Version: version, CheckedAt: now()}
+		body := ProbeBody{Version: version, Commit: commit, CheckedAt: now()}
 		status := http.StatusOK
 		if live.Alive() {
 			body.Status = ProbeStatusAlive
@@ -137,11 +143,15 @@ func LivenessHandler(live *Liveness, version string, now func() time.Time) http.
 			body.Code = ProbeCodeIrrecoverable
 			status = http.StatusServiceUnavailable
 		}
-		writeProbe(w, r, status, body)
+		writeProbe(w, r, status, &body)
 	}
 }
 
 func ReadinessHandler(ready *Readiness, evaluate func(ctx context.Context) []Finding, version string, now func() time.Time) http.HandlerFunc {
+	return ReadinessHandlerWithCommit(ready, evaluate, version, "", now)
+}
+
+func ReadinessHandlerWithCommit(ready *Readiness, evaluate func(ctx context.Context) []Finding, version, commit string, now func() time.Time) http.HandlerFunc {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
@@ -153,7 +163,7 @@ func ReadinessHandler(ready *Readiness, evaluate func(ctx context.Context) []Fin
 		}
 		findings := evaluate(r.Context())
 		ok, code := ready.Probe(findings)
-		body := ProbeBody{Code: code, Version: version, CheckedAt: now()}
+		body := ProbeBody{Code: code, Version: version, Commit: commit, CheckedAt: now()}
 		status := http.StatusOK
 		if ok {
 			body.Status = ProbeStatusReady
@@ -161,11 +171,15 @@ func ReadinessHandler(ready *Readiness, evaluate func(ctx context.Context) []Fin
 			body.Status = ProbeStatusNotReady
 			status = http.StatusServiceUnavailable
 		}
-		writeProbe(w, r, status, body)
+		writeProbe(w, r, status, &body)
 	}
 }
 
 func FindingsHandler(ready *Readiness, evaluate func(ctx context.Context) []Finding, version string, now func() time.Time) http.HandlerFunc {
+	return FindingsHandlerWithCommit(ready, evaluate, version, "", now)
+}
+
+func FindingsHandlerWithCommit(ready *Readiness, evaluate func(ctx context.Context) []Finding, version, commit string, now func() time.Time) http.HandlerFunc {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
@@ -181,6 +195,7 @@ func FindingsHandler(ready *Readiness, evaluate func(ctx context.Context) []Find
 			Status:    ProbeStatusNotReady,
 			Code:      code,
 			Version:   version,
+			Commit:    commit,
 			CheckedAt: now(),
 			Findings:  projectFindings(findings),
 		}
@@ -273,7 +288,7 @@ func projectFindings(findings []Finding) []ProbeFinding {
 	return projected
 }
 
-func writeProbe(w http.ResponseWriter, r *http.Request, status int, body ProbeBody) {
+func writeProbe(w http.ResponseWriter, r *http.Request, status int, body *ProbeBody) {
 	writeProbeJSON(w, r, status, body)
 }
 
