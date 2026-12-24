@@ -43,6 +43,13 @@ import dev.aura.mobile.protocol.CreateProjectRequest
 import dev.aura.mobile.protocol.CreateSessionRequest
 import dev.aura.mobile.protocol.CreateSessionResponse
 import dev.aura.mobile.protocol.DeleteProjectResponse
+import dev.aura.mobile.protocol.DesktopCompileSkillRequest
+import dev.aura.mobile.protocol.DesktopCompileSkillResponse
+import dev.aura.mobile.protocol.DesktopNodesResponse
+import dev.aura.mobile.protocol.DesktopPanicAllResponse
+import dev.aura.mobile.protocol.DesktopSessionModeRequest
+import dev.aura.mobile.protocol.DesktopSessionModeResponse
+import dev.aura.mobile.protocol.DesktopSessionsResponse
 import dev.aura.mobile.protocol.DeleteSessionResponse
 import dev.aura.mobile.protocol.IdentityProof
 import dev.aura.mobile.protocol.IssuePairCodeRequest
@@ -1638,6 +1645,127 @@ class AuraApiClient(
         val safeId = requireSafePathSegment(sessionId, "session_id")
         val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/web/sessions/$safeId"
         val response = httpClient.delete(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun listDesktopNodes(
+        baseUrl: String,
+        credential: String,
+    ): DesktopNodesResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/desktop/nodes"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun listDesktopSessions(
+        baseUrl: String,
+        credential: String,
+    ): DesktopSessionsResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/desktop/sessions"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun setDesktopSessionMode(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+        mode: String,
+    ): DesktopSessionModeResponse {
+        val safeId = requireSafePathSegment(sessionId, "session_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/desktop/sessions/$safeId/mode"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(DesktopSessionModeRequest.serializer(), DesktopSessionModeRequest(mode)))
+        }
+        if (!response.status.isSuccess()) {
+            throwParsedError(response)
+        }
+        val body = response.bodyAsText().trim()
+        if (body.isEmpty()) {
+            return DesktopSessionModeResponse(sessionId = sessionId, mode = mode)
+        }
+        return runCatching {
+            AuraWireJson.decodeFromString(DesktopSessionModeResponse.serializer(), body)
+        }.getOrElse {
+            DesktopSessionModeResponse(sessionId = sessionId, mode = mode)
+        }
+    }
+
+    suspend fun pauseDesktopSession(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+    ) {
+        val safeId = requireSafePathSegment(sessionId, "session_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/desktop/sessions/$safeId/pause"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        if (!response.status.isSuccess()) {
+            throwParsedError(response)
+        }
+    }
+
+    suspend fun resumeDesktopSession(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+    ) {
+        val safeId = requireSafePathSegment(sessionId, "session_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/desktop/sessions/$safeId/resume"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        if (!response.status.isSuccess()) {
+            throwParsedError(response)
+        }
+    }
+
+    suspend fun abortDesktopSession(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+    ) {
+        val safeId = requireSafePathSegment(sessionId, "session_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/desktop/sessions/$safeId/abort"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        if (!response.status.isSuccess()) {
+            throwParsedError(response)
+        }
+    }
+
+    suspend fun compileDesktopSkill(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+        request: DesktopCompileSkillRequest,
+    ): DesktopCompileSkillResponse {
+        val safeId = requireSafePathSegment(sessionId, "session_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/desktop/sessions/$safeId/compile-skill"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(DesktopCompileSkillRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun panicAllDesktopSessions(
+        baseUrl: String,
+        credential: String,
+    ): DesktopPanicAllResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/desktop/panic"
+        val response = httpClient.post(url) {
             header(HttpHeaders.Authorization, "Bearer $credential")
         }
         return decodeOrThrow(response)

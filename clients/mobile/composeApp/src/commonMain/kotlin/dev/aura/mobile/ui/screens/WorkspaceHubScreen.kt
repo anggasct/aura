@@ -49,6 +49,7 @@ enum class WorkspaceModuleId {
     LIVE_CANVAS,
     OPERATIONS_HUB,
     ACTIVE_NODES,
+    ASTRAL_REMOTE,
     SMART_HOME,
     HEALTH_EVOLUTION,
 }
@@ -67,6 +68,9 @@ data class WorkspaceHubState(
     val onlineNodesCount: Int = 0,
     val totalNodesCount: Int = 0,
     val haltedNodesCount: Int = 0,
+    val showAstralRemote: Boolean = false,
+    val astralActiveSessionsCount: Int = 0,
+    val astralReadyNodesCount: Int = 0,
     val showSmartHome: Boolean = false,
     val showHealthEvolution: Boolean = false,
     val openApprovalsCount: Int = 0,
@@ -153,6 +157,22 @@ fun buildWorkspaceHubItems(state: WorkspaceHubState): List<WorkspaceHubItem> = b
             ),
         )
     }
+    if (state.showAstralRemote) {
+        val subtitle = when {
+            state.astralActiveSessionsCount > 0 -> "${state.astralActiveSessionsCount} live"
+            state.astralReadyNodesCount > 0 -> "${state.astralReadyNodesCount} ready"
+            else -> "Remote desktop co-pilot"
+        }
+        add(
+            WorkspaceHubItem(
+                id = WorkspaceModuleId.ASTRAL_REMOTE,
+                title = ASTRAL_REMOTE_TITLE,
+                subtitle = subtitle,
+                badgeCount = state.astralActiveSessionsCount,
+                isAlert = false,
+            ),
+        )
+    }
     if (state.showSmartHome) {
         add(
             WorkspaceHubItem(
@@ -178,6 +198,7 @@ private fun WorkspaceModuleId.icon(): ImageVector = when (this) {
     WorkspaceModuleId.LIVE_CANVAS -> AuraIcons.Layers
     WorkspaceModuleId.OPERATIONS_HUB -> AuraIcons.Terminal
     WorkspaceModuleId.ACTIVE_NODES -> AuraIcons.Flash
+    WorkspaceModuleId.ASTRAL_REMOTE -> AuraIcons.ScreenShare
     WorkspaceModuleId.SMART_HOME -> AuraIcons.Sparkles
     WorkspaceModuleId.HEALTH_EVOLUTION -> AuraIcons.Gauge
 }

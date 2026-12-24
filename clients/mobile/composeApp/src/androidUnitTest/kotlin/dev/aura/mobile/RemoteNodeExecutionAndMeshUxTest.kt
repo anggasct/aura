@@ -109,6 +109,7 @@ class RemoteNodeExecutionAndMeshUxTest {
                 WorkspaceModuleId.LIVE_CANVAS,
                 WorkspaceModuleId.OPERATIONS_HUB,
                 WorkspaceModuleId.ACTIVE_NODES,
+                WorkspaceModuleId.ASTRAL_REMOTE,
                 WorkspaceModuleId.SMART_HOME,
                 WorkspaceModuleId.HEALTH_EVOLUTION,
             ),
