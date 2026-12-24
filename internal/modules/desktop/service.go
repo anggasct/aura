@@ -28,6 +28,7 @@ import (
 const (
 	ComponentDesktop            = "desktop"
 	DesktopPolicyApprovalPrefix = "desktop_policy:"
+	DesktopModeApprovalPrefix   = "desktop_mode:"
 	defaultPolicyApprovalTTL    = 5 * time.Minute
 	maxPendingPolicyRequests    = 128
 	retentionSweepBatchLimit    = 200
@@ -39,6 +40,7 @@ type activeSession struct {
 	allowedApps   []string
 	devicePubKey  []byte
 	lastSnap      *AccessibilitySnapshot
+	visionTainted bool
 	previewCancel context.CancelFunc
 }
 
@@ -57,6 +59,8 @@ type ServiceDeps struct {
 	OnApprovalOpened func(ctx context.Context, card *durable.ApprovalCard)
 	SecretSource     secret.Source
 	VaultResolver    VaultSecretResolver
+	TaintRecorder    SessionTaintRecorder
+	TalkBridge       TalkBridge
 	Classifier       CommitClassifier
 	DoomDetector     DoomLoopDetector
 	Hub              *turn.SessionHub
@@ -67,6 +71,14 @@ type ServiceDeps struct {
 
 type pendingPolicyGrant struct {
 	policy    NodePolicy
+	expiresAt time.Time
+}
+
+type pendingModeEscalation struct {
+	ownerID   string
+	sessionID string
+	deviceID  string
+	mode      SessionMode
 	expiresAt time.Time
 }
 
@@ -81,6 +93,8 @@ type Service struct {
 	onApprovalOpened func(ctx context.Context, card *durable.ApprovalCard)
 	secretSource     secret.Source
 	vaultResolver    VaultSecretResolver
+	taintRecorder    SessionTaintRecorder
+	astral           *AstralCoordinator
 	classifier       CommitClassifier
 	doomDetector     DoomLoopDetector
 	rateLimiter      *actionRateLimiter
@@ -89,9 +103,10 @@ type Service struct {
 	logger           *slog.Logger
 	now              func() time.Time
 
-	mu              sync.Mutex
-	sessions        map[string]*activeSession
-	pendingPolicies map[string]pendingPolicyGrant
+	mu                 sync.Mutex
+	sessions           map[string]*activeSession
+	pendingPolicies    map[string]pendingPolicyGrant
+	pendingEscalations map[string]pendingModeEscalation
 }
 
 func NewService(deps *ServiceDeps) (*Service, error) {
@@ -121,37 +136,69 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		doom = NewDoomLoopDetector(deps.Config.Safety.DoomLoopWindow, deps.Config.Safety.DoomLoopRepeatLimit)
 	}
 	return &Service{
-		cfg:              deps.Config,
-		store:            deps.Store,
-		virtualBackend:   deps.VirtualBackend,
-		nodeBackend:      deps.NodeBackend,
-		nodeInspector:    deps.NodeInspector,
-		artifacts:        deps.Artifacts,
-		approvalCards:    deps.ApprovalCards,
-		onApprovalOpened: deps.OnApprovalOpened,
-		secretSource:     deps.SecretSource,
-		vaultResolver:    deps.VaultResolver,
-		classifier:       classifier,
-		doomDetector:     doom,
-		rateLimiter:      newActionRateLimiter(deps.Config.Safety.MaxActionsPerMinute, now),
-		hub:              deps.Hub,
-		telemetry:        deps.Telemetry,
-		logger:           logger,
-		now:              now,
-		sessions:         make(map[string]*activeSession),
-		pendingPolicies:  make(map[string]pendingPolicyGrant),
+		cfg:                deps.Config,
+		store:              deps.Store,
+		virtualBackend:     deps.VirtualBackend,
+		nodeBackend:        deps.NodeBackend,
+		nodeInspector:      deps.NodeInspector,
+		artifacts:          deps.Artifacts,
+		approvalCards:      deps.ApprovalCards,
+		onApprovalOpened:   deps.OnApprovalOpened,
+		secretSource:       deps.SecretSource,
+		vaultResolver:      deps.VaultResolver,
+		taintRecorder:      deps.TaintRecorder,
+		astral:             NewAstralCoordinator(AdaptiveFPSConfig{}, deps.TaintRecorder, deps.TalkBridge, deps.Hub, now),
+		classifier:         classifier,
+		doomDetector:       doom,
+		rateLimiter:        newActionRateLimiter(deps.Config.Safety.MaxActionsPerMinute, now),
+		hub:                deps.Hub,
+		telemetry:          deps.Telemetry,
+		logger:             logger,
+		now:                now,
+		sessions:           make(map[string]*activeSession),
+		pendingPolicies:    make(map[string]pendingPolicyGrant),
+		pendingEscalations: make(map[string]pendingModeEscalation),
 	}, nil
+}
+
+func (s *Service) Astral() *AstralCoordinator {
+	if s == nil {
+		return nil
+	}
+	return s.astral
 }
 
 type StartSessionInput struct {
 	OwnerID               string
 	ConversationSessionID string
 	Target                TargetKind
+	Mode                  SessionMode
+	TalkSessionID         string
 	DeviceID              string
 	Resolution            string
 	FreshApproved         bool
 	Origin                string
 	IsOwnerPersona        bool
+}
+
+func resolveSessionMode(target TargetKind, requested SessionMode) (SessionMode, error) {
+	mode := SessionMode(strings.ToLower(strings.TrimSpace(string(requested))))
+	if target == TargetVirtual {
+		if mode == "" {
+			return ModeBackground, nil
+		}
+		if mode != ModeBackground {
+			return "", Errorf(ErrorCodeInvalidArgument, "virtual desktop target only supports background mode")
+		}
+		return ModeBackground, nil
+	}
+	if mode == "" {
+		return ModeGuide, nil
+	}
+	if mode != ModeGuide && mode != ModeCopilot {
+		return "", Errorf(ErrorCodeInvalidArgument, "live node target only supports guide or copilot mode")
+	}
+	return mode, nil
 }
 
 func isUnattendedOrigin(origin string) bool {
@@ -187,6 +234,10 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 	if target != TargetVirtual && target != TargetNode {
 		return SessionRecord{}, Errorf(ErrorCodeInvalidArgument, "unsupported desktop target")
 	}
+	mode, err := resolveSessionMode(target, in.Mode)
+	if err != nil {
+		return SessionRecord{}, err
+	}
 
 	var (
 		backend      DesktopBackend
@@ -210,9 +261,9 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 		if !in.FreshApproved {
 			return SessionRecord{}, Errorf(ErrorCodePolicyDenied, "live desktop session requires fresh owner approval")
 		}
-		policy, status, err := s.verifyLiveNodeGates(ctx, in.OwnerID, in.DeviceID, "")
-		if err != nil {
-			return SessionRecord{}, err
+		policy, status, gateErr := s.verifyLiveNodeGates(ctx, in.OwnerID, in.DeviceID, "", mode == ModeCopilot)
+		if gateErr != nil {
+			return SessionRecord{}, gateErr
 		}
 		allowedApps = slices.Clone(policy.AllowedApps)
 		devicePubKey = slices.Clone(status.EncryptionPublicKey)
@@ -229,6 +280,8 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 		OwnerID:               in.OwnerID,
 		ConversationSessionID: in.ConversationSessionID,
 		TargetKind:            target,
+		Mode:                  mode,
+		TalkSessionID:         strings.TrimSpace(in.TalkSessionID),
 		DeviceID:              in.DeviceID,
 		State:                 StateStarting,
 		StepCount:             0,
@@ -248,6 +301,7 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 		SessionID:   sessionID,
 		OwnerID:     in.OwnerID,
 		Target:      target,
+		Mode:        string(mode),
 		DeviceID:    in.DeviceID,
 		AllowedApps: allowedApps,
 		Resolution:  res,
@@ -281,13 +335,14 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 	s.mu.Lock()
 	s.sessions[sessionID] = sess
 	s.mu.Unlock()
+	s.astral.BindSession(rec.ID, rec.OwnerID, rec.ConversationSessionID, rec.TalkSessionID, rec.Mode)
 
 	s.publishSessionState(rec.OwnerID, rec.ID, rec.State, "")
-	s.logger.InfoContext(ctx, "desktop session started", "component", ComponentDesktop, "session_id", sessionID, "target_kind", string(target))
+	s.logger.InfoContext(ctx, "desktop session started", "component", ComponentDesktop, "session_id", sessionID, "target_kind", string(target), "mode", string(mode))
 	return rec, nil
 }
 
-func (s *Service) verifyLiveNodeGates(ctx context.Context, ownerID, deviceID, targetAppID string) (NodePolicy, NodeDeviceStatus, error) {
+func (s *Service) verifyLiveNodeGates(ctx context.Context, ownerID, deviceID, targetAppID string, requireInputMonitoring bool) (NodePolicy, NodeDeviceStatus, error) {
 	if strings.TrimSpace(deviceID) == "" {
 		return NodePolicy{}, NodeDeviceStatus{}, Errorf(ErrorCodeInvalidArgument, "device_id is required for live node target")
 	}
@@ -315,7 +370,7 @@ func (s *Service) verifyLiveNodeGates(ctx context.Context, ownerID, deviceID, ta
 	if status.AccessibilityPermission != "granted" || status.ScreenRecordingPerm != "granted" {
 		return NodePolicy{}, NodeDeviceStatus{}, Errorf(ErrorCodePolicyDenied, "required OS accessibility or screen recording permission is not granted")
 	}
-	if !status.InputMonitoringAvailable {
+	if requireInputMonitoring && !status.InputMonitoringAvailable {
 		return NodePolicy{}, NodeDeviceStatus{}, Errorf(ErrorCodePolicyDenied, "OS input monitoring for physical kill-switch is unavailable")
 	}
 	if policy.RequireScreenUnlocked && !status.ScreenUnlocked {
@@ -325,6 +380,132 @@ func (s *Service) verifyLiveNodeGates(ctx context.Context, ownerID, deviceID, ta
 		return NodePolicy{}, NodeDeviceStatus{}, Errorf(ErrorCodeAppNotAllowed, "target application is not in device allowlist")
 	}
 	return policy, status, nil
+}
+
+func (s *Service) TransitionSessionMode(ctx context.Context, ownerID, sessionID string, requestedMode SessionMode, freshApproved bool) (ModeTransitionResult, error) {
+	if s == nil {
+		return ModeTransitionResult{}, Errorf(ErrorCodeInvalidArgument, "desktop service must not be nil")
+	}
+	if strings.TrimSpace(ownerID) == "" || strings.TrimSpace(sessionID) == "" {
+		return ModeTransitionResult{}, Errorf(ErrorCodeInvalidArgument, "owner_id and session_id are required")
+	}
+	s.mu.Lock()
+	sess := s.sessions[sessionID]
+	if sess == nil {
+		s.mu.Unlock()
+		return ModeTransitionResult{}, Errorf(ErrorCodeSessionNotFound, "desktop session not found")
+	}
+	if sess.rec.OwnerID != ownerID {
+		s.mu.Unlock()
+		return ModeTransitionResult{}, Errorf(ErrorCodePolicyDenied, "desktop session does not belong to caller")
+	}
+	state := sess.rec.State
+	target := sess.rec.TargetKind
+	curMode := sess.rec.Mode
+	deviceID := sess.rec.DeviceID
+	convSessionID := sess.rec.ConversationSessionID
+	s.mu.Unlock()
+
+	if state == StateAbortedPanic {
+		return ModeTransitionResult{}, Errorf(ErrorCodePanicAborted, "desktop session was panic aborted")
+	}
+	if state != StateActive && state != StatePausedOwner {
+		return ModeTransitionResult{}, Errorf(ErrorCodeSessionNotFound, "desktop session is not active")
+	}
+
+	nextMode, err := resolveSessionMode(target, requestedMode)
+	if err != nil {
+		return ModeTransitionResult{}, err
+	}
+	if nextMode == curMode {
+		return ModeTransitionResult{
+			SessionID: sessionID,
+			Mode:      curMode,
+			State:     state,
+		}, nil
+	}
+
+	if curMode == ModeGuide && nextMode == ModeCopilot && !freshApproved {
+		if _, _, gateErr := s.verifyLiveNodeGates(ctx, ownerID, deviceID, "", true); gateErr != nil {
+			return ModeTransitionResult{}, gateErr
+		}
+		if s.approvalCards == nil {
+			return ModeTransitionResult{}, Errorf(ErrorCodePolicyDenied, "escalating from guide to copilot requires fresh owner approval")
+		}
+		now := s.now().UTC()
+		reqID := rand.Text()
+		approvalID := DesktopModeApprovalPrefix + reqID
+		tokenID := "dtok_" + rand.Text()
+		expiresAt := now.Add(defaultPolicyApprovalTTL)
+		digestInput := fmt.Sprintf("mode_escalate|%s|%s|%s|%s", sessionID, deviceID, curMode, nextMode)
+		sum := sha256.Sum256([]byte(digestInput))
+		card := &durable.ApprovalCard{
+			TokenID:         tokenID,
+			ApprovalID:      approvalID,
+			Kind:            durable.ApprovalKindDeviceGrant,
+			RiskClass:       durable.ApprovalRiskTrustGrant,
+			FreshApproval:   true,
+			SignalName:      approvalID,
+			SessionID:       convSessionID,
+			TurnID:          reqID,
+			ToolName:        DesktopModeApprovalPrefix + "escalate",
+			ToolVersion:     "v1",
+			ArgumentsDigest: hex.EncodeToString(sum[:]),
+			Requester:       ownerID,
+			RequesterClass:  string(principal.ClassOwner),
+			PersonaID:       "main",
+			Channel:         durable.ApprovalChannelApp,
+			CardText:        fmt.Sprintf("Allow Aura to switch session %s from Guide to Co-Pilot mode", sessionID),
+			State:           durable.ApprovalCardStatePending,
+			CreatedAt:       now,
+			ExpiresAt:       expiresAt,
+		}
+		if createErr := s.approvalCards.CreateCard(ctx, card); createErr != nil {
+			return ModeTransitionResult{}, Wrapf(ErrorCodeStorageFailed, createErr, "create mode escalation approval card")
+		}
+		s.mu.Lock()
+		s.pendingEscalations[approvalID] = pendingModeEscalation{
+			ownerID:   ownerID,
+			sessionID: sessionID,
+			deviceID:  deviceID,
+			mode:      nextMode,
+			expiresAt: expiresAt,
+		}
+		s.mu.Unlock()
+		if s.onApprovalOpened != nil {
+			s.onApprovalOpened(ctx, card)
+		}
+		return ModeTransitionResult{
+			SessionID:        sessionID,
+			ApprovalRequired: true,
+			ApprovalTokenID:  tokenID,
+			RequestedMode:    nextMode,
+		}, nil
+	}
+
+	if nextMode == ModeCopilot {
+		if _, _, gateErr := s.verifyLiveNodeGates(ctx, ownerID, deviceID, "", true); gateErr != nil {
+			return ModeTransitionResult{}, gateErr
+		}
+	}
+
+	now := s.now().UTC()
+	if err := s.store.UpdateSessionMode(ctx, sessionID, nextMode, now); err != nil {
+		return ModeTransitionResult{}, err
+	}
+	s.mu.Lock()
+	if cur := s.sessions[sessionID]; cur != nil {
+		cur.rec.Mode = nextMode
+		cur.rec.UpdatedAt = now
+		state = cur.rec.State
+	}
+	s.mu.Unlock()
+	s.astral.UpdateMode(sessionID, nextMode)
+	return ModeTransitionResult{
+		SessionID: sessionID,
+		Mode:      nextMode,
+		State:     state,
+	}, nil
 }
 
 func (s *Service) getActiveSession(sessionID string) (*activeSession, error) {
@@ -346,6 +527,7 @@ func (s *Service) requireRunnableSession(ctx context.Context, sessionID, targetA
 	}
 	state := sess.rec.State
 	target := sess.rec.TargetKind
+	mode := sess.rec.Mode
 	ownerID := sess.rec.OwnerID
 	deviceID := sess.rec.DeviceID
 	stepCount := sess.rec.StepCount
@@ -369,9 +551,23 @@ func (s *Service) requireRunnableSession(ctx context.Context, sessionID, targetA
 		return nil, Errorf(ErrorCodeRateLimited, "desktop action rate limit exceeded")
 	}
 	if target == TargetNode {
-		if _, _, err := s.verifyLiveNodeGates(ctx, ownerID, deviceID, targetAppID); err != nil {
+		if _, _, err := s.verifyLiveNodeGates(ctx, ownerID, deviceID, targetAppID, mode == ModeCopilot); err != nil {
 			return nil, err
 		}
+	}
+	return sess, nil
+}
+
+func (s *Service) requireMutatingSession(ctx context.Context, sessionID, targetAppID string) (*activeSession, error) {
+	sess, err := s.requireRunnableSession(ctx, sessionID, targetAppID)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	mode := sess.rec.Mode
+	s.mu.Unlock()
+	if mode == ModeGuide {
+		return nil, Errorf(ErrorCodeGuideModeReadOnly, "guide mode is read-only; switch to copilot mode to perform input actions")
 	}
 	return sess, nil
 }
@@ -429,6 +625,7 @@ func (s *Service) stopSessionChecked(ctx context.Context, ownerID, conversationS
 		previewCancel()
 	}
 	_ = backend.Close(ctx, sessionID)
+	s.astral.UnbindSession(sessionID)
 	s.doomDetector.Reset(sessionID)
 	s.rateLimiter.Reset(sessionID)
 
@@ -485,6 +682,7 @@ func (s *Service) abortSessionChecked(ctx context.Context, ownerID, sessionID, s
 		previewCancel()
 	}
 	_ = backend.Abort(ctx, sessionID, reason)
+	s.astral.UnbindSession(sessionID)
 	s.doomDetector.Reset(sessionID)
 	s.rateLimiter.Reset(sessionID)
 
@@ -722,6 +920,23 @@ func (s *Service) captureAndStore(ctx context.Context, sess *activeSession) (*Ma
 		}
 		artifactID = ref.ID
 	}
+	if s.taintRecorder != nil && len(capture.PNGBytes) > 0 && sess.rec.ConversationSessionID != "" {
+		s.mu.Lock()
+		needTaint := !sess.visionTainted
+		s.mu.Unlock()
+		if needTaint {
+			if taintErr := s.taintRecorder.RecordSessionTaint(ctx, sess.rec.ConversationSessionID, turn.TaintMark{
+				Source:    turn.TaintSourceLiveVision,
+				Detail:    "desktop_screenshot",
+				Principal: sess.rec.OwnerID,
+			}); taintErr != nil {
+				return nil, "", Wrapf(ErrorCodeStorageFailed, taintErr, "persist desktop vision session taint")
+			}
+			s.mu.Lock()
+			sess.visionTainted = true
+			s.mu.Unlock()
+		}
+	}
 	return capture, artifactID, nil
 }
 
@@ -730,7 +945,7 @@ func (s *Service) Navigate(ctx context.Context, req *ActionRequest) error {
 	if req == nil {
 		return Errorf(ErrorCodeInvalidArgument, "navigate request must not be nil")
 	}
-	sess, err := s.requireRunnableSession(ctx, req.SessionID, req.TargetAppID)
+	sess, err := s.requireMutatingSession(ctx, req.SessionID, req.TargetAppID)
 	if err != nil {
 		return err
 	}
@@ -773,7 +988,7 @@ func (s *Service) Type(ctx context.Context, req *ActionRequest) error {
 		return Errorf(ErrorCodeSecretInPlaintext, "plaintext secret detected; use desktop.type_secret with a vault:// reference")
 	}
 
-	sess, err := s.requireRunnableSession(ctx, req.SessionID, req.TargetAppID)
+	sess, err := s.requireMutatingSession(ctx, req.SessionID, req.TargetAppID)
 	if err != nil {
 		return err
 	}
@@ -842,7 +1057,7 @@ func (s *Service) TypeSecret(ctx context.Context, in *TypeSecretInput) error {
 		return Errorf(ErrorCodeCapabilityUnavailable, "vault secret resolver is unavailable")
 	}
 
-	sess, err := s.requireRunnableSession(ctx, in.SessionID, in.TargetAppID)
+	sess, err := s.requireMutatingSession(ctx, in.SessionID, in.TargetAppID)
 	if err != nil {
 		return err
 	}
@@ -915,7 +1130,7 @@ func (s *Service) Commit(ctx context.Context, in *CommitActionInput) error {
 	if !in.FreshApproved {
 		return Errorf(ErrorCodePolicyDenied, "desktop.commit requires fresh owner approval")
 	}
-	sess, err := s.requireRunnableSession(ctx, in.Action.SessionID, in.Action.TargetAppID)
+	sess, err := s.requireMutatingSession(ctx, in.Action.SessionID, in.Action.TargetAppID)
 	if err != nil {
 		return err
 	}
@@ -1211,6 +1426,20 @@ func (s *Service) OnResolved(ctx context.Context, card *durable.ApprovalCard, de
 	if card == nil || card.EffectiveKind() != durable.ApprovalKindDeviceGrant {
 		return nil
 	}
+	if strings.HasPrefix(card.ApprovalID, DesktopModeApprovalPrefix) || strings.HasPrefix(card.ToolName, DesktopModeApprovalPrefix) {
+		s.mu.Lock()
+		esc, ok := s.pendingEscalations[card.ApprovalID]
+		delete(s.pendingEscalations, card.ApprovalID)
+		s.mu.Unlock()
+		if !ok || strings.ToLower(strings.TrimSpace(decision)) != "approved" {
+			return nil
+		}
+		if s.now().UTC().After(esc.expiresAt) {
+			return Errorf(ErrorCodeTimeout, "desktop mode escalation approval expired")
+		}
+		_, err := s.TransitionSessionMode(ctx, esc.ownerID, esc.sessionID, esc.mode, true)
+		return err
+	}
 	if !strings.HasPrefix(card.ApprovalID, DesktopPolicyApprovalPrefix) && !strings.HasPrefix(card.ToolName, DesktopPolicyApprovalPrefix) {
 		return nil
 	}
@@ -1247,6 +1476,7 @@ func (s *Service) OnTerminal(_ context.Context, card *durable.ApprovalCard, _ st
 	}
 	s.mu.Lock()
 	delete(s.pendingPolicies, card.ApprovalID)
+	delete(s.pendingEscalations, card.ApprovalID)
 	s.mu.Unlock()
 	return nil
 }

@@ -416,7 +416,7 @@ func TestDesktopLiveNodeFiveGateOptInAndAllowlist(t *testing.T) {
 
 	sess, err := svc.StartSession(t.Context(), &StartSessionInput{
 		OwnerID: "owner-1", ConversationSessionID: "conv-1",
-		Target: TargetNode, DeviceID: "dev000000001", FreshApproved: true,
+		Target: TargetNode, Mode: ModeCopilot, DeviceID: "dev000000001", FreshApproved: true,
 		Origin: "direct", IsOwnerPersona: true,
 	})
 	if err != nil {
@@ -613,7 +613,7 @@ func TestDesktopVaultSecretInjectionZeroLeak(t *testing.T) {
 
 	sess, err := svc.StartSession(t.Context(), &StartSessionInput{
 		OwnerID: "owner-1", ConversationSessionID: "conv-1",
-		Target: TargetNode, DeviceID: "dev000000001", FreshApproved: true,
+		Target: TargetNode, Mode: ModeCopilot, DeviceID: "dev000000001", FreshApproved: true,
 		Origin: "direct", IsOwnerPersona: true,
 	})
 	if err != nil {

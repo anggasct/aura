@@ -13,7 +13,9 @@ import (
 
 const (
 	DefaultVisionMaxFPS           = 1
-	MaxVisionMaxFPS               = 2
+	MaxCameraVisionFPS            = 2
+	MaxVisionMaxFPS               = MaxCameraVisionFPS
+	MaxScreenShareFPS             = 5
 	DefaultVisionMaxFrameBytes    = 131072
 	DefaultBargeInCutoffMS        = 250
 	DefaultMaxSessionUSD          = 1.00

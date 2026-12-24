@@ -2854,10 +2854,23 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		OnApprovalOpened: onExternalApprovalOpened,
 		SecretSource:     b.liveStrictSecretSource(),
 		VaultResolver:    desktopVaultResolver{},
-		Hub:              s.appHub,
-		Meter:            desktopMeter,
-		Logger:           logger,
-		Now:              b.clock.Now,
+		TaintRecorder: &appTalkTaintRecorder{
+			sessions: b.sessions,
+			events:   b.events,
+			now:      b.clock.Now,
+		},
+		TalkBridge: &appDesktopTalkBridge{
+			manager: func() *talk.Manager {
+				if s.talkMod == nil {
+					return nil
+				}
+				return s.talkMod.Manager()
+			},
+		},
+		Hub:    s.appHub,
+		Meter:  desktopMeter,
+		Logger: logger,
+		Now:    b.clock.Now,
 	})
 	if err != nil {
 		if ownedAstralIPC != nil {

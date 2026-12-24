@@ -2,7 +2,10 @@ package desktop
 
 import "github.com/anggasct/aura/internal/platform/sqlite"
 
-const desktopSchemaStepVersion = 122
+const (
+	desktopSchemaStepVersion    = 122
+	desktopSchemaStep134Version = 134
+)
 
 const schemaStep122SQL = `
 CREATE TABLE desktop_node_policy (
@@ -76,11 +79,21 @@ BEGIN
 END;
 `
 
+const schemaStep134SQL = `
+ALTER TABLE desktop_session
+    ADD COLUMN mode TEXT NOT NULL DEFAULT 'background'
+    CHECK (mode IN ('guide', 'copilot', 'background'));
+
+ALTER TABLE desktop_session
+    ADD COLUMN talk_session_id TEXT NOT NULL DEFAULT '';
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "desktop",
 		Steps: []sqlite.Step{
 			{Version: desktopSchemaStepVersion, SQL: schemaStep122SQL},
+			{Version: desktopSchemaStep134Version, SQL: schemaStep134SQL},
 		},
 	}
 }

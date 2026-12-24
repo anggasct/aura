@@ -4,6 +4,8 @@ import (
 	"context"
 	"image"
 	"time"
+
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 type TargetKind string
@@ -11,6 +13,14 @@ type TargetKind string
 const (
 	TargetVirtual TargetKind = "virtual"
 	TargetNode    TargetKind = "node"
+)
+
+type SessionMode string
+
+const (
+	ModeGuide      SessionMode = "guide"
+	ModeCopilot    SessionMode = "copilot"
+	ModeBackground SessionMode = "background"
 )
 
 type SessionState string
@@ -207,6 +217,8 @@ type SessionRecord struct {
 	OwnerID               string       `json:"owner_id"`
 	ConversationSessionID string       `json:"conversation_session_id"`
 	TargetKind            TargetKind   `json:"target_kind"`
+	Mode                  SessionMode  `json:"mode"`
+	TalkSessionID         string       `json:"talk_session_id,omitempty"`
 	DeviceID              string       `json:"device_id,omitempty"`
 	State                 SessionState `json:"state"`
 	StepCount             int          `json:"step_count"`
@@ -215,6 +227,23 @@ type SessionRecord struct {
 	StartedAt             time.Time    `json:"started_at"`
 	EndedAt               time.Time    `json:"ended_at,omitempty"`
 	UpdatedAt             time.Time    `json:"updated_at"`
+}
+
+type ModeTransitionResult struct {
+	SessionID        string       `json:"session_id"`
+	Mode             SessionMode  `json:"mode,omitempty"`
+	State            SessionState `json:"state,omitempty"`
+	ApprovalRequired bool         `json:"approval_required,omitempty"`
+	ApprovalTokenID  string       `json:"approval_token_id,omitempty"`
+	RequestedMode    SessionMode  `json:"requested_mode,omitempty"`
+}
+
+type SessionTaintRecorder interface {
+	RecordSessionTaint(ctx context.Context, sessionID string, mark turn.TaintMark) error
+}
+
+type TalkBridge interface {
+	PushScreenShareFrame(ctx context.Context, ownerID, talkSessionID string, jpeg []byte, width, height uint16, seq uint32) error
 }
 
 type ActionAuditEntry struct {

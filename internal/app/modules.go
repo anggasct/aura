@@ -21654,6 +21654,25 @@ func (a *appPurchasesServiceAdapter) ReconcileOrder(ctx context.Context, ownerID
 	return raw, nil
 }
 
+type appDesktopTalkBridge struct {
+	manager func() *talk.Manager
+}
+
+func (b *appDesktopTalkBridge) PushScreenShareFrame(ctx context.Context, ownerID, talkSessionID string, jpeg []byte, width, height uint16, seq uint32) error {
+	if b == nil || b.manager == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "talk bridge is unavailable")
+	}
+	mgr := b.manager()
+	if mgr == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "talk manager is unavailable")
+	}
+	sess, err := mgr.GetSession(ownerID, talkSessionID)
+	if err != nil {
+		return err
+	}
+	return sess.PushVideoFrame(ctx, jpeg, width, height, seq, false, true)
+}
+
 type desktopVaultResolver struct{}
 
 func (desktopVaultResolver) LookupVaultSecret(_ context.Context, vaultName string) ([]byte, error) {

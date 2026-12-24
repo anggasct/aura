@@ -35,12 +35,15 @@ type visionTokenBucket struct {
 	lastRefill time.Time
 }
 
-func newVisionTokenBucket(maxFPS int, now time.Time) *visionTokenBucket {
+func newVisionTokenBucket(maxFPS, ceiling int, now time.Time) *visionTokenBucket {
+	if ceiling < 1 {
+		ceiling = MaxCameraVisionFPS
+	}
 	if maxFPS < 1 {
 		maxFPS = 1
 	}
-	if maxFPS > MaxVisionMaxFPS {
-		maxFPS = MaxVisionMaxFPS
+	if maxFPS > ceiling {
+		maxFPS = ceiling
 	}
 	return &visionTokenBucket{
 		maxFPS:     maxFPS,
@@ -125,10 +128,19 @@ func (s *TalkSession) PushVideoFrame(ctx context.Context, rawJPEG []byte, width,
 		return errorf(ErrorCodeVideoInvalid, "video frame dimensions must be between 1 and 1024")
 	}
 	now := s.clock().UTC()
-	if s.visionBucket == nil {
-		s.visionBucket = newVisionTokenBucket(s.realtimeCfg.VisionMaxFPS, now)
+	var bucket *visionTokenBucket
+	if screenShare {
+		if s.screenShareBucket == nil {
+			s.screenShareBucket = newVisionTokenBucket(MaxScreenShareFPS, MaxScreenShareFPS, now)
+		}
+		bucket = s.screenShareBucket
+	} else {
+		if s.cameraBucket == nil {
+			s.cameraBucket = newVisionTokenBucket(s.realtimeCfg.VisionMaxFPS, MaxCameraVisionFPS, now)
+		}
+		bucket = s.cameraBucket
 	}
-	if !s.visionBucket.allow(now) {
+	if !bucket.allow(now) {
 		s.mu.Unlock()
 		return errorf(ErrorCodeVisionRateLimited, "live vision frame rate limit exceeded")
 	}
