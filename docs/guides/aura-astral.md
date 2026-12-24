@@ -55,3 +55,28 @@ To keep latency low and token spend minimal, Astral follows a three-tier ladder:
 - **Guide → Co-Pilot:** Escalating a live session from read-only **Guide** to interactive **Co-Pilot** requires a fresh owner confirmation and verified input monitoring + unlocked screen.
 - **Co-Pilot → Guide:** De-escalating back to read-only **Guide** takes effect immediately with zero prompt and blocks further synthetic input.
 - **Instant Voice Barge-In (`<= 50ms`):** Interrupting Aura mid-sentence immediately cancels active multi-step desktop actions locally before waiting on any network round trip.
+
+## Privacy Shield & Hybrid UI Grounding
+
+### Always-On Pre-Encode Privacy Shield
+
+Before any frame is encoded on your computer (on both live and virtual desktops), Aura's built-in Privacy Shield paints solid black boxes over:
+
+- **Password Managers:** 1Password, Bitwarden, KeePassXC, Apple Passwords / Keychain Access, Windows Credential Manager, gnome-keyring, and similar vaults.
+- **Private & Incognito Browser Windows:** Windows titled Incognito, InPrivate, Private Browsing, or Private Window.
+- **Your Custom Private Apps:** Any additional apps you mark as always masked in **Settings → This Device → Aura Astral**.
+- **Password Input Fields & Non-Allowlisted Windows:** Any password box or app outside your allowlist.
+
+Weakening the built-in shield or changing your private-app list always requires a fresh signed security confirmation.
+
+### Choosing a Visual Grounding Preset (Zero GPU Required by Default)
+
+For custom canvases without accessibility trees (such as Figma, CAD, PDF viewers, or remote desktops), choose one of three presets under **Settings → This Device → Aura Astral**:
+
+| Preset | Best For | Privacy & Fallback Behavior |
+| --- | --- | --- |
+| **Cloud Live** *(default)* | Any laptop or desktop (zero GPU required) | Uses your configured cloud AI vision provider over already-masked screenshots. |
+| **Hybrid Turbo** | Apple Silicon, GPU PCs, or homelab servers running Ollama / MLX / vLLM | Grounds clicks locally (`Qwen3-VL` / `UI-TARS`) with sub-second speed and falls back automatically to **Cloud Live** if busy or unsure. |
+| **100% Local** | Strict zero-cloud-egress environments | Locks your turn AI model, Talk transport, and visual grounder to local or homelab endpoints only—never falling back to cloud. |
+
+Use **Test & Discover Models** in Settings to auto-detect vision models from your local server and select an optional API key directly from your encrypted Secrets Vault (no manual YAML editing). If your local server is offline, Aura offers a 1-click **Switch to Cloud Live** button.

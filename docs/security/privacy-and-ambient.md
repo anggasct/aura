@@ -43,6 +43,13 @@ You can run a local model server such as **Ollama**, **llama.cpp**, or **vLLM** 
 
 With this setup, private personas never leave your local network, simple everyday tasks can stay fast and free on your local hardware, and if your internet connection drops, Aura automatically falls back to your local model.
 
+## Aura Astral Privacy Shield & 100% Local Screen Control
+
+When using **Aura Astral** live screen guidance or Co-Pilot, Aura applies two additional hardware-local protections before any pixels leave your device:
+
+- **Pre-Encode Privacy Shield:** Password managers (`1Password`, `Bitwarden`, `KeePassXC`, Apple Passwords / Keychain Access, Windows Credential Manager, `gnome-keyring`), incognito/private browser windows, password input fields, non-allowlisted windows, and owner-chosen private apps are painted solid black directly in the raw capture buffer *before* PNG/JPEG encoding. Visually grounded clicks targeting any masked region are rejected automatically.
+- **Session-Wide `100% Local` Lock:** Choosing the **100% Local** preset in **Settings → This Device → Aura Astral** enforces local-only egress across the entire session (reasoning model, voice/vision transport, and local visual grounder). Local/homelab endpoints reject cloud metadata IPs, public IPs, redirects, and `unix://` sockets, and never silently fall back to cloud providers.
+
 ## Home Assistant & Smart Home Control
 
 Connect Aura to your self-hosted **Home Assistant** server under **Settings → Devices & Nodes** (and control devices from chat, `aura home`, or the Mobile **Hub → Smart Home** screen):

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anggasct/aura/internal/channels/kit/chatcommand"
@@ -208,6 +209,8 @@ type Handler struct {
 	publicLimiter       *fixedWindowLimiter
 	pairStatusLimiter   *fixedWindowLimiter
 	globalPairLimiter   *fixedWindowLimiter
+	grounderProbeMu     sync.Mutex
+	grounderProbeStamps map[string][]time.Time
 	qrPollLimiter       *fixedWindowLimiter
 	cliLoginLockout     *cliLoginLockout
 	deviceLimiter       *fixedWindowLimiter

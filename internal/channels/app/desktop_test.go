@@ -20,6 +20,8 @@ type spyDesktopService struct {
 	resumedSession string
 	transitionedTo string
 	profileCalled  bool
+	probeCalls     int
+	probeErr       error
 	relayedInputs  int
 	rejectInputErr error
 	revokedDevice  string
@@ -52,6 +54,14 @@ func (s *spyDesktopService) TransitionSessionMode(_ context.Context, _ *appdevic
 func (s *spyDesktopService) ResolveAstralProfile(_ context.Context, _ *appdevice.Device) (json.RawMessage, error) {
 	s.profileCalled = true
 	return json.RawMessage(`{"transport":"gemini_live","voice_mode":"full_duplex","vision_mode":"native_live","display_label":"Gemini Live","zero_gpu_ready":true}`), nil
+}
+
+func (s *spyDesktopService) ProbeLocalGrounder(_ context.Context, _ *appdevice.Device, _ *DesktopGrounderProbeRequest) (json.RawMessage, error) {
+	s.probeCalls++
+	if s.probeErr != nil {
+		return nil, s.probeErr
+	}
+	return json.RawMessage(`{"reachable":true,"latency_ms":18,"discovered_models":[{"id":"qwen3-vl:8b","label":"qwen3-vl:8b","vision_capable":true}],"egress_zone":"local"}`), nil
 }
 
 func (s *spyDesktopService) RelayOwnerInput(_ context.Context, _ *appdevice.Device, _ string, _ *DesktopInputRelay) error {
@@ -178,5 +188,28 @@ func TestDesktopLivePreviewStreamAndTakeover(t *testing.T) {
 	h.routeDesktop(wModeDeEsc, reqModeDeEsc, desktopDev, "sessions/ds_1/mode")
 	if wModeDeEsc.Code != http.StatusOK || spy.transitionedTo != "guide" {
 		t.Fatalf("mode de-escalation expected 200 OK: status=%d mode=%q", wModeDeEsc.Code, spy.transitionedTo)
+	}
+
+	adminDev := &appdevice.Device{ID: "dev_admin", OwnerID: "owner-1", Capabilities: []string{appdevice.CapabilityConfigAdmin}}
+	reqProbeChat := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/astral/grounder/probe", bytes.NewBufferString(`{"endpoint_url":"http://127.0.0.1:11434/v1"}`))
+	wProbeChat := httptest.NewRecorder()
+	h.routeDesktop(wProbeChat, reqProbeChat, chatOnlyDev, "astral/grounder/probe")
+	if wProbeChat.Code != http.StatusForbidden {
+		t.Fatalf("chat-only device must be forbidden on astral/grounder/probe: status=%d", wProbeChat.Code)
+	}
+
+	for i := range grounderProbeMaxPerMinute {
+		reqProbe := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/astral/grounder/probe", bytes.NewBufferString(`{"endpoint_url":"http://127.0.0.1:11434/v1"}`))
+		wProbe := httptest.NewRecorder()
+		h.routeDesktop(wProbe, reqProbe, adminDev, "astral/grounder/probe")
+		if wProbe.Code != http.StatusOK {
+			t.Fatalf("probe #%d expected 200 OK, got %d", i, wProbe.Code)
+		}
+	}
+	reqProbeLimited := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/astral/grounder/probe", bytes.NewBufferString(`{"endpoint_url":"http://127.0.0.1:11434/v1"}`))
+	wProbeLimited := httptest.NewRecorder()
+	h.routeDesktop(wProbeLimited, reqProbeLimited, adminDev, "astral/grounder/probe")
+	if wProbeLimited.Code != http.StatusTooManyRequests {
+		t.Fatalf("11th grounder probe within 1m must fail 429 rate_limited, got %d", wProbeLimited.Code)
 	}
 }

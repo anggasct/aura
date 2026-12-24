@@ -630,6 +630,173 @@ describe('Aura Astral Overlay HUD & End-User Onboarding', () => {
     );
   });
 
+  it('supports 3 visual grounding presets, /v1/models discovery, Vault Secret Picker, 1-click Cloud Live fallback, and Save & Restart', async () => {
+    const applyBodies: Array<Record<string, unknown>> = [];
+    const probeBodies: Array<Record<string, unknown>> = [];
+    let failProbe = false;
+
+    const bridge = new MockRuntimeBridge(
+      (path, method, body) => {
+        if (path === '/v1/app/config' && method === 'GET') {
+          return {
+            active_revision: 7,
+            global_revision: 7,
+            node_local_revision: 0,
+            config_mode: 'ui',
+            safe_mode: false,
+            pending_restart: false,
+            pending_restart_fields: [],
+            etag: '"rev-7"',
+            config: {
+              desktop: {
+                enabled: true,
+                live_node: { enabled: true },
+                astral: { default_live_mode: 'guide' },
+                grounding: { preset: 'cloud_live' },
+              },
+              talk: { realtime: { vision_enabled: true } },
+            },
+            provenance: {},
+          };
+        }
+        if (path === '/v1/app/secrets' && method === 'GET') {
+          return {
+            secrets: [{ name: 'homelab_vllm_key', updated_at: '2026-12-24T00:00:00Z' }],
+          };
+        }
+        if (path === '/v1/app/desktop/astral/grounder/probe' && method === 'POST') {
+          probeBodies.push((body || {}) as Record<string, unknown>);
+          if (failProbe) {
+            throw new Error('Local vision server is unreachable. Start Ollama or switch to Cloud Live.');
+          }
+          return {
+            reachable: true,
+            latency_ms: 28,
+            discovered_models: [
+              { id: 'qwen3-vl:8b', label: 'qwen3-vl:8b', vision_capable: true },
+              { id: 'llama3.2:3b', label: 'llama3.2:3b', vision_capable: false },
+            ],
+            egress_zone: 'local',
+          };
+        }
+        if (path === '/v1/app/config/validate' && method === 'POST') {
+          return {
+            valid: true,
+            tier_required: 2,
+            biometric_required: true,
+            biometric_reasons: ['desktop.grounding.preset'],
+            restart_required: true,
+            restart_fields: ['desktop.grounding.preset'],
+            canonical_patch_sha256: 'a'.repeat(64),
+            diff: [],
+          };
+        }
+        if (path === '/v1/app/config/challenge' && method === 'POST') {
+          return {
+            nonce: 'b'.repeat(32),
+            domain: 'aura-config-apply-v1',
+            device_id: 'dev_ground_1',
+            action_kind: 'config_apply',
+            base_revision: 7,
+            payload_sha256: 'a'.repeat(64),
+            expires_at: '2026-12-24T12:00:00Z',
+          };
+        }
+        if (path === '/v1/app/config/apply' && method === 'POST') {
+          applyBodies.push((body || {}) as Record<string, unknown>);
+          return {
+            revision: 8,
+            active_revision: 8,
+            global_revision: 8,
+            node_local_revision: 0,
+            tier_applied: 2,
+            restart_required: true,
+            pending_restart: true,
+            pending_restart_fields: ['desktop.grounding.preset'],
+            biometric_verified: true,
+            restarting: true,
+          };
+        }
+        return {};
+      },
+      {
+        mode: 'tauri',
+        getActiveProfile: async () => ({
+          id: 'local_g1',
+          name: 'This Computer',
+          mode: 'local',
+          base_url: 'http://127.0.0.1:8285',
+          device_role: 'companion',
+        }),
+        getAstralPermissionStatus: async () => ({
+          os: 'macos',
+          accessibility_granted: true,
+          screen_recording_granted: true,
+          input_monitoring_granted: true,
+          screen_unlocked: true,
+          overlay_exclusion_supported: true,
+          physical_mouse_hook_supported: true,
+          remediation_steps: [],
+        }),
+        listAstralRunningApps: async () => [{ app_id: 'com.figma.Desktop', display_name: 'Figma' }],
+      },
+    );
+
+    render(
+      <SettingsHub
+        client={new AuraWorkspaceClient(bridge)}
+        initialSection="aura_astral"
+        deviceId="dev_ground_1"
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('astral-grounding-card')).toBeInTheDocument());
+    expect(screen.getByTestId('astral-grounding-preset-cloud_live')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('astral-grounding-preset-hybrid_turbo')).toBeInTheDocument();
+    expect(screen.getByTestId('astral-grounding-preset-local_only')).toBeInTheDocument();
+    expect(screen.queryByTestId('astral-local-grounder-form')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('astral-grounding-preset-hybrid_turbo'));
+    await waitFor(() => expect(screen.getByTestId('astral-local-grounder-form')).toBeInTheDocument());
+
+    const keySelect = screen.getByLabelText(/Server API Key/i);
+    await waitFor(() => expect(screen.getByRole('option', { name: 'homelab_vllm_key' })).toBeInTheDocument());
+    fireEvent.change(keySelect, { target: { value: 'vault://homelab_vllm_key' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Test & Discover Models' }));
+    await waitFor(() => expect(screen.getByTestId('astral-grounder-probe-ok')).toBeInTheDocument());
+    expect(probeBodies[0]).toEqual({
+      endpoint_url: 'http://127.0.0.1:11434/v1',
+      allow_lan_local_http: false,
+      api_key_ref: 'vault://homelab_vllm_key',
+    });
+    expect(screen.getByTestId('astral-grounder-model-picker')).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /qwen3-vl:8b \(Vision recommended\)/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Grounding Settings' }));
+    await waitFor(() => expect(screen.getByTestId('trusted-passkey-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Save & Restart' }));
+    await waitFor(() => expect(applyBodies).toHaveLength(1));
+    expect(applyBodies[0].patch).toEqual({
+      desktop: {
+        grounding: {
+          preset: 'hybrid_turbo',
+          local_endpoint_url: 'http://127.0.0.1:11434/v1',
+          local_model: 'qwen3-vl:8b',
+          allow_lan_local_http: false,
+          local_api_key_ref: 'vault://homelab_vllm_key',
+        },
+      },
+    });
+
+    failProbe = true;
+    fireEvent.click(screen.getByTestId('astral-grounding-preset-local_only'));
+    fireEvent.click(screen.getByRole('button', { name: 'Test & Discover Models' }));
+    await waitFor(() => expect(screen.getByTestId('astral-grounder-probe-error')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to Cloud Live' }));
+    expect(screen.getByTestId('astral-grounding-preset-cloud_live')).toHaveAttribute('aria-pressed', 'true');
+  });
+
   it('routes aura://astral-focus-approval from overlay to Inbox and highlights the target approval card in main App', async () => {
     const bridge = new MockRuntimeBridge(
       (path) => {

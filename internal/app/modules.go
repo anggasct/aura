@@ -6608,7 +6608,7 @@ func buildAppChannel(
 			Nodes:                newAppNodeServiceAdapter(nodesSvc),
 			NodeHandler:          newAppNodeFrameHandler(nodesSvc),
 			NodeLifecycle:        newAppNodeLifecycleAdapter(nodesSvc),
-			Desktop:              newAppDesktopServiceAdapter(desktopSvc, liveCfg, cfg),
+			Desktop:              newAppDesktopServiceAdapter(desktopSvc, liveCfg, cfg, secretVault),
 			Commands:             commands.dispatcher,
 			CommandEffects:       commands.effects,
 			Skills:               commands.skills,
@@ -22185,13 +22185,14 @@ type appDesktopServiceAdapter struct {
 	svc     *desktop.Service
 	liveCfg *atomic.Pointer[appconfig.Config]
 	cfg     *appconfig.Config
+	vault   *secret.Vault
 }
 
-func newAppDesktopServiceAdapter(svc *desktop.Service, liveCfg *atomic.Pointer[appconfig.Config], cfg *appconfig.Config) appchannel.DesktopService {
+func newAppDesktopServiceAdapter(svc *desktop.Service, liveCfg *atomic.Pointer[appconfig.Config], cfg *appconfig.Config, vault *secret.Vault) appchannel.DesktopService {
 	if svc == nil && liveCfg == nil && cfg == nil {
 		return nil
 	}
-	return &appDesktopServiceAdapter{svc: svc, liveCfg: liveCfg, cfg: cfg}
+	return &appDesktopServiceAdapter{svc: svc, liveCfg: liveCfg, cfg: cfg, vault: vault}
 }
 
 func (a *appDesktopServiceAdapter) activeConfig() *appconfig.Config {
@@ -22328,6 +22329,30 @@ func (a *appDesktopServiceAdapter) ResolveAstralProfile(_ context.Context, dev *
 	}
 	prof := desktop.ResolveAstralProfileForPreset(candidates, preferredAdapter, speechConfigured, groundingPreset)
 	return json.Marshal(prof)
+}
+
+func (a *appDesktopServiceAdapter) ProbeLocalGrounder(ctx context.Context, dev *appdevice.Device, req *appchannel.DesktopGrounderProbeRequest) (json.RawMessage, error) {
+	if dev == nil || req == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeInvalidArgument, "device and probe request are required")
+	}
+	var keyRef secret.Ref
+	if rawRef := strings.TrimSpace(req.APIKeyRef); rawRef != "" {
+		parsed, err := secret.ParseRef(rawRef)
+		if err != nil {
+			return nil, desktop.Wrapf(desktop.ErrorCodeInvalidArgument, err, "invalid api_key_ref")
+		}
+		keyRef = parsed
+	}
+	res, err := desktop.ProbeLocalGrounder(ctx, &desktop.ProbeGrounderRequest{
+		EndpointURL:       req.EndpointURL,
+		AllowLANLocalHTTP: req.AllowLANLocalHTTP,
+		APIKeyRef:         keyRef,
+		SecretResolver:    &appGroundingSecretResolver{vault: a.vault},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(res)
 }
 
 type appGroundingSecretResolver struct {
