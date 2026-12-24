@@ -22,6 +22,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/resilience"
+	"github.com/anggasct/aura/internal/platform/secret"
 	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -362,16 +363,40 @@ func (c *Client) unconfinedTransport(ctx context.Context) (sdk.Transport, error)
 	if err != nil || !dirInfo.IsDir() {
 		return nil, Errorf(ErrServerUnavailable, "server %q working directory is unavailable", c.cfg.Name)
 	}
+	resolvedEnv, err := resolveServerEnvironment(c.cfg.Environment)
+	if err != nil {
+		return nil, Errorf(ErrServerUnavailable, "server %q environment secret resolution failed", c.cfg.Name)
+	}
 	c.closeContainedLocked(ctx)
 	procCtx, procCancel := context.WithCancel(context.WithoutCancel(ctx))
 	cmd := exec.CommandContext(procCtx, resolved, c.cfg.Args...)
 	cmd.Dir = workingDir
-	cmd.Env = buildUnconfinedEnv(c.cfg.Environment)
+	cmd.Env = buildUnconfinedEnv(resolvedEnv)
 	c.unconfinedCancel = procCancel
 	return &sdk.CommandTransport{
 		Command:           cmd,
 		TerminateDuration: 2 * time.Second,
 	}, nil
+}
+
+func resolveServerEnvironment(raw map[string]string) (map[string]string, error) {
+	resolved := make(map[string]string, len(raw))
+	for key, value := range raw {
+		if strings.HasPrefix(value, "vault://") {
+			ref, err := secret.ParseRef(value)
+			if err != nil || ref.IsZero() {
+				return nil, Errorf(ErrConfigInvalid, "environment variable %q has an invalid secret reference", key)
+			}
+			val, err := ref.Reference().Resolve()
+			if err != nil {
+				return nil, Errorf(ErrServerUnavailable, "environment variable %q vault secret is unavailable", key)
+			}
+			resolved[key] = val
+			continue
+		}
+		resolved[key] = value
+	}
+	return resolved, nil
 }
 
 func (c *Client) streamRetries() int {

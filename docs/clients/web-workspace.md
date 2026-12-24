@@ -39,6 +39,15 @@ Collapsed by default during everyday General chats (toggle from the top-right he
 
 Watch coordinated multi-agent runs (**Delegated** personas and **Command Runs**) in real time across **This Chat** or **All Chats**. Inspect **Timeline**, **Workers**, **Board**, and **Output**, send live **Steer** or **Interrupt** guidance to active runs, **Cancel** or **Retry** runs, **Harvest** or **Discard** worker Git worktrees, jump to the parent session, or copy diagnostics.
 
+### Plugins Hub (`/plugins`)
+
+Browse, install, approve, and connect extensions directly from the top-level **Plugins** sidebar item without touching the CLI or YAML:
+
+- **Your Plugins & Filters:** Filter installed **Connectors**, **MCP Servers**, and **Skills** with live search and clear status badges (`Connected`, `Needs Sign-In`, `Needs Setup`, `Needs Approval`, `Trusted`).
+- **Categorized Discover & Curated MCP Presets:** Browse official **Google Workspace** connectors, **Developer Tools** (GitHub), **Personal & Open Standards** (CalDAV, CardDAV), and one-click **Curated MCP Presets** (**Context7**, **Playwright**, **Notion**, **Supabase**, **Linear**, **Figma**, **Brave Search**, **PostgreSQL**), or use **+ Add** to configure a custom MCP server or install a plugin by registry ID.
+- **In-App Connect & 1-Time Google Workspace OAuth:** Store your self-hosted Google OAuth Client ID and Secret once in Aura's encrypted Secret Vault (`vault://aura_google_client_id` / `vault://aura_google_client_secret`) to authorize Gmail, Drive, Calendar, Sheets, Contacts, and Tasks via browser PKCE OAuth2 (with paste-callback fallback), or enter GitHub and CalDAV/CardDAV credentials in-app with automatic hot-reload.
+- **Review & Approve + Enable for Aura:** Open **Details** on any plugin or MCP server to inspect declared tools (`Read` vs `Requires Approval`) and network egress hosts, approve with **"Enable for Aura"** checked by default, and toggle per-persona access anytime.
+
 ### Canvas (`/canvas`)
 
 View interactive cards, tables, charts, and forms created by Aura during a conversation, as well as isolated interactive views provided by external tools.

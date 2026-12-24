@@ -106,6 +106,7 @@ class RemoteNodeExecutionAndMeshUxTest {
         assertEquals(
             setOf(
                 WorkspaceModuleId.LIVE_AGENTS,
+                WorkspaceModuleId.PLUGINS_HUB,
                 WorkspaceModuleId.LIVE_CANVAS,
                 WorkspaceModuleId.OPERATIONS_HUB,
                 WorkspaceModuleId.ACTIVE_NODES,

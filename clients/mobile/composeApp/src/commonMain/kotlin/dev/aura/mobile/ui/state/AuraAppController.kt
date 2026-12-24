@@ -118,6 +118,7 @@ import dev.aura.mobile.protocol.OperationPreviewStaleException
 import dev.aura.mobile.protocol.OperationPreviewView
 import dev.aura.mobile.protocol.PersonaCapabilitiesCatalog
 import dev.aura.mobile.protocol.PersonaSummary
+import dev.aura.mobile.protocol.PluginOAuthCompleteRequest
 import dev.aura.mobile.protocol.PushRegistrationRequest
 import dev.aura.mobile.protocol.ReviewerSuggestionItem
 import dev.aura.mobile.protocol.RewindResult
@@ -228,6 +229,7 @@ enum class AppRoute {
     VOICE,
     SETTINGS,
     PROJECTS,
+    PLUGINS_HUB,
     CONFIG_CONTROL,
     DEVICES_AND_NODES,
     DEVICE_CAPABILITIES,
@@ -268,6 +270,7 @@ data class AuraUiState(
     val nodeUiState: dev.aura.mobile.node.DeviceCapabilitiesUiState = dev.aura.mobile.node.DeviceCapabilitiesUiState(),
     val setupWizard: SetupWizardUiState = SetupWizardUiState(),
     val configControl: ConfigControlUiState = ConfigControlUiState(),
+    val pluginsHub: PluginsHubUiState = PluginsHubUiState(),
     val astralRemote: AstralRemoteUiState = AstralRemoteUiState(),
     val themeMode: AuraThemeMode = AuraThemeMode.SYSTEM,
 
@@ -6378,7 +6381,438 @@ class AuraAppController(
         )
     }
 
-    fun approvePlugin(pluginId: String, digestPrefix: String = "") {
+    fun openPluginsHub(returnTo: AppRoute = AppRoute.WORKSPACE_HUB) {
+        navigate(AppRoute.PLUGINS_HUB, returnTo = returnTo)
+        refreshPluginsHub()
+    }
+
+    fun setPluginsHubSearch(query: String) {
+        _state.update { it.copy(pluginsHub = it.pluginsHub.copy(searchQuery = query)) }
+    }
+
+    fun setPluginsHubFilter(filter: PluginsHubFilter) {
+        _state.update { it.copy(pluginsHub = it.pluginsHub.copy(filter = filter)) }
+    }
+
+    fun dismissPluginsHubNotice() {
+        _state.update { it.copy(pluginsHub = it.pluginsHub.copy(notice = null)) }
+    }
+
+    fun refreshPluginsHub() {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(pluginsHub = it.pluginsHub.copy(loading = true, error = null)) }
+            try {
+                val catalog = api.getPluginsCatalog(paired.baseUrl, paired.credential)
+                _state.update {
+                    it.copy(
+                        pluginsHub = it.pluginsHub.copy(
+                            catalog = catalog,
+                            loading = false,
+                            error = null,
+                        ),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        pluginsHub = it.pluginsHub.copy(
+                            loading = false,
+                            error = e.message ?: "Failed to load Plugins catalog.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun installPluginFromHub(ref: String) {
+        val ops = operationCoordinator ?: return
+        val cleanRef = ref.trim()
+        if (cleanRef.isEmpty()) return
+        scope.launch {
+            _state.update { it.copy(pluginsHub = it.pluginsHub.copy(busyId = "discover:$cleanRef", error = null, notice = null)) }
+            try {
+                ops.execute("plugin.install", input = buildJsonObject { put("ref", cleanRef) })
+                _state.update {
+                    it.copy(
+                        pluginsHub = it.pluginsHub.copy(
+                            busyId = null,
+                            notice = "Installed $cleanRef into quarantine. Open Details to review and approve.",
+                        ),
+                    )
+                }
+                refreshPluginsHub()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        pluginsHub = it.pluginsHub.copy(
+                            busyId = null,
+                            error = e.message ?: "Failed to install $cleanRef.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun installSkillFromHub(ref: String) {
+        val ops = operationCoordinator ?: return
+        val cleanRef = ref.trim()
+        if (cleanRef.isEmpty()) return
+        scope.launch {
+            _state.update { it.copy(pluginsHub = it.pluginsHub.copy(busyId = "discover:$cleanRef", error = null, notice = null)) }
+            try {
+                ops.execute("skills.install", input = buildJsonObject { put("ref", cleanRef) })
+                _state.update {
+                    it.copy(
+                        pluginsHub = it.pluginsHub.copy(
+                            busyId = null,
+                            notice = "Installed skill $cleanRef into quarantine. Review and approve it in Settings.",
+                        ),
+                    )
+                }
+                refreshPluginsHub()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        pluginsHub = it.pluginsHub.copy(
+                            busyId = null,
+                            error = e.message ?: "Failed to install skill $cleanRef.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun approvePluginFromHub(pluginId: String, digestPrefix: String, enableForAura: Boolean) {
+        val target = if (enableForAura) "plugins_hub:bind_main:$pluginId" else "plugins_hub"
+        approvePlugin(pluginId, digestPrefix, refreshTargetOverride = target)
+    }
+
+    fun togglePluginPersonaFromHub(pluginId: String, personaId: String, enable: Boolean) {
+        val coord = configControlCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(pluginsHub = it.pluginsHub.copy(busyId = "persona:$pluginId:$personaId", error = null)) }
+            try {
+                val doc = coord.fetchConfig()
+                val patch = buildMobilePersonaPluginPatch(
+                    configRoot = doc.config as? JsonObject,
+                    personaId = personaId,
+                    pluginId = pluginId,
+                    enable = enable,
+                )
+                val plan = coord.validatePatch(doc.activeRevision, patch)
+                if (!plan.valid) {
+                    throw IllegalStateException(plan.errors.firstOrNull()?.message ?: "Validation failed")
+                }
+                coord.applyPatch(
+                    baseRevision = doc.activeRevision,
+                    patch = patch,
+                    reason = "${if (enable) "Enable" else "Disable"} plugin $pluginId for $personaId",
+                    knownPlan = plan,
+                )
+                _state.update {
+                    it.copy(
+                        pluginsHub = it.pluginsHub.copy(
+                            busyId = null,
+                            notice = "Updated plugin binding for $personaId.",
+                        ),
+                    )
+                }
+                refreshPluginsHub()
+                refreshPersonasAsync()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        pluginsHub = it.pluginsHub.copy(
+                            busyId = null,
+                            error = e.message ?: "Failed to update plugin binding.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleMcpPersonaFromHub(mcpEntry: String, personaId: String, enable: Boolean) {
+        val coord = configControlCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(pluginsHub = it.pluginsHub.copy(busyId = "mcp:$mcpEntry:$personaId", error = null)) }
+            try {
+                val doc = coord.fetchConfig()
+                val patch = buildMobilePersonaMcpPatch(
+                    configRoot = doc.config as? JsonObject,
+                    personaId = personaId,
+                    mcpEntry = mcpEntry,
+                    enable = enable,
+                    personas = _state.value.personas,
+                )
+                val plan = coord.validatePatch(doc.activeRevision, patch)
+                if (!plan.valid) {
+                    throw IllegalStateException(plan.errors.firstOrNull()?.message ?: "Validation failed")
+                }
+                coord.applyPatch(
+                    baseRevision = doc.activeRevision,
+                    patch = patch,
+                    reason = "${if (enable) "Enable" else "Disable"} $mcpEntry for $personaId",
+                    knownPlan = plan,
+                )
+                _state.update {
+                    it.copy(
+                        pluginsHub = it.pluginsHub.copy(
+                            busyId = null,
+                            notice = "Updated MCP server binding for $personaId.",
+                        ),
+                    )
+                }
+                refreshPluginsHub()
+                refreshPersonasAsync()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        pluginsHub = it.pluginsHub.copy(
+                            busyId = null,
+                            error = e.message ?: "Failed to update MCP binding.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun addMcpServerFromHub(
+        name: String,
+        transport: String,
+        command: String,
+        args: List<String>,
+        url: String,
+        secretEnvKey: String?,
+        secretVaultName: String?,
+        secretValue: String?,
+        compatibilityAck: Boolean,
+        enableForAura: Boolean,
+        onSuccess: () -> Unit = {},
+    ) {
+        val coord = configControlCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(pluginsHub = it.pluginsHub.copy(busyId = "add_mcp:$name", error = null, notice = null)) }
+            try {
+                val doc = coord.fetchConfig()
+                var vaultNameUsed: String? = null
+                val envSecrets = mutableMapOf<String, String>()
+                if (!secretVaultName.isNullOrBlank() && !secretValue.isNullOrBlank()) {
+                    coord.putSecret(secretVaultName, secretValue, "global", doc.activeRevision)
+                    vaultNameUsed = secretVaultName
+                    if (!secretEnvKey.isNullOrBlank()) {
+                        envSecrets[secretEnvKey] = "vault://$secretVaultName"
+                    }
+                }
+                val freshDoc = if (vaultNameUsed != null) coord.fetchConfig() else doc
+                val patch = buildMobileAddMcpPatch(
+                    configRoot = freshDoc.config as? JsonObject,
+                    name = name,
+                    transport = transport,
+                    command = command,
+                    args = args,
+                    url = url,
+                    staticCredentialVaultName = if (transport != "stdio") vaultNameUsed else null,
+                    environmentSecrets = if (transport == "stdio") envSecrets else emptyMap(),
+                    compatibilityAck = compatibilityAck,
+                    enableForAura = enableForAura,
+                    personas = _state.value.personas,
+                )
+                val plan = coord.validatePatch(freshDoc.activeRevision, patch)
+                if (!plan.valid) {
+                    throw IllegalStateException(plan.errors.firstOrNull()?.message ?: "Invalid MCP server settings")
+                }
+                val applied = coord.applyPatch(
+                    baseRevision = freshDoc.activeRevision,
+                    patch = patch,
+                    reason = "Add MCP server $name",
+                    knownPlan = plan,
+                )
+                val restartHint = if (plan.restartRequired || applied.restarting) {
+                    " Restart Aura from Settings to start the server, then approve trust."
+                } else {
+                    " Approve trust in Details to pin tools."
+                }
+                _state.update {
+                    it.copy(
+                        pluginsHub = it.pluginsHub.copy(
+                            busyId = null,
+                            notice = "Added MCP server $name.$restartHint",
+                        ),
+                    )
+                }
+                onSuccess()
+                refreshPluginsHub()
+                refreshPersonasAsync()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        pluginsHub = it.pluginsHub.copy(
+                            busyId = null,
+                            error = e.message ?: "Failed to add MCP server.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun savePluginSecretsFromHub(
+        pluginId: String?,
+        isOAuth: Boolean,
+        secrets: Map<String, String>,
+        onSuccess: () -> Unit = {},
+    ) {
+        val coord = configControlCoordinator ?: return
+        if (secrets.isEmpty()) return
+        scope.launch {
+            _state.update { it.copy(pluginsHub = it.pluginsHub.copy(busyId = "secret:${pluginId ?: "google"}", error = null, notice = null)) }
+            try {
+                val doc = coord.fetchConfig()
+                for ((vaultName, value) in secrets) {
+                    coord.putSecret(vaultName, value, "global", doc.activeRevision)
+                }
+                if (!isOAuth && pluginId != null) {
+                    try {
+                        operationCoordinator?.execute("plugin.reload")
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                    }
+                    _state.update {
+                        it.copy(
+                            pluginsHub = it.pluginsHub.copy(
+                                busyId = null,
+                                notice = "Saved credentials and reloaded $pluginId.",
+                            ),
+                        )
+                    }
+                    onSuccess()
+                    refreshPluginsHub()
+                } else if (pluginId != null) {
+                    _state.update { it.copy(pluginsHub = it.pluginsHub.copy(busyId = null)) }
+                    onSuccess()
+                    refreshPluginsHub()
+                    startPluginOAuthFromHub(pluginId)
+                } else {
+                    _state.update {
+                        it.copy(
+                            pluginsHub = it.pluginsHub.copy(
+                                busyId = null,
+                                notice = "Saved shared Google Workspace OAuth credentials in Aura Vault.",
+                            ),
+                        )
+                    }
+                    onSuccess()
+                    refreshPluginsHub()
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        pluginsHub = it.pluginsHub.copy(
+                            busyId = null,
+                            error = e.message ?: "Failed to store plugin credentials.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun startPluginOAuthFromHub(pluginId: String, preferPaste: Boolean = false) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(pluginsHub = it.pluginsHub.copy(busyId = "oauth:$pluginId", error = null)) }
+            try {
+                val started = api.startPluginOAuth(paired.baseUrl, paired.credential, pluginId, preferPaste = preferPaste)
+                _state.update {
+                    it.copy(
+                        pluginsHub = it.pluginsHub.copy(
+                            busyId = null,
+                            activeOAuthPluginId = pluginId,
+                            oauthStart = started,
+                        ),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        pluginsHub = it.pluginsHub.copy(
+                            busyId = null,
+                            error = e.message ?: "Failed to start OAuth flow.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun completePluginOAuthPasteFromHub(
+        pluginId: String,
+        state: String,
+        callbackUrl: String,
+        onSuccess: () -> Unit = {},
+    ) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(pluginsHub = it.pluginsHub.copy(busyId = "oauth_complete:$pluginId", error = null)) }
+            try {
+                api.completePluginOAuth(
+                    paired.baseUrl,
+                    paired.credential,
+                    pluginId,
+                    PluginOAuthCompleteRequest(state = state, callbackUrl = callbackUrl),
+                )
+                _state.update {
+                    it.copy(
+                        pluginsHub = it.pluginsHub.copy(
+                            busyId = null,
+                            activeOAuthPluginId = null,
+                            oauthStart = null,
+                            notice = "Connected $pluginId.",
+                        ),
+                    )
+                }
+                onSuccess()
+                refreshPluginsHub()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        pluginsHub = it.pluginsHub.copy(
+                            busyId = null,
+                            error = e.message ?: "Failed to complete OAuth connection.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun approvePlugin(pluginId: String, digestPrefix: String = "", refreshTargetOverride: String? = null) {
+        val target = refreshTargetOverride ?: "integrations:${IntegrationsTab.PLUGINS.name}"
         val cleanDigest = digestPrefix.trim()
         if (cleanDigest.length >= 12) {
             openOperationConfirm(
@@ -6388,7 +6822,7 @@ class AuraAppController(
                     put("id", pluginId)
                     put("digest", cleanDigest)
                 },
-                refreshTarget = "integrations:${IntegrationsTab.PLUGINS.name}",
+                refreshTarget = target,
             )
             return
         }
@@ -6411,8 +6845,10 @@ class AuraAppController(
                         put("id", pluginId)
                         put("digest", resolvedDigest)
                     },
-                    refreshTarget = "integrations:${IntegrationsTab.PLUGINS.name}",
+                    refreshTarget = target,
                 )
+            } catch (c: CancellationException) {
+                throw c
             } catch (e: Exception) {
                 showToast(e.message ?: "Failed to load plugin digest", isError = true)
             }
@@ -6716,10 +7152,22 @@ class AuraAppController(
                 val tab = OperationsHubTab.entries.firstOrNull { it.name == tabName } ?: _state.value.operationsHub.activeTab
                 refreshOperationsHub(tab)
             }
+            target == "plugins_hub" -> refreshPluginsHub()
+            target.startsWith("plugins_hub:bind_main:") -> {
+                val pluginId = target.removePrefix("plugins_hub:bind_main:")
+                if (pluginId.isNotBlank()) {
+                    togglePluginPersonaFromHub(pluginId, "main", true)
+                } else {
+                    refreshPluginsHub()
+                }
+            }
             target.startsWith("integrations:") -> {
                 val tabName = target.removePrefix("integrations:")
                 val tab = IntegrationsTab.entries.firstOrNull { it.name == tabName } ?: _state.value.integrationsHub.activeTab
                 refreshIntegrationsHub(tab)
+                if (_state.value.pluginsHub.catalog != null || _state.value.route == AppRoute.PLUGINS_HUB) {
+                    refreshPluginsHub()
+                }
             }
             target == "reviewer" -> refreshReviewerSafety()
             target == "paired_devices" -> {

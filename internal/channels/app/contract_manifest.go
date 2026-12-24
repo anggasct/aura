@@ -271,6 +271,31 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 		},
 		{
 			Method:         http.MethodGet,
+			Path:           "/v1/app/plugins/catalog",
+			Auth:           "owner_config_admin",
+			ResponseFields: fieldsOf[PluginsCatalogResponse](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/plugins/:id/oauth/start",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[PluginOAuthStartRequest](),
+			ResponseFields: fieldsOf[PluginOAuthStartResponse](),
+		},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1/app/plugins/:id/oauth/callback",
+			Auth:   "public",
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/plugins/:id/oauth/complete",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[PluginOAuthCompleteRequest](),
+			ResponseFields: fieldsOf[PluginOAuthCompleteResponse](),
+		},
+		{
+			Method:         http.MethodGet,
 			Path:           "/v1/app/commands",
 			Auth:           "owner_chat",
 			ResponseFields: sortedFields("commands"),

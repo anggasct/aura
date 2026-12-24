@@ -712,6 +712,133 @@ export interface PersonaCapabilitiesCatalog {
   knowledge_collections: CatalogKnowledgeCollectionEntry[];
 }
 
+export interface PluginSecretRequirement {
+  name: string;
+  label: string;
+  ref: string;
+  vault_name: string;
+  configured: boolean;
+  secret: boolean;
+  placeholder?: string;
+  help_text?: string;
+}
+
+export interface PluginToolSummary {
+  id: string;
+  name: string;
+  label: string;
+  description: string;
+  tier: 'read' | 'effect' | string;
+}
+
+export interface InstalledPluginItem {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  state: string;
+  enabled: boolean;
+  pending_approval: boolean;
+  digest: string;
+  auth_kind: string;
+  auth_status: 'connected' | 'needs_login' | 'needs_credentials' | 'none' | 'error' | string;
+  required_secrets: PluginSecretRequirement[];
+  egress: string[];
+  tools: PluginToolSummary[];
+  enabled_personas: string[];
+}
+
+export interface InstalledMCPServerItem {
+  name: string;
+  entry: string;
+  transport: string;
+  target_summary: string;
+  trust_state: string;
+  trusted: boolean;
+  pinned_tool_count: number;
+  tools: string[];
+  enabled_personas: string[];
+}
+
+export interface InstalledSkillItem {
+  id: string;
+  name: string;
+  description: string;
+  origin: string;
+  state: string;
+  enabled: boolean;
+}
+
+export interface MCPPresetEnvPlaceholder {
+  key: string;
+  label: string;
+  vault_name: string;
+  placeholder?: string;
+  required: boolean;
+}
+
+export interface MCPPresetTemplate {
+  name: string;
+  transport: 'stdio' | 'streamable_http' | 'sse' | string;
+  command?: string;
+  args?: string[];
+  url?: string;
+  requires_local_runtime: boolean;
+  env_placeholders?: MCPPresetEnvPlaceholder[];
+}
+
+export interface DiscoverPluginItem {
+  id: string;
+  kind: 'connector' | 'mcp_preset' | 'skill' | string;
+  category: string;
+  category_label: string;
+  name: string;
+  description: string;
+  icon_key: string;
+  auth_kind: string;
+  install_source: string;
+  registry_ref?: string;
+  version?: string;
+  installed: boolean;
+  mcp_preset?: MCPPresetTemplate;
+  required_secrets: PluginSecretRequirement[];
+  egress: string[];
+  tools_preview: string[];
+}
+
+export interface PluginRegistryStatus {
+  enabled: boolean;
+  reachable: boolean;
+  error_hint?: string;
+}
+
+export interface PluginsCatalogResponse {
+  installed: {
+    plugins: InstalledPluginItem[];
+    mcp_servers: InstalledMCPServerItem[];
+    skills: InstalledSkillItem[];
+  };
+  discover: DiscoverPluginItem[];
+  registry_status: PluginRegistryStatus;
+  google_oauth_configured: boolean;
+}
+
+export interface PluginOAuthStartResponse {
+  status: 'ready' | 'credentials_missing' | string;
+  authorize_url?: string;
+  state?: string;
+  redirect_uri?: string;
+  mode?: 'callback' | 'paste' | string;
+  expires_at?: string;
+  required_secrets?: PluginSecretRequirement[];
+}
+
+export interface PluginOAuthCompleteResponse {
+  plugin_id: string;
+  connected: boolean;
+  reloaded: boolean;
+}
+
 export type DeliveryMode = 'queue' | 'steer' | 'interrupt';
 
 export type DeviceRole = 'companion' | 'executor' | 'standalone';
@@ -1735,7 +1862,7 @@ export interface DesktopSessionModeResponse {
   requested_mode?: 'guide' | 'copilot' | 'background';
 }
 
-export type WorkspaceNav = 'chat' | 'agents' | 'canvas' | 'inbox' | 'ops' | 'settings';
+export type WorkspaceNav = 'chat' | 'agents' | 'plugins' | 'canvas' | 'inbox' | 'ops' | 'settings';
 
 export type SettingsSection =
   | 'appearance'

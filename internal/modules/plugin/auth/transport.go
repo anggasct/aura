@@ -45,14 +45,68 @@ func NewSecretResolver() SecretResolver {
 	return secretResolver{}
 }
 
+func VaultNameForSecretRef(raw string) string {
+	ref, err := secret.ParseRef(strings.TrimSpace(raw))
+	if err != nil || ref.IsZero() {
+		return ""
+	}
+	r := ref.Reference()
+	if r.Vault != "" {
+		return r.Vault
+	}
+	if r.Env != "" {
+		if r.Env == "AURA_GMAIL_CLIENT_ID" {
+			return "aura_google_client_id"
+		}
+		if r.Env == "AURA_GMAIL_CLIENT_SECRET" {
+			return "aura_google_client_secret"
+		}
+		lower := strings.ToLower(r.Env)
+		if secret.ValidVaultName(lower) {
+			return lower
+		}
+	}
+	return ""
+}
+
 func (secretResolver) ResolveSecret(_ context.Context, raw string) (string, error) {
 	ref, err := secret.ParseRef(raw)
 	if err != nil || ref.IsZero() {
-		return "", Errorf(ErrInvalid, "credential reference must use env:// or file://")
+		return "", Errorf(ErrInvalid, "credential reference must use env://, file://, or vault://")
 	}
-	value, err := ref.Reference().Resolve()
-	if err != nil || strings.TrimSpace(value) == "" {
-		return "", Errorf(ErrRequired, "credential is unavailable")
+	resolved := ref.Reference()
+	if value, rerr := resolved.Resolve(); rerr == nil && strings.TrimSpace(value) != "" {
+		return value, nil
 	}
-	return value, nil
+	if resolved.Env != "" {
+		lower := strings.ToLower(resolved.Env)
+		if secret.ValidVaultName(lower) {
+			if value, verr := (secret.Reference{Vault: lower}).Resolve(); verr == nil && strings.TrimSpace(value) != "" {
+				return value, nil
+			}
+		}
+		if sharedEnv, ok := sharedGoogleFallbackEnv(resolved.Env); ok {
+			if value, serr := (secret.Reference{Env: sharedEnv}).Resolve(); serr == nil && strings.TrimSpace(value) != "" {
+				return value, nil
+			}
+			sharedVault := strings.ToLower(sharedEnv)
+			if secret.ValidVaultName(sharedVault) {
+				if value, verr := (secret.Reference{Vault: sharedVault}).Resolve(); verr == nil && strings.TrimSpace(value) != "" {
+					return value, nil
+				}
+			}
+		}
+	}
+	return "", Errorf(ErrRequired, "credential is unavailable")
+}
+
+func sharedGoogleFallbackEnv(envName string) (string, bool) {
+	switch envName {
+	case "AURA_GMAIL_CLIENT_ID":
+		return "AURA_GOOGLE_CLIENT_ID", true
+	case "AURA_GMAIL_CLIENT_SECRET":
+		return "AURA_GOOGLE_CLIENT_SECRET", true
+	default:
+		return "", false
+	}
 }

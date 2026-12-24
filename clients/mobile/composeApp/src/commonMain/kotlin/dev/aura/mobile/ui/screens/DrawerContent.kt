@@ -108,11 +108,16 @@ fun buildWorkspaceHubState(state: AuraUiState): WorkspaceHubState {
     val onlineSpatial = state.ambientFleet.nodes.count { it.online }
     val astralLive = state.astralRemote.sessions.count { isAstralSessionLive(it.state) }
     val astralReady = state.astralRemote.nodes.count { it.online && it.astralEnabled }
+    val installedPluginsTotal = state.pluginsHub.catalog?.let {
+        it.installed.plugins.size + it.installed.mcpServers.size + it.installed.skills.size
+    } ?: 0
     return WorkspaceHubState(
         showLiveAgents = true,
         liveAgentsCount = state.activity.liveAgentsBadgeCount,
         liveAgentsAlert = state.activity.failedRunCount > 0 || state.activity.waitingCount > 0,
         liveAgentsStatusLabel = state.activity.drawerStatusLabel,
+        showPluginsHub = true,
+        installedPluginsCount = installedPluginsTotal,
         showLiveCanvas = true,
         canvasPanelCount = state.canvasPanels.size,
         showOperationsHub = true,

@@ -87,6 +87,11 @@ import dev.aura.mobile.protocol.PairRedeemResponse
 import dev.aura.mobile.protocol.PairStatusResponse
 import dev.aura.mobile.protocol.PatchSessionResponse
 import dev.aura.mobile.protocol.PersonaCapabilitiesCatalog
+import dev.aura.mobile.protocol.PluginOAuthCompleteRequest
+import dev.aura.mobile.protocol.PluginOAuthCompleteResponse
+import dev.aura.mobile.protocol.PluginOAuthStartRequest
+import dev.aura.mobile.protocol.PluginOAuthStartResponse
+import dev.aura.mobile.protocol.PluginsCatalogResponse
 import dev.aura.mobile.protocol.PersonasResponse
 import dev.aura.mobile.protocol.PreviewStaleEnvelope
 import dev.aura.mobile.protocol.ProjectEnvelopeResponse
@@ -304,6 +309,54 @@ class AuraApiClient(
         val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/personas/capabilities-catalog"
         val response = httpClient.get(url) {
             header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun getPluginsCatalog(
+        baseUrl: String,
+        credential: String,
+    ): PluginsCatalogResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/plugins/catalog"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun startPluginOAuth(
+        baseUrl: String,
+        credential: String,
+        pluginId: String,
+        preferPaste: Boolean = false,
+    ): PluginOAuthStartResponse {
+        val encodedId = pluginId.encodeURLPathPart()
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/plugins/$encodedId/oauth/start"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(
+                AuraWireJson.encodeToString(
+                    PluginOAuthStartRequest.serializer(),
+                    PluginOAuthStartRequest(preferPaste = preferPaste),
+                ),
+            )
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun completePluginOAuth(
+        baseUrl: String,
+        credential: String,
+        pluginId: String,
+        request: PluginOAuthCompleteRequest,
+    ): PluginOAuthCompleteResponse {
+        val encodedId = pluginId.encodeURLPathPart()
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/plugins/$encodedId/oauth/complete"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(PluginOAuthCompleteRequest.serializer(), request))
         }
         return decodeOrThrow(response)
     }

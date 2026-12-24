@@ -68,10 +68,10 @@ When plain text is not enough, Aura can open interactive views in **Canvas** (`/
 
 ## Skills, External Tools (MCP) & Connector Plugins
 
-Extend Aura safely from **Settings → Tools & Extensions**:
+Extend Aura safely from the top-level **Plugins** hub (`/plugins` on Web/Desktop, **Hub → Plugins** on Mobile) or **Settings → Tools & Extensions**:
 
 - **Reusable Skills:** Skills are reusable playbooks of domain instructions (and optional sandboxed scripts) that you can activate in any chat with `/skill <name>` or let Aura pick automatically. Any new or AI-drafted skill starts quarantined until you review and approve it.
-- **External Tool Servers (MCP):** Connect Aura to external Model Context Protocol (MCP) tool servers over local commands or HTTPS. Aura reviews and locks tool definitions when you first approve a server so a remote tool cannot silently change its behavior later. You can also expose selected safe Aura features (like searching your memory or knowledge base) to other MCP-compatible apps.
-- **Official Connector Plugins:** Connect Aura to your everyday accounts with separate, isolated connector plugins:
+- **External Tool Servers (MCP) & Curated Presets:** Connect Aura to external Model Context Protocol (MCP) tool servers over local commands or HTTPS using one-click curated presets (**Context7**, **Playwright**, **Notion**, **Supabase**, **Linear**, **Figma**, **Brave Search**, **PostgreSQL**) or custom entries. Aura reviews and locks tool definitions when you first approve a server so a remote tool cannot silently change its behavior later. You can also expose selected safe Aura features (like searching your memory or knowledge base) to other MCP-compatible apps.
+- **Official Connector Plugins & In-App Connect:** Connect Aura to your everyday accounts with separate, isolated connector plugins:
   - **Gmail** · **GitHub** · **Google Calendar** · **Google Drive** · **Google Sheets** · **Google Contacts** · **Google Tasks** · **CalDAV** · **CardDAV**
-  - Plugins are reviewed and approved by you before running, can be authorized securely with `aura plugin login <name>`, and reload cleanly without restarting Aura. If a plugin or external server misbehaves, Aura automatically isolates it so the rest of your assistant stays up and running.
+  - Plugins install quarantined until you review their declared tools and network egress hosts and approve them (with **Enable for Aura** selected by default). Authorize Google Workspace plugins in-app via browser PKCE OAuth2 after a 1-time shared Google OAuth setup in Aura's Secret Vault, enter GitHub or CalDAV/CardDAV credentials directly into the Vault modal, or use `aura plugin login <name>` on the CLI. Plugins reload cleanly without restarting Aura, and any misbehaving plugin is automatically isolated so the rest of your assistant stays up and running.

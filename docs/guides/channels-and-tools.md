@@ -47,9 +47,9 @@ This page gives a quick overview of every app, messaging channel, built-in tool,
 - **Interactive Canvas:** Rich tables, cards, and forms inline, plus isolated external tool views.
 - **Smart Home, Sensors, Device Nodes & Purchases:** Home Assistant control, ambient sensor rules, paired phone/computer capabilities, and biometric-approved single-use virtual card purchases.
 
-## Official Connector Plugins
+## Official Connector Plugins & Plugins Hub
 
-Aura includes nine separate connector plugins. Each installs quarantined until you review and approve it (`aura plugin review` and `aura plugin approve`), authorizes cleanly (`aura plugin login <name>`), and reloads without restarting Aura:
+Open **Plugins** (`/plugins` on Web/Desktop, **Hub → Plugins** on Mobile) to browse official connectors, curated MCP presets (**Context7**, **Playwright**, **Notion**, **Supabase**, **Linear**, **Figma**, **Brave Search**, **PostgreSQL**), and skills. Aura includes nine separate connector plugins. Each installs quarantined until you review and approve it (in-app with **Enable for Aura** or via `aura plugin review` / `aura plugin approve`), authorizes cleanly in-app (shared 1-time Google OAuth Vault setup + PKCE browser flow, or Vault token/Basic Auth modal; CLI `aura plugin login <name>` remains available), and reloads without restarting Aura:
 
 | Plugin | What It Connects To |
 | --- | --- |

@@ -34,6 +34,7 @@ Open **Hub** for quick access to Aura's active tools and dashboards, using the e
 
 - **Inbox:** Resolve pending action approvals and open clarifications together under **Pending**, read scheduled briefs and alerts under **Updates**, and review **History**.
 - **Live Agents:** Monitor, steer or interrupt, cancel, or retry running multi-agent tasks (`Delegated` personas and `Command Runs`).
+- **Plugins:** Browse **Your Plugins** and categorized **Discover** shelves (Google Workspace, GitHub, CalDAV/CardDAV, and curated MCP presets), install plugins or add custom MCP servers, configure 1-time Google OAuth or token credentials in Aura Vault, complete PKCE OAuth browser sign-in with paste fallback, approve with **Enable for Aura**, and toggle per-persona access from the Details sheet.
 - **Canvas:** Jump to active interactive panels and forms.
 - **Aura Astral:** Supervise and control your opted-in Mac, Windows, and Linux desktops remotely—pick computers by friendly name, watch masked previews with exact target crosshairs, switch between **Guide** and **Co-Pilot**, pause/resume, trigger **Panic Stop All Desktops**, approve `desktop.commit` steps with hardware-backed **BiometricPrompt**, and compile completed sessions into quarantined skills with 1-tap **Review & Activate Skill**.
 - **Operations (7 Tabs):** Manage **Schedules**, **Workflows**, **Handoffs**, **Goals**, **Memory & Vault**, **Active Nodes** (paired devices & Smart Home), and **Health & Evolution** (diagnostics, limitations, self-improvement, evals).

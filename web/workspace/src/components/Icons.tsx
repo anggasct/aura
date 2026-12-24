@@ -21,6 +21,14 @@ function BaseIcon({ size = 18, children, ...props }: IconProps) {
   );
 }
 
+export function PuzzleIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M19.4 12.9c0-1.1-.9-2-2-2h-1.4V7.5a2 2 0 0 0-2-2h-3.4V4.1a2 2 0 1 0-4 0v1.4H4.5a2 2 0 0 0-2 2v3.1h1.4a2 2 0 1 1 0 4H2.5v3.4a2 2 0 0 0 2 2h3.4v-1.4a2 2 0 1 1 4 0V20h3.4a2 2 0 0 0 2-2v-3.1h1.4c1.1 0 2-.9 2-2z" />
+    </BaseIcon>
+  );
+}
+
 export function CpuIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>

@@ -110,6 +110,7 @@ type HandlerOptions struct {
 	Turns                 TurnSubmitter
 	Personas              PersonaLookup
 	PersonaCatalog        PersonaCapabilitiesCatalogProvider
+	PluginsHub            PluginsHubProvider
 	Hub                   *turn.SessionHub
 	ApprovalCards         durable.ApprovalCardStore
 	ApprovalResolver      durable.ApprovalResolver
@@ -165,6 +166,7 @@ type Handler struct {
 	turns                 TurnSubmitter
 	personas              PersonaLookup
 	personaCatalog        PersonaCapabilitiesCatalogProvider
+	pluginsHub            PluginsHubProvider
 	hub                   *turn.SessionHub
 	approvalCards         durable.ApprovalCardStore
 	approvalResolver      durable.ApprovalResolver
@@ -254,6 +256,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		turns:                 opts.Turns,
 		personas:              opts.Personas,
 		personaCatalog:        opts.PersonaCatalog,
+		pluginsHub:            opts.PluginsHub,
 		hub:                   opts.Hub,
 		approvalCards:         opts.ApprovalCards,
 		approvalResolver:      opts.ApprovalResolver,
@@ -398,6 +401,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/v1/app/web/cli-login/redeem" && r.Method == http.MethodPost:
 		h.handleWebCLILoginRedeem(w, r)
 		return
+	case strings.HasPrefix(path, "/v1/app/plugins/"):
+		if pluginID, ok := isPublicPluginOAuthCallbackPath(path, r.Method); ok {
+			h.handlePluginOAuthCallback(w, r, pluginID)
+			return
+		}
 	case path == "/v1/telephony/webhook" && r.Method == http.MethodPost:
 		h.handleTelephonyWebhook(w, r)
 		return
@@ -477,6 +485,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.handlePersonaCapabilitiesCatalog(w, r)
+		return
+	case strings.HasPrefix(path, "/v1/app/plugins/"):
+		if !requireOwnerConfigAdmin(w, dev) {
+			return
+		}
+		h.routePluginsHub(w, r, strings.TrimPrefix(path, "/v1/app/plugins/"))
 		return
 	case strings.HasPrefix(path, "/v1/app/avatars/"):
 		h.routeAvatars(w, r, dev, strings.TrimPrefix(path, "/v1/app/avatars/"))

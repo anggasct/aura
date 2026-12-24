@@ -46,6 +46,7 @@ const val OPERATIONS_MODULE_LABEL: String = "Operations"
 
 enum class WorkspaceModuleId {
     LIVE_AGENTS,
+    PLUGINS_HUB,
     LIVE_CANVAS,
     OPERATIONS_HUB,
     ACTIVE_NODES,
@@ -60,6 +61,8 @@ data class WorkspaceHubState(
     val liveAgentsCount: Int = 0,
     val liveAgentsAlert: Boolean = false,
     val liveAgentsStatusLabel: String? = null,
+    val showPluginsHub: Boolean = true,
+    val installedPluginsCount: Int = 0,
     val showLiveCanvas: Boolean = false,
     val canvasPanelCount: Int = 0,
     val showOperationsHub: Boolean = true,
@@ -109,6 +112,20 @@ fun buildWorkspaceHubItems(state: WorkspaceHubState): List<WorkspaceHubItem> = b
                 subtitle = subtitle,
                 badgeCount = state.liveAgentsCount,
                 isAlert = state.liveAgentsAlert,
+            ),
+        )
+    }
+    if (state.showPluginsHub) {
+        add(
+            WorkspaceHubItem(
+                id = WorkspaceModuleId.PLUGINS_HUB,
+                title = "Plugins",
+                subtitle = if (state.installedPluginsCount > 0) {
+                    "${state.installedPluginsCount} installed"
+                } else {
+                    "Connectors, MCP & Skills"
+                },
+                badgeCount = state.installedPluginsCount,
             ),
         )
     }
@@ -195,6 +212,7 @@ fun buildWorkspaceHubItems(state: WorkspaceHubState): List<WorkspaceHubItem> = b
 
 private fun WorkspaceModuleId.icon(): ImageVector = when (this) {
     WorkspaceModuleId.LIVE_AGENTS -> AuraIcons.Activity
+    WorkspaceModuleId.PLUGINS_HUB -> AuraIcons.Sparkles
     WorkspaceModuleId.LIVE_CANVAS -> AuraIcons.Layers
     WorkspaceModuleId.OPERATIONS_HUB -> AuraIcons.Terminal
     WorkspaceModuleId.ACTIVE_NODES -> AuraIcons.Flash
