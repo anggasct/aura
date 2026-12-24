@@ -19117,6 +19117,22 @@
       ]
     },
     {
+      "method": "POST",
+      "path": "/v1/app/desktop/astral/grounder/probe",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "allow_lan_local_http",
+        "api_key_ref",
+        "endpoint_url"
+      ],
+      "response_fields": [
+        "discovered_models",
+        "egress_zone",
+        "latency_ms",
+        "reachable"
+      ]
+    },
+    {
       "method": "GET",
       "path": "/v1/app/desktop/astral/profile",
       "auth": "owner_chat",

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AuraWorkspaceClient } from '../../api/client';
 import type {
+  AstralDiscoveredModel,
+  AstralGroundingPreset,
   AstralOverlayExclusionResult,
   AstralPermissionKind,
   AstralPermissionStatus,
@@ -8,6 +10,7 @@ import type {
   AstralRunningApp,
   ConfigDocumentResponse,
   DesktopProfile,
+  SecretMeta,
 } from '../../api/types';
 import {
   AlertTriangleIcon,
@@ -38,6 +41,34 @@ interface PermissionChecklistItem {
   optionalForGuide?: boolean;
 }
 
+interface GroundingPresetOption {
+  id: AstralGroundingPreset;
+  title: string;
+  badge: string;
+  description: string;
+}
+
+const GROUNDING_PRESETS: GroundingPresetOption[] = [
+  {
+    id: 'cloud_live',
+    title: 'Cloud Live',
+    badge: 'Default · No GPU required',
+    description: 'Uses your configured cloud AI vision provider over already-masked screenshots.',
+  },
+  {
+    id: 'hybrid_turbo',
+    title: 'Hybrid Turbo',
+    badge: 'Local GPU + Cloud Fallback',
+    description: 'Uses a local or homelab vision server for fast canvas clicks, falling back automatically to Cloud Live if busy or unsure.',
+  },
+  {
+    id: 'local_only',
+    title: '100% Local',
+    badge: 'Never leaves your network',
+    description: 'Locks AI reasoning, voice/vision, and canvas grounding strictly to local or homelab servers with zero cloud traffic.',
+  },
+];
+
 function readBoolPath(root: Record<string, unknown> | undefined, path: string[]): boolean {
   let cursor: unknown = root;
   for (const segment of path) {
@@ -58,6 +89,11 @@ function readStringPath(root: Record<string, unknown> | undefined, path: string[
     cursor = (cursor as Record<string, unknown>)[segment];
   }
   return typeof cursor === 'string' ? cursor : '';
+}
+
+function parseGroundingPreset(raw: string): AstralGroundingPreset {
+  if (raw === 'hybrid_turbo' || raw === 'local_only') return raw;
+  return 'cloud_live';
 }
 
 function voiceModeLabel(mode: AstralProfileResponse['voice_mode']): string {
@@ -88,10 +124,18 @@ function savedAppsStorageKey(deviceId: string): string {
   return `aura:astral:allowed_apps:${deviceId || 'local'}`;
 }
 
-function loadSavedApps(deviceId: string): string[] {
+function savedSensitiveAppsStorageKey(deviceId: string): string {
+  return `aura:astral:sensitive_apps:${deviceId || 'local'}`;
+}
+
+function savedBuiltinDenylistStorageKey(deviceId: string): string {
+  return `aura:astral:builtin_denylist:${deviceId || 'local'}`;
+}
+
+function loadSavedStringList(key: string): string[] {
   if (typeof window === 'undefined' || !window.localStorage) return [];
   try {
-    const raw = window.localStorage.getItem(savedAppsStorageKey(deviceId));
+    const raw = window.localStorage.getItem(key);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -101,10 +145,46 @@ function loadSavedApps(deviceId: string): string[] {
   }
 }
 
-function persistSavedApps(deviceId: string, apps: string[]) {
+function persistSavedStringList(key: string, items: string[]) {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    window.localStorage.setItem(savedAppsStorageKey(deviceId), JSON.stringify(apps));
+    window.localStorage.setItem(key, JSON.stringify(items));
+  } catch {
+    return;
+  }
+}
+
+function loadSavedApps(deviceId: string): string[] {
+  return loadSavedStringList(savedAppsStorageKey(deviceId));
+}
+
+function persistSavedApps(deviceId: string, apps: string[]) {
+  persistSavedStringList(savedAppsStorageKey(deviceId), apps);
+}
+
+function loadSavedSensitiveApps(deviceId: string): string[] {
+  return loadSavedStringList(savedSensitiveAppsStorageKey(deviceId));
+}
+
+function persistSavedSensitiveApps(deviceId: string, apps: string[]) {
+  persistSavedStringList(savedSensitiveAppsStorageKey(deviceId), apps);
+}
+
+function loadSavedBuiltinDenylist(deviceId: string): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return true;
+  try {
+    const raw = window.localStorage.getItem(savedBuiltinDenylistStorageKey(deviceId));
+    if (raw === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function persistSavedBuiltinDenylist(deviceId: string, enabled: boolean) {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(savedBuiltinDenylistStorageKey(deviceId), enabled ? 'true' : 'false');
   } catch {
     return;
   }
@@ -122,6 +202,11 @@ export function AuraAstralSettingsScreen({
   const [status, setStatus] = useState<AstralPermissionStatus | null>(null);
   const [apps, setApps] = useState<AstralRunningApp[]>([]);
   const [selectedAppIds, setSelectedAppIds] = useState<string[]>(() => loadSavedApps(deviceId));
+  const [sensitiveAppIds, setSensitiveAppIds] = useState<string[]>(() => loadSavedSensitiveApps(deviceId));
+  const [builtinDenylistEnabled, setBuiltinDenylistEnabled] = useState<boolean>(() =>
+    loadSavedBuiltinDenylist(deviceId),
+  );
+  const [switchedToCloudNotice, setSwitchedToCloudNotice] = useState(false);
   const [appQuery, setAppQuery] = useState('');
   const [activeProfile, setActiveProfile] = useState<DesktopProfile | null>(null);
   const [astralProfile, setAstralProfile] = useState<AstralProfileResponse | null>(null);
@@ -130,16 +215,40 @@ export function AuraAstralSettingsScreen({
     configuredDefaultMode === 'copilot' ? 'copilot' : 'guide',
   );
   const [modeDirty, setModeDirty] = useState(false);
+
+  const configuredPreset = parseGroundingPreset(
+    readStringPath(doc?.config, ['desktop', 'grounding', 'preset']),
+  );
+  const configuredEndpoint = readStringPath(doc?.config, ['desktop', 'grounding', 'local_endpoint_url']);
+  const configuredModel = readStringPath(doc?.config, ['desktop', 'grounding', 'local_model']);
+  const configuredKeyRef = readStringPath(doc?.config, ['desktop', 'grounding', 'local_api_key_ref']);
+  const configuredAllowLAN = readBoolPath(doc?.config, ['desktop', 'grounding', 'allow_lan_local_http']);
+
+  const [groundingPreset, setGroundingPreset] = useState<AstralGroundingPreset>(configuredPreset);
+  const [localEndpointURL, setLocalEndpointURL] = useState(configuredEndpoint || 'http://127.0.0.1:11434/v1');
+  const [localModel, setLocalModel] = useState(configuredModel);
+  const [localAPIKeyRef, setLocalAPIKeyRef] = useState(configuredKeyRef);
+  const [allowLANLocalHTTP, setAllowLANLocalHTTP] = useState(configuredAllowLAN);
+  const [groundingDirty, setGroundingDirty] = useState(false);
+  const [vaultSecrets, setVaultSecrets] = useState<SecretMeta[]>([]);
+  const [discoveredModels, setDiscoveredModels] = useState<AstralDiscoveredModel[]>([]);
+  const [probingGrounder, setProbingGrounder] = useState(false);
+  const [probeError, setProbeError] = useState<string | null>(null);
+  const [probeLatencyMS, setProbeLatencyMS] = useState<number | null>(null);
+
   const [overlayTest, setOverlayTest] = useState<AstralOverlayExclusionResult | null>(null);
   const [loading, setLoading] = useState(isDesktop);
   const [testingOverlay, setTestingOverlay] = useState(false);
   const [enabling, setEnabling] = useState(false);
+  const [savingGrounding, setSavingGrounding] = useState(false);
   const [applyingPolicy, setApplyingPolicy] = useState(false);
   const [policyNotice, setPolicyNotice] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
 
   useEffect(() => {
     setSelectedAppIds(loadSavedApps(deviceId));
+    setSensitiveAppIds(loadSavedSensitiveApps(deviceId));
+    setBuiltinDenylistEnabled(loadSavedBuiltinDenylist(deviceId));
   }, [deviceId]);
 
   useEffect(() => {
@@ -147,6 +256,16 @@ export function AuraAstralSettingsScreen({
       setDefaultLiveMode(configuredDefaultMode === 'copilot' ? 'copilot' : 'guide');
     }
   }, [configuredDefaultMode, modeDirty]);
+
+  useEffect(() => {
+    if (!groundingDirty) {
+      setGroundingPreset(configuredPreset);
+      setLocalEndpointURL(configuredEndpoint || 'http://127.0.0.1:11434/v1');
+      setLocalModel(configuredModel);
+      setLocalAPIKeyRef(configuredKeyRef);
+      setAllowLANLocalHTTP(configuredAllowLAN);
+    }
+  }, [configuredAllowLAN, configuredEndpoint, configuredKeyRef, configuredModel, configuredPreset, groundingDirty]);
 
   useEffect(() => {
     let active = true;
@@ -157,6 +276,14 @@ export function AuraAstralSettingsScreen({
       })
       .catch(() => {
         if (active) setAstralProfile(null);
+      });
+    client
+      .listSecrets()
+      .then((secrets) => {
+        if (active) setVaultSecrets(Array.isArray(secrets) ? secrets : []);
+      })
+      .catch(() => {
+        if (active) setVaultSecrets([]);
       });
     return () => {
       active = false;
@@ -280,10 +407,41 @@ export function AuraAstralSettingsScreen({
 
   const handleToggleApp = (appId: string) => {
     setSelectedAppIds((prev) => {
-      const next = prev.includes(appId) ? prev.filter((id) => id !== appId) : [...prev, appId];
+      const adding = !prev.includes(appId);
+      const next = adding ? [...prev, appId] : prev.filter((id) => id !== appId);
       persistSavedApps(deviceId, next);
+      if (adding) {
+        setSensitiveAppIds((prevSensitive) => {
+          if (!prevSensitive.includes(appId)) return prevSensitive;
+          const nextSensitive = prevSensitive.filter((id) => id !== appId);
+          persistSavedSensitiveApps(deviceId, nextSensitive);
+          return nextSensitive;
+        });
+      }
       return next;
     });
+  };
+
+  const handleToggleSensitiveApp = (appId: string) => {
+    setSensitiveAppIds((prev) => {
+      const adding = !prev.includes(appId);
+      const next = adding ? [...prev, appId] : prev.filter((id) => id !== appId);
+      persistSavedSensitiveApps(deviceId, next);
+      if (adding) {
+        setSelectedAppIds((prevAllowed) => {
+          if (!prevAllowed.includes(appId)) return prevAllowed;
+          const nextAllowed = prevAllowed.filter((id) => id !== appId);
+          persistSavedApps(deviceId, nextAllowed);
+          return nextAllowed;
+        });
+      }
+      return next;
+    });
+  };
+
+  const handleToggleBuiltinDenylist = (enabled: boolean) => {
+    setBuiltinDenylistEnabled(enabled);
+    persistSavedBuiltinDenylist(deviceId, enabled);
   };
 
   const handleOpenSettings = async (permission: AstralPermissionKind) => {
@@ -312,22 +470,113 @@ export function AuraAstralSettingsScreen({
     }
   };
 
+  const handleProbeGrounder = async () => {
+    setProbingGrounder(true);
+    setProbeError(null);
+    setProbeLatencyMS(null);
+    setSwitchedToCloudNotice(false);
+    try {
+      const res = await client.probeAstralGrounder({
+        endpoint_url: localEndpointURL.trim(),
+        allow_lan_local_http: allowLANLocalHTTP,
+        api_key_ref: localAPIKeyRef || undefined,
+      });
+      setProbeLatencyMS(res.latency_ms);
+      const models = Array.isArray(res.discovered_models) ? res.discovered_models : [];
+      setDiscoveredModels(models);
+      if (models.length === 0) {
+        setLocalModel('');
+        setProbeError(
+          'Connected, but no models are loaded on this server yet. Pull a vision model like Qwen3-VL or UI-TARS, or switch to Cloud Live.',
+        );
+      } else if (!localModel || !models.some((m) => m.id === localModel)) {
+        const preferred = models.find((m) => m.vision_capable) || models[0];
+        setLocalModel(preferred.id);
+        setGroundingDirty(true);
+      }
+    } catch (err) {
+      setDiscoveredModels([]);
+      setProbeError(
+        err instanceof Error
+          ? err.message
+          : 'Could not reach your local vision server. Check that Ollama, MLX, or vLLM is running, or switch to Cloud Live.',
+      );
+    } finally {
+      setProbingGrounder(false);
+    }
+  };
+
+  const handleSwitchToCloudLive = () => {
+    const needsSave = configuredPreset !== 'cloud_live';
+    setGroundingDirty(needsSave);
+    setGroundingPreset('cloud_live');
+    setProbeError(null);
+    setProbeLatencyMS(null);
+    setSwitchedToCloudNotice(needsSave);
+  };
+
+  const buildGroundingPatch = (): Record<string, unknown> | null => {
+    if (groundingPreset === 'cloud_live' && !groundingDirty) {
+      return null;
+    }
+    if (groundingPreset === 'cloud_live') {
+      return {
+        preset: 'cloud_live',
+      };
+    }
+    return {
+      preset: groundingPreset,
+      local_endpoint_url: localEndpointURL.trim(),
+      local_model: localModel.trim(),
+      allow_lan_local_http: allowLANLocalHTTP,
+      local_api_key_ref: localAPIKeyRef,
+    };
+  };
+
+  const handleSaveGroundingOnly = async () => {
+    if (savingGrounding || !doc) return;
+    if (groundingPreset !== 'cloud_live' && (!localEndpointURL.trim() || !localModel.trim())) {
+      setProbeError('Test your local server and choose a vision model first, or switch to Cloud Live.');
+      return;
+    }
+    setSavingGrounding(true);
+    setErrorText(null);
+    try {
+      const groundingPatch = buildGroundingPatch() || { preset: groundingPreset };
+      const applied = await onApplyPatch(
+        { desktop: { grounding: groundingPatch } },
+        'Update Aura Astral visual grounding settings',
+      );
+      if (applied) {
+        setGroundingDirty(false);
+        setSwitchedToCloudNotice(false);
+        setPolicyNotice('Visual grounding settings saved.');
+      }
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'Could not save visual grounding settings.');
+    } finally {
+      setSavingGrounding(false);
+    }
+  };
+
   const submitAllowedAppsPolicy = useCallback(
     async (allowedApps: string[]) => {
       if (!deviceId || allowedApps.length === 0) return;
       const resp = await client.requestDesktopNodePolicy(deviceId, {
         allowed_apps: allowedApps,
+        sensitive_apps: sensitiveAppIds,
+        builtin_denylist_enabled: builtinDenylistEnabled,
         require_screen_unlocked: true,
       });
       if (resp.state === 'pending_approval') {
         setPolicyNotice(
-          'Allowed apps saved. Confirm the pending desktop trust prompt in Inbox to finish activating live control.',
+          'Allowed apps and Privacy Shield saved. Confirm the pending desktop trust prompt in Inbox to finish activating live control.',
         );
       } else {
-        setPolicyNotice('Allowed apps updated for this computer.');
+        setPolicyNotice('Allowed apps and Privacy Shield updated for this computer.');
       }
     },
-    [client, deviceId],
+    [builtinDenylistEnabled, client, deviceId, sensitiveAppIds],
   );
 
   const handleApplyAllowedApps = async () => {
@@ -348,6 +597,10 @@ export function AuraAstralSettingsScreen({
 
   const handleEnableAstral = async () => {
     if (controlsLocked || enabling || !doc || selectedAppIds.length === 0) return;
+    if (groundingPreset !== 'cloud_live' && (!localEndpointURL.trim() || !localModel.trim())) {
+      setProbeError('Test your local server and choose a vision model first, or switch to Cloud Live.');
+      return;
+    }
     setEnabling(true);
     setErrorText(null);
     setPolicyNotice(null);
@@ -356,17 +609,22 @@ export function AuraAstralSettingsScreen({
     persistSavedApps(deviceId, allowedApps);
     let committedLive = false;
     try {
+      const desktopPatch: Record<string, unknown> = {
+        enabled: true,
+        live_node: {
+          enabled: true,
+        },
+        astral: {
+          default_live_mode: defaultLiveMode,
+        },
+      };
+      const groundingPatch = buildGroundingPatch();
+      if (groundingPatch) {
+        desktopPatch.grounding = groundingPatch;
+      }
       const applied = await onApplyPatch(
         {
-          desktop: {
-            enabled: true,
-            live_node: {
-              enabled: true,
-            },
-            astral: {
-              default_live_mode: defaultLiveMode,
-            },
-          },
+          desktop: desktopPatch,
           talk: {
             realtime: {
               vision_enabled: true,
@@ -517,7 +775,7 @@ export function AuraAstralSettingsScreen({
       <div className="card" data-testid="astral-apps-card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">2. Choose Allowed Apps</h2>
+            <h2 className="card-title">2. Choose Allowed Apps &amp; Privacy Shield</h2>
             <p className="card-subtitle">
               Pick the apps Aura is allowed to see and help with. Everything else stays automatically masked.
             </p>
@@ -581,6 +839,75 @@ export function AuraAstralSettingsScreen({
             })}
           </div>
         )}
+
+        <div
+          style={{
+            marginTop: 16,
+            paddingTop: 14,
+            borderTop: '1px solid var(--border)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+          data-testid="astral-privacy-shield-section"
+        >
+          <label
+            style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: controlsLocked ? 'default' : 'pointer' }}
+          >
+            <input
+              type="checkbox"
+              checked={builtinDenylistEnabled}
+              disabled={controlsLocked}
+              onChange={(e) => handleToggleBuiltinDenylist(e.target.checked)}
+            />
+            <span>
+              <strong>Automatic password manager &amp; incognito shield</strong> (recommended)
+            </span>
+          </label>
+          <p className="card-subtitle" style={{ margin: 0 }}>
+            {builtinDenylistEnabled
+              ? '1Password, Bitwarden, KeePassXC, OS Keychain, and private/incognito windows are painted black before encoding.'
+              : 'Warning: Turning off the built-in shield requires fresh security confirmation and stops automatic password manager masking.'}
+          </p>
+          {apps.length > 0 ? (
+            <div>
+              <span className="field-label">Always-masked private apps (optional)</span>
+              <p className="card-subtitle" style={{ margin: '2px 0 6px' }}>
+                Unchecked apps above are already hidden; pinning an app here guarantees it can never be allowed or unmasked.
+              </p>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                {apps.map((app) => {
+                  const masked = sensitiveAppIds.includes(app.app_id);
+                  return (
+                    <button
+                      key={`mask-${app.app_id}`}
+                      type="button"
+                      className={`btn btn-sm ${masked ? 'btn-danger' : ''}`}
+                      aria-pressed={masked}
+                      disabled={controlsLocked}
+                      onClick={() => handleToggleSensitiveApp(app.app_id)}
+                    >
+                      {masked ? `Masked: ${app.display_name}` : `Mask ${app.display_name}`}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+          {astralAlreadyEnabled && deviceId && selectedAppIds.length > 0 ? (
+            <div className="row-actions" style={{ justifyContent: 'flex-end', marginTop: 6 }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={controlsLocked || applyingPolicy}
+                onClick={() => void handleApplyAllowedApps()}
+                data-testid="astral-save-apps-privacy-btn"
+              >
+                {applyingPolicy ? 'Saving...' : 'Save Apps & Privacy Shield'}
+              </button>
+            </div>
+          ) : null}
+        </div>
       </div>
 
       <div className="card" data-testid="astral-overlay-test-card">
@@ -653,6 +980,241 @@ export function AuraAstralSettingsScreen({
           ) : null}
         </div>
       ) : null}
+
+      <div className="card" data-testid="astral-grounding-card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Visual Grounding &amp; Local Privacy Mode</h2>
+            <p className="card-subtitle">
+              Choose how Aura locates buttons inside custom canvases like Figma, CAD, or PDF viewers.
+            </p>
+          </div>
+        </div>
+
+        <div
+          style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10 }}
+          role="group"
+          aria-label="Visual grounding presets"
+        >
+          {GROUNDING_PRESETS.map((preset) => {
+            const active = groundingPreset === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                data-testid={`astral-grounding-preset-${preset.id}`}
+                aria-pressed={active}
+                onClick={() => {
+                  setGroundingDirty(preset.id !== configuredPreset);
+                  setGroundingPreset(preset.id);
+                  setProbeError(null);
+                  setSwitchedToCloudNotice(false);
+                }}
+                style={{
+                  textAlign: 'left',
+                  padding: 12,
+                  borderRadius: 10,
+                  border: active ? '2px solid var(--accent)' : '1px solid var(--border)',
+                  background: active ? 'var(--bg-subtle)' : 'var(--bg-surface)',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div className="row-actions" style={{ justifyContent: 'space-between', gap: 6 }}>
+                  <strong>{preset.title}</strong>
+                  <span className={`badge ${active ? 'badge-success' : ''}`}>{preset.badge}</span>
+                </div>
+                <span className="card-subtitle" style={{ margin: 0 }}>
+                  {preset.description}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {switchedToCloudNotice && groundingPreset === 'cloud_live' ? (
+          <div className="banner banner-success" role="status" style={{ marginTop: 12 }}>
+            <span>Switched to Cloud Live. Click Save Grounding Settings below to apply.</span>
+          </div>
+        ) : null}
+
+        {groundingPreset !== 'cloud_live' ? (
+          <div
+            style={{
+              marginTop: 14,
+              paddingTop: 14,
+              borderTop: '1px solid var(--border)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+            }}
+            data-testid="astral-local-grounder-form"
+          >
+            {groundingPreset === 'local_only' ? (
+              <div
+                className="banner"
+                role="status"
+                data-testid="astral-local-only-prereq-hint"
+                style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}
+              >
+                <span>
+                  100% Local mode also requires your main AI model in Models &amp; Budget to be local so no
+                  conversation leaves your network.
+                </span>
+                {onOpenModels ? (
+                  <button type="button" className="btn btn-sm" onClick={onOpenModels}>
+                    Open Models &amp; Budget
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="field">
+              <label className="field-label" htmlFor="astral-local-endpoint">
+                Local or Homelab Vision Server URL
+              </label>
+              <div className="row-actions" style={{ gap: 8 }}>
+                <input
+                  id="astral-local-endpoint"
+                  type="url"
+                  className="input"
+                  placeholder="http://127.0.0.1:11434/v1"
+                  value={localEndpointURL}
+                  onChange={(e) => {
+                    setGroundingDirty(true);
+                    setLocalEndpointURL(e.target.value);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={probingGrounder || !localEndpointURL.trim()}
+                  onClick={() => void handleProbeGrounder()}
+                >
+                  {probingGrounder ? 'Testing...' : 'Test & Discover Models'}
+                </button>
+              </div>
+            </div>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={allowLANLocalHTTP}
+                onChange={(e) => {
+                  setGroundingDirty(true);
+                  setAllowLANLocalHTTP(e.target.checked);
+                }}
+              />
+              <span>Allow home network / paired mesh server (LAN)</span>
+            </label>
+
+            <div className="field">
+              <label className="field-label" htmlFor="astral-grounder-vault-key">
+                Server API Key (optional, from Secrets Vault)
+              </label>
+              <select
+                id="astral-grounder-vault-key"
+                className="input"
+                value={localAPIKeyRef}
+                onChange={(e) => {
+                  setGroundingDirty(true);
+                  setLocalAPIKeyRef(e.target.value);
+                }}
+              >
+                <option value="">None (no API key needed)</option>
+                {vaultSecrets.map((sec) => {
+                  const refVal = `vault://${sec.name}`;
+                  return (
+                    <option key={sec.name} value={refVal}>
+                      {sec.name}
+                    </option>
+                  );
+                })}
+              </select>
+              {vaultSecrets.length === 0 ? (
+                <p className="card-subtitle" style={{ margin: '4px 0 0' }}>
+                  No keys saved yet. Leave as None for local Ollama or MLX, or add a server key in Settings
+                  &rarr; Secrets Vault.
+                </p>
+              ) : null}
+            </div>
+
+            {probeLatencyMS !== null && discoveredModels.length > 0 ? (
+              <div className="banner banner-success" role="status" data-testid="astral-grounder-probe-ok">
+                <span>
+                  Connected to local vision server in {probeLatencyMS} ms ({discoveredModels.length} model
+                  {discoveredModels.length === 1 ? '' : 's'} found).
+                </span>
+              </div>
+            ) : null}
+
+            {discoveredModels.length > 0 ? (
+              <div className="field" data-testid="astral-grounder-model-picker">
+                <label className="field-label" htmlFor="astral-local-model-select">
+                  Choose Vision Model
+                </label>
+                <select
+                  id="astral-local-model-select"
+                  className="input"
+                  value={localModel}
+                  onChange={(e) => {
+                    setGroundingDirty(true);
+                    setLocalModel(e.target.value);
+                  }}
+                >
+                  <option value="">Select a discovered model...</option>
+                  {discoveredModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                      {m.vision_capable ? ' (Vision recommended)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : localModel ? (
+              <div className="banner" role="status" data-testid="astral-saved-grounder-model">
+                <span>
+                  Saved vision model: <strong>{localModel}</strong>. Click Test &amp; Discover Models to verify
+                  or switch models.
+                </span>
+              </div>
+            ) : null}
+
+            {probeError ? (
+              <div
+                className="banner banner-warn"
+                role="alert"
+                data-testid="astral-grounder-probe-error"
+                style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}
+              >
+                <span>{probeError}</span>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={handleSwitchToCloudLive}
+                >
+                  Switch to Cloud Live
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {groundingDirty && doc ? (
+          <div className="row-actions" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={savingGrounding}
+              onClick={() => void handleSaveGroundingOnly()}
+            >
+              {savingGrounding ? 'Saving...' : 'Save Grounding Settings'}
+            </button>
+          </div>
+        ) : null}
+      </div>
 
       <div className="card" data-testid="astral-enable-card">
         <div className="card-header">

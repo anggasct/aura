@@ -704,6 +704,13 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 		},
 		{
 			Method:         http.MethodPost,
+			Path:           "/v1/app/desktop/astral/grounder/probe",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[DesktopGrounderProbeRequest](),
+			ResponseFields: sortedFields("discovered_models", "egress_zone", "latency_ms", "reachable"),
+		},
+		{
+			Method:         http.MethodPost,
 			Path:           "/v1/app/desktop/sessions/:session_id/mode",
 			Auth:           "owner_approvals",
 			RequestFields:  fieldsOf[DesktopModeRequest](),

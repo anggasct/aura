@@ -205,16 +205,17 @@ type Handler struct {
 	logger                *slog.Logger
 	async                 *asyncCommands
 
-	publicLimiter       *fixedWindowLimiter
-	pairStatusLimiter   *fixedWindowLimiter
-	globalPairLimiter   *fixedWindowLimiter
-	qrPollLimiter       *fixedWindowLimiter
-	cliLoginLockout     *cliLoginLockout
-	deviceLimiter       *fixedWindowLimiter
-	diagnosticsLimiter  *tokenBucketLimiter
-	diagnosticsThrottle *diagnosticsBroadcastThrottle
-	wsMgr               *wsManager
-	uploadLocks         *uploadKeyLocker
+	publicLimiter        *fixedWindowLimiter
+	pairStatusLimiter    *fixedWindowLimiter
+	globalPairLimiter    *fixedWindowLimiter
+	grounderProbeLimiter *fixedWindowLimiter
+	qrPollLimiter        *fixedWindowLimiter
+	cliLoginLockout      *cliLoginLockout
+	deviceLimiter        *fixedWindowLimiter
+	diagnosticsLimiter   *tokenBucketLimiter
+	diagnosticsThrottle  *diagnosticsBroadcastThrottle
+	wsMgr                *wsManager
+	uploadLocks          *uploadKeyLocker
 }
 
 func NewHandler(opts *HandlerOptions) (*Handler, error) {
@@ -294,6 +295,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		publicLimiter:         newFixedWindowLimiter(publicRatePerMin, clock),
 		pairStatusLimiter:     newFixedWindowLimiter(pairStatusRatePerMin, clock),
 		globalPairLimiter:     newFixedWindowLimiter(globalPairRatePerMin, clock),
+		grounderProbeLimiter:  newFixedWindowLimiter(grounderProbeMaxPerMinute, clock),
 		qrPollLimiter:         newFixedWindowLimiter(qrPollRatePerMin, clock),
 		cliLoginLockout:       newCLILoginLockout(clock),
 		deviceLimiter:         newFixedWindowLimiter(rpm, clock),

@@ -1627,6 +1627,8 @@ export interface AstralFocusApprovalEvent {
 
 export interface DesktopPolicyUpdateRequest {
   allowed_apps: string[];
+  sensitive_apps?: string[];
+  builtin_denylist_enabled?: boolean;
   manifest_sha256?: string;
   require_screen_unlocked?: boolean;
   panic_hotkey?: string;
@@ -1636,10 +1638,33 @@ export interface DesktopPolicyPendingResponse {
   state?: string;
   device_id?: string;
   allowed_apps?: string[];
+  sensitive_apps?: string[];
+  builtin_denylist_enabled?: boolean;
   owner_enabled?: boolean;
   approval_id?: string;
   token_id?: string;
   expires_at?: string;
+}
+
+export type AstralGroundingPreset = 'cloud_live' | 'hybrid_turbo' | 'local_only';
+
+export interface AstralDiscoveredModel {
+  id: string;
+  label: string;
+  vision_capable: boolean;
+}
+
+export interface AstralGrounderProbeRequest {
+  endpoint_url: string;
+  allow_lan_local_http: boolean;
+  api_key_ref?: string;
+}
+
+export interface AstralGrounderProbeResponse {
+  reachable: boolean;
+  latency_ms: number;
+  discovered_models: AstralDiscoveredModel[];
+  egress_zone: string;
 }
 
 export interface AstralProfileResponse {

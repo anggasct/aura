@@ -11,6 +11,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 )
 
+const grounderProbeMaxPerMinute = 10
+
 type DesktopInputRelay struct {
 	ActionKind   string `json:"action_kind"`
 	NodeRefID    string `json:"node_ref_id,omitempty"`
@@ -35,12 +37,19 @@ type DesktopModeRequest struct {
 	Mode string `json:"mode"`
 }
 
+type DesktopGrounderProbeRequest struct {
+	EndpointURL       string `json:"endpoint_url"`
+	AllowLANLocalHTTP bool   `json:"allow_lan_local_http"`
+	APIKeyRef         string `json:"api_key_ref,omitempty"`
+}
+
 type DesktopService interface {
 	AbortSession(ctx context.Context, dev *appdevice.Device, sessionID, source, reason string) (json.RawMessage, error)
 	PauseSession(ctx context.Context, dev *appdevice.Device, sessionID string) (json.RawMessage, error)
 	ResumeSession(ctx context.Context, dev *appdevice.Device, sessionID string) (json.RawMessage, error)
 	TransitionSessionMode(ctx context.Context, dev *appdevice.Device, sessionID, mode string) (status int, raw json.RawMessage, err error)
 	ResolveAstralProfile(ctx context.Context, dev *appdevice.Device) (json.RawMessage, error)
+	ProbeLocalGrounder(ctx context.Context, dev *appdevice.Device, req *DesktopGrounderProbeRequest) (json.RawMessage, error)
 	RelayOwnerInput(ctx context.Context, dev *appdevice.Device, sessionID string, input *DesktopInputRelay) error
 	ListAudit(ctx context.Context, dev *appdevice.Device, sessionID string, limit int) (json.RawMessage, error)
 	RequestPolicyUpdate(ctx context.Context, dev *appdevice.Device, deviceID string, req *DesktopPolicyRequest) (json.RawMessage, error)
@@ -61,6 +70,24 @@ func hasAstralProfileReadCap(dev *appdevice.Device) bool {
 	return dev.HasCapability(appdevice.CapabilityChat) || hasDesktopControlCap(dev)
 }
 
+func hasAstralGrounderProbeCap(dev *appdevice.Device) bool {
+	if dev == nil {
+		return false
+	}
+	return dev.HasCapability(appdevice.CapabilityConfigAdmin) || dev.HasCapability(appdevice.CapabilityDesktopUse)
+}
+
+func (h *Handler) allowGrounderProbe(ownerID string) bool {
+	key := strings.TrimSpace(ownerID)
+	if key == "" {
+		key = "default"
+	}
+	if h.grounderProbeLimiter == nil {
+		return false
+	}
+	return h.grounderProbeLimiter.Allow(key)
+}
+
 func (h *Handler) routeDesktop(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, rest string) {
 	if h.desktop == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "desktop service is unavailable")
@@ -79,6 +106,32 @@ func (h *Handler) routeDesktop(w http.ResponseWriter, r *http.Request, dev *appd
 		raw, err := h.desktop.ResolveAstralProfile(r.Context(), dev)
 		if err != nil {
 			writeDesktopServiceError(w, err)
+			return
+		}
+		writeRawJSON(w, http.StatusOK, raw)
+		return
+	}
+
+	if rest == "astral/grounder/probe" {
+		if r.Method != http.MethodPost {
+			writeAppError(w, http.StatusMethodNotAllowed, ErrorCodeInvalidArgument, "method not allowed")
+			return
+		}
+		if !hasAstralGrounderProbeCap(dev) {
+			writeAppError(w, http.StatusForbidden, ErrorCodeCapabilityDenied, "missing config_admin or desktop-use capability")
+			return
+		}
+		if !h.allowGrounderProbe(dev.OwnerID) {
+			writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "too many local vision server checks; wait a minute and try again")
+			return
+		}
+		var body DesktopGrounderProbeRequest
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		raw, err := h.desktop.ProbeLocalGrounder(r.Context(), dev, &body)
+		if err != nil {
+			writeGrounderProbeError(w, err)
 			return
 		}
 		writeRawJSON(w, http.StatusOK, raw)
@@ -220,24 +273,42 @@ func (h *Handler) routeDesktopNode(w http.ResponseWriter, r *http.Request, dev *
 	}
 }
 
+func writeGrounderProbeError(w http.ResponseWriter, err error) {
+	code, _ := fault.CodeString(err)
+	switch code {
+	case "egress_blocked":
+		writeAppError(w, http.StatusBadRequest, ErrorCode(code), "This server address is not allowed for local grounding. Use this computer (127.0.0.1 / localhost), or enable home network / paired mesh access for a private LAN server.")
+	case "astral_local_grounder_unavailable":
+		writeAppError(w, http.StatusBadGateway, ErrorCode(code), "Could not reach your local vision server. Check that Ollama, MLX, or vLLM is running at that address, or switch to Cloud Live.")
+	case "invalid_argument":
+		writeAppError(w, http.StatusBadRequest, ErrorCode(code), "Check the server URL and Vault API key selection, then try again.")
+	case "desktop_policy_denied":
+		writeAppError(w, http.StatusForbidden, ErrorCode(code), "The selected Vault API key was not found. Pick another key or choose None.")
+	case "desktop_capability_unavailable":
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCode(code), "Local vision server probing is temporarily unavailable.")
+	default:
+		writeDesktopServiceError(w, err)
+	}
+}
+
 func writeDesktopServiceError(w http.ResponseWriter, err error) {
 	code, _ := fault.CodeString(err)
 	switch code {
-	case "desktop_policy_denied", "desktop_app_not_allowed", "desktop_device_locked", "desktop_manifest_drift", "desktop_commit_step_required":
+	case "desktop_policy_denied", "desktop_app_not_allowed", "desktop_device_locked", "desktop_manifest_drift", "desktop_commit_step_required", "astral_local_egress_required":
 		writeAppError(w, http.StatusForbidden, ErrorCode(code), err.Error())
 	case "desktop_session_not_found":
 		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, err.Error())
 	case "desktop_rate_limited", "desktop_resource_exhausted":
 		writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, err.Error())
-	case "desktop_capability_unavailable":
-		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, err.Error())
 	case "storage_failed":
 		writeAppError(w, http.StatusInternalServerError, ErrorCode(code), err.Error())
-	case "desktop_secret_in_plaintext", "invalid_argument":
+	case "desktop_secret_in_plaintext", "invalid_argument", "egress_blocked":
 		writeAppError(w, http.StatusBadRequest, ErrorCode(code), err.Error())
-	case "desktop_session_paused", "desktop_panic_aborted", "desktop_doom_loop_detected", "desktop_unexpected_dialog":
+	case "desktop_session_paused", "desktop_panic_aborted", "desktop_doom_loop_detected", "desktop_unexpected_dialog", "astral_grounding_low_confidence":
 		writeAppError(w, http.StatusConflict, ErrorCode(code), err.Error())
-	case "astral_privacy_mask_failed":
+	case "astral_local_grounder_unavailable":
+		writeAppError(w, http.StatusBadGateway, ErrorCode(code), err.Error())
+	case "astral_privacy_mask_failed", "desktop_capability_unavailable":
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCode(code), err.Error())
 	default:
 		writeFaultError(w, err)

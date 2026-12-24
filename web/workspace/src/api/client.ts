@@ -25,6 +25,8 @@ import type {
   ConfigRevision,
   CreateProjectInput,
   DeliveryMode,
+  AstralGrounderProbeRequest,
+  AstralGrounderProbeResponse,
   AstralProfileResponse,
   DesktopPolicyPendingResponse,
   DesktopPolicyUpdateRequest,
@@ -1289,6 +1291,18 @@ export class AuraWorkspaceClient {
     return this.bridge.request<AstralProfileResponse>('/v1/app/desktop/astral/profile', {
       method: 'GET',
     });
+  }
+
+  async probeAstralGrounder(
+    payload: AstralGrounderProbeRequest,
+  ): Promise<AstralGrounderProbeResponse> {
+    return this.bridge.request<AstralGrounderProbeResponse>(
+      '/v1/app/desktop/astral/grounder/probe',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
   }
 
   async transitionDesktopSessionMode(
