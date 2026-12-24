@@ -407,6 +407,7 @@ func TestLocalAstralPipeBootstrapRestartCaptureAndPhysicalOverrideLifecycle(t *t
 		FreshApproved:         true,
 		ConversationSessionID: "main/app/astral-smoke",
 		Target:                desktop.TargetNode,
+		Mode:                  desktop.ModeCopilot,
 		DeviceID:              devRec.ID,
 	})
 	if err != nil {

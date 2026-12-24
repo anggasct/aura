@@ -21654,6 +21654,25 @@ func (a *appPurchasesServiceAdapter) ReconcileOrder(ctx context.Context, ownerID
 	return raw, nil
 }
 
+type appDesktopTalkBridge struct {
+	manager func() *talk.Manager
+}
+
+func (b *appDesktopTalkBridge) PushScreenShareFrame(ctx context.Context, ownerID, talkSessionID string, jpeg []byte, width, height uint16, seq uint32) error {
+	if b == nil || b.manager == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "talk bridge is unavailable")
+	}
+	mgr := b.manager()
+	if mgr == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "talk manager is unavailable")
+	}
+	sess, err := mgr.GetSession(ownerID, talkSessionID)
+	if err != nil {
+		return err
+	}
+	return sess.PushVideoFrame(ctx, jpeg, width, height, seq, false, true)
+}
+
 type desktopVaultResolver struct{}
 
 func (desktopVaultResolver) LookupVaultSecret(_ context.Context, vaultName string) ([]byte, error) {
@@ -21981,6 +22000,13 @@ func (b *localAstralNodeBackend) Abort(ctx context.Context, _, reason string) er
 		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "local astral backend unavailable")
 	}
 	return b.adapter.Abort(ctx, reason)
+}
+
+func (b *localAstralNodeBackend) UpdateMode(ctx context.Context, sessionID string, mode desktop.SessionMode) error {
+	if b == nil || b.adapter == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "local astral backend unavailable")
+	}
+	return b.adapter.UpdateMode(ctx, sessionID, string(mode))
 }
 
 func (b *localAstralNodeBackend) Close(ctx context.Context, _ string) error {

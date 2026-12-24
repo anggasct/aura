@@ -272,3 +272,74 @@ func TestTalkLiveVisionBoundsEphemeralityAndMonotonicTaint(t *testing.T) {
 		t.Fatal("timed out waiting for tainted tool dispatch")
 	}
 }
+
+func TestPushVideoFrameSeparateCameraAndScreenShareBuckets(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "talk_buckets.db")
+	sqlitetest.Seed(t, dbPath, talk.Schema(), turnstore.Schema())
+	db, err := sqlite.Open(ctx, dbPath, sqlite.Options{})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	store, err := talk.NewSQLiteStore(db, nil)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+
+	cfg := talk.Default()
+	cfg.Realtime.Adapter = multimodal.AdapterGeminiLive
+	cfg.Realtime.VisionEnabled = true
+	cfg.Realtime.VisionMaxFPS = 2
+	cfg.Realtime.OmniWS.EndpointURL = "wss://example.com/live"
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+
+	live := newScriptableLiveSession()
+	mgr, err := talk.NewManager(&talk.ManagerDeps{
+		Store:        store,
+		Config:       cfg,
+		RealtimePort: &scriptablePort{sess: live},
+		Now:          clock,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.CloseAll()
+
+	sess, err := mgr.StartSession(ctx, "owner-1", "dev-1", &talk.StartPayload{
+		SessionID:     "app/main/vision-buckets",
+		VisionEnabled: true,
+	}, newRealtimeSink())
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer sess.Stop()
+
+	frame := makeValidJPEG(t, 32, 32)
+	for seq := uint32(1); seq <= 2; seq++ {
+		if err := sess.PushVideoFrame(ctx, frame, 32, 32, seq, false, false); err != nil {
+			t.Fatalf("camera frame %d failed: %v", seq, err)
+		}
+	}
+	if err := sess.PushVideoFrame(ctx, frame, 32, 32, 3, false, false); !fault.HasCode(err, talk.ErrorCodeVisionRateLimited) {
+		t.Fatalf("3rd immediate camera frame error = %v, want vision_rate_limited", err)
+	}
+
+	for seq := uint32(4); seq <= 8; seq++ {
+		if err := sess.PushVideoFrame(ctx, frame, 32, 32, seq, false, true); err != nil {
+			t.Fatalf("screenShare frame %d failed despite 5 FPS ceiling: %v", seq, err)
+		}
+	}
+	if err := sess.PushVideoFrame(ctx, frame, 32, 32, 9, false, true); !fault.HasCode(err, talk.ErrorCodeVisionRateLimited) {
+		t.Fatalf("6th immediate screenShare frame error = %v, want vision_rate_limited", err)
+	}
+}

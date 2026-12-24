@@ -192,16 +192,26 @@ func (s *Store) CreateSession(ctx context.Context, rec *SessionRecord) error {
 	if s == nil || rec == nil {
 		return Errorf(ErrorCodeInvalidArgument, "session record must not be nil")
 	}
+	mode := rec.Mode
+	if mode == "" {
+		if rec.TargetKind == TargetNode {
+			mode = ModeGuide
+		} else {
+			mode = ModeBackground
+		}
+	}
 	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		INSERT INTO desktop_session (
-			id, owner_id, conversation_session_id, target_kind, device_id,
-			state, step_count, max_steps, abort_reason, started_at, ended_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			id, owner_id, conversation_session_id, target_kind, mode, talk_session_id,
+			device_id, state, step_count, max_steps, abort_reason, started_at, ended_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		rec.ID,
 		rec.OwnerID,
 		rec.ConversationSessionID,
 		string(rec.TargetKind),
+		string(mode),
+		rec.TalkSessionID,
 		rec.DeviceID,
 		string(rec.State),
 		rec.StepCount,
@@ -212,6 +222,28 @@ func (s *Store) CreateSession(ctx context.Context, rec *SessionRecord) error {
 		formatUTCNano(rec.UpdatedAt),
 	)
 	return mapSQLiteErr(err, "create desktop session")
+}
+
+func (s *Store) UpdateSessionMode(ctx context.Context, sessionID string, mode SessionMode, updatedAt time.Time) error {
+	if s == nil || strings.TrimSpace(sessionID) == "" {
+		return Errorf(ErrorCodeInvalidArgument, "session_id is required")
+	}
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE desktop_session
+		SET mode = ?, updated_at = ?
+		WHERE id = ?
+	`, string(mode), formatUTCNano(updatedAt), sessionID)
+	if err != nil {
+		return mapSQLiteErr(err, "update desktop session mode")
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return mapSQLiteErr(err, "check desktop session mode update rows")
+	}
+	if n == 0 {
+		return Errorf(ErrorCodeSessionNotFound, "desktop session not found")
+	}
+	return nil
 }
 
 func (s *Store) UpdateSessionState(ctx context.Context, sessionID string, state SessionState, stepCount int, abortReason string, endedAt, updatedAt time.Time) error {
@@ -241,8 +273,8 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (SessionRecord
 		return SessionRecord{}, false, Errorf(ErrorCodeInvalidArgument, "session_id is required")
 	}
 	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
-		SELECT id, owner_id, conversation_session_id, target_kind, device_id,
-		       state, step_count, max_steps, abort_reason, started_at, ended_at, updated_at
+		SELECT id, owner_id, conversation_session_id, target_kind, mode, talk_session_id,
+		       device_id, state, step_count, max_steps, abort_reason, started_at, ended_at, updated_at
 		FROM desktop_session
 		WHERE id = ?
 	`, sessionID)
@@ -250,14 +282,15 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (SessionRecord
 	var (
 		rec       SessionRecord
 		target    string
+		mode      string
 		state     string
 		startedAt string
 		endedAt   string
 		updatedAt string
 	)
 	err := row.Scan(
-		&rec.ID, &rec.OwnerID, &rec.ConversationSessionID, &target, &rec.DeviceID,
-		&state, &rec.StepCount, &rec.MaxSteps, &rec.AbortReason, &startedAt, &endedAt, &updatedAt,
+		&rec.ID, &rec.OwnerID, &rec.ConversationSessionID, &target, &mode, &rec.TalkSessionID,
+		&rec.DeviceID, &state, &rec.StepCount, &rec.MaxSteps, &rec.AbortReason, &startedAt, &endedAt, &updatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SessionRecord{}, false, nil
@@ -266,6 +299,7 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (SessionRecord
 		return SessionRecord{}, false, mapSQLiteErr(err, "get desktop session")
 	}
 	rec.TargetKind = TargetKind(target)
+	rec.Mode = SessionMode(mode)
 	rec.State = SessionState(state)
 	rec.StartedAt = parseUTCNano(startedAt)
 	rec.EndedAt = parseUTCNano(endedAt)

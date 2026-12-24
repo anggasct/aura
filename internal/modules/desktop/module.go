@@ -27,6 +27,8 @@ type Deps struct {
 	OnApprovalOpened func(ctx context.Context, card *durable.ApprovalCard)
 	SecretSource     secret.Source
 	VaultResolver    VaultSecretResolver
+	TaintRecorder    SessionTaintRecorder
+	TalkBridge       TalkBridge
 	Hub              *turn.SessionHub
 	AgentBin         string
 	Meter            metric.Meter
@@ -68,6 +70,8 @@ func New(deps *Deps) (*Module, error) {
 		OnApprovalOpened: deps.OnApprovalOpened,
 		SecretSource:     deps.SecretSource,
 		VaultResolver:    deps.VaultResolver,
+		TaintRecorder:    deps.TaintRecorder,
+		TalkBridge:       deps.TalkBridge,
 		Hub:              deps.Hub,
 		Telemetry:        tel,
 		Logger:           deps.Logger,

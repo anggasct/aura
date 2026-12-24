@@ -894,7 +894,11 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		ApprovalCards: approvalCardsStore,
 		SecretSource:  &strictSecretSource{cfg: cfg},
 		VaultResolver: desktopVaultResolver{},
-		Logger:        a.logger,
+		TaintRecorder: &appTalkTaintRecorder{
+			sessions: turnstore.NewSessionService(a.db),
+			events:   turnstore.NewEventStore(a.db),
+		},
+		Logger: a.logger,
 	})
 	if err != nil {
 		return nil, err
