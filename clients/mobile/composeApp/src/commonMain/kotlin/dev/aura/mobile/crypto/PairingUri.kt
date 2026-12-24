@@ -1,14 +1,26 @@
 package dev.aura.mobile.crypto
 
+import dev.aura.mobile.relay.RelayProtocol
+
 data class PairingUri(
     val version: Int,
     val setupCode: String,
     val serverFingerprint: String,
     val serverUrl: String,
+    val relayUrl: String? = null,
+    val relayRouteId: String? = null,
+    val relayStaticPubKeyB64Url: String? = null,
 ) {
+    val hasRelay: Boolean
+        get() = relayUrl != null && relayRouteId != null && relayStaticPubKeyB64Url != null
+
+    val isRelayOnly: Boolean
+        get() = hasRelay && RelayProtocol.isRelaySyntheticUrl(serverUrl)
+
     companion object {
         private val SETUP_CODE_REGEX = Regex("^[a-z2-7]{8}-[a-z2-7]{16}$")
         private val FINGERPRINT_REGEX = Regex("^sha256:[0-9a-f]{64}$")
+        private val RAW_B64URL_REGEX = Regex("^[A-Za-z0-9_-]{43}$")
 
         fun parse(raw: String): PairingUri {
             val trimmed = raw.trim()
@@ -42,11 +54,54 @@ data class PairingUri(
                 ?: throw IllegalArgumentException("pairing URI missing server url")
             val canonicalUrl = CanonicalBaseUrl.normalize(urlRaw)
 
+            val rawRelay = params["relay"]?.trim()?.takeIf { it.isNotEmpty() }
+            val rawRoute = params["route"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            val rawRpk = params["rpk"]?.trim()?.takeIf { it.isNotEmpty() }
+
+            val anyRelayPresent = rawRelay != null || rawRoute != null || rawRpk != null
+            val syntheticRouteFromUrl = RelayProtocol.extractRouteIdFromSyntheticUrl(canonicalUrl)
+            val isSyntheticHostUrl = RelayProtocol.isRelaySyntheticUrl(canonicalUrl)
+
+            if (isSyntheticHostUrl) {
+                require(syntheticRouteFromUrl != null) { "invalid synthetic relay server url" }
+                require(anyRelayPresent) { "relay server url requires relay, route, and rpk parameters" }
+            }
+
+            val validatedRelayUrl: String?
+            val validatedRouteId: String?
+            val validatedRpk: String?
+            if (anyRelayPresent) {
+                require(rawRelay != null && rawRoute != null && rawRpk != null) {
+                    "pairing URI with relay parameters must include relay, route, and rpk"
+                }
+                validatedRelayUrl = RelayProtocol.normalizeRelayWssUrl(rawRelay, allowLoopbackWs = true)
+                require(RelayProtocol.isValidRouteId(rawRoute)) { "invalid relay route_id format" }
+                require(RAW_B64URL_REGEX.matches(rawRpk)) { "invalid relay static public key encoding" }
+                val rpkBytes = PlatformCrypto.base64UrlDecode(rawRpk)
+                require(rpkBytes.size == 32 && !RelayProtocol.isAllZeroBytes(rpkBytes)) {
+                    "invalid relay static X25519 public key"
+                }
+                if (syntheticRouteFromUrl != null) {
+                    require(syntheticRouteFromUrl == rawRoute) {
+                        "synthetic relay url route does not match route parameter"
+                    }
+                }
+                validatedRouteId = rawRoute
+                validatedRpk = rawRpk
+            } else {
+                validatedRelayUrl = null
+                validatedRouteId = null
+                validatedRpk = null
+            }
+
             return PairingUri(
                 version = version,
                 setupCode = code,
                 serverFingerprint = fp,
                 serverUrl = canonicalUrl,
+                relayUrl = validatedRelayUrl,
+                relayRouteId = validatedRouteId,
+                relayStaticPubKeyB64Url = validatedRpk,
             )
         }
 

@@ -7,6 +7,8 @@ on:
     paths:
       - 'clients/mobile/**'
       - 'testdata/golden/app-contracts.json'
+      - 'testdata/golden/relay-noise-nk-vectors.json'
+      - 'internal/channels/app/relay_interop_test.go'
       - 'scripts/build-mobile-release-json.py'
       - 'scripts/test_build_mobile_release_json.py'
       - '.github/workflows/mobile.yml'
@@ -14,6 +16,8 @@ on:
     paths:
       - 'clients/mobile/**'
       - 'testdata/golden/app-contracts.json'
+      - 'testdata/golden/relay-noise-nk-vectors.json'
+      - 'internal/channels/app/relay_interop_test.go'
       - 'scripts/build-mobile-release-json.py'
       - 'scripts/test_build_mobile_release_json.py'
       - '.github/workflows/mobile.yml'
@@ -40,6 +44,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
 
       - uses: gradle/actions/setup-gradle@af1da67850ed9a4cedd57bfd976089dd991e2582 # v4
         with:

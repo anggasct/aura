@@ -3,6 +3,7 @@ package dev.aura.mobile.ui.state
 import dev.aura.mobile.crypto.ActionReceiptPayload
 import dev.aura.mobile.crypto.AuraCrypto
 import dev.aura.mobile.crypto.HexCodec
+import dev.aura.mobile.crypto.PairingUri
 import dev.aura.mobile.crypto.PlatformCrypto
 import dev.aura.mobile.crypto.SetupUri
 import dev.aura.mobile.crypto.isWebLoginQrUri
@@ -74,6 +75,9 @@ import dev.aura.mobile.protocol.PendingCrashStore
 import dev.aura.mobile.protocol.SecretMigrateItemRequest
 import dev.aura.mobile.protocol.TestConnectionRequest
 import dev.aura.mobile.protocol.WebQrLoginApproveRequest
+import dev.aura.mobile.relay.ActiveTransportMode
+import dev.aura.mobile.relay.RelayTransportManager
+import dev.aura.mobile.relay.toRelayRouteConfig
 import dev.aura.mobile.protocol.WsConfigRestartRequiredPayload
 import dev.aura.mobile.protocol.WsConfigUpdatedPayload
 import dev.aura.mobile.protocol.WsDiagnosticsClientErrorPayload
@@ -266,6 +270,7 @@ data class AuraUiState(
     val appLocked: Boolean = false,
     val paired: PairedDeviceState? = null,
     val connectionState: RealtimeConnectionState = RealtimeConnectionState.DISCONNECTED,
+    val activeTransportMode: ActiveTransportMode = ActiveTransportMode.OFFLINE,
     val palette: AuraPalette = AuraPalette.MONOCHROME,
     val nodeUiState: dev.aura.mobile.node.DeviceCapabilitiesUiState = dev.aura.mobile.node.DeviceCapabilitiesUiState(),
     val setupWizard: SetupWizardUiState = SetupWizardUiState(),
@@ -359,6 +364,7 @@ data class AuraUiState(
     val verifiedServer: VerifiedPairingServer? = null,
     val pendingPairing: PendingPairingRequest? = null,
     val onboardingBusy: Boolean = false,
+    val onboardingViaRelay: Boolean = false,
     val onboardingError: String? = null,
 
     val voiceMuted: Boolean = false,
@@ -485,6 +491,7 @@ class AuraAppController(
     private val cronPollMaxDurationMs: Long = DEFAULT_CRON_POLL_MAX_DURATION_MS,
     private val pendingCrashStore: PendingCrashStore? = null,
     private val appUpdateManager: AppUpdateManager = UnsupportedAppUpdateManager,
+    private val relayManager: RelayTransportManager? = null,
 ) {
     private val pinnedReceiptSigners = mutableMapOf<String, Pair<String, ByteArray>>()
     private val edgeSlmCoordinator = EdgeSlmCoordinator(
@@ -834,6 +841,13 @@ class AuraAppController(
         scope.launch {
             realtime.audioEvents.collect { ev -> handleAudioReceived(ev.frame) }
         }
+        relayManager?.let { mgr ->
+            scope.launch {
+                mgr.activeTransportMode.collect { mode ->
+                    _state.update { it.copy(activeTransportMode = mode) }
+                }
+            }
+        }
     }
 
     fun handleAuraUri(rawUri: String) {
@@ -946,6 +960,7 @@ class AuraAppController(
                 pendingWebLoginUri = deepLinkPairUri.trim()
             }
 
+            relayManager?.setPersistentRoute(paired.toRelayRouteConfig())
             connectAndSync(paired)
             flushPendingCrashReport(paired)
             if (!paired.appLockEnabled) {
@@ -1193,10 +1208,14 @@ class AuraAppController(
 
     fun reconnectNow() {
         val paired = _state.value.paired ?: return
-        if (_state.value.connectionState == RealtimeConnectionState.DISCONNECTED) {
-            connectAndSync(paired)
-        } else {
-            realtime.reconnectIfNeeded()
+        scope.launch {
+            relayManager?.resetRelayStickiness()
+            relayManager?.setPersistentRoute(paired.toRelayRouteConfig())
+            if (_state.value.connectionState == RealtimeConnectionState.DISCONNECTED) {
+                connectAndSync(paired)
+            } else {
+                realtime.reconnectIfNeeded()
+            }
         }
         showToast("Reconnecting…")
     }
@@ -1220,14 +1239,26 @@ class AuraAppController(
             return
         }
         pairingJob?.cancel()
+        val parsedViaRelay = try {
+            PairingUri.parse(rawUri).hasRelay
+        } catch (_: Exception) {
+            false
+        }
         pairingJob = scope.launch {
-            _state.update { it.copy(onboardingBusy = true, onboardingError = null) }
+            _state.update {
+                it.copy(
+                    onboardingBusy = true,
+                    onboardingViaRelay = parsedViaRelay,
+                    onboardingError = null,
+                )
+            }
             try {
                 val verified = pairingCoordinator.verifyServerFromUri(rawUri)
                 _state.update {
                     it.copy(
                         verifiedServer = verified,
                         onboardingBusy = false,
+                        onboardingViaRelay = verified.uri.hasRelay,
                         onboardingError = null,
                     )
                 }
@@ -1238,6 +1269,7 @@ class AuraAppController(
                 _state.update {
                     it.copy(
                         onboardingBusy = false,
+                        onboardingViaRelay = false,
                         onboardingError = e.message ?: "Failed to verify pairing URI",
                     )
                 }
@@ -1248,12 +1280,16 @@ class AuraAppController(
     fun cancelPendingPairing() {
         pairingJob?.cancel()
         pairingJob = null
+        scope.launch {
+            pairingCoordinator.clearTransientPairingRoute()
+        }
         _state.update {
             it.copy(
                 onboardingStep = 1,
                 verifiedServer = null,
                 pendingPairing = null,
                 onboardingBusy = false,
+                onboardingViaRelay = false,
                 onboardingError = null,
             )
         }
@@ -1285,32 +1321,41 @@ class AuraAppController(
                     }
                 }
                 PairPollOutcome.Rejected -> {
+                    pairingCoordinator.clearTransientPairingRoute()
                     _state.update {
                         it.copy(
                             onboardingStep = 1,
                             pendingPairing = null,
+                            onboardingViaRelay = false,
                             onboardingError = "Pairing was rejected by owner",
                         )
                     }
                 }
                 PairPollOutcome.Expired, PairPollOutcome.Pending -> {
+                    pairingCoordinator.clearTransientPairingRoute()
                     _state.update {
                         it.copy(
                             onboardingStep = 1,
                             pendingPairing = null,
+                            onboardingViaRelay = false,
                             onboardingError = "Pairing request expired",
                         )
                     }
                 }
             }
         } catch (c: CancellationException) {
+            withContext(NonCancellable) {
+                pairingCoordinator.clearTransientPairingRoute()
+            }
             throw c
         } catch (e: Exception) {
+            pairingCoordinator.clearTransientPairingRoute()
             _state.update {
                 it.copy(
                     onboardingStep = 1,
                     pendingPairing = null,
                     onboardingBusy = false,
+                    onboardingViaRelay = false,
                     onboardingError = e.message ?: "Pairing failed",
                 )
             }
@@ -3218,6 +3263,7 @@ class AuraAppController(
             previewCache.clear()
             inFlightPreviewIds.clear()
             revocationCoordinator.wipeOnRevocation()
+            relayManager?.clearAllRoutes()
             nodeRuntimeController = null
             cachedServerPubKey32 = null
             nodeCapabilityGranted = null

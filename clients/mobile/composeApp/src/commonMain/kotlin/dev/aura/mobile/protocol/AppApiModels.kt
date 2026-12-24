@@ -47,6 +47,9 @@ data class IdentityProof(
     @SerialName("public_base_url") val publicBaseUrl: String,
     val nonce: String,
     val signature: String,
+    @SerialName("relay_route_id") val relayRouteId: String? = null,
+    @SerialName("relay_static_x25519_b64") val relayStaticX25519B64: String? = null,
+    @SerialName("relay_binding_signature_b64") val relayBindingSignatureB64: String? = null,
 )
 
 @Serializable

@@ -159,6 +159,10 @@ server {
 
 After setting up your proxy, open **Settings → Channels → App** and set your **Public Base URL** to `https://aura.example.com` so Passkeys, mobile QR pairing, and push notifications point to your public address.
 
+### Zero-Port Remote Mobile Access (Optional Encrypted Relay)
+
+If you do not want to expose an inbound HTTPS port on a laptop, desktop, or NAT-ed home server, enable **Mobile Access via Encrypted Relay** under **Settings → This Device → Remote Access** (or self-host `aura-relay` with `deploy/relay/Dockerfile` and `deploy/relay/Caddyfile.example`). You can also enable the relay alongside a direct HTTPS reverse proxy for automatic **Direct-First + Encrypted Relay fallback**. See the [Public Encrypted Relay guide](/guides/public-relay) for full deployment, quota flags, and Prometheus monitoring instructions.
+
 ## Upgrade Checklist & Safe Mode Recovery
 
 Before upgrading Aura on a server:

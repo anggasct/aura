@@ -19,6 +19,10 @@ import dev.aura.mobile.protocol.ResolveApprovalResponse
 import dev.aura.mobile.protocol.SendMessageOutcome
 import dev.aura.mobile.protocol.SendMessageRequest
 import dev.aura.mobile.protocol.UnlockProof
+import dev.aura.mobile.relay.RelayTransportManager
+import dev.aura.mobile.relay.RelayUnavailableOnPlatformException
+import dev.aura.mobile.relay.isRelayCryptoSupported
+import dev.aura.mobile.relay.toRelayRouteConfig
 import dev.aura.mobile.security.BiometricCancelledException
 import dev.aura.mobile.security.HardwareKeyStore
 import dev.aura.mobile.security.PairedDeviceState
@@ -28,9 +32,11 @@ import dev.aura.mobile.storage.AuraLocalStore
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -66,22 +72,58 @@ class PairingCoordinator(
     private val api: AuraApiClient,
     private val hardwareKeyStore: HardwareKeyStore,
     private val credentialStore: SecureCredentialStore,
+    private val relayManager: RelayTransportManager? = null,
+    private val isCryptoSupported: () -> Boolean = { isRelayCryptoSupported() },
 ) {
     suspend fun verifyServerFromUri(rawUri: String): VerifiedPairingServer {
         val parsed = PairingUri.parse(rawUri)
-        val nonce = AuraCrypto.generateChallengeNonceHex(16)
-        val proof = api.getIdentity(parsed.serverUrl, nonce)
-        AuraCrypto.verifyIdentityProof(
-            proof = proof,
-            expectedNonceHex = nonce,
-            expectedFingerprint = parsed.serverFingerprint,
-            expectedBaseUrl = parsed.serverUrl,
-        )
-        return VerifiedPairingServer(
-            uri = parsed,
-            serverFingerprint = parsed.serverFingerprint,
-            canonicalBaseUrl = parsed.serverUrl,
-        )
+        if (parsed.hasRelay) {
+            if (!isCryptoSupported()) {
+                throw RelayUnavailableOnPlatformException()
+            }
+            val relayUrl = parsed.relayUrl ?: throw IllegalArgumentException("pairing URI missing relay URL")
+            val routeId = parsed.relayRouteId ?: throw IllegalArgumentException("pairing URI missing relay route")
+            val rpk = parsed.relayStaticPubKeyB64Url ?: throw IllegalArgumentException("pairing URI missing relay key")
+            relayManager?.registerTransientRoute(
+                originUrl = parsed.serverUrl,
+                relayUrl = relayUrl,
+                routeId = routeId,
+                staticPubKeyB64Url = rpk,
+            )
+        }
+        return try {
+            val nonce = AuraCrypto.generateChallengeNonceHex(16)
+            val proof = api.getIdentity(parsed.serverUrl, nonce)
+            AuraCrypto.verifyIdentityProof(
+                proof = proof,
+                expectedNonceHex = nonce,
+                expectedFingerprint = parsed.serverFingerprint,
+                expectedBaseUrl = parsed.serverUrl,
+                expectedRelayRouteId = parsed.relayRouteId,
+                expectedRelayStaticPubKeyB64Url = parsed.relayStaticPubKeyB64Url,
+            )
+            VerifiedPairingServer(
+                uri = parsed,
+                serverFingerprint = parsed.serverFingerprint,
+                canonicalBaseUrl = parsed.serverUrl,
+            )
+        } catch (c: CancellationException) {
+            if (parsed.hasRelay) {
+                withContext(NonCancellable) {
+                    relayManager?.clearTransientRoute()
+                }
+            }
+            throw c
+        } catch (e: Exception) {
+            if (parsed.hasRelay) {
+                relayManager?.clearTransientRoute()
+            }
+            throw e
+        }
+    }
+
+    suspend fun clearTransientPairingRoute() {
+        relayManager?.clearTransientRoute()
     }
 
     suspend fun redeem(
@@ -90,27 +132,41 @@ class PairingCoordinator(
         platform: String,
         requestedCapabilities: List<String> = OWNER_PAIRING_CAPABILITIES,
     ): PendingPairingRequest {
-        val key = hardwareKeyStore.ensureUnlockKeyPair()
-        val resp = api.redeemPairing(
-            baseUrl = server.canonicalBaseUrl,
-            request = PairRedeemRequest(
-                setupCode = server.uri.setupCode,
+        return try {
+            val key = hardwareKeyStore.ensureUnlockKeyPair()
+            val resp = api.redeemPairing(
+                baseUrl = server.canonicalBaseUrl,
+                request = PairRedeemRequest(
+                    setupCode = server.uri.setupCode,
+                    deviceName = deviceName.trim(),
+                    platform = platform,
+                    publicKeyAlg = key.algorithm,
+                    publicKeyB64 = key.publicKeyB64,
+                    requestedCapabilities = requestedCapabilities,
+                ),
+            )
+            PendingPairingRequest(
+                server = server,
+                requestId = resp.requestId,
+                pollToken = resp.pollToken,
+                expiresAt = resp.expiresAt,
                 deviceName = deviceName.trim(),
-                platform = platform,
                 publicKeyAlg = key.algorithm,
-                publicKeyB64 = key.publicKeyB64,
                 requestedCapabilities = requestedCapabilities,
-            ),
-        )
-        return PendingPairingRequest(
-            server = server,
-            requestId = resp.requestId,
-            pollToken = resp.pollToken,
-            expiresAt = resp.expiresAt,
-            deviceName = deviceName.trim(),
-            publicKeyAlg = key.algorithm,
-            requestedCapabilities = requestedCapabilities,
-        )
+            )
+        } catch (c: CancellationException) {
+            if (server.uri.hasRelay) {
+                withContext(NonCancellable) {
+                    relayManager?.clearTransientRoute()
+                }
+            }
+            throw c
+        } catch (e: Exception) {
+            if (server.uri.hasRelay) {
+                relayManager?.clearTransientRoute()
+            }
+            throw e
+        }
     }
 
     suspend fun pollOnce(pending: PendingPairingRequest): PairPollOutcome {
@@ -126,6 +182,9 @@ class PairingCoordinator(
                     ?: throw IllegalStateException("approved pairing missing device_id")
                 val credential = status.credential
                     ?: throw IllegalStateException("approved pairing missing credential")
+                val rpkB64 = pending.server.uri.relayStaticPubKeyB64Url?.let { rawUrl ->
+                    PlatformCrypto.base64Encode(PlatformCrypto.base64UrlDecode(rawUrl))
+                }
                 val state = PairedDeviceState(
                     baseUrl = pending.server.canonicalBaseUrl,
                     serverFingerprint = pending.server.serverFingerprint,
@@ -134,12 +193,23 @@ class PairingCoordinator(
                     deviceName = pending.deviceName,
                     publicKeyAlg = pending.publicKeyAlg,
                     capabilities = pending.requestedCapabilities,
+                    relayUrl = pending.server.uri.relayUrl,
+                    relayRouteId = pending.server.uri.relayRouteId,
+                    relayStaticPubKeyB64 = rpkB64,
                 )
                 credentialStore.save(state)
+                relayManager?.setPersistentRoute(state.toRelayRouteConfig())
+                relayManager?.clearTransientRoute()
                 PairPollOutcome.Approved(state)
             }
-            "rejected" -> PairPollOutcome.Rejected
-            "expired" -> PairPollOutcome.Expired
+            "rejected" -> {
+                relayManager?.clearTransientRoute()
+                PairPollOutcome.Rejected
+            }
+            "expired" -> {
+                relayManager?.clearTransientRoute()
+                PairPollOutcome.Expired
+            }
             else -> PairPollOutcome.Pending
         }
     }
@@ -149,12 +219,29 @@ class PairingCoordinator(
         intervalMs: Long = 2_000L,
         maxAttempts: Int = 180,
     ): PairPollOutcome {
-        repeat(maxAttempts) {
-            val outcome = pollOnce(pending)
-            if (outcome !is PairPollOutcome.Pending) return outcome
-            delay(intervalMs)
+        try {
+            repeat(maxAttempts) {
+                val outcome = pollOnce(pending)
+                if (outcome !is PairPollOutcome.Pending) return outcome
+                delay(intervalMs)
+            }
+            if (pending.server.uri.hasRelay) {
+                relayManager?.clearTransientRoute()
+            }
+            return PairPollOutcome.Expired
+        } catch (c: CancellationException) {
+            if (pending.server.uri.hasRelay) {
+                withContext(NonCancellable) {
+                    relayManager?.clearTransientRoute()
+                }
+            }
+            throw c
+        } catch (e: Exception) {
+            if (pending.server.uri.hasRelay) {
+                relayManager?.clearTransientRoute()
+            }
+            throw e
         }
-        return PairPollOutcome.Expired
     }
 }
 

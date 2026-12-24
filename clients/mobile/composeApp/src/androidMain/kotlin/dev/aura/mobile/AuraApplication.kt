@@ -22,7 +22,10 @@ import dev.aura.mobile.domain.ReviewerCoordinator
 import dev.aura.mobile.domain.RevocationCoordinator
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.network.AuraRealtimeClient
+import dev.aura.mobile.network.createPlatformHttpEngine
 import dev.aura.mobile.node.AndroidPlatformNodeExecutor
+import dev.aura.mobile.relay.RelayHttpClientEngine
+import dev.aura.mobile.relay.RelayTransportManager
 import dev.aura.mobile.security.AndroidHardwareKeyStore
 import dev.aura.mobile.security.AndroidSecureCredentialStore
 import dev.aura.mobile.security.HardwareKeyStore
@@ -52,6 +55,7 @@ class AuraAppContainer(
     val apiClient: AuraApiClient,
     val realtimeClient: AuraRealtimeClient,
     val controller: AuraAppController,
+    val relayManager: RelayTransportManager? = null,
     val talkAudioCoordinator: AndroidTalkAudioCoordinator? = null,
     val networkMonitor: AndroidNetworkMonitor? = null,
     private val activitySlot: AtomicReference<ActivityHostHandle?> = AtomicReference(null),
@@ -76,7 +80,15 @@ class AuraAppContainer(
             val onDeviceSpeechRecognizer = AndroidOnDeviceSpeechRecognizer(appContext)
             val deviceSpeechSynthesizer = AndroidDeviceSpeechSynthesizer(appContext)
 
+            val directEngine = createPlatformHttpEngine()
+            val relayManager = RelayTransportManager(directEngine = directEngine)
+            val httpEngine = RelayHttpClientEngine(
+                directDelegate = directEngine,
+                relayManager = relayManager,
+            )
+
             val apiClient = AuraApiClient(
+                engine = httpEngine,
                 onDeviceRevoked = { appController.handleRevoked() },
                 onUnexpectedError = { statusCode, errorCode, path, message ->
                     appController.reportClientApiError(statusCode, errorCode, path, message)
@@ -89,7 +101,7 @@ class AuraAppContainer(
                 ioDispatcher = Dispatchers.IO,
             )
 
-            val pairing = PairingCoordinator(apiClient, hardwareKeyStore, credentialStore)
+            val pairing = PairingCoordinator(apiClient, hardwareKeyStore, credentialStore, relayManager = relayManager)
             val outbox = OutboxCoordinator(apiClient, localStore, credentialStore) { System.currentTimeMillis() }
             val approvals = ApprovalCoordinator(apiClient, hardwareKeyStore, credentialStore, localStore)
             val operations = OperationCoordinator(apiClient, hardwareKeyStore, credentialStore, localStore) { System.currentTimeMillis() }
@@ -127,6 +139,7 @@ class AuraAppContainer(
                 deviceSpeechSynthesizer = deviceSpeechSynthesizer,
                 pendingCrashStore = AndroidCrashReporter.pendingCrashStore(appContext),
                 appUpdateManager = appUpdateManager,
+                relayManager = relayManager,
                 nowMs = { System.currentTimeMillis() },
             )
 
@@ -164,6 +177,7 @@ class AuraAppContainer(
                 apiClient = apiClient,
                 realtimeClient = realtimeClient,
                 controller = appController,
+                relayManager = relayManager,
                 talkAudioCoordinator = talkCoordinator,
                 networkMonitor = networkMonitor,
                 activitySlot = activitySlot,

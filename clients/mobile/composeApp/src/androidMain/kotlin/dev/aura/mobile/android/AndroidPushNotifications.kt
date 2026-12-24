@@ -20,6 +20,8 @@ import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.PushRegistrationRequest
 import dev.aura.mobile.protocol.PushWakeupPayload
+import dev.aura.mobile.relay.RelayProtocol
+import dev.aura.mobile.relay.toRelayRouteConfig
 import dev.aura.mobile.security.AndroidSecureCredentialStore
 import dev.aura.mobile.security.PairedDeviceState
 import dev.aura.mobile.security.QuietHoursPolicy
@@ -266,7 +268,7 @@ class AndroidUnifiedPushReceiver : BroadcastReceiver() {
                     ACTION_NEW_ENDPOINT -> {
                         val endpoint = intent.getStringExtra("endpoint")?.trim().orEmpty()
                         if (endpoint.isEmpty()) return@launch
-                        val api = AuraApiClient()
+                        val (api, ownsClient) = resolveApiClient(context, authorized) ?: return@launch
                         try {
                             api.registerPush(
                                 baseUrl = authorized.baseUrl,
@@ -278,12 +280,14 @@ class AndroidUnifiedPushReceiver : BroadcastReceiver() {
                             )
                             credStore.save(authorized.copy(pushProvider = "unifiedpush", pushTarget = endpoint))
                         } finally {
-                            api.close()
+                            if (ownsClient) {
+                                api.close()
+                            }
                         }
                     }
 
                     ACTION_UNREGISTERED -> {
-                        val api = AuraApiClient()
+                        val (api, ownsClient) = resolveApiClient(context, authorized) ?: return@launch
                         try {
                             api.unregisterPush(authorized.baseUrl, authorized.credential)
                             credStore.save(
@@ -295,7 +299,9 @@ class AndroidUnifiedPushReceiver : BroadcastReceiver() {
                                 ),
                             )
                         } finally {
-                            api.close()
+                            if (ownsClient) {
+                                api.close()
+                            }
                         }
                     }
                 }
@@ -309,5 +315,21 @@ class AndroidUnifiedPushReceiver : BroadcastReceiver() {
     private fun resolveCredentialStore(context: Context): SecureCredentialStore {
         val app = context.applicationContext as? AuraApplication
         return app?.container?.credentialStore ?: AndroidSecureCredentialStore(context)
+    }
+
+    private suspend fun resolveApiClient(
+        context: Context,
+        paired: PairedDeviceState,
+    ): Pair<AuraApiClient, Boolean>? {
+        val app = context.applicationContext as? AuraApplication
+        if (app != null) {
+            app.container.relayManager?.setPersistentRoute(paired.toRelayRouteConfig())
+            return app.container.apiClient to false
+        }
+        if (RelayProtocol.isRelaySyntheticUrl(paired.baseUrl)) {
+            Log.w(LOG_TAG, "Skipping push registration without relay container for synthetic relay host")
+            return null
+        }
+        return AuraApiClient() to true
     }
 }
