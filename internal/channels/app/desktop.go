@@ -225,8 +225,12 @@ func writeDesktopServiceError(w http.ResponseWriter, err error) {
 		writeAppError(w, http.StatusForbidden, ErrorCode(code), err.Error())
 	case "desktop_session_not_found":
 		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, err.Error())
-	case "desktop_rate_limited":
+	case "desktop_rate_limited", "desktop_resource_exhausted":
 		writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, err.Error())
+	case "desktop_capability_unavailable":
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, err.Error())
+	case "storage_failed":
+		writeAppError(w, http.StatusInternalServerError, ErrorCode(code), err.Error())
 	case "desktop_secret_in_plaintext", "invalid_argument":
 		writeAppError(w, http.StatusBadRequest, ErrorCode(code), err.Error())
 	case "desktop_session_paused", "desktop_panic_aborted", "desktop_doom_loop_detected", "desktop_unexpected_dialog":

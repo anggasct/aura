@@ -4167,6 +4167,7 @@ func (b *build) buildProbe() error {
 				diagnostics:        diagnosticsSvc,
 				onPairingCancelled: onPairingCancelled,
 				secretVault:        b.sharedSecretVault(),
+				liveCfg:            b.liveCfg,
 			},
 			b.logger,
 		)

@@ -464,13 +464,18 @@ describe('Aura Astral Overlay HUD & End-User Onboarding', () => {
         }
         if (path === '/v1/app/desktop/astral/profile' && method === 'GET') {
           return {
-            tier: 'tier1_gemini_live',
-            provider_kind: 'gemini',
+            transport: 'gemini_live',
             voice_mode: 'full_duplex',
             vision_mode: 'native_live',
-            display_label: 'Gemini Live (Voice + Vision)',
+            display_label: 'Gemini Live (Live Voice & Vision)',
             zero_gpu_ready: true,
-            remediation: '',
+          };
+        }
+        if (path === '/v1/app/desktop/sessions/dsess_1/mode' && method === 'POST') {
+          return {
+            session_id: 'dsess_1',
+            mode: 'guide',
+            state: 'active',
           };
         }
         if (path === '/v1/app/config/validate' && method === 'POST') {
@@ -546,13 +551,18 @@ describe('Aura Astral Overlay HUD & End-User Onboarding', () => {
 
     await waitFor(() => expect(screen.getByTestId('astral-ai-profile-card')).toBeInTheDocument());
     expect(screen.getByTestId('astral-ai-profile-label')).toHaveTextContent(
-      'Gemini Live (Voice + Vision)',
+      'Gemini Live (Live Voice & Vision)',
     );
     expect(screen.getByText('Live Voice Ready')).toBeInTheDocument();
     expect(screen.getByText('Live Vision')).toBeInTheDocument();
     expect(screen.getByText('No GPU required')).toBeInTheDocument();
     expect(screen.queryByTestId('astral-ai-profile-remediation')).not.toBeInTheDocument();
 
+    const wsClient = new AuraWorkspaceClient(bridge);
+    const modeRes = await wsClient.transitionDesktopSessionMode('dsess_1', 'guide');
+    expect(modeRes).toEqual({ session_id: 'dsess_1', mode: 'guide', state: 'active' });
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Safari' })).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'Co-Pilot (Interactive)' }));
     fireEvent.click(screen.getByRole('button', { name: 'Safari' }));
     fireEvent.click(screen.getByRole('button', { name: 'Enable Aura Astral' }));
@@ -588,14 +598,13 @@ describe('Aura Astral Overlay HUD & End-User Onboarding', () => {
         }
         if (path === '/v1/app/desktop/astral/profile' && method === 'GET') {
           return {
-            tier: 'unavailable',
-            provider_kind: 'none',
+            transport: 'unavailable',
             voice_mode: 'text_only',
-            vision_mode: 'unavailable',
-            display_label: 'Connect a vision-capable AI provider',
-            zero_gpu_ready: false,
+            vision_mode: 'disabled',
+            display_label: 'No AI model configured',
+            zero_gpu_ready: true,
             remediation:
-              'Add a Gemini, OpenAI, or Claude API key in Settings -> Models & Budget to enable Aura Astral.',
+              'Add a Gemini, OpenAI, Anthropic, or OpenRouter API key in Settings → Models & Budget to enable Aura Astral.',
           };
         }
         return {};
@@ -612,8 +621,12 @@ describe('Aura Astral Overlay HUD & End-User Onboarding', () => {
     );
 
     await waitFor(() => expect(screen.getByTestId('astral-ai-profile-remediation')).toBeInTheDocument());
+    expect(screen.getByText('Setup needed')).toBeInTheDocument();
+    expect(screen.queryByText('No GPU required')).not.toBeInTheDocument();
+    expect(screen.queryByText('Text Guidance')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open Models & Budget' })).toBeInTheDocument();
     expect(screen.getByTestId('astral-ai-profile-remediation')).toHaveTextContent(
-      /Add a Gemini, OpenAI, or Claude API key/i,
+      /Models & Budget/i,
     );
   });
 

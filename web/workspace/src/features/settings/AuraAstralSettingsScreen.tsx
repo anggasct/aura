@@ -26,6 +26,7 @@ interface AuraAstralSettingsScreenProps {
     reason: string,
     onCommitted?: () => Promise<void>,
   ) => Promise<boolean>;
+  onOpenModels?: () => void;
   onNotice?: (notice: { kind: 'success' | 'danger'; text: string } | null) => void;
 }
 
@@ -114,6 +115,7 @@ export function AuraAstralSettingsScreen({
   doc,
   deviceId = '',
   onApplyPatch,
+  onOpenModels,
   onNotice,
 }: AuraAstralSettingsScreenProps) {
   const isDesktop = client.bridge.mode === 'tauri';
@@ -127,6 +129,7 @@ export function AuraAstralSettingsScreen({
   const [defaultLiveMode, setDefaultLiveMode] = useState<'guide' | 'copilot'>(
     configuredDefaultMode === 'copilot' ? 'copilot' : 'guide',
   );
+  const [modeDirty, setModeDirty] = useState(false);
   const [overlayTest, setOverlayTest] = useState<AstralOverlayExclusionResult | null>(null);
   const [loading, setLoading] = useState(isDesktop);
   const [testingOverlay, setTestingOverlay] = useState(false);
@@ -140,8 +143,10 @@ export function AuraAstralSettingsScreen({
   }, [deviceId]);
 
   useEffect(() => {
-    setDefaultLiveMode(configuredDefaultMode === 'copilot' ? 'copilot' : 'guide');
-  }, [configuredDefaultMode]);
+    if (!modeDirty) {
+      setDefaultLiveMode(configuredDefaultMode === 'copilot' ? 'copilot' : 'guide');
+    }
+  }, [configuredDefaultMode, modeDirty]);
 
   useEffect(() => {
     let active = true;
@@ -618,16 +623,32 @@ export function AuraAstralSettingsScreen({
               </p>
             </div>
             <div className="row-actions" style={{ gap: 6, flexWrap: 'wrap' }}>
-              <span className="badge">{voiceModeLabel(astralProfile.voice_mode)}</span>
-              <span className="badge">{visionModeLabel(astralProfile.vision_mode)}</span>
-              {astralProfile.zero_gpu_ready ? (
-                <span className="badge badge-success">No GPU required</span>
-              ) : null}
+              {astralProfile.transport === 'unavailable' ? (
+                <span className="badge badge-warn">Setup needed</span>
+              ) : (
+                <>
+                  <span className="badge">{voiceModeLabel(astralProfile.voice_mode)}</span>
+                  <span className="badge">{visionModeLabel(astralProfile.vision_mode)}</span>
+                  {astralProfile.zero_gpu_ready ? (
+                    <span className="badge badge-success">No GPU required</span>
+                  ) : null}
+                </>
+              )}
             </div>
           </div>
           {astralProfile.remediation ? (
-            <div className="banner banner-warn" role="status" data-testid="astral-ai-profile-remediation">
+            <div
+              className="banner banner-warn"
+              role="status"
+              data-testid="astral-ai-profile-remediation"
+              style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}
+            >
               <span>{astralProfile.remediation}</span>
+              {onOpenModels ? (
+                <button type="button" className="btn btn-sm" onClick={onOpenModels}>
+                  Open Models &amp; Budget
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -654,7 +675,10 @@ export function AuraAstralSettingsScreen({
               className={`btn btn-sm ${defaultLiveMode === 'guide' ? 'btn-primary' : ''}`}
               aria-pressed={defaultLiveMode === 'guide'}
               disabled={controlsLocked}
-              onClick={() => setDefaultLiveMode('guide')}
+              onClick={() => {
+                setModeDirty(true);
+                setDefaultLiveMode('guide');
+              }}
             >
               Guide (Read-Only)
             </button>
@@ -663,11 +687,24 @@ export function AuraAstralSettingsScreen({
               className={`btn btn-sm ${defaultLiveMode === 'copilot' ? 'btn-primary' : ''}`}
               aria-pressed={defaultLiveMode === 'copilot'}
               disabled={controlsLocked}
-              onClick={() => setDefaultLiveMode('copilot')}
+              onClick={() => {
+                setModeDirty(true);
+                setDefaultLiveMode('copilot');
+              }}
             >
               Co-Pilot (Interactive)
             </button>
           </div>
+          <p className="card-subtitle" style={{ marginTop: 6 }}>
+            Guide highlights buttons on your screen without touching mouse or keyboard; Co-Pilot can act inside
+            your allowed apps and stops the instant you move your mouse or type.
+          </p>
+          {defaultLiveMode === 'copilot' && status && !status.input_monitoring_granted ? (
+            <p className="card-subtitle" style={{ marginTop: 4 }} data-testid="astral-copilot-perm-hint">
+              Grant <strong>Control mouse &amp; keyboard</strong> in Step 1 above before starting a Co-Pilot
+              session.
+            </p>
+          ) : null}
         </div>
 
         <div

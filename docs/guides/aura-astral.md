@@ -15,7 +15,8 @@ Aura Astral lets your local Aura Desktop assistant see selected apps on your com
 2. Under **1. Computer Permissions**, click **Open System Settings** next to any item marked *Action needed*. Aura automatically detects when each permission is granted.
 3. Under **2. Choose Allowed Apps**, pick the running apps you want Aura to help with. Any app you do not select is automatically masked out before screenshots leave your computer.
 4. Under **3. Verify Privacy Overlay**, click **Test Overlay** to confirm Aura's highlights and controls stay hidden from screen captures.
-5. Under **4. Turn On Aura Astral**, click **Enable Aura Astral** and confirm once (`Save & Restart`).
+5. Check the **Live AI Profile** card to see the live voice and vision capabilities Aura automatically detected from your configured AI provider keys (zero GPU required).
+6. Under **4. Turn On Aura Astral**, choose your **Default live session mode** (**Guide (Read-Only)** or **Co-Pilot (Interactive)**), click **Enable Aura Astral**, and confirm once (`Save & Restart`).
 
 > **Note on Remote Server (Companion) profiles:** Live screen control currently runs in **Local Engine** and **Hybrid Standby** desktop profiles. Remote-server screen control arrives in a future update.
 
@@ -37,11 +38,11 @@ Aura Astral lets your local Aura Desktop assistant see selected apps on your com
 
 ## Adaptive Live Loop & Zero-GPU AI Profiles
 
-Aura Astral automatically adapts to the AI provider keys you already configured in **Settings → Models**—with zero manual WebSocket URLs and zero local GPU requirement:
+Aura Astral automatically adapts to the AI provider keys you already configured in **Settings → Models & Budget**—with zero manual WebSocket URLs and zero local GPU requirement:
 
-- **Gemini Live:** Full-duplex voice + native live vision + accessibility diffs using your Gemini API key.
-- **OpenAI Realtime:** Full-duplex voice + accessibility diffs + on-demand vision using your OpenAI API key.
-- **Adaptive Co-Pilot (Anthropic, OpenRouter, or any Vision LLM):** Accessibility diffs + adaptive keyframes paired with text or voice cascade.
+- **Gemini Live:** Live two-way voice + native live vision + accessibility diffs using your Gemini API key.
+- **OpenAI Realtime:** Live two-way voice + accessibility diffs + on-demand vision using your OpenAI API key.
+- **Adaptive Co-Pilot (Anthropic, OpenRouter, or any Vision LLM):** Accessibility diffs + adaptive keyframes paired with text or voice assistance.
 
 To keep latency low and token spend minimal, Astral follows a three-tier ladder:
 
@@ -53,4 +54,4 @@ To keep latency low and token spend minimal, Astral follows a three-tier ladder:
 
 - **Guide → Co-Pilot:** Escalating a live session from read-only **Guide** to interactive **Co-Pilot** requires a fresh owner confirmation and verified input monitoring + unlocked screen.
 - **Co-Pilot → Guide:** De-escalating back to read-only **Guide** takes effect immediately with zero prompt and blocks further synthetic input.
-- **Instant Voice Barge-In (`<= 50ms`):** Interrupting Aura mid-sentence immediately cancels active desktop micro-batches (`desktop.act-batch`) locally before waiting on any network round trip.
+- **Instant Voice Barge-In (`<= 50ms`):** Interrupting Aura mid-sentence immediately cancels active multi-step desktop actions locally before waiting on any network round trip.

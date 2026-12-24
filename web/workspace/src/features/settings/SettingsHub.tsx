@@ -1173,6 +1173,7 @@ export function SettingsHub({
           onApplyPatch={(patch, reason, onCommitted) =>
             applyWithOptionalPasskey(patch, reason, undefined, onCommitted)
           }
+          onOpenModels={() => selectSection('models')}
           onNotice={setNotice}
         />
       ) : section === 'projects' ? (

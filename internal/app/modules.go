@@ -6400,6 +6400,7 @@ type appWorkspaceWiring struct {
 	diagnostics        appchannel.DiagnosticsService
 	onPairingCancelled func(context.Context, *durable.ApprovalCard)
 	secretVault        *secret.Vault
+	liveCfg            *atomic.Pointer[appconfig.Config]
 }
 
 type securityScopeResolver struct {
@@ -6550,6 +6551,7 @@ func buildAppChannel(
 	var diagnosticsSvc appchannel.DiagnosticsService
 	var onPairingCancelled func(context.Context, *durable.ApprovalCard)
 	var secretVault *secret.Vault
+	var liveCfg *atomic.Pointer[appconfig.Config]
 	if wsWiring != nil {
 		if wsWiring.checkpoints != nil {
 			wsCheckpoints = wsWiring.checkpoints
@@ -6564,6 +6566,7 @@ func buildAppChannel(
 		diagnosticsSvc = wsWiring.diagnostics
 		onPairingCancelled = wsWiring.onPairingCancelled
 		secretVault = wsWiring.secretVault
+		liveCfg = wsWiring.liveCfg
 	}
 	if secretVault == nil {
 		secretVault = resolvedAllSecrets(cfg)
@@ -6604,7 +6607,7 @@ func buildAppChannel(
 			Nodes:                newAppNodeServiceAdapter(nodesSvc),
 			NodeHandler:          newAppNodeFrameHandler(nodesSvc),
 			NodeLifecycle:        newAppNodeLifecycleAdapter(nodesSvc),
-			Desktop:              newAppDesktopServiceAdapter(desktopSvc, cfg),
+			Desktop:              newAppDesktopServiceAdapter(desktopSvc, liveCfg, cfg),
 			Commands:             commands.dispatcher,
 			CommandEffects:       commands.effects,
 			Skills:               commands.skills,
@@ -22163,18 +22166,34 @@ func (*appDesktopNodeBackend) Close(_ context.Context, _ string) error {
 }
 
 type appDesktopServiceAdapter struct {
-	svc *desktop.Service
-	cfg *appconfig.Config
+	svc     *desktop.Service
+	liveCfg *atomic.Pointer[appconfig.Config]
+	cfg     *appconfig.Config
 }
 
-func newAppDesktopServiceAdapter(svc *desktop.Service, cfg *appconfig.Config) appchannel.DesktopService {
-	if svc == nil {
+func newAppDesktopServiceAdapter(svc *desktop.Service, liveCfg *atomic.Pointer[appconfig.Config], cfg *appconfig.Config) appchannel.DesktopService {
+	if svc == nil && liveCfg == nil && cfg == nil {
 		return nil
 	}
-	return &appDesktopServiceAdapter{svc: svc, cfg: cfg}
+	return &appDesktopServiceAdapter{svc: svc, liveCfg: liveCfg, cfg: cfg}
+}
+
+func (a *appDesktopServiceAdapter) activeConfig() *appconfig.Config {
+	if a == nil {
+		return nil
+	}
+	if a.liveCfg != nil {
+		if loaded := a.liveCfg.Load(); loaded != nil {
+			return loaded
+		}
+	}
+	return a.cfg
 }
 
 func (a *appDesktopServiceAdapter) AbortSession(ctx context.Context, dev *appdevice.Device, sessionID, source, reason string) (json.RawMessage, error) {
+	if a.svc == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "desktop service is unavailable")
+	}
 	if dev == nil {
 		return nil, desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
 	}
@@ -22186,6 +22205,9 @@ func (a *appDesktopServiceAdapter) AbortSession(ctx context.Context, dev *appdev
 }
 
 func (a *appDesktopServiceAdapter) PauseSession(ctx context.Context, dev *appdevice.Device, sessionID string) (json.RawMessage, error) {
+	if a.svc == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "desktop service is unavailable")
+	}
 	if dev == nil {
 		return nil, desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
 	}
@@ -22197,6 +22219,9 @@ func (a *appDesktopServiceAdapter) PauseSession(ctx context.Context, dev *appdev
 }
 
 func (a *appDesktopServiceAdapter) ResumeSession(ctx context.Context, dev *appdevice.Device, sessionID string) (json.RawMessage, error) {
+	if a.svc == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "desktop service is unavailable")
+	}
 	if dev == nil {
 		return nil, desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
 	}
@@ -22208,6 +22233,9 @@ func (a *appDesktopServiceAdapter) ResumeSession(ctx context.Context, dev *appde
 }
 
 func (a *appDesktopServiceAdapter) TransitionSessionMode(ctx context.Context, dev *appdevice.Device, sessionID, mode string) (status int, raw json.RawMessage, err error) {
+	if a.svc == nil {
+		return 0, nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "desktop service is unavailable")
+	}
 	if dev == nil {
 		return 0, nil, desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
 	}
@@ -22250,13 +22278,13 @@ func (a *appDesktopServiceAdapter) ResolveAstralProfile(_ context.Context, dev *
 	var candidates []desktop.AstralProviderCandidate
 	preferredAdapter := ""
 	speechConfigured := false
-	if a.cfg != nil {
-		preferredAdapter = a.cfg.Talk.Realtime.Adapter
-		speechConfigured = strings.TrimSpace(a.cfg.Speech.STTProvider) != "" || strings.TrimSpace(a.cfg.Speech.TTSProvider) != ""
-		defNames := slices.Sorted(maps.Keys(a.cfg.Models.Definitions))
+	if cfg := a.activeConfig(); cfg != nil {
+		preferredAdapter = cfg.Talk.Realtime.Adapter
+		speechConfigured = strings.TrimSpace(cfg.Speech.STTProvider) != "" || strings.TrimSpace(cfg.Speech.TTSProvider) != ""
+		defNames := slices.Sorted(maps.Keys(cfg.Models.Definitions))
 		for _, name := range defNames {
-			def := a.cfg.Models.Definitions[name]
-			resolved, err := a.cfg.Models.ResolveDefinition(&def)
+			def := cfg.Models.Definitions[name]
+			resolved, err := cfg.Models.ResolveDefinition(&def)
 			if err != nil {
 				continue
 			}
@@ -22277,6 +22305,9 @@ func (a *appDesktopServiceAdapter) ResolveAstralProfile(_ context.Context, dev *
 }
 
 func (a *appDesktopServiceAdapter) RelayOwnerInput(ctx context.Context, dev *appdevice.Device, sessionID string, input *appchannel.DesktopInputRelay) error {
+	if a.svc == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "desktop service is unavailable")
+	}
 	if dev == nil {
 		return desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
 	}
@@ -22297,6 +22328,9 @@ func (a *appDesktopServiceAdapter) RelayOwnerInput(ctx context.Context, dev *app
 }
 
 func (a *appDesktopServiceAdapter) ListAudit(ctx context.Context, dev *appdevice.Device, sessionID string, limit int) (json.RawMessage, error) {
+	if a.svc == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "desktop service is unavailable")
+	}
 	if dev == nil {
 		return nil, desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
 	}
@@ -22311,6 +22345,9 @@ func (a *appDesktopServiceAdapter) ListAudit(ctx context.Context, dev *appdevice
 }
 
 func (a *appDesktopServiceAdapter) RequestPolicyUpdate(ctx context.Context, dev *appdevice.Device, deviceID string, req *appchannel.DesktopPolicyRequest) (json.RawMessage, error) {
+	if a.svc == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "desktop service is unavailable")
+	}
 	if dev == nil || req == nil {
 		return nil, desktop.Errorf(desktop.ErrorCodeInvalidArgument, "device and policy request are required")
 	}
@@ -22335,6 +22372,9 @@ func (a *appDesktopServiceAdapter) RequestPolicyUpdate(ctx context.Context, dev 
 }
 
 func (a *appDesktopServiceAdapter) RevokePolicy(ctx context.Context, dev *appdevice.Device, deviceID string) error {
+	if a.svc == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "desktop service is unavailable")
+	}
 	if dev == nil {
 		return desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
 	}

@@ -233,19 +233,22 @@ func (c *Config) Validate() error {
 func (a *AstralConfig) validate() []error {
 	var problems []error
 	mode := strings.ToLower(strings.TrimSpace(a.DefaultLiveMode))
-	if mode != "" && mode != string(ModeGuide) && mode != string(ModeCopilot) {
+	if mode != string(ModeGuide) && mode != string(ModeCopilot) {
 		problems = append(problems, configkit.Invalid("astral.default_live_mode", "must be one of: guide, copilot"))
 	}
-	if a.MaxBatchSteps != 0 && (a.MaxBatchSteps < 1 || a.MaxBatchSteps > MaxBatchSteps) {
+	if a.MaxBatchSteps < 1 || a.MaxBatchSteps > MaxBatchSteps {
 		problems = append(problems, configkit.Invalid("astral.max_batch_steps", fmt.Sprintf("must be between 1 and %d", MaxBatchSteps)))
 	}
-	if a.AdaptiveFPSActive != 0 && (a.AdaptiveFPSActive < 1 || a.AdaptiveFPSActive > MaxAdaptiveFPSActive) {
+	if a.AdaptiveFPSActive < 1 || a.AdaptiveFPSActive > MaxAdaptiveFPSActive {
 		problems = append(problems, configkit.Invalid("astral.adaptive_fps_active", fmt.Sprintf("must be between 1 and %d", MaxAdaptiveFPSActive)))
 	}
-	if a.AdaptiveFPSMotionBurst != 0 && (a.AdaptiveFPSMotionBurst < 1 || a.AdaptiveFPSMotionBurst > MaxAdaptiveFPSMotion) {
+	if a.AdaptiveFPSMotionBurst < 1 || a.AdaptiveFPSMotionBurst > MaxAdaptiveFPSMotion {
 		problems = append(problems, configkit.Invalid("astral.adaptive_fps_motion_burst", fmt.Sprintf("must be between 1 and %d", MaxAdaptiveFPSMotion)))
 	}
-	if d := time.Duration(a.MotionBurstDuration); d != 0 && (d < MinMotionBurstDuration || d > MaxMotionBurstDuration) {
+	if a.AdaptiveFPSMotionBurst > 0 && a.AdaptiveFPSActive > 0 && a.AdaptiveFPSMotionBurst < a.AdaptiveFPSActive {
+		problems = append(problems, configkit.Invalid("astral.adaptive_fps_motion_burst", "must be greater than or equal to adaptive_fps_active"))
+	}
+	if d := time.Duration(a.MotionBurstDuration); d < MinMotionBurstDuration || d > MaxMotionBurstDuration {
 		problems = append(problems, configkit.Invalid("astral.motion_burst_duration", fmt.Sprintf("must be between %s and %s", MinMotionBurstDuration, MaxMotionBurstDuration)))
 	}
 	return problems
