@@ -76,6 +76,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/nodeclient"
+	nodeclientdesktop "github.com/anggasct/aura/internal/nodeclient/desktop"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
 	"github.com/anggasct/aura/internal/platform/appdevice"
@@ -202,8 +203,10 @@ type CommandOptions struct {
 }
 
 type ServerOptions struct {
-	Host    sandbox.HostPreparation
-	HostErr error
+	Host         sandbox.HostPreparation
+	HostErr      error
+	AstralIPCFD  int64
+	AstralDriver nodeclientdesktop.NativeDriver
 }
 
 type ChatOptions struct {
@@ -262,6 +265,8 @@ type App struct {
 	probe        *health.ProbeServer
 	httpChat     *httpchat.Server
 	appServer    *appchannel.Server
+	appDevices   *appdevice.Store
+	desktopSvc   *desktop.Service
 
 	mu    sync.Mutex
 	state appState
@@ -283,17 +288,23 @@ func Build(ctx context.Context, opts *Options) (*App, error) {
 	var probe *health.ProbeServer
 	var httpChat *httpchat.Server
 	var appServer *appchannel.Server
+	var appDevices *appdevice.Store
+	var desktopSvc *desktop.Service
 	if b.server != nil {
 		probe = b.server.probe
 		httpChat = b.server.httpChat
 		appServer = b.server.appServer
+		appDevices = b.server.appStore
+		if b.server.desktopMod != nil {
+			desktopSvc = b.server.desktopMod.Service()
+		}
 	}
 	return &App{
 		surface: opts.Surface, group: b.group, builtin: b.builtin, serve: b.serve,
 		logger: b.logger, db: b.db, turns: b.turns, result: b.result,
 		runtime: b.runtime, interpreter: b.interpreter, models: b.models, knowledge: b.knowledge, memory: b.memory, profile: b.profile, profileStore: b.profileStore,
 		plugins: b.plugins, skillsEngine: b.skillsEngine, skillsRoot: b.skillsRoot,
-		probe: probe, httpChat: httpChat, appServer: appServer,
+		probe: probe, httpChat: httpChat, appServer: appServer, appDevices: appDevices, desktopSvc: desktopSvc,
 	}, nil
 }
 
@@ -353,7 +364,11 @@ func RunServer(cmd *cobra.Command, gf *GlobalFlags) error {
 		LogFormat: format,
 		LogOutput: os.Stderr,
 		SafeMode:  safeMode,
-		Server:    ServerOptions{Host: startup.host, HostErr: startup.hostErr},
+		Server: ServerOptions{
+			Host:        startup.host,
+			HostErr:     startup.hostErr,
+			AstralIPCFD: gf.AstralIPCFD,
+		},
 	})
 	if err != nil {
 		return err
@@ -2771,11 +2786,60 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	if mp := b.meters(); mp != nil {
 		desktopMeter = mp.Meter("aura.desktop")
 	}
+	var desktopNodeBackend desktop.DesktopBackend = &appDesktopNodeBackend{}
+	var desktopNodeInspector desktop.NodeDeviceInspector = &appDesktopNodeInspector{devices: s.appStore}
+	var localAstralAbort *localAstralAbortHook
+	var localAstralBackend *localAstralNodeBackend
+
+	astralDriver := b.opts.Server.AstralDriver
+	var ownedAstralIPC *nodeclientdesktop.IPCDriver
+	if astralDriver == nil && b.opts.Server.AstralIPCFD >= 3 {
+		boot, bootErr := nodeclientdesktop.ReadIPCBootstrapFromFD(b.opts.Server.AstralIPCFD)
+		if bootErr != nil {
+			return fmt.Errorf("read local astral ipc bootstrap: %w", bootErr)
+		}
+		ipcDrv, dialErr := nodeclientdesktop.DialIPCDriver(ctx, boot)
+		if dialErr != nil {
+			return fmt.Errorf("dial local astral ipc bridge: %w", dialErr)
+		}
+		astralDriver = ipcDrv
+		ownedAstralIPC = ipcDrv
+	}
+	if astralDriver != nil {
+		astralDataDir, _ := storage.ResolveDataRoot(&cfg.Storage)
+		privKey, keyErr := loadOrCreateLocalAstralKeypair(astralDataDir)
+		if keyErr != nil {
+			if ownedAstralIPC != nil {
+				_ = ownedAstralIPC.Close()
+			}
+			return fmt.Errorf("initialize local astral keypair: %w", keyErr)
+		}
+		localAstralAbort = &localAstralAbortHook{}
+		liveAdapter, adapterErr := nodeclientdesktop.NewLiveAdapter(astralDriver, privKey, localAstralAbort.onAbort)
+		if adapterErr != nil {
+			if ownedAstralIPC != nil {
+				_ = ownedAstralIPC.Close()
+			}
+			return fmt.Errorf("build local astral live adapter: %w", adapterErr)
+		}
+		localAstralBackend = &localAstralNodeBackend{
+			adapter: liveAdapter,
+			cfg:     cfg.Desktop,
+			now:     b.clock.Now,
+		}
+		desktopNodeBackend = localAstralBackend
+		desktopNodeInspector = &localAstralNodeInspector{
+			devices: s.appStore,
+			driver:  astralDriver,
+			pubKey:  privKey.PublicKey().Bytes(),
+		}
+	}
+
 	desktopMod, err := desktop.New(&desktop.Deps{
 		Config:           cfg.Desktop,
 		DB:               db,
-		NodeBackend:      &appDesktopNodeBackend{},
-		NodeInspector:    &appDesktopNodeInspector{devices: s.appStore},
+		NodeBackend:      desktopNodeBackend,
+		NodeInspector:    desktopNodeInspector,
 		Artifacts:        b.artifacts,
 		ApprovalCards:    nodeApprovalCards,
 		OnApprovalOpened: onExternalApprovalOpened,
@@ -2787,7 +2851,29 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		Now:              b.clock.Now,
 	})
 	if err != nil {
+		if ownedAstralIPC != nil {
+			_ = ownedAstralIPC.Close()
+		}
 		return err
+	}
+	if localAstralAbort != nil {
+		localAstralAbort.attachService(desktopMod.Service())
+	}
+	if localAstralBackend != nil {
+		if err := b.group.Add(server.Background("astral_local_events", localAstralBackend.RunEvents)); err != nil {
+			if ownedAstralIPC != nil {
+				_ = ownedAstralIPC.Close()
+			}
+			return err
+		}
+	}
+	if ownedAstralIPC != nil {
+		if err := b.group.Defer("astral_local_ipc", func(_ context.Context) error {
+			return ownedAstralIPC.Close()
+		}); err != nil {
+			_ = ownedAstralIPC.Close()
+			return err
+		}
 	}
 	s.desktopMod = desktopMod
 	if s.approvalSettlement != nil {

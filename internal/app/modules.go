@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/ecdh"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base32"
 	"encoding/hex"
@@ -111,6 +113,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/nodeclient"
+	nodeclientdesktop "github.com/anggasct/aura/internal/nodeclient/desktop"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	policyapproval "github.com/anggasct/aura/internal/platform/approval"
@@ -21661,6 +21664,295 @@ func (desktopVaultResolver) LookupVaultSecret(_ context.Context, vaultName strin
 		return nil, desktop.Wrapf(desktop.ErrorCodePolicyDenied, err, "resolve vault secret")
 	}
 	return []byte(val), nil
+}
+
+const localAstralKeyFilename = "astral-local-x25519.key"
+
+func loadOrCreateLocalAstralKeypair(dataDir string) (*ecdh.PrivateKey, error) {
+	if strings.TrimSpace(dataDir) == "" {
+		return ecdh.X25519().GenerateKey(rand.Reader)
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create astral key dir: %w", err)
+	}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("open astral key root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	if raw, readErr := root.ReadFile(localAstralKeyFilename); readErr == nil {
+		defer clear(raw)
+		if key, parseErr := ecdh.X25519().NewPrivateKey(raw); parseErr == nil {
+			return key, nil
+		}
+	}
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("generate astral x25519 key: %w", err)
+	}
+	tmpName := localAstralKeyFilename + ".tmp-" + rand.Text()
+	f, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("create temp astral key file: %w", err)
+	}
+	rawBytes := key.Bytes()
+	_, writeErr := f.Write(rawBytes)
+	clear(rawBytes)
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	if writeErr != nil || syncErr != nil || closeErr != nil {
+		_ = root.Remove(tmpName)
+		return nil, fmt.Errorf("write astral x25519 key: %w", cmp.Or(writeErr, syncErr, closeErr))
+	}
+	if err := root.Rename(tmpName, localAstralKeyFilename); err != nil {
+		_ = root.Remove(tmpName)
+		return nil, fmt.Errorf("install astral x25519 key: %w", err)
+	}
+	return key, nil
+}
+
+func localAstralManifestSHA256(status nodeclientdesktop.OSStatus) string {
+	canonical := fmt.Sprintf(
+		"local-astral-v1|os=%s|overlay_excl=%t|mouse_hook=%t",
+		strings.TrimSpace(status.OS),
+		status.OverlayExclusionSupported,
+		status.PhysicalMouseHookSupported,
+	)
+	sum := sha256.Sum256([]byte(canonical))
+	return hex.EncodeToString(sum[:])
+}
+
+func permissionStatusLabel(granted bool) string {
+	if granted {
+		return "granted"
+	}
+	return "denied"
+}
+
+type localAstralAbortHook struct {
+	mu  sync.RWMutex
+	svc *desktop.Service
+}
+
+func (h *localAstralAbortHook) attachService(svc *desktop.Service) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.svc = svc
+	h.mu.Unlock()
+}
+
+func (h *localAstralAbortHook) onAbort(ev nodeclientdesktop.PhysicalOverrideEvent) {
+	if h == nil || strings.TrimSpace(ev.SessionID) == "" {
+		return
+	}
+	h.mu.RLock()
+	svc := h.svc
+	h.mu.RUnlock()
+	if svc == nil {
+		return
+	}
+	abortCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = svc.AbortSession(abortCtx, ev.SessionID, "physical_override", cmp.Or(strings.TrimSpace(ev.Reason), "owner_physical_override"))
+}
+
+type localAstralNodeInspector struct {
+	devices *appdevice.Store
+	driver  nodeclientdesktop.NativeDriver
+	pubKey  []byte
+}
+
+func (i *localAstralNodeInspector) InspectDesktopNode(ctx context.Context, deviceID string) (desktop.NodeDeviceStatus, error) {
+	if i == nil || i.devices == nil || i.driver == nil {
+		return desktop.NodeDeviceStatus{}, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "local astral inspector unavailable")
+	}
+	dev, found, err := i.devices.GetDevice(ctx, deviceID)
+	if err != nil {
+		return desktop.NodeDeviceStatus{}, err
+	}
+	if !found {
+		return desktop.NodeDeviceStatus{}, desktop.Errorf(desktop.ErrorCodePolicyDenied, "desktop device not found")
+	}
+	status, err := i.driver.OSStatus(ctx)
+	if err != nil {
+		return desktop.NodeDeviceStatus{}, desktop.Wrapf(desktop.ErrorCodeCapabilityUnavailable, err, "query local astral OS status")
+	}
+	return desktop.NodeDeviceStatus{
+		DeviceID:                 dev.ID,
+		OwnerID:                  dev.OwnerID,
+		Active:                   dev.Active(),
+		HasDesktopUseCapability:  dev.HasCapability(appdevice.CapabilityDesktopUse),
+		ManifestSHA256:           localAstralManifestSHA256(status),
+		AccessibilityPermission:  permissionStatusLabel(status.AccessibilityGranted),
+		ScreenRecordingPerm:      permissionStatusLabel(status.ScreenRecordingGranted),
+		ScreenUnlocked:           status.ScreenUnlocked,
+		InputMonitoringAvailable: status.InputMonitoringGranted,
+		EncryptionPublicKey:      slices.Clone(i.pubKey),
+	}, nil
+}
+
+type localAstralNodeBackend struct {
+	adapter *nodeclientdesktop.LiveAdapter
+	cfg     desktop.Config
+	now     func() time.Time
+}
+
+func (b *localAstralNodeBackend) Start(ctx context.Context, req *desktop.StartBackendRequest) (desktop.BackendSession, error) {
+	if b == nil || b.adapter == nil {
+		return desktop.BackendSession{}, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "local astral backend unavailable")
+	}
+	if req == nil {
+		return desktop.BackendSession{}, desktop.Errorf(desktop.ErrorCodeInvalidArgument, "start request must not be nil")
+	}
+	mode := strings.TrimSpace(req.Mode)
+	if mode == "" {
+		mode = nodeclientdesktop.SessionModeCopilot
+	}
+	if err := b.adapter.StartSession(ctx, &nodeclientdesktop.LiveSessionConfig{
+		SessionID:              req.SessionID,
+		DeviceID:               req.DeviceID,
+		Mode:                   mode,
+		AllowedApps:            req.AllowedApps,
+		BuiltinDenylistEnabled: true,
+		PanicHotkey:            cmp.Or(strings.TrimSpace(req.PanicHotkey), b.cfg.LiveNode.PanicHotkey),
+		PhysicalOverridePx:     b.cfg.LiveNode.PhysicalOverridePx,
+		MaskPaddingPx:          b.cfg.Perception.MaskPaddingPx,
+	}); err != nil {
+		return desktop.BackendSession{}, err
+	}
+	w, h, parseErr := desktop.ParseResolution(req.Resolution)
+	if parseErr != nil {
+		w, h = 1280, 800
+	}
+	return desktop.BackendSession{
+		SessionID:     req.SessionID,
+		Target:        desktop.TargetNode,
+		DeviceID:      req.DeviceID,
+		DisplayWidth:  w,
+		DisplayHeight: h,
+		StartedAt:     b.now().UTC(),
+	}, nil
+}
+
+func (b *localAstralNodeBackend) Inspect(ctx context.Context, _ string) (*desktop.AccessibilitySnapshot, error) {
+	if b == nil || b.adapter == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "local astral backend unavailable")
+	}
+	snap, err := b.adapter.Snapshot(ctx, nodeclientdesktop.SnapshotOptions{
+		MaxNodes: b.cfg.Perception.MaxA11yNodes,
+		MaxDepth: b.cfg.Perception.MaxA11yDepth,
+	})
+	if err != nil {
+		return nil, err
+	}
+	a11yNodes := make([]desktop.A11yNode, 0, len(snap.Elements))
+	for i := range snap.Elements {
+		el := &snap.Elements[i]
+		a11yNodes = append(a11yNodes, desktop.A11yNode{
+			RefID:         el.RefID,
+			Role:          el.Role,
+			Name:          el.Name,
+			AppID:         el.AppID,
+			WindowTitle:   el.WindowTitle,
+			Bounds:        el.Bounds,
+			Editable:      el.Editable,
+			PasswordField: el.PasswordField,
+		})
+	}
+	return &desktop.AccessibilitySnapshot{
+		CapturedAt:   b.now().UTC(),
+		FocusedAppID: snap.FocusedApp,
+		FocusedRefID: snap.FocusedRef,
+		Nodes:        a11yNodes,
+		Truncated:    snap.Truncated,
+	}, nil
+}
+
+func (b *localAstralNodeBackend) CaptureMasked(ctx context.Context, _ string) (*desktop.MaskedCapture, error) {
+	if b == nil || b.adapter == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "local astral backend unavailable")
+	}
+	frame, err := b.adapter.CaptureMaskedFrame(ctx, nodeclientdesktop.CaptureOptions{
+		ForceKeyframe: true,
+		Format:        "png",
+		MaxWidth:      b.cfg.Preview.MaxWidth,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &desktop.MaskedCapture{
+		PNGBytes:    frame.ImageBytes,
+		Width:       frame.Width,
+		Height:      frame.Height,
+		ScaleFactor: frame.ScaleFactor,
+		MaskedRects: slices.Clone(frame.MaskedRects),
+		Perceptual:  frame.PerceptualHash,
+		MaskedCount: frame.MaskedCount,
+		CapturedAt:  b.now().UTC(),
+	}, nil
+}
+
+func (b *localAstralNodeBackend) PerformAction(ctx context.Context, req *desktop.ActionRequest) error {
+	if b == nil || b.adapter == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "local astral backend unavailable")
+	}
+	if req == nil {
+		return desktop.Errorf(desktop.ErrorCodeInvalidArgument, "action request must not be nil")
+	}
+	return b.adapter.ExecuteAction(ctx, &nodeclientdesktop.ActionParams{
+		SessionID:  req.SessionID,
+		ActionKind: req.ActionKind,
+		NodeRefID:  req.NodeRefID,
+		X:          req.X,
+		Y:          req.Y,
+		Text:       req.Text,
+		KeyCombo:   req.KeyCombo,
+		ScrollDX:   req.ScrollDeltaX,
+		ScrollDY:   req.ScrollDeltaY,
+	})
+}
+
+func (b *localAstralNodeBackend) InjectSecret(ctx context.Context, req *desktop.SecretInjectRequest) error {
+	if b == nil || b.adapter == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "local astral backend unavailable")
+	}
+	if req == nil {
+		return desktop.Errorf(desktop.ErrorCodeInvalidArgument, "secret inject request must not be nil")
+	}
+	return b.adapter.InjectSealedSecret(ctx, req.EffectIntentID, req.NodeRefID, req.SealedPayload)
+}
+
+func (b *localAstralNodeBackend) SubscribePreview(_ context.Context, _ string, _ int) (<-chan desktop.PreviewFrame, error) {
+	if b == nil || b.adapter == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "local astral backend unavailable")
+	}
+	ch := make(chan desktop.PreviewFrame)
+	close(ch)
+	return ch, nil
+}
+
+func (b *localAstralNodeBackend) Abort(ctx context.Context, _, reason string) error {
+	if b == nil || b.adapter == nil {
+		return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "local astral backend unavailable")
+	}
+	return b.adapter.Abort(ctx, reason)
+}
+
+func (b *localAstralNodeBackend) Close(ctx context.Context, _ string) error {
+	if b == nil || b.adapter == nil {
+		return nil
+	}
+	return b.adapter.Close(ctx)
+}
+
+func (b *localAstralNodeBackend) RunEvents(ctx context.Context) {
+	if b == nil || b.adapter == nil {
+		return
+	}
+	_ = b.adapter.WatchEvents(ctx)
 }
 
 type appDesktopNodeInspector struct {

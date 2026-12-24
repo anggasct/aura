@@ -15,7 +15,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use aura_astral_driver::{OsPermissionStatus, RunningApp};
+use aura_astral_driver::ipc::OverlayUserActionEvent;
+use aura_astral_driver::{AstralRuntime, OsPermissionStatus, RunningApp};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -85,16 +86,42 @@ pub struct AppState {
 
 impl AppState {
     pub fn build(config_dir: PathBuf) -> Result<Self, DesktopError> {
+        Self::build_internal(config_dir, None)
+    }
+
+    pub fn build_with_app(
+        config_dir: PathBuf,
+        app_handle: AppHandle,
+    ) -> Result<Self, DesktopError> {
+        Self::build_internal(config_dir, Some(app_handle))
+    }
+
+    fn build_internal(
+        config_dir: PathBuf,
+        app_handle: Option<AppHandle>,
+    ) -> Result<Self, DesktopError> {
         let keychain = KeychainService::new(Arc::new(OsKeyringStore::default()));
         let profiles = ProfileStore::open(&config_dir)?;
         let transport = TransportService::new(keychain.clone())?;
         let ws = WsManager::new(keychain.clone());
-        let daemon = DaemonSupervisor::default();
+        let astral = Arc::new(AstralController::new());
+        let astral_runtime = Arc::new(AstralRuntime::new(astral.driver()));
+        let overlay_cb = app_handle.map(|handle| {
+            let controller = Arc::clone(&astral);
+            let cb: aura_astral_driver::ipc::OverlayCallback = Arc::new(move |overlay_state| {
+                let _ = controller.update_overlay_state(&handle, &overlay_state);
+            });
+            cb
+        });
+        let daemon = DaemonSupervisor::with_astral(
+            std::time::Duration::from_secs(5),
+            astral_runtime,
+            overlay_cb,
+        );
         let tray = TrayController::new();
         let hotkey = HotkeyState::default();
         let pubkey = pinned_updater_pubkey()?;
         let updater = UpdaterService::new(pubkey, env!("CARGO_PKG_VERSION"));
-        let astral = Arc::new(AstralController::new());
         Ok(Self {
             config_dir,
             profiles,
@@ -1089,7 +1116,21 @@ fn astral_overlay_action(
     approval_id: Option<String>,
 ) -> Result<AstralOverlayActionResult, DesktopError> {
     ensure_overlay_window(window.label())?;
-    handle_overlay_action(&app, &state.astral, &session_id, &action, approval_id)
+    let res = handle_overlay_action(
+        &app,
+        &state.astral,
+        &session_id,
+        &action,
+        approval_id.clone(),
+    )?;
+    state
+        .daemon
+        .publish_astral_overlay_action(OverlayUserActionEvent {
+            session_id: res.session_id.clone(),
+            action: res.action.clone(),
+            approval_id,
+        });
+    Ok(res)
 }
 
 pub fn run() {
@@ -1101,8 +1142,8 @@ pub fn run() {
         .setup(|app| {
             let config_dir = app.path().app_config_dir()?;
             crash_report::install_panic_hook(config_dir.clone());
-            let state =
-                AppState::build(config_dir).map_err(|err| std::io::Error::other(err.message))?;
+            let state = AppState::build_with_app(config_dir, app.handle().clone())
+                .map_err(|err| std::io::Error::other(err.message))?;
             app.manage(state);
             setup_system_tray(app)?;
             let _ = register_summon_shortcut(app.handle(), default_summon_hotkey());

@@ -34,6 +34,7 @@ export default withMermaid({
         items: [
           { text: 'Web App', link: '/clients/web-workspace' },
           { text: 'Desktop App', link: '/clients/desktop' },
+          { text: 'Aura Astral (Live Screen)', link: '/guides/aura-astral' },
           { text: 'Mobile App', link: '/clients/mobile' },
           { text: 'Messaging Channels & Notifications', link: '/clients/channels' },
           { text: 'Supported Channels & Tools', link: '/guides/channels-and-tools' },
@@ -87,6 +88,7 @@ export default withMermaid({
         items: [
           { text: 'Web App', link: '/clients/web-workspace' },
           { text: 'Desktop App', link: '/clients/desktop' },
+          { text: 'Aura Astral (Live Screen)', link: '/guides/aura-astral' },
           { text: 'Mobile App', link: '/clients/mobile' },
           { text: 'Messaging Channels & Notifications', link: '/clients/channels' },
           { text: 'Supported Channels & Tools', link: '/guides/channels-and-tools' },

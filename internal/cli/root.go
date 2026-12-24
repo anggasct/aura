@@ -19,6 +19,8 @@ func NewRootCommand() *cobra.Command {
 	pf.StringVar(&gf.LogLevel, "log-level", "info", "log level (debug, info, warn, error)")
 	pf.StringVar(&gf.LogFormat, "log-format", "text", "log format (text, json)")
 	pf.BoolVar(&gf.SafeMode, "safe-mode", false, "boot ignoring SQLite config overlay for break-glass recovery")
+	pf.Int64Var(&gf.AstralIPCFD, "astral-ipc-fd", -1, "inherited pipe descriptor for local desktop bridge bootstrap")
+	_ = pf.MarkHidden("astral-ipc-fd")
 
 	app.MountCommands(root, gf)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {

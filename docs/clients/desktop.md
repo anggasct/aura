@@ -56,3 +56,9 @@ The Desktop App clearly shows what level of operating-system sandboxing your com
 
 - **Linux:** Full Linux OS sandbox active (Landlock and seccomp isolation).
 - **macOS & Windows:** Core profile active—clearly labeled in the app because macOS and Windows do not provide Linux Landlock/seccomp kernel isolation.
+
+## Aura Astral (Live Screen Guidance & Co-Pilot)
+
+On **Local Engine** and **Hybrid Standby** profiles, Aura Desktop includes a native cross-OS screen perception and click-through overlay engine built directly into the app—with pre-encode HiDPI password masking, `<5ms` physical mouse/keyboard override, and strict per-window command isolation.
+
+Open **Settings → This Device → Aura Astral** to walk through OS permissions, pick allowed running apps, test overlay capture exclusion, and turn on Aura Astral in a single confirmation. See the [Aura Astral guide](/guides/aura-astral) for full platform details.

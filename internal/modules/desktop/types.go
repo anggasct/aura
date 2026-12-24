@@ -77,6 +77,8 @@ type MaskedCapture struct {
 	PNGBytes    []byte
 	Width       int
 	Height      int
+	ScaleFactor float32
+	MaskedRects []image.Rectangle
 	Perceptual  string
 	MaskedCount int
 	CapturedAt  time.Time
@@ -87,6 +89,7 @@ type StartBackendRequest struct {
 	OwnerID     string
 	Target      TargetKind
 	DeviceID    string
+	Mode        string
 	AllowedApps []string
 	Resolution  string
 	PanicHotkey string

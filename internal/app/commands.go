@@ -114,10 +114,11 @@ import (
 )
 
 type GlobalFlags struct {
-	ConfigPath string
-	LogLevel   string
-	LogFormat  string
-	SafeMode   bool
+	ConfigPath  string
+	LogLevel    string
+	LogFormat   string
+	SafeMode    bool
+	AstralIPCFD int64
 }
 
 func NewUsageError(err error) error {

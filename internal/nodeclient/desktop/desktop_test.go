@@ -7,7 +7,9 @@ import (
 	"crypto/rand"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -18,14 +20,17 @@ import (
 type testDriver struct {
 	mu           sync.Mutex
 	status       OSStatus
+	apps         []RunningApp
 	focusedApp   string
 	focusedRef   string
 	elements     []NodeElement
 	screen       image.Image
-	actions      int
+	scaleFactor  float32
+	activeCfg    *DriverSessionConfig
+	actions      []ActionParams
 	injectedCopy []byte
-	hudVisible   bool
-	hudText      string
+	lastOverlay  *OverlayState
+	events       chan DriverEvent
 }
 
 func (d *testDriver) OSStatus(_ context.Context) (OSStatus, error) {
@@ -34,38 +39,127 @@ func (d *testDriver) OSStatus(_ context.Context) (OSStatus, error) {
 	return d.status, nil
 }
 
-func (d *testDriver) Snapshot(_ context.Context) (focusedApp, focusedRef string, elements []NodeElement, err error) {
+func (d *testDriver) ListRunningApps(_ context.Context) ([]RunningApp, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.focusedApp, d.focusedRef, d.elements, nil
+	return slices.Clone(d.apps), nil
 }
 
-func (d *testDriver) CaptureScreen(_ context.Context) (image.Image, error) {
+func (d *testDriver) StartSession(_ context.Context, cfg *DriverSessionConfig) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.screen, nil
-}
-
-func (d *testDriver) PerformSyntheticAction(_ context.Context, _, _ string, _, _ int, _, _ string) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.actions++
+	cp := *cfg
+	cp.AllowedApps = slices.Clone(cfg.AllowedApps)
+	d.activeCfg = &cp
 	return nil
 }
 
-func (d *testDriver) InjectSyntheticSecret(_ context.Context, _ string, secretBytes []byte) error {
+func (d *testDriver) StopSession(_ context.Context, _, _ string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.activeCfg = nil
+	return nil
+}
+
+func (d *testDriver) Snapshot(_ context.Context, _ string, _ SnapshotOptions) (*DriverSnapshot, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return &DriverSnapshot{
+		FocusedApp: d.focusedApp,
+		FocusedRef: d.focusedRef,
+		Elements:   slices.Clone(d.elements),
+	}, nil
+}
+
+func (d *testDriver) CaptureMaskedFrame(_ context.Context, _ string, _ CaptureOptions) (*DriverCapturedFrame, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.screen == nil {
+		return &DriverCapturedFrame{
+			Width:           100,
+			Height:          100,
+			ScaleFactor:     1,
+			DownscaleRatio:  1,
+			Changed:         true,
+			OverlayExcluded: true,
+			Format:          "png",
+		}, nil
+	}
+	padding := 4
+	var allowed []string
+	if d.activeCfg != nil {
+		padding = d.activeCfg.MaskPaddingPx
+		allowed = d.activeCfg.AllowedApps
+	}
+	bounds := d.screen.Bounds()
+	dst := image.NewNRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
+	draw.Draw(dst, dst.Bounds(), d.screen, bounds.Min, draw.Src)
+	black := image.NewUniform(color.NRGBA{R: 0, G: 0, B: 0, A: 255})
+	var maskedRects []image.Rectangle
+	for i := range d.elements {
+		el := &d.elements[i]
+		if el.PasswordField || (el.AppID != "" && !slices.Contains(allowed, el.AppID)) {
+			r := image.Rect(
+				el.Bounds.Min.X-padding,
+				el.Bounds.Min.Y-padding,
+				el.Bounds.Max.X+padding,
+				el.Bounds.Max.Y+padding,
+			)
+			clipped := r.Sub(bounds.Min).Intersect(dst.Bounds())
+			if !clipped.Empty() {
+				draw.Draw(dst, clipped, black, image.Point{}, draw.Src)
+				maskedRects = append(maskedRects, r)
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, dst); err != nil {
+		return nil, err
+	}
+	scale := d.scaleFactor
+	if scale <= 0 {
+		scale = 1
+	}
+	return &DriverCapturedFrame{
+		Seq:             1,
+		Width:           dst.Bounds().Dx(),
+		Height:          dst.Bounds().Dy(),
+		ScaleFactor:     scale,
+		DownscaleRatio:  1,
+		Changed:         true,
+		MaskedRects:     maskedRects,
+		MaskedCount:     len(maskedRects),
+		PerceptualHash:  "0123456789abcdef",
+		OverlayExcluded: true,
+		Format:          "png",
+		ImageBytes:      buf.Bytes(),
+	}, nil
+}
+
+func (d *testDriver) PerformAction(_ context.Context, params *ActionParams) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.actions = append(d.actions, *params)
+	return nil
+}
+
+func (d *testDriver) InjectSyntheticSecret(_ context.Context, _, _ string, secretBytes []byte) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.injectedCopy = append([]byte(nil), secretBytes...)
 	return nil
 }
 
-func (d *testDriver) SetHUDBanner(_ context.Context, visible bool, text string) error {
+func (d *testDriver) UpdateOverlay(_ context.Context, state *OverlayState) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.hudVisible = visible
-	d.hudText = text
+	cp := *state
+	d.lastOverlay = &cp
 	return nil
+}
+
+func (d *testDriver) Events() <-chan DriverEvent {
+	return d.events
 }
 
 func TestDesktopPanicKillSwitchAndPhysicalOverride(t *testing.T) {
@@ -113,7 +207,10 @@ func TestDesktopPanicKillSwitchAndPhysicalOverride(t *testing.T) {
 		if ev.Reason != "owner_physical_override" {
 			t.Fatalf("unexpected abort reason: %q", ev.Reason)
 		}
-		if err := adapter.ExecuteAction(t.Context(), "click", "n_1", 0, 0, "", ""); !fault.HasCode(err, ErrorCodePanicAborted) {
+		if err := adapter.ExecuteAction(t.Context(), &ActionParams{
+			ActionKind: "click",
+			NodeRefID:  "n_1",
+		}); !fault.HasCode(err, ErrorCodePanicAborted) {
 			t.Fatalf("expected desktop_panic_aborted after override, got %v", err)
 		}
 	})
@@ -138,6 +235,40 @@ func TestDesktopPanicKillSwitchAndPhysicalOverride(t *testing.T) {
 			t.Fatalf("expected desktop_panic_aborted, got %v", err)
 		}
 	})
+}
+
+func TestDesktopLiveAdapterGuideModeReadOnlyWithoutInputMonitoring(t *testing.T) {
+	t.Parallel()
+	drv := &testDriver{
+		status: OSStatus{
+			AccessibilityGranted:   true,
+			ScreenRecordingGranted: true,
+			InputMonitoringGranted: false,
+			ScreenUnlocked:         true,
+		},
+		focusedApp: "com.allowed.App",
+	}
+	adapter, err := NewLiveAdapter(drv, nil, nil)
+	if err != nil {
+		t.Fatalf("NewLiveAdapter: %v", err)
+	}
+	if err := adapter.StartSession(t.Context(), &LiveSessionConfig{
+		SessionID:   "dsess_guide",
+		DeviceID:    "dev_1",
+		Mode:        SessionModeGuide,
+		AllowedApps: []string{"com.allowed.App"},
+	}); err != nil {
+		t.Fatalf("StartSession in guide mode must succeed without InputMonitoringGranted: %v", err)
+	}
+	if err := adapter.ExecuteAction(t.Context(), &ActionParams{
+		ActionKind: "click",
+		NodeRefID:  "n_1",
+	}); !fault.HasCode(err, ErrorCodeGuideModeReadOnly) {
+		t.Fatalf("expected astral_guide_mode_readonly, got %v", err)
+	}
+	if err := adapter.InjectSealedSecret(t.Context(), "intent_1", "n_pwd", []byte{1, 2, 3}); !fault.HasCode(err, ErrorCodeGuideModeReadOnly) {
+		t.Fatalf("expected astral_guide_mode_readonly for secret inject, got %v", err)
+	}
 }
 
 func TestDesktopLiveAdapterPasswordAndWindowMasking(t *testing.T) {
@@ -236,7 +367,7 @@ func TestDesktopInjectSealedSecretRequiresExactFocusedPasswordRef(t *testing.T) 
 	}); err != nil {
 		t.Fatalf("StartSession: %v", err)
 	}
-	if err := adapter.InjectSealedSecret(t.Context(), "intent_1", "n_pwd", []byte{1, 0, 32}); !fault.HasCode(err, ErrorCodePermissionDenied) {
-		t.Fatalf("empty focusedRef must be rejected with desktop_permission_denied, got %v", err)
+	if err := adapter.InjectSealedSecret(t.Context(), "intent_1", "n_pwd", []byte{1, 0, 32}); !fault.HasCode(err, ErrorCodeNotPasswordField) {
+		t.Fatalf("empty focusedRef must be rejected with astral_not_password_field, got %v", err)
 	}
 }
