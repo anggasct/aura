@@ -70,3 +70,35 @@ jobs:
         env:
           SKIP_WEB_BUILD: '1'
         run: make test-shard SHARD=${{ matrix.shard }}
+
+  desktop-check-macos:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust Cargo dependencies and build target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            clients/desktop/target/
+          key: desktop-check-cargo-${{ runner.os }}-${{ hashFiles('clients/desktop/Cargo.lock') }}
+          restore-keys: |
+            desktop-check-cargo-${{ runner.os }}-
+
+      - name: Check Rust formatting
+        run: cargo fmt --all --check --manifest-path clients/desktop/Cargo.toml
+
+      - name: Run Rust Clippy
+        run: cargo clippy --manifest-path clients/desktop/Cargo.toml --workspace --all-targets -- -D warnings
+
+      - name: Run Rust test suite
+        run: cargo test --manifest-path clients/desktop/Cargo.toml --workspace
