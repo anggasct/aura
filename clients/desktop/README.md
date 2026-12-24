@@ -17,9 +17,9 @@ Thin cross-platform Tauri v2 desktop shell for macOS, Linux, and Windows wrappin
 ## Local Development & Verification
 
 ```bash
-cargo fmt --check --manifest-path clients/desktop/src-tauri/Cargo.toml
-cargo clippy --manifest-path clients/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path clients/desktop/src-tauri/Cargo.toml
+cargo fmt --all --check --manifest-path clients/desktop/Cargo.toml
+cargo clippy --manifest-path clients/desktop/Cargo.toml --workspace --all-targets -- -D warnings
+cargo test --manifest-path clients/desktop/Cargo.toml --workspace
 ```
 
 For full desktop packaging once `web/workspace` is built and the platform `aura` binary is staged under `src-tauri/binaries/aura-<target-triple>` (with its digest in `AURA_SIDECAR_SHA256` or `src-tauri/binaries/aura.sha256`):
