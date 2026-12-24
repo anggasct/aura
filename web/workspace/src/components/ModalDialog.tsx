@@ -3,8 +3,6 @@ import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-const INITIAL_FOCUS = '[data-autofocus], input:not([disabled]), select:not([disabled]), textarea:not([disabled])';
-
 const openDialogs: symbol[] = [];
 
 interface ModalDialogProps {
@@ -13,13 +11,24 @@ interface ModalDialogProps {
   testId?: string;
   style?: CSSProperties;
   onDismiss: () => void;
+  fallbackFocus?: () => HTMLElement | null;
   children: ReactNode;
 }
 
-export function ModalDialog({ label, labelledBy, testId, style, onDismiss, children }: ModalDialogProps) {
+export function ModalDialog({
+  label,
+  labelledBy,
+  testId,
+  style,
+  onDismiss,
+  fallbackFocus,
+  children,
+}: ModalDialogProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const dismissRef = useRef(onDismiss);
   dismissRef.current = onDismiss;
+  const fallbackRef = useRef(fallbackFocus);
+  fallbackRef.current = fallbackFocus;
 
   useEffect(() => {
     const panel = panelRef.current;
@@ -27,7 +36,7 @@ export function ModalDialog({ label, labelledBy, testId, style, onDismiss, child
     const id = Symbol('dialog');
     openDialogs.push(id);
     const previous = document.activeElement as HTMLElement | null;
-    (panel.querySelector<HTMLElement>(INITIAL_FOCUS) ?? panel).focus();
+    (panel.querySelector<HTMLElement>('[data-autofocus]') ?? panel).focus({ preventScroll: true });
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (openDialogs[openDialogs.length - 1] !== id) return;
@@ -55,7 +64,8 @@ export function ModalDialog({ label, labelledBy, testId, style, onDismiss, child
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
       openDialogs.splice(openDialogs.indexOf(id), 1);
-      previous?.focus();
+      const target = previous?.isConnected ? previous : fallbackRef.current?.();
+      target?.focus();
     };
   }, []);
 

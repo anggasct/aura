@@ -248,7 +248,7 @@ export function PluginConnectModal({
                   : `Enter your ${plugin?.name} credentials below. They are encrypted in Aura Vault and never stored in plaintext config.`}
             </p>
 
-            {requirements.map((req) => (
+            {requirements.map((req, index) => (
               <label key={req.vault_name || req.name} className="field">
                 <span className="field-label">
                   {req.label}{' '}
@@ -265,6 +265,7 @@ export function PluginConnectModal({
                   placeholder={req.configured ? 'Leave blank to keep current value' : req.placeholder || ''}
                   value={secretValues[req.vault_name] || ''}
                   data-testid={`plugin-secret-input-${req.vault_name}`}
+                  data-autofocus={index === 0 || undefined}
                   onChange={(e) =>
                     setSecretValues((prev) => ({
                       ...prev,

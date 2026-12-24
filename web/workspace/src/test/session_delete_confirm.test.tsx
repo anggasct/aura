@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { App } from '../App';
 import { AuraWorkspaceClient } from '../api/client';
@@ -101,6 +101,7 @@ describe('deleting a chat', () => {
     );
     expect(screen.getByRole('button', { name: 'Delete Weekend plan fork' })).toBeInTheDocument();
     expect(deleteCalls(bridge).map((call) => call.path.split('?')[1])).toEqual(['cascade_forks=false']);
+    expect(screen.getByRole('button', { name: 'New Chat' })).toHaveFocus();
   });
 
   it('asks again before deleting forked chats along with the original', async () => {
@@ -122,13 +123,48 @@ describe('deleting a chat', () => {
     ]);
   });
 
-  it('keeps the dialog open and explains when the server refuses', async () => {
-    const bridge = createBridge({ failure: new AuraApiError(409, 'session_busy', 'a reply is still running') });
+  it('explains a refused delete in plain words and keeps focus in the dialog', async () => {
+    const bridge = createBridge({
+      failure: new AuraApiError(409, 'session_busy', 'session_busy: cancel the active turn before deleting this session'),
+    });
     const { dialog } = await openDeletePrompt(bridge);
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
 
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('a reply is still running');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Aura is still replying in this chat. Stop the reply or wait for it to finish, then delete.',
+    );
+    expect(dialog).not.toHaveTextContent('session_busy');
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus());
     expect(screen.getByRole('button', { name: 'Delete Weekend plan' })).toBeInTheDocument();
+  });
+
+  it('closes the prompt when the chat is already gone', async () => {
+    const bridge = createBridge({ failure: new AuraApiError(404, 'not_found', 'session not found') });
+    const { dialog } = await openDeletePrompt(bridge);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete session?' })).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Delete Weekend plan' })).not.toBeInTheDocument();
+  });
+
+  it('drops the forks too when another device deletes a chat with them', async () => {
+    const bridge = createBridge();
+    render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
+    await screen.findByRole('button', { name: 'Delete Weekend plan fork' });
+
+    act(() =>
+      bridge.emitFrame({
+        stream: 'chat',
+        type: 'session.deleted',
+        session_id: PARENT,
+        payload: { session_id: PARENT, deleted_session_ids: [PARENT, FORK] },
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Delete Weekend plan fork' })).not.toBeInTheDocument(),
+    );
   });
 });

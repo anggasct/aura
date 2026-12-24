@@ -215,6 +215,7 @@ export function AddMcpServerModal({
                 placeholder="gmail or github@0.1.0"
                 value={localPluginRef}
                 data-testid="install-plugin-ref-input"
+                data-autofocus
                 onChange={(e) => setLocalPluginRef(e.target.value)}
               />
               <span className="field-hint">
@@ -241,6 +242,7 @@ export function AddMcpServerModal({
                 placeholder="context7"
                 value={name}
                 data-testid="mcp-name-input"
+                data-autofocus
                 onChange={(e) => setName(e.target.value)}
               />
             </label>

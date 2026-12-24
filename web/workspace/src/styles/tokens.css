@@ -1643,7 +1643,8 @@ textarea {
 }
 
 .segmented-btn[aria-pressed='true'],
-.segmented-btn[aria-selected='true'] {
+.segmented-btn[aria-selected='true'],
+.segmented-btn[aria-checked='true'] {
   background: var(--bg-elevated);
   color: var(--ink-primary);
   font-weight: 600;
@@ -2393,6 +2394,10 @@ textarea {
 .markdown-unsafe-link {
   color: var(--ink-muted);
   text-decoration: underline dotted;
+}
+
+.modal-panel:focus {
+  outline: none;
 }
 
 .modal-header {
