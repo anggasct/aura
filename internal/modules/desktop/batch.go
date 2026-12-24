@@ -2,9 +2,11 @@ package desktop
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/secret"
@@ -12,10 +14,16 @@ import (
 )
 
 const (
-	MaxBatchSteps = 5
-	maxStepText   = 1024
-	maxStepCombo  = 64
+	MaxBatchSteps      = 5
+	maxStepText        = 1024
+	maxStepCombo       = 64
+	postBatchIOTimeout = 2 * time.Second
 )
+
+type batchCancelEntry struct {
+	cancel context.CancelFunc
+	reason *atomic.Value
+}
 
 type BatchStep struct {
 	ActionKind   string `json:"action_kind"`
@@ -64,6 +72,15 @@ func validateBatchStep(step *BatchStep) error {
 	return nil
 }
 
+func isValidSnapshotHash(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) != 16 {
+		return false
+	}
+	_, err := hex.DecodeString(trimmed)
+	return err == nil
+}
+
 func (s *Service) validateStepAgainstSnapshot(step *BatchStep, snap *AccessibilitySnapshot, screen secret.Screen) (ActionRequest, error) {
 	req := ActionRequest{
 		ActionKind:   strings.ToLower(strings.TrimSpace(step.ActionKind)),
@@ -72,6 +89,13 @@ func (s *Service) validateStepAgainstSnapshot(step *BatchStep, snap *Accessibili
 		KeyCombo:     strings.TrimSpace(step.KeyCombo),
 		ScrollDeltaX: step.ScrollDeltaX,
 		ScrollDeltaY: step.ScrollDeltaY,
+	}
+	if req.ActionKind == "type" || req.ActionKind == "key" {
+		if snap.FocusedRefID != "" {
+			if focused, focusedOK := findA11yNode(snap.Nodes, snap.FocusedRefID); focusedOK && focused.PasswordField {
+				return ActionRequest{}, Errorf(ErrorCodeSecretInPlaintext, "focused element is a password field")
+			}
+		}
 	}
 	if req.ActionKind == "type" {
 		if _, matched := secret.MatchSensitive(req.Text, screen); matched {
@@ -96,11 +120,6 @@ func (s *Service) validateStepAgainstSnapshot(step *BatchStep, snap *Accessibili
 		if matchesSensitiveApp(node.AppID) || matchesSensitiveApp(node.WindowTitle) {
 			return ActionRequest{}, Errorf(ErrorCodeCommitStepRequired, "typing into sensitive application requires desktop.commit")
 		}
-		if snap.FocusedRefID != "" {
-			if focused, focusedOK := findA11yNode(snap.Nodes, snap.FocusedRefID); focusedOK && focused.PasswordField {
-				return ActionRequest{}, Errorf(ErrorCodeSecretInPlaintext, "focused element is a password field")
-			}
-		}
 	}
 	classification := s.classifier.Classify(&req, snap)
 	if classification.IsCommitStep {
@@ -109,15 +128,15 @@ func (s *Service) validateStepAgainstSnapshot(step *BatchStep, snap *Accessibili
 	return req, nil
 }
 
-func (s *Service) registerBatchCancel(sessionID string, cancel context.CancelFunc) uint64 {
+func (s *Service) registerBatchCancel(sessionID string, cancel context.CancelFunc, reason *atomic.Value) uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.nextBatchID++
 	id := s.nextBatchID
 	if s.batchCancels[sessionID] == nil {
-		s.batchCancels[sessionID] = make(map[uint64]context.CancelFunc)
+		s.batchCancels[sessionID] = make(map[uint64]batchCancelEntry)
 	}
-	s.batchCancels[sessionID][id] = cancel
+	s.batchCancels[sessionID][id] = batchCancelEntry{cancel: cancel, reason: reason}
 	return id
 }
 
@@ -133,32 +152,41 @@ func (s *Service) unregisterBatchCancel(sessionID string, id uint64) {
 }
 
 func (s *Service) CancelActiveBatches(sessionID string) int {
+	return s.cancelActiveBatches(sessionID, "barge_in")
+}
+
+func (s *Service) cancelActiveBatches(sessionID, reason string) int {
 	if s == nil || strings.TrimSpace(sessionID) == "" {
 		return 0
 	}
-	var cancels []context.CancelFunc
+	var entries []batchCancelEntry
 	var ownerID string
 	s.mu.Lock()
 	if sess := s.sessions[sessionID]; sess != nil {
 		ownerID = sess.rec.OwnerID
 	}
 	if m := s.batchCancels[sessionID]; len(m) > 0 {
-		for _, fn := range m {
-			cancels = append(cancels, fn)
+		for _, entry := range m {
+			entries = append(entries, entry)
 		}
 		delete(s.batchCancels, sessionID)
 	}
 	s.mu.Unlock()
-	for _, fn := range cancels {
-		fn()
+	for _, entry := range entries {
+		if entry.reason != nil {
+			entry.reason.CompareAndSwap("", reason)
+		}
+		if entry.cancel != nil {
+			entry.cancel()
+		}
 	}
-	if len(cancels) > 0 && s.hub != nil && ownerID != "" {
+	if len(entries) > 0 && reason == "barge_in" && s.hub != nil && ownerID != "" {
 		if payload, err := json.Marshal(struct {
 			SessionID string `json:"session_id"`
 			Reason    string `json:"reason"`
 		}{
 			SessionID: sessionID,
-			Reason:    "barge_in",
+			Reason:    reason,
 		}); err == nil {
 			s.hub.Publish(ownerID, &turn.HubFrame{
 				Stream:    turn.HubStreamDesktop,
@@ -168,7 +196,7 @@ func (s *Service) CancelActiveBatches(sessionID string) int {
 			})
 		}
 	}
-	return len(cancels)
+	return len(entries)
 }
 
 func (s *Service) CancelActiveBatchesForTalk(talkSessionID, convSessionID string) int {
@@ -188,7 +216,7 @@ func (s *Service) CancelActiveBatchesForTalk(talkSessionID, convSessionID string
 	s.mu.Unlock()
 	total := 0
 	for _, id := range sessionIDs {
-		total += s.CancelActiveBatches(id)
+		total += s.cancelActiveBatches(id, "barge_in")
 	}
 	return total
 }
@@ -204,12 +232,33 @@ func (s *Service) effectiveActionsPerMinute(mode SessionMode) int {
 	return configured
 }
 
+func batchSignature(appID string, steps []BatchStep, diffHash string) string {
+	var b strings.Builder
+	b.WriteString("act_batch:")
+	b.WriteString(appID)
+	for i := range steps {
+		b.WriteByte('|')
+		b.WriteString(strings.ToLower(strings.TrimSpace(steps[i].ActionKind)))
+		b.WriteByte(':')
+		b.WriteString(strings.TrimSpace(steps[i].NodeRefID))
+	}
+	if diffHash != "" {
+		b.WriteByte('|')
+		b.WriteString(diffHash)
+	}
+	return b.String()
+}
+
 func (s *Service) ActBatch(ctx context.Context, req *ActBatchRequest) (ActBatchResult, error) {
 	if s == nil || req == nil {
 		return ActBatchResult{}, Errorf(ErrorCodeInvalidArgument, "act-batch request must not be nil")
 	}
 	if strings.TrimSpace(req.SessionID) == "" || strings.TrimSpace(req.ExpectedAppID) == "" {
 		return ActBatchResult{}, Errorf(ErrorCodeInvalidArgument, "session_id and expected_app_id are required")
+	}
+	expectedHash := strings.TrimSpace(req.ExpectedSnapshotHash)
+	if !isValidSnapshotHash(expectedHash) {
+		return ActBatchResult{}, Errorf(ErrorCodeInvalidArgument, "expected_snapshot_hash must be a 16-character hex digest")
 	}
 	if len(req.Steps) < 1 || len(req.Steps) > MaxBatchSteps {
 		return ActBatchResult{}, Errorf(ErrorCodeInvalidArgument, "steps must contain between 1 and %d items", MaxBatchSteps)
@@ -231,6 +280,16 @@ func (s *Service) ActBatch(ctx context.Context, req *ActBatchRequest) (ActBatchR
 
 	s.mu.Lock()
 	sess := s.sessions[req.SessionID]
+	s.mu.Unlock()
+	if sess == nil {
+		return ActBatchResult{}, Errorf(ErrorCodeSessionNotFound, "desktop session not found")
+	}
+
+	sess.batchMu.Lock()
+	defer sess.batchMu.Unlock()
+
+	s.mu.Lock()
+	sess = s.sessions[req.SessionID]
 	if sess == nil {
 		s.mu.Unlock()
 		return ActBatchResult{}, Errorf(ErrorCodeSessionNotFound, "desktop session not found")
@@ -277,11 +336,8 @@ func (s *Service) ActBatch(ctx context.Context, req *ActBatchRequest) (ActBatchR
 	if initialSnap.FocusedAppID != req.ExpectedAppID {
 		return ActBatchResult{}, Errorf(ErrorCodeInvalidArgument, "focused app %q does not match expected_app_id %q", initialSnap.FocusedAppID, req.ExpectedAppID)
 	}
-	if expectedHash := strings.TrimSpace(req.ExpectedSnapshotHash); expectedHash != "" {
-		actualHash := SnapshotHash(initialSnap)
-		if actualHash != expectedHash {
-			return ActBatchResult{}, Errorf(ErrorCodeInvalidArgument, "stale_state: accessibility snapshot hash mismatch")
-		}
+	if SnapshotHash(initialSnap) != expectedHash {
+		return ActBatchResult{}, Errorf(ErrorCodeInvalidArgument, "stale_state: accessibility snapshot hash mismatch")
 	}
 
 	preValidated := make([]ActionRequest, len(req.Steps))
@@ -300,14 +356,19 @@ func (s *Service) ActBatch(ctx context.Context, req *ActBatchRequest) (ActBatchR
 		return ActBatchResult{}, Errorf(ErrorCodeRateLimited, "desktop action rate limit exceeded")
 	}
 
+	var cancelReason atomic.Value
+	cancelReason.Store("")
 	batchCtx, cancel := context.WithCancel(ctx)
-	cancelID := s.registerBatchCancel(req.SessionID, cancel)
+	cancelID := s.registerBatchCancel(req.SessionID, cancel, &cancelReason)
 	defer func() {
 		s.unregisterBatchCancel(req.SessionID, cancelID)
 		cancel()
 	}()
 
-	preCap, preArtID, _ := s.captureAndStore(batchCtx, sess)
+	preCap, preArtID, capErr := s.captureAndStore(batchCtx, sess)
+	if capErr != nil {
+		return ActBatchResult{}, capErr
+	}
 	preHash := hashOf(preCap)
 
 	executed := 0
@@ -315,16 +376,24 @@ func (s *Service) ActBatch(ctx context.Context, req *ActBatchRequest) (ActBatchR
 	currentSnap := initialSnap
 	prevStepHash := SnapshotHash(initialSnap)
 
-	for i := range preValidated {
-		if batchCtx.Err() != nil {
-			haltedReason = "barge_in"
-			break
+	resolveCancelReason := func() string {
+		if r, _ := cancelReason.Load().(string); r != "" {
+			return r
 		}
+		return "barge_in"
+	}
+
+	auditCtx, auditCancel := context.WithTimeout(context.WithoutCancel(ctx), postBatchIOTimeout)
+	defer auditCancel()
+
+	for i := range preValidated {
 		s.mu.Lock()
 		curSess := s.sessions[req.SessionID]
 		var curState SessionState
+		var curMode SessionMode
 		if curSess != nil {
 			curState = curSess.rec.State
+			curMode = curSess.rec.Mode
 		}
 		s.mu.Unlock()
 		if curSess == nil || curState == StateAbortedPanic {
@@ -335,13 +404,21 @@ func (s *Service) ActBatch(ctx context.Context, req *ActBatchRequest) (ActBatchR
 			haltedReason = "paused"
 			break
 		}
+		if curMode == ModeGuide {
+			haltedReason = "mode_deescalated"
+			break
+		}
+		if batchCtx.Err() != nil {
+			haltedReason = resolveCancelReason()
+			break
+		}
 
 		stepReq := preValidated[i]
 		if i > 0 {
 			freshSnap, snapErr := sess.backend.Inspect(batchCtx, req.SessionID)
 			if snapErr != nil {
 				if batchCtx.Err() != nil {
-					haltedReason = "barge_in"
+					haltedReason = resolveCancelReason()
 				} else {
 					haltedReason = "inspect_failed"
 				}
@@ -349,8 +426,9 @@ func (s *Service) ActBatch(ctx context.Context, req *ActBatchRequest) (ActBatchR
 			}
 			freshSnap = SanitizeAndBoundSnapshot(freshSnap, s.cfg.Perception.MaxA11yNodes, s.cfg.Perception.MaxA11yDepth, int(s.cfg.Perception.MaxA11yBytes))
 			currentSnap = freshSnap
+			prevStepHash = SnapshotHash(freshSnap)
 			if freshSnap.UnexpectedModal {
-				_, _ = s.transitionPause(ctx, "", req.SessionID, StatePausedUnexpectedDialog, "unexpected_modal")
+				_, _ = s.transitionPause(auditCtx, "", req.SessionID, StatePausedUnexpectedDialog, "unexpected_modal")
 				haltedReason = "unexpected_modal"
 				break
 			}
@@ -367,36 +445,59 @@ func (s *Service) ActBatch(ctx context.Context, req *ActBatchRequest) (ActBatchR
 		stepStart := time.Now()
 		if execErr := sess.backend.PerformAction(batchCtx, &stepReq); execErr != nil {
 			if batchCtx.Err() != nil {
-				haltedReason = "barge_in"
+				haltedReason = resolveCancelReason()
 			} else {
 				haltedReason = faultCode(execErr)
 			}
-			s.recordStep(ctx, sess, OpActBatch, stepReq.ActionKind, focusedApp(currentSnap, &stepReq), redactedTargetSummary(&stepReq), commitClassForStep(stepReq.ActionKind), req.EffectIntentID, "", preArtID, "", prevStepHash, "", OutcomeAborted, haltedReason, time.Since(stepStart))
+			s.recordStep(auditCtx, sess, OpActBatch, stepReq.ActionKind, focusedApp(currentSnap, &stepReq), redactedTargetSummary(&stepReq), commitClassForStep(stepReq.ActionKind), req.EffectIntentID, "", preArtID, "", prevStepHash, "", OutcomeAborted, haltedReason, time.Since(stepStart))
 			break
 		}
 
 		executed++
-		s.recordStep(ctx, sess, OpActBatch, stepReq.ActionKind, focusedApp(currentSnap, &stepReq), redactedTargetSummary(&stepReq), commitClassForStep(stepReq.ActionKind), req.EffectIntentID, "", preArtID, "", prevStepHash, "", OutcomeSucceeded, "", time.Since(stepStart))
+		postStepHash := prevStepHash
+		if i == len(preValidated)-1 {
+			if afterSnap, afterErr := sess.backend.Inspect(auditCtx, req.SessionID); afterErr == nil && afterSnap != nil {
+				afterSnap = SanitizeAndBoundSnapshot(afterSnap, s.cfg.Perception.MaxA11yNodes, s.cfg.Perception.MaxA11yDepth, int(s.cfg.Perception.MaxA11yBytes))
+				currentSnap = afterSnap
+				postStepHash = SnapshotHash(afterSnap)
+			}
+		}
+		s.recordStep(auditCtx, sess, OpActBatch, stepReq.ActionKind, focusedApp(currentSnap, &stepReq), redactedTargetSummary(&stepReq), commitClassForStep(stepReq.ActionKind), req.EffectIntentID, "", preArtID, "", prevStepHash, postStepHash, OutcomeSucceeded, "", time.Since(stepStart))
+		prevStepHash = postStepHash
 	}
 
-	finalSnap, snapErr := sess.backend.Inspect(context.WithoutCancel(ctx), req.SessionID)
-	if snapErr == nil && finalSnap != nil {
-		finalSnap = SanitizeAndBoundSnapshot(finalSnap, s.cfg.Perception.MaxA11yNodes, s.cfg.Perception.MaxA11yDepth, int(s.cfg.Perception.MaxA11yBytes))
-		currentSnap = finalSnap
+	skipPostIO := haltedReason == "physical_override" || haltedReason == "stopped"
+	if !skipPostIO && executed < len(preValidated) {
+		if finalSnap, snapErr := sess.backend.Inspect(auditCtx, req.SessionID); snapErr == nil && finalSnap != nil {
+			finalSnap = SanitizeAndBoundSnapshot(finalSnap, s.cfg.Perception.MaxA11yNodes, s.cfg.Perception.MaxA11yDepth, int(s.cfg.Perception.MaxA11yBytes))
+			currentSnap = finalSnap
+		}
 	}
-	postCap, _, _ := s.captureAndStore(context.WithoutCancel(ctx), sess)
-	postHash := hashOf(postCap)
-	if executed > 0 {
-		actionSig := "act_batch:" + req.ExpectedAppID
+
+	axDiff, _, diffErr := ComputeAXDiff(initialSnap, currentSnap)
+	if diffErr != nil {
+		axDiff = AXDiff{
+			FocusedAppID: currentSnap.FocusedAppID,
+			CurrHash:     SnapshotHash(currentSnap),
+		}
+	}
+
+	if !skipPostIO && executed > 0 {
+		postCap, _, postCapErr := s.captureAndStore(auditCtx, sess)
+		postHash := ""
+		if postCapErr == nil {
+			postHash = hashOf(postCap)
+		}
+		actionSig := batchSignature(req.ExpectedAppID, req.Steps[:executed], axDiff.CurrHash)
 		if tripped, reason := s.doomDetector.RecordAndCheck(req.SessionID, actionSig, preHash, postHash); tripped {
-			_, _ = s.transitionPause(context.WithoutCancel(ctx), "", req.SessionID, StatePausedDoomLoop, reason)
+			s.telemetry.recordDoomLoop(auditCtx)
+			_, _ = s.transitionPause(auditCtx, "", req.SessionID, StatePausedDoomLoop, reason)
 			if haltedReason == "" {
 				haltedReason = "doom_loop"
 			}
 		}
 	}
 
-	axDiff, _, _ := ComputeAXDiff(initialSnap, currentSnap)
 	return ActBatchResult{
 		SessionID:        req.SessionID,
 		ExecutedCount:    executed,

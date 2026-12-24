@@ -435,6 +435,11 @@ func (s *TalkSession) HandleBargeIn(ctx context.Context, payload *BargeInPayload
 		s.generationID++
 	}
 	newGen := s.generationID
+	if newGen > s.liveGenerationID {
+		s.liveGenerationID = newGen
+	} else {
+		s.liveGenerationID++
+	}
 	s.activeTurnGen = 0
 	s.speakSeq = 0
 	s.chunker.Reset()
@@ -471,17 +476,21 @@ func (s *TalkSession) HandleBargeIn(ctx context.Context, payload *BargeInPayload
 			cancel:   w.cancel,
 		})
 	}
-	if action == BargeInCancelTurn {
-		s.workRunning = false
-		s.runningTools = 0
-		s.activeTool = ""
-		s.activeTurnID = ""
-	}
 	remainingWorkers := 0
 	for _, w := range s.workers {
 		if w != nil && !w.cancelled {
 			remainingWorkers++
 		}
+	}
+	if action == BargeInCancelTurn {
+		s.workRunning = false
+		s.runningTools = 0
+		s.activeTool = ""
+		s.activeTurnID = ""
+	} else if remainingWorkers == 0 && len(cancelledWorkers) > 0 {
+		s.workRunning = false
+		s.runningTools = 0
+		s.activeTool = ""
 	}
 	workRunning := s.workRunning || remainingWorkers > 0
 	activeTool := s.activeTool
@@ -494,18 +503,24 @@ func (s *TalkSession) HandleBargeIn(ctx context.Context, payload *BargeInPayload
 		if cw.cancel != nil {
 			cw.cancel()
 		}
-		s.emitWorkerStatus(ctx, cw.callID, cw.gen, cw.toolName, WorkerStateCancelled, "cancelled by owner barge-in")
 	}
 	if onBargeIn != nil {
 		onBargeIn(s.id, sessionID)
+	}
+	for _, cw := range cancelledWorkers {
+		s.emitWorkerStatus(ctx, cw.callID, cw.gen, cw.toolName, WorkerStateCancelled, "cancelled by owner barge-in")
 	}
 
 	if live != nil {
 		if liveGen, intErr := live.Interrupt(ctx); intErr == nil && liveGen > 0 {
 			s.mu.Lock()
-			s.liveGenerationID = liveGen
-			s.generationID = liveGen
-			newGen = liveGen
+			if liveGen > s.liveGenerationID {
+				s.liveGenerationID = liveGen
+			}
+			if liveGen > s.generationID {
+				s.generationID = liveGen
+			}
+			newGen = s.generationID
 			s.mu.Unlock()
 		}
 	}

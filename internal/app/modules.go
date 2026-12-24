@@ -6752,7 +6752,7 @@ func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
 		}
 		registerOmniWS(wsProfile, w.talkCfg.Realtime.OmniWS.EndpointURL, w.talkCfg.Realtime.OmniWS.Model, w.talkCfg.Realtime.OmniWS.APIKeyRef)
 	}
-	for _, resolved := range resolveBYOKRealtimeEndpoints(&w.modelsCfg, w.talkCfg.Realtime.OmniWS.Model, w.talkCfg.Realtime.OmniWS.APIKeyRef) {
+	for _, resolved := range resolveBYOKRealtimeEndpoints(&w.modelsCfg, w.talkCfg.Realtime.Adapter, w.talkCfg.Realtime.OmniWS.Model, w.talkCfg.Realtime.OmniWS.APIKeyRef) {
 		registerOmniWS(resolved.profile, resolved.endpointURL, resolved.modelName, resolved.apiKeyRef)
 	}
 	var toolExec talk.ToolExecutor
@@ -6790,43 +6790,49 @@ type byokRealtimeTarget struct {
 	apiKeyRef   secret.Ref
 }
 
-func resolveBYOKRealtimeEndpoints(modelsCfg *model.Config, overrideModel string, overrideKey secret.Ref) []byokRealtimeTarget {
+func resolveBYOKRealtimeEndpoints(modelsCfg *model.Config, configuredAdapter, overrideModel string, overrideKey secret.Ref) []byokRealtimeTarget {
 	if modelsCfg == nil {
 		return nil
 	}
 	var out []byokRealtimeTarget
 	added := map[string]bool{}
+	prefAdapter := strings.ToLower(strings.TrimSpace(configuredAdapter))
 	defNames := slices.Sorted(maps.Keys(modelsCfg.Definitions))
 	for _, name := range defNames {
 		def := modelsCfg.Definitions[name]
-		proto := strings.ToLower(strings.TrimSpace(def.Protocol))
-		keyRef := def.APIKeyRef
-		if def.Provider != "" {
-			if p, ok := modelsCfg.Providers[def.Provider]; ok {
-				if proto == "" {
-					proto = strings.ToLower(strings.TrimSpace(p.Protocol))
-				}
-				if keyRef.IsZero() {
-					keyRef = p.APIKeyRef
-				}
-			}
-		}
-		if !overrideKey.IsZero() {
-			keyRef = overrideKey
-		}
-		if keyRef.IsZero() {
+		if def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal {
 			continue
 		}
+		resolved, err := modelsCfg.ResolveDefinition(&def)
+		if err != nil {
+			continue
+		}
+		proto := strings.ToLower(strings.TrimSpace(resolved.Protocol))
 		var adapterName string
 		switch proto {
 		case model.ProtocolGeminiNative:
-			adapterName = multimodal.AdapterGeminiLive
+			if desktop.IsCanonicalGeminiVendor(resolved.ProviderName, resolved.BaseURL) && desktop.IsGeminiLiveCapable(def.Model) {
+				adapterName = multimodal.AdapterGeminiLive
+			}
 		case model.ProtocolOpenAIResponses, model.ProtocolOpenAIChatCompat:
-			if strings.Contains(strings.ToLower(def.Model), "gpt") || strings.Contains(strings.ToLower(def.Model), "realtime") {
+			if desktop.IsCanonicalOpenAIVendor(resolved.ProviderName, resolved.BaseURL) && desktop.IsOpenAIRealtimeCapable(def.Model) {
 				adapterName = multimodal.AdapterOpenAIWS
 			}
 		}
 		if adapterName == "" || added[adapterName] {
+			continue
+		}
+		keyRef := resolved.APIKeyRef
+		modelName := strings.TrimSpace(def.Model)
+		if adapterName == prefAdapter {
+			if !overrideKey.IsZero() {
+				keyRef = overrideKey
+			}
+			if strings.TrimSpace(overrideModel) != "" {
+				modelName = strings.TrimSpace(overrideModel)
+			}
+		}
+		if keyRef.IsZero() {
 			continue
 		}
 		ep := talk.CanonicalOmniWSEndpoint(adapterName)
@@ -6837,7 +6843,7 @@ func resolveBYOKRealtimeEndpoints(modelsCfg *model.Config, overrideModel string,
 		out = append(out, byokRealtimeTarget{
 			profile:     adapterName,
 			endpointURL: ep,
-			modelName:   cmp.Or(strings.TrimSpace(overrideModel), strings.TrimSpace(def.Model)),
+			modelName:   modelName,
 			apiKeyRef:   keyRef,
 		})
 	}

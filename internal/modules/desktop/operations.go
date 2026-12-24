@@ -284,6 +284,9 @@ func (o *Operations) handleActBatch(ctx context.Context, call *operation.Call) (
 	if err := json.Unmarshal(call.Input, &in); err != nil {
 		return operation.Result{}, Wrapf(ErrorCodeInvalidArgument, err, "decode desktop.act-batch input")
 	}
+	if err := o.svc.VerifySessionOwner(ctx, call.Caller.PrincipalID, in.SessionID); err != nil {
+		return operation.Result{}, err
+	}
 	res, err := o.svc.ActBatch(ctx, &ActBatchRequest{
 		SessionID:            in.SessionID,
 		EffectIntentID:       call.EffectIntentID,

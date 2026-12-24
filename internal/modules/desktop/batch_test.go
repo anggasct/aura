@@ -282,4 +282,352 @@ func TestResolveAstralProfileBYOKPriorityZeroGPU(t *testing.T) {
 	if emptyProf.Transport != "unavailable" || emptyProf.Remediation == "" || !emptyProf.ZeroGPUReady {
 		t.Fatalf("unexpected empty profile: %+v", emptyProf)
 	}
+
+	keylessCloud := ResolveAstralProfile([]AstralProviderCandidate{
+		{Protocol: model.ProtocolOpenAIResponses, ProviderName: "openai", ModelName: "gpt-4o", HasAPIKey: false, Vision: true},
+	}, "", false)
+	if keylessCloud.Transport != "unavailable" {
+		t.Fatalf("keyless cloud model must resolve unavailable, got %+v", keylessCloud)
+	}
+
+	openrouterGPT := ResolveAstralProfile([]AstralProviderCandidate{
+		{Protocol: model.ProtocolOpenAIChatCompat, ProviderName: "openrouter", BaseURL: "https://openrouter.ai/api/v1", ModelName: "openai/gpt-4o", HasAPIKey: true, Vision: true},
+	}, "", false)
+	if openrouterGPT.Transport != multimodal.AdapterCascade {
+		t.Fatalf("openrouter gpt-4o must resolve to cascade, got %+v", openrouterGPT)
+	}
+
+	localOllama := ResolveAstralProfile([]AstralProviderCandidate{
+		{Protocol: model.ProtocolOpenAIChatCompat, BaseURL: "http://127.0.0.1:11434/v1", ModelName: "gpt-4o-local", HasAPIKey: false, Vision: true, EgressZone: model.EgressZoneLocal},
+	}, "", false)
+	if localOllama.Transport != multimodal.AdapterCascade {
+		t.Fatalf("local model must resolve to cascade, got %+v", localOllama)
+	}
+}
+
+func TestActBatchSecurityGatesAndModeDeescalation(t *testing.T) {
+	t.Parallel()
+	db, _ := openTestDB(t)
+	store, err := NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	safeSnap := &AccessibilitySnapshot{
+		FocusedAppID: "com.example.app",
+		FocusedRefID: "n_input",
+		Nodes: []A11yNode{
+			{RefID: "n_tab", Role: "tab", Name: "Docs", AppID: "com.example.app", Bounds: image.Rect(0, 0, 80, 24)},
+			{RefID: "n_input", Role: "textbox", Name: "Notes", AppID: "com.example.app", Editable: true, Bounds: image.Rect(0, 30, 200, 60)},
+		},
+	}
+	modalSnap := &AccessibilitySnapshot{
+		FocusedAppID:    "com.example.app",
+		UnexpectedModal: true,
+		Nodes:           safeSnap.Nodes,
+	}
+	otherAppSnap := &AccessibilitySnapshot{
+		FocusedAppID: "com.other.app",
+		Nodes:        safeSnap.Nodes,
+	}
+
+	backend := &dynamicBatchBackend{snaps: []*AccessibilitySnapshot{safeSnap}}
+	cfg := Default()
+	cfg.Enabled = true
+	cfg.Safety.MaxStepsPerSession = 5
+	svc, err := NewService(&ServiceDeps{
+		Config:         cfg,
+		Store:          store,
+		VirtualBackend: backend,
+		TaintRecorder:  &fakeTaintRecorder{},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	sess, err := svc.StartSession(t.Context(), &StartSessionInput{
+		OwnerID:               "owner-1",
+		ConversationSessionID: "conv-gates",
+		Target:                TargetVirtual,
+		IsOwnerPersona:        true,
+	})
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+
+	if _, err := svc.ActBatch(t.Context(), &ActBatchRequest{
+		SessionID:            sess.ID,
+		ExpectedAppID:        "com.example.app",
+		ExpectedSnapshotHash: "",
+		Steps:                []BatchStep{{ActionKind: "click", NodeRefID: "n_tab"}},
+	}); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Fatalf("missing expected_snapshot_hash must fail, got %v", err)
+	}
+
+	if _, err := svc.ActBatch(t.Context(), &ActBatchRequest{
+		SessionID:            sess.ID,
+		ExpectedAppID:        "com.example.app",
+		ExpectedSnapshotHash: "0000000000000000",
+		Steps:                []BatchStep{{ActionKind: "click", NodeRefID: "n_tab"}},
+	}); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Fatalf("mismatched expected_snapshot_hash must fail, got %v", err)
+	}
+
+	if _, err := svc.Inspect(t.Context(), sess.ID); err != nil {
+		t.Fatalf("Inspect 1: %v", err)
+	}
+	if _, err := svc.Inspect(t.Context(), sess.ID); err != nil {
+		t.Fatalf("Inspect 2: %v", err)
+	}
+	if _, err := svc.ActBatch(t.Context(), &ActBatchRequest{
+		SessionID:            sess.ID,
+		ExpectedAppID:        "com.example.app",
+		ExpectedSnapshotHash: SnapshotHash(safeSnap),
+		Steps: []BatchStep{
+			{ActionKind: "click", NodeRefID: "n_tab"},
+			{ActionKind: "click", NodeRefID: "n_tab"},
+			{ActionKind: "click", NodeRefID: "n_tab"},
+			{ActionKind: "click", NodeRefID: "n_tab"},
+		},
+	}); !fault.HasCode(err, ErrorCodeStepLimitExceeded) {
+		t.Fatalf("exceeding MaxSteps must fail, got %v", err)
+	}
+
+	if _, err := svc.ActBatch(t.Context(), &ActBatchRequest{
+		SessionID:            sess.ID,
+		ExpectedAppID:        "com.example.app",
+		ExpectedSnapshotHash: SnapshotHash(safeSnap),
+		Steps:                []BatchStep{{ActionKind: "type", NodeRefID: "n_input", Text: "AKIAIOSFODNN7EXAMPLE"}},
+	}); !fault.HasCode(err, ErrorCodeSecretInPlaintext) {
+		t.Fatalf("secret in batch type step must fail, got %v", err)
+	}
+
+	backend.mu.Lock()
+	backend.snaps = []*AccessibilitySnapshot{safeSnap, modalSnap, modalSnap}
+	backend.snapIdx = 0
+	backend.mu.Unlock()
+	modalRes, err := svc.ActBatch(t.Context(), &ActBatchRequest{
+		SessionID:            sess.ID,
+		ExpectedAppID:        "com.example.app",
+		ExpectedSnapshotHash: SnapshotHash(safeSnap),
+		Steps: []BatchStep{
+			{ActionKind: "click", NodeRefID: "n_tab"},
+			{ActionKind: "click", NodeRefID: "n_tab"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ActBatch unexpected modal: %v", err)
+	}
+	if modalRes.ExecutedCount != 1 || modalRes.HaltedReason != "unexpected_modal" {
+		t.Fatalf("modalRes = %+v, want ExecutedCount=1 HaltedReason=unexpected_modal", modalRes)
+	}
+
+	if _, err := svc.ResumeSession(t.Context(), sess.ID); err != nil {
+		t.Fatalf("ResumeSession: %v", err)
+	}
+	backend.mu.Lock()
+	backend.snaps = []*AccessibilitySnapshot{safeSnap, otherAppSnap, otherAppSnap}
+	backend.snapIdx = 0
+	backend.mu.Unlock()
+	appRes, err := svc.ActBatch(t.Context(), &ActBatchRequest{
+		SessionID:            sess.ID,
+		ExpectedAppID:        "com.example.app",
+		ExpectedSnapshotHash: SnapshotHash(safeSnap),
+		Steps: []BatchStep{
+			{ActionKind: "click", NodeRefID: "n_tab"},
+			{ActionKind: "click", NodeRefID: "n_tab"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ActBatch focused app change: %v", err)
+	}
+	if appRes.ExecutedCount != 1 || appRes.HaltedReason != "stale_state" {
+		t.Fatalf("appRes = %+v, want ExecutedCount=1 HaltedReason=stale_state", appRes)
+	}
+}
+
+func TestActBatchNonCopilotRateLimitCapAndDeescalationHalt(t *testing.T) {
+	t.Parallel()
+	db, _ := openTestDB(t)
+	store, err := NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	safeSnap := &AccessibilitySnapshot{
+		FocusedAppID: "com.example.app",
+		FocusedRefID: "n_tab",
+		Nodes: []A11yNode{
+			{RefID: "n_tab", Role: "tab", Name: "Docs", AppID: "com.example.app", Bounds: image.Rect(0, 0, 80, 24)},
+		},
+	}
+	cfg := Default()
+	cfg.Enabled = true
+	cfg.Safety.MaxActionsPerMinute = 180
+	cfg.Safety.MaxStepsPerSession = 200
+	backend := &dynamicBatchBackend{snaps: []*AccessibilitySnapshot{safeSnap}}
+	svc, err := NewService(&ServiceDeps{
+		Config:         cfg,
+		Store:          store,
+		VirtualBackend: backend,
+		TaintRecorder:  &fakeTaintRecorder{},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	sess, err := svc.StartSession(t.Context(), &StartSessionInput{
+		OwnerID:               "owner-1",
+		ConversationSessionID: "conv-rate",
+		Target:                TargetVirtual,
+		IsOwnerPersona:        true,
+	})
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	for i := range MaxNonCopilotActionsPerMinute {
+		if _, err := svc.Inspect(t.Context(), sess.ID); err != nil {
+			t.Fatalf("Inspect #%d failed unexpectedly: %v", i, err)
+		}
+	}
+	if _, err := svc.Inspect(t.Context(), sess.ID); !fault.HasCode(err, ErrorCodeRateLimited) {
+		t.Fatalf("non-copilot session must be capped at %d actions/min, got %v", MaxNonCopilotActionsPerMinute, err)
+	}
+}
+
+func TestActBatchModeGuideRejectsDeescalationHaltsAndOwnerCheck(t *testing.T) {
+	t.Parallel()
+	db, _ := openTestDB(t)
+	store, err := NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	safeSnap := &AccessibilitySnapshot{
+		FocusedAppID: "com.example.app",
+		FocusedRefID: "n_tab",
+		Nodes: []A11yNode{
+			{RefID: "n_tab", Role: "tab", Name: "Docs", AppID: "com.example.app", Bounds: image.Rect(0, 0, 80, 24)},
+		},
+	}
+	stepStarted := make(chan struct{}, 1)
+	backend := &dynamicBatchBackend{
+		snaps: []*AccessibilitySnapshot{safeSnap},
+		onPerform: func(ctx context.Context, _ *ActionRequest) error {
+			select {
+			case stepStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(2 * time.Second):
+				return nil
+			}
+		},
+	}
+	nodeInspector := &staticNodeInspector{
+		status: NodeDeviceStatus{
+			DeviceID:                 "dev000000001",
+			OwnerID:                  "owner-1",
+			Active:                   true,
+			HasDesktopUseCapability:  true,
+			ManifestSHA256:           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			AccessibilityPermission:  "granted",
+			ScreenRecordingPerm:      "granted",
+			ScreenUnlocked:           true,
+			InputMonitoringAvailable: true,
+		},
+	}
+	if err := store.UpsertNodePolicy(t.Context(), &NodePolicy{
+		DeviceID:              "dev000000001",
+		OwnerID:               "owner-1",
+		OwnerEnabled:          true,
+		AllowedApps:           []string{"com.example.app"},
+		ManifestSHA256:        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		RequireScreenUnlocked: true,
+		ApprovedAt:            time.Now().UTC(),
+		ApprovedBy:            "owner-1",
+		UpdatedAt:             time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("UpsertNodePolicy: %v", err)
+	}
+	cfg := Default()
+	cfg.Enabled = true
+	cfg.LiveNode.Enabled = true
+	svc, err := NewService(&ServiceDeps{
+		Config:        cfg,
+		Store:         store,
+		NodeBackend:   backend,
+		NodeInspector: nodeInspector,
+		TaintRecorder: &fakeTaintRecorder{},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	guideSess, err := svc.StartSession(t.Context(), &StartSessionInput{
+		OwnerID:               "owner-1",
+		ConversationSessionID: "conv-guide",
+		Target:                TargetNode,
+		DeviceID:              "dev000000001",
+		Mode:                  ModeGuide,
+		FreshApproved:         true,
+		IsOwnerPersona:        true,
+	})
+	if err != nil {
+		t.Fatalf("StartSession guide: %v", err)
+	}
+	if _, err := svc.ActBatch(t.Context(), &ActBatchRequest{
+		SessionID:            guideSess.ID,
+		ExpectedAppID:        "com.example.app",
+		ExpectedSnapshotHash: SnapshotHash(safeSnap),
+		Steps:                []BatchStep{{ActionKind: "click", NodeRefID: "n_tab"}},
+	}); !fault.HasCode(err, ErrorCodeGuideModeReadOnly) {
+		t.Fatalf("Guide mode must reject ActBatch, got %v", err)
+	}
+	if _, err := svc.StopSession(t.Context(), guideSess.ID); err != nil {
+		t.Fatalf("StopSession guide: %v", err)
+	}
+
+	copilotSess, err := svc.StartSession(t.Context(), &StartSessionInput{
+		OwnerID:               "owner-1",
+		ConversationSessionID: "conv-copilot",
+		Target:                TargetNode,
+		DeviceID:              "dev000000001",
+		Mode:                  ModeCopilot,
+		FreshApproved:         true,
+		IsOwnerPersona:        true,
+	})
+	if err != nil {
+		t.Fatalf("StartSession copilot: %v", err)
+	}
+
+	if err := svc.VerifySessionOwner(t.Context(), "other-owner", copilotSess.ID); !fault.HasCode(err, ErrorCodePolicyDenied) {
+		t.Fatalf("cross-owner check must deny, got %v", err)
+	}
+
+	done := make(chan ActBatchResult, 1)
+	go func() {
+		res, _ := svc.ActBatch(t.Context(), &ActBatchRequest{
+			SessionID:            copilotSess.ID,
+			ExpectedAppID:        "com.example.app",
+			ExpectedSnapshotHash: SnapshotHash(safeSnap),
+			Steps: []BatchStep{
+				{ActionKind: "click", NodeRefID: "n_tab"},
+				{ActionKind: "click", NodeRefID: "n_tab"},
+			},
+		})
+		done <- res
+	}()
+
+	<-stepStarted
+	if _, err := svc.TransitionSessionMode(t.Context(), &TransitionModeInput{
+		OwnerID:       "owner-1",
+		SessionID:     copilotSess.ID,
+		RequestedMode: ModeGuide,
+	}); err != nil {
+		t.Fatalf("TransitionSessionMode copilot->guide: %v", err)
+	}
+	res := <-done
+	if res.HaltedReason != "mode_deescalated" {
+		t.Fatalf("HaltedReason after de-escalation = %q, want mode_deescalated", res.HaltedReason)
+	}
 }

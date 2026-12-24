@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"net/url"
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/model"
@@ -8,12 +9,14 @@ import (
 )
 
 type AstralProviderCandidate struct {
-	Protocol   string
-	ModelName  string
-	HasAPIKey  bool
-	Vision     bool
-	Audio      bool
-	EgressZone string
+	Protocol     string
+	ProviderName string
+	BaseURL      string
+	ModelName    string
+	HasAPIKey    bool
+	Vision       bool
+	Audio        bool
+	EgressZone   string
 }
 
 type AstralProfile struct {
@@ -34,17 +37,21 @@ func ResolveAstralProfile(candidates []AstralProviderCandidate, preferredAdapter
 		if modelName == "" {
 			continue
 		}
+		isLocal := c.EgressZone == model.EgressZoneLocal
+		if !c.HasAPIKey && !isLocal {
+			continue
+		}
 		hasAnyModel = true
 		if c.Vision || proto == model.ProtocolGeminiNative || proto == model.ProtocolOpenAIResponses || proto == model.ProtocolAnthropicMessages {
 			hasCascadeVision = true
 		}
-		if !c.HasAPIKey && c.EgressZone != model.EgressZoneLocal {
+		if isLocal {
 			continue
 		}
-		if proto == model.ProtocolGeminiNative && isGeminiLiveCapable(modelName) {
+		if proto == model.ProtocolGeminiNative && IsCanonicalGeminiVendor(c.ProviderName, c.BaseURL) && IsGeminiLiveCapable(modelName) {
 			hasGeminiLive = true
 		}
-		if (proto == model.ProtocolOpenAIResponses || proto == model.ProtocolOpenAIChatCompat) && isOpenAIRealtimeCapable(modelName) {
+		if (proto == model.ProtocolOpenAIResponses || proto == model.ProtocolOpenAIChatCompat) && IsCanonicalOpenAIVendor(c.ProviderName, c.BaseURL) && IsOpenAIRealtimeCapable(modelName) {
 			hasOpenAIRealtime = true
 		}
 	}
@@ -112,15 +119,49 @@ func cascadeProfile(hasVision, speechConfigured bool) AstralProfile {
 	}
 }
 
-func isGeminiLiveCapable(modelName string) bool {
-	return strings.Contains(modelName, "gemini-2.0") ||
-		strings.Contains(modelName, "gemini-2.5") ||
-		strings.Contains(modelName, "gemini-live") ||
-		strings.Contains(modelName, "gemini-3")
+func IsCanonicalGeminiVendor(providerName, baseURL string) bool {
+	prov := strings.ToLower(strings.TrimSpace(providerName))
+	if prov != "" && prov != "gemini" {
+		return false
+	}
+	rawURL := strings.TrimSpace(baseURL)
+	if rawURL == "" {
+		return true
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(parsed.Hostname(), "generativelanguage.googleapis.com")
 }
 
-func isOpenAIRealtimeCapable(modelName string) bool {
-	return strings.Contains(modelName, "realtime") ||
-		strings.Contains(modelName, "gpt-4o") ||
-		strings.Contains(modelName, "gpt-5")
+func IsCanonicalOpenAIVendor(providerName, baseURL string) bool {
+	prov := strings.ToLower(strings.TrimSpace(providerName))
+	if prov != "" && prov != "openai" {
+		return false
+	}
+	rawURL := strings.TrimSpace(baseURL)
+	if rawURL == "" {
+		return true
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(parsed.Hostname(), "api.openai.com")
+}
+
+func IsGeminiLiveCapable(modelName string) bool {
+	m := strings.ToLower(strings.TrimSpace(modelName))
+	return strings.Contains(m, "gemini-2.0") ||
+		strings.Contains(m, "gemini-2.5") ||
+		strings.Contains(m, "gemini-live") ||
+		strings.Contains(m, "gemini-3")
+}
+
+func IsOpenAIRealtimeCapable(modelName string) bool {
+	m := strings.ToLower(strings.TrimSpace(modelName))
+	return strings.Contains(m, "realtime") ||
+		strings.Contains(m, "gpt-4o") ||
+		strings.Contains(m, "gpt-5")
 }

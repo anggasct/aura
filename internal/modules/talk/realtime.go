@@ -242,7 +242,7 @@ func (s *TalkSession) startRealtime(runCtx context.Context) {
 			SessionID:       s.sessionID,
 			OwnerID:         s.ownerID,
 			AgentID:         s.agentID,
-			Model:           s.modelDefID,
+			Model:           strings.TrimSpace(s.realtimeCfg.OmniWS.Model),
 			Voice:           s.voice,
 			Language:        s.language,
 			Speed:           s.speed,
