@@ -212,8 +212,10 @@ name = "aura-astral-driver"
 version = "0.1.0"
 dependencies = [
  "image",
+ "libc",
  "serde",
  "serde_json",
+ "subtle",
  "thiserror 2.0.21",
  "tokio",
  "windows-sys 0.59.0",

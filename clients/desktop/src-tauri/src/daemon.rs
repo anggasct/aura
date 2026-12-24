@@ -8,6 +8,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use aura_astral_driver::ipc::{
+    default_ipc_endpoint, start_ipc_server, AstralIpcServerHandle, OverlayCallback,
+    OverlayUserActionEvent, PeerPidPolicy,
+};
+use aura_astral_driver::{AstralOsDriver, AstralRuntime};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -692,6 +697,7 @@ struct RunningDaemon {
     workspace_root: Option<PathBuf>,
     safe_mode: bool,
     last_request: LastRuntimeRequest,
+    astral_ipc: Option<AstralIpcServerHandle>,
     #[cfg(windows)]
     _job_handle: WindowsJobGuard,
 }
@@ -731,10 +737,181 @@ struct SupervisorInner {
     grace_timeout: Duration,
 }
 
+#[cfg(unix)]
+struct InheritedBootstrapPipe {
+    read_fd: std::os::unix::io::RawFd,
+}
+
+#[cfg(unix)]
+impl InheritedBootstrapPipe {
+    fn create(payload: &[u8]) -> Result<Self, DesktopError> {
+        let mut fds = [0i32; 2];
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(DesktopError::new(
+                ErrorCode::DaemonFailed,
+                "failed to create astral ipc bootstrap pipe",
+            ));
+        }
+        let read_fd = fds[0];
+        let write_fd = fds[1];
+        if unsafe { libc::fcntl(read_fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0
+            || unsafe { libc::fcntl(write_fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0
+        {
+            unsafe {
+                libc::close(read_fd);
+                libc::close(write_fd);
+            }
+            return Err(DesktopError::new(
+                ErrorCode::DaemonFailed,
+                "failed to configure CLOEXEC on astral ipc bootstrap pipe",
+            ));
+        }
+        let mut written = 0usize;
+        while written < payload.len() {
+            let n = unsafe {
+                libc::write(
+                    write_fd,
+                    payload[written..].as_ptr().cast::<libc::c_void>(),
+                    payload.len() - written,
+                )
+            };
+            if n < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                unsafe {
+                    libc::close(read_fd);
+                    libc::close(write_fd);
+                }
+                return Err(DesktopError::new(
+                    ErrorCode::DaemonFailed,
+                    "failed to write astral ipc bootstrap payload",
+                ));
+            }
+            if n == 0 {
+                unsafe {
+                    libc::close(read_fd);
+                    libc::close(write_fd);
+                }
+                return Err(DesktopError::new(
+                    ErrorCode::DaemonFailed,
+                    "short write on astral ipc bootstrap pipe",
+                ));
+            }
+            written += n as usize;
+        }
+        unsafe {
+            libc::close(write_fd);
+        }
+        Ok(Self { read_fd })
+    }
+
+    fn child_fd_arg(&self) -> i64 {
+        i64::from(self.read_fd)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for InheritedBootstrapPipe {
+    fn drop(&mut self) {
+        if self.read_fd >= 0 {
+            unsafe {
+                libc::close(self.read_fd);
+            }
+            self.read_fd = -1;
+        }
+    }
+}
+
+#[cfg(windows)]
+struct InheritedBootstrapPipe {
+    read_handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+unsafe impl Send for InheritedBootstrapPipe {}
+
+#[cfg(windows)]
+impl InheritedBootstrapPipe {
+    fn create(payload: &[u8]) -> Result<Self, DesktopError> {
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
+        };
+        use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+        use windows_sys::Win32::Storage::FileSystem::WriteFile;
+        use windows_sys::Win32::System::Pipes::CreatePipe;
+
+        let mut read_handle: HANDLE = std::ptr::null_mut();
+        let mut write_handle: HANDLE = std::ptr::null_mut();
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: std::ptr::null_mut(),
+            bInheritHandle: 1,
+        };
+        if unsafe { CreatePipe(&mut read_handle, &mut write_handle, &sa, 4096) } == 0 {
+            return Err(DesktopError::new(
+                ErrorCode::DaemonFailed,
+                "failed to create Windows astral ipc bootstrap pipe",
+            ));
+        }
+        if unsafe { SetHandleInformation(write_handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            unsafe {
+                CloseHandle(read_handle);
+                CloseHandle(write_handle);
+            }
+            return Err(DesktopError::new(
+                ErrorCode::DaemonFailed,
+                "failed to configure Windows bootstrap pipe inheritance",
+            ));
+        }
+        let mut written: u32 = 0;
+        let ok = unsafe {
+            WriteFile(
+                write_handle,
+                payload.as_ptr(),
+                payload.len() as u32,
+                &mut written,
+                std::ptr::null_mut(),
+            )
+        };
+        unsafe {
+            CloseHandle(write_handle);
+        }
+        if ok == 0 || written as usize != payload.len() {
+            unsafe {
+                CloseHandle(read_handle);
+            }
+            return Err(DesktopError::new(
+                ErrorCode::DaemonFailed,
+                "failed to write Windows astral ipc bootstrap payload",
+            ));
+        }
+        Ok(Self { read_handle })
+    }
+
+    fn child_fd_arg(&self) -> i64 {
+        self.read_handle as isize as i64
+    }
+}
+
+#[cfg(windows)]
+impl Drop for InheritedBootstrapPipe {
+    fn drop(&mut self) {
+        if !self.read_handle.is_null() {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.read_handle);
+            }
+            self.read_handle = std::ptr::null_mut();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct DaemonSupervisor {
     inner: Arc<Mutex<SupervisorInner>>,
     next_gen: Arc<AtomicU64>,
+    astral_runtime: Option<Arc<AstralRuntime<dyn AstralOsDriver>>>,
+    astral_overlay_cb: Option<OverlayCallback>,
 }
 
 impl Default for DaemonSupervisor {
@@ -755,7 +932,63 @@ impl DaemonSupervisor {
                 grace_timeout,
             })),
             next_gen: Arc::new(AtomicU64::new(1)),
+            astral_runtime: None,
+            astral_overlay_cb: None,
         }
+    }
+
+    pub fn with_astral(
+        grace_timeout: Duration,
+        runtime: Arc<AstralRuntime<dyn AstralOsDriver>>,
+        overlay_cb: Option<OverlayCallback>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(SupervisorInner {
+                running: None,
+                watcher: None,
+                last_request: None,
+                backoff: CrashBackoffTracker::new(),
+                safe_mode_required: false,
+                grace_timeout,
+            })),
+            next_gen: Arc::new(AtomicU64::new(1)),
+            astral_runtime: Some(runtime),
+            astral_overlay_cb: overlay_cb,
+        }
+    }
+
+    pub fn publish_astral_overlay_action(&self, event: OverlayUserActionEvent) {
+        if let Ok(guard) = self.inner.lock() {
+            if let Some(ref running) = guard.running {
+                if let Some(ref ipc) = running.astral_ipc {
+                    ipc.publish_overlay_user_action(event);
+                }
+            }
+        }
+    }
+
+    fn prepare_astral_ipc_bootstrap(
+        &self,
+    ) -> Result<Option<(AstralIpcServerHandle, InheritedBootstrapPipe)>, DesktopError> {
+        let Some(ref runtime) = self.astral_runtime else {
+            return Ok(None);
+        };
+        let suffix = hex::encode(rand::random::<[u8; 8]>());
+        let token = Zeroizing::new(hex::encode(rand::random::<[u8; 32]>()));
+        let endpoint = default_ipc_endpoint(&suffix);
+        let handle = start_ipc_server(
+            endpoint,
+            token,
+            Arc::clone(runtime),
+            self.astral_overlay_cb.clone(),
+            PeerPidPolicy::BoundChild,
+        )
+        .map_err(|err| DesktopError::new(ErrorCode::DaemonFailed, err.message()))?;
+        let payload = handle
+            .bootstrap_json()
+            .map_err(|err| DesktopError::new(ErrorCode::DaemonFailed, err.message()))?;
+        let pipe = InheritedBootstrapPipe::create(payload.as_bytes())?;
+        Ok(Some((handle, pipe)))
     }
 
     pub fn compile_time_sidecar_sha256() -> Option<&'static str> {
@@ -788,13 +1021,26 @@ impl DaemonSupervisor {
 
         self.stop().await?;
 
+        let astral_boot = self.prepare_astral_ipc_bootstrap()?;
         let mut cmd = Command::new(&req.sidecar_path);
         configure_server_cmd(&mut cmd, &envs, req.safe_mode, None, None);
+        #[cfg(unix)]
+        let child_ipc_fd: Option<libc::c_int> = astral_boot
+            .as_ref()
+            .map(|(_, pipe)| pipe.read_fd as libc::c_int);
+        if let Some((_, ref pipe)) = astral_boot {
+            cmd.arg(format!("--astral-ipc-fd={}", pipe.child_fd_arg()));
+        }
         cmd.kill_on_drop(true);
 
         #[cfg(unix)]
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
+                if let Some(fd) = child_ipc_fd {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
                 if libc::setpgid(0, 0) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -805,9 +1051,19 @@ impl DaemonSupervisor {
         let child = cmd.spawn().map_err(|_| {
             DesktopError::new(ErrorCode::DaemonFailed, "failed to spawn local sidecar")
         })?;
+        let astral_ipc = match astral_boot {
+            Some((handle, pipe)) => {
+                drop(pipe);
+                Some(handle)
+            }
+            None => None,
+        };
         let pid = child.id().ok_or_else(|| {
             DesktopError::new(ErrorCode::DaemonFailed, "spawned sidecar has no pid")
         })?;
+        if let Some(ref handle) = astral_ipc {
+            handle.bind_expected_pid(pid);
+        }
 
         #[cfg(windows)]
         let job_guard = assign_windows_job_object(pid)?;
@@ -839,6 +1095,7 @@ impl DaemonSupervisor {
                 workspace_root: Some(req.workspace_root),
                 safe_mode: req.safe_mode,
                 last_request: tracked,
+                astral_ipc,
                 #[cfg(windows)]
                 _job_handle: job_guard,
             });
@@ -893,6 +1150,7 @@ impl DaemonSupervisor {
 
         self.stop().await?;
 
+        let astral_boot = self.prepare_astral_ipc_bootstrap()?;
         let mut cmd = Command::new(&req.sidecar_path);
         configure_server_cmd(
             &mut cmd,
@@ -901,11 +1159,23 @@ impl DaemonSupervisor {
             node_config_path.as_deref(),
             node_credentials_path.as_deref(),
         );
+        #[cfg(unix)]
+        let child_ipc_fd: Option<libc::c_int> = astral_boot
+            .as_ref()
+            .map(|(_, pipe)| pipe.read_fd as libc::c_int);
+        if let Some((_, ref pipe)) = astral_boot {
+            cmd.arg(format!("--astral-ipc-fd={}", pipe.child_fd_arg()));
+        }
         cmd.kill_on_drop(true);
 
         #[cfg(unix)]
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
+                if let Some(fd) = child_ipc_fd {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
                 if libc::setpgid(0, 0) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -919,9 +1189,19 @@ impl DaemonSupervisor {
                 "failed to spawn standalone sidecar",
             )
         })?;
+        let astral_ipc = match astral_boot {
+            Some((handle, pipe)) => {
+                drop(pipe);
+                Some(handle)
+            }
+            None => None,
+        };
         let pid = child.id().ok_or_else(|| {
             DesktopError::new(ErrorCode::DaemonFailed, "spawned sidecar has no pid")
         })?;
+        if let Some(ref handle) = astral_ipc {
+            handle.bind_expected_pid(pid);
+        }
 
         #[cfg(windows)]
         let job_guard = assign_windows_job_object(pid)?;
@@ -948,6 +1228,7 @@ impl DaemonSupervisor {
                 workspace_root: Some(req.workspace_root),
                 safe_mode: req.safe_mode,
                 last_request: tracked,
+                astral_ipc,
                 #[cfg(windows)]
                 _job_handle: job_guard,
             });
@@ -1029,6 +1310,7 @@ impl DaemonSupervisor {
                 workspace_root: req.workspaces.first().map(|w| PathBuf::from(&w.path)),
                 safe_mode: false,
                 last_request: tracked,
+                astral_ipc: None,
                 #[cfg(windows)]
                 _job_handle: job_guard,
             });
@@ -1117,6 +1399,9 @@ impl DaemonSupervisor {
         }
         if let Some(mut proc) = running {
             terminate_process_group(&mut proc.child, proc.pid, grace).await;
+            if let Some(ipc) = proc.astral_ipc.take() {
+                ipc.shutdown().await;
+            }
         }
         self.status()
     }

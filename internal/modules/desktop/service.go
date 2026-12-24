@@ -1103,6 +1103,7 @@ func (s *Service) RequestNodePolicyUpdate(ctx context.Context, policy *NodePolic
 	if err != nil {
 		return PendingPolicyResponse{}, err
 	}
+	var inspectedManifest string
 	if s.nodeInspector != nil {
 		status, inspectErr := s.nodeInspector.InspectDesktopNode(ctx, policy.DeviceID)
 		if inspectErr != nil {
@@ -1111,6 +1112,7 @@ func (s *Service) RequestNodePolicyUpdate(ctx context.Context, policy *NodePolic
 		if !status.Active || status.OwnerID != policy.OwnerID {
 			return PendingPolicyResponse{}, Errorf(ErrorCodePolicyDenied, "target device is not owned by caller")
 		}
+		inspectedManifest = strings.TrimSpace(status.ManifestSHA256)
 	}
 	if s.approvalCards == nil {
 		return PendingPolicyResponse{}, Errorf(ErrorCodeCapabilityUnavailable, "approval card store is unavailable for desktop policy grant")
@@ -1126,6 +1128,9 @@ func (s *Service) RequestNodePolicyUpdate(ctx context.Context, policy *NodePolic
 	cp.AllowedApps = apps
 	cp.OwnerEnabled = true
 	cp.ApprovalTokenID = tokenID
+	if strings.TrimSpace(cp.ManifestSHA256) == "" && inspectedManifest != "" {
+		cp.ManifestSHA256 = inspectedManifest
+	}
 	if strings.TrimSpace(cp.PanicHotkey) == "" {
 		cp.PanicHotkey = s.cfg.LiveNode.PanicHotkey
 	}

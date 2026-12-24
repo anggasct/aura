@@ -2,6 +2,7 @@ pub mod differ;
 pub mod driver;
 pub mod error;
 pub mod fake;
+pub mod ipc;
 pub mod mask;
 pub mod model;
 pub mod os;
