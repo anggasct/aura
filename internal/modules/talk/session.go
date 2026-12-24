@@ -65,6 +65,7 @@ type sessionConfig struct {
 	turns          TurnSubmitter
 	clock          func() time.Time
 	logger         *slog.Logger
+	onBargeIn      func(talkID, sessionID string)
 	onClosed       func(talkID string)
 }
 
@@ -100,6 +101,7 @@ type TalkSession struct {
 	turns         TurnSubmitter
 	clock         func() time.Time
 	logger        *slog.Logger
+	onBargeIn     func(talkID, sessionID string)
 	onClosed      func(talkID string)
 
 	ttsQueue chan ttsJob
@@ -182,6 +184,7 @@ func newTalkSession(cfg *sessionConfig) *TalkSession {
 		turns:            cfg.turns,
 		clock:            clock,
 		logger:           logger,
+		onBargeIn:        cfg.onBargeIn,
 		onClosed:         cfg.onClosed,
 		ttsQueue:         make(chan ttsJob, ttsQueueCapacity),
 		sttQueue:         make(chan []byte, sttQueueCapacity),
@@ -442,17 +445,60 @@ func (s *TalkSession) HandleBargeIn(ctx context.Context, payload *BargeInPayload
 	s.drainTTSQueueLocked()
 
 	sessionID := s.sessionID
+	var cancelledWorkers []struct {
+		callID   string
+		gen      uint64
+		toolName string
+		cancel   context.CancelFunc
+	}
+	for _, w := range s.workers {
+		if w == nil || w.cancelled {
+			continue
+		}
+		if action != BargeInCancelTurn && !strings.HasPrefix(w.toolName, "aura_desktop_") {
+			continue
+		}
+		w.cancelled = true
+		cancelledWorkers = append(cancelledWorkers, struct {
+			callID   string
+			gen      uint64
+			toolName string
+			cancel   context.CancelFunc
+		}{
+			callID:   w.callID,
+			gen:      w.generationID,
+			toolName: w.toolName,
+			cancel:   w.cancel,
+		})
+	}
 	if action == BargeInCancelTurn {
 		s.workRunning = false
 		s.runningTools = 0
 		s.activeTool = ""
 		s.activeTurnID = ""
 	}
-	workRunning := s.workRunning || len(s.workers) > 0
+	remainingWorkers := 0
+	for _, w := range s.workers {
+		if w != nil && !w.cancelled {
+			remainingWorkers++
+		}
+	}
+	workRunning := s.workRunning || remainingWorkers > 0
 	activeTool := s.activeTool
 	live := s.liveSession
+	onBargeIn := s.onBargeIn
 	s.state = StateListening
 	s.mu.Unlock()
+
+	for _, cw := range cancelledWorkers {
+		if cw.cancel != nil {
+			cw.cancel()
+		}
+		s.emitWorkerStatus(ctx, cw.callID, cw.gen, cw.toolName, WorkerStateCancelled, "cancelled by owner barge-in")
+	}
+	if onBargeIn != nil {
+		onBargeIn(s.id, sessionID)
+	}
 
 	if live != nil {
 		if liveGen, intErr := live.Interrupt(ctx); intErr == nil && liveGen > 0 {

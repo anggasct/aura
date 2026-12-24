@@ -107,6 +107,8 @@ type Service struct {
 	sessions           map[string]*activeSession
 	pendingPolicies    map[string]pendingPolicyGrant
 	pendingEscalations map[string]pendingModeEscalation
+	batchCancels       map[string]map[uint64]context.CancelFunc
+	nextBatchID        uint64
 }
 
 func NewService(deps *ServiceDeps) (*Service, error) {
@@ -163,6 +165,7 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		sessions:           make(map[string]*activeSession),
 		pendingPolicies:    make(map[string]pendingPolicyGrant),
 		pendingEscalations: make(map[string]pendingModeEscalation),
+		batchCancels:       make(map[string]map[uint64]context.CancelFunc),
 	}, nil
 }
 
@@ -736,6 +739,7 @@ func (s *Service) abortSessionChecked(ctx context.Context, ownerID, sessionID, s
 		previewCancel()
 	}
 	_ = backend.Abort(ctx, sessionID, reason)
+	s.CancelActiveBatches(sessionID)
 	s.astral.UnbindSession(sessionID)
 	s.doomDetector.Reset(sessionID)
 	s.rateLimiter.Reset(sessionID)

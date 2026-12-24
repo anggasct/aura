@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"encoding/json"
+
 	"github.com/anggasct/aura/internal/platform/operation"
 )
 
@@ -12,6 +14,7 @@ const (
 	OpInspect      = "desktop.inspect"
 	OpScreenshot   = "desktop.screenshot"
 	OpNavigate     = "desktop.navigate"
+	OpActBatch     = "desktop.act-batch"
 	OpType         = "desktop.type"
 	OpTypeSecret   = "desktop.type-secret"
 	OpCommit       = "desktop.commit"
@@ -19,6 +22,8 @@ const (
 	OpPolicyRevoke = "desktop.policy.revoke"
 	OpAudit        = "desktop.audit"
 )
+
+var actBatchStepsSchema = json.RawMessage(`{"type":"array","minItems":1,"maxItems":5,"items":{"type":"object","required":["action_kind"],"additionalProperties":false,"properties":{"action_kind":{"type":"string","enum":["focus","click","type","scroll","key"]},"node_ref_id":{"type":"string","maxLength":64},"text":{"type":"string","maxLength":1024},"key_combo":{"type":"string","maxLength":64},"scroll_delta_x":{"type":"integer","minimum":-2000,"maximum":2000},"scroll_delta_y":{"type":"integer","minimum":-2000,"maximum":2000}}}}`)
 
 func recordOutput(names ...string) operation.Output {
 	fields := make([]operation.OutputField, 0, len(names))
@@ -50,6 +55,18 @@ func Catalog() operation.Catalog {
 						Kind:    operation.KindEnum,
 						Summary: "desktop target (virtual or node)",
 						Enum:    []operation.EnumValue{{Value: string(TargetVirtual)}, {Value: string(TargetNode)}},
+					},
+					{
+						Name:    "mode",
+						Kind:    operation.KindEnum,
+						Summary: "desktop session mode (guide, copilot, or background)",
+						Enum:    []operation.EnumValue{{Value: string(ModeGuide)}, {Value: string(ModeCopilot)}, {Value: string(ModeBackground)}},
+					},
+					{
+						Name:      "talk_session_id",
+						Kind:      operation.KindString,
+						MaxLength: 128,
+						Summary:   "optional talk session id bound to this desktop session",
 					},
 					{
 						Name:      "device_id",
@@ -143,6 +160,23 @@ func Catalog() operation.Catalog {
 					{Name: "scroll_delta_y", Kind: operation.KindInteger, Minimum: int64Ptr(-2000), Maximum: int64Ptr(2000), Summary: "vertical scroll delta"},
 				},
 				Output: recordOutput("session_id", "status"),
+			},
+			{
+				ID:              OpActBatch,
+				Summary:         "Execute a verified micro-batch of non-commit desktop steps",
+				Description:     "Executes 1 to 5 pre-screened non-commit focus, click, type, scroll, or key steps with inter-step accessibility re-verification.",
+				Exposure:        operation.ExposureAgent,
+				Risk:            operation.RiskChange,
+				Commit:          operation.CommitExternal,
+				Sink:            true,
+				UntrustedOutput: true,
+				Params: []operation.Param{
+					{Name: "session_id", Kind: operation.KindString, Required: true, MaxLength: 128, Summary: "desktop session id"},
+					{Name: "expected_app_id", Kind: operation.KindString, Required: true, MaxLength: 256, Summary: "expected focused application id"},
+					{Name: "expected_snapshot_hash", Kind: operation.KindString, Required: true, MaxLength: 16, Summary: "16-hex accessibility snapshot hash"},
+					{Name: "steps", Kind: operation.KindJSON, Required: true, Schema: actBatchStepsSchema, Summary: "ordered list of 1 to 5 non-commit desktop steps"},
+				},
+				Output: recordOutput("session_id", "executed_count", "halted_reason", "ax_diff", "post_snapshot_hash"),
 			},
 			{
 				ID:              OpType,

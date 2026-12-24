@@ -35,6 +35,7 @@ type ManagerDeps struct {
 	Turns             TurnSubmitter
 	Hub               HubSubscriber
 	ActivityPublisher ActivityPublisher
+	OnBargeIn         func(talkID, sessionID string)
 	Now               func() time.Time
 	Logger            *slog.Logger
 }
@@ -54,6 +55,7 @@ type Manager struct {
 	turns         TurnSubmitter
 	hub           HubSubscriber
 	activityPub   ActivityPublisher
+	onBargeIn     func(talkID, sessionID string)
 	now           func() time.Time
 	logger        *slog.Logger
 
@@ -110,6 +112,7 @@ func NewManager(deps *ManagerDeps) (*Manager, error) {
 		turns:         deps.Turns,
 		hub:           deps.Hub,
 		activityPub:   deps.ActivityPublisher,
+		onBargeIn:     deps.OnBargeIn,
 		now:           now,
 		logger:        logger,
 		sessions:      map[string]*TalkSession{},
@@ -444,6 +447,7 @@ func (m *Manager) StartSession(ctx context.Context, ownerID, deviceID string, re
 		turns:          m.turns,
 		clock:          m.now,
 		logger:         m.logger,
+		onBargeIn:      m.onBargeIn,
 		onClosed:       m.removeSession,
 	})
 	m.sessions[talkID] = sess

@@ -4564,6 +4564,55 @@
       }
     },
     {
+      "id": "desktop.act-batch",
+      "group": "desktop",
+      "exposure": "agent",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "agent",
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "expected_app_id",
+          "kind": "string",
+          "required": true,
+          "max_length": 256
+        },
+        {
+          "name": "expected_snapshot_hash",
+          "kind": "string",
+          "required": true,
+          "max_length": 16
+        },
+        {
+          "name": "session_id",
+          "kind": "string",
+          "required": true,
+          "max_length": 128
+        },
+        {
+          "name": "steps",
+          "kind": "json",
+          "required": true
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "session_id",
+          "executed_count",
+          "halted_reason",
+          "ax_diff",
+          "post_snapshot_hash"
+        ]
+      }
+    },
+    {
       "id": "desktop.audit",
       "group": "desktop",
       "exposure": "owner",
@@ -4894,10 +4943,26 @@
           "max_length": 128
         },
         {
+          "name": "mode",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "background",
+            "copilot",
+            "guide"
+          ]
+        },
+        {
           "name": "resolution",
           "kind": "string",
           "required": false,
           "max_length": 32
+        },
+        {
+          "name": "talk_session_id",
+          "kind": "string",
+          "required": false,
+          "max_length": 128
         },
         {
           "name": "target",

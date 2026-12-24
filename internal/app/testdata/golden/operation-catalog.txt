@@ -94,6 +94,7 @@ delegation.grants-list exposure=owner risk=read commit=none fresh=false notice=f
 delegation.receipt-verify exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 delegation.receipts-list exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 delegation.revoke exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=true grant=- surfaces=cli,chat secret=- caps=- tool=-
+desktop.act-batch exposure=agent risk=change commit=external fresh=false notice=false sink=true untrusted=true preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_desktop_act_batch
 desktop.audit exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 desktop.commit exposure=agent risk=destructive commit=external fresh=true notice=false sink=true untrusted=true preview=true confirm=preview_until_apply network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_desktop_commit
 desktop.inspect exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=true preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_desktop_inspect
