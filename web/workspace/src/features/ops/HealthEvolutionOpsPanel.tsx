@@ -560,10 +560,10 @@ export function HealthEvolutionOpsPanel({
                 </div>
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div className="row-between" style={{ gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 600 }}>Browser Automation Runtime</div>
-                    <div className="muted" style={{ fontSize: 12 }}>
+                    <div className="card-subtitle" style={{ fontSize: 12 }}>
                       {browserRuntime
                         ? browserRuntime.verified
                           ? `Ready (${browserRuntime.installedVersion || browserRuntime.runtimeId})`
@@ -588,10 +588,10 @@ export function HealthEvolutionOpsPanel({
                   </button>
                 </div>
 
-                <div className="row-between" style={{ gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 600 }}>Code Interpreter Runtimes</div>
-                    <div className="muted" style={{ fontSize: 12 }}>
+                    <div className="card-subtitle" style={{ fontSize: 12 }}>
                       {interpreterRuntimes.length > 0
                         ? interpreterRuntimes
                             .map((rt) => `${formatRuntimeLabel(rt.runtime)}: ${formatRuntimeState(rt.state)}`)
@@ -614,10 +614,10 @@ export function HealthEvolutionOpsPanel({
                   </button>
                 </div>
 
-                <div className="row-between" style={{ gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 600 }}>Station Backup</div>
-                    <div className="muted" style={{ fontSize: 12 }}>
+                    <div className="card-subtitle" style={{ fontSize: 12 }}>
                       {(diagData?.health_findings || []).some((f) => f.code === 'backup_missing' || f.code === 'backup_stale')
                         ? 'Backup attention needed — create a verified snapshot now'
                         : 'Automatic daily verified snapshots with retention enabled'}
