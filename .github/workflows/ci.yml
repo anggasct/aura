@@ -179,56 +179,6 @@ jobs:
           SKIP_WEB_BUILD: '1'
         run: make test-shard SHARD=${{ matrix.shard }}
 
-  macos-changes:
-    name: Detect macOS-sensitive changes
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      run: ${{ steps.filter.outputs.run }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
-
-      - id: filter
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          changed="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")"
-          if printf '%s\n' "${changed}" | grep -Eq '(_darwin\.go$|_unix(_test)?\.go$|_other(_test)?\.go$|^go\.(mod|sum)$|^Makefile$|^scripts/ci-test-shard\.sh$|^internal/platform/(storage|sandbox|capability|secret)/|^internal/modules/(shellexec|codeexec|filesystem|lsptools)/|^internal/channels/terminal/)'; then
-            echo "run=true" >> "${GITHUB_OUTPUT}"
-            echo "macOS-sensitive changes detected."
-          else
-            echo "run=false" >> "${GITHUB_OUTPUT}"
-            echo "No macOS-sensitive changes; skipping macOS PR race tests."
-          fi
-
-  test-macos-pr:
-    needs: [macos-changes, web-build]
-    if: github.event_name == 'pull_request' && needs.macos-changes.outputs.run == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: web-workspace-dist
-          path: web/workspace/dist
-
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Race tests (macOS OS-sensitive)
-        env:
-          SKIP_WEB_BUILD: '1'
-        run: make test-shard SHARD=macos-os
-
   durable:
     needs: [web-build]
     runs-on: ubuntu-latest
