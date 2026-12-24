@@ -10,6 +10,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/configkit"
+	"github.com/anggasct/aura/internal/platform/relayproto"
 	"github.com/anggasct/aura/internal/platform/secret"
 )
 
@@ -40,7 +41,39 @@ const (
 	DefaultKeepaliveInterval  = 15 * time.Second
 	MinKeepaliveInterval      = 5 * time.Second
 	MaxKeepaliveInterval      = time.Minute
+
+	DefaultRelayReconnectMinBackoff  = time.Second
+	MinRelayReconnectMinBackoff      = 500 * time.Millisecond
+	MaxRelayReconnectMinBackoff      = 30 * time.Second
+	DefaultRelayReconnectMaxBackoff  = 30 * time.Second
+	MinRelayReconnectMaxBackoff      = 5 * time.Second
+	MaxRelayReconnectMaxBackoff      = 5 * time.Minute
+	DefaultRelayMaxConcurrentClients = 8
+	MinRelayMaxConcurrentClients     = 1
+	MaxRelayMaxConcurrentClients     = 16
 )
+
+var DefaultPublicRelayURL = ""
+
+type RelayConfig struct {
+	Enabled              bool               `json:"enabled"`
+	URL                  string             `json:"url"`
+	AllowedPublicRelay   bool               `json:"allowed_public_relay"`
+	ReconnectMinBackoff  configkit.Duration `json:"reconnect_min_backoff"`
+	ReconnectMaxBackoff  configkit.Duration `json:"reconnect_max_backoff"`
+	MaxConcurrentClients int                `json:"max_concurrent_clients"`
+}
+
+func DefaultRelayConfig() RelayConfig {
+	return RelayConfig{
+		Enabled:              false,
+		URL:                  DefaultPublicRelayURL,
+		AllowedPublicRelay:   true,
+		ReconnectMinBackoff:  configkit.Duration(DefaultRelayReconnectMinBackoff),
+		ReconnectMaxBackoff:  configkit.Duration(DefaultRelayReconnectMaxBackoff),
+		MaxConcurrentClients: DefaultRelayMaxConcurrentClients,
+	}
+}
 
 type APNsPushConfig struct {
 	Enabled       bool       `json:"enabled"`
@@ -83,6 +116,7 @@ type Config struct {
 	RequestsPerMinute  int                `json:"requests_per_minute"`
 	KeepaliveInterval  configkit.Duration `json:"keepalive_interval"`
 	Push               PushConfig         `json:"push"`
+	Relay              RelayConfig        `json:"relay"`
 }
 
 func Default() Config {
@@ -97,7 +131,20 @@ func Default() Config {
 		MaxUploadBytes:     DefaultMaxUploadBytes,
 		RequestsPerMinute:  DefaultRequestsPerMinute,
 		KeepaliveInterval:  configkit.Duration(DefaultKeepaliveInterval),
+		Relay:              DefaultRelayConfig(),
 	}
+}
+
+func isLoopbackURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	return isLoopbackHost(u.Hostname())
 }
 
 func isLoopbackHost(host string) bool {
@@ -135,7 +182,7 @@ func (c *Config) Validate() error {
 				}
 			}
 		}
-	} else if c.Enabled {
+	} else if c.Enabled && !c.Relay.Enabled {
 		problems = append(problems, configkit.Invalid("public_base_url", "is required when channels.app.enabled is true"))
 	}
 
@@ -199,7 +246,73 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	if err := c.Relay.Validate(); err != nil {
+		problems = append(problems, err)
+	}
+
 	return errors.Join(problems...)
+}
+
+func (r *RelayConfig) Validate() error {
+	if r == nil {
+		return configkit.Invalid("relay", "must not be nil")
+	}
+	var problems []error
+	minBackoff := time.Duration(r.ReconnectMinBackoff)
+	maxBackoff := time.Duration(r.ReconnectMaxBackoff)
+	if minBackoff < MinRelayReconnectMinBackoff || minBackoff > MaxRelayReconnectMinBackoff {
+		problems = append(problems, configkit.Invalid("relay.reconnect_min_backoff", fmt.Sprintf("must be between %s and %s", MinRelayReconnectMinBackoff, MaxRelayReconnectMinBackoff)))
+	}
+	if maxBackoff < MinRelayReconnectMaxBackoff || maxBackoff > MaxRelayReconnectMaxBackoff {
+		problems = append(problems, configkit.Invalid("relay.reconnect_max_backoff", fmt.Sprintf("must be between %s and %s", MinRelayReconnectMaxBackoff, MaxRelayReconnectMaxBackoff)))
+	}
+	if minBackoff > 0 && maxBackoff > 0 && minBackoff > maxBackoff {
+		problems = append(problems, configkit.Invalid("relay.reconnect_min_backoff", "must not exceed relay.reconnect_max_backoff"))
+	}
+	if r.MaxConcurrentClients < MinRelayMaxConcurrentClients || r.MaxConcurrentClients > MaxRelayMaxConcurrentClients {
+		problems = append(problems, configkit.Invalid("relay.max_concurrent_clients", fmt.Sprintf("must be between %d and %d", MinRelayMaxConcurrentClients, MaxRelayMaxConcurrentClients)))
+	}
+	rawURL := strings.TrimSpace(r.URL)
+	if r.Enabled && rawURL == "" {
+		problems = append(problems, configkit.Invalid("relay.url", "is required when channels.app.relay.enabled is true"))
+	}
+	if rawURL != "" {
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			problems = append(problems, configkit.Invalid("relay.url", "must be a valid websocket URL"))
+		} else {
+			scheme := strings.ToLower(u.Scheme)
+			host := strings.TrimSpace(u.Hostname())
+			switch {
+			case scheme != "wss" && scheme != "ws":
+				problems = append(problems, configkit.Invalid("relay.url", "must use wss:// scheme"))
+			case host == "":
+				problems = append(problems, configkit.Invalid("relay.url", "must include a host"))
+			case u.User != nil:
+				problems = append(problems, configkit.Invalid("relay.url", "must not contain credentials"))
+			case u.RawQuery != "" || u.Fragment != "":
+				problems = append(problems, configkit.Invalid("relay.url", "must not contain query or fragment"))
+			case scheme == "ws" && !isLoopbackHost(host):
+				problems = append(problems, configkit.Invalid("relay.url", "ws:// scheme is only allowed for loopback hosts"))
+			case !r.AllowedPublicRelay && matchesDefaultPublicRelay(rawURL):
+				problems = append(problems, configkit.Invalid("relay.url", "default public relay URL is disallowed when allowed_public_relay is false"))
+			}
+		}
+	}
+	return errors.Join(problems...)
+}
+
+func matchesDefaultPublicRelay(rawURL string) bool {
+	defURL := strings.TrimSpace(DefaultPublicRelayURL)
+	if defURL == "" {
+		return false
+	}
+	gotHost, gotErr := relayproto.CanonicalHostPort(rawURL)
+	defHost, defErr := relayproto.CanonicalHostPort(defURL)
+	if gotErr == nil && defErr == nil {
+		return gotHost == defHost
+	}
+	return strings.EqualFold(strings.TrimRight(rawURL, "/"), strings.TrimRight(defURL, "/"))
 }
 
 func validateSecretRef(field string, ref secret.Ref) error {

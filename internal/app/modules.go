@@ -20524,6 +20524,7 @@ type configControlWiring struct {
 	privacyLiveCfg   *privacy.LiveConfig
 	diagStore        *diagnostics.Store
 	diagForwarder    *diagnostics.SentryForwarder
+	appServerRef     *atomic.Pointer[appchannel.Server]
 	logger           *slog.Logger
 }
 
@@ -20548,6 +20549,7 @@ func buildReloadCoordinator(w *configControlWiring, memVault *secret.Vault) *app
 		resilienceReloadHook{broker: w.broker, alerts: w.resilienceAlerts},
 		privacyReloadHook{live: w.privacyLiveCfg},
 		diagnosticsReloadHook{store: w.diagStore, forwarder: w.diagForwarder},
+		channelsRelayReloadHook{appServerRef: w.appServerRef},
 	)
 }
 
@@ -24375,6 +24377,25 @@ func (h diagnosticsReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Con
 		return h.forwarder.UpdateConfig(cfg.Diagnostics)
 	}
 	return nil
+}
+
+type channelsRelayReloadHook struct {
+	appServerRef *atomic.Pointer[appchannel.Server]
+}
+
+func (h channelsRelayReloadHook) Name() string { return "channels" }
+
+func (h channelsRelayReloadHook) WatchedSections() []string { return []string{"channels"} }
+
+func (h channelsRelayReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
+	if cfg == nil || h.appServerRef == nil {
+		return nil
+	}
+	srv := h.appServerRef.Load()
+	if srv == nil || srv.Handler() == nil {
+		return nil
+	}
+	return srv.Handler().ApplyRelayConfig(cfg.Channels.App.Relay)
 }
 
 type appDiagnosticsService struct {

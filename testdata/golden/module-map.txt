@@ -9,6 +9,7 @@ cmd/
   cmd/aura-connector-google-drive
   cmd/aura-connector-google-sheets
   cmd/aura-connector-google-tasks
+  cmd/aura-relay
 
 internal/app/
   internal/app
@@ -57,6 +58,8 @@ internal/platform/
   internal/platform/principal/ops (package principalops)
   internal/platform/privacy
   internal/platform/registry
+  internal/platform/relayproto
+  internal/platform/relayserver
   internal/platform/rerank
   internal/platform/resilience
   internal/platform/sandbox

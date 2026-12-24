@@ -3,6 +3,7 @@ package appdevice
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/hkdf"
 	"crypto/rand"
@@ -15,12 +16,16 @@ import (
 	"net/url"
 	"os"
 	"strings"
+
+	"github.com/anggasct/aura/internal/platform/relayproto"
 )
 
 const (
 	IdentityFileName       = "app-identity.key"
 	identityChallengePref  = "aura-app-identity-v1"
 	pairingAEADContext     = "aura-app-pairing-cred-aead-v1"
+	relayX25519Salt        = "aura-relay-x25519-salt-v1"
+	relayX25519Info        = "aura-relay-x25519-static-v1"
 	minIdentityNonceHexLen = 16
 	maxIdentityNonceHexLen = 64
 	identityFileMode       = 0o600
@@ -165,6 +170,84 @@ func (id *ServerIdentity) DeriveSecretVaultKEK() ([]byte, error) {
 	return hkdf.Key(sha256.New, id.privateKey.Seed(), []byte("aura-secret-vault-kek-v1"), "aura-secret-vault-aead-v1", 32)
 }
 
+func (id *ServerIdentity) DeriveRelayStaticX25519() (*ecdh.PrivateKey, error) {
+	if id == nil || len(id.privateKey) != ed25519.PrivateKeySize {
+		return nil, invalidArg("server identity is not initialized")
+	}
+	raw, err := hkdf.Key(sha256.New, id.privateKey.Seed(), []byte(relayX25519Salt), relayX25519Info, 32)
+	if err != nil {
+		return nil, fmt.Errorf("derive relay static x25519 key: %w", err)
+	}
+	defer clear(raw)
+	priv, err := ecdh.X25519().NewPrivateKey(raw)
+	if err != nil {
+		return nil, fmt.Errorf("create relay static x25519 key: %w", err)
+	}
+	return priv, nil
+}
+
+func (id *ServerIdentity) RelayRouteID() (string, error) {
+	if id == nil || len(id.publicKey) != ed25519.PublicKeySize {
+		return "", invalidArg("server identity is not initialized")
+	}
+	return relayproto.DeriveRouteID(id.publicKey)
+}
+
+func (id *ServerIdentity) SignRelayRegistration(canonicalRelayHost string, nonceRaw32 []byte) (routeID, pubKeyB64, sigB64 string, err error) {
+	if id == nil || len(id.privateKey) != ed25519.PrivateKeySize {
+		return "", "", "", invalidArg("server identity is not initialized")
+	}
+	routeID, err = id.RelayRouteID()
+	if err != nil {
+		return "", "", "", err
+	}
+	msg, err := relayproto.BuildRegisterMessage(routeID, canonicalRelayHost, nonceRaw32)
+	if err != nil {
+		return "", "", "", err
+	}
+	sig := ed25519.Sign(id.privateKey, msg)
+	return routeID, id.PublicKeyBase64(), base64.StdEncoding.EncodeToString(sig), nil
+}
+
+func (id *ServerIdentity) SignRelayX25519Binding() (routeID, rpkB64, sigB64 string, err error) {
+	if id == nil || len(id.privateKey) != ed25519.PrivateKeySize {
+		return "", "", "", invalidArg("server identity is not initialized")
+	}
+	routeID, err = id.RelayRouteID()
+	if err != nil {
+		return "", "", "", err
+	}
+	xPriv, err := id.DeriveRelayStaticX25519()
+	if err != nil {
+		return "", "", "", err
+	}
+	rpk := xPriv.PublicKey().Bytes()
+	msg, err := relayproto.BuildX25519BindingMessage(routeID, rpk)
+	if err != nil {
+		return "", "", "", err
+	}
+	sig := ed25519.Sign(id.privateKey, msg)
+	return routeID, base64.StdEncoding.EncodeToString(rpk), base64.StdEncoding.EncodeToString(sig), nil
+}
+
+func VerifyRelayX25519Binding(pub ed25519.PublicKey, routeID, rpkB64, sigB64 string) error {
+	if len(pub) != ed25519.PublicKeySize {
+		return invalidArg("ed25519 public key must be 32 bytes")
+	}
+	rpk, err := base64.StdEncoding.DecodeString(rpkB64)
+	if err != nil || len(rpk) != 32 {
+		return invalidArg("invalid relay x25519 public key encoding")
+	}
+	sig, err := base64.StdEncoding.DecodeString(sigB64)
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return invalidArg("invalid relay binding signature encoding")
+	}
+	if err := relayproto.VerifyX25519BindingSignature(pub, routeID, rpk, sig); err != nil {
+		return invalidArg(err.Error())
+	}
+	return nil
+}
+
 func (id *ServerIdentity) SignGlobalConfigEnvelope(payload []byte) ([]byte, error) {
 	if id == nil || len(id.privateKey) != ed25519.PrivateKeySize {
 		return nil, invalidArg("server identity is not initialized")
@@ -290,13 +373,20 @@ func (id *ServerIdentity) SignIdentityChallenge(nonceHex, rawBaseURL string) (Id
 		return IdentityProof{}, err
 	}
 	sig := ed25519.Sign(id.privateKey, msg)
+	relayRouteID, relayRPKB64, relayBindSigB64, err := id.SignRelayX25519Binding()
+	if err != nil {
+		return IdentityProof{}, err
+	}
 	return IdentityProof{
-		ProtocolVersion:  ProtocolVersion,
-		Fingerprint:      id.fp,
-		PublicKeyEd25519: id.PublicKeyBase64(),
-		PublicBaseURL:    canonicalURL,
-		Nonce:            nonceHex,
-		Signature:        base64.StdEncoding.EncodeToString(sig),
+		ProtocolVersion:          ProtocolVersion,
+		Fingerprint:              id.fp,
+		PublicKeyEd25519:         id.PublicKeyBase64(),
+		PublicBaseURL:            canonicalURL,
+		Nonce:                    nonceHex,
+		Signature:                base64.StdEncoding.EncodeToString(sig),
+		RelayRouteID:             relayRouteID,
+		RelayStaticX25519B64:     relayRPKB64,
+		RelayBindingSignatureB64: relayBindSigB64,
 	}, nil
 }
 

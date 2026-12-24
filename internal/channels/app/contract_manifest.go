@@ -200,7 +200,7 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			Path:           "/v1/app/pair/code",
 			Auth:           "owner_approvals",
 			RequestFields:  sortedFields("include_mesh", "requested_role"),
-			ResponseFields: sortedFields("code", "deep_link", "expires_at", "mesh_url", "public_base_url", "requested_role", "server_fingerprint"),
+			ResponseFields: sortedFields("cli_command", "code", "expires_at", "fingerprint", "include_mesh", "relay_route_id", "relay_url", "requested_role", "transport_mode", "uri"),
 		},
 		{
 			Method:         http.MethodPost,
@@ -993,6 +993,24 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			Auth:           "owner_config_admin",
 			RequestFields:  fieldsOf[SystemRestartRequest](),
 			ResponseFields: fieldsOf[SystemRestartResponse](),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/relay/status",
+			Auth:           "owner_chat",
+			ResponseFields: fieldsOf[RelayStatus](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/relay/disconnect",
+			Auth:           "owner",
+			ResponseFields: fieldsOf[RelayDisconnectResponse](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/relay/reconnect",
+			Auth:           "owner",
+			ResponseFields: fieldsOf[RelayReconnectResponse](),
 		},
 		{
 			Method: http.MethodPost,

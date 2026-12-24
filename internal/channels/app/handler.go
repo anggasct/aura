@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -223,6 +224,7 @@ type Handler struct {
 	diagnosticsThrottle  *diagnosticsBroadcastThrottle
 	wsMgr                *wsManager
 	uploadLocks          *uploadKeyLocker
+	relay                *RelayManager
 }
 
 func NewHandler(opts *HandlerOptions) (*Handler, error) {
@@ -245,7 +247,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 	if maxWS <= 0 {
 		maxWS = DefaultMaxWSPerDevice
 	}
-	return &Handler{
+	h := &Handler{
 		cfg:                   opts.Config,
 		defaultDeliveryMode:   turn.ResolveDeliveryMode(turn.DeliveryModeDefault, opts.DefaultDeliveryMode),
 		identity:              opts.Identity,
@@ -311,14 +313,35 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		diagnosticsThrottle:   newDiagnosticsBroadcastThrottle(diagnosticsBroadcastWindow, clock),
 		wsMgr:                 newWSManager(maxWS),
 		uploadLocks:           newUploadKeyLocker(),
-	}, nil
+	}
+	h.relay = newRelayManager(h, opts.Identity, opts.Config.Relay, clock, logger)
+	return h, nil
+}
+
+func (h *Handler) RelayManager() *RelayManager {
+	if h == nil {
+		return nil
+	}
+	return h.relay
+}
+
+func (h *Handler) ApplyRelayConfig(cfg RelayConfig) error {
+	if h == nil || h.relay == nil {
+		return fault.New(ErrorCodeUnavailable, "relay manager is unavailable")
+	}
+	return h.relay.ApplyConfig(cfg)
 }
 
 func (h *Handler) CloseDeviceConnections(deviceID string) {
-	if h == nil || h.wsMgr == nil {
+	if h == nil {
 		return
 	}
-	h.wsMgr.closeDevice(deviceID)
+	if h.wsMgr != nil {
+		h.wsMgr.closeDevice(deviceID)
+	}
+	if h.relay != nil {
+		h.relay.CloseDeviceSessions(deviceID)
+	}
 }
 
 func (h *Handler) SendToDevice(ctx context.Context, deviceID string, frame *turn.HubFrame) error {
@@ -651,6 +674,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.handleSystemRestart(w, r, dev)
 		return
+	case path == "/v1/app/relay/status" && r.Method == http.MethodGet:
+		h.handleRelayStatus(w, r, dev)
+		return
+	case path == "/v1/app/relay/disconnect" && r.Method == http.MethodPost:
+		h.handleRelayDisconnect(w, r, dev)
+		return
+	case path == "/v1/app/relay/reconnect" && r.Method == http.MethodPost:
+		h.handleRelayReconnect(w, r, dev)
+		return
 	case strings.HasPrefix(path, "/v1/app/webauthn/"):
 		if !requireWebOwnerConfigAdmin(w, dev) {
 			return
@@ -690,6 +722,12 @@ func (h *Handler) authenticateDevice(w http.ResponseWriter, r *http.Request) (*a
 			writeFaultError(w, err)
 			return nil, requestAuthContext{}, false
 		}
+		if meta, viaRelay := relayRequestFromContext(r.Context()); viaRelay && meta.bindDev != nil {
+			if bindErr := meta.bindDev(dev.ID); bindErr != nil {
+				writeFaultError(w, bindErr)
+				return nil, requestAuthContext{}, false
+			}
+		}
 		return dev, requestAuthContext{}, true
 	}
 	if sessionToken, ok := h.readWebSessionCookie(r); ok {
@@ -701,6 +739,12 @@ func (h *Handler) authenticateDevice(w http.ResponseWriter, r *http.Request) (*a
 		if isMutatingMethod(r.Method) {
 			if !isAllowedSecFetchSite(r) || !h.isAllowedOrigin(r.Header.Get("Origin")) || !appdevice.VerifyWebSessionCSRF(&authSess.Session, r.Header.Get(webCSRFHeader)) {
 				writeAppError(w, http.StatusForbidden, ErrorCodeCSRFOrOriginRejected, "csrf or origin validation failed")
+				return nil, requestAuthContext{}, false
+			}
+		}
+		if meta, viaRelay := relayRequestFromContext(r.Context()); viaRelay && meta.bindDev != nil {
+			if bindErr := meta.bindDev(authSess.Device.ID); bindErr != nil {
+				writeFaultError(w, bindErr)
 				return nil, requestAuthContext{}, false
 			}
 		}
@@ -747,12 +791,59 @@ func (h *Handler) handleIdentity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nonce := r.URL.Query().Get("nonce")
-	proof, err := h.identity.SignIdentityChallenge(nonce, h.effectiveIdentityBaseURL())
+	baseURL := h.effectiveIdentityBaseURL()
+	if isRelayRequest(r.Context()) && (strings.TrimSpace(h.cfg.PublicBaseURL) == "" || isLoopbackURL(h.cfg.PublicBaseURL)) {
+		routeID, routeErr := h.identity.RelayRouteID()
+		if routeErr != nil {
+			writeFaultError(w, routeErr)
+			return
+		}
+		baseURL = relaySyntheticOrigin(routeID)
+	}
+	proof, err := h.identity.SignIdentityChallenge(nonce, baseURL)
 	if err != nil {
 		writeFaultError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, proof)
+}
+
+func (h *Handler) handleRelayStatus(w http.ResponseWriter, _ *http.Request, dev *appdevice.Device) {
+	if dev == nil || (!dev.HasCapability(appdevice.CapabilityChat) && !dev.HasCapability(appdevice.CapabilityConfigAdmin)) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeCapabilityDenied, "device lacks chat or config_admin capability")
+		return
+	}
+	writeJSON(w, http.StatusOK, h.relay.Status())
+}
+
+func (h *Handler) handleRelayDisconnect(w http.ResponseWriter, _ *http.Request, dev *appdevice.Device) {
+	if dev == nil || dev.PrincipalClass != string(principal.ClassOwner) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "relay disconnect is owner-only")
+		return
+	}
+	closed := h.relay.DisconnectAndPause()
+	st := h.relay.Status()
+	writeJSON(w, http.StatusOK, RelayDisconnectResponse{
+		Disconnected:   true,
+		State:          st.State,
+		ClosedSessions: closed,
+	})
+}
+
+func (h *Handler) handleRelayReconnect(w http.ResponseWriter, _ *http.Request, dev *appdevice.Device) {
+	if dev == nil || dev.PrincipalClass != string(principal.ClassOwner) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "relay reconnect is owner-only")
+		return
+	}
+	if err := h.relay.Reconnect(); err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	st := h.relay.Status()
+	writeJSON(w, http.StatusOK, RelayReconnectResponse{
+		Reconnecting: true,
+		State:        st.State,
+	})
 }
 
 func (h *Handler) handlePairCodeCreate(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
@@ -782,18 +873,49 @@ func (h *Handler) handlePairCodeCreate(w http.ResponseWriter, r *http.Request, d
 		writeFaultError(w, err)
 		return
 	}
-	baseURL := strings.TrimSpace(h.cfg.PublicBaseURL)
-	if baseURL == "" {
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		if r.Host != "" {
-			baseURL = scheme + "://" + r.Host
-		}
+	relayCfg := h.cfg.Relay
+	if h.relay != nil {
+		relayCfg = h.relay.CurrentConfig()
 	}
-	if canonical, cErr := appdevice.CanonicalPublicBaseURL(baseURL); cErr == nil {
-		baseURL = canonical
+	relayEnabled := relayCfg.Enabled && strings.TrimSpace(relayCfg.URL) != ""
+	var relayURL, relayRouteID, relayRPKRawURL string
+	if relayEnabled {
+		relayURL = strings.TrimSpace(relayCfg.URL)
+		routeID, routeErr := h.identity.RelayRouteID()
+		if routeErr != nil {
+			writeFaultError(w, routeErr)
+			return
+		}
+		xPriv, xErr := h.identity.DeriveRelayStaticX25519()
+		if xErr != nil {
+			writeFaultError(w, xErr)
+			return
+		}
+		relayRouteID = routeID
+		relayRPKRawURL = base64.RawURLEncoding.EncodeToString(xPriv.PublicKey().Bytes())
+	}
+
+	baseURL := strings.TrimSpace(h.cfg.PublicBaseURL)
+	transportMode := "direct"
+	if relayEnabled && (baseURL == "" || isLoopbackURL(baseURL)) {
+		baseURL = relaySyntheticOrigin(relayRouteID)
+		transportMode = "relay"
+	} else {
+		if baseURL == "" {
+			scheme := "http"
+			if r.TLS != nil {
+				scheme = "https"
+			}
+			if r.Host != "" {
+				baseURL = scheme + "://" + r.Host
+			}
+		}
+		if canonical, cErr := appdevice.CanonicalPublicBaseURL(baseURL); cErr == nil {
+			baseURL = canonical
+		}
+		if relayEnabled {
+			transportMode = "hybrid"
+		}
 	}
 	fp := h.identity.Fingerprint()
 	meshFlag := "0"
@@ -801,11 +923,17 @@ func (h *Handler) handlePairCodeCreate(w http.ResponseWriter, r *http.Request, d
 		meshFlag = "1"
 	}
 	q := url.Values{}
+	q.Set("v", "1")
 	q.Set("url", baseURL)
 	q.Set("code", setupCode)
 	q.Set("fp", fp)
 	q.Set("role", rec.RequestedRole)
 	q.Set("mesh", meshFlag)
+	if relayEnabled {
+		q.Set("relay", relayURL)
+		q.Set("route", relayRouteID)
+		q.Set("rpk", relayRPKRawURL)
+	}
 	pairURI := "aura://pair?" + q.Encode()
 	cliCmd := fmt.Sprintf("aura node pair --role %s --uri '%s'", rec.RequestedRole, pairURI)
 	if rec.IncludeMesh {
@@ -819,6 +947,9 @@ func (h *Handler) handlePairCodeCreate(w http.ResponseWriter, r *http.Request, d
 		IncludeMesh   bool      `json:"include_mesh"`
 		Fingerprint   string    `json:"fingerprint"`
 		ExpiresAt     time.Time `json:"expires_at"`
+		RelayURL      string    `json:"relay_url,omitempty"`
+		RelayRouteID  string    `json:"relay_route_id,omitempty"`
+		TransportMode string    `json:"transport_mode"`
 	}{
 		Code:          setupCode,
 		URI:           pairURI,
@@ -827,6 +958,9 @@ func (h *Handler) handlePairCodeCreate(w http.ResponseWriter, r *http.Request, d
 		IncludeMesh:   rec.IncludeMesh,
 		Fingerprint:   fp,
 		ExpiresAt:     rec.ExpiresAt,
+		RelayURL:      relayURL,
+		RelayRouteID:  relayRouteID,
+		TransportMode: transportMode,
 	})
 }
 

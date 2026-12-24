@@ -559,6 +559,39 @@ func TestSelfImprovementAndPrivacyBiometricOnLowerGuardrails(t *testing.T) {
 			wantBiometric: false,
 			wantRestart:   true,
 		},
+		{
+			name: "channels_app_relay_enable_is_hot_and_biometric_always",
+			base: baseDefault,
+			patch: map[string]any{
+				"channels": map[string]any{
+					"app": map[string]any{
+						"relay": map[string]any{
+							"enabled": true,
+							"url":     "wss://relay.example.com",
+						},
+					},
+				},
+			},
+			wantValid:     true,
+			wantBiometric: true,
+			wantRestart:   false,
+		},
+		{
+			name: "channels_app_relay_backoff_is_hot_and_low_friction",
+			base: baseDefault,
+			patch: map[string]any{
+				"channels": map[string]any{
+					"app": map[string]any{
+						"relay": map[string]any{
+							"max_concurrent_clients": 4,
+						},
+					},
+				},
+			},
+			wantValid:     true,
+			wantBiometric: false,
+			wantRestart:   false,
+		},
 	}
 
 	for _, tc := range cases {

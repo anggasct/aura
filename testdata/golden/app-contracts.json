@@ -19453,6 +19453,9 @@
         "protocol_version",
         "public_base_url",
         "public_key_ed25519",
+        "relay_binding_signature_b64",
+        "relay_route_id",
+        "relay_static_x25519_b64",
         "signature"
       ]
     },
@@ -19728,13 +19731,16 @@
         "requested_role"
       ],
       "response_fields": [
+        "cli_command",
         "code",
-        "deep_link",
         "expires_at",
-        "mesh_url",
-        "public_base_url",
+        "fingerprint",
+        "include_mesh",
+        "relay_route_id",
+        "relay_url",
         "requested_role",
-        "server_fingerprint"
+        "transport_mode",
+        "uri"
       ]
     },
     {
@@ -19966,6 +19972,39 @@
       "method": "GET",
       "path": "/v1/app/realtime",
       "auth": "web_session"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/relay/disconnect",
+      "auth": "owner",
+      "response_fields": [
+        "closed_sessions",
+        "disconnected",
+        "state"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/relay/reconnect",
+      "auth": "owner",
+      "response_fields": [
+        "reconnecting",
+        "state"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/relay/status",
+      "auth": "owner_chat",
+      "response_fields": [
+        "active_clients",
+        "enabled",
+        "last_connected_at",
+        "last_error",
+        "relay_url",
+        "route_id",
+        "state"
+      ]
     },
     {
       "method": "POST",

@@ -80,6 +80,9 @@ func remoteAddrIP(remoteAddr string) string {
 	if trimmed == "" {
 		return "unknown"
 	}
+	if strings.HasPrefix(trimmed, "relay-session:") {
+		return trimmed
+	}
 	host, _, err := net.SplitHostPort(trimmed)
 	if err == nil && host != "" {
 		return host
