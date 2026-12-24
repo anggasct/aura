@@ -242,8 +242,20 @@ async fn daemon_supervisor_workspace_switch_safe_mode_and_orphan_free_teardown()
     let bind1 = started.bind_address.unwrap();
     assert!(!profile_dir.join("aura.yaml").exists());
     assert!(!profile_dir.join("node.yaml").exists());
-    tokio::time::sleep(Duration::from_millis(120)).await;
-    let recorded1 = fs::read_to_string(&env_log).unwrap();
+    let log_deadline = Instant::now() + Duration::from_secs(3);
+    let recorded1 = loop {
+        if let Ok(content) = fs::read_to_string(&env_log) {
+            if content.contains("LEGACY_WS=\n") {
+                break content;
+            }
+        }
+        assert!(
+            Instant::now() < log_deadline,
+            "timed out waiting for fake sidecar env log at {}",
+            env_log.display()
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
     let want_storage = format!("STORAGE={}\n", profile_dir.join("data").display());
     let want_xdg = format!("XDG={}\n", profile_dir.join("config").display());
     assert!(recorded1.contains("ARGS=server\n"));

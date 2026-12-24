@@ -55,7 +55,7 @@ jobs:
   static-check:
     needs: [web-build]
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         target: [static-check, static-check-darwin]
     runs-on: ubuntu-latest
@@ -198,7 +198,7 @@ jobs:
         run: |
           set -euo pipefail
           changed="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")"
-          if printf '%s\n' "${changed}" | grep -Eq '(_darwin\.go$|^go\.(mod|sum)$|^Makefile$|^scripts/ci-test-shard\.sh$|^internal/platform/(storage|sandbox|capability|secret|appdevice|logging)/|^internal/modules/(shellexec|codeexec|filesystem|lsptools)/|^internal/channels/(app|terminal)/|^internal/cli/)'; then
+          if printf '%s\n' "${changed}" | grep -Eq '(_darwin\.go$|_unix(_test)?\.go$|_other(_test)?\.go$|^go\.(mod|sum)$|^Makefile$|^scripts/ci-test-shard\.sh$|^internal/platform/(storage|sandbox|capability|secret)/|^internal/modules/(shellexec|codeexec|filesystem|lsptools)/|^internal/channels/terminal/)'; then
             echo "run=true" >> "${GITHUB_OUTPUT}"
             echo "macOS-sensitive changes detected."
           else
