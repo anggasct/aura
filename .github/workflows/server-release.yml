@@ -61,7 +61,7 @@ jobs:
           CAPS_PKG: github.com/anggasct/aura/internal/platform/capability
           SELFUPDATE_PKG: github.com/anggasct/aura/internal/platform/selfupdate
           PROFILE: native-linux
-          CAPABILITIES: browser-linux,code-interpreter,desktop-linux,exec-linux,matrix-native,provider-search,public-web,workspace-read,workspace-write
+          CAPABILITIES: browser-linux,code-interpreter,desktop-linux,exec-linux,matrix-native,provider-search,public-web,voice-native,workspace-read,workspace-write
           REPO: ${{ github.repository }}
           COMMIT_SHA: ${{ github.sha }}
           AURA_SERVER_MINISIGN_KEY: ${{ secrets.AURA_SERVER_MINISIGN_KEY }}

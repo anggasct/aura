@@ -172,7 +172,12 @@ build_binary() {
 		build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	fi
 
-	local ldflags="-s -w -X ${PKG}.version=${version} -X ${PKG}.commit=${commit} -X ${PKG}.date=${build_date} -X ${CAPS_PKG}.buildProfile=${profile} -X ${CAPS_PKG}.buildCapabilities=${capabilities}"
+	local ldflags="-s -w -X ${PKG}.version=${version} -X ${PKG}.commit=${commit} -X ${PKG}.date=${build_date}"
+	if [ -n "${capabilities}" ]; then
+		ldflags="${ldflags} -X ${CAPS_PKG}.buildProfile=${profile} -X ${CAPS_PKG}.buildCapabilities=${capabilities}"
+	elif [ "${profile}" != "native-linux" ]; then
+		ldflags="${ldflags} -X ${CAPS_PKG}.buildProfile=${profile}"
+	fi
 
 	if [ "${SKIP_WEB_BUILD:-0}" != "1" ] && [ -f "${build_dir}/web/workspace/package.json" ]; then
 		require_cmd npm

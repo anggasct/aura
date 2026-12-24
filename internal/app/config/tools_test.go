@@ -16,10 +16,13 @@ func execLinuxOptions(t *testing.T) LoadOptions {
 	return LoadOptions{Build: build, Registry: capability.EmptyRegistry()}
 }
 
-func TestToolEnabledProfileRequiresToolsSection(t *testing.T) {
-	_, err := LoadWithOptions(writeTempConfig(t, "version: 1\n"), execLinuxOptions(t))
-	if err == nil || !strings.Contains(err.Error(), "tools: config_invalid: section is required") {
+func TestMinimalConfigLoadsWithoutExplicitToolsSection(t *testing.T) {
+	res, err := LoadWithOptions(writeTempConfig(t, "version: 1\n"), execLinuxOptions(t))
+	if err != nil {
 		t.Fatalf("LoadWithOptions error = %v", err)
+	}
+	if res.Config.Tools != nil {
+		t.Fatalf("Tools = %+v, want nil when omitted from file", res.Config.Tools)
 	}
 }
 

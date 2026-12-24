@@ -169,6 +169,12 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 			build = currentBuild
 		}
 	}
+	if !doc.setByFileOrEnvironment("capabilities.enabled") {
+		if defaultOpts, optErr := defaultLoadOptions(); optErr == nil {
+			defaultOpts.Build = build
+			cfg.Capabilities.Enabled = defaultEnabledCapabilities(cfg, defaultOpts)
+		}
+	}
 	if err := validateLoaded(cfg, doc, build); err != nil {
 		return nil, positionProblems(doc, err)
 	}

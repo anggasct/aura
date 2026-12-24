@@ -93,9 +93,7 @@ class CrossSurfaceIaParityGateTest {
     @Test
     fun setupWizardDefaultsSafeCapabilitiesAndPatchBuildersHandlePricingAndMatrix() {
         val defaultWizard = SetupWizardUiState()
-        assertEquals(SetupCapabilityPreset.CHAT_RESEARCH.capabilities, defaultWizard.enabledCapabilities)
-        assertTrue("provider-search" in defaultWizard.enabledCapabilities)
-        assertTrue("public-web" in defaultWizard.enabledCapabilities)
+        assertTrue(defaultWizard.enabledCapabilities.isEmpty())
 
         val capPatch = ConfigPatchBuilders.buildCapabilitiesPatch(listOf("public-web", "provider-search", "provider-search"))
         val enabledList = capPatch["capabilities"]!!.jsonObject["enabled"]!!.jsonArray.map { it.jsonPrimitive.content }

@@ -92,7 +92,6 @@ func TestLoad_ContextEnvOverride(t *testing.T) {
 
 func TestLoad_ContextInvalid(t *testing.T) {
 	cases := map[string]string{
-		"missing section":               "version: 1\ntools: {}\nskills:\n  roots: [/srv/aura/skills]\n",
 		"zero turns":                    contextBase() + "  recent_complete_turns: 0\n",
 		"zero margin":                   contextBase() + "  safety_margin_tokens: 0\n",
 		"ratio zero":                    contextBase() + "  conservative_estimator_ratio: 0.0\n",

@@ -18,7 +18,7 @@ const (
 )
 
 var (
-	buildProfile      = string(ProfileCore)
+	buildProfile      string
 	buildCapabilities string
 )
 
@@ -28,8 +28,38 @@ type Build struct {
 	goos         string
 }
 
+func DefaultProfile(goos string) Profile {
+	if goos == "linux" {
+		return ProfileNativeLinux
+	}
+	return ProfileCore
+}
+
+func DefaultBuild(goos string) (Build, error) {
+	profile := DefaultProfile(goos)
+	reg, err := BuiltinRegistry()
+	if err != nil {
+		return Build{}, err
+	}
+	defs := reg.Definitions()
+	compiled := make([]string, 0, len(defs))
+	for _, def := range defs {
+		if slices.Contains(def.Profiles, profile) {
+			compiled = append(compiled, def.Name)
+		}
+	}
+	return NewBuild(string(profile), compiled, goos)
+}
+
 func CurrentBuild() (Build, error) {
-	return ParseBuild(buildProfile, buildCapabilities, runtime.GOOS)
+	if buildProfile == "" && buildCapabilities == "" {
+		return DefaultBuild(runtime.GOOS)
+	}
+	profile := buildProfile
+	if profile == "" {
+		profile = string(DefaultProfile(runtime.GOOS))
+	}
+	return ParseBuild(profile, buildCapabilities, runtime.GOOS)
 }
 
 func ParseBuild(profile, capabilities, goos string) (Build, error) {

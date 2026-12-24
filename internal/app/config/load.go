@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/go-viper/mapstructure/v2"
 
@@ -65,6 +66,10 @@ type LoadOptions struct {
 	Dependencies capability.Dependencies
 }
 
+var probeHostDependenciesOnce = sync.OnceValue(func() capability.Dependencies {
+	return matrix.MatrixNativeDependencies(speech.VoiceNativeDependencies(desktop.HostDependencies(dist.HostDependencies(interpreter.HostDependencies(sandbox.CapabilityDependencies())))))
+})
+
 func defaultLoadOptions() (LoadOptions, error) {
 	build, err := capability.CurrentBuild()
 	if err != nil {
@@ -77,8 +82,43 @@ func defaultLoadOptions() (LoadOptions, error) {
 	return LoadOptions{
 		Build:        build,
 		Registry:     registry,
-		Dependencies: matrix.MatrixNativeDependencies(speech.VoiceNativeDependencies(desktop.HostDependencies(dist.HostDependencies(interpreter.HostDependencies(sandbox.CapabilityDependencies()))))),
+		Dependencies: maps.Clone(probeHostDependenciesOnce()),
 	}, nil
+}
+
+func defaultEnabledCapabilities(cfg *Config, options LoadOptions) []string {
+	reg := options.Registry
+	if len(reg.Definitions()) == 0 {
+		builtin, err := capability.BuiltinRegistry()
+		if err != nil {
+			return nil
+		}
+		reg = builtin
+	}
+	build := options.Build
+	if build.Profile() == "" {
+		current, err := capability.CurrentBuild()
+		if err != nil {
+			return nil
+		}
+		build = current
+	}
+	deps := options.Dependencies
+	if cfg != nil && cfg.Security.SandboxMode == security.SandboxModeNone {
+		cloned := make(capability.Dependencies, len(deps)+1)
+		maps.Copy(cloned, deps)
+		cloned[capability.DependencyProcessContainment] = true
+		deps = cloned
+	}
+	report, _ := reg.Resolve(build, nil, deps)
+	statuses := report.Statuses()
+	enabled := make([]string, 0, len(statuses))
+	for _, st := range statuses {
+		if st.Compiled && st.Available {
+			enabled = append(enabled, st.Name)
+		}
+	}
+	return enabled
 }
 
 func ResolveCapabilities(cfg *Config) (report capability.Report, stateErr, err error) {
@@ -165,6 +205,9 @@ func load(path string, options LoadOptions) (LoadResult, error) {
 		return LoadResult{}, positionProblems(doc, err)
 	}
 	deriveDefaults(cfg, doc)
+	if !doc.setByFileOrEnvironment("capabilities.enabled") {
+		cfg.Capabilities.Enabled = defaultEnabledCapabilities(cfg, options)
+	}
 	if !doc.setByFileOrEnvironment("replay.max_transcript_bytes") && cfg.Storage.ArtifactQuota > 0 && cfg.Replay.MaxTranscriptBytes > cfg.Storage.ArtifactQuota {
 		cfg.Replay.MaxTranscriptBytes = cfg.Storage.ArtifactQuota
 	}

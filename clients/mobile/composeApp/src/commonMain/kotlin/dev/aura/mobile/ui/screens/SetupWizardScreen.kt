@@ -471,11 +471,7 @@ fun SetupWizardScreen(
                             )
                         }
 
-                        SetupCapabilitiesPicker(
-                            enabledCapabilities = state.enabledCapabilities,
-                            onSelectPreset = callbacks.onSelectCapabilityPreset,
-                            onToggleCapability = callbacks.onToggleCapability,
-                        )
+                        SetupCapabilitiesReadyNotice()
 
                         AuraActionButton(
                             label = "Continue to Channels",
@@ -652,55 +648,26 @@ internal fun WizardTextField(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SetupCapabilitiesPicker(
-    enabledCapabilities: Set<String>,
-    onSelectPreset: (SetupCapabilityPreset) -> Unit,
-    onToggleCapability: (String) -> Unit,
-) {
+private fun SetupCapabilitiesReadyNotice() {
     val c = LocalAuraColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Sm))
+            .background(c.surface2)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         Text(
-            text = "WHAT CAN AURA DO?",
+            text = "ALL CAPABILITIES READY",
             style = MaterialTheme.typography.labelSmall,
             color = c.ink3,
         )
         Text(
-            text = "Choose safe capabilities now so Web Search and file tools work right away. You can adjust them anytime in Security & Reviewer.",
+            text = "All supported capabilities on this host (Web Search, Project Files, Terminal, Code Interpreter, Browser, Desktop, Matrix, and Discord Voice) are enabled automatically and can be adjusted anytime in Security & Reviewer.",
             style = MaterialTheme.typography.bodySmall,
             color = c.ink2,
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            SetupCapabilityPreset.entries.forEach { preset ->
-                AuraPillChip(
-                    label = preset.label,
-                    selected = enabledCapabilities == preset.capabilities,
-                    onClick = { onSelectPreset(preset) },
-                )
-            }
-        }
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            listOf(
-                "provider-search" to "Web Search",
-                "public-web" to "Web Reading",
-                "workspace-read" to "Read Files",
-                "workspace-write" to "Edit Files",
-                "exec-linux" to "Run Commands",
-            ).forEach { (id, label) ->
-                AuraPillChip(
-                    label = label,
-                    compact = true,
-                    selected = id in enabledCapabilities,
-                    onClick = { onToggleCapability(id) },
-                )
-            }
-        }
     }
 }

@@ -44,19 +44,21 @@ func TestLoad_VisionOptionalForCoreProfile(t *testing.T) {
 	}
 }
 
-func TestVisionRequiredForNonCoreProfile(t *testing.T) {
+func TestVisionOptionalOnNonCoreProfileWhenOmitted(t *testing.T) {
 	base := "version: 1\ntools: {}\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n  recent_complete_turns: 5\nprofile: {}\nchildren:\n  recovery: interrupt\n"
-	_, err := LoadWithOptions(writeTempConfig(t, base), execLinuxOptions(t))
-	if err == nil || !strings.Contains(err.Error(), `vision: config_invalid: section is required for build profile "exec-linux"`) {
-		t.Fatalf("LoadWithOptions error = %v", err)
+	res, err := LoadWithOptions(writeTempConfig(t, base), execLinuxOptions(t))
+	if err != nil {
+		t.Fatalf("LoadWithOptions without vision section: %v", err)
 	}
-	wantCode(t, err, invalidCode)
+	if res.Config.Vision != nil {
+		t.Fatalf("Vision = %+v, want nil when omitted from file", res.Config.Vision)
+	}
 
-	res, err := LoadWithOptions(writeTempConfig(t, base+"vision: {}\n"), execLinuxOptions(t))
+	resWith, err := LoadWithOptions(writeTempConfig(t, base+"vision: {}\n"), execLinuxOptions(t))
 	if err != nil {
 		t.Fatalf("LoadWithOptions with vision section: %v", err)
 	}
-	if res.Config.Vision == nil {
+	if resWith.Config.Vision == nil {
 		t.Fatal("Vision is nil")
 	}
 }

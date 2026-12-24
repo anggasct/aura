@@ -297,6 +297,19 @@ export function SecurityScreen({
     }
   };
 
+  const availableCapIds = capabilityItems
+    .filter((item) => item.compiled && item.available)
+    .map((item) => item.id);
+  const canEnableAll =
+    !capabilitiesLocked &&
+    availableCapIds.length > 0 &&
+    availableCapIds.some((id) => !selectedCaps.includes(id));
+
+  const handleEnableAllCapabilities = () => {
+    if (capabilitiesLocked) return;
+    setSelectedCaps((prev) => Array.from(new Set([...prev, ...availableCapIds])).sort());
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div className="card" data-testid="host-capabilities-card">
@@ -304,18 +317,31 @@ export function SecurityScreen({
           <div>
             <h2 className="card-title">Host Capabilities</h2>
             <p className="card-subtitle">
-              Choose what Aura is allowed to do on this Station. Enabling a new capability restarts Aura smoothly after one confirmation.
+              All supported capabilities on this Station are enabled by default. Turn off any capability to restrict access; saving restarts Aura smoothly after one confirmation.
             </p>
           </div>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            data-testid="save-capabilities-btn"
-            disabled={!capsDirty || capabilitiesLocked || phase !== null}
-            onClick={() => void handleSaveCapabilities()}
-          >
-            <span>Save &amp; Apply</span>
-          </button>
+          <div className="row-actions" style={{ gap: 8 }}>
+            {canEnableAll && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                data-testid="enable-all-capabilities-btn"
+                disabled={capabilitiesLocked || phase !== null}
+                onClick={handleEnableAllCapabilities}
+              >
+                <span>Enable All Available</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              data-testid="save-capabilities-btn"
+              disabled={!capsDirty || capabilitiesLocked || phase !== null}
+              onClick={() => void handleSaveCapabilities()}
+            >
+              <span>Save &amp; Apply</span>
+            </button>
+          </div>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -330,16 +356,18 @@ export function SecurityScreen({
                 </div>
                 {groupItems.map((cap) => {
                   const checked = selectedCaps.includes(cap.id);
-                  const disabled = !cap.compiled || capabilitiesLocked;
+                  const disabled = !cap.compiled || !cap.available || capabilitiesLocked;
                   const statusLabel = !cap.compiled
                     ? 'Not compiled'
-                    : cap.missing_dependency
+                    : !cap.available && cap.missing_dependency
                       ? `Missing ${cap.missing_dependency}`
-                      : cap.active
-                        ? 'Active'
-                        : cap.enabled
-                          ? 'Restart pending'
-                          : 'Off';
+                      : !cap.available
+                        ? cap.unavailable_reason || 'Unavailable'
+                        : cap.active
+                          ? 'Active'
+                          : cap.enabled
+                            ? 'Restart pending'
+                            : 'Off';
                   return (
                     <div
                       key={cap.id}

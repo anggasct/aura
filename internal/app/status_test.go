@@ -319,9 +319,24 @@ func TestStatusUsesBuiltinCapabilityRegistry(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Fatalf("capability statuses = %v, want %v", names, want)
 	}
+	if loaded.CapabilityStateError != nil {
+		t.Fatalf("default build CapabilityStateError = %v, want nil", loaded.CapabilityStateError)
+	}
+	defaultBuild, err := capability.CurrentBuild()
+	if err != nil {
+		t.Fatalf("capability.CurrentBuild: %v", err)
+	}
+	wantCompiled := defaultBuild.CompiledCapabilities()
 	for _, s := range statuses {
-		if s.Compiled || s.Enabled {
-			t.Fatalf("default build reports %q as compiled=%v enabled=%v, want absent and disabled", s.Name, s.Compiled, s.Enabled)
+		expectCompiled := slices.Contains(wantCompiled, s.Name)
+		if s.Compiled != expectCompiled {
+			t.Fatalf("default build reports %q as compiled=%v, want %v", s.Name, s.Compiled, expectCompiled)
+		}
+		if s.Available && !s.Enabled {
+			t.Fatalf("default build reports available capability %q as enabled=false, want true", s.Name)
+		}
+		if !s.Available && s.Enabled {
+			t.Fatalf("default build reports unavailable capability %q as enabled=true, want false", s.Name)
 		}
 	}
 }

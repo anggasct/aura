@@ -117,32 +117,32 @@ make build
 ./aura version
 ```
 
-### Choosing Optional Build Profiles
+### Built-In Capabilities & Optional Restricted Profiles
 
-By default, `make build` compiles the `core` profile, which includes chat, projects, memory, knowledge bases, messaging channels, schedules, workflows, and external integrations—without local shell execution or a headless browser.
+By default, `make build` (as well as GoReleaser, Server Release, and Desktop sidecar builds) compiles **all capabilities supported by your operating system** with zero CGO dependencies:
 
-If you want extra local capabilities on Linux, build with one of these profiles:
+- **Linux (`native-linux`, default):** Compiles all 10 built-in capabilities—Web Search, Web Reading, Read/Edit Project Files, Sandboxed Terminal Commands (plus Git, LSP, Skills, and Code Mode), Sandboxed Code Interpreter, Headless Browser Automation, Desktop Control, Pure-Go Matrix E2EE, and Pure-Go Discord Voice Channel (`github.com/pion/opus`). Every capability available on your host is **enabled automatically on first install** and can be toggled anytime in **Settings → Security & Reviewer** (Web, Desktop, or Mobile).
+- **macOS & Windows (`core`, default):** Compiles cross-platform capabilities (Web Search and Web Reading) automatically.
 
-| Profile | What It Adds | Best For |
+If you want a deliberately restricted binary on Linux, pass `PROFILE` and `CAPABILITIES` explicitly:
+
+| Profile | What It Includes | Best For |
 | --- | --- | --- |
-| `core` (default) | Chat, memory, knowledge base, channels, workflows, web search, and connectors | Everyday assistant use without local shell or browser automation |
-| `exec-linux` | Sandboxed shell commands, local file tools, and the Python/JS/Go code runner | Coding, scripting, and running local commands on Linux |
-| `browser-linux` | Headless Chromium web browsing and optional virtual desktop control | Automating web pages on Linux |
-| `native-linux` | Everything above plus native Discord voice and encrypted Matrix chat | Full-featured Linux home server |
+| `native-linux` (Linux default) | All 10 built-in capabilities, including sandboxed shell, code runner, browser, desktop, Matrix E2EE, and Pure-Go Discord Voice | Standard Linux home servers and workstations |
+| `core` (macOS/Windows default) | Chat, memory, knowledge base, channels, workflows, web search/reading, and connectors | Cross-platform or restricted installs without local shell/browser |
+| `exec-linux` | Sandboxed shell commands, local file tools, and the Python/JS/Go code runner | Restricted coding/scripting hosts on Linux |
+| `browser-linux` | Headless Chromium web browsing and optional virtual desktop control | Restricted web-automation hosts on Linux |
 
 Build examples:
 
 ```bash
-# Default core build
+# Default full-capability build (CGO_ENABLED=0, pure Go)
 make build
 
-# Linux build with sandboxed shell and code runner
+# Optional restricted Linux build
 make build PROFILE=exec-linux CAPABILITIES=exec-linux,code-interpreter
 
-# Linux build with headless browser
-make build PROFILE=browser-linux CAPABILITIES=browser-linux
-
-# Linux build with native voice (requires Opus development libraries)
+# Optional CGO libopus build for Discord Voice (only if you prefer system libopus over pure-Go Opus)
 make build-voice-native
 ```
 

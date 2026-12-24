@@ -255,8 +255,7 @@ jobs:
           fi
           BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           PKG="github.com/anggasct/aura/internal/app"
-          CAPS_PKG="github.com/anggasct/aura/internal/platform/capability"
-          LDFLAGS="-s -w -X ${PKG}.version=${SIDE_VERSION} -X ${PKG}.commit=${SHORT_SHA} -X ${PKG}.date=${BUILD_DATE} -X ${CAPS_PKG}.buildProfile=core"
+          LDFLAGS="-s -w -X ${PKG}.version=${SIDE_VERSION} -X ${PKG}.commit=${SHORT_SHA} -X ${PKG}.date=${BUILD_DATE}"
           rm -f "${OUT_PATH}" clients/desktop/src-tauri/binaries/aura.sha256
           CGO_ENABLED=0 go build -trimpath -ldflags "${LDFLAGS}" -o "${OUT_PATH}" ./cmd/aura
           if command -v sha256sum >/dev/null 2>&1; then
