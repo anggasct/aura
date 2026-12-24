@@ -205,4 +205,35 @@ func TestControlServiceCapabilitiesStartMutateRestartLifecycle(t *testing.T) {
 	if !slices.Equal(enabledAfterRestart, []string{"provider-search", "public-web"}) {
 		t.Fatalf("enabled after restart = %v, want [provider-search public-web]", enabledAfterRestart)
 	}
+
+	disableAllPatch := map[string]any{
+		"capabilities": map[string]any{
+			"enabled": []any{},
+		},
+	}
+	proofEmpty := sign(configcontrol.ActionConfigApply, doc2.ActiveRevision, disableAllPatch)
+	resEmpty, err := svc2.Apply(ctx, dev, appchannel.ConfigApplyRequest{
+		BaseRevision:      doc2.ActiveRevision,
+		Patch:             disableAllPatch,
+		Reason:            "disable all host capabilities",
+		UnlockProof:       proofEmpty,
+		RestartAfterApply: true,
+	})
+	if err != nil {
+		t.Fatalf("Apply(disable all): %v", err)
+	}
+	if !resEmpty.Restarting || restarts != 2 {
+		t.Fatalf("expected second restart after disabling all capabilities, res=%+v restarts=%d", resEmpty, restarts)
+	}
+
+	svc3 := newService()
+	doc3, err := svc3.GetConfig(ctx, "")
+	if err != nil {
+		t.Fatalf("GetConfig(restarted empty): %v", err)
+	}
+	for _, capStatus := range doc3.HostCapabilities {
+		if capStatus.Enabled {
+			t.Fatalf("expected capability %q disabled after explicit empty override and restart: %+v", capStatus.ID, capStatus)
+		}
+	}
 }

@@ -55,7 +55,7 @@ Configure speech and audio options under **Settings → Voice & Media**:
 | --- | --- | --- |
 | **Voice Notes & Spoken Replies** | Telegram, Discord, Mobile, Web | Transcribes your voice messages to text and can reply with spoken audio. |
 | **Hands-Free Talk Mode** | Web App, Desktop App, Mobile App | Live two-way voice conversation with automatic speech detection, live transcripts, optional wake word, and natural interruption when you start speaking. |
-| **Discord Live Voice** | Discord (Linux voice build) | Join your private Discord voice channel with encrypted audio and owner-only voice isolation. |
+| **Discord Live Voice** | Discord (built into standard Linux binary) | Join your private Discord voice channel with pure-Go Opus encrypted audio and owner-only voice isolation (no CGO required). |
 | **Voice Calls (Telephony)** | Optional setup in **Settings → Voice & Media** | Make or receive calls with required AI disclosure, no silent recording, live listen-in or takeover, and a dedicated spending cap. |
 | **Meeting Companion** | Optional setup in **Settings → Voice & Media** | Consent-first meeting notes with local-priority transcription, private Q&A during or after a meeting, and approval-gated follow-up drafts. |
 

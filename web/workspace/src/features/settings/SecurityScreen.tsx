@@ -356,7 +356,7 @@ export function SecurityScreen({
                 </div>
                 {groupItems.map((cap) => {
                   const checked = selectedCaps.includes(cap.id);
-                  const disabled = !cap.compiled || !cap.available || capabilitiesLocked;
+                  const disabled = (!checked && (!cap.compiled || !cap.available)) || capabilitiesLocked;
                   const statusLabel = !cap.compiled
                     ? 'Not compiled'
                     : !cap.available && cap.missing_dependency
@@ -379,7 +379,7 @@ export function SecurityScreen({
                         <div className="row-actions" style={{ gap: 6, flexWrap: 'wrap' }}>
                           <strong>{cap.label}</strong>
                           <span
-                            className={`badge ${cap.active ? 'badge-success' : !cap.compiled ? 'badge-warn' : ''}`}
+                            className={`badge ${cap.active ? 'badge-success' : !cap.compiled || !cap.available ? 'badge-warn' : ''}`}
                           >
                             {statusLabel}
                           </span>

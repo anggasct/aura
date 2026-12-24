@@ -71,10 +71,9 @@ type pureGoOpusEncoder struct {
 }
 
 type pureGoOpusDecoder struct {
-	mu       sync.Mutex
-	dec      opus.Decoder
-	channels int
-	closed   bool
+	mu     sync.Mutex
+	dec    opus.Decoder
+	closed bool
 }
 
 func newPureGoOpusEncoder(sampleRate, channels int) (*pureGoOpusEncoder, error) {
@@ -151,8 +150,7 @@ func newPureGoOpusDecoder(sampleRate, channels int) (*pureGoOpusDecoder, error) 
 		return nil, fault.Wrap(ErrorCodeCapabilityUnavailable, "create pure-go opus decoder", err)
 	}
 	return &pureGoOpusDecoder{
-		dec:      dec,
-		channels: channels,
+		dec: dec,
 	}, nil
 }
 
@@ -188,6 +186,7 @@ func (d *pureGoOpusDecoder) Close() error {
 	}
 	d.mu.Lock()
 	d.closed = true
+	d.dec = opus.Decoder{}
 	d.mu.Unlock()
 	return nil
 }

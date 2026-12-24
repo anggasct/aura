@@ -170,10 +170,15 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 		}
 	}
 	if !doc.setByFileOrEnvironment("capabilities.enabled") {
-		if defaultOpts, optErr := defaultLoadOptions(); optErr == nil {
-			defaultOpts.Build = build
-			cfg.Capabilities.Enabled = defaultEnabledCapabilities(cfg, defaultOpts)
+		reg, regErr := capability.BuiltinRegistry()
+		if regErr != nil {
+			return nil, fmt.Errorf("config: %w", regErr)
 		}
+		cfg.Capabilities.Enabled = defaultEnabledCapabilities(cfg, LoadOptions{
+			Build:        build,
+			Registry:     reg,
+			Dependencies: maps.Clone(probeHostDependenciesOnce()),
+		})
 	}
 	if err := validateLoaded(cfg, doc, build); err != nil {
 		return nil, positionProblems(doc, err)

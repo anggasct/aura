@@ -39,7 +39,7 @@ Set up one or more Discord bots in **Settings → Channels → Discord**:
 - **Auto-Threads:** Mentioning Aura in a server channel automatically opens a clean thread for the conversation.
 - **Interactive Approvals & Questions:** Approve or deny tool actions, workflow plans, and clarifying questions directly with Discord buttons (which still work even if Aura restarts).
 - **Images & Safe Links:** Send screenshots or photos for Aura to inspect; link previews stay off by default for safety.
-- **Live Voice Channels:** On Linux builds compiled with native voice support, Aura can join your private Discord voice channel with encrypted audio and owner-only voice isolation.
+- **Live Voice Channels:** Built into standard Linux builds via pure-Go Opus (zero CGO), Aura can join your private Discord voice channel with encrypted audio and owner-only voice isolation.
 
 ## Telegram
 

@@ -207,7 +207,7 @@ describe('Cross-Surface IA Parity Gate & End-User UX P0 (B1-B4, H3)', () => {
     await waitFor(() => expect(screen.getByText(/Aura is restarting/i)).toBeInTheDocument());
   });
 
-  it('pre-selects Chat & Research capabilities and canonical persona id main in SetupWizard (B1)', async () => {
+  it('leaves host capabilities auto-enabled by default and uses canonical persona id main in SetupWizard', async () => {
     const applyRequests: Array<Record<string, unknown>> = [];
     const validateRequests: Array<Record<string, unknown>> = [];
     const bridge = new MockRuntimeBridge((path, method, body) => {

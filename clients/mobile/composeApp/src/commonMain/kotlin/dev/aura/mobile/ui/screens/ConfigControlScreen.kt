@@ -1185,7 +1185,7 @@ private fun HostCapabilitiesCard(
                     }
                     Switch(
                         checked = checked,
-                        enabled = !locked && usable,
+                        enabled = !locked && (usable || checked),
                         onCheckedChange = { on ->
                             selected = if (on) selected + cap.id else selected - cap.id
                         },
