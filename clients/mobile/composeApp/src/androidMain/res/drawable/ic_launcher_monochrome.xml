@@ -4,22 +4,17 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="@android:color/transparent"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="6.0"
-        android:strokeLineCap="round"
-        android:pathData="M75.54,65.46 A24.4,24.4 0 1,1 44.86,31.38" />
-    <path
-        android:fillColor="@android:color/transparent"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="4.4"
-        android:strokeLineCap="round"
-        android:pathData="M40.14,48.82 A14.8,14.8 0 1,1 57.71,68.33" />
+    <clip-path
+        android:pathData="M51.27,32.43 C52.47,30.36 55.53,30.36 56.73,32.43 L80.33,72.93 C81.53,75.00 80.03,77.61 77.61,77.61 L30.39,77.61 C27.97,77.61 26.47,75.00 27.67,72.93 Z" />
+
+    <!-- Left Monochrome Half -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M54,47.6 A6.4,6.4 0 1,0 54,60.4 A6.4,6.4 0 1,0 54,47.6 Z" />
+        android:fillAlpha="0.72"
+        android:pathData="M53.55,28.44 L24.9,78.39 L53.6,78.39 L50.55,68.79 L41.4,68.79 L53.55,47.19 Z" />
+
+    <!-- Right Monochrome Half -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M72.13,33.17 A4.5,4.5 0 1,0 72.13,42.17 A4.5,4.5 0 1,0 72.13,33.17 Z" />
+        android:pathData="M54.45,28.44 L83.1,78.39 L58.35,78.39 L54.9,68.79 L66.6,68.79 L54.45,47.19 Z" />
 </vector>
