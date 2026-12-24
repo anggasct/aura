@@ -1,0 +1,8 @@
+relay.example.com {
+	encode zstd gzip
+
+	reverse_proxy 127.0.0.1:8443 {
+		header_up X-Forwarded-For {remote_host}
+		flush_interval -1
+	}
+}

@@ -851,6 +851,13 @@ channels:
         service_account_ref: ""
       unifiedpush:
         enabled: false
+    relay:
+      enabled: false
+      url: ""
+      allowed_public_relay: true
+      reconnect_min_backoff: 1s
+      reconnect_max_backoff: 30s
+      max_concurrent_clients: 8
   matrix:
     enabled: false
     instance: owner

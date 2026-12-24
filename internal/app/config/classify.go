@@ -207,6 +207,9 @@ func ValidateAndClassifyPatch(current *EffectiveConfig, patch, domainOverrides m
 		if meta.Tier == TierRestart {
 			plan.BiometricRequired = true
 			reasons["tier2_mutation"] = true
+		} else if meta.Biometric == BiometricAlways {
+			plan.BiometricRequired = true
+			reasons["biometric_always:"+d.Path] = true
 		}
 		if meta.Biometric == BiometricSensitive {
 			plan.BiometricRequired = true

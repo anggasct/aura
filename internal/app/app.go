@@ -4149,6 +4149,7 @@ func (b *build) buildProbe() error {
 			return fwdErr
 		}
 		safeMode := b.opts.SafeMode || os.Getenv("AURA_SAFE_MODE") == "1"
+		var appRelayServerRef atomic.Pointer[appchannel.Server]
 		configCtrl, cfgCleanup, cfgCtrlErr := buildConfigControlService(
 			context.Background(), &configControlWiring{
 				cfg:              cfg,
@@ -4176,6 +4177,7 @@ func (b *build) buildProbe() error {
 				privacyLiveCfg:   b.privacyLiveCfg,
 				diagStore:        diagStore,
 				diagForwarder:    diagForwarder,
+				appServerRef:     &appRelayServerRef,
 				logger:           b.logger,
 			},
 		)
@@ -4270,6 +4272,7 @@ func (b *build) buildProbe() error {
 			return appErr
 		}
 		s.appServer = appSrv
+		appRelayServerRef.Store(appSrv)
 		if s.nodeTransport != nil {
 			s.nodeTransport.srv.Store(appSrv)
 		}
@@ -4389,6 +4392,14 @@ func (b *build) addEdgeListeners() error {
 	if s.appServer != nil {
 		if err := s.listeners.Add(s.appServer); err != nil {
 			return err
+		}
+		if s.appServer.Handler() != nil && s.appServer.Handler().RelayManager() != nil {
+			relayMgr := s.appServer.Handler().RelayManager()
+			if err := b.group.Add(server.Background("app_relay_tunnel", func(ctx context.Context) {
+				_ = relayMgr.Run(ctx)
+			})); err != nil {
+				return err
+			}
 		}
 	}
 	if s.appPush != nil {

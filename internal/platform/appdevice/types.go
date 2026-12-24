@@ -319,10 +319,13 @@ type AttachmentUpload struct {
 }
 
 type IdentityProof struct {
-	ProtocolVersion  int    `json:"protocol_version"`
-	Fingerprint      string `json:"fingerprint"`
-	PublicKeyEd25519 string `json:"public_key_ed25519"`
-	PublicBaseURL    string `json:"public_base_url"`
-	Nonce            string `json:"nonce"`
-	Signature        string `json:"signature"`
+	ProtocolVersion          int    `json:"protocol_version"`
+	Fingerprint              string `json:"fingerprint"`
+	PublicKeyEd25519         string `json:"public_key_ed25519"`
+	PublicBaseURL            string `json:"public_base_url"`
+	Nonce                    string `json:"nonce"`
+	Signature                string `json:"signature"`
+	RelayRouteID             string `json:"relay_route_id,omitempty"`
+	RelayStaticX25519B64     string `json:"relay_static_x25519_b64,omitempty"`
+	RelayBindingSignatureB64 string `json:"relay_binding_signature_b64,omitempty"`
 }

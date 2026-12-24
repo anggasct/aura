@@ -49,10 +49,18 @@ const (
 	wsWriteTimeout        = 5 * time.Second
 )
 
+type realtimeConn interface {
+	Read(ctx context.Context) (websocket.MessageType, []byte, error)
+	Write(ctx context.Context, typ websocket.MessageType, p []byte) error
+	Ping(ctx context.Context) error
+	Close(code websocket.StatusCode, reason string) error
+	SetReadLimit(limit int64)
+}
+
 type wsClient struct {
 	deviceID      string
 	sessionSHA256 string
-	conn          *websocket.Conn
+	conn          realtimeConn
 	writeMu       sync.Mutex
 }
 
@@ -379,6 +387,10 @@ func (h *Handler) handleRealtimeWS(w http.ResponseWriter, r *http.Request, dev *
 	if err != nil {
 		return
 	}
+	h.serveRealtimeConn(r.Context(), r, conn, dev, authCtx)
+}
+
+func (h *Handler) serveRealtimeConn(ctx context.Context, r *http.Request, conn realtimeConn, dev *appdevice.Device, authCtx requestAuthContext) {
 	conn.SetReadLimit(wsReadLimitBytes)
 
 	client := &wsClient{
@@ -392,10 +404,10 @@ func (h *Handler) handleRealtimeWS(w http.ResponseWriter, r *http.Request, dev *
 		return
 	}
 	if becameOnline && h.nodeLifecycle != nil && dev.HasCapability(appdevice.CapabilityNodes) {
-		h.nodeLifecycle.OnDeviceConnected(r.Context(), dev.ID)
-		h.BroadcastNodePresenceProjects(r.Context(), dev.OwnerID, dev.ID)
+		h.nodeLifecycle.OnDeviceConnected(ctx, dev.ID)
+		h.BroadcastNodePresenceProjects(ctx, dev.OwnerID, dev.ID)
 	}
-	disconnectCtx := context.WithoutCancel(r.Context())
+	disconnectCtx := context.WithoutCancel(ctx)
 	defer func(dctx context.Context) {
 		becameOffline := h.wsMgr.unregister(client)
 		if becameOffline && h.nodeLifecycle != nil && dev.HasCapability(appdevice.CapabilityNodes) {
@@ -406,7 +418,7 @@ func (h *Handler) handleRealtimeWS(w http.ResponseWriter, r *http.Request, dev *
 	}(disconnectCtx)
 
 	if authCtx.viaCookie && authCtx.sessionToken != "" && h.store != nil {
-		if _, authErr := h.store.AuthenticateWebSession(r.Context(), authCtx.sessionToken); authErr != nil {
+		if _, authErr := h.store.AuthenticateWebSession(ctx, authCtx.sessionToken); authErr != nil {
 			_ = conn.Close(WSCloseDeviceRevoked, "web_session_revoked")
 			return
 		}
@@ -428,7 +440,7 @@ func (h *Handler) handleRealtimeWS(w http.ResponseWriter, r *http.Request, dev *
 		}
 	}
 
-	wsCtx, cancel := context.WithCancel(r.Context())
+	wsCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	var sub *turn.HubSubscription

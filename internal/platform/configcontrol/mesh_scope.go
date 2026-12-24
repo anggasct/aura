@@ -51,6 +51,7 @@ func IsNodeLocalPath(dotPath string) bool {
 		"channels.app.tls_key_file",
 		"channels.app.max_devices",
 		"channels.app.device_idle_expiry",
+		"channels.app.relay",
 		"smarthome.base_url",
 		"smarthome.allow_private_endpoint",
 		"smarthome.tls_ca_file",

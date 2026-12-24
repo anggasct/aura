@@ -94,6 +94,13 @@ func exactFieldMeta(p string) (FieldMeta, bool) {
 		strings.HasPrefix(p, "channels.app.max_devices"),
 		strings.HasPrefix(p, "channels.app.device_idle_expiry"):
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "channels"}, true
+	case p == "channels.app.relay.enabled",
+		p == "channels.app.relay.url",
+		p == "channels.app.relay.allowed_public_relay":
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "channels"}, true
+	case p == "channels.app.relay",
+		strings.HasPrefix(p, "channels.app.relay."):
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeNodeLocal, Group: "channels"}, true
 	case strings.HasPrefix(p, "channels.app."):
 		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "channels"}, true
 	case strings.HasPrefix(p, "resilience.dependency_circuit"):
@@ -156,6 +163,7 @@ func WiredHotReloadSections() []string {
 	return []string{
 		"agents",
 		"broadcast",
+		"channels",
 		"diagnostics",
 		"logging",
 		"model_routes",
