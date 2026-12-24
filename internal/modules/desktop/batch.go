@@ -445,13 +445,16 @@ func (s *Service) ActBatch(ctx context.Context, req *ActBatchRequest) (ActBatchR
 		}
 
 		stepStart := time.Now()
+		stepSnap := currentSnap
+		stepLoc := BuildStepLocator(stepReq.ActionKind, &stepReq, stepSnap, false, "")
+		stepLocator := marshalStepLocator(&stepLoc)
 		if execErr := sess.backend.PerformAction(batchCtx, &stepReq); execErr != nil {
 			if batchCtx.Err() != nil {
 				haltedReason = resolveCancelReason()
 			} else {
 				haltedReason = faultCode(execErr)
 			}
-			s.recordStep(auditCtx, sess, OpActBatch, stepReq.ActionKind, focusedApp(currentSnap, &stepReq), redactedTargetSummary(&stepReq), commitClassForStep(stepReq.ActionKind), req.EffectIntentID, "", preArtID, "", prevStepHash, "", OutcomeAborted, haltedReason, time.Since(stepStart))
+			s.recordStepWithLocator(auditCtx, sess, OpActBatch, stepReq.ActionKind, focusedApp(stepSnap, &stepReq), redactedTargetSummary(&stepReq), stepLocator, commitClassForStep(stepReq.ActionKind), req.EffectIntentID, "", preArtID, "", prevStepHash, "", OutcomeAborted, haltedReason, time.Since(stepStart))
 			break
 		}
 
@@ -464,7 +467,7 @@ func (s *Service) ActBatch(ctx context.Context, req *ActBatchRequest) (ActBatchR
 				postStepHash = SnapshotHash(afterSnap)
 			}
 		}
-		s.recordStep(auditCtx, sess, OpActBatch, stepReq.ActionKind, focusedApp(currentSnap, &stepReq), redactedTargetSummary(&stepReq), commitClassForStep(stepReq.ActionKind), req.EffectIntentID, "", preArtID, "", prevStepHash, postStepHash, OutcomeSucceeded, "", time.Since(stepStart))
+		s.recordStepWithLocator(auditCtx, sess, OpActBatch, stepReq.ActionKind, focusedApp(stepSnap, &stepReq), redactedTargetSummary(&stepReq), stepLocator, commitClassForStep(stepReq.ActionKind), req.EffectIntentID, "", preArtID, "", prevStepHash, postStepHash, OutcomeSucceeded, "", time.Since(stepStart))
 		prevStepHash = postStepHash
 	}
 

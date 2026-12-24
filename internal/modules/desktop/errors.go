@@ -34,6 +34,8 @@ const (
 	ErrorCodeLocalGrounderUnavailable ErrorCode = "astral_local_grounder_unavailable"
 	ErrorCodeGroundingLowConfidence   ErrorCode = "astral_grounding_low_confidence"
 	ErrorCodeEgressBlocked            ErrorCode = "egress_blocked"
+	ErrorCodeSessionNotCompleted      ErrorCode = "desktop_session_not_completed"
+	ErrorCodeAlreadyCompiled          ErrorCode = "desktop_skill_already_compiled"
 )
 
 func Errorf(code ErrorCode, format string, args ...any) error {

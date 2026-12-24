@@ -244,6 +244,7 @@ type SessionRecord struct {
 	StepCount             int          `json:"step_count"`
 	MaxSteps              int          `json:"max_steps"`
 	AbortReason           string       `json:"abort_reason,omitempty"`
+	CompiledSkillID       string       `json:"compiled_skill_id,omitempty"`
 	StartedAt             time.Time    `json:"started_at"`
 	EndedAt               time.Time    `json:"ended_at,omitempty"`
 	UpdatedAt             time.Time    `json:"updated_at"`
@@ -266,6 +267,60 @@ type TalkBridge interface {
 	PushScreenShareFrame(ctx context.Context, ownerID, talkSessionID string, jpeg []byte, width, height uint16, seq uint32) error
 }
 
+type StepLocator struct {
+	AppID          string `json:"app_id,omitempty"`
+	Role           string `json:"role,omitempty"`
+	Name           string `json:"name,omitempty"`
+	ActionKind     string `json:"action_kind"`
+	KeyCombo       string `json:"key_combo,omitempty"`
+	ScrollDX       int    `json:"scroll_dx,omitempty"`
+	ScrollDY       int    `json:"scroll_dy,omitempty"`
+	Tier3Grounded  bool   `json:"tier3_grounded,omitempty"`
+	InputParamHint string `json:"input_param_hint,omitempty"`
+	VaultRef       string `json:"vault_ref,omitempty"`
+}
+
+type SkillDraftFile struct {
+	Path    string
+	Content string
+}
+
+type SkillDraftInput struct {
+	Name                  string
+	Description           string
+	Instructions          string
+	RequestedCapabilities []string
+	References            []SkillDraftFile
+	AuthoredTaintSource   string
+}
+
+type SkillDraftResult struct {
+	SkillID string
+	Digest  string
+	State   string
+}
+
+type SkillDraftStager interface {
+	StageDesktopSkillDraft(ctx context.Context, input *SkillDraftInput) (SkillDraftResult, error)
+}
+
+type CompileSkillInput struct {
+	OwnerID     string
+	SessionID   string
+	SkillName   string
+	Description string
+	ForceNew    bool
+}
+
+type CompileSkillResult struct {
+	SkillID             string   `json:"skill_id"`
+	QuarantineStatus    string   `json:"quarantine_status"`
+	StepCount           int      `json:"step_count"`
+	ParameterizedInputs []string `json:"parameterized_inputs"`
+	RequiresCommitSteps bool     `json:"requires_commit_steps"`
+	AlreadyCompiled     bool     `json:"already_compiled"`
+}
+
 type ActionAuditEntry struct {
 	ID                       string        `json:"id"`
 	SessionID                string        `json:"session_id"`
@@ -275,6 +330,7 @@ type ActionAuditEntry struct {
 	ActionKind               string        `json:"action_kind"`
 	TargetAppID              string        `json:"target_app_id,omitempty"`
 	TargetSummaryRedacted    string        `json:"target_summary_redacted,omitempty"`
+	StepLocatorJSON          string        `json:"step_locator_json,omitempty"`
 	CommitClass              CommitClass   `json:"commit_class"`
 	ApprovalTokenID          string        `json:"approval_token_id,omitempty"`
 	PreScreenshotArtifactID  string        `json:"pre_screenshot_artifact_id,omitempty"`

@@ -20,6 +20,9 @@ type spyDesktopService struct {
 	pausedSession  string
 	resumedSession string
 	transitionedTo string
+	compiledSlug   string
+	compileErr     error
+	compileAgain   bool
 	profileCalled  bool
 	probeCalls     int
 	probeErr       error
@@ -50,6 +53,17 @@ func (s *spyDesktopService) TransitionSessionMode(_ context.Context, _ *appdevic
 		return http.StatusAccepted, json.RawMessage(`{"session_id":"` + sessionID + `","approval_token_id":"dtok_esc","requested_mode":"copilot"}`), nil
 	}
 	return http.StatusOK, json.RawMessage(`{"session_id":"` + sessionID + `","mode":"` + mode + `","state":"active"}`), nil
+}
+
+func (s *spyDesktopService) CompileSessionSkill(_ context.Context, _ *appdevice.Device, _ string, req *DesktopCompileSkillRequest) (status int, raw json.RawMessage, err error) {
+	if s.compileErr != nil {
+		return 0, nil, s.compileErr
+	}
+	s.compiledSlug = req.SkillName
+	if s.compileAgain {
+		return http.StatusOK, json.RawMessage(`{"skill_id":"` + req.SkillName + `","quarantine_status":"quarantined","step_count":2,"parameterized_inputs":[],"requires_commit_steps":true,"already_compiled":true}`), nil
+	}
+	return http.StatusCreated, json.RawMessage(`{"skill_id":"` + req.SkillName + `","quarantine_status":"quarantined","step_count":2,"parameterized_inputs":[],"requires_commit_steps":true,"already_compiled":false}`), nil
 }
 
 func (s *spyDesktopService) ResolveAstralProfile(_ context.Context, _ *appdevice.Device) (json.RawMessage, error) {
@@ -193,6 +207,29 @@ func TestDesktopLivePreviewStreamAndTakeover(t *testing.T) {
 	if wModeDeEsc.Code != http.StatusOK || spy.transitionedTo != "guide" {
 		t.Fatalf("mode de-escalation expected 200 OK: status=%d mode=%q", wModeDeEsc.Code, spy.transitionedTo)
 	}
+
+	reqCompile := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/sessions/ds_1/compile-skill", bytes.NewBufferString(`{"skill_name":"weekly-invoice-export"}`))
+	wCompile := httptest.NewRecorder()
+	h.routeDesktop(wCompile, reqCompile, desktopDev, "sessions/ds_1/compile-skill")
+	if wCompile.Code != http.StatusCreated || spy.compiledSlug != "weekly-invoice-export" {
+		t.Fatalf("compile-skill expected 201 Created: status=%d slug=%q", wCompile.Code, spy.compiledSlug)
+	}
+	spy.compileAgain = true
+	reqCompileAgain := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/sessions/ds_1/compile-skill", bytes.NewBufferString(`{"skill_name":"weekly-invoice-export"}`))
+	wCompileAgain := httptest.NewRecorder()
+	h.routeDesktop(wCompileAgain, reqCompileAgain, desktopDev, "sessions/ds_1/compile-skill")
+	if wCompileAgain.Code != http.StatusOK {
+		t.Fatalf("idempotent compile-skill expected 200 OK: status=%d", wCompileAgain.Code)
+	}
+	spy.compileAgain = false
+	spy.compileErr = fault.New("desktop_session_not_completed", "not completed")
+	reqCompileConflict := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/sessions/ds_1/compile-skill", bytes.NewBufferString(`{"skill_name":"weekly-invoice-export"}`))
+	wCompileConflict := httptest.NewRecorder()
+	h.routeDesktop(wCompileConflict, reqCompileConflict, desktopDev, "sessions/ds_1/compile-skill")
+	if wCompileConflict.Code != http.StatusConflict {
+		t.Fatalf("non-completed compile-skill expected 409 Conflict: status=%d", wCompileConflict.Code)
+	}
+	spy.compileErr = nil
 
 	adminDev := &appdevice.Device{ID: "dev_admin", OwnerID: "owner-1", Capabilities: []string{appdevice.CapabilityConfigAdmin}}
 	reqProbeGet := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/app/desktop/astral/grounder/probe", http.NoBody)

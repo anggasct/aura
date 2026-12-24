@@ -31,6 +31,7 @@ type Deps struct {
 	TalkBridge       TalkBridge
 	EgressChecker    LocalOnlyEgressChecker
 	Grounder         UIGrounder
+	SkillStager      SkillDraftStager
 	Hub              *turn.SessionHub
 	AgentBin         string
 	Meter            metric.Meter
@@ -76,6 +77,7 @@ func New(deps *Deps) (*Module, error) {
 		TalkBridge:       deps.TalkBridge,
 		EgressChecker:    deps.EgressChecker,
 		Grounder:         deps.Grounder,
+		SkillStager:      deps.SkillStager,
 		Hub:              deps.Hub,
 		Telemetry:        tel,
 		Logger:           deps.Logger,

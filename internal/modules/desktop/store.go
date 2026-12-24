@@ -225,8 +225,8 @@ func (s *Store) CreateSession(ctx context.Context, rec *SessionRecord) error {
 	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		INSERT INTO desktop_session (
 			id, owner_id, conversation_session_id, target_kind, mode, talk_session_id,
-			device_id, state, step_count, max_steps, abort_reason, started_at, ended_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			device_id, state, step_count, max_steps, abort_reason, compiled_skill_id, started_at, ended_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		rec.ID,
 		rec.OwnerID,
@@ -239,6 +239,7 @@ func (s *Store) CreateSession(ctx context.Context, rec *SessionRecord) error {
 		rec.StepCount,
 		rec.MaxSteps,
 		rec.AbortReason,
+		rec.CompiledSkillID,
 		formatUTCNano(rec.StartedAt),
 		formatUTCNano(rec.EndedAt),
 		formatUTCNano(rec.UpdatedAt),
@@ -290,13 +291,35 @@ func (s *Store) UpdateSessionState(ctx context.Context, sessionID string, state 
 	return nil
 }
 
+func (s *Store) UpdateSessionCompiledSkillID(ctx context.Context, sessionID, compiledSkillID string, updatedAt time.Time) error {
+	if s == nil || strings.TrimSpace(sessionID) == "" {
+		return Errorf(ErrorCodeInvalidArgument, "session_id is required")
+	}
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE desktop_session
+		SET compiled_skill_id = ?, updated_at = ?
+		WHERE id = ?
+	`, strings.TrimSpace(compiledSkillID), formatUTCNano(updatedAt), sessionID)
+	if err != nil {
+		return mapSQLiteErr(err, "update desktop session compiled skill id")
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return mapSQLiteErr(err, "check desktop session compiled skill update rows")
+	}
+	if n == 0 {
+		return Errorf(ErrorCodeSessionNotFound, "desktop session not found")
+	}
+	return nil
+}
+
 func (s *Store) GetSession(ctx context.Context, sessionID string) (SessionRecord, bool, error) {
 	if s == nil || strings.TrimSpace(sessionID) == "" {
 		return SessionRecord{}, false, Errorf(ErrorCodeInvalidArgument, "session_id is required")
 	}
 	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
 		SELECT id, owner_id, conversation_session_id, target_kind, mode, talk_session_id,
-		       device_id, state, step_count, max_steps, abort_reason, started_at, ended_at, updated_at
+		       device_id, state, step_count, max_steps, abort_reason, compiled_skill_id, started_at, ended_at, updated_at
 		FROM desktop_session
 		WHERE id = ?
 	`, sessionID)
@@ -312,7 +335,7 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (SessionRecord
 	)
 	err := row.Scan(
 		&rec.ID, &rec.OwnerID, &rec.ConversationSessionID, &target, &mode, &rec.TalkSessionID,
-		&rec.DeviceID, &state, &rec.StepCount, &rec.MaxSteps, &rec.AbortReason, &startedAt, &endedAt, &updatedAt,
+		&rec.DeviceID, &state, &rec.StepCount, &rec.MaxSteps, &rec.AbortReason, &rec.CompiledSkillID, &startedAt, &endedAt, &updatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SessionRecord{}, false, nil
@@ -333,13 +356,17 @@ func (s *Store) AppendAudit(ctx context.Context, entry *ActionAuditEntry) error 
 	if s == nil || entry == nil {
 		return Errorf(ErrorCodeInvalidArgument, "audit entry must not be nil")
 	}
+	locatorJSON := strings.TrimSpace(entry.StepLocatorJSON)
+	if locatorJSON == "" {
+		locatorJSON = "{}"
+	}
 	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		INSERT INTO desktop_action_audit (
 			id, session_id, step_seq, effect_intent_id, operation_id, action_kind,
-			target_app_id, target_summary_redacted, commit_class, approval_token_id,
+			target_app_id, target_summary_redacted, step_locator_json, commit_class, approval_token_id,
 			pre_screenshot_artifact_id, post_screenshot_artifact_id,
 			pre_screen_hash, post_screen_hash, outcome, error_code, duration_ms, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		entry.ID,
 		entry.SessionID,
@@ -349,6 +376,7 @@ func (s *Store) AppendAudit(ctx context.Context, entry *ActionAuditEntry) error 
 		entry.ActionKind,
 		entry.TargetAppID,
 		entry.TargetSummaryRedacted,
+		locatorJSON,
 		string(entry.CommitClass),
 		entry.ApprovalTokenID,
 		entry.PreScreenshotArtifactID,
@@ -372,7 +400,7 @@ func (s *Store) ListAudit(ctx context.Context, sessionID string, limit int) ([]A
 	}
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
 		SELECT id, session_id, step_seq, effect_intent_id, operation_id, action_kind,
-		       target_app_id, target_summary_redacted, commit_class, approval_token_id,
+		       target_app_id, target_summary_redacted, step_locator_json, commit_class, approval_token_id,
 		       pre_screenshot_artifact_id, post_screenshot_artifact_id,
 		       pre_screen_hash, post_screen_hash, outcome, error_code, duration_ms, created_at
 		FROM desktop_action_audit
@@ -395,7 +423,7 @@ func (s *Store) ListAudit(ctx context.Context, sessionID string, limit int) ([]A
 		)
 		if scanErr := rows.Scan(
 			&e.ID, &e.SessionID, &e.StepSeq, &e.EffectIntentID, &e.OperationID, &e.ActionKind,
-			&e.TargetAppID, &e.TargetSummaryRedacted, &commitClass, &e.ApprovalTokenID,
+			&e.TargetAppID, &e.TargetSummaryRedacted, &e.StepLocatorJSON, &commitClass, &e.ApprovalTokenID,
 			&e.PreScreenshotArtifactID, &e.PostScreenshotArtifactID,
 			&e.PreScreenHash, &e.PostScreenHash, &outcome, &e.ErrorCode, &e.DurationMs, &createdAt,
 		); scanErr != nil {

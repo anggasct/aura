@@ -5027,6 +5027,55 @@
       }
     },
     {
+      "id": "desktop.skill.compile",
+      "group": "desktop",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "description",
+          "kind": "string",
+          "required": false,
+          "max_length": 256
+        },
+        {
+          "name": "force_new",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "session_id",
+          "kind": "string",
+          "required": true,
+          "max_length": 128
+        },
+        {
+          "name": "skill_name",
+          "kind": "string",
+          "required": true,
+          "max_length": 64
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "skill_id",
+          "quarantine_status",
+          "step_count",
+          "parameterized_inputs",
+          "requires_commit_steps",
+          "already_compiled"
+        ]
+      }
+    },
+    {
       "id": "desktop.type",
       "group": "desktop",
       "exposure": "agent",
@@ -19182,6 +19231,24 @@
       "response_fields": [
         "entries",
         "session_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/desktop/sessions/:session_id/compile-skill",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "description",
+        "force_new",
+        "skill_name"
+      ],
+      "response_fields": [
+        "already_compiled",
+        "parameterized_inputs",
+        "quarantine_status",
+        "requires_commit_steps",
+        "skill_id",
+        "step_count"
       ]
     },
     {

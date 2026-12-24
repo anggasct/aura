@@ -3336,6 +3336,9 @@ func (b *build) buildSkills(ctx context.Context) error {
 		return err
 	}
 	b.skillsEngine = mod.Engine()
+	if len(b.cfg.Skills.Roots) > 0 {
+		b.skillsRoot = b.cfg.Skills.Roots[0]
+	}
 	b.modules.skillRenderer = mod.Renderer()
 	b.modules.skills = mod.ChatCommands()
 	if b.onServer() && b.server.commandSkills != nil {
@@ -22304,6 +22307,79 @@ func (a *appDesktopServiceAdapter) TransitionSessionMode(ctx context.Context, de
 		State:     res.State,
 	})
 	return http.StatusOK, encoded, mErr
+}
+
+func (a *appDesktopServiceAdapter) CompileSessionSkill(ctx context.Context, dev *appdevice.Device, sessionID string, req *appchannel.DesktopCompileSkillRequest) (status int, raw json.RawMessage, err error) {
+	if dev == nil || req == nil {
+		return 0, nil, desktop.Errorf(desktop.ErrorCodeInvalidArgument, "device and compile request are required")
+	}
+	if a == nil || a.svc == nil {
+		return 0, nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "desktop service is unavailable")
+	}
+	res, err := a.svc.CompileSkill(ctx, &desktop.CompileSkillInput{
+		OwnerID:     dev.OwnerID,
+		SessionID:   sessionID,
+		SkillName:   req.SkillName,
+		Description: req.Description,
+		ForceNew:    req.ForceNew,
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	encoded, mErr := json.Marshal(res)
+	if mErr != nil {
+		return 0, nil, mErr
+	}
+	if res.AlreadyCompiled {
+		return http.StatusOK, encoded, nil
+	}
+	return http.StatusCreated, encoded, nil
+}
+
+type appDesktopSkillDraftStager struct {
+	engine       *skills.Engine
+	root         string
+	secretSource secret.Source
+}
+
+func (s *appDesktopSkillDraftStager) StageDesktopSkillDraft(ctx context.Context, input *desktop.SkillDraftInput) (desktop.SkillDraftResult, error) {
+	if s == nil || s.engine == nil || strings.TrimSpace(s.root) == "" {
+		return desktop.SkillDraftResult{}, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "skills engine is unavailable for skill compilation")
+	}
+	if input == nil {
+		return desktop.SkillDraftResult{}, desktop.Errorf(desktop.ErrorCodeInvalidArgument, "skill draft input is required")
+	}
+	var screen secret.Screen
+	if s.secretSource != nil {
+		snap, err := s.secretSource.Snapshot(ctx)
+		if err != nil {
+			return desktop.SkillDraftResult{}, desktop.Wrapf(desktop.ErrorCodeBackendFailed, err, "load secret screen")
+		}
+		screen = snap
+	}
+	refs := make([]skills.DraftFile, 0, len(input.References))
+	for _, r := range input.References {
+		refs = append(refs, skills.DraftFile{
+			Path:    r.Path,
+			Content: r.Content,
+		})
+	}
+	summary, err := s.engine.StageDraftPackage(ctx, &skills.DraftSpec{
+		Name:                  input.Name,
+		Description:           input.Description,
+		Instructions:          input.Instructions,
+		RequestedCapabilities: slices.Clone(input.RequestedCapabilities),
+		References:            refs,
+		AuthoredTaintSource:   input.AuthoredTaintSource,
+	}, s.root, screen)
+	if err != nil {
+		return desktop.SkillDraftResult{}, err
+	}
+	return desktop.SkillDraftResult{
+		SkillID: cmp.Or(strings.TrimSpace(summary.ID), strings.TrimSpace(input.Name)),
+		Digest:  summary.Digest,
+		State:   "quarantined",
+	}, nil
 }
 
 func (a *appDesktopServiceAdapter) ResolveAstralProfile(_ context.Context, dev *appdevice.Device) (json.RawMessage, error) {

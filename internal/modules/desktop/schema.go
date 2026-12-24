@@ -6,6 +6,7 @@ const (
 	desktopSchemaStepVersion    = 122
 	desktopSchemaStep134Version = 134
 	desktopSchemaStep135Version = 135
+	desktopSchemaStep136Version = 136
 )
 
 const schemaStep122SQL = `
@@ -99,6 +100,15 @@ ALTER TABLE desktop_node_policy
     CHECK (builtin_denylist_enabled IN (0, 1));
 `
 
+const schemaStep136SQL = `
+ALTER TABLE desktop_session
+    ADD COLUMN compiled_skill_id TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE desktop_action_audit
+    ADD COLUMN step_locator_json TEXT NOT NULL DEFAULT '{}'
+    CHECK (json_valid(step_locator_json));
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "desktop",
@@ -106,6 +116,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: desktopSchemaStepVersion, SQL: schemaStep122SQL},
 			{Version: desktopSchemaStep134Version, SQL: schemaStep134SQL},
 			{Version: desktopSchemaStep135Version, SQL: schemaStep135SQL},
+			{Version: desktopSchemaStep136Version, SQL: schemaStep136SQL},
 		},
 	}
 }

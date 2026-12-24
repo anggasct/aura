@@ -717,6 +717,13 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			ResponseFields: sortedFields("approval_token_id", "mode", "requested_mode", "session_id", "state"),
 		},
 		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/desktop/sessions/:session_id/compile-skill",
+			Auth:           "owner_approvals",
+			RequestFields:  fieldsOf[DesktopCompileSkillRequest](),
+			ResponseFields: sortedFields("already_compiled", "parameterized_inputs", "quarantine_status", "requires_commit_steps", "skill_id", "step_count"),
+		},
+		{
 			Method:        http.MethodPost,
 			Path:          "/v1/app/desktop/sessions/:session_id/abort",
 			Auth:          "owner_approvals",

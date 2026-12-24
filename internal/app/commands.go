@@ -898,6 +898,11 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 			sessions: turnstore.NewSessionService(a.db),
 			events:   turnstore.NewEventStore(a.db),
 		},
+		SkillStager: &appDesktopSkillDraftStager{
+			engine:       a.skillsEngine,
+			root:         a.skillsRoot,
+			secretSource: &strictSecretSource{cfg: cfg},
+		},
 		Logger: a.logger,
 	})
 	if err != nil {
