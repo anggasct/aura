@@ -1047,7 +1047,7 @@ fn astral_get_permission_status(
     state: State<'_, AppState>,
 ) -> Result<OsPermissionStatus, DesktopError> {
     ensure_main_window(window.label())?;
-    Ok(state.astral.permission_status())
+    state.astral.permission_status()
 }
 
 #[tauri::command]

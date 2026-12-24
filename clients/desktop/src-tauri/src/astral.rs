@@ -225,18 +225,23 @@ impl AstralController {
         self.overlay_excluded.load(Ordering::SeqCst)
     }
 
-    pub fn permission_status(&self) -> OsPermissionStatus {
-        self.driver.os_status()
+    pub fn permission_status(&self) -> Result<OsPermissionStatus, DesktopError> {
+        self.driver
+            .os_status()
+            .map_err(|err| DesktopError::new(ErrorCode::Internal, err.message()))
     }
 
     pub fn list_running_apps(&self) -> Result<Vec<RunningApp>, DesktopError> {
         self.driver
             .list_running_apps()
-            .map_err(|err| DesktopError::new(ErrorCode::Internal, err.message))
+            .map_err(|err| DesktopError::new(ErrorCode::Internal, err.message()))
     }
 
     pub fn build_hud_event(&self, state: &OverlayState) -> OverlayHudEvent {
-        let status = self.permission_status();
+        let physical_mouse_hook_supported = self
+            .permission_status()
+            .map(|s| s.physical_mouse_hook_supported)
+            .unwrap_or(false);
         OverlayHudEvent {
             session_id: state.session_id.clone(),
             mode: state.mode,
@@ -248,7 +253,7 @@ impl AstralController {
             pending_approval_id: state.pending_approval_id.clone(),
             pending_approval_summary: state.pending_approval_summary.clone(),
             pending_target_rect: state.pending_target_rect,
-            physical_mouse_hook_supported: status.physical_mouse_hook_supported,
+            physical_mouse_hook_supported,
         }
     }
 
@@ -396,8 +401,10 @@ impl AstralController {
                 "failed to create transparent overlay pill window",
             )
         })?;
-        let status = self.permission_status();
-        let excluded = self.verify_window_exclusion(&status, &window);
+        let excluded = self
+            .permission_status()
+            .map(|status| self.verify_window_exclusion(&status, &window))
+            .unwrap_or(false);
         self.overlay_excluded.store(excluded, Ordering::SeqCst);
         Ok(window)
     }
@@ -411,11 +418,14 @@ impl AstralController {
         let pill = self.ensure_overlay_window(app)?;
         let _ = canvas.set_ignore_cursor_events(true);
 
-        let status = self.permission_status();
-        let canvas_excluded = self.verify_window_exclusion(&status, &canvas);
-        let pill_excluded = self.verify_window_exclusion(&status, &pill);
-        self.overlay_excluded
-            .store(canvas_excluded && pill_excluded, Ordering::SeqCst);
+        let excluded = self
+            .permission_status()
+            .map(|status| {
+                self.verify_window_exclusion(&status, &canvas)
+                    && self.verify_window_exclusion(&status, &pill)
+            })
+            .unwrap_or(false);
+        self.overlay_excluded.store(excluded, Ordering::SeqCst);
 
         let hud_event = self.build_hud_event(state);
         let _ = app.emit_to(OVERLAY_CANVAS_WINDOW_LABEL, OVERLAY_STATE_EVENT, &hud_event);
@@ -447,7 +457,7 @@ impl AstralController {
         &self,
         app: &AppHandle,
     ) -> Result<OverlayExclusionTestResult, DesktopError> {
-        let status = self.permission_status();
+        let status = self.permission_status()?;
         let canvas = self.ensure_overlay_canvas_window(app)?;
         let pill = self.ensure_overlay_window(app)?;
         let canvas_excluded = self.verify_window_exclusion(&status, &canvas);
