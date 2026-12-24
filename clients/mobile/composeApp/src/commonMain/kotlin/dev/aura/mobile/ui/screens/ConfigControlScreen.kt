@@ -269,6 +269,7 @@ fun ConfigControlScreen(
                         PersonasStaffSection(
                             state = state,
                             onValidateAndPreview = callbacks.onValidateAndPreview,
+                            onRetryCatalog = callbacks.onRefresh,
                         )
                         val personaDomainSections = state.sectionsForTab(ConfigSectionTab.PERSONAS_STAFF)
                             .filter { it.key != "agents" }
@@ -504,6 +505,7 @@ private fun ShimmerLoadingSkeleton() {
 private fun PersonasStaffSection(
     state: ConfigControlUiState,
     onValidateAndPreview: (JsonObject, String) -> Unit,
+    onRetryCatalog: () -> Unit,
 ) {
     val c = LocalAuraColors.current
     val cfg = state.document?.config
@@ -692,10 +694,18 @@ private fun PersonasStaffSection(
                 onSelect = { audience = it },
             )
         }
+        val isMainBuiltin = !creatingNew && (activePersona?.isDefault == true || personaId == "main")
+        val isBuiltinSpecialist = !creatingNew && activePersona?.isBuiltin == true && !isMainBuiltin
         PersonaCapabilitiesPicker(
-            catalog = state.personaCapabilitiesCatalog,
+            catalogUi = PersonaCapabilitiesCatalogUi(
+                catalog = state.personaCapabilitiesCatalog,
+                loading = state.personaCapabilitiesCatalogLoading,
+                error = state.personaCapabilitiesCatalogError,
+            ),
             selection = PersonaCapabilitiesSelection(
                 audience = audience,
+                isMainBuiltin = isMainBuiltin,
+                isBuiltinSpecialist = isBuiltinSpecialist,
                 toolsInherited = if (audience.equals("owner", ignoreCase = true)) toolsInherited else false,
                 selectedTools = when (audience.lowercase()) {
                     "trusted" -> principalTools
@@ -718,6 +728,7 @@ private fun PersonasStaffSection(
                 },
                 onChangePlugins = { selectedPlugins = it },
                 onChangeKnowledge = { selectedKnowledge = it },
+                onRetryCatalog = onRetryCatalog,
             ),
         )
         AuraActionButton(
@@ -744,17 +755,6 @@ private fun PersonasStaffSection(
                 validationError = null
                 val isMain = cleanId == "main"
                 val normAudience = audience.lowercase().ifBlank { "owner" }
-                val effectiveTools = if (creatingNew) {
-                    if (!toolsInherited && selectedTools.isNotEmpty()) selectedTools else null
-                } else {
-                    val prevInherited = activePersona?.toolsInherited ?: true
-                    val prevTools = activePersona?.tools.orEmpty()
-                    if (toolsInherited != prevInherited || (!toolsInherited && selectedTools != prevTools)) {
-                        if (toolsInherited) emptyList() else selectedTools
-                    } else {
-                        null
-                    }
-                }
                 val effectivePlugins = if (normAudience == "public") {
                     if (activePersona?.plugins?.isNotEmpty() == true) emptyList() else null
                 } else if (creatingNew) {
@@ -762,6 +762,26 @@ private fun PersonasStaffSection(
                 } else {
                     selectedPlugins.takeIf { it != activePersona?.plugins.orEmpty() }
                 }
+                val nextPrincipalTools = if (normAudience == "trusted") {
+                    val pluginEntries = selectedPlugins.map { "plugin_$it" }
+                    val clean = principalTools.filterNot { it.startsWith("aura_") || it.startsWith("plugin_") }
+                    (clean + pluginEntries).distinct()
+                } else {
+                    principalTools.filterNot { it.startsWith("aura_") }
+                }
+                val nextPublicTools = publicTools.filterNot {
+                    it.startsWith("aura_") || it.startsWith("mcp_") || it.startsWith("plugin_")
+                }
+                val effectiveTools = computeEffectivePersonaTools(
+                    creatingNew = creatingNew,
+                    normAudience = normAudience,
+                    isBuiltinSpecialist = isBuiltinSpecialist,
+                    toolsInherited = toolsInherited,
+                    selectedTools = selectedTools,
+                    activePersona = activePersona,
+                    trustedPrincipalTools = nextPrincipalTools,
+                    publicTools = nextPublicTools,
+                )
                 val effectiveKnowledge = if (creatingNew) {
                     selectedKnowledge.takeIf { it.isNotEmpty() }
                 } else {
@@ -781,8 +801,8 @@ private fun PersonasStaffSection(
                     showInChat = if (isMain) null else showInChat,
                     plugins = effectivePlugins,
                     knowledge = effectiveKnowledge,
-                    principalTools = principalTools.takeIf { normAudience == "trusted" || it != activePersona?.principalTools.orEmpty() },
-                    publicTools = publicTools.takeIf { normAudience == "public" || it != activePersona?.publicTools.orEmpty() },
+                    principalTools = nextPrincipalTools.takeIf { normAudience == "trusted" || it != activePersona?.principalTools.orEmpty() },
+                    publicTools = nextPublicTools.takeIf { normAudience == "public" || it != activePersona?.publicTools.orEmpty() },
                 )
                 onValidateAndPreview(patch, if (creatingNew) "create persona $cleanId" else "update persona $cleanId")
             },
@@ -808,6 +828,47 @@ private fun PersonasStaffSection(
 }
 
 private val MOBILE_PERSONA_ID_REGEX = Regex("^[a-z][a-z0-9_-]{0,63}$")
+
+private fun computeEffectivePersonaTools(
+    creatingNew: Boolean,
+    normAudience: String,
+    isBuiltinSpecialist: Boolean,
+    toolsInherited: Boolean,
+    selectedTools: List<String>,
+    activePersona: PersonaConfigView?,
+    trustedPrincipalTools: List<String>,
+    publicTools: List<String>,
+): List<String>? {
+    if (normAudience == "trusted") {
+        val nonPluginPrincipal = trustedPrincipalTools.filterNot { it.startsWith("plugin_") }
+        val hasMcp = nonPluginPrincipal.any { it.startsWith("mcp_") }
+        val cleanBase = selectedTools.filterNot { it.startsWith("aura_") }
+        val hadOpTool = cleanBase.size != selectedTools.size
+        if (toolsInherited && !isBuiltinSpecialist && !hasMcp && !hadOpTool) {
+            return null
+        }
+        return (cleanBase + nonPluginPrincipal).distinct()
+    }
+    if (normAudience == "public") {
+        val cleanBase = selectedTools.filterNot { it.startsWith("aura_") }
+        val hadOpTool = cleanBase.size != selectedTools.size
+        if (toolsInherited && !isBuiltinSpecialist && !hadOpTool) {
+            return null
+        }
+        return (cleanBase + publicTools).distinct()
+    }
+    if (creatingNew) {
+        return if (!toolsInherited && selectedTools.isNotEmpty()) selectedTools else null
+    }
+    val prevInherited = activePersona?.toolsInherited ?: true
+    val prevTools = activePersona?.tools.orEmpty()
+    val effectiveInherited = toolsInherited && !isBuiltinSpecialist
+    return if (effectiveInherited != prevInherited || (!effectiveInherited && selectedTools != prevTools)) {
+        if (effectiveInherited) emptyList() else selectedTools
+    } else {
+        null
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

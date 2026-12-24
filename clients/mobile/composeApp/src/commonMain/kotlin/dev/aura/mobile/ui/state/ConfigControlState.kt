@@ -443,6 +443,8 @@ data class ConfigControlUiState(
     val inspectorQuery: String = "",
     val runtimePersonas: List<PersonaSummary> = emptyList(),
     val personaCapabilitiesCatalog: PersonaCapabilitiesCatalog? = null,
+    val personaCapabilitiesCatalogLoading: Boolean = false,
+    val personaCapabilitiesCatalogError: String? = null,
     val phase: ConfigControlPhase = ConfigControlPhase.IDLE,
     val statusNotice: String? = null,
     val error: String? = null,
@@ -2094,7 +2096,13 @@ object ConfigPatchBuilders {
                 put("audience", JsonPrimitive(audience.trim()))
             }
             if (tools != null) {
-                put("tools", buildJsonArray { tools.forEach { add(JsonPrimitive(it)) } })
+                val normAud = audience?.trim()?.lowercase().orEmpty()
+                val safeTools = if (normAud.isNotEmpty() && normAud != "owner") {
+                    tools.filterNot { it.startsWith("aura_") }
+                } else {
+                    tools
+                }
+                put("tools", buildJsonArray { safeTools.forEach { add(JsonPrimitive(it)) } })
             }
             if (plugins != null) {
                 put("plugins", buildJsonArray { plugins.forEach { add(JsonPrimitive(it)) } })
@@ -2103,10 +2111,14 @@ object ConfigPatchBuilders {
                 put("knowledge", buildJsonArray { knowledge.forEach { add(JsonPrimitive(it)) } })
             }
             if (principalTools != null) {
-                put("principal_tools", buildJsonArray { principalTools.forEach { add(JsonPrimitive(it)) } })
+                val safePrincipal = principalTools.filterNot { it.startsWith("aura_") }
+                put("principal_tools", buildJsonArray { safePrincipal.forEach { add(JsonPrimitive(it)) } })
             }
             if (publicTools != null) {
-                put("public_tools", buildJsonArray { publicTools.forEach { add(JsonPrimitive(it)) } })
+                val safePublic = publicTools.filterNot {
+                    it.startsWith("aura_") || it.startsWith("mcp_") || it.startsWith("plugin_")
+                }
+                put("public_tools", buildJsonArray { safePublic.forEach { add(JsonPrimitive(it)) } })
             }
             if (!isMain) {
                 if (enabled != null) {

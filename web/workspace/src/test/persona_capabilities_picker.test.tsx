@@ -235,5 +235,90 @@ describe('PersonasScreen visual Capabilities & Tools Picker', () => {
       audience: 'public',
       public_tools: ['web_search'],
     });
+    expect(savedDefs[0].tools).not.toContain('aura_operation_search');
+  });
+
+  it('keeps built-in specialist Reviewer scoped to its curated tools without escalating privileges on toggle', async () => {
+    const patches: Array<Record<string, unknown>> = [];
+    const personasWithReviewer: PersonaSummary[] = [
+      ...RUNTIME_PERSONAS,
+      {
+        id: 'reviewer',
+        name: 'Reviewer',
+        is_default: false,
+        is_builtin: true,
+        enabled: true,
+        show_in_chat: false,
+        tools_inherited: true,
+        audience: 'owner',
+        tools: ['read_file'],
+      },
+    ];
+
+    render(
+      <PersonasScreen
+        doc={makeDoc()}
+        personas={personasWithReviewer}
+        loadCapabilitiesCatalog={async () => SAMPLE_CATALOG}
+        onApplyPatch={async (patch) => {
+          patches.push(patch);
+          return true;
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('persona-tab-reviewer')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('persona-tab-reviewer'));
+
+    expect(screen.queryByTestId('edit-persona-cap-all-banner')).not.toBeInTheDocument();
+    expect(screen.getByTestId('edit-persona-cap-builtin-specialist-banner')).toBeInTheDocument();
+    expect(screen.getByTestId('edit-persona-cap-tool-read_file')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('edit-persona-cap-tool-exec')).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.click(screen.getByTestId('edit-persona-cap-tool-web_search'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Persona' }));
+
+    await waitFor(() => expect(patches.length).toBe(1));
+    const savedDefs = ((patches[0].agents as { definitions: Array<Record<string, unknown>> }).definitions);
+    const reviewer = savedDefs.find((d) => d.id === 'reviewer');
+    expect(reviewer?.tools).toEqual(['read_file', 'web_search']);
+  });
+
+  it('syncs tools ceiling, plugin entries, and strips aura_* when saving a trusted persona with MCP and plugins', async () => {
+    const patches: Array<Record<string, unknown>> = [];
+    render(
+      <PersonasScreen
+        doc={makeDoc()}
+        personas={RUNTIME_PERSONAS}
+        loadCapabilitiesCatalog={async () => SAMPLE_CATALOG}
+        onApplyPatch={async (patch) => {
+          patches.push(patch);
+          return true;
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('edit-persona-cap-tool-web_search')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText(/Audience/i), { target: { value: 'trusted' } });
+    fireEvent.click(screen.getByTestId('edit-persona-cap-tool-web_search'));
+    fireEvent.click(screen.getByTestId('edit-persona-cap-mcp-context7'));
+    fireEvent.click(screen.getByTestId('edit-persona-cap-plugin-gmail'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Persona' }));
+
+    await waitFor(() => expect(patches.length).toBe(1));
+    const savedDefs = ((patches[0].agents as { definitions: Array<Record<string, unknown>> }).definitions);
+    expect(savedDefs[0]).toMatchObject({
+      id: 'main',
+      audience: 'trusted',
+      plugins: ['gmail'],
+    });
+    expect(savedDefs[0].principal_tools).toEqual(expect.arrayContaining(['web_search', 'mcp_context7', 'plugin_gmail']));
+    expect(savedDefs[0].tools).toEqual(expect.arrayContaining(['web_search', 'mcp_context7']));
+    expect(savedDefs[0].tools).not.toContain('aura_operation_search');
   });
 });

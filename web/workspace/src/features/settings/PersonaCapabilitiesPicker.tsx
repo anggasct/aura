@@ -14,6 +14,8 @@ export interface PersonaCapabilitiesPickerProps {
   error: string | null;
   onRetry?: () => void;
   audience: string;
+  isMainBuiltin?: boolean;
+  isBuiltinSpecialist?: boolean;
   toolsInherited: boolean;
   selectedTools: string[];
   selectedPlugins: string[];
@@ -39,12 +41,20 @@ function friendlyCapName(cap: string): string {
   return CAPABILITY_LABELS[cap] || cap;
 }
 
+function defaultEligibleToolNames(catalog: PersonaCapabilitiesCatalog | null, isMainBuiltin: boolean): string[] {
+  return (catalog?.tools || [])
+    .filter((t) => (!t.opt_in || (isMainBuiltin && t.owner_only)))
+    .map((t) => t.name);
+}
+
 export function PersonaCapabilitiesPicker({
   catalog,
   loading,
   error,
   onRetry,
   audience,
+  isMainBuiltin = false,
+  isBuiltinSpecialist = false,
   toolsInherited,
   selectedTools,
   selectedPlugins,
@@ -58,6 +68,7 @@ export function PersonaCapabilitiesPicker({
   const normalizedAudience = (audience || 'owner').toLowerCase();
   const isOwner = normalizedAudience === 'owner';
   const isPublic = normalizedAudience === 'public';
+  const usesAllTools = isOwner && toolsInherited && !isBuiltinSpecialist;
 
   const knownToolNames = useMemo(
     () => new Set((catalog?.tools || []).map((t) => t.name)),
@@ -65,7 +76,7 @@ export function PersonaCapabilitiesPicker({
   );
 
   const nonMcpSelectedTools = useMemo(
-    () => selectedTools.filter((t) => !t.startsWith('mcp_')),
+    () => selectedTools.filter((t) => !t.startsWith('mcp_') && !t.startsWith('plugin_')),
     [selectedTools],
   );
   const selectedMcpEntries = useMemo(
@@ -74,7 +85,11 @@ export function PersonaCapabilitiesPicker({
   );
 
   const activePreset: PersonaToolPresetId = isOwner
-    ? detectToolPreset(nonMcpSelectedTools, toolsInherited && selectedMcpEntries.length === 0, knownToolNames)
+    ? detectToolPreset(
+        nonMcpSelectedTools,
+        usesAllTools && selectedMcpEntries.length === 0,
+        knownToolNames,
+      )
     : 'custom';
 
   const searchLower = query.trim().toLowerCase();
@@ -117,6 +132,11 @@ export function PersonaCapabilitiesPicker({
 
   const applyPreset = (presetId: Exclude<PersonaToolPresetId, 'custom'>) => {
     if (presetId === 'all') {
+      if (isBuiltinSpecialist) {
+        const explicitAll = defaultEligibleToolNames(catalog, false);
+        onChangeTools([...explicitAll, ...selectedMcpEntries], false);
+        return;
+      }
       onChangeTools([...selectedMcpEntries], selectedMcpEntries.length === 0);
       return;
     }
@@ -125,13 +145,11 @@ export function PersonaCapabilitiesPicker({
   };
 
   const toggleTool = (toolName: string) => {
-    if (isOwner && toolsInherited) {
-      const allEligible = (catalog?.tools || [])
-        .filter((t) => !t.opt_in || t.owner_only)
-        .map((t) => t.name);
-      const next = allEligible.includes(toolName)
-        ? allEligible.filter((n) => n !== toolName)
-        : [...allEligible, toolName];
+    if (usesAllTools) {
+      const baseline = defaultEligibleToolNames(catalog, isMainBuiltin);
+      const next = baseline.includes(toolName)
+        ? baseline.filter((n) => n !== toolName)
+        : [...baseline, toolName];
       onChangeTools([...next, ...selectedMcpEntries], false);
       return;
     }
@@ -142,10 +160,9 @@ export function PersonaCapabilitiesPicker({
 
   const toggleMcpEntry = (entry: string) => {
     const exists = selectedTools.includes(entry);
-    const base =
-      isOwner && toolsInherited
-        ? (catalog?.tools || []).filter((t) => !t.opt_in || t.owner_only).map((t) => t.name)
-        : selectedTools;
+    const base = usesAllTools
+      ? defaultEligibleToolNames(catalog, isMainBuiltin)
+      : selectedTools;
     const next = exists ? base.filter((n) => n !== entry) : [...base, entry];
     onChangeTools(next, false);
   };
@@ -221,10 +238,16 @@ export function PersonaCapabilitiesPicker({
         </div>
       )}
 
-      {isOwner && activePreset === 'all' && (
+      {isOwner && usesAllTools && activePreset === 'all' && (
         <div className="field-hint" data-testid={`${testIdPrefix}-all-banner`}>
           Using all built-in tools enabled on your Aura server automatically. Toggle any individual tool below to switch
           to a custom allowlist.
+        </div>
+      )}
+
+      {isOwner && isBuiltinSpecialist && toolsInherited && (
+        <div className="field-hint" data-testid={`${testIdPrefix}-builtin-specialist-banner`}>
+          Using this built-in specialist&apos;s curated default tool set. Toggle any tool below to customize it.
         </div>
       )}
 
@@ -265,7 +288,7 @@ export function PersonaCapabilitiesPicker({
                     (isPublic && !tool.allow_public);
                   const checked =
                     !disallowed &&
-                    ((isOwner && toolsInherited && (!tool.opt_in || tool.owner_only)) ||
+                    ((usesAllTools && (!tool.opt_in || (isMainBuiltin && tool.owner_only))) ||
                       selectedTools.includes(tool.name));
                   const missingText =
                     tool.missing_capabilities.length > 0

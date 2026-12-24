@@ -84,6 +84,30 @@ function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, idx) => item === b[idx]);
 }
 
+function stripOperationTools(list: readonly string[]): string[] {
+  return list.filter((name) => !name.startsWith('aura_'));
+}
+
+function syncTrustedToolsAndPrincipalCeiling(
+  baseTools: readonly string[],
+  toolsInherited: boolean,
+  rawPrincipalTools: readonly string[],
+  plugins: readonly string[],
+): { tools: string[]; principalTools: string[]; forceWriteTools: boolean } {
+  const pluginEntries = plugins.map((id) => `plugin_${id}`);
+  const cleanPrincipal = stripOperationTools(rawPrincipalTools).filter((t) => !t.startsWith('plugin_'));
+  const nextPrincipal = Array.from(new Set([...cleanPrincipal, ...pluginEntries]));
+  const nonPluginPrincipal = nextPrincipal.filter((t) => !t.startsWith('plugin_'));
+  const hasMcpInPrincipal = nonPluginPrincipal.some((t) => t.startsWith('mcp_'));
+  const cleanBase = stripOperationTools(baseTools);
+  const hadOpTool = baseTools.length !== cleanBase.length;
+  if (toolsInherited && !hasMcpInPrincipal && !hadOpTool) {
+    return { tools: [], principalTools: nextPrincipal, forceWriteTools: false };
+  }
+  const mergedTools = Array.from(new Set([...cleanBase, ...nonPluginPrincipal]));
+  return { tools: mergedTools, principalTools: nextPrincipal, forceWriteTools: true };
+}
+
 export function PersonasScreen({
   doc,
   personas = [],
@@ -341,8 +365,35 @@ export function PersonasScreen({
     setError(null);
     setPhase('Validating persona → Saving changes → Updating active personas');
     try {
-      const parsedTools = toolsInherited ? [] : selectedTools;
+      const isBuiltinSpecialist = active.is_builtin && !active.is_default;
       const parsedPlugins = audience === 'public' ? [] : selectedPlugins;
+      let parsedTools = toolsInherited && !isBuiltinSpecialist ? [] : [...selectedTools];
+      let nextPrincipalTools = [...principalTools];
+      let nextPublicTools = [...publicTools];
+      let forceWriteTools = false;
+      if (audience === 'trusted') {
+        const synced = syncTrustedToolsAndPrincipalCeiling(
+          selectedTools,
+          toolsInherited && !isBuiltinSpecialist,
+          principalTools,
+          parsedPlugins,
+        );
+        parsedTools = synced.tools;
+        nextPrincipalTools = synced.principalTools;
+        forceWriteTools = synced.forceWriteTools;
+      } else if (audience === 'public') {
+        nextPublicTools = stripOperationTools(publicTools).filter(
+          (t) => !t.startsWith('mcp_') && !t.startsWith('plugin_'),
+        );
+        const cleanBase = stripOperationTools(selectedTools);
+        const hadOpTool = selectedTools.length !== cleanBase.length;
+        if (!toolsInherited || isBuiltinSpecialist || hadOpTool) {
+          parsedTools = Array.from(new Set([...cleanBase, ...nextPublicTools]));
+          forceWriteTools = true;
+        } else {
+          parsedTools = [];
+        }
+      }
       const nextName = name.trim() || active.id;
       const nextDescription = description.trim();
       const nextRoute = modelRoute.trim();
@@ -358,10 +409,11 @@ export function PersonasScreen({
 
       const prevTools = active.tools || [];
       const toolsChanged =
+        forceWriteTools ||
         toolsInherited !== active.tools_inherited ||
-        (!toolsInherited && !sameStringList(parsedTools, prevTools));
-      const principalToolsChanged = !sameStringList(principalTools, active.principal_tools || []);
-      const publicToolsChanged = !sameStringList(publicTools, active.public_tools || []);
+        ((!toolsInherited || isBuiltinSpecialist) && !sameStringList(parsedTools, prevTools));
+      const principalToolsChanged = !sameStringList(nextPrincipalTools, active.principal_tools || []);
+      const publicToolsChanged = !sameStringList(nextPublicTools, active.public_tools || []);
       const pluginsChanged = !sameStringList(parsedPlugins, active.plugins || []);
       const knowledgeChanged = !sameStringList(selectedKnowledge, active.knowledge || []);
       const configChanged =
@@ -410,10 +462,10 @@ export function PersonasScreen({
               plugins: parsedPlugins,
               knowledge: selectedKnowledge,
               ...(audience === 'trusted' || (base.principal_tools && base.principal_tools.length > 0)
-                ? { principal_tools: principalTools }
+                ? { principal_tools: nextPrincipalTools }
                 : {}),
               ...(audience === 'public' || (base.public_tools && base.public_tools.length > 0)
-                ? { public_tools: publicTools }
+                ? { public_tools: nextPublicTools }
                 : {}),
               limits: { ...(base.limits || {}), budget_tokens: nextBudget },
             }
@@ -431,10 +483,10 @@ export function PersonasScreen({
               plugins: parsedPlugins,
               knowledge: selectedKnowledge,
               ...(audience === 'trusted' || (base.principal_tools && base.principal_tools.length > 0)
-                ? { principal_tools: principalTools }
+                ? { principal_tools: nextPrincipalTools }
                 : {}),
               ...(audience === 'public' || (base.public_tools && base.public_tools.length > 0)
-                ? { public_tools: publicTools }
+                ? { public_tools: nextPublicTools }
                 : {}),
               limits: { ...(base.limits || {}), budget_tokens: nextBudget },
             };
@@ -471,10 +523,10 @@ export function PersonasScreen({
           record.tools = parsedTools;
         }
         if (principalToolsChanged) {
-          record.principal_tools = principalTools;
+          record.principal_tools = nextPrincipalTools;
         }
         if (publicToolsChanged) {
-          record.public_tools = publicTools;
+          record.public_tools = nextPublicTools;
         }
         if (pluginsChanged) {
           record.plugins = parsedPlugins;
@@ -983,6 +1035,8 @@ export function PersonasScreen({
               error={catalogError}
               onRetry={loadCapabilitiesCatalog ? () => void refreshCatalog() : undefined}
               audience={audience}
+              isMainBuiltin={active.is_default}
+              isBuiltinSpecialist={active.is_builtin && !active.is_default}
               toolsInherited={audience === 'owner' ? toolsInherited : false}
               selectedTools={
                 audience === 'trusted' ? principalTools : audience === 'public' ? publicTools : selectedTools

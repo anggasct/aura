@@ -17,13 +17,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.aura.mobile.protocol.CatalogToolEntry
 import dev.aura.mobile.protocol.PersonaCapabilitiesCatalog
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
 import dev.aura.mobile.ui.components.AuraPillChip
+import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.PERSONA_TOOL_PRESETS
 import dev.aura.mobile.ui.theme.LocalAuraColors
 
 @Immutable
 internal data class PersonaCapabilitiesSelection(
     val audience: String,
+    val isMainBuiltin: Boolean = false,
+    val isBuiltinSpecialist: Boolean = false,
     val toolsInherited: Boolean,
     val selectedTools: List<String>,
     val selectedPlugins: List<String>,
@@ -31,16 +36,30 @@ internal data class PersonaCapabilitiesSelection(
 )
 
 @Immutable
+internal data class PersonaCapabilitiesCatalogUi(
+    val catalog: PersonaCapabilitiesCatalog? = null,
+    val loading: Boolean = false,
+    val error: String? = null,
+)
+
+@Immutable
 internal data class PersonaCapabilitiesCallbacks(
     val onChangeTools: (tools: List<String>, inherited: Boolean) -> Unit,
     val onChangePlugins: (List<String>) -> Unit,
     val onChangeKnowledge: (List<String>) -> Unit,
+    val onRetryCatalog: () -> Unit = {},
 )
+
+private fun defaultEligibleTools(catalog: PersonaCapabilitiesCatalog?, isMainBuiltin: Boolean): List<String> =
+    catalog?.tools
+        ?.filter { !it.optIn || (isMainBuiltin && it.ownerOnly) }
+        ?.map { it.name }
+        .orEmpty()
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PersonaCapabilitiesPicker(
-    catalog: PersonaCapabilitiesCatalog?,
+    catalogUi: PersonaCapabilitiesCatalogUi,
     selection: PersonaCapabilitiesSelection,
     callbacks: PersonaCapabilitiesCallbacks,
 ) {
@@ -49,6 +68,8 @@ internal fun PersonaCapabilitiesPicker(
     val audience = selection.audience.lowercase().ifBlank { "owner" }
     val isOwner = audience == "owner"
     val isPublic = audience == "public"
+    val usesAllTools = isOwner && selection.toolsInherited && !selection.isBuiltinSpecialist
+    val catalog = catalogUi.catalog
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -77,16 +98,54 @@ internal fun PersonaCapabilitiesPicker(
             PersonaPresetRow(
                 catalog = catalog,
                 selection = selection,
+                usesAllTools = usesAllTools,
                 onChangeTools = callbacks.onChangeTools,
+            )
+            if (selection.isBuiltinSpecialist && selection.toolsInherited) {
+                Text(
+                    text = "Using this built-in specialist's curated default tools. Toggle any tool below to customize.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.ink3,
+                )
+            }
+        }
+
+        if (!catalogUi.error.isNullOrBlank()) {
+            Text(
+                text = catalogUi.error,
+                style = MaterialTheme.typography.bodySmall,
+                color = c.danger,
+            )
+            AuraActionButton(
+                label = "Retry Loading Tools",
+                leadingIcon = AuraIcons.Retry,
+                variant = AuraButtonVariant.Secondary,
+                fullWidth = true,
+                onClick = callbacks.onRetryCatalog,
             )
         }
 
         if (catalog == null) {
-            Text(
-                text = "Loading available tools from your Aura server…",
-                style = MaterialTheme.typography.bodySmall,
-                color = c.ink3,
-            )
+            if (catalogUi.error.isNullOrBlank()) {
+                Text(
+                    text = if (catalogUi.loading) {
+                        "Loading available tools from your Aura server…"
+                    } else {
+                        "Capabilities catalog unavailable. Tap Retry to reload."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.ink3,
+                )
+                if (!catalogUi.loading) {
+                    AuraActionButton(
+                        label = "Retry Loading Tools",
+                        leadingIcon = AuraIcons.Retry,
+                        variant = AuraButtonVariant.Secondary,
+                        fullWidth = true,
+                        onClick = callbacks.onRetryCatalog,
+                    )
+                }
+            }
             return
         }
 
@@ -114,8 +173,9 @@ internal fun PersonaCapabilitiesPicker(
             PersonaToolCategoryChips(
                 categoryLabel = categoryLabel,
                 items = items,
-                allTools = catalog.tools,
+                catalog = catalog,
                 selection = selection,
+                usesAllTools = usesAllTools,
                 onChangeTools = callbacks.onChangeTools,
             )
         }
@@ -124,6 +184,7 @@ internal fun PersonaCapabilitiesPicker(
             catalog = catalog,
             query = query,
             selection = selection,
+            usesAllTools = usesAllTools,
             callbacks = callbacks,
         )
     }
@@ -134,13 +195,14 @@ internal fun PersonaCapabilitiesPicker(
 private fun PersonaPresetRow(
     catalog: PersonaCapabilitiesCatalog?,
     selection: PersonaCapabilitiesSelection,
+    usesAllTools: Boolean,
     onChangeTools: (List<String>, Boolean) -> Unit,
 ) {
     val mcpEntries = selection.selectedTools.filter { it.startsWith("mcp_") }
-    val nonMcp = selection.selectedTools.filterNot { it.startsWith("mcp_") }.sorted()
+    val nonMcp = selection.selectedTools.filterNot { it.startsWith("mcp_") || it.startsWith("plugin_") }.sorted()
     val known = catalog?.tools?.map { it.name }?.toSet().orEmpty()
     val activePresetId = when {
-        selection.toolsInherited && mcpEntries.isEmpty() -> "all"
+        usesAllTools && mcpEntries.isEmpty() -> "all"
         else -> PERSONA_TOOL_PRESETS.firstOrNull { preset ->
             if (preset.id == "all") return@firstOrNull false
             val expected = (if (known.isEmpty()) preset.tools else preset.tools.filter { it in known }).sorted()
@@ -158,7 +220,11 @@ private fun PersonaPresetRow(
                 selected = activePresetId == preset.id,
                 onClick = {
                     if (preset.id == "all") {
-                        onChangeTools(mcpEntries, mcpEntries.isEmpty())
+                        if (selection.isBuiltinSpecialist) {
+                            onChangeTools(defaultEligibleTools(catalog, false) + mcpEntries, false)
+                        } else {
+                            onChangeTools(mcpEntries, mcpEntries.isEmpty())
+                        }
                     } else {
                         val resolved = if (known.isEmpty()) preset.tools else preset.tools.filter { it in known }
                         onChangeTools(resolved + mcpEntries, false)
@@ -174,13 +240,13 @@ private fun PersonaPresetRow(
 private fun PersonaToolCategoryChips(
     categoryLabel: String,
     items: List<CatalogToolEntry>,
-    allTools: List<CatalogToolEntry>,
+    catalog: PersonaCapabilitiesCatalog,
     selection: PersonaCapabilitiesSelection,
+    usesAllTools: Boolean,
     onChangeTools: (List<String>, Boolean) -> Unit,
 ) {
     val c = LocalAuraColors.current
     val audience = selection.audience.lowercase().ifBlank { "owner" }
-    val isOwner = audience == "owner"
     val isPublic = audience == "public"
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -196,12 +262,13 @@ private fun PersonaToolCategoryChips(
             items.forEach { tool ->
                 val disallowed = (audience == "trusted" && !tool.allowTrusted) || (isPublic && !tool.allowPublic)
                 val checked = !disallowed && (
-                    (isOwner && selection.toolsInherited && (!tool.optIn || tool.ownerOnly)) ||
+                    (usesAllTools && (!tool.optIn || (selection.isMainBuiltin && tool.ownerOnly))) ||
                         tool.name in selection.selectedTools
                     )
                 val suffix = when {
                     disallowed -> " · Locked"
-                    !tool.available -> " · Off"
+                    !tool.available -> " · Off in Security"
+                    tool.risk != "read" -> " · Approval"
                     else -> ""
                 }
                 AuraPillChip(
@@ -210,8 +277,8 @@ private fun PersonaToolCategoryChips(
                     enabled = !disallowed,
                     onClick = {
                         val mcpEntries = selection.selectedTools.filter { it.startsWith("mcp_") }
-                        val base = if (isOwner && selection.toolsInherited) {
-                            allTools.filter { !it.optIn || it.ownerOnly }.map { it.name } + mcpEntries
+                        val base = if (usesAllTools) {
+                            defaultEligibleTools(catalog, selection.isMainBuiltin) + mcpEntries
                         } else {
                             selection.selectedTools
                         }
@@ -230,12 +297,12 @@ private fun PersonaPluginAndMcpSection(
     catalog: PersonaCapabilitiesCatalog,
     query: String,
     selection: PersonaCapabilitiesSelection,
+    usesAllTools: Boolean,
     callbacks: PersonaCapabilitiesCallbacks,
 ) {
     val c = LocalAuraColors.current
     val audience = selection.audience.lowercase().ifBlank { "owner" }
     val isPublic = audience == "public"
-    val isOwner = audience == "owner"
 
     val plugins = catalog.plugins.filter {
         query.isEmpty() || it.name.lowercase().contains(query) || it.id.lowercase().contains(query)
@@ -247,10 +314,12 @@ private fun PersonaPluginAndMcpSection(
         query.isEmpty() || it.name.lowercase().contains(query) || it.id.lowercase().contains(query)
     }
 
-    if (!isPublic && plugins.isNotEmpty()) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("INSTALLED PLUGINS", style = MaterialTheme.typography.labelSmall, color = c.ink3)
-            FlowRow(
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("INSTALLED PLUGINS", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+        when {
+            isPublic -> Text("Plugins cannot be attached to public personas.", style = MaterialTheme.typography.bodySmall, color = c.ink3)
+            plugins.isEmpty() -> Text("No plugins installed yet.", style = MaterialTheme.typography.bodySmall, color = c.ink3)
+            else -> FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -269,10 +338,12 @@ private fun PersonaPluginAndMcpSection(
         }
     }
 
-    if (!isPublic && mcpServers.isNotEmpty()) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("MCP SERVERS", style = MaterialTheme.typography.labelSmall, color = c.ink3)
-            FlowRow(
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("MCP SERVERS", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+        when {
+            isPublic -> Text("MCP servers cannot be attached to public personas.", style = MaterialTheme.typography.bodySmall, color = c.ink3)
+            mcpServers.isEmpty() -> Text("No external MCP servers configured yet.", style = MaterialTheme.typography.bodySmall, color = c.ink3)
+            else -> FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -282,8 +353,8 @@ private fun PersonaPluginAndMcpSection(
                         label = srv.name,
                         selected = selected,
                         onClick = {
-                            val base = if (isOwner && selection.toolsInherited) {
-                                catalog.tools.filter { !it.optIn || it.ownerOnly }.map { it.name }
+                            val base = if (usesAllTools) {
+                                defaultEligibleTools(catalog, selection.isMainBuiltin)
                             } else {
                                 selection.selectedTools
                             }
@@ -296,9 +367,11 @@ private fun PersonaPluginAndMcpSection(
         }
     }
 
-    if (collections.isNotEmpty()) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("KNOWLEDGE COLLECTIONS", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("KNOWLEDGE COLLECTIONS", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+        if (collections.isEmpty()) {
+            Text("No knowledge collections added yet.", style = MaterialTheme.typography.bodySmall, color = c.ink3)
+        } else {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),

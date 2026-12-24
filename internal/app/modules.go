@@ -6480,24 +6480,30 @@ func (p *appPersonaCapabilitiesCatalogProvider) CapabilitiesCatalog(ctx context.
 
 	catalogPlugins := make([]appchannel.CatalogPluginEntry, 0)
 	if p.plugins != nil {
-		if summaries, err := p.plugins.List(ctx); err == nil {
-			for i := range summaries {
-				s := &summaries[i]
-				entry := appchannel.CatalogPluginEntry{
-					ID:      s.ID,
-					Name:    cmp.Or(strings.TrimSpace(s.Name), s.ID),
-					State:   s.State,
-					Enabled: s.State == plugin.StateActive,
-					Tools:   []string{},
-				}
-				if rev, revErr := p.plugins.Review(ctx, s.ID); revErr == nil {
-					entry.Description = strings.TrimSpace(rev.Description)
-					for j := range rev.Tools {
-						entry.Tools = append(entry.Tools, tools.PluginToolWireName(s.ID, rev.Tools[j].Name))
-					}
-				}
-				catalogPlugins = append(catalogPlugins, entry)
+		summaries, err := p.plugins.List(ctx)
+		if err != nil {
+			return appchannel.PersonaCapabilitiesCatalog{}, fmt.Errorf("list plugins for persona catalog: %w", err)
+		}
+		for i := range summaries {
+			s := &summaries[i]
+			entry := appchannel.CatalogPluginEntry{
+				ID:      s.ID,
+				Name:    cmp.Or(strings.TrimSpace(s.Name), s.ID),
+				State:   s.State,
+				Enabled: s.State == plugin.StateActive,
+				Tools:   []string{},
 			}
+			rev, revErr := p.plugins.Review(ctx, s.ID)
+			if revErr != nil && !fault.HasCode(revErr, plugin.ErrNotFound) {
+				return appchannel.PersonaCapabilitiesCatalog{}, fmt.Errorf("review plugin %q for persona catalog: %w", s.ID, revErr)
+			}
+			if revErr == nil {
+				entry.Description = strings.TrimSpace(rev.Description)
+				for j := range rev.Tools {
+					entry.Tools = append(entry.Tools, tools.PluginToolWireName(s.ID, rev.Tools[j].Name))
+				}
+			}
+			catalogPlugins = append(catalogPlugins, entry)
 		}
 	}
 
@@ -6522,7 +6528,7 @@ func (p *appPersonaCapabilitiesCatalogProvider) CapabilitiesCatalog(ctx context.
 				Name:      srv.Name,
 				Entry:     tools.MCPServerEntry(srv.Name),
 				Transport: srv.Transport,
-				Trusted:   hasStatus && st.Connected,
+				Trusted:   hasStatus && st.Connected && !st.Quarantined,
 				Tools:     entryTools,
 			})
 		}
@@ -6530,14 +6536,16 @@ func (p *appPersonaCapabilitiesCatalogProvider) CapabilitiesCatalog(ctx context.
 
 	catalogKB := make([]appchannel.CatalogKnowledgeCollectionEntry, 0)
 	if p.knowledgeSvc != nil {
-		if cols, err := p.knowledgeSvc.List(ctx); err == nil {
-			for i := range cols {
-				catalogKB = append(catalogKB, appchannel.CatalogKnowledgeCollectionEntry{
-					ID:      cols[i].ID,
-					Name:    cols[i].ID,
-					Trusted: strings.EqualFold(cols[i].Trust, "trusted"),
-				})
-			}
+		cols, err := p.knowledgeSvc.List(ctx)
+		if err != nil {
+			return appchannel.PersonaCapabilitiesCatalog{}, fmt.Errorf("list knowledge collections for persona catalog: %w", err)
+		}
+		for i := range cols {
+			catalogKB = append(catalogKB, appchannel.CatalogKnowledgeCollectionEntry{
+				ID:      cols[i].ID,
+				Name:    cols[i].ID,
+				Trusted: strings.EqualFold(cols[i].Trust, "trusted"),
+			})
 		}
 	}
 
