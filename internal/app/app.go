@@ -203,10 +203,11 @@ type CommandOptions struct {
 }
 
 type ServerOptions struct {
-	Host         sandbox.HostPreparation
-	HostErr      error
-	AstralIPCFD  int64
-	AstralDriver nodeclientdesktop.NativeDriver
+	Host           sandbox.HostPreparation
+	HostErr        error
+	AstralIPCFD    int64
+	AstralIPCFDSet bool
+	AstralDriver   nodeclientdesktop.NativeDriver
 }
 
 type ChatOptions struct {
@@ -365,9 +366,10 @@ func RunServer(cmd *cobra.Command, gf *GlobalFlags) error {
 		LogOutput: os.Stderr,
 		SafeMode:  safeMode,
 		Server: ServerOptions{
-			Host:        startup.host,
-			HostErr:     startup.hostErr,
-			AstralIPCFD: gf.AstralIPCFD,
+			Host:           startup.host,
+			HostErr:        startup.hostErr,
+			AstralIPCFD:    gf.AstralIPCFD,
+			AstralIPCFDSet: gf.AstralIPCFD >= 0,
 		},
 	})
 	if err != nil {
@@ -2793,7 +2795,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 
 	astralDriver := b.opts.Server.AstralDriver
 	var ownedAstralIPC *nodeclientdesktop.IPCDriver
-	if astralDriver == nil && b.opts.Server.AstralIPCFD >= 0 {
+	if astralDriver == nil && (b.opts.Server.AstralIPCFDSet || b.opts.Server.AstralIPCFD > 0) {
 		boot, bootErr := nodeclientdesktop.ReadIPCBootstrapFromFD(b.opts.Server.AstralIPCFD)
 		if bootErr != nil {
 			return fmt.Errorf("read local astral ipc bootstrap: %w", bootErr)
