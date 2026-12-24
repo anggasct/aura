@@ -2793,7 +2793,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 
 	astralDriver := b.opts.Server.AstralDriver
 	var ownedAstralIPC *nodeclientdesktop.IPCDriver
-	if astralDriver == nil && b.opts.Server.AstralIPCFD >= 3 {
+	if astralDriver == nil && b.opts.Server.AstralIPCFD >= 0 {
 		boot, bootErr := nodeclientdesktop.ReadIPCBootstrapFromFD(b.opts.Server.AstralIPCFD)
 		if bootErr != nil {
 			return fmt.Errorf("read local astral ipc bootstrap: %w", bootErr)
@@ -2806,7 +2806,13 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		ownedAstralIPC = ipcDrv
 	}
 	if astralDriver != nil {
-		astralDataDir, _ := storage.ResolveDataRoot(&cfg.Storage)
+		astralDataDir, dataDirErr := storage.ResolveDataRoot(&cfg.Storage)
+		if dataDirErr != nil {
+			if ownedAstralIPC != nil {
+				_ = ownedAstralIPC.Close()
+			}
+			return fmt.Errorf("resolve local astral data root: %w", dataDirErr)
+		}
 		privKey, keyErr := loadOrCreateLocalAstralKeypair(astralDataDir)
 		if keyErr != nil {
 			if ownedAstralIPC != nil {
@@ -2823,9 +2829,10 @@ func (b *build) buildSchedule(ctx context.Context) error {
 			return fmt.Errorf("build local astral live adapter: %w", adapterErr)
 		}
 		localAstralBackend = &localAstralNodeBackend{
-			adapter: liveAdapter,
-			cfg:     cfg.Desktop,
-			now:     b.clock.Now,
+			adapter:         liveAdapter,
+			cfg:             cfg.Desktop,
+			now:             b.clock.Now,
+			onOverlayAction: localAstralAbort.onOverlayAction,
 		}
 		desktopNodeBackend = localAstralBackend
 		desktopNodeInspector = &localAstralNodeInspector{

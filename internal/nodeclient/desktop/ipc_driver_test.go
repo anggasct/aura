@@ -323,4 +323,12 @@ func TestIPCBootstrapPipeAndDriverRoundTrip(t *testing.T) {
 	if err := drv.StopSession(t.Context(), "dsess_ipc", "done"); err != nil {
 		t.Fatalf("StopSession: %v", err)
 	}
+
+	if err := mapWireError("invalid_argument", "bad field"); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Fatalf("expected ErrorCodeInvalidArgument for invalid_argument, got %v", err)
+	}
+	var sink bytes.Buffer
+	if err := WriteIPCFrame(&sink, FrameKindJSON, []byte(`{}`), []byte{1}); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Fatalf("expected ErrorCodeInvalidArgument for JSON frame with binary payload, got %v", err)
+	}
 }

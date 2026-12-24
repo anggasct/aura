@@ -27,6 +27,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -21681,11 +21682,24 @@ func loadOrCreateLocalAstralKeypair(dataDir string) (*ecdh.PrivateKey, error) {
 	}
 	defer func() { _ = root.Close() }()
 
-	if raw, readErr := root.ReadFile(localAstralKeyFilename); readErr == nil {
-		defer clear(raw)
-		if key, parseErr := ecdh.X25519().NewPrivateKey(raw); parseErr == nil {
-			return key, nil
+	info, statErr := root.Stat(localAstralKeyFilename)
+	if statErr == nil {
+		if goruntime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+			return nil, fmt.Errorf("astral x25519 key file permissions %o must be 0600", info.Mode().Perm())
 		}
+		raw, readErr := root.ReadFile(localAstralKeyFilename)
+		if readErr != nil {
+			return nil, fmt.Errorf("read astral x25519 key: %w", readErr)
+		}
+		defer clear(raw)
+		key, parseErr := ecdh.X25519().NewPrivateKey(raw)
+		if parseErr != nil {
+			return nil, fmt.Errorf("parse astral x25519 key: %w", parseErr)
+		}
+		return key, nil
+	}
+	if !errors.Is(statErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("stat astral x25519 key: %w", statErr)
 	}
 	key, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -21708,6 +21722,12 @@ func loadOrCreateLocalAstralKeypair(dataDir string) (*ecdh.PrivateKey, error) {
 	if err := root.Rename(tmpName, localAstralKeyFilename); err != nil {
 		_ = root.Remove(tmpName)
 		return nil, fmt.Errorf("install astral x25519 key: %w", err)
+	}
+	if goruntime.GOOS != "windows" {
+		if dirFile, dirErr := root.Open("."); dirErr == nil {
+			_ = dirFile.Sync()
+			_ = dirFile.Close()
+		}
 	}
 	return key, nil
 }
@@ -21759,6 +21779,26 @@ func (h *localAstralAbortHook) onAbort(ev nodeclientdesktop.PhysicalOverrideEven
 	_, _ = svc.AbortSession(abortCtx, ev.SessionID, "physical_override", cmp.Or(strings.TrimSpace(ev.Reason), "owner_physical_override"))
 }
 
+func (h *localAstralAbortHook) onOverlayAction(ev *nodeclientdesktop.DriverEvent) {
+	if h == nil || ev == nil || strings.TrimSpace(ev.SessionID) == "" {
+		return
+	}
+	h.mu.RLock()
+	svc := h.svc
+	h.mu.RUnlock()
+	if svc == nil {
+		return
+	}
+	actCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	switch strings.ToLower(strings.TrimSpace(ev.Action)) {
+	case "pause":
+		_, _ = svc.PauseSession(actCtx, ev.SessionID)
+	case "resume":
+		_, _ = svc.ResumeSession(actCtx, ev.SessionID)
+	}
+}
+
 type localAstralNodeInspector struct {
 	devices *appdevice.Store
 	driver  nodeclientdesktop.NativeDriver
@@ -21795,9 +21835,10 @@ func (i *localAstralNodeInspector) InspectDesktopNode(ctx context.Context, devic
 }
 
 type localAstralNodeBackend struct {
-	adapter *nodeclientdesktop.LiveAdapter
-	cfg     desktop.Config
-	now     func() time.Time
+	adapter         *nodeclientdesktop.LiveAdapter
+	cfg             desktop.Config
+	now             func() time.Time
+	onOverlayAction func(*nodeclientdesktop.DriverEvent)
 }
 
 func (b *localAstralNodeBackend) Start(ctx context.Context, req *desktop.StartBackendRequest) (desktop.BackendSession, error) {
@@ -21820,6 +21861,7 @@ func (b *localAstralNodeBackend) Start(ctx context.Context, req *desktop.StartBa
 		PanicHotkey:            cmp.Or(strings.TrimSpace(req.PanicHotkey), b.cfg.LiveNode.PanicHotkey),
 		PhysicalOverridePx:     b.cfg.LiveNode.PhysicalOverridePx,
 		MaskPaddingPx:          b.cfg.Perception.MaskPaddingPx,
+		OnOverlayAction:        b.onOverlayAction,
 	}); err != nil {
 		return desktop.BackendSession{}, err
 	}

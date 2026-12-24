@@ -135,6 +135,19 @@ func (s *lifecycleAstralIPCServer) pushPhysicalOverride(sessionID string) {
 	}, nil)
 }
 
+func (s *lifecycleAstralIPCServer) pushOverlayAction(sessionID, action string) {
+	s.mu.Lock()
+	conn := s.conn
+	s.mu.Unlock()
+	if conn == nil {
+		return
+	}
+	_ = s.writeResp(conn, nodeclientdesktop.FrameKindJSON, 0, "overlay_user_action", map[string]any{
+		"session_id": sessionID,
+		"action":     action,
+	}, nil)
+}
+
 func (s *lifecycleAstralIPCServer) handleConn(conn net.Conn) {
 	defer s.wg.Done()
 	defer func() { _ = conn.Close() }()
@@ -424,16 +437,30 @@ func TestLocalAstralPipeBootstrapRestartCaptureAndPhysicalOverrideLifecycle(t *t
 		t.Fatalf("unexpected scroll deltas over IPC: %v", gotScroll)
 	}
 
-	srv.pushPhysicalOverride(sess.ID)
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		rec, found, err := app2.desktopSvc.GetSession(t.Context(), sess.ID)
-		if err == nil && found && rec.State == desktop.StateAbortedPanic {
-			break
+	waitState := func(want desktop.SessionState) {
+		t.Helper()
+		ticker := time.NewTicker(25 * time.Millisecond)
+		defer ticker.Stop()
+		deadline := time.After(3 * time.Second)
+		for {
+			rec, found, getErr := app2.desktopSvc.GetSession(t.Context(), sess.ID)
+			if getErr == nil && found && rec.State == want {
+				return
+			}
+			select {
+			case <-deadline:
+				t.Fatalf("timed out waiting for desktop_session.state = %s (last=%+v found=%v err=%v)", want, rec, found, getErr)
+			case <-ticker.C:
+			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for desktop_session.state = aborted_panic (last=%+v found=%v err=%v)", rec, found, err)
-		}
-		time.Sleep(25 * time.Millisecond)
 	}
+
+	srv.pushOverlayAction(sess.ID, "pause")
+	waitState(desktop.StatePausedOwner)
+
+	srv.pushOverlayAction(sess.ID, "resume")
+	waitState(desktop.StateActive)
+
+	srv.pushPhysicalOverride(sess.ID)
+	waitState(desktop.StateAbortedPanic)
 }

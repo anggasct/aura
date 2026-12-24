@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use aura_astral_driver::ipc::{
     default_ipc_endpoint, start_ipc_server, AstralIpcServerHandle, OverlayCallback,
-    OverlayUserActionEvent,
+    OverlayUserActionEvent, PeerPidPolicy,
 };
 use aura_astral_driver::{AstralOsDriver, AstralRuntime};
 use reqwest::Client;
@@ -754,7 +754,7 @@ impl InheritedBootstrapPipe {
         }
         let read_fd = fds[0];
         let write_fd = fds[1];
-        if unsafe { libc::fcntl(read_fd, libc::F_SETFD, 0) } != 0
+        if unsafe { libc::fcntl(read_fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0
             || unsafe { libc::fcntl(write_fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0
         {
             unsafe {
@@ -974,13 +974,14 @@ impl DaemonSupervisor {
             return Ok(None);
         };
         let suffix = hex::encode(rand::random::<[u8; 8]>());
-        let token = hex::encode(rand::random::<[u8; 32]>());
+        let token = Zeroizing::new(hex::encode(rand::random::<[u8; 32]>()));
         let endpoint = default_ipc_endpoint(&suffix);
         let handle = start_ipc_server(
             endpoint,
             token,
             Arc::clone(runtime),
             self.astral_overlay_cb.clone(),
+            PeerPidPolicy::BoundChild,
         )
         .map_err(|err| DesktopError::new(ErrorCode::DaemonFailed, err.message()))?;
         let payload = handle
@@ -1023,6 +1024,10 @@ impl DaemonSupervisor {
         let astral_boot = self.prepare_astral_ipc_bootstrap()?;
         let mut cmd = Command::new(&req.sidecar_path);
         configure_server_cmd(&mut cmd, &envs, req.safe_mode, None, None);
+        #[cfg(unix)]
+        let child_ipc_fd: Option<libc::c_int> = astral_boot
+            .as_ref()
+            .map(|(_, pipe)| pipe.read_fd as libc::c_int);
         if let Some((_, ref pipe)) = astral_boot {
             cmd.arg(format!("--astral-ipc-fd={}", pipe.child_fd_arg()));
         }
@@ -1030,7 +1035,12 @@ impl DaemonSupervisor {
 
         #[cfg(unix)]
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
+                if let Some(fd) = child_ipc_fd {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
                 if libc::setpgid(0, 0) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -1149,6 +1159,10 @@ impl DaemonSupervisor {
             node_config_path.as_deref(),
             node_credentials_path.as_deref(),
         );
+        #[cfg(unix)]
+        let child_ipc_fd: Option<libc::c_int> = astral_boot
+            .as_ref()
+            .map(|(_, pipe)| pipe.read_fd as libc::c_int);
         if let Some((_, ref pipe)) = astral_boot {
             cmd.arg(format!("--astral-ipc-fd={}", pipe.child_fd_arg()));
         }
@@ -1156,7 +1170,12 @@ impl DaemonSupervisor {
 
         #[cfg(unix)]
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
+                if let Some(fd) = child_ipc_fd {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
                 if libc::setpgid(0, 0) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -1380,6 +1399,9 @@ impl DaemonSupervisor {
         }
         if let Some(mut proc) = running {
             terminate_process_group(&mut proc.child, proc.pid, grace).await;
+            if let Some(ipc) = proc.astral_ipc.take() {
+                ipc.shutdown().await;
+            }
         }
         self.status()
     }

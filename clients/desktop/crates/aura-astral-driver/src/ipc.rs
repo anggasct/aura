@@ -1,13 +1,14 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{broadcast, mpsc, oneshot};
-use zeroize::{Zeroize, Zeroizing};
+use tokio::task::JoinSet;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::driver::{AstralOsDriver, AstralRuntime};
 use crate::error::{AstralError, AstralErrorCode};
@@ -21,6 +22,13 @@ pub const FRAME_KIND_JSON: u8 = 0x01;
 pub const FRAME_KIND_JSON_BINARY: u8 = 0x02;
 pub const MAX_IPC_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const FRAME_HEADER_PREFIX_BYTES: usize = 5;
+const IPC_AUTH_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerPidPolicy {
+    BoundChild,
+    CurrentProcess,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IpcFrame {
@@ -31,6 +39,7 @@ pub struct IpcFrame {
 
 impl Drop for IpcFrame {
     fn drop(&mut self) {
+        self.json.zeroize();
         self.binary.zeroize();
     }
 }
@@ -175,7 +184,7 @@ impl Drop for IpcBootstrapPayload {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(deny_unknown_fields)]
 struct AuthRequestPayload {
     token: String,
@@ -222,7 +231,7 @@ pub struct AstralIpcServerHandle {
     ipc_addr: String,
     socket_path: Option<PathBuf>,
     token: Zeroizing<String>,
-    expected_pid: Arc<AtomicU32>,
+    pid_tx: Mutex<Option<oneshot::Sender<u32>>>,
     overlay_action_tx: broadcast::Sender<OverlayUserActionEvent>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -248,7 +257,11 @@ impl AstralIpcServerHandle {
     }
 
     pub fn bind_expected_pid(&self, pid: u32) {
-        self.expected_pid.store(pid, Ordering::SeqCst);
+        if let Ok(mut guard) = self.pid_tx.lock() {
+            if let Some(tx) = guard.take() {
+                let _ = tx.send(pid);
+            }
+        }
     }
 
     pub fn publish_overlay_user_action(&self, event: OverlayUserActionEvent) {
@@ -323,9 +336,9 @@ async fn handle_authenticated_connection<S>(
 {
     let (mut reader, mut writer) = tokio::io::split(stream);
 
-    let first_frame = match read_frame(&mut reader).await {
-        Ok(frame) => frame,
-        Err(_) => return,
+    let first_frame = match tokio::time::timeout(IPC_AUTH_TIMEOUT, read_frame(&mut reader)).await {
+        Ok(Ok(frame)) => frame,
+        _ => return,
     };
     let auth_env: IpcEnvelope = match serde_json::from_slice(&first_frame.json) {
         Ok(env) => env,
@@ -334,7 +347,11 @@ async fn handle_authenticated_connection<S>(
                 0,
                 &AstralError::new(AstralErrorCode::IpcUnauthorized, "malformed auth envelope"),
             ) {
-                let _ = write_frame(&mut writer, FRAME_KIND_JSON, &err_bytes, &[]).await;
+                let _ = tokio::time::timeout(
+                    IPC_AUTH_TIMEOUT,
+                    write_frame(&mut writer, FRAME_KIND_JSON, &err_bytes, &[]),
+                )
+                .await;
             }
             return;
         }
@@ -344,6 +361,7 @@ async fn handle_authenticated_connection<S>(
         && serde_json::from_value::<AuthRequestPayload>(auth_env.payload)
             .map(|p| constant_time_token_eq(token.as_str(), &p.token))
             .unwrap_or(false);
+    drop(first_frame);
     if !auth_ok {
         if let Ok(err_bytes) = encode_error_envelope(
             auth_env.id,
@@ -352,7 +370,11 @@ async fn handle_authenticated_connection<S>(
                 "invalid IPC authentication token",
             ),
         ) {
-            let _ = write_frame(&mut writer, FRAME_KIND_JSON, &err_bytes, &[]).await;
+            let _ = tokio::time::timeout(
+                IPC_AUTH_TIMEOUT,
+                write_frame(&mut writer, FRAME_KIND_JSON, &err_bytes, &[]),
+            )
+            .await;
         }
         return;
     }
@@ -360,11 +382,14 @@ async fn handle_authenticated_connection<S>(
     if let Ok(ok_bytes) =
         encode_response_envelope(auth_env.id, "auth_ok", serde_json::json!({ "ok": true }))
     {
-        if write_frame(&mut writer, FRAME_KIND_JSON, &ok_bytes, &[])
-            .await
-            .is_err()
+        match tokio::time::timeout(
+            IPC_AUTH_TIMEOUT,
+            write_frame(&mut writer, FRAME_KIND_JSON, &ok_bytes, &[]),
+        )
+        .await
         {
-            return;
+            Ok(Ok(())) => {}
+            _ => return,
         }
     }
 
@@ -450,13 +475,31 @@ async fn handle_authenticated_connection<S>(
             continue;
         }
         let binary_attachment = std::mem::take(&mut frame.binary);
-        let response = dispatch_request(&runtime, overlay_cb.as_ref(), env, binary_attachment);
+        let rt_blocking = Arc::clone(&runtime);
+        let cb_blocking = overlay_cb.clone();
+        let response = match tokio::task::spawn_blocking(move || {
+            dispatch_request(&rt_blocking, cb_blocking.as_ref(), env, binary_attachment)
+        })
+        .await
+        {
+            Ok(resp) => resp,
+            Err(_) => (
+                FRAME_KIND_JSON,
+                encode_error_envelope(
+                    0,
+                    &AstralError::driver_unavailable("IPC request worker failed"),
+                )
+                .unwrap_or_default(),
+                Vec::new(),
+            ),
+        };
         if out_tx.send(response).await.is_err() {
             break;
         }
     }
 
     push_task.abort();
+    let _ = push_task.await;
     drop(out_tx);
     let _ = writer_task.await;
 }
@@ -620,20 +663,67 @@ fn dispatch_request(
 }
 
 #[cfg(unix)]
-fn verify_unix_peer_uid(stream: &tokio::net::UnixStream) -> bool {
+fn verify_unix_peer(stream: &tokio::net::UnixStream, expected_pid: u32) -> bool {
+    if expected_pid == 0 {
+        return false;
+    }
     let Ok(cred) = stream.peer_cred() else {
         return false;
     };
     let expected_uid = unsafe { libc::geteuid() };
-    cred.uid() == expected_uid
+    if cred.uid() != expected_uid {
+        return false;
+    }
+    cred.pid()
+        .and_then(|p| u32::try_from(p).ok())
+        .is_some_and(|pid| pid == expected_pid)
+}
+
+#[cfg(unix)]
+fn ensure_private_unix_parent(socket_path: &std::path::Path) -> Result<(), AstralError> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+
+    let Some(parent) = socket_path.parent() else {
+        return Err(AstralError::invalid_argument(
+            "IPC socket path has no parent directory",
+        ));
+    };
+    if !parent.exists() {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(parent).map_err(|_| {
+            AstralError::driver_unavailable("failed to create private IPC socket directory")
+        })?;
+    }
+    let meta = std::fs::symlink_metadata(parent).map_err(|_| {
+        AstralError::driver_unavailable("failed to inspect IPC socket parent directory")
+    })?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(AstralError::driver_unavailable(
+            "IPC socket parent must be a real directory",
+        ));
+    }
+    let expected_uid = unsafe { libc::geteuid() };
+    if meta.uid() != expected_uid {
+        return Err(AstralError::driver_unavailable(
+            "IPC socket parent directory is not owned by current user",
+        ));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).map_err(|_| {
+            AstralError::driver_unavailable("failed to tighten IPC socket parent permissions")
+        })?;
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
 pub fn start_ipc_server(
     socket_path: PathBuf,
-    token: String,
+    token: Zeroizing<String>,
     runtime: Arc<AstralRuntime<dyn AstralOsDriver>>,
     overlay_cb: Option<OverlayCallback>,
+    pid_policy: PeerPidPolicy,
 ) -> Result<AstralIpcServerHandle, AstralError> {
     use std::os::unix::fs::PermissionsExt;
 
@@ -642,6 +732,7 @@ pub fn start_ipc_server(
             "IPC auth token must be at least 32 characters",
         ));
     }
+    ensure_private_unix_parent(&socket_path)?;
     if socket_path.exists() {
         let _ = std::fs::remove_file(&socket_path);
     }
@@ -652,40 +743,48 @@ pub fn start_ipc_server(
     )?;
 
     let ipc_addr = socket_path.to_string_lossy().into_owned();
-    let expected_pid = Arc::new(AtomicU32::new(0));
-    let expected_pid_loop = Arc::clone(&expected_pid);
-    let token_arc = Arc::new(Zeroizing::new(token.clone()));
+    let (pid_tx, pid_rx) = match pid_policy {
+        PeerPidPolicy::BoundChild => {
+            let (tx, rx) = oneshot::channel::<u32>();
+            (Some(tx), Some(rx))
+        }
+        PeerPidPolicy::CurrentProcess => (None, None),
+    };
+    let token_arc = Arc::new(Zeroizing::new(token.as_str().to_string()));
     let (overlay_action_tx, _) = broadcast::channel::<OverlayUserActionEvent>(32);
     let overlay_action_tx_loop = overlay_action_tx.clone();
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
 
     let task = tokio::spawn(async move {
+        let want_pid = match pid_rx {
+            Some(rx) => {
+                tokio::select! {
+                    _ = &mut shutdown_rx => return,
+                    res = rx => match res {
+                        Ok(pid) if pid > 0 => pid,
+                        _ => return,
+                    }
+                }
+            }
+            None => std::process::id(),
+        };
+        let mut connections = JoinSet::new();
         loop {
             tokio::select! {
                 _ = &mut shutdown_rx => break,
+                _ = connections.join_next(), if !connections.is_empty() => {}
                 accepted = listener.accept() => {
                     match accepted {
                         Ok((stream, _addr)) => {
-                            if !verify_unix_peer_uid(&stream) {
+                            if !verify_unix_peer(&stream, want_pid) {
                                 drop(stream);
                                 continue;
-                            }
-                            let want_pid = expected_pid_loop.load(Ordering::SeqCst);
-                            if want_pid != 0 {
-                                if let Ok(cred) = stream.peer_cred() {
-                                    if let Some(peer_pid) = cred.pid() {
-                                        if u32::try_from(peer_pid).ok() != Some(want_pid) {
-                                            drop(stream);
-                                            continue;
-                                        }
-                                    }
-                                }
                             }
                             let rt = Arc::clone(&runtime);
                             let tok = Arc::clone(&token_arc);
                             let cb = overlay_cb.clone();
                             let act_rx = overlay_action_tx_loop.subscribe();
-                            tokio::spawn(async move {
+                            connections.spawn(async move {
                                 handle_authenticated_connection(stream, rt, tok, cb, act_rx).await;
                             });
                         }
@@ -694,13 +793,15 @@ pub fn start_ipc_server(
                 }
             }
         }
+        connections.abort_all();
+        while connections.join_next().await.is_some() {}
     });
 
     Ok(AstralIpcServerHandle {
         ipc_addr,
         socket_path: Some(socket_path),
-        token: Zeroizing::new(token),
-        expected_pid,
+        token,
+        pid_tx: Mutex::new(pid_tx),
         overlay_action_tx,
         shutdown_tx: Some(shutdown_tx),
         task: Some(task),
@@ -717,7 +818,7 @@ fn verify_windows_pipe_client_pid(
     use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
 
     if expected_pid == 0 {
-        return true;
+        return false;
     }
     let mut client_pid: u32 = 0;
     let ok =
@@ -726,53 +827,190 @@ fn verify_windows_pipe_client_pid(
 }
 
 #[cfg(windows)]
+fn current_user_sid_sddl_wide() -> Result<Vec<u16>, AstralError> {
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token_handle: HANDLE = std::ptr::null_mut();
+    let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token_handle) };
+    if opened == 0 || token_handle.is_null() {
+        return Err(AstralError::driver_unavailable(
+            "failed to open current process token for Named Pipe DACL",
+        ));
+    }
+
+    let mut needed: u32 = 0;
+    unsafe {
+        GetTokenInformation(
+            token_handle,
+            TokenUser,
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        );
+    }
+    let min_size = std::mem::size_of::<TOKEN_USER>();
+    if (needed as usize) < min_size {
+        unsafe {
+            CloseHandle(token_handle);
+        }
+        return Err(AstralError::driver_unavailable(
+            "failed to query current process user SID size",
+        ));
+    }
+    let word_len = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+    let mut buf = vec![0usize; word_len];
+    let ok = unsafe {
+        GetTokenInformation(
+            token_handle,
+            TokenUser,
+            buf.as_mut_ptr().cast::<std::ffi::c_void>(),
+            needed,
+            &mut needed,
+        )
+    };
+    unsafe {
+        CloseHandle(token_handle);
+    }
+    if ok == 0 {
+        return Err(AstralError::driver_unavailable(
+            "failed to read current process user SID",
+        ));
+    }
+    let token_user = unsafe { &*(buf.as_ptr().cast::<TOKEN_USER>()) };
+    let mut sid_wstr: *mut u16 = std::ptr::null_mut();
+    let converted = unsafe { ConvertSidToStringSidW(token_user.User.Sid, &mut sid_wstr) };
+    if converted == 0 || sid_wstr.is_null() {
+        return Err(AstralError::driver_unavailable(
+            "failed to format current user SID for Named Pipe DACL",
+        ));
+    }
+    let mut len = 0usize;
+    unsafe {
+        while *sid_wstr.add(len) != 0 {
+            len += 1;
+        }
+    }
+    let sid_slice = unsafe { std::slice::from_raw_parts(sid_wstr, len) };
+    let sid_str = String::from_utf16_lossy(sid_slice);
+    unsafe {
+        LocalFree(sid_wstr.cast());
+    }
+    let sddl = format!("D:P(A;;GA;;;{sid_str})");
+    Ok(sddl.encode_utf16().chain(std::iter::once(0)).collect())
+}
+
+#[cfg(windows)]
+fn create_owner_only_named_pipe(
+    ipc_addr: &str,
+    first_instance: bool,
+    sddl_wide: &[u16],
+) -> Result<tokio::net::windows::named_pipe::NamedPipeServer, AstralError> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl_wide.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 || sd.is_null() {
+        return Err(AstralError::driver_unavailable(
+            "failed to build owner-only Named Pipe security descriptor",
+        ));
+    }
+    let mut sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd,
+        bInheritHandle: 0,
+    };
+    let mut opts = ServerOptions::new();
+    opts.reject_remote_clients(true);
+    if first_instance {
+        opts.first_pipe_instance(true);
+    }
+    let res = unsafe {
+        opts.create_with_security_attributes_raw(
+            ipc_addr,
+            (&mut sa as *mut SECURITY_ATTRIBUTES).cast::<std::ffi::c_void>(),
+        )
+    };
+    unsafe {
+        LocalFree(sd.cast());
+    }
+    res.map_err(|_| AstralError::driver_unavailable("failed to create owner-only Astral IPC pipe"))
+}
+
+#[cfg(windows)]
 pub fn start_ipc_server(
     pipe_name: PathBuf,
-    token: String,
+    token: Zeroizing<String>,
     runtime: Arc<AstralRuntime<dyn AstralOsDriver>>,
     overlay_cb: Option<OverlayCallback>,
+    pid_policy: PeerPidPolicy,
 ) -> Result<AstralIpcServerHandle, AstralError> {
-    use tokio::net::windows::named_pipe::ServerOptions;
-
     if token.len() < 32 {
         return Err(AstralError::invalid_argument(
             "IPC auth token must be at least 32 characters",
         ));
     }
     let ipc_addr = pipe_name.to_string_lossy().into_owned();
-    let mut server = ServerOptions::new()
-        .first_pipe_instance(true)
-        .reject_remote_clients(true)
-        .create(&ipc_addr)
-        .map_err(|_| AstralError::driver_unavailable("failed to create Astral IPC Named Pipe"))?;
+    let sddl_wide = current_user_sid_sddl_wide()?;
+    let mut server = create_owner_only_named_pipe(&ipc_addr, true, &sddl_wide)?;
 
-    let expected_pid = Arc::new(AtomicU32::new(0));
-    let expected_pid_loop = Arc::clone(&expected_pid);
-    let token_arc = Arc::new(Zeroizing::new(token.clone()));
+    let (pid_tx, pid_rx) = match pid_policy {
+        PeerPidPolicy::BoundChild => {
+            let (tx, rx) = oneshot::channel::<u32>();
+            (Some(tx), Some(rx))
+        }
+        PeerPidPolicy::CurrentProcess => (None, None),
+    };
+    let token_arc = Arc::new(Zeroizing::new(token.as_str().to_string()));
     let (overlay_action_tx, _) = broadcast::channel::<OverlayUserActionEvent>(32);
     let overlay_action_tx_loop = overlay_action_tx.clone();
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
     let addr_loop = ipc_addr.clone();
 
     let task = tokio::spawn(async move {
+        let want_pid = match pid_rx {
+            Some(rx) => {
+                tokio::select! {
+                    _ = &mut shutdown_rx => return,
+                    res = rx => match res {
+                        Ok(pid) if pid > 0 => pid,
+                        _ => return,
+                    }
+                }
+            }
+            None => std::process::id(),
+        };
+        let mut connections = JoinSet::new();
         loop {
             tokio::select! {
                 _ = &mut shutdown_rx => break,
+                _ = connections.join_next(), if !connections.is_empty() => {}
                 connected = server.connect() => {
                     if connected.is_err() {
                         break;
                     }
                     let conn = server;
-                    let next_server = ServerOptions::new()
-                        .reject_remote_clients(true)
-                        .create(&addr_loop);
-                    let want_pid = expected_pid_loop.load(Ordering::SeqCst);
+                    let next_server = create_owner_only_named_pipe(&addr_loop, false, &sddl_wide);
                     if verify_windows_pipe_client_pid(&conn, want_pid) {
                         let rt = Arc::clone(&runtime);
                         let tok = Arc::clone(&token_arc);
                         let cb = overlay_cb.clone();
                         let act_rx = overlay_action_tx_loop.subscribe();
-                        tokio::spawn(async move {
+                        connections.spawn(async move {
                             handle_authenticated_connection(conn, rt, tok, cb, act_rx).await;
                         });
                     }
@@ -783,13 +1021,15 @@ pub fn start_ipc_server(
                 }
             }
         }
+        connections.abort_all();
+        while connections.join_next().await.is_some() {}
     });
 
     Ok(AstralIpcServerHandle {
         ipc_addr,
         socket_path: None,
-        token: Zeroizing::new(token),
-        expected_pid,
+        token,
+        pid_tx: Mutex::new(pid_tx),
         overlay_action_tx,
         shutdown_tx: Some(shutdown_tx),
         task: Some(task),
@@ -799,11 +1039,13 @@ pub fn start_ipc_server(
 pub fn default_ipc_endpoint(suffix: &str) -> PathBuf {
     #[cfg(unix)]
     {
+        let uid = unsafe { libc::geteuid() };
         let base = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .filter(|p| p.is_dir())
             .unwrap_or_else(std::env::temp_dir);
-        base.join(format!("aura-astral-{}-{suffix}.sock", std::process::id()))
+        base.join(format!("aura-astral-{uid}"))
+            .join(format!("ipc-{}-{suffix}.sock", std::process::id()))
     }
     #[cfg(windows)]
     {
@@ -848,8 +1090,14 @@ mod tests {
         let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string();
         let endpoint = default_ipc_endpoint("test-roundtrip");
 
-        let handle =
-            start_ipc_server(endpoint.clone(), token.clone(), Arc::clone(&runtime), None).unwrap();
+        let handle = start_ipc_server(
+            endpoint.clone(),
+            Zeroizing::new(token.clone()),
+            Arc::clone(&runtime),
+            None,
+            PeerPidPolicy::CurrentProcess,
+        )
+        .unwrap();
 
         let mut bad_client = dial_test_ipc(handle.ipc_addr()).await;
         let bad_auth = encode_response_envelope(
@@ -1048,5 +1296,33 @@ mod tests {
         let mut cursor = std::io::Cursor::new(&bytes[..]);
         let err = read_frame(&mut cursor).await.unwrap_err();
         assert_eq!(err.code(), AstralErrorCode::InvalidArgument);
+    }
+
+    #[tokio::test]
+    async fn bound_child_policy_rejects_mismatched_peer_pid() {
+        let fake = Arc::new(FakeAstralDriver::new());
+        let driver_dyn: Arc<dyn AstralOsDriver> = fake.clone();
+        let runtime = Arc::new(AstralRuntime::new(driver_dyn));
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string();
+        let endpoint = default_ipc_endpoint("test-pid-mismatch");
+
+        let handle = start_ipc_server(
+            endpoint.clone(),
+            Zeroizing::new(token.clone()),
+            Arc::clone(&runtime),
+            None,
+            PeerPidPolicy::BoundChild,
+        )
+        .unwrap();
+        let wrong_pid = std::process::id().wrapping_add(1).max(1);
+        handle.bind_expected_pid(wrong_pid);
+
+        let mut client = dial_test_ipc(handle.ipc_addr()).await;
+        let auth_req =
+            encode_response_envelope(1, "auth", serde_json::json!({ "token": token })).unwrap();
+        let _ = write_frame(&mut client, FRAME_KIND_JSON, &auth_req, &[]).await;
+        assert!(read_frame(&mut client).await.is_err());
+
+        handle.shutdown().await;
     }
 }

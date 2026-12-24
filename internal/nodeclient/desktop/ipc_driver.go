@@ -186,15 +186,20 @@ func WriteIPCFrame(w io.Writer, kind byte, jsonBytes, binBytes []byte) error {
 	if kind != FrameKindJSON && kind != FrameKindJSONBin {
 		return Errorf(ErrorCodeInvalidArgument, "unsupported ipc frame kind")
 	}
-	totalLen := frameHeaderLen + len(jsonBytes) + len(binBytes)
-	if totalLen > MaxIPCFrameBytes || len(jsonBytes) > MaxIPCFrameBytes {
+	if kind == FrameKindJSON && len(binBytes) > 0 {
+		return Errorf(ErrorCodeInvalidArgument, "json-only ipc frame must not carry binary payload")
+	}
+	const maxBody = MaxIPCFrameBytes - frameHeaderLen
+	jsonLen := len(jsonBytes)
+	binLen := len(binBytes)
+	if jsonLen > maxBody || binLen > maxBody-jsonLen {
 		return Errorf(ErrorCodeInvalidArgument, "ipc frame exceeds 16 MiB cap")
 	}
+	totalLen := frameHeaderLen + jsonLen + binLen
 	var header [9]byte
-	binary.BigEndian.PutUint32(header[0:4], uint32(totalLen))
+	binary.BigEndian.PutUint32(header[0:4], uint32(totalLen&0x0fffffff))
 	header[4] = kind
-	jsonLenU32 := uint32(len(jsonBytes) & 0x0fffffff)
-	binary.BigEndian.PutUint32(header[5:9], jsonLenU32)
+	binary.BigEndian.PutUint32(header[5:9], uint32(jsonLen&0x0fffffff))
 	if _, err := w.Write(header[:]); err != nil {
 		return Wrapf(ErrorCodeBackendFailed, err, "write ipc frame header")
 	}
@@ -314,6 +319,14 @@ func (d *IPCDriver) dispatchPushEvent(env wireEnvelope) {
 		select {
 		case d.events <- ev:
 		default:
+			select {
+			case <-d.events:
+			default:
+			}
+			select {
+			case d.events <- ev:
+			default:
+			}
 		}
 	case "overlay_user_action":
 		var payload struct {
@@ -333,6 +346,14 @@ func (d *IPCDriver) dispatchPushEvent(env wireEnvelope) {
 		select {
 		case d.events <- ev:
 		default:
+			select {
+			case <-d.events:
+			default:
+			}
+			select {
+			case d.events <- ev:
+			default:
+			}
 		}
 	}
 }
@@ -355,7 +376,7 @@ func mapWireError(code, msg string) error {
 		return Errorf(ErrorCodePanicAborted, "%s", msg)
 	case "astral_not_password_field":
 		return Errorf(ErrorCodeNotPasswordField, "%s", msg)
-	case "astral_invalid_argument":
+	case "invalid_argument", "astral_invalid_argument":
 		return Errorf(ErrorCodeInvalidArgument, "%s", msg)
 	default:
 		return Errorf(ErrorCodeBackendFailed, "%s: %s", code, msg)
@@ -371,6 +392,7 @@ func (d *IPCDriver) call(ctx context.Context, kind byte, msgType string, payload
 	if err != nil {
 		return wireEnvelope{}, nil, Wrapf(ErrorCodeInvalidArgument, err, "encode ipc payload")
 	}
+	defer clear(rawPayload)
 	rawEnv, err := json.Marshal(wireEnvelope{
 		Version: AstralIPCVersion,
 		ID:      id,
@@ -380,6 +402,7 @@ func (d *IPCDriver) call(ctx context.Context, kind byte, msgType string, payload
 	if err != nil {
 		return wireEnvelope{}, nil, Wrapf(ErrorCodeInvalidArgument, err, "encode ipc envelope")
 	}
+	defer clear(rawEnv)
 
 	respCh := make(chan ipcResponse, 1)
 	d.pendingMu.Lock()
@@ -511,7 +534,7 @@ func (d *IPCDriver) CaptureMaskedFrame(ctx context.Context, sessionID string, op
 		SessionID     string `json:"session_id"`
 		ForceKeyframe bool   `json:"force_keyframe"`
 		Format        string `json:"format"`
-		MaxWidth      int    `json:"max_width"`
+		MaxWidth      int    `json:"max_width,omitempty"`
 	}{
 		SessionID:     sessionID,
 		ForceKeyframe: opts.ForceKeyframe,

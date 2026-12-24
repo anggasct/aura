@@ -164,6 +164,7 @@ type LiveSessionConfig struct {
 	PanicHotkey            string
 	PhysicalOverridePx     int
 	MaskPaddingPx          int
+	OnOverlayAction        func(*DriverEvent)
 }
 
 type LiveAdapter struct {
@@ -307,14 +308,30 @@ func (a *LiveAdapter) WatchEvents(ctx context.Context) error {
 			case DriverEventPhysicalOverride:
 				a.handleDriverOverride(&ev)
 			case DriverEventOverlayUserAction:
-				if strings.EqualFold(strings.TrimSpace(ev.Action), "stop") {
+				action := strings.ToLower(strings.TrimSpace(ev.Action))
+				if action == "stop" {
 					stopEv := ev
 					stopEv.Reason = "overlay_user_stop"
 					a.handleDriverOverride(&stopEv)
+					continue
 				}
+				a.handleOverlayAction(&ev)
 			}
 		}
 	}
+}
+
+func (a *LiveAdapter) handleOverlayAction(ev *DriverEvent) {
+	a.mu.Lock()
+	cfg := a.active
+	a.mu.Unlock()
+	if cfg == nil || cfg.OnOverlayAction == nil {
+		return
+	}
+	if ev.SessionID != "" && ev.SessionID != cfg.SessionID {
+		return
+	}
+	cfg.OnOverlayAction(ev)
 }
 
 func (a *LiveAdapter) handleDriverOverride(ev *DriverEvent) {
