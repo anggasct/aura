@@ -584,7 +584,10 @@ export class AuraWorkspaceClient {
     });
   }
 
-  async deleteSession(sessionId: string, cascadeForks = false): Promise<{ deleted: boolean }> {
+  async deleteSession(
+    sessionId: string,
+    cascadeForks = false,
+  ): Promise<{ deleted: boolean; deleted_session_ids?: string[] }> {
     return this.bridge.request(
       `/v1/app/sessions/${encodeURIComponent(sessionId)}?cascade_forks=${cascadeForks ? 'true' : 'false'}`,
       { method: 'DELETE' },

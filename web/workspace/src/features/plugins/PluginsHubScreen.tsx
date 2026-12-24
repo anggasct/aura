@@ -233,7 +233,6 @@ export function PluginsHubScreen({
 
   return (
     <div
-      className="workspace-content-scroll"
       style={{ padding: '24px 28px', maxWidth: 1080, margin: '0 auto', width: '100%' }}
       data-testid="plugins-hub-screen"
     >
