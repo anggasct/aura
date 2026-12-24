@@ -1387,7 +1387,12 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				VirtualBackend: &rulesDesktopBackend{},
 				VaultResolver:  rulesDesktopVault{},
 				Artifacts:      rulesArtifacts,
-				Now:            clock.Now,
+				TaintRecorder: &appTalkTaintRecorder{
+					sessions: turnstore.NewSessionService(db),
+					events:   turnstore.NewEventStore(db),
+					now:      clock.Now,
+				},
+				Now: clock.Now,
 			})
 			if err != nil {
 				t.Fatalf("desktop.New: %v", err)
