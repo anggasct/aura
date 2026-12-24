@@ -551,13 +551,20 @@ export function AuraBrandMark({ size = 32, ...props }: IconProps) {
   const uid = useId().replace(/:/g, '');
   const bgId = `aura-bg-${uid}`;
   const sheenId = `aura-sheen-${uid}`;
-  const ambientId = `aura-ambient-${uid}`;
-  const outerArcId = `aura-outer-${uid}`;
-  const innerArcId = `aura-inner-${uid}`;
-  const coreGlowId = `aura-core-glow-${uid}`;
-  const coreFillId = `aura-core-fill-${uid}`;
-  const nodeGlowId = `aura-node-glow-${uid}`;
-  const nodeFillId = `aura-node-fill-${uid}`;
+  const glow1Id = `aura-glow-1-${uid}`;
+  const glow2Id = `aura-glow-2-${uid}`;
+  const rimId = `aura-rim-${uid}`;
+  const leftOuterId = `aura-left-outer-${uid}`;
+  const leftInnerId = `aura-left-inner-${uid}`;
+  const leftBaseTopId = `aura-left-base-top-${uid}`;
+  const leftBaseBotId = `aura-left-base-bot-${uid}`;
+  const rightOuterId = `aura-right-outer-${uid}`;
+  const rightInnerId = `aura-right-inner-${uid}`;
+  const rightBaseTopId = `aura-right-base-top-${uid}`;
+  const rightBaseBotId = `aura-right-base-bot-${uid}`;
+  const shadowId = `aura-shadow-${uid}`;
+  const tileClipId = `aura-tile-clip-${uid}`;
+  const deltaClipId = `aura-delta-clip-${uid}`;
 
   return (
     <svg
@@ -570,55 +577,109 @@ export function AuraBrandMark({ size = 32, ...props }: IconProps) {
     >
       <defs>
         <linearGradient id={bgId} x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#0B1020" />
-          <stop offset="100%" stopColor="#141D34" />
+          <stop offset="0%" stopColor="#18181B" />
+          <stop offset="52%" stopColor="#0A0A0B" />
+          <stop offset="100%" stopColor="#050506" />
         </linearGradient>
-        <radialGradient id={sheenId} cx="18" cy="15" r="36" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#1A2744" stopOpacity="0.85" />
-          <stop offset="100%" stopColor="#1A2744" stopOpacity="0" />
+        <radialGradient id={sheenId} cx="17" cy="12" r="40" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#3F3F46" stopOpacity="0.48" />
+          <stop offset="100%" stopColor="#3F3F46" stopOpacity="0" />
         </radialGradient>
-        <radialGradient id={ambientId} cx="32" cy="32" r="24" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#2DD4BF" stopOpacity="0.16" />
-          <stop offset="100%" stopColor="#2DD4BF" stopOpacity="0" />
+        <radialGradient id={glow1Id} cx="39" cy="24" r="24" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.28" />
+          <stop offset="55%" stopColor="#FFFFFF" stopOpacity="0.09" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
         </radialGradient>
-        <linearGradient id={outerArcId} x1="14" y1="14" x2="50" y2="50" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#2DD4BF" />
-          <stop offset="52%" stopColor="#38BDF8" />
-          <stop offset="100%" stopColor="#818CF8" />
+        <radialGradient id={glow2Id} cx="44" cy="39" r="22" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#A1A1AA" stopOpacity="0.30" />
+          <stop offset="60%" stopColor="#A1A1AA" stopOpacity="0.08" />
+          <stop offset="100%" stopColor="#A1A1AA" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={rimId} x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.19" />
+          <stop offset="50%" stopColor="#FFFFFF" stopOpacity="0.06" />
+          <stop offset="100%" stopColor="#D4D4D8" stopOpacity="0.16" />
         </linearGradient>
-        <linearGradient id={innerArcId} x1="20" y1="18" x2="44" y2="44" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#5EEAD4" />
-          <stop offset="100%" stopColor="#38BDF8" />
+        <linearGradient id={leftOuterId} x1="32" y1="13" x2="14" y2="44" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#71717A" />
+          <stop offset="48%" stopColor="#3F3F46" />
+          <stop offset="100%" stopColor="#27272A" />
         </linearGradient>
-        <radialGradient id={coreGlowId} cx="32" cy="32" r="10" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#5EEAD4" stopOpacity="0.52" />
-          <stop offset="55%" stopColor="#38BDF8" stopOpacity="0.22" />
-          <stop offset="100%" stopColor="#38BDF8" stopOpacity="0" />
-        </radialGradient>
-        <radialGradient id={coreFillId} cx="30.6" cy="30.6" r="6.4" gradientUnits="userSpaceOnUse">
+        <linearGradient id={leftInnerId} x1="32" y1="18" x2="21" y2="41" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#52525B" />
+          <stop offset="100%" stopColor="#18181B" />
+        </linearGradient>
+        <linearGradient id={leftBaseTopId} x1="15" y1="39" x2="31" y2="39" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#3F3F46" />
+          <stop offset="100%" stopColor="#52525B" />
+        </linearGradient>
+        <linearGradient id={leftBaseBotId} x1="14" y1="44" x2="32" y2="44" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#1F1F23" />
+          <stop offset="100%" stopColor="#2E2E33" />
+        </linearGradient>
+        <linearGradient id={rightOuterId} x1="32" y1="13" x2="50" y2="44" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor="#FFFFFF" />
-          <stop offset="68%" stopColor="#F8FAFC" />
-          <stop offset="100%" stopColor="#E0F2FE" />
-        </radialGradient>
-        <radialGradient id={nodeGlowId} cx="45.75" cy="19.62" r="7.2" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#5EEAD4" stopOpacity="0.48" />
-          <stop offset="100%" stopColor="#5EEAD4" stopOpacity="0" />
-        </radialGradient>
-        <radialGradient id={nodeFillId} cx="44.85" cy="18.72" r="4.2" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#F8FAFC" />
-          <stop offset="100%" stopColor="#5EEAD4" />
-        </radialGradient>
+          <stop offset="32%" stopColor="#F4F4F5" />
+          <stop offset="68%" stopColor="#D4D4D8" />
+          <stop offset="100%" stopColor="#A1A1AA" />
+        </linearGradient>
+        <linearGradient id={rightInnerId} x1="32" y1="18" x2="43" y2="41" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#E4E4E7" />
+          <stop offset="52%" stopColor="#A1A1AA" />
+          <stop offset="100%" stopColor="#71717A" />
+        </linearGradient>
+        <linearGradient id={rightBaseTopId} x1="32" y1="39" x2="49" y2="39" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#E4E4E7" />
+          <stop offset="55%" stopColor="#D4D4D8" />
+          <stop offset="100%" stopColor="#F4F4F5" />
+        </linearGradient>
+        <linearGradient id={rightBaseBotId} x1="33" y1="44" x2="50" y2="44" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#A1A1AA" />
+          <stop offset="52%" stopColor="#71717A" />
+          <stop offset="100%" stopColor="#8C8C96" />
+        </linearGradient>
+        <filter id={shadowId} x="-20%" y="-20%" width="140%" height="140%">
+          <feGaussianBlur in="SourceAlpha" stdDeviation="1.9" />
+          <feOffset dx="0" dy="2.2" result="offsetblur" />
+          <feComponentTransfer>
+            <feFuncA type="linear" slope="0.48" />
+          </feComponentTransfer>
+          <feMerge>
+            <feMergeNode />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+        <clipPath id={tileClipId}>
+          <rect x="4" y="4" width="56" height="56" rx="15" />
+        </clipPath>
+        <clipPath id={deltaClipId}>
+          <path d="M30.18 15.16 C30.98 13.78 33.02 13.78 33.82 15.16 L49.55 42.16 C50.35 43.54 49.35 45.28 47.74 45.28 L16.26 45.28 C14.65 45.28 13.65 43.54 14.45 42.16 Z" />
+        </clipPath>
       </defs>
-      <rect x="4" y="4" width="56" height="56" rx="15" fill={`url(#${bgId})`} />
-      <rect x="4" y="4" width="56" height="56" rx="15" fill={`url(#${sheenId})`} />
-      <rect x="4" y="4" width="56" height="56" rx="15" fill={`url(#${ambientId})`} />
-      <rect x="4.5" y="4.5" width="55" height="55" rx="14.5" stroke="#FFFFFF" strokeOpacity="0.08" strokeWidth="1" />
-      <path d="M48.33 40.69 A18.5 18.5 0 1 1 25.07 14.85" stroke={`url(#${outerArcId})`} strokeWidth="4.5" strokeLinecap="round" />
-      <path d="M21.51 28.08 A11.2 11.2 0 1 1 34.80 42.84" stroke={`url(#${innerArcId})`} strokeWidth="3.3" strokeLinecap="round" />
-      <circle cx="32" cy="32" r="10" fill={`url(#${coreGlowId})`} />
-      <circle cx="32" cy="32" r="4.85" fill={`url(#${coreFillId})`} />
-      <circle cx="45.75" cy="19.62" r="7.2" fill={`url(#${nodeGlowId})`} />
-      <circle cx="45.75" cy="19.62" r="3.45" fill={`url(#${nodeFillId})`} />
+      <g clipPath={`url(#${tileClipId})`}>
+        <rect x="4" y="4" width="56" height="56" rx="15" fill={`url(#${bgId})`} />
+        <rect x="4" y="4" width="56" height="56" rx="15" fill={`url(#${sheenId})`} />
+        <rect x="4" y="4" width="56" height="56" rx="15" fill={`url(#${glow1Id})`} />
+        <rect x="4" y="4" width="56" height="56" rx="15" fill={`url(#${glow2Id})`} />
+      </g>
+      <rect x="4.5" y="4.5" width="55" height="55" rx="14.5" stroke={`url(#${rimId})`} strokeWidth="1" />
+      <g filter={`url(#${shadowId})`}>
+        <g clipPath={`url(#${deltaClipId})`}>
+          <polygon points="32,12.5 12.6,45.8 18.8,42.2 32,19.6" fill={`url(#${leftOuterId})`} />
+          <polygon points="32,19.6 18.8,42.2 23.6,39.4 32,25.0" fill={`url(#${leftInnerId})`} />
+          <polygon points="18.8,42.2 23.6,39.4 29.7,39.4 30.8,42.2" fill={`url(#${leftBaseTopId})`} />
+          <polygon points="12.6,45.8 18.8,42.2 30.8,42.2 32.0,45.8" fill={`url(#${leftBaseBotId})`} />
+          <polygon points="32,12.5 51.4,45.8 45.2,42.2 32,19.6" fill={`url(#${rightOuterId})`} />
+          <polygon points="32,19.6 45.2,42.2 40.4,39.4 32,25.0" fill={`url(#${rightInnerId})`} />
+          <polygon points="45.2,42.2 40.4,39.4 32.6,39.4 33.7,42.2" fill={`url(#${rightBaseTopId})`} />
+          <polygon points="51.4,45.8 45.2,42.2 33.7,42.2 34.9,45.8" fill={`url(#${rightBaseBotId})`} />
+          <polyline points="32,19.6 18.8,42.2 30.7,42.2" stroke="#FFFFFF" strokeOpacity="0.18" strokeWidth="0.45" strokeLinejoin="round" fill="none" />
+          <polyline points="32,25.0 23.6,39.4 29.6,39.4" stroke="#FFFFFF" strokeOpacity="0.15" strokeWidth="0.4" strokeLinejoin="round" fill="none" />
+          <polyline points="32,19.6 45.2,42.2 33.8,42.2" stroke="#FFFFFF" strokeOpacity="0.42" strokeWidth="0.45" strokeLinejoin="round" fill="none" />
+          <polyline points="32,25.0 40.4,39.4 32.7,39.4" stroke="#FFFFFF" strokeOpacity="0.30" strokeWidth="0.4" strokeLinejoin="round" fill="none" />
+          <line x1="32" y1="13.5" x2="32" y2="25.0" stroke="#FFFFFF" strokeOpacity="0.34" strokeWidth="0.4" strokeLinecap="round" />
+        </g>
+      </g>
     </svg>
   );
 }

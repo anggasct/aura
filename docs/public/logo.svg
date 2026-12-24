@@ -1,53 +1,107 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
     <linearGradient id="aura-bg" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0B1020" />
-      <stop offset="100%" stop-color="#141D34" />
+      <stop offset="0%" stop-color="#18181B" />
+      <stop offset="52%" stop-color="#0A0A0B" />
+      <stop offset="100%" stop-color="#050506" />
     </linearGradient>
-    <radialGradient id="aura-sheen" cx="18" cy="15" r="36" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1A2744" stop-opacity="0.85" />
-      <stop offset="100%" stop-color="#1A2744" stop-opacity="0" />
+    <radialGradient id="aura-sheen" cx="17" cy="12" r="40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3F3F46" stop-opacity="0.48" />
+      <stop offset="100%" stop-color="#3F3F46" stop-opacity="0" />
     </radialGradient>
-    <radialGradient id="aura-ambient" cx="32" cy="32" r="24" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.16" />
-      <stop offset="100%" stop-color="#2DD4BF" stop-opacity="0" />
+    <radialGradient id="aura-glow-1" cx="39" cy="24" r="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28" />
+      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.09" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
     </radialGradient>
-    <linearGradient id="aura-outer-arc" x1="14" y1="14" x2="50" y2="50" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#2DD4BF" />
-      <stop offset="52%" stop-color="#38BDF8" />
-      <stop offset="100%" stop-color="#818CF8" />
+    <radialGradient id="aura-glow-2" cx="44" cy="39" r="22" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A1A1AA" stop-opacity="0.30" />
+      <stop offset="60%" stop-color="#A1A1AA" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#A1A1AA" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="aura-rim" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.19" />
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#D4D4D8" stop-opacity="0.16" />
     </linearGradient>
-    <linearGradient id="aura-inner-arc" x1="20" y1="18" x2="44" y2="44" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#5EEAD4" />
-      <stop offset="100%" stop-color="#38BDF8" />
+    <linearGradient id="aura-left-outer" x1="32" y1="13" x2="14" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#71717A" />
+      <stop offset="48%" stop-color="#3F3F46" />
+      <stop offset="100%" stop-color="#27272A" />
     </linearGradient>
-    <radialGradient id="aura-core-glow" cx="32" cy="32" r="10" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#5EEAD4" stop-opacity="0.52" />
-      <stop offset="55%" stop-color="#38BDF8" stop-opacity="0.22" />
-      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0" />
-    </radialGradient>
-    <radialGradient id="aura-core-fill" cx="30.6" cy="30.6" r="6.4" gradientUnits="userSpaceOnUse">
+    <linearGradient id="aura-left-inner" x1="32" y1="18" x2="21" y2="41" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#52525B" />
+      <stop offset="100%" stop-color="#18181B" />
+    </linearGradient>
+    <linearGradient id="aura-left-base-top" x1="15" y1="39" x2="31" y2="39" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3F3F46" />
+      <stop offset="100%" stop-color="#52525B" />
+    </linearGradient>
+    <linearGradient id="aura-left-base-bot" x1="14" y1="44" x2="32" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1F1F23" />
+      <stop offset="100%" stop-color="#2E2E33" />
+    </linearGradient>
+    <linearGradient id="aura-right-outer" x1="32" y1="13" x2="50" y2="44" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFFFFF" />
-      <stop offset="68%" stop-color="#F8FAFC" />
-      <stop offset="100%" stop-color="#E0F2FE" />
-    </radialGradient>
-    <radialGradient id="aura-node-glow" cx="45.75" cy="19.62" r="7.2" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#5EEAD4" stop-opacity="0.48" />
-      <stop offset="100%" stop-color="#5EEAD4" stop-opacity="0" />
-    </radialGradient>
-    <radialGradient id="aura-node-fill" cx="44.85" cy="18.72" r="4.2" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#F8FAFC" />
-      <stop offset="100%" stop-color="#5EEAD4" />
-    </radialGradient>
+      <stop offset="32%" stop-color="#F4F4F5" />
+      <stop offset="68%" stop-color="#D4D4D8" />
+      <stop offset="100%" stop-color="#A1A1AA" />
+    </linearGradient>
+    <linearGradient id="aura-right-inner" x1="32" y1="18" x2="43" y2="41" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E4E4E7" />
+      <stop offset="52%" stop-color="#A1A1AA" />
+      <stop offset="100%" stop-color="#71717A" />
+    </linearGradient>
+    <linearGradient id="aura-right-base-top" x1="32" y1="39" x2="49" y2="39" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E4E4E7" />
+      <stop offset="55%" stop-color="#D4D4D8" />
+      <stop offset="100%" stop-color="#F4F4F5" />
+    </linearGradient>
+    <linearGradient id="aura-right-base-bot" x1="33" y1="44" x2="50" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A1A1AA" />
+      <stop offset="52%" stop-color="#71717A" />
+      <stop offset="100%" stop-color="#8C8C96" />
+    </linearGradient>
+    <filter id="aura-soft-shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="1.9" />
+      <feOffset dx="0" dy="2.2" result="offsetblur" />
+      <feComponentTransfer>
+        <feFuncA type="linear" slope="0.48" />
+      </feComponentTransfer>
+      <feMerge>
+        <feMergeNode />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <clipPath id="aura-tile-clip">
+      <rect x="4" y="4" width="56" height="56" rx="15" />
+    </clipPath>
+    <clipPath id="aura-delta-clip">
+      <path d="M30.18 15.16 C30.98 13.78 33.02 13.78 33.82 15.16 L49.55 42.16 C50.35 43.54 49.35 45.28 47.74 45.28 L16.26 45.28 C14.65 45.28 13.65 43.54 14.45 42.16 Z" />
+    </clipPath>
   </defs>
-  <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#aura-bg)" />
-  <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#aura-sheen)" />
-  <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#aura-ambient)" />
-  <rect x="4.5" y="4.5" width="55" height="55" rx="14.5" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1" />
-  <path d="M48.33 40.69 A18.5 18.5 0 1 1 25.07 14.85" stroke="url(#aura-outer-arc)" stroke-width="4.5" stroke-linecap="round" />
-  <path d="M21.51 28.08 A11.2 11.2 0 1 1 34.80 42.84" stroke="url(#aura-inner-arc)" stroke-width="3.3" stroke-linecap="round" />
-  <circle cx="32" cy="32" r="10" fill="url(#aura-core-glow)" />
-  <circle cx="32" cy="32" r="4.85" fill="url(#aura-core-fill)" />
-  <circle cx="45.75" cy="19.62" r="7.2" fill="url(#aura-node-glow)" />
-  <circle cx="45.75" cy="19.62" r="3.45" fill="url(#aura-node-fill)" />
+  <g clip-path="url(#aura-tile-clip)">
+    <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#aura-bg)" />
+    <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#aura-sheen)" />
+    <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#aura-glow-1)" />
+    <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#aura-glow-2)" />
+  </g>
+  <rect x="4.5" y="4.5" width="55" height="55" rx="14.5" stroke="url(#aura-rim)" stroke-width="1" />
+  <g filter="url(#aura-soft-shadow)">
+    <g clip-path="url(#aura-delta-clip)">
+      <polygon points="32,12.5 12.6,45.8 18.8,42.2 32,19.6" fill="url(#aura-left-outer)" />
+      <polygon points="32,19.6 18.8,42.2 23.6,39.4 32,25.0" fill="url(#aura-left-inner)" />
+      <polygon points="18.8,42.2 23.6,39.4 29.7,39.4 30.8,42.2" fill="url(#aura-left-base-top)" />
+      <polygon points="12.6,45.8 18.8,42.2 30.8,42.2 32.0,45.8" fill="url(#aura-left-base-bot)" />
+      <polygon points="32,12.5 51.4,45.8 45.2,42.2 32,19.6" fill="url(#aura-right-outer)" />
+      <polygon points="32,19.6 45.2,42.2 40.4,39.4 32,25.0" fill="url(#aura-right-inner)" />
+      <polygon points="45.2,42.2 40.4,39.4 32.6,39.4 33.7,42.2" fill="url(#aura-right-base-top)" />
+      <polygon points="51.4,45.8 45.2,42.2 33.7,42.2 34.9,45.8" fill="url(#aura-right-base-bot)" />
+      <polyline points="32,19.6 18.8,42.2 30.7,42.2" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="0.45" stroke-linejoin="round" fill="none" />
+      <polyline points="32,25.0 23.6,39.4 29.6,39.4" stroke="#FFFFFF" stroke-opacity="0.15" stroke-width="0.4" stroke-linejoin="round" fill="none" />
+      <polyline points="32,19.6 45.2,42.2 33.8,42.2" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="0.45" stroke-linejoin="round" fill="none" />
+      <polyline points="32,25.0 40.4,39.4 32.7,39.4" stroke="#FFFFFF" stroke-opacity="0.30" stroke-width="0.4" stroke-linejoin="round" fill="none" />
+      <line x1="32" y1="13.5" x2="32" y2="25.0" stroke="#FFFFFF" stroke-opacity="0.34" stroke-width="0.4" stroke-linecap="round" />
+    </g>
+  </g>
 </svg>
