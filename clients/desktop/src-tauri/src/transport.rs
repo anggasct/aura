@@ -29,6 +29,10 @@ use crate::profiles::{
 };
 
 const IDENTITY_CHALLENGE_PREFIX: &str = "aura-app-identity-v1";
+const HEADER_CLIENT_PLATFORM: &str = "x-aura-client-platform";
+const HEADER_CLIENT_VERSION: &str = "x-aura-client-version";
+const DESKTOP_CLIENT_PLATFORM: &str = "desktop";
+const DESKTOP_CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_API_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_CONTROL_JSON_BYTES: usize = 64 * 1024;
 const WS_OUTBOUND_CHANNEL_CAP: usize = 256;
@@ -407,9 +411,21 @@ fn is_forbidden_request_header(name: &str) -> bool {
             | "transfer-encoding"
             | "connection"
             | "upgrade"
+            | "x-aura-client-platform"
+            | "x-aura-client-version"
     ) || lower.starts_with("x-forwarded-")
         || lower.starts_with("sec-fetch-")
         || lower.starts_with("proxy-")
+}
+
+fn desktop_client_headers() -> Result<[(HeaderName, HeaderValue); 2], DesktopError> {
+    let platform_name = HeaderName::from_static(HEADER_CLIENT_PLATFORM);
+    let platform_val = HeaderValue::from_static(DESKTOP_CLIENT_PLATFORM);
+    let version_name = HeaderName::from_static(HEADER_CLIENT_VERSION);
+    let version_val = HeaderValue::from_str(DESKTOP_CLIENT_VERSION).map_err(|_| {
+        DesktopError::new(ErrorCode::Internal, "invalid desktop client version header")
+    })?;
+    Ok([(platform_name, platform_val), (version_name, version_val)])
 }
 
 struct CachedVerification {
@@ -782,6 +798,9 @@ impl TransportService {
         let auth_val = HeaderValue::from_str(&format!("Bearer {}", bearer.as_str()))
             .map_err(|_| DesktopError::new(ErrorCode::Internal, "invalid bearer token header"))?;
         headers.insert(AUTHORIZATION, auth_val);
+        for (name, val) in desktop_client_headers()? {
+            headers.insert(name, val);
+        }
 
         let mut req_builder = self.client.request(method, &url).headers(headers);
         if let Some(bytes) = request_body {
@@ -966,6 +985,9 @@ impl WsManager {
         let auth = HeaderValue::from_str(&format!("Bearer {}", bearer.as_str()))
             .map_err(|_| DesktopError::new(ErrorCode::Internal, "invalid WS bearer header"))?;
         req.headers_mut().insert(AUTHORIZATION, auth);
+        for (name, val) in desktop_client_headers()? {
+            req.headers_mut().insert(name, val);
+        }
 
         let (ws_stream, _) = connect_async(req).await.map_err(|_| {
             DesktopError::new(ErrorCode::TransportFailed, "WebSocket handshake failed")
@@ -1400,5 +1422,165 @@ mod tests {
         assert_eq!(decoded, png_bytes);
         let actual_sha = hex::encode(Sha256::digest(&decoded));
         assert_eq!(actual_sha, expected_sha);
+    }
+
+    #[tokio::test]
+    async fn api_request_injects_desktop_client_platform_and_version_headers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+
+        let server_task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 4096];
+            let n = stream.read(&mut req_buf).await.unwrap();
+            let raw_req = String::from_utf8_lossy(&req_buf[..n]).into_owned();
+            let _ = tx.send(raw_req);
+            let body = r#"{"ok":true}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+        });
+
+        let base_url = format!("http://{addr}");
+        let fp = format!("sha256:{}", "d".repeat(64));
+        let mem = Arc::new(crate::keychain::MemorySecretStore::new());
+        let keychain = KeychainService::new(mem);
+        keychain
+            .store_bearer_token("prof_hdr", "aura_dev_hdr")
+            .unwrap();
+        keychain.store_pinned_fingerprint("prof_hdr", &fp).unwrap();
+        let transport = TransportService::new(keychain).unwrap();
+        transport.record_verified("prof_hdr", &base_url, &fp);
+
+        let profile = DesktopProfile {
+            id: "prof_hdr".to_string(),
+            name: "Headers Test".to_string(),
+            mode: crate::profiles::ConnectionMode::Local,
+            base_url,
+            workspace_path: None,
+            mesh_remote_url: None,
+            device_id: Some("dev_hdr".to_string()),
+            pinned_fingerprint: Some(fp),
+            device_role: crate::profiles::DeviceRole::Companion,
+            remote_exec_enabled: false,
+            workspaces: Vec::new(),
+            primary_station_url: None,
+            created_at: "2026-12-24T00:00:00Z".to_string(),
+            updated_at: "2026-12-24T00:00:00Z".to_string(),
+        };
+
+        let mut spoofed_headers = HashMap::new();
+        spoofed_headers.insert("X-Aura-Client-Platform".to_string(), "web".to_string());
+        spoofed_headers.insert("X-Aura-Client-Version".to_string(), "0.0.1".to_string());
+
+        let resp = transport
+            .api_request(
+                &profile,
+                ApiRequestInput {
+                    profile_id: "prof_hdr".to_string(),
+                    method: "GET".to_string(),
+                    path: "/v1/app/system/capabilities".to_string(),
+                    headers: spoofed_headers,
+                    body: None,
+                    body_base64: None,
+                    response_encoding: None,
+                    skip_identity_cache: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status, 200);
+        server_task.await.unwrap();
+
+        let captured = rx.await.unwrap().to_ascii_lowercase();
+        assert!(captured.contains("x-aura-client-platform: desktop\r\n"));
+        assert!(captured.contains(&format!(
+            "x-aura-client-version: {}\r\n",
+            env!("CARGO_PKG_VERSION").to_ascii_lowercase()
+        )));
+    }
+
+    #[tokio::test]
+    async fn ws_connect_injects_desktop_client_platform_and_version_headers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        struct NoopSink;
+        impl WsFrameSink for NoopSink {
+            fn on_text(&self, _connection_id: &str, _text: String) {}
+            fn on_binary(&self, _connection_id: &str, _bytes: Vec<u8>) {}
+            fn on_closed(&self, _connection_id: &str, _reason: String) {}
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+
+        let server_task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 4096];
+            let n = stream.read(&mut req_buf).await.unwrap();
+            let raw_req = String::from_utf8_lossy(&req_buf[..n]).into_owned();
+            let _ = tx.send(raw_req);
+            let resp =
+                "HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        });
+
+        let base_url = format!("http://{addr}");
+        let fp = format!("sha256:{}", "e".repeat(64));
+        let mem = Arc::new(crate::keychain::MemorySecretStore::new());
+        let keychain = KeychainService::new(mem);
+        keychain
+            .store_bearer_token("prof_ws", "aura_dev_ws")
+            .unwrap();
+        keychain.store_pinned_fingerprint("prof_ws", &fp).unwrap();
+        let transport = TransportService::new(keychain.clone()).unwrap();
+        transport.record_verified("prof_ws", &base_url, &fp);
+        let ws = WsManager::new(keychain);
+
+        let profile = DesktopProfile {
+            id: "prof_ws".to_string(),
+            name: "WS Headers Test".to_string(),
+            mode: crate::profiles::ConnectionMode::Local,
+            base_url,
+            workspace_path: None,
+            mesh_remote_url: None,
+            device_id: Some("dev_ws".to_string()),
+            pinned_fingerprint: Some(fp),
+            device_role: crate::profiles::DeviceRole::Companion,
+            remote_exec_enabled: false,
+            workspaces: Vec::new(),
+            primary_station_url: None,
+            created_at: "2026-12-24T00:00:00Z".to_string(),
+            updated_at: "2026-12-24T00:00:00Z".to_string(),
+        };
+
+        let _ = ws
+            .connect(
+                "conn_hdr",
+                &profile,
+                &transport,
+                "/v1/app/realtime",
+                Arc::new(NoopSink),
+            )
+            .await;
+        server_task.await.unwrap();
+
+        let captured = rx.await.unwrap().to_ascii_lowercase();
+        assert!(captured.contains("x-aura-client-platform: desktop\r\n"));
+        assert!(captured.contains(&format!(
+            "x-aura-client-version: {}\r\n",
+            env!("CARGO_PKG_VERSION").to_ascii_lowercase()
+        )));
     }
 }

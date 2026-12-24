@@ -111,6 +111,9 @@ import dev.aura.mobile.ui.components.RewindSheetContent
 import dev.aura.mobile.ui.components.RunDetailSheetCallbacks
 import dev.aura.mobile.ui.components.RunDetailSheetContent
 import dev.aura.mobile.ui.components.SkillPickerSheet
+import dev.aura.mobile.ui.components.UpdateAuraAppBlockingScreen
+import dev.aura.mobile.ui.components.UpgradeServerBlockingScreen
+import dev.aura.mobile.ui.components.UpgradeServerScreenCallbacks
 import dev.aura.mobile.ui.components.canvasStatusColor
 import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
 import dev.aura.mobile.ui.icons.AuraIcons
@@ -177,6 +180,7 @@ data class AuraAppRootCallbacks(
     val onStopTalkScreenShare: () -> Unit = {},
     val talkCameraPreviewSlot: @Composable (useFrontCamera: Boolean, onFrame: (ByteArray, Int, Int, Byte) -> Unit) -> Unit = { _, _ -> },
     val onOpenAppSettings: () -> Unit = {},
+    val onOpenExternalUrl: (String) -> Unit = {},
     val onDismissCrashReport: () -> Unit = {},
 )
 
@@ -302,6 +306,7 @@ fun AuraAppRoot(
             state.route == AppRoute.AMBIENT_FLEET ||
             state.route == AppRoute.PRIVACY_EDGE ||
             state.route == AppRoute.MESH_SYNC ||
+            state.route == AppRoute.SERVER_UPDATES ||
             state.route == AppRoute.DEVICE_CAPABILITIES ||
             state.route == AppRoute.DEVICE_ACTIVITY_LOG ||
             state.route == AppRoute.VOICE
@@ -356,8 +361,36 @@ fun AuraAppRoot(
         PlatformSystemBarEffect(isDark = c.isDark)
 
         Box(modifier = Modifier.fillMaxSize().background(c.bg)) {
+            val upgradeState = state.clientUpgradeRequired
+            val serverCaps = state.serverCapabilities
             if (state.appLocked) {
                 AppLockOverlay(onUnlock = callbacks.onUnlockAppBiometric)
+            } else if (upgradeState != null) {
+                UpdateAuraAppBlockingScreen(
+                    upgradeState = upgradeState,
+                    onOpenDownloadUrl = { url -> callbacks.onOpenExternalUrl(url) },
+                    onCopyDownloadUrl = { url ->
+                        callbacks.onCopyText(url)
+                        controller.showToast("Update link copied")
+                    },
+                    onRetryConnection = { controller.retryAfterCompatibilityBlock() },
+                )
+            } else if (state.isServerApiTooOld && serverCaps != null) {
+                val hasConfigAdmin = state.paired?.capabilities?.contains("config_admin") == true
+                UpgradeServerBlockingScreen(
+                    capabilities = serverCaps,
+                    serverUpdate = state.serverUpdate,
+                    hasConfigAdmin = hasConfigAdmin,
+                    callbacks = UpgradeServerScreenCallbacks(
+                        onCheckForUpdate = { controller.refreshServerUpdateState(refresh = true) },
+                        onUpdateServerNow = { controller.applyServerUpdate() },
+                        onCopyCommand = { cmd ->
+                            callbacks.onCopyText(cmd)
+                            controller.showToast("Command copied")
+                        },
+                        onRetryConnection = { controller.retryAfterCompatibilityBlock() },
+                    ),
+                )
             } else {
                 Column(modifier = Modifier.fillMaxSize()) {
                     GlobalSovereignSafetyBanners(
@@ -996,6 +1029,7 @@ private fun AuraRouteScreenContent(
         AppRoute.PROJECTS,
         AppRoute.SETUP_WIZARD,
         AppRoute.CONFIG_CONTROL,
+        AppRoute.SERVER_UPDATES,
         -> AuraSettingsAndConfigRouteScreen(
             route = route,
             state = state,
@@ -1498,9 +1532,27 @@ private fun AuraSettingsAndConfigRouteScreen(
                     onOpenFiduciaryCenter = { controller.openFiduciaryCenter(returnTo = AppRoute.SETTINGS) },
                     onOpenPrivacyEdge = { controller.openPrivacyEdge(returnTo = AppRoute.SETTINGS) },
                     onOpenMeshSync = { controller.openMeshSync(returnTo = AppRoute.SETTINGS) },
+                    onOpenServerUpdates = { controller.openServerUpdates(returnTo = AppRoute.SETTINGS) },
                     onCheckForAppUpdate = { controller.checkForAppUpdate() },
                     onDownloadAppUpdate = { controller.downloadAndVerifyAppUpdate() },
                     onInstallAppUpdate = { controller.installVerifiedAppUpdate() },
+                ),
+            )
+        }
+
+        AppRoute.SERVER_UPDATES -> {
+            ServerUpdateScreen(
+                updateState = state.serverUpdate,
+                callbacks = ServerUpdateScreenCallbacks(
+                    onBack = { controller.navigateBack() },
+                    onSelectChannel = { ch -> controller.selectServerUpdateChannel(ch) },
+                    onCheckNow = { controller.refreshServerUpdateState(refresh = true) },
+                    onApplyUpdate = { controller.applyServerUpdate() },
+                    onRollback = { ver, sha -> controller.rollbackServerUpdate(ver, sha) },
+                    onCopyCommand = { cmd ->
+                        callbacks.onCopyText(cmd)
+                        controller.showToast("Command copied")
+                    },
                 ),
             )
         }

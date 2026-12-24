@@ -1,7 +1,9 @@
 package dev.aura.mobile.domain
 
 import dev.aura.mobile.crypto.AuraCrypto
+import dev.aura.mobile.crypto.HexCodec
 import dev.aura.mobile.crypto.IdentityVerificationException
+import dev.aura.mobile.crypto.PlatformCrypto
 import dev.aura.mobile.crypto.SetupUri
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.protocol.AppApiException
@@ -27,6 +29,13 @@ import dev.aura.mobile.protocol.SecretWriteRequest
 import dev.aura.mobile.protocol.SetupClaimRequest
 import dev.aura.mobile.protocol.SystemRestartRequest
 import dev.aura.mobile.protocol.SystemRestartResponse
+import dev.aura.mobile.protocol.SystemCapabilitiesResponse
+import dev.aura.mobile.protocol.SystemUpdateApplyRequest
+import dev.aura.mobile.protocol.SystemUpdateChallengeRequest
+import dev.aura.mobile.protocol.SystemUpdateCheckResponse
+import dev.aura.mobile.protocol.SystemUpdateJobAcceptedResponse
+import dev.aura.mobile.protocol.SystemUpdateRollbackRequest
+import dev.aura.mobile.protocol.SystemUpdateStatusResponse
 import dev.aura.mobile.protocol.TestConnectionRequest
 import dev.aura.mobile.protocol.TestConnectionResponse
 import dev.aura.mobile.protocol.VaultSecretMeta
@@ -783,6 +792,123 @@ class ConfigControlCoordinator(
                 reason = reason,
                 unlockProof = proof,
             ),
+        )
+    }
+
+    suspend fun getSystemCapabilities(): SystemCapabilitiesResponse {
+        val paired = requirePaired()
+        return api.getSystemCapabilities(paired.baseUrl, paired.credential)
+    }
+
+    suspend fun checkServerUpdate(
+        refresh: Boolean = false,
+        channel: String? = null,
+    ): SystemUpdateCheckResponse {
+        val paired = requirePaired()
+        return api.checkServerUpdate(
+            baseUrl = paired.baseUrl,
+            credential = paired.credential,
+            refresh = refresh,
+            channel = channel,
+        )
+    }
+
+    suspend fun getServerUpdateStatus(): SystemUpdateStatusResponse {
+        val paired = requirePaired()
+        return api.getServerUpdateStatus(paired.baseUrl, paired.credential)
+    }
+
+    suspend fun applyServerUpdate(
+        targetVersion: String,
+        sha256: String,
+        targetTag: String? = null,
+        channel: String? = null,
+    ): SystemUpdateJobAcceptedResponse {
+        val paired = requirePaired()
+        val normalizedDigest = sha256.trim().lowercase()
+        val challenge = api.createServerUpdateChallenge(
+            baseUrl = paired.baseUrl,
+            credential = paired.credential,
+            request = SystemUpdateChallengeRequest(
+                action = "apply",
+                targetVersion = targetVersion,
+                sha256 = normalizedDigest,
+            ),
+        )
+        val canonicalMsg = AuraCrypto.buildSystemUpdateMessage(
+            deviceId = challenge.deviceId.ifBlank { paired.deviceId },
+            nonce = challenge.nonce,
+            action = "apply",
+            targetVersion = challenge.targetVersion.ifBlank { targetVersion },
+            targetSha256 = challenge.targetSha256.ifBlank { normalizedDigest },
+        )
+        val sig = hardwareKeyStore.signApprovalUnlock(
+            canonicalMessage = canonicalMsg,
+            promptTitle = "Update Aura Server",
+            promptSubtitle = "Confirm once to verify, back up, and update to $targetVersion",
+        )
+        val proof = ConfigUnlockProof(
+            nonce = challenge.nonce,
+            sigFormat = sig.sigFormat,
+            signature = sig.signatureB64,
+        )
+        val idempotencyKey = "mob_upd_${HexCodec.encodeLower(PlatformCrypto.randomBytes(12))}"
+        return api.applyServerUpdate(
+            baseUrl = paired.baseUrl,
+            credential = paired.credential,
+            request = SystemUpdateApplyRequest(
+                targetVersion = targetVersion,
+                targetTag = targetTag?.takeIf { it.isNotBlank() },
+                sha256 = normalizedDigest,
+                channel = channel?.takeIf { it.isNotBlank() },
+                unlockProof = proof,
+            ),
+            idempotencyKey = idempotencyKey,
+        )
+    }
+
+    suspend fun rollbackServerUpdate(
+        targetVersion: String,
+        sha256: String,
+    ): SystemUpdateJobAcceptedResponse {
+        val paired = requirePaired()
+        val normalizedDigest = sha256.trim().lowercase()
+        val challenge = api.createServerUpdateChallenge(
+            baseUrl = paired.baseUrl,
+            credential = paired.credential,
+            request = SystemUpdateChallengeRequest(
+                action = "rollback",
+                targetVersion = targetVersion,
+                sha256 = normalizedDigest,
+            ),
+        )
+        val canonicalMsg = AuraCrypto.buildSystemUpdateMessage(
+            deviceId = challenge.deviceId.ifBlank { paired.deviceId },
+            nonce = challenge.nonce,
+            action = "rollback",
+            targetVersion = challenge.targetVersion.ifBlank { targetVersion },
+            targetSha256 = challenge.targetSha256.ifBlank { normalizedDigest },
+        )
+        val sig = hardwareKeyStore.signApprovalUnlock(
+            canonicalMessage = canonicalMsg,
+            promptTitle = "Restore Previous Aura Server",
+            promptSubtitle = "Confirm once to restore server backup $targetVersion",
+        )
+        val proof = ConfigUnlockProof(
+            nonce = challenge.nonce,
+            sigFormat = sig.sigFormat,
+            signature = sig.signatureB64,
+        )
+        val idempotencyKey = "mob_rb_${HexCodec.encodeLower(PlatformCrypto.randomBytes(12))}"
+        return api.rollbackServerUpdate(
+            baseUrl = paired.baseUrl,
+            credential = paired.credential,
+            request = SystemUpdateRollbackRequest(
+                targetVersion = targetVersion,
+                sha256 = normalizedDigest,
+                unlockProof = proof,
+            ),
+            idempotencyKey = idempotencyKey,
         )
     }
 

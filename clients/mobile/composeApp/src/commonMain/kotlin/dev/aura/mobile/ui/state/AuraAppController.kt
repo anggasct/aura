@@ -40,6 +40,11 @@ import dev.aura.mobile.protocol.ActivityStaffClarificationPayload
 import dev.aura.mobile.protocol.ActivityWorktreeSummary
 import dev.aura.mobile.protocol.AnswerClarificationRequest
 import dev.aura.mobile.protocol.AppApiException
+import dev.aura.mobile.protocol.ClientUpgradeRequiredException
+import dev.aura.mobile.protocol.SystemCapabilitiesResponse
+import dev.aura.mobile.protocol.SystemUpdateStatusResponse
+import dev.aura.mobile.protocol.WsSystemUpdateCompletedPayload
+import dev.aura.mobile.protocol.WsSystemUpdateProgressPayload
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ApprovalSettledPayload
 import dev.aura.mobile.protocol.AuraWireJson
@@ -244,6 +249,7 @@ enum class AppRoute {
     AMBIENT_FLEET,
     PRIVACY_EDGE,
     MESH_SYNC,
+    SERVER_UPDATES,
 }
 
 data class ActiveToolActivity(
@@ -377,7 +383,12 @@ data class AuraUiState(
     val toastIsError: Boolean = false,
     val rotatingCredential: Boolean = false,
     val appUpdate: AppUpdateUiState = AppUpdateUiState(),
+    val serverCapabilities: SystemCapabilitiesResponse? = null,
+    val serverUpdate: ServerUpdateUiState = ServerUpdateUiState(),
+    val clientUpgradeRequired: ClientUpgradeRequiredState? = null,
 ) {
+    val isServerApiTooOld: Boolean
+        get() = serverCapabilities?.isServerBelowFloor == true
     val openApprovalsCount: Int
         get() = approvals.count { it.state == "opening" || it.state == "pending" }
 
@@ -807,6 +818,8 @@ class AuraAppController(
         val hasMoreBefore: Boolean?,
     )
 
+    private var serverUpdatePollJob: Job? = null
+
     private fun seedCachedEventWindow(sessionId: String, cached: List<TurnEvent>): SeededEventWindow {
         sessionEventWindowLimits[sessionId] = EVENT_PAGE_LIMIT
         if (cached.isEmpty()) {
@@ -832,6 +845,11 @@ class AuraAppController(
                 if (conn == RealtimeConnectionState.CONNECTED && prev != RealtimeConnectionState.CONNECTED) {
                     recoverTalkSessionAfterReconnect()
                     onNodeRealtimeConnected()
+                    refreshServerCapabilitiesAsync()
+                    val currentState = _state.value
+                    if (currentState.serverUpdate.isJobActive || currentState.route == AppRoute.SERVER_UPDATES) {
+                        refreshServerUpdateState(refresh = false)
+                    }
                 }
             }
         }
@@ -3253,6 +3271,7 @@ class AuraAppController(
             webQrInspectGen++
             webSessionsGen++
             stopCronRunPolling()
+            stopServerUpdatePolling()
             clearPendingStreamingDelta()
             approvalsRefresher.cancel()
             clarificationsRefresher.cancel()
@@ -4277,6 +4296,13 @@ class AuraAppController(
         val paired = _state.value.paired
         when (event) {
             is RealtimeEvent.DeviceRevoked -> handleRevoked()
+            is RealtimeEvent.UpgradeRequired -> handleClientUpgradeRequired(
+                minVersion = event.minVersion,
+                currentVersion = event.currentVersion,
+                platform = event.platform,
+                downloadUrl = event.downloadUrl,
+                message = event.message,
+            )
             is RealtimeEvent.ConnectionLimited -> {
                 showToast(
                     "Too many open connections to your Aura station. Close another client or reconnect.",
@@ -4331,6 +4357,78 @@ class AuraAppController(
                                 )
                             }
                             refreshPersonasAsync()
+                        }
+                    }
+                    "system.update.progress" -> {
+                        val payload = frame.payload?.let {
+                            runCatching {
+                                AuraWireJson.decodeFromJsonElement(WsSystemUpdateProgressPayload.serializer(), it)
+                            }.getOrNull()
+                        }
+                        if (payload != null) {
+                            _state.update { st ->
+                                val prev = st.serverUpdate.jobStatus
+                                st.copy(
+                                    serverUpdate = st.serverUpdate.copy(
+                                        jobStatus = SystemUpdateStatusResponse(
+                                            jobId = payload.jobId.ifBlank { prev?.jobId },
+                                            action = payload.action.ifBlank { prev?.action },
+                                            state = payload.state,
+                                            previousVersion = payload.previousVersion.ifBlank { prev?.previousVersion },
+                                            targetVersion = payload.targetVersion.ifBlank { prev?.targetVersion },
+                                            progressPct = payload.progressPct,
+                                            rollbackAvailable = prev?.rollbackAvailable ?: false,
+                                            rollbackTargetVersion = prev?.rollbackTargetVersion,
+                                            rollbackTargetSha256 = prev?.rollbackTargetSha256,
+                                        ),
+                                    ),
+                                )
+                            }
+                            if (payload.state in ACTIVE_SERVER_UPDATE_PHASES) {
+                                ensureServerUpdatePolling()
+                            }
+                        }
+                    }
+                    "system.update.completed" -> {
+                        val payload = frame.payload?.let {
+                            runCatching {
+                                AuraWireJson.decodeFromJsonElement(WsSystemUpdateCompletedPayload.serializer(), it)
+                            }.getOrNull()
+                        }
+                        if (payload != null) {
+                            stopServerUpdatePolling()
+                            _state.update { st ->
+                                val prev = st.serverUpdate.jobStatus
+                                st.copy(
+                                    serverUpdate = st.serverUpdate.copy(
+                                        submitting = false,
+                                        jobStatus = SystemUpdateStatusResponse(
+                                            jobId = payload.jobId.ifBlank { prev?.jobId },
+                                            action = payload.action.ifBlank { prev?.action },
+                                            state = payload.state,
+                                            previousVersion = payload.previousVersion.ifBlank { prev?.previousVersion },
+                                            targetVersion = payload.currentVersion.ifBlank { prev?.targetVersion },
+                                            progressPct = 100,
+                                            failureCode = payload.failureCode,
+                                            failureReason = payload.failureReason,
+                                            rollbackAvailable = prev?.rollbackAvailable ?: false,
+                                            rollbackTargetVersion = prev?.rollbackTargetVersion,
+                                            rollbackTargetSha256 = prev?.rollbackTargetSha256,
+                                        ),
+                                    ),
+                                )
+                            }
+                            if (payload.state == "succeeded") {
+                                showToast("Aura Server updated to ${payload.currentVersion}")
+                            } else if (payload.state == "rolled_back") {
+                                showToast(
+                                    payload.failureReason?.ifBlank { null }
+                                        ?: "Aura Server rolled back to the previous version.",
+                                    isError = true,
+                                )
+                            }
+                            refreshServerCapabilitiesAsync()
+                            refreshServerUpdateState(refresh = false)
                         }
                     }
                     "diagnostics.client_error" -> {
@@ -14790,6 +14888,462 @@ class AuraAppController(
                             errorMessage = msg,
                         ),
                     )
+                }
+                showToast(msg, isError = true)
+            }
+        }
+    }
+
+    fun handleClientUpgradeRequired(
+        minVersion: String,
+        currentVersion: String,
+        platform: String,
+        downloadUrl: String,
+        message: String,
+    ) {
+        var needsHydration = false
+        _state.update { st ->
+            val existing = st.clientUpgradeRequired
+            val mergedMin = minVersion.ifBlank { existing?.minVersion.orEmpty() }
+            val mergedCur = currentVersion.ifBlank { existing?.currentVersion.orEmpty() }
+            val mergedPlatform = platform.ifBlank { existing?.platform.orEmpty() }
+            val mergedUrl = downloadUrl.ifBlank { existing?.downloadUrl.orEmpty() }
+            val mergedMsg = message.ifBlank {
+                existing?.message?.ifBlank { null }
+                    ?: "Please update Aura Mobile to connect to this server."
+            }
+            needsHydration = mergedUrl.isBlank() || mergedMin.isBlank()
+            st.copy(
+                clientUpgradeRequired = ClientUpgradeRequiredState(
+                    minVersion = mergedMin,
+                    currentVersion = mergedCur,
+                    platform = mergedPlatform,
+                    downloadUrl = mergedUrl,
+                    message = mergedMsg,
+                ),
+            )
+        }
+        if (needsHydration) {
+            refreshServerCapabilitiesAsync()
+        }
+    }
+
+    fun handleClientUpgradeRequired(err: ClientUpgradeRequiredException) {
+        handleClientUpgradeRequired(
+            minVersion = err.minVersion,
+            currentVersion = err.currentVersion,
+            platform = err.platform,
+            downloadUrl = err.downloadUrl,
+            message = err.message,
+        )
+    }
+
+    fun retryAfterCompatibilityBlock() {
+        val paired = _state.value.paired ?: return
+        _state.update { st -> st.copy(clientUpgradeRequired = null) }
+        refreshServerCapabilitiesAsync()
+        realtime.connect(
+            scope = scope,
+            baseUrl = paired.baseUrl,
+            credential = paired.credential,
+            initialHubEpoch = paired.hubEpoch,
+            initialLastWsSeq = paired.lastWsSeq,
+        )
+    }
+
+    fun refreshServerCapabilitiesAsync() {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            try {
+                val caps = api.getSystemCapabilities(paired.baseUrl, paired.credential)
+                _state.update { st ->
+                    val existing = st.clientUpgradeRequired
+                    val compat = caps.clientCompat
+                    val mergedUpgrade = when {
+                        compat.status == "client_upgrade_required" || existing != null -> {
+                            ClientUpgradeRequiredState(
+                                minVersion = compat.minVersion.ifBlank { existing?.minVersion.orEmpty() },
+                                currentVersion = compat.currentVersion.ifBlank { existing?.currentVersion.orEmpty() },
+                                platform = compat.platform.ifBlank { existing?.platform.orEmpty() },
+                                downloadUrl = compat.downloadUrl.ifBlank { existing?.downloadUrl.orEmpty() },
+                                message = existing?.message?.ifBlank { null }
+                                    ?: "Please update Aura Mobile to connect to this server.",
+                            )
+                        }
+                        else -> null
+                    }
+                    st.copy(
+                        serverCapabilities = caps,
+                        clientUpgradeRequired = mergedUpgrade,
+                        serverUpdate = st.serverUpdate.copy(capabilities = caps),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: ClientUpgradeRequiredException) {
+                handleClientUpgradeRequired(e)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun stopServerUpdatePolling() {
+        serverUpdatePollJob?.cancel()
+        serverUpdatePollJob = null
+    }
+
+    private fun handleServerUpdateTerminalTransition(
+        previousActive: Boolean,
+        status: SystemUpdateStatusResponse,
+    ) {
+        if (!previousActive || status.state in ACTIVE_SERVER_UPDATE_PHASES || status.state == "idle") {
+            return
+        }
+        stopServerUpdatePolling()
+        when (status.state) {
+            "succeeded" -> {
+                val versionLabel = status.expectedVersion?.takeIf { it.isNotBlank() }
+                    ?: status.targetVersion?.takeIf { it.isNotBlank() }
+                    ?: "the latest version"
+                showToast("Aura Server updated to $versionLabel")
+            }
+            "rolled_back" -> {
+                showToast(
+                    status.failureReason?.takeIf { it.isNotBlank() }
+                        ?: "Aura Server rolled back to the previous version.",
+                    isError = true,
+                )
+            }
+            "failed" -> {
+                showToast(
+                    status.failureReason?.takeIf { it.isNotBlank() }
+                        ?: "Server update did not complete.",
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    private fun ensureServerUpdatePolling() {
+        if (serverUpdatePollJob?.isActive == true) return
+        val coordinator = configControlCoordinator ?: return
+        serverUpdatePollJob = scope.launch {
+            try {
+                while (_state.value.serverUpdate.isJobActive) {
+                    delay(2_500L)
+                    if (!_state.value.serverUpdate.isJobActive) break
+                    val status = try {
+                        coordinator.getServerUpdateStatus()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: ClientUpgradeRequiredException) {
+                        _state.update { st ->
+                            st.copy(
+                                serverUpdate = st.serverUpdate.copy(
+                                    loading = false,
+                                    checking = false,
+                                    submitting = false,
+                                ),
+                            )
+                        }
+                        handleClientUpgradeRequired(e)
+                        break
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (status != null) {
+                        val wasActive = _state.value.serverUpdate.isJobActive
+                        _state.update { st ->
+                            st.copy(serverUpdate = st.serverUpdate.copy(jobStatus = status))
+                        }
+                        if (status.state !in ACTIVE_SERVER_UPDATE_PHASES) {
+                            handleServerUpdateTerminalTransition(wasActive, status)
+                            refreshServerCapabilitiesAsync()
+                            refreshServerUpdateState(refresh = false)
+                            break
+                        }
+                    }
+                }
+            } finally {
+                serverUpdatePollJob = null
+            }
+        }
+    }
+
+    fun openServerUpdates(returnTo: AppRoute? = null) {
+        _state.update { st ->
+            st.copy(
+                route = AppRoute.SERVER_UPDATES,
+                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.SERVER_UPDATES, returnTo),
+            )
+        }
+        refreshServerUpdateState(refresh = false)
+    }
+
+    fun selectServerUpdateChannel(channel: String) {
+        val normalized = if (channel == "preview") "preview" else "stable"
+        _state.update { st ->
+            st.copy(serverUpdate = st.serverUpdate.copy(channel = normalized))
+        }
+        refreshServerUpdateState(refresh = true)
+    }
+
+    fun refreshServerUpdateState(refresh: Boolean = false) {
+        val paired = _state.value.paired ?: return
+        val coordinator = configControlCoordinator ?: return
+        val channel = _state.value.serverUpdate.channel
+        _state.update { st ->
+            st.copy(
+                serverUpdate = st.serverUpdate.copy(
+                    loading = !refresh,
+                    checking = refresh,
+                    errorMessage = null,
+                    ownerRestricted = false,
+                ),
+            )
+        }
+        scope.launch {
+            try {
+                val caps = try {
+                    api.getSystemCapabilities(paired.baseUrl, paired.credential)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    null
+                }
+                if (caps != null) {
+                    _state.update { st ->
+                        st.copy(
+                            serverCapabilities = caps,
+                            serverUpdate = st.serverUpdate.copy(capabilities = caps),
+                        )
+                    }
+                    if (caps.updateMode == "desktop_sidecar") {
+                        _state.update { st ->
+                            st.copy(
+                                serverUpdate = st.serverUpdate.copy(
+                                    checkResult = null,
+                                    loading = false,
+                                    checking = false,
+                                    ownerRestricted = false,
+                                    errorMessage = null,
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                }
+                val wasActive = _state.value.serverUpdate.isJobActive
+                val status = try {
+                    coordinator.getServerUpdateStatus()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    null
+                }
+                val checked = coordinator.checkServerUpdate(refresh = refresh, channel = channel)
+                _state.update { st ->
+                    st.copy(
+                        serverUpdate = st.serverUpdate.copy(
+                            checkResult = checked,
+                            jobStatus = status ?: st.serverUpdate.jobStatus,
+                            loading = false,
+                            checking = false,
+                            ownerRestricted = false,
+                            errorMessage = null,
+                        ),
+                    )
+                }
+                if (status != null) {
+                    if (status.state in ACTIVE_SERVER_UPDATE_PHASES) {
+                        ensureServerUpdatePolling()
+                    } else {
+                        handleServerUpdateTerminalTransition(wasActive, status)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: ClientUpgradeRequiredException) {
+                _state.update { st ->
+                    st.copy(
+                        serverUpdate = st.serverUpdate.copy(
+                            loading = false,
+                            checking = false,
+                            submitting = false,
+                        ),
+                    )
+                }
+                handleClientUpgradeRequired(e)
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                if (e.statusCode == 403 || e.errorCode == "forbidden") {
+                    _state.update { st ->
+                        st.copy(
+                            serverUpdate = st.serverUpdate.copy(
+                                loading = false,
+                                checking = false,
+                                ownerRestricted = true,
+                                errorMessage = null,
+                            ),
+                        )
+                    }
+                } else {
+                    _state.update { st ->
+                        st.copy(
+                            serverUpdate = st.serverUpdate.copy(
+                                loading = false,
+                                checking = false,
+                                errorMessage = e.message,
+                            ),
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                _state.update { st ->
+                    st.copy(
+                        serverUpdate = st.serverUpdate.copy(
+                            loading = false,
+                            checking = false,
+                            errorMessage = e.message ?: "Unable to check for server updates.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyServerUpdate() {
+        val coordinator = configControlCoordinator ?: return
+        val current = _state.value.serverUpdate
+        val check = current.checkResult ?: return
+        if (!check.updateAvailable || !check.signatureVerified || current.submitting || current.isJobActive) return
+        _state.update { st ->
+            st.copy(serverUpdate = st.serverUpdate.copy(submitting = true, errorMessage = null))
+        }
+        scope.launch {
+            try {
+                val accepted = coordinator.applyServerUpdate(
+                    targetVersion = check.latestVersion,
+                    sha256 = check.sha256,
+                    targetTag = check.targetTag,
+                    channel = current.channel,
+                )
+                _state.update { st ->
+                    st.copy(
+                        serverUpdate = st.serverUpdate.copy(
+                            submitting = false,
+                            jobStatus = SystemUpdateStatusResponse(
+                                jobId = accepted.jobId,
+                                action = accepted.action,
+                                state = accepted.state,
+                                previousVersion = check.currentVersion,
+                                targetVersion = accepted.targetVersion,
+                                progressPct = 10,
+                                startedAt = accepted.startedAt,
+                                rollbackAvailable = check.rollbackAvailable,
+                                rollbackTargetVersion = check.rollbackTargetVersion,
+                                rollbackTargetSha256 = check.rollbackTargetSha256,
+                            ),
+                        ),
+                    )
+                }
+                if (accepted.state in ACTIVE_SERVER_UPDATE_PHASES) {
+                    ensureServerUpdatePolling()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: ClientUpgradeRequiredException) {
+                _state.update { st ->
+                    st.copy(
+                        serverUpdate = st.serverUpdate.copy(
+                            loading = false,
+                            checking = false,
+                            submitting = false,
+                        ),
+                    )
+                }
+                handleClientUpgradeRequired(e)
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                _state.update { st ->
+                    st.copy(serverUpdate = st.serverUpdate.copy(submitting = false, errorMessage = e.message))
+                }
+                showToast(e.message, isError = true)
+            } catch (e: Exception) {
+                val msg = e.message ?: "Server update cancelled or failed."
+                _state.update { st ->
+                    st.copy(serverUpdate = st.serverUpdate.copy(submitting = false, errorMessage = msg))
+                }
+                showToast(msg, isError = true)
+            }
+        }
+    }
+
+    fun rollbackServerUpdate(targetVersion: String, sha256: String) {
+        val coordinator = configControlCoordinator ?: return
+        val current = _state.value.serverUpdate
+        if (current.submitting || current.isJobActive) return
+        _state.update { st ->
+            st.copy(serverUpdate = st.serverUpdate.copy(submitting = true, errorMessage = null))
+        }
+        scope.launch {
+            try {
+                val accepted = coordinator.rollbackServerUpdate(
+                    targetVersion = targetVersion,
+                    sha256 = sha256,
+                )
+                _state.update { st ->
+                    st.copy(
+                        serverUpdate = st.serverUpdate.copy(
+                            submitting = false,
+                            jobStatus = SystemUpdateStatusResponse(
+                                jobId = accepted.jobId,
+                                action = accepted.action,
+                                state = accepted.state,
+                                previousVersion = current.currentVersion,
+                                targetVersion = accepted.targetVersion,
+                                progressPct = 40,
+                                startedAt = accepted.startedAt,
+                                rollbackAvailable = current.checkResult?.rollbackAvailable ?: false,
+                            ),
+                        ),
+                    )
+                }
+                if (accepted.state in ACTIVE_SERVER_UPDATE_PHASES) {
+                    ensureServerUpdatePolling()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: ClientUpgradeRequiredException) {
+                _state.update { st ->
+                    st.copy(
+                        serverUpdate = st.serverUpdate.copy(
+                            loading = false,
+                            checking = false,
+                            submitting = false,
+                        ),
+                    )
+                }
+                handleClientUpgradeRequired(e)
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                _state.update { st ->
+                    st.copy(serverUpdate = st.serverUpdate.copy(submitting = false, errorMessage = e.message))
+                }
+                showToast(e.message, isError = true)
+            } catch (e: Exception) {
+                val msg = e.message ?: "Server rollback cancelled or failed."
+                _state.update { st ->
+                    st.copy(serverUpdate = st.serverUpdate.copy(submitting = false, errorMessage = msg))
                 }
                 showToast(msg, isError = true)
             }

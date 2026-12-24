@@ -624,6 +624,159 @@ export interface IdentityProofResponse {
   relay_route_id?: string;
   relay_static_x25519_b64?: string;
   relay_binding_signature_b64?: string;
+  server_version?: string;
+  api_level?: number;
+  min_client_version?: Record<string, string>;
+}
+
+export type ServerUpdateMode = 'systemd_binary' | 'desktop_sidecar' | 'container' | 'unsupported' | string;
+
+export type ClientCompatStatus = 'ok' | 'unknown' | 'client_upgrade_required' | string;
+
+export interface ClientCompatInfo {
+  status: ClientCompatStatus;
+  platform?: string;
+  current_version?: string;
+  min_version?: string;
+  download_url: string;
+}
+
+export interface SystemCapabilitiesResponse {
+  server_version: string;
+  server_commit: string;
+  server_built: string;
+  server_profile: string;
+  api_level: number;
+  min_client_version: Record<string, string>;
+  update_mode: ServerUpdateMode;
+  update_supported: boolean;
+  update_guidance: string;
+  features: string[];
+  client_compat: ClientCompatInfo;
+}
+
+export interface SystemUpdateBackupItem {
+  version: string;
+  commit?: string;
+  sha256: string;
+}
+
+export interface SystemUpdateCheckResponse {
+  update_mode: ServerUpdateMode;
+  update_supported: boolean;
+  update_guidance: string;
+  current_version: string;
+  current_commit: string;
+  latest_version: string;
+  latest_commit: string;
+  target_tag: string;
+  asset_name: string;
+  sha256: string;
+  release_notes: string;
+  published_at?: string;
+  update_available: boolean;
+  signature_verified: boolean;
+  rollback_available: boolean;
+  rollback_target_version?: string;
+  rollback_target_sha256?: string;
+  available_backups?: SystemUpdateBackupItem[];
+}
+
+export type SystemUpdateAction = 'apply' | 'rollback';
+
+export interface SystemUpdateChallengeRequest {
+  action: SystemUpdateAction;
+  target_version: string;
+  sha256: string;
+}
+
+export interface SystemUpdateChallengeResponse {
+  nonce: string;
+  domain: string;
+  device_id: string;
+  action: SystemUpdateAction;
+  target_version: string;
+  target_sha256: string;
+  expires_at: string;
+  webauthn_options?: WebAuthnRequestOptions;
+}
+
+export interface SystemUpdateApplyRequest {
+  target_version: string;
+  target_tag?: string;
+  sha256: string;
+  channel?: 'stable' | 'preview';
+  unlock_proof: ConfigUnlockProof;
+}
+
+export interface SystemUpdateRollbackRequest {
+  target_version: string;
+  sha256: string;
+  unlock_proof: ConfigUnlockProof;
+}
+
+export interface SystemUpdateJobAcceptedResponse {
+  job_id: string;
+  action: SystemUpdateAction | string;
+  state: SystemUpdatePhase;
+  target_version: string;
+  started_at: string;
+}
+
+export type SystemUpdatePhase =
+  | 'idle'
+  | 'downloading'
+  | 'verifying'
+  | 'backing_up'
+  | 'swapping'
+  | 'restarting'
+  | 'verifying_ready'
+  | 'succeeded'
+  | 'rolled_back'
+  | 'failed'
+  | string;
+
+export interface SystemUpdateStatusResponse {
+  job_id?: string;
+  action?: SystemUpdateAction | string;
+  state: SystemUpdatePhase;
+  previous_version?: string;
+  target_version?: string;
+  target_commit?: string;
+  expected_version?: string;
+  expected_commit?: string;
+  backup_dir?: string;
+  binary_backup_path?: string;
+  progress_pct: number;
+  failure_code?: string;
+  failure_reason?: string;
+  started_at?: string;
+  updated_at?: string;
+  completed_at?: string;
+  notified_at?: string;
+  rollback_available: boolean;
+  rollback_target_version?: string;
+  rollback_target_sha256?: string;
+}
+
+export interface SystemUpdateProgressPayload {
+  job_id: string;
+  action: SystemUpdateAction | string;
+  state: SystemUpdatePhase;
+  previous_version: string;
+  target_version: string;
+  progress_pct: number;
+  message: string;
+}
+
+export interface SystemUpdateCompletedPayload {
+  job_id: string;
+  action: SystemUpdateAction | string;
+  state: 'succeeded' | 'rolled_back' | 'failed' | string;
+  previous_version: string;
+  current_version: string;
+  failure_code?: string;
+  failure_reason?: string;
 }
 
 export interface PairRedeemResponse {

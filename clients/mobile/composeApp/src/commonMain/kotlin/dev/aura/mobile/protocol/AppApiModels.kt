@@ -30,7 +30,7 @@ data class ApiErrorBody(
     val message: String,
 )
 
-class AppApiException(
+open class AppApiException(
     val statusCode: Int,
     val errorCode: String,
     override val message: String,
@@ -50,6 +50,9 @@ data class IdentityProof(
     @SerialName("relay_route_id") val relayRouteId: String? = null,
     @SerialName("relay_static_x25519_b64") val relayStaticX25519B64: String? = null,
     @SerialName("relay_binding_signature_b64") val relayBindingSignatureB64: String? = null,
+    @SerialName("server_version") val serverVersion: String? = null,
+    @SerialName("api_level") val apiLevel: Int? = null,
+    @SerialName("min_client_version") val minClientVersion: Map<String, String>? = null,
 )
 
 @Serializable

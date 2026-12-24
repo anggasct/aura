@@ -70,14 +70,43 @@ If you run a home-lab monitoring stack (such as Grafana, Prometheus, or Jaeger),
 
 ## Updating & Rolling Back Aura
 
-Keep your Aura server up to date directly from the CLI—no manual downloads or repository clone needed:
+### In-App 1-Tap Server Updates (Mobile, Web & Desktop)
+
+When Aura Server runs as a managed Linux user service (`systemd --user`), owners can check for, install, or roll back server updates directly from **Settings → System → Server Updates** in Mobile or **Settings → System → Operations & Runtime** in the Web and Desktop apps—without opening SSH:
+
+- **Cryptographic Release Verification:** Every release manifest is verified against Aura's pinned **Minisign Ed25519** public key (including signed release metadata binding repository, tag, commit, build profile, and anti-downgrade checks) before any backup or file swap runs. Unsigned or tampered releases fail closed.
+- **Single Biometric or Passkey Confirmation:** Starting an update or rollback requires a fresh hardware-backed biometric prompt (Mobile), Passkey / device key (Web), or native OS confirmation (Desktop) bound specifically to the target version and SHA-256 digest.
+- **Automatic Pre-Update Backup & WAL-Safe Rollback:** Right before swapping the binary, Aura takes an integrity-checked SQLite snapshot (retaining the 3 most recent pre-update backups), backs up the running binary, and hands restart verification to a detached watchdog unit (`systemd-run --user`) that survives the `aura.service` restart. If the new binary fails `/readyz` version and commit verification, the watchdog stops the service cleanly, restores the previous binary, unlinks stale SQLite `-wal`/`-shm` sidecars before restoring the pre-update database snapshot if schema migrations diverged, and restarts the previous version automatically.
+
+### Honest Hosting-Mode Guidance
+
+Aura detects how your server is hosted and shows the exact safe upgrade path for your environment:
+
+| Hosting Mode | In-App Behavior |
+| --- | --- |
+| **Linux `systemd --user` service** | Full 1-tap **Update Server Now**, live phase progress, and 1-tap **Rollback to Previous Version**. |
+| **Aura Desktop bundled sidecar** | Directs you to **Aura Desktop Updates** so the desktop app and its pinned bundled server stay in sync. |
+| **Docker / Container** | Read-only update availability notice with a copyable `docker compose pull && docker compose up -d` command. |
+| **Manual / Other Hosts** | Read-only update availability notice with a copyable `aura update` terminal command. |
+
+### Client & Server Version Compatibility
+
+Aura Mobile, Desktop, Web, and Server negotiate protocol level and optional capabilities automatically on every connection:
+
+1. **Feature-Level Gating:** If your app is newer than your server, core chat, approvals, voice, and settings keep working normally; newer optional features show an inline *"Requires Aura Server vX.Y+"* card with a 1-tap **Update Server Now** button on supported Linux hosts.
+2. **Server Upgrade Prompt:** If a client requires a newer minimum server protocol level, Mobile and Desktop display an **Upgrade Aura Server** screen (with embedded 1-tap server update for owners on Linux `systemd --user`, or clear owner/host instructions elsewhere).
+3. **Client Upgrade Prompt (`426 Upgrade Required`):** If the server requires a newer client version, Mobile and Desktop pause reconnection without clearing your paired credentials and show an **Update Aura App** screen; live Web Workspace tabs detect server version changes automatically and show a **Reload Web Workspace** banner.
+
+### CLI Updates & Rollback
+
+You can also update or roll back directly from the server terminal:
 
 ```bash
-# Check whether a newer build is available (read-only)
+# Check whether a newer signed build is available (read-only)
 aura update --check
 aura update --check --json
 
-# Download, verify SHA-256, back up the current binary, swap atomically, and restart aura.service
+# Download, verify Minisign Ed25519 signature and SHA-256, back up database & binary, swap atomically, and restart aura.service
 aura update
 
 # Install a pinned release tag (or force reinstall)
@@ -91,7 +120,7 @@ aura update --no-restart
 aura update --rollback
 ```
 
-If `aura.service` is active under `systemd --user`, `aura update` restarts it and waits for the local `/readyz` health probe (configurable via `--ready-timeout`, default `20s`). If the new binary fails readiness, Aura automatically restores the previous backup binary and restarts the service.
+If `aura.service` is active under `systemd --user`, `aura update` verifies `/readyz` (configurable via `--ready-timeout`, default `20s`) and automatically restores the previous binary and database snapshot if readiness fails.
 
 ## Backups, Upgrades, Restore & Git Sync
 

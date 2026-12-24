@@ -256,6 +256,24 @@ export function buildReviewerResumeMessage(deviceId: string, nonce: string): Uin
   return new TextEncoder().encode(`aura-reviewer-resume-v1\0${deviceId}\0${nonce}`);
 }
 
+export function buildSystemUpdateMessage(params: {
+  deviceId: string;
+  nonce: string;
+  action: 'apply' | 'rollback';
+  targetVersion: string;
+  targetSha256: string;
+}): Uint8Array {
+  const payload = [
+    'aura-system-update-v1',
+    params.deviceId,
+    params.nonce,
+    params.action,
+    params.targetVersion,
+    params.targetSha256.trim().toLowerCase(),
+  ].join('\0');
+  return new TextEncoder().encode(payload);
+}
+
 export async function verifyServerIdentityProof(params: {
   fingerprint: string;
   publicKeyEd25519: string;

@@ -83,6 +83,7 @@ import { normalizeSettingsSection } from './features/settings/configDomains';
 import { filterVisibleChatPersonas } from './features/settings/personaUtils';
 import type { WorkbenchTab } from './features/workbench/CodingWorkbench';
 import { generateNativeSessionId } from './platform/crypto';
+import type { ServerVersionDriftEvent } from './platform/bridge';
 import { addTelemetryBreadcrumb, attachTelemetryClient, installGlobalTelemetry } from './platform/telemetry';
 import { createWebAuthnCredential, isWebAuthnSupported } from './platform/webauthn';
 import type { BinaryAudioFrame, RealtimeStatus, RealtimeTransport } from './platform/ws';
@@ -1078,7 +1079,18 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [latestBroadcastFrame, setLatestBroadcastFrame] = useState<HubFrame | null>(null);
   const [latestSecurityFrame, setLatestSecurityFrame] = useState<HubFrame | null>(null);
   const [latestConfigFrame, setLatestConfigFrame] = useState<HubFrame | null>(null);
+  const [latestSystemUpdateFrame, setLatestSystemUpdateFrame] = useState<HubFrame | null>(null);
+  const [serverDriftEvent, setServerDriftEvent] = useState<ServerVersionDriftEvent | null>(null);
   const [securityNowMs, setSecurityNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    return client.onServerVersionDrift((event) => {
+      if (client.bridge.mode === 'tauri' && event.reason !== 'upgrade_required') {
+        return;
+      }
+      setServerDriftEvent(event);
+    });
+  }, [client]);
 
   const [talkOpen, setTalkOpen] = useState(false);
   const [talkTranscripts, setTalkTranscripts] = useState<TalkTranscriptEntry[]>([]);
@@ -2061,6 +2073,21 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         } else if (frame.stream === 'system' && frame.type === 'config.updated') {
           setLatestConfigFrame(frame);
           void refreshPersonasList();
+        } else if (
+          frame.stream === 'system' &&
+          (frame.type === 'system.update.progress' || frame.type === 'system.update.completed')
+        ) {
+          setLatestSystemUpdateFrame(frame);
+          if (frame.type === 'system.update.completed' && client.bridge.mode === 'web') {
+            const completed = payload as { state?: string; current_version?: string };
+            if (completed?.state === 'succeeded') {
+              setServerDriftEvent({
+                reason: 'server_updated',
+                currentVersion: completed.current_version,
+                message: 'Aura Server has updated. Reload to load the matching workspace.',
+              });
+            }
+          }
         } else if (frame.stream === 'system' && frame.type === 'project.changed') {
           const changed = payload as unknown as ProjectChangedPayload;
           if (changed.project_id) {
@@ -4076,6 +4103,71 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             </div>
           )}
 
+        {serverDriftEvent && (
+          <div style={{ padding: '10px 24px 0' }}>
+            <div
+              className="banner banner-warn"
+              role="alert"
+              data-testid="web-server-version-drift-banner"
+            >
+              <span>
+                {client.bridge.mode === 'web'
+                  ? 'Aura Server has been updated. Reload to load the matching Web Workspace.'
+                  : serverDriftEvent.message || 'A newer version of Aura Desktop is required for this server.'}
+              </span>
+              <div className="row-actions" style={{ gap: 8 }}>
+                {client.bridge.mode === 'web' ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => window.location.reload()}
+                    data-testid="reload-web-workspace-btn"
+                  >
+                    Reload Web Workspace
+                  </button>
+                ) : serverDriftEvent.downloadUrl ? (
+                  <>
+                    <a
+                      href={serverDriftEvent.downloadUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-primary btn-sm"
+                    >
+                      Download Update
+                    </a>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setServerDriftEvent(null)}
+                      data-testid="dismiss-desktop-drift-btn"
+                    >
+                      Dismiss
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => navigate('/settings/operations_runtime')}
+                    >
+                      Open Updates
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setServerDriftEvent(null)}
+                      data-testid="dismiss-desktop-drift-btn"
+                    >
+                      Dismiss
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
         {globalNotice && (
           <div style={{ padding: '10px 24px 0' }}>
             <div className={`banner ${globalNotice.kind === 'success' ? 'banner-success' : 'banner-danger'}`} role="status">
@@ -4306,6 +4398,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     projects={projects}
                     latestConfigFrame={latestConfigFrame}
                     latestSecurityFrame={latestSecurityFrame}
+                    latestSystemUpdateFrame={latestSystemUpdateFrame}
                     themeMode={themeMode}
                     palette={palette}
                     onChangeThemeMode={handleChangeThemeMode}

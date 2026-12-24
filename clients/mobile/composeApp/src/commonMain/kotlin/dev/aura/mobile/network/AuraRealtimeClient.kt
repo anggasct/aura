@@ -4,6 +4,7 @@ import dev.aura.mobile.crypto.CanonicalBaseUrl
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.BinaryAudioFrame
 import dev.aura.mobile.protocol.BinaryVideoFrame
+import dev.aura.mobile.protocol.ClientUpgradeRequiredEnvelope
 import dev.aura.mobile.protocol.HubFrame
 import dev.aura.mobile.protocol.ResumedPayload
 import dev.aura.mobile.protocol.SyncRequiredPayload
@@ -18,6 +19,7 @@ import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.client.request.header
 import io.ktor.client.request.url
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
@@ -52,6 +54,7 @@ enum class RealtimeConnectionState {
     CONNECTING,
     CONNECTED,
     REVOKED,
+    UPGRADE_REQUIRED,
 }
 
 sealed interface RealtimeEvent {
@@ -61,6 +64,13 @@ sealed interface RealtimeEvent {
     data class AudioReceived(val frame: BinaryAudioFrame) : RealtimeEvent
     data object DeviceRevoked : RealtimeEvent
     data object ConnectionLimited : RealtimeEvent
+    data class UpgradeRequired(
+        val minVersion: String = "",
+        val currentVersion: String = "",
+        val platform: String = "",
+        val downloadUrl: String = "",
+        val message: String = "",
+    ) : RealtimeEvent
 }
 
 class AuraRealtimeClient(
@@ -69,6 +79,9 @@ class AuraRealtimeClient(
     private val onDeviceRevoked: suspend () -> Unit = {},
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val cursorDebounceMs: Long = CursorPersistenceDebouncer.DEFAULT_DEBOUNCE_MS,
+    private val clientPlatform: String = ClientRuntimeInfo.platform,
+    private val clientVersion: String = ClientRuntimeInfo.versionName,
+    private val onUpgradeRequired: suspend (RealtimeEvent.UpgradeRequired) -> Unit = {},
 ) {
     companion object {
         const val CLOSE_DEVICE_REVOKED: Short = 4001
@@ -165,6 +178,48 @@ class AuraRealtimeClient(
                 )
         }
 
+    internal fun isUpgradeRequiredHandshakeError(err: Throwable): Boolean =
+        generateSequence(err) { it.cause }.any { cause ->
+            if (cause is ResponseException && cause.response.status.value == 426) {
+                return@any true
+            }
+            val msg = cause.message.orEmpty()
+            msg.contains("426") && (
+                msg.contains("Upgrade Required", ignoreCase = true) ||
+                    msg.contains("HTTP", ignoreCase = true) ||
+                    msg.contains("status code 101", ignoreCase = true) ||
+                    msg.contains("status code 426", ignoreCase = true)
+                )
+        }
+
+    private suspend fun parseUpgradeRequiredHandshake(err: Throwable): RealtimeEvent.UpgradeRequired {
+        val respEx = generateSequence(err) { it.cause }.filterIsInstance<ResponseException>().firstOrNull()
+        val raw = if (respEx != null) {
+            try {
+                respEx.response.bodyAsText()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                ""
+            }
+        } else {
+            ""
+        }
+        val parsed = if (raw.isNotBlank()) {
+            runCatching { AuraWireJson.decodeFromString<ClientUpgradeRequiredEnvelope>(raw) }.getOrNull()
+        } else {
+            null
+        }
+        return RealtimeEvent.UpgradeRequired(
+            minVersion = parsed?.minVersion.orEmpty(),
+            currentVersion = parsed?.currentVersion?.ifBlank { clientVersion } ?: clientVersion,
+            platform = parsed?.platform?.ifBlank { clientPlatform } ?: clientPlatform,
+            downloadUrl = parsed?.downloadUrl.orEmpty(),
+            message = parsed?.error?.message?.ifBlank { null }
+                ?: "Please update Aura Mobile to connect to this server.",
+        )
+    }
+
     fun connect(
         scope: CoroutineScope,
         baseUrl: String,
@@ -223,11 +278,18 @@ class AuraRealtimeClient(
                 _state.value = RealtimeConnectionState.CONNECTING
                 var revoked = false
                 var connectionLimited = false
+                var upgradeRequiredEvent: RealtimeEvent.UpgradeRequired? = null
                 try {
                     val cursor = cursorDebouncer.current()
                     val session = httpClient.webSocketSession {
                         url(wsUrl)
                         header(HttpHeaders.Authorization, "Bearer ${params.credential}")
+                        if (clientPlatform.isNotBlank()) {
+                            header(AuraApiClient.HEADER_CLIENT_PLATFORM, clientPlatform)
+                        }
+                        if (clientVersion.isNotBlank()) {
+                            header(AuraApiClient.HEADER_CLIENT_VERSION, clientVersion)
+                        }
                         if (cursor.hubEpoch.isNotBlank()) {
                             header("X-Aura-Hub-Epoch", cursor.hubEpoch)
                         }
@@ -261,7 +323,9 @@ class AuraRealtimeClient(
                 } catch (c: CancellationException) {
                     throw c
                 } catch (err: Exception) {
-                    if (isUnauthorizedHandshakeError(err)) {
+                    if (isUpgradeRequiredHandshakeError(err)) {
+                        upgradeRequiredEvent = parseUpgradeRequiredHandshake(err)
+                    } else if (isUnauthorizedHandshakeError(err)) {
                         revoked = true
                     }
                 } finally {
@@ -272,6 +336,13 @@ class AuraRealtimeClient(
                     lifecycleIntent.value.pausedForBackground
                 ) {
                     return@launch
+                }
+
+                if (upgradeRequiredEvent != null) {
+                    _state.value = RealtimeConnectionState.UPGRADE_REQUIRED
+                    controlChannel.send(upgradeRequiredEvent)
+                    onUpgradeRequired(upgradeRequiredEvent)
+                    break
                 }
 
                 if (revoked) {
@@ -309,7 +380,8 @@ class AuraRealtimeClient(
         val currentState = _state.value
         if (currentState == RealtimeConnectionState.CONNECTED ||
             currentState == RealtimeConnectionState.CONNECTING ||
-            currentState == RealtimeConnectionState.REVOKED
+            currentState == RealtimeConnectionState.REVOKED ||
+            currentState == RealtimeConnectionState.UPGRADE_REQUIRED
         ) {
             return
         }
@@ -334,7 +406,9 @@ class AuraRealtimeClient(
             it.copy(generation = it.generation + 1L, pausedForBackground = false)
         }
         connectionLimitedFlag = false
-        if (_state.value == RealtimeConnectionState.REVOKED) {
+        if (_state.value == RealtimeConnectionState.REVOKED ||
+            _state.value == RealtimeConnectionState.UPGRADE_REQUIRED
+        ) {
             return
         }
         val params = lastParams ?: return
@@ -342,7 +416,8 @@ class AuraRealtimeClient(
             lifecycleMutex.withLock {
                 if (lifecycleIntent.value.generation != intent.generation ||
                     lifecycleIntent.value.pausedForBackground ||
-                    _state.value == RealtimeConnectionState.REVOKED
+                    _state.value == RealtimeConnectionState.REVOKED ||
+                    _state.value == RealtimeConnectionState.UPGRADE_REQUIRED
                 ) {
                     return@withLock
                 }
@@ -409,7 +484,9 @@ class AuraRealtimeClient(
             }
             cursorDebouncer.cancelScheduled()
             cursorDebouncer.flush()
-            if (_state.value != RealtimeConnectionState.REVOKED) {
+            if (_state.value != RealtimeConnectionState.REVOKED &&
+                _state.value != RealtimeConnectionState.UPGRADE_REQUIRED
+            ) {
                 _state.value = RealtimeConnectionState.DISCONNECTED
             }
         }

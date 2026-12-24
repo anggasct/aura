@@ -66,7 +66,9 @@ object AuraCrypto {
     private const val REVIEWER_RESUME_PREFIX = "aura-reviewer-resume-v1"
     const val WEB_QR_APPROVE_DOMAIN = "aura-web-qr-approve-v1"
     const val CONFIG_APPLY_DOMAIN = "aura-config-apply-v1"
+    const val SYSTEM_UPDATE_DOMAIN = "aura-system-update-v1"
     private val VALID_UNLOCK_ACTIONS = setOf("approve", "allow_standing", "allow_scoped")
+    private val VALID_SYSTEM_UPDATE_ACTIONS = setOf("apply", "rollback")
 
     fun generateChallengeNonceHex(numBytes: Int = 16): String {
         require(numBytes in 8..32) { "nonce size must be 8..32 bytes" }
@@ -328,6 +330,35 @@ object AuraCrypto {
                 deviceId.encodeToByteArray(),
                 nonce.encodeToByteArray(),
                 baseRevision.toString().encodeToByteArray(),
+                normalizedDigest.encodeToByteArray(),
+            ),
+        )
+    }
+
+    fun buildSystemUpdateMessage(
+        deviceId: String,
+        nonce: String,
+        action: String,
+        targetVersion: String,
+        targetSha256: String,
+    ): ByteArray {
+        val normalizedDigest = targetSha256.trim().lowercase()
+        require(deviceId.isNotBlank() && '\u0000' !in deviceId) { "invalid device_id" }
+        require(nonce.length >= 32 && '\u0000' !in nonce) { "invalid challenge nonce" }
+        require(action in VALID_SYSTEM_UPDATE_ACTIONS) { "unsupported system update action: $action" }
+        require(targetVersion.isNotBlank() && '\u0000' !in targetVersion) { "invalid target_version" }
+        require(
+            normalizedDigest.length == 64 &&
+                normalizedDigest.all { it in '0'..'9' || it in 'a'..'f' },
+        ) { "invalid target_sha256" }
+
+        return joinNullDelimited(
+            listOf(
+                SYSTEM_UPDATE_DOMAIN.encodeToByteArray(),
+                deviceId.encodeToByteArray(),
+                nonce.encodeToByteArray(),
+                action.encodeToByteArray(),
+                targetVersion.encodeToByteArray(),
                 normalizedDigest.encodeToByteArray(),
             ),
         )

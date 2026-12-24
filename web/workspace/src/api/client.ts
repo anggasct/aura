@@ -71,6 +71,14 @@ import type {
   SetupStatusResponse,
   StationGrantChallengeRequest,
   StationGrantChallengeResponse,
+  SystemCapabilitiesResponse,
+  SystemUpdateApplyRequest,
+  SystemUpdateChallengeRequest,
+  SystemUpdateChallengeResponse,
+  SystemUpdateCheckResponse,
+  SystemUpdateJobAcceptedResponse,
+  SystemUpdateRollbackRequest,
+  SystemUpdateStatusResponse,
   TestConnectionResponse,
   UnlockProof,
   UpdateFolderInput,
@@ -94,6 +102,7 @@ import {
   AuraApiError,
   createRuntimeBridge,
   type RuntimeBridge,
+  type ServerVersionDriftEvent,
 } from '../platform/bridge';
 import { generateIdempotencyKey, sha256Hex } from '../platform/crypto';
 import { attachTelemetryClient, reportApiFailure } from '../platform/telemetry';
@@ -109,6 +118,13 @@ export class AuraWorkspaceClient {
 
   constructor(bridge?: RuntimeBridge) {
     this.bridge = bridge || createRuntimeBridge();
+  }
+
+  onServerVersionDrift(listener: (event: ServerVersionDriftEvent) => void): () => void {
+    if (this.bridge.onServerVersionDrift) {
+      return this.bridge.onServerVersionDrift(listener);
+    }
+    return () => undefined;
   }
 
   async getMe(): Promise<WebMeResponse> {
@@ -1291,6 +1307,67 @@ export class AuraWorkspaceClient {
     return this.bridge.request<{ restarting: boolean }>('/v1/app/system/restart', {
       method: 'POST',
       body: JSON.stringify({ reason, unlock_proof: unlockProof }),
+    });
+  }
+
+  async getSystemCapabilities(): Promise<SystemCapabilitiesResponse> {
+    return this.bridge.request<SystemCapabilitiesResponse>('/v1/app/system/capabilities', {
+      method: 'GET',
+    });
+  }
+
+  async checkServerUpdate(opts?: {
+    refresh?: boolean;
+    channel?: 'stable' | 'preview';
+  }): Promise<SystemUpdateCheckResponse> {
+    const q = new URLSearchParams();
+    if (opts?.refresh) q.set('refresh', 'true');
+    if (opts?.channel) q.set('channel', opts.channel);
+    const qs = q.toString();
+    return this.bridge.request<SystemUpdateCheckResponse>(
+      `/v1/app/system/update/check${qs ? `?${qs}` : ''}`,
+      { method: 'GET' },
+    );
+  }
+
+  async createServerUpdateChallenge(
+    payload: SystemUpdateChallengeRequest,
+  ): Promise<SystemUpdateChallengeResponse> {
+    return this.bridge.request<SystemUpdateChallengeResponse>('/v1/app/system/update/challenge', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async applyServerUpdate(
+    payload: SystemUpdateApplyRequest,
+    idempotencyKey?: string,
+  ): Promise<SystemUpdateJobAcceptedResponse> {
+    return this.bridge.request<SystemUpdateJobAcceptedResponse>('/v1/app/system/update/apply', {
+      method: 'POST',
+      headers: {
+        'Idempotency-Key': idempotencyKey || generateIdempotencyKey('sysupd'),
+      },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async getServerUpdateStatus(): Promise<SystemUpdateStatusResponse> {
+    return this.bridge.request<SystemUpdateStatusResponse>('/v1/app/system/update/status', {
+      method: 'GET',
+    });
+  }
+
+  async rollbackServerUpdate(
+    payload: SystemUpdateRollbackRequest,
+    idempotencyKey?: string,
+  ): Promise<SystemUpdateJobAcceptedResponse> {
+    return this.bridge.request<SystemUpdateJobAcceptedResponse>('/v1/app/system/update/rollback', {
+      method: 'POST',
+      headers: {
+        'Idempotency-Key': idempotencyKey || generateIdempotencyKey('sysrb'),
+      },
+      body: JSON.stringify(payload),
     });
   }
 

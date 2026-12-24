@@ -74,4 +74,8 @@ Web, Desktop, and Mobile share the **exact same 6-group Settings hierarchy**—z
 | **Connectivity** | **Channels** (with inline encrypted secret creation), **Voice & Media**, **Tools & Extensions** (includes live Plugins, MCP & Federation trust), **Proactive & Broadcast** |
 | **Governance & Safety** | **Secrets Vault**, **Security & Reviewer** (Admin Mode, Passkeys, live **Host Capabilities Checklist**, live Action Reviewer rules/suggestions/decisions), **Fiduciary & Privacy** (Emergency Halt & Resume, Constitution, Trust Ladder, Estate Check-In, Delegation Grants, PII Scrub Tester), **Self-Improvement** |
 | **Fleet & Devices** | **Active Sessions & Apps** (Web sessions + paired Mobile/Desktop rename/grant/revoke), **Nodes**, **Mesh & Sync** (`Sync Now`, peer approve/revoke, leader failover) |
-| **System** | **Operations & Runtime**, **All Settings** (searchable full schema inspector + dry-run diff + YAML import/export), **Revisions** (immutable config history & rollback) |
+| **System** | **Operations & Runtime** (includes **Aura Server Updates** with 1-click Passkey-confirmed updates, live progress, rollback, and host-specific guidance for containers or Desktop sidecars), **All Settings** (searchable full schema inspector + dry-run diff + YAML import/export), **Revisions** (immutable config history & rollback) |
+
+### Automatic Workspace Reload After Server Updates
+
+Because the Web App is embedded directly inside your Aura Server binary, open browser tabs watch server version headers automatically. As soon as your server updates (or reports a newer minimum workspace version), Aura displays a **Reload Web Workspace** banner so you can refresh into the matching UI in one click without losing your session.
