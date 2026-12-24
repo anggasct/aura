@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -2844,6 +2845,30 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		}
 	}
 
+	pairedPeerIPsFn := func(lookupCtx context.Context) []netip.Addr {
+		if s.meshMod == nil || s.meshMod.Service() == nil {
+			return nil
+		}
+		endpoints, pErr := s.meshMod.Service().ActivePeerEndpoints(lookupCtx)
+		if pErr != nil {
+			return nil
+		}
+		return extractPeerIPsFromEndpoints(endpoints)
+	}
+	localGrounder := desktop.NewOpenAICompatLocalGrounder(
+		&cfg.Desktop.Grounding,
+		nil,
+		&appGroundingSecretResolver{vault: b.sharedSecretVault()},
+		nil,
+	).WithPairedPeerIPsProvider(pairedPeerIPsFn)
+	var cloudGrounder desktop.UIGrounder
+	if b.models != nil {
+		cloudGrounder = &appCloudVisionGrounder{
+			models:  b.models,
+			liveCfg: b.liveCfg,
+			cfg:     cfg,
+		}
+	}
 	desktopMod, err := desktop.New(&desktop.Deps{
 		Config:           cfg.Desktop,
 		DB:               db,
@@ -2867,6 +2892,16 @@ func (b *build) buildSchedule(ctx context.Context) error {
 				return s.talkMod.Manager()
 			},
 		},
+		EgressChecker: &appLocalOnlyEgressChecker{
+			liveCfg:   b.liveCfg,
+			cfg:       cfg,
+			peerIPsFn: pairedPeerIPsFn,
+		},
+		Grounder: desktop.NewGroundingRouter(
+			&cfg.Desktop.Grounding,
+			localGrounder,
+			cloudGrounder,
+		),
 		Hub:    s.appHub,
 		Meter:  desktopMeter,
 		Logger: logger,
@@ -3222,19 +3257,22 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		}
 	}
 	talkMod, err := buildTalkModule(&talkModuleWiring{
-		db:          db,
-		talkCfg:     cfg.Talk,
-		speechCfg:   cfg.Speech,
-		modelsCfg:   cfg.Models,
-		stt:         b.speechService,
-		tts:         b.speechService,
-		model:       talkModel,
-		modelDefID:  talkModelID,
-		broker:      b.broker,
-		usageLedger: b.ledger,
-		hub:         s.appHub,
-		engine:      b.engine,
-		registry:    b.registry,
+		db:                       db,
+		talkCfg:                  cfg.Talk,
+		speechCfg:                cfg.Speech,
+		modelsCfg:                cfg.Models,
+		desktopGroundingPreset:   cfg.Desktop.Grounding.Preset,
+		desktopAllowLANLocalHTTP: cfg.Desktop.Grounding.AllowLANLocalHTTP,
+		pairedPeerIPs:            pairedPeerIPsFn(ctx),
+		stt:                      b.speechService,
+		tts:                      b.speechService,
+		model:                    talkModel,
+		modelDefID:               talkModelID,
+		broker:                   b.broker,
+		usageLedger:              b.ledger,
+		hub:                      s.appHub,
+		engine:                   b.engine,
+		registry:                 b.registry,
 		onBargeIn: func(talkID, convSessionID string) {
 			if s.desktopMod != nil && s.desktopMod.Service() != nil {
 				s.desktopMod.Service().CancelActiveBatchesForTalk(talkID, convSessionID)

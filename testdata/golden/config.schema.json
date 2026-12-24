@@ -13784,6 +13784,115 @@
           "x-aura-reload-tier": "restart",
           "x-aura-tier": 2,
           "x-aura-widget": "section"
+        },
+        "grounding": {
+          "type": "object",
+          "properties": {
+            "preset": {
+              "type": "string",
+              "enum": [
+                "cloud_live",
+                "hybrid_turbo",
+                "local_only"
+              ],
+              "x-aura-biometric": "always",
+              "x-aura-group": "sandbox",
+              "x-aura-label": "Visual Grounding Preset",
+              "x-aura-mesh-scope": "node_local",
+              "x-aura-reload": "restart",
+              "x-aura-reload-tier": "restart",
+              "x-aura-tier": 2,
+              "x-aura-widget": "segmented"
+            },
+            "local_endpoint_url": {
+              "type": "string",
+              "description": "OpenAI-compatible local or homelab vision server URL (http:// or https://).",
+              "x-aura-biometric": "always",
+              "x-aura-group": "sandbox",
+              "x-aura-help": "OpenAI-compatible local or homelab vision server URL (http:// or https://).",
+              "x-aura-label": "Local Grounder Endpoint URL",
+              "x-aura-mesh-scope": "node_local",
+              "x-aura-reload": "restart",
+              "x-aura-reload-tier": "restart",
+              "x-aura-tier": 2,
+              "x-aura-widget": "text"
+            },
+            "local_model": {
+              "type": "string",
+              "description": "Vision model served by your local or homelab server (for example Qwen3-VL or UI-TARS).",
+              "x-aura-biometric": "always",
+              "x-aura-group": "sandbox",
+              "x-aura-help": "Vision model served by your local or homelab server (for example Qwen3-VL or UI-TARS).",
+              "x-aura-label": "Local Vision Model",
+              "x-aura-mesh-scope": "node_local",
+              "x-aura-reload": "restart",
+              "x-aura-reload-tier": "restart",
+              "x-aura-tier": 2,
+              "x-aura-widget": "text"
+            },
+            "local_api_key_ref": {
+              "type": "string",
+              "pattern": "^(|env://[A-Za-z_][A-Za-z0-9_]*|file:///.*|vault://[a-z][a-z0-9_.-]{0,63})$",
+              "x-aura-biometric": "always",
+              "x-aura-group": "sandbox",
+              "x-aura-label": "Local Grounder API Key",
+              "x-aura-mesh-scope": "node_local",
+              "x-aura-reload": "restart",
+              "x-aura-reload-tier": "restart",
+              "x-aura-secret-ref": true,
+              "x-aura-tier": 2,
+              "x-aura-widget": "secret_ref"
+            },
+            "allow_lan_local_http": {
+              "type": "boolean",
+              "description": "Permit RFC1918 LAN and paired mesh endpoints in addition to loopback.",
+              "x-aura-biometric": "always",
+              "x-aura-group": "sandbox",
+              "x-aura-help": "Permit RFC1918 LAN and paired mesh endpoints in addition to loopback.",
+              "x-aura-label": "Allow LAN / Homelab Local HTTP",
+              "x-aura-mesh-scope": "node_local",
+              "x-aura-reload": "restart",
+              "x-aura-reload-tier": "restart",
+              "x-aura-tier": 2,
+              "x-aura-widget": "toggle"
+            },
+            "confidence_threshold": {
+              "type": "number",
+              "minimum": 0.5,
+              "maximum": 0.99,
+              "x-aura-biometric": "always",
+              "x-aura-group": "sandbox",
+              "x-aura-label": "Local Grounding Confidence Threshold",
+              "x-aura-mesh-scope": "node_local",
+              "x-aura-reload": "restart",
+              "x-aura-reload-tier": "restart",
+              "x-aura-tier": 2,
+              "x-aura-widget": "number"
+            },
+            "timeout": {
+              "type": "string",
+              "description": "Timeout (1s to 15s) before local grounding aborts or falls back to Cloud Live.",
+              "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$",
+              "x-aura-biometric": "always",
+              "x-aura-group": "sandbox",
+              "x-aura-help": "Timeout (1s to 15s) before local grounding aborts or falls back to Cloud Live.",
+              "x-aura-label": "Local Grounding Timeout",
+              "x-aura-mesh-scope": "node_local",
+              "x-aura-reload": "restart",
+              "x-aura-reload-tier": "restart",
+              "x-aura-tier": 2,
+              "x-aura-widget": "duration"
+            }
+          },
+          "additionalProperties": false,
+          "x-aura-biometric": "always",
+          "x-aura-group": "sandbox",
+          "x-aura-label": "Grounding",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-reload-tier": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "section"
         }
       },
       "description": "Virtual and live-node desktop automation, perception limits, preview FPS, and safety caps.",

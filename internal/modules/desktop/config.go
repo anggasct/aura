@@ -3,12 +3,14 @@ package desktop
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
+	"github.com/anggasct/aura/internal/platform/secret"
 )
 
 const (
@@ -83,6 +85,17 @@ type Config struct {
 	Preview       PreviewConfig    `json:"preview"`
 	Safety        SafetyConfig     `json:"safety"`
 	Astral        AstralConfig     `json:"astral"`
+	Grounding     GroundingConfig  `json:"grounding"`
+}
+
+type GroundingConfig struct {
+	Preset              string             `json:"preset"`
+	LocalEndpointURL    string             `json:"local_endpoint_url"`
+	LocalModel          string             `json:"local_model"`
+	LocalAPIKeyRef      secret.Ref         `json:"local_api_key_ref"`
+	AllowLANLocalHTTP   bool               `json:"allow_lan_local_http"`
+	ConfidenceThreshold float64            `json:"confidence_threshold"`
+	Timeout             configkit.Duration `json:"timeout"`
 }
 
 type AstralConfig struct {
@@ -191,6 +204,12 @@ func Default() Config {
 			AdaptiveFPSMotionBurst: DefaultAdaptiveFPSMotion,
 			MotionBurstDuration:    configkit.Duration(DefaultMotionBurstDuration),
 		},
+		Grounding: GroundingConfig{
+			Preset:              GroundingPresetCloudLive,
+			AllowLANLocalHTTP:   false,
+			ConfidenceThreshold: 0.70,
+			Timeout:             configkit.Duration(4 * time.Second),
+		},
 	}
 }
 
@@ -227,7 +246,40 @@ func (c *Config) Validate() error {
 	problems = append(problems, c.Preview.validate()...)
 	problems = append(problems, c.Safety.validate()...)
 	problems = append(problems, c.Astral.validate()...)
+	problems = append(problems, c.Grounding.validate()...)
 	return errors.Join(problems...)
+}
+
+func (g *GroundingConfig) validate() []error {
+	var problems []error
+	preset := strings.ToLower(strings.TrimSpace(g.Preset))
+	switch preset {
+	case GroundingPresetCloudLive, GroundingPresetHybridTurbo, GroundingPresetLocalOnly:
+	default:
+		problems = append(problems, configkit.Invalid("grounding.preset", "must be one of: cloud_live, hybrid_turbo, local_only"))
+	}
+	if math.IsNaN(g.ConfidenceThreshold) || math.IsInf(g.ConfidenceThreshold, 0) ||
+		g.ConfidenceThreshold < MinGroundingConfidence || g.ConfidenceThreshold > MaxGroundingConfidence {
+		problems = append(problems, configkit.Invalid("grounding.confidence_threshold", fmt.Sprintf("must be between %.2f and %.2f", MinGroundingConfidence, MaxGroundingConfidence)))
+	}
+	if d := time.Duration(g.Timeout); d < MinGroundingTimeout || d > MaxGroundingTimeout {
+		problems = append(problems, configkit.Invalid("grounding.timeout", fmt.Sprintf("must be between %s and %s", MinGroundingTimeout, MaxGroundingTimeout)))
+	}
+	if preset == GroundingPresetHybridTurbo || preset == GroundingPresetLocalOnly {
+		if strings.TrimSpace(g.LocalEndpointURL) == "" {
+			problems = append(problems, configkit.Invalid("grounding.local_endpoint_url", "is required for hybrid_turbo and local_only presets"))
+		} else if err := ValidateConfigLocalGrounderURL(g.LocalEndpointURL, g.AllowLANLocalHTTP); err != nil {
+			problems = append(problems, configkit.Invalid("grounding.local_endpoint_url", err.Error()))
+		}
+		if strings.TrimSpace(g.LocalModel) == "" {
+			problems = append(problems, configkit.Invalid("grounding.local_model", "is required for hybrid_turbo and local_only presets"))
+		}
+	} else if strings.TrimSpace(g.LocalEndpointURL) != "" {
+		if err := ValidateConfigLocalGrounderURL(g.LocalEndpointURL, g.AllowLANLocalHTTP); err != nil {
+			problems = append(problems, configkit.Invalid("grounding.local_endpoint_url", err.Error()))
+		}
+	}
+	return problems
 }
 
 func (a *AstralConfig) validate() []error {

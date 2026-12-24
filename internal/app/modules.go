@@ -22,6 +22,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -6676,22 +6677,25 @@ func buildAttachmentsModule(w *attachmentsModuleWiring) (*attachments.Module, er
 }
 
 type talkModuleWiring struct {
-	db          *sql.DB
-	talkCfg     talk.Config
-	speechCfg   speech.Config
-	modelsCfg   model.Config
-	stt         speech.SpeechToTextPort
-	tts         speech.TextToSpeechPort
-	model       aurallm.LLM
-	modelDefID  string
-	broker      *toolbroker.Broker
-	usageLedger *usage.Ledger
-	hub         *turn.SessionHub
-	engine      *runtimeengine.Engine
-	registry    *auraagent.Registry
-	onBargeIn   func(talkID, sessionID string)
-	now         func() time.Time
-	logger      *slog.Logger
+	db                       *sql.DB
+	talkCfg                  talk.Config
+	speechCfg                speech.Config
+	modelsCfg                model.Config
+	desktopGroundingPreset   string
+	desktopAllowLANLocalHTTP bool
+	pairedPeerIPs            []netip.Addr
+	stt                      speech.SpeechToTextPort
+	tts                      speech.TextToSpeechPort
+	model                    aurallm.LLM
+	modelDefID               string
+	broker                   *toolbroker.Broker
+	usageLedger              *usage.Ledger
+	hub                      *turn.SessionHub
+	engine                   *runtimeengine.Engine
+	registry                 *auraagent.Registry
+	onBargeIn                func(talkID, sessionID string)
+	now                      func() time.Time
+	logger                   *slog.Logger
 }
 
 func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
@@ -6748,15 +6752,25 @@ func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
 			rtPorts[profile] = omniAdapter
 		}
 	}
+	localOnlyMode := strings.EqualFold(strings.TrimSpace(w.desktopGroundingPreset), desktop.GroundingPresetLocalOnly)
 	if strings.TrimSpace(w.talkCfg.Realtime.OmniWS.EndpointURL) != "" {
 		wsProfile := w.talkCfg.Realtime.Adapter
 		if wsProfile == "" || wsProfile == multimodal.AdapterCascade {
 			wsProfile = multimodal.AdapterGenericOmniWS
 		}
-		registerOmniWS(wsProfile, w.talkCfg.Realtime.OmniWS.EndpointURL, w.talkCfg.Realtime.OmniWS.Model, w.talkCfg.Realtime.OmniWS.APIKeyRef)
+		allowOmniWS := true
+		if localOnlyMode {
+			allowOmniWS = wsProfile == multimodal.AdapterGenericOmniWS &&
+				validateLocalWSURL(w.talkCfg.Realtime.OmniWS.EndpointURL, w.desktopAllowLANLocalHTTP, w.pairedPeerIPs) == nil
+		}
+		if allowOmniWS {
+			registerOmniWS(wsProfile, w.talkCfg.Realtime.OmniWS.EndpointURL, w.talkCfg.Realtime.OmniWS.Model, w.talkCfg.Realtime.OmniWS.APIKeyRef)
+		}
 	}
-	for _, resolved := range resolveBYOKRealtimeEndpoints(&w.modelsCfg, w.talkCfg.Realtime.Adapter, w.talkCfg.Realtime.OmniWS.Model, w.talkCfg.Realtime.OmniWS.APIKeyRef) {
-		registerOmniWS(resolved.profile, resolved.endpointURL, resolved.modelName, resolved.apiKeyRef)
+	if !localOnlyMode {
+		for _, resolved := range resolveBYOKRealtimeEndpoints(&w.modelsCfg, w.talkCfg.Realtime.Adapter, w.talkCfg.Realtime.OmniWS.Model, w.talkCfg.Realtime.OmniWS.APIKeyRef) {
+			registerOmniWS(resolved.profile, resolved.endpointURL, resolved.modelName, resolved.apiKeyRef)
+		}
 	}
 	var toolExec talk.ToolExecutor
 	if w.broker != nil {
@@ -22031,14 +22045,15 @@ func (b *localAstralNodeBackend) CaptureMasked(ctx context.Context, _ string) (*
 		return nil, err
 	}
 	return &desktop.MaskedCapture{
-		PNGBytes:    frame.ImageBytes,
-		Width:       frame.Width,
-		Height:      frame.Height,
-		ScaleFactor: frame.ScaleFactor,
-		MaskedRects: slices.Clone(frame.MaskedRects),
-		Perceptual:  frame.PerceptualHash,
-		MaskedCount: frame.MaskedCount,
-		CapturedAt:  b.now().UTC(),
+		PNGBytes:       frame.ImageBytes,
+		Width:          frame.Width,
+		Height:         frame.Height,
+		ScaleFactor:    frame.ScaleFactor,
+		DownscaleRatio: frame.DownscaleRatio,
+		MaskedRects:    slices.Clone(frame.MaskedRects),
+		Perceptual:     frame.PerceptualHash,
+		MaskedCount:    frame.MaskedCount,
+		CapturedAt:     b.now().UTC(),
 	}, nil
 }
 
@@ -22279,9 +22294,19 @@ func (a *appDesktopServiceAdapter) ResolveAstralProfile(_ context.Context, dev *
 	var candidates []desktop.AstralProviderCandidate
 	preferredAdapter := ""
 	speechConfigured := false
+	groundingPreset := desktop.GroundingPresetCloudLive
 	if cfg := a.activeConfig(); cfg != nil {
 		preferredAdapter = cfg.Talk.Realtime.Adapter
-		speechConfigured = strings.TrimSpace(cfg.Speech.STTProvider) != "" || strings.TrimSpace(cfg.Speech.TTSProvider) != ""
+		groundingPreset = cfg.Desktop.Grounding.Preset
+		if strings.EqualFold(strings.TrimSpace(groundingPreset), desktop.GroundingPresetLocalOnly) {
+			allowLAN := cfg.Desktop.Grounding.AllowLANLocalHTTP
+			sttID := strings.TrimSpace(cfg.Speech.STTProvider)
+			ttsID := strings.TrimSpace(cfg.Speech.TTSProvider)
+			speechConfigured = (sttID != "" && isStrictLocalSpeechProvider(&cfg.Speech, sttID, allowLAN, nil)) ||
+				(ttsID != "" && isStrictLocalSpeechProvider(&cfg.Speech, ttsID, allowLAN, nil))
+		} else {
+			speechConfigured = strings.TrimSpace(cfg.Speech.STTProvider) != "" || strings.TrimSpace(cfg.Speech.TTSProvider) != ""
+		}
 		defNames := slices.Sorted(maps.Keys(cfg.Models.Definitions))
 		for _, name := range defNames {
 			def := cfg.Models.Definitions[name]
@@ -22301,8 +22326,338 @@ func (a *appDesktopServiceAdapter) ResolveAstralProfile(_ context.Context, dev *
 			})
 		}
 	}
-	prof := desktop.ResolveAstralProfile(candidates, preferredAdapter, speechConfigured)
+	prof := desktop.ResolveAstralProfileForPreset(candidates, preferredAdapter, speechConfigured, groundingPreset)
 	return json.Marshal(prof)
+}
+
+type appGroundingSecretResolver struct {
+	vault *secret.Vault
+}
+
+func (r *appGroundingSecretResolver) ResolveRef(_ context.Context, ref secret.Ref) (string, error) {
+	if name, ok := ref.VaultName(); ok {
+		if r == nil || r.vault == nil {
+			return "", desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "secret vault is unavailable")
+		}
+		val := strings.TrimSpace(r.vault.Raw(name))
+		if val == "" {
+			return "", desktop.Errorf(desktop.ErrorCodePolicyDenied, "vault secret %q not found", name)
+		}
+		return val, nil
+	}
+	return ref.Reference().Resolve()
+}
+
+func extractPeerIPsFromEndpoints(endpoints []string) []netip.Addr {
+	if len(endpoints) == 0 {
+		return nil
+	}
+	seen := make(map[netip.Addr]struct{}, len(endpoints))
+	out := make([]netip.Addr, 0, len(endpoints))
+	for _, raw := range endpoints {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		host := trimmed
+		if strings.Contains(trimmed, "://") {
+			if u, err := url.Parse(trimmed); err == nil {
+				host = u.Hostname()
+			}
+		} else if h, _, err := net.SplitHostPort(trimmed); err == nil {
+			host = h
+		}
+		host = strings.Trim(strings.TrimSpace(host), "[]")
+		if host == "" || strings.Contains(host, "%") {
+			continue
+		}
+		addr, err := netip.ParseAddr(host)
+		if err != nil {
+			continue
+		}
+		addr = addr.Unmap()
+		if _, dup := seen[addr]; dup {
+			continue
+		}
+		seen[addr] = struct{}{}
+		out = append(out, addr)
+	}
+	return out
+}
+
+func isStrictLocalSpeechProvider(cfg *speech.Config, providerID string, allowLAN bool, pairedPeerIPs []netip.Addr) bool {
+	if cfg == nil {
+		return false
+	}
+	p, ok := cfg.Providers[strings.TrimSpace(providerID)]
+	if !ok || !p.AllowPrivateEndpoint {
+		return false
+	}
+	return desktop.ValidateLocalGrounderURL(p.BaseURL, allowLAN, pairedPeerIPs) == nil
+}
+
+func modelRouteIsLocal(models *model.Config, routes model.Routes, ref string) bool {
+	if models == nil {
+		return false
+	}
+	name := strings.TrimSpace(ref)
+	if name == "" {
+		return false
+	}
+	if r, ok := routes[name]; ok && len(r.Candidates) > 0 {
+		for _, candidate := range r.Candidates {
+			def, exists := models.Definitions[strings.TrimSpace(candidate)]
+			if !exists || strings.TrimSpace(def.Model) == "" || def.Capabilities.EffectiveEgressZone() != model.EgressZoneLocal {
+				return false
+			}
+		}
+		return true
+	}
+	def, ok := models.Definitions[name]
+	return ok && strings.TrimSpace(def.Model) != "" && def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal
+}
+
+func validateLocalWSURL(rawURL string, allowLAN bool, pairedPeerIPs []netip.Addr) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires a non-empty local generic_omni_ws endpoint")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return desktop.Wrapf(desktop.ErrorCodeLocalEgressRequired, err, "invalid generic_omni_ws endpoint URL")
+	}
+	switch strings.ToLower(strings.TrimSpace(parsed.Scheme)) {
+	case "ws":
+		parsed.Scheme = "http"
+	case "wss":
+		parsed.Scheme = "https"
+	default:
+		return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "generic_omni_ws endpoint must use ws or wss scheme")
+	}
+	return desktop.ValidateLocalGrounderURL(parsed.String(), allowLAN, pairedPeerIPs)
+}
+
+type appLocalOnlyEgressChecker struct {
+	liveCfg   *atomic.Pointer[appconfig.Config]
+	cfg       *appconfig.Config
+	peerIPsFn func(context.Context) []netip.Addr
+}
+
+func (c *appLocalOnlyEgressChecker) VerifyLocalOnlyEgress(ctx context.Context) error {
+	var cur *appconfig.Config
+	if c != nil && c.liveCfg != nil {
+		cur = c.liveCfg.Load()
+	}
+	if cur == nil && c != nil {
+		cur = c.cfg
+	}
+	if cur == nil {
+		return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "active configuration unavailable for 100%% local egress verification")
+	}
+	var peerIPs []netip.Addr
+	if c != nil && c.peerIPsFn != nil {
+		peerIPs = c.peerIPsFn(ctx)
+	}
+	allowLAN := cur.Desktop.Grounding.AllowLANLocalHTTP
+
+	agentModelKey := strings.TrimSpace(cur.Models.Routing["agent"])
+	if agentModelKey == "" {
+		return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires a local turn LLM configured for models.routing.agent")
+	}
+	if !modelRouteIsLocal(&cur.Models, cur.ModelRoutes, agentModelKey) {
+		return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires models.routing.agent (%q) and all its route candidates to use egress_zone=local", agentModelKey)
+	}
+	for _, role := range slices.Sorted(maps.Keys(cur.Models.Routing)) {
+		ref := strings.TrimSpace(cur.Models.Routing[role])
+		if ref == "" {
+			continue
+		}
+		if !modelRouteIsLocal(&cur.Models, cur.ModelRoutes, ref) {
+			return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires models.routing.%s (%q) to use egress_zone=local", role, ref)
+		}
+	}
+	if cur.Models.Adaptive != nil {
+		if edge := strings.TrimSpace(cur.Models.Adaptive.EdgeRoute); edge != "" && !modelRouteIsLocal(&cur.Models, cur.ModelRoutes, edge) {
+			return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires models.adaptive.edge_route (%q) to use egress_zone=local", edge)
+		}
+		if cur.Models.Adaptive.Enabled {
+			if fast := strings.TrimSpace(cur.Models.Adaptive.FastRoute); fast != "" && !modelRouteIsLocal(&cur.Models, cur.ModelRoutes, fast) {
+				return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires models.adaptive.fast_route (%q) to use egress_zone=local", fast)
+			}
+			if deep := strings.TrimSpace(cur.Models.Adaptive.DeepRoute); deep != "" && !modelRouteIsLocal(&cur.Models, cur.ModelRoutes, deep) {
+				return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires models.adaptive.deep_route (%q) to use egress_zone=local", deep)
+			}
+		}
+	}
+	if cur.Agents != nil {
+		for i := range cur.Agents.Definitions {
+			persona := &cur.Agents.Definitions[i]
+			if ref := strings.TrimSpace(persona.ModelRoute); ref != "" && !modelRouteIsLocal(&cur.Models, cur.ModelRoutes, ref) {
+				return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires persona %q model_route (%q) to use egress_zone=local", persona.ID, ref)
+			}
+			if persona.AdaptiveRouting != nil {
+				enabled := cur.Models.Adaptive != nil && cur.Models.Adaptive.Enabled
+				if persona.AdaptiveRouting.Enabled != nil {
+					enabled = *persona.AdaptiveRouting.Enabled
+				}
+				if enabled {
+					if fast := strings.TrimSpace(persona.AdaptiveRouting.FastRoute); fast != "" && !modelRouteIsLocal(&cur.Models, cur.ModelRoutes, fast) {
+						return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires persona %q adaptive fast_route (%q) to use egress_zone=local", persona.ID, fast)
+					}
+					if deep := strings.TrimSpace(persona.AdaptiveRouting.DeepRoute); deep != "" && !modelRouteIsLocal(&cur.Models, cur.ModelRoutes, deep) {
+						return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires persona %q adaptive deep_route (%q) to use egress_zone=local", persona.ID, deep)
+					}
+				}
+			}
+		}
+	}
+
+	adapter := strings.ToLower(strings.TrimSpace(cur.Talk.Realtime.Adapter))
+	switch adapter {
+	case multimodal.AdapterGeminiLive, multimodal.AdapterOpenAIWS:
+		return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode forbids cloud realtime adapter %q", adapter)
+	case multimodal.AdapterGenericOmniWS:
+		if err := validateLocalWSURL(cur.Talk.Realtime.OmniWS.EndpointURL, allowLAN, peerIPs); err != nil {
+			return desktop.Wrapf(desktop.ErrorCodeLocalEgressRequired, err, "100%% local mode requires local generic_omni_ws endpoint")
+		}
+	case "", multimodal.AdapterCascade:
+		checkSpeechProvider := func(field, providerID string) error {
+			trimmed := strings.TrimSpace(providerID)
+			if trimmed == "" {
+				return nil
+			}
+			if !isStrictLocalSpeechProvider(&cur.Speech, trimmed, allowLAN, peerIPs) {
+				return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode forbids non-local speech provider %q in %s", trimmed, field)
+			}
+			return nil
+		}
+		if err := checkSpeechProvider("speech.stt_provider", cur.Speech.STTProvider); err != nil {
+			return err
+		}
+		for _, fb := range cur.Speech.STTFallback {
+			if err := checkSpeechProvider("speech.stt_fallback", fb); err != nil {
+				return err
+			}
+		}
+		if err := checkSpeechProvider("speech.tts_provider", cur.Speech.TTSProvider); err != nil {
+			return err
+		}
+		for _, fb := range cur.Speech.TTSFallback {
+			if err := checkSpeechProvider("speech.tts_fallback", fb); err != nil {
+				return err
+			}
+		}
+	default:
+		return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode forbids unknown realtime adapter %q", adapter)
+	}
+	if err := desktop.ValidateLocalGrounderURL(cur.Desktop.Grounding.LocalEndpointURL, allowLAN, peerIPs); err != nil {
+		return desktop.Wrapf(desktop.ErrorCodeLocalEgressRequired, err, "100%% local mode requires a valid local grounder endpoint")
+	}
+	return nil
+}
+
+type appCloudVisionGrounder struct {
+	models  *model.Registry
+	liveCfg *atomic.Pointer[appconfig.Config]
+	cfg     *appconfig.Config
+}
+
+func (g *appCloudVisionGrounder) selectVisionModelID(cur *appconfig.Config) string {
+	if cur == nil {
+		return ""
+	}
+	tryCandidate := func(ref string) string {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			return ""
+		}
+		if r, ok := cur.ModelRoutes[ref]; ok {
+			for _, cand := range r.Candidates {
+				if def, exists := cur.Models.Definitions[cand]; exists && def.Capabilities.Vision && strings.TrimSpace(def.Model) != "" {
+					return strings.TrimSpace(def.Model)
+				}
+			}
+		}
+		if def, exists := cur.Models.Definitions[ref]; exists && def.Capabilities.Vision && strings.TrimSpace(def.Model) != "" {
+			return strings.TrimSpace(def.Model)
+		}
+		return ""
+	}
+	for _, role := range []string{"vision", "agent", "default"} {
+		if id := tryCandidate(cur.Models.Routing[role]); id != "" {
+			return id
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(cur.Models.Definitions)) {
+		def := cur.Models.Definitions[id]
+		if def.Capabilities.Vision && strings.TrimSpace(def.Model) != "" {
+			return strings.TrimSpace(def.Model)
+		}
+	}
+	return ""
+}
+
+func (g *appCloudVisionGrounder) Ground(ctx context.Context, req *desktop.GroundRequest) (desktop.GroundResult, error) {
+	if g == nil || g.models == nil || req == nil || req.MaskedFrame == nil {
+		return desktop.GroundResult{}, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "cloud vision grounder is unavailable")
+	}
+	var cur *appconfig.Config
+	if g.liveCfg != nil {
+		cur = g.liveCfg.Load()
+	}
+	if cur == nil {
+		cur = g.cfg
+	}
+	defID := g.selectVisionModelID(cur)
+	if defID == "" {
+		return desktop.GroundResult{}, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "no vision-capable model configured for cloud grounding")
+	}
+	llmModel, err := g.models.LLM(ctx, defID)
+	if err != nil {
+		return desktop.GroundResult{}, desktop.Wrapf(desktop.ErrorCodeCapabilityUnavailable, err, "resolve cloud vision grounder model %q", defID)
+	}
+	frameBytes, err := desktop.DownscaleMaskedFrameForGrounder(req.MaskedFrame.PNGBytes)
+	if err != nil {
+		return desktop.GroundResult{}, err
+	}
+	prompt := fmt.Sprintf(
+		`Locate the UI element described as %q. Reply ONLY with strict JSON {"x_norm":0..1000,"y_norm":0..1000,"confidence":0.0..1.0,"element_label":"..."}.`,
+		strings.TrimSpace(req.TargetDescription),
+	)
+	var outText strings.Builder
+	for resp, callErr := range llmModel.GenerateContent(ctx, &aurallm.LLMRequest{
+		Contents: []*aurallm.Content{
+			{
+				Role: aurallm.RoleUser,
+				Parts: []*aurallm.Part{
+					{Text: prompt},
+					{InlineData: &aurallm.Blob{MIMEType: "image/png", Data: frameBytes}},
+				},
+			},
+		},
+	}, false) {
+		if callErr != nil {
+			return desktop.GroundResult{}, desktop.Wrapf(desktop.ErrorCodeCapabilityUnavailable, callErr, "cloud vision grounder call failed")
+		}
+		if resp != nil && resp.Content != nil {
+			for _, part := range resp.Content.Parts {
+				if part != nil && part.Text != "" {
+					outText.WriteString(part.Text)
+				}
+			}
+		}
+	}
+	parsed, err := desktop.ParseGroundResponseContent(outText.String())
+	if err != nil {
+		return desktop.GroundResult{}, err
+	}
+	return desktop.GroundResult{
+		XNorm:        int(math.Round(parsed.XNorm)),
+		YNorm:        int(math.Round(parsed.YNorm)),
+		Confidence:   parsed.Confidence,
+		ElementLabel: parsed.ElementLabel,
+		Provider:     "cloud_vision",
+	}, nil
 }
 
 func (a *appDesktopServiceAdapter) RelayOwnerInput(ctx context.Context, dev *appdevice.Device, sessionID string, input *appchannel.DesktopInputRelay) error {

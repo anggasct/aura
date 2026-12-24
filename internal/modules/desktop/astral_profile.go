@@ -29,6 +29,11 @@ type AstralProfile struct {
 }
 
 func ResolveAstralProfile(candidates []AstralProviderCandidate, preferredAdapter string, speechConfigured bool) AstralProfile {
+	return ResolveAstralProfileForPreset(candidates, preferredAdapter, speechConfigured, GroundingPresetCloudLive)
+}
+
+func ResolveAstralProfileForPreset(candidates []AstralProviderCandidate, preferredAdapter string, speechConfigured bool, groundingPreset string) AstralProfile {
+	localOnly := strings.EqualFold(strings.TrimSpace(groundingPreset), GroundingPresetLocalOnly)
 	var hasGeminiLive, hasOpenAIRealtime, hasCascadeVision, hasAnyModel bool
 	for i := range candidates {
 		c := &candidates[i]
@@ -38,6 +43,9 @@ func ResolveAstralProfile(candidates []AstralProviderCandidate, preferredAdapter
 			continue
 		}
 		isLocal := c.EgressZone == model.EgressZoneLocal
+		if localOnly && !isLocal {
+			continue
+		}
 		if !c.HasAPIKey && !isLocal {
 			continue
 		}
@@ -53,6 +61,22 @@ func ResolveAstralProfile(candidates []AstralProviderCandidate, preferredAdapter
 		}
 		if (proto == model.ProtocolOpenAIResponses || proto == model.ProtocolOpenAIChatCompat) && IsCanonicalOpenAIVendor(c.ProviderName, c.BaseURL) && IsOpenAIRealtimeCapable(modelName) {
 			hasOpenAIRealtime = true
+		}
+	}
+
+	if localOnly {
+		if hasAnyModel {
+			prof := cascadeProfile(hasCascadeVision, speechConfigured)
+			prof.ZeroGPUReady = false
+			return prof
+		}
+		return AstralProfile{
+			Transport:    "unavailable",
+			VoiceMode:    "text_only",
+			VisionMode:   "disabled",
+			DisplayLabel: "Local AI model required",
+			ZeroGPUReady: false,
+			Remediation:  "100% Local mode requires a local or homelab AI model. Add Ollama, MLX, or vLLM in Settings → Models & Budget, or switch to Cloud Live.",
 		}
 	}
 
