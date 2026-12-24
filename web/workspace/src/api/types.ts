@@ -1585,10 +1585,68 @@ export interface DesktopProfile {
   primary_station_url?: string;
 }
 
+export type AstralPermissionKind = 'screen_recording' | 'accessibility' | 'input_monitoring';
+
+export interface AstralPermissionStep {
+  permission: AstralPermissionKind | string;
+  title: string;
+  description: string;
+  granted: boolean;
+  settings_target: string;
+}
+
+export interface AstralPermissionStatus {
+  os: string;
+  accessibility_granted: boolean;
+  screen_recording_granted: boolean;
+  input_monitoring_granted: boolean;
+  screen_unlocked: boolean;
+  overlay_exclusion_supported: boolean;
+  physical_mouse_hook_supported: boolean;
+  remediation_steps: AstralPermissionStep[];
+}
+
+export interface AstralRunningApp {
+  app_id: string;
+  display_name: string;
+}
+
+export interface AstralOverlayExclusionResult {
+  os: string;
+  overlay_exclusion_supported: boolean;
+  overlay_excluded: boolean;
+  physical_mouse_hook_supported: boolean;
+  detail: string;
+}
+
+export interface AstralFocusApprovalEvent {
+  session_id: string;
+  action: string;
+  approval_id?: string;
+}
+
+export interface DesktopPolicyUpdateRequest {
+  allowed_apps: string[];
+  manifest_sha256?: string;
+  require_screen_unlocked?: boolean;
+  panic_hotkey?: string;
+}
+
+export interface DesktopPolicyPendingResponse {
+  state?: string;
+  device_id?: string;
+  allowed_apps?: string[];
+  owner_enabled?: boolean;
+  approval_id?: string;
+  token_id?: string;
+  expires_at?: string;
+}
+
 export type WorkspaceNav = 'chat' | 'agents' | 'canvas' | 'inbox' | 'ops' | 'settings';
 
 export type SettingsSection =
   | 'appearance'
+  | 'aura_astral'
   | 'projects'
   | 'models'
   | 'personas'

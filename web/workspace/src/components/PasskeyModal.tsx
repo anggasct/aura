@@ -18,6 +18,24 @@ export interface PasskeyModalProps {
   onCancel: () => void;
 }
 
+const REASON_LABELS: Record<string, string> = {
+  'desktop.enabled': 'Enable Aura Astral',
+  'desktop.live_node.enabled': 'Live screen control',
+  'talk.realtime.vision_enabled': 'Live screen vision',
+  'capabilities.enabled': 'Host capabilities',
+  secret_write: 'Vault secret update',
+  secret_delete: 'Vault secret removal',
+  config_rollback: 'Configuration rollback',
+  config_import: 'Configuration import',
+  system_restart: 'Daemon restart',
+  private_endpoint_probe: 'Local network endpoint check',
+  custom_host_credential_probe: 'Custom host credential check',
+};
+
+function formatReasonLabel(raw: string): string {
+  return REASON_LABELS[raw] || raw.replace(/[_.]/g, ' ');
+}
+
 export function PasskeyModal({
   open,
   title,
@@ -83,7 +101,7 @@ export function PasskeyModal({
           <div className="row-actions" style={{ flexWrap: 'wrap' }}>
             {reasons.map((r) => (
               <span key={r} className="badge badge-warn">
-                {r.replace(/_/g, ' ')}
+                {formatReasonLabel(r)}
               </span>
             ))}
           </div>

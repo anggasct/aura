@@ -1,5 +1,10 @@
 import type {
   ApprovalUnlockProof,
+  AstralFocusApprovalEvent,
+  AstralOverlayExclusionResult,
+  AstralPermissionKind,
+  AstralPermissionStatus,
+  AstralRunningApp,
   ConfigUnlockProof,
   DesktopDeviceRoleSnapshot,
   DesktopProfile,
@@ -248,6 +253,12 @@ export interface RuntimeBridge {
   }) => Promise<DesktopDeviceRoleSnapshot>;
   peekPendingCrash?: () => Promise<PendingDesktopCrash | null>;
   clearPendingCrash?: () => Promise<void>;
+  getActiveProfile?: () => Promise<DesktopProfile | null>;
+  getAstralPermissionStatus?: () => Promise<AstralPermissionStatus>;
+  listAstralRunningApps?: () => Promise<AstralRunningApp[]>;
+  openAstralPermissionSettings?: (permission: AstralPermissionKind) => Promise<void>;
+  testAstralOverlayExclusion?: () => Promise<AstralOverlayExclusionResult>;
+  onAstralFocusApproval?: (listener: (event: AstralFocusApprovalEvent) => void) => () => void;
 }
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -891,6 +902,97 @@ export class TauriRuntimeBridge implements RuntimeBridge {
   peekPendingCrash = () => this.invoke<PendingDesktopCrash | null>('diagnostics_peek_pending_crash');
 
   clearPendingCrash = () => this.invoke<void>('diagnostics_clear_pending_crash');
+
+  getActiveProfile = async (): Promise<DesktopProfile | null> => {
+    const snap = await this.invoke<ProfilesSnapshot>('profiles_list');
+    const profiles = snap?.profiles || [];
+    if (snap?.active_profile_id) {
+      const matched = profiles.find((p) => p.id === snap.active_profile_id);
+      if (matched) return matched;
+    }
+    return profiles[0] || null;
+  };
+
+  getAstralPermissionStatus = () =>
+    this.invoke<AstralPermissionStatus>('astral_get_permission_status');
+
+  listAstralRunningApps = () =>
+    this.invoke<AstralRunningApp[]>('astral_list_running_apps');
+
+  openAstralPermissionSettings = (permission: AstralPermissionKind) =>
+    this.invoke<void>('astral_open_permission_settings', { permission });
+
+  testAstralOverlayExclusion = () =>
+    this.invoke<AstralOverlayExclusionResult>('astral_test_overlay_exclusion');
+
+  onAstralFocusApproval = (listener: (event: AstralFocusApprovalEvent) => void): (() => void) => {
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+
+    const registerUnlisten = (unlisten: () => void) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlisteners.push(unlisten);
+      }
+    };
+
+    const dispatch = (payload: Partial<AstralFocusApprovalEvent> | null | undefined) => {
+      if (disposed || !payload || typeof payload.session_id !== 'string') {
+        return;
+      }
+      listener({
+        session_id: payload.session_id,
+        action: typeof payload.action === 'string' ? payload.action : 'focus_approval',
+        approval_id: typeof payload.approval_id === 'string' ? payload.approval_id : undefined,
+      });
+    };
+
+    const tauriEvents = getTauriEventApi();
+    if (tauriEvents?.listen) {
+      void tauriEvents
+        .listen<AstralFocusApprovalEvent>('aura://astral-focus-approval', (e) => dispatch(e.payload))
+        .then(registerUnlisten)
+        .catch(() => undefined);
+    } else if (typeof this.internals.transformCallback === 'function') {
+      const handlerId = this.internals.transformCallback((evt) => {
+        const wrapped = evt as { payload?: AstralFocusApprovalEvent };
+        dispatch(wrapped?.payload !== undefined ? wrapped.payload : (evt as AstralFocusApprovalEvent));
+      }, false);
+      void this.invoke<number>('plugin:event|listen', {
+        event: 'aura://astral-focus-approval',
+        target: { kind: 'Any' },
+        handler: handlerId,
+      })
+        .then((eventId) => {
+          registerUnlisten(() => {
+            void this.invoke('plugin:event|unlisten', {
+              event: 'aura://astral-focus-approval',
+              eventId,
+            }).catch(() => undefined);
+          });
+        })
+        .catch(() => undefined);
+    }
+
+    if (typeof window !== 'undefined') {
+      const onDomFocus = (evt: Event) => {
+        dispatch((evt as CustomEvent<AstralFocusApprovalEvent>).detail);
+      };
+      window.addEventListener('aura://astral-focus-approval', onDomFocus);
+      unlisteners.push(() => {
+        window.removeEventListener('aura://astral-focus-approval', onDomFocus);
+      });
+    }
+
+    return () => {
+      disposed = true;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+      unlisteners.length = 0;
+    };
+  };
 
   triggerPanicKillSwitch = async (): Promise<void> => {
     await this.invoke('panic_kill_switch', {

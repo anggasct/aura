@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "astral-overlay-canvas",
+  "description": "Zero-command capability ACL for the permanently click-through Aura Astral highlight and cursor canvas",
+  "windows": ["astral-overlay-canvas"],
+  "permissions": [
+    "core:event:default"
+  ]
+}

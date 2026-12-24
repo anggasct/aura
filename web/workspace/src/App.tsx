@@ -2294,6 +2294,31 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     clearPendingDeltas,
   ]);
 
+  useEffect(() => {
+    if (!me || !client.bridge.onAstralFocusApproval) return;
+    return client.bridge.onAstralFocusApproval((event) => {
+      navigate('/inbox');
+      const targetId = (event.approval_id || '').trim();
+      void client
+        .listApprovals()
+        .then((list) => {
+          if (!targetId) {
+            setApprovals(list);
+            return;
+          }
+          const matched = list.find(
+            (card) => card.approval_id === targetId || card.token_id === targetId,
+          );
+          if (matched) {
+            setApprovals([matched, ...list.filter((card) => card.token_id !== matched.token_id)]);
+          } else {
+            setApprovals(list);
+          }
+        })
+        .catch(() => undefined);
+    });
+  }, [me, client, navigate]);
+
   const activeProjects = useMemo(
     () => sortProjects(projects.filter((p) => !p.archived)),
     [projects],

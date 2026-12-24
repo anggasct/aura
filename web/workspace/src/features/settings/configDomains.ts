@@ -44,6 +44,14 @@ export const SETTINGS_DOMAINS: SettingsDomainEntry[] = [
     configSections: [],
   },
   {
+    id: 'aura_astral',
+    label: 'Aura Astral',
+    group: 'This Device',
+    scope: 'local',
+    description: 'Live screen guidance, app permissions, and privacy overlay on this computer.',
+    configSections: [],
+  },
+  {
     id: 'projects',
     label: 'Projects',
     group: 'Workspace',

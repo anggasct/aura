@@ -5,6 +5,7 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::{App, Emitter, Manager};
 
+use crate::astral::MAIN_WINDOW_LABEL;
 use crate::desktop_ops::{execute_panic_kill_switch_with_station, PanicKillSwitchRequest};
 use crate::error::{DesktopError, ErrorCode};
 use crate::AppState;
@@ -118,10 +119,10 @@ pub fn setup_system_tray(app: &App) -> Result<(), tauri::Error> {
                     let _ = win.show();
                     let _ = win.set_focus();
                 }
-                let _ = app_handle.emit("aura://tray-action", "summon");
+                let _ = app_handle.emit_to(MAIN_WINDOW_LABEL, "aura://tray-action", "summon");
             }
             TRAY_MENU_PROFILES => {
-                let _ = app_handle.emit("aura://tray-action", "profiles");
+                let _ = app_handle.emit_to(MAIN_WINDOW_LABEL, "aura://tray-action", "profiles");
             }
             TRAY_MENU_PANIC => {
                 let handle = app_handle.clone();
@@ -144,13 +145,17 @@ pub fn setup_system_tray(app: &App) -> Result<(), tauri::Error> {
                         .tray
                         .update(TrayState::Idle, Some("Panic kill-switch executed"));
                     if let Ok(ref rep) = report {
-                        let _ = handle.emit("aura://panic-executed", rep);
+                        let _ = handle.emit_to(MAIN_WINDOW_LABEL, "aura://panic-executed", rep);
                     }
-                    let _ = handle.emit("aura://tray-action", "panic_kill_switch");
+                    let _ = handle.emit_to(
+                        MAIN_WINDOW_LABEL,
+                        "aura://tray-action",
+                        "panic_kill_switch",
+                    );
                 });
             }
             TRAY_MENU_DIAGNOSTICS => {
-                let _ = app_handle.emit("aura://tray-action", "diagnostics");
+                let _ = app_handle.emit_to(MAIN_WINDOW_LABEL, "aura://tray-action", "diagnostics");
             }
             TRAY_MENU_QUIT => {
                 let handle = app_handle.clone();
