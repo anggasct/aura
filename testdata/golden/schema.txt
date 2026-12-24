@@ -52,6 +52,9 @@ CREATE TABLE app_push_delivery (id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0)
 table app_setup_token on app_setup_token
 CREATE TABLE app_setup_token (token_sha256 TEXT PRIMARY KEY, expires_at TEXT NOT NULL, consumed_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)
 
+table app_system_update_challenge on app_system_update_challenge
+CREATE TABLE app_system_update_challenge (nonce TEXT PRIMARY KEY, device_id TEXT NOT NULL, owner_id TEXT NOT NULL, action TEXT NOT NULL CHECK (action IN ('apply', 'rollback')), target_version TEXT NOT NULL, target_sha256 TEXT NOT NULL, expires_at TEXT NOT NULL, consumed_at TEXT, created_at TEXT NOT NULL)
+
 table app_web_auth_challenge on app_web_auth_challenge
 CREATE TABLE app_web_auth_challenge (challenge_b64 TEXT PRIMARY KEY CHECK (length(challenge_b64) >= 32), device_id TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL CHECK (length(trim(expires_at)) > 0), consumed_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0))
 
@@ -945,6 +948,9 @@ CREATE INDEX idx_a2a_task_peer_external ON a2a_task(peer_id, external_task_id) W
 
 index idx_app_config_challenge_device_expires on app_config_challenge
 CREATE INDEX idx_app_config_challenge_device_expires ON app_config_challenge(device_id, expires_at)
+
+index idx_app_system_update_challenge_expires on app_system_update_challenge
+CREATE INDEX idx_app_system_update_challenge_expires ON app_system_update_challenge (expires_at)
 
 index idx_app_webauthn_credential_device on app_webauthn_credential
 CREATE INDEX idx_app_webauthn_credential_device ON app_webauthn_credential(device_id)

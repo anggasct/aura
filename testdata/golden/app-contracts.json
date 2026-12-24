@@ -19534,7 +19534,9 @@
       "path": "/v1/app/identity",
       "auth": "public",
       "response_fields": [
+        "api_level",
         "fingerprint",
+        "min_client_version",
         "nonce",
         "protocol_version",
         "public_base_url",
@@ -19542,6 +19544,7 @@
         "relay_binding_signature_b64",
         "relay_route_id",
         "relay_static_x25519_b64",
+        "server_version",
         "signature"
       ]
     },
@@ -20399,6 +20402,24 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/v1/app/system/capabilities",
+      "auth": "web_session",
+      "response_fields": [
+        "api_level",
+        "client_compat",
+        "features",
+        "min_client_version",
+        "server_built",
+        "server_commit",
+        "server_profile",
+        "server_version",
+        "update_guidance",
+        "update_mode",
+        "update_supported"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/v1/app/system/restart",
       "auth": "owner_config_admin",
@@ -20409,6 +20430,117 @@
       "response_fields": [
         "restarting",
         "scheduled_at"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/system/update/apply",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "channel",
+        "sha256",
+        "target_sha256",
+        "target_tag",
+        "target_version",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "action",
+        "job_id",
+        "started_at",
+        "state",
+        "target_version"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/system/update/challenge",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "action",
+        "sha256",
+        "target_sha256",
+        "target_version"
+      ],
+      "response_fields": [
+        "action",
+        "device_id",
+        "domain",
+        "expires_at",
+        "nonce",
+        "target_sha256",
+        "target_version",
+        "webauthn_options"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/system/update/check",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "asset_name",
+        "available_backups",
+        "current_commit",
+        "current_version",
+        "latest_commit",
+        "latest_version",
+        "published_at",
+        "release_notes",
+        "rollback_available",
+        "rollback_target_sha256",
+        "rollback_target_version",
+        "sha256",
+        "signature_verified",
+        "target_tag",
+        "update_available",
+        "update_guidance",
+        "update_mode",
+        "update_supported"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/system/update/rollback",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "sha256",
+        "target_sha256",
+        "target_version",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "action",
+        "job_id",
+        "started_at",
+        "state",
+        "target_version"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/system/update/status",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "action",
+        "backup_dir",
+        "binary_backup_path",
+        "completed_at",
+        "expected_commit",
+        "expected_version",
+        "failure_code",
+        "failure_reason",
+        "job_id",
+        "notified_at",
+        "previous_version",
+        "progress_pct",
+        "rollback_available",
+        "rollback_target_sha256",
+        "rollback_target_version",
+        "started_at",
+        "state",
+        "target_commit",
+        "target_version",
+        "updated_at"
       ]
     },
     {
@@ -20681,7 +20813,9 @@
       "resumed",
       "session.deleted",
       "session.updated",
-      "sync.required"
+      "sync.required",
+      "system.update.completed",
+      "system.update.progress"
     ],
     "client_types": [
       "approval.resolve",
@@ -20705,6 +20839,7 @@
     "cli_login_expired",
     "cli_login_invalid",
     "cli_login_locked",
+    "client_upgrade_required",
     "config_envelope_invalid",
     "config_field_locked",
     "config_file_secret_ref_forbidden",
@@ -20754,6 +20889,14 @@
     "rate_limited",
     "secret_in_use",
     "secret_not_found",
+    "selfupdate_backup_failed",
+    "selfupdate_downgrade_rejected",
+    "selfupdate_in_progress",
+    "selfupdate_mode_unsupported",
+    "selfupdate_profile_mismatch",
+    "selfupdate_rollback_unavailable",
+    "selfupdate_signature_invalid",
+    "selfupdate_target_changed",
     "sentry_dsn_invalid",
     "setup_already_claimed",
     "setup_token_expired",

@@ -1122,13 +1122,22 @@ func FindBackupBySHA256(targetPath, wantSHA256 string) (string, error) {
 }
 
 func LatestBackupSummary(ctx context.Context, targetPath string, verifier BinaryVerifier) BackupInfo {
+	backups := ListAvailableBackups(ctx, targetPath, verifier)
+	if len(backups) == 0 {
+		return BackupInfo{}
+	}
+	return backups[0]
+}
+
+func ListAvailableBackups(ctx context.Context, targetPath string, verifier BinaryVerifier) []BackupInfo {
 	if verifier == nil {
 		verifier = NewExecVersionVerifier()
 	}
 	backups, err := listBackups(targetPath)
 	if err != nil || len(backups) == 0 {
-		return BackupInfo{}
+		return nil
 	}
+	out := make([]BackupInfo, 0, len(backups))
 	for _, candidate := range backups {
 		sum, hashErr := hashRegularFile(candidate)
 		if hashErr != nil {
@@ -1138,15 +1147,15 @@ func LatestBackupSummary(ctx context.Context, targetPath string, verifier Binary
 		if verifyErr != nil {
 			continue
 		}
-		return BackupInfo{
+		out = append(out, BackupInfo{
 			Path:      candidate,
 			Version:   meta.Version,
 			Commit:    shortCommit(meta.Commit),
 			SHA256:    sum,
 			Available: true,
-		}
+		})
 	}
-	return BackupInfo{}
+	return out
 }
 
 func hashRootFile(root *os.Root, name string) (string, error) {

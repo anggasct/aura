@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -32,7 +33,7 @@ const (
 	preUpdateBackupKeep     = 3
 	maxStateFileBytes       = 256 << 10
 	defaultFinalizeLockWait = 10 * time.Second
-	defaultBootLockWait     = 15 * time.Second
+	defaultBootLockWait     = finalizeReadyTimeout + 15*time.Second
 
 	ActionApply    = "apply"
 	ActionRollback = "rollback"
@@ -68,6 +69,9 @@ type JobState struct {
 	Action                 string                  `json:"action"`
 	State                  JobPhase                `json:"state"`
 	IdempotencyKey         string                  `json:"idempotency_key,omitempty"`
+	ActorDeviceID          string                  `json:"actor_device_id,omitempty"`
+	ChallengeNonce         string                  `json:"challenge_nonce,omitempty"`
+	UnlockProofSHA256      string                  `json:"unlock_proof_sha256,omitempty"`
 	PreviousVersion        string                  `json:"previous_version"`
 	PreviousCommit         string                  `json:"previous_commit"`
 	TargetVersion          string                  `json:"target_version"`
@@ -134,23 +138,30 @@ type JobManagerDeps struct {
 	Logger       *slog.Logger
 	Now          func() time.Time
 	OnProgress   func(ctx context.Context, evt JobProgressEvent)
+	OnComplete   func(ctx context.Context, state JobState)
 	GenerateID   func() string
 	HostingCheck func(ctx context.Context) HostingStatus
 }
 
 type ApplyJobRequest struct {
-	Repo           string
-	Channel        string
-	TargetVersion  string
-	TargetTag      string
-	ExpectedSHA256 string
-	IdempotencyKey string
+	Repo              string
+	Channel           string
+	TargetVersion     string
+	TargetTag         string
+	ExpectedSHA256    string
+	IdempotencyKey    string
+	ActorDeviceID     string
+	ChallengeNonce    string
+	UnlockProofSHA256 string
 }
 
 type RollbackJobRequest struct {
-	TargetVersion  string
-	TargetSHA256   string
-	IdempotencyKey string
+	TargetVersion     string
+	TargetSHA256      string
+	IdempotencyKey    string
+	ActorDeviceID     string
+	ChallengeNonce    string
+	UnlockProofSHA256 string
 }
 
 type JobManager struct {
@@ -165,8 +176,14 @@ type JobManager struct {
 	logger       *slog.Logger
 	now          func() time.Time
 	onProgress   func(ctx context.Context, evt JobProgressEvent)
+	onComplete   func(ctx context.Context, state JobState)
 	generateID   func() string
 	hostingCheck func(ctx context.Context) HostingStatus
+
+	bgMu     sync.Mutex
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
+	closed   bool
 }
 
 func NewJobManager(deps *JobManagerDeps) (*JobManager, error) {
@@ -227,9 +244,492 @@ func NewJobManager(deps *JobManagerDeps) (*JobManager, error) {
 		logger:       logger,
 		now:          nowFn,
 		onProgress:   deps.OnProgress,
+		onComplete:   deps.OnComplete,
 		generateID:   genID,
 		hostingCheck: hostingCheck,
 	}, nil
+}
+
+func (m *JobManager) Close(ctx context.Context) error {
+	if m == nil {
+		return nil
+	}
+	m.bgMu.Lock()
+	m.closed = true
+	cancel := m.bgCancel
+	m.bgMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.bgWG.Wait()
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *JobManager) beginBackgroundJob(parent context.Context) (bgCtx context.Context, finish func(), err error) {
+	m.bgMu.Lock()
+	defer m.bgMu.Unlock()
+	if m.closed {
+		return nil, nil, fault.New(ErrorCodeSwapFailed, "job manager is shutting down")
+	}
+	bgCtx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	m.bgCancel = cancel
+	m.bgWG.Add(1)
+	finish = func() {
+		cancel()
+		m.bgMu.Lock()
+		if m.bgCancel != nil {
+			m.bgCancel = nil
+		}
+		m.bgMu.Unlock()
+		m.bgWG.Done()
+	}
+	return bgCtx, finish, nil
+}
+
+func (m *JobManager) StartApply(ctx context.Context, req *ApplyJobRequest) (JobState, error) {
+	if m == nil {
+		return JobState{}, fault.New(ErrorCodeInvalidArgument, "job manager is nil")
+	}
+	if req == nil {
+		return JobState{}, fault.New(ErrorCodeInvalidArgument, "apply job request must not be nil")
+	}
+	hosting := m.hostingCheck(ctx)
+	if hosting.Mode != HostingModeSystemdBinary || !hosting.UpdateSupported {
+		return JobState{}, fault.New(ErrorCodeModeUnsupported, cmp.Or(hosting.Guidance, "in-app server update is not supported on this host"))
+	}
+	if err := ValidateLoopbackReadyzURL(m.probeURL); err != nil {
+		return JobState{}, err
+	}
+	if !validServiceNamePattern.MatchString(m.serviceName) {
+		return JobState{}, fault.New(ErrorCodeInvalidArgument, "service name is invalid")
+	}
+	wantSHA := strings.ToLower(strings.TrimSpace(req.ExpectedSHA256))
+	if !validSHA256Pattern.MatchString(wantSHA) {
+		return JobState{}, fault.New(ErrorCodeInvalidArgument, "target SHA-256 must be 64 hex characters")
+	}
+	repo := cmp.Or(strings.TrimSpace(req.Repo), DefaultRepo)
+	if !validRepoPattern.MatchString(repo) {
+		return JobState{}, fault.New(ErrorCodeInvalidArgument, "repo must use owner/name format")
+	}
+	targetRef, allowFallback, err := resolveRequestedTarget(req.Channel, req.TargetTag, m.updater.fallbackTag)
+	if err != nil {
+		return JobState{}, err
+	}
+	targetPath, err := m.updater.resolveTargetBinaryPath()
+	if err != nil {
+		return JobState{}, err
+	}
+
+	root, err := openSelfUpdateRoot(m.storagePath)
+	if err != nil {
+		return JobState{}, err
+	}
+	closeRoot := true
+	defer func() {
+		if closeRoot {
+			_ = root.Close()
+		}
+	}()
+
+	if idemp := strings.TrimSpace(req.IdempotencyKey); idemp != "" {
+		if existing, exists, readErr := readJobStateFromRoot(root); readErr == nil && exists && existing.IdempotencyKey == idemp {
+			return existing, nil
+		}
+	}
+
+	unlock, err := acquireUpdateLock(ctx, root, true, 0)
+	if err != nil {
+		return JobState{}, err
+	}
+	locked := true
+	defer func() {
+		if locked {
+			unlock()
+		}
+	}()
+
+	if idemp := strings.TrimSpace(req.IdempotencyKey); idemp != "" {
+		if existing, exists, readErr := readJobStateFromRoot(root); readErr == nil && exists && existing.IdempotencyKey == idemp {
+			return existing, nil
+		}
+	}
+
+	release, _, _, err := m.updater.fetchReleaseWithETag(ctx, repo, targetRef, allowFallback, "")
+	if err != nil {
+		return JobState{}, err
+	}
+	verified, err := m.updater.verifyReleaseManifest(ctx, repo, release)
+	if err != nil {
+		return JobState{}, err
+	}
+	_, downgrade := evaluateUpgradeEligibility(&m.updater.current, release.TagName, &verified.comment)
+	if downgrade {
+		return JobState{}, fault.New(ErrorCodeDowngradeRejected, "refusing downgrade via apply; use explicit rollback instead")
+	}
+	if subtle.ConstantTimeCompare([]byte(wantSHA), []byte(strings.ToLower(verified.expectedHash))) != 1 {
+		return JobState{}, fault.New(ErrorCodeTargetChanged, "target release archive changed since check")
+	}
+
+	now := m.now()
+	jobID := m.generateID()
+	watchdogUnit := buildWatchdogUnitName(jobID)
+	state := JobState{
+		JobID:             jobID,
+		Action:            ActionApply,
+		State:             JobPhaseDownloading,
+		IdempotencyKey:    strings.TrimSpace(req.IdempotencyKey),
+		ActorDeviceID:     strings.TrimSpace(req.ActorDeviceID),
+		ChallengeNonce:    strings.TrimSpace(req.ChallengeNonce),
+		UnlockProofSHA256: strings.TrimSpace(req.UnlockProofSHA256),
+		PreviousVersion:   m.updater.current.Version,
+		PreviousCommit:    m.updater.current.Commit,
+		TargetVersion:     cmp.Or(strings.TrimSpace(req.TargetVersion), cmp.Or(verified.comment.Version, release.TagName)),
+		TargetCommit:      shortCommit(verified.comment.Commit),
+		TargetSHA256:      wantSHA,
+		ServiceName:       m.serviceName,
+		ProbeURL:          m.probeURL,
+		BinaryPath:        targetPath,
+		WatchdogUnit:      watchdogUnit,
+		ProgressPct:       10,
+		StartedAt:         now,
+		UpdatedAt:         now,
+	}
+	if err := writeJobStateToRoot(root, &state); err != nil {
+		return JobState{}, err
+	}
+
+	bgCtx, finish, err := m.beginBackgroundJob(ctx)
+	if err != nil {
+		return JobState{}, err
+	}
+	m.emitProgress(ctx, &state, "Downloading signed server release")
+
+	closeRoot = false
+	locked = false
+	asyncState := state
+	go m.finishApplyAsync(bgCtx, finish, root, unlock, &asyncState, repo, verified, targetPath, wantSHA)
+	return state, nil
+}
+
+func (m *JobManager) finishApplyAsync(
+	ctx context.Context,
+	finish func(),
+	root *os.Root,
+	unlock func(),
+	state *JobState,
+	repo string,
+	verified *verifiedRelease,
+	targetPath string,
+	wantSHA string,
+) {
+	defer finish()
+	defer func() { _ = root.Close() }()
+	locked := true
+	defer func() {
+		if locked {
+			unlock()
+		}
+	}()
+
+	failJob := func(runErr error) {
+		failTime := m.now()
+		state.State = JobPhaseFailed
+		state.UpdatedAt = failTime
+		state.CompletedAt = &failTime
+		if code, ok := fault.CodeOf[ErrorCode](runErr); ok {
+			state.FailureCode = string(code)
+		} else {
+			state.FailureCode = string(ErrorCodeSwapFailed)
+		}
+		state.FailureReason = sanitizeFailureMessage(runErr)
+		_ = writeJobStateToRoot(root, state)
+		if m.onComplete != nil {
+			m.onComplete(ctx, *state)
+		}
+	}
+
+	state.State = JobPhaseVerifying
+	state.ProgressPct = 35
+	state.UpdatedAt = m.now()
+	_ = writeJobStateToRoot(root, state)
+	m.emitProgress(ctx, state, "Verifying archive integrity and binary profile")
+
+	stageDir, err := os.MkdirTemp(filepath.Dir(targetPath), ".aura-update-*")
+	if err != nil {
+		failJob(fault.Wrap(ErrorCodeSwapFailed, "failed to create staging directory", err))
+		return
+	}
+	defer func() { _ = os.RemoveAll(stageDir) }()
+
+	stagedBinary, newMeta, actualHash, err := m.updater.downloadAndStage(ctx, repo, verified, stageDir, wantSHA)
+	if err != nil {
+		failJob(err)
+		return
+	}
+	state.TargetSHA256 = actualHash
+	state.ExpectedVersion = cmp.Or(newMeta.Version, verified.comment.Version)
+	state.ExpectedCommit = shortCommit(cmp.Or(newMeta.Commit, verified.comment.Commit))
+	state.TargetVersion = state.ExpectedVersion
+	state.TargetCommit = state.ExpectedCommit
+
+	state.State = JobPhaseBackingUp
+	state.ProgressPct = 60
+	state.UpdatedAt = m.now()
+	_ = writeJobStateToRoot(root, state)
+	m.emitProgress(ctx, state, "Backing up database before update")
+
+	backupDir, migrationsBefore, err := CreatePreUpdateBackup(ctx, m.db, m.storagePath, state.JobID)
+	if err != nil {
+		failJob(err)
+		return
+	}
+	state.BackupDir = backupDir
+	state.SchemaMigrationsBefore = migrationsBefore
+
+	state.State = JobPhaseSwapping
+	state.ProgressPct = 80
+	state.UpdatedAt = m.now()
+	_ = writeJobStateToRoot(root, state)
+	m.emitProgress(ctx, state, "Swapping server binary atomically")
+
+	backupBinPath, err := createBackup(targetPath)
+	if err != nil {
+		failJob(err)
+		return
+	}
+	state.BinaryBackupPath = backupBinPath
+
+	if err := os.Rename(stagedBinary, targetPath); err != nil {
+		failJob(fault.Wrap(ErrorCodeSwapFailed, "failed to swap server binary atomically", err))
+		return
+	}
+	_ = syncDir(filepath.Dir(targetPath))
+	pruneBackups(targetPath, m.keepBackups)
+
+	state.State = JobPhaseRestarting
+	state.ProgressPct = 90
+	state.UpdatedAt = m.now()
+	if err := writeJobStateToRoot(root, state); err != nil {
+		_ = atomicRestoreBinary(backupBinPath, targetPath)
+		failJob(err)
+		return
+	}
+
+	unlock()
+	locked = false
+
+	if err := m.service.SpawnWatchdog(ctx, state.WatchdogUnit, backupBinPath, m.configPath); err != nil {
+		_ = atomicRestoreBinary(backupBinPath, targetPath)
+		relock, relockErr := acquireUpdateLock(ctx, root, false, defaultFinalizeLockWait)
+		if relockErr == nil {
+			defer relock()
+			failJob(err)
+		}
+		return
+	}
+	m.emitProgress(ctx, state, "Restarting server and verifying readiness")
+}
+
+func (m *JobManager) StartRollback(ctx context.Context, req *RollbackJobRequest) (JobState, error) {
+	if m == nil {
+		return JobState{}, fault.New(ErrorCodeInvalidArgument, "job manager is nil")
+	}
+	if req == nil {
+		return JobState{}, fault.New(ErrorCodeInvalidArgument, "rollback job request must not be nil")
+	}
+	hosting := m.hostingCheck(ctx)
+	if hosting.Mode != HostingModeSystemdBinary || !hosting.UpdateSupported {
+		return JobState{}, fault.New(ErrorCodeModeUnsupported, cmp.Or(hosting.Guidance, "in-app server rollback is not supported on this host"))
+	}
+	if err := ValidateLoopbackReadyzURL(m.probeURL); err != nil {
+		return JobState{}, err
+	}
+	if !validServiceNamePattern.MatchString(m.serviceName) {
+		return JobState{}, fault.New(ErrorCodeInvalidArgument, "service name is invalid")
+	}
+	targetPath, err := m.updater.resolveTargetBinaryPath()
+	if err != nil {
+		return JobState{}, err
+	}
+
+	root, err := openSelfUpdateRoot(m.storagePath)
+	if err != nil {
+		return JobState{}, err
+	}
+	closeRoot := true
+	defer func() {
+		if closeRoot {
+			_ = root.Close()
+		}
+	}()
+
+	if idemp := strings.TrimSpace(req.IdempotencyKey); idemp != "" {
+		if existing, exists, readErr := readJobStateFromRoot(root); readErr == nil && exists && existing.IdempotencyKey == idemp {
+			return existing, nil
+		}
+	}
+
+	unlock, err := acquireUpdateLock(ctx, root, true, 0)
+	if err != nil {
+		return JobState{}, err
+	}
+	locked := true
+	defer func() {
+		if locked {
+			unlock()
+		}
+	}()
+
+	if idemp := strings.TrimSpace(req.IdempotencyKey); idemp != "" {
+		if existing, exists, readErr := readJobStateFromRoot(root); readErr == nil && exists && existing.IdempotencyKey == idemp {
+			return existing, nil
+		}
+	}
+
+	matchedBackup, err := FindBackupBySHA256(targetPath, req.TargetSHA256)
+	if err != nil {
+		return JobState{}, err
+	}
+	backupMeta, err := m.updater.verifier.Verify(ctx, matchedBackup)
+	if err != nil {
+		return JobState{}, fault.Wrap(ErrorCodeBinaryInvalid, "rollback backup binary failed verification", err)
+	}
+
+	now := m.now()
+	jobID := m.generateID()
+	watchdogUnit := buildWatchdogUnitName(jobID)
+	state := JobState{
+		JobID:             jobID,
+		Action:            ActionRollback,
+		State:             JobPhaseBackingUp,
+		IdempotencyKey:    strings.TrimSpace(req.IdempotencyKey),
+		ActorDeviceID:     strings.TrimSpace(req.ActorDeviceID),
+		ChallengeNonce:    strings.TrimSpace(req.ChallengeNonce),
+		UnlockProofSHA256: strings.TrimSpace(req.UnlockProofSHA256),
+		PreviousVersion:   m.updater.current.Version,
+		PreviousCommit:    m.updater.current.Commit,
+		TargetVersion:     cmp.Or(backupMeta.Version, strings.TrimSpace(req.TargetVersion)),
+		TargetCommit:      shortCommit(backupMeta.Commit),
+		ExpectedVersion:   backupMeta.Version,
+		ExpectedCommit:    shortCommit(backupMeta.Commit),
+		TargetSHA256:      strings.ToLower(strings.TrimSpace(req.TargetSHA256)),
+		ServiceName:       m.serviceName,
+		ProbeURL:          m.probeURL,
+		BinaryPath:        targetPath,
+		WatchdogUnit:      watchdogUnit,
+		ProgressPct:       40,
+		StartedAt:         now,
+		UpdatedAt:         now,
+	}
+	if err := writeJobStateToRoot(root, &state); err != nil {
+		return JobState{}, err
+	}
+
+	bgCtx, finish, err := m.beginBackgroundJob(ctx)
+	if err != nil {
+		return JobState{}, err
+	}
+	m.emitProgress(ctx, &state, "Backing up database before rollback")
+
+	closeRoot = false
+	locked = false
+	asyncState := state
+	go m.finishRollbackAsync(bgCtx, finish, root, unlock, &asyncState, matchedBackup, targetPath)
+	return state, nil
+}
+
+func (m *JobManager) finishRollbackAsync(
+	ctx context.Context,
+	finish func(),
+	root *os.Root,
+	unlock func(),
+	state *JobState,
+	matchedBackup string,
+	targetPath string,
+) {
+	defer finish()
+	defer func() { _ = root.Close() }()
+	locked := true
+	defer func() {
+		if locked {
+			unlock()
+		}
+	}()
+
+	failJob := func(runErr error) {
+		failTime := m.now()
+		state.State = JobPhaseFailed
+		state.UpdatedAt = failTime
+		state.CompletedAt = &failTime
+		if code, ok := fault.CodeOf[ErrorCode](runErr); ok {
+			state.FailureCode = string(code)
+		} else {
+			state.FailureCode = string(ErrorCodeSwapFailed)
+		}
+		state.FailureReason = sanitizeFailureMessage(runErr)
+		_ = writeJobStateToRoot(root, state)
+		if m.onComplete != nil {
+			m.onComplete(ctx, *state)
+		}
+	}
+
+	backupDir, migrationsBefore, err := CreatePreUpdateBackup(ctx, m.db, m.storagePath, state.JobID)
+	if err != nil {
+		failJob(err)
+		return
+	}
+	state.BackupDir = backupDir
+	state.SchemaMigrationsBefore = migrationsBefore
+
+	state.State = JobPhaseSwapping
+	state.ProgressPct = 75
+	state.UpdatedAt = m.now()
+	_ = writeJobStateToRoot(root, state)
+	m.emitProgress(ctx, state, "Restoring backup binary atomically")
+
+	currentBackupPath, err := createBackup(targetPath)
+	if err != nil {
+		failJob(err)
+		return
+	}
+	state.BinaryBackupPath = currentBackupPath
+
+	if err := atomicRestoreBinary(matchedBackup, targetPath); err != nil {
+		failJob(fault.Wrap(ErrorCodeSwapFailed, "failed to restore rollback binary", err))
+		return
+	}
+
+	state.State = JobPhaseRestarting
+	state.ProgressPct = 90
+	state.UpdatedAt = m.now()
+	if err := writeJobStateToRoot(root, state); err != nil {
+		_ = atomicRestoreBinary(currentBackupPath, targetPath)
+		failJob(err)
+		return
+	}
+
+	unlock()
+	locked = false
+
+	if err := m.service.SpawnWatchdog(ctx, state.WatchdogUnit, currentBackupPath, m.configPath); err != nil {
+		_ = atomicRestoreBinary(currentBackupPath, targetPath)
+		relock, relockErr := acquireUpdateLock(ctx, root, false, defaultFinalizeLockWait)
+		if relockErr == nil {
+			defer relock()
+			failJob(err)
+		}
+		return
+	}
+	m.emitProgress(ctx, state, "Restarting server with previous binary")
 }
 
 func (m *JobManager) ReadStatus() (JobState, error) {
@@ -244,6 +744,31 @@ func (m *JobManager) ReadStatus() (JobState, error) {
 		return JobState{State: JobPhaseIdle}, nil
 	}
 	return state, nil
+}
+
+func (m *JobManager) HostingStatus(ctx context.Context) HostingStatus {
+	if m == nil || m.hostingCheck == nil {
+		return unsupportedHostingStatus()
+	}
+	return m.hostingCheck(ctx)
+}
+
+func (m *JobManager) Check(ctx context.Context, req *CheckRequest) (CheckResult, error) {
+	if m == nil || m.updater == nil {
+		return CheckResult{}, fault.New(ErrorCodeInvalidArgument, "job manager is nil")
+	}
+	return m.updater.Check(ctx, req)
+}
+
+func (m *JobManager) AvailableBackups(ctx context.Context) []BackupInfo {
+	if m == nil || m.updater == nil {
+		return nil
+	}
+	targetPath, err := m.updater.resolveTargetBinaryPath()
+	if err != nil {
+		return nil
+	}
+	return ListAvailableBackups(ctx, targetPath, m.updater.verifier)
 }
 
 func (m *JobManager) ExecuteApply(ctx context.Context, req *ApplyJobRequest) (JobState, error) {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -148,6 +149,8 @@ type HandlerOptions struct {
 	SetupControl          SetupControl
 	Purchases             PurchasesService
 	RuntimeMeta           RuntimeMetaProvider
+	SystemUpdate          SystemUpdateService
+	MinClientVersions     map[string]string
 	Projects              *workspace.ProjectStore
 	SecurityPolicy        *security.Policy
 	RemoteWorkspace       RemoteWorkspaceReader
@@ -197,6 +200,8 @@ type Handler struct {
 	setupControl          SetupControl
 	purchases             PurchasesService
 	runtimeMeta           RuntimeMetaProvider
+	systemUpdate          SystemUpdateService
+	minClientVers         map[string]string
 	projects              *workspace.ProjectStore
 	securityPolicy        *security.Policy
 	remoteWorkspace       RemoteWorkspaceReader
@@ -215,18 +220,19 @@ type Handler struct {
 	logger                *slog.Logger
 	async                 *asyncCommands
 
-	publicLimiter        *fixedWindowLimiter
-	pairStatusLimiter    *fixedWindowLimiter
-	globalPairLimiter    *fixedWindowLimiter
-	grounderProbeLimiter *fixedWindowLimiter
-	qrPollLimiter        *fixedWindowLimiter
-	cliLoginLockout      *cliLoginLockout
-	deviceLimiter        *fixedWindowLimiter
-	diagnosticsLimiter   *tokenBucketLimiter
-	diagnosticsThrottle  *diagnosticsBroadcastThrottle
-	wsMgr                *wsManager
-	uploadLocks          *uploadKeyLocker
-	relay                *RelayManager
+	publicLimiter            *fixedWindowLimiter
+	pairStatusLimiter        *fixedWindowLimiter
+	globalPairLimiter        *fixedWindowLimiter
+	grounderProbeLimiter     *fixedWindowLimiter
+	qrPollLimiter            *fixedWindowLimiter
+	cliLoginLockout          *cliLoginLockout
+	deviceLimiter            *fixedWindowLimiter
+	systemUpdateCheckLimiter *fixedWindowLimiter
+	diagnosticsLimiter       *tokenBucketLimiter
+	diagnosticsThrottle      *diagnosticsBroadcastThrottle
+	wsMgr                    *wsManager
+	uploadLocks              *uploadKeyLocker
+	relay                    *RelayManager
 }
 
 func NewHandler(opts *HandlerOptions) (*Handler, error) {
@@ -250,72 +256,75 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		maxWS = DefaultMaxWSPerDevice
 	}
 	h := &Handler{
-		cfg:                   opts.Config,
-		defaultDeliveryMode:   turn.ResolveDeliveryMode(turn.DeliveryModeDefault, opts.DefaultDeliveryMode),
-		identity:              opts.Identity,
-		store:                 opts.Store,
-		sessions:              opts.Sessions,
-		turns:                 opts.Turns,
-		personas:              opts.Personas,
-		personaCatalog:        opts.PersonaCatalog,
-		pluginsHub:            opts.PluginsHub,
-		hub:                   opts.Hub,
-		approvalCards:         opts.ApprovalCards,
-		approvalResolver:      opts.ApprovalResolver,
-		clarificationStore:    opts.ClarificationStore,
-		clarificationResolver: opts.ClarificationResolver,
-		attachments:           opts.Attachments,
-		realtimeSpeech:        opts.RealtimeSpeech,
-		talk:                  opts.Talk,
-		telephony:             opts.Telephony,
-		avatar:                opts.Avatar,
-		meetings:              opts.Meetings,
-		meetingHandler:        opts.MeetingHandler,
-		egressResolver:        opts.EgressResolver,
-		onPairingOpened:       opts.OnPairingOpened,
-		onPairingCancelled:    opts.OnPairingCancelled,
-		canvas:                opts.Canvas,
-		canvasHandler:         opts.CanvasHandler,
-		images:                opts.Images,
-		nodes:                 opts.Nodes,
-		nodeHandler:           opts.NodeHandler,
-		nodeLifecycle:         opts.NodeLifecycle,
-		desktop:               opts.Desktop,
-		reviewer:              opts.Reviewer,
-		configControl:         opts.ConfigControl,
-		diagnostics:           opts.Diagnostics,
-		webauthn:              opts.WebAuthn,
-		setupControl:          opts.SetupControl,
-		purchases:             opts.Purchases,
-		runtimeMeta:           opts.RuntimeMeta,
-		projects:              opts.Projects,
-		securityPolicy:        opts.SecurityPolicy,
-		remoteWorkspace:       opts.RemoteWorkspace,
-		workspaceRoot:         opts.WorkspaceRoot,
-		workspaceCheckpoints:  opts.WorkspaceCheckpoints,
-		secretRedactor:        opts.SecretRedactor,
-		reviewerResumeNonces:  newReviewerResumeNonceStore(clock),
-		commands:              opts.Commands,
-		commandEffects:        opts.CommandEffects,
-		skills:                opts.Skills,
-		operations:            opts.Operations,
-		async:                 newAsyncCommands(),
-		activity:              opts.Activity,
-		staffClarifications:   opts.StaffClarifications,
-		activityEmitter:       opts.ActivityEmitter,
-		clock:                 clock,
-		logger:                logger,
-		publicLimiter:         newFixedWindowLimiter(publicRatePerMin, clock),
-		pairStatusLimiter:     newFixedWindowLimiter(pairStatusRatePerMin, clock),
-		globalPairLimiter:     newFixedWindowLimiter(globalPairRatePerMin, clock),
-		grounderProbeLimiter:  newFixedWindowLimiter(grounderProbeMaxPerMinute, clock),
-		qrPollLimiter:         newFixedWindowLimiter(qrPollRatePerMin, clock),
-		cliLoginLockout:       newCLILoginLockout(clock),
-		deviceLimiter:         newFixedWindowLimiter(rpm, clock),
-		diagnosticsLimiter:    newTokenBucketLimiter(diagnosticsRatePerMin, diagnosticsBurst, clock),
-		diagnosticsThrottle:   newDiagnosticsBroadcastThrottle(diagnosticsBroadcastWindow, clock),
-		wsMgr:                 newWSManager(maxWS),
-		uploadLocks:           newUploadKeyLocker(),
+		cfg:                      opts.Config,
+		defaultDeliveryMode:      turn.ResolveDeliveryMode(turn.DeliveryModeDefault, opts.DefaultDeliveryMode),
+		identity:                 opts.Identity,
+		store:                    opts.Store,
+		sessions:                 opts.Sessions,
+		turns:                    opts.Turns,
+		personas:                 opts.Personas,
+		personaCatalog:           opts.PersonaCatalog,
+		pluginsHub:               opts.PluginsHub,
+		hub:                      opts.Hub,
+		approvalCards:            opts.ApprovalCards,
+		approvalResolver:         opts.ApprovalResolver,
+		clarificationStore:       opts.ClarificationStore,
+		clarificationResolver:    opts.ClarificationResolver,
+		attachments:              opts.Attachments,
+		realtimeSpeech:           opts.RealtimeSpeech,
+		talk:                     opts.Talk,
+		telephony:                opts.Telephony,
+		avatar:                   opts.Avatar,
+		meetings:                 opts.Meetings,
+		meetingHandler:           opts.MeetingHandler,
+		egressResolver:           opts.EgressResolver,
+		onPairingOpened:          opts.OnPairingOpened,
+		onPairingCancelled:       opts.OnPairingCancelled,
+		canvas:                   opts.Canvas,
+		canvasHandler:            opts.CanvasHandler,
+		images:                   opts.Images,
+		nodes:                    opts.Nodes,
+		nodeHandler:              opts.NodeHandler,
+		nodeLifecycle:            opts.NodeLifecycle,
+		desktop:                  opts.Desktop,
+		reviewer:                 opts.Reviewer,
+		configControl:            opts.ConfigControl,
+		diagnostics:              opts.Diagnostics,
+		webauthn:                 opts.WebAuthn,
+		setupControl:             opts.SetupControl,
+		purchases:                opts.Purchases,
+		runtimeMeta:              opts.RuntimeMeta,
+		systemUpdate:             opts.SystemUpdate,
+		minClientVers:            maps.Clone(opts.MinClientVersions),
+		projects:                 opts.Projects,
+		securityPolicy:           opts.SecurityPolicy,
+		remoteWorkspace:          opts.RemoteWorkspace,
+		workspaceRoot:            opts.WorkspaceRoot,
+		workspaceCheckpoints:     opts.WorkspaceCheckpoints,
+		secretRedactor:           opts.SecretRedactor,
+		reviewerResumeNonces:     newReviewerResumeNonceStore(clock),
+		commands:                 opts.Commands,
+		commandEffects:           opts.CommandEffects,
+		skills:                   opts.Skills,
+		operations:               opts.Operations,
+		async:                    newAsyncCommands(),
+		activity:                 opts.Activity,
+		staffClarifications:      opts.StaffClarifications,
+		activityEmitter:          opts.ActivityEmitter,
+		clock:                    clock,
+		logger:                   logger,
+		publicLimiter:            newFixedWindowLimiter(publicRatePerMin, clock),
+		pairStatusLimiter:        newFixedWindowLimiter(pairStatusRatePerMin, clock),
+		globalPairLimiter:        newFixedWindowLimiter(globalPairRatePerMin, clock),
+		grounderProbeLimiter:     newFixedWindowLimiter(grounderProbeMaxPerMinute, clock),
+		qrPollLimiter:            newFixedWindowLimiter(qrPollRatePerMin, clock),
+		cliLoginLockout:          newCLILoginLockout(clock),
+		deviceLimiter:            newFixedWindowLimiter(rpm, clock),
+		systemUpdateCheckLimiter: newFixedWindowLimiter(systemUpdateCheckRatePerMin, clock),
+		diagnosticsLimiter:       newTokenBucketLimiter(diagnosticsRatePerMin, diagnosticsBurst, clock),
+		diagnosticsThrottle:      newDiagnosticsBroadcastThrottle(diagnosticsBroadcastWindow, clock),
+		wsMgr:                    newWSManager(maxWS),
+		uploadLocks:              newUploadKeyLocker(),
 	}
 	h.relay = newRelayManager(h, opts.Identity, opts.Config.Relay, clock, logger)
 	return h, nil
@@ -376,6 +385,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	path := r.URL.Path
+	if strings.HasPrefix(path, "/v1/app/") {
+		h.setServerCompatHeaders(r.Context(), w)
+	}
 	isSetupPage := path == "/setup" && (r.Method == http.MethodGet || r.Method == http.MethodHead)
 	if r.URL.Query().Has("access_token") || (r.URL.Query().Has("token") && !isSetupPage) {
 		writeAppError(w, http.StatusUnauthorized, ErrorCodeUnauthorized, "query parameter token authentication is forbidden")
@@ -383,6 +395,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !isReservedAPIRoute(path) && h.serveWebWorkspaceSPA(w, r) {
+		return
+	}
+	if !h.enforceClientCompat(w, r) {
 		return
 	}
 
@@ -469,6 +484,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case path == "/v1/app/web/logout" && r.Method == http.MethodPost:
 		h.handleWebLogout(w, r, authCtx)
+		return
+	case path == "/v1/app/system/capabilities" && r.Method == http.MethodGet:
+		h.handleSystemCapabilities(w, r)
 		return
 	case strings.HasPrefix(path, "/v1/app/web/qr-login/"):
 		h.handleAuthWebQRLogin(w, r, dev, strings.TrimPrefix(path, "/v1/app/web/qr-login/"))
@@ -697,6 +715,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/v1/app/relay/reconnect" && r.Method == http.MethodPost:
 		h.handleRelayReconnect(w, r, dev)
 		return
+	case strings.HasPrefix(path, "/v1/app/system/update/"):
+		if !requireOwnerConfigAdmin(w, dev) {
+			return
+		}
+		h.routeSystemUpdate(w, r, dev, strings.TrimPrefix(path, "/v1/app/system/update/"))
+		return
 	case strings.HasPrefix(path, "/v1/app/webauthn/"):
 		if !requireWebOwnerConfigAdmin(w, dev) {
 			return
@@ -819,6 +843,10 @@ func (h *Handler) handleIdentity(w http.ResponseWriter, r *http.Request) {
 		writeFaultError(w, err)
 		return
 	}
+	ver, _, _, _ := h.serverBuildMeta(r.Context())
+	proof.ServerVersion = ver
+	proof.APILevel = CurrentAPILevel
+	proof.MinClientVersion = h.minClientVersions()
 	writeJSON(w, http.StatusOK, proof)
 }
 
