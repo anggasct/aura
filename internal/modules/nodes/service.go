@@ -93,6 +93,7 @@ type ServiceOptions struct {
 	HaltGate           HaltGate
 	PresencePublisher  func(ownerID string, frame *turn.HubFrame)
 	MeshStatusLookup   func(ctx context.Context, ownerID, meshNodeID string) string
+	OnDevicePanic      func(ctx context.Context, ownerID, deviceID string)
 	HeartbeatLeaseTTL  time.Duration
 	LeaseSweepInterval time.Duration
 	Secrets            func() []string
@@ -112,6 +113,7 @@ type Service struct {
 	haltGate           HaltGate
 	presencePublisher  func(ownerID string, frame *turn.HubFrame)
 	meshStatusLookup   func(ctx context.Context, ownerID, meshNodeID string) string
+	onDevicePanic      func(ctx context.Context, ownerID, deviceID string)
 	heartbeatLeaseTTL  time.Duration
 	leaseSweepInterval time.Duration
 	secrets            func() []string
@@ -119,10 +121,13 @@ type Service struct {
 	logger             *slog.Logger
 	metrics            *telemetry
 
-	mu           sync.Mutex
-	inflight     map[string]*inflightCommand
-	inflightExec map[string]*inflightExecCommand
-	eventRates   map[string]*eventRateWindow
+	mu                  sync.Mutex
+	inflight            map[string]*inflightCommand
+	inflightExec        map[string]*inflightExecCommand
+	inflightDesktopRPC  map[string]*inflightDesktopRPC
+	inflightGrounderRPC map[string]*inflightGrounderRPC
+	desktopPreviewSubs  map[string]*desktopPreviewSub
+	eventRates          map[string]*eventRateWindow
 }
 
 func NewService(opts *ServiceOptions) (*Service, error) {
@@ -150,26 +155,30 @@ func NewService(opts *ServiceOptions) (*Service, error) {
 		sweepTick = DefaultLeaseSweepTick
 	}
 	return &Service{
-		cfg:                cfg,
-		store:              opts.Store,
-		devices:            opts.Devices,
-		transport:          opts.Transport,
-		signer:             opts.Signer,
-		artifacts:          opts.Artifacts,
-		edgeTriage:         opts.EdgeTriage,
-		personaAudience:    opts.PersonaAudience,
-		haltGate:           opts.HaltGate,
-		presencePublisher:  opts.PresencePublisher,
-		meshStatusLookup:   opts.MeshStatusLookup,
-		heartbeatLeaseTTL:  leaseTTL,
-		leaseSweepInterval: sweepTick,
-		secrets:            opts.Secrets,
-		clock:              clock,
-		logger:             logger,
-		metrics:            newTelemetry(),
-		inflight:           map[string]*inflightCommand{},
-		inflightExec:       map[string]*inflightExecCommand{},
-		eventRates:         map[string]*eventRateWindow{},
+		cfg:                 cfg,
+		store:               opts.Store,
+		devices:             opts.Devices,
+		transport:           opts.Transport,
+		signer:              opts.Signer,
+		artifacts:           opts.Artifacts,
+		edgeTriage:          opts.EdgeTriage,
+		personaAudience:     opts.PersonaAudience,
+		haltGate:            opts.HaltGate,
+		presencePublisher:   opts.PresencePublisher,
+		meshStatusLookup:    opts.MeshStatusLookup,
+		onDevicePanic:       opts.OnDevicePanic,
+		heartbeatLeaseTTL:   leaseTTL,
+		leaseSweepInterval:  sweepTick,
+		secrets:             opts.Secrets,
+		clock:               clock,
+		logger:              logger,
+		metrics:             newTelemetry(),
+		inflight:            map[string]*inflightCommand{},
+		inflightExec:        map[string]*inflightExecCommand{},
+		inflightDesktopRPC:  map[string]*inflightDesktopRPC{},
+		inflightGrounderRPC: map[string]*inflightGrounderRPC{},
+		desktopPreviewSubs:  map[string]*desktopPreviewSub{},
+		eventRates:          map[string]*eventRateWindow{},
 	}, nil
 }
 
@@ -299,6 +308,26 @@ func (s *Service) failInflightForDevice(deviceID, reason string) {
 			delete(s.inflightExec, key)
 		}
 	}
+	var droppedDesktop []*inflightDesktopRPC
+	for key, cmd := range s.inflightDesktopRPC {
+		if cmd.deviceID == deviceID {
+			droppedDesktop = append(droppedDesktop, cmd)
+			delete(s.inflightDesktopRPC, key)
+		}
+	}
+	var droppedGrounder []*inflightGrounderRPC
+	for key, cmd := range s.inflightGrounderRPC {
+		if cmd.deviceID == deviceID {
+			droppedGrounder = append(droppedGrounder, cmd)
+			delete(s.inflightGrounderRPC, key)
+		}
+	}
+	for key, sub := range s.desktopPreviewSubs {
+		if sub.deviceID == deviceID {
+			delete(s.desktopPreviewSubs, key)
+			close(sub.ch)
+		}
+	}
 	s.mu.Unlock()
 	for _, cmd := range dropped {
 		select {
@@ -309,6 +338,18 @@ func (s *Service) failInflightForDevice(deviceID, reason string) {
 	for _, cmd := range droppedExec {
 		select {
 		case cmd.resultCh <- inflightExecOutcome{err: newErr(ErrorCodeOutcomeUnknown, reason)}:
+		default:
+		}
+	}
+	for _, cmd := range droppedDesktop {
+		select {
+		case cmd.resultCh <- inflightDesktopRPCOutcome{err: newErr(ErrorCodeOutcomeUnknown, reason)}:
+		default:
+		}
+	}
+	for _, cmd := range droppedGrounder {
+		select {
+		case cmd.resultCh <- inflightGrounderRPCOutcome{err: newErr(ErrorCodeOutcomeUnknown, reason)}:
 		default:
 		}
 	}
@@ -453,6 +494,29 @@ func (s *Service) HandleNodeFrame(ctx context.Context, dev *appdevice.Device, fr
 			return newErr(ErrorCodeInvalidArgument, "invalid node.exec.result payload")
 		}
 		s.deliverExecResult(dev.ID, &res)
+		return nil
+
+	case FrameNodeDesktopRPCResult:
+		var res DesktopRPCResultFrame
+		if err := json.Unmarshal(frame.Payload, &res); err != nil {
+			return newErr(ErrorCodeInvalidArgument, "invalid node.desktop.rpc.result payload")
+		}
+		s.deliverDesktopRPCResult(dev.ID, &res)
+		return nil
+
+	case FrameNodeDesktopPreview:
+		var prev DesktopPreviewFrame
+		if err := json.Unmarshal(frame.Payload, &prev); err != nil {
+			return newErr(ErrorCodeInvalidArgument, "invalid node.desktop.preview payload")
+		}
+		return s.deliverDesktopPreview(dev.ID, &prev)
+
+	case FrameNodeGrounderRPCResult:
+		var res GrounderRPCResultFrame
+		if err := json.Unmarshal(frame.Payload, &res); err != nil {
+			return newErr(ErrorCodeInvalidArgument, "invalid node.grounder.rpc.result payload")
+		}
+		s.deliverGrounderRPCResult(dev.ID, &res)
 		return nil
 
 	case FrameNodeEventV1:
@@ -1328,6 +1392,9 @@ func (s *Service) PanicDevice(ctx context.Context, ownerID, deviceID string) (No
 		}
 	}
 	s.failInflightForDevice(node.DeviceID, "device halted by owner panic switch")
+	if s.onDevicePanic != nil {
+		s.onDevicePanic(ctx, node.OwnerID, node.DeviceID)
+	}
 	s.broadcastPresence(ctx, &updated)
 	return updated, nil
 }

@@ -91,6 +91,7 @@ type Config struct {
 type GroundingConfig struct {
 	Preset              string             `json:"preset"`
 	LocalEndpointURL    string             `json:"local_endpoint_url"`
+	GrounderNodeID      string             `json:"grounder_node_id,omitempty"`
 	LocalModel          string             `json:"local_model"`
 	LocalAPIKeyRef      secret.Ref         `json:"local_api_key_ref"`
 	AllowLANLocalHTTP   bool               `json:"allow_lan_local_http"`
@@ -265,21 +266,48 @@ func (g *GroundingConfig) validate() []error {
 	if d := time.Duration(g.Timeout); d < MinGroundingTimeout || d > MaxGroundingTimeout {
 		problems = append(problems, configkit.Invalid("grounding.timeout", fmt.Sprintf("must be between %s and %s", MinGroundingTimeout, MaxGroundingTimeout)))
 	}
+	endpointTrim := strings.TrimSpace(g.LocalEndpointURL)
+	nodeIDTrim := strings.TrimSpace(g.GrounderNodeID)
+	if nodeIDTrim != "" && !isValidGrounderNodeID(nodeIDTrim) {
+		problems = append(problems, configkit.Invalid("grounding.grounder_node_id", "must be 1..64 ASCII letters, digits, '.', '_', or '-' starting with alphanumeric"))
+	}
+	if endpointTrim != "" && nodeIDTrim != "" {
+		problems = append(problems, configkit.Invalid("grounding.grounder_node_id", "cannot be set at the same time as grounding.local_endpoint_url"))
+	}
 	if preset == GroundingPresetHybridTurbo || preset == GroundingPresetLocalOnly {
-		if strings.TrimSpace(g.LocalEndpointURL) == "" {
-			problems = append(problems, configkit.Invalid("grounding.local_endpoint_url", "is required for hybrid_turbo and local_only presets"))
-		} else if err := ValidateConfigLocalGrounderURL(g.LocalEndpointURL, g.AllowLANLocalHTTP); err != nil {
-			problems = append(problems, configkit.Invalid("grounding.local_endpoint_url", err.Error()))
+		if endpointTrim == "" && nodeIDTrim == "" {
+			problems = append(problems, configkit.Invalid("grounding.local_endpoint_url", "is required (or set grounding.grounder_node_id) for hybrid_turbo and local_only presets"))
+		} else if endpointTrim != "" {
+			if err := ValidateConfigLocalGrounderURL(endpointTrim, g.AllowLANLocalHTTP); err != nil {
+				problems = append(problems, configkit.Invalid("grounding.local_endpoint_url", err.Error()))
+			}
+			if strings.TrimSpace(g.LocalModel) == "" {
+				problems = append(problems, configkit.Invalid("grounding.local_model", "is required for hybrid_turbo and local_only presets when local_endpoint_url is set"))
+			}
 		}
-		if strings.TrimSpace(g.LocalModel) == "" {
-			problems = append(problems, configkit.Invalid("grounding.local_model", "is required for hybrid_turbo and local_only presets"))
-		}
-	} else if strings.TrimSpace(g.LocalEndpointURL) != "" {
-		if err := ValidateConfigLocalGrounderURL(g.LocalEndpointURL, g.AllowLANLocalHTTP); err != nil {
+	} else if endpointTrim != "" {
+		if err := ValidateConfigLocalGrounderURL(endpointTrim, g.AllowLANLocalHTTP); err != nil {
 			problems = append(problems, configkit.Invalid("grounding.local_endpoint_url", err.Error()))
 		}
 	}
 	return problems
+}
+
+func isValidGrounderNodeID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for i := range len(id) {
+		c := id[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if i == 0 && !isAlphaNum {
+			return false
+		}
+		if !isAlphaNum && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *AstralConfig) validate() []error {

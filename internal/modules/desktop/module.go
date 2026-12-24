@@ -22,6 +22,8 @@ type Deps struct {
 	VirtualBackend   DesktopBackend
 	NodeBackend      DesktopBackend
 	NodeInspector    NodeDeviceInspector
+	NodeDirectory    DesktopNodeDirectory
+	RemoteAbort      RemoteAbortBroadcaster
 	Artifacts        storage.ArtifactStore
 	ApprovalCards    ApprovalCardCreator
 	OnApprovalOpened func(ctx context.Context, card *durable.ApprovalCard)
@@ -68,6 +70,8 @@ func New(deps *Deps) (*Module, error) {
 		VirtualBackend:   vBackend,
 		NodeBackend:      deps.NodeBackend,
 		NodeInspector:    deps.NodeInspector,
+		NodeDirectory:    deps.NodeDirectory,
+		RemoteAbort:      deps.RemoteAbort,
 		Artifacts:        deps.Artifacts,
 		ApprovalCards:    deps.ApprovalCards,
 		OnApprovalOpened: deps.OnApprovalOpened,

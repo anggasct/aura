@@ -291,6 +291,25 @@ func (s *Store) UpdateSessionState(ctx context.Context, sessionID string, state 
 	return nil
 }
 
+func (s *Store) UpdateSessionStateIfCurrent(ctx context.Context, sessionID string, expectedState, nextState SessionState, stepCount int, abortReason string, endedAt, updatedAt time.Time) (bool, error) {
+	if s == nil || strings.TrimSpace(sessionID) == "" {
+		return false, Errorf(ErrorCodeInvalidArgument, "session_id is required")
+	}
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE desktop_session
+		SET state = ?, step_count = ?, abort_reason = ?, ended_at = ?, updated_at = ?
+		WHERE id = ? AND state = ?
+	`, string(nextState), stepCount, abortReason, formatUTCNano(endedAt), formatUTCNano(updatedAt), sessionID, string(expectedState))
+	if err != nil {
+		return false, mapSQLiteErr(err, "update desktop session state conditionally")
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, mapSQLiteErr(err, "check conditional desktop session update rows")
+	}
+	return n > 0, nil
+}
+
 func (s *Store) UpdateSessionCompiledSkillID(ctx context.Context, sessionID, compiledSkillID string, updatedAt time.Time) error {
 	if s == nil || strings.TrimSpace(sessionID) == "" {
 		return Errorf(ErrorCodeInvalidArgument, "session_id is required")
@@ -477,4 +496,207 @@ func (s *Store) ListExpiredAuditArtifacts(ctx context.Context, cutoff time.Time,
 		return nil, mapSQLiteErr(err, "iterate expired desktop audit artifacts")
 	}
 	return ids, nil
+}
+
+func (s *Store) ListNodePolicies(ctx context.Context, ownerID string) ([]NodePolicy, error) {
+	if s == nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "desktop store must not be nil")
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT device_id, owner_id, owner_enabled, allowed_apps_json, sensitive_apps_json,
+		       builtin_denylist_enabled, manifest_sha256, require_screen_unlocked, panic_hotkey,
+		       approved_at, approved_by, approval_token_id, revoked_at, updated_at
+		FROM desktop_node_policy
+		WHERE owner_id = ?
+		ORDER BY device_id ASC
+	`, ownerID)
+	if err != nil {
+		return nil, mapSQLiteErr(err, "list desktop node policies")
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []NodePolicy
+	for rows.Next() {
+		var (
+			p               NodePolicy
+			ownerEnabled    int
+			allowedJSON     string
+			sensitiveJSON   string
+			builtinDenylist int
+			requireUnlocked int
+			approvedAt      string
+			revokedAt       string
+			updatedAt       string
+		)
+		if scanErr := rows.Scan(
+			&p.DeviceID, &p.OwnerID, &ownerEnabled, &allowedJSON, &sensitiveJSON,
+			&builtinDenylist, &p.ManifestSHA256, &requireUnlocked, &p.PanicHotkey,
+			&approvedAt, &p.ApprovedBy, &p.ApprovalTokenID, &revokedAt, &updatedAt,
+		); scanErr != nil {
+			return nil, mapSQLiteErr(scanErr, "scan desktop node policy")
+		}
+		p.OwnerEnabled = ownerEnabled == 1
+		p.RequireScreenUnlocked = requireUnlocked == 1
+		builtinBool := builtinDenylist == 1
+		p.BuiltinDenylistEnabled = &builtinBool
+		_ = json.Unmarshal([]byte(allowedJSON), &p.AllowedApps)
+		_ = json.Unmarshal([]byte(sensitiveJSON), &p.SensitiveApps)
+		p.ApprovedAt = parseUTCNano(approvedAt)
+		p.RevokedAt = parseUTCNano(revokedAt)
+		p.UpdatedAt = parseUTCNano(updatedAt)
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapSQLiteErr(err, "iterate desktop node policies")
+	}
+	return out, nil
+}
+
+func (s *Store) ListOwnerSessions(ctx context.Context, ownerID string, limit int) ([]SessionRecord, error) {
+	if s == nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "desktop store must not be nil")
+	}
+	if strings.TrimSpace(ownerID) == "" {
+		return nil, Errorf(ErrorCodeInvalidArgument, "owner_id is required")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT id, owner_id, conversation_session_id, target_kind, mode, talk_session_id,
+		       device_id, state, step_count, max_steps, abort_reason, compiled_skill_id, started_at, ended_at, updated_at
+		FROM desktop_session
+		WHERE owner_id = ?
+		ORDER BY updated_at DESC
+		LIMIT ?
+	`, strings.TrimSpace(ownerID), limit)
+	if err != nil {
+		return nil, mapSQLiteErr(err, "list owner desktop sessions")
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]SessionRecord, 0)
+	for rows.Next() {
+		var (
+			rec       SessionRecord
+			target    string
+			mode      string
+			state     string
+			startedAt string
+			endedStr  string
+			updatedAt string
+		)
+		if scanErr := rows.Scan(
+			&rec.ID, &rec.OwnerID, &rec.ConversationSessionID, &target, &mode, &rec.TalkSessionID,
+			&rec.DeviceID, &state, &rec.StepCount, &rec.MaxSteps, &rec.AbortReason, &rec.CompiledSkillID, &startedAt, &endedStr, &updatedAt,
+		); scanErr != nil {
+			return nil, mapSQLiteErr(scanErr, "scan owner desktop session")
+		}
+		rec.TargetKind = TargetKind(target)
+		rec.Mode = SessionMode(mode)
+		rec.State = SessionState(state)
+		rec.StartedAt = parseUTCNano(startedAt)
+		rec.EndedAt = parseUTCNano(endedStr)
+		rec.UpdatedAt = parseUTCNano(updatedAt)
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapSQLiteErr(err, "iterate owner desktop sessions")
+	}
+	return out, nil
+}
+
+func (s *Store) AbortAllNonTerminalSessions(ctx context.Context, ownerID, reason string, endedAt time.Time) ([]SessionRecord, error) {
+	return s.abortNonTerminalSessions(ctx, ownerID, "", reason, endedAt)
+}
+
+func (s *Store) AbortDeviceNonTerminalSessions(ctx context.Context, ownerID, deviceID, reason string, endedAt time.Time) ([]SessionRecord, error) {
+	if strings.TrimSpace(deviceID) == "" {
+		return nil, Errorf(ErrorCodeInvalidArgument, "device_id is required")
+	}
+	return s.abortNonTerminalSessions(ctx, ownerID, strings.TrimSpace(deviceID), reason, endedAt)
+}
+
+func (s *Store) abortNonTerminalSessions(ctx context.Context, ownerID, deviceID, reason string, endedAt time.Time) ([]SessionRecord, error) {
+	if s == nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "desktop store must not be nil")
+	}
+	ts := formatUTCNano(endedAt.UTC())
+	trimmedOwner := strings.TrimSpace(ownerID)
+	trimmedDevice := strings.TrimSpace(deviceID)
+	var aborted []SessionRecord
+	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := sqlite.Conn(txCtx, s.db)
+		var conds []string
+		var args []any
+		conds = append(conds, "state NOT IN ('completed', 'failed', 'aborted_panic')")
+		if trimmedOwner != "" {
+			conds = append(conds, "owner_id = ?")
+			args = append(args, trimmedOwner)
+		}
+		if trimmedDevice != "" {
+			conds = append(conds, "device_id = ?")
+			args = append(args, trimmedDevice)
+		}
+		whereClause := strings.Join(conds, " AND ")
+
+		rows, qErr := conn.QueryContext(txCtx, `
+			SELECT id, owner_id, conversation_session_id, target_kind, mode, talk_session_id,
+			       device_id, state, step_count, max_steps, abort_reason, compiled_skill_id, started_at, ended_at, updated_at
+			FROM desktop_session
+			WHERE `+whereClause+`
+			ORDER BY started_at ASC
+		`, args...)
+		if qErr != nil {
+			return mapSQLiteErr(qErr, "list non-terminal desktop sessions")
+		}
+		if sErr := func() error {
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var (
+					rec       SessionRecord
+					target    string
+					mode      string
+					state     string
+					startedAt string
+					endedStr  string
+					updatedAt string
+				)
+				if scanErr := rows.Scan(
+					&rec.ID, &rec.OwnerID, &rec.ConversationSessionID, &target, &mode, &rec.TalkSessionID,
+					&rec.DeviceID, &state, &rec.StepCount, &rec.MaxSteps, &rec.AbortReason, &rec.CompiledSkillID, &startedAt, &endedStr, &updatedAt,
+				); scanErr != nil {
+					return mapSQLiteErr(scanErr, "scan non-terminal desktop session")
+				}
+				rec.TargetKind = TargetKind(target)
+				rec.Mode = SessionMode(mode)
+				rec.State = StateAbortedPanic
+				rec.AbortReason = reason
+				rec.StartedAt = parseUTCNano(startedAt)
+				rec.EndedAt = endedAt.UTC()
+				rec.UpdatedAt = endedAt.UTC()
+				aborted = append(aborted, rec)
+			}
+			if rErr := rows.Err(); rErr != nil {
+				return mapSQLiteErr(rErr, "iterate non-terminal desktop sessions")
+			}
+			return nil
+		}(); sErr != nil {
+			return sErr
+		}
+
+		if len(aborted) > 0 {
+			updateArgs := append([]any{reason, ts, ts}, args...)
+			if _, uErr := conn.ExecContext(txCtx, `
+				UPDATE desktop_session
+				SET state = 'aborted_panic', abort_reason = ?, ended_at = ?, updated_at = ?
+				WHERE `+whereClause, updateArgs...); uErr != nil {
+				return mapSQLiteErr(uErr, "abort non-terminal desktop sessions")
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return aborted, nil
 }

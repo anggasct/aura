@@ -710,6 +710,25 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			ResponseFields: sortedFields("discovered_models", "egress_zone", "latency_ms", "reachable"),
 		},
 		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/desktop/nodes",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("nodes"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/desktop/sessions",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("sessions"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/desktop/panic",
+			Auth:           "owner_approvals",
+			RequestFields:  sortedFields("reason"),
+			ResponseFields: sortedFields("aborted_count", "aborted_session_ids"),
+		},
+		{
 			Method:         http.MethodPost,
 			Path:           "/v1/app/desktop/sessions/:session_id/mode",
 			Auth:           "owner_approvals",

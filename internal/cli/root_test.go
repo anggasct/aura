@@ -51,7 +51,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"constitution": {"estate-checkin", "estate-configure", "estate-recover", "halt", "resume", "set", "show", "trust-promote", "trust-status"},
 		"cron":         {"add", "confirm", "delete", "list", "pause", "resume", "run-now", "runs"},
 		"delegation":   {"grant-issue", "grants-list", "receipt-verify", "receipts-list", "revoke"},
-		"desktop":      {"act-batch", "audit", "commit", "inspect", "navigate", "policy", "screenshot", "session", "skill", "type", "type-secret"},
+		"desktop":      {"act-batch", "audit", "commit", "inspect", "navigate", "panic-all", "policy", "screenshot", "session", "skill", "type", "type-secret"},
 		"devices":      {"grant", "list", "pair", "rename", "revoke", "status"},
 		"diagnostics":  {"errors", "prune", "resolve"},
 		"effects":      {"approve", "list", "mark", "prune", "reconcile", "retry"},

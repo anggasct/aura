@@ -36,6 +36,8 @@ const (
 	ErrorCodeEgressBlocked            ErrorCode = "egress_blocked"
 	ErrorCodeSessionNotCompleted      ErrorCode = "desktop_session_not_completed"
 	ErrorCodeAlreadyCompiled          ErrorCode = "desktop_skill_already_compiled"
+	ErrorCodeTargetNodeAmbiguous      ErrorCode = "desktop_target_node_ambiguous"
+	ErrorCodeNodeBusy                 ErrorCode = "desktop_node_busy"
 )
 
 func Errorf(code ErrorCode, format string, args ...any) error {

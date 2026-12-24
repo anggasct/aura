@@ -50,6 +50,7 @@ const (
 	CapRemoteWorkspaceWrite  = "remote.workspace_write"
 	CapRemoteExec            = "remote.exec"
 	CapRemoteBrowserDesktop  = "remote.browser_desktop"
+	CapLocalVisionGrounder   = "vision.grounder"
 
 	PolicyAskEachTime = "ask_each_time"
 	PolicyWhileInUse  = "while_in_use"
@@ -102,6 +103,11 @@ const (
 	FrameNodeExecV1             = "node.exec.v1"
 	FrameNodeExecStream         = "node.exec.stream"
 	FrameNodeExecResult         = "node.exec.result"
+	FrameNodeDesktopRPC         = "node.desktop.rpc"
+	FrameNodeDesktopRPCResult   = "node.desktop.rpc.result"
+	FrameNodeDesktopPreview     = "node.desktop.preview"
+	FrameNodeGrounderRPC        = "node.grounder.rpc"
+	FrameNodeGrounderRPCResult  = "node.grounder.rpc.result"
 
 	ApprovalToolPrefix          = "node_cap:"
 	WorkspaceApprovalToolPrefix = "node_ws:"
@@ -112,6 +118,8 @@ const (
 	MaxCommandLeaseTTL       = 60 * time.Second
 	MaxRemoteExecLeaseTTL    = 300 * time.Second
 	MaxStreamChunkBytes      = 16 * 1024
+	MaxDesktopPreviewBytes   = 256 * 1024
+	MaxGrounderPayloadBytes  = 512 * 1024
 	DefaultHeartbeatInterval = 15 * time.Second
 	DefaultHeartbeatLeaseTTL = 45 * time.Second
 	DefaultLeaseSweepTick    = 10 * time.Second
@@ -147,6 +155,7 @@ var capabilityCatalog = map[string]CapabilitySpec{
 	CapRemoteWorkspaceWrite:  {ID: CapRemoteWorkspaceWrite, DefaultPolicy: PolicyAskEachTime, HazardClass: HazardReversibleEnv},
 	CapRemoteExec:            {ID: CapRemoteExec, DefaultPolicy: PolicyAskEachTime, HazardClass: HazardSecurityCritical},
 	CapRemoteBrowserDesktop:  {ID: CapRemoteBrowserDesktop, DefaultPolicy: PolicyAskEachTime, HazardClass: HazardSecurityCritical, VisibleIndicator: true, ForbidAllowedPolicy: true},
+	CapLocalVisionGrounder:   {ID: CapLocalVisionGrounder, DefaultPolicy: PolicyWhileInUse, HazardClass: HazardInformational, VisibleIndicator: false},
 }
 
 func IsRemoteExecutionCapability(id string) bool {

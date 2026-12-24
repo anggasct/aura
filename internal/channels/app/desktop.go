@@ -1,8 +1,11 @@
 package appchannel
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -57,6 +60,9 @@ type DesktopService interface {
 	CompileSessionSkill(ctx context.Context, dev *appdevice.Device, sessionID string, req *DesktopCompileSkillRequest) (status int, raw json.RawMessage, err error)
 	ResolveAstralProfile(ctx context.Context, dev *appdevice.Device) (json.RawMessage, error)
 	ProbeLocalGrounder(ctx context.Context, dev *appdevice.Device, req *DesktopGrounderProbeRequest) (json.RawMessage, error)
+	ListDesktopNodes(ctx context.Context, dev *appdevice.Device) (json.RawMessage, error)
+	ListDesktopSessions(ctx context.Context, dev *appdevice.Device, limit int) (json.RawMessage, error)
+	PanicAllSessions(ctx context.Context, dev *appdevice.Device, reason string) (json.RawMessage, error)
 	RelayOwnerInput(ctx context.Context, dev *appdevice.Device, sessionID string, input *DesktopInputRelay) error
 	ListAudit(ctx context.Context, dev *appdevice.Device, sessionID string, limit int) (json.RawMessage, error)
 	RequestPolicyUpdate(ctx context.Context, dev *appdevice.Device, deviceID string, req *DesktopPolicyRequest) (json.RawMessage, error)
@@ -145,8 +151,96 @@ func (h *Handler) routeDesktop(w http.ResponseWriter, r *http.Request, dev *appd
 		return
 	}
 
+	if rest == "nodes" {
+		if r.Method != http.MethodGet {
+			writeAppError(w, http.StatusMethodNotAllowed, ErrorCodeInvalidArgument, "method not allowed")
+			return
+		}
+		if !hasAstralProfileReadCap(dev) {
+			writeAppError(w, http.StatusForbidden, ErrorCodeCapabilityDenied, "missing chat, desktop-use, or approvals capability")
+			return
+		}
+		raw, err := h.desktop.ListDesktopNodes(r.Context(), dev)
+		if err != nil {
+			writeDesktopServiceError(w, err)
+			return
+		}
+		writeRawJSON(w, http.StatusOK, raw)
+		return
+	}
+
+	if rest == "sessions" {
+		if r.Method != http.MethodGet {
+			writeAppError(w, http.StatusMethodNotAllowed, ErrorCodeInvalidArgument, "method not allowed")
+			return
+		}
+		if !hasAstralProfileReadCap(dev) {
+			writeAppError(w, http.StatusForbidden, ErrorCodeCapabilityDenied, "missing chat, desktop-use, or approvals capability")
+			return
+		}
+		limit := 50
+		if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
+			parsed, pErr := strconv.Atoi(rawLim)
+			if pErr != nil || parsed < 1 || parsed > 100 {
+				writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "limit must be between 1 and 100")
+				return
+			}
+			limit = parsed
+		}
+		raw, err := h.desktop.ListDesktopSessions(r.Context(), dev, limit)
+		if err != nil {
+			writeDesktopServiceError(w, err)
+			return
+		}
+		writeRawJSON(w, http.StatusOK, raw)
+		return
+	}
+
 	if !hasDesktopControlCap(dev) {
 		writeAppError(w, http.StatusForbidden, ErrorCodeCapabilityDenied, "missing desktop-use or approvals capability")
+		return
+	}
+
+	if rest == "panic" {
+		if r.Method != http.MethodPost {
+			writeAppError(w, http.StatusMethodNotAllowed, ErrorCodeInvalidArgument, "method not allowed")
+			return
+		}
+		var body struct {
+			Reason string `json:"reason"`
+		}
+		if r.Body != nil {
+			defer func() { _ = r.Body.Close() }()
+			const maxPanicBodyBytes = 4096
+			rawBody, readErr := io.ReadAll(io.LimitReader(r.Body, maxPanicBodyBytes+1))
+			if readErr != nil {
+				writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "failed to read request body")
+				return
+			}
+			if len(rawBody) > maxPanicBodyBytes {
+				writeAppError(w, http.StatusRequestEntityTooLarge, ErrorCodeInvalidArgument, "request body too large")
+				return
+			}
+			if trimmed := bytes.TrimSpace(rawBody); len(trimmed) > 0 {
+				dec := json.NewDecoder(bytes.NewReader(trimmed))
+				dec.DisallowUnknownFields()
+				if err := dec.Decode(&body); err != nil {
+					writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "invalid json request body")
+					return
+				}
+				var trailing any
+				if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+					writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "invalid json request body")
+					return
+				}
+			}
+		}
+		raw, err := h.desktop.PanicAllSessions(r.Context(), dev, body.Reason)
+		if err != nil {
+			writeDesktopServiceError(w, err)
+			return
+		}
+		writeRawJSON(w, http.StatusOK, raw)
 		return
 	}
 
@@ -322,7 +416,7 @@ func writeDesktopServiceError(w http.ResponseWriter, err error) {
 		writeAppError(w, http.StatusInternalServerError, ErrorCode(code), err.Error())
 	case "desktop_secret_in_plaintext", "invalid_argument", "egress_blocked":
 		writeAppError(w, http.StatusBadRequest, ErrorCode(code), err.Error())
-	case "desktop_session_paused", "desktop_panic_aborted", "desktop_doom_loop_detected", "desktop_unexpected_dialog", "astral_grounding_low_confidence", "desktop_session_not_completed", "desktop_skill_already_compiled":
+	case "desktop_session_paused", "desktop_panic_aborted", "desktop_doom_loop_detected", "desktop_unexpected_dialog", "astral_grounding_low_confidence", "desktop_session_not_completed", "desktop_skill_already_compiled", "desktop_target_node_ambiguous", "desktop_node_busy":
 		writeAppError(w, http.StatusConflict, ErrorCode(code), err.Error())
 	case "astral_local_grounder_unavailable":
 		writeAppError(w, http.StatusBadGateway, ErrorCode(code), err.Error())

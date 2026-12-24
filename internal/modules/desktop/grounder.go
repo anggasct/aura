@@ -56,6 +56,7 @@ type LocalOnlyEgressChecker interface {
 
 type GroundRequest struct {
 	SessionID              string
+	OwnerID                string
 	TargetDescription      string
 	MaskedFrame            *MaskedCapture
 	Snapshot               *AccessibilitySnapshot

@@ -2297,6 +2297,8 @@ type approvalCardView struct {
 	ResolvedDeviceLabel string          `json:"resolved_device_label,omitempty"`
 	ReviewerAssessment  json.RawMessage `json:"reviewer_assessment,omitempty"`
 	PurchaseCard        json.RawMessage `json:"purchase_card,omitempty"`
+	TargetRect          json.RawMessage `json:"target_rect,omitempty"`
+	PreviewArtifactID   string          `json:"preview_artifact_id,omitempty"`
 	CreatedAt           time.Time       `json:"created_at"`
 	ExpiresAt           time.Time       `json:"expires_at"`
 }
@@ -2336,7 +2338,66 @@ func toApprovalView(c *durable.ApprovalCard, includeFullArgs bool) approvalCardV
 	if c.PurchasePayloadJSON != "" {
 		v.PurchaseCard = json.RawMessage(c.PurchasePayloadJSON)
 	}
+	switch c.ToolName {
+	case "aura_desktop_commit", "aura_desktop_type_secret", "desktop.commit", "desktop.type-secret":
+		if cleanedText, metaRect, metaArt := extractApprovalTargetMetadata(c.CardText); len(metaRect) > 0 || metaArt != "" {
+			v.CardText = cleanedText
+			v.TargetRect = metaRect
+			v.PreviewArtifactID = metaArt
+		}
+	}
 	return v
+}
+
+func extractApprovalTargetMetadata(cardText string) (cleanedText string, targetRect json.RawMessage, previewArtifactID string) {
+	const prefix = "target_metadata:"
+	lines := strings.Split(cardText, "\n")
+	metaIdx := -1
+	var parsedRect struct {
+		X      int `json:"x"`
+		Y      int `json:"y"`
+		Width  int `json:"width"`
+		Height int `json:"height"`
+	}
+	var parsedArtifact string
+	for i := len(lines) - 1; i >= 0; i-- {
+		trimmed := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(trimmed, prefix) {
+			continue
+		}
+		var meta struct {
+			PreviewArtifactID string `json:"preview_artifact_id"`
+			TargetRect        struct {
+				X      int `json:"x"`
+				Y      int `json:"y"`
+				Width  int `json:"width"`
+				Height int `json:"height"`
+			} `json:"target_rect"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(trimmed, prefix)), &meta); err == nil {
+			metaIdx = i
+			parsedRect = meta.TargetRect
+			parsedArtifact = strings.TrimSpace(meta.PreviewArtifactID)
+			break
+		}
+	}
+	if metaIdx < 0 {
+		return cardText, nil, ""
+	}
+	kept := make([]string, 0, len(lines)-1)
+	for i, line := range lines {
+		if i == metaIdx {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	var rectRaw json.RawMessage
+	if parsedRect.Width > 0 && parsedRect.Height > 0 {
+		if encoded, err := json.Marshal(parsedRect); err == nil {
+			rectRaw = encoded
+		}
+	}
+	return strings.Join(kept, "\n"), rectRaw, parsedArtifact
 }
 
 func (h *Handler) handleListApprovals(w http.ResponseWriter, r *http.Request) {

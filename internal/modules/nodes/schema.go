@@ -6,6 +6,7 @@ const (
 	schemaStepVersion         = 94
 	meetingCaptureStepVersion = 115
 	remoteExecStepVersion     = 124
+	visionGrounderStepVersion = 137
 )
 
 const schemaStep94SQL = `
@@ -249,6 +250,52 @@ CREATE INDEX device_node_workspace_enabled_idx
     ON device_node_workspace(device_id, owner_enabled);
 `
 
+const schemaStep137SQL = `
+CREATE TABLE device_node_capability_v137 (
+    device_id          TEXT NOT NULL REFERENCES device_node(device_id) ON DELETE CASCADE,
+    capability_id      TEXT NOT NULL CHECK (capability_id IN (
+        'camera.capture', 'screen.snapshot', 'location.current', 'location.places',
+        'notifications.relay', 'contacts.search', 'calendar.read', 'calendar.write',
+        'messages.search', 'messages.send', 'calls.search', 'health.summary',
+        'commands.device', 'commands.desktop_action', 'audio.meeting_capture',
+        'remote.workspace_read', 'remote.workspace_write', 'remote.exec', 'remote.browser_desktop',
+        'vision.grounder'
+    )),
+    os_supported       INTEGER NOT NULL DEFAULT 0 CHECK (os_supported IN (0, 1)),
+    os_permission      TEXT NOT NULL DEFAULT 'unknown' CHECK (os_permission IN ('unknown', 'granted', 'denied', 'restricted', 'revoked')),
+    owner_enabled      INTEGER NOT NULL DEFAULT 0 CHECK (owner_enabled IN (0, 1)),
+    policy             TEXT NOT NULL CHECK (policy IN ('ask_each_time', 'while_in_use', 'allowed')),
+    hazard_class       TEXT NOT NULL CHECK (hazard_class IN ('informational', 'reversible_env', 'security_critical', 'physical_irreversible')),
+    config_json        TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(config_json)),
+    manifest_sha256    TEXT NOT NULL DEFAULT '' CHECK (manifest_sha256 = '' OR length(manifest_sha256) = 64),
+    approved_at        TEXT NOT NULL DEFAULT '',
+    approved_by        TEXT NOT NULL DEFAULT '',
+    approval_token_id  TEXT NOT NULL DEFAULT '',
+    updated_at         TEXT NOT NULL CHECK (length(trim(updated_at)) > 0),
+    PRIMARY KEY (device_id, capability_id),
+    CHECK (NOT (capability_id = 'messages.send' AND policy <> 'ask_each_time')),
+    CHECK (NOT (capability_id = 'audio.meeting_capture' AND policy = 'allowed')),
+    CHECK (NOT (capability_id = 'remote.browser_desktop' AND policy = 'allowed'))
+);
+
+INSERT INTO device_node_capability_v137 (
+    device_id, capability_id, os_supported, os_permission, owner_enabled,
+    policy, hazard_class, config_json, manifest_sha256, approved_at,
+    approved_by, approval_token_id, updated_at
+)
+SELECT
+    device_id, capability_id, os_supported, os_permission, owner_enabled,
+    policy, hazard_class, config_json, manifest_sha256, approved_at,
+    approved_by, approval_token_id, updated_at
+FROM device_node_capability;
+
+DROP TABLE device_node_capability;
+ALTER TABLE device_node_capability_v137 RENAME TO device_node_capability;
+
+CREATE INDEX device_node_capability_active_idx
+    ON device_node_capability(capability_id, owner_enabled, os_permission);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "nodes",
@@ -256,6 +303,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: schemaStepVersion, SQL: schemaStep94SQL},
 			{Version: meetingCaptureStepVersion, SQL: schemaStep115SQL, DisableForeignKeys: true},
 			{Version: remoteExecStepVersion, SQL: schemaStep124SQL, DisableForeignKeys: true},
+			{Version: visionGrounderStepVersion, SQL: schemaStep137SQL, DisableForeignKeys: true},
 		},
 	}
 }

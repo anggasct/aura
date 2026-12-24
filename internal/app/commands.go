@@ -889,8 +889,10 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	desktopMod, err := desktop.New(&desktop.Deps{
 		Config:        cfg.Desktop,
 		DB:            a.db,
-		NodeBackend:   &appDesktopNodeBackend{},
-		NodeInspector: &appDesktopNodeInspector{devices: appStore},
+		NodeBackend:   newRemoteNodeDesktopBackend(nodesMod.Service(), time.Duration(cfg.Desktop.LiveNode.CommandTimeout), nil),
+		NodeInspector: &appDesktopNodeInspector{devices: appStore, nodesSvc: nodesMod.Service()},
+		NodeDirectory: &appDesktopNodeDirectory{devices: appStore, nodesSvc: nodesMod.Service()},
+		RemoteAbort:   &appRemoteAbortBroadcaster{nodesSvc: nodesMod.Service()},
 		ApprovalCards: approvalCardsStore,
 		SecretSource:  &strictSecretSource{cfg: cfg},
 		VaultResolver: desktopVaultResolver{},

@@ -4816,6 +4816,34 @@
       }
     },
     {
+      "id": "desktop.panic-all",
+      "group": "desktop",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "reason",
+          "kind": "string",
+          "required": false,
+          "max_length": 256
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "aborted_session_ids",
+          "aborted_count"
+        ]
+      }
+    },
+    {
       "id": "desktop.policy.revoke",
       "group": "desktop",
       "exposure": "owner",
@@ -11137,7 +11165,8 @@
             "remote.exec",
             "remote.workspace_read",
             "remote.workspace_write",
-            "screen.snapshot"
+            "screen.snapshot",
+            "vision.grounder"
           ]
         },
         {
@@ -11301,7 +11330,8 @@
             "remote.exec",
             "remote.workspace_read",
             "remote.workspace_write",
-            "screen.snapshot"
+            "screen.snapshot",
+            "vision.grounder"
           ]
         },
         {
@@ -11357,7 +11387,8 @@
             "remote.exec",
             "remote.workspace_read",
             "remote.workspace_write",
-            "screen.snapshot"
+            "screen.snapshot",
+            "vision.grounder"
           ]
         },
         {
@@ -11430,7 +11461,8 @@
             "remote.exec",
             "remote.workspace_read",
             "remote.workspace_write",
-            "screen.snapshot"
+            "screen.snapshot",
+            "vision.grounder"
           ]
         },
         {
@@ -19195,6 +19227,14 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/v1/app/desktop/nodes",
+      "auth": "owner_chat",
+      "response_fields": [
+        "nodes"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/v1/app/desktop/nodes/:device_id/policy",
       "auth": "owner_approvals",
@@ -19214,6 +19254,26 @@
       "response_fields": [
         "device_id",
         "revoked"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/desktop/panic",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "reason"
+      ],
+      "response_fields": [
+        "aborted_count",
+        "aborted_session_ids"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/desktop/sessions",
+      "auth": "owner_chat",
+      "response_fields": [
+        "sessions"
       ]
     },
     {
