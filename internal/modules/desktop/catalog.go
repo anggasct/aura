@@ -21,6 +21,7 @@ const (
 	OpPolicySet    = "desktop.policy.set"
 	OpPolicyRevoke = "desktop.policy.revoke"
 	OpAudit        = "desktop.audit"
+	OpSkillCompile = "desktop.skill.compile"
 )
 
 var actBatchStepsSchema = json.RawMessage(`{"type":"array","minItems":1,"maxItems":5,"items":{"type":"object","required":["action_kind"],"additionalProperties":false,"properties":{"action_kind":{"type":"string","enum":["focus","click","type","scroll","key"]},"node_ref_id":{"type":"string","maxLength":64},"text":{"type":"string","maxLength":1024},"key_combo":{"type":"string","maxLength":64},"scroll_delta_x":{"type":"integer","minimum":-2000,"maximum":2000},"scroll_delta_y":{"type":"integer","minimum":-2000,"maximum":2000}}}}`)
@@ -279,6 +280,21 @@ func Catalog() operation.Catalog {
 					{Name: "limit", Kind: operation.KindInteger, Minimum: int64Ptr(1), Maximum: int64Ptr(500), Summary: "maximum entries to return"},
 				},
 				Output: recordOutput("session_id", "entries"),
+			},
+			{
+				ID:          OpSkillCompile,
+				Summary:     "Compile a completed desktop session into a quarantined Aura skill",
+				Description: "Compiles sanitized accessibility locators from a completed desktop session into a quarantined skill draft with SKILL.md and references/workflow.json.",
+				Exposure:    operation.ExposureOwner,
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitTransactional,
+				Params: []operation.Param{
+					{Name: "session_id", Kind: operation.KindString, Required: true, MaxLength: 128, Summary: "completed desktop session id"},
+					{Name: "skill_name", Kind: operation.KindString, Required: true, MaxLength: 64, Summary: "lowercase skill slug without consecutive hyphens"},
+					{Name: "description", Kind: operation.KindString, MaxLength: 256, Summary: "optional short description for the compiled skill"},
+					{Name: "force_new", Kind: operation.KindBoolean, Summary: "allow compiling a new skill even if this session was already compiled"},
+				},
+				Output: recordOutput("skill_id", "quarantine_status", "step_count", "parameterized_inputs", "requires_commit_steps", "already_compiled"),
 			},
 		},
 	}

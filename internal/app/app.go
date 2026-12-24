@@ -2902,6 +2902,11 @@ func (b *build) buildSchedule(ctx context.Context) error {
 			localGrounder,
 			cloudGrounder,
 		),
+		SkillStager: &appDesktopSkillDraftStager{
+			engine:       b.skillsEngine,
+			root:         b.skillsRoot,
+			secretSource: b.liveStrictSecretSource(),
+		},
 		Hub:    s.appHub,
 		Meter:  desktopMeter,
 		Logger: logger,

@@ -66,6 +66,7 @@ type ServiceDeps struct {
 	TalkBridge       TalkBridge
 	EgressChecker    LocalOnlyEgressChecker
 	Grounder         UIGrounder
+	SkillStager      SkillDraftStager
 	Classifier       CommitClassifier
 	DoomDetector     DoomLoopDetector
 	Hub              *turn.SessionHub
@@ -101,6 +102,7 @@ type Service struct {
 	taintRecorder    SessionTaintRecorder
 	egressChecker    LocalOnlyEgressChecker
 	grounder         UIGrounder
+	skillStager      SkillDraftStager
 	astral           *AstralCoordinator
 	classifier       CommitClassifier
 	doomDetector     DoomLoopDetector
@@ -158,6 +160,7 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		taintRecorder:    deps.TaintRecorder,
 		egressChecker:    deps.EgressChecker,
 		grounder:         deps.Grounder,
+		skillStager:      deps.SkillStager,
 		astral: NewAstralCoordinator(&AstralCoordinatorDeps{
 			FPS: AdaptiveFPSConfig{
 				ActiveFPS:           deps.Config.Astral.AdaptiveFPSActive,
@@ -956,7 +959,7 @@ func (s *Service) Inspect(ctx context.Context, sessionID string) (*Accessibility
 	}
 	rawSnap, err := sess.backend.Inspect(ctx, sessionID)
 	if err != nil {
-		s.recordStep(ctx, sess, "desktop.inspect", "inspect", "", "", CommitClassRead, "", "", "", "", "", "", OutcomeFailed, faultCode(err), time.Since(start))
+		s.recordStepWithLocator(ctx, sess, "desktop.inspect", "inspect", "", "", "{}", CommitClassRead, "", "", "", "", "", "", OutcomeFailed, faultCode(err), time.Since(start))
 		return nil, err
 	}
 	bounded := SanitizeAndBoundSnapshot(
@@ -969,7 +972,7 @@ func (s *Service) Inspect(ctx context.Context, sessionID string) (*Accessibility
 	sess.lastSnap = bounded
 	s.mu.Unlock()
 
-	s.recordStep(ctx, sess, "desktop.inspect", "inspect", bounded.FocusedAppID, "accessibility_snapshot", CommitClassRead, "", "", "", "", "", "", OutcomeSucceeded, "", time.Since(start))
+	s.recordStepWithLocator(ctx, sess, "desktop.inspect", "inspect", bounded.FocusedAppID, "accessibility_snapshot", "{}", CommitClassRead, "", "", "", "", "", "", OutcomeSucceeded, "", time.Since(start))
 	return bounded, nil
 }
 
@@ -1025,10 +1028,10 @@ func (s *Service) Screenshot(ctx context.Context, sessionID string) (ScreenshotR
 	}
 	capture, artifactID, err := s.captureAndStore(ctx, sess)
 	if err != nil {
-		s.recordStep(ctx, sess, "desktop.screenshot", "screenshot", "", "", CommitClassRead, "", "", "", "", "", "", OutcomeFailed, faultCode(err), time.Since(start))
+		s.recordStepWithLocator(ctx, sess, "desktop.screenshot", "screenshot", "", "", "{}", CommitClassRead, "", "", "", "", "", "", OutcomeFailed, faultCode(err), time.Since(start))
 		return ScreenshotResult{}, err
 	}
-	s.recordStep(ctx, sess, "desktop.screenshot", "screenshot", "", "masked_screenshot", CommitClassRead, "", "", artifactID, "", capture.Perceptual, "", OutcomeSucceeded, "", time.Since(start))
+	s.recordStepWithLocator(ctx, sess, "desktop.screenshot", "screenshot", "", "masked_screenshot", "{}", CommitClassRead, "", "", artifactID, "", capture.Perceptual, "", OutcomeSucceeded, "", time.Since(start))
 	return ScreenshotResult{
 		ArtifactID:  artifactID,
 		Width:       capture.Width,
@@ -1104,14 +1107,14 @@ func (s *Service) Navigate(ctx context.Context, req *ActionRequest) error {
 	snap = SanitizeAndBoundSnapshot(snap, s.cfg.Perception.MaxA11yNodes, s.cfg.Perception.MaxA11yDepth, int(s.cfg.Perception.MaxA11yBytes))
 
 	if err := s.checkUnexpectedDialogAndAllowlist(ctx, sess, snap); err != nil {
-		s.recordStep(ctx, sess, "desktop.navigate", req.ActionKind, snap.FocusedAppID, req.NodeRefID, CommitClassNavigate, req.EffectIntentID, "", "", "", "", "", OutcomePaused, faultCode(err), time.Since(start))
+		s.recordStepWithLocator(ctx, sess, "desktop.navigate", req.ActionKind, snap.FocusedAppID, req.NodeRefID, "{}", CommitClassNavigate, req.EffectIntentID, "", "", "", "", "", OutcomePaused, faultCode(err), time.Since(start))
 		return err
 	}
 
 	classification := s.classifier.Classify(req, snap)
 	if classification.IsCommitStep {
 		err := Errorf(ErrorCodeCommitStepRequired, "%s (%s)", classification.Summary, classification.ReasonCode)
-		s.recordStep(ctx, sess, "desktop.navigate", req.ActionKind, snap.FocusedAppID, req.NodeRefID, CommitClassNavigate, req.EffectIntentID, "", "", "", "", "", OutcomeDenied, string(ErrorCodeCommitStepRequired), time.Since(start))
+		s.recordStepWithLocator(ctx, sess, "desktop.navigate", req.ActionKind, snap.FocusedAppID, req.NodeRefID, "{}", CommitClassNavigate, req.EffectIntentID, "", "", "", "", "", OutcomeDenied, string(ErrorCodeCommitStepRequired), time.Since(start))
 		return err
 	}
 
@@ -1256,13 +1259,17 @@ func (s *Service) TypeSecret(ctx context.Context, in *TypeSecretInput) error {
 		defer ZeroBytes(buf)
 	}
 
+	secretLoc := BuildStepLocator("type_secret", &ActionRequest{
+		NodeRefID: in.NodeRefID,
+	}, snap, false, "vault://"+vaultName)
+	secretLocator := marshalStepLocator(&secretLoc)
 	if err := sess.backend.InjectSecret(ctx, injectReq); err != nil {
-		s.recordStep(ctx, sess, OpTypeSecret, "type_secret", in.TargetAppID, "vault://"+vaultName, CommitClassSecretInject, in.EffectIntentID, in.ApprovalTokenID, preArtID, "", hashOf(preCap), "", OutcomeFailed, faultCode(err), time.Since(start))
+		s.recordStepWithLocator(ctx, sess, OpTypeSecret, "type_secret", in.TargetAppID, "vault://"+vaultName, secretLocator, CommitClassSecretInject, in.EffectIntentID, in.ApprovalTokenID, preArtID, "", hashOf(preCap), "", OutcomeFailed, faultCode(err), time.Since(start))
 		return err
 	}
 
 	postCap, postArtID, _ := s.captureAndStore(ctx, sess)
-	s.recordStep(ctx, sess, OpTypeSecret, "type_secret", in.TargetAppID, "vault://"+vaultName, CommitClassSecretInject, in.EffectIntentID, in.ApprovalTokenID, preArtID, postArtID, hashOf(preCap), hashOf(postCap), OutcomeSucceeded, "", time.Since(start))
+	s.recordStepWithLocator(ctx, sess, OpTypeSecret, "type_secret", in.TargetAppID, "vault://"+vaultName, secretLocator, CommitClassSecretInject, in.EffectIntentID, in.ApprovalTokenID, preArtID, postArtID, hashOf(preCap), hashOf(postCap), OutcomeSucceeded, "", time.Since(start))
 	return nil
 }
 
@@ -1390,8 +1397,11 @@ func (s *Service) executeTrackedAction(ctx context.Context, sess *activeSession,
 	}
 	preHash := hashOf(preCap)
 
+	stepLoc := BuildStepLocator(req.ActionKind, req, snap, false, "")
+	stepLocator := marshalStepLocator(&stepLoc)
+
 	if err := sess.backend.PerformAction(ctx, req); err != nil {
-		s.recordStep(ctx, sess, opID, req.ActionKind, focusedApp(snap, req), redactedTargetSummary(req), commitClass, req.EffectIntentID, approvalTokenID, preArtID, "", preHash, "", OutcomeFailed, faultCode(err), time.Since(start))
+		s.recordStepWithLocator(ctx, sess, opID, req.ActionKind, focusedApp(snap, req), redactedTargetSummary(req), stepLocator, commitClass, req.EffectIntentID, approvalTokenID, preArtID, "", preHash, "", OutcomeFailed, faultCode(err), time.Since(start))
 		return err
 	}
 
@@ -1402,15 +1412,15 @@ func (s *Service) executeTrackedAction(ctx context.Context, sess *activeSession,
 	if tripped, reason := s.doomDetector.RecordAndCheck(sess.rec.ID, actionSig, preHash, postHash); tripped {
 		_, _ = s.transitionPause(ctx, "", sess.rec.ID, StatePausedDoomLoop, reason)
 		s.telemetry.recordDoomLoop(ctx)
-		s.recordStep(ctx, sess, opID, req.ActionKind, focusedApp(snap, req), redactedTargetSummary(req), commitClass, req.EffectIntentID, approvalTokenID, preArtID, postArtID, preHash, postHash, OutcomePaused, string(ErrorCodeDoomLoopDetected), time.Since(start))
+		s.recordStepWithLocator(ctx, sess, opID, req.ActionKind, focusedApp(snap, req), redactedTargetSummary(req), stepLocator, commitClass, req.EffectIntentID, approvalTokenID, preArtID, postArtID, preHash, postHash, OutcomePaused, string(ErrorCodeDoomLoopDetected), time.Since(start))
 		return Errorf(ErrorCodeDoomLoopDetected, "%s", reason)
 	}
 
-	s.recordStep(ctx, sess, opID, req.ActionKind, focusedApp(snap, req), redactedTargetSummary(req), commitClass, req.EffectIntentID, approvalTokenID, preArtID, postArtID, preHash, postHash, OutcomeSucceeded, "", time.Since(start))
+	s.recordStepWithLocator(ctx, sess, opID, req.ActionKind, focusedApp(snap, req), redactedTargetSummary(req), stepLocator, commitClass, req.EffectIntentID, approvalTokenID, preArtID, postArtID, preHash, postHash, OutcomeSucceeded, "", time.Since(start))
 	return nil
 }
 
-func (s *Service) recordStep(ctx context.Context, sess *activeSession, opID, actionKind, appID, summary string, commitClass CommitClass, intentID, approvalTokenID, preArtID, postArtID, preHash, postHash string, outcome ActionOutcome, errCode string, dur time.Duration) {
+func (s *Service) recordStepWithLocator(ctx context.Context, sess *activeSession, opID, actionKind, appID, summary, stepLocatorJSON string, commitClass CommitClass, intentID, approvalTokenID, preArtID, postArtID, preHash, postHash string, outcome ActionOutcome, errCode string, dur time.Duration) {
 	s.mu.Lock()
 	sess.rec.StepCount++
 	stepSeq := sess.rec.StepCount
@@ -1431,6 +1441,7 @@ func (s *Service) recordStep(ctx context.Context, sess *activeSession, opID, act
 		ActionKind:               actionKind,
 		TargetAppID:              appID,
 		TargetSummaryRedacted:    summary,
+		StepLocatorJSON:          stepLocatorJSON,
 		CommitClass:              commitClass,
 		ApprovalTokenID:          approvalTokenID,
 		PreScreenshotArtifactID:  preArtID,

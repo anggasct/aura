@@ -34,6 +34,7 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: OpPolicySet, Handle: o.handlePolicySet, Preview: o.previewPolicySet, DynamicPolicy: o.policyOwnerOnly},
 		{ID: OpPolicyRevoke, Handle: o.handlePolicyRevoke, DynamicPolicy: o.policyOwnerOnly},
 		{ID: OpAudit, Handle: o.handleAudit, DynamicPolicy: o.policyOwnerOnly},
+		{ID: OpSkillCompile, Handle: o.handleSkillCompile, DynamicPolicy: o.policyOwnerOnly},
 	}
 }
 
@@ -574,6 +575,32 @@ func (o *Operations) handleAudit(ctx context.Context, call *operation.Call) (ope
 		SessionID string             `json:"session_id"`
 		Entries   []ActionAuditEntry `json:"entries"`
 	}{SessionID: in.SessionID, Entries: entries})
+}
+
+func (o *Operations) handleSkillCompile(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if o.svc == nil {
+		return operation.Result{}, Errorf(ErrorCodeCapabilityUnavailable, "desktop service unavailable")
+	}
+	var in struct {
+		SessionID   string `json:"session_id"`
+		SkillName   string `json:"skill_name"`
+		Description string `json:"description"`
+		ForceNew    bool   `json:"force_new"`
+	}
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return operation.Result{}, Wrapf(ErrorCodeInvalidArgument, err, "decode desktop.skill.compile input")
+	}
+	res, err := o.svc.CompileSkill(ctx, &CompileSkillInput{
+		OwnerID:     call.Caller.PrincipalID,
+		SessionID:   in.SessionID,
+		SkillName:   in.SkillName,
+		Description: in.Description,
+		ForceNew:    in.ForceNew,
+	})
+	if err != nil {
+		return operation.Result{}, err
+	}
+	return marshalResult(res)
 }
 
 func marshalResult(v any) (operation.Result, error) {

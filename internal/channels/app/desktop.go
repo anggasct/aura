@@ -43,11 +43,18 @@ type DesktopGrounderProbeRequest struct {
 	APIKeyRef         string `json:"api_key_ref,omitempty"`
 }
 
+type DesktopCompileSkillRequest struct {
+	SkillName   string `json:"skill_name"`
+	Description string `json:"description,omitempty"`
+	ForceNew    bool   `json:"force_new,omitempty"`
+}
+
 type DesktopService interface {
 	AbortSession(ctx context.Context, dev *appdevice.Device, sessionID, source, reason string) (json.RawMessage, error)
 	PauseSession(ctx context.Context, dev *appdevice.Device, sessionID string) (json.RawMessage, error)
 	ResumeSession(ctx context.Context, dev *appdevice.Device, sessionID string) (json.RawMessage, error)
 	TransitionSessionMode(ctx context.Context, dev *appdevice.Device, sessionID, mode string) (status int, raw json.RawMessage, err error)
+	CompileSessionSkill(ctx context.Context, dev *appdevice.Device, sessionID string, req *DesktopCompileSkillRequest) (status int, raw json.RawMessage, err error)
 	ResolveAstralProfile(ctx context.Context, dev *appdevice.Device) (json.RawMessage, error)
 	ProbeLocalGrounder(ctx context.Context, dev *appdevice.Device, req *DesktopGrounderProbeRequest) (json.RawMessage, error)
 	RelayOwnerInput(ctx context.Context, dev *appdevice.Device, sessionID string, input *DesktopInputRelay) error
@@ -209,6 +216,17 @@ func (h *Handler) routeDesktopSession(w http.ResponseWriter, r *http.Request, de
 			return
 		}
 		writeRawJSON(w, status, raw)
+	case action == "compile-skill" && r.Method == http.MethodPost:
+		var body DesktopCompileSkillRequest
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		status, raw, err := h.desktop.CompileSessionSkill(r.Context(), dev, sessionID, &body)
+		if err != nil {
+			writeDesktopServiceError(w, err)
+			return
+		}
+		writeRawJSON(w, status, raw)
 	case action == "input" && r.Method == http.MethodPost:
 		var body DesktopInputRelay
 		if !decodeJSONBody(w, r, &body) {
@@ -304,7 +322,7 @@ func writeDesktopServiceError(w http.ResponseWriter, err error) {
 		writeAppError(w, http.StatusInternalServerError, ErrorCode(code), err.Error())
 	case "desktop_secret_in_plaintext", "invalid_argument", "egress_blocked":
 		writeAppError(w, http.StatusBadRequest, ErrorCode(code), err.Error())
-	case "desktop_session_paused", "desktop_panic_aborted", "desktop_doom_loop_detected", "desktop_unexpected_dialog", "astral_grounding_low_confidence":
+	case "desktop_session_paused", "desktop_panic_aborted", "desktop_doom_loop_detected", "desktop_unexpected_dialog", "astral_grounding_low_confidence", "desktop_session_not_completed", "desktop_skill_already_compiled":
 		writeAppError(w, http.StatusConflict, ErrorCode(code), err.Error())
 	case "astral_local_grounder_unavailable":
 		writeAppError(w, http.StatusBadGateway, ErrorCode(code), err.Error())
