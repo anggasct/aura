@@ -93,7 +93,7 @@ These flags work with any `aura` command:
 | `aura exec` | Manage allowed shell commands and background jobs |
 | `aura interpreter` | `list`, `install`, `remove` — manage local Python, JavaScript, and Go code runner runtimes |
 | `aura browser` | `install`, `status`, `close`, `remove` — manage the local headless Chromium browser |
-| `aura desktop` | Manage virtual or opt-in Linux desktop control safely |
+| `aura desktop` | `session`, `policy`, `inspect`, `screenshot`, `navigate`, `type`, `type-secret`, `act-batch`, `commit`, `audit`, `skill compile`, `panic-all` — manage virtual desktops and opt-in Aura Astral sessions across local and remote nodes |
 | `aura plugin` | `search`, `install`, `list`, `review`, `approve`, `login`, `logout`, `disable`, `reload`, `remove` — manage connector plugins |
 | `aura mcp` | `list`, `trust`, `serve` — review external MCP tool servers and serve allowlisted Aura features over MCP |
 | `aura memory` | Inspect, search, consolidate, approve/retire playbooks, and delete memories |

@@ -413,6 +413,8 @@ data class ApprovalCardView(
     @SerialName("requested_role") val requestedRole: String? = null,
     @SerialName("mesh_node_id") val meshNodeId: String? = null,
     @SerialName("mesh_fingerprint") val meshFingerprint: String? = null,
+    @SerialName("target_rect") val targetRect: DesktopTargetRect? = null,
+    @SerialName("preview_artifact_id") val previewArtifactId: String? = null,
 )
 
 @Serializable

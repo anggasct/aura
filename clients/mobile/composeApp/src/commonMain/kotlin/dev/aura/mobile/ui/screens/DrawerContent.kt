@@ -87,6 +87,7 @@ import dev.aura.mobile.ui.state.availableDrawerChannels
 import dev.aura.mobile.ui.state.buildDrawerSessionSections
 import dev.aura.mobile.ui.state.defaultDrawerGroupingMode
 import dev.aura.mobile.ui.state.displayName
+import dev.aura.mobile.ui.state.isAstralSessionLive
 import dev.aura.mobile.ui.state.visibleChatPersonas
 import dev.aura.mobile.ui.state.projectAccentColor
 import dev.aura.mobile.ui.state.projectIconVector
@@ -105,6 +106,8 @@ fun buildWorkspaceHubState(state: AuraUiState): WorkspaceHubState {
     val onlineTargets = nonWebTargets.count { it.online }
     val haltedTargets = nonWebTargets.count { it.panicHalted }
     val onlineSpatial = state.ambientFleet.nodes.count { it.online }
+    val astralLive = state.astralRemote.sessions.count { isAstralSessionLive(it.state) }
+    val astralReady = state.astralRemote.nodes.count { it.online && it.astralEnabled }
     return WorkspaceHubState(
         showLiveAgents = true,
         liveAgentsCount = state.activity.liveAgentsBadgeCount,
@@ -118,6 +121,9 @@ fun buildWorkspaceHubState(state: AuraUiState): WorkspaceHubState {
         onlineNodesCount = onlineTargets + onlineSpatial,
         totalNodesCount = nonWebTargets.size + state.ambientFleet.nodes.size,
         haltedNodesCount = haltedTargets,
+        showAstralRemote = true,
+        astralActiveSessionsCount = astralLive,
+        astralReadyNodesCount = astralReady,
         showSmartHome = state.smartHomeAvailable,
         showHealthEvolution = state.healthEvolutionAvailable,
         openApprovalsCount = state.openApprovalsCount,

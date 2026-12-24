@@ -116,6 +116,8 @@ import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AddNodeRoleOption
 import dev.aura.mobile.ui.state.AppRoute
+import dev.aura.mobile.ui.state.AstralRemoteCallbacks
+import dev.aura.mobile.ui.state.filterPendingDesktopApprovals
 import dev.aura.mobile.ui.state.AuraAppController
 import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.state.DevicesAndNodesTab
@@ -289,6 +291,7 @@ fun AuraAppRoot(
             state.route == AppRoute.LIVE_AGENTS ||
             state.route == AppRoute.OPERATIONS ||
             state.route == AppRoute.ACTIVE_NODES ||
+            state.route == AppRoute.ASTRAL_REMOTE ||
             state.route == AppRoute.INTEGRATIONS ||
             state.route == AppRoute.REVIEWER_SAFETY ||
             state.route == AppRoute.HEALTH_EVOLUTION ||
@@ -1003,6 +1006,7 @@ private fun AuraRouteScreenContent(
         AppRoute.DEVICE_CAPABILITIES,
         AppRoute.DEVICE_ACTIVITY_LOG,
         AppRoute.ACTIVE_NODES,
+        AppRoute.ASTRAL_REMOTE,
         AppRoute.AMBIENT_FLEET,
         AppRoute.PRIVACY_EDGE,
         AppRoute.MESH_SYNC,
@@ -1196,6 +1200,7 @@ private fun AuraCoreRouteScreen(
                         }
                         WorkspaceModuleId.OPERATIONS_HUB -> controller.openOperationsHub()
                         WorkspaceModuleId.ACTIVE_NODES -> controller.openActiveNodes(returnTo = AppRoute.WORKSPACE_HUB)
+                        WorkspaceModuleId.ASTRAL_REMOTE -> controller.openAstralRemote(returnTo = AppRoute.WORKSPACE_HUB)
                         WorkspaceModuleId.SMART_HOME -> controller.openSmartHome()
                         WorkspaceModuleId.HEALTH_EVOLUTION -> controller.openHealthEvolution()
                     }
@@ -1697,6 +1702,37 @@ private fun AuraNodesAndEdgeRouteScreen(
                     onUpsertAmbientRule = { name, ev, act, node, hz ->
                         controller.upsertAmbientRule(name, ev, act, node, hz)
                     },
+                ),
+            )
+        }
+
+        AppRoute.ASTRAL_REMOTE -> {
+            AstralRemoteScreen(
+                state = state.astralRemote.copy(
+                    busy = state.astralRemote.busy || state.approvalBusy,
+                    pendingDesktopApprovals = filterPendingDesktopApprovals(state.approvals),
+                ),
+                callbacks = AstralRemoteCallbacks(
+                    onBack = { controller.navigateBack() },
+                    onRefresh = { controller.refreshAstralRemote() },
+                    onRetry = { controller.refreshAstralRemote() },
+                    onAddComputer = { controller.openAddNodeWizard(AddNodeRoleOption.EXECUTOR) },
+                    onSelectNode = { controller.selectAstralNode(it) },
+                    onSwitchMode = { id, mode -> controller.switchAstralSessionMode(id, mode) },
+                    onTogglePause = { id, pause -> controller.toggleAstralSessionPause(id, pause) },
+                    onAbortSession = { controller.abortAstralSession(it) },
+                    onPanicAll = { controller.panicAllAstralSessions() },
+                    onApproveCommit = { controller.approveInlineApproval(it) },
+                    onDenyCommit = { controller.rejectInlineApproval(it) },
+                    onOpenCompileSkill = { controller.openAstralCompileSkill(it) },
+                    onDismissCompileSkill = { controller.dismissAstralCompileSkill() },
+                    onUpdateCompileName = { controller.updateAstralCompileName(it) },
+                    onUpdateCompileDescription = { controller.updateAstralCompileDescription(it) },
+                    onSubmitCompileSkill = { controller.submitAstralCompileSkill() },
+                    onReviewCompiledSkill = { controller.reviewCompiledAstralSkill(it) },
+                    onActivateReviewedSkill = { controller.activateReviewedAstralSkill() },
+                    onDismissSkillReview = { controller.dismissAstralSkillReview() },
+                    onDismissModeNotice = { controller.dismissAstralModeNotice() },
                 ),
             )
         }

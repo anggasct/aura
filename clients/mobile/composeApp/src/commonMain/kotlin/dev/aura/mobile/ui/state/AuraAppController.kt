@@ -68,6 +68,7 @@ import dev.aura.mobile.protocol.ConfigSchemaFetchResult
 import dev.aura.mobile.protocol.ConfigSchemaParser
 import dev.aura.mobile.protocol.CronJobItem
 import dev.aura.mobile.protocol.CronRunItem
+import dev.aura.mobile.protocol.DesktopSessionStatePayload
 import dev.aura.mobile.protocol.DiscoveredModel
 import dev.aura.mobile.protocol.PendingCrashStore
 import dev.aura.mobile.protocol.SecretMigrateItemRequest
@@ -232,6 +233,7 @@ enum class AppRoute {
     DEVICE_ACTIVITY_LOG,
     FIDUCIARY_CENTER,
     ACTIVE_NODES,
+    ASTRAL_REMOTE,
     AMBIENT_FLEET,
     PRIVACY_EDGE,
     MESH_SYNC,
@@ -265,6 +267,7 @@ data class AuraUiState(
     val nodeUiState: dev.aura.mobile.node.DeviceCapabilitiesUiState = dev.aura.mobile.node.DeviceCapabilitiesUiState(),
     val setupWizard: SetupWizardUiState = SetupWizardUiState(),
     val configControl: ConfigControlUiState = ConfigControlUiState(),
+    val astralRemote: AstralRemoteUiState = AstralRemoteUiState(),
     val themeMode: AuraThemeMode = AuraThemeMode.SYSTEM,
 
     val activePersona: String = "main",
@@ -990,6 +993,8 @@ class AuraAppController(
         current - route
     }
 
+    private var astralRefreshSeq: Long = 0L
+
     fun navigate(route: AppRoute, returnTo: AppRoute? = null) {
         if (route != AppRoute.OPERATIONS) {
             stopCronRunPolling()
@@ -1002,6 +1007,8 @@ class AuraAppController(
         }
         if (route == AppRoute.INBOX) {
             refreshBroadcastInbox()
+        } else if (route == AppRoute.WORKSPACE_HUB) {
+            refreshAstralRemote()
         }
     }
 
@@ -2308,6 +2315,9 @@ class AuraAppController(
                         toastMessage = "Approved and synced across surfaces",
                     )
                 }
+                if (isDesktopApprovalCard(card) || _state.value.route == AppRoute.ASTRAL_REMOTE) {
+                    refreshAstralRemote()
+                }
             } catch (e: Exception) {
                 _state.update { it.copy(approvalBusy = false) }
                 showToast(e.message ?: "Approval failed")
@@ -2332,6 +2342,9 @@ class AuraAppController(
                         approvals = localStore.listApprovals(),
                         toastMessage = "Rejected",
                     )
+                }
+                if (isDesktopApprovalCard(card) || _state.value.route == AppRoute.ASTRAL_REMOTE) {
+                    refreshAstralRemote()
                 }
             } catch (e: Exception) {
                 _state.update { it.copy(approvalBusy = false) }
@@ -4829,6 +4842,36 @@ class AuraAppController(
                                     canvasPanels = nextPanels,
                                     inspectingCanvasPanelId = nextInspecting,
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+            "desktop" -> {
+                when (frame.type) {
+                    "desktop.preview.frame" -> {
+                        val preview = parseDesktopPreviewFrame(frame.payload)
+                        if (preview != null) {
+                            _state.update { st ->
+                                st.copy(astralRemote = st.astralRemote.copy(latestPreview = preview))
+                            }
+                        }
+                    }
+                    "desktop.session.state" -> {
+                        val payload = frame.payload?.let {
+                            runCatching {
+                                AuraWireJson.decodeFromJsonElement(DesktopSessionStatePayload.serializer(), it)
+                            }.getOrNull()
+                        }
+                        if (payload != null && payload.sessionId.isNotBlank()) {
+                            _state.update { st ->
+                                val updatedSessions = st.astralRemote.sessions.map { sess ->
+                                    if (sess.id == payload.sessionId) sess.copy(state = payload.state) else sess
+                                }
+                                st.copy(astralRemote = st.astralRemote.copy(sessions = updatedSessions))
+                            }
+                            if (_state.value.route == AppRoute.ASTRAL_REMOTE || _state.value.route == AppRoute.WORKSPACE_HUB) {
+                                refreshAstralRemote()
                             }
                         }
                     }
@@ -12121,6 +12164,350 @@ class AuraAppController(
                 showToast(e.message ?: "Failed to sign out web sessions", isError = true)
             }
         }
+    }
+
+    fun openAstralRemote(returnTo: AppRoute? = AppRoute.WORKSPACE_HUB) {
+        _state.update { st ->
+            st.copy(
+                route = AppRoute.ASTRAL_REMOTE,
+                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.ASTRAL_REMOTE, returnTo),
+                astralRemote = st.astralRemote.copy(
+                    pendingDesktopApprovals = filterPendingDesktopApprovals(st.approvals),
+                ),
+            )
+        }
+        refreshAstralRemote()
+    }
+
+    private suspend fun refreshApprovalsBestEffort(paired: PairedDeviceState) {
+        try {
+            refreshApprovalsOnly(paired)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+        }
+    }
+
+    fun refreshAstralRemote() {
+        val paired = _state.value.paired ?: return
+        val seq = ++astralRefreshSeq
+        scope.launch {
+            _state.update { it.copy(astralRemote = it.astralRemote.copy(loading = true, error = null)) }
+            try {
+                val (nodesResp, sessionsResp) = coroutineScope {
+                    val nDef = async { api.listDesktopNodes(paired.baseUrl, paired.credential) }
+                    val sDef = async { api.listDesktopSessions(paired.baseUrl, paired.credential) }
+                    val aDef = async { refreshApprovalsBestEffort(paired) }
+                    aDef.await()
+                    nDef.await() to sDef.await()
+                }
+                if (seq != astralRefreshSeq) return@launch
+                _state.update { st ->
+                    val selected = st.astralRemote.selectedDeviceId.ifBlank {
+                        nodesResp.nodes.firstOrNull { it.online && it.astralEnabled }?.deviceId
+                            ?: nodesResp.nodes.firstOrNull()?.deviceId.orEmpty()
+                    }
+                    val pendingApprovals = filterPendingDesktopApprovals(st.approvals)
+                    val activeArtIds = pendingApprovals
+                        .map(::extractDesktopApprovalPreviewArtifactId)
+                        .filter { it.isNotBlank() }
+                        .toSet()
+                    val prunedCache = st.astralRemote.approvalPreviewImages.filterKeys { it in activeArtIds }
+                    st.copy(
+                        astralRemote = st.astralRemote.copy(
+                            loading = false,
+                            error = null,
+                            nodes = nodesResp.nodes,
+                            sessions = sessionsResp.sessions,
+                            selectedDeviceId = selected,
+                            pendingDesktopApprovals = pendingApprovals,
+                            approvalPreviewImages = prunedCache,
+                        ),
+                    )
+                }
+                fetchAstralApprovalPreviews(paired)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                if (seq != astralRefreshSeq) return@launch
+                _state.update {
+                    it.copy(
+                        astralRemote = it.astralRemote.copy(
+                            loading = false,
+                            error = friendlyAstralError(e.message),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun fetchAstralApprovalPreviews(paired: PairedDeviceState) {
+        val pending = filterPendingDesktopApprovals(_state.value.approvals)
+        val cached = _state.value.astralRemote.approvalPreviewImages
+        val missingIds = pending
+            .map(::extractDesktopApprovalPreviewArtifactId)
+            .filter { it.isNotBlank() && it !in cached }
+            .distinct()
+        if (missingIds.isEmpty()) return
+        scope.launch {
+            for (artId in missingIds) {
+                try {
+                    val bytes = api.downloadAttachment(paired.baseUrl, paired.credential, artId)
+                    if (bytes.isNotEmpty()) {
+                        _state.update { st ->
+                            val next = st.astralRemote.approvalPreviewImages + (artId to bytes)
+                            st.copy(astralRemote = st.astralRemote.copy(approvalPreviewImages = next))
+                        }
+                    }
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    fun selectAstralNode(deviceId: String) {
+        _state.update { it.copy(astralRemote = it.astralRemote.copy(selectedDeviceId = deviceId)) }
+    }
+
+    fun switchAstralSessionMode(sessionId: String, mode: String) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(astralRemote = it.astralRemote.copy(busy = true, error = null, modeNotice = null)) }
+            try {
+                val resp = api.setDesktopSessionMode(paired.baseUrl, paired.credential, sessionId, mode)
+                if (resp.approvalTokenId.isNotBlank()) {
+                    refreshApprovalsBestEffort(paired)
+                    val notice = "Confirm in the approval card above to switch to Co-Pilot."
+                    _state.update {
+                        it.copy(
+                            astralRemote = it.astralRemote.copy(
+                                busy = false,
+                                modeNotice = notice,
+                                pendingDesktopApprovals = filterPendingDesktopApprovals(it.approvals),
+                            ),
+                            toastMessage = notice,
+                        )
+                    }
+                    fetchAstralApprovalPreviews(paired)
+                } else {
+                    _state.update { it.copy(astralRemote = it.astralRemote.copy(busy = false)) }
+                    refreshAstralRemote()
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                val msg = friendlyAstralError(e.message)
+                _state.update { it.copy(astralRemote = it.astralRemote.copy(busy = false, error = msg)) }
+                showToast(msg, isError = true)
+            }
+        }
+    }
+
+    fun toggleAstralSessionPause(sessionId: String, pause: Boolean) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(astralRemote = it.astralRemote.copy(busy = true, error = null)) }
+            try {
+                if (pause) {
+                    api.pauseDesktopSession(paired.baseUrl, paired.credential, sessionId)
+                } else {
+                    api.resumeDesktopSession(paired.baseUrl, paired.credential, sessionId)
+                }
+                _state.update { it.copy(astralRemote = it.astralRemote.copy(busy = false)) }
+                refreshAstralRemote()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                val msg = friendlyAstralError(e.message)
+                _state.update { it.copy(astralRemote = it.astralRemote.copy(busy = false, error = msg)) }
+                showToast(msg, isError = true)
+            }
+        }
+    }
+
+    fun abortAstralSession(sessionId: String) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(astralRemote = it.astralRemote.copy(busy = true, error = null)) }
+            try {
+                api.abortDesktopSession(paired.baseUrl, paired.credential, sessionId)
+                _state.update { it.copy(astralRemote = it.astralRemote.copy(busy = false)) }
+                refreshAstralRemote()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                val msg = friendlyAstralError(e.message)
+                _state.update { it.copy(astralRemote = it.astralRemote.copy(busy = false, error = msg)) }
+                showToast(msg, isError = true)
+            }
+        }
+    }
+
+    fun panicAllAstralSessions() {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(astralRemote = it.astralRemote.copy(busy = true, error = null)) }
+            try {
+                val res = api.panicAllDesktopSessions(paired.baseUrl, paired.credential)
+                val msg = if (res.abortedCount > 0) {
+                    "Halted ${res.abortedCount} active desktop session${if (res.abortedCount == 1) "" else "s"}."
+                } else {
+                    "Panic broadcast sent to all connected desktops."
+                }
+                _state.update {
+                    it.copy(
+                        astralRemote = it.astralRemote.copy(busy = false, panicBanner = msg),
+                        toastMessage = msg,
+                    )
+                }
+                refreshAstralRemote()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                val msg = friendlyAstralError(e.message)
+                _state.update { it.copy(astralRemote = it.astralRemote.copy(busy = false, error = msg)) }
+                showToast(msg, isError = true)
+            }
+        }
+    }
+
+    fun openAstralCompileSkill(sessionId: String) {
+        val session = _state.value.astralRemote.sessions.firstOrNull { it.id == sessionId }
+        val suggested = suggestAstralSkillSlug(session?.focusedAppId.orEmpty())
+        _state.update {
+            it.copy(
+                astralRemote = it.astralRemote.copy(
+                    compileSessionId = sessionId,
+                    compileDraftName = suggested,
+                    compileDraftDescription = "",
+                ),
+            )
+        }
+    }
+
+    fun dismissAstralCompileSkill() {
+        _state.update { it.copy(astralRemote = it.astralRemote.copy(compileSessionId = null)) }
+    }
+
+    fun updateAstralCompileName(name: String) {
+        _state.update { it.copy(astralRemote = it.astralRemote.copy(compileDraftName = name)) }
+    }
+
+    fun updateAstralCompileDescription(description: String) {
+        _state.update { it.copy(astralRemote = it.astralRemote.copy(compileDraftDescription = description)) }
+    }
+
+    fun submitAstralCompileSkill() {
+        val paired = _state.value.paired ?: return
+        val astral = _state.value.astralRemote
+        val sessionId = astral.compileSessionId ?: return
+        val validation = validateAstralSkillName(astral.compileDraftName)
+        if (!validation.isValid) return
+        scope.launch {
+            _state.update { it.copy(astralRemote = it.astralRemote.copy(busy = true, error = null)) }
+            try {
+                val resp = api.compileDesktopSkill(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    sessionId = sessionId,
+                    request = dev.aura.mobile.protocol.DesktopCompileSkillRequest(
+                        skillName = validation.normalizedSlug,
+                        description = astral.compileDraftDescription.trim(),
+                    ),
+                )
+                _state.update {
+                    it.copy(
+                        astralRemote = it.astralRemote.copy(
+                            busy = false,
+                            compileSessionId = null,
+                            lastCompiledSkill = resp.toNotice(sessionId),
+                            activeSkillReview = null,
+                        ),
+                        toastMessage = "Skill saved for review",
+                    )
+                }
+                refreshAstralRemote()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                val msg = friendlyAstralError(e.message)
+                _state.update { it.copy(astralRemote = it.astralRemote.copy(busy = false, error = msg)) }
+                showToast(msg, isError = true)
+            }
+        }
+    }
+
+    fun reviewCompiledAstralSkill(skillId: String) {
+        val trimmed = skillId.trim()
+        if (trimmed.isEmpty()) return
+        val ops = operationCoordinator
+        if (ops == null) {
+            navigate(AppRoute.INBOX, returnTo = AppRoute.ASTRAL_REMOTE)
+            return
+        }
+        scope.launch {
+            _state.update { it.copy(astralRemote = it.astralRemote.copy(busy = true, error = null)) }
+            try {
+                val input = buildJsonObject { put("id", trimmed) }
+                when (val outcome = ops.execute("skills.review", input = input, sessionId = _state.value.activeSessionId)) {
+                    is OperationExecuteOutcome.Completed -> {
+                        val parsed = parseSkillsReviewPayload(trimmed, outcome.result.data)
+                        _state.update {
+                            it.copy(
+                                astralRemote = it.astralRemote.copy(
+                                    busy = false,
+                                    activeSkillReview = parsed,
+                                ),
+                            )
+                        }
+                    }
+                    is OperationExecuteOutcome.Async -> {
+                        _state.update { it.copy(astralRemote = it.astralRemote.copy(busy = false)) }
+                        navigate(AppRoute.INBOX, returnTo = AppRoute.ASTRAL_REMOTE)
+                    }
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                val msg = friendlyAstralError(e.message)
+                _state.update { it.copy(astralRemote = it.astralRemote.copy(busy = false, error = msg)) }
+                showToast(msg, isError = true)
+            }
+        }
+    }
+
+    fun activateReviewedAstralSkill() {
+        val review = _state.value.astralRemote.activeSkillReview ?: return
+        if (review.digest.isBlank()) return
+        val input = buildJsonObject {
+            put("id", review.skillId)
+            put("digest", review.digest)
+            if (review.requestedCapabilities.isNotEmpty()) {
+                put(
+                    "grant",
+                    kotlinx.serialization.json.JsonArray(
+                        review.requestedCapabilities.map { kotlinx.serialization.json.JsonPrimitive(it) },
+                    ),
+                )
+            }
+        }
+        openOperationConfirm(
+            operationId = "skills.accept",
+            title = "Activate ${review.displayName}",
+            input = input,
+        )
+        _state.update { it.copy(astralRemote = it.astralRemote.copy(activeSkillReview = null)) }
+    }
+
+    fun dismissAstralSkillReview() {
+        _state.update { it.copy(astralRemote = it.astralRemote.copy(activeSkillReview = null)) }
+    }
+
+    fun dismissAstralModeNotice() {
+        _state.update { it.copy(astralRemote = it.astralRemote.copy(modeNotice = null)) }
     }
 
     fun openActiveNodes(
