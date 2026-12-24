@@ -74,6 +74,7 @@ data class PluginsHubCallbacks(
     val onSearchChange: (String) -> Unit,
     val onFilterChange: (PluginsHubFilter) -> Unit,
     val onInstallPluginRef: (String) -> Unit,
+    val onInstallSkillRef: (String) -> Unit,
     val onApprovePlugin: (pluginId: String, digest: String, enableForAura: Boolean) -> Unit,
     val onDisablePlugin: (String) -> Unit,
     val onRemovePlugin: (String) -> Unit,
@@ -81,18 +82,21 @@ data class PluginsHubCallbacks(
     val onRevokeMcpTrust: (String) -> Unit,
     val onTogglePluginPersona: (pluginId: String, personaId: String, enable: Boolean) -> Unit,
     val onToggleMcpPersona: (mcpEntry: String, personaId: String, enable: Boolean) -> Unit,
-    val onSavePluginSecrets: (pluginId: String?, isOAuth: Boolean, secrets: Map<String, String>) -> Unit,
-    val onStartOAuth: (pluginId: String) -> Unit,
-    val onCompleteOAuthPaste: (pluginId: String, state: String, callbackUrl: String) -> Unit,
+    val onSavePluginSecrets: (pluginId: String?, isOAuth: Boolean, secrets: Map<String, String>, onSuccess: () -> Unit) -> Unit,
+    val onStartOAuth: (pluginId: String, preferPaste: Boolean) -> Unit,
+    val onCompleteOAuthPaste: (pluginId: String, state: String, callbackUrl: String, onSuccess: () -> Unit) -> Unit,
     val onAddMcpServer: (
         name: String,
         transport: String,
         command: String,
         args: List<String>,
         url: String,
+        secretEnvKey: String?,
         secretVaultName: String?,
         secretValue: String?,
+        compatibilityAck: Boolean,
         enableForAura: Boolean,
+        onSuccess: () -> Unit,
     ) -> Unit,
     val onDismissNotice: () -> Unit,
 )
@@ -251,10 +255,10 @@ fun PluginsHubScreen(
                         busyId = state.busyId,
                         onOpenGoogleSetup = { activeSheet = PluginsHubSheet.GoogleOAuthSetup },
                         onAddDiscover = { item ->
-                            if (item.kind == "mcp_preset") {
-                                activeSheet = PluginsHubSheet.AddMcp(preset = item)
-                            } else {
-                                callbacks.onInstallPluginRef(item.registryRef.ifBlank { item.id })
+                            when (item.kind) {
+                                "mcp_preset" -> activeSheet = PluginsHubSheet.AddMcp(preset = item)
+                                "skill" -> callbacks.onInstallSkillRef(item.registryRef.ifBlank { item.id })
+                                else -> callbacks.onInstallPluginRef(item.registryRef.ifBlank { item.id })
                             }
                         },
                     )
@@ -437,7 +441,7 @@ private fun InstalledPluginRowCard(
                     dense = true,
                     onClick = onDetails,
                 )
-            } else if (item.authKind != "none" && item.authStatus != "connected") {
+            } else if (item.enabled && item.authKind != "none" && item.authStatus != "connected") {
                 AuraActionButton(
                     label = "Connect",
                     variant = AuraButtonVariant.Primary,
@@ -665,6 +669,8 @@ private fun PluginsHubSheetHost(
         is PluginsHubSheet.AddMcp -> {
             AddMcpSheetBody(
                 preset = sheet.preset,
+                stateError = state.error,
+                busy = state.busyId != null,
                 callbacks = callbacks,
                 onClose = onClose,
             )
@@ -718,7 +724,7 @@ private fun PluginDetailSheetBody(
                     onClose()
                 },
             )
-        } else if (plugin.authKind != "none") {
+        } else if (plugin.enabled && plugin.authKind != "none") {
             AuraActionButton(
                 label = if (plugin.authStatus == "connected") "Reconnect Account" else "Connect Account",
                 variant = AuraButtonVariant.Primary,
@@ -892,11 +898,11 @@ private fun PluginConnectSheetBody(
     }
     val values = remember(plugin?.id, googleOnly) { mutableStateMapOf<String, String>() }
     var pasteUrl by remember(plugin?.id) { mutableStateOf("") }
-    val needsSecrets = googleOnly || !isOAuth || secrets.any { !it.configured }
     val oauthReady = !googleOnly &&
         state.activeOAuthPluginId == plugin?.id &&
         state.oauthStart?.status == "ready" &&
         state.oauthStart.authorizeUrl.isNotBlank()
+    val needsSecrets = googleOnly || !isOAuth || (!oauthReady && secrets.any { !it.configured })
 
     Column(
         modifier = Modifier
@@ -910,6 +916,9 @@ private fun PluginConnectSheetBody(
             style = MaterialTheme.typography.titleMedium,
             color = c.ink,
         )
+        if (!state.error.isNullOrBlank()) {
+            Text(text = state.error, style = MaterialTheme.typography.bodySmall, color = c.danger)
+        }
 
         if (needsSecrets) {
             secrets.forEach { req ->
@@ -925,16 +934,25 @@ private fun PluginConnectSheetBody(
             AuraActionButton(
                 label = if (googleOnly) "Save Google Credentials" else "Save & Connect",
                 variant = AuraButtonVariant.Primary,
+                enabled = state.busyId == null,
                 onClick = {
                     val toSave = values.mapValues { it.value.trim() }.filterValues { it.isNotEmpty() }
-                    callbacks.onSavePluginSecrets(plugin?.id, isOAuth, toSave)
-                    values.clear()
-                    if (!isOAuth || googleOnly) onClose()
+                    callbacks.onSavePluginSecrets(plugin?.id, isOAuth, toSave) {
+                        values.clear()
+                        if (!isOAuth || googleOnly) onClose()
+                    }
                 },
             )
         } else if (oauthReady) {
             val targetPlugin = plugin ?: return
             val oauth = state.oauthStart ?: return
+            if (oauth.redirectUri.isNotBlank()) {
+                Text(
+                    text = "Redirect URI: ${oauth.redirectUri}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.ink3,
+                )
+            }
             AuraActionButton(
                 label = "Open Sign-In in Browser",
                 variant = AuraButtonVariant.Primary,
@@ -950,10 +968,12 @@ private fun PluginConnectSheetBody(
             AuraActionButton(
                 label = "Complete Connection",
                 variant = AuraButtonVariant.Subtle,
+                enabled = state.busyId == null,
                 onClick = {
-                    callbacks.onCompleteOAuthPaste(targetPlugin.id, oauth.state, pasteUrl.trim())
-                    pasteUrl = ""
-                    onClose()
+                    callbacks.onCompleteOAuthPaste(targetPlugin.id, oauth.state, pasteUrl.trim()) {
+                        pasteUrl = ""
+                        onClose()
+                    }
                 },
             )
         } else {
@@ -961,7 +981,8 @@ private fun PluginConnectSheetBody(
             AuraActionButton(
                 label = "Start Browser Sign-In",
                 variant = AuraButtonVariant.Primary,
-                onClick = { callbacks.onStartOAuth(targetPlugin.id) },
+                enabled = state.busyId == null,
+                onClick = { callbacks.onStartOAuth(targetPlugin.id, false) },
             )
         }
         Spacer(Modifier.height(AuraSpacing.Lg))
@@ -971,6 +992,8 @@ private fun PluginConnectSheetBody(
 @Composable
 private fun AddMcpSheetBody(
     preset: DiscoverPluginItem?,
+    stateError: String?,
+    busy: Boolean,
     callbacks: PluginsHubCallbacks,
     onClose: () -> Unit,
 ) {
@@ -983,7 +1006,9 @@ private fun AddMcpSheetBody(
     var url by remember(preset?.id) { mutableStateOf(tpl?.url.orEmpty()) }
     val primarySecret = tpl?.envPlaceholders?.firstOrNull()
     var secretVal by remember(preset?.id) { mutableStateOf("") }
+    var compatibilityAck by remember(preset?.id) { mutableStateOf(false) }
     var enableForAura by remember(preset?.id) { mutableStateOf(true) }
+    var validationError by remember(preset?.id) { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -997,9 +1022,16 @@ private fun AddMcpSheetBody(
             style = MaterialTheme.typography.titleMedium,
             color = c.ink,
         )
+        val shownError = validationError ?: stateError
+        if (!shownError.isNullOrBlank()) {
+            Text(text = shownError, style = MaterialTheme.typography.bodySmall, color = c.danger)
+        }
         OutlinedTextField(
             value = name,
-            onValueChange = { name = it },
+            onValueChange = {
+                name = it
+                validationError = null
+            },
             label = { Text("Server Name") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
@@ -1010,15 +1042,22 @@ private fun AddMcpSheetBody(
                     label = label,
                     variant = if (transport == id) AuraButtonVariant.Primary else AuraButtonVariant.Subtle,
                     dense = true,
-                    onClick = { transport = id },
+                    onClick = {
+                        transport = id
+                        validationError = null
+                    },
                 )
             }
         }
         if (transport == "stdio") {
             OutlinedTextField(
                 value = command,
-                onValueChange = { command = it },
-                label = { Text("Command") },
+                onValueChange = {
+                    command = it
+                    validationError = null
+                },
+                label = { Text("Executable Path (Absolute)") },
+                placeholder = { Text("/usr/local/bin/npx") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -1032,11 +1071,26 @@ private fun AddMcpSheetBody(
         } else {
             OutlinedTextField(
                 value = url,
-                onValueChange = { url = it },
+                onValueChange = {
+                    url = it
+                    validationError = null
+                },
                 label = { Text("Endpoint URL") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (transport == "legacy_sse") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { compatibilityAck = !compatibilityAck },
+                ) {
+                    Checkbox(checked = compatibilityAck, onCheckedChange = { compatibilityAck = it })
+                    Text("Acknowledge deprecated Legacy SSE transport", style = MaterialTheme.typography.bodySmall, color = c.ink)
+                }
+            }
         }
         if (primarySecret != null) {
             OutlinedTextField(
@@ -1059,22 +1113,38 @@ private fun AddMcpSheetBody(
             Text("Enable for Aura (default assistant)", style = MaterialTheme.typography.bodyMedium, color = c.ink)
         }
         AuraActionButton(
-            label = "Add MCP Server",
+            label = if (busy) "Adding…" else "Add MCP Server",
             variant = AuraButtonVariant.Primary,
+            enabled = !busy,
             onClick = {
+                val cleanName = name.trim().lowercase()
+                val trimmedCmd = command.trim()
+                val trimmedUrl = url.trim()
+                val nameRegex = Regex("^[a-z][a-z0-9_-]{0,62}$")
+                validationError = when {
+                    !nameRegex.matches(cleanName) -> "Server name must start with a lowercase letter (a-z, 0-9, -, _)."
+                    transport == "stdio" && !trimmedCmd.startsWith("/") -> "Command must be an absolute path (e.g. /usr/local/bin/npx)."
+                    transport != "stdio" && trimmedUrl.isEmpty() -> "Endpoint URL is required."
+                    transport == "legacy_sse" && !compatibilityAck -> "Acknowledge Legacy SSE compatibility before adding."
+                    else -> null
+                }
+                if (validationError != null) return@AuraActionButton
                 val args = argsText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
                 callbacks.onAddMcpServer(
-                    name.trim(),
+                    cleanName,
                     transport,
-                    command.trim(),
+                    trimmedCmd,
                     args,
-                    url.trim(),
+                    trimmedUrl,
+                    primarySecret?.key,
                     primarySecret?.vaultName,
                     secretVal.trim().ifEmpty { null },
+                    compatibilityAck,
                     enableForAura,
-                )
-                secretVal = ""
-                onClose()
+                ) {
+                    secretVal = ""
+                    onClose()
+                }
             },
         )
         Spacer(Modifier.height(AuraSpacing.Lg))

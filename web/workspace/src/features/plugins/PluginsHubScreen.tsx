@@ -112,6 +112,28 @@ export function PluginsHubScreen({
       setAddModalMode('mcp');
       return;
     }
+    if (item.kind === 'skill') {
+      setNotice(null);
+      setBusyId(`discover:${item.id}`);
+      try {
+        await client.executeOperation('skills.install', {
+          input: { ref: item.registry_ref || item.id },
+        });
+        await loadCatalog();
+        setNotice({
+          kind: 'success',
+          text: `Installed skill "${item.name}" into quarantine. Review and approve it in Settings → Tools & Extensions.`,
+        });
+      } catch (err) {
+        setNotice({
+          kind: 'danger',
+          text: err instanceof Error ? err.message : `Could not install skill ${item.name}.`,
+        });
+      } finally {
+        setBusyId(null);
+      }
+      return;
+    }
     if (item.kind === 'connector') {
       setNotice(null);
       setBusyId(`discover:${item.id}`);
@@ -428,7 +450,7 @@ export function PluginsHubScreen({
                               >
                                 Review &amp; Approve
                               </button>
-                            ) : plugin.auth_kind !== 'none' && plugin.auth_status !== 'connected' ? (
+                            ) : plugin.enabled && plugin.auth_kind !== 'none' && plugin.auth_status !== 'connected' ? (
                               <button
                                 type="button"
                                 className="btn btn-primary btn-sm"
@@ -639,6 +661,7 @@ export function PluginsHubScreen({
           setGoogleSetupOpen(false);
         }}
         onConnected={handleUpdated}
+        onSecretsSaved={loadCatalog}
       />
 
       <AddMcpServerModal

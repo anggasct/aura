@@ -237,7 +237,7 @@ export function PluginDetailsDrawer({
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
-                        disabled={busy || target.item.pending_approval}
+                        disabled={busy || target.item.pending_approval || !target.item.enabled}
                         data-testid="drawer-connect-btn"
                         onClick={() => onConnectPlugin(target.item)}
                       >

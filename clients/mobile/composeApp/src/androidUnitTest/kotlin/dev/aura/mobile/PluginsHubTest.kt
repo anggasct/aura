@@ -82,22 +82,42 @@ class PluginsHubTest {
 
         val mcpPatch = buildMobileAddMcpPatch(
             configRoot = null,
-            name = "context7",
+            name = "supabase",
             transport = "stdio",
-            command = "npx",
-            args = listOf("-y", "@upstash/context7-mcp"),
+            command = "/usr/local/bin/npx",
+            args = listOf("-y", "@supabase/mcp-server-supabase@latest"),
             url = "",
             staticCredentialVaultName = null,
+            environmentSecrets = mapOf("SUPABASE_ACCESS_TOKEN" to "vault://aura_mcp_supabase_token"),
             enableForAura = true,
             personas = listOf(PersonaSummary(id = "main", name = "Aura", tools = listOf("read_file"))),
         )
         val servers = mcpPatch["mcp"]!!.jsonObject["servers"]!!.jsonArray
-        assertEquals("context7", servers[0].jsonObject["name"]!!.jsonPrimitive.content)
+        assertEquals("supabase", servers[0].jsonObject["name"]!!.jsonPrimitive.content)
         assertEquals("stdio", servers[0].jsonObject["transport"]!!.jsonPrimitive.content)
+        assertEquals(
+            "vault://aura_mcp_supabase_token",
+            servers[0].jsonObject["environment"]!!.jsonObject["SUPABASE_ACCESS_TOKEN"]!!.jsonPrimitive.content,
+        )
         val agentTools = mcpPatch["agents"]!!.jsonObject["definitions"]!!.jsonArray[0]
             .jsonObject["tools"]!!.jsonArray
             .map { it.jsonPrimitive.content }
-        assertTrue("mcp_context7" in agentTools)
+        assertTrue("mcp_supabase" in agentTools)
+
+        val ssePatch = buildMobileAddMcpPatch(
+            configRoot = null,
+            name = "legacy",
+            transport = "legacy_sse",
+            command = "",
+            args = emptyList(),
+            url = "https://sse.example.com/events",
+            staticCredentialVaultName = null,
+            compatibilityAck = true,
+            enableForAura = false,
+            personas = emptyList(),
+        )
+        val sseServer = ssePatch["mcp"]!!.jsonObject["servers"]!!.jsonArray[0].jsonObject
+        assertEquals("true", sseServer["compatibility_ack"]!!.jsonPrimitive.content)
     }
 
     @Test

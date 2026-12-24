@@ -151,13 +151,60 @@ function sampleCatalog(): PluginsCatalogResponse {
         mcp_preset: {
           name: 'context7',
           transport: 'stdio',
-          command: 'npx',
+          command: '/usr/local/bin/npx',
           args: ['-y', '@upstash/context7-mcp'],
           requires_local_runtime: true,
         },
         required_secrets: [],
         egress: [],
         tools_preview: ['Resolve Library ID', 'Get Library Docs'],
+      },
+      {
+        id: 'supabase',
+        kind: 'mcp_preset',
+        category: 'curated_mcp',
+        category_label: 'Curated MCP Presets',
+        name: 'Supabase',
+        description: 'Run SQL and inspect Supabase projects.',
+        icon_key: 'database',
+        auth_kind: 'static_secret',
+        install_source: 'mcp_preset',
+        installed: false,
+        mcp_preset: {
+          name: 'supabase',
+          transport: 'stdio',
+          command: '/usr/local/bin/npx',
+          args: ['-y', '@supabase/mcp-server-supabase@latest'],
+          requires_local_runtime: true,
+          env_placeholders: [
+            {
+              key: 'SUPABASE_ACCESS_TOKEN',
+              label: 'Supabase Access Token',
+              vault_name: 'aura_mcp_supabase_token',
+              placeholder: 'sbp_...',
+              required: true,
+            },
+          ],
+        },
+        required_secrets: [],
+        egress: [],
+        tools_preview: ['List Tables', 'Execute SQL'],
+      },
+      {
+        id: 'code-audit',
+        kind: 'skill',
+        category: 'skills',
+        category_label: 'Skills',
+        name: 'Code Audit',
+        description: 'Audits diffs for security regressions.',
+        icon_key: 'sparkles',
+        auth_kind: 'none',
+        install_source: 'registry',
+        registry_ref: 'code-audit',
+        installed: false,
+        required_secrets: [],
+        egress: [],
+        tools_preview: [],
       },
     ],
   };
@@ -312,10 +359,58 @@ describe('PluginsHubScreen', () => {
       {
         name: 'context7',
         transport: 'stdio',
-        command: 'npx',
+        command: '/usr/local/bin/npx',
         args: ['-y', '@upstash/context7-mcp'],
       },
     ]);
     expect(patchArg.agents.definitions[0].tools).toContain('mcp_context7');
+  });
+
+  it('wires stdio MCP Vault secret into environment and installs Discover skills via skills.install', async () => {
+    const { client, putSecret, applyPatch, executeOperation } = makeMockClient();
+    render(<PluginsHubScreen client={client} personas={SAMPLE_PERSONAS} deviceId="dev-1" />);
+
+    await waitFor(() => expect(screen.getByTestId('discover-add-supabase')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('discover-add-supabase'));
+    fireEvent.change(screen.getByTestId('mcp-secret-input-aura_mcp_supabase_token'), {
+      target: { value: 'sbp_live_123' },
+    });
+    fireEvent.click(screen.getByTestId('add-mcp-submit-btn'));
+
+    await waitFor(() => expect(putSecret).toHaveBeenCalledWith(expect.objectContaining({ name: 'aura_mcp_supabase_token' })));
+    await waitFor(() => expect(applyPatch).toHaveBeenCalledTimes(1));
+    const patchArg = applyPatch.mock.calls[0][0].patch as {
+      mcp: { servers: Array<{ name: string; environment?: Record<string, string> }> };
+    };
+    expect(patchArg.mcp.servers[0].environment).toEqual({
+      SUPABASE_ACCESS_TOKEN: 'vault://aura_mcp_supabase_token',
+    });
+
+    fireEvent.click(screen.getByTestId('discover-add-code-audit'));
+    await waitFor(() =>
+      expect(executeOperation).toHaveBeenCalledWith('skills.install', { input: { ref: 'code-audit' } }),
+    );
+  });
+
+  it('transitions OAuth Connect modal from missing credentials directly to browser sign-in step', async () => {
+    const cat = sampleCatalog();
+    cat.installed.plugins[0].state = 'active';
+    cat.installed.plugins[0].enabled = true;
+    cat.installed.plugins[0].pending_approval = false;
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+    const { client, startPluginOAuth } = makeMockClient(cat);
+    render(<PluginsHubScreen client={client} personas={SAMPLE_PERSONAS} deviceId="dev-1" />);
+
+    await waitFor(() => expect(screen.getByTestId('installed-plugin-connect-gmail')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('installed-plugin-connect-gmail'));
+
+    fireEvent.change(screen.getByTestId('plugin-secret-input-aura_google_client_id'), { target: { value: 'cid-1' } });
+    fireEvent.change(screen.getByTestId('plugin-secret-input-aura_google_client_secret'), { target: { value: 'csec-1' } });
+    fireEvent.click(screen.getByTestId('plugin-connect-save-secrets-btn'));
+
+    await waitFor(() => expect(startPluginOAuth).toHaveBeenCalledWith('gmail'));
+    await waitFor(() => expect(screen.getByTestId('plugin-oauth-open-link')).toBeTruthy());
+    expect(screen.getByTestId('plugin-oauth-paste-input')).toBeTruthy();
+    expect(openSpy).toHaveBeenCalled();
   });
 });

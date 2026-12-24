@@ -7107,50 +7107,52 @@ func mapPluginHubError(err error) error {
 func (p *appPluginsHubProvider) personaBindingsByIntegration(cfg *appconfig.Config) (byPlugin, byMCP map[string][]string) {
 	byPlugin = make(map[string][]string)
 	byMCP = make(map[string][]string)
-	seenPlugin := make(map[string]map[string]bool)
-	seenMCP := make(map[string]map[string]bool)
-	recordPlugin := func(pluginID, personaID string) {
-		if seenPlugin[pluginID] == nil {
-			seenPlugin[pluginID] = make(map[string]bool)
-		}
-		if !seenPlugin[pluginID][personaID] {
-			seenPlugin[pluginID][personaID] = true
-			byPlugin[pluginID] = append(byPlugin[pluginID], personaID)
-		}
+	type personaBindings struct {
+		plugins []string
+		tools   []string
 	}
-	recordMCP := func(entry, personaID string) {
-		if seenMCP[entry] == nil {
-			seenMCP[entry] = make(map[string]bool)
-		}
-		if !seenMCP[entry][personaID] {
-			seenMCP[entry][personaID] = true
-			byMCP[entry] = append(byMCP[entry], personaID)
-		}
-	}
+	effective := make(map[string]personaBindings)
 	if p.agentRegistry != nil {
 		defs := p.agentRegistry.Definitions()
 		for i := range defs {
 			d := &defs[i]
-			for _, pid := range d.Plugins {
-				recordPlugin(pid, d.ID)
-			}
-			for _, t := range d.Tools {
-				if strings.HasPrefix(t, "mcp_") {
-					recordMCP(t, d.ID)
-				}
+			effective[d.ID] = personaBindings{
+				plugins: slices.Clone(d.Plugins),
+				tools:   slices.Clone(d.Tools),
 			}
 		}
 	}
 	if cfg != nil && cfg.Agents != nil {
 		for i := range cfg.Agents.Definitions {
 			d := &cfg.Agents.Definitions[i]
-			for _, pid := range d.Plugins {
-				recordPlugin(pid, d.ID)
+			effective[d.ID] = personaBindings{
+				plugins: slices.Clone(d.Plugins),
+				tools:   slices.Clone(d.Tools),
 			}
-			for _, t := range d.Tools {
-				if strings.HasPrefix(t, "mcp_") {
-					recordMCP(t, d.ID)
-				}
+		}
+	}
+	seenPlugin := make(map[string]map[string]bool)
+	seenMCP := make(map[string]map[string]bool)
+	for personaID, binding := range effective {
+		for _, pid := range binding.plugins {
+			if seenPlugin[pid] == nil {
+				seenPlugin[pid] = make(map[string]bool)
+			}
+			if !seenPlugin[pid][personaID] {
+				seenPlugin[pid][personaID] = true
+				byPlugin[pid] = append(byPlugin[pid], personaID)
+			}
+		}
+		for _, t := range binding.tools {
+			if !strings.HasPrefix(t, "mcp_") {
+				continue
+			}
+			if seenMCP[t] == nil {
+				seenMCP[t] = make(map[string]bool)
+			}
+			if !seenMCP[t][personaID] {
+				seenMCP[t][personaID] = true
+				byMCP[t] = append(byMCP[t], personaID)
 			}
 		}
 	}
@@ -7240,7 +7242,20 @@ func latestRegistryVersion(versions []auraregistry.VersionEntry) string {
 	return ""
 }
 
+func resolveHostExecutable(name string) string {
+	found, err := exec.LookPath(name)
+	if err != nil || strings.TrimSpace(found) == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(found)
+	if err != nil || !filepath.IsAbs(abs) {
+		return ""
+	}
+	return filepath.Clean(abs)
+}
+
 func buildBuiltInDiscoverCatalog(ctx context.Context, svc *plugin.Service, installedPlugins, installedMCP map[string]bool, googleConfigured bool) []appchannel.DiscoverPluginItem {
+	npxCommand := resolveHostExecutable("npx")
 	googleSecrets := []appchannel.PluginSecretRequirement{
 		{
 			Name:        "client_id",
@@ -7445,7 +7460,7 @@ func buildBuiltInDiscoverCatalog(ctx context.Context, svc *plugin.Service, insta
 			MCPPreset: &appchannel.MCPPresetTemplate{
 				Name:                 "context7",
 				Transport:            "stdio",
-				Command:              "npx",
+				Command:              npxCommand,
 				Args:                 []string{"-y", "@upstash/context7-mcp"},
 				RequiresLocalRuntime: true,
 			},
@@ -7467,7 +7482,7 @@ func buildBuiltInDiscoverCatalog(ctx context.Context, svc *plugin.Service, insta
 			MCPPreset: &appchannel.MCPPresetTemplate{
 				Name:                 "playwright",
 				Transport:            "stdio",
-				Command:              "npx",
+				Command:              npxCommand,
 				Args:                 []string{"-y", "@playwright/mcp@latest"},
 				RequiresLocalRuntime: true,
 			},
@@ -7512,7 +7527,7 @@ func buildBuiltInDiscoverCatalog(ctx context.Context, svc *plugin.Service, insta
 			MCPPreset: &appchannel.MCPPresetTemplate{
 				Name:                 "supabase",
 				Transport:            "stdio",
-				Command:              "npx",
+				Command:              npxCommand,
 				Args:                 []string{"-y", "@supabase/mcp-server-supabase@latest"},
 				RequiresLocalRuntime: true,
 				EnvPlaceholders: []appchannel.MCPPresetEnvPlaceholder{
@@ -7583,7 +7598,7 @@ func buildBuiltInDiscoverCatalog(ctx context.Context, svc *plugin.Service, insta
 			MCPPreset: &appchannel.MCPPresetTemplate{
 				Name:                 "brave-search",
 				Transport:            "stdio",
-				Command:              "npx",
+				Command:              npxCommand,
 				Args:                 []string{"-y", "@modelcontextprotocol/server-brave-search"},
 				RequiresLocalRuntime: true,
 				EnvPlaceholders: []appchannel.MCPPresetEnvPlaceholder{
@@ -7608,7 +7623,7 @@ func buildBuiltInDiscoverCatalog(ctx context.Context, svc *plugin.Service, insta
 			MCPPreset: &appchannel.MCPPresetTemplate{
 				Name:                 "postgres",
 				Transport:            "stdio",
-				Command:              "npx",
+				Command:              npxCommand,
 				Args:                 []string{"-y", "@modelcontextprotocol/server-postgres", "postgresql://user:pass@localhost:5432/mydb"},
 				RequiresLocalRuntime: true,
 			},

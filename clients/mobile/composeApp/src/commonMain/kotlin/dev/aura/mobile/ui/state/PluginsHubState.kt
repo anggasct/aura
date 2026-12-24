@@ -237,6 +237,8 @@ fun buildMobileAddMcpPatch(
     args: List<String>,
     url: String,
     staticCredentialVaultName: String?,
+    environmentSecrets: Map<String, String> = emptyMap(),
+    compatibilityAck: Boolean = false,
     enableForAura: Boolean,
     personas: List<PersonaSummary>,
 ): JsonObject {
@@ -259,8 +261,21 @@ fun buildMobileAddMcpPatch(
             if (cleanedArgs.isNotEmpty()) {
                 put("args", buildJsonArray { cleanedArgs.forEach { add(JsonPrimitive(it)) } })
             }
+            if (environmentSecrets.isNotEmpty()) {
+                put(
+                    "environment",
+                    buildJsonObject {
+                        for ((k, v) in environmentSecrets) {
+                            put(k, v)
+                        }
+                    },
+                )
+            }
         } else {
             put("url", url.trim())
+            if (transport == "legacy_sse" && compatibilityAck) {
+                put("compatibility_ack", true)
+            }
             if (!staticCredentialVaultName.isNullOrBlank()) {
                 put(
                     "auth",

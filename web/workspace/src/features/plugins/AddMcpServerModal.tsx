@@ -33,6 +33,7 @@ export function AddMcpServerModal({
   const [argsText, setArgsText] = useState('');
   const [url, setUrl] = useState('');
   const [tokenValues, setTokenValues] = useState<Record<string, string>>({});
+  const [compatibilityAck, setCompatibilityAck] = useState(false);
   const [enableForAura, setEnableForAura] = useState(true);
   const [localPluginRef, setLocalPluginRef] = useState('');
   const [busy, setBusy] = useState(false);
@@ -41,6 +42,7 @@ export function AddMcpServerModal({
   useEffect(() => {
     setError(null);
     setTokenValues({});
+    setCompatibilityAck(false);
     setEnableForAura(true);
     setLocalPluginRef('');
     if (preset?.mcp_preset) {
@@ -80,23 +82,38 @@ export function AddMcpServerModal({
       setError('Server name must start with a lowercase letter and use only a-z, 0-9, -, or _.');
       return;
     }
-    if (transport === 'stdio' && !command.trim()) {
-      setError('Command is required for stdio MCP servers (for example: npx).');
-      return;
+    if (transport === 'stdio') {
+      const trimmedCmd = command.trim();
+      if (!trimmedCmd) {
+        setError('Absolute executable path is required for stdio MCP servers (for example: /usr/local/bin/npx).');
+        return;
+      }
+      if (!trimmedCmd.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(trimmedCmd)) {
+        setError('Command must be an absolute path on your Aura server (for example: /usr/local/bin/npx).');
+        return;
+      }
     }
     if (transport !== 'stdio' && !url.trim()) {
       setError('Server URL is required for HTTP/SSE MCP servers.');
       return;
     }
+    if (transport === 'legacy_sse' && !compatibilityAck) {
+      setError('Please acknowledge legacy SSE transport compatibility before adding this server.');
+      return;
+    }
     setBusy(true);
     try {
       let primaryVaultName: string | undefined;
+      const environmentSecrets: Record<string, string> = {};
       for (const ph of envPlaceholders) {
         const val = (tokenValues[ph.vault_name] || '').trim();
         if (val) {
           await signAndStoreVaultSecret(client, ph.vault_name, val, 'global');
           if (!primaryVaultName) {
             primaryVaultName = ph.vault_name;
+          }
+          if (ph.key) {
+            environmentSecrets[ph.key] = `vault://${ph.vault_name}`;
           }
         }
       }
@@ -115,15 +132,20 @@ export function AddMcpServerModal({
           args,
           url: url.trim(),
           staticCredentialVaultName: transport !== 'stdio' ? primaryVaultName : undefined,
+          environmentSecrets: transport === 'stdio' ? environmentSecrets : undefined,
+          compatibilityAck: transport === 'legacy_sse' ? compatibilityAck : undefined,
           enableForPersonas: enableForAura ? ['main'] : [],
         },
         personas,
       );
-      await applySignedConfigPatch(client, patch, `Add MCP server ${cleanName}`, doc);
+      const { restartRequired } = await applySignedConfigPatch(client, patch, `Add MCP server ${cleanName}`, doc);
+      const restartSuffix = restartRequired
+        ? ' Restart Aura from Settings to start the server, then approve trust to pin its tools.'
+        : ' Approve trust in Details to pin its tools.';
       await onAdded(
         enableForAura
-          ? `Added MCP server "${cleanName}" and enabled it for Aura. Approve trust to pin its tools.`
-          : `Added MCP server "${cleanName}". Approve trust to pin its tools.`,
+          ? `Added MCP server "${cleanName}" and enabled it for Aura.${restartSuffix}`
+          : `Added MCP server "${cleanName}".${restartSuffix}`,
       );
       onClose();
     } catch (err) {
@@ -235,14 +257,19 @@ export function AddMcpServerModal({
               {transport === 'stdio' ? (
                 <>
                   <label className="field">
-                    <span className="field-label">Command</span>
+                    <span className="field-label">Executable Path (Absolute)</span>
                     <input
                       className="input mono"
-                      placeholder="npx"
+                      placeholder="/usr/local/bin/npx"
                       value={command}
                       data-testid="mcp-command-input"
                       onChange={(e) => setCommand(e.target.value)}
                     />
+                    {!command && (
+                      <span className="field-hint">
+                        Enter the absolute path to npx or your MCP binary on the Aura server (e.g. /usr/local/bin/npx).
+                      </span>
+                    )}
                   </label>
                   <label className="field">
                     <span className="field-label">Arguments (space-separated)</span>
@@ -256,17 +283,30 @@ export function AddMcpServerModal({
                   </label>
                 </>
               ) : (
-                <label className="field">
-                  <span className="field-label">Endpoint URL</span>
-                  <input
-                    className="input mono"
-                    type="url"
-                    placeholder="https://mcp.example.com/mcp"
-                    value={url}
-                    data-testid="mcp-url-input"
-                    onChange={(e) => setUrl(e.target.value)}
-                  />
-                </label>
+                <>
+                  <label className="field">
+                    <span className="field-label">Endpoint URL</span>
+                    <input
+                      className="input mono"
+                      type="url"
+                      placeholder="https://mcp.example.com/mcp"
+                      value={url}
+                      data-testid="mcp-url-input"
+                      onChange={(e) => setUrl(e.target.value)}
+                    />
+                  </label>
+                  {transport === 'legacy_sse' && (
+                    <label className="row-actions" style={{ gap: 8, cursor: 'pointer', fontSize: 13 }}>
+                      <input
+                        type="checkbox"
+                        checked={compatibilityAck}
+                        data-testid="mcp-legacy-sse-ack-checkbox"
+                        onChange={(e) => setCompatibilityAck(e.target.checked)}
+                      />
+                      <span>I acknowledge this server uses deprecated Legacy SSE transport</span>
+                    </label>
+                  )}
+                </>
               )}
 
               {envPlaceholders.map((ph) => (

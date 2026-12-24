@@ -1285,6 +1285,7 @@ private fun AuraOperationsAndSafetyRouteScreen(
                     onSearchChange = { controller.setPluginsHubSearch(it) },
                     onFilterChange = { controller.setPluginsHubFilter(it) },
                     onInstallPluginRef = { controller.installPluginFromHub(it) },
+                    onInstallSkillRef = { controller.installSkillFromHub(it) },
                     onApprovePlugin = { id, digest, enableAura ->
                         controller.approvePluginFromHub(id, digest, enableAura)
                     },
@@ -1298,15 +1299,17 @@ private fun AuraOperationsAndSafetyRouteScreen(
                     onToggleMcpPersona = { entry, personaId, enable ->
                         controller.toggleMcpPersonaFromHub(entry, personaId, enable)
                     },
-                    onSavePluginSecrets = { pluginId, isOAuth, secrets ->
-                        controller.savePluginSecretsFromHub(pluginId, isOAuth, secrets)
+                    onSavePluginSecrets = { pluginId, isOAuth, secrets, onSuccess ->
+                        controller.savePluginSecretsFromHub(pluginId, isOAuth, secrets, onSuccess)
                     },
-                    onStartOAuth = { controller.startPluginOAuthFromHub(it) },
-                    onCompleteOAuthPaste = { pluginId, st, url ->
-                        controller.completePluginOAuthPasteFromHub(pluginId, st, url)
+                    onStartOAuth = { id, preferPaste -> controller.startPluginOAuthFromHub(id, preferPaste) },
+                    onCompleteOAuthPaste = { pluginId, st, url, onSuccess ->
+                        controller.completePluginOAuthPasteFromHub(pluginId, st, url, onSuccess)
                     },
-                    onAddMcpServer = { name, transport, cmd, args, url, secVault, secVal, enableAura ->
-                        controller.addMcpServerFromHub(name, transport, cmd, args, url, secVault, secVal, enableAura)
+                    onAddMcpServer = { name, transport, cmd, args, url, secEnvKey, secVault, secVal, compatAck, enableAura, onSuccess ->
+                        controller.addMcpServerFromHub(
+                            name, transport, cmd, args, url, secEnvKey, secVault, secVal, compatAck, enableAura, onSuccess,
+                        )
                     },
                     onDismissNotice = { controller.dismissPluginsHubNotice() },
                 ),

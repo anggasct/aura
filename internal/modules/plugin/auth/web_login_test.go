@@ -250,3 +250,37 @@ func TestSecretResolverFallsBackToVaultAndSharedGoogleCredentials(t *testing.T) 
 		t.Fatalf("VaultNameForSecretRef(caldav) = %q", got)
 	}
 }
+
+func TestBeginWebLoginRejectsUnsafeCallbackURLs(t *testing.T) {
+	tokenSrv := newTokenStubServer(t, nil)
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	reg, spec := newWebLoginTestRegistry(t, tokenSrv.URL, func() time.Time { return now })
+
+	strategy, err := reg.Strategy(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	web, ok := strategy.(WebInteractive)
+	if !ok {
+		t.Fatal("expected WebInteractive strategy")
+	}
+
+	unsafeURLs := []string{
+		"http://aura.example.com/v1/app/plugins/gmail/oauth/callback",
+		"https://user:pass@aura.example.com/v1/app/plugins/gmail/oauth/callback",
+		"https://aura.example.com/v1/app/plugins/gmail/oauth/callback?foo=bar",
+		"https://aura.example.com/v1/app/plugins/gmail/oauth/callback#frag",
+		"javascript:alert(1)",
+	}
+	for _, bad := range unsafeURLs {
+		if _, err := web.BeginWebLogin(t.Context(), &WebLoginStartOptions{CallbackURL: bad}); !fault.HasCode(err, ErrInvalid) {
+			t.Fatalf("BeginWebLogin(%q) = %v, want %s", bad, err, ErrInvalid)
+		}
+	}
+
+	if _, err := web.BeginWebLogin(t.Context(), &WebLoginStartOptions{
+		CallbackURL: "http://127.0.0.1:8285/v1/app/plugins/gmail/oauth/callback",
+	}); err != nil {
+		t.Fatalf("expected loopback http callback url to succeed, got: %v", err)
+	}
+}

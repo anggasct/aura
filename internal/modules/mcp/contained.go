@@ -82,9 +82,12 @@ func (c *Client) containedTransport(ctx context.Context) (sdk.Transport, error) 
 			return nil, Errorf(ErrServerUnavailable, "working directory is not available")
 		}
 	}
-	environment := make(map[string]string, len(c.cfg.Environment))
-	for key, value := range c.cfg.Environment {
-		environment[key] = value
+	environment, envErr := resolveServerEnvironment(c.cfg.Environment)
+	if envErr != nil {
+		return nil, Errorf(ErrServerUnavailable, "server %q environment secret resolution failed", c.cfg.Name)
+	}
+	if environment == nil {
+		environment = make(map[string]string)
 	}
 	c.closeContainedLocked(ctx)
 	session, err := c.sessionStarter.StartSession(ctx, &ContainedSessionRequest{

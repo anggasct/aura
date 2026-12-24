@@ -14,6 +14,7 @@ interface PluginConnectModalProps {
   googleSetupOnly?: boolean;
   onClose: () => void;
   onConnected: (message: string) => Promise<void> | void;
+  onSecretsSaved?: () => Promise<void> | void;
 }
 
 const GOOGLE_SHARED_SECRETS: PluginSecretRequirement[] = [
@@ -45,6 +46,7 @@ export function PluginConnectModal({
   googleSetupOnly = false,
   onClose,
   onConnected,
+  onSecretsSaved,
 }: PluginConnectModalProps) {
   const [secretValues, setSecretValues] = useState<Record<string, string>>({});
   const [oauthState, setOAuthState] = useState<PluginOAuthStartResponse | null>(null);
@@ -63,8 +65,8 @@ export function PluginConnectModal({
   const needsSecretSetup =
     googleSetupOnly ||
     !isOAuth ||
-    oauthState?.status === 'credentials_missing' ||
-    requirements.some((req) => !req.configured);
+    (oauthState?.status !== 'ready' &&
+      (oauthState?.status === 'credentials_missing' || requirements.some((req) => !req.configured)));
 
   useEffect(() => {
     setSecretValues({});
@@ -135,13 +137,16 @@ export function PluginConnectModal({
         return;
       }
       if (plugin && isOAuth) {
+        if (onSecretsSaved) {
+          await onSecretsSaved();
+        }
         const started = await client.startPluginOAuth(plugin.id);
         setOAuthState(started);
         if (started.status === 'ready' && started.authorize_url) {
           if (started.mode === 'paste') {
             setShowPasteFallback(true);
           }
-          window.open(started.authorize_url, 'aura_plugin_oauth', 'width=560,height=720,noopener=no');
+          window.open(started.authorize_url, 'aura_plugin_oauth', 'width=560,height=720');
         }
         return;
       }
@@ -155,18 +160,18 @@ export function PluginConnectModal({
     }
   };
 
-  const handleStartOAuth = async () => {
+  const handleStartOAuth = async (preferPaste = false) => {
     if (!plugin) return;
     setError(null);
     setBusy(true);
     try {
-      const started = await client.startPluginOAuth(plugin.id);
+      const started = await client.startPluginOAuth(plugin.id, preferPaste);
       setOAuthState(started);
       if (started.status === 'ready' && started.authorize_url) {
-        if (started.mode === 'paste') {
+        if (started.mode === 'paste' || preferPaste) {
           setShowPasteFallback(true);
         }
-        window.open(started.authorize_url, 'aura_plugin_oauth', 'width=560,height=720,noopener=no');
+        window.open(started.authorize_url, 'aura_plugin_oauth', 'width=560,height=720');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not start OAuth authorization.');
@@ -293,16 +298,31 @@ export function PluginConnectModal({
                   <p className="field-hint" style={{ margin: 0 }}>
                     Complete sign-in in the browser window. If it didn&apos;t open automatically, open it manually below.
                   </p>
+                  {oauthState.redirect_uri && (
+                    <div className="field-hint mono" style={{ fontSize: 11.5, wordBreak: 'break-all' }}>
+                      Redirect URI: {oauthState.redirect_uri}
+                    </div>
+                  )}
                   <div className="row-actions" style={{ gap: 8, flexWrap: 'wrap' }}>
                     <a
                       href={oauthState.authorize_url}
                       target="_blank"
-                      rel="noreferrer"
                       className="btn btn-primary btn-sm"
                       data-testid="plugin-oauth-open-link"
                     >
                       Open Sign-In Page
                     </a>
+                    {oauthState.mode === 'callback' && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={busy}
+                        data-testid="plugin-oauth-prefer-paste-btn"
+                        onClick={() => void handleStartOAuth(true)}
+                      >
+                        Use Desktop Loopback Paste
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"

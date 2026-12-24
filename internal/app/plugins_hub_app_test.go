@@ -66,4 +66,29 @@ func TestAppPluginsHubProviderReflectsCatalogGoogleOAuthAndMCPPresets(t *testing
 	if !foundContext7Installed {
 		t.Fatal("expected curated context7 MCP preset marked installed in discover catalog")
 	}
+
+	for i := range got.Discover {
+		item := &got.Discover[i]
+		if item.Kind != "mcp_preset" || item.MCPPreset == nil {
+			continue
+		}
+		preset := item.MCPPreset
+		cmd := preset.Command
+		if preset.Transport == mcp.TransportStdio && cmd == "" {
+			cmd = "/usr/bin/npx"
+		}
+		srv := mcp.ServerConfig{
+			Name:           preset.Name,
+			Transport:      preset.Transport,
+			Command:        cmd,
+			Args:           slices.Clone(preset.Args),
+			URL:            preset.URL,
+			StartupTimeout: mcp.DefaultStartupTimeout,
+			RequestTimeout: mcp.DefaultRequestTimeout,
+			MaxMessageSize: mcp.DefaultMaxMessageSize,
+		}
+		if err := mcp.ValidateServer(&srv, "mcp.servers."+preset.Name); err != nil {
+			t.Fatalf("curated MCP preset %q failed ValidateServer: %v", preset.Name, err)
+		}
+	}
 }

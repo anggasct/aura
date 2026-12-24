@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/egress"
 	"golang.org/x/oauth2"
 )
 
@@ -111,9 +112,19 @@ func (s *oauth2Strategy) BeginWebLogin(ctx context.Context, opts *WebLoginStartO
 	redirectURI := s.spec.RedirectURI
 	mode := WebLoginModePaste
 	if opts != nil && strings.TrimSpace(opts.CallbackURL) != "" {
-		parsed, parseErr := url.Parse(strings.TrimSpace(opts.CallbackURL))
-		if parseErr != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+		rawCallback := strings.TrimSpace(opts.CallbackURL)
+		parsed, parseErr := url.Parse(rawCallback)
+		if parseErr != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
 			return WebLoginStart{}, Errorf(ErrInvalid, "the callback url is not valid")
+		}
+		switch parsed.Scheme {
+		case "https":
+		case "http":
+			if !egress.IsLoopbackBaseURL(rawCallback) {
+				return WebLoginStart{}, Errorf(ErrInvalid, "non-loopback callback urls must use https")
+			}
+		default:
+			return WebLoginStart{}, Errorf(ErrInvalid, "the callback url must use https or loopback http")
 		}
 		redirectURI = parsed.String()
 		mode = WebLoginModeCallback

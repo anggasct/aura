@@ -27,7 +27,7 @@ export async function applySignedConfigPatch(
   patch: Record<string, unknown>,
   reason: string,
   docOverride?: ConfigDocumentResponse,
-): Promise<void> {
+): Promise<{ restartRequired: boolean }> {
   const doc = docOverride ?? (await client.getConfig());
   const plan = await client.validatePatch(doc.active_revision, patch, 'global');
   if (!plan.valid) {
@@ -46,13 +46,16 @@ export async function applySignedConfigPatch(
       webauthnOptions: ch.webauthn_options,
     });
   }
-  await client.applyPatch({
+  const applied = await client.applyPatch({
     baseRevision: doc.active_revision,
     patch,
     reason,
     meshScope: 'global',
     unlockProof,
   });
+  return {
+    restartRequired: Boolean(plan.restart_required || applied?.restart_required),
+  };
 }
 
 function readAgentDefinitions(doc: ConfigDocumentResponse): Array<Record<string, unknown>> {
@@ -128,6 +131,8 @@ export interface NewMcpServerInput {
   args?: string[];
   url?: string;
   staticCredentialVaultName?: string;
+  environmentSecrets?: Record<string, string>;
+  compatibilityAck?: boolean;
   enableForPersonas?: string[];
 }
 
@@ -153,8 +158,14 @@ export function buildAddMcpServerPatch(
     if (cleanedArgs.length > 0) {
       entry.args = cleanedArgs;
     }
+    if (input.environmentSecrets && Object.keys(input.environmentSecrets).length > 0) {
+      entry.environment = { ...input.environmentSecrets };
+    }
   } else {
     entry.url = (input.url || '').trim();
+    if (input.transport === 'legacy_sse' && input.compatibilityAck) {
+      entry.compatibility_ack = true;
+    }
     if (input.staticCredentialVaultName) {
       entry.auth = {
         static: {
