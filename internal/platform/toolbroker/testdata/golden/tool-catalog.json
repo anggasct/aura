@@ -2927,6 +2927,110 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_desktop_act_batch@v1",
+      "name": "aura_desktop_act_batch",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Execute a verified micro-batch of non-commit desktop steps\n\nExecutes 1 to 5 pre-screened non-commit focus, click, type, scroll, or key steps with inter-step accessibility re-verification.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/desktop.act-batch/v1",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "desktop session id"
+          },
+          "expected_app_id": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "expected focused application id"
+          },
+          "expected_snapshot_hash": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "16-hex accessibility snapshot hash"
+          },
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 5,
+            "items": {
+              "type": "object",
+              "required": [
+                "action_kind"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "action_kind": {
+                  "type": "string",
+                  "enum": [
+                    "focus",
+                    "click",
+                    "type",
+                    "scroll",
+                    "key"
+                  ]
+                },
+                "node_ref_id": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                "key_combo": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "scroll_delta_x": {
+                  "type": "integer",
+                  "minimum": -2000,
+                  "maximum": 2000
+                },
+                "scroll_delta_y": {
+                  "type": "integer",
+                  "minimum": -2000,
+                  "maximum": 2000
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "session_id",
+          "expected_app_id",
+          "expected_snapshot_hash",
+          "steps"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "session_id",
+        "expected_app_id",
+        "expected_snapshot_hash",
+        "steps"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "desktop.act-batch",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
       "key": "aura_desktop_commit@v1",
       "name": "aura_desktop_commit",
       "version": "v1",
@@ -3194,6 +3298,20 @@
             ],
             "description": "desktop target (virtual or node)"
           },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "guide",
+              "copilot",
+              "background"
+            ],
+            "description": "desktop session mode (guide, copilot, or background)"
+          },
+          "talk_session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional talk session id bound to this desktop session"
+          },
           "device_id": {
             "type": "string",
             "maxLength": 128,
@@ -3218,6 +3336,8 @@
       "orchestration": false,
       "display": [
         "target",
+        "mode",
+        "talk_session_id",
         "device_id",
         "resolution"
       ],
@@ -16431,6 +16551,22 @@
     },
     {
       "tool_name": "aura_cron_runs",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_desktop_act_batch",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

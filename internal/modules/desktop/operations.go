@@ -27,6 +27,7 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: OpInspect, Handle: o.handleInspect, DynamicPolicy: o.policyOwnerOnly},
 		{ID: OpScreenshot, Handle: o.handleScreenshot, DynamicPolicy: o.policyOwnerOnly},
 		{ID: OpNavigate, Handle: o.handleNavigate, DynamicPolicy: o.policyOwnerOnly},
+		{ID: OpActBatch, Handle: o.handleActBatch, DynamicPolicy: o.policyOwnerOnly},
 		{ID: OpType, Handle: o.handleType, DynamicPolicy: o.policyOwnerOnly},
 		{ID: OpTypeSecret, Handle: o.handleTypeSecret, Preview: o.previewTypeSecret, DynamicPolicy: o.policyStrictL0},
 		{ID: OpCommit, Handle: o.handleCommit, Preview: o.previewCommit, DynamicPolicy: o.policyStrictL0},
@@ -112,9 +113,11 @@ func (o *Operations) handleSessionStart(ctx context.Context, call *operation.Cal
 		return operation.Result{}, Errorf(ErrorCodeCapabilityUnavailable, "desktop service unavailable")
 	}
 	var in struct {
-		Target     TargetKind `json:"target"`
-		DeviceID   string     `json:"device_id"`
-		Resolution string     `json:"resolution"`
+		Target        TargetKind  `json:"target"`
+		Mode          SessionMode `json:"mode"`
+		TalkSessionID string      `json:"talk_session_id"`
+		DeviceID      string      `json:"device_id"`
+		Resolution    string      `json:"resolution"`
 	}
 	if len(call.Input) > 0 {
 		if err := json.Unmarshal(call.Input, &in); err != nil {
@@ -125,6 +128,8 @@ func (o *Operations) handleSessionStart(ctx context.Context, call *operation.Cal
 		OwnerID:               call.Caller.PrincipalID,
 		ConversationSessionID: call.Caller.SessionID,
 		Target:                in.Target,
+		Mode:                  in.Mode,
+		TalkSessionID:         in.TalkSessionID,
 		DeviceID:              in.DeviceID,
 		Resolution:            in.Resolution,
 		FreshApproved:         true,
@@ -264,6 +269,35 @@ func (o *Operations) handleNavigate(ctx context.Context, call *operation.Call) (
 		SessionID string `json:"session_id"`
 		Status    string `json:"status"`
 	}{SessionID: in.SessionID, Status: "ok"})
+}
+
+func (o *Operations) handleActBatch(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if o.svc == nil {
+		return operation.Result{}, Errorf(ErrorCodeCapabilityUnavailable, "desktop service unavailable")
+	}
+	var in struct {
+		SessionID            string      `json:"session_id"`
+		ExpectedAppID        string      `json:"expected_app_id"`
+		ExpectedSnapshotHash string      `json:"expected_snapshot_hash"`
+		Steps                []BatchStep `json:"steps"`
+	}
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return operation.Result{}, Wrapf(ErrorCodeInvalidArgument, err, "decode desktop.act-batch input")
+	}
+	if err := o.svc.VerifySessionOwner(ctx, call.Caller.PrincipalID, in.SessionID); err != nil {
+		return operation.Result{}, err
+	}
+	res, err := o.svc.ActBatch(ctx, &ActBatchRequest{
+		SessionID:            in.SessionID,
+		EffectIntentID:       call.EffectIntentID,
+		ExpectedAppID:        in.ExpectedAppID,
+		ExpectedSnapshotHash: in.ExpectedSnapshotHash,
+		Steps:                in.Steps,
+	})
+	if err != nil {
+		return operation.Result{}, err
+	}
+	return marshalResult(res)
 }
 
 func (o *Operations) handleType(ctx context.Context, call *operation.Call) (operation.Result, error) {

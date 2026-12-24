@@ -19,7 +19,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - constitution: Owner constitution and estate: show (owner), set (owner), halt (owner), resume (owner), trust-status (owner), trust-promote (owner), estate-configure (owner), estate-checkin (owner), estate-recover (host)
 - cron: Manage scheduled recurring jobs: add^, confirm (owner), delete?, list, pause?, resume?, run-now?, runs
 - delegation: Manage delegated agent grants, ephemeral tokens, and signed action receipts: grants-list (owner), grant-issue (owner), revoke (owner), receipts-list (owner), receipt-verify (owner)
-- desktop: Operate virtual or opt-in desktop GUIs safely: session start?, session stop?, inspect, screenshot, navigate?, type?, type-secret^, commit^, policy set (owner), policy revoke (owner), audit (owner)
+- desktop: Operate virtual or opt-in desktop GUIs safely: session start?, session stop?, inspect, screenshot, navigate?, act-batch?, type?, type-secret^, commit^, policy set (owner), policy revoke (owner), audit (owner)
 - devices: Pair, inspect, rename, grant capabilities, and revoke first-party app devices: status (owner), list (owner), pair (owner), revoke (owner), rename (owner), grant (owner)
 - diagnostics: Inspect, triage, and prune self-hosted client error diagnostics: errors (host), resolve (host), prune (host)
 - effects: Inspect and resolve durable external effects: approve (host), list, mark (host), prune (owner), reconcile (host), retry (host)

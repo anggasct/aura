@@ -109,8 +109,16 @@ func newActionRateLimiter(maxPerMinute int, now func() time.Time) *actionRateLim
 }
 
 func (r *actionRateLimiter) Allow(sessionID string) bool {
-	if r == nil || sessionID == "" {
+	return r.Reserve(sessionID, 1, 0)
+}
+
+func (r *actionRateLimiter) Reserve(sessionID string, count, effectiveCap int) bool {
+	if r == nil || sessionID == "" || count <= 0 {
 		return false
+	}
+	limit := r.maxPerMinute
+	if effectiveCap > 0 && effectiveCap < limit {
+		limit = effectiveCap
 	}
 	now := r.now().UTC()
 	cutoff := now.Add(-time.Minute)
@@ -125,11 +133,13 @@ func (r *actionRateLimiter) Allow(sessionID string) bool {
 			kept = append(kept, ts)
 		}
 	}
-	if len(kept) >= r.maxPerMinute {
+	if len(kept)+count > limit {
 		r.stamps[sessionID] = kept
 		return false
 	}
-	kept = append(kept, now)
+	for range count {
+		kept = append(kept, now)
+	}
 	r.stamps[sessionID] = kept
 	return true
 }

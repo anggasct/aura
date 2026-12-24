@@ -25,7 +25,21 @@ const (
 	DefaultOmniWSReconnectBackoff = 500 * time.Millisecond
 	DefaultOmniWSCBFailures       = 5
 	DefaultOmniWSCBCooldown       = 60 * time.Second
+
+	CanonicalGeminiLiveWSEndpoint     = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+	CanonicalOpenAIRealtimeWSEndpoint = "wss://api.openai.com/v1/realtime"
 )
+
+func CanonicalOmniWSEndpoint(adapter string) string {
+	switch strings.ToLower(strings.TrimSpace(adapter)) {
+	case multimodal.AdapterGeminiLive:
+		return CanonicalGeminiLiveWSEndpoint
+	case multimodal.AdapterOpenAIWS:
+		return CanonicalOpenAIRealtimeWSEndpoint
+	default:
+		return ""
+	}
+}
 
 type Config struct {
 	Realtime RealtimeConfig `json:"realtime"`
@@ -108,7 +122,7 @@ func (c *RealtimeConfig) Validate() error {
 	if time.Duration(c.MaxSessionDuration) <= 0 {
 		errs = append(errs, configkit.Field("max_session_duration", errors.New("must be positive")))
 	}
-	errs = append(errs, configkit.Under("omni_ws", c.OmniWS.Validate(adapter != "" && adapter != multimodal.AdapterCascade)))
+	errs = append(errs, configkit.Under("omni_ws", c.OmniWS.Validate(adapter == multimodal.AdapterGenericOmniWS)))
 	return errors.Join(errs...)
 }
 

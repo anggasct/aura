@@ -42,6 +42,7 @@ type activeSession struct {
 	lastSnap      *AccessibilitySnapshot
 	visionTainted bool
 	previewCancel context.CancelFunc
+	batchMu       sync.Mutex
 }
 
 type ApprovalCardCreator interface {
@@ -107,6 +108,8 @@ type Service struct {
 	sessions           map[string]*activeSession
 	pendingPolicies    map[string]pendingPolicyGrant
 	pendingEscalations map[string]pendingModeEscalation
+	batchCancels       map[string]map[uint64]batchCancelEntry
+	nextBatchID        uint64
 }
 
 func NewService(deps *ServiceDeps) (*Service, error) {
@@ -163,6 +166,7 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		sessions:           make(map[string]*activeSession),
 		pendingPolicies:    make(map[string]pendingPolicyGrant),
 		pendingEscalations: make(map[string]pendingModeEscalation),
+		batchCancels:       make(map[string]map[uint64]batchCancelEntry),
 	}, nil
 }
 
@@ -547,6 +551,9 @@ func (s *Service) TransitionSessionMode(ctx context.Context, in *TransitionModeI
 	cur.rec.UpdatedAt = now
 	state = cur.rec.State
 	s.mu.Unlock()
+	if nextMode == ModeGuide {
+		s.cancelActiveBatches(sessionID, "mode_deescalated")
+	}
 	s.astral.UpdateMode(sessionID, nextMode)
 	return ModeTransitionResult{
 		SessionID: sessionID,
@@ -605,7 +612,7 @@ func (s *Service) requireSessionChecked(ctx context.Context, sessionID, targetAp
 	if stepCount >= maxSteps {
 		return nil, Errorf(ErrorCodeStepLimitExceeded, "desktop session step limit (%d) exceeded", maxSteps)
 	}
-	if !s.rateLimiter.Allow(sessionID) {
+	if !s.rateLimiter.Reserve(sessionID, 1, s.effectiveActionsPerMinute(mode)) {
 		return nil, Errorf(ErrorCodeRateLimited, "desktop action rate limit exceeded")
 	}
 	if target == TargetNode {
@@ -673,6 +680,7 @@ func (s *Service) stopSessionChecked(ctx context.Context, ownerID, conversationS
 	if previewCancel != nil {
 		previewCancel()
 	}
+	s.cancelActiveBatches(sessionID, "stopped")
 	_ = backend.Close(ctx, sessionID)
 	s.astral.UnbindSession(sessionID)
 	s.doomDetector.Reset(sessionID)
@@ -736,6 +744,7 @@ func (s *Service) abortSessionChecked(ctx context.Context, ownerID, sessionID, s
 		previewCancel()
 	}
 	_ = backend.Abort(ctx, sessionID, reason)
+	s.cancelActiveBatches(sessionID, "physical_override")
 	s.astral.UnbindSession(sessionID)
 	s.doomDetector.Reset(sessionID)
 	s.rateLimiter.Reset(sessionID)
@@ -780,6 +789,7 @@ func (s *Service) transitionPause(ctx context.Context, ownerID, sessionID string
 	rec := sess.rec
 	s.mu.Unlock()
 
+	s.cancelActiveBatches(sessionID, "paused")
 	if err := s.store.UpdateSessionState(ctx, sessionID, rec.State, rec.StepCount, reason, time.Time{}, rec.UpdatedAt); err != nil {
 		return SessionRecord{}, err
 	}

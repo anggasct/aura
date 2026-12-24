@@ -1781,6 +1781,7 @@ var registrySampleInput = map[string]string{
 	"aura_desktop_inspect":               `{"session_id":"dsess_rules_1"}`,
 	"aura_desktop_screenshot":            `{"session_id":"dsess_rules_1"}`,
 	"aura_desktop_navigate":              `{"session_id":"dsess_rules_1","action_kind":"focus","node_ref_id":"n_1"}`,
+	"aura_desktop_act_batch":             `{"session_id":"dsess_rules_1","expected_app_id":"com.example.App","expected_snapshot_hash":"0123456789abcdef","steps":[{"action_kind":"focus","node_ref_id":"n_1"}]}`,
 	"aura_desktop_type":                  `{"session_id":"dsess_rules_1","node_ref_id":"n_1","text":"hello"}`,
 	"aura_desktop_type_secret":           `{"session_id":"dsess_rules_1","node_ref_id":"n_pwd","secret_ref":"vault://demo"}`,
 	"aura_desktop_commit":                `{"session_id":"dsess_rules_1","action_kind":"click","node_ref_id":"n_submit"}`,

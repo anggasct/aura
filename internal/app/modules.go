@@ -6676,6 +6676,7 @@ type talkModuleWiring struct {
 	db          *sql.DB
 	talkCfg     talk.Config
 	speechCfg   speech.Config
+	modelsCfg   model.Config
 	stt         speech.SpeechToTextPort
 	tts         speech.TextToSpeechPort
 	model       aurallm.LLM
@@ -6685,6 +6686,7 @@ type talkModuleWiring struct {
 	hub         *turn.SessionHub
 	engine      *runtimeengine.Engine
 	registry    *auraagent.Registry
+	onBargeIn   func(talkID, sessionID string)
 	now         func() time.Time
 	logger      *slog.Logger
 }
@@ -6719,16 +6721,18 @@ func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
 			rtPorts[multimodal.AdapterCascade] = cascadeAdapter
 		}
 	}
-	if strings.TrimSpace(w.talkCfg.Realtime.OmniWS.EndpointURL) != "" {
-		wsProfile := w.talkCfg.Realtime.Adapter
-		if wsProfile == "" || wsProfile == multimodal.AdapterCascade {
-			wsProfile = multimodal.AdapterGenericOmniWS
+	registerOmniWS := func(profile, endpointURL, modelName string, keyRef secret.Ref) {
+		if strings.TrimSpace(endpointURL) == "" {
+			return
+		}
+		if _, exists := rtPorts[profile]; exists {
+			return
 		}
 		if omniAdapter, err := omniws.New(&omniws.Config{
-			Profile:                wsProfile,
-			EndpointURL:            w.talkCfg.Realtime.OmniWS.EndpointURL,
-			Model:                  w.talkCfg.Realtime.OmniWS.Model,
-			APIKeyRef:              w.talkCfg.Realtime.OmniWS.APIKeyRef,
+			Profile:                profile,
+			EndpointURL:            endpointURL,
+			Model:                  modelName,
+			APIKeyRef:              keyRef,
 			ConnectTimeout:         time.Duration(w.talkCfg.Realtime.OmniWS.ConnectTimeout),
 			ReconnectMaxAttempts:   w.talkCfg.Realtime.OmniWS.ReconnectMaxAttempts,
 			ReconnectBackoffBase:   time.Duration(w.talkCfg.Realtime.OmniWS.ReconnectBackoffBase),
@@ -6738,8 +6742,18 @@ func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
 			Now:                    w.now,
 			Logger:                 w.logger,
 		}); err == nil {
-			rtPorts[wsProfile] = omniAdapter
+			rtPorts[profile] = omniAdapter
 		}
+	}
+	if strings.TrimSpace(w.talkCfg.Realtime.OmniWS.EndpointURL) != "" {
+		wsProfile := w.talkCfg.Realtime.Adapter
+		if wsProfile == "" || wsProfile == multimodal.AdapterCascade {
+			wsProfile = multimodal.AdapterGenericOmniWS
+		}
+		registerOmniWS(wsProfile, w.talkCfg.Realtime.OmniWS.EndpointURL, w.talkCfg.Realtime.OmniWS.Model, w.talkCfg.Realtime.OmniWS.APIKeyRef)
+	}
+	for _, resolved := range resolveBYOKRealtimeEndpoints(&w.modelsCfg, w.talkCfg.Realtime.Adapter, w.talkCfg.Realtime.OmniWS.Model, w.talkCfg.Realtime.OmniWS.APIKeyRef) {
+		registerOmniWS(resolved.profile, resolved.endpointURL, resolved.modelName, resolved.apiKeyRef)
 	}
 	var toolExec talk.ToolExecutor
 	if w.broker != nil {
@@ -6763,9 +6777,77 @@ func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
 		Turns:             turnSubmitter,
 		Hub:               hubSub,
 		ActivityPublisher: newAppTalkActivityPublisher(w.hub),
+		OnBargeIn:         w.onBargeIn,
 		Now:               w.now,
 		Logger:            w.logger,
 	})
+}
+
+type byokRealtimeTarget struct {
+	profile     string
+	endpointURL string
+	modelName   string
+	apiKeyRef   secret.Ref
+}
+
+func resolveBYOKRealtimeEndpoints(modelsCfg *model.Config, configuredAdapter, overrideModel string, overrideKey secret.Ref) []byokRealtimeTarget {
+	if modelsCfg == nil {
+		return nil
+	}
+	var out []byokRealtimeTarget
+	added := map[string]bool{}
+	prefAdapter := strings.ToLower(strings.TrimSpace(configuredAdapter))
+	defNames := slices.Sorted(maps.Keys(modelsCfg.Definitions))
+	for _, name := range defNames {
+		def := modelsCfg.Definitions[name]
+		if def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal {
+			continue
+		}
+		resolved, err := modelsCfg.ResolveDefinition(&def)
+		if err != nil {
+			continue
+		}
+		proto := strings.ToLower(strings.TrimSpace(resolved.Protocol))
+		var adapterName string
+		switch proto {
+		case model.ProtocolGeminiNative:
+			if desktop.IsCanonicalGeminiVendor(resolved.ProviderName, resolved.BaseURL) && desktop.IsGeminiLiveCapable(def.Model) {
+				adapterName = multimodal.AdapterGeminiLive
+			}
+		case model.ProtocolOpenAIResponses, model.ProtocolOpenAIChatCompat:
+			if desktop.IsCanonicalOpenAIVendor(resolved.ProviderName, resolved.BaseURL) && desktop.IsOpenAIRealtimeCapable(def.Model) {
+				adapterName = multimodal.AdapterOpenAIWS
+			}
+		}
+		if adapterName == "" || added[adapterName] {
+			continue
+		}
+		keyRef := resolved.APIKeyRef
+		modelName := strings.TrimSpace(def.Model)
+		if adapterName == prefAdapter {
+			if !overrideKey.IsZero() {
+				keyRef = overrideKey
+			}
+			if strings.TrimSpace(overrideModel) != "" {
+				modelName = strings.TrimSpace(overrideModel)
+			}
+		}
+		if keyRef.IsZero() {
+			continue
+		}
+		ep := talk.CanonicalOmniWSEndpoint(adapterName)
+		if ep == "" {
+			continue
+		}
+		added[adapterName] = true
+		out = append(out, byokRealtimeTarget{
+			profile:     adapterName,
+			endpointURL: ep,
+			modelName:   modelName,
+			apiKeyRef:   keyRef,
+		})
+	}
+	return out
 }
 
 type telephonyModuleWiring struct {

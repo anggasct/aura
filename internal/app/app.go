@@ -3225,6 +3225,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		db:          db,
 		talkCfg:     cfg.Talk,
 		speechCfg:   cfg.Speech,
+		modelsCfg:   cfg.Models,
 		stt:         b.speechService,
 		tts:         b.speechService,
 		model:       talkModel,
@@ -3234,8 +3235,13 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		hub:         s.appHub,
 		engine:      b.engine,
 		registry:    b.registry,
-		now:         b.clock.Now,
-		logger:      logger,
+		onBargeIn: func(talkID, convSessionID string) {
+			if s.desktopMod != nil && s.desktopMod.Service() != nil {
+				s.desktopMod.Service().CancelActiveBatchesForTalk(talkID, convSessionID)
+			}
+		},
+		now:    b.clock.Now,
+		logger: logger,
 	})
 	if err != nil {
 		return err
