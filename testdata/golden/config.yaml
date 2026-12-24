@@ -744,6 +744,14 @@ desktop:
     adaptive_fps_active: 1
     adaptive_fps_motion_burst: 3
     motion_burst_duration: 3s
+  grounding:
+    preset: cloud_live
+    local_endpoint_url: ""
+    local_model: ""
+    local_api_key_ref: ""
+    allow_lan_local_http: false
+    confidence_threshold: 0.7
+    timeout: 4s
 lsp:
   enabled: false
   profiles:

@@ -64,6 +64,8 @@ type ServiceDeps struct {
 	VaultResolver    VaultSecretResolver
 	TaintRecorder    SessionTaintRecorder
 	TalkBridge       TalkBridge
+	EgressChecker    LocalOnlyEgressChecker
+	Grounder         UIGrounder
 	Classifier       CommitClassifier
 	DoomDetector     DoomLoopDetector
 	Hub              *turn.SessionHub
@@ -97,6 +99,8 @@ type Service struct {
 	secretSource     secret.Source
 	vaultResolver    VaultSecretResolver
 	taintRecorder    SessionTaintRecorder
+	egressChecker    LocalOnlyEgressChecker
+	grounder         UIGrounder
 	astral           *AstralCoordinator
 	classifier       CommitClassifier
 	doomDetector     DoomLoopDetector
@@ -152,6 +156,8 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		secretSource:     deps.SecretSource,
 		vaultResolver:    deps.VaultResolver,
 		taintRecorder:    deps.TaintRecorder,
+		egressChecker:    deps.EgressChecker,
+		grounder:         deps.Grounder,
 		astral: NewAstralCoordinator(&AstralCoordinatorDeps{
 			FPS: AdaptiveFPSConfig{
 				ActiveFPS:           deps.Config.Astral.AdaptiveFPSActive,
@@ -270,6 +276,14 @@ func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (Sess
 		panicHotkey            = s.cfg.LiveNode.PanicHotkey
 	)
 
+	if strings.EqualFold(strings.TrimSpace(s.cfg.Grounding.Preset), GroundingPresetLocalOnly) {
+		if s.egressChecker == nil {
+			return SessionRecord{}, Errorf(ErrorCodeLocalEgressRequired, "100%% local mode requires verified local-only egress across turn LLM, Talk transport, and grounder")
+		}
+		if err := s.egressChecker.VerifyLocalOnlyEgress(ctx); err != nil {
+			return SessionRecord{}, err
+		}
+	}
 	if target == TargetVirtual {
 		if s.virtualBackend == nil {
 			return SessionRecord{}, Errorf(ErrorCodeCapabilityUnavailable, "virtual desktop backend is unavailable")

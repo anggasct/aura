@@ -29,6 +29,8 @@ type Deps struct {
 	VaultResolver    VaultSecretResolver
 	TaintRecorder    SessionTaintRecorder
 	TalkBridge       TalkBridge
+	EgressChecker    LocalOnlyEgressChecker
+	Grounder         UIGrounder
 	Hub              *turn.SessionHub
 	AgentBin         string
 	Meter            metric.Meter
@@ -72,6 +74,8 @@ func New(deps *Deps) (*Module, error) {
 		VaultResolver:    deps.VaultResolver,
 		TaintRecorder:    deps.TaintRecorder,
 		TalkBridge:       deps.TalkBridge,
+		EgressChecker:    deps.EgressChecker,
+		Grounder:         deps.Grounder,
 		Hub:              deps.Hub,
 		Telemetry:        tel,
 		Logger:           deps.Logger,

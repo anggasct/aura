@@ -2867,6 +2867,20 @@ func (b *build) buildSchedule(ctx context.Context) error {
 				return s.talkMod.Manager()
 			},
 		},
+		EgressChecker: &appLocalOnlyEgressChecker{
+			liveCfg: b.liveCfg,
+			cfg:     cfg,
+		},
+		Grounder: desktop.NewGroundingRouter(
+			&cfg.Desktop.Grounding,
+			desktop.NewOpenAICompatLocalGrounder(
+				&cfg.Desktop.Grounding,
+				nil,
+				&appGroundingSecretResolver{vault: b.sharedSecretVault()},
+				nil,
+			),
+			nil,
+		),
 		Hub:    s.appHub,
 		Meter:  desktopMeter,
 		Logger: logger,

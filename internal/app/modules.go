@@ -22279,9 +22279,11 @@ func (a *appDesktopServiceAdapter) ResolveAstralProfile(_ context.Context, dev *
 	var candidates []desktop.AstralProviderCandidate
 	preferredAdapter := ""
 	speechConfigured := false
+	groundingPreset := desktop.GroundingPresetCloudLive
 	if cfg := a.activeConfig(); cfg != nil {
 		preferredAdapter = cfg.Talk.Realtime.Adapter
 		speechConfigured = strings.TrimSpace(cfg.Speech.STTProvider) != "" || strings.TrimSpace(cfg.Speech.TTSProvider) != ""
+		groundingPreset = cfg.Desktop.Grounding.Preset
 		defNames := slices.Sorted(maps.Keys(cfg.Models.Definitions))
 		for _, name := range defNames {
 			def := cfg.Models.Definitions[name]
@@ -22301,8 +22303,66 @@ func (a *appDesktopServiceAdapter) ResolveAstralProfile(_ context.Context, dev *
 			})
 		}
 	}
-	prof := desktop.ResolveAstralProfile(candidates, preferredAdapter, speechConfigured)
+	prof := desktop.ResolveAstralProfileForPreset(candidates, preferredAdapter, speechConfigured, groundingPreset)
 	return json.Marshal(prof)
+}
+
+type appGroundingSecretResolver struct {
+	vault *secret.Vault
+}
+
+func (r *appGroundingSecretResolver) ResolveRef(_ context.Context, ref secret.Ref) (string, error) {
+	if name, ok := ref.VaultName(); ok {
+		if r == nil || r.vault == nil {
+			return "", desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "secret vault is unavailable")
+		}
+		val := strings.TrimSpace(r.vault.Raw(name))
+		if val == "" {
+			return "", desktop.Errorf(desktop.ErrorCodePolicyDenied, "vault secret %q not found", name)
+		}
+		return val, nil
+	}
+	return ref.Reference().Resolve()
+}
+
+type appLocalOnlyEgressChecker struct {
+	liveCfg *atomic.Pointer[appconfig.Config]
+	cfg     *appconfig.Config
+}
+
+func (c *appLocalOnlyEgressChecker) VerifyLocalOnlyEgress(_ context.Context) error {
+	var cur *appconfig.Config
+	if c != nil && c.liveCfg != nil {
+		cur = c.liveCfg.Load()
+	}
+	if cur == nil && c != nil {
+		cur = c.cfg
+	}
+	if cur == nil {
+		return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "active configuration unavailable for 100%% local egress verification")
+	}
+	agentModelKey := strings.TrimSpace(cur.Models.Routing["agent"])
+	if agentModelKey == "" {
+		return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires a local turn LLM configured for models.routing.agent")
+	}
+	agentDef, ok := cur.Models.Definitions[agentModelKey]
+	if !ok || agentDef.Capabilities.EffectiveEgressZone() != model.EgressZoneLocal {
+		return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires models.routing.agent (%q) to use egress_zone=local", agentModelKey)
+	}
+	adapter := strings.ToLower(strings.TrimSpace(cur.Talk.Realtime.Adapter))
+	switch adapter {
+	case multimodal.AdapterGeminiLive, multimodal.AdapterOpenAIWS:
+		return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode forbids cloud realtime adapter %q", adapter)
+	case multimodal.AdapterGenericOmniWS:
+		ep := strings.TrimSpace(cur.Talk.Realtime.OmniWS.EndpointURL)
+		if ep == "" || !egress.IsLocalBaseURL(strings.Replace(strings.Replace(ep, "wss://", "https://", 1), "ws://", "http://", 1)) {
+			return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires local generic_omni_ws endpoint")
+		}
+	}
+	if err := desktop.ValidateLocalGrounderURL(cur.Desktop.Grounding.LocalEndpointURL, cur.Desktop.Grounding.AllowLANLocalHTTP, nil); err != nil {
+		return desktop.Wrapf(desktop.ErrorCodeLocalEgressRequired, err, "100%% local mode requires a valid local grounder endpoint")
+	}
+	return nil
 }
 
 func (a *appDesktopServiceAdapter) RelayOwnerInput(ctx context.Context, dev *appdevice.Device, sessionID string, input *appchannel.DesktopInputRelay) error {
