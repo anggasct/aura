@@ -228,6 +228,35 @@ func TestExtractPeerIPsFromEndpoints(t *testing.T) {
 	}
 }
 
+func TestVerifyLocalOnlyEgressHandlesNilAgentsAndCloudVisionModelSelection(t *testing.T) {
+	t.Parallel()
+	cfg := appconfig.Default()
+	cfg.Agents = nil
+	cfg.Desktop.Grounding.Preset = desktop.GroundingPresetLocalOnly
+	cfg.Desktop.Grounding.LocalEndpointURL = "http://127.0.0.1:11434/v1"
+	cfg.Models.Routing = map[string]string{"agent": "primary"}
+	cfg.Models.Definitions = map[string]model.Definition{
+		"primary": {
+			Protocol: model.ProtocolOpenAIChatCompat,
+			BaseURL:  "http://127.0.0.1:11434/v1",
+			Model:    "qwen3-vl:8b",
+			Capabilities: model.Capabilities{
+				Vision:     true,
+				EgressZone: model.EgressZoneLocal,
+			},
+		},
+	}
+	checker := &appLocalOnlyEgressChecker{cfg: &cfg}
+	if err := checker.VerifyLocalOnlyEgress(t.Context()); err != nil {
+		t.Fatalf("nil Agents must not panic and should pass VerifyLocalOnlyEgress: %v", err)
+	}
+
+	grounder := &appCloudVisionGrounder{cfg: &cfg}
+	if got := grounder.selectVisionModelID(&cfg); got != "qwen3-vl:8b" {
+		t.Fatalf("selectVisionModelID = %q, want registered model name qwen3-vl:8b", got)
+	}
+}
+
 func containsSubstring(s, sub string) bool {
 	for i := 0; i+len(sub) <= len(s); i++ {
 		if s[i:i+len(sub)] == sub {

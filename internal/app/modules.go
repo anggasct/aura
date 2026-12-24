@@ -6677,23 +6677,25 @@ func buildAttachmentsModule(w *attachmentsModuleWiring) (*attachments.Module, er
 }
 
 type talkModuleWiring struct {
-	db                     *sql.DB
-	talkCfg                talk.Config
-	speechCfg              speech.Config
-	modelsCfg              model.Config
-	desktopGroundingPreset string
-	stt                    speech.SpeechToTextPort
-	tts                    speech.TextToSpeechPort
-	model                  aurallm.LLM
-	modelDefID             string
-	broker                 *toolbroker.Broker
-	usageLedger            *usage.Ledger
-	hub                    *turn.SessionHub
-	engine                 *runtimeengine.Engine
-	registry               *auraagent.Registry
-	onBargeIn              func(talkID, sessionID string)
-	now                    func() time.Time
-	logger                 *slog.Logger
+	db                       *sql.DB
+	talkCfg                  talk.Config
+	speechCfg                speech.Config
+	modelsCfg                model.Config
+	desktopGroundingPreset   string
+	desktopAllowLANLocalHTTP bool
+	pairedPeerIPs            []netip.Addr
+	stt                      speech.SpeechToTextPort
+	tts                      speech.TextToSpeechPort
+	model                    aurallm.LLM
+	modelDefID               string
+	broker                   *toolbroker.Broker
+	usageLedger              *usage.Ledger
+	hub                      *turn.SessionHub
+	engine                   *runtimeengine.Engine
+	registry                 *auraagent.Registry
+	onBargeIn                func(talkID, sessionID string)
+	now                      func() time.Time
+	logger                   *slog.Logger
 }
 
 func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
@@ -6750,14 +6752,22 @@ func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
 			rtPorts[profile] = omniAdapter
 		}
 	}
+	localOnlyMode := strings.EqualFold(strings.TrimSpace(w.desktopGroundingPreset), desktop.GroundingPresetLocalOnly)
 	if strings.TrimSpace(w.talkCfg.Realtime.OmniWS.EndpointURL) != "" {
 		wsProfile := w.talkCfg.Realtime.Adapter
 		if wsProfile == "" || wsProfile == multimodal.AdapterCascade {
 			wsProfile = multimodal.AdapterGenericOmniWS
 		}
-		registerOmniWS(wsProfile, w.talkCfg.Realtime.OmniWS.EndpointURL, w.talkCfg.Realtime.OmniWS.Model, w.talkCfg.Realtime.OmniWS.APIKeyRef)
+		allowOmniWS := true
+		if localOnlyMode {
+			allowOmniWS = wsProfile == multimodal.AdapterGenericOmniWS &&
+				validateLocalWSURL(w.talkCfg.Realtime.OmniWS.EndpointURL, w.desktopAllowLANLocalHTTP, w.pairedPeerIPs) == nil
+		}
+		if allowOmniWS {
+			registerOmniWS(wsProfile, w.talkCfg.Realtime.OmniWS.EndpointURL, w.talkCfg.Realtime.OmniWS.Model, w.talkCfg.Realtime.OmniWS.APIKeyRef)
+		}
 	}
-	if !strings.EqualFold(strings.TrimSpace(w.desktopGroundingPreset), desktop.GroundingPresetLocalOnly) {
+	if !localOnlyMode {
 		for _, resolved := range resolveBYOKRealtimeEndpoints(&w.modelsCfg, w.talkCfg.Realtime.Adapter, w.talkCfg.Realtime.OmniWS.Model, w.talkCfg.Realtime.OmniWS.APIKeyRef) {
 			registerOmniWS(resolved.profile, resolved.endpointURL, resolved.modelName, resolved.apiKeyRef)
 		}
@@ -22479,22 +22489,24 @@ func (c *appLocalOnlyEgressChecker) VerifyLocalOnlyEgress(ctx context.Context) e
 			}
 		}
 	}
-	for i := range cur.Agents.Definitions {
-		persona := &cur.Agents.Definitions[i]
-		if ref := strings.TrimSpace(persona.ModelRoute); ref != "" && !modelRouteIsLocal(&cur.Models, cur.ModelRoutes, ref) {
-			return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires persona %q model_route (%q) to use egress_zone=local", persona.ID, ref)
-		}
-		if persona.AdaptiveRouting != nil {
-			enabled := cur.Models.Adaptive != nil && cur.Models.Adaptive.Enabled
-			if persona.AdaptiveRouting.Enabled != nil {
-				enabled = *persona.AdaptiveRouting.Enabled
+	if cur.Agents != nil {
+		for i := range cur.Agents.Definitions {
+			persona := &cur.Agents.Definitions[i]
+			if ref := strings.TrimSpace(persona.ModelRoute); ref != "" && !modelRouteIsLocal(&cur.Models, cur.ModelRoutes, ref) {
+				return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires persona %q model_route (%q) to use egress_zone=local", persona.ID, ref)
 			}
-			if enabled {
-				if fast := strings.TrimSpace(persona.AdaptiveRouting.FastRoute); fast != "" && !modelRouteIsLocal(&cur.Models, cur.ModelRoutes, fast) {
-					return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires persona %q adaptive fast_route (%q) to use egress_zone=local", persona.ID, fast)
+			if persona.AdaptiveRouting != nil {
+				enabled := cur.Models.Adaptive != nil && cur.Models.Adaptive.Enabled
+				if persona.AdaptiveRouting.Enabled != nil {
+					enabled = *persona.AdaptiveRouting.Enabled
 				}
-				if deep := strings.TrimSpace(persona.AdaptiveRouting.DeepRoute); deep != "" && !modelRouteIsLocal(&cur.Models, cur.ModelRoutes, deep) {
-					return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires persona %q adaptive deep_route (%q) to use egress_zone=local", persona.ID, deep)
+				if enabled {
+					if fast := strings.TrimSpace(persona.AdaptiveRouting.FastRoute); fast != "" && !modelRouteIsLocal(&cur.Models, cur.ModelRoutes, fast) {
+						return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires persona %q adaptive fast_route (%q) to use egress_zone=local", persona.ID, fast)
+					}
+					if deep := strings.TrimSpace(persona.AdaptiveRouting.DeepRoute); deep != "" && !modelRouteIsLocal(&cur.Models, cur.ModelRoutes, deep) {
+						return desktop.Errorf(desktop.ErrorCodeLocalEgressRequired, "100%% local mode requires persona %q adaptive deep_route (%q) to use egress_zone=local", persona.ID, deep)
+					}
 				}
 			}
 		}
@@ -22561,13 +22573,13 @@ func (g *appCloudVisionGrounder) selectVisionModelID(cur *appconfig.Config) stri
 		}
 		if r, ok := cur.ModelRoutes[ref]; ok {
 			for _, cand := range r.Candidates {
-				if def, exists := cur.Models.Definitions[cand]; exists && def.Capabilities.Vision {
-					return cand
+				if def, exists := cur.Models.Definitions[cand]; exists && def.Capabilities.Vision && strings.TrimSpace(def.Model) != "" {
+					return strings.TrimSpace(def.Model)
 				}
 			}
 		}
-		if def, exists := cur.Models.Definitions[ref]; exists && def.Capabilities.Vision {
-			return ref
+		if def, exists := cur.Models.Definitions[ref]; exists && def.Capabilities.Vision && strings.TrimSpace(def.Model) != "" {
+			return strings.TrimSpace(def.Model)
 		}
 		return ""
 	}
@@ -22577,8 +22589,9 @@ func (g *appCloudVisionGrounder) selectVisionModelID(cur *appconfig.Config) stri
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(cur.Models.Definitions)) {
-		if cur.Models.Definitions[id].Capabilities.Vision {
-			return id
+		def := cur.Models.Definitions[id]
+		if def.Capabilities.Vision && strings.TrimSpace(def.Model) != "" {
+			return strings.TrimSpace(def.Model)
 		}
 	}
 	return ""

@@ -3257,20 +3257,22 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		}
 	}
 	talkMod, err := buildTalkModule(&talkModuleWiring{
-		db:                     db,
-		talkCfg:                cfg.Talk,
-		speechCfg:              cfg.Speech,
-		modelsCfg:              cfg.Models,
-		desktopGroundingPreset: cfg.Desktop.Grounding.Preset,
-		stt:                    b.speechService,
-		tts:                    b.speechService,
-		model:                  talkModel,
-		modelDefID:             talkModelID,
-		broker:                 b.broker,
-		usageLedger:            b.ledger,
-		hub:                    s.appHub,
-		engine:                 b.engine,
-		registry:               b.registry,
+		db:                       db,
+		talkCfg:                  cfg.Talk,
+		speechCfg:                cfg.Speech,
+		modelsCfg:                cfg.Models,
+		desktopGroundingPreset:   cfg.Desktop.Grounding.Preset,
+		desktopAllowLANLocalHTTP: cfg.Desktop.Grounding.AllowLANLocalHTTP,
+		pairedPeerIPs:            pairedPeerIPsFn(ctx),
+		stt:                      b.speechService,
+		tts:                      b.speechService,
+		model:                    talkModel,
+		modelDefID:               talkModelID,
+		broker:                   b.broker,
+		usageLedger:              b.ledger,
+		hub:                      s.appHub,
+		engine:                   b.engine,
+		registry:                 b.registry,
 		onBargeIn: func(talkID, convSessionID string) {
 			if s.desktopMod != nil && s.desktopMod.Service() != nil {
 				s.desktopMod.Service().CancelActiveBatchesForTalk(talkID, convSessionID)
