@@ -3336,6 +3336,9 @@ func (b *build) buildSkills(ctx context.Context) error {
 		return err
 	}
 	b.skillsEngine = mod.Engine()
+	if len(b.cfg.Skills.Roots) > 0 {
+		b.skillsRoot = b.cfg.Skills.Roots[0]
+	}
 	b.modules.skillRenderer = mod.Renderer()
 	b.modules.skills = mod.ChatCommands()
 	if b.onServer() && b.server.commandSkills != nil {

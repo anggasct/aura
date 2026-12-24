@@ -288,6 +288,7 @@ func Catalog() operation.Catalog {
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitTransactional,
+				Needs:       []string{"skills"},
 				Params: []operation.Param{
 					{Name: "session_id", Kind: operation.KindString, Required: true, MaxLength: 128, Summary: "completed desktop session id"},
 					{Name: "skill_name", Kind: operation.KindString, Required: true, MaxLength: 64, Summary: "lowercase skill slug without consecutive hyphens"},

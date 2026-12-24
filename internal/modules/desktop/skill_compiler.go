@@ -53,14 +53,14 @@ func IsValidSkillSlug(slug string) bool {
 	return !strings.Contains(slug, "--")
 }
 
-func SanitizeAXLabel(raw string) string {
+func sanitizeInlineText(raw string) string {
 	if raw == "" {
 		return ""
 	}
 	var b strings.Builder
 	b.Grow(len(raw))
 	for _, r := range raw {
-		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
 			b.WriteByte(' ')
 			continue
 		}
@@ -69,18 +69,52 @@ func SanitizeAXLabel(raw string) string {
 	cleaned := b.String()
 	replacer := strings.NewReplacer(
 		"```", " ",
+		"~~~", " ",
 		"---", " ",
 		"{{", " ",
 		"}}", " ",
 		"#", " ",
 	)
 	cleaned = replacer.Replace(cleaned)
-	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	return strings.Join(strings.Fields(cleaned), " ")
+}
+
+func SanitizeAXLabel(raw string) string {
+	cleaned := sanitizeInlineText(raw)
 	if utf8.RuneCountInString(cleaned) > maxAXLabelRunes {
 		runes := []rune(cleaned)
 		cleaned = strings.TrimSpace(string(runes[:maxAXLabelRunes]))
 	}
 	return cleaned
+}
+
+func sanitizeVaultRef(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	ref, err := secret.ParseRef(trimmed)
+	if err != nil {
+		return ""
+	}
+	if _, ok := ref.VaultName(); !ok {
+		return ""
+	}
+	return trimmed
+}
+
+func compiledSkillMatchesSlug(compiledID, skillName string) bool {
+	if compiledID == skillName {
+		return true
+	}
+	rest := compiledID
+	if idx := strings.LastIndexByte(rest, '/'); idx >= 0 {
+		rest = rest[idx+1:]
+	}
+	if idx := strings.IndexByte(rest, '@'); idx >= 0 {
+		rest = rest[:idx]
+	}
+	return rest == skillName
 }
 
 func SanitizeParamName(label string, fallbackIdx int) string {
@@ -143,8 +177,8 @@ func BuildStepLocator(actionKind string, req *ActionRequest, snap *Accessibility
 		}
 		loc.InputParamHint = SanitizeParamName(hintSource, 1)
 	}
-	if trimmedVault := strings.TrimSpace(vaultRef); strings.HasPrefix(trimmedVault, "vault://") {
-		loc.VaultRef = trimmedVault
+	if validVault := sanitizeVaultRef(vaultRef); validVault != "" {
+		loc.VaultRef = validVault
 	}
 	return loc
 }
@@ -168,8 +202,9 @@ func parseAuditStepLocator(entry *ActionAuditEntry) StepLocator {
 	if trimmed := strings.TrimSpace(entry.StepLocatorJSON); trimmed != "" && trimmed != "{}" {
 		_ = json.Unmarshal([]byte(trimmed), &loc)
 	}
+	loc.ActionKind = strings.ToLower(SanitizeAXLabel(loc.ActionKind))
 	if loc.ActionKind == "" {
-		loc.ActionKind = strings.ToLower(strings.TrimSpace(entry.ActionKind))
+		loc.ActionKind = strings.ToLower(SanitizeAXLabel(entry.ActionKind))
 	}
 	if loc.AppID == "" {
 		loc.AppID = SanitizeAXLabel(entry.TargetAppID)
@@ -179,6 +214,7 @@ func parseAuditStepLocator(entry *ActionAuditEntry) StepLocator {
 	loc.Role = SanitizeAXLabel(loc.Role)
 	loc.Name = SanitizeAXLabel(loc.Name)
 	loc.KeyCombo = SanitizeAXLabel(loc.KeyCombo)
+	loc.VaultRef = sanitizeVaultRef(loc.VaultRef)
 	return loc
 }
 
@@ -278,7 +314,7 @@ func buildCompiledWorkflow(skillName, sessionID string, entries []ActionAuditEnt
 func renderCompiledSkillInstructions(manifest *AstralWorkflowManifest, description string) string {
 	var b strings.Builder
 	b.WriteString("Replay the audited desktop workflow defined in references/workflow.json.\n\n")
-	if trimmed := SanitizeAXLabel(description); trimmed != "" {
+	if trimmed := sanitizeInlineText(description); trimmed != "" {
 		b.WriteString("Goal: ")
 		b.WriteString(trimmed)
 		b.WriteString("\n\n")
@@ -331,7 +367,7 @@ func (s *Service) CompileSkill(ctx context.Context, in *CompileSkillInput) (Comp
 	if !IsValidSkillSlug(skillName) {
 		return CompileSkillResult{}, Errorf(ErrorCodeInvalidArgument, "skill_name must be a valid lowercase slug without consecutive hyphens")
 	}
-	description := SanitizeAXLabel(in.Description)
+	description := sanitizeInlineText(in.Description)
 	if description == "" {
 		description = "Compiled desktop workflow " + skillName
 	}
@@ -346,7 +382,8 @@ func (s *Service) CompileSkill(ctx context.Context, in *CompileSkillInput) (Comp
 	if !found {
 		return CompileSkillResult{}, Errorf(ErrorCodeSessionNotFound, "desktop session not found")
 	}
-	if ownerID := strings.TrimSpace(in.OwnerID); ownerID != "" && rec.OwnerID != ownerID {
+	ownerID := strings.TrimSpace(in.OwnerID)
+	if ownerID == "" || rec.OwnerID != ownerID {
 		return CompileSkillResult{}, Errorf(ErrorCodePolicyDenied, "desktop session belongs to a different owner")
 	}
 	if rec.State != StateCompleted {
@@ -363,7 +400,7 @@ func (s *Service) CompileSkill(ctx context.Context, in *CompileSkillInput) (Comp
 	}
 
 	if rec.CompiledSkillID != "" && !in.ForceNew {
-		if rec.CompiledSkillID == skillName {
+		if compiledSkillMatchesSlug(rec.CompiledSkillID, skillName) {
 			return CompileSkillResult{
 				SkillID:             rec.CompiledSkillID,
 				QuarantineStatus:    "quarantined",

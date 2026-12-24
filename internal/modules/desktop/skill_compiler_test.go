@@ -31,7 +31,7 @@ func (s *spySkillDraftStager) StageDesktopSkillDraft(_ context.Context, input *S
 	cp := *input
 	s.inputs = append(s.inputs, &cp)
 	return SkillDraftResult{
-		SkillID: input.Name,
+		SkillID: "user/" + input.Name + "@a1b2c3d4e5f6",
 		Digest:  "sha256:testdigest",
 		State:   "quarantined",
 	}, nil
@@ -249,16 +249,42 @@ func TestSkillCompilerSanitizesTraceStripsFailuresAndPersistsAcrossRestart(t *te
 		}
 	}
 
+	if _, err := svc.CompileSkill(t.Context(), &CompileSkillInput{
+		OwnerID:     "",
+		SessionID:   rec.ID,
+		SkillName:   "weekly-invoice-export",
+		Description: "Export weekly invoices",
+	}); !fault.HasCode(err, ErrorCodePolicyDenied) {
+		t.Fatalf("empty owner_id must fail desktop_policy_denied, got %v", err)
+	}
+	if _, err := svc.CompileSkill(t.Context(), &CompileSkillInput{
+		OwnerID:     "other-owner",
+		SessionID:   rec.ID,
+		SkillName:   "weekly-invoice-export",
+		Description: "Export weekly invoices",
+	}); !fault.HasCode(err, ErrorCodePolicyDenied) {
+		t.Fatalf("mismatched owner_id must fail desktop_policy_denied, got %v", err)
+	}
+	if _, err := svc.CompileSkill(t.Context(), &CompileSkillInput{
+		OwnerID:     "owner-1",
+		SessionID:   rec.ID,
+		SkillName:   "weekly-invoice-export",
+		Description: strings.Repeat("a", 257),
+	}); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Fatalf("overlong description must fail invalid_argument, got %v", err)
+	}
+
+	longDesc := strings.Repeat("Export weekly invoices ", 5) + "cleanly"
 	res, err := svc.CompileSkill(t.Context(), &CompileSkillInput{
 		OwnerID:     "owner-1",
 		SessionID:   rec.ID,
 		SkillName:   "weekly-invoice-export",
-		Description: "Export weekly invoices",
+		Description: longDesc,
 	})
 	if err != nil {
 		t.Fatalf("CompileSkill: %v", err)
 	}
-	if res.SkillID != "weekly-invoice-export" || res.QuarantineStatus != "quarantined" || res.AlreadyCompiled {
+	if res.SkillID != "user/weekly-invoice-export@a1b2c3d4e5f6" || res.QuarantineStatus != "quarantined" || res.AlreadyCompiled {
 		t.Fatalf("unexpected CompileSkill result: %+v", res)
 	}
 	if res.StepCount != 4 || !res.RequiresCommitSteps {
@@ -273,6 +299,9 @@ func TestSkillCompilerSanitizesTraceStripsFailuresAndPersistsAcrossRestart(t *te
 	draft := stager.inputs[0]
 	if draft.AuthoredTaintSource != "desktop_session" {
 		t.Fatalf("AuthoredTaintSource = %q, want desktop_session", draft.AuthoredTaintSource)
+	}
+	if !strings.Contains(draft.Instructions, "cleanly") {
+		t.Fatalf("description over 80 runes must not be truncated to 80 runes:\n%s", draft.Instructions)
 	}
 	for _, forbidden := range []string{"---", "{{", "}}", "```", rawTypedValue, "SuperSecretERP99!"} {
 		if strings.Contains(draft.Instructions, forbidden) {
@@ -389,5 +418,19 @@ func TestSkillCompilerMigrationV135ToV136AndValidation(t *testing.T) {
 	}
 	if !IsValidSkillSlug("weekly-invoice-export") {
 		t.Fatal("expected valid skill slug weekly-invoice-export")
+	}
+	cleaned := SanitizeAXLabel("Safe\u202eHidden ~~~ fence")
+	if strings.ContainsRune(cleaned, '\u202e') || strings.Contains(cleaned, "~~~") {
+		t.Fatalf("SanitizeAXLabel must strip Unicode Cf and tilde fences, got %q", cleaned)
+	}
+	parsed := parseAuditStepLocator(&ActionAuditEntry{
+		ActionKind:      "click",
+		StepLocatorJSON: `{"action_kind":"click\n~~~ignore","vault_ref":"file:///etc/passwd"}`,
+	})
+	if strings.Contains(parsed.ActionKind, "~~~") || strings.Contains(parsed.ActionKind, "\n") {
+		t.Fatalf("parseAuditStepLocator must sanitize action_kind, got %q", parsed.ActionKind)
+	}
+	if parsed.VaultRef != "" {
+		t.Fatalf("parseAuditStepLocator must reject non-vault refs, got %q", parsed.VaultRef)
 	}
 }
