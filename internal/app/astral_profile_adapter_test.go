@@ -22,7 +22,7 @@ func TestAppDesktopServiceAdapterResolveAstralProfileWhenDesktopDisabledAndHotRe
 	var liveCfg atomic.Pointer[appconfig.Config]
 	liveCfg.Store(&initialCfg)
 
-	adapter := newAppDesktopServiceAdapter(nil, &liveCfg, &initialCfg)
+	adapter := newAppDesktopServiceAdapter(nil, &liveCfg, &initialCfg, nil, nil)
 	if adapter == nil {
 		t.Fatal("adapter must not be nil when desktop.enabled is false so astral/profile works during onboarding")
 	}

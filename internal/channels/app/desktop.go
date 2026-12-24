@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -75,7 +74,7 @@ func hasAstralGrounderProbeCap(dev *appdevice.Device) bool {
 	if dev == nil {
 		return false
 	}
-	return dev.HasCapability(appdevice.CapabilityConfigAdmin) || hasDesktopControlCap(dev)
+	return dev.HasCapability(appdevice.CapabilityConfigAdmin) || dev.HasCapability(appdevice.CapabilityDesktopUse)
 }
 
 func (h *Handler) allowGrounderProbe(ownerID string) bool {
@@ -83,31 +82,10 @@ func (h *Handler) allowGrounderProbe(ownerID string) bool {
 	if key == "" {
 		key = "default"
 	}
-	now := time.Now().UTC()
-	if h.clock != nil {
-		now = h.clock().UTC()
-	}
-	cutoff := now.Add(-time.Minute)
-
-	h.grounderProbeMu.Lock()
-	defer h.grounderProbeMu.Unlock()
-	if h.grounderProbeStamps == nil {
-		h.grounderProbeStamps = make(map[string][]time.Time)
-	}
-	existing := h.grounderProbeStamps[key]
-	kept := existing[:0]
-	for _, ts := range existing {
-		if ts.After(cutoff) {
-			kept = append(kept, ts)
-		}
-	}
-	if len(kept) >= grounderProbeMaxPerMinute {
-		h.grounderProbeStamps[key] = kept
+	if h.grounderProbeLimiter == nil {
 		return false
 	}
-	kept = append(kept, now)
-	h.grounderProbeStamps[key] = kept
-	return true
+	return h.grounderProbeLimiter.Allow(key)
 }
 
 func (h *Handler) routeDesktop(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, rest string) {
@@ -140,11 +118,11 @@ func (h *Handler) routeDesktop(w http.ResponseWriter, r *http.Request, dev *appd
 			return
 		}
 		if !hasAstralGrounderProbeCap(dev) {
-			writeAppError(w, http.StatusForbidden, ErrorCodeCapabilityDenied, "missing config_admin, desktop-use, or approvals capability")
+			writeAppError(w, http.StatusForbidden, ErrorCodeCapabilityDenied, "missing config_admin or desktop-use capability")
 			return
 		}
 		if !h.allowGrounderProbe(dev.OwnerID) {
-			writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "too many grounder probe requests; wait a minute and try again")
+			writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "too many local vision server checks; wait a minute and try again")
 			return
 		}
 		var body DesktopGrounderProbeRequest
@@ -153,7 +131,7 @@ func (h *Handler) routeDesktop(w http.ResponseWriter, r *http.Request, dev *appd
 		}
 		raw, err := h.desktop.ProbeLocalGrounder(r.Context(), dev, &body)
 		if err != nil {
-			writeDesktopServiceError(w, err)
+			writeGrounderProbeError(w, err)
 			return
 		}
 		writeRawJSON(w, http.StatusOK, raw)
@@ -292,6 +270,24 @@ func (h *Handler) routeDesktopNode(w http.ResponseWriter, r *http.Request, dev *
 		}{DeviceID: deviceID, Revoked: true})
 	default:
 		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "desktop node action not found")
+	}
+}
+
+func writeGrounderProbeError(w http.ResponseWriter, err error) {
+	code, _ := fault.CodeString(err)
+	switch code {
+	case "egress_blocked":
+		writeAppError(w, http.StatusBadRequest, ErrorCode(code), "This server address is not allowed for local grounding. Use this computer (127.0.0.1 / localhost), or enable home network / paired mesh access for a private LAN server.")
+	case "astral_local_grounder_unavailable":
+		writeAppError(w, http.StatusBadGateway, ErrorCode(code), "Could not reach your local vision server. Check that Ollama, MLX, or vLLM is running at that address, or switch to Cloud Live.")
+	case "invalid_argument":
+		writeAppError(w, http.StatusBadRequest, ErrorCode(code), "Check the server URL and Vault API key selection, then try again.")
+	case "desktop_policy_denied":
+		writeAppError(w, http.StatusForbidden, ErrorCode(code), "The selected Vault API key was not found. Pick another key or choose None.")
+	case "desktop_capability_unavailable":
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCode(code), "Local vision server probing is temporarily unavailable.")
+	default:
+		writeDesktopServiceError(w, err)
 	}
 }
 

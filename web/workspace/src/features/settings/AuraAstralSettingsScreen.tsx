@@ -124,10 +124,18 @@ function savedAppsStorageKey(deviceId: string): string {
   return `aura:astral:allowed_apps:${deviceId || 'local'}`;
 }
 
-function loadSavedApps(deviceId: string): string[] {
+function savedSensitiveAppsStorageKey(deviceId: string): string {
+  return `aura:astral:sensitive_apps:${deviceId || 'local'}`;
+}
+
+function savedBuiltinDenylistStorageKey(deviceId: string): string {
+  return `aura:astral:builtin_denylist:${deviceId || 'local'}`;
+}
+
+function loadSavedStringList(key: string): string[] {
   if (typeof window === 'undefined' || !window.localStorage) return [];
   try {
-    const raw = window.localStorage.getItem(savedAppsStorageKey(deviceId));
+    const raw = window.localStorage.getItem(key);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -137,10 +145,46 @@ function loadSavedApps(deviceId: string): string[] {
   }
 }
 
-function persistSavedApps(deviceId: string, apps: string[]) {
+function persistSavedStringList(key: string, items: string[]) {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    window.localStorage.setItem(savedAppsStorageKey(deviceId), JSON.stringify(apps));
+    window.localStorage.setItem(key, JSON.stringify(items));
+  } catch {
+    return;
+  }
+}
+
+function loadSavedApps(deviceId: string): string[] {
+  return loadSavedStringList(savedAppsStorageKey(deviceId));
+}
+
+function persistSavedApps(deviceId: string, apps: string[]) {
+  persistSavedStringList(savedAppsStorageKey(deviceId), apps);
+}
+
+function loadSavedSensitiveApps(deviceId: string): string[] {
+  return loadSavedStringList(savedSensitiveAppsStorageKey(deviceId));
+}
+
+function persistSavedSensitiveApps(deviceId: string, apps: string[]) {
+  persistSavedStringList(savedSensitiveAppsStorageKey(deviceId), apps);
+}
+
+function loadSavedBuiltinDenylist(deviceId: string): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return true;
+  try {
+    const raw = window.localStorage.getItem(savedBuiltinDenylistStorageKey(deviceId));
+    if (raw === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function persistSavedBuiltinDenylist(deviceId: string, enabled: boolean) {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(savedBuiltinDenylistStorageKey(deviceId), enabled ? 'true' : 'false');
   } catch {
     return;
   }
@@ -158,8 +202,11 @@ export function AuraAstralSettingsScreen({
   const [status, setStatus] = useState<AstralPermissionStatus | null>(null);
   const [apps, setApps] = useState<AstralRunningApp[]>([]);
   const [selectedAppIds, setSelectedAppIds] = useState<string[]>(() => loadSavedApps(deviceId));
-  const [sensitiveAppIds, setSensitiveAppIds] = useState<string[]>([]);
-  const [builtinDenylistEnabled, setBuiltinDenylistEnabled] = useState(true);
+  const [sensitiveAppIds, setSensitiveAppIds] = useState<string[]>(() => loadSavedSensitiveApps(deviceId));
+  const [builtinDenylistEnabled, setBuiltinDenylistEnabled] = useState<boolean>(() =>
+    loadSavedBuiltinDenylist(deviceId),
+  );
+  const [switchedToCloudNotice, setSwitchedToCloudNotice] = useState(false);
   const [appQuery, setAppQuery] = useState('');
   const [activeProfile, setActiveProfile] = useState<DesktopProfile | null>(null);
   const [astralProfile, setAstralProfile] = useState<AstralProfileResponse | null>(null);
@@ -200,6 +247,8 @@ export function AuraAstralSettingsScreen({
 
   useEffect(() => {
     setSelectedAppIds(loadSavedApps(deviceId));
+    setSensitiveAppIds(loadSavedSensitiveApps(deviceId));
+    setBuiltinDenylistEnabled(loadSavedBuiltinDenylist(deviceId));
   }, [deviceId]);
 
   useEffect(() => {
@@ -211,7 +260,7 @@ export function AuraAstralSettingsScreen({
   useEffect(() => {
     if (!groundingDirty) {
       setGroundingPreset(configuredPreset);
-      if (configuredEndpoint) setLocalEndpointURL(configuredEndpoint);
+      setLocalEndpointURL(configuredEndpoint || 'http://127.0.0.1:11434/v1');
       setLocalModel(configuredModel);
       setLocalAPIKeyRef(configuredKeyRef);
       setAllowLANLocalHTTP(configuredAllowLAN);
@@ -358,16 +407,41 @@ export function AuraAstralSettingsScreen({
 
   const handleToggleApp = (appId: string) => {
     setSelectedAppIds((prev) => {
-      const next = prev.includes(appId) ? prev.filter((id) => id !== appId) : [...prev, appId];
+      const adding = !prev.includes(appId);
+      const next = adding ? [...prev, appId] : prev.filter((id) => id !== appId);
       persistSavedApps(deviceId, next);
+      if (adding) {
+        setSensitiveAppIds((prevSensitive) => {
+          if (!prevSensitive.includes(appId)) return prevSensitive;
+          const nextSensitive = prevSensitive.filter((id) => id !== appId);
+          persistSavedSensitiveApps(deviceId, nextSensitive);
+          return nextSensitive;
+        });
+      }
       return next;
     });
   };
 
   const handleToggleSensitiveApp = (appId: string) => {
-    setSensitiveAppIds((prev) =>
-      prev.includes(appId) ? prev.filter((id) => id !== appId) : [...prev, appId],
-    );
+    setSensitiveAppIds((prev) => {
+      const adding = !prev.includes(appId);
+      const next = adding ? [...prev, appId] : prev.filter((id) => id !== appId);
+      persistSavedSensitiveApps(deviceId, next);
+      if (adding) {
+        setSelectedAppIds((prevAllowed) => {
+          if (!prevAllowed.includes(appId)) return prevAllowed;
+          const nextAllowed = prevAllowed.filter((id) => id !== appId);
+          persistSavedApps(deviceId, nextAllowed);
+          return nextAllowed;
+        });
+      }
+      return next;
+    });
+  };
+
+  const handleToggleBuiltinDenylist = (enabled: boolean) => {
+    setBuiltinDenylistEnabled(enabled);
+    persistSavedBuiltinDenylist(deviceId, enabled);
   };
 
   const handleOpenSettings = async (permission: AstralPermissionKind) => {
@@ -400,6 +474,7 @@ export function AuraAstralSettingsScreen({
     setProbingGrounder(true);
     setProbeError(null);
     setProbeLatencyMS(null);
+    setSwitchedToCloudNotice(false);
     try {
       const res = await client.probeAstralGrounder({
         endpoint_url: localEndpointURL.trim(),
@@ -409,7 +484,12 @@ export function AuraAstralSettingsScreen({
       setProbeLatencyMS(res.latency_ms);
       const models = Array.isArray(res.discovered_models) ? res.discovered_models : [];
       setDiscoveredModels(models);
-      if (models.length > 0 && !localModel) {
+      if (models.length === 0) {
+        setLocalModel('');
+        setProbeError(
+          'Connected, but no models are loaded on this server yet. Pull a vision model like Qwen3-VL or UI-TARS, or switch to Cloud Live.',
+        );
+      } else if (!localModel || !models.some((m) => m.id === localModel)) {
         const preferred = models.find((m) => m.vision_capable) || models[0];
         setLocalModel(preferred.id);
         setGroundingDirty(true);
@@ -427,9 +507,12 @@ export function AuraAstralSettingsScreen({
   };
 
   const handleSwitchToCloudLive = () => {
-    setGroundingDirty(true);
+    const needsSave = configuredPreset !== 'cloud_live';
+    setGroundingDirty(needsSave);
     setGroundingPreset('cloud_live');
     setProbeError(null);
+    setProbeLatencyMS(null);
+    setSwitchedToCloudNotice(needsSave);
   };
 
   const buildGroundingPatch = (): Record<string, unknown> | null => {
@@ -441,16 +524,13 @@ export function AuraAstralSettingsScreen({
         preset: 'cloud_live',
       };
     }
-    const patch: Record<string, unknown> = {
+    return {
       preset: groundingPreset,
       local_endpoint_url: localEndpointURL.trim(),
       local_model: localModel.trim(),
       allow_lan_local_http: allowLANLocalHTTP,
+      local_api_key_ref: localAPIKeyRef,
     };
-    if (localAPIKeyRef) {
-      patch.local_api_key_ref = localAPIKeyRef;
-    }
-    return patch;
   };
 
   const handleSaveGroundingOnly = async () => {
@@ -469,6 +549,7 @@ export function AuraAstralSettingsScreen({
       );
       if (applied) {
         setGroundingDirty(false);
+        setSwitchedToCloudNotice(false);
         setPolicyNotice('Visual grounding settings saved.');
       }
     } catch (err) {
@@ -777,7 +858,7 @@ export function AuraAstralSettingsScreen({
               type="checkbox"
               checked={builtinDenylistEnabled}
               disabled={controlsLocked}
-              onChange={(e) => setBuiltinDenylistEnabled(e.target.checked)}
+              onChange={(e) => handleToggleBuiltinDenylist(e.target.checked)}
             />
             <span>
               <strong>Automatic password manager &amp; incognito shield</strong> (recommended)
@@ -791,6 +872,9 @@ export function AuraAstralSettingsScreen({
           {apps.length > 0 ? (
             <div>
               <span className="field-label">Always-masked private apps (optional)</span>
+              <p className="card-subtitle" style={{ margin: '2px 0 6px' }}>
+                Unchecked apps above are already hidden; pinning an app here guarantees it can never be allowed or unmasked.
+              </p>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                 {apps.map((app) => {
                   const masked = sensitiveAppIds.includes(app.app_id);
@@ -808,6 +892,19 @@ export function AuraAstralSettingsScreen({
                   );
                 })}
               </div>
+            </div>
+          ) : null}
+          {astralAlreadyEnabled && deviceId && selectedAppIds.length > 0 ? (
+            <div className="row-actions" style={{ justifyContent: 'flex-end', marginTop: 6 }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={controlsLocked || applyingPolicy}
+                onClick={() => void handleApplyAllowedApps()}
+                data-testid="astral-save-apps-privacy-btn"
+              >
+                {applyingPolicy ? 'Saving...' : 'Save Apps & Privacy Shield'}
+              </button>
             </div>
           ) : null}
         </div>
@@ -908,9 +1005,10 @@ export function AuraAstralSettingsScreen({
                 data-testid={`astral-grounding-preset-${preset.id}`}
                 aria-pressed={active}
                 onClick={() => {
-                  setGroundingDirty(true);
+                  setGroundingDirty(preset.id !== configuredPreset);
                   setGroundingPreset(preset.id);
                   setProbeError(null);
+                  setSwitchedToCloudNotice(false);
                 }}
                 style={{
                   textAlign: 'left',
@@ -936,6 +1034,12 @@ export function AuraAstralSettingsScreen({
           })}
         </div>
 
+        {switchedToCloudNotice && groundingPreset === 'cloud_live' ? (
+          <div className="banner banner-success" role="status" style={{ marginTop: 12 }}>
+            <span>Switched to Cloud Live. Click Save Grounding Settings below to apply.</span>
+          </div>
+        ) : null}
+
         {groundingPreset !== 'cloud_live' ? (
           <div
             style={{
@@ -948,6 +1052,25 @@ export function AuraAstralSettingsScreen({
             }}
             data-testid="astral-local-grounder-form"
           >
+            {groundingPreset === 'local_only' ? (
+              <div
+                className="banner"
+                role="status"
+                data-testid="astral-local-only-prereq-hint"
+                style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}
+              >
+                <span>
+                  100% Local mode also requires your main AI model in Models &amp; Budget to be local so no
+                  conversation leaves your network.
+                </span>
+                {onOpenModels ? (
+                  <button type="button" className="btn btn-sm" onClick={onOpenModels}>
+                    Open Models &amp; Budget
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
             <div className="field">
               <label className="field-label" htmlFor="astral-local-endpoint">
                 Local or Homelab Vision Server URL
@@ -1010,9 +1133,15 @@ export function AuraAstralSettingsScreen({
                   );
                 })}
               </select>
+              {vaultSecrets.length === 0 ? (
+                <p className="card-subtitle" style={{ margin: '4px 0 0' }}>
+                  No keys saved yet. Leave as None for local Ollama or MLX, or add a server key in Settings
+                  &rarr; Secrets Vault.
+                </p>
+              ) : null}
             </div>
 
-            {probeLatencyMS !== null ? (
+            {probeLatencyMS !== null && discoveredModels.length > 0 ? (
               <div className="banner banner-success" role="status" data-testid="astral-grounder-probe-ok">
                 <span>
                   Connected to local vision server in {probeLatencyMS} ms ({discoveredModels.length} model
@@ -1043,6 +1172,13 @@ export function AuraAstralSettingsScreen({
                     </option>
                   ))}
                 </select>
+              </div>
+            ) : localModel ? (
+              <div className="banner" role="status" data-testid="astral-saved-grounder-model">
+                <span>
+                  Saved vision model: <strong>{localModel}</strong>. Click Test &amp; Discover Models to verify
+                  or switch models.
+                </span>
               </div>
             ) : null}
 

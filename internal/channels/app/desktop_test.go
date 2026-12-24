@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
@@ -103,7 +104,10 @@ func TestDesktopLivePreviewStreamAndTakeover(t *testing.T) {
 	}
 
 	spy := &spyDesktopService{}
-	h := &Handler{desktop: spy}
+	h := &Handler{
+		desktop:              spy,
+		grounderProbeLimiter: newFixedWindowLimiter(grounderProbeMaxPerMinute, nil),
+	}
 
 	reqForbidden := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/sessions/ds_1/abort", http.NoBody)
 	wForbidden := httptest.NewRecorder()
@@ -191,12 +195,57 @@ func TestDesktopLivePreviewStreamAndTakeover(t *testing.T) {
 	}
 
 	adminDev := &appdevice.Device{ID: "dev_admin", OwnerID: "owner-1", Capabilities: []string{appdevice.CapabilityConfigAdmin}}
+	reqProbeGet := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/app/desktop/astral/grounder/probe", http.NoBody)
+	wProbeGet := httptest.NewRecorder()
+	h.routeDesktop(wProbeGet, reqProbeGet, adminDev, "astral/grounder/probe")
+	if wProbeGet.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET astral/grounder/probe expected 405, got %d", wProbeGet.Code)
+	}
+
 	reqProbeChat := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/astral/grounder/probe", bytes.NewBufferString(`{"endpoint_url":"http://127.0.0.1:11434/v1"}`))
 	wProbeChat := httptest.NewRecorder()
 	h.routeDesktop(wProbeChat, reqProbeChat, chatOnlyDev, "astral/grounder/probe")
 	if wProbeChat.Code != http.StatusForbidden {
 		t.Fatalf("chat-only device must be forbidden on astral/grounder/probe: status=%d", wProbeChat.Code)
 	}
+
+	reqProbeApv := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/astral/grounder/probe", bytes.NewBufferString(`{"endpoint_url":"http://127.0.0.1:11434/v1"}`))
+	wProbeApv := httptest.NewRecorder()
+	h.routeDesktop(wProbeApv, reqProbeApv, approvalsDev, "astral/grounder/probe")
+	if wProbeApv.Code != http.StatusForbidden {
+		t.Fatalf("approvals-only device must be forbidden on astral/grounder/probe: status=%d", wProbeApv.Code)
+	}
+
+	reqProbeBadJSON := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/astral/grounder/probe", bytes.NewBufferString(`{not-json`))
+	wProbeBadJSON := httptest.NewRecorder()
+	h.routeDesktop(wProbeBadJSON, reqProbeBadJSON, &appdevice.Device{ID: "dev_bad", OwnerID: "owner-bad", Capabilities: []string{appdevice.CapabilityConfigAdmin}}, "astral/grounder/probe")
+	if wProbeBadJSON.Code != http.StatusBadRequest {
+		t.Fatalf("malformed JSON on probe expected 400, got %d", wProbeBadJSON.Code)
+	}
+
+	errCases := []struct {
+		code       string
+		wantStatus int
+		forbidSub  string
+	}{
+		{"egress_blocked", http.StatusBadRequest, "local_endpoint_url"},
+		{"astral_local_grounder_unavailable", http.StatusBadGateway, "dial tcp"},
+		{"invalid_argument", http.StatusBadRequest, "raw_internal"},
+		{"desktop_capability_unavailable", http.StatusServiceUnavailable, "raw_internal"},
+	}
+	for _, tc := range errCases {
+		spy.probeErr = fault.New(tc.code, "raw_internal dial tcp local_endpoint_url failure")
+		reqErr := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/astral/grounder/probe", bytes.NewBufferString(`{"endpoint_url":"http://127.0.0.1:11434/v1"}`))
+		wErr := httptest.NewRecorder()
+		h.routeDesktop(wErr, reqErr, &appdevice.Device{ID: "dev_err_" + tc.code, OwnerID: "owner-err-" + tc.code, Capabilities: []string{appdevice.CapabilityConfigAdmin}}, "astral/grounder/probe")
+		if wErr.Code != tc.wantStatus {
+			t.Fatalf("probe error %s expected status %d, got %d", tc.code, tc.wantStatus, wErr.Code)
+		}
+		if strings.Contains(wErr.Body.String(), tc.forbidSub) {
+			t.Fatalf("probe error %s leaked raw internal text %q: %s", tc.code, tc.forbidSub, wErr.Body.String())
+		}
+	}
+	spy.probeErr = nil
 
 	for i := range grounderProbeMaxPerMinute {
 		reqProbe := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/astral/grounder/probe", bytes.NewBufferString(`{"endpoint_url":"http://127.0.0.1:11434/v1"}`))

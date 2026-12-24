@@ -13,7 +13,7 @@ Aura Astral lets your local Aura Desktop assistant see selected apps on your com
 
 1. Open **Settings → This Device → Aura Astral** in Aura Desktop.
 2. Under **1. Computer Permissions**, click **Open System Settings** next to any item marked *Action needed*. Aura automatically detects when each permission is granted.
-3. Under **2. Choose Allowed Apps**, pick the running apps you want Aura to help with. Any app you do not select is automatically masked out before screenshots leave your computer.
+3. Under **2. Choose Allowed Apps & Privacy Shield**, pick the running apps you want Aura to help with. Any app you do not select is automatically masked out before screenshots leave your computer.
 4. Under **3. Verify Privacy Overlay**, click **Test Overlay** to confirm Aura's highlights and controls stay hidden from screen captures.
 5. Check the **Live AI Profile** card to see the live voice and vision capabilities Aura automatically detected from your configured AI provider keys (zero GPU required).
 6. Under **4. Turn On Aura Astral**, choose your **Default live session mode** (**Guide (Read-Only)** or **Co-Pilot (Interactive)**), click **Enable Aura Astral**, and confirm once (`Save & Restart`).
