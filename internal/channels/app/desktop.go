@@ -29,10 +29,16 @@ type DesktopPolicyRequest struct {
 	PanicHotkey           string   `json:"panic_hotkey,omitempty"`
 }
 
+type DesktopModeRequest struct {
+	Mode string `json:"mode"`
+}
+
 type DesktopService interface {
 	AbortSession(ctx context.Context, dev *appdevice.Device, sessionID, source, reason string) (json.RawMessage, error)
 	PauseSession(ctx context.Context, dev *appdevice.Device, sessionID string) (json.RawMessage, error)
 	ResumeSession(ctx context.Context, dev *appdevice.Device, sessionID string) (json.RawMessage, error)
+	TransitionSessionMode(ctx context.Context, dev *appdevice.Device, sessionID, mode string) (status int, raw json.RawMessage, err error)
+	ResolveAstralProfile(ctx context.Context, dev *appdevice.Device) (json.RawMessage, error)
 	RelayOwnerInput(ctx context.Context, dev *appdevice.Device, sessionID string, input *DesktopInputRelay) error
 	ListAudit(ctx context.Context, dev *appdevice.Device, sessionID string, limit int) (json.RawMessage, error)
 	RequestPolicyUpdate(ctx context.Context, dev *appdevice.Device, deviceID string, req *DesktopPolicyRequest) (json.RawMessage, error)
@@ -46,13 +52,39 @@ func hasDesktopControlCap(dev *appdevice.Device) bool {
 	return dev.HasCapability(appdevice.CapabilityDesktopUse) || dev.HasCapability(appdevice.CapabilityApprovals)
 }
 
-func (h *Handler) routeDesktop(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, rest string) {
-	if !hasDesktopControlCap(dev) {
-		writeAppError(w, http.StatusForbidden, ErrorCodeCapabilityDenied, "missing desktop-use or approvals capability")
-		return
+func hasAstralProfileReadCap(dev *appdevice.Device) bool {
+	if dev == nil {
+		return false
 	}
+	return dev.HasCapability(appdevice.CapabilityChat) || hasDesktopControlCap(dev)
+}
+
+func (h *Handler) routeDesktop(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, rest string) {
 	if h.desktop == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "desktop service is unavailable")
+		return
+	}
+
+	if rest == "astral/profile" {
+		if r.Method != http.MethodGet {
+			writeAppError(w, http.StatusMethodNotAllowed, ErrorCodeInvalidArgument, "method not allowed")
+			return
+		}
+		if !hasAstralProfileReadCap(dev) {
+			writeAppError(w, http.StatusForbidden, ErrorCodeCapabilityDenied, "missing chat, desktop-use, or approvals capability")
+			return
+		}
+		raw, err := h.desktop.ResolveAstralProfile(r.Context(), dev)
+		if err != nil {
+			writeDesktopServiceError(w, err)
+			return
+		}
+		writeRawJSON(w, http.StatusOK, raw)
+		return
+	}
+
+	if !hasDesktopControlCap(dev) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeCapabilityDenied, "missing desktop-use or approvals capability")
 		return
 	}
 
@@ -111,6 +143,17 @@ func (h *Handler) routeDesktopSession(w http.ResponseWriter, r *http.Request, de
 			return
 		}
 		writeRawJSON(w, http.StatusOK, raw)
+	case action == "mode" && r.Method == http.MethodPost:
+		var body DesktopModeRequest
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		status, raw, err := h.desktop.TransitionSessionMode(r.Context(), dev, sessionID, body.Mode)
+		if err != nil {
+			writeDesktopServiceError(w, err)
+			return
+		}
+		writeRawJSON(w, status, raw)
 	case action == "input" && r.Method == http.MethodPost:
 		var body DesktopInputRelay
 		if !decodeJSONBody(w, r, &body) {

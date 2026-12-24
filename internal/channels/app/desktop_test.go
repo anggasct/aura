@@ -18,6 +18,8 @@ type spyDesktopService struct {
 	abortReason    string
 	pausedSession  string
 	resumedSession string
+	transitionedTo string
+	profileCalled  bool
 	relayedInputs  int
 	rejectInputErr error
 	revokedDevice  string
@@ -37,6 +39,19 @@ func (s *spyDesktopService) PauseSession(_ context.Context, _ *appdevice.Device,
 func (s *spyDesktopService) ResumeSession(_ context.Context, _ *appdevice.Device, sessionID string) (json.RawMessage, error) {
 	s.resumedSession = sessionID
 	return json.RawMessage(`{"id":"` + sessionID + `","state":"active"}`), nil
+}
+
+func (s *spyDesktopService) TransitionSessionMode(_ context.Context, _ *appdevice.Device, sessionID, mode string) (status int, raw json.RawMessage, err error) {
+	s.transitionedTo = mode
+	if mode == "copilot" {
+		return http.StatusAccepted, json.RawMessage(`{"session_id":"` + sessionID + `","approval_token_id":"dtok_esc","requested_mode":"copilot"}`), nil
+	}
+	return http.StatusOK, json.RawMessage(`{"session_id":"` + sessionID + `","mode":"` + mode + `","state":"active"}`), nil
+}
+
+func (s *spyDesktopService) ResolveAstralProfile(_ context.Context, _ *appdevice.Device) (json.RawMessage, error) {
+	s.profileCalled = true
+	return json.RawMessage(`{"transport":"gemini_live","voice_mode":"full_duplex","vision_mode":"native_live","display_label":"Gemini Live","zero_gpu_ready":true}`), nil
 }
 
 func (s *spyDesktopService) RelayOwnerInput(_ context.Context, _ *appdevice.Device, _ string, _ *DesktopInputRelay) error {
@@ -135,5 +150,33 @@ func TestDesktopLivePreviewStreamAndTakeover(t *testing.T) {
 	h.routeDesktop(wRevoke, reqRevoke, desktopDev, "nodes/dev_1/revoke")
 	if wRevoke.Code != http.StatusOK || spy.revokedDevice != "dev_1" {
 		t.Fatalf("revoke failed: status=%d revoked=%q", wRevoke.Code, spy.revokedDevice)
+	}
+
+	reqProfileChat := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/app/desktop/astral/profile", http.NoBody)
+	wProfileChat := httptest.NewRecorder()
+	h.routeDesktop(wProfileChat, reqProfileChat, chatOnlyDev, "astral/profile")
+	if wProfileChat.Code != http.StatusOK || !spy.profileCalled {
+		t.Fatalf("chat-only device must read astral/profile: status=%d called=%v", wProfileChat.Code, spy.profileCalled)
+	}
+
+	reqModeChat := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/sessions/ds_1/mode", bytes.NewBufferString(`{"mode":"copilot"}`))
+	wModeChat := httptest.NewRecorder()
+	h.routeDesktop(wModeChat, reqModeChat, chatOnlyDev, "sessions/ds_1/mode")
+	if wModeChat.Code != http.StatusForbidden {
+		t.Fatalf("chat-only device must be forbidden on sessions/mode: status=%d", wModeChat.Code)
+	}
+
+	reqModeEsc := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/sessions/ds_1/mode", bytes.NewBufferString(`{"mode":"copilot"}`))
+	wModeEsc := httptest.NewRecorder()
+	h.routeDesktop(wModeEsc, reqModeEsc, desktopDev, "sessions/ds_1/mode")
+	if wModeEsc.Code != http.StatusAccepted || spy.transitionedTo != "copilot" {
+		t.Fatalf("mode escalation expected 202 Accepted: status=%d mode=%q", wModeEsc.Code, spy.transitionedTo)
+	}
+
+	reqModeDeEsc := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/sessions/ds_1/mode", bytes.NewBufferString(`{"mode":"guide"}`))
+	wModeDeEsc := httptest.NewRecorder()
+	h.routeDesktop(wModeDeEsc, reqModeDeEsc, desktopDev, "sessions/ds_1/mode")
+	if wModeDeEsc.Code != http.StatusOK || spy.transitionedTo != "guide" {
+		t.Fatalf("mode de-escalation expected 200 OK: status=%d mode=%q", wModeDeEsc.Code, spy.transitionedTo)
 	}
 }

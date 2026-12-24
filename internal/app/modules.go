@@ -6604,7 +6604,7 @@ func buildAppChannel(
 			Nodes:                newAppNodeServiceAdapter(nodesSvc),
 			NodeHandler:          newAppNodeFrameHandler(nodesSvc),
 			NodeLifecycle:        newAppNodeLifecycleAdapter(nodesSvc),
-			Desktop:              newAppDesktopServiceAdapter(desktopSvc),
+			Desktop:              newAppDesktopServiceAdapter(desktopSvc, cfg),
 			Commands:             commands.dispatcher,
 			CommandEffects:       commands.effects,
 			Skills:               commands.skills,
@@ -22164,13 +22164,14 @@ func (*appDesktopNodeBackend) Close(_ context.Context, _ string) error {
 
 type appDesktopServiceAdapter struct {
 	svc *desktop.Service
+	cfg *appconfig.Config
 }
 
-func newAppDesktopServiceAdapter(svc *desktop.Service) appchannel.DesktopService {
+func newAppDesktopServiceAdapter(svc *desktop.Service, cfg *appconfig.Config) appchannel.DesktopService {
 	if svc == nil {
 		return nil
 	}
-	return &appDesktopServiceAdapter{svc: svc}
+	return &appDesktopServiceAdapter{svc: svc, cfg: cfg}
 }
 
 func (a *appDesktopServiceAdapter) AbortSession(ctx context.Context, dev *appdevice.Device, sessionID, source, reason string) (json.RawMessage, error) {
@@ -22204,6 +22205,75 @@ func (a *appDesktopServiceAdapter) ResumeSession(ctx context.Context, dev *appde
 		return nil, err
 	}
 	return json.Marshal(rec)
+}
+
+func (a *appDesktopServiceAdapter) TransitionSessionMode(ctx context.Context, dev *appdevice.Device, sessionID, mode string) (status int, raw json.RawMessage, err error) {
+	if dev == nil {
+		return 0, nil, desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
+	}
+	res, err := a.svc.TransitionSessionMode(ctx, &desktop.TransitionModeInput{
+		OwnerID:       dev.OwnerID,
+		SessionID:     sessionID,
+		RequestedMode: desktop.SessionMode(strings.TrimSpace(mode)),
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	if res.ApprovalRequired {
+		encoded, mErr := json.Marshal(struct {
+			SessionID       string              `json:"session_id"`
+			ApprovalTokenID string              `json:"approval_token_id"`
+			RequestedMode   desktop.SessionMode `json:"requested_mode"`
+		}{
+			SessionID:       res.SessionID,
+			ApprovalTokenID: res.ApprovalTokenID,
+			RequestedMode:   res.RequestedMode,
+		})
+		return http.StatusAccepted, encoded, mErr
+	}
+	encoded, mErr := json.Marshal(struct {
+		SessionID string               `json:"session_id"`
+		Mode      desktop.SessionMode  `json:"mode"`
+		State     desktop.SessionState `json:"state"`
+	}{
+		SessionID: res.SessionID,
+		Mode:      res.Mode,
+		State:     res.State,
+	})
+	return http.StatusOK, encoded, mErr
+}
+
+func (a *appDesktopServiceAdapter) ResolveAstralProfile(_ context.Context, dev *appdevice.Device) (json.RawMessage, error) {
+	if dev == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
+	}
+	var candidates []desktop.AstralProviderCandidate
+	preferredAdapter := ""
+	speechConfigured := false
+	if a.cfg != nil {
+		preferredAdapter = a.cfg.Talk.Realtime.Adapter
+		speechConfigured = strings.TrimSpace(a.cfg.Speech.STTProvider) != "" || strings.TrimSpace(a.cfg.Speech.TTSProvider) != ""
+		defNames := slices.Sorted(maps.Keys(a.cfg.Models.Definitions))
+		for _, name := range defNames {
+			def := a.cfg.Models.Definitions[name]
+			resolved, err := a.cfg.Models.ResolveDefinition(&def)
+			if err != nil {
+				continue
+			}
+			candidates = append(candidates, desktop.AstralProviderCandidate{
+				Protocol:     resolved.Protocol,
+				ProviderName: resolved.ProviderName,
+				BaseURL:      resolved.BaseURL,
+				ModelName:    def.Model,
+				HasAPIKey:    !resolved.APIKeyRef.IsZero(),
+				Vision:       def.Capabilities.Vision,
+				Audio:        def.Capabilities.Audio,
+				EgressZone:   def.Capabilities.EffectiveEgressZone(),
+			})
+		}
+	}
+	prof := desktop.ResolveAstralProfile(candidates, preferredAdapter, speechConfigured)
+	return json.Marshal(prof)
 }
 
 func (a *appDesktopServiceAdapter) RelayOwnerInput(ctx context.Context, dev *appdevice.Device, sessionID string, input *appchannel.DesktopInputRelay) error {

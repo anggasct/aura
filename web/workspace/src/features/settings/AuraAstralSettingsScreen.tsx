@@ -4,6 +4,7 @@ import type {
   AstralOverlayExclusionResult,
   AstralPermissionKind,
   AstralPermissionStatus,
+  AstralProfileResponse,
   AstralRunningApp,
   ConfigDocumentResponse,
   DesktopProfile,
@@ -47,6 +48,41 @@ function readBoolPath(root: Record<string, unknown> | undefined, path: string[])
   return cursor === true;
 }
 
+function readStringPath(root: Record<string, unknown> | undefined, path: string[]): string {
+  let cursor: unknown = root;
+  for (const segment of path) {
+    if (!cursor || typeof cursor !== 'object' || Array.isArray(cursor)) {
+      return '';
+    }
+    cursor = (cursor as Record<string, unknown>)[segment];
+  }
+  return typeof cursor === 'string' ? cursor : '';
+}
+
+function voiceModeLabel(mode: AstralProfileResponse['voice_mode']): string {
+  switch (mode) {
+    case 'full_duplex':
+      return 'Live Voice Ready';
+    case 'cascade':
+      return 'Voice Assistant Ready';
+    default:
+      return 'Text Guidance';
+  }
+}
+
+function visionModeLabel(mode: AstralProfileResponse['vision_mode']): string {
+  switch (mode) {
+    case 'native_live':
+      return 'Live Vision';
+    case 'on_demand':
+      return 'On-Demand Vision';
+    case 'adaptive_keyframe':
+      return 'Adaptive Screen Vision';
+    default:
+      return 'Vision Unavailable';
+  }
+}
+
 function savedAppsStorageKey(deviceId: string): string {
   return `aura:astral:allowed_apps:${deviceId || 'local'}`;
 }
@@ -86,6 +122,11 @@ export function AuraAstralSettingsScreen({
   const [selectedAppIds, setSelectedAppIds] = useState<string[]>(() => loadSavedApps(deviceId));
   const [appQuery, setAppQuery] = useState('');
   const [activeProfile, setActiveProfile] = useState<DesktopProfile | null>(null);
+  const [astralProfile, setAstralProfile] = useState<AstralProfileResponse | null>(null);
+  const configuredDefaultMode = readStringPath(doc?.config, ['desktop', 'astral', 'default_live_mode']);
+  const [defaultLiveMode, setDefaultLiveMode] = useState<'guide' | 'copilot'>(
+    configuredDefaultMode === 'copilot' ? 'copilot' : 'guide',
+  );
   const [overlayTest, setOverlayTest] = useState<AstralOverlayExclusionResult | null>(null);
   const [loading, setLoading] = useState(isDesktop);
   const [testingOverlay, setTestingOverlay] = useState(false);
@@ -97,6 +138,25 @@ export function AuraAstralSettingsScreen({
   useEffect(() => {
     setSelectedAppIds(loadSavedApps(deviceId));
   }, [deviceId]);
+
+  useEffect(() => {
+    setDefaultLiveMode(configuredDefaultMode === 'copilot' ? 'copilot' : 'guide');
+  }, [configuredDefaultMode]);
+
+  useEffect(() => {
+    let active = true;
+    client
+      .getAstralProfile()
+      .then((prof) => {
+        if (active) setAstralProfile(prof);
+      })
+      .catch(() => {
+        if (active) setAstralProfile(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [client]);
 
   const loadDesktopState = useCallback(
     async (silent = false) => {
@@ -297,6 +357,9 @@ export function AuraAstralSettingsScreen({
             enabled: true,
             live_node: {
               enabled: true,
+            },
+            astral: {
+              default_live_mode: defaultLiveMode,
             },
           },
           talk: {
@@ -545,6 +608,31 @@ export function AuraAstralSettingsScreen({
         ) : null}
       </div>
 
+      {astralProfile ? (
+        <div className="card" data-testid="astral-ai-profile-card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Live AI Profile</h2>
+              <p className="card-subtitle" data-testid="astral-ai-profile-label">
+                {astralProfile.display_label}
+              </p>
+            </div>
+            <div className="row-actions" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <span className="badge">{voiceModeLabel(astralProfile.voice_mode)}</span>
+              <span className="badge">{visionModeLabel(astralProfile.vision_mode)}</span>
+              {astralProfile.zero_gpu_ready ? (
+                <span className="badge badge-success">No GPU required</span>
+              ) : null}
+            </div>
+          </div>
+          {astralProfile.remediation ? (
+            <div className="banner banner-warn" role="status" data-testid="astral-ai-profile-remediation">
+              <span>{astralProfile.remediation}</span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className="card" data-testid="astral-enable-card">
         <div className="card-header">
           <div>
@@ -556,6 +644,30 @@ export function AuraAstralSettingsScreen({
           <span className={`badge ${astralAlreadyEnabled ? 'badge-success' : ''}`}>
             {astralAlreadyEnabled ? 'Enabled' : 'Off'}
           </span>
+        </div>
+
+        <div className="field" style={{ marginBottom: 14 }}>
+          <span className="field-label">Default live session mode</span>
+          <div className="row-actions" role="group" aria-label="Default live session mode" style={{ gap: 8 }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${defaultLiveMode === 'guide' ? 'btn-primary' : ''}`}
+              aria-pressed={defaultLiveMode === 'guide'}
+              disabled={controlsLocked}
+              onClick={() => setDefaultLiveMode('guide')}
+            >
+              Guide (Read-Only)
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${defaultLiveMode === 'copilot' ? 'btn-primary' : ''}`}
+              aria-pressed={defaultLiveMode === 'copilot'}
+              disabled={controlsLocked}
+              onClick={() => setDefaultLiveMode('copilot')}
+            >
+              Co-Pilot (Interactive)
+            </button>
+          </div>
         </div>
 
         <div

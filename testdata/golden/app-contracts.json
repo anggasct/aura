@@ -19105,6 +19105,19 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/v1/app/desktop/astral/profile",
+      "auth": "owner_chat",
+      "response_fields": [
+        "display_label",
+        "remediation",
+        "transport",
+        "vision_mode",
+        "voice_mode",
+        "zero_gpu_ready"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/v1/app/desktop/nodes/:device_id/policy",
       "auth": "owner_approvals",
@@ -19158,6 +19171,21 @@
       "response_fields": [
         "accepted",
         "session_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/desktop/sessions/:session_id/mode",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "mode"
+      ],
+      "response_fields": [
+        "approval_token_id",
+        "mode",
+        "requested_mode",
+        "session_id",
+        "state"
       ]
     },
     {

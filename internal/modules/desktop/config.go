@@ -82,6 +82,15 @@ type Config struct {
 	Perception    PerceptionConfig `json:"perception"`
 	Preview       PreviewConfig    `json:"preview"`
 	Safety        SafetyConfig     `json:"safety"`
+	Astral        AstralConfig     `json:"astral"`
+}
+
+type AstralConfig struct {
+	DefaultLiveMode        string             `json:"default_live_mode"`
+	MaxBatchSteps          int                `json:"max_batch_steps"`
+	AdaptiveFPSActive      int                `json:"adaptive_fps_active"`
+	AdaptiveFPSMotionBurst int                `json:"adaptive_fps_motion_burst"`
+	MotionBurstDuration    configkit.Duration `json:"motion_burst_duration"`
 }
 
 type VirtualConfig struct {
@@ -175,6 +184,13 @@ func Default() Config {
 			DoomLoopRepeatLimit:    3,
 			AuditArtifactRetention: configkit.Duration(168 * time.Hour),
 		},
+		Astral: AstralConfig{
+			DefaultLiveMode:        string(ModeGuide),
+			MaxBatchSteps:          MaxBatchSteps,
+			AdaptiveFPSActive:      DefaultAdaptiveFPSActive,
+			AdaptiveFPSMotionBurst: DefaultAdaptiveFPSMotion,
+			MotionBurstDuration:    configkit.Duration(DefaultMotionBurstDuration),
+		},
 	}
 }
 
@@ -210,7 +226,29 @@ func (c *Config) Validate() error {
 	problems = append(problems, c.Perception.validate()...)
 	problems = append(problems, c.Preview.validate()...)
 	problems = append(problems, c.Safety.validate()...)
+	problems = append(problems, c.Astral.validate()...)
 	return errors.Join(problems...)
+}
+
+func (a *AstralConfig) validate() []error {
+	var problems []error
+	mode := strings.ToLower(strings.TrimSpace(a.DefaultLiveMode))
+	if mode != "" && mode != string(ModeGuide) && mode != string(ModeCopilot) {
+		problems = append(problems, configkit.Invalid("astral.default_live_mode", "must be one of: guide, copilot"))
+	}
+	if a.MaxBatchSteps != 0 && (a.MaxBatchSteps < 1 || a.MaxBatchSteps > MaxBatchSteps) {
+		problems = append(problems, configkit.Invalid("astral.max_batch_steps", fmt.Sprintf("must be between 1 and %d", MaxBatchSteps)))
+	}
+	if a.AdaptiveFPSActive != 0 && (a.AdaptiveFPSActive < 1 || a.AdaptiveFPSActive > MaxAdaptiveFPSActive) {
+		problems = append(problems, configkit.Invalid("astral.adaptive_fps_active", fmt.Sprintf("must be between 1 and %d", MaxAdaptiveFPSActive)))
+	}
+	if a.AdaptiveFPSMotionBurst != 0 && (a.AdaptiveFPSMotionBurst < 1 || a.AdaptiveFPSMotionBurst > MaxAdaptiveFPSMotion) {
+		problems = append(problems, configkit.Invalid("astral.adaptive_fps_motion_burst", fmt.Sprintf("must be between 1 and %d", MaxAdaptiveFPSMotion)))
+	}
+	if d := time.Duration(a.MotionBurstDuration); d != 0 && (d < MinMotionBurstDuration || d > MaxMotionBurstDuration) {
+		problems = append(problems, configkit.Invalid("astral.motion_burst_duration", fmt.Sprintf("must be between %s and %s", MinMotionBurstDuration, MaxMotionBurstDuration)))
+	}
+	return problems
 }
 
 func (v *VirtualConfig) validate() []error {

@@ -34,3 +34,23 @@ Aura Astral lets your local Aura Desktop assistant see selected apps on your com
 | **Windows** | Native GDI/Graphics capture with `WDA_EXCLUDEFROMCAPTURE` protection and UI Automation | Dedicated low-level mouse/keyboard hook + panic hotkey |
 | **Linux (X11)** | X11 capture + `XTest` synthetic input | Raw pointer monitor + panic hotkey |
 | **Linux (Wayland)** | Window-scoped capture posture (or temporary overlay hide during keyframes when monitor-level exclusion is unavailable) | Global panic hotkey (`Ctrl+Alt+Esc`) disclosed in the on-screen status pill |
+
+## Adaptive Live Loop & Zero-GPU AI Profiles
+
+Aura Astral automatically adapts to the AI provider keys you already configured in **Settings → Models**—with zero manual WebSocket URLs and zero local GPU requirement:
+
+- **Gemini Live:** Full-duplex voice + native live vision + accessibility diffs using your Gemini API key.
+- **OpenAI Realtime:** Full-duplex voice + accessibility diffs + on-demand vision using your OpenAI API key.
+- **Adaptive Co-Pilot (Anthropic, OpenRouter, or any Vision LLM):** Accessibility diffs + adaptive keyframes paired with text or voice cascade.
+
+To keep latency low and token spend minimal, Astral follows a three-tier ladder:
+
+1. **CLI, Connectors & Browser Automation First:** Programmatic tasks run directly without capturing pixels.
+2. **Accessibility Tree Diffs (`<= 16 KiB`):** Compact UI structure diffs explain most desktop changes at **0 FPS** outbound video.
+3. **4-State Adaptive Vision:** Emits **0 FPS** when idle or when the accessibility tree is sufficient, **1–2 FPS** during spoken visual questions or custom canvases, and short **3–5 FPS** motion bursts (auto-decaying after 3 seconds) during scrolling or dragging.
+
+### Switching Modes Live & Instant Voice Barge-In
+
+- **Guide → Co-Pilot:** Escalating a live session from read-only **Guide** to interactive **Co-Pilot** requires a fresh owner confirmation and verified input monitoring + unlocked screen.
+- **Co-Pilot → Guide:** De-escalating back to read-only **Guide** takes effect immediately with zero prompt and blocks further synthetic input.
+- **Instant Voice Barge-In (`<= 50ms`):** Interrupting Aura mid-sentence immediately cancels active desktop micro-batches (`desktop.act-batch`) locally before waiting on any network round trip.

@@ -697,6 +697,19 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			Auth:   "web_session",
 		},
 		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/desktop/astral/profile",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("display_label", "remediation", "transport", "vision_mode", "voice_mode", "zero_gpu_ready"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/desktop/sessions/:session_id/mode",
+			Auth:           "owner_approvals",
+			RequestFields:  fieldsOf[DesktopModeRequest](),
+			ResponseFields: sortedFields("approval_token_id", "mode", "requested_mode", "session_id", "state"),
+		},
+		{
 			Method:        http.MethodPost,
 			Path:          "/v1/app/desktop/sessions/:session_id/abort",
 			Auth:          "owner_approvals",

@@ -151,6 +151,11 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		vaultResolver:    deps.VaultResolver,
 		taintRecorder:    deps.TaintRecorder,
 		astral: NewAstralCoordinator(&AstralCoordinatorDeps{
+			FPS: AdaptiveFPSConfig{
+				ActiveFPS:           deps.Config.Astral.AdaptiveFPSActive,
+				MotionBurstFPS:      deps.Config.Astral.AdaptiveFPSMotionBurst,
+				MotionBurstDuration: time.Duration(deps.Config.Astral.MotionBurstDuration),
+			},
 			TaintRecorder: deps.TaintRecorder,
 			TalkBridge:    deps.TalkBridge,
 			Hub:           deps.Hub,
