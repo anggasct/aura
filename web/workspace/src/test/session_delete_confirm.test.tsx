@@ -101,7 +101,7 @@ describe('deleting a chat', () => {
     );
     expect(screen.getByRole('button', { name: 'Delete Weekend plan fork' })).toBeInTheDocument();
     expect(deleteCalls(bridge).map((call) => call.path.split('?')[1])).toEqual(['cascade_forks=false']);
-    expect(screen.getByRole('button', { name: 'New Chat' })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New Chat' })).toHaveFocus());
   });
 
   it('asks again before deleting forked chats along with the original', async () => {
@@ -111,7 +111,7 @@ describe('deleting a chat', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
     const forks = await screen.findByRole('dialog', { name: 'Session has forked chats' });
 
-    expect(within(forks).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await waitFor(() => expect(within(forks).getByRole('button', { name: 'Cancel' })).toHaveFocus());
     fireEvent.click(within(forks).getByRole('button', { name: 'Delete session and forked chats' }));
 
     await waitFor(() =>
