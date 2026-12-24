@@ -654,11 +654,62 @@ export interface PersonaSummary {
   is_customized?: boolean;
   enabled?: boolean;
   show_in_chat?: boolean;
+  tools_inherited?: boolean;
   model_route?: string;
   audience?: string;
   budget_tokens?: number;
   tools?: string[];
+  plugins?: string[];
+  knowledge?: string[];
+  principal_tools?: string[];
+  public_tools?: string[];
   avatar?: AvatarSummary;
+}
+
+export interface CatalogToolEntry {
+  name: string;
+  label: string;
+  description: string;
+  category: string;
+  category_label: string;
+  risk: 'read' | 'effect' | 'destructive' | string;
+  opt_in: boolean;
+  owner_only: boolean;
+  required_capabilities: string[];
+  missing_capabilities: string[];
+  available: boolean;
+  allow_trusted: boolean;
+  allow_public: boolean;
+}
+
+export interface CatalogPluginEntry {
+  id: string;
+  name: string;
+  description: string;
+  state: string;
+  enabled: boolean;
+  tools: string[];
+}
+
+export interface CatalogMCPServerEntry {
+  name: string;
+  entry: string;
+  transport: string;
+  trusted: boolean;
+  tools: string[];
+}
+
+export interface CatalogKnowledgeCollectionEntry {
+  id: string;
+  name: string;
+  trusted: boolean;
+}
+
+export interface PersonaCapabilitiesCatalog {
+  tools: CatalogToolEntry[];
+  plugins: CatalogPluginEntry[];
+  mcp_servers: CatalogMCPServerEntry[];
+  knowledge_collections: CatalogKnowledgeCollectionEntry[];
 }
 
 export type DeliveryMode = 'queue' | 'steer' | 'interrupt';

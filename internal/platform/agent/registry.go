@@ -371,6 +371,10 @@ func BuildWithMCP(overrides []Persona, knownTools []string, catalog []tools.Defi
 		definition.Name = cmp.Or(definition.Name, definition.ID)
 		definition.Audience = AudienceOwner
 		definition.GroupContext = GroupContextPerPrincipal
+		definition.ToolsInherited = true
+		if definition.ID == DefaultID {
+			definition.Tools = defaultMainTools(knownTools, catalog, AudienceOwner)
+		}
 		definition.bundle = bundle
 		registry.upsert(&definition)
 	}
@@ -498,13 +502,18 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 	if isBuiltin {
 		definition.Name = builtin.Name
 		definition.Description = cmp.Or(strings.TrimSpace(override.Description), builtin.Description)
-		definition.Tools = inheritedTools(builtin.Tools, definition.Audience)
+		if override.ID == DefaultID {
+			definition.Tools = defaultMainTools(knownTools, catalog, definition.Audience)
+		} else {
+			definition.Tools = inheritedTools(builtin.Tools, definition.Audience)
+		}
 		definition.Instructions = builtin.Instructions
 		definition.ShowInChat = builtin.ShowInChat
 	} else {
 		definition.Instructions = override.Instructions
 		definition.ShowInChat = true
 	}
+	definition.ToolsInherited = len(override.Tools) == 0
 	if override.ShowInChat != nil {
 		if override.ID == DefaultID && !*override.ShowInChat {
 			return nil, codedError(ErrorCodeDefinitionInvalid, field+".show_in_chat: default persona \"main\" cannot be hidden from chat")

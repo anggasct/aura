@@ -11,6 +11,7 @@ import dev.aura.mobile.protocol.DiscoverModelsResponse
 import dev.aura.mobile.protocol.DiscoveredModel
 import dev.aura.mobile.protocol.HostCapabilityStatus
 import dev.aura.mobile.protocol.LegacyFileSecretItem
+import dev.aura.mobile.protocol.PersonaCapabilitiesCatalog
 import dev.aura.mobile.protocol.PersonaSummary
 import dev.aura.mobile.protocol.SecretMigrateResponse
 import dev.aura.mobile.protocol.TestConnectionResponse
@@ -441,6 +442,7 @@ data class ConfigControlUiState(
     val exportedYamlRevision: Long = 0L,
     val inspectorQuery: String = "",
     val runtimePersonas: List<PersonaSummary> = emptyList(),
+    val personaCapabilitiesCatalog: PersonaCapabilitiesCatalog? = null,
     val phase: ConfigControlPhase = ConfigControlPhase.IDLE,
     val statusNotice: String? = null,
     val error: String? = null,
@@ -649,6 +651,28 @@ val VALID_MODEL_ROUTING_TASKS: List<String> = listOf(
 
 val VALID_MODEL_ROUTING_ROLES: List<String> = listOf("primary", "auxiliary")
 
+data class PersonaToolPreset(
+    val id: String,
+    val label: String,
+    val tools: List<String>,
+)
+
+val PERSONA_TOOL_PRESETS: List<PersonaToolPreset> = listOf(
+    PersonaToolPreset("all", "All Available", emptyList()),
+    PersonaToolPreset("research", "Research & Web", listOf("web_search", "web_fetch", "read_file", "list_dir")),
+    PersonaToolPreset("readonly_files", "Read-Only Files", listOf("read_file", "list_dir", "grep_search", "find_files", "git_status", "git_diff", "git_log")),
+    PersonaToolPreset(
+        "coding",
+        "Coding & Files",
+        listOf(
+            "read_file", "write_file", "edit_file", "multi_edit", "delete_file", "move_file",
+            "list_dir", "grep_search", "find_files", "git_status", "git_diff", "git_log",
+            "git_branch", "git_commit", "exec", "code_execute", "lsp_query",
+            "todo_update", "plan_submit", "plan_step",
+        ),
+    ),
+)
+
 data class PersonaStarterTemplate(
     val id: String,
     val suggestedId: String,
@@ -658,6 +682,7 @@ data class PersonaStarterTemplate(
     val soul: String,
     val showInChat: Boolean,
     val budgetTokens: Int,
+    val defaultToolPreset: String = "all",
 )
 
 val PERSONA_STARTER_TEMPLATES: List<PersonaStarterTemplate> = listOf(
@@ -670,6 +695,7 @@ val PERSONA_STARTER_TEMPLATES: List<PersonaStarterTemplate> = listOf(
         soul = "You are a calm, practical personal assistant. Keep replies concise, actionable, and well structured.",
         showInChat = true,
         budgetTokens = 16000,
+        defaultToolPreset = "all",
     ),
     PersonaStarterTemplate(
         id = "writer",
@@ -680,6 +706,7 @@ val PERSONA_STARTER_TEMPLATES: List<PersonaStarterTemplate> = listOf(
         soul = "You are a skilled writer and editor. Improve clarity and structure while preserving the user voice.",
         showInChat = true,
         budgetTokens = 24000,
+        defaultToolPreset = "research",
     ),
     PersonaStarterTemplate(
         id = "research_analyst",
@@ -690,6 +717,7 @@ val PERSONA_STARTER_TEMPLATES: List<PersonaStarterTemplate> = listOf(
         soul = "You are a thorough research analyst. Separate verified facts from assumptions and present clear trade-offs.",
         showInChat = true,
         budgetTokens = 32000,
+        defaultToolPreset = "research",
     ),
     PersonaStarterTemplate(
         id = "planner",
@@ -700,6 +728,7 @@ val PERSONA_STARTER_TEMPLATES: List<PersonaStarterTemplate> = listOf(
         soul = "You are a pragmatic planner. Break goals into clear phases and surface risks early.",
         showInChat = true,
         budgetTokens = 20000,
+        defaultToolPreset = "all",
     ),
     PersonaStarterTemplate(
         id = "software_engineer",
@@ -710,6 +739,7 @@ val PERSONA_STARTER_TEMPLATES: List<PersonaStarterTemplate> = listOf(
         soul = "You are a pragmatic senior software engineer. Prefer minimal, well-tested changes and verify every fix.",
         showInChat = false,
         budgetTokens = 32000,
+        defaultToolPreset = "coding",
     ),
     PersonaStarterTemplate(
         id = "code_reviewer",
@@ -720,6 +750,7 @@ val PERSONA_STARTER_TEMPLATES: List<PersonaStarterTemplate> = listOf(
         soul = "You are a rigorous code reviewer. Focus on real bugs, security boundaries, regressions, and missing tests.",
         showInChat = false,
         budgetTokens = 24000,
+        defaultToolPreset = "readonly_files",
     ),
     PersonaStarterTemplate(
         id = "blank",
@@ -730,6 +761,7 @@ val PERSONA_STARTER_TEMPLATES: List<PersonaStarterTemplate> = listOf(
         soul = "",
         showInChat = true,
         budgetTokens = 16000,
+        defaultToolPreset = "all",
     ),
 )
 
@@ -749,7 +781,12 @@ data class PersonaConfigView(
     val isBuiltin: Boolean = id in BUILTIN_PERSONA_IDS,
     val isCustomized: Boolean = false,
     val hasConfigOverride: Boolean = true,
+    val toolsInherited: Boolean = true,
     val tools: List<String> = emptyList(),
+    val plugins: List<String> = emptyList(),
+    val knowledge: List<String> = emptyList(),
+    val principalTools: List<String> = emptyList(),
+    val publicTools: List<String> = emptyList(),
 )
 
 private val BUILTIN_PERSONA_IDS: Set<String> = setOf("main", "engineer", "reviewer", "researcher")
@@ -1013,6 +1050,10 @@ object ConfigDocumentParsers {
             val enabled = if (isDefault) true else (obj["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true
             val showInChat = if (isDefault) true else (obj["show_in_chat"] as? JsonPrimitive)?.booleanOrNull ?: !isBuiltin
             val tools = (obj["tools"] as? JsonArray)?.mapNotNull { it.asStr() }.orEmpty()
+            val plugins = (obj["plugins"] as? JsonArray)?.mapNotNull { it.asStr() }.orEmpty()
+            val knowledge = (obj["knowledge"] as? JsonArray)?.mapNotNull { it.asStr() }.orEmpty()
+            val principalTools = (obj["principal_tools"] as? JsonArray)?.mapNotNull { it.asStr() }.orEmpty()
+            val publicTools = (obj["public_tools"] as? JsonArray)?.mapNotNull { it.asStr() }.orEmpty()
             PersonaConfigView(
                 id = id,
                 name = obj["name"].asStr().orEmpty(),
@@ -1029,7 +1070,12 @@ object ConfigDocumentParsers {
                 isBuiltin = isBuiltin,
                 isCustomized = isBuiltin,
                 hasConfigOverride = true,
+                toolsInherited = tools.isEmpty(),
                 tools = tools,
+                plugins = plugins,
+                knowledge = knowledge,
+                principalTools = principalTools,
+                publicTools = publicTools,
             )
         }
     }
@@ -1084,7 +1130,12 @@ object ConfigDocumentParsers {
                     isBuiltin = isBuiltin,
                     isCustomized = rp.isCustomized || (isBuiltin && cfg != null),
                     hasConfigOverride = cfg != null,
+                    toolsInherited = if (cfg?.tools?.isNotEmpty() == true) false else (rp.toolsInherited || cfg?.tools.isNullOrEmpty()),
                     tools = cfg?.tools?.ifEmpty { rp.tools } ?: rp.tools,
+                    plugins = cfg?.plugins ?: rp.plugins,
+                    knowledge = cfg?.knowledge ?: rp.knowledge,
+                    principalTools = cfg?.principalTools ?: rp.principalTools,
+                    publicTools = cfg?.publicTools ?: rp.publicTools,
                 ),
             )
         }
@@ -1995,6 +2046,10 @@ object ConfigPatchBuilders {
         description: String? = null,
         enabled: Boolean? = null,
         showInChat: Boolean? = null,
+        plugins: List<String>? = null,
+        knowledge: List<String>? = null,
+        principalTools: List<String>? = null,
+        publicTools: List<String>? = null,
     ): JsonObject {
         val id = personaId.trim()
         require(id.isNotBlank()) { "personaId is required" }
@@ -2040,6 +2095,18 @@ object ConfigPatchBuilders {
             }
             if (tools != null) {
                 put("tools", buildJsonArray { tools.forEach { add(JsonPrimitive(it)) } })
+            }
+            if (plugins != null) {
+                put("plugins", buildJsonArray { plugins.forEach { add(JsonPrimitive(it)) } })
+            }
+            if (knowledge != null) {
+                put("knowledge", buildJsonArray { knowledge.forEach { add(JsonPrimitive(it)) } })
+            }
+            if (principalTools != null) {
+                put("principal_tools", buildJsonArray { principalTools.forEach { add(JsonPrimitive(it)) } })
+            }
+            if (publicTools != null) {
+                put("public_tools", buildJsonArray { publicTools.forEach { add(JsonPrimitive(it)) } })
             }
             if (!isMain) {
                 if (enabled != null) {

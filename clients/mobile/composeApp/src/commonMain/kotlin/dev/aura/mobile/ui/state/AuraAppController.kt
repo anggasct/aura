@@ -10040,11 +10040,22 @@ class AuraAppController(
                             null
                         }
                     }
+                    val personaCatalogDef = async {
+                        val paired = _state.value.paired ?: return@async null
+                        try {
+                            api.getPersonaCapabilitiesCatalog(paired.baseUrl, paired.credential)
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
                     val doc = docDef.await()
                     val schemaRes = schemaDef.await()
                     val secrets = secretsDef.await()
                     val revisions = revisionsDef.await()
                     val legacySecrets = legacyDef.await()
+                    val personaCatalog = personaCatalogDef.await()
                     _state.update { st ->
                         val cur = st.configControl
                         val (nextEtag, nextSections) = when (schemaRes) {
@@ -10059,6 +10070,7 @@ class AuraAppController(
                                 secrets = secrets ?: cur.secrets,
                                 legacySecrets = legacySecrets ?: cur.legacySecrets,
                                 revisions = revisions ?: cur.revisions,
+                                personaCapabilitiesCatalog = personaCatalog ?: cur.personaCapabilitiesCatalog,
                                 phase = ConfigControlPhase.IDLE,
                                 error = null,
                                 missingConfigAdmin = false,

@@ -78,6 +78,7 @@ import dev.aura.mobile.ui.state.ConfigDocumentParsers
 import dev.aura.mobile.ui.state.ConfigPatchBuilders
 import dev.aura.mobile.ui.state.ConfigSectionTab
 import dev.aura.mobile.ui.state.PERSONA_STARTER_TEMPLATES
+import dev.aura.mobile.ui.state.PERSONA_TOOL_PRESETS
 import dev.aura.mobile.ui.state.PersonaConfigView
 import dev.aura.mobile.ui.state.PersonaStarterTemplate
 import dev.aura.mobile.ui.theme.AuraRadius
@@ -549,6 +550,24 @@ private fun PersonasStaffSection(
     var showInChat by remember(state.activeRevision, selectedPersonaId, creatingNew, activePersona) {
         mutableStateOf(if (creatingNew) true else activePersona?.showInChat ?: true)
     }
+    var toolsInherited by remember(state.activeRevision, selectedPersonaId, creatingNew, activePersona) {
+        mutableStateOf(if (creatingNew) true else activePersona?.toolsInherited ?: true)
+    }
+    var selectedTools by remember(state.activeRevision, selectedPersonaId, creatingNew, activePersona) {
+        mutableStateOf(if (creatingNew) emptyList() else activePersona?.tools.orEmpty())
+    }
+    var principalTools by remember(state.activeRevision, selectedPersonaId, creatingNew, activePersona) {
+        mutableStateOf(if (creatingNew) emptyList() else activePersona?.principalTools.orEmpty())
+    }
+    var publicTools by remember(state.activeRevision, selectedPersonaId, creatingNew, activePersona) {
+        mutableStateOf(if (creatingNew) emptyList() else activePersona?.publicTools.orEmpty())
+    }
+    var selectedPlugins by remember(state.activeRevision, selectedPersonaId, creatingNew, activePersona) {
+        mutableStateOf(if (creatingNew) emptyList() else activePersona?.plugins.orEmpty())
+    }
+    var selectedKnowledge by remember(state.activeRevision, selectedPersonaId, creatingNew, activePersona) {
+        mutableStateOf(if (creatingNew) emptyList() else activePersona?.knowledge.orEmpty())
+    }
     var validationError by remember(state.activeRevision, selectedPersonaId, creatingNew) {
         mutableStateOf<String?>(null)
     }
@@ -594,6 +613,17 @@ private fun PersonasStaffSection(
                     showInChat = tpl.showInChat
                     budgetTokens = tpl.budgetTokens.toString()
                     enabled = true
+                    val preset = PERSONA_TOOL_PRESETS.firstOrNull { it.id == tpl.defaultToolPreset }
+                    if (preset == null || preset.id == "all") {
+                        toolsInherited = true
+                        selectedTools = emptyList()
+                    } else {
+                        toolsInherited = false
+                        val known = state.personaCapabilitiesCatalog?.tools?.map { it.name }?.toSet().orEmpty()
+                        selectedTools = if (known.isEmpty()) preset.tools else preset.tools.filter { it in known }
+                    }
+                    selectedPlugins = emptyList()
+                    selectedKnowledge = emptyList()
                 },
             )
         } else if (activePersona != null) {
@@ -662,6 +692,34 @@ private fun PersonasStaffSection(
                 onSelect = { audience = it },
             )
         }
+        PersonaCapabilitiesPicker(
+            catalog = state.personaCapabilitiesCatalog,
+            selection = PersonaCapabilitiesSelection(
+                audience = audience,
+                toolsInherited = if (audience.equals("owner", ignoreCase = true)) toolsInherited else false,
+                selectedTools = when (audience.lowercase()) {
+                    "trusted" -> principalTools
+                    "public" -> publicTools
+                    else -> selectedTools
+                },
+                selectedPlugins = selectedPlugins,
+                selectedKnowledge = selectedKnowledge,
+            ),
+            callbacks = PersonaCapabilitiesCallbacks(
+                onChangeTools = { nextTools, inherited ->
+                    when (audience.lowercase()) {
+                        "trusted" -> principalTools = nextTools
+                        "public" -> publicTools = nextTools
+                        else -> {
+                            selectedTools = nextTools
+                            toolsInherited = inherited
+                        }
+                    }
+                },
+                onChangePlugins = { selectedPlugins = it },
+                onChangeKnowledge = { selectedKnowledge = it },
+            ),
+        )
         AuraActionButton(
             label = if (creatingNew) "Preview New Persona" else "Preview Persona Update",
             variant = AuraButtonVariant.Primary,
@@ -685,6 +743,30 @@ private fun PersonasStaffSection(
                 }
                 validationError = null
                 val isMain = cleanId == "main"
+                val normAudience = audience.lowercase().ifBlank { "owner" }
+                val effectiveTools = if (creatingNew) {
+                    if (!toolsInherited && selectedTools.isNotEmpty()) selectedTools else null
+                } else {
+                    val prevInherited = activePersona?.toolsInherited ?: true
+                    val prevTools = activePersona?.tools.orEmpty()
+                    if (toolsInherited != prevInherited || (!toolsInherited && selectedTools != prevTools)) {
+                        if (toolsInherited) emptyList() else selectedTools
+                    } else {
+                        null
+                    }
+                }
+                val effectivePlugins = if (normAudience == "public") {
+                    if (activePersona?.plugins?.isNotEmpty() == true) emptyList() else null
+                } else if (creatingNew) {
+                    selectedPlugins.takeIf { it.isNotEmpty() }
+                } else {
+                    selectedPlugins.takeIf { it != activePersona?.plugins.orEmpty() }
+                }
+                val effectiveKnowledge = if (creatingNew) {
+                    selectedKnowledge.takeIf { it.isNotEmpty() }
+                } else {
+                    selectedKnowledge.takeIf { it != activePersona?.knowledge.orEmpty() }
+                }
                 val patch = ConfigPatchBuilders.buildPersonaInlineSoulAndBudgetPatch(
                     personaId = cleanId,
                     personaName = personaName.ifBlank { cleanId },
@@ -692,10 +774,15 @@ private fun PersonasStaffSection(
                     budgetTokens = budgetTokens.toIntOrNull() ?: 16000,
                     modelRoute = modelRoute,
                     audience = audience.ifBlank { null },
+                    tools = effectiveTools,
                     existingConfig = cfg,
                     description = description,
                     enabled = if (isMain) null else enabled,
                     showInChat = if (isMain) null else showInChat,
+                    plugins = effectivePlugins,
+                    knowledge = effectiveKnowledge,
+                    principalTools = principalTools.takeIf { normAudience == "trusted" || it != activePersona?.principalTools.orEmpty() },
+                    publicTools = publicTools.takeIf { normAudience == "public" || it != activePersona?.publicTools.orEmpty() },
                 )
                 onValidateAndPreview(patch, if (creatingNew) "create persona $cleanId" else "update persona $cleanId")
             },

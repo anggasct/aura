@@ -6114,19 +6114,24 @@ func (p *appPersonaLookup) ListPersonas() []appchannel.PersonaSummary {
 		}
 		baseInstructions, _ := p.registry.BaseInstructions(def.ID)
 		out = append(out, appchannel.PersonaSummary{
-			ID:           def.ID,
-			Name:         name,
-			Description:  strings.TrimSpace(def.Description),
-			Instructions: strings.TrimSpace(baseInstructions),
-			IsDefault:    def.ID == auraagent.DefaultID,
-			IsBuiltin:    def.IsBuiltin,
-			IsCustomized: def.IsCustomized,
-			Enabled:      def.Enabled,
-			ShowInChat:   def.ShowInChat,
-			ModelRoute:   strings.TrimSpace(def.ModelRoute),
-			Audience:     strings.TrimSpace(def.Audience),
-			BudgetTokens: budget,
-			Tools:        slices.Clone(def.Tools),
+			ID:             def.ID,
+			Name:           name,
+			Description:    strings.TrimSpace(def.Description),
+			Instructions:   strings.TrimSpace(baseInstructions),
+			IsDefault:      def.ID == auraagent.DefaultID,
+			IsBuiltin:      def.IsBuiltin,
+			IsCustomized:   def.IsCustomized,
+			Enabled:        def.Enabled,
+			ShowInChat:     def.ShowInChat,
+			ToolsInherited: def.ToolsInherited,
+			ModelRoute:     strings.TrimSpace(def.ModelRoute),
+			Audience:       strings.TrimSpace(def.Audience),
+			BudgetTokens:   budget,
+			Tools:          slices.Clone(def.Tools),
+			Plugins:        slices.Clone(def.Plugins),
+			Knowledge:      slices.Clone(def.Knowledge),
+			PrincipalTools: slices.Clone(def.PrincipalTools),
+			PublicTools:    slices.Clone(def.PublicTools),
 		})
 	}
 	slices.SortFunc(out, func(a, b appchannel.PersonaSummary) int {
@@ -6406,6 +6411,259 @@ type appWorkspaceWiring struct {
 	onPairingCancelled func(context.Context, *durable.ApprovalCard)
 	secretVault        *secret.Vault
 	liveCfg            *atomic.Pointer[appconfig.Config]
+	activeCapabilities []string
+	plugins            *plugin.Service
+	mcpMod             *mcp.Module
+	knowledgeSvc       *knowledge.Service
+}
+
+type appPersonaCapabilitiesCatalogProvider struct {
+	cfg                *appconfig.Config
+	liveCfg            *atomic.Pointer[appconfig.Config]
+	activeCapabilities []string
+	plugins            *plugin.Service
+	mcpMod             *mcp.Module
+	knowledgeSvc       *knowledge.Service
+}
+
+func (p *appPersonaCapabilitiesCatalogProvider) currentConfig() *appconfig.Config {
+	if p != nil && p.liveCfg != nil {
+		if loaded := p.liveCfg.Load(); loaded != nil {
+			return loaded
+		}
+	}
+	if p == nil {
+		return nil
+	}
+	return p.cfg
+}
+
+func (p *appPersonaCapabilitiesCatalogProvider) CapabilitiesCatalog(ctx context.Context) (appchannel.PersonaCapabilitiesCatalog, error) {
+	if p == nil {
+		return appchannel.PersonaCapabilitiesCatalog{}, fault.New(ErrorCodeInvalidArgument, "persona capabilities catalog provider is nil")
+	}
+	activeSet := make(map[string]bool, len(p.activeCapabilities))
+	for _, capName := range p.activeCapabilities {
+		activeSet[capName] = true
+	}
+	defs := appconfig.BuiltinToolDefinitions()
+	catalogTools := make([]appchannel.CatalogToolEntry, 0, len(defs)+1)
+	seenTools := make(map[string]struct{}, len(defs)+1)
+	for i := range defs {
+		def := &defs[i]
+		if def.Name == "" || def.Channel != "" || tools.IsKnowledgeTool(def.Name) {
+			continue
+		}
+		if _, dup := seenTools[def.Name]; dup {
+			continue
+		}
+		seenTools[def.Name] = struct{}{}
+		catalogTools = append(catalogTools, buildCatalogToolEntry(def, activeSet))
+	}
+	if _, exists := seenTools[tools.OperationSearchToolName]; !exists {
+		catalogTools = append(catalogTools, appchannel.CatalogToolEntry{
+			Name:                 tools.OperationSearchToolName,
+			Label:                "Aura Operations Discovery",
+			Description:          "Discover and run built-in Aura operations (memory, profile, schedules, goals, delegation).",
+			Category:             "operations",
+			CategoryLabel:        "Aura Operations",
+			Risk:                 "read",
+			OptIn:                true,
+			OwnerOnly:            true,
+			RequiredCapabilities: []string{},
+			MissingCapabilities:  []string{},
+			Available:            true,
+			AllowTrusted:         false,
+			AllowPublic:          false,
+		})
+	}
+
+	catalogPlugins := make([]appchannel.CatalogPluginEntry, 0)
+	if p.plugins != nil {
+		if summaries, err := p.plugins.List(ctx); err == nil {
+			for i := range summaries {
+				s := &summaries[i]
+				entry := appchannel.CatalogPluginEntry{
+					ID:      s.ID,
+					Name:    cmp.Or(strings.TrimSpace(s.Name), s.ID),
+					State:   s.State,
+					Enabled: s.State == plugin.StateActive,
+					Tools:   []string{},
+				}
+				if rev, revErr := p.plugins.Review(ctx, s.ID); revErr == nil {
+					entry.Description = strings.TrimSpace(rev.Description)
+					for j := range rev.Tools {
+						entry.Tools = append(entry.Tools, tools.PluginToolWireName(s.ID, rev.Tools[j].Name))
+					}
+				}
+				catalogPlugins = append(catalogPlugins, entry)
+			}
+		}
+	}
+
+	catalogMCP := make([]appchannel.CatalogMCPServerEntry, 0)
+	cfg := p.currentConfig()
+	statusByServer := make(map[string]mcp.ServerStatus)
+	if p.mcpMod != nil && p.mcpMod.Manager() != nil {
+		statuses := p.mcpMod.Manager().Statuses()
+		for i := range statuses {
+			statusByServer[statuses[i].Name] = statuses[i]
+		}
+	}
+	if cfg != nil && cfg.MCP != nil {
+		for i := range cfg.MCP.Servers {
+			srv := &cfg.MCP.Servers[i]
+			st, hasStatus := statusByServer[srv.Name]
+			entryTools := []string{}
+			if hasStatus && len(st.Tools) > 0 {
+				entryTools = slices.Clone(st.Tools)
+			}
+			catalogMCP = append(catalogMCP, appchannel.CatalogMCPServerEntry{
+				Name:      srv.Name,
+				Entry:     tools.MCPServerEntry(srv.Name),
+				Transport: srv.Transport,
+				Trusted:   hasStatus && st.Connected,
+				Tools:     entryTools,
+			})
+		}
+	}
+
+	catalogKB := make([]appchannel.CatalogKnowledgeCollectionEntry, 0)
+	if p.knowledgeSvc != nil {
+		if cols, err := p.knowledgeSvc.List(ctx); err == nil {
+			for i := range cols {
+				catalogKB = append(catalogKB, appchannel.CatalogKnowledgeCollectionEntry{
+					ID:      cols[i].ID,
+					Name:    cols[i].ID,
+					Trusted: strings.EqualFold(cols[i].Trust, "trusted"),
+				})
+			}
+		}
+	}
+
+	return appchannel.PersonaCapabilitiesCatalog{
+		Tools:                catalogTools,
+		Plugins:              catalogPlugins,
+		MCPServers:           catalogMCP,
+		KnowledgeCollections: catalogKB,
+	}, nil
+}
+
+func buildCatalogToolEntry(def *tools.Definition, activeCaps map[string]bool) appchannel.CatalogToolEntry {
+	label, description, category, categoryLabel := describeBuiltinCatalogTool(def.Name, def.Description)
+	reqCaps := slices.Clone(def.RequiredCapabilities)
+	if reqCaps == nil {
+		reqCaps = []string{}
+	}
+	missing := make([]string, 0)
+	for _, capName := range reqCaps {
+		if !activeCaps[capName] {
+			missing = append(missing, capName)
+		}
+	}
+	risk := "read"
+	switch {
+	case def.Risk == tools.RiskDestructive:
+		risk = "destructive"
+	case def.Effectful || def.StateChanging || def.RequiresApproval:
+		risk = "effect"
+	}
+	ownerOnly := def.OwnerOptIn || tools.IsOperationEntry(def.Name)
+	allowTrusted := !ownerOnly && def.Name != "staff_ask_owner"
+	allowPublic := allowTrusted && !def.Effectful && !def.StateChanging && !def.RequiresApproval && !def.Orchestration && !def.OptIn
+	return appchannel.CatalogToolEntry{
+		Name:                 def.Name,
+		Label:                label,
+		Description:          description,
+		Category:             category,
+		CategoryLabel:        categoryLabel,
+		Risk:                 risk,
+		OptIn:                def.OptIn,
+		OwnerOnly:            ownerOnly,
+		RequiredCapabilities: reqCaps,
+		MissingCapabilities:  missing,
+		Available:            len(missing) == 0,
+		AllowTrusted:         allowTrusted,
+		AllowPublic:          allowPublic,
+	}
+}
+
+func describeBuiltinCatalogTool(name, fallbackDesc string) (label, description, category, categoryLabel string) {
+	type toolMeta struct {
+		label         string
+		description   string
+		category      string
+		categoryLabel string
+	}
+	known := map[string]toolMeta{
+		"web_search":            {label: "Web Search", description: "Search the web for current information.", category: "web", categoryLabel: "Web & Research"},
+		"web_fetch":             {label: "Web Page Reading", description: "Fetch and read public web pages.", category: "web", categoryLabel: "Web & Research"},
+		"read_file":             {label: "Read Project Files", description: "Read files inside attached project folders.", category: "files", categoryLabel: "Project Files"},
+		"list_dir":              {label: "List Folders", description: "Browse directory contents inside project folders.", category: "files", categoryLabel: "Project Files"},
+		"grep_search":           {label: "Search Inside Files", description: "Search text and code patterns across project files.", category: "files", categoryLabel: "Project Files"},
+		"find_files":            {label: "Find Files by Name", description: "Locate files matching glob patterns.", category: "files", categoryLabel: "Project Files"},
+		"write_file":            {label: "Create & Overwrite Files", description: "Create or overwrite files inside writable project folders.", category: "files", categoryLabel: "Project Files"},
+		"edit_file":             {label: "Edit Files", description: "Apply targeted edits inside writable project folders.", category: "files", categoryLabel: "Project Files"},
+		"multi_edit":            {label: "Multi-Edit Files", description: "Apply multiple atomic edits across a file.", category: "files", categoryLabel: "Project Files"},
+		"move_file":             {label: "Move & Rename Files", description: "Move or rename files inside writable project folders.", category: "files", categoryLabel: "Project Files"},
+		"delete_file":           {label: "Delete Files", description: "Delete files inside writable project folders (approval-gated).", category: "files", categoryLabel: "Project Files"},
+		"git_status":            {label: "Git Status", description: "Inspect working tree and staged changes.", category: "coding", categoryLabel: "Git & Code Intelligence"},
+		"git_diff":              {label: "Git Diff", description: "View line-by-line Git diffs.", category: "coding", categoryLabel: "Git & Code Intelligence"},
+		"git_log":               {label: "Git History", description: "Inspect recent Git commits.", category: "coding", categoryLabel: "Git & Code Intelligence"},
+		"git_branch":            {label: "Git Branches", description: "List or create local Git branches.", category: "coding", categoryLabel: "Git & Code Intelligence"},
+		"git_commit":            {label: "Git Commit", description: "Create Git commits with owner approval.", category: "coding", categoryLabel: "Git & Code Intelligence"},
+		"git_push":              {label: "Git Push", description: "Push commits to a remote repository with owner approval.", category: "coding", categoryLabel: "Git & Code Intelligence"},
+		"lsp_query":             {label: "Code Intelligence (LSP)", description: "Look up definitions, references, types, and diagnostics.", category: "coding", categoryLabel: "Git & Code Intelligence"},
+		"exec":                  {label: "Sandboxed Shell Commands", description: "Run bounded shell commands inside the Linux OS sandbox.", category: "execution", categoryLabel: "Shell & Code Runner"},
+		"code_execute":          {label: "Sandboxed Code Runner", description: "Run isolated Python, JavaScript, or Go scripts.", category: "execution", categoryLabel: "Shell & Code Runner"},
+		"code_mode_run":         {label: "Batch Read-Only Scripts", description: "Run short sandboxed scripts to batch multiple read-only lookups.", category: "execution", categoryLabel: "Shell & Code Runner"},
+		"skill_run_script":      {label: "Skill Scripts", description: "Run approved sandboxed scripts bundled with active skills.", category: "execution", categoryLabel: "Shell & Code Runner"},
+		"todo_update":           {label: "Task Checklists", description: "Track multi-step checklists in chat.", category: "planning", categoryLabel: "Planning & Collaboration"},
+		"plan_submit":           {label: "Plan Mode", description: "Draft a structured plan for review before taking action.", category: "planning", categoryLabel: "Planning & Collaboration"},
+		"plan_step":             {label: "Plan Progress", description: "Update progress on active plan steps.", category: "planning", categoryLabel: "Planning & Collaboration"},
+		"ask_question":          {label: "Interactive Clarification", description: "Ask structured multiple-choice questions before acting.", category: "planning", categoryLabel: "Planning & Collaboration"},
+		"handoff_to_owner":      {label: "Escalate to Owner", description: "Hand a guest conversation over to the owner.", category: "planning", categoryLabel: "Planning & Collaboration"},
+		"workflow_list":         {label: "List Workflows", description: "View available durable workflows and routines.", category: "orchestration", categoryLabel: "Workflows & Multi-Agent"},
+		"workflow_start":        {label: "Start Workflow", description: "Launch a durable multi-step workflow.", category: "orchestration", categoryLabel: "Workflows & Multi-Agent"},
+		"workflow_status":       {label: "Workflow Status", description: "Inspect the state of a running workflow.", category: "orchestration", categoryLabel: "Workflows & Multi-Agent"},
+		"workflow_cancel":       {label: "Cancel Workflow", description: "Cancel a running workflow.", category: "orchestration", categoryLabel: "Workflows & Multi-Agent"},
+		"workflow_propose":      {label: "Propose Workflow", description: "Generate a declarative workflow draft for owner approval.", category: "orchestration", categoryLabel: "Workflows & Multi-Agent"},
+		"workflow_save_routine": {label: "Save Routine", description: "Save an approved workflow as a reusable routine.", category: "orchestration", categoryLabel: "Workflows & Multi-Agent"},
+	}
+	if m, ok := known[name]; ok {
+		return m.label, m.description, m.category, m.categoryLabel
+	}
+	switch {
+	case strings.HasPrefix(name, "browser_"):
+		return humanizeToolSlug(name), cmp.Or(strings.TrimSpace(fallbackDesc), "Interact with web pages inside an isolated headless browser."), "browser", "Browser Automation"
+	case strings.HasPrefix(name, "cc_"):
+		return humanizeToolSlug(name), cmp.Or(strings.TrimSpace(fallbackDesc), "Coordinate multi-agent Command Center runs."), "orchestration", "Workflows & Multi-Agent"
+	case strings.HasPrefix(name, "spawn_child"), strings.HasPrefix(name, "wait_children"), strings.HasPrefix(name, "message_child"), strings.HasPrefix(name, "staff_"):
+		return humanizeToolSlug(name), cmp.Or(strings.TrimSpace(fallbackDesc), "Delegate or coordinate tasks with specialist personas."), "orchestration", "Workflows & Multi-Agent"
+	case strings.HasPrefix(name, "artifact_"):
+		return humanizeToolSlug(name), cmp.Or(strings.TrimSpace(fallbackDesc), "Inspect or read saved session artifacts."), "files", "Project Files"
+	case strings.HasPrefix(name, "federation_"):
+		return humanizeToolSlug(name), cmp.Or(strings.TrimSpace(fallbackDesc), "Collaborate with approved A2A federated peers."), "orchestration", "Workflows & Multi-Agent"
+	default:
+		return humanizeToolSlug(name), cmp.Or(strings.TrimSpace(fallbackDesc), "Built-in assistant tool."), "other", "Other Tools"
+	}
+}
+
+func humanizeToolSlug(slug string) string {
+	parts := strings.Split(strings.TrimSpace(slug), "_")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		switch part {
+		case "lsp", "mcp", "cc", "kb", "url", "id":
+			out = append(out, strings.ToUpper(part))
+		default:
+			out = append(out, capitalizePersonaID(part))
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 type securityScopeResolver struct {
@@ -6557,6 +6815,7 @@ func buildAppChannel(
 	var onPairingCancelled func(context.Context, *durable.ApprovalCard)
 	var secretVault *secret.Vault
 	var liveCfg *atomic.Pointer[appconfig.Config]
+	var personaCatalog appchannel.PersonaCapabilitiesCatalogProvider
 	if wsWiring != nil {
 		if wsWiring.checkpoints != nil {
 			wsCheckpoints = wsWiring.checkpoints
@@ -6572,6 +6831,14 @@ func buildAppChannel(
 		onPairingCancelled = wsWiring.onPairingCancelled
 		secretVault = wsWiring.secretVault
 		liveCfg = wsWiring.liveCfg
+		personaCatalog = &appPersonaCapabilitiesCatalogProvider{
+			cfg:                cfg,
+			liveCfg:            liveCfg,
+			activeCapabilities: slices.Clone(wsWiring.activeCapabilities),
+			plugins:            wsWiring.plugins,
+			mcpMod:             wsWiring.mcpMod,
+			knowledgeSvc:       wsWiring.knowledgeSvc,
+		}
 	}
 	if secretVault == nil {
 		secretVault = resolvedAllSecrets(cfg)
@@ -6585,6 +6852,7 @@ func buildAppChannel(
 			Sessions:              &appSessionStoreAdapter{db: db, ss: turnstore.NewSessionService(db), ts: appTurns},
 			Turns:                 &appTurnSubmitter{engine: engine, hub: hub, logger: logger},
 			Personas:              &appPersonaLookup{registry: registry},
+			PersonaCatalog:        personaCatalog,
 			Hub:                   hub,
 			ApprovalCards:         approvalCards,
 			ApprovalResolver:      approvalResolver,

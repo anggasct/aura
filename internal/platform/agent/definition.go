@@ -20,6 +20,7 @@ type Definition struct {
 	IsCustomized    bool
 	Enabled         bool
 	ShowInChat      bool
+	ToolsInherited  bool
 	Description     string
 	Instructions    string
 	SoulFile        string
@@ -314,6 +315,7 @@ func (d *Definition) clone() Definition {
 		IsCustomized:    d.IsCustomized,
 		Enabled:         d.Enabled,
 		ShowInChat:      d.ShowInChat,
+		ToolsInherited:  d.ToolsInherited,
 		Description:     d.Description,
 		Instructions:    d.Instructions,
 		SoulFile:        d.SoulFile,

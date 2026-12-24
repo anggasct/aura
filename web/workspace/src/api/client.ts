@@ -47,6 +47,7 @@ import type {
   PairRedeemResponse,
   PairStatusResponse,
   PatchPlan,
+  PersonaCapabilitiesCatalog,
   PersonaSummary,
   ProjectFolderView,
   ProjectView,
@@ -295,6 +296,12 @@ export class AuraWorkspaceClient {
 
   async listPersonas(): Promise<{ default_agent_id: string; personas: PersonaSummary[] }> {
     return this.bridge.request<{ default_agent_id: string; personas: PersonaSummary[] }>('/v1/app/personas', {
+      method: 'GET',
+    });
+  }
+
+  async getPersonaCapabilitiesCatalog(): Promise<PersonaCapabilitiesCatalog> {
+    return this.bridge.request<PersonaCapabilitiesCatalog>('/v1/app/personas/capabilities-catalog', {
       method: 'GET',
     });
   }

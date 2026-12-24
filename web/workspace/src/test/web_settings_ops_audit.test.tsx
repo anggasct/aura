@@ -348,7 +348,7 @@ describe('PersonasScreen avatar loading, preservation, and passkey commit gating
     expect(bridge.calls.some((c) => c.path.startsWith('/v1/app/avatars/profiles/') && c.method === 'PUT')).toBe(false);
 
     requireBiometric = true;
-    fireEvent.change(screen.getByLabelText(/Allowed Tools/i), { target: { value: 'read_file, web_search' } });
+    fireEvent.click(screen.getByTestId('edit-persona-cap-preset-research'));
     fireEvent.change(screen.getByLabelText('Avatar Presence Preset'), { target: { value: 'geometric_glyph' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Persona' }));
 

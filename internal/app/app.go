@@ -4253,6 +4253,10 @@ func (b *build) buildProbe() error {
 				onPairingCancelled: onPairingCancelled,
 				secretVault:        b.sharedSecretVault(),
 				liveCfg:            b.liveCfg,
+				activeCapabilities: b.result.CapabilityReport.Active(),
+				plugins:            b.plugins,
+				mcpMod:             s.mcp,
+				knowledgeSvc:       b.knowledge,
 			},
 			b.logger,
 		)
