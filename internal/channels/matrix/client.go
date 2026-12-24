@@ -1,5 +1,3 @@
-//go:build matrix_native
-
 package matrix
 
 import (

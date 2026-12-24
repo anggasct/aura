@@ -54,23 +54,63 @@ func TestMakefileProfilesMatchSupportedProfiles(t *testing.T) {
 }
 
 func TestCurrentBuildMatchesInjectedProfile(t *testing.T) {
-	injected := Profile(buildProfile)
+	wantProfile := DefaultProfile(runtime.GOOS)
+	if buildProfile != "" {
+		wantProfile = Profile(buildProfile)
+	}
 	build, err := CurrentBuild()
-	if injected.requiresLinux() && runtime.GOOS != "linux" {
+	if wantProfile.requiresLinux() && runtime.GOOS != "linux" {
 		requireErrorCode(t, err, ErrorCodeCapabilityUnavailable)
 		return
 	}
 	if err != nil {
-		t.Fatalf("CurrentBuild(%q, %q): %v", injected, runtime.GOOS, err)
+		t.Fatalf("CurrentBuild(%q, %q): %v", wantProfile, runtime.GOOS, err)
 	}
-	if build.Profile() != injected {
-		t.Fatalf("build.Profile() = %q, want %q", build.Profile(), injected)
+	if build.Profile() != wantProfile {
+		t.Fatalf("build.Profile() = %q, want %q", build.Profile(), wantProfile)
 	}
 	registry, err := BuiltinRegistry()
 	if err != nil {
 		t.Fatalf("BuiltinRegistry: %v", err)
 	}
 	if _, err := registry.Resolve(build, nil, nil); err != nil {
-		t.Fatalf("Resolve(%q): %v", injected, err)
+		t.Fatalf("Resolve(%q): %v", wantProfile, err)
+	}
+}
+
+func TestDefaultBuildMatchesOperatingSystem(t *testing.T) {
+	t.Parallel()
+	linuxBuild, err := DefaultBuild("linux")
+	if err != nil {
+		t.Fatalf("DefaultBuild(linux): %v", err)
+	}
+	if linuxBuild.Profile() != ProfileNativeLinux {
+		t.Fatalf("linux profile = %q, want %q", linuxBuild.Profile(), ProfileNativeLinux)
+	}
+	reg, err := BuiltinRegistry()
+	if err != nil {
+		t.Fatalf("BuiltinRegistry: %v", err)
+	}
+	defs := reg.Definitions()
+	wantLinux := make([]string, 0, len(defs))
+	for _, d := range defs {
+		wantLinux = append(wantLinux, d.Name)
+	}
+	if !slices.Equal(linuxBuild.CompiledCapabilities(), wantLinux) {
+		t.Fatalf("linux compiled = %v, want %v", linuxBuild.CompiledCapabilities(), wantLinux)
+	}
+
+	for _, goos := range []string{"darwin", "windows"} {
+		b, err := DefaultBuild(goos)
+		if err != nil {
+			t.Fatalf("DefaultBuild(%s): %v", goos, err)
+		}
+		if b.Profile() != ProfileCore {
+			t.Fatalf("%s profile = %q, want %q", goos, b.Profile(), ProfileCore)
+		}
+		wantCore := []string{"provider-search", "public-web"}
+		if !slices.Equal(b.CompiledCapabilities(), wantCore) {
+			t.Fatalf("%s compiled = %v, want %v", goos, b.CompiledCapabilities(), wantCore)
+		}
 	}
 }

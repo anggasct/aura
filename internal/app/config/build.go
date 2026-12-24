@@ -2,7 +2,6 @@ package config
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 
 	"github.com/anggasct/aura/internal/platform/capability"
@@ -24,24 +23,6 @@ func validateAgainstBuild(cfg *Config, build capability.Build) error {
 			problems = append(problems, configkit.Invalid("channels.matrix.enabled", "matrix gateway requires the matrix-native build capability"))
 		} else if !slices.Contains(cfg.Capabilities.Enabled, capability.CapabilityMatrixNative) {
 			problems = append(problems, configkit.Invalid("channels.matrix.enabled", "matrix gateway requires capabilities.enabled to include matrix-native"))
-		}
-	}
-	if profile == capability.ProfileCore {
-		return errors.Join(problems...)
-	}
-	for _, section := range []struct {
-		name    string
-		missing bool
-	}{
-		{"tools", cfg.Tools == nil},
-		{"skills", cfg.Skills == nil},
-		{"context", cfg.Context == nil},
-		{"profile", cfg.Profile == nil},
-		{"children", cfg.Children == nil},
-		{"vision", cfg.Vision == nil},
-	} {
-		if section.missing {
-			problems = append(problems, configkit.Invalid(section.name, fmt.Sprintf("section is required for build profile %q", profile)))
 		}
 	}
 	return errors.Join(problems...)

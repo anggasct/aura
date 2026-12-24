@@ -193,6 +193,7 @@ describe('Cross-Surface IA Parity Gate & End-User UX P0 (B1-B4, H3)', () => {
     render(<SettingsHub client={new AuraWorkspaceClient(bridge)} initialSection="security_reviewer" deviceId="dev_web_1" />);
 
     await waitFor(() => expect(screen.getByTestId('host-capabilities-card')).toBeInTheDocument());
+    expect(screen.getByTestId('enable-all-capabilities-btn')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('host-cap-toggle-provider-search'));
     fireEvent.click(screen.getByTestId('save-capabilities-btn'));
 
@@ -206,7 +207,7 @@ describe('Cross-Surface IA Parity Gate & End-User UX P0 (B1-B4, H3)', () => {
     await waitFor(() => expect(screen.getByText(/Aura is restarting/i)).toBeInTheDocument());
   });
 
-  it('pre-selects Chat & Research capabilities and canonical persona id main in SetupWizard (B1)', async () => {
+  it('leaves host capabilities auto-enabled by default and uses canonical persona id main in SetupWizard', async () => {
     const applyRequests: Array<Record<string, unknown>> = [];
     const validateRequests: Array<Record<string, unknown>> = [];
     const bridge = new MockRuntimeBridge((path, method, body) => {
@@ -280,9 +281,7 @@ describe('Cross-Surface IA Parity Gate & End-User UX P0 (B1-B4, H3)', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /Continue to Persona/i })).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: /Continue to Persona/i }));
 
-    await waitFor(() => expect(screen.getByTestId('setup-capabilities-picker')).toBeInTheDocument());
-    expect(screen.getByTestId('setup-cap-provider-search')).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByTestId('setup-cap-public-web')).toHaveAttribute('aria-pressed', 'true');
+    await waitFor(() => expect(screen.getByTestId('setup-capabilities-ready-note')).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('button', { name: /Continue to Channels/i }));
     fireEvent.click(screen.getByRole('button', { name: /Finish Setup & Open Aura/i }));
@@ -294,7 +293,7 @@ describe('Cross-Surface IA Parity Gate & End-User UX P0 (B1-B4, H3)', () => {
     expect(applyRequests[0].mesh_scope).toBeUndefined();
     expect(applyRequests[0].restart_after_apply).toBe(true);
     const patch = (applyRequests[0].patch || {}) as Record<string, unknown>;
-    expect(patch.capabilities).toEqual({ enabled: ['provider-search', 'public-web'] });
+    expect(patch.capabilities).toBeUndefined();
     expect((patch.agents as { definitions: Array<{ id: string }> }).definitions[0].id).toBe('main');
   });
 

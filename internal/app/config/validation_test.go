@@ -100,35 +100,35 @@ func TestEveryValidatorRunsOverInvalidFixtures(t *testing.T) {
 		}{
 			"invalid runtime, every optional section absent": {
 				content: "version: 1\nruntime:\n  max_active_turns: -1\n",
-				want:    []string{"runtime.max_active_turns", "tools", "skills", "context", "profile", "children", "vision"},
+				want:    []string{"runtime.max_active_turns"},
 			},
 			"empty model definition, no routes": {
 				content: "version: 1\nmodels:\n  definitions:\n    primary: {}\n",
-				want:    []string{"models.definitions.primary", "tools"},
+				want:    []string{"models.definitions.primary"},
 			},
 			"route naming a definition that does not exist": {
 				content: "version: 1\n" + testModelDefinition + "model_routes:\n  main:\n    candidates: [ghost]\n",
-				want:    []string{"model_routes.main", "tools"},
+				want:    []string{"model_routes.main"},
 			},
 			"telegram enabled without accounts or owner": {
 				content: "version: 1\nchannels:\n  telegram:\n    enabled: true\n",
-				want:    []string{"channels.telegram.enabled", "tools"},
+				want:    []string{"channels.telegram.enabled"},
 			},
 			"binding to an account that does not exist": {
 				content: "version: 1\nbindings:\n  - persona: lobby\n    channel: discord\n    account: ghost\n    guild_id: \"1\"\n",
-				want:    []string{"bindings[0].account", "tools"},
+				want:    []string{"bindings[0].account"},
 			},
 			"invalid owner beside absent sections": {
 				content: "version: 1\nowner:\n  timezone: Nowhere/Land\n",
-				want:    []string{"owner.timezone", "tools"},
+				want:    []string{"owner.timezone"},
 			},
 			"sync enabled without a remote": {
 				content: "version: 1\nsync:\n  enabled: true\n",
-				want:    []string{"sync.enabled", "tools"},
+				want:    []string{"sync.enabled"},
 			},
 			"persona with a missing soul file beside an invalid runtime": {
 				content: "version: 1\nruntime:\n  max_active_turns: -1\nagents:\n  definitions:\n    - id: lobby\n      description: d\n      soul_file: missing.md\n",
-				want:    []string{"runtime.max_active_turns", "tools"},
+				want:    []string{"runtime.max_active_turns"},
 			},
 		}
 		for name, tc := range cases {

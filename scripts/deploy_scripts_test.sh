@@ -41,6 +41,15 @@ assert_contains() {
 	fi
 }
 
+assert_not_contains() {
+	local haystack="$1"
+	local needle="$2"
+	local msg="$3"
+	if printf '%s\n' "$haystack" | grep -Fq -- "$needle"; then
+		fail "${msg}: expected output NOT to contain '${needle}'; got:\n${haystack}"
+	fi
+}
+
 assert_file_exists() {
 	[ -f "$1" ] || fail "expected file to exist: $1"
 }
@@ -540,7 +549,21 @@ test_deploy_happy_path_checksum_and_pruning() {
 	assert_contains "${go_log}" "internal/app.version=" "ldflags must set app.version"
 	assert_contains "${go_log}" "internal/app.commit=" "ldflags must set app.commit"
 	assert_contains "${go_log}" "internal/app.date=" "ldflags must set app.date"
-	assert_contains "${go_log}" "internal/platform/capability.buildProfile=native-linux" "ldflags must set buildProfile=native-linux"
+	assert_not_contains "${go_log}" "internal/platform/capability.buildProfile=" "default native-linux deploy without --capabilities must rely on full default build"
+	assert_not_contains "${go_log}" "internal/platform/capability.buildCapabilities=" "default native-linux deploy without --capabilities must not inject empty buildCapabilities"
+
+	# Verify restricted --profile override passes explicit buildProfile ldflag
+	rm -f "${state_dir}/go.log"
+	PATH="${shim_dir}:${PATH}" \
+		FAKE_REMOTE_HOME="${remote_home}" FAKE_REMOTE_PATH="${shim_dir}:${PATH}" \
+		FAKE_SSH_LOG="${state_dir}/ssh.log" FAKE_SCP_LOG="${state_dir}/scp.log" \
+		FAKE_GO_LOG="${state_dir}/go.log" FAKE_BUILT_BINARY="${built_v2}" \
+		FAKE_AURA_STATUS_LOG="${state_dir}/status.log" \
+		SKIP_WEB_BUILD=1 AURA_POLL_INTERVAL=0 \
+		bash "${DEPLOY_SCRIPT}" --host test-station --profile core >/dev/null
+	local restricted_go_log
+	restricted_go_log="$(cat "${state_dir}/go.log")"
+	assert_contains "${restricted_go_log}" "internal/platform/capability.buildProfile=core" "restricted --profile core must pass explicit buildProfile=core"
 
 	assert_eq "$("${remote_home}/.local/bin/aura" version)" "aura v2.0.0" "remote binary must be swapped to v2.0.0"
 	assert_file_not_exists "${remote_home}/.local/bin/aura.new"

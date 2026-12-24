@@ -4975,15 +4975,15 @@ type serverChannelResult struct {
 	accessRecorder *telemetry.AccessRecorder
 }
 
-func buildServerChannels(cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, visionSvc ...*vision.Service) (serverChannelResult, error) {
+func buildServerChannels(ctx context.Context, cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, visionSvc ...*vision.Service) (serverChannelResult, error) {
 	var sharedVision *vision.Service
 	if len(visionSvc) > 0 {
 		sharedVision = visionSvc[0]
 	}
-	return buildServerChannelsWithSpeech(cfg, router, db, artifactRoot, mp, runs, commands, logger, sharedVision, nil, nil, false, nil, nil)
+	return buildServerChannelsWithSpeech(ctx, cfg, router, db, artifactRoot, mp, runs, commands, logger, sharedVision, nil, nil, false, nil, nil)
 }
 
-func buildServerChannelsWithSpeech(cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, sharedVision *vision.Service, speechIntake *speech.Intake, speechService *speech.Service, liveVoiceActive bool, liveVoiceRouter *discordLiveVoiceRouter, reviewerUndo approval.ReviewerUndoHandler) (serverChannelResult, error) {
+func buildServerChannelsWithSpeech(ctx context.Context, cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, sharedVision *vision.Service, speechIntake *speech.Intake, speechService *speech.Service, liveVoiceActive bool, liveVoiceRouter *discordLiveVoiceRouter, reviewerUndo approval.ReviewerUndoHandler) (serverChannelResult, error) {
 	accessRecorder, err := telemetry.NewAccessRecorder(mp)
 	if err != nil {
 		return serverChannelResult{}, err
@@ -5050,7 +5050,7 @@ func buildServerChannelsWithSpeech(cfg *appconfig.Config, router *auraagent.Rout
 		result.emailMailboxes = mailboxes
 	}
 	if bc != nil && cfg.Channels.Matrix.Enabled {
-		matrixPorts, matrixChecks, matrixAdapter, err := buildMatrixAdapters(bc)
+		matrixPorts, matrixChecks, matrixAdapter, err := buildMatrixAdapters(ctx, bc)
 		if err != nil {
 			return serverChannelResult{}, err
 		}
@@ -5216,7 +5216,7 @@ func buildDiscordAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channel
 	return ports, checks, approvers, nil
 }
 
-func buildMatrixAdapters(bc *channelBuildContext) ([]runtimechannelhost.ChannelPort, []health.RegisteredCheck, *matrix.Adapter, error) {
+func buildMatrixAdapters(ctx context.Context, bc *channelBuildContext) ([]runtimechannelhost.ChannelPort, []health.RegisteredCheck, *matrix.Adapter, error) {
 	if !bc.cfg.Channels.Matrix.Enabled {
 		return nil, nil, nil, nil
 	}
@@ -5238,7 +5238,7 @@ func buildMatrixAdapters(bc *channelBuildContext) ([]runtimechannelhost.ChannelP
 		return nil, nil, nil, err
 	}
 	vault := appconfig.BuildSecretVault(bc.cfg)
-	adapter, err := matrix.New(&matrix.Deps{
+	adapter, err := matrix.New(ctx, &matrix.Deps{
 		Config:            &bc.cfg.Channels.Matrix,
 		DataDir:           filepath.Dir(bc.artifactRoot),
 		Effects:           executor,

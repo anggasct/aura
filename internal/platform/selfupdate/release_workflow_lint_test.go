@@ -32,7 +32,7 @@ func TestReleaseWorkflowsAlignNativeLinuxProfileAndMinisignSigning(t *testing.T)
 	}
 	goreleaser := string(goreleaserRaw)
 
-	requiredCaps := "browser-linux,code-interpreter,desktop-linux,exec-linux,matrix-native,provider-search,public-web,workspace-read,workspace-write"
+	requiredCaps := "browser-linux,code-interpreter,desktop-linux,exec-linux,matrix-native,provider-search,public-web,voice-native,workspace-read,workspace-write"
 
 	for _, needle := range []string{
 		"PROFILE: native-linux",

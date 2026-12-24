@@ -79,7 +79,6 @@ func TestLoad_SkillsEnvOverride(t *testing.T) {
 
 func TestLoad_SkillsInvalid(t *testing.T) {
 	cases := map[string]string{
-		"missing section":     "version: 1\nvision: {}\ntools: {}\n",
 		"empty roots":         "version: 1\nvision: {}\ntools: {}\nskills:\n  roots: []\n",
 		"relative root":       "version: 1\nvision: {}\ntools: {}\nskills:\n  roots: [skills]\n",
 		"unclean root":        "version: 1\nvision: {}\ntools: {}\nskills:\n  roots: [/srv/aura/skills/]\n",

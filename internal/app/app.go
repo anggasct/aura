@@ -2089,7 +2089,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	}
 	s.commandDispatcher = dispatcher
 	s.reviewerUndo = &lateReviewerUndo{}
-	built, err := buildServerChannelsWithSpeech(cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, b.sharedVisionService(), b.speechIntake, b.speechService, voiceNativeActive(b.result.CapabilityReport), b.liveVoiceRouter, s.reviewerUndo.Handle)
+	built, err := buildServerChannelsWithSpeech(ctx, cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, b.sharedVisionService(), b.speechIntake, b.speechService, voiceNativeActive(b.result.CapabilityReport), b.liveVoiceRouter, s.reviewerUndo.Handle)
 	if err != nil {
 		return toolWiring{}, err
 	}

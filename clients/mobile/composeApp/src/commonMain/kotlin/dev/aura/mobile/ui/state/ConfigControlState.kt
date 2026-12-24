@@ -319,7 +319,7 @@ data class SetupWizardUiState(
     val defaultBudgetTokens: Int = 32000,
     val budgetTokensDraft: String = defaultBudgetTokens.toString(),
     val safetyPreset: String = "auto_safe",
-    val enabledCapabilities: Set<String> = SetupCapabilityPreset.CHAT_RESEARCH.capabilities,
+    val enabledCapabilities: Set<String> = emptySet(),
     val optionalChannelKind: String = "",
     val optionalChannelToken: String = "",
     val phase: ConfigControlPhase = ConfigControlPhase.IDLE,

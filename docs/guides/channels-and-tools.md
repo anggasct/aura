@@ -1,6 +1,6 @@
 # Supported Channels & Tools
 
-This page gives a quick overview of every app, messaging channel, built-in tool, and connector plugin available in Aura. All external channels and optional tools are turned off until you enable them in **Settings**.
+This page gives a quick overview of every app, messaging channel, built-in tool, and connector plugin available in Aura. All supported built-in host capabilities (including pure-Go Matrix E2EE and pure-Go Discord Voice Channel on Linux) are compiled and enabled automatically on first install—and can be restricted anytime in **Settings → Security & Reviewer**—while external chat channels and third-party plugins stay off until you connect them in **Settings** or **Plugins**.
 
 ::: tip Looking for step-by-step guides?
 - See [Messaging Channels & Notifications](/clients/channels) for details on Discord, Telegram, Slack, Matrix, Email, HTTP API, Webhooks, and Quiet Hours.

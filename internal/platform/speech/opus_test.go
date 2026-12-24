@@ -60,6 +60,70 @@ func TestVoiceNativeDependenciesMatchesProbe(t *testing.T) {
 	}
 }
 
+func TestOpusCodecRoundtripMonoAndStereo(t *testing.T) {
+	t.Parallel()
+	probe := ProbeOpus()
+	if !probe.Compiled || !probe.Available {
+		t.Fatalf("ProbeOpus() = %+v, want compiled and available", probe)
+	}
+	for _, tc := range []struct {
+		name     string
+		channels int
+	}{
+		{name: "mono", channels: 1},
+		{name: "stereo", channels: OpusChannels},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			enc, err := NewOpusEncoder(OpusSampleRate, tc.channels)
+			if err != nil {
+				t.Fatalf("NewOpusEncoder(%d): %v", tc.channels, err)
+			}
+			t.Cleanup(func() { _ = enc.Close() })
+			dec, err := NewOpusDecoder(OpusSampleRate, tc.channels)
+			if err != nil {
+				t.Fatalf("NewOpusDecoder(%d): %v", tc.channels, err)
+			}
+			t.Cleanup(func() { _ = dec.Close() })
+
+			pcm := make([]int16, OpusFrameSamples*tc.channels)
+			for i := range pcm {
+				pcm[i] = int16((i * 73) % 6000)
+			}
+			pkt := make([]byte, OpusMaxPacketBytes)
+			n, err := enc.Encode(pcm, pkt)
+			if err != nil || n <= 0 {
+				t.Fatalf("Encode = (%d, %v), want positive packet", n, err)
+			}
+			out := make([]int16, OpusFrameSamples*tc.channels)
+			decoded, err := dec.Decode(pkt[:n], out)
+			if err != nil || decoded != OpusFrameSamples {
+				t.Fatalf("Decode = (%d, %v), want %d", decoded, err, OpusFrameSamples)
+			}
+
+			if err := enc.Close(); err != nil {
+				t.Fatalf("enc.Close: %v", err)
+			}
+			if _, err := enc.Encode(pcm, pkt); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+				t.Fatalf("closed Encode err = %v, want %s", err, ErrorCodeInvalidArgument)
+			}
+			if err := dec.Close(); err != nil {
+				t.Fatalf("dec.Close: %v", err)
+			}
+			if _, err := dec.Decode(pkt[:n], out); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+				t.Fatalf("closed Decode err = %v, want %s", err, ErrorCodeInvalidArgument)
+			}
+		})
+	}
+
+	if _, err := NewOpusEncoder(16000, 1); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Fatalf("invalid sampleRate err = %v, want %s", err, ErrorCodeInvalidArgument)
+	}
+	if _, err := NewOpusDecoder(OpusSampleRate, 3); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Fatalf("invalid channels err = %v, want %s", err, ErrorCodeInvalidArgument)
+	}
+}
+
 func TestVerifyOpusChecksum(t *testing.T) {
 	t.Parallel()
 	valid := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

@@ -1,5 +1,3 @@
-//go:build matrix_native
-
 package matrix
 
 import (
@@ -242,7 +240,7 @@ func newTestGateway(t *testing.T, rt http.RoundTripper, mediaStore MediaStore, e
 	if logHandler != nil {
 		logger = slog.New(logHandler)
 	}
-	adapter, err := New(&Deps{
+	adapter, err := New(t.Context(), &Deps{
 		Config:    &cfg,
 		DataDir:   t.TempDir(),
 		Effects:   effects,

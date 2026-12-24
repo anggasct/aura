@@ -38,7 +38,13 @@ func TestVersionCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("version: %v", err)
 	}
-	for _, want := range []string{"aura dev", "commit:", "built:", "go:", "platform:", "profile:  core", "capabilities: none"} {
+	wantProfile := "profile:  core"
+	wantCaps := "capabilities: provider-search, public-web"
+	if runtime.GOOS == "linux" {
+		wantProfile = "profile:  native-linux"
+		wantCaps = "capabilities: browser-linux, code-interpreter, desktop-linux, exec-linux, matrix-native, provider-search, public-web, voice-native, workspace-read, workspace-write"
+	}
+	for _, want := range []string{"aura dev", "commit:", "built:", "go:", "platform:", wantProfile, wantCaps} {
 		if !strings.Contains(out, want) {
 			t.Errorf("version output missing %q:\n%s", want, out)
 		}

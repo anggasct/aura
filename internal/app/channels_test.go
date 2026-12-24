@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"database/sql"
 	"log/slog"
 
@@ -13,7 +14,7 @@ import (
 )
 
 func buildChannelAdapters(cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, logger *slog.Logger) ([]runtimechannelhost.ChannelPort, []health.RegisteredCheck, []approvalAdapter, error) {
-	built, err := buildServerChannels(cfg, router, db, artifactRoot, mp, runs, nil, logger)
+	built, err := buildServerChannels(context.Background(), cfg, router, db, artifactRoot, mp, runs, nil, logger)
 	if err != nil {
 		return nil, nil, nil, err
 	}

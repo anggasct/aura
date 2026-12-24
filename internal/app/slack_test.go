@@ -45,7 +45,7 @@ func TestSlackChannelCompositionRootWiring(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
 	}
-	res, err := buildServerChannelsWithSpeech(&cfg, router, db, t.TempDir(), noop.NewMeterProvider(), nil, nil, slog.New(slog.DiscardHandler), nil, nil, nil, false, nil, nil)
+	res, err := buildServerChannelsWithSpeech(t.Context(), &cfg, router, db, t.TempDir(), noop.NewMeterProvider(), nil, nil, slog.New(slog.DiscardHandler), nil, nil, nil, false, nil, nil)
 	if err != nil {
 		t.Fatalf("buildServerChannelsWithSpeech: %v", err)
 	}

@@ -136,19 +136,29 @@ func TestControlServiceGetConfigIncludesHostCapabilities(t *testing.T) {
 		t.Fatal("expected HostCapabilities in GetConfig response")
 	}
 	var foundWebSearch bool
+	var foundDiscordVoice bool
 	for _, capItem := range doc.HostCapabilities {
 		if capItem.ID == "provider-search" {
 			foundWebSearch = true
 			if capItem.Label != "Web Search" || capItem.Category != "web" {
 				t.Fatalf("unexpected provider-search metadata: %+v", capItem)
 			}
-			if capItem.Enabled {
-				t.Fatalf("expected provider-search disabled before patch, got %+v", capItem)
+			if !capItem.Compiled || !capItem.Available || !capItem.Enabled || !capItem.Active {
+				t.Fatalf("expected provider-search auto-enabled and active on fresh start, got %+v", capItem)
+			}
+		}
+		if capItem.ID == "voice-native" {
+			foundDiscordVoice = true
+			if capItem.Label != "Discord Voice Channel" {
+				t.Fatalf("voice-native label = %q, want Discord Voice Channel", capItem.Label)
 			}
 		}
 	}
 	if !foundWebSearch {
 		t.Fatal("provider-search missing from HostCapabilities")
+	}
+	if !foundDiscordVoice {
+		t.Fatal("voice-native missing from HostCapabilities")
 	}
 }
 

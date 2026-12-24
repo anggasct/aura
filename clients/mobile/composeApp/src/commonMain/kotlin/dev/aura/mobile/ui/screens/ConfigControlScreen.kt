@@ -1130,12 +1130,17 @@ private fun HostCapabilitiesCard(
         }
     }
 
+    val availableIds = remember(caps) {
+        caps.filter { it.compiled && it.available }.map { it.id }.toSet()
+    }
+    val canEnableAll = !locked && availableIds.isNotEmpty() && !availableIds.all { it in selected }
+
     ControlCard(
         title = "Host Capabilities",
         subtitle = if (locked) {
             "Host capabilities are locked by host environment or read-only config."
         } else {
-            "Enable or disable what Aura can access on your host. Saving prompts one confirmation to save & restart."
+            "All supported capabilities on this host are enabled by default. Turn off any capability to restrict access; saving prompts one confirmation to save & restart."
         },
     ) {
         grouped.forEach { (groupTitle, items) ->
@@ -1180,13 +1185,24 @@ private fun HostCapabilitiesCard(
                     }
                     Switch(
                         checked = checked,
-                        enabled = !locked && usable,
+                        enabled = !locked && (usable || checked),
                         onCheckedChange = { on ->
                             selected = if (on) selected + cap.id else selected - cap.id
                         },
                     )
                 }
             }
+        }
+        if (canEnableAll) {
+            AuraActionButton(
+                label = "Enable All Available",
+                variant = AuraButtonVariant.Secondary,
+                fullWidth = true,
+                enabled = !locked,
+                onClick = {
+                    selected = selected + availableIds
+                },
+            )
         }
         AuraActionButton(
             label = if (hasChanges) "Save Capabilities" else "No Capability Changes",

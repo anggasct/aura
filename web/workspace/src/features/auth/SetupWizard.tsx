@@ -117,33 +117,6 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
   const [personaSoul, setPersonaSoul] = useState('You are Aura, a calm, direct personal AI assistant.');
   const [budgetTokens, setBudgetTokens] = useState('16000');
   const [safetyPreset, setSafetyPreset] = useState<'auto_safe' | 'strict'>('auto_safe');
-  const [enabledCapabilities, setEnabledCapabilities] = useState<string[]>(['provider-search', 'public-web']);
-
-  const normalizedCapsKey = [...enabledCapabilities].sort().join(',');
-  const activeCapabilityPreset: 'research' | 'assistant' | 'chat_only' | null =
-    normalizedCapsKey === 'provider-search,public-web'
-      ? 'research'
-      : normalizedCapsKey === 'exec-linux,provider-search,public-web,workspace-read,workspace-write'
-        ? 'assistant'
-        : normalizedCapsKey === ''
-          ? 'chat_only'
-          : null;
-
-  const applyCapabilityPreset = (next: 'research' | 'assistant' | 'chat_only') => {
-    if (next === 'research') {
-      setEnabledCapabilities(['provider-search', 'public-web']);
-    } else if (next === 'assistant') {
-      setEnabledCapabilities(['provider-search', 'public-web', 'workspace-read', 'workspace-write', 'exec-linux']);
-    } else {
-      setEnabledCapabilities([]);
-    }
-  };
-
-  const toggleSetupCapability = (capId: string) => {
-    setEnabledCapabilities((prev) =>
-      prev.includes(capId) ? prev.filter((c) => c !== capId) : [...prev, capId],
-    );
-  };
 
   const [telegramToken, setTelegramToken] = useState('');
   const [phase, setPhase] = useState<string | null>(null);
@@ -492,13 +465,6 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
         security: {
           approval_mode: safetyPreset,
         },
-        ...(enabledCapabilities.length > 0
-          ? {
-              capabilities: {
-                enabled: [...enabledCapabilities].sort(),
-              },
-            }
-          : {}),
       };
 
       const channelsPatch: Record<string, unknown> = {};
@@ -969,60 +935,12 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
                 <option value="strict">Strict (Confirm every external or write action)</option>
               </select>
             </div>
-            <div className="field" data-testid="setup-capabilities-picker">
-              <span className="field-label">What can Aura do on this Station?</span>
-              <span className="field-hint">
-                Choose which built-in capabilities to turn on right away. You can change these anytime in Settings → Security &amp; Reviewer.
+            <div className="banner banner-info" data-testid="setup-capabilities-ready-note">
+              <span>
+                All supported Station capabilities (Web Search, Project Files, Terminal, Code Interpreter, Browser,
+                Desktop, Matrix, and Discord Voice) are enabled automatically and can be adjusted anytime in Settings →
+                Security &amp; Reviewer.
               </span>
-              <div className="segmented" role="group" aria-label="Capability presets">
-                <button
-                  type="button"
-                  className="segmented-btn"
-                  aria-pressed={activeCapabilityPreset === 'research'}
-                  onClick={() => applyCapabilityPreset('research')}
-                >
-                  Chat &amp; Research (Recommended)
-                </button>
-                <button
-                  type="button"
-                  className="segmented-btn"
-                  aria-pressed={activeCapabilityPreset === 'assistant'}
-                  onClick={() => applyCapabilityPreset('assistant')}
-                >
-                  Coding &amp; Files
-                </button>
-                <button
-                  type="button"
-                  className="segmented-btn"
-                  aria-pressed={activeCapabilityPreset === 'chat_only'}
-                  onClick={() => applyCapabilityPreset('chat_only')}
-                >
-                  Chat Only
-                </button>
-              </div>
-              <div className="row-actions" style={{ flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-                {[
-                  { id: 'provider-search', label: 'Web Search (DuckDuckGo)' },
-                  { id: 'public-web', label: 'Web Reading' },
-                  { id: 'workspace-read', label: 'Read Project Files' },
-                  { id: 'workspace-write', label: 'Edit Project Files' },
-                  { id: 'exec-linux', label: 'Run Sandboxed Commands' },
-                ].map((cap) => {
-                  const active = enabledCapabilities.includes(cap.id);
-                  return (
-                    <button
-                      key={cap.id}
-                      type="button"
-                      className={`btn btn-sm ${active ? 'btn-primary' : ''}`}
-                      aria-pressed={active}
-                      data-testid={`setup-cap-${cap.id}`}
-                      onClick={() => toggleSetupCapability(cap.id)}
-                    >
-                      {cap.label}
-                    </button>
-                  );
-                })}
-              </div>
             </div>
             <div className="row-actions" style={{ justifyContent: 'space-between' }}>
               <button type="button" className="btn" onClick={() => setStep(2)}>

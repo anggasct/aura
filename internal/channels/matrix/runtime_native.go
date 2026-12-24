@@ -1,5 +1,3 @@
-//go:build matrix_native
-
 package matrix
 
 import (
@@ -93,7 +91,10 @@ func ProbeNative() NativeProbeResult {
 	}
 }
 
-func New(deps *Deps) (*Adapter, error) {
+func New(ctx context.Context, deps *Deps) (*Adapter, error) {
+	if ctx == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "matrix context must not be nil")
+	}
 	if deps == nil || deps.Config == nil {
 		return nil, fault.New(ErrorCodeInvalidArgument, "matrix dependencies and config must not be nil")
 	}
@@ -134,14 +135,14 @@ func New(deps *Deps) (*Adapter, error) {
 	}
 	defer clear(masterKey)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	initCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	store, err := OpenStore(ctx, dbPath, deps.Config.Instance, masterKey)
+	store, err := OpenStore(initCtx, dbPath, deps.Config.Instance, masterKey)
 	if err != nil {
 		return nil, err
 	}
-	cryptoMachine, err := NewCryptoMachine(ctx, store, deps.Config.UserID, deps.Config.DeviceID, nowFn())
+	cryptoMachine, err := NewCryptoMachine(initCtx, store, deps.Config.UserID, deps.Config.DeviceID, nowFn())
 	if err != nil {
 		_ = store.Close()
 		return nil, err

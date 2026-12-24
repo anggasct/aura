@@ -186,8 +186,8 @@ func HostCapabilityCatalog() []HostCapabilityMeta {
 		},
 		{
 			ID:          "voice-native",
-			Label:       "Live Native Voice",
-			Description: "Enable low-latency Discord live voice streaming.",
+			Label:       "Discord Voice Channel",
+			Description: "Join allowlisted Discord voice channels for real-time spoken conversation. In-app Talk Mode works automatically without this.",
 			Category:    "advanced",
 			Order:       90,
 		},

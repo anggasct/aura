@@ -606,7 +606,7 @@ const CAPABILITY_PLAIN_LABELS: Record<string, string> = {
   'code-interpreter': 'Code Execution',
   'browser-headless': 'Browser Automation',
   'matrix-native': 'Matrix Messaging',
-  'voice-native': 'Live Voice',
+  'voice-native': 'Discord Voice Channel',
   'desktop-gui': 'Desktop Control',
   'mcp-outbound': 'External Integrations',
 };
