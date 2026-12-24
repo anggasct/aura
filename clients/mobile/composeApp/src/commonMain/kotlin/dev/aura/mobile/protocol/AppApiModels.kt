@@ -154,10 +154,66 @@ data class PersonaSummary(
     @SerialName("is_customized") val isCustomized: Boolean = false,
     val enabled: Boolean = true,
     @SerialName("show_in_chat") val showInChat: Boolean = true,
+    @SerialName("tools_inherited") val toolsInherited: Boolean = false,
     @SerialName("model_route") val modelRoute: String = "",
     val audience: String = "owner",
     @SerialName("budget_tokens") val budgetTokens: Int = 0,
     val tools: List<String> = emptyList(),
+    val plugins: List<String> = emptyList(),
+    val knowledge: List<String> = emptyList(),
+    @SerialName("principal_tools") val principalTools: List<String> = emptyList(),
+    @SerialName("public_tools") val publicTools: List<String> = emptyList(),
+)
+
+@Serializable
+data class CatalogToolEntry(
+    val name: String = "",
+    val label: String = "",
+    val description: String = "",
+    val category: String = "",
+    @SerialName("category_label") val categoryLabel: String = "",
+    val risk: String = "read",
+    @SerialName("opt_in") val optIn: Boolean = false,
+    @SerialName("owner_only") val ownerOnly: Boolean = false,
+    @SerialName("required_capabilities") val requiredCapabilities: List<String> = emptyList(),
+    @SerialName("missing_capabilities") val missingCapabilities: List<String> = emptyList(),
+    val available: Boolean = true,
+    @SerialName("allow_trusted") val allowTrusted: Boolean = false,
+    @SerialName("allow_public") val allowPublic: Boolean = false,
+)
+
+@Serializable
+data class CatalogPluginEntry(
+    val id: String = "",
+    val name: String = "",
+    val description: String = "",
+    val state: String = "",
+    val enabled: Boolean = false,
+    val tools: List<String> = emptyList(),
+)
+
+@Serializable
+data class CatalogMCPServerEntry(
+    val name: String = "",
+    val entry: String = "",
+    val transport: String = "",
+    val trusted: Boolean = false,
+    val tools: List<String> = emptyList(),
+)
+
+@Serializable
+data class CatalogKnowledgeCollectionEntry(
+    val id: String = "",
+    val name: String = "",
+    val trusted: Boolean = false,
+)
+
+@Serializable
+data class PersonaCapabilitiesCatalog(
+    val tools: List<CatalogToolEntry> = emptyList(),
+    val plugins: List<CatalogPluginEntry> = emptyList(),
+    @SerialName("mcp_servers") val mcpServers: List<CatalogMCPServerEntry> = emptyList(),
+    @SerialName("knowledge_collections") val knowledgeCollections: List<CatalogKnowledgeCollectionEntry> = emptyList(),
 )
 
 @Serializable

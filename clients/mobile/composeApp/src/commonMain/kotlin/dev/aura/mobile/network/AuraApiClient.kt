@@ -86,6 +86,7 @@ import dev.aura.mobile.protocol.PairRedeemRequest
 import dev.aura.mobile.protocol.PairRedeemResponse
 import dev.aura.mobile.protocol.PairStatusResponse
 import dev.aura.mobile.protocol.PatchSessionResponse
+import dev.aura.mobile.protocol.PersonaCapabilitiesCatalog
 import dev.aura.mobile.protocol.PersonasResponse
 import dev.aura.mobile.protocol.PreviewStaleEnvelope
 import dev.aura.mobile.protocol.ProjectEnvelopeResponse
@@ -290,6 +291,17 @@ class AuraApiClient(
 
     suspend fun listPersonas(baseUrl: String, credential: String): PersonasResponse {
         val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/personas"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun getPersonaCapabilitiesCatalog(
+        baseUrl: String,
+        credential: String,
+    ): PersonaCapabilitiesCatalog {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/personas/capabilities-catalog"
         val response = httpClient.get(url) {
             header(HttpHeaders.Authorization, "Bearer $credential")
         }

@@ -19780,6 +19780,17 @@
     },
     {
       "method": "GET",
+      "path": "/v1/app/personas/capabilities-catalog",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "knowledge_collections",
+        "mcp_servers",
+        "plugins",
+        "tools"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/v1/app/projects",
       "auth": "owner_chat",
       "response_fields": [

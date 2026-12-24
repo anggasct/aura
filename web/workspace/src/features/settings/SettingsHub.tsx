@@ -1283,6 +1283,7 @@ export function SettingsHub({
                 doc={doc}
                 personas={personas}
                 avatarProfiles={avatarProfiles}
+                loadCapabilitiesCatalog={() => client.getPersonaCapabilitiesCatalog()}
                 onApplyPatch={(patch, reason, onCommitted) =>
                   applyWithOptionalPasskey(patch, reason, undefined, async () => {
                     if (onCommitted) {

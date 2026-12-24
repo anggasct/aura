@@ -44,7 +44,7 @@ Mobile **Settings** shares the **exact same 6 groups** as Web and Desktop (**Thi
 
 - **Quick QR Onboarding & Capabilities Setup:** Scan the QR code from your terminal Setup Card or Web App to claim a new server, pick safe starting capabilities (such as Web Search & Research), or approve a Web Browser QR sign-in.
 - **Projects & Sessions:** Create projects, edit slugs and Station folder paths, filter chats by persona, and fork conversations directly from the session drawer.
-- **Personas:** View, customize, enable/disable, or reset built-in personas (`Aura`, `Engineer`, `Reviewer`, `Researcher`), control **Show in Chat** visibility so everyday chat pickers stay clean, and create custom personas from cross-domain starter templates.
+- **Personas:** View, customize, enable/disable, or reset built-in personas (`Aura`, `Engineer`, `Reviewer`, `Researcher`), control **Show in Chat** visibility so everyday chat pickers stay clean, create custom personas from cross-domain starter templates, and select built-in tools, plugins, MCP servers, and knowledge collections using the visual Capabilities & Tools Picker.
 - **Models & Budget:** Connect AI providers, discover models automatically, assign Primary/Fallback/Fast roles, view the usage spend ledger, and set spending caps.
 - **Host Capabilities Checklist & Single-Confirmation `Save & Restart`:** Toggle compiled server capabilities with clear readiness status and apply restart-requiring changes under a single biometric prompt.
 - **Secrets Vault, Channels, Governance & Fleet:** Manage encrypted API keys, messaging channels, Action Reviewer, Fiduciary & Privacy (Emergency Halt, Trust Ladder, Estate Check-In), Active Sessions & Apps, Nodes, and encrypted Mesh sync.

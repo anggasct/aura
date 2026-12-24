@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { ConfigDocumentResponse, PersonaSummary } from '../../api/types';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { ConfigDocumentResponse, PersonaCapabilitiesCatalog, PersonaSummary } from '../../api/types';
 import { FingerprintIcon, PlusIcon, RefreshIcon, TrashIcon } from '../../components/Icons';
 import { PhaseProgress } from '../../components/PhaseProgress';
+import { PersonaCapabilitiesPicker } from './PersonaCapabilitiesPicker';
 import {
   PERSONA_STARTER_TEMPLATES,
   mergeRuntimeAndConfigPersonas,
+  resolvePresetTools,
   slugifyPersonaId,
   stripHydratedSoulFromSiblings,
   type MergedPersonaRecord,
@@ -66,6 +68,7 @@ interface PersonasScreenProps {
   doc: ConfigDocumentResponse;
   personas?: PersonaSummary[];
   avatarProfiles?: AvatarProfileRecord[];
+  loadCapabilitiesCatalog?: () => Promise<PersonaCapabilitiesCatalog>;
   onApplyPatch: (
     patch: Record<string, unknown>,
     reason: string,
@@ -77,10 +80,39 @@ interface PersonasScreenProps {
   ) => Promise<void>;
 }
 
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((item, idx) => item === b[idx]);
+}
+
+function stripOperationTools(list: readonly string[]): string[] {
+  return list.filter((name) => !name.startsWith('aura_'));
+}
+
+function syncTrustedToolsAndPrincipalCeiling(
+  baseTools: readonly string[],
+  toolsInherited: boolean,
+  rawPrincipalTools: readonly string[],
+  plugins: readonly string[],
+): { tools: string[]; principalTools: string[]; forceWriteTools: boolean } {
+  const pluginEntries = plugins.map((id) => `plugin_${id}`);
+  const cleanPrincipal = stripOperationTools(rawPrincipalTools).filter((t) => !t.startsWith('plugin_'));
+  const nextPrincipal = Array.from(new Set([...cleanPrincipal, ...pluginEntries]));
+  const nonPluginPrincipal = nextPrincipal.filter((t) => !t.startsWith('plugin_'));
+  const hasMcpInPrincipal = nonPluginPrincipal.some((t) => t.startsWith('mcp_'));
+  const cleanBase = stripOperationTools(baseTools);
+  const hadOpTool = baseTools.length !== cleanBase.length;
+  if (toolsInherited && !hasMcpInPrincipal && !hadOpTool) {
+    return { tools: [], principalTools: nextPrincipal, forceWriteTools: false };
+  }
+  const mergedTools = Array.from(new Set([...cleanBase, ...nonPluginPrincipal]));
+  return { tools: mergedTools, principalTools: nextPrincipal, forceWriteTools: true };
+}
+
 export function PersonasScreen({
   doc,
   personas = [],
   avatarProfiles = [],
+  loadCapabilitiesCatalog,
   onApplyPatch,
   onSaveAvatar,
 }: PersonasScreenProps) {
@@ -102,13 +134,45 @@ export function PersonasScreen({
     [active.id, avatarProfiles],
   );
 
+  const [catalog, setCatalog] = useState<PersonaCapabilitiesCatalog | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+
+  const refreshCatalog = useCallback(async () => {
+    if (!loadCapabilitiesCatalog) return;
+    setCatalogLoading(true);
+    setCatalogError(null);
+    try {
+      const next = await loadCapabilitiesCatalog();
+      setCatalog(next);
+    } catch (err) {
+      setCatalogError(err instanceof Error ? err.message : 'Failed to load available capabilities.');
+    } finally {
+      setCatalogLoading(false);
+    }
+  }, [loadCapabilitiesCatalog]);
+
+  useEffect(() => {
+    void refreshCatalog();
+  }, [refreshCatalog]);
+
+  const knownCatalogToolNames = useMemo(
+    () => new Set((catalog?.tools || []).map((t) => t.name)),
+    [catalog],
+  );
+
   const [name, setName] = useState(active.name || active.id);
   const [description, setDescription] = useState(active.description || '');
   const [soul, setSoul] = useState(() => initialInlineSoul(active));
   const [modelRoute, setModelRoute] = useState(active.model_route || '');
   const [budgetTokens, setBudgetTokens] = useState(String(active.limits?.budget_tokens ?? 16000));
   const [audience, setAudience] = useState(active.audience || 'owner');
-  const [toolsCSV, setToolsCSV] = useState((active.tools || []).join(', '));
+  const [toolsInherited, setToolsInherited] = useState(active.tools_inherited);
+  const [selectedTools, setSelectedTools] = useState<string[]>(active.tools || []);
+  const [principalTools, setPrincipalTools] = useState<string[]>(active.principal_tools || []);
+  const [publicTools, setPublicTools] = useState<string[]>(active.public_tools || []);
+  const [selectedPlugins, setSelectedPlugins] = useState<string[]>(active.plugins || []);
+  const [selectedKnowledge, setSelectedKnowledge] = useState<string[]>(active.knowledge || []);
   const [enabled, setEnabled] = useState(active.enabled);
   const [showInChat, setShowInChat] = useState(active.show_in_chat);
   const [avatarPreset, setAvatarPreset] = useState(baselineAvatar.preset_id);
@@ -127,8 +191,16 @@ export function PersonasScreen({
   const [newSoul, setNewSoul] = useState('');
   const [newShowInChat, setNewShowInChat] = useState(true);
   const [newBudgetTokens, setNewBudgetTokens] = useState('16000');
+  const [newToolsInherited, setNewToolsInherited] = useState(true);
+  const [newTools, setNewTools] = useState<string[]>([]);
+  const [newPlugins, setNewPlugins] = useState<string[]>([]);
+  const [newKnowledge, setNewKnowledge] = useState<string[]>([]);
 
   const activeToolsKey = (active.tools || []).join(', ');
+  const activePrincipalToolsKey = (active.principal_tools || []).join(', ');
+  const activePublicToolsKey = (active.public_tools || []).join(', ');
+  const activePluginsKey = (active.plugins || []).join(', ');
+  const activeKnowledgeKey = (active.knowledge || []).join(', ');
   const activeBudget = active.limits?.budget_tokens ?? 16000;
   const activeInitialSoul = initialInlineSoul(active);
 
@@ -139,7 +211,12 @@ export function PersonasScreen({
     setModelRoute(active.model_route || '');
     setBudgetTokens(String(activeBudget));
     setAudience(active.audience || 'owner');
-    setToolsCSV(activeToolsKey);
+    setToolsInherited(active.tools_inherited);
+    setSelectedTools(active.tools || []);
+    setPrincipalTools(active.principal_tools || []);
+    setPublicTools(active.public_tools || []);
+    setSelectedPlugins(active.plugins || []);
+    setSelectedKnowledge(active.knowledge || []);
     setEnabled(active.is_default ? true : active.enabled);
     setShowInChat(active.is_default ? true : active.show_in_chat);
   }, [
@@ -150,7 +227,12 @@ export function PersonasScreen({
     active.model_route,
     activeBudget,
     active.audience,
+    active.tools_inherited,
     activeToolsKey,
+    activePrincipalToolsKey,
+    activePublicToolsKey,
+    activePluginsKey,
+    activeKnowledgeKey,
     active.is_default,
     active.enabled,
     active.show_in_chat,
@@ -176,7 +258,12 @@ export function PersonasScreen({
     setModelRoute(p.model_route || '');
     setBudgetTokens(String(p.limits?.budget_tokens ?? 16000));
     setAudience(p.audience || 'owner');
-    setToolsCSV((p.tools || []).join(', '));
+    setToolsInherited(p.tools_inherited);
+    setSelectedTools(p.tools || []);
+    setPrincipalTools(p.principal_tools || []);
+    setPublicTools(p.public_tools || []);
+    setSelectedPlugins(p.plugins || []);
+    setSelectedKnowledge(p.knowledge || []);
     setEnabled(p.is_default ? true : p.enabled);
     setShowInChat(p.is_default ? true : p.show_in_chat);
     const nextAvatar = resolveAvatarFields(p.id, avatarProfiles);
@@ -204,6 +291,15 @@ export function PersonasScreen({
     setNewSoul(tpl.soul);
     setNewShowInChat(tpl.showInChat);
     setNewBudgetTokens(String(tpl.budgetTokens));
+    if (tpl.defaultToolPreset === 'all') {
+      setNewToolsInherited(true);
+      setNewTools([]);
+    } else {
+      setNewToolsInherited(false);
+      setNewTools(resolvePresetTools(tpl.defaultToolPreset, knownCatalogToolNames));
+    }
+    setNewPlugins([]);
+    setNewKnowledge([]);
   };
 
   const openCreateForm = () => {
@@ -246,6 +342,9 @@ export function PersonasScreen({
         enabled: true,
         show_in_chat: newShowInChat,
         limits: { budget_tokens: parsedBudget },
+        ...(!newToolsInherited && newTools.length > 0 ? { tools: newTools } : {}),
+        ...(newPlugins.length > 0 ? { plugins: newPlugins } : {}),
+        ...(newKnowledge.length > 0 ? { knowledge: newKnowledge } : {}),
       };
       const committed = await onApplyPatch(
         { agents: { definitions: [...baseDefs, created] } },
@@ -266,10 +365,35 @@ export function PersonasScreen({
     setError(null);
     setPhase('Validating persona → Saving changes → Updating active personas');
     try {
-      const parsedTools = toolsCSV
-        .split(',')
-        .map((t) => t.trim())
-        .filter(Boolean);
+      const isBuiltinSpecialist = active.is_builtin && !active.is_default;
+      const parsedPlugins = audience === 'public' ? [] : selectedPlugins;
+      let parsedTools = toolsInherited && !isBuiltinSpecialist ? [] : [...selectedTools];
+      let nextPrincipalTools = [...principalTools];
+      let nextPublicTools = [...publicTools];
+      let forceWriteTools = false;
+      if (audience === 'trusted') {
+        const synced = syncTrustedToolsAndPrincipalCeiling(
+          selectedTools,
+          toolsInherited && !isBuiltinSpecialist,
+          principalTools,
+          parsedPlugins,
+        );
+        parsedTools = synced.tools;
+        nextPrincipalTools = synced.principalTools;
+        forceWriteTools = synced.forceWriteTools;
+      } else if (audience === 'public') {
+        nextPublicTools = stripOperationTools(publicTools).filter(
+          (t) => !t.startsWith('mcp_') && !t.startsWith('plugin_'),
+        );
+        const cleanBase = stripOperationTools(selectedTools);
+        const hadOpTool = selectedTools.length !== cleanBase.length;
+        if (!toolsInherited || isBuiltinSpecialist || hadOpTool) {
+          parsedTools = Array.from(new Set([...cleanBase, ...nextPublicTools]));
+          forceWriteTools = true;
+        } else {
+          parsedTools = [];
+        }
+      }
       const nextName = name.trim() || active.id;
       const nextDescription = description.trim();
       const nextRoute = modelRoute.trim();
@@ -285,7 +409,13 @@ export function PersonasScreen({
 
       const prevTools = active.tools || [];
       const toolsChanged =
-        parsedTools.length !== prevTools.length || parsedTools.some((t, idx) => t !== prevTools[idx]);
+        forceWriteTools ||
+        toolsInherited !== active.tools_inherited ||
+        ((!toolsInherited || isBuiltinSpecialist) && !sameStringList(parsedTools, prevTools));
+      const principalToolsChanged = !sameStringList(nextPrincipalTools, active.principal_tools || []);
+      const publicToolsChanged = !sameStringList(nextPublicTools, active.public_tools || []);
+      const pluginsChanged = !sameStringList(parsedPlugins, active.plugins || []);
+      const knowledgeChanged = !sameStringList(selectedKnowledge, active.knowledge || []);
       const configChanged =
         nextName !== (active.name || active.id) ||
         nextDescription !== (active.description || '') ||
@@ -295,7 +425,11 @@ export function PersonasScreen({
         nextBudget !== (active.limits?.budget_tokens ?? 16000) ||
         nextEnabled !== active.enabled ||
         nextShowInChat !== active.show_in_chat ||
-        toolsChanged;
+        toolsChanged ||
+        principalToolsChanged ||
+        publicToolsChanged ||
+        pluginsChanged ||
+        knowledgeChanged;
 
       const avatarPayload = {
         preset_id: avatarPreset,
@@ -325,6 +459,14 @@ export function PersonasScreen({
               ...(nextRoute || base.model_route !== undefined ? { model_route: nextRoute } : {}),
               audience,
               tools: parsedTools,
+              plugins: parsedPlugins,
+              knowledge: selectedKnowledge,
+              ...(audience === 'trusted' || (base.principal_tools && base.principal_tools.length > 0)
+                ? { principal_tools: nextPrincipalTools }
+                : {}),
+              ...(audience === 'public' || (base.public_tools && base.public_tools.length > 0)
+                ? { public_tools: nextPublicTools }
+                : {}),
               limits: { ...(base.limits || {}), budget_tokens: nextBudget },
             }
           : {
@@ -338,6 +480,14 @@ export function PersonasScreen({
               ...(nextRoute || base.model_route !== undefined ? { model_route: nextRoute } : {}),
               audience,
               tools: parsedTools,
+              plugins: parsedPlugins,
+              knowledge: selectedKnowledge,
+              ...(audience === 'trusted' || (base.principal_tools && base.principal_tools.length > 0)
+                ? { principal_tools: nextPrincipalTools }
+                : {}),
+              ...(audience === 'public' || (base.public_tools && base.public_tools.length > 0)
+                ? { public_tools: nextPublicTools }
+                : {}),
               limits: { ...(base.limits || {}), budget_tokens: nextBudget },
             };
 
@@ -371,6 +521,18 @@ export function PersonasScreen({
         }
         if (toolsChanged) {
           record.tools = parsedTools;
+        }
+        if (principalToolsChanged) {
+          record.principal_tools = nextPrincipalTools;
+        }
+        if (publicToolsChanged) {
+          record.public_tools = nextPublicTools;
+        }
+        if (pluginsChanged) {
+          record.plugins = parsedPlugins;
+        }
+        if (knowledgeChanged) {
+          record.knowledge = selectedKnowledge;
         }
         if (nextBudget !== (active.limits?.budget_tokens ?? 16000)) {
           record.limits = { budget_tokens: nextBudget };
@@ -624,6 +786,25 @@ export function PersonasScreen({
               />
             </div>
 
+            <PersonaCapabilitiesPicker
+              catalog={catalog}
+              loading={catalogLoading}
+              error={catalogError}
+              onRetry={loadCapabilitiesCatalog ? () => void refreshCatalog() : undefined}
+              audience="owner"
+              toolsInherited={newToolsInherited}
+              selectedTools={newTools}
+              selectedPlugins={newPlugins}
+              selectedKnowledge={newKnowledge}
+              onChangeTools={(nextTools, inherited) => {
+                setNewTools(nextTools);
+                setNewToolsInherited(inherited);
+              }}
+              onChangePlugins={setNewPlugins}
+              onChangeKnowledge={setNewKnowledge}
+              testIdPrefix="new-persona-cap"
+            />
+
             <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
               <button type="button" className="btn" onClick={() => setCreating(false)} disabled={phase !== null}>
                 Cancel
@@ -848,21 +1029,34 @@ export function PersonasScreen({
               />
             </div>
 
-            <div className="field">
-              <label className="field-label" htmlFor="persona-tools">
-                <span>Allowed Tools</span>
-                <span className="badge badge-warn">
-                  <FingerprintIcon size={12} /> Passkey
-                </span>
-              </label>
-              <input
-                id="persona-tools"
-                className="input mono"
-                value={toolsCSV}
-                onChange={(e) => setToolsCSV(e.target.value)}
-                placeholder="Leave blank to inherit defaults, or list tool names"
-              />
-            </div>
+            <PersonaCapabilitiesPicker
+              catalog={catalog}
+              loading={catalogLoading}
+              error={catalogError}
+              onRetry={loadCapabilitiesCatalog ? () => void refreshCatalog() : undefined}
+              audience={audience}
+              isMainBuiltin={active.is_default}
+              isBuiltinSpecialist={active.is_builtin && !active.is_default}
+              toolsInherited={audience === 'owner' ? toolsInherited : false}
+              selectedTools={
+                audience === 'trusted' ? principalTools : audience === 'public' ? publicTools : selectedTools
+              }
+              selectedPlugins={selectedPlugins}
+              selectedKnowledge={selectedKnowledge}
+              onChangeTools={(nextTools, inherited) => {
+                if (audience === 'trusted') {
+                  setPrincipalTools(nextTools);
+                } else if (audience === 'public') {
+                  setPublicTools(nextTools);
+                } else {
+                  setSelectedTools(nextTools);
+                  setToolsInherited(inherited);
+                }
+              }}
+              onChangePlugins={setSelectedPlugins}
+              onChangeKnowledge={setSelectedKnowledge}
+              testIdPrefix="edit-persona-cap"
+            />
 
             <div className="grid-2">
               <div className="field">

@@ -265,6 +265,12 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 		},
 		{
 			Method:         http.MethodGet,
+			Path:           "/v1/app/personas/capabilities-catalog",
+			Auth:           "owner_config_admin",
+			ResponseFields: fieldsOf[PersonaCapabilitiesCatalog](),
+		},
+		{
+			Method:         http.MethodGet,
 			Path:           "/v1/app/commands",
 			Auth:           "owner_chat",
 			ResponseFields: sortedFields("commands"),

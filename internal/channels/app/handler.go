@@ -72,20 +72,25 @@ type TurnSubmitter interface {
 }
 
 type PersonaSummary struct {
-	ID           string         `json:"id"`
-	Name         string         `json:"name"`
-	Description  string         `json:"description,omitempty"`
-	Instructions string         `json:"instructions,omitempty"`
-	IsDefault    bool           `json:"is_default"`
-	IsBuiltin    bool           `json:"is_builtin"`
-	IsCustomized bool           `json:"is_customized"`
-	Enabled      bool           `json:"enabled"`
-	ShowInChat   bool           `json:"show_in_chat"`
-	ModelRoute   string         `json:"model_route,omitempty"`
-	Audience     string         `json:"audience,omitempty"`
-	BudgetTokens int            `json:"budget_tokens,omitempty"`
-	Tools        []string       `json:"tools,omitempty"`
-	Avatar       *AvatarSummary `json:"avatar,omitempty"`
+	ID             string         `json:"id"`
+	Name           string         `json:"name"`
+	Description    string         `json:"description,omitempty"`
+	Instructions   string         `json:"instructions,omitempty"`
+	IsDefault      bool           `json:"is_default"`
+	IsBuiltin      bool           `json:"is_builtin"`
+	IsCustomized   bool           `json:"is_customized"`
+	Enabled        bool           `json:"enabled"`
+	ShowInChat     bool           `json:"show_in_chat"`
+	ToolsInherited bool           `json:"tools_inherited,omitempty"`
+	ModelRoute     string         `json:"model_route,omitempty"`
+	Audience       string         `json:"audience,omitempty"`
+	BudgetTokens   int            `json:"budget_tokens,omitempty"`
+	Tools          []string       `json:"tools,omitempty"`
+	Plugins        []string       `json:"plugins,omitempty"`
+	Knowledge      []string       `json:"knowledge,omitempty"`
+	PrincipalTools []string       `json:"principal_tools,omitempty"`
+	PublicTools    []string       `json:"public_tools,omitempty"`
+	Avatar         *AvatarSummary `json:"avatar,omitempty"`
 }
 
 type PersonaLookup interface {
@@ -104,6 +109,7 @@ type HandlerOptions struct {
 	Sessions              SessionStore
 	Turns                 TurnSubmitter
 	Personas              PersonaLookup
+	PersonaCatalog        PersonaCapabilitiesCatalogProvider
 	Hub                   *turn.SessionHub
 	ApprovalCards         durable.ApprovalCardStore
 	ApprovalResolver      durable.ApprovalResolver
@@ -158,6 +164,7 @@ type Handler struct {
 	sessions              SessionStore
 	turns                 TurnSubmitter
 	personas              PersonaLookup
+	personaCatalog        PersonaCapabilitiesCatalogProvider
 	hub                   *turn.SessionHub
 	approvalCards         durable.ApprovalCardStore
 	approvalResolver      durable.ApprovalResolver
@@ -246,6 +253,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		sessions:              opts.Sessions,
 		turns:                 opts.Turns,
 		personas:              opts.Personas,
+		personaCatalog:        opts.PersonaCatalog,
 		hub:                   opts.Hub,
 		approvalCards:         opts.ApprovalCards,
 		approvalResolver:      opts.ApprovalResolver,
@@ -463,6 +471,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.handleListPersonas(w, r, dev)
+		return
+	case path == "/v1/app/personas/capabilities-catalog" && r.Method == http.MethodGet:
+		if !requireCap(w, dev, appdevice.CapabilityConfigAdmin) {
+			return
+		}
+		h.handlePersonaCapabilitiesCatalog(w, r)
 		return
 	case strings.HasPrefix(path, "/v1/app/avatars/"):
 		h.routeAvatars(w, r, dev, strings.TrimPrefix(path, "/v1/app/avatars/"))
@@ -1024,6 +1038,11 @@ func (h *Handler) handleListPersonas(w http.ResponseWriter, r *http.Request, dev
 		for i := range personas {
 			personas[i].Instructions = ""
 			personas[i].Tools = nil
+			personas[i].Plugins = nil
+			personas[i].Knowledge = nil
+			personas[i].PrincipalTools = nil
+			personas[i].PublicTools = nil
+			personas[i].ToolsInherited = false
 			personas[i].Audience = ""
 			personas[i].BudgetTokens = 0
 			personas[i].IsCustomized = false

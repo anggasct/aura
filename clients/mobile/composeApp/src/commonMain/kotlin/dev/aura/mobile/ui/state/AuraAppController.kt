@@ -116,6 +116,7 @@ import dev.aura.mobile.protocol.OperationDataParser
 import dev.aura.mobile.protocol.OperationExecuteOutcome
 import dev.aura.mobile.protocol.OperationPreviewStaleException
 import dev.aura.mobile.protocol.OperationPreviewView
+import dev.aura.mobile.protocol.PersonaCapabilitiesCatalog
 import dev.aura.mobile.protocol.PersonaSummary
 import dev.aura.mobile.protocol.PushRegistrationRequest
 import dev.aura.mobile.protocol.ReviewerSuggestionItem
@@ -9997,6 +9998,8 @@ class AuraAppController(
                         phase = ConfigControlPhase.LOADING,
                         error = null,
                         missingConfigAdmin = false,
+                        personaCapabilitiesCatalogLoading = true,
+                        personaCapabilitiesCatalogError = null,
                     ),
                 )
             }
@@ -10040,11 +10043,22 @@ class AuraAppController(
                             null
                         }
                     }
+                    val personaCatalogDef = async {
+                        val paired = _state.value.paired ?: return@async Pair<PersonaCapabilitiesCatalog?, String?>(null, "Not paired to an Aura server.")
+                        try {
+                            Pair(api.getPersonaCapabilitiesCatalog(paired.baseUrl, paired.credential), null)
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (err: Exception) {
+                            Pair(null, err.message ?: "Failed to load available capabilities.")
+                        }
+                    }
                     val doc = docDef.await()
                     val schemaRes = schemaDef.await()
                     val secrets = secretsDef.await()
                     val revisions = revisionsDef.await()
                     val legacySecrets = legacyDef.await()
+                    val (personaCatalog, personaCatalogErr) = personaCatalogDef.await()
                     _state.update { st ->
                         val cur = st.configControl
                         val (nextEtag, nextSections) = when (schemaRes) {
@@ -10059,6 +10073,9 @@ class AuraAppController(
                                 secrets = secrets ?: cur.secrets,
                                 legacySecrets = legacySecrets ?: cur.legacySecrets,
                                 revisions = revisions ?: cur.revisions,
+                                personaCapabilitiesCatalog = personaCatalog ?: cur.personaCapabilitiesCatalog,
+                                personaCapabilitiesCatalogLoading = false,
+                                personaCapabilitiesCatalogError = if (personaCatalog != null) null else personaCatalogErr,
                                 phase = ConfigControlPhase.IDLE,
                                 error = null,
                                 missingConfigAdmin = false,
