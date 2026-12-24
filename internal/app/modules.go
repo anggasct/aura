@@ -146,6 +146,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/security"
+	"github.com/anggasct/aura/internal/platform/selfupdate"
 	"github.com/anggasct/aura/internal/platform/server"
 	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/sqlite"
@@ -6401,24 +6402,26 @@ type appCommandWiring struct {
 }
 
 type appWorkspaceWiring struct {
-	checkpoints        *workspace.CheckpointManager
-	projects           *workspace.ProjectStore
-	securityPolicy     *security.Policy
-	profile            string
-	safeMode           bool
-	meshMod            *mesh.Module
-	diagnostics        appchannel.DiagnosticsService
-	onPairingCancelled func(context.Context, *durable.ApprovalCard)
-	secretVault        *secret.Vault
-	liveCfg            *atomic.Pointer[appconfig.Config]
-	activeCapabilities []string
-	plugins            *plugin.Service
-	pluginMod          *plugin.Module
-	registryClient     *auraregistry.Client
-	skillsEngine       *skills.Engine
-	agentRegistry      *auraagent.Registry
-	mcpMod             *mcp.Module
-	knowledgeSvc       *knowledge.Service
+	checkpoints            *workspace.CheckpointManager
+	projects               *workspace.ProjectStore
+	securityPolicy         *security.Policy
+	profile                string
+	configPath             string
+	safeMode               bool
+	meshMod                *mesh.Module
+	diagnostics            appchannel.DiagnosticsService
+	onPairingCancelled     func(context.Context, *durable.ApprovalCard)
+	onSelfUpdateJobManager func(closeFn func(context.Context) error)
+	secretVault            *secret.Vault
+	liveCfg                *atomic.Pointer[appconfig.Config]
+	activeCapabilities     []string
+	plugins                *plugin.Service
+	pluginMod              *plugin.Module
+	registryClient         *auraregistry.Client
+	skillsEngine           *skills.Engine
+	agentRegistry          *auraagent.Registry
+	mcpMod                 *mcp.Module
+	knowledgeSvc           *knowledge.Service
 }
 
 type appPersonaCapabilitiesCatalogProvider struct {
@@ -6746,8 +6749,11 @@ type appRuntimeMetaProvider struct {
 
 func (p *appRuntimeMetaProvider) RuntimeMeta(ctx context.Context) appchannel.ServerRuntimeMeta {
 	meta := appchannel.ServerRuntimeMeta{
-		Profile:  p.profile,
-		SafeMode: p.safeMode,
+		Profile:       p.profile,
+		SafeMode:      p.safeMode,
+		ServerVersion: version,
+		ServerCommit:  commit,
+		ServerBuilt:   date,
 	}
 	if meta.Profile == "" {
 		meta.Profile = "core"
@@ -7634,6 +7640,164 @@ func buildBuiltInDiscoverCatalog(ctx context.Context, svc *plugin.Service, insta
 	}
 }
 
+type appSystemUpdateAdapter struct {
+	jobMgr *selfupdate.JobManager
+	store  *configcontrol.Store
+}
+
+func (a *appSystemUpdateAdapter) HostingStatus(ctx context.Context) selfupdate.HostingStatus {
+	return a.jobMgr.HostingStatus(ctx)
+}
+
+func (a *appSystemUpdateAdapter) Check(ctx context.Context, req *selfupdate.CheckRequest) (selfupdate.CheckResult, error) {
+	return a.jobMgr.Check(ctx, req)
+}
+
+func (a *appSystemUpdateAdapter) AvailableBackups(ctx context.Context) []selfupdate.BackupInfo {
+	return a.jobMgr.AvailableBackups(ctx)
+}
+
+func (a *appSystemUpdateAdapter) IssueChallenge(ctx context.Context, dev *appdevice.Device, action, targetVersion, targetSHA256 string) (*configcontrol.SystemUpdateChallenge, error) {
+	return a.store.IssueSystemUpdateChallenge(ctx, dev.ID, dev.OwnerID, action, targetVersion, targetSHA256)
+}
+
+func (a *appSystemUpdateAdapter) VerifyAndConsumeChallenge(ctx context.Context, dev *appdevice.Device, action, targetVersion, targetSHA256 string, proof *configcontrol.UnlockProof) error {
+	return a.store.VerifyAndConsumeSystemUpdateChallenge(ctx, dev, action, targetVersion, targetSHA256, proof)
+}
+
+func (a *appSystemUpdateAdapter) StartApply(ctx context.Context, req *selfupdate.ApplyJobRequest) (selfupdate.JobState, error) {
+	return a.jobMgr.StartApply(ctx, req)
+}
+
+func (a *appSystemUpdateAdapter) StartRollback(ctx context.Context, req *selfupdate.RollbackJobRequest) (selfupdate.JobState, error) {
+	return a.jobMgr.StartRollback(ctx, req)
+}
+
+func (a *appSystemUpdateAdapter) ReadStatus(_ context.Context) (selfupdate.JobState, error) {
+	return a.jobMgr.ReadStatus()
+}
+
+func (a *appSystemUpdateAdapter) Close(ctx context.Context) error {
+	return a.jobMgr.Close(ctx)
+}
+
+func resolveLoopbackProbeURL(listenAddr string) string {
+	raw := strings.TrimSpace(listenAddr)
+	if raw == "" {
+		return selfupdate.DefaultProbeURL
+	}
+	host, port, err := net.SplitHostPort(raw)
+	if err != nil || strings.TrimSpace(port) == "" {
+		return selfupdate.DefaultProbeURL
+	}
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "", "0.0.0.0", "localhost":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/readyz"
+}
+
+func buildAppSystemUpdateService(
+	cfg *appconfig.Config,
+	db *sql.DB,
+	configPath string,
+	buildProfile string,
+	hub *turn.SessionHub,
+	store *configcontrol.Store,
+	logger *slog.Logger,
+) *appSystemUpdateAdapter {
+	if cfg == nil || db == nil || store == nil {
+		return nil
+	}
+	storagePath, err := storage.ResolveDataRoot(&cfg.Storage)
+	if err != nil || strings.TrimSpace(storagePath) == "" {
+		return nil
+	}
+	updater, err := selfupdate.New(&selfupdate.Deps{
+		APIBaseURL: strings.TrimSpace(os.Getenv("AURA_API_BASE_URL")),
+		BinaryPath: strings.TrimSpace(os.Getenv("AURA_UPDATE_BINARY")),
+		Current: selfupdate.BuildMeta{
+			Version:  version,
+			Commit:   commit,
+			Built:    date,
+			Platform: goruntime.GOOS + "/" + goruntime.GOARCH,
+			Profile:  cmp.Or(strings.TrimSpace(buildProfile), "core"),
+		},
+	})
+	if err != nil {
+		if logger != nil {
+			logger.WarnContext(context.Background(), "self-update client initialization skipped", "component", "selfupdate", "error", err.Error())
+		}
+		return nil
+	}
+	jobMgr, err := selfupdate.NewJobManager(&selfupdate.JobManagerDeps{
+		Updater:     updater,
+		DB:          db,
+		StoragePath: storagePath,
+		ConfigPath:  configPath,
+		ProbeURL:    resolveLoopbackProbeURL(cfg.Health.Listen),
+		Logger:      logger,
+		OnProgress: func(_ context.Context, evt selfupdate.JobProgressEvent) {
+			appchannel.PublishSystemUpdateProgress(hub, principal.OwnerID, &evt)
+		},
+		OnComplete: func(_ context.Context, state selfupdate.JobState) {
+			appchannel.PublishSystemUpdateCompleted(hub, principal.OwnerID, version, &state)
+		},
+	})
+	if err != nil {
+		if logger != nil {
+			logger.WarnContext(context.Background(), "self-update job manager initialization skipped", "component", "selfupdate", "error", err.Error())
+		}
+		return nil
+	}
+	return &appSystemUpdateAdapter{
+		jobMgr: jobMgr,
+		store:  store,
+	}
+}
+
+type selfUpdateBootReconciler struct {
+	storagePath string
+	probe       *health.ProbeServer
+	hub         *turn.SessionHub
+	push        *appdevice.PushDispatcher
+	logger      *slog.Logger
+	now         func() time.Time
+}
+
+func (r *selfUpdateBootReconciler) Run(ctx context.Context) {
+	if r == nil || r.probe == nil || strings.TrimSpace(r.storagePath) == "" {
+		return
+	}
+	if _, err := r.probe.BoundAddr(ctx); err != nil {
+		return
+	}
+	_, _, err := selfupdate.ReconcileBootState(ctx, selfupdate.ReconcileOptions{
+		StoragePath: r.storagePath,
+		Logger:      r.logger,
+		Now:         r.now,
+		OnComplete: func(cbCtx context.Context, state selfupdate.JobState) error {
+			appchannel.PublishSystemUpdateCompleted(r.hub, principal.OwnerID, version, &state)
+			if r.push != nil && (state.State == selfupdate.JobPhaseRolledBack || state.State == selfupdate.JobPhaseFailed) {
+				_ = r.push.EnqueueForOwner(
+					cbCtx,
+					principal.OwnerID,
+					appdevice.PushEventProactiveAlert,
+					"selfupdate:"+state.JobID,
+					appdevice.PushPriorityTimeSensitive,
+					"selfupdate:"+state.JobID,
+				)
+			}
+			return nil
+		},
+	})
+	if err != nil && !errors.Is(err, context.Canceled) && r.logger != nil {
+		r.logger.WarnContext(ctx, "self-update boot reconciliation failed", "component", "selfupdate", "error", err.Error())
+	}
+}
+
 func buildAppChannel(
 	cfg *appconfig.Config,
 	db *sql.DB,
@@ -7679,8 +7843,10 @@ func buildAppChannel(
 		realtimeSpeech = talkMgr
 	}
 	var webAuthnSvc appchannel.WebAuthnService
+	var configStore *configcontrol.Store
 	if provider, ok := configControl.(interface{ Store() *configcontrol.Store }); ok && provider.Store() != nil {
-		webAuthnSvc = provider.Store()
+		configStore = provider.Store()
+		webAuthnSvc = configStore
 	}
 	appTurns := turnstore.NewTurnStore(db)
 	if canvasSvc != nil {
@@ -7696,12 +7862,16 @@ func buildAppChannel(
 	var liveCfg *atomic.Pointer[appconfig.Config]
 	var personaCatalog appchannel.PersonaCapabilitiesCatalogProvider
 	var pluginsHub appchannel.PluginsHubProvider
+	var configPath string
+	var buildProfile string
 	if wsWiring != nil {
 		if wsWiring.checkpoints != nil {
 			wsCheckpoints = wsWiring.checkpoints
 		}
 		wsProjects = wsWiring.projects
 		wsSecurity = wsWiring.securityPolicy
+		buildProfile = wsWiring.profile
+		configPath = wsWiring.configPath
 		runtimeMeta = &appRuntimeMetaProvider{
 			profile:  wsWiring.profile,
 			safeMode: wsWiring.safeMode,
@@ -7732,6 +7902,14 @@ func buildAppChannel(
 	}
 	if secretVault == nil {
 		secretVault = resolvedAllSecrets(cfg)
+	}
+	systemUpdateAdapter := buildAppSystemUpdateService(cfg, db, configPath, buildProfile, hub, configStore, logger)
+	var systemUpdateSvc appchannel.SystemUpdateService
+	if systemUpdateAdapter != nil {
+		systemUpdateSvc = systemUpdateAdapter
+		if wsWiring != nil && wsWiring.onSelfUpdateJobManager != nil {
+			wsWiring.onSelfUpdateJobManager(systemUpdateAdapter.Close)
+		}
 	}
 	srv, err := appchannel.New(&appchannel.Deps{
 		Handler: appchannel.HandlerOptions{
@@ -7790,6 +7968,7 @@ func buildAppChannel(
 			SetupControl:         setupControl,
 			Purchases:            newAppPurchasesServiceAdapter(purchasesSvc),
 			RuntimeMeta:          runtimeMeta,
+			SystemUpdate:         systemUpdateSvc,
 			Projects:             wsProjects,
 			SecurityPolicy:       wsSecurity,
 			RemoteWorkspace:      newAppRemoteWorkspaceReader(nodesSvc, secretVault),

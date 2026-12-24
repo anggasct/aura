@@ -34,9 +34,12 @@ type MeshStatusSummary struct {
 }
 
 type ServerRuntimeMeta struct {
-	Profile    string            `json:"profile"`
-	SafeMode   bool              `json:"safe_mode"`
-	MeshStatus MeshStatusSummary `json:"mesh_status"`
+	Profile       string            `json:"profile"`
+	SafeMode      bool              `json:"safe_mode"`
+	MeshStatus    MeshStatusSummary `json:"mesh_status"`
+	ServerVersion string            `json:"server_version,omitempty"`
+	ServerCommit  string            `json:"server_commit,omitempty"`
+	ServerBuilt   string            `json:"server_built,omitempty"`
 }
 
 type RuntimeMetaProvider interface {

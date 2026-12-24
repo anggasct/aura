@@ -10,6 +10,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/diagnostics"
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/selfupdate"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
@@ -1013,6 +1014,12 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			ResponseFields: fieldsOf[DiagnosticsPromoteResponse](),
 		},
 		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/system/capabilities",
+			Auth:           "web_session",
+			ResponseFields: fieldsOf[SystemCapabilitiesResponse](),
+		},
+		{
 			Method:         http.MethodPost,
 			Path:           "/v1/app/system/restart",
 			Auth:           "owner_config_admin",
@@ -1036,6 +1043,39 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			Path:           "/v1/app/relay/reconnect",
 			Auth:           "owner",
 			ResponseFields: fieldsOf[RelayReconnectResponse](),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/system/update/check",
+			Auth:           "owner_config_admin",
+			ResponseFields: fieldsOf[SystemUpdateCheckResponse](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/system/update/challenge",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[SystemUpdateChallengeRequest](),
+			ResponseFields: fieldsOf[configcontrol.SystemUpdateChallenge](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/system/update/apply",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[SystemUpdateApplyRequest](),
+			ResponseFields: fieldsOf[SystemUpdateJobAcceptedResponse](),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/system/update/status",
+			Auth:           "owner_config_admin",
+			ResponseFields: fieldsOf[SystemUpdateStatusResponse](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/system/update/rollback",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[SystemUpdateRollbackRequest](),
+			ResponseFields: fieldsOf[SystemUpdateJobAcceptedResponse](),
 		},
 		{
 			Method: http.MethodPost,
@@ -1086,6 +1126,8 @@ func ContractWSFrames() WSFramesContract {
 		wsTypeConfigUpdated,
 		wsTypeDiagnosticsClientError,
 		wsTypeProjectChanged,
+		wsTypeSystemUpdateCompleted,
+		wsTypeSystemUpdateProgress,
 		"error",
 		"message.accepted",
 		"pong",
@@ -1147,6 +1189,15 @@ func ContractErrorCodes() []string {
 		string(ErrorCodeOperationFailed),
 		string(ErrorCodeCSRFOrOriginRejected),
 		string(ErrorCodeWorkspacePathDenied),
+		string(ErrorCodeClientUpgradeRequired),
+		string(selfupdate.ErrorCodeBackupFailed),
+		string(selfupdate.ErrorCodeDowngradeRejected),
+		string(selfupdate.ErrorCodeInProgress),
+		string(selfupdate.ErrorCodeModeUnsupported),
+		string(selfupdate.ErrorCodeProfileMismatch),
+		string(selfupdate.ErrorCodeRollbackUnavailable),
+		string(selfupdate.ErrorCodeSignatureInvalid),
+		string(selfupdate.ErrorCodeTargetChanged),
 		string(appdevice.ErrorCodeQRLoginNotPending),
 		string(appdevice.ErrorCodeQRLoginCodeMismatch),
 		string(appdevice.ErrorCodeQRLoginAlreadyClaimed),

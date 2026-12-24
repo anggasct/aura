@@ -4239,6 +4239,7 @@ func (b *build) buildProbe() error {
 		if s.purchasesMod != nil {
 			purchasesSvc = s.purchasesMod.Service()
 		}
+		var closeSelfUpdateJobs func(context.Context) error
 		appSrv, appChecks, appErr := buildAppChannel(
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
@@ -4251,10 +4252,14 @@ func (b *build) buildProbe() error {
 				projects:           b.projectStore,
 				securityPolicy:     b.securityPolicy,
 				profile:            string(b.result.CapabilityReport.Profile()),
+				configPath:         b.result.Path,
 				safeMode:           safeMode,
 				meshMod:            s.meshMod,
 				diagnostics:        diagnosticsSvc,
 				onPairingCancelled: onPairingCancelled,
+				onSelfUpdateJobManager: func(closeFn func(context.Context) error) {
+					closeSelfUpdateJobs = closeFn
+				},
 				secretVault:        b.sharedSecretVault(),
 				liveCfg:            b.liveCfg,
 				activeCapabilities: b.result.CapabilityReport.Active(),
@@ -4271,6 +4276,14 @@ func (b *build) buildProbe() error {
 		if appErr != nil {
 			return appErr
 		}
+		if closeSelfUpdateJobs != nil {
+			if err := b.group.Add(&lifecycleStage{
+				name: "selfupdate_jobs",
+				stop: closeSelfUpdateJobs,
+			}); err != nil {
+				return err
+			}
+		}
 		s.appServer = appSrv
 		appRelayServerRef.Store(appSrv)
 		if s.nodeTransport != nil {
@@ -4283,6 +4296,19 @@ func (b *build) buildProbe() error {
 		return err
 	}
 	s.probe = probeServer
+	if dataRoot, rootErr := storage.ResolveDataRoot(&cfg.Storage); rootErr == nil && strings.TrimSpace(dataRoot) != "" {
+		reconciler := &selfUpdateBootReconciler{
+			storagePath: dataRoot,
+			probe:       probeServer,
+			hub:         s.appHub,
+			push:        s.appPush,
+			logger:      b.logger,
+			now:         b.clock.Now,
+		}
+		if err := b.group.Add(server.Background("selfupdate_boot_reconciler", reconciler.Run)); err != nil {
+			return err
+		}
+	}
 	s.listeners = server.New(server.Options{
 		Logger:          b.logger,
 		ShutdownTimeout: time.Duration(cfg.Runtime.ShutdownTimeout),

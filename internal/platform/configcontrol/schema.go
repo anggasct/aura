@@ -5,6 +5,7 @@ import "github.com/anggasct/aura/internal/platform/sqlite"
 const (
 	SchemaOwnerName  = "configcontrol"
 	schemaStepVer    = 106
+	schemaStep138Ver = 138
 	schemaStep106SQL = `
 CREATE TABLE config_revision (
     revision INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -89,6 +90,22 @@ CREATE TABLE app_setup_token (
     created_at TEXT NOT NULL
 );
 `
+	schemaStep138SQL = `
+CREATE TABLE app_system_update_challenge (
+    nonce TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('apply', 'rollback')),
+    target_version TEXT NOT NULL,
+    target_sha256 TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    consumed_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_app_system_update_challenge_expires
+    ON app_system_update_challenge (expires_at);
+`
 )
 
 func Schema() sqlite.SchemaOwner {
@@ -96,6 +113,7 @@ func Schema() sqlite.SchemaOwner {
 		Name: SchemaOwnerName,
 		Steps: []sqlite.Step{
 			{Version: schemaStepVer, SQL: schemaStep106SQL},
+			{Version: schemaStep138Ver, SQL: schemaStep138SQL},
 		},
 	}
 }
