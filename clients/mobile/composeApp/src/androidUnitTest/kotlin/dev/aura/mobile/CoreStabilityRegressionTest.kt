@@ -1,6 +1,7 @@
 package dev.aura.mobile
 
 import dev.aura.mobile.domain.ApprovalCoordinator
+import dev.aura.mobile.domain.ConfigControlCoordinator
 import dev.aura.mobile.domain.OperationCoordinator
 import dev.aura.mobile.domain.OutboxCoordinator
 import dev.aura.mobile.domain.PairingCoordinator
@@ -29,6 +30,7 @@ import dev.aura.mobile.ui.state.AuraAppController
 import dev.aura.mobile.ui.state.IntegrationsTab
 import dev.aura.mobile.ui.state.OperationsHubTab
 import dev.aura.mobile.ui.state.ReviewerSafetyTab
+import dev.aura.mobile.ui.state.SetupProviderOption
 import dev.aura.mobile.ui.state.SetupWizardStep
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
@@ -263,7 +265,26 @@ class CoreStabilityRegressionTest {
 
     @Test
     fun setupWizardDailyLimitPreservesDraftOnBackspaceAndValidatesOnSubmit() = runTest(UnconfinedTestDispatcher()) {
-        val controller = buildPairedController { respond("{}", HttpStatusCode.OK, jsonHeaders) }
+        val controller = buildPairedController { path ->
+            when (path) {
+                "/v1/app/ai/check" -> respond(
+                    content = """{"ok":true,"problem":"","provider_message":"","model":"gpt-5-mini","models":[],"reply":"Hello!","first_reply_ms":400,"tools_ok":true,"price_known":true,"context_tokens":200000,"local":false}""",
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders,
+                )
+                else -> respond("{}", HttpStatusCode.OK, jsonHeaders)
+            }
+        }
+
+        controller.continueSetupToBasics()
+        assertNotNull(controller.state.value.setupWizard.error)
+        assertEquals(SetupWizardStep.START, controller.state.value.setupWizard.step)
+
+        controller.selectSetupProvider(SetupProviderOption.OPENAI)
+        controller.updateSetupApiKey("sk-test")
+        controller.runSetupAiCheck()
+        runCurrent()
+        assertEquals(SetupWizardStep.AI_WORKS, controller.state.value.setupWizard.step)
 
         assertEquals("10", controller.state.value.setupWizard.dailyLimitDraft)
         assertEquals(10, controller.state.value.setupWizard.dailyLimitDollars)
@@ -389,6 +410,7 @@ class CoreStabilityRegressionTest {
             approvalCoordinator = ApprovalCoordinator(api, keys, creds, local),
             revocationCoordinator = RevocationCoordinator(rt, local, creds, keys),
             operationCoordinator = ops,
+            configControlCoordinator = ConfigControlCoordinator(api, keys, creds),
         )
         controller.start()
         runCurrent()

@@ -40,6 +40,7 @@ import dev.aura.mobile.ui.state.SetupStartMode
 import dev.aura.mobile.ui.state.SetupWizardStep
 import dev.aura.mobile.ui.state.SetupWizardUiState
 import dev.aura.mobile.ui.state.applyLocalAiResponse
+import dev.aura.mobile.ui.state.buildSetupTimeZoneOptions
 import dev.aura.mobile.ui.state.formatLocalAiRowSubtitle
 import dev.aura.mobile.ui.state.formatSetupFirstReply
 import dev.aura.mobile.ui.state.formatSetupTimeZoneLabel
@@ -772,6 +773,259 @@ class SetupWizardFlowTest {
             AiLocalResponse(state = "absent", recommended = "", models = emptyList()),
         )
         assertNull(noRec.selectedProvider)
+    }
+
+    @Test
+    fun modelSwitchRecheckGuardsFailedCancelledAndPrivateEndpointSwitches() = runTest(UnconfinedTestDispatcher()) {
+        val gate = CompletableDeferred<Unit>()
+        val startedCancelCheck = CompletableDeferred<Unit>()
+        var checkMode = "ok_first"
+        var privateProofObservedOnSwitch = false
+        val keyStore = FakeKeyStore()
+
+        val ctrl = buildController(ownerPaired(), keyStore = keyStore) { req ->
+            val body = (req.body as? TextContent)?.text.orEmpty()
+            when (req.url.encodedPath) {
+                "/v1/app/setup/progress" -> respond(
+                    """{"needs_ai":true,"owner_name":"","time_zone":"","approval_mode":"auto_safe","config_file":"","locked":[]}""",
+                    HttpStatusCode.OK,
+                    jsonHeaders,
+                )
+                "/v1/app/ai/local" -> respond("""{"state":"absent","recommended":"","models":[]}""", HttpStatusCode.OK, jsonHeaders)
+                "/v1/app/config" -> respond("""{"active_revision":1,"global_revision":1,"node_local_revision":0,"config_mode":"ui","safe_mode":false,"pending_restart":false,"pending_restart_fields":[],"etag":"\"rev1\"","config":{},"provenance":{}}""", HttpStatusCode.OK, jsonHeaders)
+                "/v1/app/config/challenge" -> respond("""{"nonce":"${"c".repeat(64)}","domain":"aura-config-apply-v1","device_id":"dev_owner_1","action_kind":"config_apply","base_revision":1,"payload_sha256":"${"d".repeat(64)}","expires_at":"2026-12-25T12:01:00Z"}""", HttpStatusCode.OK, jsonHeaders)
+                "/v1/app/ai/check" -> when (checkMode) {
+                    "ok_first" -> respond(
+                        """{"ok":true,"problem":"","provider_message":"","model":"llama3","models":[{"id":"llama3","display_name":"Llama 3","recommended":true,"price_known":false},{"id":"bad-model","display_name":"Bad","recommended":false,"price_known":false},{"id":"llama3-big","display_name":"Llama 3 Big","recommended":false,"price_known":false}],"reply":"Hello!","first_reply_ms":500,"tools_ok":true,"price_known":false,"context_tokens":32768,"local":false}""",
+                        HttpStatusCode.OK,
+                        jsonHeaders,
+                    )
+                    "fail_switch" -> respond(
+                        """{"ok":false,"problem":"no_tools","provider_message":"","model":"bad-model","models":[{"id":"llama3","display_name":"Llama 3","recommended":true,"price_known":false},{"id":"bad-model","display_name":"Bad","recommended":false,"price_known":false}],"reply":"","first_reply_ms":0,"tools_ok":false,"price_known":false,"context_tokens":0,"local":false}""",
+                        HttpStatusCode.OK,
+                        jsonHeaders,
+                    )
+                    "hang_cancel" -> {
+                        startedCancelCheck.complete(Unit)
+                        gate.await()
+                        respond("{}", HttpStatusCode.OK, jsonHeaders)
+                    }
+                    "private_switch" -> {
+                        val obj = Json.parseToJsonElement(body).jsonObject
+                        privateProofObservedOnSwitch = obj["allow_private_endpoint"]?.jsonPrimitive?.content == "true" &&
+                            obj["unlock_proof"] != null
+                        respond(
+                            """{"ok":true,"problem":"","provider_message":"","model":"llama3-big","models":[],"reply":"Hello big!","first_reply_ms":600,"tools_ok":true,"price_known":false,"context_tokens":65536,"local":false}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
+                    }
+                    else -> respond("{}", HttpStatusCode.OK, jsonHeaders)
+                }
+                else -> respond("{}", HttpStatusCode.OK, jsonHeaders)
+            }
+        }
+
+        ctrl.start()
+        runCurrent()
+        ctrl.selectSetupProvider(SetupProviderOption.CUSTOM)
+        ctrl.updateSetupCustomBaseUrl("http://192.168.1.50:11434/v1")
+        ctrl.runSetupAiCheck(confirmPrivateEndpoint = true)
+        runCurrent()
+        assertEquals(SetupWizardStep.AI_WORKS, ctrl.state.value.setupWizard.step)
+        assertTrue(ctrl.state.value.setupWizard.isVerifiedAiReady)
+        assertEquals("llama3", ctrl.state.value.setupWizard.selectedModelId)
+
+        checkMode = "hang_cancel"
+        ctrl.selectSetupModelAndRecheck("slow-model")
+        runCurrent()
+        startedCancelCheck.await()
+        assertEquals("llama3", ctrl.state.value.setupWizard.selectedModelId)
+        assertEquals("slow-model", ctrl.state.value.setupWizard.pendingCheckModelId)
+        assertFalse(ctrl.state.value.setupWizard.isVerifiedAiReady)
+        ctrl.cancelSetupAiCheck()
+        runCurrent()
+        assertNull(ctrl.state.value.setupWizard.pendingCheckModelId)
+        assertEquals("llama3", ctrl.state.value.setupWizard.selectedModelId)
+        assertTrue(ctrl.state.value.setupWizard.isVerifiedAiReady)
+
+        checkMode = "fail_switch"
+        ctrl.selectSetupModelAndRecheck("bad-model")
+        runCurrent()
+        assertEquals("llama3", ctrl.state.value.setupWizard.selectedModelId)
+        assertEquals("bad-model", ctrl.state.value.setupWizard.pendingCheckModelId)
+        assertFalse(ctrl.state.value.setupWizard.isVerifiedAiReady)
+        ctrl.continueSetupToBasics()
+        assertEquals(SetupWizardStep.AI_WORKS, ctrl.state.value.setupWizard.step)
+
+        checkMode = "private_switch"
+        ctrl.selectSetupModelAndRecheck("llama3-big")
+        runCurrent()
+        assertTrue("Private endpoint model switch must attach fresh unlock_proof directly", privateProofObservedOnSwitch)
+        assertEquals("llama3-big", ctrl.state.value.setupWizard.selectedModelId)
+        assertNull(ctrl.state.value.setupWizard.pendingCheckModelId)
+        assertTrue(ctrl.state.value.setupWizard.isVerifiedAiReady)
+    }
+
+    @Test
+    fun clearSetupProviderResetsOpenAiAndReadyQuickActionsBootstrapSessionAndSync() = runTest(UnconfinedTestDispatcher()) {
+        val fp = "sha256:${"a".repeat(64)}"
+        val setupUri = "aura://setup?url=http%3A%2F%2F127.0.0.1%3A8285&fp=$fp&token=${"b".repeat(64)}"
+        var sessionsFetched = false
+        val ctrl = buildController(null) { req ->
+            when (req.url.encodedPath) {
+                "/v1/app/setup/status" -> respond(
+                    """{"unclaimed":true,"server_fingerprint":"$fp","protocol_version":1,"listen_address":"127.0.0.1:8285"}""",
+                    HttpStatusCode.OK,
+                    jsonHeaders,
+                )
+                "/v1/app/setup/claim" -> respond(
+                    """{"device_id":"dev_owner_1","owner_id":"owner","credential":"aura_dev_dev_owner_1_secret","capabilities":["chat","approvals","config_admin"],"server_fingerprint":"$fp","protocol_version":1}""",
+                    HttpStatusCode.OK,
+                    jsonHeaders,
+                )
+                "/v1/app/setup/progress" -> respond(
+                    """{"needs_ai":true,"owner_name":"","time_zone":"","approval_mode":"auto_safe","config_file":"","locked":[]}""",
+                    HttpStatusCode.OK,
+                    jsonHeaders,
+                )
+                "/v1/app/ai/local" -> respond("""{"state":"absent","recommended":"","models":[]}""", HttpStatusCode.OK, jsonHeaders)
+                "/v1/app/ai/check" -> respond(
+                    """{"ok":true,"problem":"","provider_message":"","model":"gpt-5-mini","models":[],"reply":"Hello!","first_reply_ms":400,"tools_ok":true,"price_known":true,"context_tokens":200000,"local":false}""",
+                    HttpStatusCode.OK,
+                    jsonHeaders,
+                )
+                "/v1/app/config" -> respond("""{"active_revision":1,"global_revision":1,"node_local_revision":0,"config_mode":"ui","safe_mode":false,"pending_restart":false,"pending_restart_fields":[],"etag":"\"rev1\"","config":{},"provenance":{}}""", HttpStatusCode.OK, jsonHeaders)
+                "/v1/app/config/challenge" -> respond("""{"nonce":"${"c".repeat(64)}","domain":"aura-config-apply-v1","device_id":"dev_owner_1","action_kind":"config_apply","base_revision":1,"payload_sha256":"${"d".repeat(64)}","expires_at":"2026-12-25T12:01:00Z"}""", HttpStatusCode.OK, jsonHeaders)
+                "/v1/app/setup/finish" -> respond("""{"revision":2,"model":"gpt-5-mini","restarting":false}""", HttpStatusCode.OK, jsonHeaders)
+                "/v1/app/sessions" -> {
+                    sessionsFetched = true
+                    respond("""{"sessions":[]}""", HttpStatusCode.OK, jsonHeaders)
+                }
+                else -> respond("{}", HttpStatusCode.OK, jsonHeaders)
+            }
+        }
+
+        ctrl.openSetupWizard(setupUri)
+        runCurrent()
+        ctrl.claimSetupOwnerDevice()
+        runCurrent()
+        assertEquals(SetupWizardStep.CHOOSE_AI, ctrl.state.value.setupWizard.step)
+        assertEquals("", ctrl.state.value.activeSessionId)
+
+        ctrl.selectSetupProvider(SetupProviderOption.OPENAI)
+        ctrl.updateSetupApiKey("sk-test")
+        ctrl.clearSetupProvider()
+        runCurrent()
+        assertNull(ctrl.state.value.setupWizard.selectedProvider)
+        assertEquals("", ctrl.state.value.setupWizard.selectedModelId)
+        assertEquals(SetupWizardStep.CHOOSE_AI, ctrl.state.value.setupWizard.step)
+
+        ctrl.selectSetupProvider(SetupProviderOption.OPENAI)
+        ctrl.updateSetupApiKey("sk-test")
+        ctrl.runSetupAiCheck()
+        runCurrent()
+        ctrl.continueSetupToBasics()
+        ctrl.finishSetupWizard()
+        runCurrent()
+        assertEquals(SetupWizardStep.READY, ctrl.state.value.setupWizard.step)
+        assertTrue(ctrl.state.value.activeSessionId.isNotBlank())
+        assertTrue(sessionsFetched)
+
+        ctrl.openPluginsFromSetupReady()
+        assertEquals(AppRoute.PLUGINS_HUB, ctrl.state.value.route)
+        ctrl.openFoldersFromSetupReady()
+        assertEquals(AppRoute.PROJECTS, ctrl.state.value.route)
+    }
+
+    @Test
+    fun malformedLinkStaleLocalProblemCustomNoCreditTimeZonesAndFreshRecheckFinishAreHandled() = runTest(UnconfinedTestDispatcher()) {
+        val unpCtrl = buildController(null) { respond("{}", HttpStatusCode.OK, jsonHeaders) }
+        unpCtrl.openSetupWizard("")
+        unpCtrl.updateSetupWizardUri("not-a-valid-link")
+        unpCtrl.claimSetupOwnerDevice()
+        runCurrent()
+        assertEquals(SetupStartMode.LINK_MISSING_OR_EXPIRED, unpCtrl.state.value.setupWizard.startMode)
+        assertTrue(unpCtrl.state.value.setupWizard.showPasteLinkField)
+        assertNotNull(unpCtrl.state.value.setupWizard.error)
+
+        val staleNotRunning = SetupWizardUiState(
+            selectedProvider = SetupProviderOption.OLLAMA,
+            userPickedProvider = true,
+            checkResult = AiCheckResponse(ok = false, problem = "local_not_running"),
+        )
+        val cleared = applyLocalAiResponse(
+            staleNotRunning,
+            AiLocalResponse(
+                state = "running",
+                recommended = "qwen3:8b",
+                models = listOf(AiLocalModel(id = "qwen3:8b", sizeBytes = 100L, tools = true, vision = false, contextMax = 32768)),
+            ),
+        )
+        assertNull(cleared.checkResult)
+        assertEquals("qwen3:8b", cleared.selectedModelId)
+
+        val customNoCredit = resolveSetupProblemPresentation(
+            AiCheckResponse(ok = false, problem = "no_credit"),
+            SetupProviderOption.CUSTOM,
+            "my-model",
+        )
+        assertNotNull(customNoCredit)
+        assertEquals("Check again", customNoCredit!!.primaryActionLabel)
+        assertEquals(SetupProblemActionKind.CHECK_AGAIN, customNoCredit.primaryAction)
+        assertEquals(SetupProblemActionKind.USE_ANOTHER_AI, customNoCredit.secondaryAction)
+
+        val tzOptions = buildSetupTimeZoneOptions(
+            selectedTimeZone = "Pacific/Honolulu",
+            defaultTimeZone = "Africa/Nairobi",
+            availableTimeZones = listOf("Africa/Nairobi", "Asia/Jakarta", "Pacific/Honolulu", "America/Anchorage"),
+        )
+        assertEquals("Africa/Nairobi", tzOptions[0])
+        assertEquals("Pacific/Honolulu", tzOptions[1])
+        assertTrue("America/Anchorage" in tzOptions)
+
+        var checkCount = 0
+        var finishCount = 0
+        var secondFinishBody = ""
+        val recheckCtrl = buildController(ownerPaired()) { req ->
+            val body = (req.body as? TextContent)?.text.orEmpty()
+            when (req.url.encodedPath) {
+                "/v1/app/setup/progress" -> respond("""{"needs_ai":true,"owner_name":"","time_zone":"","approval_mode":"auto_safe","config_file":"","locked":[]}""", HttpStatusCode.OK, jsonHeaders)
+                "/v1/app/ai/local" -> respond("""{"state":"absent","recommended":"","models":[]}""", HttpStatusCode.OK, jsonHeaders)
+                "/v1/app/config" -> respond("""{"active_revision":1,"global_revision":1,"node_local_revision":0,"config_mode":"ui","safe_mode":false,"pending_restart":false,"pending_restart_fields":[],"etag":"\"rev1\"","config":{},"provenance":{}}""", HttpStatusCode.OK, jsonHeaders)
+                "/v1/app/config/challenge" -> respond("""{"nonce":"${"c".repeat(64)}","domain":"aura-config-apply-v1","device_id":"dev_owner_1","action_kind":"config_apply","base_revision":1,"payload_sha256":"${"d".repeat(64)}","expires_at":"2026-12-25T12:01:00Z"}""", HttpStatusCode.OK, jsonHeaders)
+                "/v1/app/ai/check" -> {
+                    checkCount++
+                    if (checkCount == 1) {
+                        respond("""{"ok":true,"problem":"","provider_message":"","model":"gpt-5-mini","models":[],"reply":"Hello!","first_reply_ms":400,"tools_ok":true,"price_known":true,"context_tokens":200000,"local":false}""", HttpStatusCode.OK, jsonHeaders)
+                    } else {
+                        respond("""{"ok":true,"problem":"","provider_message":"","model":"gpt-5-mini-unpriced","models":[],"reply":"Hello again!","first_reply_ms":400,"tools_ok":true,"price_known":false,"context_tokens":200000,"local":false}""", HttpStatusCode.OK, jsonHeaders)
+                    }
+                }
+                "/v1/app/setup/finish" -> {
+                    finishCount++
+                    if (finishCount == 1) {
+                        respond("""{"error":{"code":"setup_check_required","message":"stale check"}}""", HttpStatusCode.Conflict, jsonHeaders)
+                    } else {
+                        secondFinishBody = body
+                        respond("""{"revision":2,"model":"gpt-5-mini-unpriced","restarting":false}""", HttpStatusCode.OK, jsonHeaders)
+                    }
+                }
+                else -> respond("{}", HttpStatusCode.OK, jsonHeaders)
+            }
+        }
+        recheckCtrl.start()
+        runCurrent()
+        recheckCtrl.selectSetupProvider(SetupProviderOption.OPENAI)
+        recheckCtrl.updateSetupApiKey("sk-test")
+        recheckCtrl.runSetupAiCheck()
+        runCurrent()
+        recheckCtrl.continueSetupToBasics()
+        recheckCtrl.finishSetupWizard()
+        runCurrent()
+        val parsedSecondFinish = Json.parseToJsonElement(secondFinishBody).jsonObject
+        assertEquals("gpt-5-mini-unpriced", parsedSecondFinish["model"]!!.jsonPrimitive.content)
+        assertNull(parsedSecondFinish["daily_limit_micros"])
     }
 
     private fun locateRepoRoot(): File {

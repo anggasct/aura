@@ -170,6 +170,7 @@ data class SetupWizardUiState(
     val customProtocol: SetupCustomProtocol = SetupCustomProtocol.OPENAI_CHAT,
     val customBaseUrl: String = "",
     val selectedModelId: String = "",
+    val pendingCheckModelId: String? = null,
     val allowPrivateEndpoint: Boolean = false,
     val needsPrivateEndpointConfirm: Boolean = false,
     val checkBusy: Boolean = false,
@@ -224,6 +225,16 @@ data class SetupWizardUiState(
     val isDailyLimitValid: Boolean
         get() = dailyLimitValidationError == null
 
+    val isVerifiedAiReady: Boolean
+        get() {
+            val res = checkResult ?: return false
+            if (!res.ok) return false
+            val verifiedModel = res.model.trim()
+            return verifiedModel.isNotEmpty() &&
+                selectedModelId.trim() == verifiedModel &&
+                pendingCheckModelId == null
+        }
+
     val effectiveDailyLimitMicros: Long?
         get() {
             val res = checkResult ?: return null
@@ -256,7 +267,8 @@ data class SetupWizardUiState(
             val res = checkResult ?: return null
             if (res.ok || res.problem.isBlank()) return null
             val provider = selectedProvider ?: SetupProviderOption.OPENAI
-            val modelLabel = selectedModelId.ifBlank { res.model }.ifBlank { provider.providerName }
+            val modelLabel = pendingCheckModelId?.trim()?.ifBlank { null }
+                ?: selectedModelId.ifBlank { res.model }.ifBlank { provider.providerName }
             return resolveSetupProblemPresentation(res, provider, modelLabel)
         }
 }
@@ -286,20 +298,31 @@ fun resolveSetupProblemPresentation(
             secondaryAction = if (provider.keyUrl != null) SetupProblemActionKind.OPEN_KEY_URL else null,
             isDanger = true,
         )
-        "no_credit" -> SetupProblemPresentation(
-            problemCode = "no_credit",
-            title = "Your $providerName account has no credit",
-            body = buildString {
-                append("The key is right, but $providerName won't answer until you add credit.")
-                if (provider == SetupProviderOption.OPENAI) {
-                    append(" A ChatGPT subscription doesn't include this.")
-                }
-            },
-            primaryActionLabel = "Open billing",
-            primaryAction = SetupProblemActionKind.OPEN_BILLING_URL,
-            secondaryActionLabel = "Check again",
-            secondaryAction = SetupProblemActionKind.CHECK_AGAIN,
-        )
+        "no_credit" -> {
+            val hasBillingUrl = !provider.billingUrl.isNullOrBlank()
+            SetupProblemPresentation(
+                problemCode = "no_credit",
+                title = "Your $providerName account has no credit",
+                body = buildString {
+                    append("The key is right, but $providerName won't answer until you add credit.")
+                    if (provider == SetupProviderOption.OPENAI) {
+                        append(" A ChatGPT subscription doesn't include this.")
+                    }
+                },
+                primaryActionLabel = if (hasBillingUrl) "Open billing" else "Check again",
+                primaryAction = if (hasBillingUrl) {
+                    SetupProblemActionKind.OPEN_BILLING_URL
+                } else {
+                    SetupProblemActionKind.CHECK_AGAIN
+                },
+                secondaryActionLabel = if (hasBillingUrl) "Check again" else "Use another AI",
+                secondaryAction = if (hasBillingUrl) {
+                    SetupProblemActionKind.CHECK_AGAIN
+                } else {
+                    SetupProblemActionKind.USE_ANOTHER_AI
+                },
+            )
+        }
         "busy" -> SetupProblemPresentation(
             problemCode = "busy",
             title = "$providerName is busy right now",
@@ -444,14 +467,46 @@ fun applyLocalAiResponse(
         current.selectedProvider == null &&
         isRunning &&
         response.recommended.isNotBlank()
+    val priorProblem = current.checkResult?.problem?.trim()?.lowercase().orEmpty()
+    val shouldClearStaleLocalProblem = isRunning && (
+        priorProblem == "local_not_running" ||
+            (priorProblem == "local_no_model" && response.models.isNotEmpty())
+        )
+    val nextModelId = when {
+        shouldDefaultOllama -> response.recommended
+        isRunning &&
+            current.selectedProvider == SetupProviderOption.OLLAMA &&
+            current.selectedModelId.isBlank() &&
+            response.recommended.isNotBlank() -> response.recommended
+        else -> current.selectedModelId
+    }
     return current.copy(
         localAiLoading = false,
         localAiState = response.state,
         localAiRecommended = response.recommended,
         localAiModels = response.models,
         selectedProvider = if (shouldDefaultOllama) SetupProviderOption.OLLAMA else current.selectedProvider,
-        selectedModelId = if (shouldDefaultOllama) response.recommended else current.selectedModelId,
+        selectedModelId = nextModelId,
+        checkResult = if (shouldClearStaleLocalProblem) null else current.checkResult,
     )
+}
+
+fun buildSetupTimeZoneOptions(
+    selectedTimeZone: String,
+    defaultTimeZone: String = ClientRuntimeInfo.defaultTimeZoneId,
+    availableTimeZones: List<String> = ClientRuntimeInfo.availableTimeZoneIds,
+): List<String> {
+    val ordered = LinkedHashSet<String>()
+    val cleanDefault = defaultTimeZone.trim()
+    val cleanSelected = selectedTimeZone.trim()
+    if (cleanDefault.isNotEmpty()) ordered.add(cleanDefault)
+    if (cleanSelected.isNotEmpty()) ordered.add(cleanSelected)
+    COMMON_SETUP_TIMEZONES.forEach { ordered.add(it) }
+    availableTimeZones.forEach { tz ->
+        val clean = tz.trim()
+        if (clean.isNotEmpty()) ordered.add(clean)
+    }
+    return ordered.toList()
 }
 
 fun sanitizeSetupReply(raw: String): String =

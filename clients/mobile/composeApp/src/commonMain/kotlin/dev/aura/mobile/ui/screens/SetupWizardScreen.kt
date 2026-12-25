@@ -78,7 +78,6 @@ import dev.aura.mobile.ui.components.AuraTextField
 import dev.aura.mobile.ui.components.IndeterminateProgressBar
 import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
 import dev.aura.mobile.ui.icons.AuraIcons
-import dev.aura.mobile.ui.state.COMMON_SETUP_TIMEZONES
 import dev.aura.mobile.ui.state.OLLAMA_LIBRARY_URL
 import dev.aura.mobile.ui.state.SETUP_LINK_CLI_COMMAND
 import dev.aura.mobile.ui.state.SETUP_MANAGED_FILE_DOCS_URL
@@ -89,6 +88,7 @@ import dev.aura.mobile.ui.state.SetupProviderOption
 import dev.aura.mobile.ui.state.SetupStartMode
 import dev.aura.mobile.ui.state.SetupWizardStep
 import dev.aura.mobile.ui.state.SetupWizardUiState
+import dev.aura.mobile.ui.state.buildSetupTimeZoneOptions
 import dev.aura.mobile.ui.state.formatLocalAiRowSubtitle
 import dev.aura.mobile.ui.state.formatSetupFirstReply
 import dev.aura.mobile.ui.state.formatSetupTimeZoneLabel
@@ -112,6 +112,7 @@ data class SetupWizardCallbacks(
     val onCopyCommand: (String) -> Unit,
     val onClaimDevice: () -> Unit,
     val onSelectProvider: (SetupProviderOption) -> Unit,
+    val onUseAnotherAi: () -> Unit,
     val onToggleAnotherProvider: (Boolean) -> Unit,
     val onUpdateApiKey: (String) -> Unit,
     val onSelectCustomProtocol: (SetupCustomProtocol) -> Unit,
@@ -701,7 +702,7 @@ private fun handleSetupProblemClick(
             runCatching { addressFocusRequester.requestFocus() }
         }
         SetupProblemActionKind.USE_ANOTHER_AI -> {
-            callbacks.onSelectProvider(SetupProviderOption.OPENAI)
+            callbacks.onUseAnotherAi()
         }
         SetupProblemActionKind.OPEN_OLLAMA_LIBRARY -> {
             callbacks.onOpenExternalUrl(OLLAMA_LIBRARY_URL)
@@ -966,20 +967,27 @@ private fun SetupAiWorksBody(
     state: SetupWizardUiState,
     callbacks: SetupWizardCallbacks,
 ) {
-    val c = LocalAuraColors.current
-    val res = state.checkResult ?: AiCheckResponse(ok = true, model = state.selectedModelId)
+    val res = state.checkResult
     val provider = state.selectedProvider ?: SetupProviderOption.OPENAI
 
-    SetupStepHeading(
-        title = "It works",
-        subtitle = "A real answer from your AI.",
-    )
+    if (res != null && state.isVerifiedAiReady) {
+        SetupStepHeading(
+            title = "It works",
+            subtitle = "A real answer from your AI.",
+        )
 
-    SetupCheckProofRows(provider = provider, res = res)
-    SetupReplyPreviewCard(reply = sanitizeSetupReply(res.reply))
+        SetupCheckProofRows(provider = provider, res = res)
+        SetupReplyPreviewCard(reply = sanitizeSetupReply(res.reply))
+    } else {
+        SetupStepHeading(
+            title = "Check another model",
+            subtitle = "Pick a working model or try again before continuing.",
+        )
+    }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        val currentModel = state.selectedModelId.ifBlank { res.model }
+        val currentModel = state.pendingCheckModelId?.ifBlank { null }
+            ?: state.selectedModelId.ifBlank { res?.model.orEmpty() }
         AuraListRow(
             model = AuraListRowModel(
                 title = "Model",
@@ -993,7 +1001,7 @@ private fun SetupAiWorksBody(
             ),
         )
 
-        if (!res.local) {
+        if (res != null && state.isVerifiedAiReady && !res.local) {
             SetupDailyLimitSection(
                 state = state,
                 provider = provider,
@@ -1011,6 +1019,20 @@ private fun SetupAiWorksBody(
         )
     }
 
+    if (state.needsPrivateEndpointConfirm) {
+        AttentionCard(
+            model = AttentionCardModel(
+                kind = AttentionCardKind.Permission,
+                badgeLabel = "Home network",
+                title = "This address is in your own network. Confirm that Aura may use it.",
+                primaryAction = AttentionAction(
+                    label = "Confirm",
+                    onClick = callbacks.onConfirmPrivateEndpoint,
+                ),
+            ),
+        )
+    }
+
     val problem = state.activeProblem
     if (problem != null && !state.checkBusy) {
         SetupProblemCard(
@@ -1023,6 +1045,7 @@ private fun SetupAiWorksBody(
                     SetupProblemActionKind.OPEN_BILLING_URL -> provider.billingUrl?.let(callbacks.onOpenExternalUrl)
                     SetupProblemActionKind.OPEN_KEY_URL -> provider.keyUrl?.let(callbacks.onOpenExternalUrl)
                     SetupProblemActionKind.OPEN_OLLAMA_LIBRARY -> callbacks.onOpenExternalUrl(OLLAMA_LIBRARY_URL)
+                    SetupProblemActionKind.USE_ANOTHER_AI -> callbacks.onUseAnotherAi()
                     else -> callbacks.onBack()
                 }
             },
@@ -1442,7 +1465,7 @@ private fun SetupBottomActionBar(
                     label = "Continue",
                     style = AuraButtonStyle.Solid,
                     fullWidth = true,
-                    disabled = state.checkBusy || !limitOk,
+                    disabled = state.checkBusy || !state.isVerifiedAiReady || !limitOk,
                     onClick = callbacks.onContinueToBasics,
                 )
             }
@@ -1649,9 +1672,18 @@ private fun SetupTimeZonePickerSheet(
 ) {
     val c = LocalAuraColors.current
     var query by remember { mutableStateOf("") }
-    val filtered = remember(query) {
+    val allZones = remember(selectedTimeZone) {
+        buildSetupTimeZoneOptions(selectedTimeZone = selectedTimeZone)
+    }
+    val filtered = remember(allZones, query) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) COMMON_SETUP_TIMEZONES else COMMON_SETUP_TIMEZONES.filter { it.lowercase().contains(q) }
+        if (q.isEmpty()) {
+            allZones.take(30)
+        } else {
+            allZones.filter { tz ->
+                tz.lowercase().contains(q) || tz.replace('_', ' ').lowercase().contains(q)
+            }.take(50)
+        }
     }
 
     Column(

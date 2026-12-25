@@ -20,3 +20,13 @@ internal actual fun platformFormatLocalTime(timeZoneId: String): String = try {
 } catch (_: Exception) {
     ZonedDateTime.now(ZoneId.of("UTC")).format(DateTimeFormatter.ofPattern("HH:mm", Locale.US))
 }
+
+internal actual fun platformAvailableTimeZoneIds(): List<String> = try {
+    ZoneId.getAvailableZoneIds()
+        .filter { id ->
+            id == "UTC" || ('/' in id && !id.startsWith("Etc/") && !id.startsWith("SystemV/"))
+        }
+        .sorted()
+} catch (_: Exception) {
+    emptyList()
+}

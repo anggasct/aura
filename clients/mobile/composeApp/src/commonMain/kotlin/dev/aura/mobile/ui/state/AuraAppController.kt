@@ -10498,17 +10498,7 @@ class AuraAppController(
                     if (progress.needsAi) {
                         applySetupProgressForStep2(paired, progress, routeToWizard = true)
                     } else {
-                        _state.update { st ->
-                            st.copy(
-                                route = AppRoute.SETUP_WIZARD,
-                                setupWizard = st.setupWizard.copy(
-                                    step = SetupWizardStep.READY,
-                                    claimedDeviceId = paired.deviceId,
-                                    serverFingerprint = paired.serverFingerprint,
-                                    error = null,
-                                ),
-                            )
-                        }
+                        enterSetupReadyAndBootstrap(paired)
                     }
                 } catch (c: CancellationException) {
                     throw c
@@ -10710,7 +10700,7 @@ class AuraAppController(
                         startMode = SetupStartMode.LINK_MISSING_OR_EXPIRED,
                         showPasteLinkField = true,
                         claimBusy = false,
-                        error = null,
+                        error = "This doesn't look like a valid setup link. Copy the full link from your computer and paste it here.",
                     ),
                 )
             }
@@ -10755,9 +10745,7 @@ class AuraAppController(
                 if (progress.needsAi) {
                     applySetupProgressForStep2(paired, progress, routeToWizard = true)
                 } else {
-                    _state.update { st ->
-                        st.copy(setupWizard = st.setupWizard.copy(step = SetupWizardStep.READY))
-                    }
+                    enterSetupReadyAndBootstrap(paired)
                 }
             } catch (c: CancellationException) {
                 throw c
@@ -10878,6 +10866,7 @@ class AuraAppController(
                     userPickedProvider = true,
                     showAnotherProvider = cur.showAnotherProvider || option.isSecondary,
                     selectedModelId = nextModel,
+                    pendingCheckModelId = null,
                     checkResult = if (changed) null else cur.checkResult,
                     needsPrivateEndpointConfirm = false,
                     allowPrivateEndpoint = false,
@@ -10888,6 +10877,32 @@ class AuraAppController(
                 ),
             )
         }
+    }
+
+    fun clearSetupProvider() {
+        setupAiCheckJob?.cancel()
+        setupAiCheckJob = null
+        _state.update { st ->
+            st.copy(
+                setupWizard = st.setupWizard.copy(
+                    step = SetupWizardStep.CHOOSE_AI,
+                    selectedProvider = null,
+                    userPickedProvider = true,
+                    selectedModelId = "",
+                    pendingCheckModelId = null,
+                    checkBusy = false,
+                    checkResult = null,
+                    needsPrivateEndpointConfirm = false,
+                    allowPrivateEndpoint = false,
+                    showModelPicker = false,
+                    showLimitEditor = false,
+                    connectionLost = false,
+                    error = null,
+                    notice = null,
+                ),
+            )
+        }
+        startSetupLocalAiPolling()
     }
 
     fun toggleSetupAnotherProvider(show: Boolean) {
@@ -10961,7 +10976,11 @@ class AuraAppController(
         val coord = configControlCoordinator ?: return
         val wiz = _state.value.setupWizard
         val provider = wiz.selectedProvider ?: return
-        val modelToCheck = (modelOverride ?: wiz.selectedModelId).trim().ifBlank { null }
+        val pendingOverride = modelOverride?.trim()?.ifBlank { null }
+        val modelToCheck = pendingOverride
+            ?: wiz.pendingCheckModelId?.trim()?.ifBlank { null }
+            ?: wiz.selectedModelId.trim().ifBlank { null }
+        val effectiveConfirmPrivate = confirmPrivateEndpoint || wiz.allowPrivateEndpoint
         val isLocalCheck = provider.isLocal
         val busyLabel = modelToCheck ?: wiz.localAiRecommended.ifBlank { provider.providerName }
 
@@ -10970,6 +10989,7 @@ class AuraAppController(
             _state.update { st ->
                 st.copy(
                     setupWizard = st.setupWizard.copy(
+                        pendingCheckModelId = pendingOverride ?: st.setupWizard.pendingCheckModelId,
                         checkBusy = true,
                         checkBusyLocal = isLocalCheck,
                         checkBusyModelLabel = busyLabel,
@@ -10987,12 +11007,12 @@ class AuraAppController(
                 apiKey = if (provider.isLocal) null else wiz.apiKey.trim().ifBlank { null },
                 model = modelToCheck,
                 giveMoreRoom = giveMoreRoom && provider.isLocal,
-                allowPrivateEndpoint = confirmPrivateEndpoint || wiz.allowPrivateEndpoint,
+                allowPrivateEndpoint = effectiveConfirmPrivate,
             )
             try {
                 val res = coord.checkAi(
                     request = request,
-                    requirePrivateUnlock = confirmPrivateEndpoint,
+                    requirePrivateUnlock = effectiveConfirmPrivate,
                 )
                 val resolvedModel = res.model.trim().ifBlank { modelToCheck.orEmpty() }
                 if (res.ok) {
@@ -11003,9 +11023,10 @@ class AuraAppController(
                             setupWizard = st.setupWizard.copy(
                                 step = SetupWizardStep.AI_WORKS,
                                 selectedModelId = resolvedModel,
+                                pendingCheckModelId = null,
                                 checkBusy = false,
                                 checkResult = res,
-                                allowPrivateEndpoint = confirmPrivateEndpoint || st.setupWizard.allowPrivateEndpoint,
+                                allowPrivateEndpoint = effectiveConfirmPrivate,
                                 needsPrivateEndpointConfirm = false,
                                 showModelPicker = false,
                                 showLimitEditor = false,
@@ -11017,12 +11038,15 @@ class AuraAppController(
                 } else {
                     val isChooseModel = res.problem.equals("choose_model", ignoreCase = true)
                     _state.update { st ->
+                        val cur = st.setupWizard
+                        val keepExistingModel = cur.step == SetupWizardStep.AI_WORKS && cur.selectedModelId.isNotBlank()
                         st.copy(
-                            setupWizard = st.setupWizard.copy(
-                                selectedModelId = resolvedModel,
+                            setupWizard = cur.copy(
+                                selectedModelId = if (keepExistingModel) cur.selectedModelId else resolvedModel,
+                                pendingCheckModelId = modelToCheck,
                                 checkBusy = false,
                                 checkResult = res,
-                                allowPrivateEndpoint = confirmPrivateEndpoint || st.setupWizard.allowPrivateEndpoint,
+                                allowPrivateEndpoint = effectiveConfirmPrivate,
                                 showModelPicker = isChooseModel,
                                 connectionLost = false,
                                 error = null,
@@ -11032,7 +11056,12 @@ class AuraAppController(
                 }
             } catch (c: CancellationException) {
                 _state.update { st ->
-                    st.copy(setupWizard = st.setupWizard.copy(checkBusy = false))
+                    st.copy(
+                        setupWizard = st.setupWizard.copy(
+                            checkBusy = false,
+                            pendingCheckModelId = null,
+                        ),
+                    )
                 }
                 throw c
             } catch (e: AppApiException) {
@@ -11085,6 +11114,7 @@ class AuraAppController(
                     st.copy(
                         setupWizard = st.setupWizard.copy(
                             checkBusy = false,
+                            pendingCheckModelId = null,
                             notice = "Confirmation was cancelled.",
                         ),
                     )
@@ -11107,22 +11137,28 @@ class AuraAppController(
         setupAiCheckJob?.cancel()
         setupAiCheckJob = null
         _state.update { st ->
-            st.copy(setupWizard = st.setupWizard.copy(checkBusy = false))
+            st.copy(
+                setupWizard = st.setupWizard.copy(
+                    checkBusy = false,
+                    pendingCheckModelId = null,
+                ),
+            )
         }
     }
 
     fun selectSetupModelAndRecheck(modelId: String) {
         val clean = modelId.trim()
         if (clean.isEmpty()) return
+        val allowPrivate = _state.value.setupWizard.allowPrivateEndpoint
         _state.update { st ->
             st.copy(
                 setupWizard = st.setupWizard.copy(
-                    selectedModelId = clean,
+                    pendingCheckModelId = clean,
                     showModelPicker = false,
                 ),
             )
         }
-        runSetupAiCheck(modelOverride = clean)
+        runSetupAiCheck(modelOverride = clean, confirmPrivateEndpoint = allowPrivate)
     }
 
     fun toggleSetupLimitEditor(show: Boolean) {
@@ -11158,6 +11194,12 @@ class AuraAppController(
     fun continueSetupToBasics() {
         val wiz = _state.value.setupWizard
         val res = wiz.checkResult
+        if (!wiz.isVerifiedAiReady) {
+            _state.update { st ->
+                st.copy(setupWizard = st.setupWizard.copy(error = "Check a working model before continuing."))
+            }
+            return
+        }
         if (res != null && !res.local && res.priceKnown && !wiz.isDailyLimitLocked && !wiz.isDailyLimitValid) {
             _state.update { st ->
                 st.copy(setupWizard = st.setupWizard.copy(error = wiz.dailyLimitValidationError))
@@ -11290,18 +11332,23 @@ class AuraAppController(
                 )
             }
 
-            fun buildFinishRequest(): SetupFinishRequest = SetupFinishRequest(
-                provider = provider.id,
-                protocol = if (provider == SetupProviderOption.CUSTOM) wiz.customProtocol.id else null,
-                baseUrl = if (provider == SetupProviderOption.CUSTOM) wiz.customBaseUrl.trim().ifBlank { null } else null,
-                model = model,
-                apiKey = if (provider.isLocal) null else wiz.apiKey.trim().ifBlank { null },
-                allowPrivateEndpoint = wiz.allowPrivateEndpoint,
-                dailyLimitMicros = wiz.effectiveDailyLimitMicros,
-                ownerName = if (wiz.isOwnerNameLocked) "" else wiz.ownerName.trim(),
-                timeZone = if (wiz.isTimeZoneLocked) "" else wiz.timeZoneId.trim(),
-                approvalMode = if (wiz.isApprovalModeLocked) "" else wiz.approvalMode,
-            )
+            fun buildFinishRequest(): SetupFinishRequest {
+                val fresh = _state.value.setupWizard
+                val freshProvider = fresh.selectedProvider ?: provider
+                val freshModel = fresh.selectedModelId.trim().ifBlank { fresh.checkResult?.model.orEmpty() }.ifBlank { model }
+                return SetupFinishRequest(
+                    provider = freshProvider.id,
+                    protocol = if (freshProvider == SetupProviderOption.CUSTOM) fresh.customProtocol.id else null,
+                    baseUrl = if (freshProvider == SetupProviderOption.CUSTOM) fresh.customBaseUrl.trim().ifBlank { null } else null,
+                    model = freshModel,
+                    apiKey = if (freshProvider.isLocal) null else fresh.apiKey.trim().ifBlank { null },
+                    allowPrivateEndpoint = fresh.allowPrivateEndpoint,
+                    dailyLimitMicros = fresh.effectiveDailyLimitMicros,
+                    ownerName = if (fresh.isOwnerNameLocked) "" else fresh.ownerName.trim(),
+                    timeZone = if (fresh.isTimeZoneLocked) "" else fresh.timeZoneId.trim(),
+                    approvalMode = if (fresh.isApprovalModeLocked) "" else fresh.approvalMode,
+                )
+            }
 
             try {
                 val previousBootId = probeServerBootId(api, paired.baseUrl).bootId
@@ -11317,16 +11364,18 @@ class AuraAppController(
                                 ),
                             )
                         }
+                        val currentWiz = _state.value.setupWizard
+                        val recheckModel = currentWiz.selectedModelId.trim().ifBlank { model }
                         val recheck = coord.checkAi(
                             request = AiCheckRequest(
                                 provider = provider.id,
-                                protocol = if (provider == SetupProviderOption.CUSTOM) wiz.customProtocol.id else null,
-                                baseUrl = if (provider == SetupProviderOption.CUSTOM) wiz.customBaseUrl.trim().ifBlank { null } else null,
-                                apiKey = if (provider.isLocal) null else wiz.apiKey.trim().ifBlank { null },
-                                model = model,
-                                allowPrivateEndpoint = wiz.allowPrivateEndpoint,
+                                protocol = if (provider == SetupProviderOption.CUSTOM) currentWiz.customProtocol.id else null,
+                                baseUrl = if (provider == SetupProviderOption.CUSTOM) currentWiz.customBaseUrl.trim().ifBlank { null } else null,
+                                apiKey = if (provider.isLocal) null else currentWiz.apiKey.trim().ifBlank { null },
+                                model = recheckModel,
+                                allowPrivateEndpoint = currentWiz.allowPrivateEndpoint,
                             ),
-                            requirePrivateUnlock = wiz.allowPrivateEndpoint,
+                            requirePrivateUnlock = currentWiz.allowPrivateEndpoint,
                         )
                         if (!recheck.ok) {
                             _state.update { st ->
@@ -11342,9 +11391,12 @@ class AuraAppController(
                             }
                             return@launch
                         }
+                        val resolvedRecheckModel = recheck.model.trim().ifBlank { recheckModel }
                         _state.update { st ->
                             st.copy(
                                 setupWizard = st.setupWizard.copy(
+                                    selectedModelId = resolvedRecheckModel,
+                                    pendingCheckModelId = null,
                                     finishRechecking = false,
                                     checkResult = recheck,
                                     notice = null,
@@ -11375,24 +11427,15 @@ class AuraAppController(
                 }
                 if (finished.restarting) {
                     launchSetupRestartWait(previousBootId)
+                } else {
+                    ensurePostSetupConnected(paired)
                 }
             } catch (c: CancellationException) {
                 throw c
             } catch (e: AppApiException) {
                 when {
                     e.statusCode == 409 && e.errorCode == "setup_already_finished" -> {
-                        _state.update { st ->
-                            st.copy(
-                                setupWizard = st.setupWizard.copy(
-                                    step = SetupWizardStep.READY,
-                                    apiKey = "",
-                                    finishBusy = false,
-                                    finishRechecking = false,
-                                    error = null,
-                                    notice = null,
-                                ),
-                            )
-                        }
+                        enterSetupReadyAndBootstrap(paired)
                     }
                     e.statusCode == 409 && e.errorCode == "config_locked" -> {
                         _state.update { st ->
@@ -11446,6 +11489,63 @@ class AuraAppController(
                 }
             }
         }
+    }
+
+    private fun ensurePostSetupConnected(paired: PairedDeviceState) {
+        val needsSession = _state.value.activeSessionId.isBlank()
+        if (needsSession) {
+            val persona = _state.value.activePersona.ifBlank { "main" }
+            _state.update { st ->
+                st.copy(
+                    activeSessionId = st.activeSessionId.ifBlank { NativeSessionId.generate(persona) },
+                    activeSessionOrigin = "app",
+                    activePersona = persona,
+                    deliveryMode = st.defaultDeliveryMode.ifBlank { "queue" },
+                    deliveryModeOverride = null,
+                )
+            }
+        }
+        if (_state.value.connectionState == RealtimeConnectionState.DISCONNECTED) {
+            connectAndSync(paired)
+        }
+    }
+
+    private fun enterSetupReadyAndBootstrap(paired: PairedDeviceState) {
+        _state.update { st ->
+            st.copy(
+                route = AppRoute.SETUP_WIZARD,
+                setupWizard = st.setupWizard.copy(
+                    step = SetupWizardStep.READY,
+                    claimedDeviceId = paired.deviceId,
+                    serverFingerprint = paired.serverFingerprint,
+                    apiKey = "",
+                    finishBusy = false,
+                    finishRechecking = false,
+                    restarting = false,
+                    restartTimedOut = false,
+                    restartPreviousBootId = null,
+                    error = null,
+                    notice = null,
+                ),
+            )
+        }
+        ensurePostSetupConnected(paired)
+    }
+
+    fun openPluginsFromSetupReady() {
+        val paired = _state.value.paired
+        if (paired != null) {
+            ensurePostSetupConnected(paired)
+        }
+        openPluginsHub(returnTo = AppRoute.CHAT)
+    }
+
+    fun openFoldersFromSetupReady() {
+        val paired = _state.value.paired
+        if (paired != null) {
+            ensurePostSetupConnected(paired)
+        }
+        openProjectsSettings(returnTo = AppRoute.CHAT)
     }
 
     fun dismissBudgetLimitCard(eventKey: String) {
@@ -12273,16 +12373,7 @@ class AuraAppController(
                     if (progress != null && progress.needsAi) {
                         applySetupProgressForStep2(paired, progress, routeToWizard = true)
                     } else {
-                        _state.update {
-                            it.copy(
-                                setupWizard = it.setupWizard.copy(
-                                    step = SetupWizardStep.READY,
-                                    restarting = false,
-                                    restartTimedOut = false,
-                                    restartPreviousBootId = null,
-                                ),
-                            )
-                        }
+                        enterSetupReadyAndBootstrap(paired)
                     }
                 }
                 ServerRestartOutcome.TimedOut -> {

@@ -4,6 +4,7 @@ import dev.aura.mobile.protocol.BudgetLimitFailure
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.protocol.TurnEventExtractor
+import dev.aura.mobile.ui.components.resolveBudgetLimitCardPresentation
 
 data class CompletedToolCall(
     val name: String,
@@ -209,6 +210,30 @@ fun buildChatTimeline(
         }
     }
 
+    val latestActionableBudgetEventIndex: Int = run {
+        var found = -1
+        for (i in events.indices.reversed()) {
+            val ev = events[i]
+            if (TurnEventExtractor.extractBudgetLimitFailure(ev) != null) {
+                found = i
+                break
+            }
+            if (ev.kind == "turn.completed" || ev.kind == "turn.failed") {
+                break
+            }
+            val isUser = TurnEventExtractor.isUser(ev)
+            val hasText = TurnEventExtractor.extractText(ev).isNotBlank()
+            val hasMedia = TurnEventExtractor.extractImageArtifactIds(ev).isNotEmpty() ||
+                TurnEventExtractor.extractFileAttachments(ev).isNotEmpty()
+            val hasTools = TurnEventExtractor.extractToolCalls(ev).isNotEmpty() ||
+                TurnEventExtractor.extractToolResponses(ev).isNotEmpty()
+            if ((isUser && (hasText || hasMedia)) || (!isUser && (hasText || hasMedia || hasTools))) {
+                break
+            }
+        }
+        found
+    }
+
     events.forEachIndexed { idx, ev ->
         emitCommandsBefore(ev.sequence)
         val evKey = "${ev.sessionId}:${ev.sequence}:${ev.id}:$idx"
@@ -217,13 +242,24 @@ fun buildChatTimeline(
             flushAssistantTurn(inProgress = false)
             val budgetFailure = TurnEventExtractor.extractBudgetLimitFailure(ev)
             if (budgetFailure != null) {
-                timeline.add(
-                    ChatTimelineItem.BudgetLimitCard(
-                        key = "budget:$evKey",
-                        failure = budgetFailure,
-                        keptMessage = lastUserPrompt,
-                    ),
-                )
+                if (idx == latestActionableBudgetEventIndex) {
+                    timeline.add(
+                        ChatTimelineItem.BudgetLimitCard(
+                            key = "budget:$evKey",
+                            failure = budgetFailure,
+                            keptMessage = lastUserPrompt,
+                        ),
+                    )
+                } else {
+                    val summary = resolveBudgetLimitCardPresentation(budgetFailure).title
+                    timeline.add(
+                        ChatTimelineItem.SystemNotice(
+                            key = "sys-budget:$evKey",
+                            text = summary,
+                            isError = true,
+                        ),
+                    )
+                }
             } else {
                 timeline.add(
                     ChatTimelineItem.FailureNotice(

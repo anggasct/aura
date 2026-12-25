@@ -5,6 +5,7 @@ import platform.Foundation.NSDate
 import platform.Foundation.NSDateFormatter
 import platform.Foundation.NSLocale
 import platform.Foundation.NSTimeZone
+import platform.Foundation.knownTimeZoneNames
 import platform.Foundation.localTimeZone
 import platform.Foundation.timeZoneWithName
 
@@ -26,3 +27,9 @@ internal actual fun platformFormatLocalTime(timeZoneId: String): String {
         ?: NSTimeZone.localTimeZone
     return formatter.stringFromDate(NSDate())
 }
+
+internal actual fun platformAvailableTimeZoneIds(): List<String> =
+    NSTimeZone.knownTimeZoneNames
+        .filterIsInstance<String>()
+        .filter { id -> id == "UTC" || ('/' in id && !id.startsWith("Etc/")) }
+        .sorted()

@@ -340,4 +340,65 @@ class BudgetLimitChatCardTest {
         controller.dismissBudgetLimitCard("budget:ev3")
         assertTrue("budget:ev3" in controller.state.value.dismissedBudgetCardKeys)
     }
+
+    @Test
+    fun historicalSupersededBudgetFailuresRenderPassiveNoticeInsteadOfActionableCard() {
+        val events = listOf(
+            TurnEvent(
+                id = "e1",
+                sessionId = "s1",
+                sequence = 1L,
+                kind = "turn.message",
+                author = "user",
+                payload = buildJsonObject { put("text", "First question") },
+            ),
+            TurnEvent(
+                id = "e2",
+                sessionId = "s1",
+                sequence = 2L,
+                kind = "turn.failed",
+                author = "system",
+                payload = buildJsonObject {
+                    put("code", "budget_exhausted")
+                    put("reason", "daily")
+                    put("limit_micros", 10_000_000L)
+                    put("provider", "OpenAI")
+                },
+            ),
+            TurnEvent(
+                id = "e3",
+                sessionId = "s1",
+                sequence = 3L,
+                kind = "turn.message",
+                author = "user",
+                payload = buildJsonObject { put("text", "First question") },
+            ),
+            TurnEvent(
+                id = "e4",
+                sessionId = "s1",
+                sequence = 4L,
+                kind = "turn.message",
+                author = "assistant",
+                payload = buildJsonObject { put("text", "Here is the answer.") },
+            ),
+            TurnEvent(
+                id = "e5",
+                sessionId = "s1",
+                sequence = 5L,
+                kind = "turn.completed",
+                author = "system",
+                payload = buildJsonObject { put("outcome", "completed") },
+            ),
+        )
+
+        val timeline = buildChatTimeline(events)
+        assertTrue(
+            "Superseded budget failure must not render an actionable BudgetLimitCard after subsequent turn",
+            timeline.filterIsInstance<ChatTimelineItem.BudgetLimitCard>().isEmpty(),
+        )
+        val passive = timeline.filterIsInstance<ChatTimelineItem.SystemNotice>().singleOrNull()
+        assertNotNull("Expected passive SystemNotice for historical budget failure", passive)
+        assertEquals("Today's $10 limit is reached", passive!!.text)
+        assertTrue(passive.isError)
+    }
 }
