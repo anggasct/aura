@@ -2762,6 +2762,12 @@ func toApprovalView(c *durable.ApprovalCard, includeFullArgs bool) approvalCardV
 		v.Ask = json.RawMessage(c.AskJSON)
 	} else if c.PairingPayloadJSON == "" {
 		fallback := ask.Fallback(c.ToolName, v.CardText, c.TaintSource != "")
+		if fallback.DetailTruncated && c.FullArgumentsText == nil {
+			v.FullViewRequired = true
+			if includeFullArgs && (c.State == durable.ApprovalCardStateOpening || c.State == durable.ApprovalCardStatePending) {
+				v.FullArguments = v.CardText
+			}
+		}
 		if encoded, err := json.Marshal(fallback); err == nil {
 			v.Ask = encoded
 		}

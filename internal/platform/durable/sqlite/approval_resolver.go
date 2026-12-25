@@ -10,6 +10,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
 	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 )
 
@@ -433,7 +434,7 @@ func (r *ApprovalResolver) applyActionTx(txCtx context.Context, card *durable.Ap
 		}
 		return durable.ApprovalDecisionAllowedScoped, false, nil
 	case durable.ApprovalActionAllowStanding:
-		if !card.StandingAllowed || card.StandingTTL <= 0 || r.standingGrants == nil {
+		if !card.StandingAllowed || card.StandingTTL <= 0 || card.RequesterClass != string(principal.ClassTrusted) || r.standingGrants == nil {
 			return "", false, fault.New(ErrorCodeApprovalDenied, "standing grant is not allowed for this approval")
 		}
 		ownerID := req.ResolvedBy

@@ -323,6 +323,7 @@ data class AuraUiState(
     val approvals: List<ApprovalCardView> = emptyList(),
     val clarifications: List<ClarificationView> = emptyList(),
     val inspectingApproval: ApprovalCardView? = null,
+    val inspectingApprovalLoadError: String? = null,
     val approvalBusy: Boolean = false,
 
     val canvasPanels: List<CanvasPanel> = emptyList(),
@@ -2116,25 +2117,37 @@ class AuraAppController(
     fun inspectApproval(tokenId: String) {
         scope.launch {
             val existing = _state.value.approvals.firstOrNull { it.tokenId == tokenId }
-            if (existing != null) {
-                _state.update { it.copy(inspectingApproval = existing) }
+            _state.update {
+                it.copy(
+                    inspectingApproval = existing ?: it.inspectingApproval,
+                    inspectingApprovalLoadError = null,
+                )
             }
             try {
                 val full = approvalCoordinator.loadDetail(tokenId)
                 _state.update {
                     it.copy(
                         inspectingApproval = full,
+                        inspectingApprovalLoadError = null,
                         approvals = localStore.listApprovals(),
                     )
                 }
             } catch (e: Exception) {
-                showToast(e.message ?: "Failed to load approval arguments")
+                val message = e.message ?: "Failed to load approval arguments"
+                _state.update { it.copy(inspectingApprovalLoadError = message) }
+                showToast(message)
             }
         }
     }
 
     fun dismissApprovalSheet() {
-        _state.update { it.copy(inspectingApproval = null, approvalBusy = false) }
+        _state.update {
+            it.copy(
+                inspectingApproval = null,
+                inspectingApprovalLoadError = null,
+                approvalBusy = false,
+            )
+        }
     }
 
     fun openCanvasPanel(panelId: String? = null) {

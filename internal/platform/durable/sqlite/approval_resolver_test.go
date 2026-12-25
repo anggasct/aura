@@ -191,6 +191,7 @@ func TestApprovalCardStoreAndResolver(t *testing.T) {
 
 		store := NewApprovalCardStore(db)
 		card := sampleApprovalCard("turn-rb", "bbbbbbbbbbbbbbbbbbbbbbbbbb", "appr-call-1-0", clock.Now())
+		card.RequesterClass = "trusted"
 		card.StandingAllowed = true
 		card.StandingTTL = 10 * time.Minute
 		card.ScopedGrantKey = ""

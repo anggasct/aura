@@ -64,4 +64,24 @@ func TestToApprovalViewDecodesAskJSONSetsFullViewAndFallsBackOnEmpty(t *testing.
 	if fallback.Title == "" || !strings.Contains(fallback.Detail, "ls") || !fallback.Outside {
 		t.Fatalf("unexpected fallback ask card: %+v", fallback)
 	}
+
+	longCardText := strings.Repeat("L", 3000)
+	longLegacy := &durable.ApprovalCard{
+		TokenID:         "tok-legacy-long",
+		ApprovalID:      "apr-legacy-long",
+		Kind:            durable.ApprovalKindTurn,
+		ToolName:        "write_file",
+		ToolVersion:     "v1",
+		ArgumentsDigest: strings.Repeat("d", 64),
+		CardText:        longCardText,
+		State:           durable.ApprovalCardStatePending,
+	}
+	longListView := toApprovalView(longLegacy, false)
+	if !longListView.FullViewRequired || longListView.FullArguments != "" {
+		t.Fatalf("long legacy list view: fullView=%v fullArgsLen=%d, want true and 0", longListView.FullViewRequired, len(longListView.FullArguments))
+	}
+	longDetailView := toApprovalView(longLegacy, true)
+	if !longDetailView.FullViewRequired || longDetailView.FullArguments != longCardText {
+		t.Fatalf("long legacy detail view: fullView=%v fullArgsLen=%d, want true and %d", longDetailView.FullViewRequired, len(longDetailView.FullArguments), len(longCardText))
+	}
 }

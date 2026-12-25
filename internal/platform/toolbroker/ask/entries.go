@@ -55,24 +55,27 @@ func folderLabel(ctx *formatContext) string {
 func formatExec(ctx *formatContext) (title, detail string) {
 	node := targetNodeLabel(ctx)
 	title = "Run a command on " + escape(node) + "?"
-	var lines []string
-	if cmd, ok := ctx.str("command"); ok {
-		lines = append(lines, "command: "+cmd)
-	}
 	cwd := "(default)"
 	if rawCwd, ok := ctx.str("cwd"); ok && rawCwd != "" {
 		cwd = rawCwd
 	}
-	lines = append(lines, "cwd: "+cwd, "folder: "+escape(folderLabel(ctx)), "node: "+escape(node))
 	netMode := "off"
 	if ctx.in.Network {
 		netMode = "allowed"
 	}
-	lines = append(lines, "network: "+netMode)
+	lines := []string{
+		"node: " + escape(node),
+		"folder: " + escape(folderLabel(ctx)),
+		"cwd: " + cwd,
+		"network: " + netMode,
+	}
 	for _, key := range []string{"shell", "background", "timeout_seconds", "wait_seconds"} {
 		if val, ok := ctx.val(key); ok {
 			lines = append(lines, key+": "+val)
 		}
+	}
+	if cmd, ok := ctx.str("command"); ok {
+		lines = append(lines, "command: "+cmd)
 	}
 	return title, strings.Join(lines, "\n")
 }
@@ -220,17 +223,18 @@ func formatMoveFile(ctx *formatContext) (title, detail string) {
 }
 
 func formatEmailSend(ctx *formatContext) (title, detail string) {
-	to, _ := ctx.rawStr("to")
+	to, hasTo := ctx.rawStr("to")
 	if to != "" {
-		title = "Send an email to " + escape(to) + "?"
+		shortTo, _ := capRunes(escape(to), 64)
+		title = "Send an email to " + shortTo + "?"
 	} else {
 		title = "Send an email?"
 	}
 	var lines []string
-	if to != "" {
+	if hasTo {
 		lines = append(lines, "to: "+escape(to))
 	}
-	for _, key := range []string{"subject", "body", "account"} {
+	for _, key := range []string{"account", "subject", "body"} {
 		if val, ok := ctx.val(key); ok {
 			lines = append(lines, key+": "+val)
 		}
@@ -325,21 +329,21 @@ func formatCodeExecute(ctx *formatContext) (title, detail string) {
 
 func simpleEntry(verb, targetKey string, keys ...string) entryFunc {
 	return func(ctx *formatContext) (title, detail string) {
-		var targetVal string
+		var targetRaw string
+		var hasTarget bool
 		if targetKey != "" {
-			if raw, ok := ctx.rawStr(targetKey); ok && strings.TrimSpace(raw) != "" {
-				targetVal = strings.TrimSpace(raw)
-			}
+			targetRaw, hasTarget = ctx.rawStr(targetKey)
 		}
-		if targetVal != "" {
-			shortVal, _ := capRunes(escape(targetVal), 64)
+		escapedTarget := escape(targetRaw)
+		if escapedTarget != "" {
+			shortVal, _ := capRunes(escapedTarget, 64)
 			title = verb + " " + shortVal + "?"
 		} else {
 			title = verb + "?"
 		}
 		var lines []string
-		if targetKey != "" && targetVal != "" {
-			lines = append(lines, escape(targetKey)+": "+escape(targetVal))
+		if hasTarget {
+			lines = append(lines, escape(targetKey)+": "+escapedTarget)
 		}
 		for _, key := range keys {
 			if key == targetKey {
@@ -644,15 +648,16 @@ func formatProfileSet(ctx *formatContext) (title, detail string) {
 func formatCountedOrSingle(verb, idKey string, keys ...string) entryFunc {
 	return func(ctx *formatContext) (title, detail string) {
 		raw, ok := ctx.rawStr(idKey)
-		if ok && strings.TrimSpace(raw) != "" {
-			shortVal, _ := capRunes(escape(strings.TrimSpace(raw)), 64)
+		escapedRaw := escape(raw)
+		if ok && escapedRaw != "" {
+			shortVal, _ := capRunes(escapedRaw, 64)
 			title = verb + " " + shortVal + "?"
 		} else {
 			title = verb + "?"
 		}
 		var lines []string
-		if ok && strings.TrimSpace(raw) != "" {
-			lines = append(lines, idKey+": "+escape(strings.TrimSpace(raw)))
+		if ok {
+			lines = append(lines, idKey+": "+escapedRaw)
 		}
 		for _, key := range keys {
 			if key == idKey {

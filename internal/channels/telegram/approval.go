@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -158,7 +159,11 @@ func (a *Adapter) cardPersona(personaID string) auraagent.Definition {
 }
 
 func (a *Adapter) buildToolCard(prompt *approval.Prompt, persona *auraagent.Definition, standing bool, scopedLabel string) (builtToolCard, error) {
-	rendered := approval.RenderCard(prompt, approval.CardOptions{Persona: persona})
+	showStanding := standing && scopedLabel == ""
+	rendered := approval.RenderCard(prompt, approval.CardOptions{
+		Persona:      persona,
+		ShowStanding: showStanding,
+	})
 	longest := approval.LongestOutcomeLine(&approval.OutcomeLineInput{
 		Persona:          persona,
 		StandingTTL:      a.access.StandingGrantTTL,
@@ -166,7 +171,7 @@ func (a *Adapter) buildToolCard(prompt *approval.Prompt, persona *auraagent.Defi
 		Location:         a.ownerLoc,
 	}, standing, utf16Len)
 	var standingTTL time.Duration
-	if standing && scopedLabel == "" {
+	if showStanding {
 		standingTTL = a.access.StandingGrantTTL
 	}
 	buttons := approval.RenderScopedButtons(persona, standingTTL, scopedLabel)
@@ -178,16 +183,22 @@ func (a *Adapter) buildToolCard(prompt *approval.Prompt, persona *auraagent.Defi
 			Offset: utf16Len(head),
 			Length: utf16Len(rendered.Details),
 		}}
-		if utf16Len(text)+1+longest > messageLimit {
+		if utf16Len(text)+1+longest <= messageLimit {
+			return builtToolCard{text: text, entities: entities, buttons: buttons}, nil
+		}
+		if prompt.Ask == nil {
 			return builtToolCard{}, approvalUnavailable("approval card exceeds telegram message limit")
 		}
-		return builtToolCard{text: text, entities: entities, buttons: buttons}, nil
+	}
+	fullArgs := cmp.Or(prompt.FullArguments, prompt.Arguments)
+	if fullArgs == "" && prompt.Ask != nil {
+		fullArgs = prompt.Ask.Detail
 	}
 	fullCap := a.OwnerFullViewLimit()
-	if fullCap == 0 || len(prompt.FullArguments) > fullCap {
+	if fullCap == 0 || len(fullArgs) > fullCap {
 		return builtToolCard{}, approvalUnavailable("approval arguments exceed telegram attachment limit")
 	}
-	fileName, fileBody, ok := approval.FullArgumentsAttachment(prompt.ToolName, prompt.ToolVersion, prompt.ArgumentsDigest, prompt.PreviewDigest, prompt.FullArguments)
+	fileName, fileBody, ok := approval.FullArgumentsAttachment(prompt.ToolName, prompt.ToolVersion, prompt.ArgumentsDigest, prompt.PreviewDigest, fullArgs)
 	if !ok || a.cfg == nil || int64(len(fileBody)) > a.cfg.MaxAttachmentBytes {
 		return builtToolCard{}, approvalUnavailable("approval attachment is invalid or exceeds telegram limit")
 	}
@@ -205,11 +216,30 @@ func (a *Adapter) buildToolCard(prompt *approval.Prompt, persona *auraagent.Defi
 	}, nil
 }
 
+func dropSaysHeaderLine(header string) string {
+	lines := strings.Split(header, "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.HasPrefix(line, "Aura says: ") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
+}
+
 func fitTelegramCaption(header, details, notice string, longestOutcome int) (caption string, entities []messageEntity, ok bool) {
 	head := header + "\n"
 	tail := "\n" + notice
 	if utf16Len(head+notice)+1+longestOutcome > captionLimit {
-		return "", nil, false
+		trimmedHeader := dropSaysHeaderLine(header)
+		if trimmedHeader == header {
+			return "", nil, false
+		}
+		head = trimmedHeader + "\n"
+		if utf16Len(head+notice)+1+longestOutcome > captionLimit {
+			return "", nil, false
+		}
 	}
 	detailsBudget := captionLimit - utf16Len(head) - utf16Len(tail) - 1 - longestOutcome
 	trimmed := trimUTF16(details, detailsBudget, "...[see attached file]")

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { TrustedApprovalOverlay } from '../components/TrustedApprovalOverlay';
 import type { ApprovalCard } from '../api/types';
 
@@ -35,7 +35,7 @@ describe('TrustedApprovalOverlay readable ask rendering', () => {
             standing_allowed: true,
             ask: {
               title: 'Run a command on home-server?',
-              detail: 'command: ls\ncwd: /srv\nfolder: main\nnode: home-server\nnetwork: off',
+              detail: 'node: home-server\nfolder: main\ncwd: /srv\nnetwork: off\ncommand: ls',
               more: 'and 1 more setting: shell=sh',
               says: 'Checking workspace files first.',
               from: 'worker Engineer · project aura',
@@ -85,7 +85,7 @@ describe('TrustedApprovalOverlay readable ask rendering', () => {
     expect(screen.queryByText(/Must not appear/)).not.toBeInTheDocument();
   });
 
-  it('keeps Approve disabled until full arguments are loaded when full_view_required is true', () => {
+  it('keeps Approve disabled until full arguments are loaded when full_view_required is true', async () => {
     const onLoadFull = vi.fn().mockResolvedValue(undefined);
     const card = makeCard({
       full_view_required: true,
@@ -106,13 +106,11 @@ describe('TrustedApprovalOverlay readable ask rendering', () => {
       />,
     );
 
-    const approveBtn = screen.getByRole('button', { name: 'Approve' });
-    expect(approveBtn).toBeDisabled();
-    const denyBtn = screen.getByRole('button', { name: 'Deny' });
-    expect(denyBtn).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeEnabled();
 
     fireEvent.click(screen.getByTestId('approval-load-full-tok-ask-1'));
-    expect(onLoadFull).toHaveBeenCalledWith(card);
+    await waitFor(() => expect(onLoadFull).toHaveBeenCalledWith(card));
 
     rerender(
       <TrustedApprovalOverlay
@@ -124,6 +122,35 @@ describe('TrustedApprovalOverlay readable ask rendering', () => {
       />,
     );
 
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled());
+  });
+
+  it('keeps Approve disabled on pre-hydrated full_arguments card until Show everything is clicked', () => {
+    const card = makeCard({
+      token_id: 'tok-prehydrated',
+      full_view_required: true,
+      full_arguments: 'full exact pre-hydrated content',
+      ask: {
+        title: 'Change huge.md?',
+        detail: 'path: huge.md',
+        detail_truncated: true,
+      },
+    });
+
+    render(
+      <TrustedApprovalOverlay
+        approvals={[card]}
+        clarifications={[]}
+        onResolveApproval={vi.fn().mockResolvedValue(undefined)}
+        onAnswerClarification={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeEnabled();
+
+    fireEvent.click(screen.getByTestId('approval-toggle-full-tok-prehydrated'));
+    expect(screen.getByText('full exact pre-hydrated content')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled();
   });
 });

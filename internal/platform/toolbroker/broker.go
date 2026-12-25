@@ -2507,9 +2507,6 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 	}
 	networkAllowed := decision.Constraints.AllowNetwork || call.definition.ReachesNetwork
 	standingTTL := b.standingGrantTTL
-	if standingTTL <= 0 {
-		standingTTL = time.Duration(principal.Default().StandingGrantTTL)
-	}
 	askCard := ask.Format(&ask.Input{
 		ToolName:         request.ToolName,
 		Server:           call.definition.Server,

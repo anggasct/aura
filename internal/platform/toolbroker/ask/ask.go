@@ -20,9 +20,12 @@ import (
 )
 
 const (
+	MaxTitleRunes    = 240
 	MaxDetailRunes   = 2000
 	MaxMoreRunes     = 2000
 	MaxSaysRunes     = 200
+	MaxFromRunes     = 240
+	MaxEveryRunes    = 240
 	MaxCardJSONBytes = 32768
 )
 
@@ -119,18 +122,21 @@ func Format(in *Input) Card {
 		}
 	}
 
+	title, titleTruncated := capRunes(title, MaxTitleRunes)
 	more, moreTruncated := buildMore(ctx)
 	detail, detailTruncated := capRunes(detail, MaxDetailRunes)
-	truncated := detailTruncated || moreTruncated
+	from, _ := capRunes(formatFrom(in), MaxFromRunes)
+	every, _ := capRunes(formatEvery(in), MaxEveryRunes)
+	truncated := titleTruncated || detailTruncated || moreTruncated
 
 	card := Card{
 		Title:           title,
 		Detail:          detail,
 		More:            more,
 		Says:            formatSays(in),
-		From:            formatFrom(in),
+		From:            from,
 		Outside:         in.Tainted,
-		Every:           formatEvery(in),
+		Every:           every,
 		DetailTruncated: truncated,
 	}
 	return fitCardBytes(&card)
@@ -147,13 +153,15 @@ func Fallback(toolName, cardText string, outside bool) Card {
 			title = t
 		}
 	}
-	detail, truncated := capRunes(escapeMultiline(strings.TrimSpace(cardText)), MaxDetailRunes)
-	return Card{
+	title, titleTruncated := capRunes(title, MaxTitleRunes)
+	detail, detailTruncated := capRunes(escapeMultiline(strings.TrimSpace(cardText)), MaxDetailRunes)
+	card := Card{
 		Title:           title,
 		Detail:          detail,
 		Outside:         outside,
-		DetailTruncated: truncated,
+		DetailTruncated: titleTruncated || detailTruncated,
 	}
+	return fitCardBytes(&card)
 }
 
 func fitCardBytes(card *Card) Card {
@@ -166,18 +174,42 @@ func fitCardBytes(card *Card) Card {
 		return out
 	}
 	out.DetailTruncated = true
-	if out.More != "" {
-		out.More, _ = capRunes(out.More, 512)
+	shrink := func(field *string, clearAt int) bool {
+		n := utf8.RuneCountInString(*field)
+		if n == 0 {
+			return false
+		}
+		if clearAt >= 0 && n <= clearAt {
+			*field = ""
+			return true
+		}
+		next := max(1, n/2)
+		if next == n {
+			if clearAt >= 0 {
+				*field = ""
+				return true
+			}
+			return false
+		}
+		*field, _ = capRunes(*field, next)
+		return true
 	}
-	if encoded, err = json.Marshal(out); err == nil && len(encoded) <= MaxCardJSONBytes {
-		return out
+	for range 64 {
+		encoded, err = json.Marshal(out)
+		if err == nil && len(encoded) <= MaxCardJSONBytes {
+			return out
+		}
+		switch {
+		case shrink(&out.More, 32):
+		case shrink(&out.Says, 32):
+		case shrink(&out.Detail, 32):
+		case shrink(&out.From, 32):
+		case shrink(&out.Every, 32):
+		case shrink(&out.Title, -1):
+		default:
+			return out
+		}
 	}
-	out.Detail, _ = capRunes(out.Detail, 1024)
-	if encoded, err = json.Marshal(out); err == nil && len(encoded) <= MaxCardJSONBytes {
-		return out
-	}
-	out.Detail, _ = capRunes(out.Detail, 512)
-	out.More = ""
 	return out
 }
 
@@ -568,9 +600,45 @@ func formatFallbackCall(ctx *formatContext) (title, detail string) {
 	return title, ctx.allLines()
 }
 
+func (c *formatContext) targetPeek(key string) (string, bool) {
+	if !c.isObj {
+		return "", false
+	}
+	raw, ok := c.args[key]
+	if !ok {
+		return "", false
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return c.applyRedact(s), true
+	}
+	var list []any
+	if err := json.Unmarshal(raw, &list); err == nil && len(list) > 0 {
+		parts := make([]string, 0, len(list))
+		for _, item := range list {
+			switch v := item.(type) {
+			case string:
+				if trimmed := strings.TrimSpace(c.applyRedact(v)); trimmed != "" {
+					parts = append(parts, trimmed)
+				}
+			default:
+				if b, mErr := json.Marshal(v); mErr == nil {
+					if trimmed := strings.TrimSpace(c.applyRedact(string(b))); trimmed != "" {
+						parts = append(parts, trimmed)
+					}
+				}
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, ", "), true
+		}
+	}
+	return "", false
+}
+
 func extractTargetHostOrRecipient(ctx *formatContext) (label, value string) {
 	for _, key := range []string{"to", "recipient", "recipients", "email", "callee_number_e164", "channel", "repository", "repo"} {
-		if raw, ok := ctx.strPeek(key); ok && strings.TrimSpace(raw) != "" {
+		if raw, ok := ctx.targetPeek(key); ok && strings.TrimSpace(raw) != "" {
 			return "target", escape(strings.TrimSpace(raw))
 		}
 	}

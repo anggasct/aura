@@ -396,12 +396,16 @@ fun ApprovalDetailSheet(
     onApprove: (String) -> Unit,
     onReject: () -> Unit,
     onCopyText: (String) -> Unit = {},
+    loadError: String? = null,
+    onRetryLoad: () -> Unit = {},
 ) {
     val c = LocalAuraColors.current
     val haptics = LocalHapticFeedback.current
     val isPending = card.state == "opening" || card.state == "pending"
-    val fullViewPending = (card.fullViewRequired || card.ask?.detailTruncated == true) &&
-        card.fullArguments.isNullOrBlank()
+    val requiresFullView = card.fullViewRequired || card.ask?.detailTruncated == true
+    val fullViewLoading = requiresFullView && card.fullArguments.isNullOrBlank()
+    var viewedFullArgs by remember(card.tokenId) { mutableStateOf(false) }
+    val fullViewBlocked = requiresFullView && (card.fullArguments.isNullOrBlank() || !viewedFullArgs)
     var showSecurityDetails by remember(card.tokenId) { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -477,7 +481,10 @@ fun ApprovalDetailSheet(
 
             ApprovalAskDetailsBlock(
                 card = card,
-                fullViewPending = fullViewPending,
+                fullViewLoading = fullViewLoading,
+                loadError = loadError,
+                onRetryLoad = onRetryLoad,
+                onViewedFullArgs = { viewedFullArgs = true },
                 onCopyText = { text ->
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onCopyText(text)
@@ -540,13 +547,14 @@ fun ApprovalDetailSheet(
                 AuraActionButton(
                     label = when {
                         busy -> "Verifying…"
-                        fullViewPending -> "Loading full details…"
+                        fullViewLoading -> if (loadError != null) "Retry loading details" else "Loading full details…"
+                        fullViewBlocked -> "Show everything first"
                         card.unlockRequired -> "Approve with Biometrics"
                         else -> "Approve"
                     },
                     variant = AuraButtonVariant.Primary,
                     fullWidth = true,
-                    enabled = !busy && !fullViewPending,
+                    enabled = !busy && !fullViewBlocked,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onApprove("approve")
@@ -558,7 +566,7 @@ fun ApprovalDetailSheet(
                         label = "Allow without asking",
                         variant = AuraButtonVariant.Secondary,
                         fullWidth = true,
-                        enabled = !busy && !fullViewPending,
+                        enabled = !busy && !fullViewBlocked,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onApprove("allow_standing")
@@ -596,7 +604,10 @@ fun ApprovalDetailSheet(
 @Composable
 private fun ApprovalAskDetailsBlock(
     card: ApprovalCardView,
-    fullViewPending: Boolean,
+    fullViewLoading: Boolean,
+    loadError: String?,
+    onRetryLoad: () -> Unit,
+    onViewedFullArgs: () -> Unit,
     onCopyText: (String) -> Unit,
 ) {
     val c = LocalAuraColors.current
@@ -669,17 +680,43 @@ private fun ApprovalAskDetailsBlock(
                 color = c.ink2,
             )
         }
-        if (fullViewPending) {
-            Text(
-                text = "Loading full arguments before approval is enabled…",
-                style = MaterialTheme.typography.labelSmall,
-                color = c.warn,
-            )
+        if (fullViewLoading) {
+            if (!loadError.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = loadError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.danger,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AuraPillChip(
+                        label = "Retry",
+                        compact = true,
+                        onClick = onRetryLoad,
+                    )
+                }
+            } else {
+                Text(
+                    text = "Loading full arguments before approval is enabled…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.warn,
+                )
+            }
         } else if (!card.fullArguments.isNullOrBlank() && ask != null) {
             AuraPillChip(
                 label = if (showFullArgs) "Hide full arguments" else "Show everything",
                 compact = true,
-                onClick = { showFullArgs = !showFullArgs },
+                onClick = {
+                    val next = !showFullArgs
+                    showFullArgs = next
+                    if (next) {
+                        onViewedFullArgs()
+                    }
+                },
             )
             if (showFullArgs) {
                 Box(

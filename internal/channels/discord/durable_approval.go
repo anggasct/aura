@@ -2,6 +2,7 @@ package discord
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -111,15 +112,20 @@ func (a *Adapter) OpenDurableApprovalCard(ctx context.Context, req *toolbroker.D
 		standingTTL = a.access.StandingGrantTTL
 	}
 
+	if prompt.Ask != nil && !standing {
+		prompt.Ask.Every = ""
+	}
 	built, err := a.buildToolCard(prompt, &definition, scoped || standing, scopedLabel)
 	if err != nil {
 		return nil, err
 	}
 
+	fullView := prompt.FullViewRequired || len(built.fileBody) > 0
 	var fullArgsPtr *string
-	if prompt.FullViewRequired && prompt.FullArguments != "" {
-		v := prompt.FullArguments
-		fullArgsPtr = &v
+	if fullView {
+		if v := cmp.Or(prompt.FullArguments, prompt.Arguments); v != "" {
+			fullArgsPtr = &v
+		}
 	}
 
 	var assessmentJSON string
@@ -130,8 +136,8 @@ func (a *Adapter) OpenDurableApprovalCard(ctx context.Context, req *toolbroker.D
 	}
 
 	var askJSON string
-	if req.Prompt.Ask != nil {
-		if encoded, mErr := json.Marshal(req.Prompt.Ask); mErr == nil && len(encoded) <= durable.MaxApprovalAskJSONBytes {
+	if prompt.Ask != nil {
+		if encoded, mErr := json.Marshal(prompt.Ask); mErr == nil && len(encoded) <= durable.MaxApprovalAskJSONBytes {
 			askJSON = string(encoded)
 		}
 	}
@@ -191,7 +197,7 @@ func (a *Adapter) OpenDurableApprovalCard(ctx context.Context, req *toolbroker.D
 		}
 	}
 
-	components := durableDiscordButtons(card.TokenID, built.buttons, scoped || standing, prompt.FullViewRequired)
+	components := durableDiscordButtons(card.TokenID, built.buttons, scoped || standing, fullView)
 	msgID, postErr := a.postDurableApprovalCard(ctx, token, channelID, built.content, components, built.fileName, built.fileBody)
 	if postErr != nil {
 		if a.durableStore != nil && !fault.HasCode(postErr, ErrorCodeDeliveryAmbiguous) {

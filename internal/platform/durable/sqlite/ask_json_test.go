@@ -55,4 +55,25 @@ func TestApprovalCardAskJSONPersistenceAndConstraints(t *testing.T) {
 	); err == nil {
 		t.Fatal("expected SQLite CHECK constraint to reject oversized ask_json")
 	}
+
+	ownerStanding := sampleApprovalCard("turn-ask", "asktok00000000000000000004", "appr-ask-4", clock.Now())
+	ownerStanding.RequesterClass = "owner"
+	ownerStanding.StandingAllowed = true
+	ownerStanding.StandingTTL = 7 * 24 * time.Hour
+	ownerStanding.ScopedGrantKey = ""
+	ownerStanding.ScopedGrantLabel = ""
+	if err := store.CreateCard(t.Context(), ownerStanding); err != nil {
+		t.Fatalf("CreateCard ownerStanding: %v", err)
+	}
+	standing := &fakeStandingRecorder{db: db}
+	resolver := NewApprovalResolver(db, rt, clock, standing, nil, nil)
+	_, resolveErr := resolver.Resolve(t.Context(), &durable.ResolveApprovalCardRequest{
+		TokenID:         ownerStanding.TokenID,
+		Action:          durable.ApprovalActionAllowStanding,
+		ArgumentsDigest: ownerStanding.ArgumentsDigest,
+		CheckDigest:     true,
+	})
+	if !fault.HasCode(resolveErr, ErrorCodeApprovalDenied) {
+		t.Fatalf("owner standing resolve err = %v, want %s", resolveErr, ErrorCodeApprovalDenied)
+	}
 }

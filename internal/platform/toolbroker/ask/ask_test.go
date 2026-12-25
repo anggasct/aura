@@ -401,3 +401,99 @@ func TestEveryStandingGrantOnlyForClassTrusted(t *testing.T) {
 		t.Fatalf("tainted every = %q, want empty", tainted.Every)
 	}
 }
+
+func TestOversizedTitleFromEveryAndEscapedCharsStayWithinMaxCardJSONBytes(t *testing.T) {
+	cases := []struct {
+		name string
+		in   ask.Input
+	}{
+		{
+			name: "50KB email recipient",
+			in: ask.Input{
+				ToolName:  "email_send",
+				Arguments: mustMarshalJSON(t, map[string]any{"to": strings.Repeat("a", 50*1024) + "@example.com", "body": "hi"}),
+			},
+		},
+		{
+			name: "50KB invalid url",
+			in: ask.Input{
+				ToolName:  "web_fetch",
+				Arguments: mustMarshalJSON(t, map[string]any{"url": "not a url " + strings.Repeat("u", 50*1024)}),
+			},
+		},
+		{
+			name: "50KB angle brackets JSON escape expansion",
+			in: ask.Input{
+				ToolName:        "write_file",
+				Arguments:       mustMarshalJSON(t, map[string]any{"path": strings.Repeat("<", 50*1024), "content": strings.Repeat("<", 50*1024), "extra": strings.Repeat("<", 50*1024)}),
+				SessionID:       strings.Repeat("<", 2000),
+				PrincipalID:     strings.Repeat("<", 2000),
+				PrincipalClass:  principal.ClassTrusted,
+				AgentID:         strings.Repeat("<", 2000),
+				StandingAllowed: true,
+				StandingTTL:     7 * 24 * time.Hour,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			card := ask.Format(&tc.in)
+			encoded, err := json.Marshal(card)
+			if err != nil {
+				t.Fatalf("json.Marshal: %v", err)
+			}
+			if len(encoded) > ask.MaxCardJSONBytes {
+				t.Fatalf("encoded ask card = %d bytes, want <= %d", len(encoded), ask.MaxCardJSONBytes)
+			}
+			if !card.DetailTruncated {
+				t.Fatalf("expected DetailTruncated=true for oversized input %q", tc.name)
+			}
+		})
+	}
+}
+
+func TestExec5000CharCommandPreservesAntiMisleadingMetadataBeforeTruncation(t *testing.T) {
+	longCmd := "echo " + strings.Repeat("x", 5000)
+	card := ask.Format(&ask.Input{
+		ToolName:         "exec",
+		Arguments:        mustMarshalJSON(t, map[string]any{"command": longCmd, "cwd": "/srv/prod", "folder": "deploy"}),
+		Network:          true,
+		TargetDeviceName: "prod-node",
+	})
+	if !card.DetailTruncated {
+		t.Fatal("expected DetailTruncated=true for 5,000-char exec command")
+	}
+	for _, want := range []string{"node: prod-node", "folder: deploy", "cwd: /srv/prod", "network: allowed", "command: echo "} {
+		if !strings.Contains(card.Detail, want) {
+			t.Errorf("truncated exec detail missing %q:\n%s", want, card.Detail)
+		}
+	}
+}
+
+func TestSimpleEntryPreservesControlOnlyValuesAndArrayRecipients(t *testing.T) {
+	ctrl := ask.Format(&ask.Input{
+		ToolName:  "aura_cron_delete",
+		Arguments: json.RawMessage(`{"id":"\t\u202e"}`),
+	})
+	if !strings.Contains(ctrl.Detail, `\t`) || !strings.Contains(ctrl.Detail, `\u{202e}`) {
+		t.Errorf("control-only id dropped from detail: %+v", ctrl)
+	}
+
+	pluginArr := ask.Format(&ask.Input{
+		ToolName:  "plugin_gmail_send_message",
+		PluginID:  "gmail",
+		Arguments: json.RawMessage(`{"recipients":["alice@example.com","bob@example.com"],"subject":"Update"}`),
+	})
+	if !strings.Contains(pluginArr.Detail, "target: alice@example.com, bob@example.com") {
+		t.Errorf("plugin array recipients missing target line:\n%s", pluginArr.Detail)
+	}
+}
+
+func mustMarshalJSON(t *testing.T, v any) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	return b
+}

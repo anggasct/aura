@@ -73,6 +73,7 @@ func TestDurableApprovalBridgeStandingGrantOnlyForClassTrustedAndPersistsAskJSON
 			Ask: &ask.Card{
 				Title:  "Run a command on this computer?",
 				Detail: "command: ls",
+				Every:  "stale standing text that must be cleared for owner",
 			},
 		},
 	})
@@ -91,6 +92,9 @@ func TestDurableApprovalBridgeStandingGrantOnlyForClassTrustedAndPersistsAskJSON
 	}
 	if !strings.Contains(ownerCard.AskJSON, "Run a command on this computer?") {
 		t.Errorf("owner AskJSON = %q, want ask title", ownerCard.AskJSON)
+	}
+	if strings.Contains(ownerCard.AskJSON, "stale standing text") {
+		t.Errorf("owner AskJSON leaked Every when standingAllowed=false: %q", ownerCard.AskJSON)
 	}
 
 	ownerNoScopeRes, err := bridge.OpenCard(ctx, &toolbroker.DurableApprovalOpenRequest{
@@ -161,6 +165,7 @@ func TestDurableApprovalBridgeStandingGrantOnlyForClassTrustedAndPersistsAskJSON
 	}
 
 	var sawTrustedAsk bool
+	var sawFallbackAsk bool
 	for range 4 {
 		select {
 		case frame := <-sub.Frames():
@@ -169,9 +174,12 @@ func TestDurableApprovalBridgeStandingGrantOnlyForClassTrustedAndPersistsAskJSON
 					TokenID string          `json:"token_id"`
 					Ask     json.RawMessage `json:"ask"`
 				}
-				if json.Unmarshal(frame.Payload, &payload) == nil && payload.TokenID == trustedRes.TokenID {
-					if strings.Contains(string(payload.Ask), "Let discord:42 use exec with helper without asking for 7 days") {
+				if json.Unmarshal(frame.Payload, &payload) == nil {
+					if payload.TokenID == trustedRes.TokenID && strings.Contains(string(payload.Ask), "Let discord:42 use exec with helper without asking for 7 days") {
 						sawTrustedAsk = true
+					}
+					if payload.TokenID == ownerNoScopeRes.TokenID && strings.Contains(string(payload.Ask), "Run a command on this computer?") {
+						sawFallbackAsk = true
 					}
 				}
 			}
@@ -180,6 +188,9 @@ func TestDurableApprovalBridgeStandingGrantOnlyForClassTrustedAndPersistsAskJSON
 	}
 	if !sawTrustedAsk {
 		t.Fatal("expected approval.opened WS frame to include ask payload")
+	}
+	if !sawFallbackAsk {
+		t.Fatal("expected approval.opened WS frame to include fallback ask payload when AskJSON is empty")
 	}
 
 	_ = durable.ApprovalKindTurn

@@ -83,6 +83,7 @@ export function TrustedApprovalOverlay({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [loadingFullId, setLoadingFullId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [viewedFullIds, setViewedFullIds] = useState<Record<string, boolean>>({});
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
 
@@ -112,6 +113,7 @@ export function TrustedApprovalOverlay({
     try {
       await onLoadFullArguments(card);
       setExpandedId(card.token_id);
+      setViewedFullIds((prev) => ({ ...prev, [card.token_id]: true }));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load full arguments');
     } finally {
@@ -165,9 +167,10 @@ export function TrustedApprovalOverlay({
         );
         const containmentInfo = meta.containment ? formatContainmentLabel(meta.containment) : null;
         const ask = card.ask;
-        const fullViewPending = Boolean(
-          (card.full_view_required || ask?.detail_truncated) && !card.full_arguments,
-        );
+        const requiresFullView = Boolean(card.full_view_required || ask?.detail_truncated);
+        const hasFullArgs = Boolean(card.full_arguments && card.full_arguments.length > 0);
+        const fullViewPending = requiresFullView && !hasFullArgs;
+        const fullViewBlocked = requiresFullView && (!hasFullArgs || !viewedFullIds[card.token_id]);
 
         return (
           <div key={card.token_id} className="trusted-approval-card" data-testid={`approval-card-${card.token_id}`}>
@@ -402,7 +405,14 @@ export function TrustedApprovalOverlay({
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
-                  onClick={() => setExpandedId(expandedId === card.token_id ? null : card.token_id)}
+                  data-testid={`approval-toggle-full-${card.token_id}`}
+                  onClick={() => {
+                    const nextExpanded = expandedId === card.token_id ? null : card.token_id;
+                    setExpandedId(nextExpanded);
+                    if (nextExpanded === card.token_id) {
+                      setViewedFullIds((prev) => ({ ...prev, [card.token_id]: true }));
+                    }
+                  }}
                 >
                   {expandedId === card.token_id ? 'Hide Full Arguments' : 'Show everything'}
                 </button>
@@ -437,7 +447,7 @@ export function TrustedApprovalOverlay({
                 <button
                   type="button"
                   className="btn btn-sm"
-                  disabled={busyId === card.token_id || fullViewPending}
+                  disabled={busyId === card.token_id || fullViewBlocked}
                   onClick={() => void runApproval(card, 'allow_scoped')}
                 >
                   Allow Scoped ({card.scoped_grant_label})
@@ -447,7 +457,7 @@ export function TrustedApprovalOverlay({
                 <button
                   type="button"
                   className="btn btn-sm"
-                  disabled={busyId === card.token_id || fullViewPending}
+                  disabled={busyId === card.token_id || fullViewBlocked}
                   onClick={() => void runApproval(card, 'allow_standing')}
                   data-testid={`approval-standing-${card.token_id}`}
                 >
@@ -457,7 +467,7 @@ export function TrustedApprovalOverlay({
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
-                disabled={busyId === card.token_id || fullViewPending}
+                disabled={busyId === card.token_id || fullViewBlocked}
                 onClick={() => void runApproval(card, 'approve')}
               >
                 {card.unlock_required && <FingerprintIcon size={14} />}

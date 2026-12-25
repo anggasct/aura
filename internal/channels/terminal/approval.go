@@ -186,9 +186,6 @@ func renderApprovalCard(card *ApprovalCard, width int) string {
 		if more := sanitizeText(strings.TrimSpace(card.Ask.More)); more != "" {
 			fmt.Fprintf(&b, "  %s\n", more)
 		}
-		if every := sanitizeText(strings.TrimSpace(card.Ask.Every)); every != "" {
-			fmt.Fprintf(&b, "  standing grant: %s\n", every)
-		}
 	}
 	fmt.Fprintf(&b, "approval required: %s@%s\n", sanitizeText(card.ToolName), sanitizeText(card.ToolVersion))
 	if card.Delegation != nil {

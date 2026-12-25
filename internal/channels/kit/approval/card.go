@@ -92,6 +92,7 @@ type CardOptions struct {
 	Persona        *auraagent.Definition
 	FallbackName   string
 	InlineCodeTool bool
+	ShowStanding   bool
 	Clean          func(string) string
 }
 
@@ -158,7 +159,7 @@ func RenderCard(prompt *Prompt, opts CardOptions) RenderedCard {
 		if !prompt.Ask.Outside && strings.TrimSpace(prompt.Ask.Says) != "" {
 			lines = append(lines, clean("Aura says: '"+strings.TrimSpace(prompt.Ask.Says)+"'"))
 		}
-		if strings.TrimSpace(prompt.Ask.Every) != "" {
+		if opts.ShowStanding && strings.TrimSpace(prompt.Ask.Every) != "" {
 			lines = append(lines, clean(strings.TrimSpace(prompt.Ask.Every)))
 		}
 	} else {

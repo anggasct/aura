@@ -24,7 +24,7 @@ func TestRenderCardUsesAskTitleDetailSaysAndEvery(t *testing.T) {
 			Says:   "Checking files before deploy.",
 			Every:  "Let discord:42 use exec with helper without asking for 7 days",
 		},
-	}, CardOptions{})
+	}, CardOptions{ShowStanding: true})
 
 	for _, want := range []string{
 		"Run a command on home-server?",
@@ -53,5 +53,21 @@ func TestRenderCardUsesAskTitleDetailSaysAndEvery(t *testing.T) {
 	}, CardOptions{})
 	if strings.Contains(tainted.Text, "Aura says:") || strings.Contains(tainted.Text, "Injected text") {
 		t.Errorf("tainted card leaked Says:\n%s", tainted.Text)
+	}
+
+	noStanding := RenderCard(&Prompt{
+		ToolName:    "exec",
+		ToolVersion: "v1",
+		SessionID:   "sess-3",
+		PrincipalID: principal.OwnerID,
+		Arguments:   `{"command":"ls"}`,
+		Ask: &ask.Card{
+			Title:  "Run a command on this computer?",
+			Detail: "command: ls",
+			Every:  "Let discord:42 use exec with helper without asking for 7 days",
+		},
+	}, CardOptions{ShowStanding: false})
+	if strings.Contains(noStanding.Text, "without asking") {
+		t.Errorf("card without ShowStanding leaked Every:\n%s", noStanding.Text)
 	}
 }
