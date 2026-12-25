@@ -374,7 +374,7 @@ async fn daemon_supervisor_restarts_exit_75_ten_times_same_port_fresh_ipc_withou
                 "  case \"$arg\" in\n",
                 "    --astral-ipc-fd=*)\n",
                 "      FD=\"${{arg#--astral-ipc-fd=}}\"\n",
-                "      IPC_JSON=$(cat <&\"$FD\" 2>/dev/null || true)\n",
+                "      IPC_JSON=$(cat \"/dev/fd/$FD\" 2>/dev/null || true)\n",
                 "      ;;\n",
                 "  esac\n",
                 "done\n",
