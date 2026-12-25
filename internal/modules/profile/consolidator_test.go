@@ -274,12 +274,12 @@ func TestConsolidatorProactiveBudgetIsolation(t *testing.T) {
 
 	prices := usage.NewPriceRegistry()
 	if err := prices.Put(&usage.Price{
-		ModelDefinitionID:    "primary",
-		Currency:             "USD",
-		MicrosPerInputToken:  10,
-		MicrosPerOutputToken: 20,
-		MaxReservationRate:   100,
-		EffectiveFrom:        time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		ModelDefinitionID:            "primary",
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  10000000,
+		MicrosPerMillionOutputTokens: 20000000,
+		MaxReservationRate:           100,
+		EffectiveFrom:                time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	}); err != nil {
 		t.Fatalf("put price: %v", err)
 	}
@@ -955,12 +955,12 @@ func TestResolveConsolidationCallerUsesResolvedModelDefinitionIDForBudgeting(t *
 	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), usage.Schema())
 	prices := usage.NewPriceRegistry()
 	if err := prices.Put(&usage.Price{
-		ModelDefinitionID:    "primary",
-		Currency:             "USD",
-		MicrosPerInputToken:  10,
-		MicrosPerOutputToken: 20,
-		MaxReservationRate:   100,
-		EffectiveFrom:        time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		ModelDefinitionID:            "primary",
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  10000000,
+		MicrosPerMillionOutputTokens: 20000000,
+		MaxReservationRate:           100,
+		EffectiveFrom:                time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	}); err != nil {
 		t.Fatalf("put price: %v", err)
 	}

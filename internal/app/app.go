@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -388,6 +389,12 @@ func RunChat(cmd *cobra.Command, gf *GlobalFlags, flags ChatCommandFlags) error 
 	if err != nil {
 		return err
 	}
+	safeMode := gf.SafeMode || os.Getenv("AURA_SAFE_MODE") == "1"
+	earlyVaultCleanup, overlayErr := applyStartupConfigOverlay(ctx, &result, safeMode)
+	if overlayErr != nil {
+		return overlayErr
+	}
+	defer earlyVaultCleanup()
 	level, format := resolveLogging(cmd, result.Config)
 	built, err := Build(ctx, &Options{
 		Surface:   SurfaceChat,
@@ -395,6 +402,7 @@ func RunChat(cmd *cobra.Command, gf *GlobalFlags, flags ChatCommandFlags) error 
 		LogLevel:  level,
 		LogFormat: format,
 		LogOutput: os.Stderr,
+		SafeMode:  safeMode,
 		Chat: ChatOptions{
 			In:         os.Stdin,
 			Out:        os.Stdout,
@@ -1382,7 +1390,12 @@ func (b *build) liveModelConfigFunc() func() (model.Config, map[string]model.Mod
 
 func (b *build) onServer() bool { return b.opts != nil && b.opts.Surface == SurfaceServer }
 
-func (b *build) primaryModel() string { return b.cfg.Models.Definitions["primary"].Model }
+func (b *build) primaryModel() string {
+	if _, target, ok := model.ResolveDefaultTarget(b.cfg.Models, b.cfg.ModelRoutes); ok {
+		return target
+	}
+	return ""
+}
 
 func childModelResolver(registry *auraagent.Registry, cfg *appconfig.Config) func(agentID string) (string, string) {
 	return childModelResolverLive(registry, nil, cfg)
@@ -3247,7 +3260,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	var meetingLocalLLM llm.LLM
 	var meetingCloudLLM llm.LLM
 	if b.models != nil {
-		for name := range cfg.Models.Definitions {
+		for _, name := range slices.Sorted(maps.Keys(cfg.Models.Definitions)) {
 			def := cfg.Models.Definitions[name]
 			if def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal {
 				if resolved, mErr := b.models.LLM(ctx, name); mErr == nil {
@@ -3256,10 +3269,9 @@ func (b *build) buildSchedule(ctx context.Context) error {
 				}
 			}
 		}
-		meetingModelID := b.primaryModel()
-		if meetingModelID != "" {
-			if resolved, mErr := b.models.LLM(ctx, meetingModelID); mErr == nil {
-				if def, ok := cfg.Models.Definitions[meetingModelID]; ok && def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal {
+		if defID, target, ok := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes); ok {
+			if resolved, mErr := b.models.LLM(ctx, target); mErr == nil {
+				if def, exists := cfg.Models.Definitions[defID]; exists && def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal {
 					if meetingLocalLLM == nil {
 						meetingLocalLLM = resolved
 					}
@@ -3294,9 +3306,9 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		}
 	}
 	var talkModel llm.LLM
-	talkModelID := b.primaryModel()
-	if b.models != nil && talkModelID != "" {
-		if resolved, mErr := b.models.LLM(ctx, talkModelID); mErr == nil {
+	talkDefID, talkTarget, hasTalkModel := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes)
+	if b.models != nil && hasTalkModel {
+		if resolved, mErr := b.models.LLM(ctx, talkTarget); mErr == nil {
 			talkModel = resolved
 		}
 	}
@@ -3311,7 +3323,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		stt:                      b.speechService,
 		tts:                      b.speechService,
 		model:                    talkModel,
-		modelDefID:               talkModelID,
+		modelDefID:               talkDefID,
 		broker:                   b.broker,
 		usageLedger:              b.ledger,
 		hub:                      s.appHub,

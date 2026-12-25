@@ -18,13 +18,13 @@ func newUsageOpsRigWithConfig(t *testing.T, cfg usage.Config) (*operationtest.Ri
 	db := operationtest.OpenDatabase(t, usage.Schema())
 	prices := usage.NewPriceRegistry()
 	if err := prices.Put(&usage.Price{
-		ModelDefinitionID:    "primary",
-		Currency:             "USD",
-		MicrosPerInputToken:  10,
-		MicrosPerOutputToken: 20,
-		EffectiveFrom:        time.Unix(0, 0),
-		MaxReservationRate:   100,
-		Source:               "config",
+		ModelDefinitionID:            "primary",
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  10000000,
+		MicrosPerMillionOutputTokens: 20000000,
+		EffectiveFrom:                time.Unix(0, 0),
+		MaxReservationRate:           100,
+		Source:                       "config",
 	}); err != nil {
 		t.Fatalf("prices.Put: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestUsageOperations(t *testing.T) {
 	}
 
 	pricesFile := filepath.Join(t.TempDir(), "prices.yaml")
-	if err := os.WriteFile(pricesFile, []byte("version: 1\nprices:\n  - model_definition_id: custom\n    currency: USD\n    micros_per_input_token: 5\n    micros_per_output_token: 15\n    effective_from: 2026-01-01T00:00:00Z\n    max_reservation_rate: 100\n    source: file\n"), 0o600); err != nil {
+	if err := os.WriteFile(pricesFile, []byte("version: 2\nprices:\n  - model_definition_id: custom\n    currency: USD\n    micros_per_million_input_tokens: 5000000\n    micros_per_million_output_tokens: 15000000\n    effective_from: 2026-01-01T00:00:00Z\n    max_reservation_rate: 100\n    source: file\n"), 0o600); err != nil {
 		t.Fatalf("write prices.yaml: %v", err)
 	}
 	pricesRes, err := rig.Registry.Invoke(t.Context(), "usage.prices", &operation.Call{

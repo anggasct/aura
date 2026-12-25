@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/anggasct/aura/internal/platform/model"
 )
 
-const defaultGeminiBaseURL = "https://generativelanguage.googleapis.com"
+const defaultGeminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
 
 type GeminiAdapterOptions struct {
 	BaseURL      string
@@ -45,9 +47,11 @@ func NewGeminiAdapter(opts *GeminiAdapterOptions) (*GeminiAdapter, error) {
 	if opts.HTTPClient == nil {
 		return nil, errNilArgument("http client")
 	}
-	base := strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
+	base := strings.TrimSpace(opts.BaseURL)
 	if base == "" {
 		base = defaultGeminiBaseURL
+	} else {
+		base = model.NormalizeBaseURL(model.ProtocolGeminiImagen, base)
 	}
 	provider := strings.TrimSpace(opts.ProviderName)
 	if provider == "" {
@@ -119,7 +123,7 @@ func (a *GeminiAdapter) predictImagen(ctx context.Context, req *GenerateRequest)
 	if err != nil {
 		return nil, fmt.Errorf("imagegen: marshal gemini predict request: %w", err)
 	}
-	endpoint := fmt.Sprintf("%s/v1beta/models/%s:predict", a.baseURL, url.PathEscape(a.model))
+	endpoint := model.EndpointURL(a.baseURL, "/models/"+url.PathEscape(a.model)+":predict")
 	raw, err := a.doJSON(ctx, endpoint, body)
 	if err != nil {
 		return nil, err
@@ -210,7 +214,7 @@ func (a *GeminiAdapter) generateContent(ctx context.Context, prompt, negativePro
 	if err != nil {
 		return nil, fmt.Errorf("imagegen: marshal gemini generateContent request: %w", err)
 	}
-	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", a.baseURL, url.PathEscape(a.model))
+	endpoint := model.EndpointURL(a.baseURL, "/models/"+url.PathEscape(a.model)+":generateContent")
 	raw, err := a.doJSON(ctx, endpoint, body)
 	if err != nil {
 		return nil, err

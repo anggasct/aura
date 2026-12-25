@@ -18,12 +18,12 @@ func newBudgetTestLedger(t *testing.T, db *sql.DB, dailyCapMicros int64) *usage.
 	t.Helper()
 	reg := usage.NewPriceRegistry()
 	if err := reg.Put(&usage.Price{
-		ModelDefinitionID:    "primary",
-		Currency:             "USD",
-		MicrosPerInputToken:  1,
-		MicrosPerOutputToken: 1,
-		MaxReservationRate:   100,
-		EffectiveFrom:        time.Unix(0, 0).UTC(),
+		ModelDefinitionID:            "primary",
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  1000000,
+		MicrosPerMillionOutputTokens: 1000000,
+		MaxReservationRate:           100,
+		EffectiveFrom:                time.Unix(0, 0).UTC(),
 	}); err != nil {
 		t.Fatalf("register price: %v", err)
 	}
@@ -190,12 +190,12 @@ func TestExecutorRoutedModelUsesDefinitionIDUnderScopeCap(t *testing.T) {
 	db, sessions, _ := newSessionTestDB(t)
 	reg := usage.NewPriceRegistry()
 	if err := reg.Put(&usage.Price{
-		ModelDefinitionID:    "fast",
-		Currency:             "USD",
-		MicrosPerInputToken:  1,
-		MicrosPerOutputToken: 1,
-		MaxReservationRate:   100,
-		EffectiveFrom:        time.Unix(0, 0).UTC(),
+		ModelDefinitionID:            "fast",
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  1000000,
+		MicrosPerMillionOutputTokens: 1000000,
+		MaxReservationRate:           100,
+		EffectiveFrom:                time.Unix(0, 0).UTC(),
 	}); err != nil {
 		t.Fatalf("register fast price: %v", err)
 	}

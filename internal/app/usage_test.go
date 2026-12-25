@@ -38,13 +38,13 @@ func seedUsage(t *testing.T, dataRoot string) {
 	defer func() { _ = db.Close() }()
 	reg := usage.NewPriceRegistry()
 	price := &usage.Price{
-		ModelDefinitionID:    "primary",
-		Currency:             "USD",
-		MicrosPerInputToken:  10,
-		MicrosPerOutputToken: 30,
-		EffectiveFrom:        time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		MaxReservationRate:   200,
-		Source:               "test",
+		ModelDefinitionID:            "primary",
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  10000000,
+		MicrosPerMillionOutputTokens: 30000000,
+		EffectiveFrom:                time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		MaxReservationRate:           200,
+		Source:                       "test",
 	}
 	if err := reg.Put(price); err != nil {
 		t.Fatal(err)
@@ -213,8 +213,8 @@ func TestUsagePrices(t *testing.T) {
 	sqlitetest.Seed(t, filepath.Join(dataRoot, liveDatabaseFilename), Schemas()...)
 	cfg := writeUsageConfig(t, dataRoot)
 	prices := filepath.Join(t.TempDir(), "prices.yaml")
-	content := "version: 1\nprices:\n  - model_definition_id: primary\n    currency: USD\n" +
-		"    micros_per_input_token: 10\n    micros_per_output_token: 30\n" +
+	content := "version: 2\nprices:\n  - model_definition_id: primary\n    currency: USD\n" +
+		"    micros_per_million_input_tokens: 10000000\n    micros_per_million_output_tokens: 30000000\n" +
 		"    effective_from: \"2026-01-01T00:00:00Z\"\n    source: test\n    max_reservation_rate: 200\n"
 	if err := os.WriteFile(prices, []byte(content), 0o600); err != nil {
 		t.Fatal(err)

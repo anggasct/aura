@@ -259,12 +259,12 @@ func TestChildBudgetEnforcedFromRowAcrossRestart(t *testing.T) {
 	exec, modelName := newTestChildExec(t, db, "settled after restart")
 	prices := usage.NewPriceRegistry()
 	if err := prices.Put(&usage.Price{
-		ModelDefinitionID:    modelName,
-		Currency:             "USD",
-		MicrosPerInputToken:  5,
-		MicrosPerOutputToken: 10,
-		EffectiveFrom:        time.Unix(0, 0),
-		MaxReservationRate:   100,
+		ModelDefinitionID:            modelName,
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  5000000,
+		MicrosPerMillionOutputTokens: 10000000,
+		EffectiveFrom:                time.Unix(0, 0),
+		MaxReservationRate:           100,
 	}); err != nil {
 		t.Fatalf("prices.Put: %v", err)
 	}
@@ -313,12 +313,12 @@ func TestChildBudgetExceededFailsTerminally(t *testing.T) {
 	exec, modelName := newTestChildExec(t, db, "answer")
 	prices := usage.NewPriceRegistry()
 	if err := prices.Put(&usage.Price{
-		ModelDefinitionID:    modelName,
-		Currency:             "USD",
-		MicrosPerInputToken:  20,
-		MicrosPerOutputToken: 20,
-		EffectiveFrom:        time.Unix(0, 0),
-		MaxReservationRate:   100,
+		ModelDefinitionID:            modelName,
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  20000000,
+		MicrosPerMillionOutputTokens: 20000000,
+		EffectiveFrom:                time.Unix(0, 0),
+		MaxReservationRate:           100,
 	}); err != nil {
 		t.Fatalf("prices.Put: %v", err)
 	}
@@ -1330,15 +1330,15 @@ func TestChildSpecialistPersonaPricedByResolvedModelDefinition(t *testing.T) {
 				"primary": {
 					Model: "primary-model",
 					Capabilities: auramodel.Capabilities{
-						MicrosPerInputToken:  2,
-						MicrosPerOutputToken: 4,
+						MicrosPerMillionInputTokens:  2000000,
+						MicrosPerMillionOutputTokens: 4000000,
 					},
 				},
 				"specialist": {
 					Model: "specialist-model",
 					Capabilities: auramodel.Capabilities{
-						MicrosPerInputToken:  50,
-						MicrosPerOutputToken: 100,
+						MicrosPerMillionInputTokens:  50000000,
+						MicrosPerMillionOutputTokens: 100000000,
 					},
 				},
 				"unpriced": {
@@ -1347,23 +1347,23 @@ func TestChildSpecialistPersonaPricedByResolvedModelDefinition(t *testing.T) {
 				"cheap": {
 					Model: "cheap-model",
 					Capabilities: auramodel.Capabilities{
-						Streaming:            true,
-						Tools:                true,
-						ContextTokens:        8192,
-						Tokenizer:            "cl100k_base",
-						MicrosPerInputToken:  1,
-						MicrosPerOutputToken: 1,
+						Streaming:                    true,
+						Tools:                        true,
+						ContextTokens:                8192,
+						Tokenizer:                    "cl100k_base",
+						MicrosPerMillionInputTokens:  1000000,
+						MicrosPerMillionOutputTokens: 1000000,
 					},
 				},
 				"expensive": {
 					Model: "expensive-model",
 					Capabilities: auramodel.Capabilities{
-						Streaming:            true,
-						Tools:                true,
-						ContextTokens:        8192,
-						Tokenizer:            "cl100k_base",
-						MicrosPerInputToken:  80,
-						MicrosPerOutputToken: 120,
+						Streaming:                    true,
+						Tools:                        true,
+						ContextTokens:                8192,
+						Tokenizer:                    "cl100k_base",
+						MicrosPerMillionInputTokens:  80000000,
+						MicrosPerMillionOutputTokens: 120000000,
 					},
 				},
 			},

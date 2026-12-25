@@ -90,12 +90,12 @@ func newTestUsageLedger(t *testing.T, db *sql.DB, now time.Time, consDaily, cons
 	t.Helper()
 	prices := usage.NewPriceRegistry()
 	if err := prices.Put(&usage.Price{
-		ModelDefinitionID:    "aux",
-		Currency:             "USD",
-		MicrosPerInputToken:  1000,
-		MicrosPerOutputToken: 1000,
-		MaxReservationRate:   100,
-		EffectiveFrom:        time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		ModelDefinitionID:            "aux",
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  1000000000,
+		MicrosPerMillionOutputTokens: 1000000000,
+		MaxReservationRate:           100,
+		EffectiveFrom:                time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	}); err != nil {
 		t.Fatalf("Put price: %v", err)
 	}

@@ -45,12 +45,12 @@ func TestProactiveJudgmentRunnerPreservesScopeBudgetExceededAcrossEngine(t *test
 	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), usage.Schema())
 	reg := usage.NewPriceRegistry()
 	if err := reg.Put(&usage.Price{
-		ModelDefinitionID:    "primary",
-		Currency:             "USD",
-		MicrosPerInputToken:  10,
-		MicrosPerOutputToken: 10,
-		MaxReservationRate:   1000,
-		EffectiveFrom:        time.Unix(0, 0).UTC(),
+		ModelDefinitionID:            "primary",
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  10000000,
+		MicrosPerMillionOutputTokens: 10000000,
+		MaxReservationRate:           1000,
+		EffectiveFrom:                time.Unix(0, 0).UTC(),
 	}); err != nil {
 		t.Fatal(err)
 	}

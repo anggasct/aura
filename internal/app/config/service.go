@@ -18,6 +18,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/secret"
 )
 
@@ -663,21 +664,18 @@ func (s *ControlService) TestConnection(ctx context.Context, dev *appdevice.Devi
 
 	probeURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
 	if probeURL == "" {
-		switch strings.ToLower(strings.TrimSpace(req.Provider)) {
-		case "openai":
-			probeURL = "https://api.openai.com/v1/models"
-		case "anthropic":
-			probeURL = "https://api.anthropic.com/v1/models"
-		case "gemini":
-			probeURL = "https://generativelanguage.googleapis.com/v1beta/models"
-		case "openrouter":
-			probeURL = "https://openrouter.ai/api/v1/models"
-		case "discord":
-			probeURL = "https://discord.com/api/v10/users/@me"
-		case "telegram":
-			probeURL = "https://api.telegram.org"
-		default:
-			return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "base_url or known provider is required")
+		providerKey := strings.ToLower(strings.TrimSpace(req.Provider))
+		if preset, ok := model.BuiltinProviders()[providerKey]; ok {
+			probeURL = model.EndpointURL(preset.BaseURL, "/models")
+		} else {
+			switch providerKey {
+			case "discord":
+				probeURL = "https://discord.com/api/v10/users/@me"
+			case "telegram":
+				probeURL = "https://api.telegram.org"
+			default:
+				return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "base_url or known provider is required")
+			}
 		}
 	}
 
@@ -819,7 +817,7 @@ func (s *ControlService) testModelConnectionWithDiscovery(
 
 	credRefStr := strings.TrimSpace(req.CredentialRef)
 	transientCred := strings.TrimSpace(req.TransientCredential)
-	isCommitted := isCommittedProviderTarget(eff, target.baseURL, target.credRef)
+	isCommitted := isCommittedProviderTarget(eff, target.protocol, target.baseURL, target.credRef)
 
 	if credRefStr != "" {
 		parsedRef, refErr := secret.ParseRef(credRefStr)
@@ -837,7 +835,7 @@ func (s *ControlService) testModelConnectionWithDiscovery(
 		if req.UnlockProof == nil {
 			return nil, fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric unlock_proof is required for private or custom-host credential probe")
 		}
-		payloadSHA, shaErr := probeUnlockPayloadSHA256("test_connection", target.baseURL, target.credRef, req.AllowPrivateEndpoint)
+		payloadSHA, shaErr := probeUnlockPayloadSHA256("test_connection", target.proofBaseURL, target.credRef, req.AllowPrivateEndpoint)
 		if shaErr != nil {
 			return nil, shaErr
 		}
@@ -869,7 +867,7 @@ func (s *ControlService) testModelConnectionWithDiscovery(
 	probeCtx, cancel := context.WithTimeout(ctx, testConnectionTimeout)
 	defer cancel()
 
-	discRes, err := s.executeModelDiscovery(probeCtx, target, resolvedCred, transientCred, req.AllowPrivateEndpoint)
+	discRes, err := s.executeModelDiscovery(probeCtx, &target, resolvedCred, transientCred, req.AllowPrivateEndpoint)
 	if err != nil {
 		return nil, err
 	}

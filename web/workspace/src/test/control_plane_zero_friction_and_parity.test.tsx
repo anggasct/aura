@@ -158,7 +158,8 @@ describe('Zero-Friction Models, Guided Vault Migration, Client Telemetry & Zero-
                 tokenizer: 'cl100k_base',
                 egress_zone: 'cloud',
               },
-              pricing: { micros_per_input_token: 3, micros_per_output_token: 15 },
+              pricing: { micros_per_million_input_tokens: 3000000, micros_per_million_output_tokens: 15000000 },
+              price_known: true,
             },
             {
               id: 'google/gemini-2.5-flash',
@@ -173,7 +174,8 @@ describe('Zero-Friction Models, Guided Vault Migration, Client Telemetry & Zero-
                 tokenizer: 'o200k_base',
                 egress_zone: 'cloud',
               },
-              pricing: { micros_per_input_token: 0.15, micros_per_output_token: 0.6 },
+              pricing: { micros_per_million_input_tokens: 150000, micros_per_million_output_tokens: 600000 },
+              price_known: true,
             },
           ],
         };

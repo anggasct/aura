@@ -4338,59 +4338,64 @@
                     "x-aura-tier": 1,
                     "x-aura-widget": "toggle"
                   },
-                  "micros_per_input_token": {
+                  "micros_per_million_input_tokens": {
                     "type": "integer",
                     "x-aura-biometric": "never",
                     "x-aura-group": "models",
-                    "x-aura-label": "Micros Per Input Token",
+                    "x-aura-label": "Micros Per Million Input Tokens",
                     "x-aura-mesh-scope": "global",
                     "x-aura-reload": "hot",
                     "x-aura-reload-tier": "hot",
                     "x-aura-tier": 1,
+                    "x-aura-unit": "tokens",
                     "x-aura-widget": "number"
                   },
-                  "micros_per_output_token": {
+                  "micros_per_million_output_tokens": {
                     "type": "integer",
                     "x-aura-biometric": "never",
                     "x-aura-group": "models",
-                    "x-aura-label": "Micros Per Output Token",
+                    "x-aura-label": "Micros Per Million Output Tokens",
                     "x-aura-mesh-scope": "global",
                     "x-aura-reload": "hot",
                     "x-aura-reload-tier": "hot",
                     "x-aura-tier": 1,
+                    "x-aura-unit": "tokens",
                     "x-aura-widget": "number"
                   },
-                  "micros_per_cache_token": {
+                  "micros_per_million_cache_tokens": {
                     "type": "integer",
                     "x-aura-biometric": "never",
                     "x-aura-group": "models",
-                    "x-aura-label": "Micros Per Cache Token",
+                    "x-aura-label": "Micros Per Million Cache Tokens",
                     "x-aura-mesh-scope": "global",
                     "x-aura-reload": "hot",
                     "x-aura-reload-tier": "hot",
                     "x-aura-tier": 1,
+                    "x-aura-unit": "tokens",
                     "x-aura-widget": "number"
                   },
-                  "micros_per_cache_write_token": {
+                  "micros_per_million_cache_write_tokens": {
                     "type": "integer",
                     "x-aura-biometric": "never",
                     "x-aura-group": "models",
-                    "x-aura-label": "Micros Per Cache Write Token",
+                    "x-aura-label": "Micros Per Million Cache Write Tokens",
                     "x-aura-mesh-scope": "global",
                     "x-aura-reload": "hot",
                     "x-aura-reload-tier": "hot",
                     "x-aura-tier": 1,
+                    "x-aura-unit": "tokens",
                     "x-aura-widget": "number"
                   },
-                  "micros_per_reasoning_token": {
+                  "micros_per_million_reasoning_tokens": {
                     "type": "integer",
                     "x-aura-biometric": "never",
                     "x-aura-group": "models",
-                    "x-aura-label": "Micros Per Reasoning Token",
+                    "x-aura-label": "Micros Per Million Reasoning Tokens",
                     "x-aura-mesh-scope": "global",
                     "x-aura-reload": "hot",
                     "x-aura-reload-tier": "hot",
                     "x-aura-tier": 1,
+                    "x-aura-unit": "tokens",
                     "x-aura-widget": "number"
                   },
                   "micros_per_image": {

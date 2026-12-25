@@ -212,7 +212,7 @@ class ConfigModelsCrudAndSettingsAuditTest {
                   "context_tokens": 200000,
                   "tokenizer": "claude",
                   "usage_reporting": true,
-                  "micros_per_input_token": 3
+                  "micros_per_million_input_tokens": 3000000
                 }
               },
               "fast": {
@@ -454,7 +454,7 @@ class ConfigModelsCrudAndSettingsAuditTest {
         assertTrue(mergedCaps["streaming"]!!.jsonPrimitive.boolean)
         assertTrue(mergedCaps["tools"]!!.jsonPrimitive.boolean)
         assertTrue(mergedCaps["reasoning"]!!.jsonPrimitive.boolean)
-        assertEquals(3, mergedCaps["micros_per_input_token"]!!.jsonPrimitive.int)
+        assertEquals(3000000, mergedCaps["micros_per_million_input_tokens"]!!.jsonPrimitive.int)
         assertTrue(mergedModels["definitions"]!!.jsonObject.containsKey("fast"))
 
         val addAuxPatch = ConfigPatchBuilders.buildUpsertModelDefinitionPatch(

@@ -23,7 +23,7 @@ PROFILES  := core exec-linux browser-linux native-linux
 # paths, or process vocabulary in shipped code.
 INTERNAL_REFS := (AC|IMP|CAP|ADR)-[0-9]+|feat-[a-z0-9-]+|specs?/|project-docs|development-plan|delivery queue|delivery os|hermes|kanban
 
-.PHONY: web-build web-test build build-all build-profiles build-voice-native test-voice-native plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets plugin-google-drive plugin-google-contacts plugin-google-tasks plugins-google plugin-caldav plugin-carddav plugins-dav test test-shard e2e vet fmt-check lint refs-check model-registry-check arch-check contract-check update-contracts tokens-check update-tokens web-bundle-check static-check static-check-darwin verify security eval load soak integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check install deploy-station rollback-station clean
+.PHONY: web-build web-test build build-all build-profiles build-voice-native test-voice-native plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets plugin-google-drive plugin-google-contacts plugin-google-tasks plugins-google plugin-caldav plugin-carddav plugins-dav test test-shard e2e vet fmt-check lint refs-check model-registry-check arch-check contract-check update-contracts tokens-check update-tokens web-bundle-check static-check static-check-darwin verify security eval load soak integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check catalog-freshness-check install deploy-station rollback-station clean
 
 web-build:
 	@if [ "$(SKIP_WEB_BUILD)" = "1" ]; then \
@@ -272,6 +272,9 @@ GORELEASER_VERSION ?= v2.17.1
 SYFT_VERSION       ?= v1.42.3
 release-check:
 	$(GO) run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION) check
+
+catalog-freshness-check:
+	$(GO) test -tags release_check -count=1 -run '^TestCatalogFreshnessForRelease$$' ./internal/platform/model/...
 
 release-snapshot: web-build
 	$(GO) install github.com/anchore/syft/cmd/syft@$(SYFT_VERSION)

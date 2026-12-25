@@ -471,11 +471,11 @@ func projectInspectModels(cfg *Config) *InspectModels {
 			providerCachingEnabled = true
 		}
 		if def.Capabilities.UsageReporting ||
-			def.Capabilities.MicrosPerInputToken > 0 ||
-			def.Capabilities.MicrosPerOutputToken > 0 ||
-			def.Capabilities.MicrosPerCacheToken > 0 ||
-			def.Capabilities.MicrosPerCacheWriteToken > 0 ||
-			def.Capabilities.MicrosPerReasoningToken > 0 {
+			def.Capabilities.MicrosPerMillionInputTokens > 0 ||
+			def.Capabilities.MicrosPerMillionOutputTokens > 0 ||
+			def.Capabilities.MicrosPerMillionCacheTokens > 0 ||
+			def.Capabilities.MicrosPerMillionCacheWriteTokens > 0 ||
+			def.Capabilities.MicrosPerMillionReasoningTokens > 0 {
 			cacheAccountingEnabled = true
 		}
 		if def.Capabilities.Reasoning {

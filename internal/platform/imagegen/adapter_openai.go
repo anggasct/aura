@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/anggasct/aura/internal/platform/model"
 )
 
-const defaultOpenAIBaseURL = "https://api.openai.com"
+const defaultOpenAIBaseURL = "https://api.openai.com/v1"
 
 type OpenAIAdapterOptions struct {
 	Protocol     Protocol
@@ -52,11 +54,12 @@ func NewOpenAIAdapter(opts *OpenAIAdapterOptions) (*OpenAIAdapter, error) {
 	if proto == "" {
 		proto = ProtocolOpenAIImages
 	}
-	base := strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
+	base := strings.TrimSpace(opts.BaseURL)
 	if base == "" {
 		base = defaultOpenAIBaseURL
+	} else {
+		base = model.NormalizeBaseURL(string(proto), base)
 	}
-	base = strings.TrimSuffix(base, "/v1")
 	provider := strings.TrimSpace(opts.ProviderName)
 	if provider == "" {
 		if proto == ProtocolOpenAICompat {
@@ -116,7 +119,7 @@ func (a *OpenAIAdapter) Generate(ctx context.Context, req *GenerateRequest, _ []
 	if err != nil {
 		return nil, fmt.Errorf("imagegen: marshal openai generate request: %w", err)
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, a.baseURL+"/v1/images/generations", bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, model.EndpointURL(a.baseURL, "/images/generations"), bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("imagegen: build openai generate request: %w", err)
 	}
@@ -208,7 +211,7 @@ func (a *OpenAIAdapter) Edit(ctx context.Context, req *EditRequest, srcBytes, ma
 	if err := writer.Close(); err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, a.baseURL+"/v1/images/edits", &buf)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, model.EndpointURL(a.baseURL, "/images/edits"), &buf)
 	if err != nil {
 		return nil, fmt.Errorf("imagegen: build openai edit request: %w", err)
 	}

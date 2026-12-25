@@ -9,6 +9,7 @@ import dev.aura.mobile.protocol.ConfigSchemaFieldMeta
 import dev.aura.mobile.protocol.DiscoverModelsRequest
 import dev.aura.mobile.protocol.DiscoverModelsResponse
 import dev.aura.mobile.protocol.DiscoveredModel
+import dev.aura.mobile.protocol.DiscoveredModelPricing
 import dev.aura.mobile.protocol.HostCapabilityStatus
 import dev.aura.mobile.protocol.LegacyFileSecretItem
 import dev.aura.mobile.protocol.PersonaCapabilitiesCatalog
@@ -494,11 +495,11 @@ data class BuiltinModelProviderMeta(
 )
 
 val BUILTIN_MODEL_PROVIDERS: List<BuiltinModelProviderMeta> = listOf(
-    BuiltinModelProviderMeta("anthropic", "Anthropic", "anthropic_messages", "https://api.anthropic.com"),
+    BuiltinModelProviderMeta("anthropic", "Anthropic", "anthropic_messages", "https://api.anthropic.com/v1"),
     BuiltinModelProviderMeta("openai", "OpenAI", "openai_responses", "https://api.openai.com/v1"),
-    BuiltinModelProviderMeta("gemini", "Gemini", "gemini_native", "https://generativelanguage.googleapis.com"),
+    BuiltinModelProviderMeta("gemini", "Gemini", "gemini_native", "https://generativelanguage.googleapis.com/v1beta"),
     BuiltinModelProviderMeta("openrouter", "OpenRouter", "openai_chat_compat", "https://openrouter.ai/api/v1"),
-    BuiltinModelProviderMeta("opencode-go", "OpenCode Go", "openai_responses", "https://opencode.ai/zen/go"),
+    BuiltinModelProviderMeta("opencode-go", "OpenCode Go", "openai_responses", "https://opencode.ai/zen/go/v1"),
 )
 
 val SUPPORTED_MODEL_PROTOCOLS: List<Pair<String, String>> = listOf(
@@ -1477,11 +1478,14 @@ object ConfigPatchBuilders {
                 put("tokenizer", tokenizer)
                 put("egress_zone", egressZone)
                 val hasExplicitPricing = model.pricing != null &&
-                    (model.pricing.microsPerInputToken > 0 || model.pricing.microsPerOutputToken > 0)
+                    (model.pricing.microsPerMillionInputTokens > 0 || model.pricing.microsPerMillionOutputTokens > 0)
                 if (hasExplicitPricing) {
                     model.pricing?.let { p ->
-                        if (p.microsPerInputToken > 0) put("micros_per_input_token", p.microsPerInputToken)
-                        if (p.microsPerOutputToken > 0) put("micros_per_output_token", p.microsPerOutputToken)
+                        if (p.microsPerMillionInputTokens > 0) put("micros_per_million_input_tokens", p.microsPerMillionInputTokens)
+                        if (p.microsPerMillionOutputTokens > 0) put("micros_per_million_output_tokens", p.microsPerMillionOutputTokens)
+                        if (p.microsPerMillionCacheTokens > 0) put("micros_per_million_cache_tokens", p.microsPerMillionCacheTokens)
+                        if (p.microsPerMillionCacheWriteTokens > 0) put("micros_per_million_cache_write_tokens", p.microsPerMillionCacheWriteTokens)
+                        if (p.microsPerMillionReasoningTokens > 0) put("micros_per_million_reasoning_tokens", p.microsPerMillionReasoningTokens)
                     }
                 } else {
                     put("unmetered", true)
@@ -1973,9 +1977,11 @@ object ConfigPatchBuilders {
         monthlySpendCapUsd: Double? = null,
         fallbackOrder: List<String> = emptyList(),
         hasExplicitPricing: Boolean = false,
+        pricing: DiscoveredModelPricing? = null,
     ): JsonObject {
         val pid = providerId.trim().lowercase()
         val mid = modelId.trim()
+        val hasRates = hasExplicitPricing || (pricing != null && (pricing.microsPerMillionInputTokens > 0 || pricing.microsPerMillionOutputTokens > 0))
         return buildJsonObject {
             putJsonObject("models") {
                 val modelDef = buildJsonObject {
@@ -2005,7 +2011,13 @@ object ConfigPatchBuilders {
                             }
                             put("context_tokens", defaultCtx)
                             put("tokenizer", defaultTok)
-                            if (!hasExplicitPricing) {
+                            if (hasRates && pricing != null) {
+                                if (pricing.microsPerMillionInputTokens > 0) put("micros_per_million_input_tokens", pricing.microsPerMillionInputTokens)
+                                if (pricing.microsPerMillionOutputTokens > 0) put("micros_per_million_output_tokens", pricing.microsPerMillionOutputTokens)
+                                if (pricing.microsPerMillionCacheTokens > 0) put("micros_per_million_cache_tokens", pricing.microsPerMillionCacheTokens)
+                                if (pricing.microsPerMillionCacheWriteTokens > 0) put("micros_per_million_cache_write_tokens", pricing.microsPerMillionCacheWriteTokens)
+                                if (pricing.microsPerMillionReasoningTokens > 0) put("micros_per_million_reasoning_tokens", pricing.microsPerMillionReasoningTokens)
+                            } else if (!hasRates) {
                                 put("unmetered", true)
                             }
                         }
@@ -2013,12 +2025,17 @@ object ConfigPatchBuilders {
                 }
                 putJsonObject("definitions") {
                     put("primary", modelDef)
-                    put("auxiliary", modelDef)
                 }
             }
             val routeModels = if (fallbackOrder.isNotEmpty()) fallbackOrder else listOf("primary")
             putJsonObject("model_routes") {
                 putJsonObject("default") {
+                    put("candidates", buildJsonArray { routeModels.forEach { add(JsonPrimitive(it)) } })
+                }
+                putJsonObject("primary") {
+                    put("candidates", buildJsonArray { routeModels.forEach { add(JsonPrimitive(it)) } })
+                }
+                putJsonObject("auxiliary") {
                     put("candidates", buildJsonArray { routeModels.forEach { add(JsonPrimitive(it)) } })
                 }
             }

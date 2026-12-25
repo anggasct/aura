@@ -119,7 +119,7 @@ func TestAdaptiveRouteAdapterDeterministicDecisionsAndCapabilities(t *testing.T)
 	deep := &scriptAdapter{name: "deep", responses: []*llm.LLMResponse{textResponse("deep ok", "deep_def")}}
 
 	circuits := NewCircuitManager(nil, nil)
-	circuits.Register("fast_def", "https://fast.example", "d1", CircuitPolicy{FailureThreshold: 1, OpenDuration: time.Minute})
+	circuits.Register("fast_def", "https://fast.example/v1", "d1", CircuitPolicy{FailureThreshold: 1, OpenDuration: time.Minute})
 
 	adapter, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
 		Name:          "deep",
@@ -209,7 +209,7 @@ func TestAdaptiveRouteAdapterDeterministicDecisionsAndCapabilities(t *testing.T)
 		t.Errorf("long prompt decision = %+v, want deep/prompt_complexity", d)
 	}
 
-	circuits.RecordFailure(t.Context(), FormatCircuitKey("fast_def", "https://fast.example"), ErrorClassTransient)
+	circuits.RecordFailure(t.Context(), FormatCircuitKey("fast_def", "https://fast.example/v1"), ErrorClassTransient)
 	if d := adapter.Decide(fastHintCtx, simpleReq); d.Tier != TierHintDeep || d.Reason != AdaptiveReasonFastCircuitOpen {
 		t.Errorf("open circuit decision = %+v, want deep/fast_circuit_open", d)
 	}
@@ -414,8 +414,8 @@ func TestCircuitManagerCanAllowDoesNotConsumeHalfOpenProbe(t *testing.T) {
 	now := time.Date(2026, 9, 12, 12, 0, 0, 0, time.UTC)
 	circuits := NewCircuitManager(nil, nil)
 	circuits.now = func() time.Time { return now }
-	key := FormatCircuitKey("fast_def", "https://fast.example")
-	circuits.Register("fast_def", "https://fast.example", "d1", CircuitPolicy{FailureThreshold: 1, OpenDuration: time.Minute})
+	key := FormatCircuitKey("fast_def", "https://fast.example/v1")
+	circuits.Register("fast_def", "https://fast.example/v1", "d1", CircuitPolicy{FailureThreshold: 1, OpenDuration: time.Minute})
 	circuits.RecordFailure(t.Context(), key, ErrorClassTransient)
 
 	if circuits.canAllow(key) {

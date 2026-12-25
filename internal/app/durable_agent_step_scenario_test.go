@@ -107,7 +107,7 @@ func hostAgentStep(t *testing.T, life *runLife) {
 	}
 	prices := usage.NewPriceRegistry()
 	if err := prices.Put(&usage.Price{
-		ModelDefinitionID: "primary", Currency: cfg.Usage.Currency, MicrosPerInputToken: 1, MicrosPerOutputToken: 1,
+		ModelDefinitionID: "primary", Currency: cfg.Usage.Currency, MicrosPerMillionInputTokens: 1000000, MicrosPerMillionOutputTokens: 1000000,
 		MaxReservationRate: 100, EffectiveFrom: time.Unix(0, 0).UTC(),
 	}); err != nil {
 		t.Fatalf("put the price: %v", err)

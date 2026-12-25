@@ -177,7 +177,8 @@ class ControlPlaneModelsVaultDiagnosticsTest {
                 tokenizer = "claude",
                 egressZone = "cloud",
             ),
-            pricing = DiscoveredModelPricing(microsPerInputToken = 3, microsPerOutputToken = 15),
+            pricing = DiscoveredModelPricing(microsPerMillionInputTokens = 3_000_000, microsPerMillionOutputTokens = 15_000_000),
+            priceKnown = true,
         )
         val primaryPatch = ConfigPatchBuilders.buildToggleModelRolePatch("openrouter", sonnet, ModelRole.PRIMARY, baseConfig)
         val defs = primaryPatch["models"]!!.jsonObject["definitions"]!!.jsonObject
@@ -188,7 +189,7 @@ class ControlPlaneModelsVaultDiagnosticsTest {
         assertFalse("Provider api_key_ref inheritance should avoid duplicating api_key_ref", sonnetDef.containsKey("api_key_ref"))
         assertEquals(200_000, sonnetDef["capabilities"]!!.jsonObject["context_tokens"]!!.jsonPrimitive.int)
         assertTrue(sonnetDef["capabilities"]!!.jsonObject["vision"]!!.jsonPrimitive.boolean)
-        assertEquals(3L, sonnetDef["capabilities"]!!.jsonObject["micros_per_input_token"]!!.jsonPrimitive.long)
+        assertEquals(3_000_000L, sonnetDef["capabilities"]!!.jsonObject["micros_per_million_input_tokens"]!!.jsonPrimitive.long)
 
         val defaultCands = primaryPatch["model_routes"]!!.jsonObject["default"]!!.jsonObject["candidates"]!!.jsonArray
             .map { it.jsonPrimitive.content }

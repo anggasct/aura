@@ -76,6 +76,26 @@ Never write raw API keys or bot tokens into `aura.yaml`. Use one of these three 
 - `env://ENV_VAR_NAME` — reads from an environment variable
 - `file:///absolute/path/to/secret` — reads from a restricted file on the host
 
+### Model Addresses, Capabilities & Token Pricing
+
+When configuring model providers or definitions manually (in YAML or via the Advanced Inspector):
+
+- **Complete `base_url`:** `base_url` is everything before the API endpoint path (`/chat/completions`, `/responses`, `/messages`, `/models`, `/images/...`). Built-in provider presets include their version prefix:
+  - OpenAI: `https://api.openai.com/v1`
+  - Anthropic: `https://api.anthropic.com/v1`
+  - Google Gemini: `https://generativelanguage.googleapis.com/v1beta`
+  - OpenRouter: `https://openrouter.ai/api/v1`
+  - OpenCode Go: `https://opencode.ai/zen/go/v1`
+  - If you provide a bare host without a path, Aura appends the protocol's default version (`v1`, `v1beta` for Gemini, or none for ComfyUI). Any explicit path (such as `/api/paas/v4` or `/v1beta/openai`) is kept as written.
+- **Default Capabilities:** In `models.definitions.<id>.capabilities`, `streaming`, `tools`, `structured_output`, and `usage_reporting` default to `true` when omitted. Set any of them to `false` explicitly to disable it.
+- **Token Pricing Units:** Token rates are configured in **micro-dollars per million tokens** (`1 USD / 1M tokens = 1000000`):
+  - `micros_per_million_input_tokens`
+  - `micros_per_million_output_tokens`
+  - `micros_per_million_cache_tokens`
+  - `micros_per_million_cache_write_tokens`
+  - `micros_per_million_reasoning_tokens`
+  - Custom `prices.yaml` files use `version: 2` with the same `micros_per_million_*_tokens` field names.
+
 ### Minimal Startup Example (`gitops_locked`)
 
 ```yaml

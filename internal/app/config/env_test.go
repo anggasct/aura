@@ -67,11 +67,11 @@ func TestEnvPathPrefersTheLongestFieldSuffix(t *testing.T) {
 	if !found {
 		t.Fatalf("definitions = %v, want primary", cfg.Models.Definitions)
 	}
-	if primary.Custom == nil || primary.Custom.BaseURL != "https://custom.example.com" {
-		t.Errorf("primary custom = %+v, want base_url https://custom.example.com", primary.Custom)
+	if primary.Custom == nil || primary.Custom.BaseURL != "https://custom.example.com/v1" {
+		t.Errorf("primary custom = %+v, want base_url https://custom.example.com/v1", primary.Custom)
 	}
-	if primary.BaseURL != "https://base.example.com" {
-		t.Errorf("primary base_url = %q, want https://base.example.com", primary.BaseURL)
+	if primary.BaseURL != "https://base.example.com/v1" {
+		t.Errorf("primary base_url = %q, want https://base.example.com/v1", primary.BaseURL)
 	}
 	if _, stray := cfg.Models.Definitions["primary_custom"]; stray {
 		t.Errorf("definitions = %v, want no primary_custom entry", cfg.Models.Definitions)

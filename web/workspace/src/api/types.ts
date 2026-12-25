@@ -202,8 +202,11 @@ export interface DiscoveredModelCapabilities {
 }
 
 export interface DiscoveredModelPricing {
-  micros_per_input_token: number;
-  micros_per_output_token: number;
+  micros_per_million_input_tokens: number;
+  micros_per_million_output_tokens: number;
+  micros_per_million_cache_tokens?: number;
+  micros_per_million_cache_write_tokens?: number;
+  micros_per_million_reasoning_tokens?: number;
 }
 
 export interface DiscoveredModel {
@@ -215,6 +218,7 @@ export interface DiscoveredModel {
   recommended_protocol?: string;
   capabilities?: DiscoveredModelCapabilities;
   pricing?: DiscoveredModelPricing;
+  price_known?: boolean;
 }
 
 export interface DiscoverModelsResponse {

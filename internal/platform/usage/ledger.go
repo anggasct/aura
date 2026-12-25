@@ -661,10 +661,13 @@ func (l *Ledger) Settle(ctx context.Context, req *SettleRequest) (*Settlement, e
 
 	accounting := accountingReported
 	var cost int64
-	if price == nil || price.Currency == "" {
+	switch {
+	case price == nil || price.Currency == "":
 		accounting = accountingEstimated
 		cost = reserved
-	} else {
+	case price.IsZeroRate():
+		cost = 0
+	default:
 		cost = price.CostMicros(&req.Usage)
 		hasMediaUnits := req.Usage.AudioSeconds > 0 || req.Usage.TTSCharacters > 0 || req.Usage.VisionFrames > 0 || req.Usage.GeneratedImages > 0 || budgetPool == PoolImageGen
 		if cost <= 0 && !hasMediaUnits {

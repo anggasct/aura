@@ -22,7 +22,7 @@ func TestLoad_ProviderReferenceFixture(t *testing.T) {
 	if resolved.Protocol != model.ProtocolOpenAIResponses {
 		t.Errorf("Protocol = %q, want %q", resolved.Protocol, model.ProtocolOpenAIResponses)
 	}
-	if resolved.BaseURL != "https://opencode.ai/zen/go" {
+	if resolved.BaseURL != "https://opencode.ai/zen/go/v1" {
 		t.Errorf("BaseURL = %q", resolved.BaseURL)
 	}
 	if resolved.SessionBehavior != model.ProviderSessionOpencode {

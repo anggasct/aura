@@ -65,28 +65,28 @@ type Definition struct {
 }
 
 type Capabilities struct {
-	Streaming                bool   `json:"streaming"`
-	Tools                    bool   `json:"tools"`
-	DeferredTools            bool   `json:"deferred_tools,omitempty"`
-	StructuredOutput         bool   `json:"structured_output"`
-	Vision                   bool   `json:"vision"`
-	Audio                    bool   `json:"audio"`
-	ImageGeneration          bool   `json:"image_generation,omitempty"`
-	ImageEdit                bool   `json:"image_edit,omitempty"`
-	Reasoning                bool   `json:"reasoning"`
-	ContextTokens            int    `json:"context_tokens"`
-	Tokenizer                string `json:"tokenizer"`
-	UsageReporting           bool   `json:"usage_reporting"`
-	Unmetered                bool   `json:"unmetered,omitempty"`
-	PromptCaching            *bool  `json:"prompt_caching,omitempty"`
-	MicrosPerInputToken      int64  `json:"micros_per_input_token"`
-	MicrosPerOutputToken     int64  `json:"micros_per_output_token"`
-	MicrosPerCacheToken      int64  `json:"micros_per_cache_token,omitempty"`
-	MicrosPerCacheWriteToken int64  `json:"micros_per_cache_write_token,omitempty"`
-	MicrosPerReasoningToken  int64  `json:"micros_per_reasoning_token,omitempty"`
-	MicrosPerImage           int64  `json:"micros_per_image,omitempty"`
-	EgressZone               string `json:"egress_zone,omitempty"`
-	AllowLANLocalHTTP        bool   `json:"allow_lan_local_http,omitempty"`
+	Streaming                        bool   `json:"streaming"`
+	Tools                            bool   `json:"tools"`
+	DeferredTools                    bool   `json:"deferred_tools,omitempty"`
+	StructuredOutput                 bool   `json:"structured_output"`
+	Vision                           bool   `json:"vision"`
+	Audio                            bool   `json:"audio"`
+	ImageGeneration                  bool   `json:"image_generation,omitempty"`
+	ImageEdit                        bool   `json:"image_edit,omitempty"`
+	Reasoning                        bool   `json:"reasoning"`
+	ContextTokens                    int    `json:"context_tokens"`
+	Tokenizer                        string `json:"tokenizer"`
+	UsageReporting                   bool   `json:"usage_reporting"`
+	Unmetered                        bool   `json:"unmetered,omitempty"`
+	PromptCaching                    *bool  `json:"prompt_caching,omitempty"`
+	MicrosPerMillionInputTokens      int64  `json:"micros_per_million_input_tokens"`
+	MicrosPerMillionOutputTokens     int64  `json:"micros_per_million_output_tokens"`
+	MicrosPerMillionCacheTokens      int64  `json:"micros_per_million_cache_tokens,omitempty"`
+	MicrosPerMillionCacheWriteTokens int64  `json:"micros_per_million_cache_write_tokens,omitempty"`
+	MicrosPerMillionReasoningTokens  int64  `json:"micros_per_million_reasoning_tokens,omitempty"`
+	MicrosPerImage                   int64  `json:"micros_per_image,omitempty"`
+	EgressZone                       string `json:"egress_zone,omitempty"`
+	AllowLANLocalHTTP                bool   `json:"allow_lan_local_http,omitempty"`
 }
 
 func (c *Capabilities) EffectiveEgressZone() string {
@@ -189,13 +189,13 @@ func BuiltinProviders() map[string]ProviderPreset {
 		},
 		"anthropic": {
 			Protocol:        ProtocolAnthropicMessages,
-			BaseURL:         "https://api.anthropic.com",
+			BaseURL:         "https://api.anthropic.com/v1",
 			AuthScheme:      ProviderAuthBearer,
 			SessionBehavior: ProviderSessionNone,
 		},
 		"gemini": {
 			Protocol:        ProtocolGeminiNative,
-			BaseURL:         "https://generativelanguage.googleapis.com",
+			BaseURL:         "https://generativelanguage.googleapis.com/v1beta",
 			AuthScheme:      ProviderAuthBearer,
 			SessionBehavior: ProviderSessionNone,
 		},
@@ -207,7 +207,7 @@ func BuiltinProviders() map[string]ProviderPreset {
 		},
 		"opencode-go": {
 			Protocol:        ProtocolOpenAIResponses,
-			BaseURL:         "https://opencode.ai/zen/go",
+			BaseURL:         "https://opencode.ai/zen/go/v1",
 			AuthScheme:      ProviderAuthBearer,
 			SessionBehavior: ProviderSessionOpencode,
 		},
@@ -239,7 +239,7 @@ func (c Config) resolveDefinition(def *Definition, where string) (ResolvedDefini
 		}
 		return ResolvedDefinition{
 			Protocol:        def.Custom.Protocol,
-			BaseURL:         strings.TrimRight(def.Custom.BaseURL, "/"),
+			BaseURL:         NormalizeBaseURL(def.Custom.Protocol, def.Custom.BaseURL),
 			APIKeyRef:       apiKeyRef,
 			Headers:         copyProviderHeaders(def.Custom.Headers),
 			SessionBehavior: def.Custom.SessionBehavior,
@@ -274,7 +274,7 @@ func (c Config) resolveDefinition(def *Definition, where string) (ResolvedDefini
 		}
 		return ResolvedDefinition{
 			Protocol:        preset.Protocol,
-			BaseURL:         strings.TrimRight(baseURL, "/"),
+			BaseURL:         NormalizeBaseURL(preset.Protocol, baseURL),
 			APIKeyRef:       apiKeyRef,
 			Headers:         copyProviderHeaders(preset.Headers),
 			SessionBehavior: preset.SessionBehavior,
@@ -283,7 +283,7 @@ func (c Config) resolveDefinition(def *Definition, where string) (ResolvedDefini
 	}
 	return ResolvedDefinition{
 		Protocol:        def.Protocol,
-		BaseURL:         strings.TrimRight(def.BaseURL, "/"),
+		BaseURL:         NormalizeBaseURL(def.Protocol, def.BaseURL),
 		APIKeyRef:       def.APIKeyRef,
 		SessionBehavior: ProviderSessionNone,
 	}, nil
@@ -439,11 +439,11 @@ func capabilityProblems(name, protocol string, definition *Definition) []error {
 			problems = append(problems, configkit.Field("definitions."+name, fault.New(ErrorCodeCapabilityUnsupported, "requires positive context_tokens and a tokenizer")))
 		}
 	}
-	if definition.Capabilities.MicrosPerInputToken < 0 ||
-		definition.Capabilities.MicrosPerOutputToken < 0 ||
-		definition.Capabilities.MicrosPerCacheToken < 0 ||
-		definition.Capabilities.MicrosPerCacheWriteToken < 0 ||
-		definition.Capabilities.MicrosPerReasoningToken < 0 ||
+	if definition.Capabilities.MicrosPerMillionInputTokens < 0 ||
+		definition.Capabilities.MicrosPerMillionOutputTokens < 0 ||
+		definition.Capabilities.MicrosPerMillionCacheTokens < 0 ||
+		definition.Capabilities.MicrosPerMillionCacheWriteTokens < 0 ||
+		definition.Capabilities.MicrosPerMillionReasoningTokens < 0 ||
 		definition.Capabilities.MicrosPerImage < 0 {
 		problems = append(problems, configkit.Field("definitions."+name+".capabilities", fault.New(ErrorCodeCapabilityUnsupported, "cost rates must not be negative")))
 	}

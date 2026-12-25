@@ -180,13 +180,13 @@ func TestRegistryWiresCacheAndReasoningRates(t *testing.T) {
 				Model:    "claude-sonnet-4-6",
 				BaseURL:  "http://127.0.0.1:8080",
 				Capabilities: Capabilities{
-					ContextTokens:            200000,
-					Tokenizer:                "cl100k_base",
-					MicrosPerInputToken:      30,
-					MicrosPerOutputToken:     150,
-					MicrosPerCacheToken:      3,
-					MicrosPerCacheWriteToken: 38,
-					MicrosPerReasoningToken:  150,
+					ContextTokens:                    200000,
+					Tokenizer:                        "cl100k_base",
+					MicrosPerMillionInputTokens:      3_000_000,
+					MicrosPerMillionOutputTokens:     15_000_000,
+					MicrosPerMillionCacheTokens:      300_000,
+					MicrosPerMillionCacheWriteTokens: 3_750_000,
+					MicrosPerMillionReasoningTokens:  15_000_000,
 				},
 			},
 		},
@@ -201,17 +201,17 @@ func TestRegistryWiresCacheAndReasoningRates(t *testing.T) {
 	if err != nil || p == nil {
 		t.Fatalf("prices.At = (%+v, %v)", p, err)
 	}
-	if p.MicrosPerCacheToken != 3 || p.MicrosPerCacheWriteToken != 38 || p.MicrosPerReasoningToken != 150 {
-		t.Fatalf("wired price rates = %+v, want cache=3 cache_write=38 reasoning=150", p)
+	if p.MicrosPerMillionCacheTokens != 300_000 || p.MicrosPerMillionCacheWriteTokens != 3_750_000 || p.MicrosPerMillionReasoningTokens != 15_000_000 {
+		t.Fatalf("wired price rates = %+v, want cache=300000 cache_write=3750000 reasoning=15000000", p)
 	}
 
 	for _, bad := range []struct {
 		name   string
 		mutate func(*Capabilities)
 	}{
-		{"negative cache rate", func(c *Capabilities) { c.MicrosPerCacheToken = -1 }},
-		{"negative cache write rate", func(c *Capabilities) { c.MicrosPerCacheWriteToken = -1 }},
-		{"negative reasoning rate", func(c *Capabilities) { c.MicrosPerReasoningToken = -1 }},
+		{"negative cache rate", func(c *Capabilities) { c.MicrosPerMillionCacheTokens = -1 }},
+		{"negative cache write rate", func(c *Capabilities) { c.MicrosPerMillionCacheWriteTokens = -1 }},
+		{"negative reasoning rate", func(c *Capabilities) { c.MicrosPerMillionReasoningTokens = -1 }},
 	} {
 		t.Run(bad.name, func(t *testing.T) {
 			def := cfg.Definitions["primary"]
@@ -291,12 +291,12 @@ func TestPriceFromCapabilitiesUnmeteredAndLocal(t *testing.T) {
 	}
 
 	unmetered, ok := PriceFromCapabilities("opencode_go_flash", &Capabilities{ContextTokens: 128000, Tokenizer: "o200k_base", EgressZone: EgressZoneCloud, Unmetered: true})
-	if !ok || unmetered == nil || unmetered.Source != "operator_unmetered" || unmetered.MicrosPerInputToken != 0 || unmetered.MicrosPerOutputToken != 0 {
+	if !ok || unmetered == nil || unmetered.Source != "operator_unmetered" || unmetered.MicrosPerMillionInputTokens != 0 || unmetered.MicrosPerMillionOutputTokens != 0 {
 		t.Fatalf("unmetered price = (%+v, %v), want source=operator_unmetered and $0 rates", unmetered, ok)
 	}
 
 	local, ok := PriceFromCapabilities("ollama_llama", &Capabilities{ContextTokens: 131072, Tokenizer: "heuristic", EgressZone: EgressZoneLocal})
-	if !ok || local == nil || local.Source != "operator_local" || local.MicrosPerInputToken != 0 || local.MicrosPerOutputToken != 0 {
+	if !ok || local == nil || local.Source != "operator_local" || local.MicrosPerMillionInputTokens != 0 || local.MicrosPerMillionOutputTokens != 0 {
 		t.Fatalf("local price = (%+v, %v), want source=operator_local and $0 rates", local, ok)
 	}
 }

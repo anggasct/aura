@@ -47,7 +47,7 @@ func TestWorkflowAgentStepFailsOnExhaustion(t *testing.T) {
 	}
 	prices := usage.NewPriceRegistry()
 	if err := prices.Put(&usage.Price{
-		ModelDefinitionID: "primary", Currency: cfg.Usage.Currency, MicrosPerInputToken: 1, MicrosPerOutputToken: 1,
+		ModelDefinitionID: "primary", Currency: cfg.Usage.Currency, MicrosPerMillionInputTokens: 1000000, MicrosPerMillionOutputTokens: 1000000,
 		MaxReservationRate: 100, EffectiveFrom: time.Unix(0, 0).UTC(),
 	}); err != nil {
 		t.Fatalf("put price: %v", err)
@@ -224,7 +224,7 @@ func TestAllWiringSitesPassToolBudget(t *testing.T) {
 	}
 	prices := usage.NewPriceRegistry()
 	if err := prices.Put(&usage.Price{
-		ModelDefinitionID: "primary", Currency: cfg.Usage.Currency, MicrosPerInputToken: 1, MicrosPerOutputToken: 1,
+		ModelDefinitionID: "primary", Currency: cfg.Usage.Currency, MicrosPerMillionInputTokens: 1000000, MicrosPerMillionOutputTokens: 1000000,
 		MaxReservationRate: 100, EffectiveFrom: time.Unix(0, 0).UTC(),
 	}); err != nil {
 		t.Fatalf("put price: %v", err)

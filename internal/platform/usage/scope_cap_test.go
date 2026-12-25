@@ -41,12 +41,12 @@ func openScopeLedger(t *testing.T, now time.Time) *usage.Ledger {
 	db := sqlitetest.OpenMigrated(t, usage.Schema())
 	prices := usage.NewPriceRegistry()
 	if err := prices.Put(&usage.Price{
-		ModelDefinitionID:    "primary",
-		Currency:             "USD",
-		MicrosPerInputToken:  1000,
-		MicrosPerOutputToken: 1000,
-		MaxReservationRate:   100,
-		EffectiveFrom:        time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		ModelDefinitionID:            "primary",
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  1000000000,
+		MicrosPerMillionOutputTokens: 1000000000,
+		MaxReservationRate:           100,
+		EffectiveFrom:                time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	}); err != nil {
 		t.Fatalf("put price: %v", err)
 	}
@@ -127,12 +127,12 @@ func TestScopeCapAtomicConcurrencyExpiredAndDisable(t *testing.T) {
 	clock := now
 	prices := usage.NewPriceRegistry()
 	_ = prices.Put(&usage.Price{
-		ModelDefinitionID:    "primary",
-		Currency:             "USD",
-		MicrosPerInputToken:  1000,
-		MicrosPerOutputToken: 1000,
-		MaxReservationRate:   100,
-		EffectiveFrom:        time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		ModelDefinitionID:            "primary",
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  1000000000,
+		MicrosPerMillionOutputTokens: 1000000000,
+		MaxReservationRate:           100,
+		EffectiveFrom:                time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	})
 	expLedger, err := usage.NewLedger(db, &usage.LedgerOptions{
 		Prices:         prices,

@@ -19,7 +19,7 @@ These flags work with any `aura` command:
 | Command | What It Does |
 | --- | --- |
 | `aura server` | Start the Aura server and built-in Web App (`--json`) |
-| `aura chat` | Open an interactive terminal chat (`--persona <id>`, `--session <id>`, `--plain`, `--json`) |
+| `aura chat` | Open an interactive terminal chat (automatically loads saved in-app settings and vault secrets without requiring a YAML file; `--persona <id>`, `--session <id>`, `--plain`, `--json`) |
 | `aura status` | Show system health, enabled features, and sandbox status (`--offline`, `--probe live\|ready`, `--json`) |
 | `aura doctor` | Run diagnostics on storage, configuration, and OS sandboxing (`--check <id>` validates registered check IDs and lists available checks on error, `--json`) |
 | `aura diagnostics` | `errors`, `resolve`, `prune` — view, triage, and clean up self-hosted client error logs |

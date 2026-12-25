@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/anggasct/aura/internal/platform/model"
 )
 
 const (
@@ -77,7 +78,7 @@ func NewComfyUIAdapter(opts *ComfyUIAdapterOptions) (*ComfyUIAdapter, error) {
 		maxBody = DefaultMaxOutputBytes + responseHeadroomBytes
 	}
 	return &ComfyUIAdapter{
-		baseURL:          strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"),
+		baseURL:          model.NormalizeBaseURL(model.ProtocolComfyUI, opts.BaseURL),
 		model:            strings.TrimSpace(opts.Model),
 		apiKey:           opts.APIKey,
 		providerName:     provider,
@@ -195,7 +196,7 @@ func (a *ComfyUIAdapter) uploadImage(ctx context.Context, filename string, data 
 	if err := writer.Close(); err != nil {
 		return "", err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, a.baseURL+"/upload/image", &buf)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, model.EndpointURL(a.baseURL, "/upload/image"), &buf)
 	if err != nil {
 		return "", err
 	}
@@ -230,7 +231,7 @@ func (a *ComfyUIAdapter) executeWorkflow(ctx context.Context, workflow json.RawM
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, a.baseURL+"/prompt", bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, model.EndpointURL(a.baseURL, "/prompt"), bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -320,7 +321,7 @@ func (a *ComfyUIAdapter) pollHistory(ctx context.Context, promptID string) ([]co
 }
 
 func (a *ComfyUIAdapter) checkHistoryOnce(ctx context.Context, promptID string) ([]comfyOutputRef, bool, error) {
-	endpoint := fmt.Sprintf("%s/history/%s", a.baseURL, url.PathEscape(promptID))
+	endpoint := model.EndpointURL(a.baseURL, "/history/"+url.PathEscape(promptID))
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return nil, false, err
@@ -366,7 +367,7 @@ func (a *ComfyUIAdapter) fetchOutput(ctx context.Context, filename, subfolder, f
 	if folderType != "" {
 		q.Set("type", folderType)
 	}
-	endpoint := a.baseURL + "/view?" + q.Encode()
+	endpoint := model.EndpointURL(a.baseURL, "/view?"+q.Encode())
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return nil, "", err
@@ -393,7 +394,7 @@ func (a *ComfyUIAdapter) fetchOutput(ctx context.Context, filename, subfolder, f
 func (a *ComfyUIAdapter) sendInterrupt(parent context.Context) {
 	ctx, cancel := context.WithTimeout(parent, comfyUIInterruptTimeout)
 	defer cancel()
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, a.baseURL+"/interrupt", http.NoBody)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, model.EndpointURL(a.baseURL, "/interrupt"), http.NoBody)
 	if err != nil {
 		return
 	}

@@ -15,7 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/egress"
 )
 
-const openAIResponsesDefaultBaseURL = "https://api.openai.com"
+const openAIResponsesDefaultBaseURL = "https://api.openai.com/v1"
 
 type openAIResponsesCodec struct {
 	detail           string
@@ -42,8 +42,8 @@ func (c openAIResponsesCodec) supportsPromptCaching() bool {
 
 func (c openAIResponsesCodec) protocol() string { return "openai_responses" }
 
-func (openAIResponsesCodec) endpoint(baseURL string, req *llm.LLMRequest, stream bool) string {
-	return baseURL + "/v1/responses"
+func (openAIResponsesCodec) endpoint(baseURL string, _ *llm.LLMRequest, _ bool) string {
+	return EndpointURL(baseURL, "/responses")
 }
 
 func (c openAIResponsesCodec) buildRequest(ctx context.Context, req *llm.LLMRequest, stream bool) ([]byte, error) {
@@ -98,6 +98,8 @@ func NewOpenAIResponsesAdapter(name, baseURL, apiKey string, timeout time.Durati
 func newOpenAIResponsesAdapter(logger *slog.Logger, name, baseURL, apiKey string, timeout, idleTimeout time.Duration, wire ...visionWiring) *OpenAIResponsesAdapter {
 	if baseURL == "" {
 		baseURL = openAIResponsesDefaultBaseURL
+	} else {
+		baseURL = NormalizeBaseURL(ProtocolOpenAIResponses, baseURL)
 	}
 	var vw visionWiring
 	if len(wire) > 0 {

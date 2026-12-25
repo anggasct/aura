@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	anthropicDefaultBaseURL      = "https://api.anthropic.com"
+	anthropicDefaultBaseURL      = "https://api.anthropic.com/v1"
 	anthropicVersion             = "2023-06-01"
 	anthropicDefaultMaxTokens    = int32(8192)
 	anthropicMaxCacheBreakpoints = 4
@@ -43,8 +43,8 @@ func (c anthropicCodec) supportsPromptCaching() bool {
 
 func (c anthropicCodec) protocol() string { return "anthropic_messages" }
 
-func (anthropicCodec) endpoint(baseURL string, req *llm.LLMRequest, stream bool) string {
-	return baseURL + "/v1/messages"
+func (anthropicCodec) endpoint(baseURL string, _ *llm.LLMRequest, _ bool) string {
+	return EndpointURL(baseURL, "/messages")
 }
 
 func (c anthropicCodec) buildRequest(ctx context.Context, req *llm.LLMRequest, stream bool) ([]byte, error) {
@@ -142,6 +142,8 @@ func NewAnthropicAdapter(name, baseURL, apiKey string, timeout time.Duration) (*
 func newAnthropicAdapter(logger *slog.Logger, name, baseURL, apiKey string, timeout, idleTimeout time.Duration, wire ...visionWiring) *AnthropicAdapter {
 	if baseURL == "" {
 		baseURL = anthropicDefaultBaseURL
+	} else {
+		baseURL = NormalizeBaseURL(ProtocolAnthropicMessages, baseURL)
 	}
 	var vw visionWiring
 	if len(wire) > 0 {

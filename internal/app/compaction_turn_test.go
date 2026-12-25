@@ -518,8 +518,8 @@ models:
         tools: true
         context_tokens: 1500
         tokenizer: estimated
-        micros_per_input_token: 1
-        micros_per_output_token: 1
+        micros_per_million_input_tokens: 1000000
+        micros_per_million_output_tokens: 1000000
     auxiliary:
       protocol: openai_chat_compat
       model: compact-app-aux
@@ -530,8 +530,8 @@ models:
         tools: true
         context_tokens: 8000
         tokenizer: estimated
-        micros_per_input_token: 1
-        micros_per_output_token: 1
+        micros_per_million_input_tokens: 1000000
+        micros_per_million_output_tokens: 1000000
   routing:
     compression: auxiliary
 context:

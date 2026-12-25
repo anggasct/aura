@@ -389,13 +389,85 @@ func decode(doc *document) (*Config, error) {
 	}
 	documentProblems := doc.valueProblems()
 	problems := slices.Concat(documentProblems, collector.errors(), reportUnknownKeys(doc, input))
+	applyDefaultModelCapabilities(input)
 	var cfg Config
 	problems = append(problems, withoutReportedPaths(decodeProblems(doc, decodeInput(input, &cfg)), documentProblems)...)
 	if len(problems) > 0 {
 		sortProblems(problems)
 		return nil, errors.Join(problems...)
 	}
+	normalizeModelBaseURLs(&cfg)
 	return &cfg, nil
+}
+
+var defaultCapabilityTrueFlags = []string{
+	"streaming",
+	"tools",
+	"structured_output",
+	"usage_reporting",
+}
+
+func applyDefaultModelCapabilities(input map[string]any) {
+	modelsMap, ok := input["models"].(map[string]any)
+	if !ok {
+		return
+	}
+	defsMap, ok := modelsMap["definitions"].(map[string]any)
+	if !ok {
+		return
+	}
+	for _, rawDef := range defsMap {
+		defMap, ok := rawDef.(map[string]any)
+		if !ok {
+			continue
+		}
+		rawCaps, hasCaps := defMap["capabilities"]
+		var capsMap map[string]any
+		if !hasCaps || rawCaps == nil {
+			capsMap = make(map[string]any, len(defaultCapabilityTrueFlags))
+			defMap["capabilities"] = capsMap
+		} else if existing, isMap := rawCaps.(map[string]any); isMap {
+			capsMap = existing
+		} else {
+			continue
+		}
+		for _, flag := range defaultCapabilityTrueFlags {
+			if _, present := capsMap[flag]; !present {
+				capsMap[flag] = true
+			}
+		}
+	}
+}
+
+func normalizeModelBaseURLs(cfg *Config) {
+	if cfg == nil {
+		return
+	}
+	for name, preset := range cfg.Models.Providers {
+		if strings.TrimSpace(preset.BaseURL) != "" {
+			preset.BaseURL = model.NormalizeBaseURL(preset.Protocol, preset.BaseURL)
+			cfg.Models.Providers[name] = preset
+		}
+	}
+	builtins := model.BuiltinProviders()
+	for name := range cfg.Models.Definitions {
+		def := cfg.Models.Definitions[name]
+		if def.Custom != nil && strings.TrimSpace(def.Custom.BaseURL) != "" {
+			def.Custom.BaseURL = model.NormalizeBaseURL(def.Custom.Protocol, def.Custom.BaseURL)
+		}
+		if strings.TrimSpace(def.BaseURL) != "" {
+			proto := def.Protocol
+			if proto == "" && def.Provider != "" {
+				if p, ok := cfg.Models.Providers[def.Provider]; ok {
+					proto = p.Protocol
+				} else if p, ok := builtins[def.Provider]; ok {
+					proto = p.Protocol
+				}
+			}
+			def.BaseURL = model.NormalizeBaseURL(proto, def.BaseURL)
+		}
+		cfg.Models.Definitions[name] = def
+	}
 }
 
 func decodeInput(input map[string]any, cfg *Config) error {

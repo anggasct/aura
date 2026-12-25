@@ -27,24 +27,24 @@ func TestBudgetedSettlesAgainstActualModelDefinitionID(t *testing.T) {
 	db := sqlitetest.OpenMigrated(t, Schema())
 	prices := NewPriceRegistry()
 	if err := prices.Put(&Price{
-		ModelDefinitionID:    "primary",
-		Currency:             "USD",
-		MicrosPerInputToken:  1000,
-		MicrosPerOutputToken: 2000,
-		EffectiveFrom:        time.Unix(0, 0),
-		MaxReservationRate:   100,
-		Source:               "config",
+		ModelDefinitionID:            "primary",
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  1000000000,
+		MicrosPerMillionOutputTokens: 2000000000,
+		EffectiveFrom:                time.Unix(0, 0),
+		MaxReservationRate:           100,
+		Source:                       "config",
 	}); err != nil {
 		t.Fatalf("Put(primary): %v", err)
 	}
 	if err := prices.Put(&Price{
-		ModelDefinitionID:    "fast_def",
-		Currency:             "USD",
-		MicrosPerInputToken:  10,
-		MicrosPerOutputToken: 20,
-		EffectiveFrom:        time.Unix(0, 0),
-		MaxReservationRate:   100,
-		Source:               "config",
+		ModelDefinitionID:            "fast_def",
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  10000000,
+		MicrosPerMillionOutputTokens: 20000000,
+		EffectiveFrom:                time.Unix(0, 0),
+		MaxReservationRate:           100,
+		Source:                       "config",
 	}); err != nil {
 		t.Fatalf("Put(fast_def): %v", err)
 	}
