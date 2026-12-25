@@ -399,7 +399,30 @@ func decode(doc *document) (*Config, error) {
 		return nil, errors.Join(problems...)
 	}
 	normalizeModelBaseURLs(&cfg)
+	applyInheritedTimezones(&cfg, doc)
 	return &cfg, nil
+}
+
+func applyInheritedTimezones(cfg *Config, doc *document) {
+	if cfg == nil {
+		return
+	}
+	fallback := ""
+	if cfg.Owner != nil {
+		fallback = strings.TrimSpace(cfg.Owner.Timezone)
+	}
+	if fallback == "" {
+		fallback = "UTC"
+	}
+	if strings.TrimSpace(cfg.Scheduler.DefaultTimezone) == "" && (doc == nil || !doc.setByFileOrEnvironment("scheduler.default_timezone")) {
+		cfg.Scheduler.DefaultTimezone = fallback
+	}
+	if strings.TrimSpace(cfg.Proactive.Timezone) == "" && (doc == nil || !doc.setByFileOrEnvironment("proactive.timezone")) {
+		cfg.Proactive.Timezone = fallback
+	}
+	if strings.TrimSpace(cfg.Broadcast.Timezone) == "" && (doc == nil || !doc.setByFileOrEnvironment("broadcast.timezone")) {
+		cfg.Broadcast.Timezone = fallback
+	}
 }
 
 var defaultCapabilityTrueFlags = []string{

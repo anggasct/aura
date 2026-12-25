@@ -11,12 +11,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
@@ -38,35 +40,41 @@ type StatusInfo struct {
 }
 
 type ModuleDeps struct {
-	Store            *appdevice.Store
-	Identity         *appdevice.ServerIdentity
-	DataRoot         string
-	ApprovalCards    durable.ApprovalCardStore
-	ApprovalResolver durable.ApprovalResolver
-	Status           StatusInfo
-	StatusFunc       func() StatusInfo
-	ActiveWSCount    func() int
-	OnGrantOpened    func(ctx context.Context, card *durable.ApprovalCard)
-	ProgressWriter   io.Writer
-	ConfirmReader    io.Reader
-	IsTerminal       func() bool
-	Clock            func() time.Time
+	Store                  *appdevice.Store
+	ConfigStore            *configcontrol.Store
+	Identity               *appdevice.ServerIdentity
+	DataRoot               string
+	BootstrapListenAddress string
+	SetupProbeClient       *http.Client
+	ApprovalCards          durable.ApprovalCardStore
+	ApprovalResolver       durable.ApprovalResolver
+	Status                 StatusInfo
+	StatusFunc             func() StatusInfo
+	ActiveWSCount          func() int
+	OnGrantOpened          func(ctx context.Context, card *durable.ApprovalCard)
+	ProgressWriter         io.Writer
+	ConfirmReader          io.Reader
+	IsTerminal             func() bool
+	Clock                  func() time.Time
 }
 
 type Module struct {
-	store            *appdevice.Store
-	identity         *appdevice.ServerIdentity
-	dataRoot         string
-	approvalCards    durable.ApprovalCardStore
-	approvalResolver durable.ApprovalResolver
-	status           StatusInfo
-	statusFunc       func() StatusInfo
-	activeWSCount    func() int
-	onGrantOpened    func(ctx context.Context, card *durable.ApprovalCard)
-	progressWriter   io.Writer
-	confirmReader    io.Reader
-	isTerminal       func() bool
-	clock            func() time.Time
+	store                  *appdevice.Store
+	configStore            *configcontrol.Store
+	identity               *appdevice.ServerIdentity
+	dataRoot               string
+	bootstrapListenAddress string
+	setupProbeClient       *http.Client
+	approvalCards          durable.ApprovalCardStore
+	approvalResolver       durable.ApprovalResolver
+	status                 StatusInfo
+	statusFunc             func() StatusInfo
+	activeWSCount          func() int
+	onGrantOpened          func(ctx context.Context, card *durable.ApprovalCard)
+	progressWriter         io.Writer
+	confirmReader          io.Reader
+	isTerminal             func() bool
+	clock                  func() time.Time
 }
 
 func defaultIsTerminal() bool {
@@ -90,19 +98,22 @@ func New(deps *ModuleDeps) (*Module, error) {
 		isTerminal = defaultIsTerminal
 	}
 	return &Module{
-		store:            deps.Store,
-		identity:         deps.Identity,
-		dataRoot:         deps.DataRoot,
-		approvalCards:    deps.ApprovalCards,
-		approvalResolver: deps.ApprovalResolver,
-		status:           deps.Status,
-		statusFunc:       deps.StatusFunc,
-		activeWSCount:    deps.ActiveWSCount,
-		onGrantOpened:    deps.OnGrantOpened,
-		progressWriter:   deps.ProgressWriter,
-		confirmReader:    deps.ConfirmReader,
-		isTerminal:       isTerminal,
-		clock:            clock,
+		store:                  deps.Store,
+		configStore:            deps.ConfigStore,
+		identity:               deps.Identity,
+		dataRoot:               deps.DataRoot,
+		bootstrapListenAddress: strings.TrimSpace(deps.BootstrapListenAddress),
+		setupProbeClient:       deps.SetupProbeClient,
+		approvalCards:          deps.ApprovalCards,
+		approvalResolver:       deps.ApprovalResolver,
+		status:                 deps.Status,
+		statusFunc:             deps.StatusFunc,
+		activeWSCount:          deps.ActiveWSCount,
+		onGrantOpened:          deps.OnGrantOpened,
+		progressWriter:         deps.ProgressWriter,
+		confirmReader:          deps.ConfirmReader,
+		isTerminal:             isTerminal,
+		clock:                  clock,
 	}, nil
 }
 
@@ -137,6 +148,7 @@ func (m *Module) Bindings() []operation.Binding {
 		{ID: operationRename, Handle: m.runRename},
 		{ID: operationGrant, Handle: m.runGrant, Preview: m.previewGrant},
 		{ID: operationWebLogin, Handle: m.runWebLogin},
+		{ID: operationSetupLink, Handle: m.runSetupLink},
 	}
 }
 

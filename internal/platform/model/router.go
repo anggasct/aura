@@ -98,6 +98,11 @@ func firstVisionWiring(wiring []VisionWiring) VisionWiring {
 }
 
 func BuildComponents(logger *slog.Logger, models Config, routes map[string]ModelRoute, checkpoint CircuitCheckpointStore, prices *usage.PriceRegistry, wiring ...VisionWiring) (adapters map[string]llm.LLM, circuits *CircuitManager, err error) {
+	_ = prices
+	return buildComponentsWithSecrets(logger, models, routes, checkpoint, nil, wiring...)
+}
+
+func buildComponentsWithSecrets(logger *slog.Logger, models Config, routes map[string]ModelRoute, checkpoint CircuitCheckpointStore, resolveVault func(string) (string, error), wiring ...VisionWiring) (adapters map[string]llm.LLM, circuits *CircuitManager, err error) {
 	if err := validateRoutingCapabilities(models); err != nil {
 		return nil, nil, err
 	}
@@ -114,7 +119,7 @@ func BuildComponents(logger *slog.Logger, models Config, routes map[string]Model
 	adapters = make(map[string]llm.LLM, len(models.Definitions))
 	for name := range models.Definitions {
 		spec := models.Definitions[name]
-		adapter, configured, err := newAdapter(logger, name, &spec, models.Providers, timeout, idleTimeout, vw)
+		adapter, configured, err := newAdapterWithSecrets(logger, name, &spec, models.Providers, timeout, idleTimeout, resolveVault, vw)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -323,7 +328,11 @@ func (r *Router) Circuits() *CircuitManager {
 func (r *Router) Definitions() map[string]Definition {
 	return r.definitions
 }
-func newAdapter(logger *slog.Logger, name string, spec *Definition, providers map[string]ProviderPreset, timeout, idleTimeout time.Duration, wiring ...VisionWiring) (adapter llm.LLM, configured bool, err error) {
+func newAdapter(logger *slog.Logger, name string, spec *Definition, providers map[string]ProviderPreset, timeout, idleTimeout time.Duration) (adapter llm.LLM, configured bool, err error) {
+	return newAdapterWithSecrets(logger, name, spec, providers, timeout, idleTimeout, nil)
+}
+
+func newAdapterWithSecrets(logger *slog.Logger, name string, spec *Definition, providers map[string]ProviderPreset, timeout, idleTimeout time.Duration, resolveVault func(string) (string, error), wiring ...VisionWiring) (adapter llm.LLM, configured bool, err error) {
 	if spec == nil {
 		return nil, false, newError(ErrorCodeProtocolInvalid, name, "", "model: definition is missing")
 	}
@@ -353,7 +362,7 @@ func newAdapter(logger *slog.Logger, name string, spec *Definition, providers ma
 	effective.Protocol = resolved.Protocol
 	effective.BaseURL = resolved.BaseURL
 	effective.APIKeyRef = resolved.APIKeyRef
-	apiKey, err := resolveSecret(name, &effective)
+	apiKey, err := resolveSecretWithLookup(name, &effective, resolveVault)
 	if err != nil {
 		return nil, false, err
 	}
@@ -393,6 +402,10 @@ func resolveDetail(err error) string {
 }
 
 func resolveSecret(name string, spec *Definition) (string, error) {
+	return resolveSecretWithLookup(name, spec, nil)
+}
+
+func resolveSecretWithLookup(name string, spec *Definition, resolveVault func(string) (string, error)) (string, error) {
 	source := spec.APIKeyRef.Reference()
 	if source.Env != "" {
 		value, ok := os.LookupEnv(source.Env)
@@ -413,7 +426,15 @@ func resolveSecret(name string, spec *Definition) (string, error) {
 		return value, nil
 	}
 	if source.Vault != "" {
-		value, err := source.Resolve()
+		var (
+			value string
+			err   error
+		)
+		if resolveVault != nil {
+			value, err = resolveVault(source.Vault)
+		} else {
+			value, err = source.Resolve()
+		}
 		if err != nil {
 			return "", newError(ErrorCodeSecretInvalid, name, "", fmt.Sprintf("cannot resolve vault secret %q: %v", source.Vault, err))
 		}

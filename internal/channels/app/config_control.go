@@ -248,6 +248,10 @@ type ConfigControl interface {
 	Restart(ctx context.Context, dev *appdevice.Device, req SystemRestartRequest) (*SystemRestartResponse, error)
 	PreflightRelayPatch(ctx context.Context, dev *appdevice.Device, baseRevision int64, patch map[string]any, challengePayloadSHA string, unlockProof *configcontrol.UnlockProof) error
 	CommitRelayPatch(ctx context.Context, dev *appdevice.Device, baseRevision int64, patch map[string]any, challengePayloadSHA string, unlockProof *configcontrol.UnlockProof) (*ConfigApplyResponse, error)
+	SetupProgress(ctx context.Context) (*SetupProgressResponse, error)
+	AILocal(ctx context.Context) (*AILocalResponse, error)
+	AICheck(ctx context.Context, dev *appdevice.Device, req *AICheckRequest) (*AICheckResponse, error)
+	SetupFinish(ctx context.Context, dev *appdevice.Device, req *SetupFinishRequest) (*SetupFinishResponse, error)
 }
 
 func requireOwnerConfigAdmin(w http.ResponseWriter, dev *appdevice.Device) bool {

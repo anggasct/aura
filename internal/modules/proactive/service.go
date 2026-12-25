@@ -154,7 +154,9 @@ func (s *Service) ApplyConfig(ctx context.Context, next *Config) error {
 		}
 		st.Enabled = copied.Enabled
 		st.IntervalSeconds = intervalSec
-		st.Timezone = copied.Timezone
+		if st.TimezoneInherited {
+			st.Timezone = copied.Timezone
+		}
 		st.DestinationAlias = copied.DestinationAlias
 		st.MorningBriefTime = copied.MorningBriefTime
 		st.EveningBriefTime = copied.EveningBriefTime
@@ -279,6 +281,7 @@ func (s *Service) Configure(ctx context.Context, in *ConfigureInput) (*State, er
 			return nil, wrapError(ErrorCodeInvalidArgument, "invalid IANA timezone", err)
 		}
 		st.Timezone = tz
+		st.TimezoneInherited = false
 	}
 	if in.DestinationAlias != nil {
 		st.DestinationAlias = strings.TrimSpace(*in.DestinationAlias)

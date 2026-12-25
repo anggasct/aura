@@ -28,8 +28,12 @@ const (
 	ErrorCodeEnvelopeInvalid             ErrorCode = "config_envelope_invalid"
 	ErrorCodeWebAuthnInvalid             ErrorCode = "webauthn_invalid"
 	ErrorCodeSetupAlreadyClaimed         ErrorCode = "setup_already_claimed"
+	ErrorCodeSetupAlreadyFinished        ErrorCode = "setup_already_finished"
+	ErrorCodeSetupCheckRequired          ErrorCode = "setup_check_required"
 	ErrorCodeSetupTokenInvalid           ErrorCode = "setup_token_invalid"
 	ErrorCodeSetupTokenExpired           ErrorCode = "setup_token_expired" //nolint:gosec // error code constant
+	ErrorCodeCheckRunning                ErrorCode = "check_running"
+	ErrorCodeRateLimited                 ErrorCode = "rate_limited"
 	ErrorCodeUnavailable                 ErrorCode = "config_unavailable"
 )
 

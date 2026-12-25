@@ -16224,6 +16224,27 @@
       }
     },
     {
+      "id": "setup.link",
+      "group": "setup",
+      "exposure": "host",
+      "risk": "trust_grant",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "cli"
+      ],
+      "params": [],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "url",
+          "deep_link",
+          "expires_at"
+        ]
+      }
+    },
+    {
       "id": "skills.accept",
       "group": "skills",
       "exposure": "agent",
@@ -18907,6 +18928,46 @@
       "auth": "owner_chat"
     },
     {
+      "method": "POST",
+      "path": "/v1/app/ai/check",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "allow_private_endpoint",
+        "api_key",
+        "base_url",
+        "give_more_room",
+        "model",
+        "protocol",
+        "provider",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "can_give_more_room",
+        "context_needed",
+        "context_tokens",
+        "first_reply_ms",
+        "local",
+        "model",
+        "models",
+        "ok",
+        "price_known",
+        "problem",
+        "provider_message",
+        "reply",
+        "tools_ok"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/ai/local",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "models",
+        "recommended",
+        "state"
+      ]
+    },
+    {
       "method": "GET",
       "path": "/v1/app/approvals",
       "auth": "owner_approvals",
@@ -20458,6 +20519,43 @@
       ]
     },
     {
+      "method": "POST",
+      "path": "/v1/app/setup/finish",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "allow_private_endpoint",
+        "api_key",
+        "approval_mode",
+        "base_revision",
+        "base_url",
+        "daily_limit_micros",
+        "model",
+        "owner_name",
+        "protocol",
+        "provider",
+        "time_zone",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "model",
+        "restarting",
+        "revision"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/setup/progress",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "approval_mode",
+        "config_file",
+        "locked",
+        "needs_ai",
+        "owner_name",
+        "time_zone"
+      ]
+    },
+    {
       "method": "GET",
       "path": "/v1/app/setup/status",
       "auth": "public",
@@ -20901,6 +20999,7 @@
   ],
   "error_codes": [
     "capability_denied",
+    "check_running",
     "cli_login_expired",
     "cli_login_invalid",
     "cli_login_locked",
@@ -20973,6 +21072,8 @@
     "selfupdate_target_changed",
     "sentry_dsn_invalid",
     "setup_already_claimed",
+    "setup_already_finished",
+    "setup_check_required",
     "setup_token_expired",
     "setup_token_invalid",
     "skill_unavailable",
@@ -20982,6 +21083,7 @@
     "unavailable",
     "unlock_proof_invalid",
     "unlock_proof_required",
+    "unlock_required",
     "web_session_not_found",
     "webauthn_invalid",
     "workspace_path_denied"

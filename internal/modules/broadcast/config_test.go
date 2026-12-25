@@ -10,14 +10,18 @@ import (
 
 func TestBroadcastConfigDefaultValidates(t *testing.T) {
 	cfg := Default()
-	if cfg.Timezone != "UTC" || !cfg.QuietHours.Enabled || cfg.QuietHours.Start != "23:00" || cfg.QuietHours.End != "07:00" ||
+	if cfg.Timezone != "" || !cfg.QuietHours.Enabled || cfg.QuietHours.Start != "23:00" || cfg.QuietHours.End != "07:00" ||
 		cfg.MaxDigestItems != 20 || cfg.MaxDigestBytes != 12000 || cfg.MaxAttempts != 3 ||
 		cfg.MaxDeliveryAge != configkit.Duration(24*time.Hour) || cfg.MinDispatchGap != configkit.Duration(5*time.Second) ||
 		cfg.AgentNoticesPerHour != 10 || cfg.AgentNoticesPerSessionHour != 3 {
 		t.Fatalf("Default() = %+v", cfg)
 	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("Default().Validate() with empty timezone must fail when un-decoded")
+	}
+	cfg.Timezone = "UTC"
 	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Default().Validate(): %v", err)
+		t.Fatalf("Default().Validate() with resolved timezone: %v", err)
 	}
 }
 
@@ -64,6 +68,7 @@ func TestBroadcastConfigValidate(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := Default()
+			cfg.Timezone = "UTC"
 			tc.mutate(&cfg)
 			err := cfg.Validate()
 			if err == nil {
@@ -77,6 +82,7 @@ func TestBroadcastConfigValidate(t *testing.T) {
 
 	t.Run("empty fallback route and zero dispatch gap allowed", func(t *testing.T) {
 		cfg := Default()
+		cfg.Timezone = "UTC"
 		cfg.MinDispatchGap = 0
 		cfg.Destinations = map[string]string{"ops": "discord:owner"}
 		cfg.Fallback = map[string]string{"ops": ""}

@@ -396,8 +396,10 @@ func TestScheduleCronAddTriggerValidationAndConfirmRejection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
+	schedCfg := Default()
+	schedCfg.DefaultTimezone = "UTC"
 	ops, err := NewOperations(&OperationDeps{
-		Config:     Default(),
+		Config:     schedCfg,
 		Store:      store,
 		Service:    svc,
 		Starter:    &captureStarter{},

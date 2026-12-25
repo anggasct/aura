@@ -727,6 +727,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/v1/app/desktop/"):
 		h.routeDesktop(w, r, dev, strings.TrimPrefix(path, "/v1/app/desktop/"))
 		return
+	case path == "/v1/app/setup/progress" && r.Method == http.MethodGet:
+		h.handleSetupProgress(w, r, dev)
+		return
+	case path == "/v1/app/setup/finish" && r.Method == http.MethodPost:
+		h.handleSetupFinish(w, r, dev)
+		return
+	case path == "/v1/app/ai/local" && r.Method == http.MethodGet:
+		h.handleAILocal(w, r, dev)
+		return
+	case path == "/v1/app/ai/check" && r.Method == http.MethodPost:
+		h.handleAICheck(w, r, dev)
+		return
 	case path == "/v1/app/config":
 		if !requireOwnerConfigAdmin(w, dev) {
 			return

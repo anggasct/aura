@@ -95,6 +95,18 @@ func (s *stubPerfConfigControl) PreflightRelayPatch(_ context.Context, _ *appdev
 func (s *stubPerfConfigControl) CommitRelayPatch(_ context.Context, _ *appdevice.Device, _ int64, _ map[string]any, _ string, _ *configcontrol.UnlockProof) (*appchannel.ConfigApplyResponse, error) {
 	return nil, errPerfStubUnused
 }
+func (s *stubPerfConfigControl) SetupProgress(_ context.Context) (*appchannel.SetupProgressResponse, error) {
+	return nil, errPerfStubUnused
+}
+func (s *stubPerfConfigControl) AILocal(_ context.Context) (*appchannel.AILocalResponse, error) {
+	return nil, errPerfStubUnused
+}
+func (s *stubPerfConfigControl) AICheck(_ context.Context, _ *appdevice.Device, _ *appchannel.AICheckRequest) (*appchannel.AICheckResponse, error) {
+	return nil, errPerfStubUnused
+}
+func (s *stubPerfConfigControl) SetupFinish(_ context.Context, _ *appdevice.Device, _ *appchannel.SetupFinishRequest) (*appchannel.SetupFinishResponse, error) {
+	return nil, errPerfStubUnused
+}
 
 type countingScopeResolver struct {
 	calls atomic.Int64

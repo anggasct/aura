@@ -10,13 +10,17 @@ import (
 
 func TestScheduleConfigDefaultValidates(t *testing.T) {
 	cfg := Default()
-	if !cfg.Enabled || cfg.DefaultTimezone != "UTC" ||
+	if !cfg.Enabled || cfg.DefaultTimezone != "" ||
 		cfg.DefaultCatchUpGrace != configkit.Duration(15*time.Minute) ||
 		cfg.OccurrenceRetention != configkit.Duration(720*time.Hour) {
 		t.Fatalf("Default() = %+v", cfg)
 	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("Default().Validate() with empty default_timezone must fail when un-decoded")
+	}
+	cfg.DefaultTimezone = "UTC"
 	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Default().Validate(): %v", err)
+		t.Fatalf("Default().Validate() with resolved timezone: %v", err)
 	}
 }
 
@@ -42,6 +46,7 @@ func TestScheduleConfigValidate(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := Default()
+			cfg.DefaultTimezone = "UTC"
 			tc.mutate(&cfg)
 			err := cfg.Validate()
 			if err == nil {
@@ -55,6 +60,7 @@ func TestScheduleConfigValidate(t *testing.T) {
 
 	t.Run("zero catch-up grace allowed", func(t *testing.T) {
 		cfg := Default()
+		cfg.DefaultTimezone = "UTC"
 		cfg.DefaultCatchUpGrace = 0
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("zero catch-up grace rejected: %v", err)

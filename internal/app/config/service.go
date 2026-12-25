@@ -3,11 +3,14 @@ package config
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"reflect"
 	"strings"
 	"sync"
@@ -36,25 +39,34 @@ type ControlServiceOptions struct {
 	Reload              *ReloadCoordinator
 	DomainOverrides     DomainOverridesProvider
 	EgressResolver      egress.Resolver
+	AICheckTLSRootCAs   *x509.CertPool
+	AICheckClient       func(ep egress.AICheckEndpoint, allowPrivate bool) (*http.Client, error)
+	OllamaLookPath      func(file string) (string, error)
 	RestartFunc         func(ctx context.Context) error
 	RunningCapabilities map[string]bool
 	Clock               func() time.Time
+	Logger              *slog.Logger
 }
 
 type ControlService struct {
-	mu              sync.Mutex
-	baseYAMLPath    string
-	baseYAMLBytes   []byte
-	safeMode        bool
-	store           *configcontrol.Store
-	secrets         *configcontrol.SecretStore
-	vault           *secret.Vault
-	reload          *ReloadCoordinator
-	domainOverrides DomainOverridesProvider
-	egressResolver  egress.Resolver
-	restartFunc     func(ctx context.Context) error
-	runningCaps     map[string]bool
-	clock           func() time.Time
+	mu                sync.Mutex
+	baseYAMLPath      string
+	baseYAMLBytes     []byte
+	safeMode          bool
+	store             *configcontrol.Store
+	secrets           *configcontrol.SecretStore
+	vault             *secret.Vault
+	reload            *ReloadCoordinator
+	domainOverrides   DomainOverridesProvider
+	egressResolver    egress.Resolver
+	aiCheckTLSRootCAs *x509.CertPool
+	aiCheckClient     func(ep egress.AICheckEndpoint, allowPrivate bool) (*http.Client, error)
+	ollamaLookPath    func(file string) (string, error)
+	restartFunc       func(ctx context.Context) error
+	runningCaps       map[string]bool
+	clock             func() time.Time
+	logger            *slog.Logger
+	aiCheck           *aiCheckCoordinator
 }
 
 func NewControlService(opts *ControlServiceOptions) (*ControlService, error) {
@@ -65,19 +77,32 @@ func NewControlService(opts *ControlServiceOptions) (*ControlService, error) {
 	if clock == nil {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
+	lookPath := opts.OllamaLookPath
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	return &ControlService{
-		baseYAMLPath:    opts.BaseYAMLPath,
-		baseYAMLBytes:   opts.BaseYAMLBytes,
-		safeMode:        opts.SafeMode,
-		store:           opts.Store,
-		secrets:         opts.Secrets,
-		vault:           opts.Vault,
-		reload:          opts.Reload,
-		domainOverrides: opts.DomainOverrides,
-		egressResolver:  opts.EgressResolver,
-		restartFunc:     opts.RestartFunc,
-		runningCaps:     opts.RunningCapabilities,
-		clock:           clock,
+		baseYAMLPath:      opts.BaseYAMLPath,
+		baseYAMLBytes:     opts.BaseYAMLBytes,
+		safeMode:          opts.SafeMode,
+		store:             opts.Store,
+		secrets:           opts.Secrets,
+		vault:             opts.Vault,
+		reload:            opts.Reload,
+		domainOverrides:   opts.DomainOverrides,
+		egressResolver:    opts.EgressResolver,
+		aiCheckTLSRootCAs: opts.AICheckTLSRootCAs,
+		aiCheckClient:     opts.AICheckClient,
+		ollamaLookPath:    lookPath,
+		restartFunc:       opts.RestartFunc,
+		runningCaps:       opts.RunningCapabilities,
+		clock:             clock,
+		logger:            logger,
+		aiCheck:           newAICheckCoordinator(clock),
 	}, nil
 }
 
@@ -490,7 +515,7 @@ func (s *ControlService) ExportYAML(ctx context.Context) (yamlBytes []byte, revi
 	if err != nil {
 		return nil, 0, err
 	}
-	raw, err := ExportDeterministicYAML(eff.Config)
+	raw, err := ExportEffectiveYAML(eff)
 	if err != nil {
 		return nil, 0, err
 	}

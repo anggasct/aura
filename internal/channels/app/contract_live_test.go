@@ -223,6 +223,22 @@ func (liveContractConfigControl) CommitRelayPatch(context.Context, *appdevice.De
 	return &appchannel.ConfigApplyResponse{Revision: 2, ActiveRevision: 2, PendingRestartFields: []string{}}, nil
 }
 
+func (liveContractConfigControl) SetupProgress(context.Context) (*appchannel.SetupProgressResponse, error) {
+	return &appchannel.SetupProgressResponse{NeedsAI: true, ApprovalMode: "auto_safe", Locked: []string{}}, nil
+}
+
+func (liveContractConfigControl) AILocal(context.Context) (*appchannel.AILocalResponse, error) {
+	return &appchannel.AILocalResponse{State: "absent", Models: []appchannel.AILocalModel{}}, nil
+}
+
+func (liveContractConfigControl) AICheck(context.Context, *appdevice.Device, *appchannel.AICheckRequest) (*appchannel.AICheckResponse, error) {
+	return &appchannel.AICheckResponse{OK: true, Models: []appchannel.AICheckModelItem{}}, nil
+}
+
+func (liveContractConfigControl) SetupFinish(context.Context, *appdevice.Device, *appchannel.SetupFinishRequest) (*appchannel.SetupFinishResponse, error) {
+	return &appchannel.SetupFinishResponse{Revision: 2, Model: "gpt-5-mini", Restarting: true}, nil
+}
+
 func TestLiveAppContractHTTPAndWS(t *testing.T) {
 	t.Parallel()
 	manifest := loadGoldenContractManifest(t)

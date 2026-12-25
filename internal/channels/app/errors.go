@@ -32,6 +32,10 @@ const (
 	ErrorCodePhoneUnreachable      ErrorCode = "phone_unreachable"
 	ErrorCodeRelayUnreachable      ErrorCode = "relay_unreachable"
 	ErrorCodeConfigLocked          ErrorCode = "config_locked"
+	ErrorCodeUnlockRequired        ErrorCode = "unlock_required"
+	ErrorCodeCheckRunning          ErrorCode = "check_running"
+	ErrorCodeSetupCheckRequired    ErrorCode = "setup_check_required"
+	ErrorCodeSetupAlreadyFinished  ErrorCode = "setup_already_finished"
 )
 
 func invalidArg(msg string) error {

@@ -630,6 +630,17 @@ func sortedKeys(m map[string]bool) []string {
 }
 
 func ExportDeterministicYAML(cfg *Config) ([]byte, error) {
+	return exportDeterministicYAML(cfg, nil)
+}
+
+func ExportEffectiveYAML(eff *EffectiveConfig) ([]byte, error) {
+	if eff == nil || eff.Config == nil {
+		return nil, errors.New("effective config must not be nil")
+	}
+	return exportDeterministicYAML(eff.Config, eff)
+}
+
+func exportDeterministicYAML(cfg *Config, eff *EffectiveConfig) ([]byte, error) {
 	if cfg == nil {
 		return nil, errors.New("config must not be nil")
 	}
@@ -642,6 +653,7 @@ func ExportDeterministicYAML(cfg *Config) ([]byte, error) {
 		return nil, fmt.Errorf("unmarshal config map: %w", err)
 	}
 	stripLoadedPersonaSouls(tree)
+	stripInheritedTimezones(tree, cfg, eff)
 	var buf bytes.Buffer
 	enc := yamlv3.NewEncoder(&buf)
 	enc.SetIndent(2)
@@ -652,6 +664,42 @@ func ExportDeterministicYAML(cfg *Config) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func stripInheritedTimezones(tree map[string]any, cfg *Config, eff *EffectiveConfig) {
+	if tree == nil || cfg == nil {
+		return
+	}
+	isInherited := func(section, key, val string) bool {
+		if eff != nil {
+			prov, ok := eff.Provenance[dotPathToJSONPointer(section+"."+key)]
+			return !ok || prov.Source == SourceDefault
+		}
+		fallback := ""
+		if cfg.Owner != nil {
+			fallback = strings.TrimSpace(cfg.Owner.Timezone)
+		}
+		if fallback == "" {
+			fallback = "UTC"
+		}
+		return strings.TrimSpace(val) == "" || strings.TrimSpace(val) == fallback
+	}
+	for _, item := range []struct {
+		section string
+		key     string
+		val     string
+	}{
+		{"scheduler", "default_timezone", cfg.Scheduler.DefaultTimezone},
+		{"proactive", "timezone", cfg.Proactive.Timezone},
+		{"broadcast", "timezone", cfg.Broadcast.Timezone},
+	} {
+		if !isInherited(item.section, item.key, item.val) {
+			continue
+		}
+		if secMap, ok := tree[item.section].(map[string]any); ok {
+			delete(secMap, item.key)
+		}
+	}
 }
 
 func stripLoadedPersonaSouls(tree map[string]any) {

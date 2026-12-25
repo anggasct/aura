@@ -62,6 +62,7 @@ func TestModuleHotReloadUpdatesRunnerRoutesAndOwnerDestination(t *testing.T) {
 
 	sender := &hotReloadSender{}
 	initCfg := broadcast.Default()
+	initCfg.Timezone = "UTC"
 	initCfg.QuietHours.Enabled = false
 	initCfg.MinDispatchGap = configkit.Duration(0)
 	initCfg.Destinations = map[string]string{}

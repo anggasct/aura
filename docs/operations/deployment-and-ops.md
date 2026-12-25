@@ -61,6 +61,8 @@ Set daily and monthly dollar caps under **Settings → Models & Budget** so ever
 
 Daily and monthly budget windows (along with constitution daily spend and self-improvement budget pauses) reset at midnight in your configured owner timezone (`owner.timezone`, defaulting to UTC when unset), including daylight-saving transitions. Setting `usage.monthly_budget_micros` to `0` disables the monthly cap while keeping the daily cap active.
 
+Scheduled tasks (`scheduler.default_timezone`), proactive briefings (`proactive.timezone`), and owner notifications (`broadcast.timezone`) inherit `owner.timezone` automatically unless overridden explicitly—so changing `owner.timezone` updates all inherited timezones together, and `aura config export` leaves inherited timezones unset so imported configs do not freeze them.
+
 Aura tracks separate pools for:
 
 - General interactive chat

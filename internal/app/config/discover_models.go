@@ -670,61 +670,58 @@ func (s *ControlService) discoverOllamaModels(
 		headers["Authorization"] = "Bearer " + cred
 	}
 
-	if target.tagsOnly {
-		tagsURL := ollamaTagsEndpoint(target.baseURL)
-		res, err := s.doDiscoveryGET(ctx, tagsURL, headers, target.allowLANLocal, allowPrivateEndpoint)
-		if err != nil {
-			return nil, err
-		}
-		if unsupported := checkDiscoveryUnsupportedStatus(res); unsupported != nil {
-			return unsupported, nil
-		}
-		if failed := s.checkDiscoveryHTTPFailure(res, transientCred, cred); failed != nil {
-			return failed, nil
-		}
-		return s.parseDiscoveryResponse(res, func(raw []byte) ([]appchannel.DiscoveredModel, error) {
-			return parseOllamaTagsResponse(raw, target.baseURL)
-		}, transientCred, cred), nil
-	}
-
-	v1URL := model.EndpointURL(target.baseURL, "/models")
-	v1Res, err := s.doDiscoveryGET(ctx, v1URL, headers, target.allowLANLocal, allowPrivateEndpoint)
+	tagsURL := ollamaTagsEndpoint(target.baseURL)
+	tagsRes, err := s.doDiscoveryGET(ctx, tagsURL, headers, target.allowLANLocal, allowPrivateEndpoint)
 	if err != nil {
 		return nil, err
 	}
-	if v1Res.err == nil && !v1Res.tooLarge && v1Res.statusCode >= 200 && v1Res.statusCode < 300 {
-		if models, parseErr := parseOpenAIModelsResponse(v1Res.body, protocolOllama, protocolOllama, target.baseURL); parseErr == nil {
+	if tagsRes.err == nil && !tagsRes.tooLarge && tagsRes.statusCode >= 200 && tagsRes.statusCode < 300 {
+		if models, parseErr := parseOllamaTagsResponse(tagsRes.body, target.baseURL); parseErr == nil {
 			return &appchannel.DiscoverModelsResponse{
 				OK:                 true,
 				DiscoverySupported: true,
 				Models:             models,
-				LatencyMS:          v1Res.latencyMS,
-				Status:             v1Res.statusCode,
+				LatencyMS:          tagsRes.latencyMS,
+				Status:             tagsRes.statusCode,
 			}, nil
 		}
 	}
 
-	if v1Res.tooLarge {
-		return s.checkDiscoveryHTTPFailure(v1Res, transientCred, cred), nil
+	if target.tagsOnly || tagsRes.tooLarge {
+		if unsupported := checkDiscoveryUnsupportedStatus(tagsRes); unsupported != nil {
+			return unsupported, nil
+		}
+		if failed := s.checkDiscoveryHTTPFailure(tagsRes, transientCred, cred); failed != nil {
+			return failed, nil
+		}
+		return s.parseDiscoveryResponse(tagsRes, func(raw []byte) ([]appchannel.DiscoveredModel, error) {
+			return parseOllamaTagsResponse(raw, target.baseURL)
+		}, transientCred, cred), nil
 	}
 
-	tagsURL := ollamaTagsEndpoint(target.baseURL)
-	tagsRes, tagsErr := s.doDiscoveryGET(ctx, tagsURL, headers, target.allowLANLocal, allowPrivateEndpoint)
-	if tagsErr != nil {
-		return nil, tagsErr
+	if tagsRes.err != nil || (tagsRes.statusCode != http.StatusNotFound && tagsRes.statusCode != http.StatusMethodNotAllowed && tagsRes.statusCode != http.StatusNotImplemented && (tagsRes.statusCode < 200 || tagsRes.statusCode >= 300)) {
+		if failed := s.checkDiscoveryHTTPFailure(tagsRes, transientCred, cred); failed != nil {
+			return failed, nil
+		}
 	}
-	if unsupported := checkDiscoveryUnsupportedStatus(tagsRes); unsupported != nil {
-		unsupported.LatencyMS += v1Res.latencyMS
+
+	v1URL := model.EndpointURL(target.baseURL, "/models")
+	v1Res, v1Err := s.doDiscoveryGET(ctx, v1URL, headers, target.allowLANLocal, allowPrivateEndpoint)
+	if v1Err != nil {
+		return nil, v1Err
+	}
+	if unsupported := checkDiscoveryUnsupportedStatus(v1Res); unsupported != nil {
+		unsupported.LatencyMS += tagsRes.latencyMS
 		return unsupported, nil
 	}
-	if failed := s.checkDiscoveryHTTPFailure(tagsRes, transientCred, cred); failed != nil {
-		failed.LatencyMS += v1Res.latencyMS
+	if failed := s.checkDiscoveryHTTPFailure(v1Res, transientCred, cred); failed != nil {
+		failed.LatencyMS += tagsRes.latencyMS
 		return failed, nil
 	}
-	parsed := s.parseDiscoveryResponse(tagsRes, func(raw []byte) ([]appchannel.DiscoveredModel, error) {
-		return parseOllamaTagsResponse(raw, target.baseURL)
+	parsed := s.parseDiscoveryResponse(v1Res, func(raw []byte) ([]appchannel.DiscoveredModel, error) {
+		return parseOpenAIModelsResponse(raw, protocolOllama, protocolOllama, target.baseURL)
 	}, transientCred, cred)
-	parsed.LatencyMS += v1Res.latencyMS
+	parsed.LatencyMS += tagsRes.latencyMS
 	return parsed, nil
 }
 
@@ -1039,6 +1036,8 @@ func parseOllamaTagsResponse(raw []byte, baseURL string) ([]appchannel.Discovere
 			Name          string `json:"name"`
 			Model         string `json:"model"`
 			ContextLength int    `json:"context_length"`
+			RemoteHost    string `json:"remote_host"`
+			RemoteModel   string `json:"remote_model"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
@@ -1049,6 +1048,9 @@ func parseOllamaTagsResponse(raw []byte, baseURL string) ([]appchannel.Discovere
 	}
 	items := make([]appchannel.DiscoveredModel, 0, len(payload.Models))
 	for _, entry := range payload.Models {
+		if strings.TrimSpace(entry.RemoteHost) != "" || strings.TrimSpace(entry.RemoteModel) != "" {
+			continue
+		}
 		id := strings.TrimSpace(entry.Name)
 		if id == "" {
 			id = strings.TrimSpace(entry.Model)

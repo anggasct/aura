@@ -117,7 +117,7 @@ func newTestDevicesRig(t *testing.T) *testDevicesRig {
 	}
 	opRig := operationtest.NewRig(t, &operationtest.Options{
 		DB:       db,
-		Catalogs: []operation.Catalog{devices.Catalog(), devices.WebCatalog()},
+		Catalogs: []operation.Catalog{devices.Catalog(), devices.WebCatalog(), devices.SetupCatalog()},
 		Bindings: func(*operationtest.Stubs) []operation.Binding { return mod.Bindings() },
 	})
 	return &testDevicesRig{
@@ -639,7 +639,7 @@ func runDevicesCLI(t *testing.T, reg *operation.Registry, args ...string) string
 	open := func(_ *cobra.Command, _ *operation.Descriptor, run func(context.Context, operation.Invoker) error) error {
 		return run(t.Context(), reg)
 	}
-	cmds, err := operation.Commands([]operation.Catalog{devices.Catalog(), devices.WebCatalog()}, open)
+	cmds, err := operation.Commands([]operation.Catalog{devices.Catalog(), devices.WebCatalog(), devices.SetupCatalog()}, open)
 	if err != nil {
 		t.Fatalf("operation.Commands: %v", err)
 	}
@@ -659,7 +659,7 @@ func TestDevicesListThroughOperationRegistry(t *testing.T) {
 	rig := newTestDevicesRig(t)
 	opRig := operationtest.NewRig(t, &operationtest.Options{
 		DB:       rig.db,
-		Catalogs: []operation.Catalog{devices.Catalog(), devices.WebCatalog()},
+		Catalogs: []operation.Catalog{devices.Catalog(), devices.WebCatalog(), devices.SetupCatalog()},
 		Bindings: func(*operationtest.Stubs) []operation.Binding { return rig.mod.Bindings() },
 	})
 	caller := operation.Caller{
@@ -927,7 +927,7 @@ func TestDevicesPairPrintsPhoneAndOtherDeviceLinksAndListExposesVia(t *testing.T
 	}
 	reg := operationtest.NewRig(t, &operationtest.Options{
 		DB:       rig.db,
-		Catalogs: []operation.Catalog{devices.Catalog(), devices.WebCatalog()},
+		Catalogs: []operation.Catalog{devices.Catalog(), devices.WebCatalog(), devices.SetupCatalog()},
 		Bindings: func(*operationtest.Stubs) []operation.Binding { return modWithRelay.Bindings() },
 	})
 
@@ -1044,7 +1044,7 @@ func TestDevicesModuleStatusFuncUpdatesDynamicallyWithoutRestart(t *testing.T) {
 	}
 	opRig := operationtest.NewRig(t, &operationtest.Options{
 		DB:       rig.db,
-		Catalogs: []operation.Catalog{devices.Catalog(), devices.WebCatalog()},
+		Catalogs: []operation.Catalog{devices.Catalog(), devices.WebCatalog(), devices.SetupCatalog()},
 		Bindings: func(*operationtest.Stubs) []operation.Binding { return mod.Bindings() },
 	})
 

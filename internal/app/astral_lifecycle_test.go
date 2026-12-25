@@ -305,6 +305,7 @@ func TestLocalAstralPipeBootstrapRestartCaptureAndPhysicalOverrideLifecycle(t *t
 		}
 		cfg := appconfig.Default()
 		cfg.Storage.Path = dbPath
+		cfg.Broadcast.Timezone = "UTC"
 		cfg.Skills.Roots = []string{skillsDir}
 		cfg.Desktop.Enabled = true
 		cfg.Desktop.DefaultTarget = desktop.TargetNode

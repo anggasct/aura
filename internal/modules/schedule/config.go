@@ -9,7 +9,7 @@ import (
 
 type Config struct {
 	Enabled             bool               `json:"enabled"`
-	DefaultTimezone     string             `json:"default_timezone"`
+	DefaultTimezone     string             `json:"default_timezone,omitempty"`
 	DefaultCatchUpGrace configkit.Duration `json:"default_catch_up_grace"`
 	OccurrenceRetention configkit.Duration `json:"occurrence_retention"`
 }
@@ -17,7 +17,7 @@ type Config struct {
 func Default() Config {
 	return Config{
 		Enabled:             true,
-		DefaultTimezone:     "UTC",
+		DefaultTimezone:     "",
 		DefaultCatchUpGrace: configkit.Duration(15 * time.Minute),
 		OccurrenceRetention: configkit.Duration(720 * time.Hour),
 	}

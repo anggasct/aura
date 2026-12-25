@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -101,6 +102,17 @@ func retryHTTP(ctx context.Context, cfg RetryConfig, do func() (*http.Response, 
 		if !isRetryableStatus(resp.StatusCode) || retry >= cfg.MaxRetries {
 			return resp, nil
 		}
+		if resp.StatusCode == http.StatusTooManyRequests && resp.Body != nil {
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes+1))
+			_ = resp.Body.Close()
+			if readErr == nil && len(body) <= maxErrorBodyBytes {
+				if pe := parseProviderErrorBody(resp.StatusCode, body); pe != nil && pe.IsQuotaError() {
+					resp.Body = io.NopCloser(bytes.NewReader(body))
+					return resp, nil
+				}
+			}
+			resp.Body = nil
+		}
 
 		delay, hasRetryAfter := retryAfter(resp.Header.Get("Retry-After"))
 		if resp.Body != nil {
@@ -137,13 +149,91 @@ func isRetryableStatus(status int) bool {
 	return false
 }
 
-type providerErrorBody struct {
-	Error struct {
-		Code    string `json:"code"`
-		Type    string `json:"type"`
-		Status  string `json:"status"`
-		Message string `json:"message"`
-	} `json:"error"`
+type providerErrorDetail struct {
+	Reason string `json:"reason"`
+}
+
+type providerErrorObject struct {
+	Code    json.RawMessage       `json:"code"`
+	Type    string                `json:"type"`
+	Status  string                `json:"status"`
+	Message string                `json:"message"`
+	Details []providerErrorDetail `json:"details"`
+}
+
+type providerErrorEnvelope struct {
+	Error   json.RawMessage `json:"error"`
+	Message string          `json:"message"`
+}
+
+func decodeRawErrorCode(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return strings.TrimSpace(s)
+	}
+	var n int64
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return strconv.FormatInt(n, 10)
+	}
+	return ""
+}
+
+func parseProviderErrorBody(status int, body []byte) *ProviderError {
+	pe := &ProviderError{Status: status}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return pe
+	}
+	var env providerErrorEnvelope
+	if err := json.Unmarshal(trimmed, &env); err != nil {
+		return pe
+	}
+	if len(bytes.TrimSpace(env.Error)) > 0 {
+		var errStr string
+		if err := json.Unmarshal(env.Error, &errStr); err == nil {
+			pe.Message = sanitizeProviderErrorText(errStr, maxErrorMessageRunes)
+			return pe
+		}
+		var obj providerErrorObject
+		if err := json.Unmarshal(env.Error, &obj); err == nil {
+			pe.Code = sanitizeProviderErrorText(decodeRawErrorCode(obj.Code), maxErrorTypeRunes)
+			for _, d := range obj.Details {
+				if reason := strings.TrimSpace(d.Reason); reason != "" {
+					if pe.Code == "" || isDigitsOnly(pe.Code) {
+						pe.Code = sanitizeProviderErrorText(reason, maxErrorTypeRunes)
+					}
+					break
+				}
+			}
+			rawType := strings.TrimSpace(obj.Type)
+			if rawType == "" {
+				rawType = strings.TrimSpace(obj.Status)
+			}
+			pe.Type = sanitizeProviderErrorText(rawType, maxErrorTypeRunes)
+			pe.Message = sanitizeProviderErrorText(obj.Message, maxErrorMessageRunes)
+			return pe
+		}
+	}
+	if strings.TrimSpace(env.Message) != "" {
+		pe.Message = sanitizeProviderErrorText(env.Message, maxErrorMessageRunes)
+	}
+	return pe
+}
+
+func isDigitsOnly(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func isTransientError(err error) bool {
@@ -155,43 +245,31 @@ func classifyHTTPResponse(resp *http.Response, provider string) error {
 	if resp == nil || resp.StatusCode < http.StatusBadRequest {
 		return nil
 	}
+	var pe *ProviderError
+	if resp.Body != nil {
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes+1))
+		if err == nil && len(body) <= maxErrorBodyBytes {
+			pe = parseProviderErrorBody(resp.StatusCode, body)
+		}
+	}
+	if pe == nil {
+		pe = &ProviderError{Status: resp.StatusCode}
+	}
+
 	if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnprocessableEntity {
-		return classifyHTTPStatus(resp.StatusCode, provider)
+		return classifyHTTPStatusWithProviderError(resp.StatusCode, provider, pe)
 	}
-	if resp.Body == nil {
-		return fmt.Errorf("%s: http %d", provider, resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes+1))
-	if err != nil || len(body) > maxErrorBodyBytes {
-		return fmt.Errorf("%s: http %d", provider, resp.StatusCode)
-	}
-	var payload providerErrorBody
-	_ = json.Unmarshal(body, &payload)
-	code := strings.ToLower(payload.Error.Code)
-	typ := strings.ToLower(payload.Error.Type)
-	status := strings.ToLower(payload.Error.Status)
-	message := strings.ToLower(payload.Error.Message)
+
+	code := strings.ToLower(pe.Code)
+	typ := strings.ToLower(pe.Type)
+	message := strings.ToLower(pe.Message)
 	switch {
-	case strings.Contains(code, "content_filter"), strings.Contains(typ, "content_filter"), strings.Contains(status, "blocked"), strings.Contains(message, "content filter"), strings.Contains(message, "safety settings"), strings.Contains(code, "policy"), strings.Contains(typ, "policy"), strings.Contains(message, "safety policy"):
-		return codedError(ErrorCodeContentFiltered, ErrContentFiltered, fmt.Sprintf("%s: http %d", provider, resp.StatusCode))
+	case strings.Contains(code, "content_filter"), strings.Contains(typ, "content_filter"), strings.Contains(typ, "blocked"), strings.Contains(message, "content filter"), strings.Contains(message, "safety settings"), strings.Contains(code, "policy"), strings.Contains(typ, "policy"), strings.Contains(message, "safety policy"):
+		return codedError(ErrorCodeContentFiltered, errors.Join(ErrContentFiltered, pe), fmt.Sprintf("%s: http %d", provider, resp.StatusCode))
 	case strings.Contains(code, "context_length"), strings.Contains(typ, "context_length"), strings.Contains(message, "context_length"), strings.Contains(message, "too long"):
-		return codedError(ErrorCodeContextTooLong, ErrContextTooLong, fmt.Sprintf("%s: http %d", provider, resp.StatusCode))
+		return codedError(ErrorCodeContextTooLong, errors.Join(ErrContextTooLong, pe), fmt.Sprintf("%s: http %d", provider, resp.StatusCode))
 	}
-	errType := sanitizeProviderErrorText(payload.Error.Type, maxErrorTypeRunes)
-	if errType == "" {
-		errType = sanitizeProviderErrorText(payload.Error.Code, maxErrorTypeRunes)
-	}
-	errMsg := sanitizeProviderErrorText(payload.Error.Message, maxErrorMessageRunes)
-	switch {
-	case errType != "" && errMsg != "":
-		return fmt.Errorf("%s: http %d (%s): %s", provider, resp.StatusCode, errType, errMsg)
-	case errType != "":
-		return fmt.Errorf("%s: http %d (%s)", provider, resp.StatusCode, errType)
-	case errMsg != "":
-		return fmt.Errorf("%s: http %d: %s", provider, resp.StatusCode, errMsg)
-	default:
-		return fmt.Errorf("%s: http %d", provider, resp.StatusCode)
-	}
+	return fmt.Errorf("%s: %w", provider, pe)
 }
 
 func sanitizeProviderErrorText(raw string, maxRunes int) string {

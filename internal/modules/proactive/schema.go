@@ -179,6 +179,44 @@ WHERE id = 1
   );
 `
 
+const inheritedTimezoneStepVersion = 141
+
+const schemaStep141SQL = `
+CREATE TABLE proactive_state_v141 (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    interval_seconds INTEGER NOT NULL DEFAULT 1800 CHECK (interval_seconds >= 60 AND interval_seconds <= 86400),
+    timezone TEXT NOT NULL DEFAULT '',
+    destination_alias TEXT NOT NULL DEFAULT '',
+    morning_brief_time TEXT NOT NULL DEFAULT '',
+    evening_brief_time TEXT NOT NULL DEFAULT '',
+    brief_topics_json TEXT NOT NULL DEFAULT '[]',
+    enabled_sources_json TEXT NOT NULL DEFAULT '["approvals","workflows","schedule","email"]',
+    urgent_rules_json TEXT NOT NULL DEFAULT '[]',
+    last_check_at TEXT NOT NULL DEFAULT '',
+    last_morning_brief_day TEXT NOT NULL DEFAULT '',
+    last_evening_brief_day TEXT NOT NULL DEFAULT '',
+    budget_paused_window TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0)
+);
+
+INSERT INTO proactive_state_v141 (
+    id, enabled, interval_seconds, timezone, destination_alias,
+    morning_brief_time, evening_brief_time, brief_topics_json,
+    enabled_sources_json, urgent_rules_json, last_check_at,
+    last_morning_brief_day, last_evening_brief_day, budget_paused_window, updated_at
+)
+SELECT
+    id, enabled, interval_seconds, timezone, destination_alias,
+    morning_brief_time, evening_brief_time, brief_topics_json,
+    enabled_sources_json, urgent_rules_json, last_check_at,
+    last_morning_brief_day, last_evening_brief_day, budget_paused_window, updated_at
+FROM proactive_state;
+
+DROP TABLE proactive_state;
+ALTER TABLE proactive_state_v141 RENAME TO proactive_state;
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "proactive",
@@ -189,6 +227,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: nodesSourceStepVersion, SQL: schemaStep95SQL},
 			{Version: smartHomeSourceStepVersion, SQL: schemaStep97SQL},
 			{Version: purchasesSourceStepVersion, SQL: schemaStep121SQL},
+			{Version: inheritedTimezoneStepVersion, SQL: schemaStep141SQL, DisableForeignKeys: true},
 		},
 	}
 }
