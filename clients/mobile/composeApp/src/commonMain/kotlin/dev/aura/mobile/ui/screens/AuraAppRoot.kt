@@ -348,7 +348,7 @@ fun AuraAppRoot(
                 controller.endTalkMode()
             }
             state.route == AppRoute.SETUP_WIZARD -> {
-                controller.navigate(if (state.paired != null) AppRoute.CHAT else AppRoute.ONBOARDING)
+                controller.navigateSetupStepBack()
             }
             else -> {
                 controller.navigateBack()
@@ -1608,31 +1608,43 @@ private fun AuraSettingsAndConfigRouteScreen(
                 SetupWizardScreen(
                     state = state.setupWizard,
                     callbacks = SetupWizardCallbacks(
-                        onBack = { controller.navigate(if (state.paired != null) AppRoute.CHAT else AppRoute.ONBOARDING) },
+                        onBack = { controller.navigateSetupStepBack() },
+                        onSignIn = { controller.navigate(AppRoute.ONBOARDING) },
                         onOpenQrScanner = { showSetupQr = true },
                         onUpdateSetupUri = { controller.updateSetupWizardUri(it) },
-                        onUpdateDeviceName = { controller.updateSetupWizardDeviceName(it) },
+                        onTogglePasteLinkField = { controller.toggleSetupPasteLinkField(it) },
+                        onToggleTechnicalDetails = { controller.toggleSetupTechnicalDetails(it) },
+                        onCopyCommand = { cmd ->
+                            callbacks.onCopyText(cmd)
+                            controller.showToast("Copied")
+                        },
                         onClaimDevice = { controller.claimSetupOwnerDevice() },
                         onSelectProvider = { controller.selectSetupProvider(it) },
-                        onSelectDiscoveredModel = { controller.selectSetupDiscoveredModel(it) },
-                        onToggleCustomModelFallback = { controller.toggleSetupCustomModelFallback(it) },
-                        onUpdateModelQuery = { controller.updateSetupModelQuery(it) },
-                        onUpdateModelId = { controller.updateSetupModelId(it) },
-                        onUpdateBaseUrl = { controller.updateSetupBaseUrl(it) },
+                        onUseAnotherAi = { controller.clearSetupProvider() },
+                        onToggleAnotherProvider = { controller.toggleSetupAnotherProvider(it) },
                         onUpdateApiKey = { controller.updateSetupApiKey(it) },
-                        onTestProviderConnection = { controller.testSetupProviderConnection() },
-                        onSaveProviderAndContinue = { controller.saveSetupProviderAndContinue() },
-                        onUpdatePersonaName = { controller.updateSetupPersonaName(it) },
-                        onUpdateInlineSoul = { controller.updateSetupInlineSoul(it) },
-                        onUpdateBudgetTokens = { controller.updateSetupBudgetTokens(it) },
-                        onSelectSafetyPreset = { controller.selectSetupSafetyPreset(it) },
-                        onSelectCapabilityPreset = { controller.selectSetupCapabilityPreset(it) },
-                        onToggleCapability = { controller.toggleSetupCapability(it) },
-                        onContinueToChannels = { controller.continueSetupToChannels() },
-                        onSelectOptionalChannel = { controller.selectSetupOptionalChannel(it) },
-                        onUpdateOptionalChannelToken = { controller.updateSetupOptionalChannelToken(it) },
-                        onFinishSetup = { skip -> controller.finishSetupWizard(skip) },
+                        onSelectCustomProtocol = { controller.selectSetupCustomProtocol(it) },
+                        onUpdateCustomBaseUrl = { controller.updateSetupCustomBaseUrl(it) },
+                        onUpdateModelId = { controller.updateSetupModelId(it) },
+                        onRunCheck = { controller.runSetupAiCheck() },
+                        onCancelCheck = { controller.cancelSetupAiCheck() },
+                        onConfirmPrivateEndpoint = { controller.runSetupAiCheck(confirmPrivateEndpoint = true) },
+                        onGiveMoreRoom = { controller.runSetupAiCheck(giveMoreRoom = true) },
+                        onToggleModelPicker = { controller.toggleSetupModelPicker(it) },
+                        onSelectModelAndRecheck = { controller.selectSetupModelAndRecheck(it) },
+                        onToggleLimitEditor = { controller.toggleSetupLimitEditor(it) },
+                        onUpdateDailyLimitDraft = { controller.updateSetupDailyLimitDraft(it) },
+                        onContinueToBasics = { controller.continueSetupToBasics() },
+                        onUpdateOwnerName = { controller.updateSetupOwnerName(it) },
+                        onSelectApprovalMode = { controller.selectSetupApprovalMode(it) },
+                        onToggleTimeZonePicker = { controller.toggleSetupTimeZonePicker(it) },
+                        onSelectTimeZone = { controller.selectSetupTimeZone(it) },
+                        onFinishSetup = { controller.finishSetupWizard() },
                         onRetryRestartWait = { controller.retrySetupRestartWait() },
+                        onTurnOnNotifications = { callbacks.onRequestPushPermission() },
+                        onOpenPlugins = { controller.openPluginsFromSetupReady() },
+                        onOpenFolders = { controller.openFoldersFromSetupReady() },
+                        onOpenExternalUrl = { url -> callbacks.onOpenExternalUrl(url) },
                         onEnterApp = { controller.completeOnboarding() },
                     ),
                 )
@@ -2038,6 +2050,15 @@ private fun AuraChatRouteScreen(
                 onLoadOlderEvents = { controller.loadOlderEvents() },
                 onReviewAndConfirmCommand = { entry ->
                     controller.openOperationConfirmFromCommand(entry)
+                },
+                onRaiseBudgetLimit = { key, failure, keptMessage ->
+                    controller.raiseBudgetLimitAndResend(key, failure, keptMessage)
+                },
+                onDismissBudgetLimitCard = { key ->
+                    controller.dismissBudgetLimitCard(key)
+                },
+                onOpenBudgetSettings = {
+                    controller.openConfigControl(ConfigSectionTab.MODELS_BUDGET, returnTo = AppRoute.CHAT)
                 },
             ),
         )

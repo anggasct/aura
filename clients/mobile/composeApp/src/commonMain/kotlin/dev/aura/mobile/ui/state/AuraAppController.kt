@@ -29,8 +29,14 @@ import dev.aura.mobile.domain.probeServerBootId
 import dev.aura.mobile.domain.waitForServerRestart
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.network.AuraRealtimeClient
+import dev.aura.mobile.network.ClientRuntimeInfo
 import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.network.RealtimeEvent
+import dev.aura.mobile.protocol.AiCheckRequest
+import dev.aura.mobile.protocol.BudgetLimitFailure
+import dev.aura.mobile.protocol.SetupFinishRequest
+import dev.aura.mobile.protocol.SetupProgressResponse
+import dev.aura.mobile.ui.components.resolveBudgetLimitCardPresentation
 import dev.aura.mobile.node.NodeApiPort
 import dev.aura.mobile.node.NodeRuntimeController
 import dev.aura.mobile.node.NoopPlatformNodeExecutor
@@ -311,6 +317,8 @@ data class AuraUiState(
     val sessionDrafts: Map<String, String> = emptyMap(),
     val pendingCascadeDeleteSessionId: String? = null,
     val deletingSessionId: String? = null,
+    val dismissedBudgetCardKeys: Set<String> = emptySet(),
+    val busyBudgetCardKeys: Set<String> = emptySet(),
 
     val sessions: List<SessionSummary> = emptyList(),
     val events: List<TurnEvent> = emptyList(),
@@ -565,6 +573,11 @@ class AuraAppController(
     private var talkStartInFlight: Boolean = false
     private var configRestartWaitJob: Job? = null
     private var setupRestartWaitJob: Job? = null
+    private var setupLocalPollJob: Job? = null
+    private var setupAiCheckJob: Job? = null
+    private var setupRateLimitJob: Job? = null
+    private var setupProgressCheckSeq: Long = 0L
+    private val resentBudgetCardKeys = mutableSetOf<String>()
     private var hasStarted: Boolean = false
     private var videoFrameSeq: UInt = 0u
     private val videoRateLimiter = VideoFrameRateLimiter(maxFps = 1)
@@ -853,6 +866,7 @@ class AuraAppController(
                     recoverTalkSessionAfterReconnect()
                     onNodeRealtimeConnected()
                     refreshServerCapabilitiesAsync()
+                    _state.value.paired?.let { checkSetupProgressIfNeeded(it) }
                     val currentState = _state.value
                     if (currentState.serverUpdate.isJobActive || currentState.route == AppRoute.SERVER_UPDATES) {
                         refreshServerUpdateState(refresh = false)
@@ -889,6 +903,10 @@ class AuraAppController(
             } else {
                 showToast("Pair this device with your Aura station first before signing in a web browser.", isError = true)
             }
+            return
+        }
+        if (SetupUri.isSetupUri(trimmed) && !current.appLocked && current.route != AppRoute.LOADING) {
+            openSetupWizard(trimmed)
             return
         }
         if (current.paired == null && !current.appLocked && current.route != AppRoute.LOADING) {
@@ -987,6 +1005,7 @@ class AuraAppController(
 
             relayManager?.setPersistentRoute(paired.toRelayRouteConfig())
             connectAndSync(paired)
+            checkSetupProgressIfNeeded(paired)
             flushPendingCrashReport(paired)
             if (!paired.appLockEnabled) {
                 flushPendingDeepLink()
@@ -1019,10 +1038,14 @@ class AuraAppController(
         }
         lastBackgroundedAtMs = null
         realtime.resumeFromBackground()
+        if (paired != null && !_state.value.appLocked) {
+            checkSetupProgressIfNeeded(paired)
+        }
     }
 
     fun unlockAppLock() {
         _state.update { it.copy(appLocked = false) }
+        _state.value.paired?.let { checkSetupProgressIfNeeded(it) }
         flushPendingDeepLink()
         flushPendingShare()
     }
@@ -1042,6 +1065,9 @@ class AuraAppController(
     fun navigate(route: AppRoute, returnTo: AppRoute? = null) {
         if (route != AppRoute.OPERATIONS) {
             stopCronRunPolling()
+        }
+        if (route != AppRoute.SETUP_WIZARD) {
+            stopSetupBackgroundJobs()
         }
         _state.update { st ->
             st.copy(
@@ -1401,6 +1427,7 @@ class AuraAppController(
             )
         }
         connectAndSync(paired)
+        checkSetupProgressIfNeeded(paired)
     }
 
     fun switchPersona(agentId: String) {
@@ -3291,6 +3318,8 @@ class AuraAppController(
             configRestartWaitJob = null
             setupRestartWaitJob?.cancel()
             setupRestartWaitJob = null
+            stopSetupBackgroundJobs()
+            resentBudgetCardKeys.clear()
             webQrInspectGen++
             webSessionsGen++
             stopCronRunPolling()
@@ -10350,359 +10379,1242 @@ class AuraAppController(
         }
     }
 
-    fun openSetupWizard(prefillUri: String = "") {
+    private fun stopSetupBackgroundJobs() {
+        setupLocalPollJob?.cancel()
+        setupLocalPollJob = null
+        setupAiCheckJob?.cancel()
+        setupAiCheckJob = null
+        setupRateLimitJob?.cancel()
+        setupRateLimitJob = null
+    }
+
+    fun checkSetupProgressIfNeeded(paired: PairedDeviceState) {
+        if (!paired.capabilities.any { it.equals("config_admin", ignoreCase = true) }) {
+            return
+        }
+        val reqSeq = ++setupProgressCheckSeq
+        scope.launch {
+            try {
+                val progress = api.getSetupProgress(paired.baseUrl, paired.credential)
+                if (reqSeq != setupProgressCheckSeq) return@launch
+                if (progress.needsAi) {
+                    applySetupProgressForStep2(paired, progress, routeToWizard = true)
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun applySetupProgressForStep2(
+        paired: PairedDeviceState,
+        progress: SetupProgressResponse,
+        routeToWizard: Boolean,
+    ) {
+        val current = _state.value
+        val curWiz = current.setupWizard
+        val keepCurrentStep = current.route == AppRoute.SETUP_WIZARD && (
+            curWiz.step == SetupWizardStep.AI_WORKS ||
+                curWiz.step == SetupWizardStep.BASICS ||
+                curWiz.step == SetupWizardStep.RESTARTING ||
+                curWiz.step == SetupWizardStep.READY
+            )
+        val defaultTz = ClientRuntimeInfo.defaultTimeZoneId
+        val resolvedTz = progress.timeZone.trim().ifBlank {
+            curWiz.timeZoneId.ifBlank { defaultTz }
+        }
+        val resolvedApproval = progress.approvalMode.trim().ifBlank { "auto_safe" }
+        val resolvedOwnerName = when {
+            "owner.name" in progress.locked -> progress.ownerName
+            curWiz.ownerName.isNotBlank() -> curWiz.ownerName
+            else -> progress.ownerName
+        }
+        val managedFile = progress.configFile.trim().ifBlank { null }
+        val lockedSet = progress.locked.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val nextStep = if (keepCurrentStep) curWiz.step else SetupWizardStep.CHOOSE_AI
+        val blocked = managedFile != null || hasLockedModelFields(lockedSet)
+
         _state.update { st ->
             st.copy(
-                route = AppRoute.SETUP_WIZARD,
+                route = if (routeToWizard) AppRoute.SETUP_WIZARD else st.route,
                 setupWizard = st.setupWizard.copy(
-                    setupUriInput = prefillUri.ifBlank { st.setupWizard.setupUriInput },
-                    deviceName = st.setupWizard.deviceName.ifBlank { deviceNameProvider() },
+                    step = nextStep,
+                    claimedDeviceId = paired.deviceId,
+                    serverFingerprint = paired.serverFingerprint,
+                    managedConfigFile = managedFile,
+                    lockedFields = lockedSet,
+                    ownerName = resolvedOwnerName,
+                    timeZoneId = resolvedTz,
+                    localTimeFormatted = ClientRuntimeInfo.formatLocalTime(resolvedTz),
+                    approvalMode = resolvedApproval,
+                    connectionLost = false,
                     error = null,
                 ),
             )
         }
+        if (!blocked && nextStep == SetupWizardStep.CHOOSE_AI) {
+            startSetupLocalAiPolling()
+        }
     }
 
-    fun updateSetupWizardUri(uri: String) {
-        _state.update { it.copy(setupWizard = it.setupWizard.copy(setupUriInput = uri, error = null)) }
-    }
-
-    fun updateSetupWizardDeviceName(name: String) {
-        _state.update { it.copy(setupWizard = it.setupWizard.copy(deviceName = name)) }
-    }
-
-    fun claimSetupOwnerDevice() {
-        val coord = configControlCoordinator ?: return
-        val wiz = _state.value.setupWizard
-        scope.launch {
-            _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.SIGNING_BIOMETRIC, error = null)) }
-            runCatching {
-                coord.claimSetupOwner(
-                    rawSetupUri = wiz.setupUriInput,
-                    deviceName = wiz.deviceName.ifBlank { deviceNameProvider() },
-                    platform = platformName,
-                )
-            }.onSuccess { paired ->
+    fun openSetupWizard(prefillUri: String = "") {
+        stopSetupBackgroundJobs()
+        val paired = _state.value.paired
+        if (paired != null) {
+            if (!paired.capabilities.any { it.equals("config_admin", ignoreCase = true) }) {
                 _state.update { st ->
                     st.copy(
-                        paired = paired,
-                        setupWizard = st.setupWizard.copy(
-                            step = SetupWizardStep.LLM_PROVIDER,
+                        route = AppRoute.SETUP_WIZARD,
+                        setupWizard = SetupWizardUiState(
+                            step = SetupWizardStep.START,
+                            startMode = SetupStartMode.NO_AI_NON_OWNER,
                             claimedDeviceId = paired.deviceId,
                             serverFingerprint = paired.serverFingerprint,
-                            phase = ConfigControlPhase.IDLE,
-                            error = null,
+                            deviceName = deviceNameProvider(),
                         ),
                     )
                 }
-            }.onFailure { err ->
-                _state.update {
-                    it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Claim failed"))
-                }
+                return
             }
-        }
-    }
-
-    fun selectSetupProvider(preset: LlmProviderPreset) {
-        _state.update {
-            it.copy(
-                setupWizard = it.setupWizard.copy(
-                    selectedProvider = preset,
-                    modelId = preset.defaultModel,
-                    baseUrl = preset.defaultBaseUrl,
-                    connectionTest = null,
-                    discoveredModels = emptyList(),
-                    discoverySupported = true,
-                    discoveryNote = null,
-                    showCustomModelFallback = false,
-                    modelQuery = "",
-                    selectedDiscoveredModel = null,
-                    error = null,
-                ),
-            )
-        }
-    }
-
-    fun selectSetupDiscoveredModel(model: DiscoveredModel) {
-        _state.update {
-            it.copy(
-                setupWizard = it.setupWizard.copy(
-                    modelId = model.id,
-                    selectedDiscoveredModel = model,
-                    showCustomModelFallback = false,
-                    error = null,
-                ),
-            )
-        }
-    }
-
-    fun toggleSetupCustomModelFallback(show: Boolean) {
-        _state.update { it.copy(setupWizard = it.setupWizard.copy(showCustomModelFallback = show)) }
-    }
-
-    fun updateSetupModelQuery(query: String) {
-        _state.update { it.copy(setupWizard = it.setupWizard.copy(modelQuery = query)) }
-    }
-
-    fun updateSetupModelId(modelId: String) {
-        _state.update { it.copy(setupWizard = it.setupWizard.copy(modelId = modelId)) }
-    }
-
-    fun updateSetupBaseUrl(baseUrl: String) {
-        _state.update { it.copy(setupWizard = it.setupWizard.copy(baseUrl = baseUrl)) }
-    }
-
-    fun updateSetupApiKey(apiKey: String) {
-        _state.update { it.copy(setupWizard = it.setupWizard.copy(apiKey = apiKey)) }
-    }
-
-    fun testSetupProviderConnection() {
-        val coord = configControlCoordinator ?: return
-        val wiz = _state.value.setupWizard
-        scope.launch {
-            _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.PROBING_PROVIDER, error = null)) }
-            runCatching {
-                coord.testConnection(
-                    TestConnectionRequest(
-                        kind = "models",
-                        provider = wiz.selectedProvider.id,
-                        baseUrl = wiz.baseUrl.ifBlank { null },
-                        credentialRef = wiz.savedSecretRef.ifBlank { null },
-                        transientCredential = wiz.apiKey.ifBlank { null },
-                        allowPrivateEndpoint = wiz.selectedProvider.id == "ollama",
+            _state.update { st ->
+                st.copy(
+                    route = AppRoute.SETUP_WIZARD,
+                    setupWizard = st.setupWizard.copy(
+                        step = SetupWizardStep.START,
+                        startMode = SetupStartMode.LOADING_STATUS,
+                        claimedDeviceId = paired.deviceId,
+                        serverFingerprint = paired.serverFingerprint,
+                        deviceName = st.setupWizard.deviceName.ifBlank { deviceNameProvider() },
+                        error = null,
+                        notice = null,
+                        connectionLost = false,
                     ),
                 )
-            }.onSuccess { res ->
-                val discovered = res.discoveredModels
-                val picked = discovered.firstOrNull { it.id == wiz.modelId } ?: discovered.firstOrNull()
-                val shouldShowFallback = !res.discoverySupported || discovered.isEmpty()
-                _state.update {
-                    it.copy(
-                        setupWizard = it.setupWizard.copy(
-                            phase = ConfigControlPhase.IDLE,
-                            connectionTest = res,
-                            discoveredModels = discovered,
-                            discoverySupported = res.discoverySupported,
-                            discoveryNote = res.discoveryNote,
-                            showCustomModelFallback = shouldShowFallback,
-                            selectedDiscoveredModel = picked ?: it.setupWizard.selectedDiscoveredModel,
-                            modelId = picked?.id ?: it.setupWizard.modelId,
-                        ),
-                    )
-                }
-            }.onFailure { err ->
-                _state.update {
-                    it.copy(
-                        setupWizard = it.setupWizard.copy(
-                            phase = ConfigControlPhase.IDLE,
-                            showCustomModelFallback = true,
-                            error = err.message ?: "Probe failed",
-                        ),
-                    )
+            }
+            scope.launch {
+                try {
+                    val progress = api.getSetupProgress(paired.baseUrl, paired.credential)
+                    if (progress.needsAi) {
+                        applySetupProgressForStep2(paired, progress, routeToWizard = true)
+                    } else {
+                        enterSetupReadyAndBootstrap(paired)
+                    }
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (e: AppApiException) {
+                    if (e.statusCode == 403) {
+                        _state.update { st ->
+                            st.copy(
+                                setupWizard = st.setupWizard.copy(
+                                    step = SetupWizardStep.START,
+                                    startMode = SetupStartMode.NO_AI_NON_OWNER,
+                                    error = null,
+                                ),
+                            )
+                        }
+                    } else {
+                        _state.update { st ->
+                            st.copy(
+                                setupWizard = st.setupWizard.copy(
+                                    connectionLost = true,
+                                    error = e.message.ifBlank { "Can't reach Aura. What you typed is still here." },
+                                ),
+                            )
+                        }
+                    }
+                } catch (_: Exception) {
+                    _state.update { st ->
+                        st.copy(
+                            setupWizard = st.setupWizard.copy(
+                                connectionLost = true,
+                                error = null,
+                            ),
+                        )
+                    }
                 }
             }
+            return
         }
-    }
 
-    fun saveSetupProviderAndContinue() {
-        val coord = configControlCoordinator ?: return
-        val wiz = _state.value.setupWizard
-        scope.launch {
-            _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.SIGNING_BIOMETRIC, error = null)) }
-            runCatching {
-                var secretRef = wiz.savedSecretRef
-                if (wiz.selectedProvider.requiresApiKey && wiz.apiKey.isNotBlank()) {
-                    coord.putSecret(name = wiz.selectedProvider.secretName, value = wiz.apiKey)
-                    secretRef = "vault://${wiz.selectedProvider.secretName}"
-                }
-                secretRef
-            }.onSuccess { ref ->
-                _state.update {
-                    it.copy(
-                        setupWizard = it.setupWizard.copy(
-                            savedSecretRef = ref,
-                            step = SetupWizardStep.PERSONA_SAFETY,
-                            phase = ConfigControlPhase.IDLE,
-                            error = null,
-                        ),
-                    )
-                }
-            }.onFailure { err ->
-                _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Failed to store provider secret")) }
-            }
-        }
-    }
-
-    fun updateSetupPersonaName(name: String) {
-        _state.update { it.copy(setupWizard = it.setupWizard.copy(personaName = name)) }
-    }
-
-    fun updateSetupInlineSoul(soul: String) {
-        _state.update { it.copy(setupWizard = it.setupWizard.copy(inlineSoul = soul)) }
-    }
-
-    fun updateSetupBudgetTokens(raw: String) {
-        val digits = raw.filter(Char::isDigit).take(9)
-        val parsed = digits.toIntOrNull()
-        _state.update { st ->
-            val current = st.setupWizard
-            st.copy(
-                setupWizard = current.copy(
-                    budgetTokensDraft = digits,
-                    defaultBudgetTokens = if (parsed != null && parsed >= MIN_SETUP_BUDGET_TOKENS) parsed else current.defaultBudgetTokens,
-                    error = if (parsed != null && parsed >= MIN_SETUP_BUDGET_TOKENS) null else current.error,
-                ),
-            )
-        }
-    }
-
-    fun selectSetupSafetyPreset(preset: String) {
-        _state.update { it.copy(setupWizard = it.setupWizard.copy(safetyPreset = preset)) }
-    }
-
-    fun selectSetupCapabilityPreset(preset: SetupCapabilityPreset) {
-        _state.update { it.copy(setupWizard = it.setupWizard.copy(enabledCapabilities = preset.capabilities)) }
-    }
-
-    fun toggleSetupCapability(capabilityId: String) {
-        val clean = capabilityId.trim()
-        if (clean.isEmpty()) return
-        _state.update { st ->
-            val cur = st.setupWizard.enabledCapabilities
-            val next = if (clean in cur) cur - clean else cur + clean
-            st.copy(setupWizard = st.setupWizard.copy(enabledCapabilities = next))
-        }
-    }
-
-    fun continueSetupToChannels() {
-        val wiz = _state.value.setupWizard
-        val parsed = wiz.budgetTokensDraft.toIntOrNull()
-        if (parsed == null || parsed < MIN_SETUP_BUDGET_TOKENS) {
-            _state.update {
-                it.copy(
-                    setupWizard = it.setupWizard.copy(
-                        error = wiz.budgetTokensValidationError ?: "Minimum budget is 1,000 tokens",
+        val candidateUri = prefillUri.trim().ifBlank { _state.value.setupWizard.setupUriInput.trim() }
+        val parsed = runCatching { SetupUri.parse(candidateUri) }.getOrNull()
+        if (parsed == null) {
+            _state.update { st ->
+                st.copy(
+                    route = AppRoute.SETUP_WIZARD,
+                    setupWizard = SetupWizardUiState(
+                        step = SetupWizardStep.START,
+                        startMode = SetupStartMode.LINK_MISSING_OR_EXPIRED,
+                        setupUriInput = candidateUri,
+                        showPasteLinkField = candidateUri.isNotBlank(),
+                        deviceName = deviceNameProvider(),
                     ),
                 )
             }
             return
         }
-        _state.update {
-            it.copy(
-                setupWizard = it.setupWizard.copy(
-                    defaultBudgetTokens = parsed,
-                    budgetTokensDraft = parsed.toString(),
-                    step = SetupWizardStep.OPTIONAL_CHANNELS,
+
+        _state.update { st ->
+            st.copy(
+                route = AppRoute.SETUP_WIZARD,
+                setupWizard = SetupWizardUiState(
+                    step = SetupWizardStep.START,
+                    startMode = SetupStartMode.LOADING_STATUS,
+                    setupUriInput = candidateUri,
+                    serverFingerprint = parsed.serverFingerprint,
+                    deviceName = deviceNameProvider(),
+                ),
+            )
+        }
+        probeSetupStartStatus(parsed.serverUrl, parsed.serverFingerprint)
+    }
+
+    private fun probeSetupStartStatus(serverUrl: String, expectedFingerprint: String) {
+        scope.launch {
+            try {
+                val status = api.getSetupStatus(serverUrl)
+                val fp = status.serverFingerprint.trim().lowercase().ifBlank { expectedFingerprint }
+                _state.update { st ->
+                    st.copy(
+                        setupWizard = st.setupWizard.copy(
+                            startMode = if (status.unclaimed) {
+                                SetupStartMode.READY_TO_CLAIM
+                            } else {
+                                SetupStartMode.ALREADY_CLAIMED
+                            },
+                            serverFingerprint = fp,
+                            connectionLost = false,
+                            error = null,
+                        ),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                when {
+                    e.statusCode == 410 || e.errorCode == "setup_already_claimed" -> {
+                        _state.update { st ->
+                            st.copy(
+                                setupWizard = st.setupWizard.copy(
+                                    startMode = SetupStartMode.ALREADY_CLAIMED,
+                                    connectionLost = false,
+                                    error = null,
+                                ),
+                            )
+                        }
+                    }
+                    e.statusCode == 429 || e.errorCode == "rate_limited" -> {
+                        startSetupRateLimitCountdown()
+                    }
+                    else -> {
+                        _state.update { st ->
+                            st.copy(
+                                setupWizard = st.setupWizard.copy(
+                                    startMode = SetupStartMode.READY_TO_CLAIM,
+                                    connectionLost = true,
+                                    error = null,
+                                ),
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                _state.update { st ->
+                    st.copy(
+                        setupWizard = st.setupWizard.copy(
+                            startMode = SetupStartMode.READY_TO_CLAIM,
+                            connectionLost = true,
+                            error = null,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startSetupRateLimitCountdown(seconds: Int = 60) {
+        setupRateLimitJob?.cancel()
+        _state.update { st ->
+            st.copy(
+                setupWizard = st.setupWizard.copy(
+                    rateLimitSecondsRemaining = seconds,
+                    claimBusy = false,
+                    error = null,
+                ),
+            )
+        }
+        setupRateLimitJob = scope.launch {
+            var remaining = seconds
+            while (remaining > 0) {
+                delay(1_000L)
+                remaining--
+                _state.update { st ->
+                    st.copy(setupWizard = st.setupWizard.copy(rateLimitSecondsRemaining = remaining))
+                }
+            }
+        }
+    }
+
+    fun updateSetupWizardUri(uri: String) {
+        val trimmed = uri.trim()
+        val parsed = runCatching { SetupUri.parse(trimmed) }.getOrNull()
+        _state.update { st ->
+            val cur = st.setupWizard
+            st.copy(
+                setupWizard = cur.copy(
+                    setupUriInput = uri,
+                    serverFingerprint = parsed?.serverFingerprint ?: cur.serverFingerprint,
+                    startMode = if (parsed != null && cur.startMode == SetupStartMode.LINK_MISSING_OR_EXPIRED) {
+                        SetupStartMode.READY_TO_CLAIM
+                    } else {
+                        cur.startMode
+                    },
+                    connectionLost = false,
                     error = null,
                 ),
             )
         }
     }
 
-    fun selectSetupOptionalChannel(kind: String) {
-        _state.update { it.copy(setupWizard = it.setupWizard.copy(optionalChannelKind = kind, error = null)) }
+    fun toggleSetupPasteLinkField(show: Boolean) {
+        _state.update { st ->
+            st.copy(setupWizard = st.setupWizard.copy(showPasteLinkField = show, error = null))
+        }
     }
 
-    fun updateSetupOptionalChannelToken(token: String) {
-        _state.update { it.copy(setupWizard = it.setupWizard.copy(optionalChannelToken = token)) }
+    fun toggleSetupTechnicalDetails(show: Boolean) {
+        _state.update { st ->
+            st.copy(setupWizard = st.setupWizard.copy(showTechnicalDetails = show))
+        }
     }
 
-    fun finishSetupWizard(skipChannel: Boolean) {
+    fun claimSetupOwnerDevice() {
         val coord = configControlCoordinator ?: return
         val wiz = _state.value.setupWizard
+        val parsed = runCatching { SetupUri.parse(wiz.setupUriInput) }.getOrNull()
+        if (parsed == null) {
+            _state.update { st ->
+                st.copy(
+                    setupWizard = st.setupWizard.copy(
+                        startMode = SetupStartMode.LINK_MISSING_OR_EXPIRED,
+                        showPasteLinkField = true,
+                        claimBusy = false,
+                        error = "This doesn't look like a valid setup link. Copy the full link from your computer and paste it here.",
+                    ),
+                )
+            }
+            return
+        }
         scope.launch {
-            _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.VALIDATING, error = null)) }
+            _state.update { st ->
+                st.copy(
+                    setupWizard = st.setupWizard.copy(
+                        claimBusy = true,
+                        connectionLost = false,
+                        error = null,
+                        notice = null,
+                    ),
+                )
+            }
             try {
-                val doc = coord.fetchConfig()
-                val patches = ArrayList<kotlinx.serialization.json.JsonObject>()
-                val discoveredPricing = wiz.selectedDiscoveredModel?.pricing
-                val hasPricing = discoveredPricing?.let { p ->
-                    p.microsPerMillionInputTokens > 0 || p.microsPerMillionOutputTokens > 0
-                } == true
-                patches.add(
-                    ConfigPatchBuilders.buildProviderAndModelPatch(
-                        providerId = wiz.selectedProvider.id,
-                        modelId = wiz.modelId,
-                        baseUrl = wiz.baseUrl,
-                        secretRef = wiz.savedSecretRef.ifBlank { null },
-                        hasExplicitPricing = hasPricing,
-                        pricing = discoveredPricing,
-                    ),
+                val paired = coord.claimSetupOwner(
+                    rawSetupUri = wiz.setupUriInput,
+                    deviceName = wiz.deviceName.ifBlank { deviceNameProvider() },
+                    platform = platformName,
                 )
-                patches.add(
-                    ConfigPatchBuilders.buildPersonaInlineSoulAndBudgetPatch(
-                        personaId = "main",
-                        personaName = wiz.personaName,
-                        inlineSoul = wiz.inlineSoul,
-                        budgetTokens = wiz.budgetTokensDraft.toIntOrNull()?.takeIf { it >= MIN_SETUP_BUDGET_TOKENS }
-                            ?: wiz.defaultBudgetTokens.coerceAtLeast(MIN_SETUP_BUDGET_TOKENS),
-                        existingConfig = doc.config,
-                    ),
-                )
-                patches.add(ConfigPatchBuilders.buildSecurityAndReviewerPatch(approvalMode = wiz.safetyPreset))
-                if (wiz.enabledCapabilities.isNotEmpty()) {
-                    patches.add(ConfigPatchBuilders.buildCapabilitiesPatch(wiz.enabledCapabilities))
-                }
-                val appChannelEnabled = (doc.config["channels"] as? JsonObject)
-                    ?.get("app")
-                    ?.let { it as? JsonObject }
-                    ?.get("enabled")
-                    .asStringOrNull() == "true"
-                if (!appChannelEnabled) {
-                    val baseUrl = _state.value.paired?.baseUrl.orEmpty()
-                    patches.add(ConfigPatchBuilders.buildAppChannelPersistPatch(baseUrl))
-                }
-                if (!skipChannel && wiz.optionalChannelKind.isNotBlank() && wiz.optionalChannelToken.isNotBlank()) {
-                    val secretName = "${wiz.optionalChannelKind}_bot_token"
-                    coord.putSecret(name = secretName, value = wiz.optionalChannelToken, baseRevision = doc.activeRevision)
-                    patches.add(
-                        ConfigPatchBuilders.buildChannelPatch(
-                            channelKind = wiz.optionalChannelKind,
-                            enabled = true,
-                            tokenSecretRef = "vault://$secretName",
-                        ),
-                    )
-                }
-                val combined = ConfigPatchBuilders.mergePatches(*patches.toTypedArray())
-                val plan = coord.validatePatch(doc.activeRevision, combined)
-                require(plan.valid) {
-                    plan.errors.joinToString("; ") { "${it.path}: ${it.message}" }.ifBlank { "Initial configuration is invalid" }
-                }
-                _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.APPLYING)) }
-                val previousBootId = if (plan.restartRequired) {
-                    _state.value.paired?.baseUrl?.takeIf { it.isNotBlank() }?.let { probeServerBootId(api, it).bootId }
-                } else {
-                    null
-                }
-                val applied = coord.applyPatch(
-                    baseRevision = doc.activeRevision,
-                    patch = combined,
-                    reason = "initial zero-yaml onboarding setup",
-                    knownPlan = plan,
-                    restartAfterApply = plan.restartRequired,
-                )
-                _state.update {
-                    it.copy(
-                        setupWizard = it.setupWizard.copy(
-                            step = SetupWizardStep.COMPLETE,
-                            committedRevision = applied.revision,
-                            restartPending = applied.pendingRestart,
-                            restarting = applied.restarting,
-                            restartTimedOut = false,
-                            restartPreviousBootId = previousBootId,
-                            phase = ConfigControlPhase.IDLE,
+                _state.update { st ->
+                    st.copy(
+                        paired = paired,
+                        setupWizard = st.setupWizard.copy(
+                            claimedDeviceId = paired.deviceId,
+                            serverFingerprint = paired.serverFingerprint,
+                            claimBusy = false,
+                            connectionLost = false,
                             error = null,
                         ),
                     )
                 }
-                if (applied.restarting) {
-                    launchSetupRestartWait(previousBootId)
+                val progress = try {
+                    api.getSetupProgress(paired.baseUrl, paired.credential)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                    SetupProgressResponse(needsAi = true, approvalMode = "auto_safe")
+                }
+                if (progress.needsAi) {
+                    applySetupProgressForStep2(paired, progress, routeToWizard = true)
+                } else {
+                    enterSetupReadyAndBootstrap(paired)
                 }
             } catch (c: CancellationException) {
                 throw c
-            } catch (err: Exception) {
+            } catch (e: AppApiException) {
+                when {
+                    e.statusCode == 410 || e.errorCode == "setup_already_claimed" -> {
+                        _state.update { st ->
+                            st.copy(
+                                setupWizard = st.setupWizard.copy(
+                                    startMode = SetupStartMode.ALREADY_CLAIMED,
+                                    claimBusy = false,
+                                    error = null,
+                                ),
+                            )
+                        }
+                    }
+                    e.statusCode == 401 ||
+                        e.errorCode == "setup_token_expired" ||
+                        e.errorCode == "setup_token_invalid" -> {
+                        _state.update { st ->
+                            st.copy(
+                                setupWizard = st.setupWizard.copy(
+                                    startMode = SetupStartMode.LINK_MISSING_OR_EXPIRED,
+                                    claimBusy = false,
+                                    error = null,
+                                ),
+                            )
+                        }
+                    }
+                    e.statusCode == 429 || e.errorCode == "rate_limited" -> {
+                        startSetupRateLimitCountdown()
+                    }
+                    else -> {
+                        _state.update { st ->
+                            st.copy(
+                                setupWizard = st.setupWizard.copy(
+                                    claimBusy = false,
+                                    error = e.message.ifBlank { "Couldn't finish claiming Aura." },
+                                ),
+                            )
+                        }
+                    }
+                }
+            } catch (e: SecurityException) {
+                _state.update { st ->
+                    st.copy(
+                        setupWizard = st.setupWizard.copy(
+                            claimBusy = false,
+                            error = e.message?.ifBlank { null } ?: "Verification was cancelled. Try again when ready.",
+                        ),
+                    )
+                }
+            } catch (_: Exception) {
+                _state.update { st ->
+                    st.copy(
+                        setupWizard = st.setupWizard.copy(
+                            claimBusy = false,
+                            connectionLost = true,
+                            error = null,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun startSetupLocalAiPolling() {
+        val paired = _state.value.paired ?: return
+        setupLocalPollJob?.cancel()
+        setupLocalPollJob = scope.launch {
+            _state.update { st ->
+                st.copy(setupWizard = st.setupWizard.copy(localAiLoading = true))
+            }
+            while (true) {
+                val cur = _state.value
+                if (cur.route != AppRoute.SETUP_WIZARD ||
+                    cur.setupWizard.step != SetupWizardStep.CHOOSE_AI ||
+                    cur.setupWizard.isManagedFileBlocked
+                ) {
+                    break
+                }
+                val response = try {
+                    api.getAiLocal(paired.baseUrl, paired.credential)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                    null
+                }
+                if (response != null) {
+                    _state.update { st ->
+                        st.copy(setupWizard = applyLocalAiResponse(st.setupWizard, response))
+                    }
+                    if (response.state.equals("running", ignoreCase = true)) {
+                        break
+                    }
+                } else {
+                    _state.update { st ->
+                        st.copy(setupWizard = st.setupWizard.copy(localAiLoading = false))
+                    }
+                }
+                delay(SETUP_LOCAL_POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    fun selectSetupProvider(option: SetupProviderOption) {
+        _state.update { st ->
+            val cur = st.setupWizard
+            val changed = cur.selectedProvider != option
+            val nextModel = when {
+                !changed -> cur.selectedModelId
+                option == SetupProviderOption.OLLAMA -> cur.localAiRecommended
+                else -> ""
+            }
+            st.copy(
+                setupWizard = cur.copy(
+                    selectedProvider = option,
+                    userPickedProvider = true,
+                    showAnotherProvider = cur.showAnotherProvider || option.isSecondary,
+                    selectedModelId = nextModel,
+                    pendingCheckModelId = null,
+                    checkResult = if (changed) null else cur.checkResult,
+                    needsPrivateEndpointConfirm = false,
+                    allowPrivateEndpoint = false,
+                    showModelPicker = false,
+                    connectionLost = false,
+                    error = null,
+                    notice = null,
+                ),
+            )
+        }
+    }
+
+    fun clearSetupProvider() {
+        setupAiCheckJob?.cancel()
+        setupAiCheckJob = null
+        _state.update { st ->
+            st.copy(
+                setupWizard = st.setupWizard.copy(
+                    step = SetupWizardStep.CHOOSE_AI,
+                    selectedProvider = null,
+                    userPickedProvider = true,
+                    selectedModelId = "",
+                    pendingCheckModelId = null,
+                    checkBusy = false,
+                    checkResult = null,
+                    needsPrivateEndpointConfirm = false,
+                    allowPrivateEndpoint = false,
+                    showModelPicker = false,
+                    showLimitEditor = false,
+                    connectionLost = false,
+                    error = null,
+                    notice = null,
+                ),
+            )
+        }
+        startSetupLocalAiPolling()
+    }
+
+    fun toggleSetupAnotherProvider(show: Boolean) {
+        _state.update { st ->
+            st.copy(setupWizard = st.setupWizard.copy(showAnotherProvider = show))
+        }
+    }
+
+    fun updateSetupApiKey(apiKey: String) {
+        _state.update { st ->
+            st.copy(
+                setupWizard = st.setupWizard.copy(
+                    apiKey = apiKey,
+                    checkResult = null,
+                    connectionLost = false,
+                    error = null,
+                ),
+            )
+        }
+    }
+
+    fun selectSetupCustomProtocol(protocol: SetupCustomProtocol) {
+        _state.update { st ->
+            st.copy(
+                setupWizard = st.setupWizard.copy(
+                    customProtocol = protocol,
+                    checkResult = null,
+                    needsPrivateEndpointConfirm = false,
+                    error = null,
+                ),
+            )
+        }
+    }
+
+    fun updateSetupCustomBaseUrl(baseUrl: String) {
+        _state.update { st ->
+            st.copy(
+                setupWizard = st.setupWizard.copy(
+                    customBaseUrl = baseUrl,
+                    checkResult = null,
+                    needsPrivateEndpointConfirm = false,
+                    allowPrivateEndpoint = false,
+                    error = null,
+                ),
+            )
+        }
+    }
+
+    fun updateSetupModelId(modelId: String) {
+        _state.update { st ->
+            st.copy(
+                setupWizard = st.setupWizard.copy(
+                    selectedModelId = modelId,
+                    error = null,
+                ),
+            )
+        }
+    }
+
+    fun toggleSetupModelPicker(show: Boolean) {
+        _state.update { st ->
+            st.copy(setupWizard = st.setupWizard.copy(showModelPicker = show))
+        }
+    }
+
+    fun runSetupAiCheck(
+        modelOverride: String? = null,
+        giveMoreRoom: Boolean = false,
+        confirmPrivateEndpoint: Boolean = false,
+    ) {
+        val coord = configControlCoordinator ?: return
+        val wiz = _state.value.setupWizard
+        val provider = wiz.selectedProvider ?: return
+        val pendingOverride = modelOverride?.trim()?.ifBlank { null }
+        val modelToCheck = pendingOverride
+            ?: wiz.pendingCheckModelId?.trim()?.ifBlank { null }
+            ?: wiz.selectedModelId.trim().ifBlank { null }
+        val effectiveConfirmPrivate = confirmPrivateEndpoint || wiz.allowPrivateEndpoint
+        val isLocalCheck = provider.isLocal
+        val busyLabel = modelToCheck ?: wiz.localAiRecommended.ifBlank { provider.providerName }
+
+        setupAiCheckJob?.cancel()
+        setupAiCheckJob = scope.launch {
+            _state.update { st ->
+                st.copy(
+                    setupWizard = st.setupWizard.copy(
+                        pendingCheckModelId = pendingOverride ?: st.setupWizard.pendingCheckModelId,
+                        checkBusy = true,
+                        checkBusyLocal = isLocalCheck,
+                        checkBusyModelLabel = busyLabel,
+                        needsPrivateEndpointConfirm = false,
+                        connectionLost = false,
+                        error = null,
+                        notice = null,
+                    ),
+                )
+            }
+            val request = AiCheckRequest(
+                provider = provider.id,
+                protocol = if (provider == SetupProviderOption.CUSTOM) wiz.customProtocol.id else null,
+                baseUrl = if (provider == SetupProviderOption.CUSTOM) wiz.customBaseUrl.trim().ifBlank { null } else null,
+                apiKey = if (provider.isLocal) null else wiz.apiKey.trim().ifBlank { null },
+                model = modelToCheck,
+                giveMoreRoom = giveMoreRoom && provider.isLocal,
+                allowPrivateEndpoint = effectiveConfirmPrivate,
+            )
+            try {
+                val res = coord.checkAi(
+                    request = request,
+                    requirePrivateUnlock = effectiveConfirmPrivate,
+                )
+                val resolvedModel = res.model.trim().ifBlank { modelToCheck.orEmpty() }
+                if (res.ok) {
+                    setupLocalPollJob?.cancel()
+                    setupLocalPollJob = null
+                    _state.update { st ->
+                        st.copy(
+                            setupWizard = st.setupWizard.copy(
+                                step = SetupWizardStep.AI_WORKS,
+                                selectedModelId = resolvedModel,
+                                pendingCheckModelId = null,
+                                checkBusy = false,
+                                checkResult = res,
+                                allowPrivateEndpoint = effectiveConfirmPrivate,
+                                needsPrivateEndpointConfirm = false,
+                                showModelPicker = false,
+                                showLimitEditor = false,
+                                connectionLost = false,
+                                error = null,
+                            ),
+                        )
+                    }
+                } else {
+                    val isChooseModel = res.problem.equals("choose_model", ignoreCase = true)
+                    _state.update { st ->
+                        val cur = st.setupWizard
+                        val keepExistingModel = cur.step == SetupWizardStep.AI_WORKS && cur.selectedModelId.isNotBlank()
+                        st.copy(
+                            setupWizard = cur.copy(
+                                selectedModelId = if (keepExistingModel) cur.selectedModelId else resolvedModel,
+                                pendingCheckModelId = modelToCheck,
+                                checkBusy = false,
+                                checkResult = res,
+                                allowPrivateEndpoint = effectiveConfirmPrivate,
+                                showModelPicker = isChooseModel,
+                                connectionLost = false,
+                                error = null,
+                            ),
+                        )
+                    }
+                }
+            } catch (c: CancellationException) {
+                _state.update { st ->
+                    st.copy(
+                        setupWizard = st.setupWizard.copy(
+                            checkBusy = false,
+                            pendingCheckModelId = null,
+                        ),
+                    )
+                }
+                throw c
+            } catch (e: AppApiException) {
+                when {
+                    e.statusCode == 403 && (e.errorCode == "unlock_required" || e.errorCode == "config_unlock_required") -> {
+                        _state.update { st ->
+                            st.copy(
+                                setupWizard = st.setupWizard.copy(
+                                    checkBusy = false,
+                                    needsPrivateEndpointConfirm = true,
+                                    error = null,
+                                ),
+                            )
+                        }
+                    }
+                    e.statusCode == 429 || e.errorCode == "rate_limited" -> {
+                        _state.update { st ->
+                            st.copy(
+                                setupWizard = st.setupWizard.copy(
+                                    checkBusy = false,
+                                    error = "Too many tries. Wait a minute.",
+                                ),
+                            )
+                        }
+                        startSetupRateLimitCountdown()
+                    }
+                    e.statusCode == 409 && e.errorCode == "check_running" -> {
+                        _state.update { st ->
+                            st.copy(
+                                setupWizard = st.setupWizard.copy(
+                                    checkBusy = false,
+                                    error = "A check is already running. Wait a moment and try again.",
+                                ),
+                            )
+                        }
+                    }
+                    else -> {
+                        _state.update { st ->
+                            st.copy(
+                                setupWizard = st.setupWizard.copy(
+                                    checkBusy = false,
+                                    error = e.message.ifBlank { "Couldn't check this AI right now." },
+                                ),
+                            )
+                        }
+                    }
+                }
+            } catch (_: SecurityException) {
+                _state.update { st ->
+                    st.copy(
+                        setupWizard = st.setupWizard.copy(
+                            checkBusy = false,
+                            pendingCheckModelId = null,
+                            notice = "Confirmation was cancelled.",
+                        ),
+                    )
+                }
+            } catch (_: Exception) {
+                _state.update { st ->
+                    st.copy(
+                        setupWizard = st.setupWizard.copy(
+                            checkBusy = false,
+                            connectionLost = true,
+                            error = null,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelSetupAiCheck() {
+        setupAiCheckJob?.cancel()
+        setupAiCheckJob = null
+        _state.update { st ->
+            st.copy(
+                setupWizard = st.setupWizard.copy(
+                    checkBusy = false,
+                    pendingCheckModelId = null,
+                ),
+            )
+        }
+    }
+
+    fun selectSetupModelAndRecheck(modelId: String) {
+        val clean = modelId.trim()
+        if (clean.isEmpty()) return
+        val allowPrivate = _state.value.setupWizard.allowPrivateEndpoint
+        _state.update { st ->
+            st.copy(
+                setupWizard = st.setupWizard.copy(
+                    pendingCheckModelId = clean,
+                    showModelPicker = false,
+                ),
+            )
+        }
+        runSetupAiCheck(modelOverride = clean, confirmPrivateEndpoint = allowPrivate)
+    }
+
+    fun toggleSetupLimitEditor(show: Boolean) {
+        _state.update { st ->
+            st.copy(
+                setupWizard = st.setupWizard.copy(
+                    showLimitEditor = show,
+                    dailyLimitDraft = if (show) st.setupWizard.dailyLimitDollars.toString() else st.setupWizard.dailyLimitDraft,
+                ),
+            )
+        }
+    }
+
+    fun updateSetupDailyLimitDraft(raw: String) {
+        val digits = raw.filter(Char::isDigit).take(4)
+        val parsed = digits.toIntOrNull()
+        _state.update { st ->
+            val cur = st.setupWizard
+            st.copy(
+                setupWizard = cur.copy(
+                    dailyLimitDraft = digits,
+                    dailyLimitDollars = if (parsed != null && parsed in MIN_SETUP_DAILY_LIMIT_DOLLARS..MAX_SETUP_DAILY_LIMIT_DOLLARS) {
+                        parsed
+                    } else {
+                        cur.dailyLimitDollars
+                    },
+                    error = null,
+                ),
+            )
+        }
+    }
+
+    fun continueSetupToBasics() {
+        val wiz = _state.value.setupWizard
+        val res = wiz.checkResult
+        if (!wiz.isVerifiedAiReady) {
+            _state.update { st ->
+                st.copy(setupWizard = st.setupWizard.copy(error = "Check a working model before continuing."))
+            }
+            return
+        }
+        if (res != null && !res.local && res.priceKnown && !wiz.isDailyLimitLocked && !wiz.isDailyLimitValid) {
+            _state.update { st ->
+                st.copy(setupWizard = st.setupWizard.copy(error = wiz.dailyLimitValidationError))
+            }
+            return
+        }
+        val tz = wiz.timeZoneId.ifBlank { ClientRuntimeInfo.defaultTimeZoneId }
+        _state.update { st ->
+            st.copy(
+                setupWizard = st.setupWizard.copy(
+                    step = SetupWizardStep.BASICS,
+                    timeZoneId = tz,
+                    localTimeFormatted = ClientRuntimeInfo.formatLocalTime(tz),
+                    showLimitEditor = false,
+                    showModelPicker = false,
+                    error = null,
+                    notice = null,
+                ),
+            )
+        }
+    }
+
+    fun navigateSetupStepBack() {
+        val st = _state.value
+        val wiz = st.setupWizard
+        when (wiz.step) {
+            SetupWizardStep.BASICS -> {
                 _state.update {
-                    it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Failed to commit setup"))
+                    it.copy(
+                        setupWizard = it.setupWizard.copy(
+                            step = if (it.setupWizard.checkResult?.ok == true) {
+                                SetupWizardStep.AI_WORKS
+                            } else {
+                                SetupWizardStep.CHOOSE_AI
+                            },
+                            error = null,
+                            notice = null,
+                        ),
+                    )
+                }
+            }
+            SetupWizardStep.AI_WORKS -> {
+                _state.update {
+                    it.copy(
+                        setupWizard = it.setupWizard.copy(
+                            step = SetupWizardStep.CHOOSE_AI,
+                            showModelPicker = false,
+                            showLimitEditor = false,
+                            error = null,
+                            notice = null,
+                        ),
+                    )
+                }
+                startSetupLocalAiPolling()
+            }
+            SetupWizardStep.CHOOSE_AI -> {
+                stopSetupBackgroundJobs()
+                if (st.paired != null) {
+                    navigate(AppRoute.CHAT)
+                } else {
+                    _state.update {
+                        it.copy(setupWizard = it.setupWizard.copy(step = SetupWizardStep.START, error = null))
+                    }
+                }
+            }
+            SetupWizardStep.RESTARTING -> Unit
+            SetupWizardStep.START, SetupWizardStep.READY -> {
+                stopSetupBackgroundJobs()
+                navigate(if (st.paired != null) AppRoute.CHAT else AppRoute.ONBOARDING)
+            }
+        }
+    }
+
+    fun updateSetupOwnerName(name: String) {
+        _state.update { st ->
+            st.copy(setupWizard = st.setupWizard.copy(ownerName = name, error = null))
+        }
+    }
+
+    fun selectSetupApprovalMode(mode: String) {
+        val clean = if (mode == "strict") "strict" else "auto_safe"
+        _state.update { st ->
+            st.copy(setupWizard = st.setupWizard.copy(approvalMode = clean, error = null))
+        }
+    }
+
+    fun toggleSetupTimeZonePicker(show: Boolean) {
+        _state.update { st ->
+            st.copy(setupWizard = st.setupWizard.copy(showTimeZonePicker = show))
+        }
+    }
+
+    fun selectSetupTimeZone(timeZoneId: String) {
+        val clean = timeZoneId.trim().ifBlank { ClientRuntimeInfo.defaultTimeZoneId }
+        _state.update { st ->
+            st.copy(
+                setupWizard = st.setupWizard.copy(
+                    timeZoneId = clean,
+                    localTimeFormatted = ClientRuntimeInfo.formatLocalTime(clean),
+                    showTimeZonePicker = false,
+                    error = null,
+                ),
+            )
+        }
+    }
+
+    fun finishSetupWizard() {
+        val coord = configControlCoordinator ?: return
+        val paired = _state.value.paired ?: return
+        val wiz = _state.value.setupWizard
+        val provider = wiz.selectedProvider ?: return
+        val model = wiz.selectedModelId.trim().ifBlank { wiz.checkResult?.model.orEmpty() }
+        if (model.isBlank()) {
+            _state.update { st ->
+                st.copy(setupWizard = st.setupWizard.copy(error = "Pick a model first."))
+            }
+            return
+        }
+
+        scope.launch {
+            _state.update { st ->
+                st.copy(
+                    setupWizard = st.setupWizard.copy(
+                        finishBusy = true,
+                        finishRechecking = false,
+                        connectionLost = false,
+                        error = null,
+                        notice = null,
+                    ),
+                )
+            }
+
+            fun buildFinishRequest(): SetupFinishRequest {
+                val fresh = _state.value.setupWizard
+                val freshProvider = fresh.selectedProvider ?: provider
+                val freshModel = fresh.selectedModelId.trim().ifBlank { fresh.checkResult?.model.orEmpty() }.ifBlank { model }
+                return SetupFinishRequest(
+                    provider = freshProvider.id,
+                    protocol = if (freshProvider == SetupProviderOption.CUSTOM) fresh.customProtocol.id else null,
+                    baseUrl = if (freshProvider == SetupProviderOption.CUSTOM) fresh.customBaseUrl.trim().ifBlank { null } else null,
+                    model = freshModel,
+                    apiKey = if (freshProvider.isLocal) null else fresh.apiKey.trim().ifBlank { null },
+                    allowPrivateEndpoint = fresh.allowPrivateEndpoint,
+                    dailyLimitMicros = fresh.effectiveDailyLimitMicros,
+                    ownerName = if (fresh.isOwnerNameLocked) "" else fresh.ownerName.trim(),
+                    timeZone = if (fresh.isTimeZoneLocked) "" else fresh.timeZoneId.trim(),
+                    approvalMode = if (fresh.isApprovalModeLocked) "" else fresh.approvalMode,
+                )
+            }
+
+            try {
+                val previousBootId = probeServerBootId(api, paired.baseUrl).bootId
+                val finished = try {
+                    coord.finishSetup(buildFinishRequest())
+                } catch (e: AppApiException) {
+                    if (e.statusCode == 409 && e.errorCode == "setup_check_required") {
+                        _state.update { st ->
+                            st.copy(
+                                setupWizard = st.setupWizard.copy(
+                                    finishRechecking = true,
+                                    notice = "Checking your AI once more",
+                                ),
+                            )
+                        }
+                        val currentWiz = _state.value.setupWizard
+                        val recheckModel = currentWiz.selectedModelId.trim().ifBlank { model }
+                        val recheck = coord.checkAi(
+                            request = AiCheckRequest(
+                                provider = provider.id,
+                                protocol = if (provider == SetupProviderOption.CUSTOM) currentWiz.customProtocol.id else null,
+                                baseUrl = if (provider == SetupProviderOption.CUSTOM) currentWiz.customBaseUrl.trim().ifBlank { null } else null,
+                                apiKey = if (provider.isLocal) null else currentWiz.apiKey.trim().ifBlank { null },
+                                model = recheckModel,
+                                allowPrivateEndpoint = currentWiz.allowPrivateEndpoint,
+                            ),
+                            requirePrivateUnlock = currentWiz.allowPrivateEndpoint,
+                        )
+                        if (!recheck.ok) {
+                            _state.update { st ->
+                                st.copy(
+                                    setupWizard = st.setupWizard.copy(
+                                        step = SetupWizardStep.CHOOSE_AI,
+                                        finishBusy = false,
+                                        finishRechecking = false,
+                                        checkResult = recheck,
+                                        notice = null,
+                                    ),
+                                )
+                            }
+                            return@launch
+                        }
+                        val resolvedRecheckModel = recheck.model.trim().ifBlank { recheckModel }
+                        _state.update { st ->
+                            st.copy(
+                                setupWizard = st.setupWizard.copy(
+                                    selectedModelId = resolvedRecheckModel,
+                                    pendingCheckModelId = null,
+                                    finishRechecking = false,
+                                    checkResult = recheck,
+                                    notice = null,
+                                ),
+                            )
+                        }
+                        coord.finishSetup(buildFinishRequest())
+                    } else {
+                        throw e
+                    }
+                }
+
+                _state.update { st ->
+                    st.copy(
+                        setupWizard = st.setupWizard.copy(
+                            step = if (finished.restarting) SetupWizardStep.RESTARTING else SetupWizardStep.READY,
+                            apiKey = "",
+                            committedRevision = finished.revision,
+                            finishBusy = false,
+                            finishRechecking = false,
+                            restarting = finished.restarting,
+                            restartTimedOut = false,
+                            restartPreviousBootId = previousBootId,
+                            error = null,
+                            notice = null,
+                        ),
+                    )
+                }
+                if (finished.restarting) {
+                    launchSetupRestartWait(previousBootId)
+                } else {
+                    ensurePostSetupConnected(paired)
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                when {
+                    e.statusCode == 409 && e.errorCode == "setup_already_finished" -> {
+                        enterSetupReadyAndBootstrap(paired)
+                    }
+                    e.statusCode == 409 && e.errorCode == "config_locked" -> {
+                        _state.update { st ->
+                            st.copy(
+                                setupWizard = st.setupWizard.copy(
+                                    step = SetupWizardStep.CHOOSE_AI,
+                                    managedConfigFile = e.file ?: "config.yaml",
+                                    finishBusy = false,
+                                    finishRechecking = false,
+                                    error = null,
+                                    notice = null,
+                                ),
+                            )
+                        }
+                    }
+                    else -> {
+                        _state.update { st ->
+                            st.copy(
+                                setupWizard = st.setupWizard.copy(
+                                    finishBusy = false,
+                                    finishRechecking = false,
+                                    error = e.message.ifBlank { "Couldn't save setup right now. Nothing was saved." },
+                                    notice = null,
+                                ),
+                            )
+                        }
+                    }
+                }
+            } catch (_: SecurityException) {
+                _state.update { st ->
+                    st.copy(
+                        setupWizard = st.setupWizard.copy(
+                            finishBusy = false,
+                            finishRechecking = false,
+                            notice = "Nothing was saved yet",
+                            error = null,
+                        ),
+                    )
+                }
+            } catch (_: Exception) {
+                _state.update { st ->
+                    st.copy(
+                        setupWizard = st.setupWizard.copy(
+                            finishBusy = false,
+                            finishRechecking = false,
+                            connectionLost = true,
+                            error = null,
+                            notice = null,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun ensurePostSetupConnected(paired: PairedDeviceState) {
+        val needsSession = _state.value.activeSessionId.isBlank()
+        if (needsSession) {
+            val persona = _state.value.activePersona.ifBlank { "main" }
+            _state.update { st ->
+                st.copy(
+                    activeSessionId = st.activeSessionId.ifBlank { NativeSessionId.generate(persona) },
+                    activeSessionOrigin = "app",
+                    activePersona = persona,
+                    deliveryMode = st.defaultDeliveryMode.ifBlank { "queue" },
+                    deliveryModeOverride = null,
+                )
+            }
+        }
+        if (_state.value.connectionState == RealtimeConnectionState.DISCONNECTED) {
+            connectAndSync(paired)
+        }
+    }
+
+    private fun enterSetupReadyAndBootstrap(paired: PairedDeviceState) {
+        _state.update { st ->
+            st.copy(
+                route = AppRoute.SETUP_WIZARD,
+                setupWizard = st.setupWizard.copy(
+                    step = SetupWizardStep.READY,
+                    claimedDeviceId = paired.deviceId,
+                    serverFingerprint = paired.serverFingerprint,
+                    apiKey = "",
+                    finishBusy = false,
+                    finishRechecking = false,
+                    restarting = false,
+                    restartTimedOut = false,
+                    restartPreviousBootId = null,
+                    error = null,
+                    notice = null,
+                ),
+            )
+        }
+        ensurePostSetupConnected(paired)
+    }
+
+    fun openPluginsFromSetupReady() {
+        val paired = _state.value.paired
+        if (paired != null) {
+            ensurePostSetupConnected(paired)
+        }
+        openPluginsHub(returnTo = AppRoute.CHAT)
+    }
+
+    fun openFoldersFromSetupReady() {
+        val paired = _state.value.paired
+        if (paired != null) {
+            ensurePostSetupConnected(paired)
+        }
+        openProjectsSettings(returnTo = AppRoute.CHAT)
+    }
+
+    fun dismissBudgetLimitCard(eventKey: String) {
+        if (eventKey.isBlank()) return
+        _state.update { st ->
+            st.copy(dismissedBudgetCardKeys = st.dismissedBudgetCardKeys + eventKey)
+        }
+    }
+
+    fun raiseBudgetLimitAndResend(
+        eventKey: String,
+        failure: BudgetLimitFailure,
+        keptMessage: String?,
+    ) {
+        val coord = configControlCoordinator ?: return
+        if (eventKey.isBlank()) return
+        if (eventKey in _state.value.busyBudgetCardKeys || eventKey in resentBudgetCardKeys) return
+        val presentation = resolveBudgetLimitCardPresentation(failure)
+        val fieldKey = presentation.configFieldKey
+        val nextMicros = presentation.raisedLimitMicros
+        if (!presentation.canRaiseDirectly || fieldKey == null || nextMicros == null) {
+            openConfigControl(ConfigSectionTab.MODELS_BUDGET, returnTo = AppRoute.CHAT)
+            return
+        }
+        scope.launch {
+            _state.update { st ->
+                st.copy(busyBudgetCardKeys = st.busyBudgetCardKeys + eventKey)
+            }
+            try {
+                val doc = coord.fetchConfig()
+                val patch = buildJsonObject {
+                    put(
+                        "usage",
+                        buildJsonObject {
+                            put(fieldKey, nextMicros)
+                        },
+                    )
+                }
+                coord.applyPatch(
+                    baseRevision = doc.activeRevision,
+                    patch = patch,
+                    reason = "raise spending limit from chat",
+                    restartAfterApply = false,
+                )
+                val firstResend = resentBudgetCardKeys.add(eventKey)
+                _state.update { st ->
+                    st.copy(
+                        busyBudgetCardKeys = st.busyBudgetCardKeys - eventKey,
+                        dismissedBudgetCardKeys = st.dismissedBudgetCardKeys + eventKey,
+                    )
+                }
+                val cleanMessage = keptMessage?.trim().orEmpty()
+                if (firstResend && cleanMessage.isNotEmpty()) {
+                    sendMessage(cleanMessage)
+                } else {
+                    showToast("Spending limit updated")
+                }
+            } catch (c: CancellationException) {
+                _state.update { st ->
+                    st.copy(busyBudgetCardKeys = st.busyBudgetCardKeys - eventKey)
+                }
+                throw c
+            } catch (e: Exception) {
+                _state.update { st ->
+                    st.copy(
+                        busyBudgetCardKeys = st.busyBudgetCardKeys - eventKey,
+                        toastMessage = e.message ?: "Couldn't update the spending limit.",
+                        toastIsError = true,
+                    )
                 }
             }
         }
@@ -11440,7 +12352,8 @@ class AuraAppController(
     }
 
     private fun launchSetupRestartWait(previousBootId: String?) {
-        val baseUrl = _state.value.paired?.baseUrl?.takeIf { it.isNotBlank() } ?: return
+        val paired = _state.value.paired ?: return
+        val baseUrl = paired.baseUrl.takeIf { it.isNotBlank() } ?: return
         setupRestartWaitJob?.cancel()
         setupRestartWaitJob = scope.launch {
             val outcome = waitForServerRestart(
@@ -11450,15 +12363,17 @@ class AuraAppController(
             )
             when (outcome) {
                 is ServerRestartOutcome.Restarted -> {
-                    _state.update {
-                        it.copy(
-                            setupWizard = it.setupWizard.copy(
-                                restarting = false,
-                                restartPending = false,
-                                restartTimedOut = false,
-                                restartPreviousBootId = null,
-                            ),
-                        )
+                    val progress = try {
+                        api.getSetupProgress(paired.baseUrl, paired.credential)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (progress != null && progress.needsAi) {
+                        applySetupProgressForStep2(paired, progress, routeToWizard = true)
+                    } else {
+                        enterSetupReadyAndBootstrap(paired)
                     }
                 }
                 ServerRestartOutcome.TimedOut -> {

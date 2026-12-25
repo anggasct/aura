@@ -111,6 +111,7 @@ import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.protocol.ActivityRunItem
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.CanvasPanel
+import dev.aura.mobile.protocol.BudgetLimitFailure
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.sanitizeUntrustedDisplay
@@ -118,6 +119,7 @@ import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
 import dev.aura.mobile.ui.components.ActiveTurnOverridesStrip
 import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.BudgetLimitChatCard
 import dev.aura.mobile.ui.components.AuraButtonVariant
 import dev.aura.mobile.ui.components.AuraIconAction
 import dev.aura.mobile.ui.components.AuraModalBottomSheet
@@ -226,6 +228,9 @@ data class ChatScreenCallbacks(
     val onClearSkill: () -> Unit = {},
     val onReviewAndConfirmCommand: (CommandTimelineEntry) -> Unit = {},
     val onLoadOlderEvents: () -> Unit = {},
+    val onRaiseBudgetLimit: (String, BudgetLimitFailure, String?) -> Unit = { _, _, _ -> },
+    val onDismissBudgetLimitCard: (String) -> Unit = {},
+    val onOpenBudgetSettings: () -> Unit = {},
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -991,6 +996,20 @@ private fun ChatTimelineList(
                                 null
                             },
                         )
+                    }
+
+                    is ChatTimelineItem.BudgetLimitCard -> {
+                        if (item.key !in state.dismissedBudgetCardKeys) {
+                            BudgetLimitChatCard(
+                                failure = item.failure,
+                                busy = item.key in state.busyBudgetCardKeys,
+                                onRaiseLimit = {
+                                    callbacks.onRaiseBudgetLimit(item.key, item.failure, item.keptMessage)
+                                },
+                                onOpenBudgetSettings = callbacks.onOpenBudgetSettings,
+                                onDismiss = { callbacks.onDismissBudgetLimitCard(item.key) },
+                            )
+                        }
                     }
 
                     is ChatTimelineItem.CommandResult -> {

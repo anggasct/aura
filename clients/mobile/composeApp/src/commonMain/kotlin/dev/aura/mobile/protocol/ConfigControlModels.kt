@@ -56,6 +56,97 @@ data class SetupClaimResponse(
 )
 
 @Serializable
+data class SetupProgressResponse(
+    @SerialName("needs_ai") val needsAi: Boolean = false,
+    @SerialName("owner_name") val ownerName: String = "",
+    @SerialName("time_zone") val timeZone: String = "",
+    @SerialName("approval_mode") val approvalMode: String = "auto_safe",
+    @SerialName("config_file") val configFile: String = "",
+    val locked: List<String> = emptyList(),
+)
+
+@Serializable
+data class AiLocalModel(
+    val id: String = "",
+    @SerialName("size_bytes") val sizeBytes: Long = 0L,
+    val tools: Boolean = false,
+    val vision: Boolean = false,
+    @SerialName("context_max") val contextMax: Int = 0,
+)
+
+@Serializable
+data class AiLocalResponse(
+    val state: String = "absent",
+    val recommended: String = "",
+    val models: List<AiLocalModel> = emptyList(),
+)
+
+@Serializable
+data class AiCheckRequest(
+    val provider: String,
+    val protocol: String? = null,
+    @SerialName("base_url") val baseUrl: String? = null,
+    @SerialName("api_key") val apiKey: String? = null,
+    val model: String? = null,
+    @SerialName("give_more_room") val giveMoreRoom: Boolean = false,
+    @SerialName("allow_private_endpoint") val allowPrivateEndpoint: Boolean = false,
+    @SerialName("unlock_proof") val unlockProof: ConfigUnlockProof? = null,
+)
+
+@Serializable
+data class AiCheckModelItem(
+    val id: String = "",
+    @SerialName("display_name") val displayName: String? = null,
+    val recommended: Boolean = false,
+    @SerialName("price_known") val priceKnown: Boolean = false,
+)
+
+@Serializable
+data class AiCheckResponse(
+    val ok: Boolean = false,
+    val problem: String = "",
+    @SerialName("provider_message") val providerMessage: String = "",
+    val model: String = "",
+    val models: List<AiCheckModelItem> = emptyList(),
+    val reply: String = "",
+    @SerialName("first_reply_ms") val firstReplyMs: Long = 0L,
+    @SerialName("tools_ok") val toolsOk: Boolean = false,
+    @SerialName("price_known") val priceKnown: Boolean = false,
+    @SerialName("context_tokens") val contextTokens: Int = 0,
+    @SerialName("context_needed") val contextNeeded: Int = 0,
+    @SerialName("can_give_more_room") val canGiveMoreRoom: Boolean? = null,
+    val local: Boolean = false,
+)
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class SetupFinishRequest(
+    val provider: String,
+    val protocol: String? = null,
+    @SerialName("base_url") val baseUrl: String? = null,
+    val model: String,
+    @SerialName("api_key") val apiKey: String? = null,
+    @SerialName("allow_private_endpoint") val allowPrivateEndpoint: Boolean = false,
+    @SerialName("daily_limit_micros") val dailyLimitMicros: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+    @SerialName("owner_name") val ownerName: String = "",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+    @SerialName("time_zone") val timeZone: String = "",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+    @SerialName("approval_mode") val approvalMode: String = "auto_safe",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+    @SerialName("base_revision") val baseRevision: Long = 0L,
+    @SerialName("unlock_proof") val unlockProof: ConfigUnlockProof? = null,
+)
+
+@Serializable
+data class SetupFinishResponse(
+    val revision: Long = 0L,
+    val model: String = "",
+    val restarting: Boolean = false,
+)
+
+@Serializable
 data class ConfigProvenanceEntry(
     val source: String = "default",
     val locked: Boolean = false,

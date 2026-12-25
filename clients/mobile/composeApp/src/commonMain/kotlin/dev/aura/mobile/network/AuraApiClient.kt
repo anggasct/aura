@@ -117,8 +117,14 @@ import dev.aura.mobile.protocol.SetDeliveryModeRequest
 import dev.aura.mobile.protocol.SetDeliveryModeResponse
 import dev.aura.mobile.protocol.SetSessionTitleRequest
 import dev.aura.mobile.protocol.SetSessionTitleResponse
+import dev.aura.mobile.protocol.AiCheckRequest
+import dev.aura.mobile.protocol.AiCheckResponse
+import dev.aura.mobile.protocol.AiLocalResponse
 import dev.aura.mobile.protocol.SetupClaimRequest
 import dev.aura.mobile.protocol.SetupClaimResponse
+import dev.aura.mobile.protocol.SetupFinishRequest
+import dev.aura.mobile.protocol.SetupFinishResponse
+import dev.aura.mobile.protocol.SetupProgressResponse
 import dev.aura.mobile.protocol.SetupStatusResponse
 import dev.aura.mobile.protocol.StationGrantChallengeRequest
 import dev.aura.mobile.protocol.StationGrantChallengeResponse
@@ -209,6 +215,7 @@ class AuraApiClient(
         const val HTTP_CONNECT_TIMEOUT_MS: Long = 15_000L
         const val HTTP_REQUEST_TIMEOUT_MS: Long = 30_000L
         const val HTTP_SOCKET_TIMEOUT_MS: Long = 60_000L
+        const val HTTP_AI_CHECK_TIMEOUT_MS: Long = 200_000L
         const val HTTP_UPLOAD_REQUEST_TIMEOUT_MS: Long = 300_000L
         const val WS_PING_INTERVAL_SECONDS: Long = 30L
     }
@@ -1341,6 +1348,62 @@ class AuraApiClient(
         return decodeOrThrow(response)
     }
 
+    suspend fun getSetupProgress(
+        baseUrl: String,
+        credential: String,
+    ): SetupProgressResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/setup/progress"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun getAiLocal(
+        baseUrl: String,
+        credential: String,
+    ): AiLocalResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/ai/local"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun checkAi(
+        baseUrl: String,
+        credential: String,
+        request: AiCheckRequest,
+        timeoutMs: Long = HTTP_AI_CHECK_TIMEOUT_MS,
+    ): AiCheckResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/ai/check"
+        val effectiveTimeoutMs = timeoutMs.coerceAtLeast(1_000L)
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            timeout {
+                requestTimeoutMillis = effectiveTimeoutMs
+                socketTimeoutMillis = effectiveTimeoutMs
+            }
+            setBody(AuraWireJson.encodeToString(AiCheckRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun finishSetup(
+        baseUrl: String,
+        credential: String,
+        request: SetupFinishRequest,
+    ): SetupFinishResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/setup/finish"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(SetupFinishRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
     suspend fun getConfigSchema(
         baseUrl: String,
         credential: String,
@@ -2036,7 +2099,8 @@ class AuraApiClient(
         }.getOrNull()
         val code = parsed?.error?.code ?: "http_$status"
         val msg = parsed?.error?.message ?: raw.ifBlank { "HTTP $status" }
-        val ex = AppApiException(statusCode = status, errorCode = code, message = msg)
+        val file = parsed?.file?.trim()?.ifBlank { null }
+        val ex = AppApiException(statusCode = status, errorCode = code, message = msg, file = file)
         val reqPath = runCatching { response.call.request.url.encodedPath }.getOrDefault("")
         if (status >= 500 && !reqPath.contains("/diagnostics/client-errors")) {
             runCatching { onUnexpectedError?.invoke(status, code, reqPath, msg) }

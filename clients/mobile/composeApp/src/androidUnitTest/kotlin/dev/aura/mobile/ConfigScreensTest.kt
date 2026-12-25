@@ -111,27 +111,22 @@ class ConfigScreensTest {
         val keyStore = FakeKeyStore()
         val coordinator = ConfigControlCoordinator(AuraApiClient(engine), keyStore, FakeCredStore(paired))
 
-        val modelsPatch = ConfigPatchBuilders.buildProviderAndModelPatch(
-            providerId = "openai",
-            modelId = "gpt-5",
-            baseUrl = "https://api.openai.com/v1",
-            secretRef = "vault://openai_api_key",
+        val modelsPatch = ConfigPatchBuilders.buildRoutingAndBudgetPatch(
+            defaultCandidates = listOf("gpt-5", "claude-sonnet-4-5"),
+            auxiliaryCandidates = listOf("gpt-5"),
             dailySpendCapUsd = 15.0,
             monthlySpendCapUsd = 200.0,
-            fallbackOrder = listOf("gpt-5", "claude-sonnet-4-5"),
         )
         assertEquals(
             15_000_000L,
             modelsPatch["usage"]!!.jsonObject["daily_budget_micros"]!!.jsonPrimitive.long,
         )
-        val defs = modelsPatch["models"]!!.jsonObject["definitions"]!!.jsonObject
-        assertEquals(setOf("primary"), defs.keys)
         assertEquals(
-            "vault://openai_api_key",
-            defs["primary"]!!.jsonObject["api_key_ref"]!!.jsonPrimitive.content,
+            200_000_000L,
+            modelsPatch["usage"]!!.jsonObject["monthly_budget_micros"]!!.jsonPrimitive.long,
         )
         val routes = modelsPatch["model_routes"]!!.jsonObject
-        assertEquals(setOf("default", "primary", "auxiliary"), routes.keys)
+        assertEquals(setOf("default", "auxiliary"), routes.keys)
         val res1 = coordinator.applyPatch(baseRevision = 1L, patch = modelsPatch, reason = "models & budget")
         assertEquals(2L, res1.revision)
 

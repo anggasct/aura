@@ -13,7 +13,6 @@ import dev.aura.mobile.ui.state.InboxTab
 import dev.aura.mobile.ui.state.ModelRole
 import dev.aura.mobile.ui.state.OperationsHubTab
 import dev.aura.mobile.ui.state.SettingsGroupId
-import dev.aura.mobile.ui.state.SetupCapabilityPreset
 import dev.aura.mobile.ui.state.SetupWizardUiState
 import dev.aura.mobile.ui.state.UnifiedSettingsCatalog
 import kotlinx.serialization.json.Json
@@ -91,9 +90,10 @@ class CrossSurfaceIaParityGateTest {
     }
 
     @Test
-    fun setupWizardDefaultsSafeCapabilitiesAndPatchBuildersHandlePricingAndMatrix() {
+    fun setupWizardDefaultsSafePostureAndPatchBuildersHandlePricingAndMatrix() {
         val defaultWizard = SetupWizardUiState()
-        assertTrue(defaultWizard.enabledCapabilities.isEmpty())
+        assertEquals("auto_safe", defaultWizard.approvalMode)
+        assertEquals(10, defaultWizard.dailyLimitDollars)
 
         val capPatch = ConfigPatchBuilders.buildCapabilitiesPatch(listOf("public-web", "provider-search", "provider-search"))
         val enabledList = capPatch["capabilities"]!!.jsonObject["enabled"]!!.jsonArray.map { it.jsonPrimitive.content }

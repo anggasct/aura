@@ -1,6 +1,7 @@
 package dev.aura.mobile
 
 import dev.aura.mobile.domain.ApprovalCoordinator
+import dev.aura.mobile.domain.ConfigControlCoordinator
 import dev.aura.mobile.domain.OperationCoordinator
 import dev.aura.mobile.domain.OutboxCoordinator
 import dev.aura.mobile.domain.PairingCoordinator
@@ -29,6 +30,7 @@ import dev.aura.mobile.ui.state.AuraAppController
 import dev.aura.mobile.ui.state.IntegrationsTab
 import dev.aura.mobile.ui.state.OperationsHubTab
 import dev.aura.mobile.ui.state.ReviewerSafetyTab
+import dev.aura.mobile.ui.state.SetupProviderOption
 import dev.aura.mobile.ui.state.SetupWizardStep
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
@@ -262,35 +264,55 @@ class CoreStabilityRegressionTest {
     }
 
     @Test
-    fun setupWizardBudgetTokensPreservesDraftOnBackspaceAndValidatesOnSubmit() = runTest(UnconfinedTestDispatcher()) {
-        val controller = buildPairedController { respond("{}", HttpStatusCode.OK, jsonHeaders) }
+    fun setupWizardDailyLimitPreservesDraftOnBackspaceAndValidatesOnSubmit() = runTest(UnconfinedTestDispatcher()) {
+        val controller = buildPairedController { path ->
+            when (path) {
+                "/v1/app/ai/check" -> respond(
+                    content = """{"ok":true,"problem":"","provider_message":"","model":"gpt-5-mini","models":[],"reply":"Hello!","first_reply_ms":400,"tools_ok":true,"price_known":true,"context_tokens":200000,"local":false}""",
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders,
+                )
+                else -> respond("{}", HttpStatusCode.OK, jsonHeaders)
+            }
+        }
 
-        assertEquals("32000", controller.state.value.setupWizard.budgetTokensDraft)
-        assertEquals(32000, controller.state.value.setupWizard.defaultBudgetTokens)
-        assertTrue(controller.state.value.setupWizard.isBudgetTokensValid)
-
-        controller.updateSetupBudgetTokens("320")
-        assertEquals("320", controller.state.value.setupWizard.budgetTokensDraft)
-        assertFalse(controller.state.value.setupWizard.isBudgetTokensValid)
-        assertNotNull(controller.state.value.setupWizard.budgetTokensValidationError)
-
-        controller.updateSetupBudgetTokens("")
-        assertEquals("", controller.state.value.setupWizard.budgetTokensDraft)
-        assertFalse(controller.state.value.setupWizard.isBudgetTokensValid)
-        assertNotNull(controller.state.value.setupWizard.budgetTokensValidationError)
-
-        controller.continueSetupToChannels()
-        assertEquals(SetupWizardStep.CLAIM_DEVICE, controller.state.value.setupWizard.step)
+        controller.continueSetupToBasics()
         assertNotNull(controller.state.value.setupWizard.error)
+        assertEquals(SetupWizardStep.START, controller.state.value.setupWizard.step)
 
-        controller.updateSetupBudgetTokens("64,000abc")
-        assertEquals("64000", controller.state.value.setupWizard.budgetTokensDraft)
-        assertEquals(64000, controller.state.value.setupWizard.defaultBudgetTokens)
-        assertTrue(controller.state.value.setupWizard.isBudgetTokensValid)
-        assertNull(controller.state.value.setupWizard.budgetTokensValidationError)
+        controller.selectSetupProvider(SetupProviderOption.OPENAI)
+        controller.updateSetupApiKey("sk-test")
+        controller.runSetupAiCheck()
+        runCurrent()
+        assertEquals(SetupWizardStep.AI_WORKS, controller.state.value.setupWizard.step)
 
-        controller.continueSetupToChannels()
-        assertEquals(SetupWizardStep.OPTIONAL_CHANNELS, controller.state.value.setupWizard.step)
+        assertEquals("10", controller.state.value.setupWizard.dailyLimitDraft)
+        assertEquals(10, controller.state.value.setupWizard.dailyLimitDollars)
+        assertTrue(controller.state.value.setupWizard.isDailyLimitValid)
+
+        controller.updateSetupDailyLimitDraft("")
+        assertEquals("", controller.state.value.setupWizard.dailyLimitDraft)
+        assertFalse(controller.state.value.setupWizard.isDailyLimitValid)
+        assertNotNull(controller.state.value.setupWizard.dailyLimitValidationError)
+
+        controller.updateSetupDailyLimitDraft("0")
+        assertEquals("0", controller.state.value.setupWizard.dailyLimitDraft)
+        assertFalse(controller.state.value.setupWizard.isDailyLimitValid)
+        assertNotNull(controller.state.value.setupWizard.dailyLimitValidationError)
+
+        controller.updateSetupDailyLimitDraft("1500")
+        assertEquals("1500", controller.state.value.setupWizard.dailyLimitDraft)
+        assertFalse(controller.state.value.setupWizard.isDailyLimitValid)
+        assertNotNull(controller.state.value.setupWizard.dailyLimitValidationError)
+
+        controller.updateSetupDailyLimitDraft("$25abc")
+        assertEquals("25", controller.state.value.setupWizard.dailyLimitDraft)
+        assertEquals(25, controller.state.value.setupWizard.dailyLimitDollars)
+        assertTrue(controller.state.value.setupWizard.isDailyLimitValid)
+        assertNull(controller.state.value.setupWizard.dailyLimitValidationError)
+
+        controller.continueSetupToBasics()
+        assertEquals(SetupWizardStep.BASICS, controller.state.value.setupWizard.step)
         assertNull(controller.state.value.setupWizard.error)
     }
 
@@ -388,6 +410,7 @@ class CoreStabilityRegressionTest {
             approvalCoordinator = ApprovalCoordinator(api, keys, creds, local),
             revocationCoordinator = RevocationCoordinator(rt, local, creds, keys),
             operationCoordinator = ops,
+            configControlCoordinator = ConfigControlCoordinator(api, keys, creds),
         )
         controller.start()
         runCurrent()

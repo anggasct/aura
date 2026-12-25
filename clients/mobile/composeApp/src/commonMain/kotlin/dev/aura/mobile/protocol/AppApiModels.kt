@@ -22,6 +22,7 @@ val AuraWireJson: Json = Json {
 @Serializable
 data class ApiErrorEnvelope(
     val error: ApiErrorBody,
+    val file: String? = null,
 )
 
 @Serializable
@@ -34,6 +35,7 @@ open class AppApiException(
     val statusCode: Int,
     val errorCode: String,
     override val message: String,
+    val file: String? = null,
 ) : Exception(message) {
     val isRevokedOrExpired: Boolean
         get() = statusCode == 401 && (errorCode == "device_revoked" || errorCode == "device_idle_expired")

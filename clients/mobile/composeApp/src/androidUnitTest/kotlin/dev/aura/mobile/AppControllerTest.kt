@@ -25,6 +25,7 @@ import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
 import dev.aura.mobile.ui.state.AppRoute
 import dev.aura.mobile.ui.state.AuraAppController
+import dev.aura.mobile.ui.state.SetupProviderOption
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.respond
@@ -407,7 +408,9 @@ class AppControllerTest {
         controller.start()
         runCurrent()
 
-        controller.finishSetupWizard(skipChannel = true)
+        controller.selectSetupProvider(SetupProviderOption.OPENAI)
+        controller.updateSetupModelId("gpt-5-mini")
+        controller.finishSetupWizard()
         runCurrent()
         probeEntered.await()
         childScope.cancel()

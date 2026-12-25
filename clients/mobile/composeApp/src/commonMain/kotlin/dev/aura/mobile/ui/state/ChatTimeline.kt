@@ -1,8 +1,10 @@
 package dev.aura.mobile.ui.state
 
+import dev.aura.mobile.protocol.BudgetLimitFailure
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.protocol.TurnEventExtractor
+import dev.aura.mobile.ui.components.resolveBudgetLimitCardPresentation
 
 data class CompletedToolCall(
     val name: String,
@@ -52,6 +54,12 @@ sealed interface ChatTimelineItem {
         override val key: String,
         val detail: String,
         val retryPrompt: String?,
+    ) : ChatTimelineItem
+
+    data class BudgetLimitCard(
+        override val key: String,
+        val failure: BudgetLimitFailure,
+        val keptMessage: String?,
     ) : ChatTimelineItem
 
     data class CommandResult(
@@ -202,19 +210,65 @@ fun buildChatTimeline(
         }
     }
 
+    val latestActionableBudgetEventIndex: Int = run {
+        var found = -1
+        for (i in events.indices.reversed()) {
+            val ev = events[i]
+            if (TurnEventExtractor.extractBudgetLimitFailure(ev) != null) {
+                found = i
+                break
+            }
+            if (ev.kind == "turn.completed" || ev.kind == "turn.failed") {
+                break
+            }
+            val isUser = TurnEventExtractor.isUser(ev)
+            val hasText = TurnEventExtractor.extractText(ev).isNotBlank()
+            val hasMedia = TurnEventExtractor.extractImageArtifactIds(ev).isNotEmpty() ||
+                TurnEventExtractor.extractFileAttachments(ev).isNotEmpty()
+            val hasTools = TurnEventExtractor.extractToolCalls(ev).isNotEmpty() ||
+                TurnEventExtractor.extractToolResponses(ev).isNotEmpty()
+            if ((isUser && (hasText || hasMedia)) || (!isUser && (hasText || hasMedia || hasTools))) {
+                break
+            }
+        }
+        found
+    }
+
     events.forEachIndexed { idx, ev ->
         emitCommandsBefore(ev.sequence)
         val evKey = "${ev.sessionId}:${ev.sequence}:${ev.id}:$idx"
 
         if (TurnEventExtractor.isTurnFailed(ev)) {
             flushAssistantTurn(inProgress = false)
-            timeline.add(
-                ChatTimelineItem.FailureNotice(
-                    key = "fail:$evKey",
-                    detail = TurnEventExtractor.extractFailureDetail(ev),
-                    retryPrompt = lastUserPrompt,
-                ),
-            )
+            val budgetFailure = TurnEventExtractor.extractBudgetLimitFailure(ev)
+            if (budgetFailure != null) {
+                if (idx == latestActionableBudgetEventIndex) {
+                    timeline.add(
+                        ChatTimelineItem.BudgetLimitCard(
+                            key = "budget:$evKey",
+                            failure = budgetFailure,
+                            keptMessage = lastUserPrompt,
+                        ),
+                    )
+                } else {
+                    val summary = resolveBudgetLimitCardPresentation(budgetFailure).title
+                    timeline.add(
+                        ChatTimelineItem.SystemNotice(
+                            key = "sys-budget:$evKey",
+                            text = summary,
+                            isError = true,
+                        ),
+                    )
+                }
+            } else {
+                timeline.add(
+                    ChatTimelineItem.FailureNotice(
+                        key = "fail:$evKey",
+                        detail = TurnEventExtractor.extractFailureDetail(ev),
+                        retryPrompt = lastUserPrompt,
+                    ),
+                )
+            }
             return@forEachIndexed
         }
 

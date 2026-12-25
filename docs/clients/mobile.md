@@ -17,9 +17,17 @@ The Aura Mobile App brings your personal assistant, approvals, voice chat, and f
 
 ## Everyday Features
 
-### Chat & Project-Grouped Drawer
+### 4-Step First Setup on Your Phone
+
+- **Claim from a setup link:** Open an `aura://setup?...` link (or scan/paste it under **I have a link**) to claim your Aura server with your phone's fingerprint, face, or device PIN. If a setup link expires, Aura shows the `aura setup link` command to generate a new one.
+- **Choose and prove an AI before continuing:** Aura automatically checks for local Ollama models on your computer (polling every 3 seconds while you open Ollama) or lets you connect **OpenAI**, **Anthropic**, **Google Gemini**, or **Another provider** (**OpenRouter**, **OpenCode Go**, or a custom web/home-network address with hardware confirmation). Before moving on, Aura runs a real test chat and tool check, shows the live reply, lets you switch models, and sets a daily spending limit (default $10/day, adjustable from $1 to $1,000, or a link to your provider's limits when pricing is unknown). API keys stay in memory only until saved on your server.
+- **Two quick questions & single-confirmation finish:** Add your name (optional), confirm how Aura should ask before risky actions (**Ask about risky things** by default), verify your phone's time zone, and tap **Finish** once. Aura saves everything atomically, restarts cleanly, waits for the new server `boot_id`, and lands on **Ready** with quick next steps (**Turn on notifications**, **Connect Gmail or Calendar**, **Let Aura work in a folder**) and **Start chatting**.
+- **Automatic resume:** If you sign in or reopen the app before an AI is configured, Aura resumes at Step 2 automatically (or lets non-admin devices know to finish setup on the device that owns Aura).
+
+### Chat, Daily-Limit Card & Project-Grouped Drawer
 
 - Open the navigation drawer to switch between **Projects** (with your chats neatly grouped per project) and **General** chats.
+- When a daily or monthly spending limit stops a message, Chat displays an inline spending-limit card keeping your message intact—tap **Raise to $20 a day** (or the doubled monthly limit) to update the limit immediately without restarting and resend your kept message once, tap **Not now** to dismiss, or jump directly to **Settings → Budget** for scoped limits.
 - Scroll smoothly back through long conversation histories, attach photos or files, run slash commands, switch message delivery modes (**Queue**, **Steer**, **Interrupt**), cancel active replies, see concise status notices when delegated specialists or background commands finish or ask a question (never shown as your own message), and choose whether coding tasks run on your server or a paired computer.
 - View full rich message formatting inline—aligned scrollable **tables** with **Copy** and wide-table **Expand**, syntax-highlighted code blocks, color-coded unified **diffs**, semantic **callouts** (`NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`), native **LaTeX math** equations, native **Mermaid diagrams** (`flowchart`, `sequenceDiagram`, `stateDiagram`, `pie`) with **Diagram / Source** toggle, interactive **Canvas** panels, and isolated external tool views—all rendered offline with zero external network fetches.
 
