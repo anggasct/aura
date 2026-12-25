@@ -252,8 +252,8 @@ func TestVerifyLocalOnlyEgressHandlesNilAgentsAndCloudVisionModelSelection(t *te
 	}
 
 	grounder := &appCloudVisionGrounder{cfg: &cfg}
-	if got := grounder.selectVisionModelID(&cfg); got != "qwen3-vl:8b" {
-		t.Fatalf("selectVisionModelID = %q, want registered model name qwen3-vl:8b", got)
+	if got := grounder.selectVisionModelID(&cfg); got != "primary" {
+		t.Fatalf("selectVisionModelID = %q, want definition id primary", got)
 	}
 }
 
