@@ -57,6 +57,7 @@ internal/platform/
   internal/platform/principal
   internal/platform/principal/ops (package principalops)
   internal/platform/privacy
+  internal/platform/pushfcm
   internal/platform/registry
   internal/platform/relayproto
   internal/platform/relayserver

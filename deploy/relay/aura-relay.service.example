@@ -1,0 +1,29 @@
+[Unit]
+Description=Aura Public Encrypted Relay and Push Gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+LoadCredential=fcm-service-account:/etc/aura-relay/fcm-service-account.json
+LoadCredential=push-handle-secrets:/etc/aura-relay/push-handle-secrets.txt
+ExecStart=/usr/local/bin/aura-relay \
+  --listen=:8443 \
+  --metrics-listen=127.0.0.1:9100 \
+  --public-host=relay.example.com \
+  --client-ip-header=X-Forwarded-For \
+  --trusted-proxies=127.0.0.1/32,::1/128 \
+  --app-url=https://github.com/anggasct/aura/releases/latest \
+  --push-credentials=%d/fcm-service-account \
+  --push-secret-file=%d/push-handle-secrets \
+  --push-global-per-minute=10000
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -154,6 +154,7 @@ type Server struct {
 	trustedProxies []netip.Prefix
 	pairPageHTML   []byte
 	assetLinksJSON []byte
+	push           *pushGateway
 	metrics        *Metrics
 	pow            *adaptivePoW
 	logger         *slog.Logger
@@ -204,6 +205,14 @@ func New(cfg *Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	metrics := newMetrics()
+	var push *pushGateway
+	if strings.TrimSpace(resolved.PushCredentialsFile) != "" {
+		push, err = newPushGateway(&resolved, metrics)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &Server{
 		cfg:            resolved,
 		allowedHosts:   allowedHosts,
@@ -211,13 +220,18 @@ func New(cfg *Config) (*Server, error) {
 		trustedProxies: trustedProxies,
 		pairPageHTML:   pairPageHTML,
 		assetLinksJSON: assetLinksJSON,
-		metrics:        newMetrics(),
+		push:           push,
+		metrics:        metrics,
 		pow:            newAdaptivePoW(resolved.PoWForcedBits, resolved.PoWBitsBase, resolved.PoWAutoThreshold, resolved.PoWPerIPBurst),
 		logger:         resolved.Logger,
 		daemons:        make(map[string]*daemonSlot),
 		daemonsByIP:    make(map[string]int),
 		ready:          make(chan struct{}),
 	}, nil
+}
+
+func (s *Server) PushEnabled() bool {
+	return s != nil && s.push != nil
 }
 
 func (s *Server) Metrics() *Metrics {
@@ -234,9 +248,27 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/readyz", s.withHTTPBodyGuard(s.handleReadyz))
 	mux.HandleFunc("/p", s.withHTTPBodyGuard(s.handleStaticPairPage))
 	mux.HandleFunc("/.well-known/assetlinks.json", s.withHTTPBodyGuard(s.handleAssetLinks))
+	mux.HandleFunc("/v1/push/register", s.handlePushRegister)
+	mux.HandleFunc("/v1/push/send", s.handlePushSend)
 	mux.HandleFunc("/v1/relay/daemon", s.handleDaemonWS)
 	mux.HandleFunc("/v1/relay/client", s.handleClientWS)
 	return mux
+}
+
+func (s *Server) handlePushRegister(w http.ResponseWriter, r *http.Request) {
+	if s.push == nil {
+		http.NotFound(w, r)
+		return
+	}
+	s.push.handleRegister(w, r, s.clientIP(r))
+}
+
+func (s *Server) handlePushSend(w http.ResponseWriter, r *http.Request) {
+	if s.push == nil {
+		http.NotFound(w, r)
+		return
+	}
+	s.push.handleSend(w, r, s.clientIP(r))
 }
 
 func (s *Server) withHTTPBodyGuard(next http.HandlerFunc) http.HandlerFunc {

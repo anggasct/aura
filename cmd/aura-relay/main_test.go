@@ -59,4 +59,26 @@ func TestParseConfigRejectsLegacyAndUnsafeProxyFlags(t *testing.T) {
 	}, &errBuf); err == nil {
 		t.Fatal("expected --client-ip-header without --trusted-proxies to fail validation")
 	}
+
+	errBuf.Reset()
+	if _, _, _, err := parseConfig([]string{
+		"--public-host", "relay.example.com",
+		"--push-credentials", "/run/secrets/fcm.json",
+	}, &errBuf); err == nil {
+		t.Fatal("expected --push-credentials without --push-secret-file to fail validation")
+	}
+
+	errBuf.Reset()
+	cfg, _, _, err := parseConfig([]string{
+		"--public-host", "relay.example.com",
+		"--push-credentials", "/run/secrets/fcm.json",
+		"--push-secret-file", "/run/secrets/push-handle.key",
+		"--push-global-per-minute", "5000",
+	}, &errBuf)
+	if err != nil {
+		t.Fatalf("parseConfig with push flags: %v", err)
+	}
+	if cfg.PushCredentialsFile != "/run/secrets/fcm.json" || cfg.PushSecretFile != "/run/secrets/push-handle.key" || cfg.PushGlobalPerMinute != 5000 {
+		t.Fatalf("unexpected push config: %+v", cfg)
+	}
 }

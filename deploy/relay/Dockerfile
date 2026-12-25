@@ -6,6 +6,7 @@ COPY cmd/aura-relay ./cmd/aura-relay
 COPY internal/platform/configkit ./internal/platform/configkit
 COPY internal/platform/fault ./internal/platform/fault
 COPY internal/platform/logging ./internal/platform/logging
+COPY internal/platform/pushfcm ./internal/platform/pushfcm
 COPY internal/platform/relayproto ./internal/platform/relayproto
 COPY internal/platform/relayserver ./internal/platform/relayserver
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/aura-relay ./cmd/aura-relay

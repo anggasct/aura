@@ -54,6 +54,9 @@ func parseConfig(args []string, errOut io.Writer) (cfg relayserver.Config, logLe
 	fs.Var(&trustedProxies, "trusted-proxies", "CIDR or IP list of trusted reverse proxies allowed to set --client-ip-header (repeatable)")
 	fs.StringVar(&cfg.AppURL, "app-url", "", "HTTPS download URL shown on the static /p install page")
 	fs.Var(&appCertSHA256, "app-cert-sha256", "Android signing certificate SHA-256 fingerprint for /.well-known/assetlinks.json (repeatable)")
+	fs.StringVar(&cfg.PushCredentialsFile, "push-credentials", "", "path to Firebase service account JSON file (enables encrypted push gateway with --push-secret-file)")
+	fs.StringVar(&cfg.PushSecretFile, "push-secret-file", "", "path to file containing 1 or 2 32-byte push handle secrets for rotation")
+	fs.IntVar(&cfg.PushGlobalPerMinute, "push-global-per-minute", cfg.PushGlobalPerMinute, "global push gateway deliveries per minute cap")
 	fs.StringVar(&logLevel, "log-level", "info", "log level (debug, info, warn, error)")
 	fs.StringVar(&logFormat, "log-format", "json", "log format (text, json)")
 
@@ -91,7 +94,7 @@ func run(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	logger.InfoContext(ctx, "starting aura relay server", "listen", cfg.ListenAddr, "metrics_listen", cfg.MetricsListenAddr, "public_hosts", cfg.PublicHosts)
+	logger.InfoContext(ctx, "starting aura relay server", "listen", cfg.ListenAddr, "metrics_listen", cfg.MetricsListenAddr, "public_hosts", cfg.PublicHosts, "push_gateway_enabled", srv.PushEnabled())
 	if err := srv.Run(ctx); err != nil {
 		logger.ErrorContext(ctx, "relay server exited with error", "error", err)
 		return 1

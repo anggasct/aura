@@ -16,6 +16,11 @@ const (
 	ErrorCodeStreamClosed      ErrorCode = "stream_closed"
 	ErrorCodeStreamLimit       ErrorCode = "stream_limit"
 	ErrorCodeFlowControl       ErrorCode = "flow_control"
+	ErrorCodePayloadTooLarge   ErrorCode = "payload_too_large"
+	ErrorCodeTokenGone         ErrorCode = "token_gone"
+	ErrorCodeClockSkew         ErrorCode = "clock_skew"
+	ErrorCodeRateLimited       ErrorCode = "rate_limited"
+	ErrorCodeUnavailable       ErrorCode = "unavailable"
 )
 
 func errNew(code ErrorCode, msg string) error {

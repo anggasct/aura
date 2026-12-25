@@ -16,3 +16,25 @@ services:
       - "--app-url=${AURA_RELAY_APP_URL:-https://github.com/anggasct/aura/releases/latest}"
       # Add one or more --app-cert-sha256 flags for Android App Links:
       # - "--app-cert-sha256=AA:BB:CC:..."
+      # Uncomment both push flags and the secrets block below to enable the
+      # encrypted push gateway (both mounted files must be readable by UID 65532):
+      # - "--push-credentials=/run/secrets/fcm-service-account.json"
+      # - "--push-secret-file=/run/secrets/push-handle-secrets.txt"
+      # - "--push-global-per-minute=${AURA_RELAY_PUSH_GLOBAL_PER_MINUTE:-10000}"
+    # secrets:
+    #   - source: fcm_service_account
+    #     target: /run/secrets/fcm-service-account.json
+    #     uid: "65532"
+    #     gid: "65532"
+    #     mode: 0400
+    #   - source: push_handle_secrets
+    #     target: /run/secrets/push-handle-secrets.txt
+    #     uid: "65532"
+    #     gid: "65532"
+    #     mode: 0400
+
+# secrets:
+#   fcm_service_account:
+#     file: ./secrets/fcm-service-account.json
+#   push_handle_secrets:
+#     file: ./secrets/push-handle-secrets.txt

@@ -152,6 +152,43 @@ aura-relay \
 | `--trusted-proxies` | `""` *(repeatable)* | CIDR or IP allowlist of trusted reverse proxies allowed to supply `--client-ip-header`. Required whenever `--client-ip-header` is set. |
 | `--app-url` | `""` | HTTPS download URL linked by the static `/p` install page. |
 | `--app-cert-sha256` | `""` *(repeatable)* | Android APK signing certificate SHA-256 fingerprint(s) served at `/.well-known/assetlinks.json` for verified Android App Links. |
+| `--push-credentials` | `""` | Path to the Firebase service account JSON file used to forward encrypted push payloads through FCM HTTP v1. Must be paired with `--push-secret-file`. |
+| `--push-secret-file` | `""` | Path to a file containing 1 or 2 32-byte keys (hex or base64/base64url, one per line) used to seal stateless push handles with AES-256-GCM. Must be paired with `--push-credentials`. |
+| `--push-global-per-minute` | `10000` | Global push gateway delivery cap per minute across all phones, kept below your Firebase project quota. |
+
+### Encrypted Push Gateway (Optional)
+
+When both `--push-credentials` and `--push-secret-file` are supplied, `aura-relay` also exposes a stateless, zero-database encrypted push gateway (`POST /v1/push/register` and `POST /v1/push/send`) so self-hosted Aura servers can wake Android phones without holding your Firebase service account credentials.
+
+#### What Others Can See
+
+- **The gateway:** the server key, a phone's Google token, the address of the server, and the time, size, and priority of each message.
+- **Google:** the token, and the time, size, and priority.
+- **Neither sees:** title, text, event type, or reference. Notification payloads are encrypted end-to-end from your Aura server to your phone with RFC 8291 / RFC 8188 (`aes128gcm`) before leaving your server.
+
+#### Mounted Secrets & Key Rotation
+
+`aura-relay` runs as `nonroot` (`UID 65532`) in `deploy/relay/Dockerfile`. Mount both files read-only with ownership/permissions readable by `65532:65532` (for example Docker Compose secrets in `deploy/relay/docker-compose.yml` or systemd `LoadCredential=` in `deploy/relay/aura-relay.service.example`).
+
+Generate a 32-byte handle-sealing secret file:
+
+```bash
+openssl rand -hex 32 > secrets/push-handle-secrets.txt
+chmod 0400 secrets/push-handle-secrets.txt
+```
+
+`--push-secret-file` accepts **1 or 2 keys**, one per line (blank lines and `#` comments are ignored; each key may be 64 hex characters or 32-byte base64/base64url):
+
+- **Line 1 (primary):** used to seal all newly registered handles (`AES-256-GCM`, `AAD = aura-push-handle-v1`) and tried first when opening handles.
+- **Line 2 (previous, optional):** accepted when opening handles issued before a key rotation.
+
+To rotate keys with zero downtime:
+
+1. Prepend a new 32-byte key as **line 1** and keep the previous key as **line 2**.
+2. Restart `aura-relay`. Existing handles keep working while phones automatically refresh their handles weekly.
+3. After handles sealed with the old key have expired (90 days max), remove line 2 and restart.
+
+At every startup `aura-relay` generates a fresh random 128-bit in-memory `epoch` (never written to disk), so restarting the gateway invalidates all pre-restart signed send requests. Servers automatically sync the new `epoch` and clock offset on `409 clock` and retry once with a fresh nonce.
 
 ### Static Install Page, App Links & External Checks
 
@@ -168,12 +205,14 @@ aura-relay \
 
 - **Liveness:** `GET /healthz` → `200 OK` `{"status":"ok"}`
 - **Readiness:** `GET /readyz` → `200 OK` `{"status":"ready"}` (`503` while draining on shutdown)
-- **Metrics (`--metrics-listen`):** `GET /metrics` exports aggregate-only Prometheus counters with zero user PII, route IDs, or IP addresses:
+- **Metrics (`--metrics-listen`):** `GET /metrics` exports aggregate-only Prometheus counters with zero user PII, route IDs, tokens, handles, server keys, payload bodies, or IP addresses:
   - `aura_relay_daemons_online`
   - `aura_relay_sessions_active`
   - `aura_relay_bytes_forwarded_total`
   - `aura_relay_rejections_total{reason="..."}`
   - `aura_relay_pow_challenges_total`
+  - `aura_relay_push_requests_total{endpoint="...",result="..."}`
+  - `aura_relay_push_global_cap_exceeded_total`
 
 ### Multi-Region Scaling
 
