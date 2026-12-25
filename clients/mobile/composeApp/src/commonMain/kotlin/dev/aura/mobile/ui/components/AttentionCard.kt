@@ -22,11 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -104,6 +100,9 @@ internal fun AttentionSecondaryStyle.toButtonStyle(): AuraButtonStyle = when (th
     AttentionSecondaryStyle.Danger -> AuraButtonStyle.Danger
 }
 
+internal fun normalizeAttentionDetails(details: List<String>): List<String> =
+    details.map { it.trim() }.filter { it.isNotEmpty() }
+
 internal fun resolveAttentionCardPresentation(
     model: AttentionCardModel,
     colors: AuraColors,
@@ -114,7 +113,7 @@ internal fun resolveAttentionCardPresentation(
         AttentionCardKind.Permission -> "Permission needed"
     }
     val icon = when (model.kind) {
-        AttentionCardKind.Question -> QuestionBubbleIcon
+        AttentionCardKind.Question -> AuraIcons.MessageSquare
         AttentionCardKind.Permission -> AuraIcons.Shield
     }
     return AttentionCardPresentation(
@@ -280,12 +279,13 @@ private fun AttentionCardPlainBody(
                     color = colors.ink2,
                 )
             }
-            if (details.isNotEmpty()) {
+            val normalizedDetails = remember(details) { normalizeAttentionDetails(details) }
+            if (normalizedDetails.isNotEmpty()) {
                 Column(
                     modifier = Modifier.padding(top = AuraSpacing.Xs),
                     verticalArrangement = Arrangement.spacedBy(AuraSpacing.Xs),
                 ) {
-                    details.forEach { line ->
+                    normalizedDetails.forEach { line ->
                         Text(
                             text = "• $line",
                             style = MaterialTheme.typography.bodySmall,
@@ -340,31 +340,4 @@ private fun AttentionCardActionsRow(
             )
         }
     }
-}
-
-private val QuestionBubbleIcon: ImageVector by lazy {
-    ImageVector.Builder(
-        name = "QuestionBubble",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f,
-    ).apply {
-        path(
-            stroke = SolidColor(Color.Black),
-            strokeLineWidth = 1.7f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        ) {
-            moveTo(20f, 14f)
-            curveTo(20f, 15.1f, 19.1f, 16f, 18f, 16f)
-            lineTo(8f, 16f)
-            lineTo(4f, 20f)
-            lineTo(4f, 6f)
-            curveTo(4f, 4.9f, 4.9f, 4f, 6f, 4f)
-            lineTo(18f, 4f)
-            curveTo(19.1f, 4f, 20f, 4.9f, 20f, 6f)
-            close()
-        }
-    }.build()
 }

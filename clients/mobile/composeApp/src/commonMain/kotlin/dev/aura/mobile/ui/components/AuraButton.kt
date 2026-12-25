@@ -23,7 +23,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -47,6 +50,8 @@ import dev.aura.mobile.ui.theme.AuraTokens
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 enum class AuraButtonStyle {
@@ -103,23 +108,24 @@ internal data class AuraButtonAccessibility(
 
 @Stable
 internal class AuraButtonActionGate {
-    private var inFlight: Boolean = false
+    private var inFlightState by mutableStateOf(false)
+    private var activeJob: Job? = null
 
     val isInFlight: Boolean
-        get() = inFlight
+        get() = inFlightState
 
     fun tryInvoke(
         busy: Boolean,
         disabled: Boolean,
         action: () -> Unit,
     ): Boolean {
-        if (busy || disabled || inFlight) return false
-        inFlight = true
+        if (busy || disabled || inFlightState || activeJob?.isActive == true) return false
+        inFlightState = true
         return try {
             action()
             true
         } finally {
-            inFlight = false
+            inFlightState = false
         }
     }
 
@@ -129,16 +135,34 @@ internal class AuraButtonActionGate {
         disabled: Boolean,
         action: suspend () -> Unit,
     ): Boolean {
-        if (busy || disabled || inFlight) return false
-        inFlight = true
-        scope.launch {
-            try {
-                action()
-            } catch (e: CancellationException) {
-                throw e
-            } finally {
-                inFlight = false
+        if (busy || disabled || inFlightState || activeJob?.isActive == true || !scope.isActive) {
+            return false
+        }
+        inFlightState = true
+        val launched = try {
+            scope.launch {
+                try {
+                    action()
+                } catch (e: CancellationException) {
+                    throw e
+                }
             }
+        } catch (e: Throwable) {
+            inFlightState = false
+            throw e
+        }
+        activeJob = launched
+        launched.invokeOnCompletion {
+            if (activeJob === launched) {
+                activeJob = null
+            }
+            inFlightState = false
+        }
+        if (launched.isCompleted) {
+            if (activeJob === launched) {
+                activeJob = null
+            }
+            inFlightState = false
         }
         return true
     }
@@ -249,6 +273,41 @@ fun AuraButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val gate = remember { AuraButtonActionGate() }
+    val effectiveSpec = remember(spec, gate.isInFlight) {
+        if (gate.isInFlight && !spec.busy) spec.copy(busy = true) else spec
+    }
+    AuraButtonContent(
+        spec = effectiveSpec,
+        onClick = { gate.tryInvoke(effectiveSpec.busy, effectiveSpec.disabled, onClick) },
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun AuraButton(
+    spec: AuraButtonSpec,
+    modifier: Modifier = Modifier,
+    onClickSuspend: suspend () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val gate = remember { AuraButtonActionGate() }
+    val effectiveSpec = remember(spec, gate.isInFlight) {
+        if (gate.isInFlight && !spec.busy) spec.copy(busy = true) else spec
+    }
+    AuraButtonContent(
+        spec = effectiveSpec,
+        onClick = { gate.tryLaunch(scope, effectiveSpec.busy, effectiveSpec.disabled, onClickSuspend) },
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun AuraButtonContent(
+    spec: AuraButtonSpec,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val colors = LocalAuraColors.current
     val reducedMotion = rememberReducedMotionEnabled()
     val metrics = remember(spec.size) { resolveAuraButtonMetrics(spec.size) }
@@ -256,7 +315,6 @@ fun AuraButton(
         resolveAuraButtonVisuals(spec.style, colors, spec.busy, spec.disabled)
     }
     val accessibility = remember(spec) { resolveAuraButtonAccessibility(spec) }
-    val gate = remember { AuraButtonActionGate() }
 
     val animatedBg = rememberAuraAnimatedColor(
         targetColor = visuals.background,
@@ -289,7 +347,7 @@ fun AuraButton(
             metrics = metrics,
             accessibility = accessibility,
             visuals = animatedVisuals,
-            onClick = { gate.tryInvoke(spec.busy, spec.disabled, onClick) },
+            onClick = onClick,
             modifier = modifier,
         )
     } else {
@@ -303,7 +361,7 @@ fun AuraButton(
                 metrics = metrics,
                 accessibility = accessibility,
                 visuals = animatedVisuals,
-                onClick = { gate.tryInvoke(spec.busy, spec.disabled, onClick) },
+                onClick = onClick,
             )
             Text(
                 text = accessibility.disabledReason,

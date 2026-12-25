@@ -21,9 +21,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -93,6 +96,7 @@ fun <T> ViewTabs(
 ) {
     val colors = LocalAuraColors.current
     val reducedMotion = rememberReducedMotionEnabled()
+    val focusRequesters = remember(tabs.size) { List(tabs.size) { FocusRequester() } }
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -111,6 +115,7 @@ fun <T> ViewTabs(
                     isSelected = isSelected,
                     colors = colors,
                     reducedMotion = reducedMotion,
+                    focusRequester = focusRequesters[index],
                     onClick = {
                         if (!tab.disabled) {
                             onSelect(tab.id)
@@ -119,7 +124,11 @@ fun <T> ViewTabs(
                     onNavigate = { direction ->
                         val nextIdx = resolveNextViewTabIndex(tabs, index, direction)
                         if (nextIdx != null) {
+                            focusRequesters[nextIdx].requestFocus()
                             onSelect(tabs[nextIdx].id)
+                            true
+                        } else {
+                            false
                         }
                     },
                 )
@@ -135,8 +144,9 @@ private fun <T> ViewTabTrigger(
     isSelected: Boolean,
     colors: AuraColors,
     reducedMotion: Boolean,
+    focusRequester: FocusRequester,
     onClick: () -> Unit,
-    onNavigate: (ViewTabNavigationDirection) -> Unit,
+    onNavigate: (ViewTabNavigationDirection) -> Boolean,
 ) {
     val targetLabelColor = if (isSelected) colors.ink else colors.ink2
     val targetIndicatorColor = if (isSelected) colors.ink else Color.Transparent
@@ -157,14 +167,10 @@ private fun <T> ViewTabTrigger(
         modifier = Modifier
             .heightIn(min = AuraTokens.Control.TouchMin)
             .widthIn(min = AuraTokens.Control.TouchMin)
-            .selectable(
-                selected = isSelected,
-                enabled = !tab.disabled,
-                role = Role.Tab,
-                onClick = onClick,
-            )
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (tab.disabled || keyEvent.type != KeyEventType.KeyDown) {
+                    return@onPreviewKeyEvent false
+                }
                 val direction = when (keyEvent.key) {
                     Key.DirectionRight -> ViewTabNavigationDirection.Next
                     Key.DirectionLeft -> ViewTabNavigationDirection.Previous
@@ -174,11 +180,17 @@ private fun <T> ViewTabTrigger(
                 }
                 if (direction != null) {
                     onNavigate(direction)
-                    true
                 } else {
                     false
                 }
             }
+            .focusRequester(focusRequester)
+            .selectable(
+                selected = isSelected,
+                enabled = !tab.disabled,
+                role = Role.Tab,
+                onClick = onClick,
+            )
             .semantics(mergeDescendants = true) {
                 if (tab.disabled) {
                     disabled()

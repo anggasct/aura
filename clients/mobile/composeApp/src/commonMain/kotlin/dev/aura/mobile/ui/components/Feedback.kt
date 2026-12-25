@@ -23,11 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -131,7 +127,7 @@ internal fun resolveLoadErrorPresentation(
             borderColor = colors.warn.copy(alpha = 0.45f),
             badgeBgColor = colors.warnBg,
             accentInkColor = colors.warn,
-            icon = WifiOffIcon,
+            icon = AuraIcons.WifiOff,
             liveRegionMode = LiveRegionMode.Polite,
             lastUpdatedLabel = trimmedLastUpdated?.let { "Last updated $it" },
         )
@@ -251,7 +247,7 @@ fun AuraEmptyState(
             verticalAlignment = Alignment.Top,
         ) {
             Icon(
-                imageVector = icon ?: EmptyUsersIcon,
+                imageVector = icon ?: AuraIcons.Users,
                 contentDescription = null,
                 tint = visuals.iconTint,
                 modifier = Modifier
@@ -411,59 +407,4 @@ private fun AuraLoadErrorHeader(
             }
         }
     }
-}
-
-private val WifiOffIcon: ImageVector by lazy {
-    ImageVector.Builder(
-        name = "WifiOff",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f,
-    ).apply {
-        path(
-            stroke = SolidColor(Color.Black),
-            strokeLineWidth = 1.7f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        ) {
-            moveTo(3f, 3f)
-            lineTo(21f, 21f)
-            moveTo(8.5f, 15.5f)
-            curveTo(10.4f, 13.7f, 13.6f, 13.7f, 15.5f, 15.5f)
-            moveTo(5.5f, 12.2f)
-            curveTo(6.7f, 11.1f, 8.1f, 10.3f, 9.5f, 9.9f)
-            moveTo(14.5f, 9.9f)
-            curveTo(15.9f, 10.3f, 17.3f, 11.1f, 18.5f, 12.2f)
-            moveTo(12f, 19f)
-            lineTo(12.01f, 19f)
-        }
-    }.build()
-}
-
-private val EmptyUsersIcon: ImageVector by lazy {
-    ImageVector.Builder(
-        name = "EmptyUsers",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f,
-    ).apply {
-        path(
-            stroke = SolidColor(Color.Black),
-            strokeLineWidth = 1.7f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        ) {
-            moveTo(9f, 7f)
-            arcTo(3f, 3f, 0f, true, true, 8.99f, 7f)
-            moveTo(3f, 19f)
-            curveTo(3f, 16.2f, 5.7f, 14f, 9f, 14f)
-            curveTo(12.3f, 14f, 15f, 16.2f, 15f, 19f)
-            moveTo(16f, 8f)
-            arcTo(2.5f, 2.5f, 0f, true, true, 15.99f, 8f)
-            moveTo(17f, 14.3f)
-            curveTo(19.3f, 14.8f, 21f, 16.7f, 21f, 19f)
-        }
-    }.build()
 }

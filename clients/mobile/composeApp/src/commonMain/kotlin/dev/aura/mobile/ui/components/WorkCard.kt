@@ -26,11 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -232,13 +228,13 @@ internal fun resolveWorkGroupStatus(
         WorkCardState.ChangesReady -> WorkStatusPresentation(
             label = custom ?: "Changes ready",
             color = colors.ok,
-            icon = WorkCheckCircleIcon,
+            icon = AuraIcons.CheckCircle,
             showLiveDot = false,
         )
         WorkCardState.Done -> WorkStatusPresentation(
             label = custom ?: "Done",
             color = colors.ok,
-            icon = WorkCheckCircleIcon,
+            icon = AuraIcons.CheckCircle,
             showLiveDot = false,
         )
         WorkCardState.Partial,
@@ -264,7 +260,7 @@ internal fun resolveWorkGroupStatus(
         WorkCardState.Cancelled -> WorkStatusPresentation(
             label = custom ?: "Stopped",
             color = colors.ink2,
-            icon = WorkStopCircleIcon,
+            icon = AuraIcons.StopCircle,
             showLiveDot = false,
         )
     }
@@ -310,7 +306,7 @@ internal fun resolveWorkTaskStatus(
         WorkTaskState.Done -> WorkStatusPresentation(
             label = custom ?: "Done",
             color = colors.ok,
-            icon = WorkCheckCircleIcon,
+            icon = AuraIcons.CheckCircle,
             showLiveDot = false,
         )
         WorkTaskState.Failed -> WorkStatusPresentation(
@@ -322,13 +318,13 @@ internal fun resolveWorkTaskStatus(
         WorkTaskState.Cancelled -> WorkStatusPresentation(
             label = custom ?: "Stopped",
             color = colors.ink2,
-            icon = WorkStopCircleIcon,
+            icon = AuraIcons.StopCircle,
             showLiveDot = false,
         )
         WorkTaskState.Skipped -> WorkStatusPresentation(
             label = custom ?: "Skipped",
             color = colors.ink2,
-            icon = WorkSkipCircleIcon,
+            icon = AuraIcons.MinusCircle,
             showLiveDot = false,
         )
     }
@@ -341,7 +337,7 @@ internal fun resolveWorkCheckPresentation(
     WorkCardCheckStatus.Approved -> WorkCheckPresentation(
         label = "Checked",
         color = colors.ok,
-        icon = WorkCheckCircleIcon,
+        icon = AuraIcons.CheckCircle,
     )
     WorkCardCheckStatus.ChangesRequested -> WorkCheckPresentation(
         label = "Check found issues",
@@ -709,74 +705,4 @@ private fun WorkCardActionsRow(
             )
         }
     }
-}
-
-private val WorkCheckCircleIcon: ImageVector by lazy {
-    ImageVector.Builder(
-        name = "WorkCheckCircle",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f,
-    ).apply {
-        path(
-            stroke = SolidColor(Color.Black),
-            strokeLineWidth = 1.7f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        ) {
-            moveTo(12f, 3f)
-            arcTo(9f, 9f, 0f, true, true, 11.99f, 3f)
-            moveTo(8.5f, 12.2f)
-            lineTo(10.8f, 14.5f)
-            lineTo(15.8f, 9.5f)
-        }
-    }.build()
-}
-
-private val WorkStopCircleIcon: ImageVector by lazy {
-    ImageVector.Builder(
-        name = "WorkStopCircle",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f,
-    ).apply {
-        path(
-            stroke = SolidColor(Color.Black),
-            strokeLineWidth = 1.7f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        ) {
-            moveTo(12f, 3f)
-            arcTo(9f, 9f, 0f, true, true, 11.99f, 3f)
-            moveTo(9f, 9f)
-            lineTo(15f, 9f)
-            lineTo(15f, 15f)
-            lineTo(9f, 15f)
-            close()
-        }
-    }.build()
-}
-
-private val WorkSkipCircleIcon: ImageVector by lazy {
-    ImageVector.Builder(
-        name = "WorkSkipCircle",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f,
-    ).apply {
-        path(
-            stroke = SolidColor(Color.Black),
-            strokeLineWidth = 1.7f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        ) {
-            moveTo(12f, 3f)
-            arcTo(9f, 9f, 0f, true, true, 11.99f, 3f)
-            moveTo(8f, 12f)
-            lineTo(16f, 12f)
-        }
-    }.build()
 }

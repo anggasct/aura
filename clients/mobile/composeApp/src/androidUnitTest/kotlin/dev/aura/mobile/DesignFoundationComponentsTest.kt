@@ -26,6 +26,7 @@ import dev.aura.mobile.ui.components.WorkCardSecondaryStyle
 import dev.aura.mobile.ui.components.WorkCardState
 import dev.aura.mobile.ui.components.WorkTaskState
 import dev.aura.mobile.ui.components.formatWorkTaskSubtitle
+import dev.aura.mobile.ui.components.normalizeAttentionDetails
 import dev.aura.mobile.ui.components.resolveAttentionCardPresentation
 import dev.aura.mobile.ui.components.resolveAuraButtonAccessibility
 import dev.aura.mobile.ui.components.resolveAuraButtonMetrics
@@ -40,10 +41,15 @@ import dev.aura.mobile.ui.components.resolveWorkCardSurfaceColors
 import dev.aura.mobile.ui.components.resolveWorkCheckPresentation
 import dev.aura.mobile.ui.components.resolveWorkGroupStatus
 import dev.aura.mobile.ui.components.resolveWorkTaskStatus
+import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.theme.AuraTokens
 import dev.aura.mobile.ui.theme.auraColorsFor
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -194,6 +200,52 @@ class DesignFoundationComponentsTest {
         job.cancelAndJoin()
         assertFalse(gate.isInFlight)
 
+        var threwSync = false
+        try {
+            gate.tryInvoke(busy = false, disabled = false) {
+                error("boom")
+            }
+        } catch (_: IllegalStateException) {
+            threwSync = true
+        }
+        assertTrue(threwSync)
+        assertFalse(gate.isInFlight)
+        assertTrue(gate.tryInvoke(busy = false, disabled = false) { clicks++ })
+        assertEquals(2, clicks)
+
+        val caughtErrors = mutableListOf<Throwable>()
+        val handler = CoroutineExceptionHandler { _, throwable -> caughtErrors += throwable }
+        val supervisorScope = CoroutineScope(coroutineContext + SupervisorJob() + handler)
+        assertTrue(
+            gate.tryLaunch(supervisorScope, busy = false, disabled = false) {
+                error("async boom")
+            },
+        )
+        runCurrent()
+        assertEquals(1, caughtErrors.size)
+        assertFalse(gate.isInFlight)
+        var recoveredAfterAsyncError = false
+        assertTrue(
+            gate.tryLaunch(supervisorScope, busy = false, disabled = false) {
+                recoveredAfterAsyncError = true
+            },
+        )
+        runCurrent()
+        assertTrue(recoveredAfterAsyncError)
+        assertFalse(gate.isInFlight)
+        supervisorScope.cancel()
+
+        val cancelledScope = CoroutineScope(coroutineContext + SupervisorJob())
+        cancelledScope.cancel()
+        var ranOnCancelledScope = false
+        assertFalse(
+            gate.tryLaunch(cancelledScope, busy = false, disabled = false) {
+                ranOnCancelledScope = true
+            },
+        )
+        assertFalse(ranOnCancelledScope)
+        assertFalse(gate.isInFlight)
+
         val busyA11y = resolveAuraButtonAccessibility(
             AuraButtonSpec(label = "Save", busy = true, busyLabel = "  Saving...  "),
         )
@@ -313,6 +365,12 @@ class DesignFoundationComponentsTest {
             AttentionSecondaryStyle.entries.toSet(),
         )
 
+        assertEquals(
+            listOf("Target: nightly-backup.timer", "Restart takes 3 seconds"),
+            normalizeAttentionDetails(listOf("  Target: nightly-backup.timer  ", "", "   ", "\tRestart takes 3 seconds\n")),
+        )
+        assertTrue(normalizeAttentionDetails(listOf("", "   ", "\n\t")).isEmpty())
+
         val attentionSrc = readComponentSource("AttentionCard.kt")
         assertFalse(attentionSrc.contains("Markdown"))
         assertFalse(attentionSrc.contains("AnnotatedString"))
@@ -321,6 +379,7 @@ class DesignFoundationComponentsTest {
         assertFalse(attentionSrc.contains("LocalUriHandler"))
         assertFalse(attentionSrc.contains("AsyncImage"))
         assertFalse(attentionSrc.contains("Image("))
+        assertTrue(attentionSrc.contains("normalizeAttentionDetails("))
     }
 
     @Test
@@ -518,14 +577,32 @@ class DesignFoundationComponentsTest {
         }
 
         val buttonSrc = readComponentSource("AuraButton.kt")
-        assertTrue(buttonSrc.contains("heightIn(min = metrics.touchMinSize)"))
+        val outerHitboxIdx = buttonSrc.indexOf("heightIn(min = metrics.touchMinSize)")
+        val outerClickableIdx = buttonSrc.indexOf(".clickable(", startIndex = outerHitboxIdx)
+        val innerPaintedIdx = buttonSrc.indexOf(".height(metrics.visualHeight)", startIndex = outerClickableIdx)
+        assertTrue(outerHitboxIdx >= 0)
+        assertTrue("Outer 48dp Box must hold clickable before inner 44dp Row", outerClickableIdx > outerHitboxIdx)
+        assertTrue("Inner visual height must come after outer clickable hitbox", innerPaintedIdx > outerClickableIdx)
         assertTrue(buttonSrc.contains("widthIn(min = metrics.touchMinSize)"))
-        assertTrue(buttonSrc.contains("height(metrics.visualHeight)"))
         assertTrue(buttonSrc.contains("Role.Button"))
+        assertTrue(buttonSrc.contains("onClickSuspend: suspend () -> Unit"))
+        assertTrue(buttonSrc.contains("rememberCoroutineScope()"))
+        assertTrue(buttonSrc.contains("gate.tryLaunch("))
+        assertTrue(buttonSrc.contains("gate.isInFlight"))
 
         val listRowSrc = readComponentSource("AuraListRow.kt")
-        assertTrue(listRowSrc.contains("heightIn(min = AuraTokens.Control.TouchMin)"))
-        assertTrue(listRowSrc.contains("Role.Button"))
+        val listRowIconDeclIdx = listRowSrc.indexOf("private fun AuraListRowIconBox(")
+        val listRowBodyDeclIdx = listRowSrc.indexOf("private fun AuraListRowBody(")
+        val listRowOuterSection = listRowSrc.substring(0, listRowIconDeclIdx)
+        val listRowBodySection = listRowSrc.substring(listRowBodyDeclIdx)
+        assertTrue(listRowIconDeclIdx > 0)
+        assertTrue(listRowBodyDeclIdx > listRowIconDeclIdx)
+        assertFalse("Leading icon must not sit outside AuraListRowBody", listRowOuterSection.contains("AuraListRowIconBox("))
+        assertTrue("Leading icon must sit inside AuraListRowBody", listRowBodySection.contains("AuraListRowIconBox("))
+        assertTrue("Trailing AuraButton must remain sibling outside AuraListRowBody", listRowOuterSection.contains("AuraButton("))
+        assertFalse("AuraListRowBody must not nest AuraButton inside clickable container", listRowBodySection.contains("AuraButton("))
+        assertTrue(listRowBodySection.contains("heightIn(min = AuraTokens.Control.TouchMin)"))
+        assertTrue(listRowBodySection.contains("Role.Button"))
         assertTrue(listRowSrc.contains("AuraButtonSize.Row"))
 
         val tabsSrc = readComponentSource("ViewTabs.kt")
@@ -534,6 +611,67 @@ class DesignFoundationComponentsTest {
         assertTrue(tabsSrc.contains("heightIn(min = AuraTokens.Control.TouchMin)"))
         assertTrue(tabsSrc.contains("widthIn(min = AuraTokens.Control.TouchMin)"))
         assertTrue(tabsSrc.contains("height(AuraTokens.Control.RowHeight)"))
+        assertTrue(tabsSrc.contains("List(tabs.size) { FocusRequester() }"))
+        assertTrue(tabsSrc.contains("focusRequesters[nextIdx].requestFocus()"))
+        val keyEventIdx = tabsSrc.indexOf(".onPreviewKeyEvent")
+        val focusReqIdx = tabsSrc.indexOf(".focusRequester(focusRequester)")
+        val selectableIdx = tabsSrc.indexOf(".selectable(")
+        assertTrue("onPreviewKeyEvent must appear before focusRequester", keyEventIdx in 0 until focusReqIdx)
+        assertTrue("focusRequester must appear before selectable", focusReqIdx in 0 until selectableIdx)
+
+        val workCardSrc = readComponentSource("WorkCard.kt")
+        val taskRowDeclIdx = workCardSrc.indexOf("private fun WorkCardTaskRow(")
+        assertTrue(taskRowDeclIdx > 0)
+        val taskRowSection = workCardSrc.substring(taskRowDeclIdx)
+        assertTrue(taskRowSection.contains("heightIn(min = AuraTokens.Control.TouchMin)"))
+        assertTrue(taskRowSection.contains("clickable(role = Role.Button, onClick = onSelect)"))
+
+        for (fileName in listOf("AttentionCard.kt", "WorkCard.kt", "Feedback.kt")) {
+            assertFalse(
+                "$fileName should use centralized AuraIcons rather than local ImageVector.Builder",
+                readComponentSource(fileName).contains("ImageVector.Builder"),
+            )
+        }
+        assertNotNull(AuraIcons.MessageSquare)
+        assertNotNull(AuraIcons.CheckCircle)
+        assertNotNull(AuraIcons.StopCircle)
+        assertNotNull(AuraIcons.MinusCircle)
+        assertNotNull(AuraIcons.WifiOff)
+        assertNotNull(AuraIcons.Users)
+
+        val darkColors = auraColorsFor(AuraPalette.MONOCHROME, isDark = true)
+        val allDefaultLabels = buildList {
+            add(resolveAuraButtonAccessibility(AuraButtonSpec(label = "Save", busy = true)).stateDescription.orEmpty())
+            AuraListRowState.entries.forEach { state ->
+                resolveAuraListRowPresentation(state, null, darkColors).statusLabel?.let(::add)
+            }
+            AttentionCardKind.entries.forEach { kind ->
+                add(resolveAttentionCardPresentation(AttentionCardModel(kind = kind, title = "Title"), darkColors).badgeLabel)
+            }
+            WorkCardState.entries.forEach { state ->
+                add(resolveWorkGroupStatus(state, null, darkColors).label)
+            }
+            WorkTaskState.entries.forEach { state ->
+                add(resolveWorkTaskStatus(state, null, darkColors).label)
+            }
+            WorkCardCheckStatus.entries.forEach { status ->
+                add(resolveWorkCheckPresentation(status, darkColors).label)
+            }
+            add(WORK_PRIVATE_LABEL)
+            AuraLoadErrorVariant.entries.forEach { variant ->
+                val p = resolveLoadErrorPresentation(variant, null, "14:20", darkColors)
+                add(p.badgeLabel)
+                add(p.title)
+                p.lastUpdatedLabel?.let(::add)
+            }
+        }
+        val forbiddenJargon = listOf("delegate", "worktree", "sub-agent", "command center", "live agents", "staff")
+        for (label in allDefaultLabels) {
+            val lowered = label.lowercase()
+            for (term in forbiddenJargon) {
+                assertFalse("Default UI label '$label' must not contain jargon '$term'", lowered.contains(term))
+            }
+        }
 
         val variantAnnotation = AuraButtonVariant::class.java.getAnnotation(LegacyAuraPrimitive::class.java)
         assertNotNull(variantAnnotation)

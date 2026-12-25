@@ -160,10 +160,6 @@ fun AuraListRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
         ) {
-            val icon = model.leadingIcon
-            if (icon != null) {
-                AuraListRowIconBox(icon = icon, colors = colors)
-            }
             AuraListRowBody(
                 model = model,
                 presentation = presentation,
@@ -266,48 +262,58 @@ private fun AuraListRowBody(
         modifier = bodyModifier,
         contentAlignment = Alignment.CenterStart,
     ) {
-        Column(
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(AuraSpacing.Xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
         ) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+            val icon = model.leadingIcon
+            if (icon != null) {
+                AuraListRowIconBox(icon = icon, colors = colors)
+            }
+            Column(
+                modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(AuraSpacing.Xs),
             ) {
-                Text(
-                    text = model.title,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
-                )
-                val statusLabel = presentation.statusLabel
-                val statusColor = presentation.statusColor
-                val statusIcon = presentation.statusIcon
-                if (statusLabel != null && statusColor != null && statusIcon != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Xs),
-                    ) {
-                        Icon(
-                            imageVector = statusIcon,
-                            contentDescription = null,
-                            tint = statusColor,
-                            modifier = Modifier.size(AuraIconSize.Xs),
-                        )
-                        Text(
-                            text = statusLabel,
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                            color = statusColor,
-                        )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+                    verticalArrangement = Arrangement.spacedBy(AuraSpacing.Xs),
+                ) {
+                    Text(
+                        text = model.title,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                    )
+                    val statusLabel = presentation.statusLabel
+                    val statusColor = presentation.statusColor
+                    val statusIcon = presentation.statusIcon
+                    if (statusLabel != null && statusColor != null && statusIcon != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Xs),
+                        ) {
+                            Icon(
+                                imageVector = statusIcon,
+                                contentDescription = null,
+                                tint = statusColor,
+                                modifier = Modifier.size(AuraIconSize.Xs),
+                            )
+                            Text(
+                                text = statusLabel,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = statusColor,
+                            )
+                        }
                     }
                 }
-            }
-            val meta = model.meta
-            if (!meta.isNullOrBlank()) {
-                Text(
-                    text = meta,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.ink2,
-                )
+                val meta = model.meta
+                if (!meta.isNullOrBlank()) {
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.ink2,
+                    )
+                }
             }
         }
     }
