@@ -62,6 +62,7 @@ type turnLoop struct {
 	buildSteerContent    func(*turn.SteerInput) (*llm.Content, error)
 	onSteer              func(*turn.SteerInput)
 	effortState          *directEffortState
+	wakeup               *turn.WakeupMeta
 }
 
 func resolveLoopInvocationID(ctx context.Context) string {
@@ -100,6 +101,12 @@ func (l *turnLoop) run(ctx context.Context, userID, sessionID string, userMsg *l
 			userEv := llm.NewEvent(invocationID)
 			userEv.Author = userAuthor
 			userEv.Content = userMsg
+			if l.wakeup != nil {
+				if userEv.CustomMetadata == nil {
+					userEv.CustomMetadata = map[string]any{}
+				}
+				userEv.CustomMetadata["wakeup"] = l.wakeup.Clone()
+			}
 			if err := l.sessions.AppendEvent(ctx, sess, userEv); err != nil {
 				yield(nil, err)
 				return

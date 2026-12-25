@@ -115,6 +115,7 @@ export interface ChatAttachmentItem {
 export interface ChatTimelineItem {
   id: string;
   role: 'user' | 'assistant' | 'tool' | 'system';
+  metaLabel?: string;
   content: string;
   attachments?: ChatAttachmentItem[];
   turnId?: string;
@@ -679,7 +680,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
           {item.role === 'user'
             ? 'You'
             : item.role === 'system'
-              ? 'Command'
+              ? (item.metaLabel || 'Command')
               : personaName}
         </span>
         {item.streaming && <span className="badge badge-accent">Streaming</span>}

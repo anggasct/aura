@@ -34,6 +34,9 @@ type WakeupTurnRequest struct {
 	WakeupDepth      int
 	InputTainted     bool
 	InputTaintSource turn.TaintSource
+	ChildID          string
+	ChildAgentID     string
+	ChildState       string
 }
 
 type ParentTurnAdmitter interface {
@@ -121,6 +124,7 @@ func (s *OutboxSweeper) Run(ctx context.Context) {
 
 type outboxRow struct {
 	childID           string
+	childAgentID      string
 	generation        int
 	parentSessionID   string
 	parentAgentID     string
@@ -176,6 +180,9 @@ func (s *OutboxSweeper) SweepOnce(ctx context.Context) (int, error) {
 			Text:           FormatWakeupPrompt(row.childID, row.generation, row.childState, row.summary),
 			WakeupDepth:    row.parentWakeupDepth + 1,
 			InputTainted:   row.tainted,
+			ChildID:        row.childID,
+			ChildAgentID:   row.childAgentID,
+			ChildState:     row.childState,
 		}
 		if row.tainted {
 			req.InputTaintSource = turn.TaintSourceParentChild
@@ -207,14 +214,15 @@ func (s *OutboxSweeper) claimPending(ctx context.Context, now time.Time) ([]outb
 	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
 		conn := sqlite.Conn(txCtx, s.db)
 		rows, err := conn.QueryContext(txCtx,
-			`SELECT child_id, generation, parent_session_id, parent_agent_id,
-			        parent_origin, parent_reply_context_json, parent_wakeup_depth,
-			        child_state, tainted, summary
-			 FROM child_completion_outbox
-			 WHERE delivered_at IS NULL
-			   AND attempts < ?
-			   AND (claimed_at IS NULL OR claimed_at < ?)
-			 ORDER BY created_at ASC, child_id ASC, generation ASC
+			`SELECT o.child_id, COALESCE(cr.agent_id, ''), o.generation, o.parent_session_id, o.parent_agent_id,
+			        o.parent_origin, o.parent_reply_context_json, o.parent_wakeup_depth,
+			        o.child_state, o.tainted, o.summary
+			 FROM child_completion_outbox o
+			 LEFT JOIN child_run cr ON cr.id = o.child_id
+			 WHERE o.delivered_at IS NULL
+			   AND o.attempts < ?
+			   AND (o.claimed_at IS NULL OR o.claimed_at < ?)
+			 ORDER BY o.created_at ASC, o.child_id ASC, o.generation ASC
 			 LIMIT ?`,
 			outboxMaxAttempts, staleCutoff, outboxBatchLimit,
 		)
@@ -226,7 +234,7 @@ func (s *OutboxSweeper) claimPending(ctx context.Context, now time.Time) ([]outb
 			var r outboxRow
 			var tainted int
 			if err := rows.Scan(
-				&r.childID, &r.generation, &r.parentSessionID, &r.parentAgentID,
+				&r.childID, &r.childAgentID, &r.generation, &r.parentSessionID, &r.parentAgentID,
 				&r.parentOrigin, &r.parentReplyJSON, &r.parentWakeupDepth,
 				&r.childState, &tainted, &r.summary,
 			); err != nil {

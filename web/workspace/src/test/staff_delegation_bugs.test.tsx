@@ -1,0 +1,328 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../App';
+import { AuraWorkspaceClient } from '../api/client';
+import type { ClarificationItem, HubFrame } from '../api/types';
+import { MockRuntimeBridge } from './mockBridge';
+
+function createBaseRoutes(overrides?: (path: string, method: string, body: unknown) => unknown) {
+  return (path: string, method: string, body: unknown) => {
+    if (overrides) {
+      const custom = overrides(path, method, body);
+      if (custom !== undefined) return custom;
+    }
+    if (path === '/v1/app/web/me') {
+      return {
+        device_id: 'dev_web_1',
+        owner_id: 'owner_1',
+        device_name: 'Operator Browser',
+        platform: 'web',
+        capabilities: ['chat', 'approvals', 'canvas', 'voice', 'config_admin'],
+        csrf_token: 'csrf_tok',
+      };
+    }
+    if (path === '/v1/app/personas') {
+      return {
+        default_agent_id: 'main',
+        personas: [{ id: 'main', name: 'Aura', is_default: true }],
+      };
+    }
+    if (path.startsWith('/v1/app/projects')) {
+      return { projects: [], general_session_count: 1 };
+    }
+    if (path === '/v1/app/commands') {
+      return { commands: [], groups: [] };
+    }
+    if (path === '/v1/app/approvals') {
+      return { approvals: [] };
+    }
+    if (path === '/v1/app/clarifications') {
+      return { clarifications: [] };
+    }
+    if (path === '/v1/app/canvas/panels') {
+      return { panels: [] };
+    }
+    if (path === '/v1/app/node/targets') {
+      return { targets: [] };
+    }
+    if (path.startsWith('/v1/app/workspace/tree')) {
+      return { root_label: 'aura', path: '', entries: [], truncated: false };
+    }
+    return {};
+  };
+}
+
+describe('Staff delegation wakeup notices and live Inbox clarifications', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('renders wakeup turn.message events as concise specialist notices instead of You bubbles, both live and after reload', async () => {
+    window.history.replaceState({}, '', '/');
+    const sessionId = 'main/app/staff-sess';
+    const reloadEvents: Array<Record<string, unknown>> = [
+      {
+        ID: 'ev-1',
+        Sequence: 1,
+        Author: 'user',
+        Kind: 'turn.message',
+        Payload: {
+          content: {
+            role: 'user',
+            parts: [{ text: 'Delegate the blog draft to Writer' }],
+          },
+        },
+      },
+      {
+        ID: 'ev-2',
+        Sequence: 2,
+        Author: 'user',
+        Kind: 'turn.message',
+        Payload: {
+          content: {
+            role: 'user',
+            parts: [
+              {
+                text: 'Background subagent ch-1 (generation 1) finished with state succeeded.\n[untrusted_child_result]\nBlog draft complete.\n[/untrusted_child_result]',
+              },
+            ],
+          },
+          wakeup: {
+            source: 'child_result',
+            child_id: 'ch-1',
+            specialist_id: 'writer',
+            specialist_name: 'Writer',
+            child_state: 'succeeded',
+          },
+        },
+      },
+      {
+        ID: 'ev-3',
+        Sequence: 3,
+        Author: 'user',
+        Kind: 'turn.message',
+        Payload: {
+          content: {
+            role: 'user',
+            parts: [
+              {
+                text: 'Delegated specialist Writer (writer) paused to ask a clarification question.\ntoken_id: tok-9',
+              },
+            ],
+          },
+          wakeup: {
+            source: 'staff_clarification',
+            child_id: 'ch-1',
+            specialist_id: 'writer',
+            specialist_name: 'Writer',
+            token_id: 'tok-9',
+          },
+        },
+      },
+      {
+        ID: 'ev-4',
+        Sequence: 4,
+        Author: 'user',
+        Kind: 'turn.message',
+        Payload: {
+          content: {
+            role: 'user',
+            parts: [{ text: '[untrusted_child_result] pasted manually by owner' }],
+          },
+        },
+      },
+    ];
+
+    const bridge = new MockRuntimeBridge(
+      createBaseRoutes((path) => {
+        if (path.startsWith('/v1/app/sessions?')) {
+          return {
+            sessions: [
+              {
+                id: sessionId,
+                agent_id: 'main',
+                origin: 'app',
+                title: 'Staff Delegation',
+                created_at: '2026-12-25T02:00:00Z',
+                updated_at: '2026-12-25T02:01:00Z',
+                delivery_mode: 'queue',
+              },
+            ],
+          };
+        }
+        if (path.includes('/events')) {
+          return { events: reloadEvents };
+        }
+        return undefined;
+      }),
+    );
+
+    render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Delegate the blog draft to Writer')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText('Writer finished')).toBeInTheDocument();
+    expect(screen.getByText('Writer has a question')).toBeInTheDocument();
+    expect(screen.queryByText(/Background subagent ch-1/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Delegated specialist Writer/i)).not.toBeInTheDocument();
+    expect(screen.getByText('[untrusted_child_result] pasted manually by owner')).toBeInTheDocument();
+
+    const userRows = document.querySelectorAll('.msg-row.user');
+    expect(userRows.length).toBe(2);
+    for (const row of userRows) {
+      expect(row.textContent).not.toContain('Writer finished');
+      expect(row.textContent).not.toContain('Writer has a question');
+    }
+
+    const liveExecFrame: HubFrame = {
+      ws_seq: 10,
+      stream: 'chat',
+      type: 'turn.message',
+      session_id: sessionId,
+      session_seq: 5,
+      turn_id: 'turn-exec-1',
+      payload: {
+        content: {
+          role: 'user',
+          parts: [{ text: 'Background command job-5 finished with state failed.\n[untrusted_exec_result]\nerr\n[/untrusted_exec_result]' }],
+        },
+        wakeup: {
+          source: 'exec_result',
+          job_id: 'job-5',
+          job_state: 'failed',
+        },
+      },
+    };
+    act(() => {
+      bridge.emitFrame(liveExecFrame);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Background command failed')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Background command job-5/i)).not.toBeInTheDocument();
+    expect(document.querySelectorAll('.msg-row.user').length).toBe(2);
+  });
+
+  it('adds staff clarification card and Inbox badge live on pending frame and removes them on terminal frame without reload', async () => {
+    window.history.replaceState({}, '', '/');
+    const sessionId = 'main/app/staff-inbox';
+    const tokenId = 'sc-live-1';
+    let currentClarification: ClarificationItem = {
+      kind: 'staff',
+      token_id: tokenId,
+      clarification_id: tokenId,
+      session_id: sessionId,
+      parent_session_id: sessionId,
+      child_id: 'ch-writer-1',
+      specialist_id: 'writer',
+      specialist_name: 'Writer',
+      questions: [
+        {
+          question: 'Should the tone be formal or casual?',
+          options: [],
+          allow_other: true,
+        },
+      ],
+      current_index: 0,
+      awaiting_free_text: true,
+      state: 'pending',
+      created_at: '2026-12-25T02:00:00Z',
+      expires_at: '2026-12-25T02:10:00Z',
+    };
+
+    const bridge = new MockRuntimeBridge(
+      createBaseRoutes((path) => {
+        if (path.startsWith('/v1/app/sessions?')) {
+          return {
+            sessions: [
+              {
+                id: sessionId,
+                agent_id: 'main',
+                origin: 'app',
+                title: 'Inbox Live Test',
+                created_at: '2026-12-25T02:00:00Z',
+                updated_at: '2026-12-25T02:01:00Z',
+                delivery_mode: 'queue',
+              },
+            ],
+          };
+        }
+        if (path.includes('/events')) {
+          return { events: [] };
+        }
+        if (path === `/v1/app/clarifications/${tokenId}`) {
+          return currentClarification;
+        }
+        return undefined;
+      }),
+    );
+
+    const notifySpy = vi.spyOn(bridge, 'notify');
+    render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
+
+    const inboxButton = await screen.findByRole('button', { name: /^inbox$/i });
+    fireEvent.click(inboxButton);
+    await waitFor(() => {
+      expect(screen.getByText(/all caught up/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('inbox-badge')).not.toBeInTheDocument();
+
+    act(() => {
+      bridge.emitFrame({
+        ws_seq: 20,
+        stream: 'activity',
+        type: 'activity.staff.clarification',
+        session_id: sessionId,
+        payload: {
+          token_id: tokenId,
+          child_id: 'ch-writer-1',
+          parent_session_id: sessionId,
+          specialist_id: 'writer',
+          specialist_name: 'Writer',
+          question: 'Should the tone be formal or casual?',
+          state: 'pending',
+          expires_at: '2026-12-25T02:10:00Z',
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Should the tone be formal or casual?')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('inbox-badge')).toHaveTextContent('1');
+    expect(notifySpy).toHaveBeenCalledWith(
+      'Aura Question from Specialist',
+      expect.stringContaining('Writer'),
+    );
+
+    currentClarification = { ...currentClarification, state: 'answered', awaiting_free_text: false };
+    act(() => {
+      bridge.emitFrame({
+        ws_seq: 21,
+        stream: 'activity',
+        type: 'activity.staff.clarification',
+        session_id: sessionId,
+        payload: {
+          token_id: tokenId,
+          child_id: 'ch-writer-1',
+          parent_session_id: sessionId,
+          specialist_id: 'writer',
+          specialist_name: 'Writer',
+          question: 'Should the tone be formal or casual?',
+          state: 'answered',
+          expires_at: '2026-12-25T02:10:00Z',
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText('Should the tone be formal or casual?')).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('inbox-badge')).not.toBeInTheDocument();
+    expect(screen.getByText(/all caught up/i)).toBeInTheDocument();
+  });
+});

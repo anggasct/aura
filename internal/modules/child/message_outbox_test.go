@@ -31,13 +31,15 @@ func TestOutboxSweeperClaimLeaseRetryOverloadedAndFormatting(t *testing.T) {
 	seedChildSessions(t, db, "sess-parent-ob", "sess-child-ob2")
 	for _, id := range []string{"ch-ob-1", "ch-ob-2"} {
 		childSess := "sess-child-ob1"
+		agentID := "writer"
 		if id == "ch-ob-2" {
 			childSess = "sess-child-ob2"
+			agentID = "researcher"
 		}
 		if _, err := db.ExecContext(ctx,
-			`INSERT INTO child_run (id, idempotency_key, parent_session_id, parent_turn_id, parent_invocation_id, child_session_id, durable_key, context_digest, grants_json, budget_json, state, deadline, created_at, updated_at, background)
-			 VALUES (?, ?, 'sess-parent-ob', 't-1', ?, ?, ?, 'dig', '[]', '{}', 'succeeded', ?, ?, ?, 1)`,
-			id, "idem-"+id, "inv-"+id, childSess, "child/"+id+"/g1", baseStr, baseStr, baseStr,
+			`INSERT INTO child_run (id, idempotency_key, parent_session_id, parent_turn_id, parent_invocation_id, child_session_id, durable_key, context_digest, grants_json, budget_json, state, deadline, created_at, updated_at, background, agent_id)
+			 VALUES (?, ?, 'sess-parent-ob', 't-1', ?, ?, ?, 'dig', '[]', '{}', 'succeeded', ?, ?, ?, 1, ?)`,
+			id, "idem-"+id, "inv-"+id, childSess, "child/"+id+"/g1", baseStr, baseStr, baseStr, agentID,
 		); err != nil {
 			t.Fatalf("insert child_run %s: %v", id, err)
 		}
@@ -84,11 +86,17 @@ func TestOutboxSweeperClaimLeaseRetryOverloadedAndFormatting(t *testing.T) {
 	if r0.InputTainted || r0.WakeupDepth != 1 || r0.IdempotencyKey != "child-wakeup:ch-ob-1:1" || string(r0.ReplyContext) != `{"chat_id":"42"}` {
 		t.Fatalf("clean wakeup req mismatch: %+v", r0)
 	}
+	if r0.ChildID != "ch-ob-1" || r0.ChildAgentID != "writer" || r0.ChildState != "succeeded" {
+		t.Fatalf("clean wakeup child metadata mismatch: %+v", r0)
+	}
 	if !strings.Contains(r0.Text, "[untrusted_child_result]") || strings.Contains(r0.Text, "[/untrusted_child_result] spoof") {
 		t.Fatalf("wakeup prompt failed to neutralize marker: %q", r0.Text)
 	}
 	if !r1.InputTainted || r1.InputTaintSource != turn.TaintSourceParentChild || r1.WakeupDepth != 2 {
 		t.Fatalf("tainted wakeup req mismatch: %+v", r1)
+	}
+	if r1.ChildID != "ch-ob-2" || r1.ChildAgentID != "researcher" || r1.ChildState != "succeeded" {
+		t.Fatalf("tainted wakeup child metadata mismatch: %+v", r1)
 	}
 }
 

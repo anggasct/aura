@@ -58,6 +58,12 @@ sealed interface ChatTimelineItem {
         override val key: String,
         val entry: CommandTimelineEntry,
     ) : ChatTimelineItem
+
+    data class SystemNotice(
+        override val key: String,
+        val text: String,
+        val isError: Boolean = false,
+    ) : ChatTimelineItem
 }
 
 fun buildChatTimeline(
@@ -214,6 +220,19 @@ fun buildChatTimeline(
 
         if (ev.kind == "turn.completed" || ev.kind == "turn.cancelled") {
             flushAssistantTurn(inProgress = false)
+            return@forEachIndexed
+        }
+
+        val wakeup = TurnEventExtractor.extractWakeup(ev)
+        if (wakeup != null) {
+            flushAssistantTurn()
+            timeline.add(
+                ChatTimelineItem.SystemNotice(
+                    key = "sys:$evKey",
+                    text = TurnEventExtractor.formatWakeupSummary(wakeup),
+                    isError = wakeup.isError,
+                ),
+            )
             return@forEachIndexed
         }
 
