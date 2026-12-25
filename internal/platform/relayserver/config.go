@@ -3,6 +3,7 @@ package relayserver
 import (
 	"encoding/hex"
 	"log/slog"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -34,6 +35,8 @@ const (
 	DefaultHTTPIdleTimeout       = 60 * time.Second
 	DefaultHTTPBodyReadTimeout   = 5 * time.Second
 	DefaultAppPackageName        = "dev.aura.mobile"
+	DefaultPushGlobalPerMinute   = 10000
+	DefaultPushMaxNonceEntries   = 65536
 )
 
 type Config struct {
@@ -64,6 +67,14 @@ type Config struct {
 	HTTPReadHeaderTimeout time.Duration
 	HTTPIdleTimeout       time.Duration
 	HTTPBodyReadTimeout   time.Duration
+	PushCredentialsFile   string
+	PushSecretFile        string
+	PushGlobalPerMinute   int
+	PushMaxNonceEntries   int
+	PushFCMBaseURL        string
+	PushFCMTokenURI       string
+	PushHTTPClient        *http.Client
+	PushClock             func() time.Time
 	Logger                *slog.Logger
 }
 
@@ -89,6 +100,8 @@ func DefaultConfig() Config {
 		HTTPReadHeaderTimeout: DefaultHTTPReadHeaderTimeout,
 		HTTPIdleTimeout:       DefaultHTTPIdleTimeout,
 		HTTPBodyReadTimeout:   DefaultHTTPBodyReadTimeout,
+		PushGlobalPerMinute:   DefaultPushGlobalPerMinute,
+		PushMaxNonceEntries:   DefaultPushMaxNonceEntries,
 	}
 }
 
@@ -153,6 +166,12 @@ func (c *Config) withDefaults() Config {
 	}
 	if out.HTTPBodyReadTimeout <= 0 {
 		out.HTTPBodyReadTimeout = DefaultHTTPBodyReadTimeout
+	}
+	if out.PushGlobalPerMinute <= 0 {
+		out.PushGlobalPerMinute = DefaultPushGlobalPerMinute
+	}
+	if out.PushMaxNonceEntries <= 0 {
+		out.PushMaxNonceEntries = DefaultPushMaxNonceEntries
 	}
 	if out.Logger == nil {
 		out.Logger = slog.New(slog.DiscardHandler)
@@ -318,6 +337,17 @@ func (c *Config) Validate() error {
 	}
 	if _, err := normalizeAppCertSHA256(c.AppCertSHA256); err != nil {
 		return err
+	}
+	hasCreds := strings.TrimSpace(c.PushCredentialsFile) != ""
+	hasSecret := strings.TrimSpace(c.PushSecretFile) != ""
+	if hasCreds != hasSecret {
+		return errNew(ErrorCodeInvalidArgument, "push-credentials and push-secret-file must both be set to enable push gateway")
+	}
+	if c.PushGlobalPerMinute < 0 {
+		return errNew(ErrorCodeInvalidArgument, "push-global-per-minute must not be negative")
+	}
+	if c.PushMaxNonceEntries < 0 {
+		return errNew(ErrorCodeInvalidArgument, "push-max-nonce-entries must not be negative")
 	}
 	return nil
 }
