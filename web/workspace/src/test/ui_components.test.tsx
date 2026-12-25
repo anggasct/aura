@@ -76,8 +76,34 @@ describe.each(THEMES)('Shared UI foundation components (%s theme)', (theme) => {
     const asyncBtn = screen.getByRole('button', { name: 'Run once' });
     fireEvent.click(asyncBtn);
     fireEvent.click(asyncBtn);
+    fireEvent.keyDown(asyncBtn, { key: 'Enter' });
+    fireEvent.keyDown(asyncBtn, { key: ' ' });
     expect(asyncClick).toHaveBeenCalledTimes(1);
     resolvePending?.();
+    await Promise.resolve();
+
+    let rejectPending: ((reason?: unknown) => void) | undefined;
+    const failingAsyncClick = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectPending = reject;
+        }),
+    );
+    rerender(
+      <Button variant="solid" onClick={failingAsyncClick}>
+        Retryable action
+      </Button>,
+    );
+    const retryBtn = screen.getByRole('button', { name: 'Retryable action' });
+    fireEvent.click(retryBtn);
+    fireEvent.click(retryBtn);
+    expect(failingAsyncClick).toHaveBeenCalledTimes(1);
+    rejectPending?.(new Error('network down'));
+    await Promise.resolve();
+    await Promise.resolve();
+    fireEvent.click(retryBtn);
+    expect(failingAsyncClick).toHaveBeenCalledTimes(2);
+    rejectPending?.(new Error('second failure'));
     await Promise.resolve();
 
     const blockedClick = vi.fn();
@@ -107,7 +133,7 @@ describe.each(THEMES)('Shared UI foundation components (%s theme)', (theme) => {
 
     const plainDisabledClick = vi.fn();
     rerender(
-      <Button variant="ghost" disabled onClick={plainDisabledClick}>
+      <Button variant="ghost" disabled disabledReason="   " onClick={plainDisabledClick}>
         Unavailable
       </Button>,
     );
@@ -159,13 +185,30 @@ describe.each(THEMES)('Shared UI foundation components (%s theme)', (theme) => {
         expect(statusEl).toBeInTheDocument();
         expect(statusEl.closest('.ui-list-row-status')?.querySelector('svg')).not.toBeNull();
       }
-      fireEvent.click(screen.getByRole('button', { name: item.title }));
+      const rowTrigger = screen.getByRole('button', {
+        name: (accessibleName) =>
+          accessibleName.includes(item.title) &&
+          accessibleName.includes(item.meta) &&
+          (!item.expectedStatus || accessibleName.includes(item.expectedStatus)),
+      });
+      fireEvent.click(rowTrigger);
       expect(onRowClick).toHaveBeenCalledTimes(1);
       fireEvent.click(screen.getByRole('button', { name: 'Open' }));
       expect(onAction).toHaveBeenCalledTimes(1);
       expect(container.querySelectorAll('button button')).toHaveLength(0);
       unmount();
     }
+
+    render(
+      <ListRow
+        title="Static summary row"
+        meta="Updated just now"
+        ariaLabel="Static summary group"
+        testId="row-static"
+      />,
+    );
+    const staticRow = screen.getByRole('group', { name: 'Static summary group' });
+    expect(staticRow).toHaveAttribute('data-testid', 'row-static');
   });
 
   it('renders AttentionCard for question and permission kinds with plain-text-only untrusted content and a single solid primary button', () => {
@@ -415,6 +458,22 @@ describe.each(THEMES)('Shared UI foundation components (%s theme)', (theme) => {
     );
     fireEvent.click(screen.getByRole('tab', { name: 'Personas' }));
     expect(onTwoTabChange).toHaveBeenCalledWith('personas');
+
+    rerender(
+      <ViewTabs
+        tabs={[
+          { id: 'disabled_first', label: 'Locked', disabled: true },
+          { id: 'working', label: 'Working now' },
+          { id: 'personas', label: 'Personas' },
+        ]}
+        activeId="missing_id"
+        onChange={onTwoTabChange}
+        ariaLabel="Fallback tablist"
+      />,
+    );
+    expect(screen.getByRole('tab', { name: 'Locked' })).toHaveAttribute('tabindex', '-1');
+    expect(screen.getByRole('tab', { name: 'Working now' })).toHaveAttribute('tabindex', '0');
+    expect(screen.getByRole('tab', { name: 'Personas' })).toHaveAttribute('tabindex', '-1');
   });
 
   it('renders Skeleton without spinners and keeps EmptyState, LoadError failed, and LoadError offline visually and semantically distinct', () => {
@@ -473,7 +532,7 @@ describe.each(THEMES)('Shared UI foundation components (%s theme)', (theme) => {
     expect(failed).toHaveClass('ui-feedback-failed');
     expect(offline).toHaveClass('ui-feedback-offline');
 
-    expect(screen.getByText('Load error')).toBeInTheDocument();
+    expect(screen.getByText('Problem loading')).toBeInTheDocument();
     expect(screen.getByText('Offline')).toBeInTheDocument();
     expect(screen.getByText('Last updated 14:20')).toBeInTheDocument();
 

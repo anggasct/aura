@@ -65,12 +65,15 @@ export function ListRow({
     </>
   );
 
+  const hasGroupLabel = Boolean(!onClick && ariaLabel);
+
   return (
     <div
       className={rowClasses}
       data-row-state={state}
       data-testid={testId}
-      aria-label={!onClick ? ariaLabel : undefined}
+      role={hasGroupLabel ? 'group' : undefined}
+      aria-label={hasGroupLabel ? ariaLabel : undefined}
     >
       {icon ? (
         <span className="ui-list-row-icon" aria-hidden="true">
@@ -82,7 +85,7 @@ export function ListRow({
           type="button"
           className="ui-list-row-trigger"
           onClick={onClick}
-          aria-label={ariaLabel ?? title}
+          aria-label={ariaLabel}
         >
           {content}
         </button>

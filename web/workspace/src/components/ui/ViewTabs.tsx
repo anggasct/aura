@@ -32,6 +32,8 @@ export function ViewTabs<T extends string = string>({
     if (!tab.disabled) acc.push(index);
     return acc;
   }, []);
+  const hasEnabledActive = tabs.some((tab) => tab.id === activeId && !tab.disabled);
+  const fallbackFocusIndex = hasEnabledActive ? -1 : (enabledIndices[0] ?? -1);
 
   const focusAndSelect = (targetIndex: number) => {
     const target = tabs[targetIndex];
@@ -78,6 +80,7 @@ export function ViewTabs<T extends string = string>({
     >
       {tabs.map((tab, index) => {
         const isSelected = tab.id === activeId;
+        const isTabbable = (isSelected && !tab.disabled) || index === fallbackFocusIndex;
         return (
           <button
             key={tab.id}
@@ -90,7 +93,7 @@ export function ViewTabs<T extends string = string>({
             className="ui-tabs-trigger"
             aria-selected={isSelected}
             aria-controls={panelIdPrefix ? `${panelIdPrefix}-${tab.id}` : undefined}
-            tabIndex={isSelected ? 0 : -1}
+            tabIndex={isTabbable ? 0 : -1}
             disabled={tab.disabled}
             onClick={() => {
               if (!tab.disabled) onChange(tab.id);

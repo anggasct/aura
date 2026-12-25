@@ -57,7 +57,8 @@ export function Button({
   const reasonId = useId();
   const inFlightRef = useRef(false);
 
-  const hasDisabledReason = Boolean(disabled && disabledReason);
+  const trimmedReason = disabledReason?.trim();
+  const hasDisabledReason = Boolean(disabled && trimmedReason);
   const isBlocked = Boolean(busy || disabled);
   const nativeDisabled = Boolean(busy || (disabled && !hasDisabledReason));
 
@@ -71,14 +72,19 @@ export function Button({
     const result = onClick(event);
     if (result && typeof result.then === 'function') {
       inFlightRef.current = true;
-      void result.finally(() => {
-        inFlightRef.current = false;
-      });
+      void result.then(
+        () => {
+          inFlightRef.current = false;
+        },
+        () => {
+          inFlightRef.current = false;
+        },
+      );
     }
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (isBlocked && (event.key === 'Enter' || event.key === ' ')) {
+    if ((isBlocked || inFlightRef.current) && (event.key === 'Enter' || event.key === ' ')) {
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -107,7 +113,7 @@ export function Button({
       aria-disabled={isBlocked ? 'true' : undefined}
       aria-describedby={hasDisabledReason ? reasonId : undefined}
       aria-label={ariaLabel}
-      title={hasDisabledReason ? disabledReason : undefined}
+      title={hasDisabledReason ? trimmedReason : undefined}
       data-testid={testId}
       onClick={handleClick}
       onKeyDown={handleKeyDown}
@@ -125,7 +131,7 @@ export function Button({
     <span className={fullWidth ? 'ui-btn-wrap ui-btn-wrap-full' : 'ui-btn-wrap'}>
       {buttonEl}
       <span id={reasonId} className="ui-btn-reason">
-        {disabledReason}
+        {trimmedReason}
       </span>
     </span>
   );

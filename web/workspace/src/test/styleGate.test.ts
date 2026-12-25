@@ -80,6 +80,18 @@ function classNamesIn(source: string): string[] {
   return groups.flatMap((group) => group.split(/\s+/)).filter(Boolean);
 }
 
+function findUiClassLiterals(source: string): string[] {
+  const classes: string[] = [];
+  for (const match of source.matchAll(/['"](ui-[a-z0-9-]+(?:\s+ui-[a-z0-9-]+)*)['"]/g)) {
+    classes.push(...match[1].split(/\s+/));
+  }
+  return classes.filter(Boolean);
+}
+
+function findUnstyledClasses(classNames: readonly string[], stylesheet: string): string[] {
+  return classNames.filter((name) => !new RegExp(`\\.${name}(?![\\w-])`).test(stylesheet));
+}
+
 function isGuardedFoundationPath(relativePath: string): boolean {
   return (
     relativePath.startsWith('components/ui/') ||
@@ -96,24 +108,53 @@ function findHexColors(source: string): string[] {
   return [...source.matchAll(/#[0-9a-fA-F]{3,8}\b/g)].map((match) => match[0]);
 }
 
+function findRawColorFunctions(source: string): string[] {
+  return [...source.matchAll(/\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\s*\(/gi)].map((match) => match[0]);
+}
+
+function isAllowedFontSizeToken(rawValue: string): boolean {
+  const cleaned = rawValue.trim().replace(/^['"]|['"]$/g, '');
+  const tokenMatch = /^var\(\s*--type-([a-z0-9-]+)-size\s*\)$/i.exec(cleaned);
+  if (tokenMatch && allowedTypeNames.has(tokenMatch[1])) return true;
+  return allowedRemValues.has(cleaned) || cleaned === 'inherit';
+}
+
 function findOffScaleFontSizes(source: string): string[] {
   const violations: string[] = [];
 
   for (const match of source.matchAll(/font-size\s*:\s*([^;}\n]+)/gi)) {
     const value = match[1].trim();
-    const tokenMatch = /^var\(\s*--type-([a-z0-9-]+)-size\s*\)$/i.exec(value);
-    if (tokenMatch && allowedTypeNames.has(tokenMatch[1])) continue;
-    if (allowedRemValues.has(value) || value === 'inherit') continue;
-    violations.push(`font-size: ${value}`);
+    if (!isAllowedFontSizeToken(value)) {
+      violations.push(`font-size: ${value}`);
+    }
+  }
+
+  for (const match of source.matchAll(/(?:^|[;{\s])font\s*:\s*([^;}\n]+)/gi)) {
+    const declaration = match[1].trim();
+    const sizeTokens = [
+      ...declaration.matchAll(/(?:var\(\s*--[a-z0-9-]+\s*\)|\b\d+(?:\.\d+)?(?:px|rem|em|pt|%))\s*(?:\/[^\s,;]+)?/gi),
+    ];
+    for (const token of sizeTokens) {
+      const sizePart = token[0].split('/')[0].trim();
+      if (!isAllowedFontSizeToken(sizePart)) {
+        violations.push(`font: ${declaration}`);
+        break;
+      }
+    }
   }
 
   for (const match of source.matchAll(/\bfontSize\s*:\s*([^,}\n]+)/g)) {
     const value = match[1].trim();
-    const cleaned = value.replace(/^['"]|['"]$/g, '');
-    const tokenMatch = /^var\(\s*--type-([a-z0-9-]+)-size\s*\)$/i.exec(cleaned);
-    if (tokenMatch && allowedTypeNames.has(tokenMatch[1])) continue;
-    if (allowedRemValues.has(cleaned) || cleaned === 'inherit') continue;
-    violations.push(`fontSize: ${value}`);
+    if (!isAllowedFontSizeToken(value)) {
+      violations.push(`fontSize: ${value}`);
+    }
+  }
+
+  for (const match of source.matchAll(/\bfontSize\s*=\s*(?:\{([^}]+)\}|["']([^"']+)["'])/g)) {
+    const value = (match[1] ?? match[2] ?? '').trim();
+    if (!isAllowedFontSizeToken(value)) {
+      violations.push(`fontSize=${value}`);
+    }
   }
 
   return violations;
@@ -122,9 +163,22 @@ function findOffScaleFontSizes(source: string): string[] {
 describe('stylesheet contract', () => {
   it('styles every class name used by a component', () => {
     const unstyled = components.flatMap(({ path, source }) =>
-      classNamesIn(source)
-        .filter((name) => !new RegExp(`\\.${name}(?![\\w-])`).test(css))
-        .map((name) => `${path}: ${name}`),
+      findUnstyledClasses(classNamesIn(source), css).map((name) => `${path}: ${name}`),
+    );
+    expect([...new Set(unstyled)]).toEqual([]);
+  });
+
+  it('styles every ui-* class literal across components/ui and features/team including lookup maps and helpers', () => {
+    const guardedComponents = sourceFiles.filter(
+      ({ path }) =>
+        (path.startsWith('components/ui/') || path.startsWith('features/team/')) &&
+        (path.endsWith('.ts') || path.endsWith('.tsx')),
+    );
+    const allUiClasses = guardedComponents.flatMap(({ source }) => findUiClassLiterals(source));
+    expect(new Set(allUiClasses).size).toBeGreaterThanOrEqual(40);
+
+    const unstyled = guardedComponents.flatMap(({ path, source }) =>
+      findUnstyledClasses(findUiClassLiterals(source), css).map((name) => `${path}: ${name}`),
     );
     expect([...new Set(unstyled)]).toEqual([]);
   });
@@ -160,7 +214,7 @@ describe('stylesheet contract', () => {
 });
 
 describe('design foundation style guards', () => {
-  it('forbids inline style=, hex colours, and off-scale font sizes under components/ui, features/team, and ui-foundation.css', () => {
+  it('forbids inline style=, hex colours, raw colour functions, and off-scale font sizes under components/ui, features/team, and ui-foundation.css', () => {
     const guarded = sourceFiles.filter(({ path }) => isGuardedFoundationPath(path));
     expect(guarded.length).toBeGreaterThanOrEqual(7);
 
@@ -171,6 +225,9 @@ describe('design foundation style guards', () => {
       }
       for (const hex of findHexColors(source)) {
         violations.push(`${path}: hex ${hex}`);
+      }
+      for (const fn of findRawColorFunctions(source)) {
+        violations.push(`${path}: colour function ${fn}`);
       }
       for (const badSize of findOffScaleFontSizes(source)) {
         violations.push(`${path}: ${badSize}`);
@@ -202,18 +259,33 @@ describe('design foundation style guards', () => {
         !path.startsWith('features/team/'),
     );
     const totalInlineStyles = legacyFiles.reduce(
-      (sum, { source }) => sum + [...source.matchAll(/style=\{\{/g)].length,
+      (sum, { source }) => sum + [...source.matchAll(/\bstyle\s*=\s*\{\{/g)].length,
       0,
     );
     expect(totalInlineStyles).toBeLessThanOrEqual(LEGACY_INLINE_STYLE_CEILING);
   });
 
-  it('detects synthetic inline style=, hex colour, and off-scale font-size violations', () => {
+  it('detects synthetic unstyled dynamic ui-* classes, inline style=, colours, and off-scale font sizes', () => {
+    const dynamicMap = `const MAP = { ok: 'ui-btn ui-phantom-missing' };`;
+    expect(findUnstyledClasses(findUiClassLiterals(dynamicMap), css)).toEqual(['ui-phantom-missing']);
+
     expect(findInlineStyleAttributes('<div style={{ gap: 8 }} />')).toHaveLength(1);
+    expect(findInlineStyleAttributes('<div style = {{ gap: 8 }} />')).toHaveLength(1);
     expect(findInlineStyleAttributes('<div style="color:red" />')).toHaveLength(1);
-    expect(findHexColors('color: #f5f5f7; border-color: #fff;')).toEqual(['#f5f5f7', '#fff']);
+    expect([...'<div style = {{ gap: 8 }} />'.matchAll(/\bstyle\s*=\s*\{\{/g)]).toHaveLength(1);
+
+    expect(findHexColors('color: #f5f5f7; border-color: #FFF;')).toEqual(['#f5f5f7', '#FFF']);
+    expect(
+      findRawColorFunctions('background: rgba(0, 0, 0, 0.5); color: rgb(255, 0, 0); border-color: hsl(10, 50%, 50%); fill: oklch(0.5 0.1 200);'),
+    ).toEqual(['rgba(', 'rgb(', 'hsl(', 'oklch(']);
+
     expect(findOffScaleFontSizes('font-size: 11px; font-size: var(--type-body-size);')).toEqual(['font-size: 11px']);
+    expect(findOffScaleFontSizes('font: 600 11px/16px sans-serif;')).toEqual(['font: 600 11px/16px sans-serif']);
     expect(findOffScaleFontSizes('fontSize: 13, fontSize: "0.875rem"')).toEqual(['fontSize: 13']);
+    expect(findOffScaleFontSizes('<text fontSize={11} /><text fontSize="13px" />')).toEqual([
+      'fontSize=11',
+      'fontSize=13px',
+    ]);
     expect(findOffScaleFontSizes('font-size: var(--type-control-size); font-size: 1rem;')).toEqual([]);
   });
 });

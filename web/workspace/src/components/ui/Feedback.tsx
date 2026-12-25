@@ -205,7 +205,7 @@ export function LoadError({
                 : 'ui-feedback-badge ui-feedback-badge-danger'
             }
           >
-            {isOffline ? 'Offline' : 'Load error'}
+            {isOffline ? 'Offline' : 'Problem loading'}
           </span>
           <h2 id={titleId} className="ui-feedback-title">
             {resolvedTitle}
