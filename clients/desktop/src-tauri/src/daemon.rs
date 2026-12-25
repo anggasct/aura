@@ -213,7 +213,8 @@ impl CrashBackoffTracker {
 #[derive(Debug, Clone, Deserialize)]
 pub struct DaemonStartIpcRequest {
     pub profile_id: String,
-    pub workspace_root: PathBuf,
+    #[serde(default)]
+    pub workspace_root: Option<PathBuf>,
     #[serde(default = "default_loopback_bind")]
     pub bind_address: String,
     #[serde(default)]
@@ -389,6 +390,40 @@ pub fn resolve_loopback_bind(raw: &str) -> Result<SocketAddr, DesktopError> {
         return Ok(addr);
     }
     Ok(parsed)
+}
+
+pub fn resolve_or_rebind_loopback_port(raw: &str) -> Result<(SocketAddr, bool), DesktopError> {
+    let parsed: SocketAddr = raw.trim().parse().map_err(|_| {
+        DesktopError::invalid_argument(
+            "bind_address must be a valid 127.0.0.1:<port> socket address",
+        )
+    })?;
+    if parsed.ip() != IpAddr::V4(Ipv4Addr::LOCALHOST) {
+        return Err(DesktopError::invalid_argument(
+            "local engine sidecar must bind strictly to 127.0.0.1",
+        ));
+    }
+    if parsed.port() == 0 {
+        let addr = resolve_loopback_bind("127.0.0.1:0")?;
+        return Ok((addr, true));
+    }
+    if TcpListener::bind(parsed).is_ok() {
+        return Ok((parsed, false));
+    }
+    let fresh = resolve_loopback_bind("127.0.0.1:0")?;
+    Ok((fresh, true))
+}
+
+pub fn ensure_default_workspace_dir(profile_dir: &Path) -> Result<PathBuf, DesktopError> {
+    ensure_private_dir(profile_dir)?;
+    let default_ws = profile_dir.join("workspace");
+    ensure_private_dir(&default_ws)?;
+    default_ws.canonicalize().map_err(|_| {
+        DesktopError::new(
+            ErrorCode::DaemonFailed,
+            "failed to canonicalize default workspace directory",
+        )
+    })
 }
 
 fn ensure_private_dir(dir: &Path) -> Result<(), DesktopError> {
@@ -1021,14 +1056,13 @@ impl DaemonSupervisor {
         }
 
         verify_sidecar_sha256(&req.sidecar_path, &req.expected_sha256)?;
-        let bind_addr = resolve_loopback_bind(&req.bind_address)?;
+        self.stop().await?;
+        let (bind_addr, _) = resolve_or_rebind_loopback_port(&req.bind_address)?;
         req.bind_address = bind_addr.to_string();
         ensure_private_dir(&req.profile_dir)?;
         ensure_private_dir(&req.profile_dir.join("data"))?;
         let mesh = req.hybrid_mesh.as_ref();
         let envs = build_sidecar_server_env(&req.profile_dir, bind_addr, mesh)?;
-
-        self.stop().await?;
 
         let astral_boot = self.prepare_astral_ipc_bootstrap()?;
         let mut cmd = Command::new(&req.sidecar_path);
@@ -1135,7 +1169,8 @@ impl DaemonSupervisor {
 
         req.hybrid_mesh.validate_standby()?;
         verify_sidecar_sha256(&req.sidecar_path, &req.expected_sha256)?;
-        let bind_addr = resolve_loopback_bind(&req.bind_address)?;
+        self.stop().await?;
+        let (bind_addr, _) = resolve_or_rebind_loopback_port(&req.bind_address)?;
         req.bind_address = bind_addr.to_string();
         ensure_private_dir(&req.profile_dir)?;
         ensure_private_dir(&req.profile_dir.join("data"))?;
@@ -1159,8 +1194,6 @@ impl DaemonSupervisor {
             remove_profile_node_credentials(&req.profile_dir);
             (None, None)
         };
-
-        self.stop().await?;
 
         let astral_boot = self.prepare_astral_ipc_bootstrap()?;
         let mut cmd = Command::new(&req.sidecar_path);
@@ -1561,6 +1594,43 @@ impl DaemonSupervisor {
         Ok(decision)
     }
 
+    pub fn active_local_setup_context(&self) -> Result<LocalSetupContext, DesktopError> {
+        let guard = self.inner.lock().map_err(|_| {
+            DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
+        })?;
+        let running = guard.running.as_ref().ok_or_else(|| {
+            DesktopError::new(
+                ErrorCode::DaemonFailed,
+                "local daemon must be running before local setup",
+            )
+        })?;
+        let bind_addr = running.bind_addr.ok_or_else(|| {
+            DesktopError::new(
+                ErrorCode::DaemonFailed,
+                "local daemon has no loopback bind address",
+            )
+        })?;
+        match &running.last_request {
+            LastRuntimeRequest::LocalServer(req) => Ok(LocalSetupContext {
+                sidecar_path: req.sidecar_path.clone(),
+                expected_sha256: req.expected_sha256.clone(),
+                profile_dir: req.profile_dir.clone(),
+                bind_addr,
+                hybrid_mesh: req.hybrid_mesh.clone(),
+            }),
+            LastRuntimeRequest::StandaloneMesh(req) => Ok(LocalSetupContext {
+                sidecar_path: req.sidecar_path.clone(),
+                expected_sha256: req.expected_sha256.clone(),
+                profile_dir: req.profile_dir.clone(),
+                bind_addr,
+                hybrid_mesh: Some(req.hybrid_mesh.clone()),
+            }),
+            LastRuntimeRequest::ExecutorTunnel(_) => Err(DesktopError::invalid_argument(
+                "executor_node tunnel does not run a local setup server",
+            )),
+        }
+    }
+
     pub fn status(&self) -> Result<DaemonStatus, DesktopError> {
         struct PendingExitWork {
             restart: Option<(Duration, Box<LastRuntimeRequest>)>,
@@ -1779,6 +1849,153 @@ fn assign_windows_job_object(pid: u32) -> Result<WindowsJobGuard, DesktopError> 
         }
         Ok(guard)
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalSetupContext {
+    pub sidecar_path: PathBuf,
+    pub expected_sha256: String,
+    pub profile_dir: PathBuf,
+    pub bind_addr: SocketAddr,
+    pub hybrid_mesh: Option<HybridMeshConfig>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SetupLinkCliResponse {
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    deep_link: String,
+}
+
+fn extract_setup_token_from_uri(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    for (key, value) in parsed.query_pairs() {
+        if key == "token" && !value.trim().is_empty() {
+            return Some(value.trim().to_string());
+        }
+    }
+    None
+}
+
+pub async fn wait_for_loopback_setup_status(
+    bind_addr: SocketAddr,
+    timeout: Duration,
+) -> Result<(), DesktopError> {
+    if bind_addr.ip() != IpAddr::V4(Ipv4Addr::LOCALHOST) {
+        return Err(DesktopError::invalid_argument(
+            "local setup wait is permitted strictly over 127.0.0.1 loopback",
+        ));
+    }
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(2))
+        .build()
+        .map_err(|_| {
+            DesktopError::new(ErrorCode::Internal, "failed to create setup wait client")
+        })?;
+    let url = format!("http://{bind_addr}/v1/app/setup/status");
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok(resp) = client.get(&url).send().await {
+            if resp.status().is_success() {
+                return Ok(());
+            }
+            if resp.status().as_u16() == 410 {
+                return Err(DesktopError::new(
+                    ErrorCode::TransportFailed,
+                    "local daemon is already claimed",
+                ));
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(DesktopError::new(
+                ErrorCode::DaemonFailed,
+                "local daemon did not become ready for setup in time",
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+pub async fn fetch_local_setup_token_from_sidecar(
+    ctx: &LocalSetupContext,
+) -> Result<Zeroizing<String>, DesktopError> {
+    verify_sidecar_sha256(&ctx.sidecar_path, &ctx.expected_sha256)?;
+    let envs = build_sidecar_server_env(&ctx.profile_dir, ctx.bind_addr, ctx.hybrid_mesh.as_ref())?;
+    let mut cmd = Command::new(&ctx.sidecar_path);
+    cmd.args(["setup", "link", "--json"]);
+    for key in SIDECAR_REMOVED_ENV_VARS {
+        cmd.env_remove(key);
+    }
+    for (key, value) in &envs {
+        cmd.env(key, value);
+    }
+    cmd.kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(15), cmd.output())
+        .await
+        .map_err(|_| {
+            DesktopError::new(
+                ErrorCode::DaemonFailed,
+                "bundled aura setup link command timed out",
+            )
+        })?
+        .map_err(|_| {
+            DesktopError::new(
+                ErrorCode::DaemonFailed,
+                "failed to run bundled aura setup link command",
+            )
+        })?;
+    if !output.status.success() {
+        return Err(DesktopError::new(
+            ErrorCode::DaemonFailed,
+            "bundled aura setup link command failed",
+        ));
+    }
+    if output.stdout.len() > MAX_CONTROL_JSON_BYTES {
+        return Err(DesktopError::new(
+            ErrorCode::DaemonFailed,
+            "setup link output exceeded maximum size",
+        ));
+    }
+    let parsed: SetupLinkCliResponse = serde_json::from_slice(&output.stdout).map_err(|_| {
+        DesktopError::new(
+            ErrorCode::DaemonFailed,
+            "malformed JSON from bundled aura setup link",
+        )
+    })?;
+    let token = extract_setup_token_from_uri(&parsed.url)
+        .or_else(|| extract_setup_token_from_uri(&parsed.deep_link))
+        .ok_or_else(|| {
+            DesktopError::new(
+                ErrorCode::DaemonFailed,
+                "setup link output did not contain a setup token",
+            )
+        })?;
+    Ok(Zeroizing::new(token))
+}
+
+pub async fn perform_local_setup(
+    ctx: &LocalSetupContext,
+    profile_id: &str,
+    device_name: &str,
+    keychain: &KeychainService,
+    wait_timeout: Duration,
+) -> Result<SetupClaimResult, DesktopError> {
+    wait_for_loopback_setup_status(ctx.bind_addr, wait_timeout).await?;
+    let token = fetch_local_setup_token_from_sidecar(ctx).await?;
+    perform_loopback_setup_claim(
+        ctx.bind_addr,
+        profile_id,
+        token.as_str(),
+        device_name,
+        keychain,
+    )
+    .await
 }
 
 pub async fn perform_loopback_setup_claim(

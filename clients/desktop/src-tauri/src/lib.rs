@@ -30,11 +30,12 @@ use crate::astral::{
     MAIN_WINDOW_LABEL,
 };
 use crate::daemon::{
-    build_node_credentials_from_keychain, ensure_role_allows_local_server,
-    honest_containment_profile, perform_loopback_setup_claim, remove_profile_node_credentials,
-    ContainmentProfileInfo, DaemonStartIpcRequest, DaemonStartRequest, DaemonStatus,
-    DaemonSupervisor, ExecutorTunnelStartIpcRequest, ExecutorTunnelStartRequest,
-    NodeCredentialsFile, NodeCredentialsSource, SetupClaimResult, StandaloneMeshStartRequest,
+    build_node_credentials_from_keychain, ensure_default_workspace_dir,
+    ensure_role_allows_local_server, honest_containment_profile, perform_local_setup,
+    perform_loopback_setup_claim, remove_profile_node_credentials, ContainmentProfileInfo,
+    DaemonStartIpcRequest, DaemonStartRequest, DaemonStatus, DaemonSupervisor,
+    ExecutorTunnelStartIpcRequest, ExecutorTunnelStartRequest, NodeCredentialsFile,
+    NodeCredentialsSource, SetupClaimResult, StandaloneMeshStartRequest,
 };
 use crate::desktop_ops::{
     build_operator_notification, default_summon_hotkey, execute_panic_kill_switch_with_station,
@@ -476,7 +477,11 @@ async fn daemon_start(
     if let Some(ref p) = profile {
         ensure_role_allows_local_server(p.device_role)?;
     }
-    let workspace_root = validate_workspace_folder(&request.workspace_root)?;
+    let profile_dir = state.config_dir.join("profiles").join(&request.profile_id);
+    let workspace_root = match request.workspace_root {
+        Some(ref path) if !path.as_os_str().is_empty() => validate_workspace_folder(path)?,
+        _ => ensure_default_workspace_dir(&profile_dir)?,
+    };
     let expected_sha256 = DaemonSupervisor::compile_time_sidecar_sha256()
         .ok_or_else(|| {
             DesktopError::new(
@@ -486,58 +491,72 @@ async fn daemon_start(
         })?
         .to_string();
     let sidecar_path = resolve_bundled_sidecar_path(&app)?;
-    let profile_dir = state.config_dir.join("profiles").join(&request.profile_id);
 
-    if let Some(p) = profile.as_ref() {
-        if p.device_role == DeviceRole::StandaloneMesh {
-            let mesh = request.hybrid_mesh.ok_or_else(|| {
-                DesktopError::new(
-                    ErrorCode::MeshFencingViolation,
-                    "standalone_mesh role requires standby hybrid_mesh configuration",
-                )
-            })?;
-            let node_credentials = if p.remote_exec_enabled {
-                resolve_profile_node_credentials(
-                    &state,
-                    p,
-                    &mesh.remote_primary_url,
-                    DeviceRole::StandaloneMesh,
-                )
-                .await
-                .ok()
-            } else {
-                None
-            };
-            return state
-                .daemon
-                .start_standalone_mesh(StandaloneMeshStartRequest {
-                    profile_id: request.profile_id,
-                    sidecar_path,
-                    expected_sha256,
-                    profile_dir,
-                    workspace_root,
-                    bind_address: request.bind_address,
-                    safe_mode: request.safe_mode,
-                    hybrid_mesh: mesh,
-                    remote_exec_enabled: p.remote_exec_enabled,
-                    workspaces: p.workspaces.clone(),
-                    node_credentials,
-                })
-                .await;
+    let status = if let Some(p) = profile
+        .as_ref()
+        .filter(|p| p.device_role == DeviceRole::StandaloneMesh)
+    {
+        let mesh = request.hybrid_mesh.ok_or_else(|| {
+            DesktopError::new(
+                ErrorCode::MeshFencingViolation,
+                "standalone_mesh role requires standby hybrid_mesh configuration",
+            )
+        })?;
+        let node_credentials = if p.remote_exec_enabled {
+            resolve_profile_node_credentials(
+                &state,
+                p,
+                &mesh.remote_primary_url,
+                DeviceRole::StandaloneMesh,
+            )
+            .await
+            .ok()
+        } else {
+            None
+        };
+        state
+            .daemon
+            .start_standalone_mesh(StandaloneMeshStartRequest {
+                profile_id: request.profile_id.clone(),
+                sidecar_path,
+                expected_sha256,
+                profile_dir,
+                workspace_root,
+                bind_address: request.bind_address,
+                safe_mode: request.safe_mode,
+                hybrid_mesh: mesh,
+                remote_exec_enabled: p.remote_exec_enabled,
+                workspaces: p.workspaces.clone(),
+                node_credentials,
+            })
+            .await?
+    } else {
+        let internal_req = DaemonStartRequest {
+            profile_id: request.profile_id.clone(),
+            sidecar_path,
+            expected_sha256,
+            profile_dir,
+            workspace_root,
+            bind_address: request.bind_address,
+            safe_mode: request.safe_mode,
+            hybrid_mesh: request.hybrid_mesh,
+        };
+        state.daemon.start(internal_req).await?
+    };
+
+    if let (Some(ref p), Some(ref resolved_bind)) = (profile, status.bind_address.as_ref()) {
+        if matches!(p.mode, ConnectionMode::Local | ConnectionMode::Hybrid) {
+            let next_base_url = format!("http://{resolved_bind}");
+            if p.base_url != next_base_url {
+                let _ = state
+                    .profiles
+                    .update_base_url(&request.profile_id, &next_base_url);
+                state.transport.invalidate_profile(&request.profile_id);
+            }
         }
     }
 
-    let internal_req = DaemonStartRequest {
-        profile_id: request.profile_id,
-        sidecar_path,
-        expected_sha256,
-        profile_dir,
-        workspace_root,
-        bind_address: request.bind_address,
-        safe_mode: request.safe_mode,
-        hybrid_mesh: request.hybrid_mesh,
-    };
-    state.daemon.start(internal_req).await
+    Ok(status)
 }
 
 #[tauri::command]
@@ -626,6 +645,38 @@ async fn daemon_setup_claim(
 }
 
 #[tauri::command]
+async fn daemon_setup_local(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    profile_id: String,
+    device_name: Option<String>,
+) -> Result<SetupClaimResult, DesktopError> {
+    ensure_main_window(window.label())?;
+    validate_profile_id(&profile_id)?;
+    let ctx = state.daemon.active_local_setup_context()?;
+    let resolved_name = device_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Aura Desktop");
+    let claimed = perform_local_setup(
+        &ctx,
+        &profile_id,
+        resolved_name,
+        &state.keychain,
+        std::time::Duration::from_secs(15),
+    )
+    .await?;
+    let _ = state.profiles.update_pairing_metadata(
+        &profile_id,
+        &claimed.device_id,
+        &claimed.server_fingerprint,
+    );
+    state.transport.invalidate_profile(&profile_id);
+    Ok(claimed)
+}
+
+#[tauri::command]
 async fn daemon_stop(
     window: WebviewWindow,
     state: State<'_, AppState>,
@@ -664,6 +715,16 @@ async fn api_request(
     ensure_main_window(window.label())?;
     let profile = state.profiles.get(&input.profile_id)?;
     state.transport.api_request(&profile, input).await
+}
+
+#[tauri::command]
+fn api_request_cancel(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    request_id: String,
+) -> Result<bool, DesktopError> {
+    ensure_main_window(window.label())?;
+    state.transport.cancel_api_request(&request_id)
 }
 
 #[tauri::command]
@@ -1198,10 +1259,12 @@ pub fn run() {
             daemon_start,
             executor_tunnel_start,
             daemon_setup_claim,
+            daemon_setup_local,
             daemon_stop,
             daemon_status,
             daemon_restart_safe_mode,
             api_request,
+            api_request_cancel,
             ws_connect,
             ws_send_text,
             ws_send_binary,

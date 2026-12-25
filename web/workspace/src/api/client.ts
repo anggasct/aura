@@ -1,4 +1,7 @@
 import type {
+  AICheckRequest,
+  AICheckResponse,
+  AILocalResponse,
   ActiveWebSessionItem,
   ActivityRunsResponse,
   ActivityTraceResponse,
@@ -68,6 +71,9 @@ import type {
   SessionListItem,
   SessionPatchResponse,
   SetupClaimResponse,
+  SetupFinishRequest,
+  SetupFinishResponse,
+  SetupProgressResponse,
   SetupStatusResponse,
   StationGrantChallengeRequest,
   StationGrantChallengeResponse,
@@ -98,6 +104,12 @@ import type {
   WorkspaceFileResponse,
   WorkspaceTreeResponse,
 } from './types';
+import {
+  parseAICheckResponse,
+  parseAILocalResponse,
+  parseSetupFinishResponse,
+  parseSetupProgressResponse,
+} from './setupParsers';
 import {
   AuraApiError,
   createRuntimeBridge,
@@ -333,6 +345,47 @@ export class AuraWorkspaceClient {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  }
+
+  async getSetupProgress(signal?: AbortSignal): Promise<SetupProgressResponse> {
+    const raw = await this.bridge.request<unknown>('/v1/app/setup/progress', {
+      method: 'GET',
+      signal,
+    });
+    return parseSetupProgressResponse(raw);
+  }
+
+  async getAILocal(signal?: AbortSignal): Promise<AILocalResponse> {
+    const raw = await this.bridge.request<unknown>('/v1/app/ai/local', {
+      method: 'GET',
+      signal,
+    });
+    return parseAILocalResponse(raw);
+  }
+
+  async checkAI(
+    payload: AICheckRequest,
+    opts?: { signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<AICheckResponse> {
+    const raw = await this.bridge.request<unknown>('/v1/app/ai/check', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal: opts?.signal,
+      timeoutMs: opts?.timeoutMs ?? 200_000,
+    });
+    return parseAICheckResponse(raw);
+  }
+
+  async finishSetup(
+    payload: SetupFinishRequest,
+    opts?: { signal?: AbortSignal },
+  ): Promise<SetupFinishResponse> {
+    const raw = await this.bridge.request<unknown>('/v1/app/setup/finish', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal: opts?.signal,
+    });
+    return parseSetupFinishResponse(raw);
   }
 
   async listPersonas(): Promise<{ default_agent_id: string; personas: PersonaSummary[] }> {

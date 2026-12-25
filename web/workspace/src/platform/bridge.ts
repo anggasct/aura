@@ -6,8 +6,10 @@ import type {
   AstralPermissionStatus,
   AstralRunningApp,
   ConfigUnlockProof,
+  DesktopDaemonStatus,
   DesktopDeviceRoleSnapshot,
   DesktopProfile,
+  DesktopSetupLocalResult,
   DesktopWorkspaceEntry,
   HubFrame,
   PendingDesktopCrash,
@@ -297,6 +299,18 @@ export interface RuntimeBridge {
   openAstralPermissionSettings?: (permission: AstralPermissionKind) => Promise<void>;
   testAstralOverlayExclusion?: () => Promise<AstralOverlayExclusionResult>;
   onAstralFocusApproval?: (listener: (event: AstralFocusApprovalEvent) => void) => () => void;
+  startLocalDaemon?: (input: {
+    profile_id: string;
+    workspace_root?: string;
+    bind_address?: string;
+    safe_mode?: boolean;
+  }) => Promise<DesktopDaemonStatus>;
+  setupLocalDaemon?: (input: {
+    profile_id: string;
+    device_name?: string;
+  }) => Promise<DesktopSetupLocalResult>;
+  getDaemonStatus?: () => Promise<DesktopDaemonStatus>;
+  stopLocalDaemon?: () => Promise<DesktopDaemonStatus>;
 }
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -633,6 +647,9 @@ export class TauriRuntimeBridge implements RuntimeBridge {
     path: string,
     options: BridgeRequestOptions = {},
   ): Promise<{ status: number; headers: Headers; text: () => Promise<string>; json: <T>() => Promise<T> }> {
+    if (options.signal?.aborted) {
+      throw new DOMException('Request aborted', 'AbortError');
+    }
     const profileId = await this.resolveActiveProfileId();
     const method = (options.method || 'GET').toUpperCase();
     let body: string | null = null;
@@ -648,27 +665,51 @@ export class TauriRuntimeBridge implements RuntimeBridge {
         new Uint8Array(options.body.buffer, options.body.byteOffset, options.body.byteLength),
       );
     }
-    const res = await this.invoke<{
-      status: number;
-      headers?: Record<string, string>;
-      body: string;
-    }>('api_request', {
-      input: {
-        profile_id: profileId,
-        method,
-        path,
-        headers: options.headers || {},
-        body,
-        body_base64: bodyBase64,
-      },
-    });
-    const headers = new Headers(res.headers || {});
-    return {
-      status: res.status,
-      headers,
-      text: async () => res.body,
-      json: async <T>() => JSON.parse(res.body) as T,
+    const requestId = options.signal ? `req_${generateRandomHex(8)}` : undefined;
+    const onAbort = () => {
+      if (requestId) {
+        void this.invoke<boolean>('api_request_cancel', { requestId }).catch(() => undefined);
+      }
     };
+    if (options.signal) {
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    }
+    try {
+      const res = await this.invoke<{
+        status: number;
+        headers?: Record<string, string>;
+        body: string;
+      }>('api_request', {
+        input: {
+          profile_id: profileId,
+          method,
+          path,
+          headers: options.headers || {},
+          body,
+          body_base64: bodyBase64,
+          ...(typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+            ? { timeout_ms: options.timeoutMs }
+            : {}),
+          ...(requestId ? { request_id: requestId } : {}),
+        },
+      });
+      const headers = new Headers(res.headers || {});
+      return {
+        status: res.status,
+        headers,
+        text: async () => res.body,
+        json: async <T>() => JSON.parse(res.body) as T,
+      };
+    } catch (err) {
+      if (options.signal?.aborted) {
+        throw new DOMException('Request aborted', 'AbortError');
+      }
+      throw err;
+    } finally {
+      if (options.signal) {
+        options.signal.removeEventListener('abort', onAbort);
+      }
+    }
   }
 
   async requestBinary(
@@ -1089,6 +1130,35 @@ export class TauriRuntimeBridge implements RuntimeBridge {
   };
 
   pickWorkspaceFolder = () => this.invoke<string | null>('workspace_pick_folder');
+
+  startLocalDaemon = async (input: {
+    profile_id: string;
+    workspace_root?: string;
+    bind_address?: string;
+    safe_mode?: boolean;
+  }): Promise<DesktopDaemonStatus> => {
+    const req: Record<string, unknown> = {
+      profile_id: input.profile_id,
+      ...(input.workspace_root ? { workspace_root: input.workspace_root } : {}),
+      ...(input.bind_address ? { bind_address: input.bind_address } : {}),
+      ...(input.safe_mode !== undefined ? { safe_mode: input.safe_mode } : {}),
+    };
+    return this.invoke<DesktopDaemonStatus>('daemon_start', { request: req });
+  };
+
+  setupLocalDaemon = async (input: {
+    profile_id: string;
+    device_name?: string;
+  }): Promise<DesktopSetupLocalResult> => {
+    return this.invoke<DesktopSetupLocalResult>('daemon_setup_local', {
+      profileId: input.profile_id,
+      deviceName: input.device_name ?? 'Aura Desktop',
+    });
+  };
+
+  getDaemonStatus = () => this.invoke<DesktopDaemonStatus>('daemon_status');
+
+  stopLocalDaemon = () => this.invoke<DesktopDaemonStatus>('daemon_stop');
 
   peekPendingCrash = () => this.invoke<PendingDesktopCrash | null>('diagnostics_peek_pending_crash');
 
