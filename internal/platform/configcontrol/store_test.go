@@ -7,7 +7,10 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -381,5 +384,124 @@ func TestListRevisionsUpToFollowsParentRevisionLineage(t *testing.T) {
 	}
 	if lineage[0].Revision != 1 || lineage[1].Revision != 3 {
 		t.Fatalf("lineage revisions = [%d, %d], want [1, 3]", lineage[0].Revision, lineage[1].Revision)
+	}
+}
+
+func TestSecretStoreRollbackAndConcurrentPutWithRotateKEK(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "vault-race.db")
+	sqlitetest.Seed(t, dbPath, durablesqlite.Schema(), appdevice.Schema(), Schema())
+	db, err := dbsqlite.Open(t.Context(), dbPath, dbsqlite.Options{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	kek1 := make([]byte, secret.VaultKeySize)
+	kek2 := make([]byte, secret.VaultKeySize)
+	kek3 := make([]byte, secret.VaultKeySize)
+	_, _ = rand.Read(kek1)
+	_, _ = rand.Read(kek2)
+	_, _ = rand.Read(kek3)
+	memVault := secret.New()
+	ss, err := NewSecretStore(db, SecretStoreOptions{KEK: kek1, Vault: memVault})
+	if err != nil {
+		t.Fatalf("NewSecretStore: %v", err)
+	}
+
+	if _, err := ss.Put(t.Context(), "openai_api_key", "sk-initial-value", MeshScopeGlobal, "owner"); err != nil {
+		t.Fatalf("seed Put: %v", err)
+	}
+
+	rollbackSentinel := errors.New("force rollback")
+	if err := dbsqlite.RunInTx(t.Context(), db, func(txCtx context.Context) error {
+		if _, err := ss.PutTx(txCtx, "openai_api_key", "sk-rolled-back-puttx", MeshScopeGlobal, "owner"); err != nil {
+			return err
+		}
+		if memVault.Raw("vault:openai_api_key") != "sk-initial-value" {
+			return fmt.Errorf("vault mutated before commit: got %q", memVault.Raw("vault:openai_api_key"))
+		}
+		return rollbackSentinel
+	}); !errors.Is(err, rollbackSentinel) {
+		t.Fatalf("PutTx rollback err = %v", err)
+	}
+	if got := memVault.Raw("vault:openai_api_key"); got != "sk-initial-value" {
+		t.Fatalf("RAM after PutTx rollback = %q, want sk-initial-value", got)
+	}
+	if gotDB, err := ss.Get(t.Context(), "openai_api_key"); err != nil || gotDB != "sk-initial-value" {
+		t.Fatalf("DB after PutTx rollback = %q, %v", gotDB, err)
+	}
+
+	if err := dbsqlite.RunInTx(t.Context(), db, func(txCtx context.Context) error {
+		if _, err := ss.Put(txCtx, "openai_api_key", "sk-rolled-back-nested-put", MeshScopeGlobal, "owner"); err != nil {
+			return err
+		}
+		if memVault.Raw("vault:openai_api_key") != "sk-initial-value" {
+			return fmt.Errorf("nested Put mutated RAM before outer commit: got %q", memVault.Raw("vault:openai_api_key"))
+		}
+		return rollbackSentinel
+	}); !errors.Is(err, rollbackSentinel) {
+		t.Fatalf("nested Put rollback err = %v", err)
+	}
+	if got := memVault.Raw("vault:openai_api_key"); got != "sk-initial-value" {
+		t.Fatalf("RAM after nested Put rollback = %q, want sk-initial-value", got)
+	}
+	if gotDB, err := ss.Get(t.Context(), "openai_api_key"); err != nil || gotDB != "sk-initial-value" {
+		t.Fatalf("DB after nested Put rollback = %q, %v", gotDB, err)
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 16)
+
+	for w := range 3 {
+		workerID := w
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 10 {
+				val := fmt.Sprintf("sk-worker-%d-iter-%d", workerID, i)
+				if i%2 == 0 {
+					if _, err := ss.Put(t.Context(), "openai_api_key", val, MeshScopeGlobal, "owner"); err != nil {
+						errCh <- fmt.Errorf("Put: %w", err)
+						return
+					}
+				} else {
+					if err := dbsqlite.RunInTx(t.Context(), db, func(txCtx context.Context) error {
+						_, txErr := ss.PutTx(txCtx, "openai_api_key", val, MeshScopeGlobal, "owner")
+						return txErr
+					}); err != nil {
+						errCh <- fmt.Errorf("PutTx: %w", err)
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if _, err := ss.RotateKEK(t.Context(), kek2, "host"); err != nil {
+			errCh <- fmt.Errorf("RotateKEK(kek2): %w", err)
+			return
+		}
+		if _, err := ss.RotateKEK(t.Context(), kek3, "host"); err != nil {
+			errCh <- fmt.Errorf("RotateKEK(kek3): %w", err)
+			return
+		}
+	}()
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent secret operation failed: %v", err)
+	}
+
+	finalDB, err := ss.Get(t.Context(), "openai_api_key")
+	if err != nil {
+		t.Fatalf("final Get after concurrent Put/PutTx/RotateKEK: %v", err)
+	}
+	finalRAM := memVault.Raw("vault:openai_api_key")
+	if finalRAM != finalDB {
+		t.Fatalf("final RAM (%q) != final SQLite (%q)", finalRAM, finalDB)
 	}
 }

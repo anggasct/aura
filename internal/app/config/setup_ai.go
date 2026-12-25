@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -355,8 +354,18 @@ func (s *ControlService) AILocal(ctx context.Context) (*appchannel.AILocalRespon
 		}, nil
 	}
 
+	resp, _ := buildOllamaLocalResponse(probeCtx, client, origin, tags)
+	return resp, nil
+}
+
+func buildOllamaLocalResponse(
+	ctx context.Context,
+	client *http.Client,
+	origin string,
+	tags []ollamaTagEntry,
+) (resp *appchannel.AILocalResponse, showCache map[string]*ollamaShowInfo) {
 	showResults := make([]*ollamaShowInfo, len(tags))
-	g, gCtx := errgroup.WithContext(probeCtx)
+	g, gCtx := errgroup.WithContext(ctx)
 	g.SetLimit(aiLocalShowConcurrency)
 	for i := range tags {
 		idx := i
@@ -371,6 +380,7 @@ func (s *ControlService) AILocal(ctx context.Context) (*appchannel.AILocalRespon
 	}
 	_ = g.Wait()
 
+	showCache = make(map[string]*ollamaShowInfo, len(tags))
 	models := make([]appchannel.AILocalModel, 0, len(tags))
 	type rankedModel struct {
 		item       appchannel.AILocalModel
@@ -380,6 +390,9 @@ func (s *ControlService) AILocal(ctx context.Context) (*appchannel.AILocalRespon
 	for i := range tags {
 		tag := &tags[i]
 		info := showResults[i]
+		if info != nil {
+			showCache[tag.id] = info
+		}
 		var tools, vision bool
 		ctxMax := tag.contextLen
 		if info != nil && info.hasCapabilities {
@@ -433,7 +446,7 @@ func (s *ControlService) AILocal(ctx context.Context) (*appchannel.AILocalRespon
 		State:       "running",
 		Recommended: recommended,
 		Models:      models,
-	}, nil
+	}, showCache
 }
 
 func (s *ControlService) aiLocalNotRunning() *appchannel.AILocalResponse {
@@ -1041,7 +1054,7 @@ func (s *ControlService) AICheck(ctx context.Context, dev *appdevice.Device, req
 				return nil, err
 			}
 		}
-		baseURL = model.NormalizeBaseURL(protocol, ep.URL())
+		baseURL = model.NormalizeBaseURL(protocol, ep.CanonicalURL())
 		inputBaseURL = baseURL
 	default:
 		preset := model.BuiltinProviders()[provider]
@@ -1097,7 +1110,10 @@ func (s *ControlService) AICheck(ctx context.Context, dev *appdevice.Device, req
 		if len(tags) == 0 {
 			return &appchannel.AICheckResponse{OK: false, Problem: aiProblemLocalNoModel, Models: []appchannel.AICheckModelItem{}, Local: true}, nil
 		}
-		localInfo, _ := s.AILocal(checkCtx)
+		localInfo, showMap := buildOllamaLocalResponse(checkCtx, client, ollamaOrigin, tags)
+		for k, v := range showMap {
+			ollamaShowCache[k] = v
+		}
 		recommendedID := ""
 		if localInfo != nil {
 			recommendedID = localInfo.Recommended
@@ -1153,8 +1169,10 @@ func (s *ControlService) AICheck(ctx context.Context, dev *appdevice.Device, req
 			chosenModel = recommendedID
 		}
 
-		if info, showOK := fetchOllamaShow(checkCtx, client, ollamaOrigin, chosenModel); showOK {
-			ollamaShowCache[chosenModel] = info
+		if ollamaShowCache[chosenModel] == nil {
+			if info, showOK := fetchOllamaShow(checkCtx, client, ollamaOrigin, chosenModel); showOK {
+				ollamaShowCache[chosenModel] = info
+			}
 		}
 
 		if req.GiveMoreRoom {
@@ -1319,7 +1337,7 @@ func (s *ControlService) AICheck(ctx context.Context, dev *appdevice.Device, req
 
 	chatCtx := model.WithSessionID(checkCtx, aiCheckSessionID)
 	adapter, err := model.NewCheckAdapter(&model.CheckAdapterOptions{
-		Logger:          slog.New(slog.DiscardHandler),
+		Logger:          s.logger,
 		Protocol:        protocol,
 		Model:           chosenModel,
 		BaseURL:         baseURL,
@@ -1346,7 +1364,7 @@ func (s *ControlService) AICheck(ctx context.Context, dev *appdevice.Device, req
 	if chatErr != nil && listReturned404 && isHTTP404Error(chatErr) {
 		if withVer, changed := model.WithDefaultVersion(protocol, baseURL); changed {
 			retryAdapter, rErr := model.NewCheckAdapter(&model.CheckAdapterOptions{
-				Logger:          slog.New(slog.DiscardHandler),
+				Logger:          s.logger,
 				Protocol:        protocol,
 				Model:           chosenModel,
 				BaseURL:         withVer,
@@ -1381,7 +1399,7 @@ func (s *ControlService) AICheck(ctx context.Context, dev *appdevice.Device, req
 		if fault.HasCode(chatErr, egress.ErrorCodeEgressDenied) {
 			return &appchannel.AICheckResponse{OK: false, Problem: aiProblemAddressNotAllowed, Model: chosenModel, Models: nonNilCheckModels(checkModels), Local: built.local}, nil
 		}
-		problem, pMsg := classifyAICheckModelError(chatErr, provider, listReturned404)
+		problem, pMsg := classifyAICheckModelError(chatErr, provider)
 		return &appchannel.AICheckResponse{
 			OK:              false,
 			Problem:         problem,
@@ -1408,6 +1426,19 @@ func (s *ControlService) AICheck(ctx context.Context, dev *appdevice.Device, req
 		if errors.Is(toolErr, egress.ErrPrivateEndpointNotAllowed) {
 			return nil, fault.New(configcontrol.ErrorCodeUnlockRequired, "unlock_proof and allow_private_endpoint are required for private addresses")
 		}
+		if fault.HasCode(toolErr, egress.ErrorCodeEgressDenied) {
+			return &appchannel.AICheckResponse{
+				OK:           false,
+				Problem:      aiProblemAddressNotAllowed,
+				Model:        chosenModel,
+				Models:       nonNilCheckModels(checkModels),
+				Reply:        reply,
+				FirstReplyMS: firstReplyMS,
+				ToolsOK:      false,
+				PriceKnown:   built.priceKnown,
+				Local:        built.local,
+			}, nil
+		}
 		if isToolsUnsupportedError(toolErr) {
 			return &appchannel.AICheckResponse{
 				OK:           false,
@@ -1421,7 +1452,7 @@ func (s *ControlService) AICheck(ctx context.Context, dev *appdevice.Device, req
 				Local:        built.local,
 			}, nil
 		}
-		problem, pMsg := classifyAICheckModelError(toolErr, provider, false)
+		problem, pMsg := classifyAICheckModelError(toolErr, provider)
 		return &appchannel.AICheckResponse{
 			OK:              false,
 			Problem:         problem,
@@ -1622,7 +1653,7 @@ func (s *ControlService) aiCheckListModels(
 
 	if status < 200 || status >= 300 {
 		pe := parseAICheckHTTPFailure(status, body)
-		problem, pMsg := classifyProviderError(pe, provider, false)
+		problem, pMsg := classifyProviderError(pe, provider)
 		return aiCheckListResult{problem: problem, providerMessage: pMsg}, workingBase, nil
 	}
 
@@ -1856,7 +1887,7 @@ func classifyAICheckTransportError(err error) string {
 	return aiProblemUnreachable
 }
 
-func classifyAICheckModelError(err error, provider string, listReturned404 bool) (problem, providerMsg string) {
+func classifyAICheckModelError(err error, provider string) (problem, providerMsg string) {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, model.ErrStreamIdle) || errors.Is(err, model.ErrStreamTruncated) || fault.HasCode(err, model.ErrorCodeStreamInvalid) {
 		return aiProblemNoAnswer, err.Error()
 	}
@@ -1866,7 +1897,7 @@ func classifyAICheckModelError(err error, provider string, listReturned404 bool)
 	}
 	var pe *model.ProviderError
 	if errors.As(err, &pe) {
-		return classifyProviderError(pe, provider, listReturned404)
+		return classifyProviderError(pe, provider)
 	}
 	if errors.Is(err, model.ErrConnectionFailed) || fault.HasCode(err, model.ErrorCodeConnectionFailed) {
 		return aiProblemUnreachable, err.Error()
@@ -1874,7 +1905,7 @@ func classifyAICheckModelError(err error, provider string, listReturned404 bool)
 	return aiProblemProviderError, err.Error()
 }
 
-func classifyProviderError(pe *model.ProviderError, provider string, listReturned404 bool) (problem, providerMsg string) {
+func classifyProviderError(pe *model.ProviderError, provider string) (problem, providerMsg string) {
 	if pe == nil {
 		return aiProblemProviderError, ""
 	}
@@ -1912,9 +1943,6 @@ func classifyProviderError(pe *model.ProviderError, provider string, listReturne
 	case http.StatusNotFound:
 		if isModelNotFoundProviderError(codeLower, typeLower, msgLower) {
 			return aiProblemModelMissing, msg
-		}
-		if listReturned404 || (pe.Code == "" && pe.Type == "" && pe.Message == "") {
-			return aiProblemBadAddress, msg
 		}
 		return aiProblemBadAddress, msg
 	default:
@@ -2021,7 +2049,7 @@ func (s *ControlService) SetupFinish(ctx context.Context, dev *appdevice.Device,
 		if epErr != nil {
 			return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "invalid base_url")
 		}
-		lookupBaseURL = model.NormalizeBaseURL(protocol, ep.URL())
+		lookupBaseURL = model.NormalizeBaseURL(protocol, ep.CanonicalURL())
 	default:
 		preset := model.BuiltinProviders()[provider]
 		protocol = preset.Protocol
@@ -2113,14 +2141,14 @@ func (s *ControlService) SetupFinish(ctx context.Context, dev *appdevice.Device,
 			}
 		}
 		if s.vault != nil {
-			if raw := s.vault.Raw(name); raw != "" {
+			if raw := s.vault.Raw("vault:" + name); raw != "" {
 				return raw, nil
 			}
 		}
 		return "", fault.New(configcontrol.ErrorCodeSecretNotFound, fmt.Sprintf("vault secret %q not found", name))
 	}
 	if _, regErr := model.NewRegistry(ctx, &model.RegistryOptions{
-		Logger:             slog.New(slog.DiscardHandler),
+		Logger:             s.logger,
 		Models:             plan.ResultEffective.Config.Models,
 		Routes:             plan.ResultEffective.Config.ModelRoutes,
 		ResolveVaultSecret: isolatedSecretLookup,
@@ -2192,9 +2220,6 @@ func (s *ControlService) SetupFinish(ctx context.Context, dev *appdevice.Device,
 		return nil, txErr
 	}
 
-	if vaultName != "" && apiKey != "" {
-		s.secrets.CacheInMemory(vaultName, apiKey)
-	}
 	s.aiCheck.deletePassed(&cacheKey)
 
 	if s.restartFunc != nil {

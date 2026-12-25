@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+
+	"github.com/anggasct/aura/internal/platform/fault"
 )
 
 type switchingResolver struct {
@@ -103,6 +105,11 @@ func TestParseAICheckEndpointRules(t *testing.T) {
 		{
 			name:    "public plain http literal ip rejected",
 			raw:     "http://93.184.216.34/v1",
+			wantErr: true,
+		},
+		{
+			name:    "literal ipv6 ula rejected",
+			raw:     "https://[fd00::1]:8443/v1",
 			wantErr: true,
 		},
 	}
@@ -208,5 +215,90 @@ func TestValidateLocalBaseURLAllowsRFC1918HTTPSWithoutAllowLAN(t *testing.T) {
 	}
 	if err := ValidateLocalBaseURL("http://192.168.1.50:11434/v1", true); err != nil {
 		t.Fatalf("expected plain http RFC1918 with allow_lan_local_http=true to pass: %v", err)
+	}
+}
+
+func TestAICheckEndpointCanonicalURLOmitsDefaultPorts(t *testing.T) {
+	cases := []struct {
+		raw           string
+		wantCanonical string
+		wantAuthority string
+	}{
+		{
+			raw:           "https://api.example.com/v1",
+			wantCanonical: "https://api.example.com/v1",
+			wantAuthority: "api.example.com:443",
+		},
+		{
+			raw:           "https://api.example.com:443/v1",
+			wantCanonical: "https://api.example.com/v1",
+			wantAuthority: "api.example.com:443",
+		},
+		{
+			raw:           "https://api.example.com:8443/v1",
+			wantCanonical: "https://api.example.com:8443/v1",
+			wantAuthority: "api.example.com:8443",
+		},
+		{
+			raw:           "http://192.168.1.50/v1",
+			wantCanonical: "http://192.168.1.50/v1",
+			wantAuthority: "192.168.1.50:80",
+		},
+		{
+			raw:           "http://192.168.1.50:11434/v1",
+			wantCanonical: "http://192.168.1.50:11434/v1",
+			wantAuthority: "192.168.1.50:11434",
+		},
+		{
+			raw:           "http://[::1]/v1",
+			wantCanonical: "http://[::1]/v1",
+			wantAuthority: "[::1]:80",
+		},
+	}
+	for _, tc := range cases {
+		ep, err := ParseAICheckEndpoint(tc.raw)
+		if err != nil {
+			t.Fatalf("ParseAICheckEndpoint(%q): %v", tc.raw, err)
+		}
+		if ep.CanonicalURL() != tc.wantCanonical {
+			t.Fatalf("CanonicalURL(%q) = %q, want %q", tc.raw, ep.CanonicalURL(), tc.wantCanonical)
+		}
+		if ep.Authority() != tc.wantAuthority {
+			t.Fatalf("Authority(%q) = %q, want %q", tc.raw, ep.Authority(), tc.wantAuthority)
+		}
+	}
+}
+
+func TestAICheckRejectsDNSResolvedIPv6ULAEvenWhenPrivateAllowed(t *testing.T) {
+	ep, err := ParseAICheckEndpoint("https://ula.example.com/v1")
+	if err != nil {
+		t.Fatalf("ParseAICheckEndpoint: %v", err)
+	}
+	resolver := &switchingResolver{
+		first: []net.IP{net.ParseIP("fd00::1")},
+		next:  []net.IP{net.ParseIP("fd00::1")},
+	}
+	for _, allowPrivate := range []bool{false, true} {
+		client, err := NewAICheckClient(ep, allowPrivate, resolver)
+		if err != nil {
+			t.Fatalf("NewAICheckClient(allowPrivate=%v): %v", allowPrivate, err)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ep.CanonicalURL()+"/models", http.NoBody)
+		if err != nil {
+			t.Fatalf("NewRequestWithContext: %v", err)
+		}
+		resp, doErr := client.Do(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if doErr == nil {
+			t.Fatalf("allowPrivate=%v: expected DNS-resolved IPv6 ULA to be rejected", allowPrivate)
+		}
+		if errors.Is(doErr, ErrPrivateEndpointNotAllowed) {
+			t.Fatalf("allowPrivate=%v: expected ErrorCodeEgressDenied, not ErrPrivateEndpointNotAllowed: %v", allowPrivate, doErr)
+		}
+		if !fault.HasCode(doErr, ErrorCodeEgressDenied) {
+			t.Fatalf("allowPrivate=%v: expected ErrorCodeEgressDenied, got %v", allowPrivate, doErr)
+		}
 	}
 }

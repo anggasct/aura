@@ -34,6 +34,18 @@ func (e AICheckEndpoint) URL() string {
 	return e.Scheme + "://" + e.Authority() + e.Path
 }
 
+func (e AICheckEndpoint) CanonicalURL() string {
+	isDefaultPort := (e.Scheme == "https" && e.Port == "443") || (e.Scheme == "http" && e.Port == "80")
+	if isDefaultPort {
+		host := e.Host
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		return e.Scheme + "://" + host + e.Path
+	}
+	return e.URL()
+}
+
 func isRFC1918IPv4(addr netip.Addr) bool {
 	if !addr.Is4() {
 		return false
@@ -203,20 +215,29 @@ func resolveAICheckDestination(ctx context.Context, ep AICheckEndpoint, allowPri
 }
 
 func validateAICheckIP(ip net.IP, allowPrivate bool) error {
-	if ip.IsLoopback() {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return Errorf(ErrorCodeEgressDenied, "invalid destination IP")
+	}
+	addr = addr.Unmap()
+	canonical := net.IP(addr.AsSlice())
+	if addr.IsLoopback() {
 		if !allowPrivate {
 			return ErrPrivateEndpointNotAllowed
 		}
 		return nil
 	}
-	if err := rejectCommonBlockedIP(ip, true); err != nil {
+	if err := rejectCommonBlockedIP(canonical, true); err != nil {
 		return Errorf(ErrorCodeEgressDenied, "%v", err)
 	}
-	if ipIsPrivate(ip) {
+	if isRFC1918IPv4(addr) {
 		if !allowPrivate {
 			return ErrPrivateEndpointNotAllowed
 		}
 		return nil
+	}
+	if ipIsPrivate(canonical) {
+		return Errorf(ErrorCodeEgressDenied, "address %s is not allowed", addr.String())
 	}
 	return nil
 }

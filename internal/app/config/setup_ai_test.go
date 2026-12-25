@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -8,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -720,8 +722,10 @@ func TestAICheckSecretCanaryNeverLeaksInOutputsOrRevisions(t *testing.T) {
 	}))
 	defer failSrv.Close()
 
+	var failLogBuf bytes.Buffer
 	hFail := newSetupTestHarness(t, &ControlServiceOptions{
 		AICheckClient: clientRedirectingToServer(failSrv),
+		Logger:        slog.New(slog.NewJSONHandler(&failLogBuf, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
 	failRes, err := hFail.svc.AICheck(t.Context(), hFail.dev, &appchannel.AICheckRequest{
 		Provider: "openai",
@@ -736,6 +740,9 @@ func TestAICheckSecretCanaryNeverLeaksInOutputsOrRevisions(t *testing.T) {
 	}
 	if strings.Contains(string(failJSON), canary) {
 		t.Fatalf("secret canary leaked in failed check response: %s", failJSON)
+	}
+	if strings.Contains(failLogBuf.String(), canary) {
+		t.Fatalf("secret canary leaked in failed check logs: %s", failLogBuf.String())
 	}
 
 	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -761,8 +768,10 @@ func TestAICheckSecretCanaryNeverLeaksInOutputsOrRevisions(t *testing.T) {
 	}))
 	defer okSrv.Close()
 
+	var okLogBuf bytes.Buffer
 	hOK := newSetupTestHarness(t, &ControlServiceOptions{
 		AICheckClient: clientRedirectingToServer(okSrv),
+		Logger:        slog.New(slog.NewJSONHandler(&okLogBuf, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
 	okRes, err := hOK.svc.AICheck(t.Context(), hOK.dev, &appchannel.AICheckRequest{
 		Provider: "openai",
@@ -777,6 +786,9 @@ func TestAICheckSecretCanaryNeverLeaksInOutputsOrRevisions(t *testing.T) {
 	}
 	if strings.Contains(string(okJSON), canary) {
 		t.Fatalf("secret canary leaked in passed check response: %s", okJSON)
+	}
+	if strings.Contains(okLogBuf.String(), canary) {
+		t.Fatalf("secret canary leaked in passed check logs: %s", okLogBuf.String())
 	}
 
 	limit := int64(10_000_000)
@@ -794,6 +806,9 @@ func TestAICheckSecretCanaryNeverLeaksInOutputsOrRevisions(t *testing.T) {
 	if _, err := hOK.svc.SetupFinish(t.Context(), hOK.dev, finReq); err != nil {
 		t.Fatalf("SetupFinish: %v", err)
 	}
+	if strings.Contains(okLogBuf.String(), canary) {
+		t.Fatalf("secret canary leaked in setup finish logs: %s", okLogBuf.String())
+	}
 	revs, err := hOK.svc.ListRevisions(t.Context(), 10, 0)
 	if err != nil {
 		t.Fatalf("ListRevisions: %v", err)
@@ -804,6 +819,28 @@ func TestAICheckSecretCanaryNeverLeaksInOutputsOrRevisions(t *testing.T) {
 	}
 	if strings.Contains(string(revJSON), canary) {
 		t.Fatalf("secret canary leaked in config_revision: %s", revJSON)
+	}
+	eff, _, err := hOK.svc.currentEffectiveLocked(t.Context())
+	if err != nil {
+		t.Fatalf("currentEffectiveLocked: %v", err)
+	}
+	exported, err := ExportEffectiveYAML(eff)
+	if err != nil {
+		t.Fatalf("ExportEffectiveYAML: %v", err)
+	}
+	if strings.Contains(string(exported), canary) {
+		t.Fatalf("secret canary leaked in exported YAML: %s", exported)
+	}
+	configState, err := hOK.svc.GetConfig(t.Context(), "")
+	if err != nil {
+		t.Fatalf("GetConfig: %v", err)
+	}
+	cfgJSON, err := json.Marshal(configState)
+	if err != nil {
+		t.Fatalf("marshal GetConfig: %v", err)
+	}
+	if strings.Contains(string(cfgJSON), canary) {
+		t.Fatalf("secret canary leaked in GetConfig output: %s", cfgJSON)
 	}
 }
 
@@ -1215,4 +1252,177 @@ type staticTestResolver struct {
 
 func (r staticTestResolver) LookupIP(_ context.Context, _ string) ([]net.IP, error) {
 	return r.ips, nil
+}
+
+type sequenceTestResolver struct {
+	mu      sync.Mutex
+	results [][]net.IP
+	idx     int
+}
+
+func (r *sequenceTestResolver) LookupIP(_ context.Context, _ string) ([]net.IP, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.results) == 0 {
+		return nil, nil
+	}
+	if r.idx >= len(r.results) {
+		return r.results[len(r.results)-1], nil
+	}
+	out := r.results[r.idx]
+	r.idx++
+	return out, nil
+}
+
+func TestAICheckToolStepDNSRebindToDisallowedIPReturnsAddressNotAllowed(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"home-model"}]}`))
+		case "/v1/chat/completions":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"id\":\"c1\",\"model\":\"home-model\",\"choices\":[{\"delta\":{\"content\":\"Hello!\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("SplitHostPort: %v", err)
+	}
+	tr, ok := srv.Client().Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("expected *http.Transport")
+	}
+
+	resolver := &sequenceTestResolver{
+		results: [][]net.IP{
+			{net.ParseIP("127.0.0.1")},
+			{net.ParseIP("127.0.0.1")},
+			{net.ParseIP("100.64.0.10")},
+		},
+	}
+
+	h := newSetupTestHarness(t, &ControlServiceOptions{
+		EgressResolver:    resolver,
+		AICheckTLSRootCAs: tr.TLSClientConfig.RootCAs,
+	})
+	req := &appchannel.AICheckRequest{
+		Provider:             "custom",
+		Protocol:             "openai_chat_compat",
+		BaseURL:              "https://example.com:" + port + "/v1",
+		Model:                "home-model",
+		APIKey:               "sk-home-key",
+		AllowPrivateEndpoint: true,
+	}
+	req.UnlockProof = h.signAICheck(t, req)
+	res, err := h.svc.AICheck(t.Context(), h.dev, req)
+	if err != nil {
+		t.Fatalf("AICheck: %v", err)
+	}
+	if res.OK || res.Problem != aiProblemAddressNotAllowed {
+		t.Fatalf("expected problem=address_not_allowed on tool-step CGNAT rebind, got %+v", res)
+	}
+}
+
+func TestSetupFinishOmitsDefaultPortsOnSavedCustomBaseURL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"custom-m"}]}`))
+		case "/v1/chat/completions":
+			var body struct {
+				Tools []any `json:"tools"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.Header().Set("Content-Type", "text/event-stream")
+			if len(body.Tools) > 0 {
+				_, _ = w.Write([]byte("data: {\"id\":\"c2\",\"model\":\"custom-m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"setup_ping\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"))
+				return
+			}
+			_, _ = w.Write([]byte("data: {\"id\":\"c1\",\"model\":\"custom-m\",\"choices\":[{\"delta\":{\"content\":\"Hello!\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Run("https hostname omits :443", func(t *testing.T) {
+		h := newSetupTestHarness(t, &ControlServiceOptions{
+			AICheckClient: clientRedirectingToServer(srv),
+		})
+		chkRes, err := h.svc.AICheck(t.Context(), h.dev, &appchannel.AICheckRequest{
+			Provider: "custom",
+			Protocol: "openai_chat_compat",
+			BaseURL:  "https://api.example.com/v1",
+			Model:    "custom-m",
+			APIKey:   "sk-custom-443",
+		})
+		if err != nil || !chkRes.OK {
+			t.Fatalf("AICheck: err=%v res=%+v", err, chkRes)
+		}
+		finReq := &appchannel.SetupFinishRequest{
+			Provider:     "custom",
+			Protocol:     "openai_chat_compat",
+			BaseURL:      "https://api.example.com/v1",
+			Model:        "custom-m",
+			APIKey:       "sk-custom-443",
+			ApprovalMode: "auto_safe",
+			BaseRevision: 0,
+		}
+		finReq.UnlockProof = h.signSetupFinish(t, finReq)
+		if _, err := h.svc.SetupFinish(t.Context(), h.dev, finReq); err != nil {
+			t.Fatalf("SetupFinish: %v", err)
+		}
+		eff, _, err := h.svc.currentEffectiveLocked(t.Context())
+		if err != nil {
+			t.Fatalf("currentEffectiveLocked: %v", err)
+		}
+		preset := eff.Config.Models.Providers["custom"]
+		if preset.BaseURL != "https://api.example.com/v1" {
+			t.Fatalf("saved provider base_url = %q, want https://api.example.com/v1", preset.BaseURL)
+		}
+	})
+
+	t.Run("http rfc1918 omits :80", func(t *testing.T) {
+		h := newSetupTestHarness(t, &ControlServiceOptions{
+			AICheckClient: clientRedirectingToServer(srv),
+		})
+		chkReq := &appchannel.AICheckRequest{
+			Provider:             "custom",
+			Protocol:             "openai_chat_compat",
+			BaseURL:              "http://192.168.1.50/v1",
+			Model:                "custom-m",
+			AllowPrivateEndpoint: true,
+		}
+		chkReq.UnlockProof = h.signAICheck(t, chkReq)
+		chkRes, err := h.svc.AICheck(t.Context(), h.dev, chkReq)
+		if err != nil || !chkRes.OK {
+			t.Fatalf("AICheck: err=%v res=%+v", err, chkRes)
+		}
+		finReq := &appchannel.SetupFinishRequest{
+			Provider:     "custom",
+			Protocol:     "openai_chat_compat",
+			BaseURL:      "http://192.168.1.50/v1",
+			Model:        "custom-m",
+			ApprovalMode: "auto_safe",
+			BaseRevision: 0,
+		}
+		finReq.UnlockProof = h.signSetupFinish(t, finReq)
+		if _, err := h.svc.SetupFinish(t.Context(), h.dev, finReq); err != nil {
+			t.Fatalf("SetupFinish: %v", err)
+		}
+		eff, _, err := h.svc.currentEffectiveLocked(t.Context())
+		if err != nil {
+			t.Fatalf("currentEffectiveLocked: %v", err)
+		}
+		def := eff.Config.Models.Definitions["custom_custom_m"]
+		if def.BaseURL != "http://192.168.1.50/v1" {
+			t.Fatalf("saved local base_url = %q, want http://192.168.1.50/v1", def.BaseURL)
+		}
+	})
 }

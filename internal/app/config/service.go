@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -44,6 +45,7 @@ type ControlServiceOptions struct {
 	RestartFunc         func(ctx context.Context) error
 	RunningCapabilities map[string]bool
 	Clock               func() time.Time
+	Logger              *slog.Logger
 }
 
 type ControlService struct {
@@ -63,6 +65,7 @@ type ControlService struct {
 	restartFunc       func(ctx context.Context) error
 	runningCaps       map[string]bool
 	clock             func() time.Time
+	logger            *slog.Logger
 	aiCheck           *aiCheckCoordinator
 }
 
@@ -77,6 +80,10 @@ func NewControlService(opts *ControlServiceOptions) (*ControlService, error) {
 	lookPath := opts.OllamaLookPath
 	if lookPath == nil {
 		lookPath = exec.LookPath
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
 	}
 	return &ControlService{
 		baseYAMLPath:      opts.BaseYAMLPath,
@@ -94,6 +101,7 @@ func NewControlService(opts *ControlServiceOptions) (*ControlService, error) {
 		restartFunc:       opts.RestartFunc,
 		runningCaps:       opts.RunningCapabilities,
 		clock:             clock,
+		logger:            logger,
 		aiCheck:           newAICheckCoordinator(clock),
 	}, nil
 }

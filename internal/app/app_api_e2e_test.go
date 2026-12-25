@@ -606,7 +606,6 @@ func TestAppPushQuietHoursAndFallback(t *testing.T) {
 
 	bCfg := broadcast.Default()
 	bCfg.Timezone = "UTC"
-	bCfg.Timezone = "UTC"
 	bCfg.QuietHours.Enabled = true
 	bCfg.QuietHours.Start = "22:00"
 	bCfg.QuietHours.End = "07:00"

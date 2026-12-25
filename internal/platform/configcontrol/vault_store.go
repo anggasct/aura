@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/secret"
 	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 )
@@ -28,11 +29,12 @@ type SecretMeta struct {
 }
 
 type SecretStore struct {
-	db    *sql.DB
-	mu    sync.RWMutex
-	kek   []byte
-	vault *secret.Vault
-	clock func() time.Time
+	db      *sql.DB
+	mu      sync.RWMutex
+	cacheMu sync.Mutex
+	kek     []byte
+	vault   *secret.Vault
+	clock   func() time.Time
 }
 
 type SecretStoreOptions struct {
@@ -72,7 +74,6 @@ func (s *SecretStore) Put(ctx context.Context, name, value, meshScope, actor str
 	if err != nil {
 		return SecretMeta{}, err
 	}
-	s.CacheInMemory(name, value)
 	return meta, nil
 }
 
@@ -95,10 +96,18 @@ func (s *SecretStore) PutTx(txCtx context.Context, name, value, meshScope, actor
 	if strings.TrimSpace(actor) == "" {
 		actor = "owner"
 	}
+	if !dbsqlite.InTx(txCtx, s.db) {
+		var meta SecretMeta
+		err := dbsqlite.RunInTx(txCtx, s.db, func(innerCtx context.Context) error {
+			var txErr error
+			meta, txErr = s.PutTx(innerCtx, name, value, meshScope, actor)
+			return txErr
+		})
+		return meta, err
+	}
 
 	s.mu.RLock()
-	kek := append([]byte(nil), s.kek...)
-	s.mu.RUnlock()
+	defer s.mu.RUnlock()
 
 	conn := dbsqlite.Conn(txCtx, s.db)
 	keyVersion := 1
@@ -110,7 +119,7 @@ func (s *SecretStore) PutTx(txCtx context.Context, name, value, meshScope, actor
 		return SecretMeta{}, wrapError(ErrorCodeUnavailable, "query secret_vault", scanErr)
 	}
 
-	env, encErr := secret.EnvelopeEncrypt(kek, name, keyVersion, []byte(value))
+	env, encErr := secret.EnvelopeEncrypt(s.kek, name, keyVersion, []byte(value))
 	if encErr != nil {
 		return SecretMeta{}, encErr
 	}
@@ -132,6 +141,10 @@ func (s *SecretStore) PutTx(txCtx context.Context, name, value, meshScope, actor
 	); execErr != nil {
 		return SecretMeta{}, wrapError(ErrorCodeUnavailable, "write secret_vault", execErr)
 	}
+	readCtx := dbsqlite.WithoutTx(context.WithoutCancel(txCtx))
+	dbsqlite.AfterCommit(txCtx, s.db, func() {
+		s.refreshCacheKey(readCtx, name)
+	})
 	return SecretMeta{
 		Name:        name,
 		Configured:  true,
@@ -143,11 +156,20 @@ func (s *SecretStore) PutTx(txCtx context.Context, name, value, meshScope, actor
 	}, nil
 }
 
-func (s *SecretStore) CacheInMemory(name, value string) {
+func (s *SecretStore) refreshCacheKey(ctx context.Context, name string) {
 	if s == nil || s.vault == nil {
 		return
 	}
-	s.vault.Set("vault:"+name, value)
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	val, err := s.Get(ctx, name)
+	if err == nil {
+		s.vault.Set("vault:"+name, val)
+		return
+	}
+	if fault.HasCode(err, ErrorCodeSecretNotFound) {
+		s.vault.Delete("vault:" + name)
+	}
 }
 
 func (s *SecretStore) Get(ctx context.Context, name string) (string, error) {
@@ -216,9 +238,10 @@ func (s *SecretStore) Delete(ctx context.Context, name string) error {
 	if err != nil || affected == 0 {
 		return errorf(ErrorCodeSecretNotFound, "vault secret %q not found", name)
 	}
-	if s.vault != nil {
-		s.vault.Delete("vault:" + name)
-	}
+	readCtx := dbsqlite.WithoutTx(context.WithoutCancel(ctx))
+	dbsqlite.AfterCommit(ctx, s.db, func() {
+		s.refreshCacheKey(readCtx, name)
+	})
 	return nil
 }
 
@@ -229,6 +252,8 @@ func (s *SecretStore) SyncVault(ctx context.Context, target *secret.Vault) error
 	if target == nil {
 		return nil
 	}
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `
@@ -262,11 +287,25 @@ func (s *SecretStore) RotateKEK(ctx context.Context, newKEK []byte, actor string
 	if strings.TrimSpace(actor) == "" {
 		actor = "host"
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	oldKEK := append([]byte(nil), s.kek...)
+	newKEKCopy := append([]byte(nil), newKEK...)
 	rotated := 0
 	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		s.mu.Lock()
+		unlockNow := true
+		defer func() {
+			if unlockNow {
+				s.mu.Unlock()
+			}
+		}()
+		dbsqlite.OnTxComplete(txCtx, func() {
+			s.kek = newKEKCopy
+			s.mu.Unlock()
+		}, func() {
+			s.mu.Unlock()
+		})
+		unlockNow = false
+
+		oldKEK := append([]byte(nil), s.kek...)
 		conn := dbsqlite.Conn(txCtx, s.db)
 		type rowItem struct {
 			name string
@@ -305,7 +344,7 @@ func (s *SecretStore) RotateKEK(ctx context.Context, newKEK []byte, actor string
 				return decErr
 			}
 			nextVersion := it.env.KeyVersion + 1
-			nextEnv, encErr := secret.EnvelopeEncrypt(newKEK, it.name, nextVersion, plain)
+			nextEnv, encErr := secret.EnvelopeEncrypt(newKEKCopy, it.name, nextVersion, plain)
 			if encErr != nil {
 				return encErr
 			}
@@ -324,6 +363,5 @@ func (s *SecretStore) RotateKEK(ctx context.Context, newKEK []byte, actor string
 	if err != nil {
 		return 0, err
 	}
-	s.kek = append([]byte(nil), newKEK...)
 	return rotated, nil
 }
