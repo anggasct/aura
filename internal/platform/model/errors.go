@@ -3,11 +3,60 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"net/http"
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 )
+
+type ProviderError struct {
+	Status  int
+	Code    string
+	Type    string
+	Message string
+}
+
+func (e *ProviderError) Error() string {
+	if e == nil {
+		return "provider error"
+	}
+	tag := e.Type
+	if tag == "" {
+		tag = e.Code
+	}
+	switch {
+	case tag != "" && e.Message != "":
+		return fmt.Sprintf("http %d (%s): %s", e.Status, tag, e.Message)
+	case tag != "":
+		return fmt.Sprintf("http %d (%s)", e.Status, tag)
+	case e.Message != "":
+		return fmt.Sprintf("http %d: %s", e.Status, e.Message)
+	default:
+		return fmt.Sprintf("http %d", e.Status)
+	}
+}
+
+func (e *ProviderError) IsQuotaError() bool {
+	if e == nil {
+		return false
+	}
+	if e.Status == http.StatusPaymentRequired {
+		return true
+	}
+	code := strings.ToLower(strings.TrimSpace(e.Code))
+	typ := strings.ToLower(strings.TrimSpace(e.Type))
+	switch code {
+	case "insufficient_quota", "quota_exceeded", "billing_hard_limit_reached":
+		return true
+	}
+	switch typ {
+	case "insufficient_quota", "quota_exceeded", "billing_hard_limit_reached":
+		return true
+	}
+	return false
+}
 
 type ErrorCode string
 

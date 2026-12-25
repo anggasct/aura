@@ -63,6 +63,23 @@ func NewSecretStore(db *sql.DB, opts SecretStoreOptions) (*SecretStore, error) {
 }
 
 func (s *SecretStore) Put(ctx context.Context, name, value, meshScope, actor string) (SecretMeta, error) {
+	var meta SecretMeta
+	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		var txErr error
+		meta, txErr = s.PutTx(txCtx, name, value, meshScope, actor)
+		return txErr
+	})
+	if err != nil {
+		return SecretMeta{}, err
+	}
+	s.CacheInMemory(name, value)
+	return meta, nil
+}
+
+func (s *SecretStore) PutTx(txCtx context.Context, name, value, meshScope, actor string) (SecretMeta, error) {
+	if s == nil || s.db == nil {
+		return SecretMeta{}, errorf(ErrorCodeUnavailable, "secret store is unavailable")
+	}
 	if !secret.ValidVaultName(name) {
 		return SecretMeta{}, errorf(ErrorCodeInvalidArgument, "invalid vault secret name")
 	}
@@ -81,59 +98,56 @@ func (s *SecretStore) Put(ctx context.Context, name, value, meshScope, actor str
 
 	s.mu.RLock()
 	kek := append([]byte(nil), s.kek...)
-	var meta SecretMeta
-	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
-		conn := dbsqlite.Conn(txCtx, s.db)
-		keyVersion := 1
-		var existingVersion int
-		scanErr := conn.QueryRowContext(txCtx, `SELECT key_version FROM secret_vault WHERE name = ?`, name).Scan(&existingVersion)
-		if scanErr == nil && existingVersion >= 1 {
-			keyVersion = existingVersion
-		} else if scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
-			return wrapError(ErrorCodeUnavailable, "query secret_vault", scanErr)
-		}
-
-		env, encErr := secret.EnvelopeEncrypt(kek, name, keyVersion, []byte(value))
-		if encErr != nil {
-			return encErr
-		}
-		now := s.clock().UTC()
-		if _, execErr := conn.ExecContext(txCtx, `
-			INSERT INTO secret_vault (name, wrapped_dek, dek_nonce, ciphertext, value_nonce, key_version, fingerprint, mesh_scope, updated_at, updated_by)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(name) DO UPDATE SET
-				wrapped_dek = excluded.wrapped_dek,
-				dek_nonce = excluded.dek_nonce,
-				ciphertext = excluded.ciphertext,
-				value_nonce = excluded.value_nonce,
-				key_version = excluded.key_version,
-				fingerprint = excluded.fingerprint,
-				mesh_scope = excluded.mesh_scope,
-				updated_at = excluded.updated_at,
-				updated_by = excluded.updated_by`,
-			name, env.WrappedDEK, env.DEKNonce, env.Ciphertext, env.ValueNonce, env.KeyVersion, env.Fingerprint, meshScope, formatUTCNano(now), actor,
-		); execErr != nil {
-			return wrapError(ErrorCodeUnavailable, "write secret_vault", execErr)
-		}
-		meta = SecretMeta{
-			Name:        name,
-			Configured:  true,
-			Fingerprint: env.Fingerprint,
-			KeyVersion:  env.KeyVersion,
-			MeshScope:   meshScope,
-			UpdatedAt:   now,
-			UpdatedBy:   actor,
-		}
-		return nil
-	})
 	s.mu.RUnlock()
-	if err != nil {
-		return SecretMeta{}, err
+
+	conn := dbsqlite.Conn(txCtx, s.db)
+	keyVersion := 1
+	var existingVersion int
+	scanErr := conn.QueryRowContext(txCtx, `SELECT key_version FROM secret_vault WHERE name = ?`, name).Scan(&existingVersion)
+	if scanErr == nil && existingVersion >= 1 {
+		keyVersion = existingVersion
+	} else if scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
+		return SecretMeta{}, wrapError(ErrorCodeUnavailable, "query secret_vault", scanErr)
 	}
-	if s.vault != nil {
-		s.vault.Set("vault:"+name, value)
+
+	env, encErr := secret.EnvelopeEncrypt(kek, name, keyVersion, []byte(value))
+	if encErr != nil {
+		return SecretMeta{}, encErr
 	}
-	return meta, nil
+	now := s.clock().UTC()
+	if _, execErr := conn.ExecContext(txCtx, `
+		INSERT INTO secret_vault (name, wrapped_dek, dek_nonce, ciphertext, value_nonce, key_version, fingerprint, mesh_scope, updated_at, updated_by)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(name) DO UPDATE SET
+			wrapped_dek = excluded.wrapped_dek,
+			dek_nonce = excluded.dek_nonce,
+			ciphertext = excluded.ciphertext,
+			value_nonce = excluded.value_nonce,
+			key_version = excluded.key_version,
+			fingerprint = excluded.fingerprint,
+			mesh_scope = excluded.mesh_scope,
+			updated_at = excluded.updated_at,
+			updated_by = excluded.updated_by`,
+		name, env.WrappedDEK, env.DEKNonce, env.Ciphertext, env.ValueNonce, env.KeyVersion, env.Fingerprint, meshScope, formatUTCNano(now), actor,
+	); execErr != nil {
+		return SecretMeta{}, wrapError(ErrorCodeUnavailable, "write secret_vault", execErr)
+	}
+	return SecretMeta{
+		Name:        name,
+		Configured:  true,
+		Fingerprint: env.Fingerprint,
+		KeyVersion:  env.KeyVersion,
+		MeshScope:   meshScope,
+		UpdatedAt:   now,
+		UpdatedBy:   actor,
+	}, nil
+}
+
+func (s *SecretStore) CacheInMemory(name, value string) {
+	if s == nil || s.vault == nil {
+		return
+	}
+	s.vault.Set("vault:"+name, value)
 }
 
 func (s *SecretStore) Get(ctx context.Context, name string) (string, error) {

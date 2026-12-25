@@ -306,7 +306,7 @@ func TestDiscoverModelsOllamaV1FallbackToApiTags(t *testing.T) {
 			http.NotFound(w, r)
 		case "/api/tags":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"models": [{"name": "qwen2.5:14b"}, {"name": "llama3.3:latest"}]}`))
+			_, _ = w.Write([]byte(`{"models": [{"name": "qwen2.5:14b"}, {"name": "llama3.3:latest"}, {"name": "cloud-model:latest", "remote_host": "https://ollama.com"}, {"name": "proxy-model:latest", "remote_model": "gpt-5"}]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -323,10 +323,39 @@ func TestDiscoverModelsOllamaV1FallbackToApiTags(t *testing.T) {
 		t.Fatalf("DiscoverModels(ollama): err=%v res=%+v", err, res)
 	}
 	if len(res.Models) != 2 || res.Models[0].ID != "llama3.3:latest" || res.Models[1].ID != "qwen2.5:14b" {
-		t.Fatalf("unexpected ollama models: %+v", res.Models)
+		t.Fatalf("unexpected ollama models (remote entries must be dropped): %+v", res.Models)
 	}
-	if len(seenPaths) != 2 || seenPaths[0] != "/v1/models" || seenPaths[1] != "/api/tags" {
-		t.Fatalf("seenPaths = %v, want [/v1/models /api/tags]", seenPaths)
+	if len(seenPaths) != 1 || seenPaths[0] != "/api/tags" {
+		t.Fatalf("seenPaths = %v, want [/api/tags]", seenPaths)
+	}
+
+	var fallbackPaths []string
+	fallbackSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fallbackPaths = append(fallbackPaths, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/tags":
+			http.NotFound(w, r)
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data": [{"id": "qwen3:8b"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fallbackSrv.Close()
+
+	resFallback, err := svc.DiscoverModels(t.Context(), nil, &appchannel.DiscoverModelsRequest{
+		Provider: "ollama",
+		BaseURL:  fallbackSrv.URL,
+	})
+	if err != nil || !resFallback.OK {
+		t.Fatalf("DiscoverModels(ollama fallback): err=%v res=%+v", err, resFallback)
+	}
+	if len(resFallback.Models) != 1 || resFallback.Models[0].ID != "qwen3:8b" {
+		t.Fatalf("unexpected ollama fallback models: %+v", resFallback.Models)
+	}
+	if len(fallbackPaths) != 2 || fallbackPaths[0] != "/api/tags" || fallbackPaths[1] != "/v1/models" {
+		t.Fatalf("fallbackPaths = %v, want [/api/tags /v1/models]", fallbackPaths)
 	}
 
 	seenPaths = nil

@@ -424,7 +424,6 @@ channels:
     listen_address: 127.0.0.1:8284
 
 broadcast:
-  timezone: UTC
   quiet_hours:
     enabled: false
     start: "23:00"
@@ -434,7 +433,6 @@ broadcast:
 
 scheduler:
   enabled: true
-  default_timezone: UTC
   occurrence_retention: 720h0m0s
 
 skills:

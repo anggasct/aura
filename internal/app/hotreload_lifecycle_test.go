@@ -148,6 +148,7 @@ func TestBroadcastHotReloadUpdatesRunnerAndOwnerDestinationConsumers(t *testing.
 	rt.DeclareHandlers(broadcast.HandlerName)
 	sender := &capturingBroadcastSender{}
 	initBC := broadcast.Default()
+	initBC.Timezone = "UTC"
 	initBC.QuietHours.Enabled = false
 	initBC.MinDispatchGap = configkit.Duration(0)
 	initBC.Destinations = map[string]string{}

@@ -277,6 +277,7 @@ func operationCatalogs() []operation.Catalog {
 		desktop.Catalog(),
 		devices.Catalog(),
 		devices.WebCatalog(),
+		devices.SetupCatalog(),
 		diagnostics.Catalog(),
 		effectops.Catalog(),
 		capabilityeval.Catalog(),
@@ -906,13 +907,19 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	cfgControlStore, err := configcontrol.NewStore(a.db, configcontrol.StoreOptions{})
+	if err != nil {
+		return nil, err
+	}
 	devicesMod, err := devices.New(&devices.ModuleDeps{
-		Store:            appStore,
-		Identity:         appIdentity,
-		DataRoot:         cliDataRoot,
-		ApprovalCards:    approvalCardsStore,
-		ApprovalResolver: approvalResolver,
-		Status:           buildAppDevicesStatus(&cfg.Channels.App),
+		Store:                  appStore,
+		ConfigStore:            cfgControlStore,
+		Identity:               appIdentity,
+		DataRoot:               cliDataRoot,
+		BootstrapListenAddress: resolveBootstrapListenAddress(cfg),
+		ApprovalCards:          approvalCardsStore,
+		ApprovalResolver:       approvalResolver,
+		Status:                 buildAppDevicesStatus(&cfg.Channels.App),
 	})
 	if err != nil {
 		return nil, err

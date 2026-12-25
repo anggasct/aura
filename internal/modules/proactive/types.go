@@ -128,6 +128,7 @@ type State struct {
 	Enabled             bool         `json:"enabled"`
 	IntervalSeconds     int64        `json:"interval_seconds"`
 	Timezone            string       `json:"timezone"`
+	TimezoneInherited   bool         `json:"-"`
 	DestinationAlias    string       `json:"destination_alias"`
 	MorningBriefTime    string       `json:"morning_brief_time"`
 	EveningBriefTime    string       `json:"evening_brief_time"`

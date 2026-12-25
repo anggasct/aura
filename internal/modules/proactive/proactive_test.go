@@ -483,8 +483,12 @@ func TestConfigValidationAndCatalogContract(t *testing.T) {
 	if cfg.Enabled {
 		t.Fatal("proactive must be disabled by default")
 	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected un-decoded default config with empty timezone to fail validation")
+	}
+	cfg.Timezone = "UTC"
 	if err := cfg.Validate(); err != nil {
-		t.Fatalf("default config invalid: %v", err)
+		t.Fatalf("resolved default config invalid: %v", err)
 	}
 	bad := cfg
 	bad.MorningBriefTime = "25:99"

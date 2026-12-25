@@ -221,6 +221,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
 	}
 	broadcastCfg := broadcast.Default()
+	broadcastCfg.Timezone = "UTC"
 	broadcastCfg.QuietHours.Enabled = false
 	broadcastCfg.Destinations = map[string]string{"me": "telegram:owner"}
 	broadcastCfg.OwnerDestination = "me"

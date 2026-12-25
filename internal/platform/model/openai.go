@@ -598,24 +598,27 @@ func contentText(c *llm.Content) string {
 	return strings.Join(parts, "")
 }
 
-func classifyHTTPStatus(status int, provider string) error {
+func classifyHTTPStatusWithProviderError(status int, provider string, pe *ProviderError) error {
+	if pe == nil {
+		pe = &ProviderError{Status: status}
+	}
 	switch {
 	case status < http.StatusBadRequest:
 		return nil
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return codedError(ErrorCodeAuthFailed, ErrAuthFailed, fmt.Sprintf("%s: http %d", provider, status))
+		return codedError(ErrorCodeAuthFailed, errors.Join(ErrAuthFailed, pe), fmt.Sprintf("%s: http %d", provider, status))
 	case status == http.StatusPaymentRequired || status == http.StatusRequestTimeout || status == http.StatusTooEarly:
-		return codedError(ErrorCodeOverloaded, ErrOverloaded, fmt.Sprintf("%s: http %d", provider, status))
+		return codedError(ErrorCodeOverloaded, errors.Join(ErrOverloaded, pe), fmt.Sprintf("%s: http %d", provider, status))
 	case status == http.StatusNotFound:
-		return codedError(ErrorCodeNotFound, ErrModelNotFound, fmt.Sprintf("%s: http %d", provider, status))
+		return codedError(ErrorCodeNotFound, errors.Join(ErrModelNotFound, pe), fmt.Sprintf("%s: http %d", provider, status))
 	case status == http.StatusRequestEntityTooLarge:
-		return codedError(ErrorCodeContextTooLong, ErrContextTooLong, fmt.Sprintf("%s: http %d", provider, status))
+		return codedError(ErrorCodeContextTooLong, errors.Join(ErrContextTooLong, pe), fmt.Sprintf("%s: http %d", provider, status))
 	case status == http.StatusTooManyRequests:
-		return codedError(ErrorCodeRateLimited, ErrRateLimited, fmt.Sprintf("%s: http %d", provider, status))
+		return codedError(ErrorCodeRateLimited, errors.Join(ErrRateLimited, pe), fmt.Sprintf("%s: http %d", provider, status))
 	case status >= http.StatusInternalServerError:
-		return codedError(ErrorCodeOverloaded, ErrOverloaded, fmt.Sprintf("%s: http %d", provider, status))
+		return codedError(ErrorCodeOverloaded, errors.Join(ErrOverloaded, pe), fmt.Sprintf("%s: http %d", provider, status))
 	default:
-		return fmt.Errorf("%s: http %d", provider, status)
+		return fmt.Errorf("%s: %w", provider, pe)
 	}
 }
 

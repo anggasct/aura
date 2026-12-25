@@ -60,6 +60,7 @@ func TestBroadcastModuleClonesSendersAndExcludesNilSender(t *testing.T) {
 	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), durablesqlite.Schema(), effect.Schema(), Schema())
 	rt := durabletest.NewFake()
 	cfg := Default()
+	cfg.Timezone = "UTC"
 	cfg.Destinations = map[string]string{
 		"live": "discord:owner",
 		"dead": "telegram:owner",
@@ -95,6 +96,7 @@ func TestBroadcastModuleSubmitAndResume(t *testing.T) {
 	rt.RegisterHandler(HandlerName, func(context.Context, durable.Invocation) error { return nil })
 
 	cfg := Default()
+	cfg.Timezone = "UTC"
 	cfg.QuietHours.Enabled = false
 	cfg.Destinations = map[string]string{"default": "discord:owner"}
 	mod, err := New(&ModuleDeps{

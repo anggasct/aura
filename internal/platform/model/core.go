@@ -187,7 +187,11 @@ func (c *coreClient) configureLocalTransport(allowLAN bool, resolver egress.Reso
 	if c.unixSocketPath != "" {
 		dialContext = egress.NewUnixDialContext(c.unixSocketPath)
 	} else {
-		dialContext = egress.NewLocalDialContext(allowLAN, resolver)
+		isHTTPS := false
+		if parsed, parseErr := url.Parse(c.baseURL); parseErr == nil && strings.EqualFold(parsed.Scheme, "https") {
+			isHTTPS = true
+		}
+		dialContext = egress.NewLocalDialContext(allowLAN || isHTTPS, resolver)
 	}
 	blockRedirects := func(_ *http.Request, _ []*http.Request) error {
 		return newError(ErrorCodePrivacyLocalRedirectBlock, c.name, "", "HTTP redirects are blocked for local egress_zone models")

@@ -95,10 +95,20 @@ func (s *SQLiteStore) LoadState(ctx context.Context, fallback *Config) (*State, 
 	if err != nil {
 		return nil, fmt.Errorf("proactive: parse updated_at: %w", err)
 	}
+	inherited := strings.TrimSpace(timezone) == ""
+	effectiveTZ := strings.TrimSpace(timezone)
+	if inherited {
+		if fallback != nil && strings.TrimSpace(fallback.Timezone) != "" {
+			effectiveTZ = strings.TrimSpace(fallback.Timezone)
+		} else {
+			effectiveTZ = "UTC"
+		}
+	}
 	return &State{
 		Enabled:             enabled == 1,
 		IntervalSeconds:     intervalSec,
-		Timezone:            timezone,
+		Timezone:            effectiveTZ,
+		TimezoneInherited:   inherited,
 		DestinationAlias:    destAlias,
 		MorningBriefTime:    morningTime,
 		EveningBriefTime:    eveningTime,
@@ -149,6 +159,10 @@ func (s *SQLiteStore) SaveState(ctx context.Context, st *State) error {
 	if updated.IsZero() {
 		updated = time.Now().UTC()
 	}
+	storedTZ := strings.TrimSpace(st.Timezone)
+	if st.TimezoneInherited {
+		storedTZ = ""
+	}
 	_, err = sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		INSERT INTO proactive_state (
 			id, enabled, interval_seconds, timezone, destination_alias,
@@ -171,7 +185,7 @@ func (s *SQLiteStore) SaveState(ctx context.Context, st *State) error {
 			last_evening_brief_day = excluded.last_evening_brief_day,
 			budget_paused_window = excluded.budget_paused_window,
 			updated_at = excluded.updated_at`,
-		enabled, st.IntervalSeconds, st.Timezone, st.DestinationAlias,
+		enabled, st.IntervalSeconds, storedTZ, st.DestinationAlias,
 		st.MorningBriefTime, st.EveningBriefTime, string(topicsBytes),
 		string(sourcesBytes), string(urgentBytes), formatOptionalTime(st.LastCheckAt),
 		st.LastMorningBriefDay, st.LastEveningBriefDay, st.BudgetPausedWindow, formatTime(updated),
@@ -211,7 +225,7 @@ func (s *SQLiteStore) ensureStateRow(ctx context.Context, fallback *Config, now 
 			enabled_sources_json, urgent_rules_json, last_check_at,
 			last_morning_brief_day, last_evening_brief_day, budget_paused_window, updated_at
 		) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '', '', '', '', ?)`,
-		enabled, st.IntervalSeconds, st.Timezone, st.DestinationAlias,
+		enabled, st.IntervalSeconds, "", st.DestinationAlias,
 		st.MorningBriefTime, st.EveningBriefTime, string(topicsBytes),
 		string(sourcesBytes), formatTime(now),
 	)
@@ -975,15 +989,16 @@ func stateFromConfig(cfg *Config) *State {
 		tz = "UTC"
 	}
 	return &State{
-		Enabled:          cfg.Enabled,
-		IntervalSeconds:  intervalSec,
-		Timezone:         tz,
-		DestinationAlias: cfg.DestinationAlias,
-		MorningBriefTime: cfg.MorningBriefTime,
-		EveningBriefTime: cfg.EveningBriefTime,
-		BriefTopics:      slices.Clone(cfg.BriefTopics),
-		EnabledSources:   slices.Clone(cfg.EnabledSources),
-		UrgentRules:      []UrgentRule{},
+		Enabled:           cfg.Enabled,
+		IntervalSeconds:   intervalSec,
+		Timezone:          tz,
+		TimezoneInherited: true,
+		DestinationAlias:  cfg.DestinationAlias,
+		MorningBriefTime:  cfg.MorningBriefTime,
+		EveningBriefTime:  cfg.EveningBriefTime,
+		BriefTopics:       slices.Clone(cfg.BriefTopics),
+		EnabledSources:    slices.Clone(cfg.EnabledSources),
+		UrgentRules:       []UrgentRule{},
 	}
 }
 

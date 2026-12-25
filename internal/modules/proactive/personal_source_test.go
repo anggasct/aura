@@ -70,11 +70,15 @@ func TestPersonalSourceConfigAndTriggerLifecycle(t *testing.T) {
 	if !slices.Contains(cfg.EnabledSources, SourcePersonal) {
 		t.Fatalf("Default().EnabledSources = %v, want %q included", cfg.EnabledSources, SourcePersonal)
 	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("Default().Validate() with empty timezone must fail when un-decoded")
+	}
+	cfg.Timezone = "UTC"
 	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Default().Validate() = %v", err)
+		t.Fatalf("Default().Validate() with resolved timezone = %v", err)
 	}
 
-	badCfg := Default()
+	badCfg := cfg
 	badCfg.EnabledSources = []string{"nonexistent"}
 	if err := badCfg.Validate(); err == nil || !strings.Contains(err.Error(), SourcePersonal) {
 		t.Fatalf("invalid source error = %v, want mention of %q", err, SourcePersonal)

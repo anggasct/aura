@@ -22,7 +22,7 @@ const (
 )
 
 type Config struct {
-	Timezone                   string             `json:"timezone"`
+	Timezone                   string             `json:"timezone,omitempty"`
 	QuietHours                 QuietHours         `json:"quiet_hours"`
 	MaxDigestItems             int                `json:"max_digest_items"`
 	MaxDigestBytes             int64              `json:"max_digest_bytes"`
@@ -38,7 +38,7 @@ type Config struct {
 
 func Default() Config {
 	return Config{
-		Timezone:                   "UTC",
+		Timezone:                   "",
 		QuietHours:                 QuietHours{Enabled: true, Start: "23:00", End: "07:00"},
 		MaxDigestItems:             20,
 		MaxDigestBytes:             12000,

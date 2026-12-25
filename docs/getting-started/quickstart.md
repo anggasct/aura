@@ -18,7 +18,7 @@ On first launch, Aura automatically enters **Setup Mode**:
 
 ```text
 +------------------------------------------------------------------+
-| AURA UNCLAIMED SETUP MODE (Single-Use, 15m TTL)                  |
+| AURA FIRST SETUP (Single-Use, 15m TTL)                           |
 | Fingerprint: sha256:9f86d081884c7d659a2feaa0c55ad015...          |
 | Expires:     2026-01-01T12:15:00Z                                |
 | Mobile URI:  aura://setup?fp=...&token=...&url=...               |
@@ -26,24 +26,24 @@ On first launch, Aura automatically enters **Setup Mode**:
 +------------------------------------------------------------------+
 ```
 
-## 2. Finish the Setup Wizard in Your Browser
+If the 15-minute setup link expires before you finish claiming your server, print a fresh link from the server terminal with `aura setup link` (or `aura setup link --json`).
 
-Open the **Local URL** from your terminal (or go to `http://127.0.0.1:8285/setup` and paste the one-time token) to complete the 4-step wizard:
+## 2. Finish First Setup in Your Browser
+
+Open the **Local URL** from your terminal (or go to `http://127.0.0.1:8285/setup` and paste the one-time token) to complete first setup:
 
 1. **Claim Your Server & Add a Passkey:**
    - Give this browser a name and claim ownership of your Aura server.
    - Add a **Passkey** (Touch ID, Face ID, Windows Hello, or a hardware security key) for quick, passwordless sign-in and approving sensitive actions.
-   - Once you claim the server, the one-time setup page is permanently closed so nobody else can claim it.
-2. **Connect Your First AI Provider:**
-   - Pick a provider preset: **Anthropic**, **OpenAI**, **Google Gemini**, **OpenRouter**, or **Local Ollama** (you can also add custom OpenAI-compatible servers later in **Settings → Models & Budget**).
-   - Paste your API key (saved encrypted inside Aura—never written in plain text), click **Test Connection**, and choose your default model from the discovered model list.
-3. **Personalize Your Assistant & Safety Preset:**
-   - Set your assistant's name, personality instructions, per-turn token budget, and default safety mode (**Auto-Safe** allows harmless reads automatically and asks before making changes; **Strict** asks before every action).
-4. **Connect a Chat Channel (Optional):**
-   - Optionally paste a Telegram bot token right in the wizard.
-   - You can connect Discord, Slack, Matrix, Email, or other channels anytime later under **Settings → Channels**.
+   - Once you claim the server, the one-time setup link is permanently closed so nobody else can claim it.
+2. **Connect & Check Your First AI:**
+   - Pick **Local Ollama** (Aura automatically detects a running local Ollama instance and recommends a tool-capable model), a hosted provider (**Anthropic**, **OpenAI**, **Google Gemini**, **OpenRouter**, or **OpenCode Go**), or a **Custom** server (`openai_chat_compat`, `openai_responses`, `anthropic_messages`, or `gemini_native`).
+   - Run the live AI check before saving: Aura verifies your credentials (never storing your API key until you finish), runs a real streaming reply and tool call, and checks local Ollama context room (offering a one-click room expansion when a model defaults to a small context window).
+3. **Name, Timezone, Daily Limit & Safety Mode:**
+   - Set your name, timezone (automatically inherited by scheduled tasks, proactive briefings, and broadcasts unless overridden), optional daily spending cap (for cloud models with known pricing), and default safety mode (**Auto-Safe** allows harmless reads automatically and asks before making changes; **Strict** asks before every action).
+   - Confirm once to store your key encrypted in the vault, save your settings atomically, and restart Aura into ready-to-chat mode.
 
-Once setup finishes, you land directly in **Chat** and can start talking to Aura immediately.
+Once Aura restarts, you land directly in **Chat** and can also chat immediately from the terminal with `aura chat`—no YAML file required. You can connect Telegram, Discord, Slack, Matrix, Email, or other channels anytime under **Settings → Channels**.
 
 ## 3. Create a Project (Optional)
 

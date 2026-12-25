@@ -298,7 +298,7 @@ func BuildSetupURIs(baseURL, fingerprint, token string) (deepLink, localURL stri
 func FormatSetupCard(deepLink, localURL, fingerprint string, expiresAt time.Time) string {
 	return fmt.Sprintf(
 		"+------------------------------------------------------------------+\n"+
-			"| AURA UNCLAIMED SETUP MODE (Single-Use, 15m TTL)                  |\n"+
+			"| AURA FIRST SETUP (Single-Use, 15m TTL)                           |\n"+
 			"| Fingerprint: %-51s |\n"+
 			"| Expires:     %-51s |\n"+
 			"| Mobile URI:  %s\n"+

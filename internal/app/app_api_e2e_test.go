@@ -259,7 +259,7 @@ func TestAppAPIEndToEndLifecycle(t *testing.T) {
 	}
 	devicesOpRig := operationtest.NewRig(t, &operationtest.Options{
 		DB:       db,
-		Catalogs: []operation.Catalog{devices.Catalog(), devices.WebCatalog()},
+		Catalogs: []operation.Catalog{devices.Catalog(), devices.WebCatalog(), devices.SetupCatalog()},
 		Bindings: func(*operationtest.Stubs) []operation.Binding { return devicesMod.Bindings() },
 	})
 	devicesReg := devicesOpRig.Registry
@@ -605,6 +605,7 @@ func TestAppPushQuietHoursAndFallback(t *testing.T) {
 	}
 
 	bCfg := broadcast.Default()
+	bCfg.Timezone = "UTC"
 	bCfg.Timezone = "UTC"
 	bCfg.QuietHours.Enabled = true
 	bCfg.QuietHours.Start = "22:00"

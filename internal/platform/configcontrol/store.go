@@ -114,6 +114,13 @@ func NewStore(db *sql.DB, opts StoreOptions) (*Store, error) {
 	}, nil
 }
 
+func (s *Store) DB() *sql.DB {
+	if s == nil {
+		return nil
+	}
+	return s.db
+}
+
 func (s *Store) nowUTC() time.Time {
 	return s.clock().UTC()
 }

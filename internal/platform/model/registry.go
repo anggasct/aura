@@ -16,12 +16,13 @@ import (
 )
 
 type RegistryOptions struct {
-	Logger     *slog.Logger
-	Models     Config
-	Routes     map[string]ModelRoute
-	Checkpoint CircuitCheckpointStore
-	Prices     *usage.PriceRegistry
-	Vision     VisionWiring
+	Logger             *slog.Logger
+	Models             Config
+	Routes             map[string]ModelRoute
+	Checkpoint         CircuitCheckpointStore
+	Prices             *usage.PriceRegistry
+	Vision             VisionWiring
+	ResolveVaultSecret func(name string) (string, error)
 }
 
 type registryEntry struct {
@@ -98,7 +99,7 @@ func buildRegistrySnapshot(ctx context.Context, opts *RegistryOptions) (*registr
 		}
 	}
 
-	adapters, circuits, err := BuildComponents(logger, models, routes, checkpoint, prices, vw)
+	adapters, circuits, err := buildComponentsWithSecrets(logger, models, routes, checkpoint, opts.ResolveVaultSecret, vw)
 	if err != nil {
 		return nil, err
 	}
@@ -126,9 +127,10 @@ func buildRegistrySnapshot(ctx context.Context, opts *RegistryOptions) (*registr
 	routeEntries := make(map[string]registryEntry, len(routeAdapters))
 	defEntries := make(map[string]registryEntry, len(models.Definitions))
 	modelEntries := make(map[string]registryEntry, len(models.Definitions))
+	vaultLookup := opts.ResolveVaultSecret
 	for _, role := range slices.Sorted(maps.Keys(models.Definitions)) {
 		spec := models.Definitions[role]
-		_, configured, err := newAdapter(logger, role, &spec, models.Providers, timeout, idleTimeout, vw)
+		_, configured, err := newAdapterWithSecrets(logger, role, &spec, models.Providers, timeout, idleTimeout, vaultLookup, vw)
 		if err != nil {
 			return nil, err
 		}
@@ -142,7 +144,7 @@ func buildRegistrySnapshot(ctx context.Context, opts *RegistryOptions) (*registr
 		caps := spec.Capabilities
 		entry := registryEntry{
 			build: func() (aurallm.LLM, error) {
-				adapter, _, err := newAdapter(logger, definitionID, &spec, models.Providers, timeout, idleTimeout, vw)
+				adapter, _, err := newAdapterWithSecrets(logger, definitionID, &spec, models.Providers, timeout, idleTimeout, vaultLookup, vw)
 				return adapter, err
 			},
 			capabilities:    caps,

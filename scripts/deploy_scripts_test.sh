@@ -807,12 +807,12 @@ test_install_default_version_and_setup_card() {
 		bash "${INSTALL_SCRIPT}" --dry-run)"
 	assert_contains "${dry_out}" "Aura latest (linux/amd64)" "default install should target latest"
 
-	# Setup Card printed when journalctl contains AURA UNCLAIMED SETUP MODE + SSH hint when SSH_CONNECTION is set
+	# Setup Card printed when journalctl contains AURA FIRST SETUP + SSH hint when SSH_CONNECTION is set
 	cat >"${shim_dir}/journalctl" <<'EOF'
 #!/usr/bin/env bash
 cat <<'CARD'
 +------------------------------------------------------------------+
-| AURA UNCLAIMED SETUP MODE (Single-Use, 15m TTL)                  |
+| AURA FIRST SETUP (Single-Use, 15m TTL)                           |
 | Local URL:   http://127.0.0.1:8285/setup?token=testtoken123      |
 +------------------------------------------------------------------+
 CARD

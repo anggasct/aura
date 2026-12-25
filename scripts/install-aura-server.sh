@@ -382,11 +382,11 @@ print_setup_card_if_unclaimed() {
 	local logs=""
 	logs="$(journalctl --user -u "${service_name}" -n 80 --no-pager 2>/dev/null || true)"
 	[ -n "$logs" ] || return 0
-	if ! printf '%s\n' "$logs" | grep -Fq "AURA UNCLAIMED SETUP MODE"; then
+	if ! printf '%s\n' "$logs" | grep -Fq "AURA FIRST SETUP"; then
 		return 0
 	fi
 	local card=""
-	card="$(printf '%s\n' "$logs" | awk '/AURA UNCLAIMED SETUP MODE/{flag=1} flag{print} /\+---/{if(flag && ++borders>=1){exit}}' || true)"
+	card="$(printf '%s\n' "$logs" | awk '/AURA FIRST SETUP/{flag=1} flag{print} /\+---/{if(flag && ++borders>=1){exit}}' || true)"
 	printf '\n'
 	if [ -n "$card" ]; then
 		printf '%s\n' "$card"

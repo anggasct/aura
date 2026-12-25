@@ -66,6 +66,7 @@ func OperationDescriptors() map[string]operation.Descriptor {
 		desktop.Catalog(),
 		devices.Catalog(),
 		devices.WebCatalog(),
+		devices.SetupCatalog(),
 		effectops.Catalog(),
 		capabilityeval.Catalog(),
 		shellexec.Catalog(),

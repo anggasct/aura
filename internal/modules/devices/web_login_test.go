@@ -18,7 +18,7 @@ func TestWebLoginCLIOperationAndRedemption(t *testing.T) {
 	rig := newTestDevicesRig(t)
 	opRig := operationtest.NewRig(t, &operationtest.Options{
 		DB:       rig.db,
-		Catalogs: []operation.Catalog{devices.Catalog(), devices.WebCatalog()},
+		Catalogs: []operation.Catalog{devices.Catalog(), devices.WebCatalog(), devices.SetupCatalog()},
 		Bindings: func(*operationtest.Stubs) []operation.Binding { return rig.mod.Bindings() },
 	})
 
@@ -132,7 +132,7 @@ func TestWebLoginBaseURLResolution(t *testing.T) {
 			}
 			opRig := operationtest.NewRig(t, &operationtest.Options{
 				DB:       rig.db,
-				Catalogs: []operation.Catalog{devices.Catalog(), devices.WebCatalog()},
+				Catalogs: []operation.Catalog{devices.Catalog(), devices.WebCatalog(), devices.SetupCatalog()},
 				Bindings: func(*operationtest.Stubs) []operation.Binding { return mod.Bindings() },
 			})
 			res, err := opRig.Registry.Invoke(t.Context(), "web.login", &operation.Call{

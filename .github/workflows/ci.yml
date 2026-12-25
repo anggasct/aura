@@ -179,6 +179,27 @@ jobs:
           SKIP_WEB_BUILD: '1'
         run: make test-shard SHARD=${{ matrix.shard }}
 
+  first-setup-smoke:
+    name: Real-binary First Setup smoke
+    needs: [web-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: web-workspace-dist
+          path: web/workspace/dist
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run real-binary first-setup end-to-end tests
+        run: go test -race -count=1 -v -run '^TestFirstSetupRealBinaryEndToEnd$' ./internal/app/config
+
   durable:
     needs: [web-build]
     runs-on: ubuntu-latest

@@ -230,7 +230,6 @@ webhook:
   requests_per_minute: 60
   keys: []
 broadcast:
-  timezone: UTC
   quiet_hours:
     enabled: true
     start: "23:00"
@@ -247,13 +246,11 @@ broadcast:
   agent_notices_per_session_hour: 3
 scheduler:
   enabled: true
-  default_timezone: UTC
   default_catch_up_grace: 15m0s
   occurrence_retention: 720h0m0s
 proactive:
   enabled: false
   check_interval: 30m0s
-  timezone: UTC
   destination_alias: ""
   morning_brief_time: ""
   evening_brief_time: ""

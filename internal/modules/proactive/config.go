@@ -23,7 +23,7 @@ const (
 type Config struct {
 	Enabled                     bool               `json:"enabled"`
 	CheckInterval               configkit.Duration `json:"check_interval"`
-	Timezone                    string             `json:"timezone"`
+	Timezone                    string             `json:"timezone,omitempty"`
 	DestinationAlias            string             `json:"destination_alias"`
 	MorningBriefTime            string             `json:"morning_brief_time"`
 	EveningBriefTime            string             `json:"evening_brief_time"`
@@ -38,7 +38,7 @@ func Default() Config {
 	return Config{
 		Enabled:                     false,
 		CheckInterval:               configkit.Duration(30 * time.Minute),
-		Timezone:                    "UTC",
+		Timezone:                    "",
 		DestinationAlias:            "",
 		MorningBriefTime:            "",
 		EveningBriefTime:            "",
