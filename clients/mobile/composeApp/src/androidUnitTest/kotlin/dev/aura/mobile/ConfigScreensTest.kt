@@ -124,10 +124,14 @@ class ConfigScreensTest {
             15_000_000L,
             modelsPatch["usage"]!!.jsonObject["daily_budget_micros"]!!.jsonPrimitive.long,
         )
+        val defs = modelsPatch["models"]!!.jsonObject["definitions"]!!.jsonObject
+        assertEquals(setOf("primary"), defs.keys)
         assertEquals(
             "vault://openai_api_key",
-            modelsPatch["models"]!!.jsonObject["definitions"]!!.jsonObject["primary"]!!.jsonObject["api_key_ref"]!!.jsonPrimitive.content,
+            defs["primary"]!!.jsonObject["api_key_ref"]!!.jsonPrimitive.content,
         )
+        val routes = modelsPatch["model_routes"]!!.jsonObject
+        assertEquals(setOf("default", "primary", "auxiliary"), routes.keys)
         val res1 = coordinator.applyPatch(baseRevision = 1L, patch = modelsPatch, reason = "models & budget")
         assertEquals(2L, res1.revision)
 

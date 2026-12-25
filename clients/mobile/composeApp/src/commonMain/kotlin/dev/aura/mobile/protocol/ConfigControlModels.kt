@@ -290,8 +290,11 @@ data class DiscoveredModelCapabilities(
 
 @Serializable
 data class DiscoveredModelPricing(
-    @SerialName("micros_per_input_token") val microsPerInputToken: Long = 0,
-    @SerialName("micros_per_output_token") val microsPerOutputToken: Long = 0,
+    @SerialName("micros_per_million_input_tokens") val microsPerMillionInputTokens: Long = 0,
+    @SerialName("micros_per_million_output_tokens") val microsPerMillionOutputTokens: Long = 0,
+    @SerialName("micros_per_million_cache_tokens") val microsPerMillionCacheTokens: Long = 0,
+    @SerialName("micros_per_million_cache_write_tokens") val microsPerMillionCacheWriteTokens: Long = 0,
+    @SerialName("micros_per_million_reasoning_tokens") val microsPerMillionReasoningTokens: Long = 0,
 )
 
 @Serializable
@@ -304,6 +307,7 @@ data class DiscoveredModel(
     @SerialName("recommended_protocol") val recommendedProtocol: String = "",
     val capabilities: DiscoveredModelCapabilities? = null,
     val pricing: DiscoveredModelPricing? = null,
+    @SerialName("price_known") val priceKnown: Boolean = false,
 )
 
 @Serializable

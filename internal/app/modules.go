@@ -24758,12 +24758,12 @@ func (g *appCloudVisionGrounder) selectVisionModelID(cur *appconfig.Config) stri
 		if r, ok := cur.ModelRoutes[ref]; ok {
 			for _, cand := range r.Candidates {
 				if def, exists := cur.Models.Definitions[cand]; exists && def.Capabilities.Vision && strings.TrimSpace(def.Model) != "" {
-					return strings.TrimSpace(def.Model)
+					return cand
 				}
 			}
 		}
 		if def, exists := cur.Models.Definitions[ref]; exists && def.Capabilities.Vision && strings.TrimSpace(def.Model) != "" {
-			return strings.TrimSpace(def.Model)
+			return ref
 		}
 		return ""
 	}
@@ -24775,7 +24775,7 @@ func (g *appCloudVisionGrounder) selectVisionModelID(cur *appconfig.Config) stri
 	for _, id := range slices.Sorted(maps.Keys(cur.Models.Definitions)) {
 		def := cur.Models.Definitions[id]
 		if def.Capabilities.Vision && strings.TrimSpace(def.Model) != "" {
-			return strings.TrimSpace(def.Model)
+			return id
 		}
 	}
 	return ""

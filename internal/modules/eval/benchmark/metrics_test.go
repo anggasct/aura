@@ -98,15 +98,15 @@ func TestExtractTrialMetricsDisjointUsageAndLoopRefusalStrings(t *testing.T) {
 
 	prices := usage.NewPriceRegistry()
 	if err := prices.Put(&usage.Price{
-		ModelDefinitionID:        "primary",
-		Currency:                 "USD",
-		MicrosPerInputToken:      10,
-		MicrosPerOutputToken:     20,
-		MicrosPerCacheToken:      2,
-		MicrosPerCacheWriteToken: 5,
-		MicrosPerReasoningToken:  15,
-		EffectiveFrom:            now.Add(-time.Hour),
-		MaxReservationRate:       100,
+		ModelDefinitionID:                "primary",
+		Currency:                         "USD",
+		MicrosPerMillionInputTokens:      10000000,
+		MicrosPerMillionOutputTokens:     20000000,
+		MicrosPerMillionCacheTokens:      2000000,
+		MicrosPerMillionCacheWriteTokens: 5000000,
+		MicrosPerMillionReasoningTokens:  15000000,
+		EffectiveFrom:                    now.Add(-time.Hour),
+		MaxReservationRate:               100,
 	}); err != nil {
 		t.Fatalf("prices.Put: %v", err)
 	}

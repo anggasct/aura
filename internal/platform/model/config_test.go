@@ -18,10 +18,10 @@ func TestBuiltinProviders_PinnedValues(t *testing.T) {
 	}
 	want := map[string]ProviderPreset{
 		"openai":      {Protocol: ProtocolOpenAIResponses, BaseURL: "https://api.openai.com/v1", AuthScheme: ProviderAuthBearer, SessionBehavior: ProviderSessionNone},
-		"anthropic":   {Protocol: ProtocolAnthropicMessages, BaseURL: "https://api.anthropic.com", AuthScheme: ProviderAuthBearer, SessionBehavior: ProviderSessionNone},
-		"gemini":      {Protocol: ProtocolGeminiNative, BaseURL: "https://generativelanguage.googleapis.com", AuthScheme: ProviderAuthBearer, SessionBehavior: ProviderSessionNone},
+		"anthropic":   {Protocol: ProtocolAnthropicMessages, BaseURL: "https://api.anthropic.com/v1", AuthScheme: ProviderAuthBearer, SessionBehavior: ProviderSessionNone},
+		"gemini":      {Protocol: ProtocolGeminiNative, BaseURL: "https://generativelanguage.googleapis.com/v1beta", AuthScheme: ProviderAuthBearer, SessionBehavior: ProviderSessionNone},
 		"openrouter":  {Protocol: ProtocolOpenAIChatCompat, BaseURL: "https://openrouter.ai/api/v1", AuthScheme: ProviderAuthBearer, SessionBehavior: ProviderSessionNone},
-		"opencode-go": {Protocol: ProtocolOpenAIResponses, BaseURL: "https://opencode.ai/zen/go", AuthScheme: ProviderAuthBearer, SessionBehavior: ProviderSessionOpencode},
+		"opencode-go": {Protocol: ProtocolOpenAIResponses, BaseURL: "https://opencode.ai/zen/go/v1", AuthScheme: ProviderAuthBearer, SessionBehavior: ProviderSessionOpencode},
 	}
 	for name, preset := range want {
 		got, ok := builtins[name]
@@ -45,7 +45,7 @@ func TestResolveDefinition_LegacyUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveDefinition: %v", err)
 	}
-	if resolved.Protocol != ProtocolAnthropicMessages || resolved.BaseURL != "https://api.anthropic.com" {
+	if resolved.Protocol != ProtocolAnthropicMessages || resolved.BaseURL != "https://api.anthropic.com/v1" {
 		t.Errorf("resolved = %+v", resolved)
 	}
 	if resolved.ProviderName != "" || resolved.SessionBehavior != ProviderSessionNone || len(resolved.Headers) != 0 {
@@ -60,10 +60,10 @@ func TestResolveDefinition_OpencodeGoDefaultSingleV1Endpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveDefinition: %v", err)
 	}
-	if resolved.BaseURL != "https://opencode.ai/zen/go" {
-		t.Fatalf("BaseURL = %q, want %q", resolved.BaseURL, "https://opencode.ai/zen/go")
+	if resolved.BaseURL != "https://opencode.ai/zen/go/v1" {
+		t.Fatalf("BaseURL = %q, want %q", resolved.BaseURL, "https://opencode.ai/zen/go/v1")
 	}
-	endpoint := resolved.BaseURL + "/v1/responses"
+	endpoint := EndpointURL(resolved.BaseURL, "/responses")
 	if endpoint != "https://opencode.ai/zen/go/v1/responses" {
 		t.Errorf("endpoint = %q, want %q", endpoint, "https://opencode.ai/zen/go/v1/responses")
 	}
@@ -140,13 +140,13 @@ func TestModelConfigValidate(t *testing.T) {
 		},
 		{
 			name: "negative input price",
-			cfg:  valid(func(d *Definition) { d.Capabilities.MicrosPerInputToken = -1 }),
+			cfg:  valid(func(d *Definition) { d.Capabilities.MicrosPerMillionInputTokens = -1 }),
 			code: ErrorCodeCapabilityUnsupported,
 			want: []string{"definitions.primary.capabilities: model_capability_unsupported: cost rates must not be negative"},
 		},
 		{
 			name: "negative output price",
-			cfg:  valid(func(d *Definition) { d.Capabilities.MicrosPerOutputToken = -1 }),
+			cfg:  valid(func(d *Definition) { d.Capabilities.MicrosPerMillionOutputTokens = -1 }),
 			code: ErrorCodeCapabilityUnsupported,
 			want: []string{"definitions.primary.capabilities: model_capability_unsupported: cost rates must not be negative"},
 		},

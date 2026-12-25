@@ -610,8 +610,8 @@ func TestTestConnectionModelAutoDiscoveryEnriched(t *testing.T) {
 		if !gpt.Capabilities.Vision || !gpt.Capabilities.Tools || !gpt.Capabilities.StructuredOutput || !gpt.Capabilities.Reasoning || gpt.Capabilities.Tokenizer != "o200k_base" {
 			t.Fatalf("gpt caps = %+v", gpt.Capabilities)
 		}
-		if gpt.Pricing == nil || gpt.Pricing.MicrosPerInputToken != 2 || gpt.Pricing.MicrosPerOutputToken != 8 {
-			t.Fatalf("gpt pricing = %+v, want in=2 out=8", gpt.Pricing)
+		if gpt.Pricing == nil || gpt.Pricing.MicrosPerMillionInputTokens != 2_000_000 || gpt.Pricing.MicrosPerMillionOutputTokens != 8_000_000 || !gpt.PriceKnown {
+			t.Fatalf("gpt pricing = %+v (price_known=%v), want in=2000000 out=8000000 price_known=true", gpt.Pricing, gpt.PriceKnown)
 		}
 		if minimal.ContextTokens <= 0 || minimal.Capabilities.Tokenizer == "" || minimal.RecommendedProtocol == "" {
 			t.Fatalf("minimal model lacked safe defaults: %+v", minimal)
@@ -933,7 +933,7 @@ func TestDiscoverOpenAIModelsFallsBackToV1Models(t *testing.T) {
 
 	svc, _, _ := newDiscoveryTestService(t, "")
 
-	res, err := svc.discoverOpenAIModels(t.Context(), resolvedDiscoveryTarget{
+	res, err := svc.discoverOpenAIModels(t.Context(), &resolvedDiscoveryTarget{
 		protocol:      model.ProtocolOpenAIResponses,
 		baseURL:       srv.URL + "/zen/go",
 		allowLANLocal: true,

@@ -181,7 +181,7 @@ func (c *coreClient) configureLocalTransport(allowLAN bool, resolver egress.Reso
 	if c.unixSocketPath == "" {
 		if sockPath, isUnix := egress.UnixSocketPath(c.baseURL); isUnix {
 			c.unixSocketPath = sockPath
-			c.baseURL = "http://localhost"
+			c.baseURL = UnixBaseURL(c.codec.protocol())
 		}
 	}
 	if c.unixSocketPath != "" {

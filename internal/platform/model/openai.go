@@ -17,7 +17,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/egress"
 )
 
-const openaiDefaultBaseURL = "https://api.openai.com"
+const openaiDefaultBaseURL = "https://api.openai.com/v1"
 
 type openaiCodec struct {
 	detail           string
@@ -43,8 +43,8 @@ func (c openaiCodec) supportsPromptCaching() bool {
 
 func (c openaiCodec) protocol() string { return "openai_chat_compat" }
 
-func (openaiCodec) endpoint(baseURL string, req *llm.LLMRequest, stream bool) string {
-	return baseURL + "/v1/chat/completions"
+func (openaiCodec) endpoint(baseURL string, _ *llm.LLMRequest, _ bool) string {
+	return EndpointURL(baseURL, "/chat/completions")
 }
 
 func (c openaiCodec) buildRequest(_ context.Context, req *llm.LLMRequest, stream bool) ([]byte, error) {
@@ -126,6 +126,8 @@ func NewOpenAIAdapter(name, baseURL, apiKey string, timeout time.Duration) (*Ope
 func newOpenAIAdapter(logger *slog.Logger, name, baseURL, apiKey string, timeout, idleTimeout time.Duration, wire ...visionWiring) *OpenAIAdapter {
 	if baseURL == "" {
 		baseURL = openaiDefaultBaseURL
+	} else {
+		baseURL = NormalizeBaseURL(ProtocolOpenAIChatCompat, baseURL)
 	}
 	var vw visionWiring
 	if len(wire) > 0 {

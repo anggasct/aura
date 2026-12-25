@@ -26,7 +26,7 @@ const PROVIDER_PRESETS = [
     protocol: 'anthropic_messages',
     defaultModel: 'claude-sonnet-4-5',
     secretName: 'anthropic_api_key',
-    defaultBaseUrl: 'https://api.anthropic.com',
+    defaultBaseUrl: 'https://api.anthropic.com/v1',
     sessionBehavior: 'none',
   },
   {
@@ -44,7 +44,7 @@ const PROVIDER_PRESETS = [
     protocol: 'gemini_native',
     defaultModel: 'gemini-2.5-pro',
     secretName: 'gemini_api_key',
-    defaultBaseUrl: 'https://generativelanguage.googleapis.com',
+    defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     sessionBehavior: 'none',
   },
   {
@@ -62,7 +62,7 @@ const PROVIDER_PRESETS = [
     protocol: 'openai_responses',
     defaultModel: 'claude-sonnet-4-5',
     secretName: 'opencode_api_key',
-    defaultBaseUrl: 'https://opencode.ai/zen/go',
+    defaultBaseUrl: 'https://opencode.ai/zen/go/v1',
     sessionBehavior: 'opencode-session',
   },
   {
@@ -388,10 +388,19 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
         const pricing = m.pricing;
         const hasRates =
           Boolean(pricing) &&
-          ((pricing?.micros_per_input_token || 0) > 0 || (pricing?.micros_per_output_token || 0) > 0);
+          ((pricing?.micros_per_million_input_tokens || 0) > 0 || (pricing?.micros_per_million_output_tokens || 0) > 0);
         if (hasRates && pricing) {
-          caps.micros_per_input_token = pricing.micros_per_input_token;
-          caps.micros_per_output_token = pricing.micros_per_output_token;
+          caps.micros_per_million_input_tokens = pricing.micros_per_million_input_tokens;
+          caps.micros_per_million_output_tokens = pricing.micros_per_million_output_tokens;
+          if ((pricing.micros_per_million_cache_tokens || 0) > 0) {
+            caps.micros_per_million_cache_tokens = pricing.micros_per_million_cache_tokens;
+          }
+          if ((pricing.micros_per_million_cache_write_tokens || 0) > 0) {
+            caps.micros_per_million_cache_write_tokens = pricing.micros_per_million_cache_write_tokens;
+          }
+          if ((pricing.micros_per_million_reasoning_tokens || 0) > 0) {
+            caps.micros_per_million_reasoning_tokens = pricing.micros_per_million_reasoning_tokens;
+          }
         } else {
           caps.unmetered = true;
         }

@@ -33,7 +33,7 @@ const BUILTIN_PROVIDERS = [
     id: 'anthropic',
     label: 'Anthropic',
     protocol: 'anthropic_messages',
-    defaultBaseUrl: 'https://api.anthropic.com',
+    defaultBaseUrl: 'https://api.anthropic.com/v1',
     suggestedSecret: 'anthropic_api_key',
     requiresKey: true,
   },
@@ -49,7 +49,7 @@ const BUILTIN_PROVIDERS = [
     id: 'gemini',
     label: 'Google Gemini',
     protocol: 'gemini_native',
-    defaultBaseUrl: 'https://generativelanguage.googleapis.com',
+    defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     suggestedSecret: 'gemini_api_key',
     requiresKey: true,
   },
@@ -65,7 +65,7 @@ const BUILTIN_PROVIDERS = [
     id: 'opencode-go',
     label: 'OpenCode Go',
     protocol: 'openai_responses',
-    defaultBaseUrl: 'https://opencode.ai/zen/go',
+    defaultBaseUrl: 'https://opencode.ai/zen/go/v1',
     suggestedSecret: 'opencode_api_key',
     requiresKey: true,
   },
@@ -130,13 +130,13 @@ export function slugifyModelKey(providerId: string, modelId: string, existingKey
 }
 
 export function formatPricingPill(pricing?: {
-  micros_per_input_token: number;
-  micros_per_output_token: number;
+  micros_per_million_input_tokens: number;
+  micros_per_million_output_tokens: number;
 }): string | null {
   if (!pricing) return null;
-  if (pricing.micros_per_input_token <= 0 && pricing.micros_per_output_token <= 0) return null;
-  const inPer1M = pricing.micros_per_input_token;
-  const outPer1M = pricing.micros_per_output_token;
+  if (pricing.micros_per_million_input_tokens <= 0 && pricing.micros_per_million_output_tokens <= 0) return null;
+  const inPer1M = pricing.micros_per_million_input_tokens / 1_000_000;
+  const outPer1M = pricing.micros_per_million_output_tokens / 1_000_000;
   const fmt = (val: number) => (val >= 1 ? `$${val.toFixed(2)}` : `$${val.toFixed(3)}`);
   return `${fmt(inPer1M)}/${fmt(outPer1M)} / 1M`;
 }
@@ -193,10 +193,19 @@ function buildDefinitionObject(
   const pricing = model.pricing;
   const hasRates =
     Boolean(pricing) &&
-    ((pricing?.micros_per_input_token || 0) > 0 || (pricing?.micros_per_output_token || 0) > 0);
+    ((pricing?.micros_per_million_input_tokens || 0) > 0 || (pricing?.micros_per_million_output_tokens || 0) > 0);
   if (hasRates && pricing) {
-    normalizedCaps.micros_per_input_token = pricing.micros_per_input_token;
-    normalizedCaps.micros_per_output_token = pricing.micros_per_output_token;
+    normalizedCaps.micros_per_million_input_tokens = pricing.micros_per_million_input_tokens;
+    normalizedCaps.micros_per_million_output_tokens = pricing.micros_per_million_output_tokens;
+    if ((pricing.micros_per_million_cache_tokens || 0) > 0) {
+      normalizedCaps.micros_per_million_cache_tokens = pricing.micros_per_million_cache_tokens;
+    }
+    if ((pricing.micros_per_million_cache_write_tokens || 0) > 0) {
+      normalizedCaps.micros_per_million_cache_write_tokens = pricing.micros_per_million_cache_write_tokens;
+    }
+    if ((pricing.micros_per_million_reasoning_tokens || 0) > 0) {
+      normalizedCaps.micros_per_million_reasoning_tokens = pricing.micros_per_million_reasoning_tokens;
+    }
   } else if (normalizedCaps.egress_zone !== 'local') {
     normalizedCaps.unmetered = true;
   }

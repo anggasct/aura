@@ -30,9 +30,11 @@ models:
   definitions:
     primary:
       protocol: anthropic_messages
+      base_url: https://api.anthropic.com/v1
       model: claude-sonnet-5-5
       api_key_ref: env://ANTHROPIC_API_KEY
       capabilities:
+        # streaming, tools, structured_output, and usage_reporting default to true when omitted.
         streaming: true
         tools: true
         structured_output: true
@@ -40,6 +42,12 @@ models:
         context_tokens: 200000
         tokenizer: cl100k
         usage_reporting: true
+        # Optional token pricing in micro-dollars per million tokens (e.g. $3.00 / $15.00 per 1M):
+        # micros_per_million_input_tokens: 3000000
+        # micros_per_million_output_tokens: 15000000
+        # micros_per_million_cache_tokens: 300000
+        # micros_per_million_cache_write_tokens: 3750000
+        # micros_per_million_reasoning_tokens: 15000000
     # Bind the auxiliary route to a fast, non-reasoning model so background
     # memory summarization, compaction, and extraction never queue behind primary.
     # auxiliary:

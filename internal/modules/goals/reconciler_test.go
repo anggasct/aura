@@ -413,12 +413,12 @@ func TestModelPlannerBillingFramingCapAndMonotonicTaint(t *testing.T) {
 	db := sqlitetest.OpenMigrated(t, usage.Schema(), goals.Schema())
 	prices := usage.NewPriceRegistry()
 	if err := prices.Put(&usage.Price{
-		ModelDefinitionID:    "primary",
-		Currency:             "USD",
-		MicrosPerInputToken:  1000,
-		MicrosPerOutputToken: 2000,
-		MaxReservationRate:   100,
-		EffectiveFrom:        time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		ModelDefinitionID:            "primary",
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  1000000000,
+		MicrosPerMillionOutputTokens: 2000000000,
+		MaxReservationRate:           100,
+		EffectiveFrom:                time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	}); err != nil {
 		t.Fatal(err)
 	}

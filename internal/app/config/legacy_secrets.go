@@ -1161,7 +1161,7 @@ func (s *ControlService) probeMigratedSecretConnectivity(
 				Message: sanitizeDiscoveryError(err.Error(), "", "", s.vault),
 			}
 		}
-		res, err := s.executeModelDiscovery(probeCtx, target, cred, "", false)
+		res, err := s.executeModelDiscovery(probeCtx, &target, cred, "", false)
 		if err != nil {
 			return &appchannel.SecretMigrateConnectivity{
 				Tested:  true,

@@ -158,8 +158,11 @@ type DiscoveredModelCapabilities struct {
 }
 
 type DiscoveredModelPricing struct {
-	MicrosPerInputToken  int64 `json:"micros_per_input_token"`
-	MicrosPerOutputToken int64 `json:"micros_per_output_token"`
+	MicrosPerMillionInputTokens      int64 `json:"micros_per_million_input_tokens"`
+	MicrosPerMillionOutputTokens     int64 `json:"micros_per_million_output_tokens"`
+	MicrosPerMillionCacheTokens      int64 `json:"micros_per_million_cache_tokens,omitempty"`
+	MicrosPerMillionCacheWriteTokens int64 `json:"micros_per_million_cache_write_tokens,omitempty"`
+	MicrosPerMillionReasoningTokens  int64 `json:"micros_per_million_reasoning_tokens,omitempty"`
 }
 
 type DiscoveredModel struct {
@@ -171,6 +174,7 @@ type DiscoveredModel struct {
 	RecommendedProtocol string                      `json:"recommended_protocol"`
 	Capabilities        DiscoveredModelCapabilities `json:"capabilities"`
 	Pricing             *DiscoveredModelPricing     `json:"pricing,omitempty"`
+	PriceKnown          bool                        `json:"price_known"`
 }
 
 type DiscoverModelsResponse struct {

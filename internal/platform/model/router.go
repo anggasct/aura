@@ -171,6 +171,15 @@ func BuildRouterWithRoutes(logger *slog.Logger, models Config, routes map[string
 	if primary == nil {
 		primary = adapters["primary"]
 	}
+	if primary == nil {
+		if defID, target, ok := ResolveDefaultTarget(models, routes); ok {
+			if adapter := routeAdapters[target]; adapter != nil {
+				primary = adapter
+			} else if adapter := adapters[defID]; adapter != nil {
+				primary = adapter
+			}
+		}
+	}
 	auxiliary := routeAdapters["auxiliary"]
 	if auxiliary == nil {
 		auxiliary = adapters["auxiliary"]
@@ -263,7 +272,7 @@ func modelHasCapability(capabilities *Capabilities, name string) bool {
 func (r *Router) For(task string) (llm.LLM, error) {
 	role, ok := r.routing[task]
 	if !ok {
-		if task == "" || task == "turn" {
+		if task == "" || task == "turn" || task == "primary" {
 			role = "primary"
 		} else {
 			return nil, newError(ErrorCodeNotFound, "", "", fmt.Sprintf("model: unknown task %q", task))

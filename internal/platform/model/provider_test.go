@@ -210,8 +210,8 @@ func TestOpencodeGoPreset_EndpointSingleV1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveDefinition: %v", err)
 	}
-	if resolved.BaseURL != "https://opencode.ai/zen/go" {
-		t.Fatalf("BaseURL = %q, want %q", resolved.BaseURL, "https://opencode.ai/zen/go")
+	if resolved.BaseURL != "https://opencode.ai/zen/go/v1" {
+		t.Fatalf("BaseURL = %q, want %q", resolved.BaseURL, "https://opencode.ai/zen/go/v1")
 	}
 	endpoint := openAIResponsesCodec{}.endpoint(resolved.BaseURL, sampleRequest("hi"), false)
 	if endpoint != "https://opencode.ai/zen/go/v1/responses" {

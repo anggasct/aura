@@ -21,7 +21,7 @@ func TestPrincipalBudgetGateReadsTheTurnLedger(t *testing.T) {
 	loaded.Config.Access.Budgets.Public.MaxTokensPerDay = 150
 	prices := usage.NewPriceRegistry()
 	if err := prices.Put(&usage.Price{
-		ModelDefinitionID: "primary", Currency: loaded.Config.Usage.Currency, MicrosPerInputToken: 1, MicrosPerOutputToken: 1,
+		ModelDefinitionID: "primary", Currency: loaded.Config.Usage.Currency, MicrosPerMillionInputTokens: 1000000, MicrosPerMillionOutputTokens: 1000000,
 		MaxReservationRate: 100, EffectiveFrom: time.Unix(0, 0).UTC(),
 	}); err != nil {
 		t.Fatal(err)

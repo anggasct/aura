@@ -15,12 +15,12 @@ func TestFallbackCostBudgetExceeded(t *testing.T) {
 		Protocol: ProtocolOpenAIChatCompat,
 		Model:    "test-model",
 		Capabilities: Capabilities{
-			ContextTokens:        128000,
-			Tokenizer:            "cl100k_base",
-			Streaming:            true,
-			Tools:                true,
-			MicrosPerInputToken:  10,  // $0.00001 per input token
-			MicrosPerOutputToken: 500, // $0.0005 per output token
+			ContextTokens:                128000,
+			Tokenizer:                    "cl100k_base",
+			Streaming:                    true,
+			Tools:                        true,
+			MicrosPerMillionInputTokens:  10000000,
+			MicrosPerMillionOutputTokens: 500000000,
 		},
 	}
 	defs := map[string]Definition{"expensive": pricedDef}
@@ -33,12 +33,12 @@ func TestFallbackCostBudgetExceeded(t *testing.T) {
 
 	prices := usage.NewPriceRegistry()
 	if err := prices.Put(&usage.Price{
-		ModelDefinitionID:    "expensive",
-		Currency:             "USD",
-		MicrosPerInputToken:  10,
-		MicrosPerOutputToken: 500,
-		MaxReservationRate:   100,
-		EffectiveFrom:        time.Unix(0, 0).UTC(),
+		ModelDefinitionID:            "expensive",
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  10000000,
+		MicrosPerMillionOutputTokens: 500000000,
+		MaxReservationRate:           100,
+		EffectiveFrom:                time.Unix(0, 0).UTC(),
 	}); err != nil {
 		t.Fatalf("register price: %v", err)
 	}
@@ -186,12 +186,12 @@ func TestFallback_StreamingCostBudgetEvaluatedBeforeFinalYield(t *testing.T) {
 		Protocol: ProtocolOpenAIChatCompat,
 		Model:    "test-model",
 		Capabilities: Capabilities{
-			ContextTokens:        128000,
-			Tokenizer:            "cl100k_base",
-			Streaming:            true,
-			Tools:                true,
-			MicrosPerInputToken:  10,
-			MicrosPerOutputToken: 500,
+			ContextTokens:                128000,
+			Tokenizer:                    "cl100k_base",
+			Streaming:                    true,
+			Tools:                        true,
+			MicrosPerMillionInputTokens:  10000000,
+			MicrosPerMillionOutputTokens: 500000000,
 		},
 	}
 	defs := map[string]Definition{"expensive": pricedDef}

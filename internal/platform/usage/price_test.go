@@ -11,15 +11,15 @@ import (
 
 func testPrice(modelDef string) *Price {
 	return &Price{
-		ModelDefinitionID:       modelDef,
-		Currency:                "USD",
-		MicrosPerInputToken:     10,
-		MicrosPerOutputToken:    30,
-		MicrosPerCacheToken:     2,
-		MicrosPerReasoningToken: 5,
-		EffectiveFrom:           time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		MaxReservationRate:      200,
-		Source:                  "test",
+		ModelDefinitionID:               modelDef,
+		Currency:                        "USD",
+		MicrosPerMillionInputTokens:     10_000_000,
+		MicrosPerMillionOutputTokens:    30_000_000,
+		MicrosPerMillionCacheTokens:     2_000_000,
+		MicrosPerMillionReasoningTokens: 5_000_000,
+		EffectiveFrom:                   time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		MaxReservationRate:              200,
+		Source:                          "test",
 	}
 }
 
@@ -66,7 +66,7 @@ func TestPriceEffectiveBoundaries(t *testing.T) {
 	v1 := testPrice("primary")
 	v1.EffectiveFrom = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	v2 := testPrice("primary")
-	v2.MicrosPerOutputToken = 40
+	v2.MicrosPerMillionOutputTokens = 40_000_000
 	v2.EffectiveFrom = time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 	if err := reg.Put(v1); err != nil {
 		t.Fatal(err)
@@ -81,8 +81,8 @@ func TestPriceEffectiveBoundaries(t *testing.T) {
 		want int64
 	}{
 		{"before v1", time.Date(2025, 12, 31, 23, 59, 59, 0, time.UTC), 0},
-		{"v1 interval", time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC), 30},
-		{"v2 interval", time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC), 40},
+		{"v1 interval", time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC), 30_000_000},
+		{"v2 interval", time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC), 40_000_000},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -99,8 +99,8 @@ func TestPriceEffectiveBoundaries(t *testing.T) {
 			if p == nil {
 				t.Fatalf("expected price at %s", tc.name)
 			}
-			if p.MicrosPerOutputToken != tc.want {
-				t.Errorf("output rate = %d, want %d", p.MicrosPerOutputToken, tc.want)
+			if p.MicrosPerMillionOutputTokens != tc.want {
+				t.Errorf("output rate = %d, want %d", p.MicrosPerMillionOutputTokens, tc.want)
 			}
 		})
 	}
@@ -109,12 +109,12 @@ func TestPriceEffectiveBoundaries(t *testing.T) {
 func TestPriceRegistryRejectsInvalid(t *testing.T) {
 	reg := NewPriceRegistry()
 	bad := testPrice("primary")
-	bad.MaxReservationRate = 50 // below 100
+	bad.MaxReservationRate = 50
 	if err := reg.Put(bad); err == nil {
 		t.Error("expected rejection of reservation rate below 100")
 	}
 	bad2 := testPrice("primary")
-	bad2.MicrosPerInputToken = -1
+	bad2.MicrosPerMillionInputTokens = -1
 	if err := reg.Put(bad2); err == nil {
 		t.Error("expected rejection of negative rate")
 	}
@@ -143,12 +143,12 @@ func TestPricesFileLoader(t *testing.T) {
 	dir := t.TempDir()
 	path := dir + "/prices.yaml"
 	writeFile(t, path, `
-version: 1
+version: 2
 prices:
   - model_definition_id: primary
     currency: USD
-    micros_per_input_token: 10
-    micros_per_output_token: 30
+    micros_per_million_input_tokens: 10000000
+    micros_per_million_output_tokens: 30000000
     effective_from: "2026-01-01T00:00:00Z"
     source: test
     max_reservation_rate: 200
@@ -164,8 +164,8 @@ prices:
 	if p == nil {
 		t.Fatal("expected price after load")
 	}
-	if p.MicrosPerInputToken != 10 {
-		t.Errorf("input rate = %d, want 10", p.MicrosPerInputToken)
+	if p.MicrosPerMillionInputTokens != 10_000_000 {
+		t.Errorf("input rate = %d, want 10000000", p.MicrosPerMillionInputTokens)
 	}
 }
 
@@ -191,15 +191,15 @@ func writeFile(t *testing.T, path, content string) {
 
 func TestPriceCostDisjointBucketsAndConservativeFallbacks(t *testing.T) {
 	explicit := &Price{
-		ModelDefinitionID:        "primary",
-		Currency:                 "USD",
-		MicrosPerInputToken:      30,
-		MicrosPerOutputToken:     150,
-		MicrosPerCacheToken:      3,
-		MicrosPerCacheWriteToken: 38,
-		MicrosPerReasoningToken:  150,
-		EffectiveFrom:            time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		MaxReservationRate:       100,
+		ModelDefinitionID:                "primary",
+		Currency:                         "USD",
+		MicrosPerMillionInputTokens:      30_000_000,
+		MicrosPerMillionOutputTokens:     150_000_000,
+		MicrosPerMillionCacheTokens:      3_000_000,
+		MicrosPerMillionCacheWriteTokens: 38_000_000,
+		MicrosPerMillionReasoningTokens:  150_000_000,
+		EffectiveFrom:                    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		MaxReservationRate:               100,
 	}
 	u := Usage{
 		InputTokens:      100,
@@ -214,12 +214,12 @@ func TestPriceCostDisjointBucketsAndConservativeFallbacks(t *testing.T) {
 	}
 
 	fallback := &Price{
-		ModelDefinitionID:    "primary",
-		Currency:             "USD",
-		MicrosPerInputToken:  30,
-		MicrosPerOutputToken: 150,
-		EffectiveFrom:        time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		MaxReservationRate:   100,
+		ModelDefinitionID:            "primary",
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  30_000_000,
+		MicrosPerMillionOutputTokens: 150_000_000,
+		EffectiveFrom:                time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		MaxReservationRate:           100,
 	}
 	wantFallback := int64((100+400+50)*30 + (60+40)*150)
 	if got := fallback.CostMicros(&u); got != wantFallback {
@@ -229,15 +229,15 @@ func TestPriceCostDisjointBucketsAndConservativeFallbacks(t *testing.T) {
 	dir := t.TempDir()
 	path := dir + "/prices_cache_write.yaml"
 	writeFile(t, path, `
-version: 1
+version: 2
 prices:
   - model_definition_id: primary
     currency: USD
-    micros_per_input_token: 30
-    micros_per_output_token: 150
-    micros_per_cache_token: 3
-    micros_per_cache_write_token: 38
-    micros_per_reasoning_token: 150
+    micros_per_million_input_tokens: 30000000
+    micros_per_million_output_tokens: 150000000
+    micros_per_million_cache_tokens: 3000000
+    micros_per_million_cache_write_tokens: 38000000
+    micros_per_million_reasoning_tokens: 150000000
     effective_from: "2026-01-01T00:00:00Z"
     source: test
     max_reservation_rate: 100
@@ -250,28 +250,28 @@ prices:
 	if err != nil || loaded == nil {
 		t.Fatalf("reg.At = (%+v, %v)", loaded, err)
 	}
-	if loaded.MicrosPerCacheWriteToken != 38 {
-		t.Fatalf("MicrosPerCacheWriteToken = %d, want 38", loaded.MicrosPerCacheWriteToken)
+	if loaded.MicrosPerMillionCacheWriteTokens != 38_000_000 {
+		t.Fatalf("MicrosPerMillionCacheWriteTokens = %d, want 38000000", loaded.MicrosPerMillionCacheWriteTokens)
 	}
 
 	bad := testPrice("primary")
-	bad.MicrosPerCacheWriteToken = -1
+	bad.MicrosPerMillionCacheWriteTokens = -1
 	if err := reg.Put(bad); err == nil {
-		t.Fatal("expected rejection of negative MicrosPerCacheWriteToken")
+		t.Fatal("expected rejection of negative MicrosPerMillionCacheWriteTokens")
 	}
 }
 
 func TestPriceCostMicrosSaturatesWithoutOverflow(t *testing.T) {
 	p := &Price{
-		ModelDefinitionID:        "huge",
-		Currency:                 "USD",
-		MicrosPerInputToken:      math.MaxInt64 / 2,
-		MicrosPerOutputToken:     math.MaxInt64 / 2,
-		MicrosPerCacheToken:      math.MaxInt64 / 2,
-		MicrosPerCacheWriteToken: math.MaxInt64 / 2,
-		MicrosPerReasoningToken:  math.MaxInt64 / 2,
-		EffectiveFrom:            time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-		MaxReservationRate:       200,
+		ModelDefinitionID:                "huge",
+		Currency:                         "USD",
+		MicrosPerMillionInputTokens:      math.MaxInt64 / 2,
+		MicrosPerMillionOutputTokens:     math.MaxInt64 / 2,
+		MicrosPerMillionCacheTokens:      math.MaxInt64 / 2,
+		MicrosPerMillionCacheWriteTokens: math.MaxInt64 / 2,
+		MicrosPerMillionReasoningTokens:  math.MaxInt64 / 2,
+		EffectiveFrom:                    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		MaxReservationRate:               200,
 	}
 	cost := p.CostMicros(&Usage{
 		InputTokens:      10,

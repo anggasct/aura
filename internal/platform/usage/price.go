@@ -7,40 +7,71 @@ import (
 	"time"
 )
 
+const tokensPerMillion = 1_000_000
+
 type Price struct {
-	ModelDefinitionID        string
-	Capability               string
-	Currency                 string
-	MicrosPerInputToken      int64
-	MicrosPerOutputToken     int64
-	MicrosPerCacheToken      int64
-	MicrosPerCacheWriteToken int64
-	MicrosPerReasoningToken  int64
-	MicrosPerAudioSecond     int64
-	MicrosPerTTSChar         int64
-	MicrosPerVisionFrame     int64
-	MicrosPerTelephonySecond int64
-	MicrosPerImage           int64
-	EffectiveFrom            time.Time
-	EffectiveTo              time.Time
-	Source                   string
-	MaxReservationRate       int64
+	ModelDefinitionID                string
+	Capability                       string
+	Currency                         string
+	MicrosPerMillionInputTokens      int64
+	MicrosPerMillionOutputTokens     int64
+	MicrosPerMillionCacheTokens      int64
+	MicrosPerMillionCacheWriteTokens int64
+	MicrosPerMillionReasoningTokens  int64
+	MicrosPerAudioSecond             int64
+	MicrosPerTTSChar                 int64
+	MicrosPerVisionFrame             int64
+	MicrosPerTelephonySecond         int64
+	MicrosPerImage                   int64
+	EffectiveFrom                    time.Time
+	EffectiveTo                      time.Time
+	Source                           string
+	MaxReservationRate               int64
 }
 
 func (p *Price) valid() bool {
 	return p.ModelDefinitionID != "" &&
 		p.Currency != "" &&
-		p.MicrosPerInputToken >= 0 &&
-		p.MicrosPerOutputToken >= 0 &&
-		p.MicrosPerCacheToken >= 0 &&
-		p.MicrosPerCacheWriteToken >= 0 &&
-		p.MicrosPerReasoningToken >= 0 &&
+		p.MicrosPerMillionInputTokens >= 0 &&
+		p.MicrosPerMillionOutputTokens >= 0 &&
+		p.MicrosPerMillionCacheTokens >= 0 &&
+		p.MicrosPerMillionCacheWriteTokens >= 0 &&
+		p.MicrosPerMillionReasoningTokens >= 0 &&
 		p.MicrosPerAudioSecond >= 0 &&
 		p.MicrosPerTTSChar >= 0 &&
 		p.MicrosPerVisionFrame >= 0 &&
 		p.MicrosPerTelephonySecond >= 0 &&
 		p.MicrosPerImage >= 0 &&
 		p.MaxReservationRate >= 100
+}
+
+func (p *Price) IsZeroRate() bool {
+	if p == nil {
+		return false
+	}
+	if p.Source == "operator_local" || p.Source == "operator_unmetered" {
+		return true
+	}
+	return p.MicrosPerMillionInputTokens == 0 &&
+		p.MicrosPerMillionOutputTokens == 0 &&
+		p.MicrosPerMillionCacheTokens == 0 &&
+		p.MicrosPerMillionCacheWriteTokens == 0 &&
+		p.MicrosPerMillionReasoningTokens == 0 &&
+		p.MicrosPerAudioSecond == 0 &&
+		p.MicrosPerTTSChar == 0 &&
+		p.MicrosPerVisionFrame == 0 &&
+		p.MicrosPerTelephonySecond == 0 &&
+		p.MicrosPerImage == 0
+}
+
+func tokenMicrosFromScaled(sum int64) int64 {
+	if sum <= 0 {
+		return 0
+	}
+	if sum == math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return (sum-1)/tokensPerMillion + 1
 }
 
 func (p *Price) appliesAt(modelDefinitionID, currency string, at time.Time) bool {
@@ -54,9 +85,12 @@ func (p *Price) appliesAt(modelDefinitionID, currency string, at time.Time) bool
 }
 
 func (p *Price) ReserveCostMicros(inputTokens, requestedMaxOutputTokens int64) int64 {
-	in := mulChecked(inputTokens, p.MicrosPerInputToken)
-	out := mulChecked(requestedMaxOutputTokens, p.MicrosPerOutputToken)
-	estimate := addChecked(in, out)
+	if p.IsZeroRate() {
+		return 0
+	}
+	in := mulChecked(inputTokens, p.MicrosPerMillionInputTokens)
+	out := mulChecked(requestedMaxOutputTokens, p.MicrosPerMillionOutputTokens)
+	estimate := tokenMicrosFromScaled(addChecked(in, out))
 	reserved := mulChecked(estimate, p.MaxReservationRate) / 100
 	if reserved < 1 {
 		return 1
@@ -65,20 +99,24 @@ func (p *Price) ReserveCostMicros(inputTokens, requestedMaxOutputTokens int64) i
 }
 
 func (p *Price) ReserveRequestCostMicros(req *ReserveRequest) int64 {
+	if p.IsZeroRate() {
+		return 0
+	}
 	if req == nil {
 		return 1
 	}
 	if req.EstimatedAudioSeconds == 0 && req.EstimatedTTSChars == 0 && req.EstimatedVisionFrames == 0 && req.EstimatedTelephonySeconds == 0 && req.EstimatedImages == 0 {
 		return p.ReserveCostMicros(req.KnownInputTokens, req.RequestedMaxOutputTokens)
 	}
-	in := mulChecked(req.KnownInputTokens, p.MicrosPerInputToken)
-	out := mulChecked(req.RequestedMaxOutputTokens, p.MicrosPerOutputToken)
+	in := mulChecked(req.KnownInputTokens, p.MicrosPerMillionInputTokens)
+	out := mulChecked(req.RequestedMaxOutputTokens, p.MicrosPerMillionOutputTokens)
+	tokens := tokenMicrosFromScaled(addChecked(in, out))
 	audio := mulChecked(req.EstimatedAudioSeconds, p.MicrosPerAudioSecond)
 	tts := mulChecked(req.EstimatedTTSChars, p.MicrosPerTTSChar)
 	vision := mulChecked(req.EstimatedVisionFrames, p.MicrosPerVisionFrame)
 	telephony := mulChecked(req.EstimatedTelephonySeconds, p.MicrosPerTelephonySecond)
 	images := mulChecked(int64(req.EstimatedImages), p.MicrosPerImage)
-	estimate := addChecked(addChecked(addChecked(addChecked(addChecked(addChecked(in, out), audio), tts), vision), telephony), images)
+	estimate := addChecked(addChecked(addChecked(addChecked(addChecked(tokens, audio), tts), vision), telephony), images)
 	if estimate == 0 && req.KnownInputTokens == 0 && req.RequestedMaxOutputTokens == 0 {
 		return 0
 	}
@@ -90,26 +128,27 @@ func (p *Price) ReserveRequestCostMicros(req *ReserveRequest) int64 {
 }
 
 func (p *Price) CostMicros(usage *Usage) int64 {
-	if usage == nil {
+	if usage == nil || p.IsZeroRate() {
 		return 0
 	}
-	cacheRate := p.MicrosPerCacheToken
+	cacheRate := p.MicrosPerMillionCacheTokens
 	if cacheRate == 0 {
-		cacheRate = p.MicrosPerInputToken
+		cacheRate = p.MicrosPerMillionInputTokens
 	}
-	cacheWriteRate := p.MicrosPerCacheWriteToken
+	cacheWriteRate := p.MicrosPerMillionCacheWriteTokens
 	if cacheWriteRate == 0 {
-		cacheWriteRate = p.MicrosPerInputToken
+		cacheWriteRate = p.MicrosPerMillionInputTokens
 	}
-	reasoningRate := p.MicrosPerReasoningToken
+	reasoningRate := p.MicrosPerMillionReasoningTokens
 	if reasoningRate == 0 {
-		reasoningRate = p.MicrosPerOutputToken
+		reasoningRate = p.MicrosPerMillionOutputTokens
 	}
-	total := mulChecked(usage.InputTokens, p.MicrosPerInputToken)
-	total = addChecked(total, mulChecked(usage.OutputTokens, p.MicrosPerOutputToken))
-	total = addChecked(total, mulChecked(usage.CacheTokens, cacheRate))
-	total = addChecked(total, mulChecked(usage.CacheWriteTokens, cacheWriteRate))
-	total = addChecked(total, mulChecked(usage.ReasoningTokens, reasoningRate))
+	tokenSum := mulChecked(usage.InputTokens, p.MicrosPerMillionInputTokens)
+	tokenSum = addChecked(tokenSum, mulChecked(usage.OutputTokens, p.MicrosPerMillionOutputTokens))
+	tokenSum = addChecked(tokenSum, mulChecked(usage.CacheTokens, cacheRate))
+	tokenSum = addChecked(tokenSum, mulChecked(usage.CacheWriteTokens, cacheWriteRate))
+	tokenSum = addChecked(tokenSum, mulChecked(usage.ReasoningTokens, reasoningRate))
+	total := tokenMicrosFromScaled(tokenSum)
 	total = addChecked(total, mulChecked(usage.AudioSeconds, p.MicrosPerAudioSecond))
 	total = addChecked(total, mulChecked(usage.TTSCharacters, p.MicrosPerTTSChar))
 	total = addChecked(total, mulChecked(usage.VisionFrames, p.MicrosPerVisionFrame))
@@ -154,6 +193,34 @@ func (r *PriceRegistry) Put(p *Price) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.prices = append(r.prices, *p)
+	return nil
+}
+
+func isDefinitionPriceSource(source string) bool {
+	switch source {
+	case "config", "operator_local", "operator_unmetered":
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *PriceRegistry) ReplaceDefinitionPrices(next []Price) error {
+	for i := range next {
+		if !next[i].valid() {
+			return codedError(ErrorCodePriceVersionInvalid, "invalid price record", nil)
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	kept := make([]Price, 0, len(r.prices)+len(next))
+	for i := range r.prices {
+		if !isDefinitionPriceSource(r.prices[i].Source) {
+			kept = append(kept, r.prices[i])
+		}
+	}
+	kept = append(kept, next...)
+	r.prices = kept
 	return nil
 }
 

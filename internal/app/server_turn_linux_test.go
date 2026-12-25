@@ -130,7 +130,7 @@ func (m *stubModel) awaitFirstCall(t *testing.T) {
 
 func stubModelsYAML(baseURL string) string {
 	models := strings.Replace(compositionModelsYAML, "      protocol: openai_chat_compat\n", "      protocol: openai_chat_compat\n      base_url: "+baseURL+"\n", 1)
-	return strings.Replace(models, "        tokenizer: anthropic\n", "        tokenizer: anthropic\n        micros_per_input_token: 1\n        micros_per_output_token: 1\n", 1)
+	return strings.Replace(models, "        tokenizer: anthropic\n", "        tokenizer: anthropic\n        micros_per_million_input_tokens: 1000000\n        micros_per_million_output_tokens: 1000000\n", 1)
 }
 
 type turnServerConfig struct {

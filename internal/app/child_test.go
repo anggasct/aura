@@ -667,12 +667,12 @@ func TestProductionHandlerPersistsResultThroughStore(t *testing.T) {
 	exec, modelName := newTestChildExec(t, db, "summary of the logs")
 	prices := usage.NewPriceRegistry()
 	if err := prices.Put(&usage.Price{
-		ModelDefinitionID:    modelName,
-		Currency:             "USD",
-		MicrosPerInputToken:  4,
-		MicrosPerOutputToken: 6,
-		EffectiveFrom:        time.Unix(0, 0),
-		MaxReservationRate:   100,
+		ModelDefinitionID:            modelName,
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  4000000,
+		MicrosPerMillionOutputTokens: 6000000,
+		EffectiveFrom:                time.Unix(0, 0),
+		MaxReservationRate:           100,
 	}); err != nil {
 		t.Fatalf("prices.Put: %v", err)
 	}

@@ -156,7 +156,7 @@ func (o *Operations) listPrices(ctx context.Context, call *operation.Call) (oper
 		custom := NewPriceRegistry()
 		all := o.prices.All()
 		for i := range all {
-			if all[i].Source == "config" {
+			if isDefinitionPriceSource(all[i].Source) {
 				cp := all[i]
 				_ = custom.Put(&cp)
 			}
@@ -177,11 +177,11 @@ func (o *Operations) listPrices(ctx context.Context, call *operation.Call) (oper
 		rows = append(rows, map[string]any{
 			"model":          p.ModelDefinitionID,
 			"currency":       p.Currency,
-			"in":             p.MicrosPerInputToken,
-			"out":            p.MicrosPerOutputToken,
-			"cache":          p.MicrosPerCacheToken,
-			"cache_write":    p.MicrosPerCacheWriteToken,
-			"reasoning":      p.MicrosPerReasoningToken,
+			"in":             p.MicrosPerMillionInputTokens,
+			"out":            p.MicrosPerMillionOutputTokens,
+			"cache":          p.MicrosPerMillionCacheTokens,
+			"cache_write":    p.MicrosPerMillionCacheWriteTokens,
+			"reasoning":      p.MicrosPerMillionReasoningTokens,
 			"effective_from": p.EffectiveFrom.UTC().Format("2006-01-02"),
 			"effective_to":   to,
 			"rate":           fmt.Sprintf("%d%%", p.MaxReservationRate),

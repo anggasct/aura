@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -10,6 +11,23 @@ import (
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
 )
+
+func renamedCapabilityRateField(key string) (string, bool) {
+	switch key {
+	case "micros_per_input_token":
+		return "micros_per_million_input_tokens", true
+	case "micros_per_output_token":
+		return "micros_per_million_output_tokens", true
+	case "micros_per_cache_token":
+		return "micros_per_million_cache_tokens", true
+	case "micros_per_cache_write_token":
+		return "micros_per_million_cache_write_tokens", true
+	case "micros_per_reasoning_token":
+		return "micros_per_million_reasoning_tokens", true
+	default:
+		return "", false
+	}
+}
 
 type unknownKeyWalk struct {
 	doc      *document
@@ -34,10 +52,16 @@ func (w *unknownKeyWalk) fields(input map[string]any, scope keyScope) {
 		child := keyScope{index: joinPath(scope.index, key), shown: joinPath(scope.shown, key)}
 		info, known := configIndex[child.index]
 		if !known || strings.Contains(key, ".") {
+			msg := "unknown key"
+			if scope.index == "models.definitions.*.capabilities" {
+				if replacement, renamed := renamedCapabilityRateField(key); renamed {
+					msg = fmt.Sprintf("unknown key %q; token rates are micro-dollars per million tokens, use %q", key, replacement)
+				}
+			}
 			w.problems = append(w.problems, &configkit.FieldError{
 				Path:     child.shown,
 				Position: w.doc.keyPositionOf(child.shown),
-				Err:      fault.New(configkit.ErrorCodeUnknownKey, "unknown key"),
+				Err:      fault.New(configkit.ErrorCodeUnknownKey, msg),
 			})
 			delete(input, key)
 			continue

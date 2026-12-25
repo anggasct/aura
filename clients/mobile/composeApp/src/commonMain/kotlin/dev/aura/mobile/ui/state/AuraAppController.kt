@@ -10592,8 +10592,9 @@ class AuraAppController(
             runCatching {
                 val doc = coord.fetchConfig()
                 val patches = ArrayList<kotlinx.serialization.json.JsonObject>()
-                val hasPricing = wiz.selectedDiscoveredModel?.pricing?.let { p ->
-                    p.microsPerInputToken > 0 || p.microsPerOutputToken > 0
+                val discoveredPricing = wiz.selectedDiscoveredModel?.pricing
+                val hasPricing = discoveredPricing?.let { p ->
+                    p.microsPerMillionInputTokens > 0 || p.microsPerMillionOutputTokens > 0
                 } == true
                 patches.add(
                     ConfigPatchBuilders.buildProviderAndModelPatch(
@@ -10602,6 +10603,7 @@ class AuraAppController(
                         baseUrl = wiz.baseUrl,
                         secretRef = wiz.savedSecretRef.ifBlank { null },
                         hasExplicitPricing = hasPricing,
+                        pricing = discoveredPricing,
                     ),
                 )
                 patches.add(

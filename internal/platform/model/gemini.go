@@ -16,7 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/egress"
 )
 
-const geminiDefaultBaseURL = "https://generativelanguage.googleapis.com"
+const geminiDefaultBaseURL = "https://generativelanguage.googleapis.com/v1beta"
 
 type geminiCodec struct {
 	detail           string
@@ -42,7 +42,7 @@ func (geminiCodec) endpoint(baseURL string, req *llm.LLMRequest, stream bool) st
 		action = "streamGenerateContent"
 		query = "?alt=sse"
 	}
-	return baseURL + "/v1beta/models/" + url.PathEscape(req.Model) + ":" + action + query
+	return EndpointURL(baseURL, "/models/"+url.PathEscape(req.Model)+":"+action+query)
 }
 
 func (c geminiCodec) buildRequest(_ context.Context, req *llm.LLMRequest, stream bool) ([]byte, error) {
@@ -161,6 +161,8 @@ func NewGeminiAdapter(name, baseURL, apiKey string, timeout time.Duration) (*Gem
 func newGeminiAdapter(logger *slog.Logger, name, baseURL, apiKey string, timeout, idleTimeout time.Duration, wire ...visionWiring) *GeminiAdapter {
 	if baseURL == "" {
 		baseURL = geminiDefaultBaseURL
+	} else {
+		baseURL = NormalizeBaseURL(ProtocolGeminiNative, baseURL)
 	}
 	var vw visionWiring
 	if len(wire) > 0 {

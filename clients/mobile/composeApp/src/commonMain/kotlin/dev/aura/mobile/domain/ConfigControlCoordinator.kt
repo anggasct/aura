@@ -64,7 +64,7 @@ data class LlmProviderPreset(
                 id = "anthropic",
                 label = "Anthropic",
                 defaultModel = "claude-sonnet-4-5",
-                defaultBaseUrl = "https://api.anthropic.com",
+                defaultBaseUrl = "https://api.anthropic.com/v1",
                 secretName = "anthropic_api_key",
             ),
             LlmProviderPreset(
@@ -78,7 +78,7 @@ data class LlmProviderPreset(
                 id = "gemini",
                 label = "Gemini",
                 defaultModel = "gemini-2.5-pro",
-                defaultBaseUrl = "https://generativelanguage.googleapis.com",
+                defaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta",
                 secretName = "gemini_api_key",
             ),
             LlmProviderPreset(
@@ -660,8 +660,8 @@ class ConfigControlCoordinator(
 
         private val BUILTIN_MODEL_PROVIDERS = mapOf(
             "openai" to ("openai_responses" to "https://api.openai.com/v1"),
-            "anthropic" to ("anthropic_messages" to "https://api.anthropic.com"),
-            "gemini" to ("gemini_native" to "https://generativelanguage.googleapis.com"),
+            "anthropic" to ("anthropic_messages" to "https://api.anthropic.com/v1"),
+            "gemini" to ("gemini_native" to "https://generativelanguage.googleapis.com/v1beta"),
             "openrouter" to ("openai_chat_compat" to "https://openrouter.ai/api/v1"),
             "ollama" to ("ollama" to "http://127.0.0.1:11434"),
         )
@@ -678,8 +678,8 @@ class ConfigControlCoordinator(
         private fun defaultDiscoveryBaseUrl(protocol: String, providerLower: String): String = when (protocol) {
             "openai_chat_compat", "openai_responses" ->
                 if (providerLower == "openrouter") "https://openrouter.ai/api/v1" else "https://api.openai.com/v1"
-            "anthropic_messages" -> "https://api.anthropic.com"
-            "gemini_native" -> "https://generativelanguage.googleapis.com"
+            "anthropic_messages" -> "https://api.anthropic.com/v1"
+            "gemini_native" -> "https://generativelanguage.googleapis.com/v1beta"
             "ollama" -> "http://127.0.0.1:11434"
             else -> ""
         }

@@ -568,12 +568,12 @@ func hostChild(t *testing.T, life *runLife) {
 	executor := newLedgerExecutor(t, life.db, &ledgerTurn{scenario: turnScenarios["tools"], ledger: life.ledger})
 	prices := usage.NewPriceRegistry()
 	if err := prices.Put(&usage.Price{
-		ModelDefinitionID:    scriptedModelName,
-		Currency:             "USD",
-		MicrosPerInputToken:  10,
-		MicrosPerOutputToken: 20,
-		EffectiveFrom:        time.Unix(0, 0),
-		MaxReservationRate:   100,
+		ModelDefinitionID:            scriptedModelName,
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  10000000,
+		MicrosPerMillionOutputTokens: 20000000,
+		EffectiveFrom:                time.Unix(0, 0),
+		MaxReservationRate:           100,
 	}); err != nil {
 		t.Fatalf("prices.Put: %v", err)
 	}

@@ -33,8 +33,26 @@ type registryEntry struct {
 }
 
 type registrySnapshot struct {
-	entries  map[string]registryEntry
-	circuits *CircuitManager
+	routes      map[string]registryEntry
+	definitions map[string]registryEntry
+	models      map[string]registryEntry
+	circuits    *CircuitManager
+}
+
+func (s *registrySnapshot) lookup(name string) (registryEntry, bool) {
+	if s == nil {
+		return registryEntry{}, false
+	}
+	if entry, ok := s.routes[name]; ok {
+		return entry, true
+	}
+	if entry, ok := s.definitions[name]; ok {
+		return entry, true
+	}
+	if entry, ok := s.models[name]; ok {
+		return entry, true
+	}
+	return registryEntry{}, false
 }
 
 type Registry struct {
@@ -72,10 +90,11 @@ func buildRegistrySnapshot(ctx context.Context, opts *RegistryOptions) (*registr
 	if prices == nil {
 		prices = usage.NewPriceRegistry()
 	}
-	for name := range models.Definitions {
+	defPrices := make([]usage.Price, 0, len(models.Definitions))
+	for _, name := range slices.Sorted(maps.Keys(models.Definitions)) {
 		def := models.Definitions[name]
 		if price, ok := PriceFromCapabilities(name, &def.Capabilities); ok {
-			_ = prices.Put(price)
+			defPrices = append(defPrices, *price)
 		}
 	}
 
@@ -104,7 +123,9 @@ func buildRegistrySnapshot(ctx context.Context, opts *RegistryOptions) (*registr
 		idleTimeout = defaultStreamingIdleTimeout
 	}
 
-	entries := make(map[string]registryEntry, len(models.Definitions)+len(routeAdapters))
+	routeEntries := make(map[string]registryEntry, len(routeAdapters))
+	defEntries := make(map[string]registryEntry, len(models.Definitions))
+	modelEntries := make(map[string]registryEntry, len(models.Definitions))
 	for _, role := range slices.Sorted(maps.Keys(models.Definitions)) {
 		spec := models.Definitions[role]
 		_, configured, err := newAdapter(logger, role, &spec, models.Providers, timeout, idleTimeout, vw)
@@ -114,12 +135,12 @@ func buildRegistrySnapshot(ctx context.Context, opts *RegistryOptions) (*registr
 		if !configured {
 			continue
 		}
-		if _, taken := entries[spec.Model]; taken {
+		if _, taken := modelEntries[spec.Model]; taken {
 			return nil, newError(ErrorCodeProtocolInvalid, role, "", fmt.Sprintf("model %q is already registered", spec.Model))
 		}
 		definitionID := role
 		caps := spec.Capabilities
-		entries[spec.Model] = registryEntry{
+		entry := registryEntry{
 			build: func() (aurallm.LLM, error) {
 				adapter, _, err := newAdapter(logger, definitionID, &spec, models.Providers, timeout, idleTimeout, vw)
 				return adapter, err
@@ -128,20 +149,30 @@ func buildRegistrySnapshot(ctx context.Context, opts *RegistryOptions) (*registr
 			hasCapabilities: caps.ContextTokens > 0,
 			visionSupported: caps.Vision,
 		}
+		defEntries[definitionID] = entry
+		modelEntries[spec.Model] = entry
 	}
 	for _, name := range slices.Sorted(maps.Keys(routeAdapters)) {
-		if _, taken := entries[name]; taken {
+		if _, taken := modelEntries[name]; taken {
 			return nil, newError(ErrorCodeProtocolInvalid, name, "", fmt.Sprintf("model %q is already registered", models.Definitions[name].Model))
 		}
 		caps, hasCaps := routeCapabilities(routes[name], models.Definitions)
-		entries[name] = registryEntry{
+		routeEntries[name] = registryEntry{
 			shared:          routeAdapters[name],
 			capabilities:    caps,
 			hasCapabilities: hasCaps,
 			visionSupported: routeSupportsVision(routes[name], models.Definitions),
 		}
 	}
-	return &registrySnapshot{entries: entries, circuits: circuits}, nil
+	if err := prices.ReplaceDefinitionPrices(defPrices); err != nil {
+		return nil, err
+	}
+	return &registrySnapshot{
+		routes:      routeEntries,
+		definitions: defEntries,
+		models:      modelEntries,
+		circuits:    circuits,
+	}, nil
 }
 
 func (r *Registry) snapshot() *registrySnapshot {
@@ -164,7 +195,7 @@ func (r *Registry) LLM(_ context.Context, name string) (aurallm.LLM, error) {
 	if snap == nil {
 		return nil, newError(ErrorCodeNotFound, name, "", fmt.Sprintf("model %q is not registered", name))
 	}
-	entry, ok := snap.entries[name]
+	entry, ok := snap.lookup(name)
 	if !ok {
 		return nil, newError(ErrorCodeNotFound, name, "", fmt.Sprintf("model %q is not registered", name))
 	}
@@ -179,7 +210,7 @@ func (r *Registry) Capabilities(name string) (Capabilities, bool) {
 	if snap == nil {
 		return Capabilities{}, false
 	}
-	entry, ok := snap.entries[name]
+	entry, ok := snap.lookup(name)
 	if !ok || !entry.hasCapabilities {
 		return Capabilities{}, false
 	}
@@ -191,7 +222,7 @@ func (r *Registry) SupportsVision(name string) bool {
 	if snap == nil {
 		return false
 	}
-	entry, ok := snap.entries[name]
+	entry, ok := snap.lookup(name)
 	if !ok {
 		return false
 	}
@@ -213,11 +244,11 @@ func PriceFromCapabilities(modelDefinitionID string, caps *Capabilities) (*usage
 		return nil, false
 	}
 	isLocal := caps.EffectiveEgressZone() == EgressZoneLocal
-	hasRates := caps.MicrosPerInputToken > 0 ||
-		caps.MicrosPerOutputToken > 0 ||
-		caps.MicrosPerCacheToken > 0 ||
-		caps.MicrosPerCacheWriteToken > 0 ||
-		caps.MicrosPerReasoningToken > 0 ||
+	hasRates := caps.MicrosPerMillionInputTokens > 0 ||
+		caps.MicrosPerMillionOutputTokens > 0 ||
+		caps.MicrosPerMillionCacheTokens > 0 ||
+		caps.MicrosPerMillionCacheWriteTokens > 0 ||
+		caps.MicrosPerMillionReasoningTokens > 0 ||
 		caps.MicrosPerImage > 0
 	if !hasRates && !isLocal && !caps.Unmetered {
 		return nil, false
@@ -231,18 +262,29 @@ func PriceFromCapabilities(modelDefinitionID string, caps *Capabilities) (*usage
 		}
 	}
 	return &usage.Price{
-		ModelDefinitionID:        modelDefinitionID,
-		Currency:                 "USD",
-		MicrosPerInputToken:      caps.MicrosPerInputToken,
-		MicrosPerOutputToken:     caps.MicrosPerOutputToken,
-		MicrosPerCacheToken:      caps.MicrosPerCacheToken,
-		MicrosPerCacheWriteToken: caps.MicrosPerCacheWriteToken,
-		MicrosPerReasoningToken:  caps.MicrosPerReasoningToken,
-		MicrosPerImage:           caps.MicrosPerImage,
-		EffectiveFrom:            time.Unix(0, 0),
-		MaxReservationRate:       100,
-		Source:                   source,
+		ModelDefinitionID:                modelDefinitionID,
+		Currency:                         "USD",
+		MicrosPerMillionInputTokens:      caps.MicrosPerMillionInputTokens,
+		MicrosPerMillionOutputTokens:     caps.MicrosPerMillionOutputTokens,
+		MicrosPerMillionCacheTokens:      caps.MicrosPerMillionCacheTokens,
+		MicrosPerMillionCacheWriteTokens: caps.MicrosPerMillionCacheWriteTokens,
+		MicrosPerMillionReasoningTokens:  caps.MicrosPerMillionReasoningTokens,
+		MicrosPerImage:                   caps.MicrosPerImage,
+		EffectiveFrom:                    time.Unix(0, 0),
+		MaxReservationRate:               100,
+		Source:                           source,
 	}, true
+}
+
+func isImageOnlyDefinition(models Config, def *Definition) bool {
+	if def == nil || strings.TrimSpace(def.Model) == "" {
+		return true
+	}
+	resolved, err := models.ResolveDefinition(def)
+	if err == nil {
+		return IsImageProtocol(resolved.Protocol)
+	}
+	return IsImageProtocol(def.Protocol)
 }
 
 func ResolveDefaultTarget(models Config, routes map[string]ModelRoute) (definitionID, targetName string, ok bool) {
@@ -252,17 +294,28 @@ func ResolveDefaultTarget(models Config, routes map[string]ModelRoute) (definiti
 			return "", "", false
 		}
 		if r, exists := routes[role]; exists && len(r.Candidates) > 0 {
-			candidate := strings.TrimSpace(r.Candidates[0])
-			if candidate != "" {
-				return candidate, role, true
+			for _, rawCandidate := range r.Candidates {
+				candidate := strings.TrimSpace(rawCandidate)
+				if candidate == "" {
+					continue
+				}
+				if def, defExists := models.Definitions[candidate]; defExists {
+					if isImageOnlyDefinition(models, &def) {
+						continue
+					}
+					return candidate, role, true
+				}
+				if len(models.Definitions) == 0 {
+					return candidate, role, true
+				}
 			}
 		}
-		if def, exists := models.Definitions[role]; exists && strings.TrimSpace(def.Model) != "" {
+		if def, exists := models.Definitions[role]; exists && !isImageOnlyDefinition(models, &def) {
 			return role, def.Model, true
 		}
 		return "", "", false
 	}
-	for _, candidate := range []string{models.Routing["agent"], "primary", "auxiliary"} {
+	for _, candidate := range []string{models.Routing["agent"], "primary", "default", "auxiliary"} {
 		if defID, target, found := checkRole(candidate); found {
 			return defID, target, true
 		}
@@ -290,7 +343,7 @@ func ResolveRouteTarget(models Config, routes map[string]ModelRoute, route strin
 			}
 			return trimmed, trimmed, nil
 		}
-		if def, ok := models.Definitions[trimmed]; ok && strings.TrimSpace(def.Model) != "" {
+		if def, ok := models.Definitions[trimmed]; ok && !isImageOnlyDefinition(models, &def) {
 			return trimmed, def.Model, nil
 		}
 		if mapped := strings.TrimSpace(models.Routing[trimmed]); mapped != "" {
@@ -301,7 +354,7 @@ func ResolveRouteTarget(models Config, routes map[string]ModelRoute, route strin
 				}
 				return mapped, mapped, nil
 			}
-			if def, ok := models.Definitions[mapped]; ok && strings.TrimSpace(def.Model) != "" {
+			if def, ok := models.Definitions[mapped]; ok && !isImageOnlyDefinition(models, &def) {
 				return mapped, def.Model, nil
 			}
 		}
@@ -326,8 +379,11 @@ func RouteModelDefinition(models Config, routes map[string]ModelRoute, route str
 		return route, route, nil
 	}
 	if route == "" {
-		if def, ok := models.Definitions["primary"]; ok && def.Model != "" {
-			return "primary", def.Model, nil
+		if defID, target, ok := ResolveDefaultTarget(models, routes); ok {
+			if def, exists := models.Definitions[defID]; exists && def.Model != "" {
+				return defID, def.Model, nil
+			}
+			return defID, target, nil
 		}
 		return "", "", errors.New("no default model is configured")
 	}
@@ -338,12 +394,19 @@ func RouteModelDefinition(models Config, routes map[string]ModelRoute, route str
 }
 
 func RouteModelName(models Config, routes map[string]ModelRoute, defaultModel string) (func(route string) (string, error), error) {
+	if defaultModel == "" {
+		_, target, ok := ResolveDefaultTarget(models, routes)
+		if !ok {
+			return nil, errors.New("model: no primary model is configured")
+		}
+		defaultModel = target
+	}
 	resolver := func(route string) (string, error) {
 		if r, ok := routes[route]; ok && len(r.Candidates) > 0 {
 			return route, nil
 		}
 		if route == "" {
-			if models.Definitions["primary"].Model == "" {
+			if defaultModel == "" {
 				return "", errors.New("no default model is configured")
 			}
 			return defaultModel, nil
@@ -351,13 +414,10 @@ func RouteModelName(models Config, routes map[string]ModelRoute, defaultModel st
 		if definition, ok := models.Definitions[route]; ok && definition.Model != "" {
 			return definition.Model, nil
 		}
-		return "", fmt.Errorf("unknown model route %q", route)
-	}
-	if defaultModel == "" {
-		defaultModel = models.Definitions["primary"].Model
-		if defaultModel == "" {
-			return nil, errors.New("model: no primary model is configured")
+		if route == "primary" && defaultModel != "" {
+			return defaultModel, nil
 		}
+		return "", fmt.Errorf("unknown model route %q", route)
 	}
 	return resolver, nil
 }

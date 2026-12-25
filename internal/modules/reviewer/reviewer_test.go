@@ -678,12 +678,12 @@ func TestReviewerUsesSeparateUsagePoolAndFailsClosedOnCap(t *testing.T) {
 
 	prices := usage.NewPriceRegistry()
 	if err := prices.Put(&usage.Price{
-		ModelDefinitionID:    "fast-model",
-		Currency:             "USD",
-		MicrosPerInputToken:  1000,
-		MicrosPerOutputToken: 1000,
-		MaxReservationRate:   100,
-		EffectiveFrom:        time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		ModelDefinitionID:            "fast-model",
+		Currency:                     "USD",
+		MicrosPerMillionInputTokens:  1000000000,
+		MicrosPerMillionOutputTokens: 1000000000,
+		MaxReservationRate:           100,
+		EffectiveFrom:                time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	}); err != nil {
 		t.Fatalf("Put price: %v", err)
 	}
