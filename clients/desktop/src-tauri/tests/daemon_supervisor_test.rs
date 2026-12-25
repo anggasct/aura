@@ -1,10 +1,16 @@
+#[cfg(unix)]
+use std::collections::HashSet;
 use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use aura_astral_driver::AstralRuntime;
+#[cfg(unix)]
+use aura_desktop_lib::astral::AstralController;
 use aura_desktop_lib::daemon::{
     honest_containment_profile_for_os, perform_loopback_setup_claim, resolve_loopback_bind,
-    verify_sidecar_sha256, BackoffDecision, CrashBackoffTracker,
+    verify_sidecar_sha256, BackoffDecision, CrashBackoffTracker, EXIT_CODE_RESTART_REQUESTED,
 };
 #[cfg(unix)]
 use aura_desktop_lib::daemon::{DaemonLifecycleState, DaemonStartRequest, DaemonSupervisor};
@@ -55,6 +61,11 @@ fn loopback_bind_rejects_non_loopback_addresses() {
     let addr = resolve_loopback_bind("127.0.0.1:0").unwrap();
     assert!(addr.ip().is_loopback());
     assert_ne!(addr.port(), 0);
+}
+
+#[test]
+fn exit_code_restart_requested_is_75() {
+    assert_eq!(EXIT_CODE_RESTART_REQUESTED, 75);
 }
 
 #[test]
@@ -123,6 +134,7 @@ async fn loopback_setup_claim_verifies_identity_and_stores_credentials_in_keycha
                 serde_json::to_string(&IdentityProof {
                     protocol_version: 1,
                     api_level: 2,
+                    boot_id: "boot-local-1".to_string(),
                     fingerprint: fp_clone.clone(),
                     public_key_ed25519: BASE64.encode(pub_bytes),
                     public_base_url: base_url.clone(),
@@ -275,6 +287,7 @@ async fn daemon_supervisor_workspace_switch_safe_mode_and_orphan_free_teardown()
     let want_ws2 = ws2.to_string_lossy().into_owned();
     assert_eq!(switched.state, DaemonLifecycleState::Running);
     assert_eq!(switched.workspace_root.as_deref(), Some(want_ws2.as_str()));
+    assert_eq!(switched.bind_address.as_deref(), Some(bind1.as_str()));
     assert!(!profile_dir.join("aura.yaml").exists());
 
     let pid2 = switched.pid.unwrap();
@@ -329,5 +342,250 @@ async fn daemon_supervisor_workspace_switch_safe_mode_and_orphan_free_teardown()
     let recorded_safe = fs::read_to_string(&env_log).unwrap();
     assert!(recorded_safe.contains("ARGS=server --safe-mode\n"));
     assert!(!recorded_safe.contains("--config"));
+    supervisor.stop().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_supervisor_restarts_exit_75_ten_times_same_port_fresh_ipc_without_safe_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    assert_eq!(EXIT_CODE_RESTART_REQUESTED, 75);
+
+    let dir = tempdir().unwrap();
+    let profile_dir = dir.path().join("profile");
+    let ws = dir.path().join("workspace");
+    fs::create_dir_all(&ws).unwrap();
+
+    let runs_log = dir.path().join("runs.log");
+    let counter_file = dir.path().join("count");
+    let script = dir.path().join("fake-aura-restart75");
+    fs::write(
+        &script,
+        format!(
+            concat!(
+                "#!/bin/sh\n",
+                "COUNT=0\n",
+                "if [ -f \"{counter}\" ]; then COUNT=$(cat \"{counter}\"); fi\n",
+                "COUNT=$((COUNT + 1))\n",
+                "printf '%s' \"$COUNT\" > \"{counter}\"\n",
+                "IPC_JSON=''\n",
+                "for arg in \"$@\"; do\n",
+                "  case \"$arg\" in\n",
+                "    --astral-ipc-fd=*)\n",
+                "      FD=\"${{arg#--astral-ipc-fd=}}\"\n",
+                "      IPC_JSON=$(cat \"/dev/fd/$FD\" 2>/dev/null || true)\n",
+                "      ;;\n",
+                "  esac\n",
+                "done\n",
+                "printf '%s|%s|%s\\n' \"$COUNT\" \"$AURA_CHANNELS_APP_LISTEN_ADDRESS\" \"$IPC_JSON\" >> \"{log}\"\n",
+                "if [ \"$COUNT\" -le 10 ]; then\n",
+                "  exit 75\n",
+                "fi\n",
+                "sleep 30 &\n",
+                "CHILD=$!\n",
+                "trap 'kill $CHILD 2>/dev/null; exit 0' TERM INT\n",
+                "wait $CHILD\n"
+            ),
+            counter = counter_file.display(),
+            log = runs_log.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let digest = sha256_file_hex(&script);
+
+    let astral = Arc::new(AstralController::new());
+    let runtime = Arc::new(AstralRuntime::new(astral.driver()));
+    let supervisor = DaemonSupervisor::with_astral(Duration::from_secs(2), runtime, None);
+
+    let started = supervisor
+        .start(DaemonStartRequest {
+            profile_id: "local-r75".to_string(),
+            sidecar_path: script.clone(),
+            expected_sha256: digest.clone(),
+            profile_dir: profile_dir.clone(),
+            workspace_root: ws.clone(),
+            bind_address: "127.0.0.1:0".to_string(),
+            safe_mode: false,
+            hybrid_mesh: None,
+        })
+        .await
+        .unwrap();
+    let initial_bind = started.bind_address.expect("resolved bind address");
+    assert!(!initial_bind.ends_with(":0"));
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let lines: Vec<String> = loop {
+        if let Ok(content) = fs::read_to_string(&runs_log) {
+            let collected: Vec<String> = content.lines().map(ToOwned::to_owned).collect();
+            if collected.len() >= 11 {
+                break collected;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for 10 exit-75 restarts"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+
+    let mut seen_ipc = HashSet::new();
+    for line in &lines[..11] {
+        let mut parts = line.splitn(3, '|');
+        let _idx = parts.next().unwrap();
+        let listen = parts.next().unwrap();
+        let ipc_json = parts.next().unwrap();
+        assert_eq!(listen, initial_bind, "restart must keep the resolved port");
+        assert!(
+            ipc_json.contains("ipc_addr") && ipc_json.contains("token"),
+            "each restart must receive a fresh Astral IPC bootstrap payload, got: {ipc_json}"
+        );
+        assert!(
+            seen_ipc.insert(ipc_json.to_string()),
+            "each restart must receive a distinct Astral IPC bootstrap pipe/token"
+        );
+    }
+
+    let st = supervisor.status().unwrap();
+    assert_eq!(st.state, DaemonLifecycleState::Running);
+    assert_eq!(st.crashes_in_window, 0);
+    assert_eq!(st.bind_address.as_deref(), Some(initial_bind.as_str()));
+    supervisor.stop().await.unwrap();
+
+    let crash_script = dir.path().join("fake-aura-crash");
+    fs::write(&crash_script, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&crash_script, fs::Permissions::from_mode(0o755)).unwrap();
+    let crash_digest = sha256_file_hex(&crash_script);
+
+    let crash_sup = DaemonSupervisor::new(Duration::from_secs(1));
+    crash_sup
+        .start(DaemonStartRequest {
+            profile_id: "local-crash".to_string(),
+            sidecar_path: crash_script,
+            expected_sha256: crash_digest,
+            profile_dir,
+            workspace_root: ws,
+            bind_address: "127.0.0.1:0".to_string(),
+            safe_mode: false,
+            hybrid_mesh: None,
+        })
+        .await
+        .unwrap();
+
+    let crash_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let st = crash_sup.status().unwrap();
+        if st.state == DaemonLifecycleState::SafeModeRequired {
+            assert!(st.crashes_in_window >= 3);
+            break;
+        }
+        assert!(
+            Instant::now() < crash_deadline,
+            "non-75 exits must still trigger safe mode, last state: {:?}",
+            st.state
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    crash_sup.stop().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_supervisor_status_from_non_tokio_thread_relaunches_exit_75_same_port() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let profile_dir = dir.path().join("profile");
+    let ws = dir.path().join("workspace");
+    fs::create_dir_all(&ws).unwrap();
+
+    let runs_log = dir.path().join("runs.log");
+    let counter_file = dir.path().join("count");
+    let script = dir.path().join("fake-aura-sync-status-75");
+    fs::write(
+        &script,
+        format!(
+            concat!(
+                "#!/bin/sh\n",
+                "COUNT=0\n",
+                "if [ -f \"{counter}\" ]; then COUNT=$(cat \"{counter}\"); fi\n",
+                "COUNT=$((COUNT + 1))\n",
+                "printf '%s' \"$COUNT\" > \"{counter}\"\n",
+                "printf '%s|%s\\n' \"$COUNT\" \"$AURA_CHANNELS_APP_LISTEN_ADDRESS\" >> \"{log}\"\n",
+                "if [ \"$COUNT\" -eq 1 ]; then\n",
+                "  exit 75\n",
+                "fi\n",
+                "sleep 30 &\n",
+                "CHILD=$!\n",
+                "trap 'kill $CHILD 2>/dev/null; exit 0' TERM INT\n",
+                "wait $CHILD\n"
+            ),
+            counter = counter_file.display(),
+            log = runs_log.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let digest = sha256_file_hex(&script);
+
+    let supervisor = DaemonSupervisor::new(Duration::from_secs(2));
+    let started = supervisor
+        .start(DaemonStartRequest {
+            profile_id: "local-sync-status".to_string(),
+            sidecar_path: script,
+            expected_sha256: digest,
+            profile_dir,
+            workspace_root: ws,
+            bind_address: "127.0.0.1:0".to_string(),
+            safe_mode: false,
+            hybrid_mesh: None,
+        })
+        .await
+        .unwrap();
+    let initial_bind = started.bind_address.expect("resolved bind address");
+    assert!(!initial_bind.ends_with(":0"));
+
+    let sup_for_thread = supervisor.clone();
+    let reaped_outside_tokio = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let st = sup_for_thread.status().unwrap();
+            if st.state == DaemonLifecycleState::Stopped {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    })
+    .join()
+    .expect("sync status thread panicked");
+    assert!(
+        reaped_outside_tokio,
+        "non-Tokio status() thread should observe and reap exit-75 child"
+    );
+
+    let relaunch_deadline = Instant::now() + Duration::from_secs(10);
+    let lines: Vec<String> = loop {
+        if let Ok(content) = fs::read_to_string(&runs_log) {
+            let collected: Vec<String> = content.lines().map(ToOwned::to_owned).collect();
+            if collected.len() >= 2 {
+                break collected;
+            }
+        }
+        assert!(
+            Instant::now() < relaunch_deadline,
+            "timed out waiting for sidecar relaunch after non-Tokio status() reaped exit 75"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+
+    assert_eq!(lines[0], format!("1|{initial_bind}"));
+    assert_eq!(lines[1], format!("2|{initial_bind}"));
+
+    let st = supervisor.status().unwrap();
+    assert_eq!(st.state, DaemonLifecycleState::Running);
+    assert_eq!(st.crashes_in_window, 0);
+    assert_eq!(st.bind_address.as_deref(), Some(initial_bind.as_str()));
     supervisor.stop().await.unwrap();
 }

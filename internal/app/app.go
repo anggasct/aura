@@ -576,6 +576,14 @@ func runAndClose(ctx context.Context, app *App) error {
 
 func closeAfter(ctx context.Context, app *App, err error) error {
 	closeErr := app.Close(ctx)
+	if errors.Is(err, server.ErrRestartRequested) {
+		if closeErr != nil && app.logger != nil {
+			app.logger.ErrorContext(ctx, "app close failed during restart", "component", "app", "error", closeErr)
+		}
+		if ctx.Err() != nil {
+			return closeErr
+		}
+	}
 	switch {
 	case closeErr == nil:
 		return err
@@ -4042,6 +4050,10 @@ func (b *build) buildDurableHost() error {
 
 func (b *build) buildProbe() error {
 	cfg, s := b.cfg, b.server
+	s.listeners = server.New(server.Options{
+		Logger:          b.logger,
+		ShutdownTimeout: time.Duration(cfg.Runtime.ShutdownTimeout),
+	})
 	httpChat, httpChatChecks, err := buildHTTPChat(cfg, b.db, b.engine, b.registry, s.accessRecorder, s.ownerRoute, b.logger, func(deps *httpchat.Deps) {
 		if s.durableApprovals != nil {
 			deps.ApprovalCards = s.durableApprovals.Store()
@@ -4204,6 +4216,7 @@ func (b *build) buildProbe() error {
 				diagStore:        diagStore,
 				diagForwarder:    diagForwarder,
 				appServerRef:     &appRelayServerRef,
+				requestRestart:   s.listeners.RequestRestart,
 				logger:           b.logger,
 			},
 		)
@@ -4335,10 +4348,6 @@ func (b *build) buildProbe() error {
 			return err
 		}
 	}
-	s.listeners = server.New(server.Options{
-		Logger:          b.logger,
-		ShutdownTimeout: time.Duration(cfg.Runtime.ShutdownTimeout),
-	})
 	return s.listeners.Add(probeServer)
 }
 

@@ -372,7 +372,7 @@ func TestForceExitWatcherExitsOnDone(t *testing.T) {
 	done := make(chan struct{})
 	close(done)
 
-	go srv.forceExitOnSecondSignal(t.Context(), sigCh, done, nil)
+	go srv.forceExitOnSecondSignal(t.Context(), sigCh, done, nil, false, nil)
 	select {
 	case <-exited:
 		t.Error("exitFunc called after done closed — watcher leaked")

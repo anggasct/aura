@@ -108,6 +108,7 @@ type HandlerOptions struct {
 	Config                *Config
 	DefaultDeliveryMode   turn.DeliveryMode
 	Identity              *appdevice.ServerIdentity
+	BootID                string
 	Store                 *appdevice.Store
 	Sessions              SessionStore
 	Turns                 TurnSubmitter
@@ -167,6 +168,7 @@ type Handler struct {
 	cfg                   *Config
 	defaultDeliveryMode   turn.DeliveryMode
 	identity              *appdevice.ServerIdentity
+	bootID                string
 	store                 *appdevice.Store
 	sessions              SessionStore
 	turns                 TurnSubmitter
@@ -266,10 +268,15 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		checkAddressClient = egress.NewAPIClient(opts.EgressResolver)
 	}
 	checkAddressClient = hardenCheckAddressClient(checkAddressClient)
+	bootID := strings.TrimSpace(opts.BootID)
+	if bootID == "" {
+		bootID = rand.Text()
+	}
 	h := &Handler{
 		cfg:                      opts.Config,
 		defaultDeliveryMode:      turn.ResolveDeliveryMode(turn.DeliveryModeDefault, opts.DefaultDeliveryMode),
 		identity:                 opts.Identity,
+		bootID:                   bootID,
 		store:                    opts.Store,
 		sessions:                 opts.Sessions,
 		turns:                    opts.Turns,
@@ -949,6 +956,7 @@ func (h *Handler) handleIdentity(w http.ResponseWriter, r *http.Request) {
 	proof.ServerVersion = ver
 	proof.APILevel = CurrentAPILevel
 	proof.MinClientVersion = h.minClientVersions()
+	proof.BootID = h.bootID
 	writeJSON(w, http.StatusOK, proof)
 }
 

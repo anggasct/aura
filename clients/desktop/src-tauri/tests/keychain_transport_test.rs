@@ -51,6 +51,7 @@ fn sign_identity_proof(signing_key: &SigningKey, nonce_hex: &str, base_url: &str
     IdentityProof {
         protocol_version: 1,
         api_level: 2,
+        boot_id: String::new(),
         fingerprint: fp,
         public_key_ed25519: BASE64.encode(pub_bytes),
         public_base_url: base_url.to_string(),

@@ -100,6 +100,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/security"
 	securityops "github.com/anggasct/aura/internal/platform/security/ops"
 	"github.com/anggasct/aura/internal/platform/selfupdate"
+	"github.com/anggasct/aura/internal/platform/server"
 	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/storage"
 	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
@@ -129,9 +130,39 @@ func IsInterrupted(err error) bool {
 	return errors.Is(err, terminal.ErrInterrupted)
 }
 
+func IsRestartRequested(err error) bool {
+	return errors.Is(err, server.ErrRestartRequested)
+}
+
+func SignalCause(sig os.Signal) error {
+	return &server.SignalCause{Signal: sig}
+}
+
+func NonRestartError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var rest []error
+		for _, sub := range joined.Unwrap() {
+			if subErr := NonRestartError(sub); subErr != nil {
+				rest = append(rest, subErr)
+			}
+		}
+		return errors.Join(rest...)
+	}
+	if errors.Is(err, server.ErrRestartRequested) {
+		return nil
+	}
+	return err
+}
+
 func ExitCode(root *cobra.Command, args []string, err error) int {
 	if err == nil {
 		return 0
+	}
+	if errors.Is(err, server.ErrRestartRequested) {
+		return server.ExitCodeRestartRequested
 	}
 	if clikit.IsUsageError(err) || command.IsUsageError(err) {
 		return 2

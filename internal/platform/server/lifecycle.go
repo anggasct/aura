@@ -147,7 +147,7 @@ func IsShutdown(ctx context.Context) bool {
 		return false
 	}
 	cause := context.Cause(ctx)
-	if errors.Is(cause, ErrShutdown) {
+	if errors.Is(cause, ErrShutdown) || errors.Is(cause, ErrRestartRequested) {
 		return true
 	}
 	var sig *SignalCause

@@ -27,6 +27,16 @@ aura doctor --check <check-id>
 - **Graceful Degradation:** If a single external plugin or MCP tool server stops working, Aura isolates that integration automatically and reports a `degraded` finding while keeping chat, memory, and your other tools running normally.
 - **Automatic Recovery:** Aura retries temporary failures on safe read-only calls and uses automatic cooldowns (circuit breakers) for failing AI providers, plugins, or external tool servers. It never blindly retries an uncertain external write action.
 
+### Graceful Restarts & Process Continuity
+
+When a restart is requested from **Save & Restart** or **Restart** in Settings:
+
+- Aura drains active HTTP requests, shuts down background workers, and closes SQLite cleanly before restarting.
+- **Linux & macOS (systemd, Docker, terminal):** Aura replaces itself in-place using the executable path resolved at startup, keeping the same process ID so `systemd --user` (`Restart=on-failure`) and Docker (`unless-stopped`) stay active continuously. If in-place replacement fails—or on non-Unix platforms—Aura exits with status code `75` so process supervisors restart it.
+- **Desktop Sidecar (`AURA_UPDATE_MODE=desktop_sidecar`):** Aura exits with status code `75`, signalling the Desktop App to relaunch it immediately on the same loopback port without counting the restart as a crash.
+- **External Stop Signals:** An external `SIGTERM` or `SIGINT` always overrides an in-progress restart and exits cleanly with status code `0`.
+- **Restart Verification (`boot_id`):** `GET /v1/app/identity` includes a random per-process `boot_id` that changes on every start, allowing Web, Desktop, Mobile, and monitoring scripts to confirm the new instance is live.
+
 ### Built-In Client Error Log (Self-Hosted Diagnostics)
 
 Aura includes its own private error log so you can spot and fix issues in your **Web, Desktop, or Mobile** apps without sending crash data to third-party error trackers:

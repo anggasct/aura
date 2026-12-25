@@ -695,6 +695,7 @@ async fn tray_panic_kill_switch_aborts_local_and_dispatches_primary_station_pani
                 serde_json::to_string(&IdentityProof {
                     protocol_version: 1,
                     api_level: 2,
+                    boot_id: String::new(),
                     fingerprint: format!("sha256:{}", hex::encode(Sha256::digest(pub_bytes))),
                     public_key_ed25519: BASE64.encode(pub_bytes),
                     public_base_url: base_url_clone.clone(),

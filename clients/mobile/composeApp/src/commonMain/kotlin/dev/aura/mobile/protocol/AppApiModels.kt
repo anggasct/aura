@@ -53,6 +53,7 @@ data class IdentityProof(
     @SerialName("server_version") val serverVersion: String? = null,
     @SerialName("api_level") val apiLevel: Int? = null,
     @SerialName("min_client_version") val minClientVersion: Map<String, String>? = null,
+    @SerialName("boot_id") val bootId: String? = null,
 )
 
 @Serializable

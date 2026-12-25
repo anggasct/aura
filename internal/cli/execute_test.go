@@ -2,9 +2,13 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/anggasct/aura/internal/app"
 )
 
 func TestExecuteContextExitCodes(t *testing.T) {
@@ -60,25 +64,45 @@ func TestExecuteContextUnknownCommandViaProcessArgs(t *testing.T) {
 func TestContextForCommandCancelsOnInterrupt(t *testing.T) {
 	signals := make(chan os.Signal, 1)
 	ctx := context.Background()
-	executionCtx, stop := contextForCommand(ctx, NewRootCommand(), []string{"server"}, signals)
+	executionCtx, interrupted, stop := contextForCommand(ctx, NewRootCommand(), []string{"server"}, signals)
 	signals <- os.Interrupt
 	select {
 	case <-executionCtx.Done():
 	case <-time.After(time.Second):
 		t.Fatal("non-chat command context was not cancelled")
 	}
+	if !interrupted() {
+		t.Fatal("interrupted = false, want true")
+	}
+	cause := context.Cause(executionCtx)
+	if cause == nil || !strings.Contains(cause.Error(), os.Interrupt.String()) {
+		t.Fatalf("cause = %v, want signal cause for %v", cause, os.Interrupt)
+	}
 	stop()
+}
+
+func TestNonRestartErrorPreservesCloseError(t *testing.T) {
+	if got := app.NonRestartError(nil); got != nil {
+		t.Fatalf("NonRestartError(nil) = %v, want nil", got)
+	}
+	closeErr := errors.New("db close failed")
+	if got := app.NonRestartError(closeErr); !errors.Is(got, closeErr) {
+		t.Fatalf("NonRestartError(closeErr) = %v, want %v", got, closeErr)
+	}
 }
 
 func TestContextForChatLeavesInterruptsForConsole(t *testing.T) {
 	signals := make(chan os.Signal, 1)
 	ctx := context.Background()
-	executionCtx, stop := contextForCommand(ctx, NewRootCommand(), []string{"chat"}, signals)
+	executionCtx, interrupted, stop := contextForCommand(ctx, NewRootCommand(), []string{"chat"}, signals)
 	defer stop()
 	signals <- os.Interrupt
 	select {
 	case <-executionCtx.Done():
 		t.Fatal("chat context cancelled by process interrupt bridge")
 	default:
+	}
+	if interrupted() {
+		t.Fatal("chat context marked interrupted")
 	}
 }

@@ -355,4 +355,5 @@ type IdentityProof struct {
 	ServerVersion            string            `json:"server_version,omitempty"`
 	APILevel                 int               `json:"api_level,omitempty"`
 	MinClientVersion         map[string]string `json:"min_client_version,omitempty"`
+	BootID                   string            `json:"boot_id,omitempty"`
 }

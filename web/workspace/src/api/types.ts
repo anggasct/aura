@@ -631,6 +631,7 @@ export interface IdentityProofResponse {
   server_version?: string;
   api_level?: number;
   min_client_version?: Record<string, string>;
+  boot_id?: string;
 }
 
 export type ServerUpdateMode = 'systemd_binary' | 'desktop_sidecar' | 'container' | 'unsupported' | string;

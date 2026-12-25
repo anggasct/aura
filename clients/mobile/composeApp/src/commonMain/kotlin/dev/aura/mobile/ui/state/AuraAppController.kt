@@ -20,9 +20,13 @@ import dev.aura.mobile.domain.OutboxCoordinator
 import dev.aura.mobile.domain.PairPollOutcome
 import dev.aura.mobile.domain.PairingCoordinator
 import dev.aura.mobile.domain.PendingPairingRequest
+import dev.aura.mobile.domain.RESTART_LATE_MESSAGE
 import dev.aura.mobile.domain.ReviewerCoordinator
 import dev.aura.mobile.domain.RevocationCoordinator
+import dev.aura.mobile.domain.ServerRestartOutcome
 import dev.aura.mobile.domain.VerifiedPairingServer
+import dev.aura.mobile.domain.probeServerBootId
+import dev.aura.mobile.domain.waitForServerRestart
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.network.AuraRealtimeClient
 import dev.aura.mobile.network.RealtimeConnectionState
@@ -558,6 +562,8 @@ class AuraAppController(
     private var captionSeq: Long = 0L
     private var assistantTranscriptGenerationId: Long = -1L
     private var talkStartInFlight: Boolean = false
+    private var configRestartWaitJob: Job? = null
+    private var setupRestartWaitJob: Job? = null
     private var hasStarted: Boolean = false
     private var videoFrameSeq: UInt = 0u
     private val videoRateLimiter = VideoFrameRateLimiter(maxFps = 1)
@@ -3268,6 +3274,10 @@ class AuraAppController(
             pairingJob = null
             webQrLoginJob?.cancel()
             webQrLoginJob = null
+            configRestartWaitJob?.cancel()
+            configRestartWaitJob = null
+            setupRestartWaitJob?.cancel()
+            setupRestartWaitJob = null
             webQrInspectGen++
             webSessionsGen++
             stopCronRunPolling()
@@ -10589,7 +10599,7 @@ class AuraAppController(
         val wiz = _state.value.setupWizard
         scope.launch {
             _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.VALIDATING, error = null)) }
-            runCatching {
+            try {
                 val doc = coord.fetchConfig()
                 val patches = ArrayList<kotlinx.serialization.json.JsonObject>()
                 val discoveredPricing = wiz.selectedDiscoveredModel?.pricing
@@ -10646,14 +10656,18 @@ class AuraAppController(
                     plan.errors.joinToString("; ") { "${it.path}: ${it.message}" }.ifBlank { "Initial configuration is invalid" }
                 }
                 _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.APPLYING)) }
-                coord.applyPatch(
+                val previousBootId = if (plan.restartRequired) {
+                    _state.value.paired?.baseUrl?.takeIf { it.isNotBlank() }?.let { probeServerBootId(api, it).bootId }
+                } else {
+                    null
+                }
+                val applied = coord.applyPatch(
                     baseRevision = doc.activeRevision,
                     patch = combined,
                     reason = "initial zero-yaml onboarding setup",
                     knownPlan = plan,
                     restartAfterApply = plan.restartRequired,
                 )
-            }.onSuccess { applied ->
                 _state.update {
                     it.copy(
                         setupWizard = it.setupWizard.copy(
@@ -10661,12 +10675,19 @@ class AuraAppController(
                             committedRevision = applied.revision,
                             restartPending = applied.pendingRestart,
                             restarting = applied.restarting,
+                            restartTimedOut = false,
+                            restartPreviousBootId = previousBootId,
                             phase = ConfigControlPhase.IDLE,
                             error = null,
                         ),
                     )
                 }
-            }.onFailure { err ->
+                if (applied.restarting) {
+                    launchSetupRestartWait(previousBootId)
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
                 _state.update {
                     it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Failed to commit setup"))
                 }
@@ -10919,6 +10940,11 @@ class AuraAppController(
             }
             _state.update { it.copy(configControl = it.configControl.copy(phase = nextPhase, error = null)) }
             try {
+                val previousBootId = if (restartAfterApply) {
+                    _state.value.paired?.baseUrl?.takeIf { it.isNotBlank() }?.let { probeServerBootId(api, it).bootId }
+                } else {
+                    null
+                }
                 val applied = coord.applyPatch(
                     baseRevision = baseRev,
                     patch = patch,
@@ -10932,6 +10958,8 @@ class AuraAppController(
                             pendingPlan = null,
                             pendingPatch = null,
                             phase = if (applied.restarting) ConfigControlPhase.RESTARTING else ConfigControlPhase.RELOADING_SUBSYSTEMS,
+                            restartTimedOut = false,
+                            restartPreviousBootId = if (applied.restarting) previousBootId else null,
                             statusNotice = if (applied.restarting) {
                                 "Saved & restarting Aura server (rev #${applied.revision})…"
                             } else {
@@ -10940,7 +10968,9 @@ class AuraAppController(
                         ),
                     )
                 }
-                if (!applied.restarting) {
+                if (applied.restarting) {
+                    launchConfigRestartWait(previousBootId, applied.revision)
+                } else {
                     refreshConfigControl()
                     refreshPersonasAsync()
                 }
@@ -11283,14 +11313,153 @@ class AuraAppController(
     fun requestServerRestart() {
         val coord = configControlCoordinator ?: return
         scope.launch {
-            _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.RESTARTING, error = null)) }
-            runCatching { coord.requestRestart(baseRevision = _state.value.configControl.activeRevision) }
-                .onSuccess {
-                    _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, statusNotice = "Graceful restart initiated")) }
+            _state.update {
+                it.copy(
+                    configControl = it.configControl.copy(
+                        phase = ConfigControlPhase.RESTARTING,
+                        error = null,
+                        restartTimedOut = false,
+                    ),
+                )
+            }
+            val previousBootId = _state.value.paired?.baseUrl
+                ?.takeIf { it.isNotBlank() }
+                ?.let { probeServerBootId(api, it).bootId }
+            try {
+                coord.requestRestart(baseRevision = _state.value.configControl.activeRevision)
+                _state.update {
+                    it.copy(
+                        configControl = it.configControl.copy(
+                            phase = ConfigControlPhase.RESTARTING,
+                            restartTimedOut = false,
+                            restartPreviousBootId = previousBootId,
+                            statusNotice = "Restarting Aura…",
+                        ),
+                    )
                 }
-                .onFailure { err ->
-                    _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Restart failed")) }
+                launchConfigRestartWait(previousBootId, null)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
+                _state.update {
+                    it.copy(
+                        configControl = it.configControl.copy(
+                            phase = ConfigControlPhase.IDLE,
+                            error = err.message ?: "Restart failed",
+                        ),
+                    )
                 }
+            }
+        }
+    }
+
+    fun retryConfigRestartWait() {
+        val previousBootId = _state.value.configControl.restartPreviousBootId
+        _state.update {
+            it.copy(
+                configControl = it.configControl.copy(
+                    phase = ConfigControlPhase.RESTARTING,
+                    restartTimedOut = false,
+                    error = null,
+                    statusNotice = "Waiting for Aura to come back…",
+                ),
+            )
+        }
+        launchConfigRestartWait(previousBootId, null)
+    }
+
+    fun retrySetupRestartWait() {
+        val previousBootId = _state.value.setupWizard.restartPreviousBootId
+        _state.update {
+            it.copy(
+                setupWizard = it.setupWizard.copy(
+                    restarting = true,
+                    restartTimedOut = false,
+                    error = null,
+                ),
+            )
+        }
+        launchSetupRestartWait(previousBootId)
+    }
+
+    private fun launchConfigRestartWait(previousBootId: String?, revision: Long?) {
+        val baseUrl = _state.value.paired?.baseUrl?.takeIf { it.isNotBlank() } ?: return
+        configRestartWaitJob?.cancel()
+        configRestartWaitJob = scope.launch {
+            val outcome = waitForServerRestart(
+                previousBootId = previousBootId,
+                probe = { probeServerBootId(api, baseUrl) },
+                nowMs = nowMs,
+            )
+            when (outcome) {
+                is ServerRestartOutcome.Restarted -> {
+                    _state.update {
+                        it.copy(
+                            configControl = it.configControl.copy(
+                                phase = ConfigControlPhase.IDLE,
+                                restartTimedOut = false,
+                                restartPreviousBootId = null,
+                                statusNotice = if (revision != null) {
+                                    "Saved revision #$revision. Aura is back."
+                                } else {
+                                    "Aura is back."
+                                },
+                            ),
+                        )
+                    }
+                    refreshConfigControl()
+                    refreshPersonasAsync()
+                }
+                ServerRestartOutcome.TimedOut -> {
+                    _state.update {
+                        it.copy(
+                            configControl = it.configControl.copy(
+                                phase = ConfigControlPhase.IDLE,
+                                restartTimedOut = true,
+                                restartPreviousBootId = previousBootId,
+                                statusNotice = RESTART_LATE_MESSAGE,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun launchSetupRestartWait(previousBootId: String?) {
+        val baseUrl = _state.value.paired?.baseUrl?.takeIf { it.isNotBlank() } ?: return
+        setupRestartWaitJob?.cancel()
+        setupRestartWaitJob = scope.launch {
+            val outcome = waitForServerRestart(
+                previousBootId = previousBootId,
+                probe = { probeServerBootId(api, baseUrl) },
+                nowMs = nowMs,
+            )
+            when (outcome) {
+                is ServerRestartOutcome.Restarted -> {
+                    _state.update {
+                        it.copy(
+                            setupWizard = it.setupWizard.copy(
+                                restarting = false,
+                                restartPending = false,
+                                restartTimedOut = false,
+                                restartPreviousBootId = null,
+                            ),
+                        )
+                    }
+                }
+                ServerRestartOutcome.TimedOut -> {
+                    _state.update {
+                        it.copy(
+                            setupWizard = it.setupWizard.copy(
+                                restarting = false,
+                                restartTimedOut = true,
+                                restartPreviousBootId = previousBootId,
+                            ),
+                        )
+                    }
+                }
+            }
         }
     }
 

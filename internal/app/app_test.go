@@ -25,6 +25,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/server"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 )
 
@@ -463,4 +464,33 @@ func TestExecAllowOperationsRegisterOnServerAndCommandSurfaces(t *testing.T) {
 			t.Fatal("command operations registry is missing exec.allow-list")
 		}
 	})
+}
+
+func TestCloseAfterAndNonRestartErrorDuringRestart(t *testing.T) {
+	closeErr := errors.New("flush failed")
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	group := server.NewLifecycleGroup(server.LifecycleOptions{Logger: logger})
+	if err := group.Defer("failing-stop", func(context.Context) error { return closeErr }); err != nil {
+		t.Fatalf("Defer: %v", err)
+	}
+	application := &App{group: group, logger: logger}
+
+	got := closeAfter(t.Context(), application, server.ErrRestartRequested)
+	if !IsRestartRequested(got) {
+		t.Fatalf("closeAfter error = %v, want IsRestartRequested true", got)
+	}
+	nonRestart := NonRestartError(got)
+	if !errors.Is(nonRestart, closeErr) {
+		t.Fatalf("NonRestartError(%v) = %v, want %v", got, nonRestart, closeErr)
+	}
+	if IsRestartRequested(nonRestart) {
+		t.Fatalf("NonRestartError still wraps ErrRestartRequested: %v", nonRestart)
+	}
+	if !strings.Contains(logBuf.String(), "flush failed") {
+		t.Fatalf("closeAfter did not log close error during restart; logs: %s", logBuf.String())
+	}
+	if gotPure := NonRestartError(server.ErrRestartRequested); gotPure != nil {
+		t.Fatalf("NonRestartError(ErrRestartRequested) = %v, want nil", gotPure)
+	}
 }
