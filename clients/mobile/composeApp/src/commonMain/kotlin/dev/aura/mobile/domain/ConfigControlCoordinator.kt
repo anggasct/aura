@@ -663,6 +663,7 @@ class ConfigControlCoordinator(
             "anthropic" to ("anthropic_messages" to "https://api.anthropic.com/v1"),
             "gemini" to ("gemini_native" to "https://generativelanguage.googleapis.com/v1beta"),
             "openrouter" to ("openai_chat_compat" to "https://openrouter.ai/api/v1"),
+            "opencode-go" to ("openai_responses" to "https://opencode.ai/zen/go/v1"),
             "ollama" to ("ollama" to "http://127.0.0.1:11434"),
         )
 
@@ -676,8 +677,11 @@ class ConfigControlCoordinator(
         )
 
         private fun defaultDiscoveryBaseUrl(protocol: String, providerLower: String): String = when (protocol) {
-            "openai_chat_compat", "openai_responses" ->
-                if (providerLower == "openrouter") "https://openrouter.ai/api/v1" else "https://api.openai.com/v1"
+            "openai_chat_compat", "openai_responses" -> when (providerLower) {
+                "openrouter" -> "https://openrouter.ai/api/v1"
+                "opencode-go" -> "https://opencode.ai/zen/go/v1"
+                else -> "https://api.openai.com/v1"
+            }
             "anthropic_messages" -> "https://api.anthropic.com/v1"
             "gemini_native" -> "https://generativelanguage.googleapis.com/v1beta"
             "ollama" -> "http://127.0.0.1:11434"

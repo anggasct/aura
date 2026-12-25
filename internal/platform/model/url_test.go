@@ -223,7 +223,9 @@ func TestClientPresetCopiesIncludeCompleteVersionedURLs(t *testing.T) {
 	files := []string{
 		filepath.Join(root, "web", "workspace", "src", "features", "auth", "SetupWizard.tsx"),
 		filepath.Join(root, "web", "workspace", "src", "features", "settings", "ModelsScreen.tsx"),
+		filepath.Join(root, "web", "workspace", "src", "platform", "probeDigest.ts"),
 		filepath.Join(root, "clients", "mobile", "composeApp", "src", "commonMain", "kotlin", "dev", "aura", "mobile", "ui", "state", "ConfigControlState.kt"),
+		filepath.Join(root, "clients", "mobile", "composeApp", "src", "commonMain", "kotlin", "dev", "aura", "mobile", "domain", "ConfigControlCoordinator.kt"),
 	}
 	required := []string{
 		"https://api.anthropic.com/v1",

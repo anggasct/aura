@@ -27,9 +27,10 @@ export const CANONICAL_NON_MODEL_PROBE_URLS: Record<string, string> = {
 
 const BUILTIN_MODEL_PROVIDER_DEFAULTS: Record<string, { protocol: string; baseUrl: string }> = {
   openai: { protocol: 'openai_responses', baseUrl: 'https://api.openai.com/v1' },
-  anthropic: { protocol: 'anthropic_messages', baseUrl: 'https://api.anthropic.com' },
-  gemini: { protocol: 'gemini_native', baseUrl: 'https://generativelanguage.googleapis.com' },
+  anthropic: { protocol: 'anthropic_messages', baseUrl: 'https://api.anthropic.com/v1' },
+  gemini: { protocol: 'gemini_native', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' },
   openrouter: { protocol: 'openai_chat_compat', baseUrl: 'https://openrouter.ai/api/v1' },
+  'opencode-go': { protocol: 'openai_responses', baseUrl: 'https://opencode.ai/zen/go/v1' },
   ollama: { protocol: 'ollama', baseUrl: 'http://127.0.0.1:11434' },
 };
 
@@ -74,11 +75,13 @@ function defaultDiscoveryBaseUrl(protocol: string, providerLower: string): strin
   switch (protocol) {
     case 'openai_chat_compat':
     case 'openai_responses':
-      return providerLower === 'openrouter' ? 'https://openrouter.ai/api/v1' : 'https://api.openai.com/v1';
+      if (providerLower === 'openrouter') return 'https://openrouter.ai/api/v1';
+      if (providerLower === 'opencode-go') return 'https://opencode.ai/zen/go/v1';
+      return 'https://api.openai.com/v1';
     case 'anthropic_messages':
-      return 'https://api.anthropic.com';
+      return 'https://api.anthropic.com/v1';
     case 'gemini_native':
-      return 'https://generativelanguage.googleapis.com';
+      return 'https://generativelanguage.googleapis.com/v1beta';
     case 'ollama':
       return 'http://127.0.0.1:11434';
     default:

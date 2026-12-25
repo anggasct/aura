@@ -154,7 +154,7 @@ func buildRegistrySnapshot(ctx context.Context, opts *RegistryOptions) (*registr
 	}
 	for _, name := range slices.Sorted(maps.Keys(routeAdapters)) {
 		if _, taken := modelEntries[name]; taken {
-			return nil, newError(ErrorCodeProtocolInvalid, name, "", fmt.Sprintf("model %q is already registered", models.Definitions[name].Model))
+			return nil, newError(ErrorCodeProtocolInvalid, name, "", fmt.Sprintf("model %q is already registered", name))
 		}
 		caps, hasCaps := routeCapabilities(routes[name], models.Definitions)
 		routeEntries[name] = registryEntry{
