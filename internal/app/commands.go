@@ -1106,21 +1106,9 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 				}
 			}
 		}
-		childOperations, err = child.NewOperations(&child.OperationDeps{
-			Store:               childStore,
-			Harvests:            childStore,
-			Sessions:            turnstore.NewSessionService(a.db),
-			Registry:            childRegistry,
-			Runs:                childRuns,
-			Checkpoints:         cliCheckpoints,
-			Tracker:             cliTracker,
-			Vault:               resolvedAllSecrets(cfg),
-			LatestEventSequence: turnstore.NewEventStore(a.db).LastSequence,
-			Logger:              a.logger,
-		})
-		if err != nil {
-			return nil, err
-		}
+		cliPrivacy := staffPrivacyResolver{cfg: cfg, registry: agentRegistry}
+		var cliMergeGuard child.MergeGuard
+		var staffSvc *staff.Service
 		if operationGroupEnabled(cfg, staff.GroupName) {
 			staffStore, err := staff.NewSQLiteStore(a.db)
 			if err != nil {
@@ -1151,18 +1139,40 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 			if err != nil {
 				return nil, err
 			}
-			staffSvc, err := staff.NewService(&staff.ServiceDeps{
+			cliLedger, _ := usage.NewLedger(a.db, &usage.LedgerOptions{Currency: cfg.Usage.Currency})
+			staffSvc, err = staff.NewService(&staff.ServiceDeps{
 				Config:      cfg.Staff,
 				Catalog:     staffCatalog,
 				Backend:     staffBackend,
 				Store:       staffStore,
+				Privacy:     cliPrivacy,
+				UsageCaps:   staffUsageGroupCapAdapter{ledger: cliLedger},
+				Approvals:   staffApprovalInspector{store: durablesqlite.NewApprovalCardStore(a.db)},
 				TaintReader: turnstore.NewTaintReader(a.db),
 				Secrets:     staticVaultSecretSource{vault: resolvedAllSecrets(cfg)},
 			})
 			if err != nil {
 				return nil, err
 			}
+			cliMergeGuard = staffSvc
 			staffOperations = staff.NewOperations(staffSvc, clarSvc)
+		}
+		childOperations, err = child.NewOperations(&child.OperationDeps{
+			Store:               childStore,
+			Harvests:            childStore,
+			Sessions:            turnstore.NewSessionService(a.db),
+			Registry:            childRegistry,
+			Runs:                childRuns,
+			Checkpoints:         cliCheckpoints,
+			Tracker:             cliTracker,
+			Vault:               resolvedAllSecrets(cfg),
+			MergeGuard:          cliMergeGuard,
+			PrivacyGuard:        cliPrivacy,
+			LatestEventSequence: turnstore.NewEventStore(a.db).LastSequence,
+			Logger:              a.logger,
+		})
+		if err != nil {
+			return nil, err
 		}
 	}
 	mcpRegistry, err := mcp.NewSQLiteTrustRegistry(a.db)

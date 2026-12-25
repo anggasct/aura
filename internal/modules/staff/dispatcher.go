@@ -1,0 +1,1607 @@
+package staff
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/turn"
+	aurausage "github.com/anggasct/aura/internal/platform/usage"
+	"github.com/anggasct/aura/internal/platform/workspace"
+)
+
+const (
+	defaultDispatchInterval      = 2 * time.Second
+	defaultClaimStaleDuration    = 60 * time.Second
+	defaultPausedLimitExpiry     = 24 * time.Hour
+	defaultGroupReportMaxAttempt = 5
+	defaultReportMaxTaskRunes    = 4096
+	defaultReportMaxTotalRunes   = 16384
+	maxAfterInputTotalRunes      = 6000
+	taskErrorBudgetRetryPending  = "group_budget_retry"
+	taskErrorBudgetFinal         = "group_budget_exceeded_final"
+	pausedContinueMessage        = "continue"
+)
+
+type DispatcherDeps struct {
+	Config        *Config
+	Store         *SQLiteStore
+	Catalog       SpecialistCatalog
+	Backend       DelegationBackend
+	GroupAdmitter GroupWakeupAdmitter
+	Privacy       PrivacyResolver
+	UsageCaps     UsageGroupCapStore
+	ToolInspector ToolActivityInspector
+	Approvals     ApprovalInspector
+	CheckObserver CheckObserver
+	Secrets       secret.Source
+	GroupBus      *GroupBus
+	ClarBus       *ClarificationBus
+	Logger        *slog.Logger
+	Now           func() time.Time
+	PollInterval  time.Duration
+}
+
+type Dispatcher struct {
+	cfg           *Config
+	store         *SQLiteStore
+	catalog       SpecialistCatalog
+	backend       DelegationBackend
+	groupAdmitter GroupWakeupAdmitter
+	privacy       PrivacyResolver
+	usageCaps     UsageGroupCapStore
+	toolInspector ToolActivityInspector
+	approvals     ApprovalInspector
+	checkObserver CheckObserver
+	secrets       secret.Source
+	groupBus      *GroupBus
+	clarBus       *ClarificationBus
+	logger        *slog.Logger
+	now           func() time.Time
+	pollInterval  time.Duration
+	nudge         chan struct{}
+
+	repairMu             sync.Mutex
+	checkerRepairTried   map[string]bool
+	checkerBudgetRetried map[string]int64
+}
+
+func NewDispatcher(deps *DispatcherDeps) (*Dispatcher, error) {
+	if deps == nil {
+		return nil, errNilArgument("deps")
+	}
+	if deps.Store == nil {
+		return nil, errNilArgument("store")
+	}
+	if deps.Backend == nil {
+		return nil, errNilArgument("backend")
+	}
+	cfg := deps.Config
+	if cfg == nil {
+		cfg = Default()
+	}
+	now := deps.Now
+	if now == nil {
+		now = time.Now
+	}
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	interval := deps.PollInterval
+	if interval <= 0 {
+		interval = defaultDispatchInterval
+	}
+	groupBus := deps.GroupBus
+	if groupBus == nil {
+		groupBus = NewGroupBus()
+	}
+	return &Dispatcher{
+		cfg:                  cfg,
+		store:                deps.Store,
+		catalog:              deps.Catalog,
+		backend:              deps.Backend,
+		groupAdmitter:        deps.GroupAdmitter,
+		privacy:              deps.Privacy,
+		usageCaps:            deps.UsageCaps,
+		toolInspector:        deps.ToolInspector,
+		approvals:            deps.Approvals,
+		checkObserver:        deps.CheckObserver,
+		secrets:              deps.Secrets,
+		groupBus:             groupBus,
+		clarBus:              deps.ClarBus,
+		logger:               logger,
+		now:                  now,
+		pollInterval:         interval,
+		nudge:                make(chan struct{}, 1),
+		checkerRepairTried:   make(map[string]bool),
+		checkerBudgetRetried: make(map[string]int64),
+	}, nil
+}
+
+func (d *Dispatcher) Nudge() {
+	if d == nil || d.nudge == nil {
+		return
+	}
+	select {
+	case d.nudge <- struct{}{}:
+	default:
+	}
+}
+
+func (d *Dispatcher) Run(ctx context.Context) error {
+	if d == nil || d.store == nil || d.backend == nil {
+		return Errorf(ErrorCodeInvalidArgument, "staff group dispatcher is not initialized")
+	}
+	unsubSettle := d.backend.SubscribeSettlement(func(string) {
+		d.Nudge()
+	})
+	defer unsubSettle()
+	var unsubClar func()
+	if d.clarBus != nil {
+		unsubClar = d.clarBus.SubscribeLifecycle(func(*ClarificationRecord) {
+			d.Nudge()
+		})
+		defer unsubClar()
+	}
+	ticker := time.NewTicker(d.pollInterval)
+	defer ticker.Stop()
+	for {
+		if err := d.DispatchOnce(ctx); err != nil && ctx.Err() == nil {
+			d.logger.WarnContext(ctx, "staff group dispatch tick failed", "component", "staff", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-d.nudge:
+		case <-ticker.C:
+		}
+	}
+}
+
+func (d *Dispatcher) DispatchOnce(ctx context.Context) error {
+	if d == nil || d.store == nil || d.backend == nil {
+		return Errorf(ErrorCodeInvalidArgument, "staff group dispatcher is not initialized")
+	}
+	groups, err := d.store.ListOpenGroups(ctx, 256)
+	if err != nil {
+		return err
+	}
+	for i := range groups {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if gErr := d.processOpenGroup(ctx, &groups[i]); gErr != nil && ctx.Err() == nil {
+			d.logger.WarnContext(ctx, "staff group processing failed", "component", "staff", "group_id", groups[i].ID, "error", gErr)
+		}
+	}
+	if d.groupAdmitter != nil {
+		if _, err := d.SweepGroupReportsOnce(ctx); err != nil && ctx.Err() == nil {
+			d.logger.WarnContext(ctx, "staff group report sweep failed", "component", "staff", "error", err)
+		}
+	}
+	return nil
+}
+
+func (d *Dispatcher) processOpenGroup(ctx context.Context, group *GroupRecord) error {
+	tasks, err := d.store.ListGroupTasks(ctx, group.ID)
+	if err != nil {
+		return err
+	}
+	if err := d.syncRunningTasks(ctx, group, tasks); err != nil {
+		return err
+	}
+	groupFresh, found, err := d.store.GetGroup(ctx, group.ID)
+	if err != nil || !found || IsSettledGroupState(groupFresh.State) {
+		return err
+	}
+	*group = groupFresh
+	tasks, err = d.store.ListGroupTasks(ctx, group.ID)
+	if err != nil {
+		return err
+	}
+
+	expired, err := d.enforceTimingAndDeadlines(ctx, group, tasks)
+	if err != nil {
+		return err
+	}
+	if expired {
+		return nil
+	}
+
+	groupFresh, found, err = d.store.GetGroup(ctx, group.ID)
+	if err != nil || !found || IsSettledGroupState(groupFresh.State) {
+		return err
+	}
+	*group = groupFresh
+	tasks, err = d.store.ListGroupTasks(ctx, group.ID)
+	if err != nil {
+		return err
+	}
+
+	if group.State == GroupStatePausedLimit {
+		return nil
+	}
+
+	if group.State == GroupStateWorking {
+		if err := d.handlePausedTasks(ctx, group, tasks); err != nil {
+			return err
+		}
+		groupFresh, found, err = d.store.GetGroup(ctx, group.ID)
+		if err != nil || !found || groupFresh.State != GroupStateWorking {
+			return err
+		}
+		*group = groupFresh
+		tasks, err = d.store.ListGroupTasks(ctx, group.ID)
+		if err != nil {
+			return err
+		}
+		if err := d.dispatchReadyTasks(ctx, group, tasks); err != nil {
+			return err
+		}
+	}
+
+	groupFresh, found, err = d.store.GetGroup(ctx, group.ID)
+	if err != nil || !found || IsSettledGroupState(groupFresh.State) || groupFresh.State == GroupStatePausedLimit {
+		return err
+	}
+	*group = groupFresh
+	tasks, err = d.store.ListGroupTasks(ctx, group.ID)
+	if err != nil {
+		return err
+	}
+
+	if err := d.advanceCheckAndSettle(ctx, group, tasks); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (d *Dispatcher) syncRunningTasks(ctx context.Context, group *GroupRecord, tasks []GroupTaskRecord) error {
+	now := d.now().UTC()
+	changed := false
+	for i := range tasks {
+		t := &tasks[i]
+		if t.State != TaskStateRunning && (t.State != TaskStateStarting || strings.TrimSpace(t.ChildID) == "") {
+			continue
+		}
+		rec, found, err := d.backend.Get(ctx, t.ChildID)
+		if err != nil || !found {
+			continue
+		}
+		if t.State == TaskStateStarting && !isTerminalChildState(rec.State) {
+			if rec.State == "running" {
+				if ok, trErr := d.store.TransitionTask(ctx, group.ID, t.Position, TaskStateStarting, t.ChildID, TaskStateRunning, "", true, true, now); trErr == nil && ok {
+					t.State = TaskStateRunning
+					changed = true
+				}
+			}
+			continue
+		}
+		if !isTerminalChildState(rec.State) {
+			continue
+		}
+		if rec.Tainted {
+			_ = d.store.MarkGroupTainted(ctx, group.ID, string(turn.TaintSourceStaffGroup), now)
+		}
+		switch rec.State {
+		case "succeeded":
+			if strings.TrimSpace(t.PendingMessage) != "" {
+				if ok, trErr := d.store.TransitionTask(ctx, group.ID, t.Position, t.State, t.ChildID, TaskStateWaiting, "", true, false, now); trErr == nil && ok {
+					t.State = TaskStateWaiting
+					changed = true
+				}
+				continue
+			}
+			if ok, trErr := d.store.TransitionTask(ctx, group.ID, t.Position, t.State, t.ChildID, TaskStateDone, "", true, true, now); trErr == nil && ok {
+				t.State = TaskStateDone
+				changed = true
+			}
+		case "failed":
+			errCode := strings.TrimSpace(rec.ErrorCode)
+			if errCode == "group_budget_exceeded" {
+				nextCode := "group_budget_exceeded"
+				if t.ErrorCode == taskErrorBudgetRetryPending {
+					nextCode = taskErrorBudgetFinal
+				}
+				if ok, trErr := d.store.TransitionTask(ctx, group.ID, t.Position, t.State, t.ChildID, TaskStatePaused, nextCode, true, false, now); trErr == nil && ok {
+					t.State = TaskStatePaused
+					t.ErrorCode = nextCode
+					changed = true
+				}
+				continue
+			}
+			if d.shouldAutoRetry(ctx, t, &rec) {
+				if ok, trErr := d.store.ScheduleAutoRetryTask(ctx, group.ID, t.Position, t.State, t.ChildID, t.Attempt+1, now); trErr == nil && ok {
+					t.State = TaskStateWaiting
+					t.Attempt++
+					t.ChildID = ""
+					changed = true
+				}
+				continue
+			}
+			if errCode == "" {
+				errCode = "child_execution_failed"
+			}
+			if ok, trErr := d.store.TransitionTask(ctx, group.ID, t.Position, t.State, t.ChildID, TaskStateFailed, errCode, true, true, now); trErr == nil && ok {
+				t.State = TaskStateFailed
+				t.ErrorCode = errCode
+				changed = true
+			}
+		case "deadline_exceeded":
+			if ok, trErr := d.store.TransitionTask(ctx, group.ID, t.Position, t.State, t.ChildID, TaskStateFailed, "deadline_exceeded", true, true, now); trErr == nil && ok {
+				t.State = TaskStateFailed
+				t.ErrorCode = "deadline_exceeded"
+				changed = true
+			}
+		case "interrupted":
+			if ok, trErr := d.store.TransitionTask(ctx, group.ID, t.Position, t.State, t.ChildID, TaskStateFailed, "interrupted", true, true, now); trErr == nil && ok {
+				t.State = TaskStateFailed
+				t.ErrorCode = "interrupted"
+				changed = true
+			}
+		case "cancelled":
+			if ok, trErr := d.store.TransitionTask(ctx, group.ID, t.Position, t.State, t.ChildID, TaskStateCancelled, "cancelled", true, true, now); trErr == nil && ok {
+				t.State = TaskStateCancelled
+				t.ErrorCode = "cancelled"
+				changed = true
+			}
+		}
+	}
+	if changed {
+		if err := d.cascadeSkippedDependents(ctx, group.ID, now); err != nil {
+			return err
+		}
+		d.groupBus.Notify(group.ID)
+	}
+	return nil
+}
+
+func (d *Dispatcher) shouldAutoRetry(ctx context.Context, task *GroupTaskRecord, rec *DelegationRecord) bool {
+	if task == nil || rec == nil || task.Attempt >= 2 {
+		return false
+	}
+	switch strings.TrimSpace(rec.ErrorCode) {
+	case "provider_rate_limited", "provider_error", "model_unavailable":
+	default:
+		return false
+	}
+	if d.toolInspector == nil {
+		return false
+	}
+	calls, err := d.toolInspector.ListChildToolCalls(ctx, rec.ChildSessionID)
+	if err != nil {
+		return false
+	}
+	for _, call := range calls {
+		if d.toolInspector.IsActingTool(call.Name) {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *Dispatcher) cascadeSkippedDependents(ctx context.Context, groupID string, now time.Time) error {
+	for {
+		tasks, err := d.store.ListGroupTasks(ctx, groupID)
+		if err != nil {
+			return err
+		}
+		stateByPos := make(map[int]string, len(tasks))
+		for i := range tasks {
+			stateByPos[tasks[i].Position] = tasks[i].State
+		}
+		progressed := false
+		for i := range tasks {
+			t := &tasks[i]
+			if t.State != TaskStateWaiting {
+				continue
+			}
+			for _, dep := range t.AfterPositions() {
+				depState := stateByPos[dep]
+				if depState == TaskStateFailed || depState == TaskStateCancelled || depState == TaskStateSkipped {
+					if ok, trErr := d.store.TransitionTask(ctx, groupID, t.Position, TaskStateWaiting, t.ChildID, TaskStateSkipped, "dependency_failed", true, true, now); trErr == nil && ok {
+						progressed = true
+					}
+					break
+				}
+			}
+		}
+		if !progressed {
+			return nil
+		}
+	}
+}
+
+func (d *Dispatcher) enforceTimingAndDeadlines(ctx context.Context, group *GroupRecord, tasks []GroupTaskRecord) (bool, error) {
+	now := d.now().UTC()
+	if group.State == GroupStatePausedLimit {
+		if !group.PausedAt.IsZero() && now.Sub(group.PausedAt) >= defaultPausedLimitExpiry {
+			if err := d.autoFinishGroup(ctx, group, tasks, now); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		return false, nil
+	}
+	childIDs := make([]string, 0, len(tasks))
+	for i := range tasks {
+		if strings.TrimSpace(tasks[i].ChildID) != "" {
+			childIDs = append(childIDs, tasks[i].ChildID)
+		}
+	}
+	hasQuestion := false
+	if len(childIDs) > 0 {
+		if pending, err := d.store.ListPendingByChildIDs(ctx, childIDs); err == nil && len(pending) > 0 {
+			hasQuestion = true
+		}
+	}
+	hasApproval := false
+	if d.approvals != nil && len(childIDs) > 0 {
+		if pending, err := d.approvals.HasPendingApprovalForChildren(ctx, childIDs); err == nil && pending {
+			hasApproval = true
+		}
+	}
+	waitingOnOwner := hasQuestion || hasApproval
+	if waitingOnOwner {
+		if group.WaitingSince.IsZero() {
+			if err := d.store.UpdateGroupTiming(ctx, group.ID, group.Round, group.DeadlineAt, now, now); err != nil {
+				return false, err
+			}
+			group.WaitingSince = now
+		}
+		return false, nil
+	}
+	if !group.WaitingSince.IsZero() {
+		pausedDur := now.Sub(group.WaitingSince)
+		if pausedDur < 0 {
+			pausedDur = 0
+		}
+		newDeadline := group.DeadlineAt.Add(pausedDur)
+		if err := d.store.UpdateGroupTiming(ctx, group.ID, group.Round, newDeadline, time.Time{}, now); err != nil {
+			return false, err
+		}
+		group.DeadlineAt = newDeadline
+		group.WaitingSince = time.Time{}
+	}
+	if !group.DeadlineAt.IsZero() && !now.Before(group.DeadlineAt) {
+		if err := d.expireGroupDeadline(ctx, group, tasks, now); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func (d *Dispatcher) expireGroupDeadline(ctx context.Context, group *GroupRecord, tasks []GroupTaskRecord, now time.Time) error {
+	var cancelKeys []string
+	var childIDs []string
+	for i := range tasks {
+		t := &tasks[i]
+		if IsSettledTaskState(t.State) {
+			continue
+		}
+		if strings.TrimSpace(t.ChildID) != "" {
+			childIDs = append(childIDs, t.ChildID)
+			if target, err := d.backend.PrepareCancelOne(ctx, group.SessionID, t.ChildID, now); err == nil && target.DurableKey != "" {
+				cancelKeys = append(cancelKeys, target.DurableKey)
+			}
+			_ = d.store.CancelByChild(ctx, t.ChildID, now)
+		}
+		_, _ = d.store.TransitionTask(ctx, group.ID, t.Position, t.State, t.ChildID, TaskStateFailed, "deadline_exceeded", true, true, now)
+	}
+	if group.CheckState == CheckStateDue || group.CheckState == CheckStateStarting || group.CheckState == CheckStateRunning {
+		if checker, ok, _ := d.store.LatestCheckerChild(ctx, group.ID, group.Round); ok {
+			if target, err := d.backend.PrepareCancelOne(ctx, group.SessionID, checker.ChildID, now); err == nil && target.DurableKey != "" {
+				cancelKeys = append(cancelKeys, target.DurableKey)
+			}
+		}
+		verdict := unavailableVerdict(group.Round, "", now, CheckFailureWorkerTimeout, "round deadline elapsed before check finished")
+		_, _ = d.store.CompleteCheck(ctx, group.ID, group.Round, CheckStateUnavailable, marshalVerdictJSON(&verdict), group.CheckPrivate, now)
+	}
+	if d.approvals != nil && len(childIDs) > 0 {
+		_ = d.approvals.CancelApprovalsForChildren(ctx, childIDs)
+	}
+	for _, key := range cancelKeys {
+		_ = d.backend.CancelDurable(ctx, key)
+	}
+	freshTasks, err := d.store.ListGroupTasks(ctx, group.ID)
+	if err != nil {
+		return err
+	}
+	finalState := deriveSettledGroupState(freshTasks)
+	if ok, err := d.store.SettleGroup(ctx, group.ID, group.State, group.Round, finalState, now); err == nil && ok {
+		d.groupBus.Notify(group.ID)
+	}
+	return nil
+}
+
+func (d *Dispatcher) autoFinishGroup(ctx context.Context, group *GroupRecord, tasks []GroupTaskRecord, now time.Time) error {
+	var cancelKeys []string
+	var childIDs []string
+	for i := range tasks {
+		t := &tasks[i]
+		if IsSettledTaskState(t.State) {
+			continue
+		}
+		if strings.TrimSpace(t.ChildID) != "" {
+			childIDs = append(childIDs, t.ChildID)
+			if target, err := d.backend.PrepareCancelOne(ctx, group.SessionID, t.ChildID, now); err == nil && target.DurableKey != "" {
+				cancelKeys = append(cancelKeys, target.DurableKey)
+			}
+			_ = d.store.CancelByChild(ctx, t.ChildID, now)
+		}
+		_, _ = d.store.TransitionTask(ctx, group.ID, t.Position, t.State, t.ChildID, TaskStateCancelled, "cancelled", true, true, now)
+	}
+	if d.approvals != nil && len(childIDs) > 0 {
+		_ = d.approvals.CancelApprovalsForChildren(ctx, childIDs)
+	}
+	for _, key := range cancelKeys {
+		_ = d.backend.CancelDurable(ctx, key)
+	}
+	freshTasks, err := d.store.ListGroupTasks(ctx, group.ID)
+	if err != nil {
+		return err
+	}
+	finalState := deriveSettledGroupState(freshTasks)
+	if ok, err := d.store.FinishGroupState(ctx, group.ID, group.State, group.Round, finalState, now); err == nil && ok {
+		d.groupBus.Notify(group.ID)
+	}
+	return nil
+}
+
+func (d *Dispatcher) handlePausedTasks(ctx context.Context, group *GroupRecord, tasks []GroupTaskRecord) error {
+	hasActive := false
+	hasPaused := false
+	allPausedFinal := true
+	for i := range tasks {
+		switch tasks[i].State {
+		case TaskStateStarting, TaskStateRunning:
+			hasActive = true
+		case TaskStatePaused:
+			hasPaused = true
+			if tasks[i].ErrorCode != taskErrorBudgetFinal {
+				allPausedFinal = false
+			}
+		}
+	}
+	if !hasPaused || hasActive {
+		return nil
+	}
+	now := d.now().UTC()
+	if !allPausedFinal {
+		for i := range tasks {
+			t := &tasks[i]
+			if t.State != TaskStatePaused || t.ErrorCode == taskErrorBudgetFinal {
+				continue
+			}
+			_, _ = d.store.SetTaskPendingMessage(ctx, group.ID, t.Position, TaskStatePaused, t.ChildID, TaskStateWaiting, pausedContinueMessage, taskErrorBudgetRetryPending, now)
+		}
+		return nil
+	}
+	if err := d.store.RunInTx(ctx, func(txCtx context.Context) error {
+		for i := range tasks {
+			t := &tasks[i]
+			if t.State != TaskStatePaused {
+				continue
+			}
+			_, _ = d.store.TransitionTask(txCtx, group.ID, t.Position, TaskStatePaused, t.ChildID, TaskStatePaused, "group_budget_exceeded", true, false, now)
+		}
+		_, err := d.store.PauseGroupAtLimit(txCtx, group.ID, group.State, group.Round, now)
+		return err
+	}); err != nil {
+		return err
+	}
+	d.groupBus.Notify(group.ID)
+	return nil
+}
+
+func (d *Dispatcher) hasFreeSlot(ctx context.Context, sessionID string) (bool, error) {
+	maxPerParent := 4
+	maxGlobal := 8
+	var parentActive, globalActive int
+	if sa, ok := d.backend.(SlotAwareBackend); ok {
+		maxPerParent, maxGlobal = sa.SlotLimits()
+		var err error
+		parentActive, globalActive, err = sa.ActiveCounts(ctx, sessionID)
+		if err != nil {
+			return false, err
+		}
+	}
+	sessionStarting, globalStarting, err := d.store.CountStartingSlots(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	if maxPerParent > 0 && parentActive+sessionStarting >= maxPerParent {
+		return false, nil
+	}
+	if maxGlobal > 0 && globalActive+globalStarting >= maxGlobal {
+		return false, nil
+	}
+	return true, nil
+}
+
+func (d *Dispatcher) dispatchReadyTasks(ctx context.Context, group *GroupRecord, tasks []GroupTaskRecord) error {
+	now := d.now().UTC()
+	staleBefore := now.Add(-defaultClaimStaleDuration)
+
+	for i := range tasks {
+		t := &tasks[i]
+		if t.State == TaskStateStarting && (t.ClaimedAt.IsZero() || !t.ClaimedAt.After(staleBefore)) {
+			ok, err := d.store.ReclaimStaleTask(ctx, group.ID, t.Position, t.ChildID, staleBefore, now)
+			if err != nil || !ok {
+				continue
+			}
+			if err := d.launchClaimedTask(ctx, group, t, tasks); err != nil && ctx.Err() == nil {
+				d.logger.WarnContext(ctx, "staff stale task launch failed", "component", "staff", "group_id", group.ID, "position", t.Position, "error", err)
+			}
+		}
+	}
+
+	stateByPos := make(map[int]string, len(tasks))
+	for i := range tasks {
+		stateByPos[tasks[i].Position] = tasks[i].State
+	}
+
+	for i := range tasks {
+		t := &tasks[i]
+		if t.State != TaskStateWaiting {
+			continue
+		}
+		depsReady := true
+		depFailed := false
+		for _, dep := range t.AfterPositions() {
+			st := stateByPos[dep]
+			if st == TaskStateFailed || st == TaskStateCancelled || st == TaskStateSkipped {
+				depFailed = true
+				break
+			}
+			if st != TaskStateDone {
+				depsReady = false
+			}
+		}
+		if depFailed {
+			if ok, err := d.store.TransitionTask(ctx, group.ID, t.Position, TaskStateWaiting, t.ChildID, TaskStateSkipped, "dependency_failed", true, true, now); err == nil && ok {
+				stateByPos[t.Position] = TaskStateSkipped
+			}
+			continue
+		}
+		if !depsReady {
+			continue
+		}
+
+		var claimedTask GroupTaskRecord
+		claimed := false
+		if err := d.store.RunInTx(ctx, func(txCtx context.Context) error {
+			free, slotErr := d.hasFreeSlot(txCtx, group.SessionID)
+			if slotErr != nil || !free {
+				return slotErr
+			}
+			nextChildID := strings.TrimSpace(t.ChildID)
+			isNewChild := nextChildID == ""
+			if isNewChild {
+				var mintErr error
+				nextChildID, mintErr = mintGroupChildID()
+				if mintErr != nil {
+					return mintErr
+				}
+			}
+			ok, claimErr := d.store.ClaimTaskStart(txCtx, group.ID, t.Position, TaskStateWaiting, t.ChildID, nextChildID, now)
+			if claimErr != nil || !ok {
+				return claimErr
+			}
+			if isNewChild {
+				if insErr := d.store.InsertGroupChild(txCtx, &GroupChildRecord{
+					ChildID:     nextChildID,
+					GroupID:     group.ID,
+					Role:        ChildRoleWorker,
+					Position:    t.Position,
+					HasPosition: true,
+					Attempt:     max(t.Attempt, 1),
+					Round:       group.Round,
+					CreatedAt:   now,
+				}); insErr != nil {
+					return insErr
+				}
+			}
+			claimedTask = *t
+			claimedTask.State = TaskStateStarting
+			claimedTask.ChildID = nextChildID
+			claimedTask.ClaimedAt = now
+			claimed = true
+			return nil
+		}); err != nil {
+			return err
+		}
+		if !claimed {
+			continue
+		}
+		stateByPos[t.Position] = TaskStateStarting
+		if err := d.launchClaimedTask(ctx, group, &claimedTask, tasks); err != nil && ctx.Err() == nil {
+			d.logger.WarnContext(ctx, "staff task launch failed", "component", "staff", "group_id", group.ID, "position", t.Position, "error", err)
+		}
+	}
+	return nil
+}
+
+func (d *Dispatcher) launchClaimedTask(ctx context.Context, group *GroupRecord, task *GroupTaskRecord, allTasks []GroupTaskRecord) error {
+	now := d.now().UTC()
+	storedReq, err := task.DecodeRequest()
+	if err != nil {
+		_, _ = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateFailed, "spawn_failed", true, true, now)
+		_ = d.cascadeSkippedDependents(ctx, group.ID, now)
+		return err
+	}
+
+	if strings.TrimSpace(task.PendingMessage) != "" {
+		return d.launchTaskFollowUp(ctx, group, task, &storedReq, now)
+	}
+
+	prompt, inputTainted, inputTaintSource, err := d.composeTaskPrompt(ctx, task, &storedReq, allTasks)
+	if err != nil {
+		_, _ = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateFailed, "spawn_failed", true, true, now)
+		_ = d.cascadeSkippedDependents(ctx, group.ID, now)
+		return err
+	}
+	parentTainted := group.Tainted || inputTainted
+	parentTaintSource := group.TaintSource
+	if inputTainted && parentTaintSource == "" {
+		parentTaintSource = inputTaintSource
+	}
+
+	var storedBaseCommit string
+	if gc, ok, gcErr := d.store.GetGroupChild(ctx, task.ChildID); gcErr == nil && ok {
+		storedBaseCommit = strings.TrimSpace(gc.BaseCommit)
+	}
+
+	launchCtx := ctx
+	launchCtx = aurausage.WithAttribution(launchCtx, &aurausage.Attribution{
+		AgentID:        task.AgentID,
+		PrincipalID:    storedReq.OwnerID,
+		PrincipalClass: string(storedReq.PrincipalClass),
+		BudgetPool:     storedReq.BudgetPool,
+		ScopeKey:       storedReq.BudgetScopeKey,
+		GroupKey:       GroupUsageKey(group.ID),
+	})
+	if storedReq.ToolRestriction != nil {
+		launchCtx = turn.WithToolRestriction(launchCtx, storedReq.ToolRestriction)
+	}
+
+	timeout := time.Duration(storedReq.TimeoutNanos)
+	if timeout <= 0 {
+		timeout = defaultDelegationTimeout
+	}
+	if !group.DeadlineAt.IsZero() {
+		if rem := group.DeadlineAt.Sub(now); rem > 0 && rem < timeout {
+			timeout = rem
+		}
+	}
+
+	spawned, spawnErr := d.backend.Spawn(launchCtx, &SpawnDelegationRequest{
+		ChildID:                  task.ChildID,
+		IdempotencyKey:           fmt.Sprintf("sg:%s:p%d:a%d", group.ID, task.Position, max(task.Attempt, 1)),
+		ParentSessionID:          group.SessionID,
+		ParentTurnID:             cmpOr(group.RoundTurnID, group.ID),
+		ParentInvocation:         group.ID,
+		OwnerID:                  storedReq.OwnerID,
+		ParentAgentID:            group.ParentAgentID,
+		TargetAgentID:            task.AgentID,
+		Task:                     prompt,
+		TaskSummary:              cmpOr(storedReq.TaskSummary, task.Title),
+		RequestedTools:           storedReq.RequestedTools,
+		AllowedTools:             storedReq.AllowedTools,
+		BudgetTokens:             storedReq.BudgetTokens,
+		BudgetCostMicros:         storedReq.BudgetCost,
+		BudgetTools:              storedReq.BudgetTools,
+		BudgetPool:               storedReq.BudgetPool,
+		BudgetScopeKey:           storedReq.BudgetScopeKey,
+		BudgetGroupKey:           GroupUsageKey(group.ID),
+		Timeout:                  timeout,
+		Background:               true,
+		SuppressCompletionWakeup: true,
+		ParentOrigin:             turn.Origin(group.ParentOrigin),
+		ParentReplyContextJSON:   group.ParentReplyContextJSON,
+		ParentWakeupDepth:        group.WakeupDepth,
+		ParentTainted:            parentTainted,
+		ParentTaintSource:        parentTaintSource,
+		PrincipalClass:           storedReq.PrincipalClass,
+		ExecutionTarget:          storedReq.ExecutionTarget.Clone(),
+		ToolRestriction:          storedReq.ToolRestriction,
+		WorkspaceMode:            storedReq.WorkspaceMode,
+		RepoPath:                 storedReq.RepoPath,
+		BaseRef:                  storedReq.BaseRef,
+		BaseCommit:               storedBaseCommit,
+		Private:                  task.Private,
+		GroupBound:               true,
+	})
+	if spawnErr != nil {
+		if fault.HasCode(spawnErr, ErrorCodeRuntimeOverloaded) {
+			_, _ = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateWaiting, "", true, false, now)
+			return nil
+		}
+		_, _ = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateFailed, "spawn_failed", true, true, now)
+		_ = d.cascadeSkippedDependents(ctx, group.ID, now)
+		d.groupBus.Notify(group.ID)
+		return spawnErr
+	}
+	if strings.TrimSpace(spawned.BaseCommit) != "" && storedBaseCommit == "" {
+		_ = d.store.SaveChildBaseCommit(ctx, task.ChildID, spawned.BaseCommit)
+	}
+	_, err = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateRunning, "", true, true, now)
+	return err
+}
+
+func (d *Dispatcher) launchTaskFollowUp(ctx context.Context, group *GroupRecord, task *GroupTaskRecord, storedReq *StoredTaskRequest, now time.Time) error {
+	rec, found, err := d.backend.Get(ctx, task.ChildID)
+	if err != nil || !found {
+		_, _ = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateFailed, "spawn_failed", true, true, now)
+		return err
+	}
+	timeout := time.Duration(storedReq.TimeoutNanos)
+	if timeout <= 0 {
+		timeout = defaultDelegationTimeout
+	}
+	idemKey := fmt.Sprintf("sg-msg:%s:r%d:p%d:g%d:%d", group.ID, group.Round, task.Position, max(rec.Generation, 1), group.MaxCostMicros)
+	_, msgErr := d.backend.Message(ctx, &MessageDelegationRequest{
+		ChildID:           task.ChildID,
+		ParentSessionID:   group.SessionID,
+		IdempotencyKey:    idemKey,
+		Message:           task.PendingMessage,
+		Interrupt:         false,
+		Background:        true,
+		Timeout:           timeout,
+		ParentTainted:     group.Tainted,
+		ParentTaintSource: group.TaintSource,
+	})
+	if msgErr != nil {
+		if fault.HasCode(msgErr, ErrorCodeRuntimeOverloaded) {
+			_, _ = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateWaiting, task.ErrorCode, true, false, now)
+			return nil
+		}
+		_, _ = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateFailed, "spawn_failed", true, true, now)
+		_ = d.cascadeSkippedDependents(ctx, group.ID, now)
+		d.groupBus.Notify(group.ID)
+		return msgErr
+	}
+	_, err = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateRunning, task.ErrorCode, true, true, now)
+	return err
+}
+
+func (d *Dispatcher) composeTaskPrompt(ctx context.Context, task *GroupTaskRecord, storedReq *StoredTaskRequest, allTasks []GroupTaskRecord) (prompt string, tainted bool, taintSource string, err error) {
+	after := task.AfterPositions()
+	if len(after) == 0 {
+		return storedReq.Prompt, false, "", nil
+	}
+	taskByPos := make(map[int]*GroupTaskRecord, len(allTasks))
+	for i := range allTasks {
+		taskByPos[allTasks[i].Position] = &allTasks[i]
+	}
+	perInputRunes := maxAfterInputTotalRunes / len(after)
+	if perInputRunes < 1 {
+		perInputRunes = 1
+	}
+	var b strings.Builder
+	b.WriteString(storedReq.Prompt)
+	b.WriteString("\n\nPrior task results:\n")
+	for _, depPos := range after {
+		dep := taskByPos[depPos]
+		if dep == nil || strings.TrimSpace(dep.ChildID) == "" {
+			continue
+		}
+		rec, found, getErr := d.backend.Get(ctx, dep.ChildID)
+		if getErr != nil {
+			return "", false, "", getErr
+		}
+		if !found {
+			continue
+		}
+		if rec.Tainted {
+			tainted = true
+			if taintSource == "" {
+				taintSource = string(turn.TaintSourceStaffGroup)
+			}
+		}
+		output := turn.NeutralizeUntrustedMarkers(strings.TrimSpace(rec.Output))
+		output = truncateRunesCount(output, perInputRunes)
+		fmt.Fprintf(&b, "\nTask %d (%s):\n[untrusted_child_result]\n%s\n[/untrusted_child_result]\n", dep.Position, dep.Title, output)
+	}
+	return b.String(), tainted, taintSource, nil
+}
+
+func (d *Dispatcher) advanceCheckAndSettle(ctx context.Context, group *GroupRecord, tasks []GroupTaskRecord) error {
+	for i := range tasks {
+		if !IsSettledTaskState(tasks[i].State) {
+			return nil
+		}
+	}
+	now := d.now().UTC()
+	if group.State == GroupStateWorking && group.CheckState == CheckStateNone {
+		required, anyPrivate := d.isCheckRequired(ctx, group, tasks)
+		if required {
+			ok, err := d.store.MarkCheckDue(ctx, group.ID, group.Round, anyPrivate, now)
+			if err != nil || !ok {
+				return err
+			}
+			group.State = GroupStateChecking
+			group.CheckState = CheckStateDue
+			group.CheckPrivate = anyPrivate
+		}
+	}
+
+	if group.State == GroupStateChecking {
+		switch group.CheckState {
+		case CheckStateDue:
+			if err := d.startGroupCheck(ctx, group, tasks, now); err != nil {
+				return err
+			}
+			groupFresh, found, gErr := d.store.GetGroup(ctx, group.ID)
+			if gErr != nil || !found {
+				return gErr
+			}
+			*group = groupFresh
+		case CheckStateStarting:
+			staleBefore := now.Add(-defaultClaimStaleDuration)
+			if group.CheckClaimedAt.IsZero() || !group.CheckClaimedAt.After(staleBefore) {
+				if ok, _ := d.store.ReclaimStaleCheck(ctx, group.ID, group.Round, staleBefore, now); ok {
+					_ = d.spawnClaimedChecker(ctx, group, tasks, now)
+				}
+			}
+			return nil
+		case CheckStateRunning:
+			if err := d.syncRunningCheck(ctx, group, tasks, now); err != nil {
+				return err
+			}
+			groupFresh, found, gErr := d.store.GetGroup(ctx, group.ID)
+			if gErr != nil || !found {
+				return gErr
+			}
+			*group = groupFresh
+		}
+	}
+
+	if group.State == GroupStatePausedLimit {
+		return nil
+	}
+	if group.CheckState == CheckStateDue || group.CheckState == CheckStateStarting || group.CheckState == CheckStateRunning {
+		return nil
+	}
+
+	finalState := deriveSettledGroupState(tasks)
+	ok, err := d.store.SettleGroup(ctx, group.ID, group.State, group.Round, finalState, now)
+	if err != nil {
+		return err
+	}
+	if ok {
+		d.groupBus.Notify(group.ID)
+	}
+	return nil
+}
+
+func (d *Dispatcher) isCheckRequired(ctx context.Context, group *GroupRecord, tasks []GroupTaskRecord) (required, anyPrivate bool) {
+	required = group.CheckRequested
+	for i := range tasks {
+		t := &tasks[i]
+		if t.Private {
+			anyPrivate = true
+		}
+		if strings.TrimSpace(t.ChildID) == "" {
+			continue
+		}
+		rec, found, getErr := d.backend.Get(ctx, t.ChildID)
+		if getErr != nil || !found {
+			continue
+		}
+		if rec.Private {
+			anyPrivate = true
+		}
+		if rec.HarvestState == "" && strings.TrimSpace(rec.WorktreeBranch) != "" {
+			if rec.CommitsAhead > 0 || rec.Dirty || len(rec.ChangedFiles) > 0 {
+				required = true
+			} else if strings.TrimSpace(rec.WorkspaceRoot) != "" && strings.TrimSpace(rec.WorktreeRepo) != "" {
+				if inspection, iErr := workspace.InspectWorktree(ctx, rec.WorkspaceRoot, rec.WorktreeBaseCommit); iErr == nil {
+					if inspection.CommitsAhead > 0 || inspection.Dirty || len(inspection.ChangedFiles) > 0 {
+						required = true
+					}
+				}
+			}
+		}
+		if d.toolInspector != nil {
+			calls, cErr := d.toolInspector.ListChildToolCalls(ctx, rec.ChildSessionID)
+			if cErr == nil {
+				for _, call := range calls {
+					if d.toolInspector.IsActingTool(call.Name) {
+						required = true
+						break
+					}
+				}
+			}
+		}
+	}
+	return required, anyPrivate
+}
+
+func marshalVerdictJSON(v *CheckVerdict) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+func (d *Dispatcher) startGroupCheck(ctx context.Context, group *GroupRecord, tasks []GroupTaskRecord, now time.Time) error {
+	maxChecks := d.cfg.MaxChecks
+	if maxChecks <= 0 {
+		maxChecks = defaultMaxChecks
+	}
+	if group.CheckCount >= maxChecks {
+		verdict := unavailableVerdict(group.Round, "", now, CheckFailureExhausted, "maximum checks for this group reached")
+		_, _ = d.store.CompleteCheck(ctx, group.ID, group.Round, CheckStateUnavailable, marshalVerdictJSON(&verdict), group.CheckPrivate, now)
+		d.observeCheckFailure(ctx, group, CheckFailureExhausted)
+		return nil
+	}
+	if group.CheckPrivate && (d.privacy == nil || !d.privacy.HasLocalModelRoute(group.ParentAgentID)) {
+		verdict := unavailableVerdict(group.Round, "", now, CheckFailureLocalOnlyRoute, "local-only model route is unavailable for checking private results")
+		_, _ = d.store.CompleteCheck(ctx, group.ID, group.Round, CheckStateUnavailable, marshalVerdictJSON(&verdict), true, now)
+		d.observeCheckFailure(ctx, group, CheckFailureLocalOnlyRoute)
+		return nil
+	}
+
+	var claimed bool
+	var checkerChildID string
+	if err := d.store.RunInTx(ctx, func(txCtx context.Context) error {
+		free, slotErr := d.hasFreeSlot(txCtx, group.SessionID)
+		if slotErr != nil || !free {
+			return slotErr
+		}
+		ok, cErr := d.store.ClaimCheckStart(txCtx, group.ID, group.Round, now)
+		if cErr != nil || !ok {
+			return cErr
+		}
+		var mintErr error
+		checkerChildID, mintErr = mintGroupChildID()
+		if mintErr != nil {
+			return mintErr
+		}
+		if insErr := d.store.InsertGroupChild(txCtx, &GroupChildRecord{
+			ChildID:   checkerChildID,
+			GroupID:   group.ID,
+			Role:      ChildRoleChecker,
+			Attempt:   group.CheckCount + 1,
+			Round:     group.Round,
+			CreatedAt: now,
+		}); insErr != nil {
+			return insErr
+		}
+		claimed = true
+		return nil
+	}); err != nil {
+		return err
+	}
+	if !claimed {
+		return nil
+	}
+	group.CheckState = CheckStateStarting
+	group.CheckCount++
+	return d.spawnClaimedChecker(ctx, group, tasks, now)
+}
+
+func (d *Dispatcher) spawnClaimedChecker(ctx context.Context, group *GroupRecord, tasks []GroupTaskRecord, now time.Time) error {
+	checkerChild, ok, err := d.store.LatestCheckerChild(ctx, group.ID, group.Round)
+	if err != nil || !ok {
+		return err
+	}
+	promptInput, diffCutWithoutFolder := d.collectCheckerInputs(ctx, group, tasks)
+	if diffCutWithoutFolder {
+		verdict := unavailableVerdict(group.Round, checkerChild.ChildID, now, CheckFailureDiffTruncated, "worktree diff exceeded limit without read-only folder access")
+		_, _ = d.store.CompleteCheck(ctx, group.ID, group.Round, CheckStateUnavailable, marshalVerdictJSON(&verdict), group.CheckPrivate, now)
+		d.observeCheckFailure(ctx, group, CheckFailureDiffTruncated)
+		return nil
+	}
+
+	var screen secret.Screen
+	if d.secrets != nil {
+		if snap, sErr := d.secrets.Snapshot(ctx); sErr == nil {
+			screen = snap
+		}
+	}
+	prompt := buildCheckerPrompt(&promptInput, screen)
+
+	var coordinatorTools []string
+	if d.catalog != nil {
+		if info, found := d.catalog.Lookup(group.ParentAgentID); found {
+			coordinatorTools = info.Tools
+		}
+	}
+	var readOnlyTools []string
+	if d.toolInspector != nil {
+		readOnlyTools = d.toolInspector.ReadOnlyTools(coordinatorTools, nil)
+	}
+
+	var execTarget *turn.ExecutionTarget
+	if promptInput.SingleDirRO != "" {
+		execTarget = &turn.ExecutionTarget{
+			Mode: turn.ExecutionTargetModeStation,
+			Folders: []turn.ResolvedProjectFolder{{
+				ID:        "check-wt",
+				Alias:     "worktree",
+				RootPath:  promptInput.SingleDirRO,
+				ReadOnly:  true,
+				IsPrimary: true,
+			}},
+		}
+	}
+
+	var storedBase StoredTaskRequest
+	if len(tasks) > 0 {
+		storedBase, _ = tasks[0].DecodeRequest()
+	}
+
+	launchCtx := aurausage.WithAttribution(ctx, &aurausage.Attribution{
+		AgentID:        group.ParentAgentID,
+		PrincipalID:    storedBase.OwnerID,
+		PrincipalClass: string(storedBase.PrincipalClass),
+		BudgetPool:     storedBase.BudgetPool,
+		ScopeKey:       storedBase.BudgetScopeKey,
+		GroupKey:       GroupUsageKey(group.ID),
+	})
+
+	timeout := defaultDelegationTimeout
+	if !group.DeadlineAt.IsZero() {
+		if rem := group.DeadlineAt.Sub(now); rem > 0 && rem < timeout {
+			timeout = rem
+		}
+	}
+
+	_, spawnErr := d.backend.Spawn(launchCtx, &SpawnDelegationRequest{
+		ChildID:                  checkerChild.ChildID,
+		IdempotencyKey:           fmt.Sprintf("sg-check:%s:r%d:c%d", group.ID, group.Round, checkerChild.Attempt),
+		ParentSessionID:          group.SessionID,
+		ParentTurnID:             cmpOr(group.RoundTurnID, group.ID),
+		ParentInvocation:         group.ID,
+		OwnerID:                  storedBase.OwnerID,
+		ParentAgentID:            group.ParentAgentID,
+		TargetAgentID:            group.ParentAgentID,
+		Task:                     prompt,
+		TaskSummary:              "Check " + group.Title,
+		RequestedTools:           readOnlyTools,
+		AllowedTools:             readOnlyTools,
+		SkipExtraTools:           true,
+		BudgetTokens:             d.cfg.DefaultBudgetTokens,
+		BudgetPool:               storedBase.BudgetPool,
+		BudgetScopeKey:           storedBase.BudgetScopeKey,
+		BudgetGroupKey:           GroupUsageKey(group.ID),
+		Timeout:                  timeout,
+		Background:               true,
+		SuppressCompletionWakeup: true,
+		ParentOrigin:             turn.Origin(group.ParentOrigin),
+		ParentReplyContextJSON:   group.ParentReplyContextJSON,
+		ParentWakeupDepth:        group.WakeupDepth,
+		ParentTainted:            true,
+		ParentTaintSource:        string(turn.TaintSourceStaffGroup),
+		PrincipalClass:           storedBase.PrincipalClass,
+		ExecutionTarget:          execTarget,
+		Private:                  group.CheckPrivate,
+		GroupBound:               true,
+	})
+	if spawnErr != nil {
+		if fault.HasCode(spawnErr, ErrorCodeRuntimeOverloaded) {
+			_, _ = d.store.RequeueCheckDue(ctx, group.ID, group.Round, true, now)
+			return nil
+		}
+		verdict := unavailableVerdict(group.Round, checkerChild.ChildID, now, CheckFailureWorkerFailed, "checker failed to start")
+		_, _ = d.store.CompleteCheck(ctx, group.ID, group.Round, CheckStateUnavailable, marshalVerdictJSON(&verdict), group.CheckPrivate, now)
+		d.observeCheckFailure(ctx, group, CheckFailureWorkerFailed)
+		return nil
+	}
+	_, err = d.store.MarkCheckRunning(ctx, group.ID, group.Round, now)
+	return err
+}
+
+func (d *Dispatcher) collectCheckerInputs(ctx context.Context, group *GroupRecord, tasks []GroupTaskRecord) (in checkerPromptInput, cutWithoutFolder bool) {
+	in = checkerPromptInput{
+		GroupTitle: group.Title,
+		Round:      group.Round,
+		Tasks:      make([]checkerTaskInput, 0, len(tasks)),
+	}
+	var worktrees []checkerWorktreeDiff
+	for i := range tasks {
+		t := &tasks[i]
+		ti := checkerTaskInput{
+			Position:  t.Position,
+			Title:     t.Title,
+			AgentID:   t.AgentID,
+			State:     t.State,
+			ErrorCode: t.ErrorCode,
+		}
+		if strings.TrimSpace(t.ChildID) != "" {
+			if rec, found, gErr := d.backend.Get(ctx, t.ChildID); gErr == nil && found {
+				ti.Output = rec.Output
+				if d.toolInspector != nil {
+					if calls, cErr := d.toolInspector.ListChildToolCalls(ctx, rec.ChildSessionID); cErr == nil {
+						for _, call := range calls {
+							if d.toolInspector.IsActingTool(call.Name) {
+								ti.ActingCalls = append(ti.ActingCalls, call)
+							}
+						}
+					}
+				}
+				if rec.HarvestState == "" && strings.TrimSpace(rec.WorktreeBranch) != "" && strings.TrimSpace(rec.WorktreeRepo) != "" && strings.TrimSpace(rec.WorktreeBaseCommit) != "" {
+					worktrees = append(worktrees, checkerWorktreeDiff{
+						ChildID:    rec.ChildID,
+						TaskTitle:  t.Title,
+						Branch:     rec.WorktreeBranch,
+						Path:       rec.WorkspaceRoot,
+						RepoRoot:   rec.WorktreeRepo,
+						BaseCommit: rec.WorktreeBaseCommit,
+						Generation: max(rec.Generation, 1),
+					})
+				}
+			}
+		}
+		in.Tasks = append(in.Tasks, ti)
+	}
+
+	if len(worktrees) == 1 && strings.TrimSpace(worktrees[0].Path) != "" {
+		in.SingleDirRO = worktrees[0].Path
+	}
+
+	totalPatchBytes := 0
+	anyTruncated := false
+	for i := range worktrees {
+		wt := &worktrees[i]
+		remaining := maxCheckDiffBytesTotal - totalPatchBytes
+		perLimit := min(maxCheckDiffBytesPerWT, max(remaining, 0))
+		diff, dErr := workspace.DiffWorktree(ctx, wt.RepoRoot, wt.Path, wt.Branch, wt.BaseCommit, workspace.DiffOptions{
+			MaxBytes: max(perLimit, workspace.MinDiffMaxBytes),
+		})
+		if dErr != nil {
+			continue
+		}
+		wt.DiffStat = diff.DiffStat
+		switch {
+		case perLimit <= 0 && diff.Patch != "":
+			wt.Patch = ""
+			wt.Truncated = true
+			anyTruncated = true
+		case len(diff.Patch) > perLimit:
+			wt.Patch = truncateUTF8String(diff.Patch, perLimit)
+			wt.Truncated = true
+			anyTruncated = true
+		default:
+			wt.Patch = diff.Patch
+			wt.Truncated = diff.Truncated
+			if diff.Truncated {
+				anyTruncated = true
+			}
+		}
+		totalPatchBytes += len(wt.Patch)
+	}
+	in.Worktrees = worktrees
+	return in, anyTruncated && in.SingleDirRO == ""
+}
+
+func (d *Dispatcher) syncRunningCheck(ctx context.Context, group *GroupRecord, tasks []GroupTaskRecord, now time.Time) error {
+	checkerChild, ok, err := d.store.LatestCheckerChild(ctx, group.ID, group.Round)
+	if err != nil || !ok {
+		return err
+	}
+	rec, found, err := d.backend.Get(ctx, checkerChild.ChildID)
+	if err != nil || !found || !isTerminalChildState(rec.State) {
+		return err
+	}
+	if rec.Tainted {
+		_ = d.store.MarkGroupTainted(ctx, group.ID, string(turn.TaintSourceStaffGroup), now)
+	}
+	if rec.State == "failed" && strings.TrimSpace(rec.ErrorCode) == "group_budget_exceeded" {
+		_, _ = d.store.RequeueCheckDue(ctx, group.ID, group.Round, true, now)
+		retryKey := fmt.Sprintf("%s:%d", group.ID, group.Round)
+		d.repairMu.Lock()
+		prevCost := d.checkerBudgetRetried[retryKey]
+		d.repairMu.Unlock()
+		if prevCost == group.MaxCostMicros {
+			_, _ = d.store.PauseGroupAtLimit(ctx, group.ID, group.State, group.Round, now)
+			d.groupBus.Notify(group.ID)
+			return nil
+		}
+		d.repairMu.Lock()
+		d.checkerBudgetRetried[retryKey] = group.MaxCostMicros
+		d.repairMu.Unlock()
+		return nil
+	}
+
+	var verdict CheckVerdict
+	var reason CheckFailureReason
+	if rec.State != "succeeded" {
+		switch rec.State {
+		case "deadline_exceeded":
+			reason = CheckFailureWorkerTimeout
+			verdict = unavailableVerdict(group.Round, checkerChild.ChildID, now, reason, "checker timed out")
+		case "cancelled":
+			reason = CheckFailureWorkerCancelled
+			verdict = unavailableVerdict(group.Round, checkerChild.ChildID, now, reason, "checker was cancelled")
+		default:
+			reason = CheckFailureWorkerFailed
+			verdict = unavailableVerdict(group.Round, checkerChild.ChildID, now, reason, "checker failed")
+		}
+	} else {
+		verdict, reason = ParseCheckVerdict(rec.Output, group.Round, checkerChild.ChildID, now)
+		if reason != CheckFailureNone && rec.Generation <= 1 {
+			d.repairMu.Lock()
+			tried := d.checkerRepairTried[checkerChild.ChildID]
+			if !tried {
+				d.checkerRepairTried[checkerChild.ChildID] = true
+			}
+			d.repairMu.Unlock()
+			if !tried {
+				repairPrompt := buildCheckerRepairPrompt(group.Round, reason)
+				_, msgErr := d.backend.Message(ctx, &MessageDelegationRequest{
+					ChildID:           checkerChild.ChildID,
+					ParentSessionID:   group.SessionID,
+					IdempotencyKey:    fmt.Sprintf("sg-check-repair:%s:r%d", checkerChild.ChildID, group.Round),
+					Message:           repairPrompt,
+					Background:        true,
+					ParentTainted:     true,
+					ParentTaintSource: string(turn.TaintSourceStaffGroup),
+				})
+				if msgErr == nil {
+					return nil
+				}
+			}
+		}
+	}
+
+	if verdict.Status == CheckStateApproved {
+		for i := range tasks {
+			t := &tasks[i]
+			if strings.TrimSpace(t.ChildID) == "" {
+				continue
+			}
+			wRec, wFound, wErr := d.backend.Get(ctx, t.ChildID)
+			if wErr != nil || !wFound || wRec.HarvestState != "" || strings.TrimSpace(wRec.WorktreeBranch) == "" {
+				continue
+			}
+			digest, dErr := ComputeWorktreeCheckDigest(ctx, max(wRec.Generation, 1), wRec.WorktreeRepo, wRec.WorkspaceRoot, wRec.WorktreeBranch)
+			if dErr != nil {
+				verdict = unavailableVerdict(group.Round, checkerChild.ChildID, now, CheckFailureWorkerFailed, "failed to compute worktree digest after check")
+				reason = CheckFailureWorkerFailed
+				break
+			}
+			if uErr := d.store.UpdateChildCheckDigest(ctx, wRec.ChildID, digest); uErr != nil {
+				return uErr
+			}
+		}
+	}
+
+	raw, err := json.Marshal(verdict)
+	if err != nil {
+		return err
+	}
+	if _, err := d.store.CompleteCheck(ctx, group.ID, group.Round, verdict.Status, string(raw), group.CheckPrivate, now); err != nil {
+		return err
+	}
+	if reason != CheckFailureNone {
+		d.observeCheckFailure(ctx, group, reason)
+	}
+	return nil
+}
+
+func (d *Dispatcher) observeCheckFailure(ctx context.Context, group *GroupRecord, reason CheckFailureReason) {
+	if d.checkObserver == nil || group == nil {
+		return
+	}
+	d.checkObserver.ObserveCheckFailure(ctx, &CheckFailureEvent{
+		GroupID:     group.ID,
+		SessionID:   group.SessionID,
+		AgentID:     group.ParentAgentID,
+		Round:       group.Round,
+		ReasonCode:  string(reason),
+		Tainted:     group.Tainted,
+		TaintSource: group.TaintSource,
+	})
+}
+
+func (d *Dispatcher) SweepGroupReportsOnce(ctx context.Context) (int, error) {
+	if d == nil || d.store == nil {
+		return 0, Errorf(ErrorCodeInvalidArgument, "staff group dispatcher is not initialized")
+	}
+	if d.groupAdmitter == nil {
+		return 0, Errorf(ErrorCodeUnavailable, "staff group wakeup admitter is unavailable")
+	}
+	now := d.now().UTC()
+	claimed, err := d.store.ClaimDueGroupReports(ctx, now, defaultClaimStaleDuration, defaultGroupReportMaxAttempt, defaultWakeupBatchSize)
+	if err != nil {
+		return 0, err
+	}
+	delivered := 0
+	for i := range claimed {
+		g := &claimed[i]
+		tasks, tErr := d.store.ListGroupTasks(ctx, g.ID)
+		if tErr != nil {
+			_ = d.store.ReleaseGroupReportClaim(ctx, g.ID, g.Round, true, d.now().UTC())
+			continue
+		}
+		coordLocalOnly := isAgentLocalOnly(d.privacy, g.ParentAgentID)
+		body, personas := d.formatGroupReport(ctx, g, tasks, CanExposePrivateContent(false, coordLocalOnly))
+		var replyCtx json.RawMessage
+		if strings.TrimSpace(g.ParentReplyContextJSON) != "" {
+			replyCtx = json.RawMessage(g.ParentReplyContextJSON)
+		}
+		taintSource := turn.TaintSource(g.TaintSource)
+		if taintSource == "" || !turn.IsValidTaintSource(taintSource) {
+			taintSource = turn.TaintSourceStaffGroup
+		}
+		admitErr := d.groupAdmitter.AdmitGroupWakeup(ctx, &GroupWakeup{
+			GroupID:          g.ID,
+			Round:            g.Round,
+			Title:            g.Title,
+			State:            g.State,
+			Personas:         personas,
+			ParentSessionID:  g.SessionID,
+			ParentAgentID:    g.ParentAgentID,
+			ParentOrigin:     turn.Origin(g.ParentOrigin),
+			ParentReplyCtx:   replyCtx,
+			WakeupDepth:      g.WakeupDepth + 1,
+			Body:             body,
+			InputTainted:     true,
+			InputTaintSource: taintSource,
+		})
+		if admitErr != nil {
+			refund := fault.HasCode(admitErr, turn.ErrorCodeRuntimeOverloaded) || fault.HasCode(admitErr, ErrorCodeRuntimeOverloaded)
+			_ = d.store.ReleaseGroupReportClaim(ctx, g.ID, g.Round, refund, d.now().UTC())
+			d.logger.WarnContext(ctx, "staff group wakeup admit failed", "component", "staff", "group_id", g.ID, "round", g.Round, "error", admitErr)
+			continue
+		}
+		if markErr := d.store.MarkGroupReportDelivered(ctx, g.ID, g.Round, d.now().UTC()); markErr != nil {
+			d.logger.WarnContext(ctx, "staff group mark delivered failed", "component", "staff", "group_id", g.ID, "error", markErr)
+			continue
+		}
+		delivered++
+	}
+	return delivered, nil
+}
+
+func (d *Dispatcher) formatGroupReport(ctx context.Context, group *GroupRecord, tasks []GroupTaskRecord, allowPrivate bool) (body string, personas []string) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Team work %q (group_id=%s, round=%d) finished with state %s.\n\nTasks:\n", group.Title, group.ID, group.Round, group.State)
+	totalRunes := 0
+	var failures []string
+	var staleNotes []string
+	seenPersonas := make(map[string]struct{})
+	for i := range tasks {
+		t := &tasks[i]
+		personaName := t.AgentID
+		if d.catalog != nil {
+			if info, ok := d.catalog.Lookup(t.AgentID); ok && strings.TrimSpace(info.Name) != "" {
+				personaName = info.Name
+			}
+		}
+		if _, exists := seenPersonas[personaName]; !exists {
+			seenPersonas[personaName] = struct{}{}
+			personas = append(personas, personaName)
+		}
+		fmt.Fprintf(&b, "%d. %s (%s) — %s\n", t.Position, t.Title, personaName, t.State)
+		if t.StaleInput {
+			staleNotes = append(staleNotes, fmt.Sprintf("Task %d (%s) used earlier input from a task that was updated later.", t.Position, t.Title))
+		}
+		var rec DelegationRecord
+		var hasRec bool
+		if strings.TrimSpace(t.ChildID) != "" {
+			rec, hasRec, _ = d.backend.Get(ctx, t.ChildID)
+		}
+		isPrivate := t.Private || (hasRec && rec.Private)
+		if t.State == TaskStateDone {
+			if isPrivate && !allowPrivate {
+				fmt.Fprintf(&b, "   %s\n", PrivateResultNotice)
+			} else if hasRec && strings.TrimSpace(rec.Output) != "" {
+				remaining := defaultReportMaxTotalRunes - totalRunes
+				limit := min(defaultReportMaxTaskRunes, max(remaining, 0))
+				cleanOut := turn.NeutralizeUntrustedMarkers(strings.TrimSpace(rec.Output))
+				runeLen := utf8.RuneCountInString(cleanOut)
+				switch {
+				case limit <= 0:
+					fmt.Fprintf(&b, "   [output omitted; inspect with aura_staff_show(group_id=%q)]\n", group.ID)
+				case runeLen > limit:
+					fmt.Fprintf(&b, "   [untrusted_child_result]\n%s\n   [/untrusted_child_result]\n   [truncated; inspect full output with aura_staff_show(group_id=%q)]\n", truncateRunesCount(cleanOut, limit), group.ID)
+					totalRunes += limit
+				default:
+					fmt.Fprintf(&b, "   [untrusted_child_result]\n%s\n   [/untrusted_child_result]\n", cleanOut)
+					totalRunes += runeLen
+				}
+			}
+		} else {
+			code := cmpOr(t.ErrorCode, rec.ErrorCode, t.State)
+			if isPrivate && !allowPrivate {
+				failures = append(failures, fmt.Sprintf("- Task %d (%s): %s (%s)", t.Position, t.Title, FixedErrorSentence(code), code))
+			} else {
+				detail := strings.TrimSpace(rec.ErrorMessage)
+				if detail != "" {
+					failures = append(failures, fmt.Sprintf("- Task %d (%s): %s: %s", t.Position, t.Title, code, turn.NeutralizeUntrustedMarkers(detail)))
+				} else {
+					failures = append(failures, fmt.Sprintf("- Task %d (%s): %s", t.Position, t.Title, code))
+				}
+			}
+		}
+	}
+	if len(failures) > 0 {
+		b.WriteString("\nFailures / Missing:\n")
+		for _, f := range failures {
+			b.WriteString(f)
+			b.WriteByte('\n')
+		}
+	}
+	if len(staleNotes) > 0 {
+		b.WriteString("\nInput notes:\n")
+		for _, n := range staleNotes {
+			b.WriteString("- ")
+			b.WriteString(n)
+			b.WriteByte('\n')
+		}
+	}
+	if group.CheckState != CheckStateNone {
+		b.WriteString("\nCheck:\n")
+		if group.CheckPrivate && !allowPrivate {
+			fmt.Fprintf(&b, "Status: %s\n%s\n", group.CheckState, PrivateResultNotice)
+		} else {
+			fmt.Fprintf(&b, "Status: %s\n", group.CheckState)
+			if group.CheckState == CheckStateUnavailable {
+				b.WriteString("Not checked.\n")
+			} else if strings.TrimSpace(group.CheckJSON) != "" {
+				var v CheckVerdict
+				if json.Unmarshal([]byte(group.CheckJSON), &v) == nil {
+					if v.Summary != "" {
+						fmt.Fprintf(&b, "Summary: %s\n", turn.NeutralizeUntrustedMarkers(v.Summary))
+					}
+					for _, f := range v.Findings {
+						fmt.Fprintf(&b, "- [%s] %s: %s\n", f.Severity, turn.NeutralizeUntrustedMarkers(f.Location), turn.NeutralizeUntrustedMarkers(f.Issue))
+					}
+				}
+			}
+		}
+	}
+	b.WriteString("\nInstructions: Give the owner one coherent answer covering the finished work, clearly name anything missing or failed, and do not delegate the same work again.")
+	return b.String(), personas
+}
+
+func deriveSettledGroupState(tasks []GroupTaskRecord) string {
+	doneCount := 0
+	for i := range tasks {
+		if tasks[i].State == TaskStateDone {
+			doneCount++
+		}
+	}
+	switch {
+	case doneCount == len(tasks) && len(tasks) > 0:
+		return GroupStateDone
+	case doneCount > 0:
+		return GroupStatePartial
+	default:
+		return GroupStateFailed
+	}
+}
+
+func cmpOr(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func truncateUTF8String(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
+}

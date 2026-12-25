@@ -531,12 +531,17 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 		if scopeKey == "" && hasExistingAttr {
 			scopeKey = existingAttr.ScopeKey
 		}
+		groupKey := req.BudgetGroupKey
+		if groupKey == "" && hasExistingAttr {
+			groupKey = existingAttr.GroupKey
+		}
 		runCtx = usage.WithAttribution(runCtx, &usage.Attribution{
 			AgentID:        definition.ID,
 			PrincipalID:    req.PrincipalID,
 			PrincipalClass: string(req.PrincipalClass),
 			BudgetPool:     budgetPool,
 			ScopeKey:       scopeKey,
+			GroupKey:       groupKey,
 		})
 		capability := x.lookupCapabilities(modelName, resolvedModel)
 		if _, isAdaptive := resolvedModel.(*auramodel.AdaptiveRouteAdapter); !isAdaptive {

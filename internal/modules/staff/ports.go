@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/privacy"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
@@ -27,6 +28,7 @@ type SpecialistCatalog interface {
 }
 
 type SpawnDelegationRequest struct {
+	ChildID                  string
 	IdempotencyKey           string
 	ParentSessionID          string
 	ParentTurnID             string
@@ -38,9 +40,13 @@ type SpawnDelegationRequest struct {
 	TaskSummary              string
 	RequestedTools           []string
 	AllowedTools             []string
+	SkipExtraTools           bool
 	BudgetTokens             int64
 	BudgetCostMicros         int64
 	BudgetTools              int
+	BudgetPool               string
+	BudgetScopeKey           string
+	BudgetGroupKey           string
 	Timeout                  time.Duration
 	Background               bool
 	SuppressCompletionWakeup bool
@@ -51,9 +57,13 @@ type SpawnDelegationRequest struct {
 	ParentTaintSource        string
 	PrincipalClass           principal.Class
 	ExecutionTarget          *turn.ExecutionTarget
+	ToolRestriction          *turn.ToolRestriction
 	WorkspaceMode            string
 	RepoPath                 string
 	BaseRef                  string
+	BaseCommit               string
+	Private                  bool
+	GroupBound               bool
 }
 
 type SpawnedDelegation struct {
@@ -65,6 +75,8 @@ type SpawnedDelegation struct {
 	Deadline       time.Time
 	WorkspaceRoot  string
 	WorktreeBranch string
+	WorktreeRepo   string
+	BaseCommit     string
 }
 
 type MessageDelegationRequest struct {
@@ -119,6 +131,11 @@ type DelegationRecord struct {
 	CompletedAt            time.Time
 	WorkspaceRoot          string
 	WorktreeBranch         string
+	WorktreeRepo           string
+	WorktreeBaseCommit     string
+	HarvestState           string
+	Private                bool
+	GroupBound             bool
 	ChangedFiles           []string
 	CommitsAhead           int
 	Dirty                  bool
@@ -178,4 +195,76 @@ type WakeupAdmitter interface {
 
 type TaintReader interface {
 	SessionTaint(ctx context.Context, sessionID, excludeTurnID, principalID string) (turn.TaintMark, bool, error)
+}
+
+type GroupWakeup struct {
+	GroupID          string
+	Round            int
+	Title            string
+	State            string
+	Personas         []string
+	ParentSessionID  string
+	ParentAgentID    string
+	ParentOrigin     turn.Origin
+	ParentReplyCtx   json.RawMessage
+	WakeupDepth      int
+	Body             string
+	InputTainted     bool
+	InputTaintSource turn.TaintSource
+}
+
+type GroupWakeupAdmitter interface {
+	AdmitGroupWakeup(ctx context.Context, req *GroupWakeup) error
+}
+
+type SlotAwareBackend interface {
+	ActiveCounts(ctx context.Context, parentSessionID string) (parentActive, globalActive int, err error)
+	SlotLimits() (maxPerParent, maxGlobal int)
+}
+
+type WorktreeBaseCommitSaver interface {
+	SaveBaseCommit(ctx context.Context, childID, baseCommit string) error
+}
+
+type PrivacyResolver interface {
+	EffectiveMode(agentID string) privacy.Mode
+	HasLocalModelRoute(agentID string) bool
+}
+
+type UsageGroupCapStore interface {
+	SetGroupCap(ctx context.Context, groupKey string, capMicros int64) error
+	GroupUsedMicros(ctx context.Context, groupKey string) (int64, error)
+	ListGroupCapKeys(ctx context.Context, prefix string) ([]string, error)
+	DeleteGroupCaps(ctx context.Context, groupKeys []string) (int64, error)
+}
+
+type ChildToolCall struct {
+	Name    string
+	Target  string
+	Outcome string
+}
+
+type ToolActivityInspector interface {
+	ListChildToolCalls(ctx context.Context, childSessionID string) ([]ChildToolCall, error)
+	IsActingTool(name string) bool
+	ReadOnlyTools(allowedNames, activeCapabilities []string) []string
+}
+
+type ApprovalInspector interface {
+	HasPendingApprovalForChildren(ctx context.Context, childIDs []string) (bool, error)
+	CancelApprovalsForChildren(ctx context.Context, childIDs []string) error
+}
+
+type CheckFailureEvent struct {
+	GroupID     string
+	SessionID   string
+	AgentID     string
+	Round       int
+	ReasonCode  string
+	Tainted     bool
+	TaintSource string
+}
+
+type CheckObserver interface {
+	ObserveCheckFailure(ctx context.Context, event *CheckFailureEvent)
 }

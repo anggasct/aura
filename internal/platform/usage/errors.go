@@ -20,6 +20,7 @@ const (
 	ErrorCodeBudgetExceeded      ErrorCode = "usage_budget_exceeded"
 	ErrorCodePoolBudgetExceeded  ErrorCode = "usage_pool_budget_exceeded"
 	ErrorCodeScopeBudgetExceeded ErrorCode = "usage_scope_budget_exceeded"
+	ErrorCodeGroupBudgetExceeded ErrorCode = "usage_group_budget_exceeded"
 	ErrorCodeReservationNotFound ErrorCode = "usage_reservation_not_found"
 	ErrorCodeUsageMismatch       ErrorCode = "usage_mismatch"
 )
@@ -32,6 +33,7 @@ const (
 	RefusalReasonPrincipal RefusalReason = "principal"
 	RefusalReasonPool      RefusalReason = "pool"
 	RefusalReasonScope     RefusalReason = "scope"
+	RefusalReasonGroup     RefusalReason = "group"
 )
 
 type BudgetRefusal struct {
@@ -81,6 +83,11 @@ func FormatBudgetRefusalText(reason RefusalReason, limitMicros int64, provider s
 		return fmt.Sprintf("This month's spending limit is reached. Nothing more goes to %s until next month unless you allow it.", providerName)
 	case RefusalReasonPrincipal, RefusalReasonPool, RefusalReasonScope:
 		return "A spending limit stopped this. You can adjust limits in Settings, Budget."
+	case RefusalReasonGroup:
+		if limitMicros > 0 {
+			return fmt.Sprintf("This team job paused at its %s spending limit.", formatUSDLimit(limitMicros))
+		}
+		return "This team job paused at its spending limit."
 	default:
 		return ""
 	}

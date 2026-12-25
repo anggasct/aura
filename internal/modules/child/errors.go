@@ -18,6 +18,7 @@ const (
 	ErrorCodeChildSpawnDenied     ErrorCode = "child_spawn_forbidden"
 	ErrorCodeChildForbidden       ErrorCode = "child_forbidden"
 	ErrorCodeBudgetExceeded       ErrorCode = "child_budget_exceeded"
+	ErrorCodeGroupBudgetExceeded  ErrorCode = "group_budget_exceeded"
 	ErrorCodeRuntimeOverloaded    ErrorCode = "runtime_overloaded"
 	ErrorCodeTurnDeadlineExceeded ErrorCode = "turn_deadline_exceeded"
 	ErrorCodeTurnCancelled        ErrorCode = "turn_cancelled"
@@ -26,6 +27,8 @@ const (
 	ErrorCodeHarvestConflict      ErrorCode = "child_harvest_conflict"
 	ErrorCodeHarvestAlreadyDone   ErrorCode = "child_harvest_already_done"
 	ErrorCodeHarvestNotWorktree   ErrorCode = "child_harvest_not_worktree"
+	ErrorCodeStaffCheckRequired   ErrorCode = "staff_check_required"
+	ErrorCodeStaffPrivateResult   ErrorCode = "staff_private_result"
 )
 
 func Errorf(code ErrorCode, format string, args ...any) error {

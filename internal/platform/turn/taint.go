@@ -48,6 +48,7 @@ const (
 	TaintSourceProactive          TaintSource = "proactive"
 	TaintSourceSelfImprove        TaintSource = "self_improve"
 	TaintSourceStaffClarification TaintSource = "staff_clarification"
+	TaintSourceStaffGroup         TaintSource = "staff_group"
 	TaintSourceLiveVision         TaintSource = "live_vision"
 	TaintSourceA2AInbound         TaintSource = "a2a_inbound"
 	TaintSourceA2APeerResponse    TaintSource = "a2a_peer_response"
@@ -135,6 +136,8 @@ func (m TaintMark) label() string {
 		return "a self-improvement cycle"
 	case TaintSourceStaffClarification:
 		return "a specialist clarification question"
+	case TaintSourceStaffGroup:
+		return "a team task result"
 	case TaintSourceLiveVision:
 		return "live vision input"
 	case TaintSourceA2AInbound:
@@ -223,6 +226,7 @@ func IsValidTaintSource(source TaintSource) bool {
 		TaintSourceProactive,
 		TaintSourceSelfImprove,
 		TaintSourceStaffClarification,
+		TaintSourceStaffGroup,
 		TaintSourceLiveVision,
 		TaintSourceA2AInbound,
 		TaintSourceA2APeerResponse,
@@ -256,6 +260,7 @@ func IsRequestTaintSource(source TaintSource) bool {
 		TaintSourceProactive,
 		TaintSourceSelfImprove,
 		TaintSourceStaffClarification,
+		TaintSourceStaffGroup,
 		TaintSourceLiveVision,
 		TaintSourceA2AInbound,
 		TaintSourceSmartHome,

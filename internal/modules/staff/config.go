@@ -24,6 +24,15 @@ const (
 	defaultMinBudgetTokensFloor    = 32000
 	minBudgetTokensFloorLower      = 4000
 	maxBudgetTokensFloorUpper      = 256000
+	defaultGroupMaxCostMicros      = 2_000_000
+	minGroupMaxCostMicros          = 100_000
+	maxGroupMaxCostMicros          = 100_000_000
+	defaultGroupMaxDuration        = 30 * time.Minute
+	minGroupMaxDuration            = time.Minute
+	maxGroupMaxDuration            = 4 * time.Hour
+	defaultMaxChecks               = 2
+	minMaxChecks                   = 1
+	maxMaxChecks                   = 10
 )
 
 type Config struct {
@@ -35,6 +44,9 @@ type Config struct {
 	IncludeRosterInContext    bool               `json:"include_roster_in_context"`
 	DefaultBudgetTokens       int64              `json:"default_budget_tokens"`
 	MinBudgetTokensFloor      int64              `json:"min_budget_tokens_floor"`
+	GroupMaxCostMicros        int64              `json:"group_max_cost_micros"`
+	GroupMaxDuration          configkit.Duration `json:"group_max_duration"`
+	MaxChecks                 int                `json:"max_checks"`
 }
 
 func Default() *Config {
@@ -47,6 +59,9 @@ func Default() *Config {
 		IncludeRosterInContext:    true,
 		DefaultBudgetTokens:       defaultStaffBudgetTokens,
 		MinBudgetTokensFloor:      defaultMinBudgetTokensFloor,
+		GroupMaxCostMicros:        defaultGroupMaxCostMicros,
+		GroupMaxDuration:          configkit.Duration(defaultGroupMaxDuration),
+		MaxChecks:                 defaultMaxChecks,
 	}
 }
 
@@ -76,6 +91,16 @@ func (c *Config) Validate() error {
 		problems = append(problems, configkit.Invalid("staff.min_budget_tokens_floor", "must be between 4000 and 256000"))
 	} else if c.DefaultBudgetTokens >= minStaffBudgetTokens && c.MinBudgetTokensFloor > c.DefaultBudgetTokens {
 		problems = append(problems, configkit.Invalid("staff.min_budget_tokens_floor", "must be less than or equal to staff.default_budget_tokens"))
+	}
+	if c.GroupMaxCostMicros < minGroupMaxCostMicros || c.GroupMaxCostMicros > maxGroupMaxCostMicros {
+		problems = append(problems, configkit.Invalid("staff.group_max_cost_micros", "must be between 100000 and 100000000"))
+	}
+	groupDur := time.Duration(c.GroupMaxDuration)
+	if groupDur < minGroupMaxDuration || groupDur > maxGroupMaxDuration {
+		problems = append(problems, configkit.Invalid("staff.group_max_duration", "must be between 1m and 4h"))
+	}
+	if c.MaxChecks < minMaxChecks || c.MaxChecks > maxMaxChecks {
+		problems = append(problems, configkit.Invalid("staff.max_checks", "must be between 1 and 10"))
 	}
 	return errors.Join(problems...)
 }

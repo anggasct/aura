@@ -13,6 +13,7 @@ const (
 	ErrorCodeStorageUnavailable         ErrorCode = "storage_unavailable"
 	ErrorCodeBudgetExhausted            ErrorCode = "budget_exhausted"
 	ErrorCodeScopeBudgetExhausted       ErrorCode = "scope_budget_exhausted"
+	ErrorCodeGroupBudgetExhausted       ErrorCode = "group_budget_exhausted"
 	ErrorCodeToolBudgetExhausted        ErrorCode = "tool_budget_exhausted"
 	ErrorCodeRuntimeInternal            ErrorCode = "runtime_internal"
 	ErrorCodeInvalidArgument            ErrorCode = "invalid_argument"

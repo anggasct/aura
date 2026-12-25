@@ -27,6 +27,17 @@ func openStaffTestDB(t *testing.T) *sql.DB {
 	return sqlitetest.OpenMigrated(t, turnstore.Schema(), testChildRunSchema(), Schema())
 }
 
+func seedStaffTestSession(ctx context.Context, t *testing.T, db *sql.DB, sessionID string) {
+	t.Helper()
+	now := sqlite.FormatTime(time.Now().UTC())
+	if _, err := db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO session (id, owner_id, agent_id, created_at, updated_at) VALUES (?, 'local-owner', 'main', ?, ?)`,
+		sessionID, now, now,
+	); err != nil {
+		t.Fatalf("seed session %s: %v", sessionID, err)
+	}
+}
+
 func seedStaffTestSessionAndChild(ctx context.Context, t *testing.T, db *sql.DB, parentSess, childSess, childID string) {
 	t.Helper()
 	now := sqlite.FormatTime(time.Now().UTC())

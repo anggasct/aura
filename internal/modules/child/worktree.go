@@ -153,6 +153,35 @@ func (m *WorktreeManager) Provision(ctx context.Context, childID string, req Wor
 	return info, nil
 }
 
+func (m *WorktreeManager) Ensure(ctx context.Context, childID string, req WorktreeRequest) (info workspace.WorktreeInfo, created bool, err error) {
+	if err := ValidateWorkspaceModeArgs(req.WorkspaceMode, req.RepoPath, req.BaseRef); err != nil {
+		return workspace.WorktreeInfo{}, false, err
+	}
+	if strings.TrimSpace(req.WorkspaceMode) != WorkspaceModeWorktree {
+		return workspace.WorktreeInfo{}, false, nil
+	}
+	resolver := m
+	if root := strings.TrimSpace(req.WorkspaceRoot); root != "" && filepath.IsAbs(root) {
+		copied := *m
+		copied.DefaultWorkspace = filepath.Clean(root)
+		resolver = &copied
+	}
+	repoPath, err := resolver.ResolveRepoPath(req.RepoPath, req.Unconfined)
+	if err != nil {
+		return workspace.WorktreeInfo{}, false, err
+	}
+	info, created, err = workspace.EnsureWorktree(ctx, &workspace.CreateWorktreeOptions{
+		RepoPath:        repoPath,
+		WorktreeBaseDir: m.WorktreeBaseDir,
+		ID:              childID,
+		BaseRef:         req.BaseRef,
+	})
+	if err != nil {
+		return workspace.WorktreeInfo{}, false, Errorf(ErrorCodeChildInvalid, "%v", err)
+	}
+	return info, created, nil
+}
+
 func (m *WorktreeManager) Inspect(ctx context.Context, run *Run) *workspace.WorktreeSummary {
 	if run == nil || strings.TrimSpace(run.WorkspaceRoot) == "" {
 		return nil

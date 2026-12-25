@@ -3,6 +3,7 @@ package staff
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -13,23 +14,31 @@ import (
 )
 
 type ModuleDeps struct {
-	DB          *sql.DB
-	Config      *Config
-	Catalog     SpecialistCatalog
-	Backend     DelegationBackend
-	Signals     SignalSender
-	Admitter    WakeupAdmitter
-	TaintReader TaintReader
-	Secrets     secret.Source
-	Logger      *slog.Logger
-	Now         func() time.Time
+	DB            *sql.DB
+	Config        *Config
+	Catalog       SpecialistCatalog
+	Backend       DelegationBackend
+	Signals       SignalSender
+	Admitter      WakeupAdmitter
+	GroupAdmitter GroupWakeupAdmitter
+	Privacy       PrivacyResolver
+	UsageCaps     UsageGroupCapStore
+	ToolInspector ToolActivityInspector
+	Approvals     ApprovalInspector
+	CheckObserver CheckObserver
+	TaintReader   TaintReader
+	Secrets       secret.Source
+	Logger        *slog.Logger
+	Now           func() time.Time
 }
 
 type Module struct {
 	cfg            *Config
 	store          *SQLiteStore
 	bus            *ClarificationBus
+	groupBus       *GroupBus
 	clarifications *ClarificationService
+	dispatcher     *Dispatcher
 	service        *Service
 	operations     *Operations
 	tools          toolbroker.ToolProvider
@@ -66,6 +75,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		return nil, err
 	}
 	bus := NewClarificationBus()
+	groupBus := NewGroupBus()
 	wakeup, err := NewWakeupSweeper(&WakeupSweeperDeps{
 		Store:    store,
 		Catalog:  deps.Catalog,
@@ -90,12 +100,37 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	dispatcher, err := NewDispatcher(&DispatcherDeps{
+		Config:        cfg,
+		Store:         store,
+		Catalog:       deps.Catalog,
+		Backend:       deps.Backend,
+		GroupAdmitter: deps.GroupAdmitter,
+		Privacy:       deps.Privacy,
+		UsageCaps:     deps.UsageCaps,
+		ToolInspector: deps.ToolInspector,
+		Approvals:     deps.Approvals,
+		CheckObserver: deps.CheckObserver,
+		Secrets:       deps.Secrets,
+		GroupBus:      groupBus,
+		ClarBus:       bus,
+		Logger:        deps.Logger,
+		Now:           now,
+	})
+	if err != nil {
+		return nil, err
+	}
 	service, err := NewService(&ServiceDeps{
 		Config:      cfg,
 		Catalog:     deps.Catalog,
 		Backend:     deps.Backend,
 		Store:       store,
 		Bus:         bus,
+		GroupBus:    groupBus,
+		Dispatcher:  dispatcher,
+		Privacy:     deps.Privacy,
+		UsageCaps:   deps.UsageCaps,
+		Approvals:   deps.Approvals,
 		TaintReader: deps.TaintReader,
 		Secrets:     deps.Secrets,
 		Now:         now,
@@ -111,7 +146,9 @@ func New(deps *ModuleDeps) (*Module, error) {
 		cfg:            cfg,
 		store:          store,
 		bus:            bus,
+		groupBus:       groupBus,
 		clarifications: clarifications,
+		dispatcher:     dispatcher,
 		service:        service,
 		operations:     NewOperations(service, clarifications),
 		tools:          NewToolProvider(clarifications),
@@ -126,6 +163,13 @@ func (m *Module) Service() *Service {
 		return nil
 	}
 	return m.service
+}
+
+func (m *Module) Dispatcher() *Dispatcher {
+	if m == nil {
+		return nil
+	}
+	return m.dispatcher
 }
 
 func (m *Module) Clarifications() *ClarificationService {
@@ -170,6 +214,13 @@ func (m *Module) WakeupRunner() func(context.Context) error {
 	return m.wakeup.Run
 }
 
+func (m *Module) DispatchRunner() func(context.Context) error {
+	if m == nil || m.dispatcher == nil {
+		return nil
+	}
+	return m.dispatcher.Run
+}
+
 func (m *Module) ReconcileRunner() func(context.Context) error {
 	if m == nil || m.reconciler == nil {
 		return nil
@@ -178,11 +229,12 @@ func (m *Module) ReconcileRunner() func(context.Context) error {
 }
 
 func (m *Module) RetentionSweep(ctx context.Context) error {
-	if m == nil || m.clarifications == nil {
+	if m == nil || m.clarifications == nil || m.service == nil {
 		return Errorf(ErrorCodeUnavailable, "staff module is not initialized")
 	}
-	_, err := m.clarifications.Prune(ctx, defaultPruneBatchSize)
-	return err
+	_, clarErr := m.clarifications.Prune(ctx, defaultPruneBatchSize)
+	_, groupErr := m.service.PruneGroups(ctx, defaultPruneBatchSize)
+	return errors.Join(clarErr, groupErr)
 }
 
 func (m *Module) CancelClarificationsByParentTurn(ctx context.Context, parentSessionID, parentTurnID string) error {
@@ -190,4 +242,18 @@ func (m *Module) CancelClarificationsByParentTurn(ctx context.Context, parentSes
 		return Errorf(ErrorCodeUnavailable, "staff module is not initialized")
 	}
 	return m.clarifications.CancelByParentTurn(ctx, parentSessionID, parentTurnID)
+}
+
+func (m *Module) CancelGroupsByTurn(ctx context.Context, parentSessionID, parentTurnID string) error {
+	if m == nil || m.service == nil {
+		return Errorf(ErrorCodeUnavailable, "staff module is not initialized")
+	}
+	return m.service.CancelGroupsByTurn(ctx, parentSessionID, parentTurnID)
+}
+
+func (m *Module) CheckAgentMerge(ctx context.Context, childID string, generation int) error {
+	if m == nil || m.service == nil {
+		return Errorf(ErrorCodeCheckRequired, "staff merge guard is unavailable")
+	}
+	return m.service.CheckAgentMerge(ctx, childID, generation)
 }

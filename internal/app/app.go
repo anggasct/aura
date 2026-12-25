@@ -2554,6 +2554,11 @@ func (b *build) buildTurnRuntime() error {
 			cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			now := time.Now().UTC()
+			if staffMod != nil && strings.TrimSpace(req.TurnID) != "" {
+				if err := staffMod.CancelGroupsByTurn(cancelCtx, req.SessionID, req.TurnID); err != nil && logger != nil {
+					logger.WarnContext(cancelCtx, "cancel staff groups on parent turn cancel", "component", "staff", "session_id", req.SessionID, "turn_id", req.TurnID, "error", err)
+				}
+			}
 			if childMod != nil {
 				if strings.TrimSpace(req.TurnID) != "" {
 					if _, err := childMod.CancelByParentTurn(cancelCtx, req.SessionID, req.TurnID, now); err != nil && logger != nil {
@@ -4674,6 +4679,13 @@ func (b *build) wireCommandCenterParts() error {
 func (b *build) wireStaffParts() error {
 	if b.staffMod == nil {
 		return nil
+	}
+	if run := b.staffMod.DispatchRunner(); run != nil {
+		if err := b.group.Add(server.Background("staff_group_dispatcher", func(ctx context.Context) {
+			_ = run(ctx)
+		})); err != nil {
+			return err
+		}
 	}
 	if run := b.staffMod.WakeupRunner(); run != nil {
 		if err := b.group.Add(server.Background("staff_clarification_wakeup", func(ctx context.Context) {

@@ -58,12 +58,12 @@ func TestUsageConsolidationPoolPreservesReservationsAndEntries(t *testing.T) {
 	}
 
 	var colCount int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('usage_reservation')`).Scan(&colCount); err != nil || colCount != 18 {
-		t.Fatalf("usage_reservation column count = %d (%v), want 18", colCount, err)
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('usage_reservation')`).Scan(&colCount); err != nil || colCount != 19 {
+		t.Fatalf("usage_reservation column count = %d (%v), want 19", colCount, err)
 	}
 	var idxCount int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'usage_reservation' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'`).Scan(&idxCount); err != nil || idxCount != 5 {
-		t.Fatalf("usage_reservation explicit index count = %d (%v), want 5", idxCount, err)
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'usage_reservation' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'`).Scan(&idxCount); err != nil || idxCount != 6 {
+		t.Fatalf("usage_reservation explicit index count = %d (%v), want 6", idxCount, err)
 	}
 	var resCount, entryCount int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM usage_reservation WHERE id = 'res-pre-1' AND budget_pool = 'self_improvement' AND scope_key = 'si:1'`).Scan(&resCount); err != nil || resCount != 1 {

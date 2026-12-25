@@ -19,6 +19,15 @@ const (
 	ErrorCodeClarificationLimit ErrorCode = "staff_clarification_limit"
 	ErrorCodeSpecialistDenied   ErrorCode = "staff_specialist_denied"
 	ErrorCodeBudgetExceeded     ErrorCode = "staff_budget_exceeded"
+	ErrorCodeTaskNotMessageable ErrorCode = "staff_task_not_messageable"
+	ErrorCodeGroupNotFound      ErrorCode = "staff_group_not_found"
+	ErrorCodeGroupClosed        ErrorCode = "staff_group_closed"
+	ErrorCodeGroupPaused        ErrorCode = "staff_group_paused"
+	ErrorCodeTaskCycle          ErrorCode = "staff_task_cycle"
+	ErrorCodeCheckRequired      ErrorCode = "staff_check_required"
+	ErrorCodePrivateDependency  ErrorCode = "staff_private_dependency"
+	ErrorCodePrivateResult      ErrorCode = "staff_private_result"
+	ErrorCodeRuntimeOverloaded  ErrorCode = "runtime_overloaded"
 )
 
 func Errorf(code ErrorCode, format string, args ...any) error {

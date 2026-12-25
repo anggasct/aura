@@ -21,8 +21,8 @@ func Default() *Config {
 	return &Config{
 		Enabled:            true,
 		MaxDepth:           1,
-		MaxActivePerParent: 2,
-		MaxActiveGlobal:    4,
+		MaxActivePerParent: 4,
+		MaxActiveGlobal:    8,
 		DefaultTimeout:     configkit.Duration(5 * time.Minute),
 		MaxTimeout:         configkit.Duration(30 * time.Minute),
 		Recovery:           "interrupt",

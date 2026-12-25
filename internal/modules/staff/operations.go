@@ -60,7 +60,11 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationDelegate, Handle: o.delegate},
 		{ID: operationMessage, Handle: o.message},
 		{ID: operationList, Handle: o.list},
+		{ID: operationShow, Handle: o.show},
 		{ID: operationCancel, Handle: o.cancel},
+		{ID: operationRetry, Handle: o.retry},
+		{ID: operationFinish, Handle: o.finish},
+		{ID: operationExtend, Handle: o.extend},
 		{ID: operationAnswer, Handle: o.answer, RateLimit: o.answerRateLimit},
 	}
 }
@@ -144,6 +148,8 @@ type specialistsOpInput struct {
 }
 
 type delegateOpInput struct {
+	Title          string          `json:"title"`
+	Check          bool            `json:"check"`
 	Tasks          json.RawMessage `json:"tasks"`
 	Task           string          `json:"task"`
 	AgentID        string          `json:"agent_id"`
@@ -160,6 +166,7 @@ type delegateOpInput struct {
 type messageOpInput struct {
 	ChildID          string `json:"child_id"`
 	Message          string `json:"message"`
+	SessionID        string `json:"session_id"`
 	Interrupt        bool   `json:"interrupt"`
 	Background       *bool  `json:"background"`
 	AdditionalTokens int64  `json:"additional_tokens"`
@@ -171,10 +178,30 @@ type listOpInput struct {
 	SessionID string `json:"session_id"`
 }
 
+type showOpInput struct {
+	GroupID string `json:"group_id"`
+}
+
 type cancelOpInput struct {
-	ChildID   string `json:"child_id"`
-	All       bool   `json:"all"`
-	SessionID string `json:"session_id"`
+	ChildID    string `json:"child_id"`
+	GroupID    string `json:"group_id"`
+	All        bool   `json:"all"`
+	Everywhere bool   `json:"everywhere"`
+	SessionID  string `json:"session_id"`
+}
+
+type retryOpInput struct {
+	GroupID   string          `json:"group_id"`
+	Positions json.RawMessage `json:"positions"`
+}
+
+type finishOpInput struct {
+	GroupID string `json:"group_id"`
+}
+
+type extendOpInput struct {
+	GroupID      string `json:"group_id"`
+	AmountMicros int64  `json:"amount_micros"`
 }
 
 type answerOpInput struct {
@@ -268,17 +295,23 @@ func (o *Operations) delegate(ctx context.Context, call *operation.Call) (operat
 		background = *in.Background
 	}
 
+	isAgent := call.Caller.Surface == operation.SurfaceAgent
+	wakeupDepth := 0
+	if isAgent {
+		wakeupDepth = call.Caller.WakeupDepth
+	}
 	resp, err := o.service.Delegate(ctx, &DelegateRequest{
 		IdempotencyKey:     call.IdempotencyKey,
 		PrincipalClass:     class,
 		OwnerID:            ownerID,
+		IsAgent:            isAgent,
 		CoordinatorAgentID: call.Caller.AgentID,
 		ParentSessionID:    call.Caller.SessionID,
 		ParentTurnID:       call.Caller.TurnID,
 		ParentInvocation:   call.IdempotencyKey,
 		ParentOrigin:       turn.Origin(call.Caller.Origin),
 		ParentReplyCtx:     call.Caller.ReplyContext,
-		ParentWakeupDepth:  call.Caller.WakeupDepth,
+		ParentWakeupDepth:  wakeupDepth,
 		ParentTainted:      call.Caller.Tainted,
 		ParentTaintSource:  call.Caller.TaintSource,
 		ParentDeadline:     call.Caller.Deadline,
@@ -286,6 +319,8 @@ func (o *Operations) delegate(ctx context.Context, call *operation.Call) (operat
 		ParentBudgetCost:   call.Caller.BudgetMaxCost,
 		ParentBudgetTools:  call.Caller.BudgetMaxTools,
 		ExecutionTarget:    call.Caller.ExecutionTarget.Clone(),
+		Title:              strings.TrimSpace(in.Title),
+		Check:              in.Check,
 		Background:         background,
 		Timeout:            reqTimeout,
 		Tasks:              tasks,
@@ -327,13 +362,31 @@ func (o *Operations) message(ctx context.Context, call *operation.Call) (operati
 	if in.Background != nil {
 		background = *in.Background
 	}
+	parentSessionID := strings.TrimSpace(call.Caller.SessionID)
+	requireSession := call.Caller.Surface == operation.SurfaceAgent
+	if call.Caller.Surface == operation.SurfaceCLI {
+		parentSessionID = strings.TrimSpace(in.SessionID)
+		requireSession = true
+		if parentSessionID == "" {
+			return operation.Result{}, usage("--session-id is required on CLI")
+		}
+	}
+	isAgent := call.Caller.Surface == operation.SurfaceAgent
+	wakeupDepth := 0
+	if isAgent {
+		wakeupDepth = call.Caller.WakeupDepth
+	}
 	resp, err := o.service.Message(ctx, &MessageRequest{
 		IdempotencyKey:       call.IdempotencyKey,
 		PrincipalClass:       class,
 		OwnerID:              ownerID,
-		ParentSessionID:      call.Caller.SessionID,
-		RequireParentSession: call.Caller.Surface == operation.SurfaceAgent,
+		IsAgent:              isAgent,
+		CallerAgentID:        call.Caller.AgentID,
+		ParentSessionID:      parentSessionID,
+		ParentTurnID:         call.Caller.TurnID,
+		RequireParentSession: requireSession,
 		ParentOrigin:         turn.Origin(call.Caller.Origin),
+		ParentWakeupDepth:    wakeupDepth,
 		ParentTainted:        call.Caller.Tainted,
 		ParentTaintSource:    call.Caller.TaintSource,
 		ParentDeadline:       call.Caller.Deadline,
@@ -366,14 +419,40 @@ func (o *Operations) list(ctx context.Context, call *operation.Call) (operation.
 		}
 		sessionID = callerSession
 	}
-	snap, err := o.service.Snapshot(ctx, &ListFilter{
+	listResp, err := o.service.ListGroups(ctx, &ListFilter{
 		ParentSessionID: sessionID,
 		State:           strings.TrimSpace(in.State),
 	})
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
-	return operation.JSONResult(snap)
+	return operation.JSONResult(listResp)
+}
+
+func (o *Operations) show(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in showOpInput
+	if err := o.ready(call, &in); err != nil {
+		return operation.Result{}, err
+	}
+	groupID := strings.TrimSpace(in.GroupID)
+	if groupID == "" {
+		return operation.Result{}, usage("group_id is required")
+	}
+	isAgent := call.Caller.Surface == operation.SurfaceAgent
+	if isAgent && strings.TrimSpace(call.Caller.SessionID) == "" {
+		return operation.Result{}, moduleFailure(Errorf(ErrorCodePermissionDenied, "agent session is required"))
+	}
+	view, err := o.service.ShowGroup(ctx, &ShowGroupRequest{
+		GroupID:         groupID,
+		ParentSessionID: call.Caller.SessionID,
+		CheckSession:    isAgent,
+		IsOwnerSurface:  !isAgent,
+		CallerAgentID:   call.Caller.AgentID,
+	})
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	return operation.JSONResult(map[string]any{"group": view})
 }
 
 func (o *Operations) cancel(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -382,11 +461,27 @@ func (o *Operations) cancel(ctx context.Context, call *operation.Call) (operatio
 		return operation.Result{}, err
 	}
 	childID := strings.TrimSpace(in.ChildID)
-	if childID != "" && in.All {
-		return operation.Result{}, usage("provide either child_id or all=true, not both")
+	groupID := strings.TrimSpace(in.GroupID)
+	modes := 0
+	if childID != "" {
+		modes++
 	}
-	if childID == "" && !in.All {
-		return operation.Result{}, usage("either child_id or all=true is required")
+	if groupID != "" {
+		modes++
+	}
+	if in.All {
+		modes++
+	}
+	if modes != 1 {
+		return operation.Result{}, usage("provide exactly one of child_id, group_id, or all=true")
+	}
+	if in.Everywhere {
+		if !in.All {
+			return operation.Result{}, usage("everywhere requires all=true")
+		}
+		if call.Caller.Surface == operation.SurfaceAgent {
+			return operation.Result{}, moduleFailure(Errorf(ErrorCodePermissionDenied, "everywhere is restricted to owner surfaces"))
+		}
 	}
 	var parentSession string
 	switch call.Caller.Surface {
@@ -397,13 +492,13 @@ func (o *Operations) cancel(ctx context.Context, call *operation.Call) (operatio
 		}
 	case operation.SurfaceChat:
 		parentSession = strings.TrimSpace(call.Caller.SessionID)
-		if in.All && parentSession == "" {
+		if in.All && !in.Everywhere && parentSession == "" {
 			return operation.Result{}, usage("--all requires an active session")
 		}
 	default:
 		parentSession = strings.TrimSpace(in.SessionID)
-		if in.All && parentSession == "" {
-			return operation.Result{}, usage("--all on CLI requires --session-id")
+		if in.All && !in.Everywhere && parentSession == "" {
+			return operation.Result{}, usage("--all on CLI requires --session-id or --everywhere")
 		}
 	}
 
@@ -412,7 +507,9 @@ func (o *Operations) cancel(ctx context.Context, call *operation.Call) (operatio
 		t, txErr := o.service.PrepareCancel(txCtx, &CancelRequest{
 			ParentSessionID: parentSession,
 			ChildID:         childID,
+			GroupID:         groupID,
 			All:             in.All,
+			Everywhere:      in.Everywhere,
 		})
 		if txErr != nil {
 			return operation.Result{}, txErr
@@ -435,6 +532,114 @@ func (o *Operations) cancel(ctx context.Context, call *operation.Call) (operatio
 		return result, moduleFailure(err)
 	}
 	_ = o.service.FinalizeCancel(ctx, targets)
+	return result, nil
+}
+
+func (o *Operations) retry(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in retryOpInput
+	if err := o.ready(call, &in); err != nil {
+		return operation.Result{}, err
+	}
+	groupID := strings.TrimSpace(in.GroupID)
+	if groupID == "" {
+		return operation.Result{}, usage("group_id is required")
+	}
+	var positions []int
+	if raw := bytes.TrimSpace(in.Positions); len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &positions); err != nil {
+			return operation.Result{}, usage("positions must be a JSON array of task positions")
+		}
+	}
+	isAgent := call.Caller.Surface == operation.SurfaceAgent
+	if isAgent && strings.TrimSpace(call.Caller.SessionID) == "" {
+		return operation.Result{}, moduleFailure(Errorf(ErrorCodePermissionDenied, "agent session is required"))
+	}
+	wakeupDepth := 0
+	if isAgent {
+		wakeupDepth = call.Caller.WakeupDepth
+	}
+	result, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		resp, txErr := o.service.Retry(txCtx, &RetryRequest{
+			IdempotencyKey:    call.IdempotencyKey,
+			GroupID:           groupID,
+			ParentSessionID:   call.Caller.SessionID,
+			CheckSession:      isAgent,
+			ParentTurnID:      call.Caller.TurnID,
+			IsAgent:           isAgent,
+			ParentWakeupDepth: wakeupDepth,
+			Positions:         positions,
+		})
+		if txErr != nil {
+			return operation.Result{}, txErr
+		}
+		return operation.JSONResult(resp)
+	})
+	if err != nil {
+		return result, moduleFailure(err)
+	}
+	return result, nil
+}
+
+func (o *Operations) finish(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in finishOpInput
+	if err := o.ready(call, &in); err != nil {
+		return operation.Result{}, err
+	}
+	groupID := strings.TrimSpace(in.GroupID)
+	if groupID == "" {
+		return operation.Result{}, usage("group_id is required")
+	}
+	isAgent := call.Caller.Surface == operation.SurfaceAgent
+	if isAgent && strings.TrimSpace(call.Caller.SessionID) == "" {
+		return operation.Result{}, moduleFailure(Errorf(ErrorCodePermissionDenied, "agent session is required"))
+	}
+	result, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		resp, txErr := o.service.Finish(txCtx, &FinishRequest{
+			GroupID:         groupID,
+			ParentSessionID: call.Caller.SessionID,
+			CheckSession:    isAgent,
+		})
+		if txErr != nil {
+			return operation.Result{}, txErr
+		}
+		return operation.JSONResult(resp)
+	})
+	if err != nil {
+		return result, moduleFailure(err)
+	}
+	return result, nil
+}
+
+func (o *Operations) extend(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in extendOpInput
+	if err := o.ready(call, &in); err != nil {
+		return operation.Result{}, err
+	}
+	groupID := strings.TrimSpace(in.GroupID)
+	if groupID == "" {
+		return operation.Result{}, usage("group_id is required")
+	}
+	if in.AmountMicros < minExtendAmountMicros || in.AmountMicros > maxExtendAmountMicros {
+		return operation.Result{}, usage("amount_micros must be between 100000 and 100000000")
+	}
+	isAgent := call.Caller.Surface == operation.SurfaceAgent
+	result, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		resp, txErr := o.service.Extend(txCtx, &ExtendRequest{
+			IdempotencyKey:  call.IdempotencyKey,
+			GroupID:         groupID,
+			ParentSessionID: call.Caller.SessionID,
+			CheckSession:    false,
+			IsAgent:         isAgent,
+			AmountMicros:    in.AmountMicros,
+		})
+		if txErr != nil {
+			return operation.Result{}, txErr
+		}
+		return operation.JSONResult(resp)
+	})
+	if err != nil {
+		return result, moduleFailure(err)
+	}
 	return result, nil
 }
 
@@ -472,6 +677,7 @@ func (o *Operations) answer(ctx context.Context, call *operation.Call) (operatio
 			AnsweredBy:         answeredBy,
 			ParentSessionID:    call.Caller.SessionID,
 			CheckParentSession: isAgent,
+			IsAgent:            isAgent,
 			Tainted:            call.Caller.Tainted,
 		})
 		if txErr != nil {

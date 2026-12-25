@@ -405,6 +405,18 @@ DROP TABLE usage_pool_cap;
 ALTER TABLE usage_pool_cap_new RENAME TO usage_pool_cap;
 `
 
+const groupCapSchemaStepVersion = 144
+
+const groupCapSchemaStep144SQL = `
+ALTER TABLE usage_reservation ADD COLUMN group_key TEXT NOT NULL DEFAULT '';
+CREATE INDEX usage_reservation_group_state_idx ON usage_reservation(group_key, state);
+CREATE TABLE usage_group_cap (
+    group_key TEXT PRIMARY KEY CHECK (length(trim(group_key)) > 0),
+    cap_micros INTEGER NOT NULL CHECK (cap_micros > 0),
+    updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0)
+);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "usage",
@@ -417,6 +429,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: consolidationPoolSchemaStepVersion, SQL: consolidationPoolSchemaStep105SQL, DisableForeignKeys: true},
 			{Version: telephonyPoolSchemaStepVersion, SQL: telephonyPoolSchemaStep113SQL, DisableForeignKeys: true},
 			{Version: imageGenPoolSchemaStepVersion, SQL: imageGenPoolSchemaStep117SQL, DisableForeignKeys: true},
+			{Version: groupCapSchemaStepVersion, SQL: groupCapSchemaStep144SQL},
 		},
 	}
 }

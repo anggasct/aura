@@ -281,11 +281,13 @@ type ServiceOptions struct {
 	MaxVectorScanRows    int
 	MinVectorCosine      float64
 	OnForget             func(ctx context.Context, ownerID string, docIDs, sessionIDs []string) error
+	Sessions             SessionReader
 	Logger               *slog.Logger
 }
 
 type Service struct {
 	documents          DocumentStore
+	sessions           SessionReader
 	secrets            Secrets
 	secretSource       SecretSource
 	taintMarks         TaintMarksReader
@@ -386,6 +388,7 @@ func NewService(documents DocumentStore, secrets Secrets, config *ServiceOptions
 	}
 	svc := &Service{
 		documents:         documents,
+		sessions:          config.Sessions,
 		secrets:           secrets,
 		secretSource:      config.SecretSource,
 		taintMarks:        config.TaintMarks,
@@ -597,6 +600,9 @@ func (s *Service) projectEvent(ctx context.Context, ownerID string, event *Event
 	if _, err := sequenceToDB(event.Sequence); err != nil {
 		return Document{}, false, false, err
 	}
+	if s.isPrivateSession(ctx, event.SessionID) {
+		return Document{}, false, false, nil
+	}
 	trust, indexable := trustFor(ownerID, event.Author, event.Kind)
 	if !indexable {
 		return Document{}, false, false, nil
@@ -623,6 +629,23 @@ type projection struct {
 
 func isTrivialEventText(content string) bool {
 	return textsearch.IsNoiseQuery(content)
+}
+
+func (s *Service) isPrivateSession(ctx context.Context, sessionID string) bool {
+	if s == nil || s.sessions == nil || strings.TrimSpace(sessionID) == "" {
+		return false
+	}
+	sess, err := s.sessions.Get(ctx, strings.TrimSpace(sessionID))
+	if err != nil || len(sess.Metadata) == 0 {
+		return false
+	}
+	var meta struct {
+		Private bool `json:"private"`
+	}
+	if err := json.Unmarshal(sess.Metadata, &meta); err != nil {
+		return false
+	}
+	return meta.Private
 }
 
 func (s *Service) writeProjection(ctx context.Context, ownerID string, p *projection) (doc Document, indexed, inserted bool, err error) {

@@ -1,35 +1,51 @@
 package staff
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/turn"
+	aurausage "github.com/anggasct/aura/internal/platform/usage"
 	"github.com/anggasct/aura/internal/platform/workspace"
-	"golang.org/x/sync/errgroup"
 )
 
 const (
 	SnapshotSchemaVersion = 1
 
-	defaultDelegationTimeout = 5 * time.Minute
-	maxTaskRunes             = 16000
-	maxTaskSummaryRunes      = 120
-	maxListedDelegations     = 100
+	defaultDelegationTimeout  = 5 * time.Minute
+	maxTaskRunes              = 16000
+	maxTaskRunesWithAfter     = 9000
+	maxGroupTitleRunes        = 120
+	maxTaskTitleRunes         = 80
+	maxTaskSummaryRunes       = 120
+	maxListedDelegations      = 100
+	waiterLeaseDuration       = 60 * time.Second
+	waiterLeaseRenewInterval  = 20 * time.Second
+	waiterPollInterval        = 50 * time.Millisecond
+	minExtendAmountMicros     = 100_000
+	maxExtendAmountMicros     = 100_000_000
+	maxServiceIdempotencyKeys = 512
 )
 
 type DelegationTaskSpec struct {
+	Title          string        `json:"title,omitempty"`
 	AgentID        string        `json:"agent_id,omitempty"`
 	RoutingTags    []string      `json:"routing_tags,omitempty"`
 	Task           string        `json:"task"`
+	After          []int         `json:"after,omitempty"`
 	Tools          []string      `json:"tools,omitempty"`
 	BudgetTokens   int64         `json:"budget_tokens,omitempty"`
 	Timeout        time.Duration `json:"-"`
@@ -44,6 +60,7 @@ type DelegateRequest struct {
 	IdempotencyKey     string
 	PrincipalClass     principal.Class
 	OwnerID            string
+	IsAgent            bool
 	CoordinatorAgentID string
 	ParentSessionID    string
 	ParentTurnID       string
@@ -58,6 +75,8 @@ type DelegateRequest struct {
 	ParentBudgetCost   float64
 	ParentBudgetTools  int
 	ExecutionTarget    *turn.ExecutionTarget
+	Title              string
+	Check              bool
 	Background         bool
 	Timeout            time.Duration
 	Tasks              []DelegationTaskSpec
@@ -67,9 +86,13 @@ type MessageRequest struct {
 	IdempotencyKey       string
 	PrincipalClass       principal.Class
 	OwnerID              string
+	IsAgent              bool
+	CallerAgentID        string
 	ParentSessionID      string
+	ParentTurnID         string
 	RequireParentSession bool
 	ParentOrigin         turn.Origin
+	ParentWakeupDepth    int
 	ParentTainted        bool
 	ParentTaintSource    string
 	ParentDeadline       time.Time
@@ -82,6 +105,8 @@ type MessageRequest struct {
 }
 
 type MessageResponse struct {
+	GroupID        string `json:"group_id,omitempty"`
+	Round          int    `json:"round,omitempty"`
 	ChildID        string `json:"child_id"`
 	ChildSessionID string `json:"child_session_id,omitempty"`
 	Generation     int    `json:"generation"`
@@ -93,9 +118,12 @@ type MessageResponse struct {
 	CostMicros     int64  `json:"cost_micros,omitempty"`
 	TimedOut       bool   `json:"timed_out,omitempty"`
 	Tainted        bool   `json:"tainted"`
+	Guidance       string `json:"guidance,omitempty"`
 }
 
 type DelegationOutcome struct {
+	Position       int      `json:"position,omitempty"`
+	Title          string   `json:"title,omitempty"`
 	ChildID        string   `json:"child_id"`
 	ChildSessionID string   `json:"child_session_id,omitempty"`
 	SpecialistID   string   `json:"specialist_id"`
@@ -109,6 +137,8 @@ type DelegationOutcome struct {
 	TokensUsed     int64    `json:"tokens_used"`
 	CostMicros     int64    `json:"cost_micros"`
 	Tainted        bool     `json:"tainted"`
+	Private        bool     `json:"private,omitempty"`
+	StaleInput     bool     `json:"stale_input,omitempty"`
 	ErrorCode      string   `json:"error_code,omitempty"`
 	ErrorMessage   string   `json:"error_message,omitempty"`
 	FailedTool     string   `json:"failed_tool,omitempty"`
@@ -127,6 +157,7 @@ type PendingClarificationView struct {
 	SpecialistName string `json:"specialist_name"`
 	Question       string `json:"question"`
 	ContextSummary string `json:"context_summary,omitempty"`
+	OwnerOnly      bool   `json:"owner_only,omitempty"`
 	ExpiresAt      string `json:"expires_at"`
 }
 
@@ -148,6 +179,9 @@ type AttributionEntry struct {
 }
 
 type DelegateResponse struct {
+	GroupID               string                     `json:"group_id"`
+	Round                 int                        `json:"round,omitempty"`
+	State                 string                     `json:"state,omitempty"`
 	Delegations           []DelegationOutcome        `json:"delegations"`
 	PendingClarifications []PendingClarificationView `json:"pending_clarifications"`
 	AwaitingClarification bool                       `json:"awaiting_clarification"`
@@ -157,6 +191,7 @@ type DelegateResponse struct {
 	Tainted               bool                       `json:"tainted"`
 	Missing               []MissingDelegation        `json:"missing"`
 	Attribution           []AttributionEntry         `json:"attribution"`
+	Check                 *CheckVerdict              `json:"check,omitempty"`
 	Guidance              string                     `json:"guidance"`
 }
 
@@ -164,6 +199,74 @@ type ListFilter struct {
 	ParentSessionID string
 	State           string
 	Limit           int
+}
+
+type GroupListItem struct {
+	GroupID     string `json:"group_id"`
+	Title       string `json:"title"`
+	State       string `json:"state"`
+	NeedsYou    bool   `json:"needs_you"`
+	Done        int    `json:"done"`
+	Total       int    `json:"total"`
+	SpentMicros int64  `json:"spent_micros"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
+type GroupListResponse struct {
+	SchemaVersion int             `json:"schema_version"`
+	Rows          []GroupListItem `json:"rows"`
+}
+
+type ShowGroupRequest struct {
+	GroupID         string
+	ParentSessionID string
+	CheckSession    bool
+	IsOwnerSurface  bool
+	CallerAgentID   string
+}
+
+type GroupTaskView struct {
+	Position       int      `json:"position"`
+	Title          string   `json:"title"`
+	AgentID        string   `json:"agent_id"`
+	SpecialistName string   `json:"specialist_name"`
+	After          []int    `json:"after"`
+	State          string   `json:"state"`
+	Attempt        int      `json:"attempt"`
+	ChildID        string   `json:"child_id,omitempty"`
+	Private        bool     `json:"private"`
+	StaleInput     bool     `json:"stale_input,omitempty"`
+	Output         string   `json:"output,omitempty"`
+	TokensUsed     int64    `json:"tokens_used"`
+	CostMicros     int64    `json:"cost_micros"`
+	ErrorCode      string   `json:"error_code,omitempty"`
+	ErrorMessage   string   `json:"error_message,omitempty"`
+	WorkspaceRoot  string   `json:"workspace_root,omitempty"`
+	WorktreeBranch string   `json:"worktree_branch,omitempty"`
+	ChangedFiles   []string `json:"changed_files,omitempty"`
+	CommitsAhead   int      `json:"commits_ahead,omitempty"`
+	Dirty          bool     `json:"dirty,omitempty"`
+}
+
+type GroupDetailView struct {
+	GroupID       string          `json:"group_id"`
+	SessionID     string          `json:"session_id"`
+	Title         string          `json:"title"`
+	State         string          `json:"state"`
+	Queued        bool            `json:"queued"`
+	NeedsYou      bool            `json:"needs_you"`
+	Round         int             `json:"round"`
+	MaxCostMicros int64           `json:"max_cost_micros"`
+	SpentMicros   int64           `json:"spent_micros"`
+	CheckState    string          `json:"check_state"`
+	Check         *CheckVerdict   `json:"check,omitempty"`
+	CheckNotice   string          `json:"check_notice,omitempty"`
+	Tainted       bool            `json:"tainted"`
+	DeadlineAt    string          `json:"deadline_at"`
+	CreatedAt     string          `json:"created_at"`
+	UpdatedAt     string          `json:"updated_at"`
+	CompletedAt   string          `json:"completed_at,omitempty"`
+	Tasks         []GroupTaskView `json:"tasks"`
 }
 
 type StaffSnapshotItem struct {
@@ -199,7 +302,51 @@ type CancelRequest struct {
 	ParentSessionID string
 	ParentTurnID    string
 	ChildID         string
+	GroupID         string
 	All             bool
+	Everywhere      bool
+}
+
+type RetryRequest struct {
+	IdempotencyKey    string
+	GroupID           string
+	ParentSessionID   string
+	CheckSession      bool
+	ParentTurnID      string
+	IsAgent           bool
+	ParentWakeupDepth int
+	Positions         []int
+}
+
+type RetryResponse struct {
+	GroupID   string `json:"group_id"`
+	Round     int    `json:"round"`
+	Positions []int  `json:"positions"`
+}
+
+type FinishRequest struct {
+	GroupID         string
+	ParentSessionID string
+	CheckSession    bool
+}
+
+type FinishResponse struct {
+	GroupID string `json:"group_id"`
+	State   string `json:"state"`
+}
+
+type ExtendRequest struct {
+	IdempotencyKey  string
+	GroupID         string
+	ParentSessionID string
+	CheckSession    bool
+	IsAgent         bool
+	AmountMicros    int64
+}
+
+type ExtendResponse struct {
+	GroupID       string `json:"group_id"`
+	MaxCostMicros int64  `json:"max_cost_micros"`
 }
 
 type ServiceDeps struct {
@@ -208,6 +355,11 @@ type ServiceDeps struct {
 	Backend     DelegationBackend
 	Store       *SQLiteStore
 	Bus         *ClarificationBus
+	GroupBus    *GroupBus
+	Dispatcher  *Dispatcher
+	Privacy     PrivacyResolver
+	UsageCaps   UsageGroupCapStore
+	Approvals   ApprovalInspector
 	TaintReader TaintReader
 	Secrets     secret.Source
 	Now         func() time.Time
@@ -219,9 +371,18 @@ type Service struct {
 	backend     DelegationBackend
 	store       *SQLiteStore
 	bus         *ClarificationBus
+	groupBus    *GroupBus
+	dispatcher  *Dispatcher
+	privacy     PrivacyResolver
+	usageCaps   UsageGroupCapStore
+	approvals   ApprovalInspector
 	taintReader TaintReader
 	secrets     secret.Source
 	now         func() time.Time
+
+	idemMu        sync.Mutex
+	extendResults map[string]ExtendResponse
+	retryResults  map[string]RetryResponse
 }
 
 func NewService(deps *ServiceDeps) (*Service, error) {
@@ -249,16 +410,54 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 	if bus == nil {
 		bus = NewClarificationBus()
 	}
+	groupBus := deps.GroupBus
+	if groupBus == nil {
+		groupBus = NewGroupBus()
+	}
+	dispatcher := deps.Dispatcher
+	if dispatcher == nil {
+		var err error
+		dispatcher, err = NewDispatcher(&DispatcherDeps{
+			Config:    cfg,
+			Store:     deps.Store,
+			Catalog:   deps.Catalog,
+			Backend:   deps.Backend,
+			Privacy:   deps.Privacy,
+			UsageCaps: deps.UsageCaps,
+			Approvals: deps.Approvals,
+			Secrets:   deps.Secrets,
+			GroupBus:  groupBus,
+			ClarBus:   bus,
+			Now:       now,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &Service{
-		cfg:         cfg,
-		catalog:     deps.Catalog,
-		backend:     deps.Backend,
-		store:       deps.Store,
-		bus:         bus,
-		taintReader: deps.TaintReader,
-		secrets:     deps.Secrets,
-		now:         now,
+		cfg:           cfg,
+		catalog:       deps.Catalog,
+		backend:       deps.Backend,
+		store:         deps.Store,
+		bus:           bus,
+		groupBus:      groupBus,
+		dispatcher:    dispatcher,
+		privacy:       deps.Privacy,
+		usageCaps:     deps.UsageCaps,
+		approvals:     deps.Approvals,
+		taintReader:   deps.TaintReader,
+		secrets:       deps.Secrets,
+		now:           now,
+		extendResults: make(map[string]ExtendResponse),
+		retryResults:  make(map[string]RetryResponse),
 	}, nil
+}
+
+func (s *Service) Dispatcher() *Dispatcher {
+	if s == nil {
+		return nil
+	}
+	return s.dispatcher
 }
 
 func (s *Service) ListSpecialists(coordinatorID string) []SpecialistInfo {
@@ -273,19 +472,22 @@ func (s *Service) ListSpecialists(coordinatorID string) []SpecialistInfo {
 }
 
 type resolvedTaskPlan struct {
+	position      int
+	title         string
 	spec          SpecialistInfo
 	task          string
 	summary       string
+	after         []int
 	tools         []string
 	allowedTools  []string
 	budgetTokens  int64
 	budgetCost    int64
 	budgetTools   int
 	timeout       time.Duration
-	idempKey      string
 	workspaceMode string
 	repoPath      string
 	baseRef       string
+	private       bool
 }
 
 func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateResponse, error) {
@@ -301,8 +503,9 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 	if req.ParentOrigin == turn.OriginChild || req.ParentOrigin == turn.OriginWorkflow {
 		return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "nested delegation from %s origin is not permitted", req.ParentOrigin))
 	}
-	if req.Background && req.ParentWakeupDepth >= maxStaffWakeupDepth {
-		return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "background delegation wakeup depth limit (%d) reached", maxStaffWakeupDepth))
+	isAgent := req.IsAgent || (req.ParentWakeupDepth > 0 && req.ParentTurnID != "")
+	if req.ParentWakeupDepth >= maxStaffWakeupDepth {
+		return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "delegation wakeup depth limit (%d) reached", maxStaffWakeupDepth))
 	}
 	if len(req.Tasks) == 0 {
 		return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "at least one delegation task is required"))
@@ -332,6 +535,16 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 		screen = snap
 	}
 
+	groupTitle := strings.TrimSpace(req.Title)
+	if groupTitle != "" {
+		if utf8.RuneCountInString(groupTitle) > maxGroupTitleRunes {
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "title must be between 1 and %d runes", maxGroupTitleRunes))
+		}
+		if _, matched := secret.MatchSensitive(groupTitle, screen); matched {
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "title contains sensitive secret material and was blocked"))
+		}
+	}
+
 	taskCount := int64(len(req.Tasks))
 	var perTaskTokenCap int64
 	if req.ParentBudgetTokens > 0 {
@@ -357,20 +570,51 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 	}
 
 	plans := make([]resolvedTaskPlan, len(req.Tasks))
-	seenIdemp := make(map[string]struct{}, len(req.Tasks))
 	for i := range req.Tasks {
 		t := &req.Tasks[i]
+		pos := i + 1
 		taskText := strings.TrimSpace(t.Task)
-		if taskText == "" || utf8.RuneCountInString(taskText) > maxTaskRunes {
-			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d must be between 1 and %d runes", i+1, maxTaskRunes))
+		maxLen := maxTaskRunes
+		if len(t.After) > 0 {
+			maxLen = maxTaskRunesWithAfter
 		}
+		if taskText == "" || utf8.RuneCountInString(taskText) > maxLen {
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d must be between 1 and %d runes", pos, maxLen))
+		}
+		if _, matched := secret.MatchSensitive(taskText, screen); matched {
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "task %d contains sensitive secret material and was blocked", pos))
+		}
+		taskTitle := strings.TrimSpace(t.Title)
+		if taskTitle != "" {
+			if utf8.RuneCountInString(taskTitle) > maxTaskTitleRunes {
+				return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d title must be between 1 and %d runes", pos, maxTaskTitleRunes))
+			}
+			if _, matched := secret.MatchSensitive(taskTitle, screen); matched {
+				return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "task %d title contains sensitive secret material and was blocked", pos))
+			}
+		} else {
+			taskTitle = truncateRunesCount(summarizeDelegationTask(taskText, screen), maxTaskTitleRunes)
+			if taskTitle == "" {
+				taskTitle = fmt.Sprintf("Task %d", pos)
+			}
+		}
+
+		after := slices.Clone(t.After)
+		slices.Sort(after)
+		after = slices.Compact(after)
+		for _, dep := range after {
+			if dep < 1 || dep > len(req.Tasks) || dep == pos {
+				return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeTaskCycle, "task %d has invalid dependency position %d", pos, dep))
+			}
+		}
+
 		var preferID *string
 		if id := strings.TrimSpace(t.AgentID); id != "" {
 			preferID = &id
 		}
 		spec, err := s.catalog.ResolveSpecialist(coordinatorID, t.RoutingTags, preferID)
 		if err != nil {
-			return DelegateResponse{}, markPreFlight(Wrapf(ErrorCodeSpecialistDenied, err, "task %d specialist resolution failed", i+1))
+			return DelegateResponse{}, markPreFlight(Wrapf(ErrorCodeSpecialistDenied, err, "task %d specialist resolution failed", pos))
 		}
 		allowedTools, allowed := s.catalog.EffectiveDelegatedTools(coordinatorID, spec.ID)
 		if !allowed {
@@ -397,7 +641,7 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 			}
 		}
 		if t.BudgetTokens < 0 {
-			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d budget_tokens must be >= 0", i+1))
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d budget_tokens must be >= 0", pos))
 		}
 		budgetTokens := s.resolveTaskBudgetTokens(t.BudgetTokens, spec.DefaultBudgetTokens, perTaskTokenCap)
 		timeout := t.Timeout
@@ -413,51 +657,57 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 		if remainingDeadline > 0 && timeout > remainingDeadline {
 			timeout = remainingDeadline
 		}
-		idempKey := strings.TrimSpace(t.IdempotencyKey)
-		if idempKey != "" {
-			if _, dup := seenIdemp[idempKey]; dup {
-				return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "duplicate idempotency_key %q in delegation batch", idempKey))
-			}
-			seenIdemp[idempKey] = struct{}{}
-		} else if strings.TrimSpace(req.IdempotencyKey) != "" {
-			idempKey = fmt.Sprintf("%s:%d", strings.TrimSpace(req.IdempotencyKey), i)
-		}
 		workspaceMode := strings.TrimSpace(t.WorkspaceMode)
 		repoPath := strings.TrimSpace(t.RepoPath)
 		baseRef := strings.TrimSpace(t.BaseRef)
 		if workspaceMode != "" && workspaceMode != "shared" && workspaceMode != "worktree" {
-			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d workspace_mode must be shared or worktree", i+1))
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d workspace_mode must be shared or worktree", pos))
 		}
 		if workspaceMode != "worktree" && (repoPath != "" || baseRef != "") {
-			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d repo_path and base_ref require workspace_mode=worktree", i+1))
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d repo_path and base_ref require workspace_mode=worktree", pos))
 		}
-		if len(repoPath) > maxRepoPathBytes {
-			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d repo_path exceeds %d bytes", i+1, maxRepoPathBytes))
-		}
-		if strings.ContainsRune(repoPath, 0) {
-			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d repo_path contains NUL byte", i+1))
+		if len(repoPath) > maxRepoPathBytes || strings.ContainsRune(repoPath, 0) {
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d repo_path is invalid", pos))
 		}
 		if len(baseRef) > maxBaseRefBytes {
-			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d base_ref exceeds %d bytes", i+1, maxBaseRefBytes))
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d base_ref exceeds %d bytes", pos, maxBaseRefBytes))
 		}
 		if err := workspace.ValidateWorktreeBaseRef(baseRef); err != nil {
-			return DelegateResponse{}, markPreFlight(Wrapf(ErrorCodeInvalidArgument, err, "task %d invalid base_ref", i+1))
+			return DelegateResponse{}, markPreFlight(Wrapf(ErrorCodeInvalidArgument, err, "task %d invalid base_ref", pos))
 		}
 		plans[i] = resolvedTaskPlan{
+			position:      pos,
+			title:         taskTitle,
 			spec:          spec,
 			task:          taskText,
 			summary:       summarizeDelegationTask(taskText, screen),
+			after:         after,
 			tools:         requestedTools,
 			allowedTools:  allowedTools,
 			budgetTokens:  budgetTokens,
 			budgetCost:    perTaskCostMicros,
 			budgetTools:   perTaskToolsCap,
 			timeout:       timeout,
-			idempKey:      idempKey,
 			workspaceMode: workspaceMode,
 			repoPath:      repoPath,
 			baseRef:       baseRef,
+			private:       isAgentLocalOnly(s.privacy, spec.ID),
 		}
+	}
+
+	if err := validateTaskDAG(plans); err != nil {
+		return DelegateResponse{}, markPreFlight(err)
+	}
+	for i := range plans {
+		for _, depPos := range plans[i].after {
+			if plans[depPos-1].private && !plans[i].private {
+				return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePrivateDependency, "task %d depends on local-only task %d but is not local-only", plans[i].position, depPos))
+			}
+		}
+	}
+
+	if groupTitle == "" {
+		groupTitle = plans[0].title
 	}
 
 	parentTainted := req.ParentTainted
@@ -473,34 +723,183 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 		}
 	}
 
-	replyCtxJSON := strings.TrimSpace(string(req.ParentReplyCtx))
-	spawned := make([]SpawnedDelegation, len(plans))
-	spawnErrs := make([]error, len(plans))
-	var g errgroup.Group
-	g.SetLimit(s.cfg.MaxFanOut)
-	for i := range plans {
-		idx := i
-		plan := plans[i]
-		g.Go(func() error {
-			spawned[idx], spawnErrs[idx] = s.spawnOne(ctx, req, coordinatorID, replyCtxJSON, parentTainted, parentTaintSource, &plan)
-			return nil
-		})
+	var budgetPool, budgetScopeKey string
+	if attr, ok := aurausage.AttributionFromContext(ctx); ok {
+		budgetPool = attr.BudgetPool
+		budgetScopeKey = attr.ScopeKey
 	}
-	_ = g.Wait()
-
-	allFailedSpawn := true
-	for i := range plans {
-		if spawnErrs[i] == nil {
-			allFailedSpawn = false
-			break
+	var toolRestriction *turn.ToolRestriction
+	if r := turn.ToolRestrictionFrom(ctx); r != nil {
+		toolRestriction = &turn.ToolRestriction{
+			Allowed:           slices.Clone(r.Allowed),
+			AllowedRecipients: slices.Clone(r.AllowedRecipients),
+			AllowedDomains:    slices.Clone(r.AllowedDomains),
+			DenyDestructive:   r.DenyDestructive,
+			DenyTrustGrant:    r.DenyTrustGrant,
 		}
 	}
-	if allFailedSpawn && len(plans) == 1 {
-		return DelegateResponse{}, spawnErrs[0]
+
+	idemKey := strings.TrimSpace(req.IdempotencyKey)
+	if idemKey == "" {
+		var err error
+		idemKey, err = mintGroupID()
+		if err != nil {
+			return DelegateResponse{}, err
+		}
+	}
+	requestDigest := computeDelegateDigest(groupTitle, req.Check, plans)
+	replyCtxJSON := strings.TrimSpace(string(req.ParentReplyCtx))
+	maxCost := s.cfg.GroupMaxCostMicros
+	if maxCost <= 0 {
+		maxCost = defaultGroupMaxCostMicros
+	}
+	maxDur := time.Duration(s.cfg.GroupMaxDuration)
+	if maxDur <= 0 {
+		maxDur = defaultGroupMaxDuration
+	}
+	wakeupDepth := 0
+	if isAgent {
+		wakeupDepth = req.ParentWakeupDepth
+	}
+
+	var group GroupRecord
+	var tasks []GroupTaskRecord
+	var alreadyDeliveredToWaiter bool
+	if err := s.store.RunInTx(ctx, func(txCtx context.Context) error {
+		existing, found, gErr := s.store.GetGroupByIdempotencyKey(txCtx, req.ParentSessionID, idemKey)
+		if gErr != nil {
+			return gErr
+		}
+		if found {
+			if existing.RequestDigest != requestDigest {
+				return Errorf(ErrorCodeConflict, "staff.delegate idempotency key conflicts with existing group")
+			}
+			group = existing
+			var tErr error
+			tasks, tErr = s.store.ListGroupTasks(txCtx, existing.ID)
+			if tErr != nil {
+				return tErr
+			}
+			if !req.Background && existing.DeliveredTo == idemKey && existing.DeliveredRound == existing.Round {
+				alreadyDeliveredToWaiter = true
+			}
+			return nil
+		}
+		groupID, idErr := mintGroupID()
+		if idErr != nil {
+			return idErr
+		}
+		waiterID := ""
+		var waiterUntil time.Time
+		if !req.Background {
+			waiterID = idemKey
+			waiterUntil = now.Add(waiterLeaseDuration)
+		}
+		group = GroupRecord{
+			ID:                     groupID,
+			SessionID:              req.ParentSessionID,
+			ParentAgentID:          coordinatorID,
+			ParentOrigin:           string(req.ParentOrigin),
+			ParentReplyContextJSON: replyCtxJSON,
+			IdempotencyKey:         idemKey,
+			RequestDigest:          requestDigest,
+			Title:                  groupTitle,
+			State:                  GroupStateWorking,
+			Round:                  1,
+			RoundTurnID:            strings.TrimSpace(req.ParentTurnID),
+			WakeupDepth:            wakeupDepth,
+			Tainted:                parentTainted,
+			TaintSource:            parentTaintSource,
+			MaxCostMicros:          maxCost,
+			DeadlineAt:             now.Add(maxDur),
+			CheckRequested:         req.Check,
+			CheckState:             CheckStateNone,
+			WaiterID:               waiterID,
+			WaiterUntil:            waiterUntil,
+			CreatedAt:              now,
+			UpdatedAt:              now,
+		}
+		tasks = make([]GroupTaskRecord, len(plans))
+		for i := range plans {
+			p := &plans[i]
+			storedReq := StoredTaskRequest{
+				Prompt:          p.task,
+				RequestedTools:  slices.Clone(p.tools),
+				AllowedTools:    slices.Clone(p.allowedTools),
+				BudgetTokens:    p.budgetTokens,
+				BudgetCost:      p.budgetCost,
+				BudgetTools:     p.budgetTools,
+				TimeoutNanos:    int64(p.timeout),
+				WorkspaceMode:   p.workspaceMode,
+				RepoPath:        p.repoPath,
+				BaseRef:         p.baseRef,
+				ExecutionTarget: req.ExecutionTarget.Clone(),
+				ToolRestriction: toolRestriction,
+				BudgetPool:      budgetPool,
+				BudgetScopeKey:  budgetScopeKey,
+				OwnerID:         cmp.Or(strings.TrimSpace(req.OwnerID), principal.OwnerID),
+				PrincipalClass:  req.PrincipalClass,
+				TaskSummary:     p.summary,
+			}
+			reqBytes, mErr := json.Marshal(storedReq)
+			if mErr != nil {
+				return mErr
+			}
+			afterBytes, aErr := json.Marshal(p.after)
+			if aErr != nil {
+				return aErr
+			}
+			if string(afterBytes) == "null" {
+				afterBytes = []byte("[]")
+			}
+			tasks[i] = GroupTaskRecord{
+				GroupID:     groupID,
+				Position:    p.position,
+				Title:       p.title,
+				AgentID:     p.spec.ID,
+				RequestJSON: string(reqBytes),
+				AfterJSON:   string(afterBytes),
+				State:       TaskStateWaiting,
+				Attempt:     1,
+				Private:     p.private,
+				CreatedAt:   now,
+				UpdatedAt:   now,
+			}
+		}
+		if err := s.store.CreateGroup(txCtx, &group, tasks); err != nil {
+			return err
+		}
+		if s.usageCaps != nil {
+			if err := s.usageCaps.SetGroupCap(txCtx, GroupUsageKey(groupID), maxCost); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return DelegateResponse{}, err
+	}
+
+	allowPrivate := CanExposePrivateContent(!isAgent, isAgentLocalOnly(s.privacy, coordinatorID))
+	if alreadyDeliveredToWaiter {
+		return s.buildGroupDelegateResponse(ctx, &group, tasks, nil, allowPrivate, false, ""), nil
+	}
+
+	if s.dispatcher != nil {
+		_ = s.dispatcher.DispatchOnce(ctx)
+		s.dispatcher.Nudge()
+	}
+
+	freshGroup, found, gErr := s.store.GetGroup(ctx, group.ID)
+	if gErr == nil && found {
+		group = freshGroup
+	}
+	freshTasks, tErr := s.store.ListGroupTasks(ctx, group.ID)
+	if tErr == nil {
+		tasks = freshTasks
 	}
 
 	if req.Background {
-		return buildBackgroundResponse(plans, spawned, spawnErrs, parentTainted), nil
+		return s.buildGroupDelegateResponse(ctx, &group, tasks, nil, allowPrivate, false, ""), nil
 	}
 
 	var maxTimeout time.Duration
@@ -517,46 +916,291 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 		waitDeadline = req.ParentDeadline.UTC()
 	}
 
-	return s.waitForDelegations(ctx, plans, spawned, spawnErrs, parentTainted, waitDeadline)
+	return s.waitForGroupRound(ctx, group.ID, group.Round, idemKey, allowPrivate, waitDeadline)
 }
 
-func (s *Service) spawnOne(
-	ctx context.Context,
-	req *DelegateRequest,
-	coordinatorID, replyCtxJSON string,
-	parentTainted bool,
-	parentTaintSource string,
-	plan *resolvedTaskPlan,
-) (SpawnedDelegation, error) {
-	return s.backend.Spawn(ctx, &SpawnDelegationRequest{
-		IdempotencyKey:           plan.idempKey,
-		ParentSessionID:          req.ParentSessionID,
-		ParentTurnID:             req.ParentTurnID,
-		ParentInvocation:         req.ParentInvocation,
-		OwnerID:                  req.OwnerID,
-		ParentAgentID:            coordinatorID,
-		TargetAgentID:            plan.spec.ID,
-		Task:                     plan.task,
-		TaskSummary:              plan.summary,
-		RequestedTools:           plan.tools,
-		AllowedTools:             plan.allowedTools,
-		BudgetTokens:             plan.budgetTokens,
-		BudgetCostMicros:         plan.budgetCost,
-		BudgetTools:              plan.budgetTools,
-		Timeout:                  plan.timeout,
-		Background:               true,
-		SuppressCompletionWakeup: !req.Background,
-		ParentOrigin:             req.ParentOrigin,
-		ParentReplyContextJSON:   replyCtxJSON,
-		ParentWakeupDepth:        req.ParentWakeupDepth,
-		ParentTainted:            parentTainted,
-		ParentTaintSource:        parentTaintSource,
-		PrincipalClass:           req.PrincipalClass,
-		ExecutionTarget:          req.ExecutionTarget.Clone(),
-		WorkspaceMode:            plan.workspaceMode,
-		RepoPath:                 plan.repoPath,
-		BaseRef:                  plan.baseRef,
+func (s *Service) waitForGroupRound(ctx context.Context, groupID string, round int, waiterID string, allowPrivate bool, waitDeadline time.Time) (DelegateResponse, error) {
+	notify := make(chan struct{}, 1)
+	signalNotify := func() {
+		select {
+		case notify <- struct{}{}:
+		default:
+		}
+	}
+	unsubGroup := s.groupBus.Subscribe(func(id string) {
+		if id == groupID {
+			signalNotify()
+		}
 	})
+	defer unsubGroup()
+	unsubSettle := s.backend.SubscribeSettlement(func(string) {
+		signalNotify()
+	})
+	defer unsubSettle()
+	unsubClar := s.bus.Subscribe(func(string) {
+		signalNotify()
+	})
+	defer unsubClar()
+
+	now := s.now().UTC()
+	waitDur := waitDeadline.Sub(now)
+	if waitDur < 0 {
+		waitDur = 0
+	}
+	timer := time.NewTimer(waitDur)
+	defer timer.Stop()
+	poll := time.NewTicker(waiterPollInterval)
+	defer poll.Stop()
+	renew := time.NewTicker(waiterLeaseRenewInterval)
+	defer renew.Stop()
+
+	for {
+		if s.dispatcher != nil {
+			_ = s.dispatcher.DispatchOnce(ctx)
+		}
+		group, found, err := s.store.GetGroup(ctx, groupID)
+		if err != nil {
+			return DelegateResponse{}, err
+		}
+		if !found {
+			return DelegateResponse{}, Errorf(ErrorCodeGroupNotFound, "group %q not found", groupID)
+		}
+		tasks, err := s.store.ListGroupTasks(ctx, groupID)
+		if err != nil {
+			return DelegateResponse{}, err
+		}
+
+		childIDs := collectTaskChildIDs(tasks)
+		if len(childIDs) > 0 {
+			pendingClars, cErr := s.store.ListPendingByChildIDs(ctx, childIDs)
+			if cErr == nil && len(pendingClars) > 0 {
+				_ = s.store.ClearWaiterLease(ctx, groupID, waiterID, s.now().UTC())
+				for i := range pendingClars {
+					if !pendingClars[i].OwnerOnly {
+						_ = s.store.MarkWakeupDeliveredIfPending(ctx, pendingClars[i].TokenID, s.now().UTC())
+					}
+				}
+				return s.buildGroupDelegateResponse(ctx, &group, tasks, pendingClars, allowPrivate, false, "A task paused to ask a question. The group continues in the background."), nil
+			}
+			if s.approvals != nil {
+				if hasApproval, aErr := s.approvals.HasPendingApprovalForChildren(ctx, childIDs); aErr == nil && hasApproval {
+					_ = s.store.ClearWaiterLease(ctx, groupID, waiterID, s.now().UTC())
+					return s.buildGroupDelegateResponse(ctx, &group, tasks, nil, allowPrivate, false, "A task is waiting for owner approval. The group continues in the background."), nil
+				}
+			}
+		}
+
+		if group.State == GroupStatePausedLimit {
+			_ = s.store.ClearWaiterLease(ctx, groupID, waiterID, s.now().UTC())
+			return s.buildGroupDelegateResponse(ctx, &group, tasks, nil, allowPrivate, false, "The group paused at its spending limit. The owner can extend it or finish with completed parts."), nil
+		}
+
+		if group.Round != round || IsSettledGroupState(group.State) {
+			if group.DeliveredTo == waiterID && group.DeliveredRound == round {
+				return s.buildGroupDelegateResponse(ctx, &group, tasks, nil, allowPrivate, false, ""), nil
+			}
+			if group.State == GroupStateCancelled {
+				return s.buildGroupDelegateResponse(ctx, &group, tasks, nil, allowPrivate, false, "The group was cancelled."), nil
+			}
+			taken, takeErr := s.store.TakeWaiterReport(ctx, groupID, round, waiterID, s.now().UTC())
+			if takeErr != nil {
+				return DelegateResponse{}, takeErr
+			}
+			if taken {
+				return s.buildGroupDelegateResponse(ctx, &group, tasks, nil, allowPrivate, false, ""), nil
+			}
+			return DelegateResponse{
+				GroupID:               group.ID,
+				Round:                 group.Round,
+				State:                 group.State,
+				Delegations:           []DelegationOutcome{},
+				PendingClarifications: []PendingClarificationView{},
+				Missing:               []MissingDelegation{},
+				Attribution:           []AttributionEntry{},
+				Guidance:              "reported separately",
+			}, nil
+		}
+
+		select {
+		case <-notify:
+		case <-poll.C:
+		case <-renew.C:
+			leaseNow := s.now().UTC()
+			_, _ = s.store.SetWaiterLease(ctx, groupID, round, waiterID, leaseNow.Add(waiterLeaseDuration), leaseNow)
+		case <-timer.C:
+			_ = s.store.ClearWaiterLease(context.WithoutCancel(ctx), groupID, waiterID, s.now().UTC())
+			if s.dispatcher != nil {
+				s.dispatcher.Nudge()
+			}
+			return s.buildGroupDelegateResponse(ctx, &group, tasks, nil, allowPrivate, true, "Wait timed out; the group continues in the background and will report when finished."), nil
+		case <-ctx.Done():
+			_ = s.store.ClearWaiterLease(context.WithoutCancel(ctx), groupID, waiterID, s.now().UTC())
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				if s.dispatcher != nil {
+					s.dispatcher.Nudge()
+				}
+				return s.buildGroupDelegateResponse(context.WithoutCancel(ctx), &group, tasks, nil, allowPrivate, true, "Wait timed out; the group continues in the background and will report when finished."), nil
+			}
+			return DelegateResponse{}, ctx.Err()
+		}
+	}
+}
+
+func (s *Service) buildGroupDelegateResponse(
+	ctx context.Context,
+	group *GroupRecord,
+	tasks []GroupTaskRecord,
+	pendingClarifications []ClarificationRecord,
+	allowPrivate bool,
+	waitTimedOut bool,
+	overrideGuidance string,
+) DelegateResponse {
+	resp := DelegateResponse{
+		GroupID:               group.ID,
+		Round:                 group.Round,
+		State:                 group.State,
+		Delegations:           make([]DelegationOutcome, 0, len(tasks)),
+		PendingClarifications: make([]PendingClarificationView, 0, len(pendingClarifications)),
+		AwaitingClarification: len(pendingClarifications) > 0,
+		Tainted:               group.Tainted || len(pendingClarifications) > 0,
+		Missing:               []MissingDelegation{},
+		Attribution:           make([]AttributionEntry, 0, len(tasks)),
+	}
+	for i := range tasks {
+		t := &tasks[i]
+		name := t.AgentID
+		if s.catalog != nil {
+			if info, ok := s.catalog.Lookup(t.AgentID); ok && strings.TrimSpace(info.Name) != "" {
+				name = info.Name
+			}
+		}
+		var rec DelegationRecord
+		var hasRec bool
+		if strings.TrimSpace(t.ChildID) != "" {
+			rec, hasRec, _ = s.backend.Get(ctx, t.ChildID)
+		}
+		if hasRec && rec.Tainted {
+			resp.Tainted = true
+		}
+		isPrivate := t.Private || (hasRec && rec.Private)
+		outText := rec.Output
+		errMsg := rec.ErrorMessage
+		failedTool := rec.FailedTool
+		if isPrivate && !allowPrivate {
+			if t.State == TaskStateDone || strings.TrimSpace(outText) != "" {
+				outText = PrivateResultNotice
+			}
+			if t.ErrorCode != "" || rec.ErrorCode != "" {
+				errMsg = FixedErrorSentence(cmpOr(t.ErrorCode, rec.ErrorCode))
+			} else {
+				errMsg = ""
+			}
+			failedTool = ""
+		}
+		budgetTokens := rec.BudgetTokens
+		if budgetTokens == 0 {
+			if decodedReq, dErr := t.DecodeRequest(); dErr == nil {
+				budgetTokens = decodedReq.BudgetTokens
+			}
+		}
+		outcome := DelegationOutcome{
+			Position:       t.Position,
+			Title:          t.Title,
+			ChildID:        t.ChildID,
+			ChildSessionID: rec.ChildSessionID,
+			SpecialistID:   t.AgentID,
+			SpecialistName: name,
+			TaskSummary:    t.Title,
+			State:          t.State,
+			Status:         rec.Status,
+			Output:         outText,
+			Background:     true,
+			BudgetTokens:   budgetTokens,
+			TokensUsed:     rec.TokensUsed,
+			CostMicros:     rec.CostMicros,
+			Tainted:        rec.Tainted,
+			Private:        isPrivate,
+			StaleInput:     t.StaleInput,
+			ErrorCode:      cmpOr(t.ErrorCode, rec.ErrorCode),
+			ErrorMessage:   errMsg,
+			FailedTool:     failedTool,
+			WorkspaceRoot:  rec.WorkspaceRoot,
+			WorktreeBranch: rec.WorktreeBranch,
+			ChangedFiles:   slices.Clone(rec.ChangedFiles),
+			CommitsAhead:   rec.CommitsAhead,
+			Dirty:          rec.Dirty,
+			DiffStat:       rec.DiffStat,
+		}
+		resp.Delegations = append(resp.Delegations, outcome)
+		resp.Attribution = append(resp.Attribution, AttributionEntry{
+			ChildID:        t.ChildID,
+			SpecialistID:   t.AgentID,
+			SpecialistName: name,
+			State:          t.State,
+			TokensUsed:     rec.TokensUsed,
+			CostMicros:     rec.CostMicros,
+		})
+		switch t.State {
+		case TaskStateDone:
+			resp.CompletedCount++
+		case TaskStateFailed, TaskStateCancelled, TaskStateSkipped:
+			if outcome.ErrorCode == "deadline_exceeded" {
+				resp.TimedOutCount++
+			} else {
+				resp.FailedCount++
+			}
+			resp.Missing = append(resp.Missing, MissingDelegation{
+				ChildID:        t.ChildID,
+				SpecialistID:   t.AgentID,
+				SpecialistName: name,
+				Reason:         cmpOr(outcome.ErrorCode, t.State),
+				Detail:         errMsg,
+			})
+		default:
+			if waitTimedOut {
+				resp.TimedOutCount++
+			}
+		}
+	}
+	if strings.TrimSpace(group.CheckJSON) != "" {
+		var verdict CheckVerdict
+		if json.Unmarshal([]byte(group.CheckJSON), &verdict) == nil {
+			if group.CheckPrivate && !allowPrivate {
+				verdict.Summary = PrivateResultNotice
+				verdict.Findings = nil
+			}
+			resp.Check = &verdict
+		}
+	}
+	for i := range pendingClarifications {
+		c := &pendingClarifications[i]
+		name := c.SpecialistAgentID
+		if info, ok := s.catalog.Lookup(c.SpecialistAgentID); ok && strings.TrimSpace(info.Name) != "" {
+			name = info.Name
+		}
+		question := turn.NeutralizeUntrustedMarkers(c.Question)
+		contextSummary := turn.NeutralizeUntrustedMarkers(c.ContextSummary)
+		if c.OwnerOnly && !allowPrivate {
+			question = PrivateResultNotice
+			contextSummary = ""
+		}
+		resp.PendingClarifications = append(resp.PendingClarifications, PendingClarificationView{
+			TokenID:        c.TokenID,
+			ChildID:        c.ChildID,
+			SpecialistID:   c.SpecialistAgentID,
+			SpecialistName: name,
+			Question:       question,
+			ContextSummary: contextSummary,
+			OwnerOnly:      c.OwnerOnly,
+			ExpiresAt:      c.ExpiresAt.UTC().Format(time.RFC3339Nano),
+		})
+	}
+	if overrideGuidance != "" {
+		resp.Guidance = overrideGuidance
+	} else {
+		resp.Guidance = buildSynthesisGuidance(&resp)
+	}
+	return resp
 }
 
 func (s *Service) Message(ctx context.Context, req *MessageRequest) (MessageResponse, error) {
@@ -594,6 +1238,236 @@ func (s *Service) Message(ctx context.Context, req *MessageRequest) (MessageResp
 	if _, matched := secret.MatchSensitive(msgText, snap); matched {
 		return MessageResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "message contains sensitive secret material and was blocked"))
 	}
+
+	if gc, inGroup, gcErr := s.store.GetGroupChild(ctx, childID); gcErr != nil {
+		return MessageResponse{}, markPreFlight(gcErr)
+	} else if inGroup {
+		return s.messageGroupChild(ctx, req, &gc, msgText)
+	}
+
+	return s.messageUngroupedChild(ctx, req, childID, msgText)
+}
+
+func (s *Service) messageGroupChild(ctx context.Context, req *MessageRequest, gc *GroupChildRecord, msgText string) (MessageResponse, error) {
+	if gc.Role != ChildRoleWorker || !gc.HasPosition {
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodeTaskNotMessageable, "checker child cannot receive follow-up messages"))
+	}
+	group, found, err := s.store.GetGroup(ctx, gc.GroupID)
+	if err != nil {
+		return MessageResponse{}, markPreFlight(err)
+	}
+	if !found {
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodeGroupNotFound, "group %q not found", gc.GroupID))
+	}
+	parentSessionID := strings.TrimSpace(req.ParentSessionID)
+	if req.RequireParentSession && parentSessionID == "" {
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "session is required"))
+	}
+	if parentSessionID != "" && group.SessionID != parentSessionID {
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "delegation %q does not belong to the active session", gc.ChildID))
+	}
+	tasks, err := s.store.ListGroupTasks(ctx, group.ID)
+	if err != nil {
+		return MessageResponse{}, markPreFlight(err)
+	}
+	var task *GroupTaskRecord
+	for i := range tasks {
+		if tasks[i].Position == gc.Position {
+			task = &tasks[i]
+			break
+		}
+	}
+	if task == nil || task.ChildID != gc.ChildID || task.State == TaskStateSkipped {
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodeTaskNotMessageable, "task cannot receive follow-up messages"))
+	}
+	if group.State == GroupStatePausedLimit {
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodeGroupPaused, "group %q is paused at its spending limit", group.ID))
+	}
+
+	now := s.now().UTC()
+	idemKey := strings.TrimSpace(req.IdempotencyKey)
+	if idemKey == "" {
+		idemKey = fmt.Sprintf("staff-msg:%s:%d", gc.ChildID, now.UnixNano())
+	}
+	isSettled := IsSettledGroupState(group.State)
+	if isSettled && req.IsAgent && req.ParentWakeupDepth >= maxStaffWakeupDepth {
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "wakeup depth limit (%d) reached for follow-up round", maxStaffWakeupDepth))
+	}
+
+	if !isSettled && task.State == TaskStateRunning {
+		outcome, msgErr := s.backend.Message(ctx, &MessageDelegationRequest{
+			ChildID:           gc.ChildID,
+			ParentSessionID:   group.SessionID,
+			IdempotencyKey:    idemKey,
+			Message:           msgText,
+			Interrupt:         req.Interrupt,
+			Background:        true,
+			Timeout:           req.Timeout,
+			AdditionalTokens:  req.AdditionalTokens,
+			ParentTainted:     req.ParentTainted || group.Tainted,
+			ParentTaintSource: cmpOr(req.ParentTaintSource, group.TaintSource),
+		})
+		if msgErr != nil {
+			if fault.HasCode(msgErr, ErrorCodeRuntimeOverloaded) {
+				_, _ = s.store.SetTaskPendingMessage(ctx, group.ID, task.Position, task.State, task.ChildID, TaskStateWaiting, msgText, "", now)
+				if s.dispatcher != nil {
+					s.dispatcher.Nudge()
+				}
+				return MessageResponse{
+					GroupID:       group.ID,
+					Round:         group.Round,
+					ChildID:       gc.ChildID,
+					State:         TaskStateWaiting,
+					DeliveredMode: "queued_for_slot",
+					Tainted:       group.Tainted || req.ParentTainted,
+				}, nil
+			}
+			return MessageResponse{}, msgErr
+		}
+		if req.Background {
+			return MessageResponse{
+				GroupID:        group.ID,
+				Round:          group.Round,
+				ChildID:        outcome.ChildID,
+				ChildSessionID: outcome.SessionID,
+				Generation:     outcome.Generation,
+				State:          outcome.State,
+				DeliveredMode:  outcome.DeliveredMode,
+				Tainted:        group.Tainted || req.ParentTainted,
+			}, nil
+		}
+		allowPrivate := CanExposePrivateContent(!req.IsAgent, isAgentLocalOnly(s.privacy, cmpOr(req.CallerAgentID, group.ParentAgentID)))
+		waitDeadline := s.resolveWaitDeadline(req.Timeout, req.ParentDeadline)
+		resp, wErr := s.waitForMessageSettlement(ctx, &outcome, req.ParentTainted || group.Tainted, waitDeadline)
+		if wErr != nil {
+			return MessageResponse{}, wErr
+		}
+		resp.GroupID = group.ID
+		resp.Round = group.Round
+		if task.Private && !allowPrivate && strings.TrimSpace(resp.Output) != "" {
+			resp.Output = PrivateResultNotice
+		}
+		if s.dispatcher != nil {
+			_ = s.dispatcher.DispatchOnce(ctx)
+		}
+		return resp, nil
+	}
+
+	if !isSettled && (task.State == TaskStateWaiting || task.State == TaskStateStarting || task.State == TaskStatePaused) {
+		if _, err := s.store.SetTaskPendingMessage(ctx, group.ID, task.Position, task.State, task.ChildID, task.State, msgText, task.ErrorCode, now); err != nil {
+			return MessageResponse{}, err
+		}
+		if s.dispatcher != nil {
+			s.dispatcher.Nudge()
+		}
+		return MessageResponse{
+			GroupID:       group.ID,
+			Round:         group.Round,
+			ChildID:       gc.ChildID,
+			State:         task.State,
+			DeliveredMode: "stored_pending",
+			Tainted:       group.Tainted || req.ParentTainted,
+		}, nil
+	}
+
+	targetRound := group.Round
+	maxDur := time.Duration(s.cfg.GroupMaxDuration)
+	if maxDur <= 0 {
+		maxDur = defaultGroupMaxDuration
+	}
+	if err := s.store.RunInTx(ctx, func(txCtx context.Context) error {
+		if isSettled {
+			nextDepth := 0
+			if req.IsAgent {
+				nextDepth = req.ParentWakeupDepth
+			}
+			newRound, reopened, rErr := s.store.ReopenGroupNewRound(txCtx, group.ID, group.State, group.Round, strings.TrimSpace(req.ParentTurnID), nextDepth, now.Add(maxDur), now)
+			if rErr != nil {
+				return rErr
+			}
+			if !reopened {
+				return nil
+			}
+			targetRound = newRound
+		} else {
+			if err := s.store.ResetGroupCheck(txCtx, group.ID, group.Round, now); err != nil {
+				return err
+			}
+		}
+		for i := range tasks {
+			other := &tasks[i]
+			if other.Position == task.Position {
+				continue
+			}
+			if slices.Contains(other.AfterPositions(), task.Position) && other.State != TaskStateWaiting && other.State != TaskStateSkipped {
+				if err := s.store.MarkTaskStaleInput(txCtx, group.ID, other.Position, now); err != nil {
+					return err
+				}
+			}
+		}
+		_, err := s.store.SetTaskPendingMessage(txCtx, group.ID, task.Position, task.State, task.ChildID, TaskStateWaiting, msgText, "", now)
+		if err != nil {
+			return err
+		}
+		if !req.Background {
+			_, _ = s.store.SetWaiterLease(txCtx, group.ID, targetRound, idemKey, now.Add(waiterLeaseDuration), now)
+		}
+		return nil
+	}); err != nil {
+		return MessageResponse{}, err
+	}
+
+	if s.dispatcher != nil {
+		_ = s.dispatcher.DispatchOnce(ctx)
+		s.dispatcher.Nudge()
+	}
+
+	if req.Background {
+		return MessageResponse{
+			GroupID:       group.ID,
+			Round:         targetRound,
+			ChildID:       gc.ChildID,
+			State:         TaskStateWaiting,
+			DeliveredMode: "queued_followup",
+			Tainted:       group.Tainted || req.ParentTainted,
+		}, nil
+	}
+	allowPrivate := CanExposePrivateContent(!req.IsAgent, isAgentLocalOnly(s.privacy, cmpOr(req.CallerAgentID, group.ParentAgentID)))
+	waitDeadline := s.resolveWaitDeadline(req.Timeout, req.ParentDeadline)
+	waitResp, wErr := s.waitForGroupRound(ctx, group.ID, targetRound, idemKey, allowPrivate, waitDeadline)
+	if wErr != nil {
+		return MessageResponse{}, wErr
+	}
+	return messageResponseFromGroupWait(&waitResp, gc.ChildID, "queued_followup"), nil
+}
+
+func messageResponseFromGroupWait(waitResp *DelegateResponse, childID, deliveredMode string) MessageResponse {
+	res := MessageResponse{
+		GroupID:       waitResp.GroupID,
+		Round:         waitResp.Round,
+		ChildID:       childID,
+		State:         waitResp.State,
+		DeliveredMode: deliveredMode,
+		Tainted:       waitResp.Tainted,
+		TimedOut:      waitResp.TimedOutCount > 0,
+		Guidance:      waitResp.Guidance,
+	}
+	for i := range waitResp.Delegations {
+		d := &waitResp.Delegations[i]
+		if d.ChildID == childID {
+			res.ChildSessionID = d.ChildSessionID
+			res.State = d.State
+			res.Status = d.Status
+			res.Output = d.Output
+			res.TokensUsed = d.TokensUsed
+			res.CostMicros = d.CostMicros
+			break
+		}
+	}
+	return res
+}
+
+func (s *Service) messageUngroupedChild(ctx context.Context, req *MessageRequest, childID, msgText string) (MessageResponse, error) {
 	target, found, err := s.backend.Get(ctx, childID)
 	if err != nil {
 		return MessageResponse{}, markPreFlight(err)
@@ -603,16 +1477,12 @@ func (s *Service) Message(ctx context.Context, req *MessageRequest) (MessageResp
 	}
 	parentSessionID := strings.TrimSpace(req.ParentSessionID)
 	if req.RequireParentSession && parentSessionID == "" {
-		return MessageResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "agent session is required"))
+		return MessageResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "session is required"))
 	}
 	if parentSessionID != "" && target.ParentSessionID != parentSessionID {
 		return MessageResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "delegation %q does not belong to the active session", childID))
 	}
-	effectiveParentSession := parentSessionID
-	if effectiveParentSession == "" {
-		effectiveParentSession = target.ParentSessionID
-	}
-
+	effectiveParentSession := cmpOr(parentSessionID, target.ParentSessionID)
 	parentTainted := req.ParentTainted
 	parentTaintSource := strings.TrimSpace(req.ParentTaintSource)
 	if !parentTainted && s.taintReader != nil && effectiveParentSession != "" {
@@ -625,7 +1495,6 @@ func (s *Service) Message(ctx context.Context, req *MessageRequest) (MessageResp
 			parentTaintSource = string(mark.Source)
 		}
 	}
-
 	reqTimeout := req.Timeout
 	now := s.now().UTC()
 	if !req.ParentDeadline.IsZero() {
@@ -637,12 +1506,10 @@ func (s *Service) Message(ctx context.Context, req *MessageRequest) (MessageResp
 			reqTimeout = remaining
 		}
 	}
-
 	idemKey := strings.TrimSpace(req.IdempotencyKey)
 	if idemKey == "" {
 		idemKey = fmt.Sprintf("staff-msg:%s:%d", childID, now.UnixNano())
 	}
-
 	outcome, err := s.backend.Message(ctx, &MessageDelegationRequest{
 		ChildID:           childID,
 		ParentSessionID:   effectiveParentSession,
@@ -658,7 +1525,6 @@ func (s *Service) Message(ctx context.Context, req *MessageRequest) (MessageResp
 	if err != nil {
 		return MessageResponse{}, err
 	}
-
 	if req.Background {
 		return MessageResponse{
 			ChildID:        outcome.ChildID,
@@ -669,16 +1535,28 @@ func (s *Service) Message(ctx context.Context, req *MessageRequest) (MessageResp
 			Tainted:        parentTainted || target.Tainted,
 		}, nil
 	}
+	allowPrivate := CanExposePrivateContent(!req.IsAgent, isAgentLocalOnly(s.privacy, req.CallerAgentID))
+	waitDeadline := s.resolveWaitDeadline(reqTimeout, req.ParentDeadline)
+	resp, err := s.waitForMessageSettlement(ctx, &outcome, parentTainted, waitDeadline)
+	if err != nil {
+		return MessageResponse{}, err
+	}
+	if target.Private && !allowPrivate {
+		resp.Output = PrivateResultNotice
+	}
+	return resp, nil
+}
 
+func (s *Service) resolveWaitDeadline(reqTimeout time.Duration, parentDeadline time.Time) time.Time {
 	waitTimeout := reqTimeout
 	if waitTimeout <= 0 {
 		waitTimeout = defaultDelegationTimeout
 	}
 	waitDeadline := s.now().UTC().Add(waitTimeout)
-	if !req.ParentDeadline.IsZero() && req.ParentDeadline.UTC().Before(waitDeadline) {
-		waitDeadline = req.ParentDeadline.UTC()
+	if !parentDeadline.IsZero() && parentDeadline.UTC().Before(waitDeadline) {
+		waitDeadline = parentDeadline.UTC()
 	}
-	return s.waitForMessageSettlement(ctx, &outcome, parentTainted, waitDeadline)
+	return waitDeadline
 }
 
 func (s *Service) waitForMessageSettlement(
@@ -791,308 +1669,558 @@ func (s *Service) waitForMessageSettlement(
 	}
 }
 
-func (s *Service) waitForDelegations(
-	ctx context.Context,
-	plans []resolvedTaskPlan,
-	spawned []SpawnedDelegation,
-	spawnErrs []error,
-	parentTainted bool,
-	waitDeadline time.Time,
-) (DelegateResponse, error) {
-	childIDs := make([]string, 0, len(spawned))
-	tracked := make(map[string]struct{}, len(spawned))
-	for i := range spawned {
-		if spawnErrs[i] == nil && spawned[i].ChildID != "" {
-			childIDs = append(childIDs, spawned[i].ChildID)
-			tracked[spawned[i].ChildID] = struct{}{}
-		}
+func (s *Service) ListGroups(ctx context.Context, filter *ListFilter) (GroupListResponse, error) {
+	if s == nil || s.store == nil {
+		return GroupListResponse{}, Errorf(ErrorCodeUnavailable, "staff service is unavailable")
 	}
-	if len(childIDs) == 0 {
-		return s.buildCollectedResponse(plans, spawned, spawnErrs, nil, nil, parentTainted, false), nil
+	var f ListFilter
+	if filter != nil {
+		f = *filter
 	}
-
-	untrackWaiters := s.bus.TrackWaiters(childIDs)
-	defer untrackWaiters()
-
-	notify := make(chan struct{}, 1)
-	signalNotify := func(childID string) {
-		if _, ok := tracked[childID]; !ok {
-			return
-		}
-		select {
-		case notify <- struct{}{}:
-		default:
-		}
+	if f.Limit <= 0 || f.Limit > maxListedDelegations {
+		f.Limit = maxListedDelegations
 	}
-	unsubSettle := s.backend.SubscribeSettlement(signalNotify)
-	defer unsubSettle()
-	unsubClarify := s.bus.Subscribe(signalNotify)
-	defer unsubClarify()
-
-	waitDur := waitDeadline.Sub(s.now().UTC())
-	if waitDur < 0 {
-		waitDur = 0
+	groups, err := s.store.ListGroups(ctx, f.ParentSessionID, f.State, f.Limit)
+	if err != nil {
+		return GroupListResponse{}, err
 	}
-	timer := time.NewTimer(waitDur)
-	defer timer.Stop()
-
-	for {
-		records, allTerminal, err := s.loadDelegationRecords(ctx, childIDs)
-		if err != nil {
-			return DelegateResponse{}, err
+	rows := make([]GroupListItem, 0, len(groups))
+	for i := range groups {
+		g := &groups[i]
+		tasks, tErr := s.store.ListGroupTasks(ctx, g.ID)
+		if tErr != nil {
+			return GroupListResponse{}, tErr
 		}
-		pendingClarifications, err := s.store.ListPendingByChildIDs(ctx, childIDs)
-		if err != nil {
-			return DelegateResponse{}, err
-		}
-		if len(pendingClarifications) > 0 {
-			now := s.now().UTC()
-			for i := range pendingClarifications {
-				_ = s.store.MarkWakeupDeliveredIfPending(ctx, pendingClarifications[i].TokenID, now)
+		doneCount := 0
+		for j := range tasks {
+			if tasks[j].State == TaskStateDone {
+				doneCount++
 			}
-			return s.buildCollectedResponse(plans, spawned, spawnErrs, records, pendingClarifications, parentTainted, false), nil
 		}
-		if allTerminal {
-			return s.buildCollectedResponse(plans, spawned, spawnErrs, records, nil, parentTainted, false), nil
-		}
-
-		select {
-		case <-notify:
-		case <-timer.C:
-			finalRecords, _, _ := s.loadDelegationRecords(ctx, childIDs)
-			return s.buildCollectedResponse(plans, spawned, spawnErrs, finalRecords, nil, parentTainted, true), nil
-		case <-ctx.Done():
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				finalRecords, _, _ := s.loadDelegationRecords(context.WithoutCancel(ctx), childIDs)
-				return s.buildCollectedResponse(plans, spawned, spawnErrs, finalRecords, nil, parentTainted, true), nil
+		needsYou := s.groupNeedsYou(ctx, g, tasks)
+		var spent int64
+		if s.usageCaps != nil {
+			if used, uErr := s.usageCaps.GroupUsedMicros(ctx, GroupUsageKey(g.ID)); uErr == nil {
+				spent = used
 			}
-			return DelegateResponse{}, ctx.Err()
 		}
-	}
-}
-
-func (s *Service) loadDelegationRecords(ctx context.Context, childIDs []string) (records map[string]DelegationRecord, allTerminal bool, err error) {
-	records = make(map[string]DelegationRecord, len(childIDs))
-	allTerminal = true
-	for _, id := range childIDs {
-		rec, found, getErr := s.backend.Get(ctx, id)
-		if getErr != nil {
-			return nil, false, getErr
-		}
-		if !found {
-			allTerminal = false
-			continue
-		}
-		records[id] = rec
-		if !isTerminalChildState(rec.State) {
-			allTerminal = false
-		}
-	}
-	return records, allTerminal, nil
-}
-
-func buildBackgroundResponse(plans []resolvedTaskPlan, spawned []SpawnedDelegation, spawnErrs []error, parentTainted bool) DelegateResponse {
-	resp := DelegateResponse{
-		Delegations:           make([]DelegationOutcome, 0, len(plans)),
-		PendingClarifications: []PendingClarificationView{},
-		Tainted:               parentTainted,
-		Missing:               []MissingDelegation{},
-		Attribution:           make([]AttributionEntry, 0, len(plans)),
-	}
-	for i := range plans {
-		plan := plans[i]
-		if spawnErrs[i] != nil {
-			resp.FailedCount++
-			resp.Missing = append(resp.Missing, MissingDelegation{
-				SpecialistID:   plan.spec.ID,
-				SpecialistName: plan.spec.Name,
-				Reason:         "spawn_failed",
-				Detail:         spawnErrs[i].Error(),
-			})
-			continue
-		}
-		sp := spawned[i]
-		resp.Delegations = append(resp.Delegations, DelegationOutcome{
-			ChildID:        sp.ChildID,
-			ChildSessionID: sp.ChildSessionID,
-			SpecialistID:   plan.spec.ID,
-			SpecialistName: plan.spec.Name,
-			TaskSummary:    plan.summary,
-			State:          sp.State,
-			Background:     true,
-			BudgetTokens:   plan.budgetTokens,
-			Tainted:        parentTainted,
-			WorkspaceRoot:  sp.WorkspaceRoot,
-			WorktreeBranch: sp.WorktreeBranch,
-		})
-		resp.Attribution = append(resp.Attribution, AttributionEntry{
-			ChildID:        sp.ChildID,
-			SpecialistID:   plan.spec.ID,
-			SpecialistName: plan.spec.Name,
-			State:          sp.State,
+		rows = append(rows, GroupListItem{
+			GroupID:     g.ID,
+			Title:       g.Title,
+			State:       g.State,
+			NeedsYou:    needsYou,
+			Done:        doneCount,
+			Total:       len(tasks),
+			SpentMicros: spent,
+			UpdatedAt:   g.UpdatedAt.UTC().Format(time.RFC3339Nano),
 		})
 	}
-	resp.Guidance = "Background persona delegations are running. Continue conversing with the owner, steer an active run with aura_staff_message, inspect progress with aura_staff_list, or stop a delegation with aura_staff_cancel."
-	return resp
+	return GroupListResponse{
+		SchemaVersion: SnapshotSchemaVersion,
+		Rows:          rows,
+	}, nil
 }
 
-func (s *Service) buildCollectedResponse(
-	plans []resolvedTaskPlan,
-	spawned []SpawnedDelegation,
-	spawnErrs []error,
-	records map[string]DelegationRecord,
-	pendingClarifications []ClarificationRecord,
-	parentTainted bool,
-	waitTimedOut bool,
-) DelegateResponse {
-	resp := DelegateResponse{
-		Delegations:           make([]DelegationOutcome, 0, len(plans)),
-		PendingClarifications: make([]PendingClarificationView, 0, len(pendingClarifications)),
-		AwaitingClarification: len(pendingClarifications) > 0,
-		Tainted:               parentTainted || len(pendingClarifications) > 0,
-		Missing:               []MissingDelegation{},
-		Attribution:           make([]AttributionEntry, 0, len(plans)),
+func (s *Service) ShowGroup(ctx context.Context, req *ShowGroupRequest) (GroupDetailView, error) {
+	if s == nil || s.store == nil || s.backend == nil {
+		return GroupDetailView{}, Errorf(ErrorCodeUnavailable, "staff service is unavailable")
 	}
-	for i := range plans {
-		plan := plans[i]
-		if spawnErrs[i] != nil {
-			resp.FailedCount++
-			resp.Missing = append(resp.Missing, MissingDelegation{
-				SpecialistID:   plan.spec.ID,
-				SpecialistName: plan.spec.Name,
-				Reason:         "spawn_failed",
-				Detail:         spawnErrs[i].Error(),
-			})
-			continue
+	if req == nil || strings.TrimSpace(req.GroupID) == "" {
+		return GroupDetailView{}, Errorf(ErrorCodeInvalidArgument, "group_id is required")
+	}
+	group, found, err := s.store.GetGroup(ctx, req.GroupID)
+	if err != nil {
+		return GroupDetailView{}, err
+	}
+	if !found {
+		return GroupDetailView{}, Errorf(ErrorCodeGroupNotFound, "group %q not found", req.GroupID)
+	}
+	if req.CheckSession && strings.TrimSpace(req.ParentSessionID) != group.SessionID {
+		return GroupDetailView{}, Errorf(ErrorCodePermissionDenied, "session does not own group %q", req.GroupID)
+	}
+	tasks, err := s.store.ListGroupTasks(ctx, group.ID)
+	if err != nil {
+		return GroupDetailView{}, err
+	}
+	allowPrivate := CanExposePrivateContent(req.IsOwnerSurface, isAgentLocalOnly(s.privacy, req.CallerAgentID))
+
+	queued := (group.State == GroupStateWorking || group.State == GroupStateChecking)
+	taskViews := make([]GroupTaskView, 0, len(tasks))
+	for i := range tasks {
+		t := &tasks[i]
+		if t.State == TaskStateStarting || t.State == TaskStateRunning {
+			queued = false
 		}
-		sp := spawned[i]
-		rec, ok := records[sp.ChildID]
-		if !ok {
-			rec = DelegationRecord{
-				ChildID:        sp.ChildID,
-				ChildSessionID: sp.ChildSessionID,
-				AgentID:        plan.spec.ID,
-				TaskSummary:    plan.summary,
-				State:          sp.State,
+		name := t.AgentID
+		if s.catalog != nil {
+			if info, ok := s.catalog.Lookup(t.AgentID); ok && strings.TrimSpace(info.Name) != "" {
+				name = info.Name
 			}
 		}
-		if rec.Tainted {
-			resp.Tainted = true
+		var rec DelegationRecord
+		var hasRec bool
+		if strings.TrimSpace(t.ChildID) != "" {
+			rec, hasRec, _ = s.backend.Get(ctx, t.ChildID)
 		}
-		outcome := DelegationOutcome{
-			ChildID:        rec.ChildID,
-			ChildSessionID: rec.ChildSessionID,
-			SpecialistID:   plan.spec.ID,
-			SpecialistName: plan.spec.Name,
-			TaskSummary:    plan.summary,
-			State:          rec.State,
-			Status:         rec.Status,
-			Output:         rec.Output,
-			Background:     rec.Background,
-			BudgetTokens:   plan.budgetTokens,
+		isPrivate := t.Private || (hasRec && rec.Private)
+		outText := rec.Output
+		errMsg := rec.ErrorMessage
+		if isPrivate && !allowPrivate {
+			if t.State == TaskStateDone || strings.TrimSpace(outText) != "" {
+				outText = PrivateResultNotice
+			}
+			if code := cmpOr(t.ErrorCode, rec.ErrorCode); code != "" {
+				errMsg = FixedErrorSentence(code)
+			} else {
+				errMsg = ""
+			}
+		}
+		after := t.AfterPositions()
+		if after == nil {
+			after = []int{}
+		}
+		taskViews = append(taskViews, GroupTaskView{
+			Position:       t.Position,
+			Title:          t.Title,
+			AgentID:        t.AgentID,
+			SpecialistName: name,
+			After:          after,
+			State:          t.State,
+			Attempt:        t.Attempt,
+			ChildID:        t.ChildID,
+			Private:        isPrivate,
+			StaleInput:     t.StaleInput,
+			Output:         outText,
 			TokensUsed:     rec.TokensUsed,
 			CostMicros:     rec.CostMicros,
-			Tainted:        rec.Tainted,
-			ErrorCode:      rec.ErrorCode,
-			ErrorMessage:   rec.ErrorMessage,
-			FailedTool:     rec.FailedTool,
+			ErrorCode:      cmpOr(t.ErrorCode, rec.ErrorCode),
+			ErrorMessage:   errMsg,
 			WorkspaceRoot:  rec.WorkspaceRoot,
 			WorktreeBranch: rec.WorktreeBranch,
 			ChangedFiles:   slices.Clone(rec.ChangedFiles),
 			CommitsAhead:   rec.CommitsAhead,
 			Dirty:          rec.Dirty,
-			DiffStat:       rec.DiffStat,
-		}
-		resp.Delegations = append(resp.Delegations, outcome)
-		resp.Attribution = append(resp.Attribution, AttributionEntry{
-			ChildID:        rec.ChildID,
-			SpecialistID:   plan.spec.ID,
-			SpecialistName: plan.spec.Name,
-			State:          rec.State,
-			TokensUsed:     rec.TokensUsed,
-			CostMicros:     rec.CostMicros,
-		})
-		switch rec.State {
-		case "succeeded":
-			resp.CompletedCount++
-		case "deadline_exceeded":
-			resp.TimedOutCount++
-			detail := rec.ErrorMessage
-			if rec.ErrorCode != "" && detail != "" {
-				detail = rec.ErrorCode + ": " + detail
-			} else if rec.ErrorCode != "" {
-				detail = rec.ErrorCode
-			}
-			resp.Missing = append(resp.Missing, MissingDelegation{
-				ChildID:        rec.ChildID,
-				SpecialistID:   plan.spec.ID,
-				SpecialistName: plan.spec.Name,
-				Reason:         "timed_out",
-				Detail:         detail,
-			})
-		case "failed", "cancelled", "interrupted":
-			resp.FailedCount++
-			detail := rec.ErrorMessage
-			if rec.ErrorCode != "" && detail != "" {
-				detail = rec.ErrorCode + ": " + detail
-			} else if rec.ErrorCode != "" {
-				detail = rec.ErrorCode
-			}
-			resp.Missing = append(resp.Missing, MissingDelegation{
-				ChildID:        rec.ChildID,
-				SpecialistID:   plan.spec.ID,
-				SpecialistName: plan.spec.Name,
-				Reason:         rec.State,
-				Detail:         detail,
-			})
-		default:
-			if waitTimedOut {
-				resp.TimedOutCount++
-				resp.Missing = append(resp.Missing, MissingDelegation{
-					ChildID:        rec.ChildID,
-					SpecialistID:   plan.spec.ID,
-					SpecialistName: plan.spec.Name,
-					Reason:         "timed_out",
-					Detail:         "delegation still running after synchronous wait timeout",
-				})
-			}
-		}
-	}
-
-	for i := range pendingClarifications {
-		c := &pendingClarifications[i]
-		name := c.SpecialistAgentID
-		if info, ok := s.catalog.Lookup(c.SpecialistAgentID); ok && strings.TrimSpace(info.Name) != "" {
-			name = info.Name
-		}
-		resp.PendingClarifications = append(resp.PendingClarifications, PendingClarificationView{
-			TokenID:        c.TokenID,
-			ChildID:        c.ChildID,
-			SpecialistID:   c.SpecialistAgentID,
-			SpecialistName: name,
-			Question:       turn.NeutralizeUntrustedMarkers(c.Question),
-			ContextSummary: turn.NeutralizeUntrustedMarkers(c.ContextSummary),
-			ExpiresAt:      c.ExpiresAt.UTC().Format(time.RFC3339Nano),
 		})
 	}
-
-	resp.Guidance = buildSynthesisGuidance(&resp)
-	return resp
+	if group.CheckState == CheckStateStarting || group.CheckState == CheckStateRunning {
+		queued = false
+	}
+	var spent int64
+	if s.usageCaps != nil {
+		if used, uErr := s.usageCaps.GroupUsedMicros(ctx, GroupUsageKey(group.ID)); uErr == nil {
+			spent = used
+		}
+	}
+	var checkView *CheckVerdict
+	checkNotice := ""
+	if strings.TrimSpace(group.CheckJSON) != "" {
+		var verdict CheckVerdict
+		if json.Unmarshal([]byte(group.CheckJSON), &verdict) == nil {
+			if group.CheckPrivate && !allowPrivate {
+				verdict.Summary = PrivateResultNotice
+				verdict.Findings = nil
+				checkNotice = PrivateResultNotice
+			}
+			checkView = &verdict
+		}
+	}
+	completedAt := ""
+	if !group.CompletedAt.IsZero() {
+		completedAt = group.CompletedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return GroupDetailView{
+		GroupID:       group.ID,
+		SessionID:     group.SessionID,
+		Title:         group.Title,
+		State:         group.State,
+		Queued:        queued,
+		NeedsYou:      s.groupNeedsYou(ctx, &group, tasks),
+		Round:         group.Round,
+		MaxCostMicros: group.MaxCostMicros,
+		SpentMicros:   spent,
+		CheckState:    group.CheckState,
+		Check:         checkView,
+		CheckNotice:   checkNotice,
+		Tainted:       group.Tainted,
+		DeadlineAt:    group.DeadlineAt.UTC().Format(time.RFC3339Nano),
+		CreatedAt:     group.CreatedAt.UTC().Format(time.RFC3339Nano),
+		UpdatedAt:     group.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		CompletedAt:   completedAt,
+		Tasks:         taskViews,
+	}, nil
 }
 
-func buildSynthesisGuidance(resp *DelegateResponse) string {
-	if resp.AwaitingClarification {
-		return "One or more specialists paused with a clarification question in pending_clarifications. Answer directly with aura_staff_answer(token_id, answer) if you know the answer, or ask the owner via ask_question first, then check remaining delegations with aura_staff_list."
+func (s *Service) groupNeedsYou(ctx context.Context, group *GroupRecord, tasks []GroupTaskRecord) bool {
+	if group.State == GroupStatePausedLimit {
+		return true
 	}
-	var parts []string
-	parts = append(parts, "Synthesize the specialist outputs in one coherent voice with clear attribution.")
-	if resp.CompletedCount >= 2 {
-		parts = append(parts, "If specialists disagree or present conflicting conclusions, surface each position explicitly rather than silently choosing one.")
+	childIDs := collectTaskChildIDs(tasks)
+	if len(childIDs) == 0 {
+		return false
 	}
-	if len(resp.Missing) > 0 {
-		parts = append(parts, "Explicitly report the missing or failed specialist pieces listed in missing[].")
+	if pending, err := s.store.ListPendingByChildIDs(ctx, childIDs); err == nil && len(pending) > 0 {
+		return true
 	}
-	return strings.Join(parts, " ")
+	if s.approvals != nil {
+		if has, err := s.approvals.HasPendingApprovalForChildren(ctx, childIDs); err == nil && has {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) Retry(ctx context.Context, req *RetryRequest) (RetryResponse, error) {
+	if s == nil || s.store == nil {
+		return RetryResponse{}, Errorf(ErrorCodeUnavailable, "staff service is unavailable")
+	}
+	if req == nil || strings.TrimSpace(req.GroupID) == "" {
+		return RetryResponse{}, Errorf(ErrorCodeInvalidArgument, "group_id is required")
+	}
+	idemKey := strings.TrimSpace(req.IdempotencyKey)
+	if idemKey != "" {
+		cacheKey := req.GroupID + ":" + idemKey
+		s.idemMu.Lock()
+		prev, ok := s.retryResults[cacheKey]
+		s.idemMu.Unlock()
+		if ok {
+			return prev, nil
+		}
+	}
+
+	group, found, err := s.store.GetGroup(ctx, req.GroupID)
+	if err != nil {
+		return RetryResponse{}, err
+	}
+	if !found {
+		return RetryResponse{}, Errorf(ErrorCodeGroupNotFound, "group %q not found", req.GroupID)
+	}
+	if req.CheckSession && strings.TrimSpace(req.ParentSessionID) != group.SessionID {
+		return RetryResponse{}, Errorf(ErrorCodePermissionDenied, "session does not own group %q", req.GroupID)
+	}
+	if group.State == GroupStatePausedLimit {
+		return RetryResponse{}, Errorf(ErrorCodeGroupPaused, "group %q is paused at its spending limit", group.ID)
+	}
+	if IsSettledGroupState(group.State) && req.IsAgent && req.ParentWakeupDepth >= maxStaffWakeupDepth {
+		return RetryResponse{}, Errorf(ErrorCodePermissionDenied, "wakeup depth limit (%d) reached for retry", maxStaffWakeupDepth)
+	}
+
+	tasks, err := s.store.ListGroupTasks(ctx, group.ID)
+	if err != nil {
+		return RetryResponse{}, err
+	}
+	taskByPos := make(map[int]*GroupTaskRecord, len(tasks))
+	for i := range tasks {
+		taskByPos[tasks[i].Position] = &tasks[i]
+	}
+	selected := make(map[int]bool)
+	if len(req.Positions) == 0 {
+		for i := range tasks {
+			st := tasks[i].State
+			if st == TaskStateFailed || st == TaskStateCancelled || st == TaskStateSkipped {
+				selected[tasks[i].Position] = true
+			}
+		}
+	} else {
+		for _, pos := range req.Positions {
+			t, ok := taskByPos[pos]
+			if !ok {
+				return RetryResponse{}, Errorf(ErrorCodeInvalidArgument, "position %d does not exist in group %q", pos, group.ID)
+			}
+			if t.State == TaskStateFailed || t.State == TaskStateCancelled || t.State == TaskStateSkipped {
+				selected[pos] = true
+			}
+		}
+		changed := true
+		for changed {
+			changed = false
+			for pos := range selected {
+				t := taskByPos[pos]
+				for _, dep := range t.AfterPositions() {
+					depTask := taskByPos[dep]
+					if depTask != nil && (depTask.State == TaskStateFailed || depTask.State == TaskStateCancelled || depTask.State == TaskStateSkipped) && !selected[dep] {
+						selected[dep] = true
+						changed = true
+					}
+				}
+			}
+			for i := range tasks {
+				t := &tasks[i]
+				if t.State != TaskStateSkipped || selected[t.Position] {
+					continue
+				}
+				for _, dep := range t.AfterPositions() {
+					if selected[dep] {
+						selected[t.Position] = true
+						changed = true
+						break
+					}
+				}
+			}
+		}
+	}
+
+	positions := make([]int, 0, len(selected))
+	for pos := range selected {
+		positions = append(positions, pos)
+	}
+	slices.Sort(positions)
+	if len(positions) == 0 {
+		return RetryResponse{GroupID: group.ID, Round: group.Round, Positions: []int{}}, nil
+	}
+
+	now := s.now().UTC()
+	maxDur := time.Duration(s.cfg.GroupMaxDuration)
+	if maxDur <= 0 {
+		maxDur = defaultGroupMaxDuration
+	}
+	targetRound := group.Round
+	if err := s.store.RunInTx(ctx, func(txCtx context.Context) error {
+		latest, ok, gErr := s.store.GetGroup(txCtx, group.ID)
+		if gErr != nil || !ok {
+			return gErr
+		}
+		if latest.State == GroupStatePausedLimit {
+			return Errorf(ErrorCodeGroupPaused, "group %q is paused at its spending limit", group.ID)
+		}
+		if IsSettledGroupState(latest.State) {
+			nextDepth := 0
+			if req.IsAgent {
+				nextDepth = req.ParentWakeupDepth
+			}
+			newRound, reopened, rErr := s.store.ReopenGroupNewRound(txCtx, latest.ID, latest.State, latest.Round, strings.TrimSpace(req.ParentTurnID), nextDepth, now.Add(maxDur), now)
+			if rErr != nil {
+				return rErr
+			}
+			if !reopened {
+				targetRound = latest.Round
+				return nil
+			}
+			targetRound = newRound
+		} else {
+			targetRound = latest.Round
+			if err := s.store.ResetGroupCheck(txCtx, latest.ID, latest.Round, now); err != nil {
+				return err
+			}
+		}
+		for _, pos := range positions {
+			t := taskByPos[pos]
+			_, err := s.store.ResetTaskForRetry(txCtx, latest.ID, pos, t.State, now)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return RetryResponse{}, err
+	}
+
+	if s.dispatcher != nil {
+		_ = s.dispatcher.DispatchOnce(ctx)
+		s.dispatcher.Nudge()
+	}
+
+	res := RetryResponse{GroupID: group.ID, Round: targetRound, Positions: positions}
+	if idemKey != "" {
+		s.recordRetryResult(group.ID+":"+idemKey, res)
+	}
+	return res, nil
+}
+
+func (s *Service) Finish(ctx context.Context, req *FinishRequest) (FinishResponse, error) {
+	if s == nil || s.store == nil || s.backend == nil {
+		return FinishResponse{}, Errorf(ErrorCodeUnavailable, "staff service is unavailable")
+	}
+	if req == nil || strings.TrimSpace(req.GroupID) == "" {
+		return FinishResponse{}, Errorf(ErrorCodeInvalidArgument, "group_id is required")
+	}
+	group, found, err := s.store.GetGroup(ctx, req.GroupID)
+	if err != nil {
+		return FinishResponse{}, err
+	}
+	if !found {
+		return FinishResponse{}, Errorf(ErrorCodeGroupNotFound, "group %q not found", req.GroupID)
+	}
+	if req.CheckSession && strings.TrimSpace(req.ParentSessionID) != group.SessionID {
+		return FinishResponse{}, Errorf(ErrorCodePermissionDenied, "session does not own group %q", req.GroupID)
+	}
+	if IsSettledGroupState(group.State) {
+		return FinishResponse{GroupID: group.ID, State: group.State}, nil
+	}
+
+	now := s.now().UTC()
+	var cancelTargets []CancelTarget
+	var childIDs []string
+	var finalState string
+	if err := s.store.RunInTx(ctx, func(txCtx context.Context) error {
+		latest, ok, gErr := s.store.GetGroup(txCtx, group.ID)
+		if gErr != nil || !ok {
+			return gErr
+		}
+		if IsSettledGroupState(latest.State) {
+			finalState = latest.State
+			return nil
+		}
+		tasks, tErr := s.store.ListGroupTasks(txCtx, latest.ID)
+		if tErr != nil {
+			return tErr
+		}
+		for i := range tasks {
+			t := &tasks[i]
+			if IsSettledTaskState(t.State) {
+				continue
+			}
+			if strings.TrimSpace(t.ChildID) != "" {
+				childIDs = append(childIDs, t.ChildID)
+				if target, cErr := s.backend.PrepareCancelOne(txCtx, latest.SessionID, t.ChildID, now); cErr == nil {
+					cancelTargets = append(cancelTargets, target)
+				}
+				_ = s.store.CancelByChild(txCtx, t.ChildID, now)
+			}
+			_, _ = s.store.TransitionTask(txCtx, latest.ID, t.Position, t.State, t.ChildID, TaskStateCancelled, "cancelled", true, true, now)
+			t.State = TaskStateCancelled
+		}
+		if checker, hasChecker, _ := s.store.LatestCheckerChild(txCtx, latest.ID, latest.Round); hasChecker {
+			if target, cErr := s.backend.PrepareCancelOne(txCtx, latest.SessionID, checker.ChildID, now); cErr == nil {
+				cancelTargets = append(cancelTargets, target)
+			}
+		}
+		finalState = deriveSettledGroupState(tasks)
+		_, err := s.store.FinishGroupState(txCtx, latest.ID, latest.State, latest.Round, finalState, now)
+		return err
+	}); err != nil {
+		return FinishResponse{}, err
+	}
+	if s.approvals != nil && len(childIDs) > 0 {
+		_ = s.approvals.CancelApprovalsForChildren(ctx, childIDs)
+	}
+	_ = s.FinalizeCancel(ctx, cancelTargets)
+	s.groupBus.Notify(group.ID)
+	if s.dispatcher != nil {
+		s.dispatcher.Nudge()
+	}
+	return FinishResponse{GroupID: group.ID, State: finalState}, nil
+}
+
+func (s *Service) Extend(ctx context.Context, req *ExtendRequest) (ExtendResponse, error) {
+	if s == nil || s.store == nil {
+		return ExtendResponse{}, Errorf(ErrorCodeUnavailable, "staff service is unavailable")
+	}
+	if req == nil || strings.TrimSpace(req.GroupID) == "" {
+		return ExtendResponse{}, Errorf(ErrorCodeInvalidArgument, "group_id is required")
+	}
+	if req.IsAgent {
+		return ExtendResponse{}, Errorf(ErrorCodePermissionDenied, "only the owner may extend a group spending limit")
+	}
+	if req.AmountMicros < minExtendAmountMicros || req.AmountMicros > maxExtendAmountMicros {
+		return ExtendResponse{}, Errorf(ErrorCodeInvalidArgument, "amount_micros must be between %d and %d", minExtendAmountMicros, maxExtendAmountMicros)
+	}
+	idemKey := strings.TrimSpace(req.IdempotencyKey)
+	if idemKey != "" {
+		cacheKey := req.GroupID + ":" + idemKey
+		s.idemMu.Lock()
+		prev, ok := s.extendResults[cacheKey]
+		s.idemMu.Unlock()
+		if ok {
+			return prev, nil
+		}
+	}
+
+	now := s.now().UTC()
+	var updatedMax int64
+	if err := s.store.RunInTx(ctx, func(txCtx context.Context) error {
+		group, found, gErr := s.store.GetGroup(txCtx, req.GroupID)
+		if gErr != nil {
+			return gErr
+		}
+		if !found {
+			return Errorf(ErrorCodeGroupNotFound, "group %q not found", req.GroupID)
+		}
+		if req.CheckSession && strings.TrimSpace(req.ParentSessionID) != group.SessionID {
+			return Errorf(ErrorCodePermissionDenied, "session does not own group %q", req.GroupID)
+		}
+		if IsSettledGroupState(group.State) {
+			return Errorf(ErrorCodeGroupClosed, "group %q is already settled (%s)", group.ID, group.State)
+		}
+		updatedMax = group.MaxCostMicros + req.AmountMicros
+		ok, eErr := s.store.ExtendGroupLimit(txCtx, group.ID, group.State, group.Round, updatedMax, now)
+		if eErr != nil {
+			return eErr
+		}
+		if !ok {
+			latest, _, _ := s.store.GetGroup(txCtx, group.ID)
+			updatedMax = latest.MaxCostMicros
+			return nil
+		}
+		if !group.WaitingSince.IsZero() {
+			pausedDur := now.Sub(group.WaitingSince)
+			if pausedDur < 0 {
+				pausedDur = 0
+			}
+			_ = s.store.UpdateGroupTiming(txCtx, group.ID, group.Round, group.DeadlineAt.Add(pausedDur), time.Time{}, now)
+		}
+		if s.usageCaps != nil {
+			if err := s.usageCaps.SetGroupCap(txCtx, GroupUsageKey(group.ID), updatedMax); err != nil {
+				return err
+			}
+		}
+		tasks, tErr := s.store.ListGroupTasks(txCtx, group.ID)
+		if tErr != nil {
+			return tErr
+		}
+		allTasksSettled := true
+		for i := range tasks {
+			t := &tasks[i]
+			if !IsSettledTaskState(t.State) {
+				allTasksSettled = false
+			}
+			if t.State == TaskStatePaused {
+				_, _ = s.store.SetTaskPendingMessage(txCtx, group.ID, t.Position, TaskStatePaused, t.ChildID, TaskStateWaiting, pausedContinueMessage, "", now)
+			}
+		}
+		if group.State == GroupStatePausedLimit && allTasksSettled && group.CheckState == CheckStateDue {
+			_, _ = s.store.MarkCheckDue(txCtx, group.ID, group.Round, group.CheckPrivate, now)
+		}
+		return nil
+	}); err != nil {
+		return ExtendResponse{}, err
+	}
+
+	s.groupBus.Notify(req.GroupID)
+	if s.dispatcher != nil {
+		_ = s.dispatcher.DispatchOnce(ctx)
+		s.dispatcher.Nudge()
+	}
+
+	res := ExtendResponse{GroupID: req.GroupID, MaxCostMicros: updatedMax}
+	if idemKey != "" {
+		s.recordExtendResult(req.GroupID+":"+idemKey, res)
+	}
+	return res, nil
+}
+
+func (s *Service) CancelGroupsByTurn(ctx context.Context, sessionID, turnID string) error {
+	if s == nil || s.store == nil || s.backend == nil {
+		return Errorf(ErrorCodeUnavailable, "staff service is unavailable")
+	}
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(turnID) == "" {
+		return nil
+	}
+	groups, err := s.store.ListGroupsByTurn(ctx, sessionID, turnID)
+	if err != nil {
+		return err
+	}
+	var allTargets []CancelTarget
+	for i := range groups {
+		targets, cErr := s.PrepareCancel(ctx, &CancelRequest{
+			ParentSessionID: sessionID,
+			GroupID:         groups[i].ID,
+		})
+		if cErr != nil {
+			continue
+		}
+		allTargets = append(allTargets, targets...)
+	}
+	return s.FinalizeCancel(ctx, allTargets)
 }
 
 func (s *Service) Snapshot(ctx context.Context, filter *ListFilter) (StaffSnapshot, error) {
@@ -1169,21 +2297,49 @@ func (s *Service) PrepareCancel(ctx context.Context, req *CancelRequest) ([]Canc
 		return nil, errNilArgument("request")
 	}
 	now := s.now().UTC()
+	if groupID := strings.TrimSpace(req.GroupID); groupID != "" {
+		return s.prepareCancelGroup(ctx, strings.TrimSpace(req.ParentSessionID), groupID, now)
+	}
 	if req.All {
-		targets, err := s.backend.PrepareCancelAll(ctx, strings.TrimSpace(req.ParentSessionID), strings.TrimSpace(req.ParentTurnID), now)
+		var targets []CancelTarget
+		var openGroups []GroupRecord
+		var err error
+		if req.Everywhere {
+			openGroups, err = s.store.ListOpenGroups(ctx, 256)
+		} else {
+			openGroups, err = s.store.ListGroups(ctx, strings.TrimSpace(req.ParentSessionID), "", 256)
+		}
 		if err != nil {
 			return nil, err
 		}
-		for i := range targets {
-			if err := s.store.CancelByChild(ctx, targets[i].ChildID, now); err != nil {
-				return nil, err
+		for i := range openGroups {
+			if IsSettledGroupState(openGroups[i].State) {
+				continue
 			}
+			gTargets, gErr := s.prepareCancelGroup(ctx, openGroups[i].SessionID, openGroups[i].ID, now)
+			if gErr != nil {
+				return nil, gErr
+			}
+			targets = append(targets, gTargets...)
+		}
+		if !req.Everywhere && strings.TrimSpace(req.ParentSessionID) != "" {
+			childTargets, cErr := s.backend.PrepareCancelAll(ctx, strings.TrimSpace(req.ParentSessionID), strings.TrimSpace(req.ParentTurnID), now)
+			if cErr != nil {
+				return nil, cErr
+			}
+			for i := range childTargets {
+				_ = s.store.CancelByChild(ctx, childTargets[i].ChildID, now)
+			}
+			targets = append(targets, childTargets...)
 		}
 		return targets, nil
 	}
 	childID := strings.TrimSpace(req.ChildID)
 	if childID == "" {
-		return nil, Errorf(ErrorCodeInvalidArgument, "child_id is required when all is false")
+		return nil, Errorf(ErrorCodeInvalidArgument, "child_id, group_id, or all is required")
+	}
+	if gc, inGroup, err := s.store.GetGroupChild(ctx, childID); err == nil && inGroup && gc.Role == ChildRoleWorker && gc.HasPosition {
+		return s.prepareCancelTask(ctx, strings.TrimSpace(req.ParentSessionID), &gc, now)
 	}
 	target, err := s.backend.PrepareCancelOne(ctx, strings.TrimSpace(req.ParentSessionID), childID, now)
 	if err != nil {
@@ -1193,6 +2349,103 @@ func (s *Service) PrepareCancel(ctx context.Context, req *CancelRequest) ([]Canc
 		return nil, err
 	}
 	return []CancelTarget{target}, nil
+}
+
+func (s *Service) prepareCancelGroup(ctx context.Context, parentSessionID, groupID string, now time.Time) ([]CancelTarget, error) {
+	group, found, err := s.store.GetGroup(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, Errorf(ErrorCodeGroupNotFound, "group %q not found", groupID)
+	}
+	if parentSessionID != "" && group.SessionID != parentSessionID {
+		return nil, Errorf(ErrorCodePermissionDenied, "session does not own group %q", groupID)
+	}
+	if IsSettledGroupState(group.State) {
+		return nil, nil
+	}
+	tasks, err := s.store.ListGroupTasks(ctx, group.ID)
+	if err != nil {
+		return nil, err
+	}
+	var targets []CancelTarget
+	var childIDs []string
+	_, err = s.store.CancelGroupState(ctx, group.ID, group.State, group.Round, now)
+	if err != nil {
+		return nil, err
+	}
+	for i := range tasks {
+		t := &tasks[i]
+		if IsSettledTaskState(t.State) {
+			continue
+		}
+		if strings.TrimSpace(t.ChildID) != "" {
+			childIDs = append(childIDs, t.ChildID)
+			if target, cErr := s.backend.PrepareCancelOne(ctx, group.SessionID, t.ChildID, now); cErr == nil {
+				targets = append(targets, target)
+			}
+			_ = s.store.CancelByChild(ctx, t.ChildID, now)
+		}
+		_, _ = s.store.TransitionTask(ctx, group.ID, t.Position, t.State, t.ChildID, TaskStateCancelled, "cancelled", true, true, now)
+	}
+	if checker, hasChecker, _ := s.store.LatestCheckerChild(ctx, group.ID, group.Round); hasChecker {
+		if target, cErr := s.backend.PrepareCancelOne(ctx, group.SessionID, checker.ChildID, now); cErr == nil {
+			targets = append(targets, target)
+		}
+	}
+	if s.approvals != nil && len(childIDs) > 0 {
+		_ = s.approvals.CancelApprovalsForChildren(ctx, childIDs)
+	}
+	s.groupBus.Notify(group.ID)
+	return targets, nil
+}
+
+func (s *Service) prepareCancelTask(ctx context.Context, parentSessionID string, gc *GroupChildRecord, now time.Time) ([]CancelTarget, error) {
+	group, found, err := s.store.GetGroup(ctx, gc.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, Errorf(ErrorCodeGroupNotFound, "group %q not found", gc.GroupID)
+	}
+	if parentSessionID != "" && group.SessionID != parentSessionID {
+		return nil, Errorf(ErrorCodePermissionDenied, "session does not own group %q", gc.GroupID)
+	}
+	if IsSettledGroupState(group.State) {
+		return nil, nil
+	}
+	tasks, err := s.store.ListGroupTasks(ctx, group.ID)
+	if err != nil {
+		return nil, err
+	}
+	var targetTask *GroupTaskRecord
+	for i := range tasks {
+		if tasks[i].Position == gc.Position {
+			targetTask = &tasks[i]
+			break
+		}
+	}
+	if targetTask == nil || IsSettledTaskState(targetTask.State) {
+		return nil, nil
+	}
+	var targets []CancelTarget
+	if strings.TrimSpace(targetTask.ChildID) != "" {
+		if t, cErr := s.backend.PrepareCancelOne(ctx, group.SessionID, targetTask.ChildID, now); cErr == nil {
+			targets = append(targets, t)
+		}
+		_ = s.store.CancelByChild(ctx, targetTask.ChildID, now)
+		if s.approvals != nil {
+			_ = s.approvals.CancelApprovalsForChildren(ctx, []string{targetTask.ChildID})
+		}
+	}
+	_, _ = s.store.TransitionTask(ctx, group.ID, targetTask.Position, targetTask.State, targetTask.ChildID, TaskStateCancelled, "cancelled", true, true, now)
+	if s.dispatcher != nil {
+		_ = s.dispatcher.cascadeSkippedDependents(ctx, group.ID, now)
+		s.dispatcher.Nudge()
+	}
+	s.groupBus.Notify(group.ID)
+	return targets, nil
 }
 
 func (s *Service) FinalizeCancel(ctx context.Context, targets []CancelTarget) error {
@@ -1209,6 +2462,55 @@ func (s *Service) FinalizeCancel(ctx context.Context, targets []CancelTarget) er
 		}
 	}
 	return firstErr
+}
+
+func (s *Service) PruneGroups(ctx context.Context, limit int) (int64, error) {
+	if s == nil || s.store == nil {
+		return 0, Errorf(ErrorCodeUnavailable, "staff service is unavailable")
+	}
+	if limit <= 0 {
+		limit = defaultPruneBatchSize
+	}
+	cutoff := s.now().UTC().Add(-time.Duration(s.cfg.RetentionTTL))
+	deleted, err := s.store.PruneGroups(ctx, cutoff, limit)
+	if err != nil {
+		return 0, err
+	}
+	if s.usageCaps != nil {
+		if capKeys, kErr := s.usageCaps.ListGroupCapKeys(ctx, GroupUsageKeyPrefix); kErr == nil && len(capKeys) > 0 {
+			if existing, eErr := s.store.ExistingGroupIDs(ctx); eErr == nil {
+				var orphanKeys []string
+				for _, key := range capKeys {
+					id := strings.TrimPrefix(key, GroupUsageKeyPrefix)
+					if _, ok := existing[id]; !ok {
+						orphanKeys = append(orphanKeys, key)
+					}
+				}
+				if len(orphanKeys) > 0 {
+					_, _ = s.usageCaps.DeleteGroupCaps(ctx, orphanKeys)
+				}
+			}
+		}
+	}
+	return deleted, nil
+}
+
+func (s *Service) recordExtendResult(key string, res ExtendResponse) {
+	s.idemMu.Lock()
+	defer s.idemMu.Unlock()
+	if len(s.extendResults) >= maxServiceIdempotencyKeys {
+		clear(s.extendResults)
+	}
+	s.extendResults[key] = res
+}
+
+func (s *Service) recordRetryResult(key string, res RetryResponse) {
+	s.idemMu.Lock()
+	defer s.idemMu.Unlock()
+	if len(s.retryResults) >= maxServiceIdempotencyKeys {
+		clear(s.retryResults)
+	}
+	s.retryResults[key] = res
 }
 
 func (s *Service) resolveTaskBudgetTokens(explicit, personaDefault, perTaskTokenCap int64) int64 {
@@ -1234,6 +2536,75 @@ func (s *Service) resolveTaskBudgetTokens(explicit, personaDefault, perTaskToken
 		budget = perTaskTokenCap
 	}
 	return budget
+}
+
+func validateTaskDAG(plans []resolvedTaskPlan) error {
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	state := make([]int, len(plans))
+	var visit func(idx int) error
+	visit = func(idx int) error {
+		if state[idx] == visiting {
+			return Errorf(ErrorCodeTaskCycle, "dependency cycle detected involving task %d", idx+1)
+		}
+		if state[idx] == visited {
+			return nil
+		}
+		state[idx] = visiting
+		for _, dep := range plans[idx].after {
+			if err := visit(dep - 1); err != nil {
+				return err
+			}
+		}
+		state[idx] = visited
+		return nil
+	}
+	for i := range plans {
+		if state[i] == unvisited {
+			if err := visit(i); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func computeDelegateDigest(title string, check bool, plans []resolvedTaskPlan) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s\x00%t\x00%d", title, check, len(plans))
+	for i := range plans {
+		p := &plans[i]
+		_, _ = fmt.Fprintf(h, "\x00%d:%s:%s:%s:%v", p.position, p.title, p.spec.ID, p.task, p.after)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func collectTaskChildIDs(tasks []GroupTaskRecord) []string {
+	ids := make([]string, 0, len(tasks))
+	for i := range tasks {
+		if trimmed := strings.TrimSpace(tasks[i].ChildID); trimmed != "" {
+			ids = append(ids, trimmed)
+		}
+	}
+	return ids
+}
+
+func buildSynthesisGuidance(resp *DelegateResponse) string {
+	if resp.AwaitingClarification {
+		return "One or more tasks paused with a question. Answer directly with aura_staff_answer(token_id, answer) if you know the answer, or wait for the owner to respond."
+	}
+	var parts []string
+	parts = append(parts, "Give the owner one coherent answer covering the finished work.")
+	if resp.CompletedCount >= 2 {
+		parts = append(parts, "If tasks disagree or present conflicting conclusions, surface each position explicitly.")
+	}
+	if len(resp.Missing) > 0 {
+		parts = append(parts, "Clearly name any missing or failed tasks listed in missing[].")
+	}
+	return strings.Join(parts, " ")
 }
 
 func isTerminalChildState(state string) bool {

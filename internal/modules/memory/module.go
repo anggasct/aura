@@ -104,6 +104,7 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 		SecretSource:     deps.SecretSource,
 		Vectors:          store,
 		OnForget:         onForget,
+		Sessions:         deps.Sessions,
 		Logger:           deps.Logger,
 	})
 	if err != nil {

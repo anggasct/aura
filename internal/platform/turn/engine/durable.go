@@ -77,6 +77,7 @@ func turnDescriptorFromRequest(req *turn.TurnRequest) runtimesessions.Descriptor
 		Timezone:             req.Timezone,
 		BudgetPool:           req.BudgetPool,
 		BudgetScopeKey:       req.BudgetScopeKey,
+		BudgetGroupKey:       req.BudgetGroupKey,
 		Delegation:           req.Delegation.Clone(),
 		ExecutionTarget:      req.ExecutionTarget.Clone(),
 	}
@@ -143,6 +144,7 @@ func turnRequestFromDescriptor(desc *runtimesessions.Descriptor) *turn.TurnReque
 		Timezone:             desc.Timezone,
 		BudgetPool:           desc.BudgetPool,
 		BudgetScopeKey:       desc.BudgetScopeKey,
+		BudgetGroupKey:       desc.BudgetGroupKey,
 		Delegation:           desc.Delegation.Clone(),
 		ExecutionTarget:      desc.ExecutionTarget.Clone(),
 	}

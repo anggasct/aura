@@ -251,6 +251,7 @@ type ReserveRequest struct {
 	PrincipalClass              string
 	BudgetPool                  string
 	ScopeKey                    string
+	GroupKey                    string
 	KnownInputTokens            int64
 	RequestedMaxOutputTokens    int64
 	EstimatedAudioSeconds       int64
@@ -271,6 +272,7 @@ type Reservation struct {
 	AgentID            string
 	BudgetPool         string
 	ScopeKey           string
+	GroupKey           string
 	WindowDay          string
 	WindowMonth        string
 	ReservedCostMicros int64
@@ -313,6 +315,13 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 			BudgetRefusal{Reason: RefusalReasonScope, LimitMicros: scopeCapMicros})
 	}
 	scopeCapsActive := scopeCapFound && scopeEnabled && scopeCapMicros > 0
+
+	groupKey := strings.TrimSpace(req.GroupKey)
+	groupCapMicros, groupCapFound, err := l.groupCap(ctx, tx, groupKey)
+	if err != nil {
+		return nil, err
+	}
+	groupCapsActive := groupCapFound && groupCapMicros > 0
 
 	caps := l.capSnapshot()
 	now := l.now()
@@ -362,11 +371,13 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		}
 	}
 	imageCapsActive := pool == PoolImageGen && (caps.imageGenDailyCount > 0 || caps.imageGenMaxMicrosPerImage > 0 || caps.imageGenMaxPerRequest > 0)
+	unpriced := false
 	if price == nil {
 		if (caps.dailyCap > 0 || caps.monthlyCap > 0) || poolCapsActive || scopeCapsActive || imageCapsActive {
 			return nil, codedError(ErrorCodePriceNotFound,
 				fmt.Sprintf("usage: no price for model definition %q in currency %q", req.ModelDefinitionID, caps.currency), nil)
 		}
+		unpriced = true
 		price = &Price{Currency: caps.currency, MaxReservationRate: 100}
 	}
 	if pool == PoolImageGen && caps.imageGenMaxMicrosPerImage > 0 && price.MicrosPerImage > caps.imageGenMaxMicrosPerImage {
@@ -440,6 +451,22 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		}
 	}
 
+	if groupCapsActive && !unpriced {
+		groupBase, err := l.windowSum(ctx, tx, `r.group_key = ?`, groupKey)
+		if err != nil {
+			return nil, err
+		}
+		groupUsed, err := addMicrosChecked(groupBase, reserved)
+		if err != nil {
+			return nil, err
+		}
+		if groupUsed > groupCapMicros {
+			return nil, refusalError(ErrorCodeGroupBudgetExceeded,
+				fmt.Sprintf("usage: group %q budget %d exceeds cap %d", groupKey, groupUsed, groupCapMicros),
+				BudgetRefusal{Reason: RefusalReasonGroup, LimitMicros: groupCapMicros})
+		}
+	}
+
 	if caps.dailyCap > 0 || caps.monthlyCap > 0 {
 		dayUsed, monthUsed, err := l.windowUsed(ctx, tx, day, month, reserved)
 		if err != nil {
@@ -465,10 +492,10 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 	attempt := req.Attempt
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO usage_reservation
-			(id, invocation_id, attempt, model_definition_id, agent_id, principal_id, principal_class, budget_pool, scope_key, window_day, window_month,
+			(id, invocation_id, attempt, model_definition_id, agent_id, principal_id, principal_class, budget_pool, scope_key, group_key, window_day, window_month,
 			 reserved_cost_micros, reserved_tokens, reserved_images, state, expires_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, invocationID, attempt, req.ModelDefinitionID, nullableAgent(req.AgentID), nullable(req.PrincipalID), nullable(req.PrincipalClass), pool, scopeKey, day, month,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, invocationID, attempt, req.ModelDefinitionID, nullableAgent(req.AgentID), nullable(req.PrincipalID), nullable(req.PrincipalClass), pool, scopeKey, groupKey, day, month,
 		reserved, reservedTokens, req.EstimatedImages, stateActive, fmtTime(expiresAt), fmtTime(now), fmtTime(now),
 	)
 	if err != nil {
@@ -508,6 +535,7 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		AgentID:            req.AgentID,
 		BudgetPool:         pool,
 		ScopeKey:           scopeKey,
+		GroupKey:           groupKey,
 		WindowDay:          day,
 		WindowMonth:        month,
 		ReservedCostMicros: reserved,
@@ -560,10 +588,10 @@ func (l *Ledger) reservationByKey(ctx context.Context, q queryer, invocationID s
 		createdAt string
 	)
 	err = q.QueryRowContext(ctx, `
-		SELECT id, invocation_id, attempt, model_definition_id, COALESCE(agent_id, ''), budget_pool, scope_key, window_day, window_month,
+		SELECT id, invocation_id, attempt, model_definition_id, COALESCE(agent_id, ''), budget_pool, scope_key, group_key, window_day, window_month,
 			reserved_cost_micros, reserved_images, state, expires_at, created_at
 		FROM usage_reservation WHERE invocation_id = ? AND attempt = ?`, invocationID, attempt).
-		Scan(&row.ID, &row.InvocationID, &row.Attempt, &row.ModelDefinitionID, &row.AgentID, &row.BudgetPool, &row.ScopeKey, &row.WindowDay, &row.WindowMonth,
+		Scan(&row.ID, &row.InvocationID, &row.Attempt, &row.ModelDefinitionID, &row.AgentID, &row.BudgetPool, &row.ScopeKey, &row.GroupKey, &row.WindowDay, &row.WindowMonth,
 			&row.ReservedCostMicros, &row.ReservedImages, &row.State, &expiresAt, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -1029,6 +1057,22 @@ func (l *Ledger) scopeCap(ctx context.Context, q queryer, scopeKey string) (capM
 		return 0, false, false, fmt.Errorf("usage: read scope cap: %w", err)
 	}
 	return capMicros, true, enabledInt == 1, nil
+}
+
+func (l *Ledger) groupCap(ctx context.Context, q queryer, groupKey string) (capMicros int64, found bool, err error) {
+	if groupKey == "" {
+		return 0, false, nil
+	}
+	err = q.QueryRowContext(ctx, `
+		SELECT cap_micros FROM usage_group_cap WHERE group_key = ?`, groupKey).
+		Scan(&capMicros)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("usage: read group cap: %w", err)
+	}
+	return capMicros, true, nil
 }
 
 func (l *Ledger) poolCaps(ctx context.Context, q queryer, pool string) (dailyCap, monthlyCap int64, err error) {

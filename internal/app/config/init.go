@@ -448,8 +448,8 @@ skills:
 children:
   enabled: true
   max_depth: 1
-  max_active_per_parent: 2
-  max_active_global: 4
+  max_active_per_parent: 4
+  max_active_global: 8
   default_timeout: 5m0s
   max_timeout: 30m0s
   recovery: interrupt

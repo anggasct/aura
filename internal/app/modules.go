@@ -813,6 +813,8 @@ func (b *build) buildServerChildren(_ context.Context) error {
 		Worktrees:         b.childWorktreeManager(),
 		Checkpoints:       b.checkpoints,
 		Tracker:           b.workspaceTracker,
+		MergeGuard:        staffMergeGuardHolder{build: b},
+		PrivacyGuard:      staffPrivacyResolver{build: b},
 		Unconfined:        unconfinedFunc,
 		ExposeDirectTools: &exposeDirectChildTools,
 	})
@@ -943,16 +945,24 @@ func (b *build) buildServerStaff(_ context.Context) error {
 		registry:     b.registry,
 		toolResolver: childAgentToolResolver{registry: b.registry, broker: b.broker},
 	}
+	admitter := &staffWakeupAdmitter{build: b}
+	privacyRes := staffPrivacyResolver{build: b}
 	mod, err := staff.New(&staff.ModuleDeps{
-		DB:          b.db,
-		Config:      b.cfg.Staff,
-		Catalog:     catalog,
-		Backend:     backend,
-		Signals:     staffSignalSender{runtime: runtime},
-		Admitter:    &staffWakeupAdmitter{build: b},
-		TaintReader: turnstore.NewTaintReader(b.db),
-		Secrets:     staticVaultSecretSource{vault: vault},
-		Logger:      b.logger,
+		DB:            b.db,
+		Config:        b.cfg.Staff,
+		Catalog:       catalog,
+		Backend:       backend,
+		Signals:       staffSignalSender{runtime: runtime},
+		Admitter:      admitter,
+		GroupAdmitter: admitter,
+		Privacy:       privacyRes,
+		UsageCaps:     staffUsageGroupCapAdapter{ledger: b.ledger},
+		ToolInspector: staffToolActivityInspector{sessions: b.sessions, broker: b.broker},
+		Approvals:     staffApprovalInspector{store: durablesqlite.NewApprovalCardStore(b.db)},
+		CheckObserver: staffCheckLimitationObserver{limitation: b.limitationMod},
+		TaintReader:   turnstore.NewTaintReader(b.db),
+		Secrets:       staticVaultSecretSource{vault: vault},
+		Logger:        b.logger,
 	})
 	if err != nil {
 		return err
@@ -1100,6 +1110,322 @@ func (a *staffWakeupAdmitter) AdmitClarificationWakeup(ctx context.Context, req 
 	return err
 }
 
+func (a *staffWakeupAdmitter) AdmitGroupWakeup(ctx context.Context, req *staff.GroupWakeup) error {
+	if a == nil || a.build == nil || a.build.engine == nil || req == nil {
+		return staff.Errorf(staff.ErrorCodeUnavailable, "staff group wakeup admitter is not configured")
+	}
+	ownerID := principal.OwnerID
+	if a.build.sessions != nil && strings.TrimSpace(req.ParentSessionID) != "" {
+		if sess, err := a.build.sessions.Get(ctx, strings.TrimSpace(req.ParentSessionID)); err == nil && strings.TrimSpace(sess.OwnerID) != "" {
+			ownerID = strings.TrimSpace(sess.OwnerID)
+		}
+	}
+	turnReq := &turn.TurnRequest{
+		SessionID:        req.ParentSessionID,
+		PrincipalID:      ownerID,
+		PrincipalClass:   principal.ClassOwner,
+		Origin:           req.ParentOrigin,
+		Parts:            []runtimeingress.InputPart{{Text: req.Body}},
+		ReplyContext:     req.ParentReplyCtx,
+		IdempotencyKey:   fmt.Sprintf("staff-group:%s:%d", req.GroupID, req.Round),
+		AgentID:          req.ParentAgentID,
+		WakeupDepth:      req.WakeupDepth,
+		InputTainted:     req.InputTainted,
+		InputTaintSource: req.InputTaintSource,
+		Wakeup: &turn.WakeupMeta{
+			Source:     turn.WakeupSourceGroupResult,
+			GroupID:    req.GroupID,
+			GroupTitle: req.Title,
+			GroupState: req.State,
+			Personas:   slices.Clone(req.Personas),
+		},
+	}
+	_, err := a.build.engine.Admit(ctx, turnReq)
+	return err
+}
+
+type staffMergeGuardHolder struct {
+	build *build
+}
+
+func (h staffMergeGuardHolder) CheckAgentMerge(ctx context.Context, childID string, generation int) error {
+	if h.build == nil || h.build.staffMod == nil {
+		return staff.Errorf(staff.ErrorCodeCheckRequired, "staff merge guard is unavailable")
+	}
+	return h.build.staffMod.CheckAgentMerge(ctx, childID, generation)
+}
+
+type staffPrivacyResolver struct {
+	build    *build
+	cfg      *appconfig.Config
+	registry *auraagent.Registry
+}
+
+func (r staffPrivacyResolver) EffectiveMode(agentID string) privacy.Mode {
+	var cfg *appconfig.Config
+	var reg *auraagent.Registry
+	var privCfg privacy.Config
+	if r.build != nil {
+		cfg = r.build.cfg
+		reg = r.build.registry
+		if r.build.privacyLiveCfg != nil {
+			privCfg = r.build.privacyLiveCfg.Get()
+		} else if cfg != nil {
+			privCfg = cfg.Privacy
+		}
+	} else {
+		cfg = r.cfg
+		reg = r.registry
+		if cfg != nil {
+			privCfg = cfg.Privacy
+		}
+	}
+	personaMode := ""
+	if reg != nil {
+		if def, ok := reg.Lookup(strings.TrimSpace(agentID)); ok {
+			personaMode = def.PrivacyMode
+		}
+	}
+	return privacy.ResolveEffectiveMode(privCfg.EgressScrub, personaMode)
+}
+
+func (r staffPrivacyResolver) IsLocalOnly(agentID string) bool {
+	return r.EffectiveMode(agentID) == privacy.ModeLocalOnly
+}
+
+func (r staffPrivacyResolver) HasLocalModelRoute(agentID string) bool {
+	var cfg *appconfig.Config
+	var reg *auraagent.Registry
+	if r.build != nil {
+		if r.build.liveCfg != nil {
+			cfg = r.build.liveCfg.Load()
+		}
+		if cfg == nil {
+			cfg = r.build.cfg
+		}
+		reg = r.build.registry
+	} else {
+		cfg = r.cfg
+		reg = r.registry
+	}
+	if cfg == nil {
+		return false
+	}
+	routeName := "primary"
+	if reg != nil {
+		if def, ok := reg.Lookup(strings.TrimSpace(agentID)); ok && strings.TrimSpace(def.ModelRoute) != "" {
+			routeName = strings.TrimSpace(def.ModelRoute)
+		}
+	}
+	if routeEgressZone(cfg, routeName) == model.EgressZoneLocal {
+		return true
+	}
+	for name := range cfg.Models.Definitions {
+		if def, ok := cfg.Models.Definitions[name]; ok && strings.TrimSpace(def.Model) != "" && def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal {
+			return true
+		}
+	}
+	return false
+}
+
+type staffUsageGroupCapAdapter struct {
+	ledger *usage.Ledger
+}
+
+func (a staffUsageGroupCapAdapter) SetGroupCap(ctx context.Context, groupKey string, capMicros int64) error {
+	if a.ledger == nil {
+		return nil
+	}
+	return a.ledger.SetGroupCap(ctx, groupKey, capMicros)
+}
+
+func (a staffUsageGroupCapAdapter) GroupUsedMicros(ctx context.Context, groupKey string) (int64, error) {
+	if a.ledger == nil {
+		return 0, nil
+	}
+	st, err := a.ledger.GroupStatus(ctx, groupKey)
+	if err != nil {
+		return 0, err
+	}
+	return st.UsedMicros(), nil
+}
+
+func (a staffUsageGroupCapAdapter) ListGroupCapKeys(ctx context.Context, prefix string) ([]string, error) {
+	if a.ledger == nil {
+		return nil, nil
+	}
+	return a.ledger.ListGroupCapKeys(ctx, prefix)
+}
+
+func (a staffUsageGroupCapAdapter) DeleteGroupCaps(ctx context.Context, groupKeys []string) (int64, error) {
+	if a.ledger == nil {
+		return 0, nil
+	}
+	return a.ledger.DeleteGroupCaps(ctx, groupKeys)
+}
+
+type staffToolActivityInspector struct {
+	sessions turnstore.SessionService
+	broker   *toolbroker.Broker
+}
+
+func (i staffToolActivityInspector) ListChildToolCalls(ctx context.Context, childSessionID string) ([]staff.ChildToolCall, error) {
+	if i.sessions == nil || strings.TrimSpace(childSessionID) == "" {
+		return nil, nil
+	}
+	events, err := i.sessions.ListEvents(ctx, strings.TrimSpace(childSessionID), 0, 500)
+	if err != nil {
+		return nil, err
+	}
+	var calls []staff.ChildToolCall
+	for idx := range events {
+		var decoded struct {
+			Content *struct {
+				Parts []struct {
+					FunctionCall *struct {
+						Name string         `json:"name"`
+						Args map[string]any `json:"args"`
+					} `json:"functionCall"`
+					FunctionResponse *struct {
+						Name     string         `json:"name"`
+						Response map[string]any `json:"response"`
+					} `json:"functionResponse"`
+				} `json:"parts"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(events[idx].Payload, &decoded) != nil || decoded.Content == nil {
+			continue
+		}
+		for _, part := range decoded.Content.Parts {
+			if part.FunctionCall != nil {
+				name := strings.TrimSpace(part.FunctionCall.Name)
+				if name == "" {
+					continue
+				}
+				target := ""
+				for _, key := range []string{"path", "file", "command", "url", "id", "to", "target"} {
+					if v, ok := part.FunctionCall.Args[key].(string); ok && strings.TrimSpace(v) != "" {
+						target = strings.TrimSpace(v)
+						break
+					}
+				}
+				calls = append(calls, staff.ChildToolCall{
+					Name:    name,
+					Target:  target,
+					Outcome: "called",
+				})
+			}
+			if part.FunctionResponse != nil {
+				name := strings.TrimSpace(part.FunctionResponse.Name)
+				if name == "" {
+					continue
+				}
+				outcome := "ok"
+				if part.FunctionResponse.Response != nil {
+					if isErr, ok := part.FunctionResponse.Response["is_error"].(bool); ok && isErr {
+						outcome = "error"
+					} else if errVal, ok := part.FunctionResponse.Response["error"]; ok && errVal != nil {
+						outcome = "error"
+					}
+				}
+				for k := len(calls) - 1; k >= 0; k-- {
+					if calls[k].Name == name && calls[k].Outcome == "called" {
+						calls[k].Outcome = outcome
+						break
+					}
+				}
+			}
+		}
+	}
+	return calls, nil
+}
+
+func (i staffToolActivityInspector) IsActingTool(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return true
+	}
+	if i.broker == nil {
+		return trimmed != "code_execute"
+	}
+	def, ok := i.broker.Definition(trimmed, "")
+	if !ok {
+		return true
+	}
+	return staff.IsActingToolDefinition(&def)
+}
+
+func (i staffToolActivityInspector) ReadOnlyTools(allowedNames, activeCapabilities []string) []string {
+	if i.broker == nil {
+		return nil
+	}
+	return staff.FilterReadOnlyDefinitions(i.broker.Definitions(), allowedNames, activeCapabilities)
+}
+
+type staffApprovalInspector struct {
+	store *durablesqlite.ApprovalCardStore
+}
+
+func (a staffApprovalInspector) HasPendingApprovalForChildren(ctx context.Context, childIDs []string) (bool, error) {
+	if a.store == nil || len(childIDs) == 0 {
+		return false, nil
+	}
+	for _, id := range childIDs {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		cards, err := a.store.ListOpenCards(ctx, "child:"+trimmed, 1)
+		if err != nil {
+			return false, err
+		}
+		if len(cards) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (a staffApprovalInspector) CancelApprovalsForChildren(ctx context.Context, childIDs []string) error {
+	if a.store == nil || len(childIDs) == 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	for _, id := range childIDs {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		cards, err := a.store.ListOpenCards(ctx, "child:"+trimmed, 64)
+		if err != nil {
+			return err
+		}
+		for i := range cards {
+			_, _, _ = a.store.TransitionCardTerminal(ctx, cards[i].TokenID, durable.ApprovalCardStateCancelled, now)
+		}
+	}
+	return nil
+}
+
+type staffCheckLimitationObserver struct {
+	limitation *limitation.Module
+}
+
+func (o staffCheckLimitationObserver) ObserveCheckFailure(ctx context.Context, event *staff.CheckFailureEvent) {
+	if o.limitation == nil || event == nil {
+		return
+	}
+	o.limitation.RecordStaffCheckFailure(ctx, &limitation.StaffCheckFailureInput{
+		GroupID:     event.GroupID,
+		SessionID:   event.SessionID,
+		AgentID:     event.AgentID,
+		Round:       event.Round,
+		ReasonCode:  event.ReasonCode,
+		Tainted:     event.Tainted,
+		TaintSource: event.TaintSource,
+	})
+}
+
 type staffDelegationBackend struct {
 	childMod        *child.Module
 	childStore      *child.SQLiteStore
@@ -1173,6 +1499,11 @@ func (b *staffDelegationBackend) toDelegationRecord(ctx context.Context, run *ch
 		CompletedAt:            run.CompletedAt,
 		WorkspaceRoot:          run.WorkspaceRoot,
 		WorktreeBranch:         run.WorktreeBranch,
+		WorktreeRepo:           run.WorktreeRepo,
+		WorktreeBaseCommit:     run.WorktreeBaseCommit,
+		HarvestState:           run.HarvestState,
+		Private:                run.Private,
+		GroupBound:             run.GroupBound,
 	}
 	if isTerminalChildRunState(run.State) && strings.TrimSpace(run.WorktreeBranch) != "" && strings.TrimSpace(run.WorkspaceRoot) != "" {
 		if inspected, err := workspace.InspectWorktree(ctx, run.WorkspaceRoot, run.WorktreeBaseCommit); err == nil {
@@ -1202,6 +1533,8 @@ func mapChildErrorToStaff(err error) error {
 		return staff.Wrapf(staff.ErrorCodeSpecialistDenied, err, "%s", err.Error())
 	case child.ErrorCodeBudgetExceeded:
 		return staff.Wrapf(staff.ErrorCodeBudgetExceeded, err, "%s", err.Error())
+	case child.ErrorCodeRuntimeOverloaded:
+		return staff.Wrapf(staff.ErrorCodeRuntimeOverloaded, err, "%s", err.Error())
 	case child.ErrorCodeChildConflict:
 		return staff.Wrapf(staff.ErrorCodeConflict, err, "%s", err.Error())
 	case child.ErrorCodeInvalidArgument, child.ErrorCodeChildInvalid:
@@ -1211,6 +1544,30 @@ func mapChildErrorToStaff(err error) error {
 	}
 }
 
+func (b *staffDelegationBackend) ActiveCounts(ctx context.Context, parentSessionID string) (parentActive, globalActive int, err error) {
+	store := b.store()
+	if store == nil {
+		return 0, 0, staff.Errorf(staff.ErrorCodeUnavailable, "child store is unavailable")
+	}
+	parentActive, err = store.ActiveCountForParent(ctx, parentSessionID)
+	if err != nil {
+		return 0, 0, mapChildErrorToStaff(err)
+	}
+	globalActive, err = store.ActiveCountGlobal(ctx)
+	if err != nil {
+		return 0, 0, mapChildErrorToStaff(err)
+	}
+	return parentActive, globalActive, nil
+}
+
+func (b *staffDelegationBackend) SlotLimits() (maxPerParent, maxGlobal int) {
+	if b == nil || b.cfg == nil {
+		def := child.Default()
+		return def.MaxActivePerParent, def.MaxActiveGlobal
+	}
+	return b.cfg.MaxActivePerParent, b.cfg.MaxActiveGlobal
+}
+
 func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDelegationRequest) (staff.SpawnedDelegation, error) {
 	if b == nil || b.starter == nil || req == nil {
 		return staff.SpawnedDelegation{}, staff.Errorf(staff.ErrorCodeUnavailable, "staff delegation backend is unavailable")
@@ -1218,9 +1575,13 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 	if b.cfg == nil || !b.cfg.Enabled {
 		return staff.SpawnedDelegation{}, staff.Errorf(staff.ErrorCodeUnavailable, "child runs are disabled")
 	}
-	childID, err := newCommandCenterChildID()
-	if err != nil {
-		return staff.SpawnedDelegation{}, staff.Wrapf(staff.ErrorCodeUnavailable, err, "generate delegation child id")
+	childID := strings.TrimSpace(req.ChildID)
+	if childID == "" {
+		var err error
+		childID, err = newCommandCenterChildID()
+		if err != nil {
+			return staff.SpawnedDelegation{}, staff.Wrapf(staff.ErrorCodeUnavailable, err, "generate delegation child id")
+		}
 	}
 	parentGrants := make([]child.Grant, 0, len(req.AllowedTools)+len(b.extraChildTools))
 	for _, toolName := range req.AllowedTools {
@@ -1234,10 +1595,12 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 	for _, toolName := range requestedList {
 		requestedGrants = appendUniqueGrant(requestedGrants, toolName)
 	}
-	for _, extraTool := range b.extraChildTools {
-		if trimmed := strings.TrimSpace(extraTool); trimmed != "" {
-			parentGrants = appendUniqueGrant(parentGrants, trimmed)
-			requestedGrants = appendUniqueGrant(requestedGrants, trimmed)
+	if !req.SkipExtraTools {
+		for _, extraTool := range b.extraChildTools {
+			if trimmed := strings.TrimSpace(extraTool); trimmed != "" {
+				parentGrants = appendUniqueGrant(parentGrants, trimmed)
+				requestedGrants = appendUniqueGrant(requestedGrants, trimmed)
+			}
 		}
 	}
 	timeout := req.Timeout
@@ -1276,16 +1639,30 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 		taskSummary = child.SummarizeTask(req.Task, b.vault)
 	}
 	budget := child.Budget{
-		MaxTokens: budgetTokens,
-		MaxCost:   req.BudgetCostMicros,
-		MaxTools:  budgetTools,
-		Timeout:   timeout,
+		MaxTokens:      budgetTokens,
+		MaxCost:        req.BudgetCostMicros,
+		MaxTools:       budgetTools,
+		Timeout:        timeout,
+		BudgetPool:     strings.TrimSpace(req.BudgetPool),
+		BudgetScopeKey: strings.TrimSpace(req.BudgetScopeKey),
+		BudgetGroupKey: strings.TrimSpace(req.BudgetGroupKey),
 	}
 	if attr, ok := usage.AttributionFromContext(ctx); ok {
-		budget.BudgetPool = attr.BudgetPool
-		budget.BudgetScopeKey = attr.ScopeKey
+		if budget.BudgetPool == "" {
+			budget.BudgetPool = attr.BudgetPool
+		}
+		if budget.BudgetScopeKey == "" {
+			budget.BudgetScopeKey = attr.ScopeKey
+		}
+		if budget.BudgetGroupKey == "" {
+			budget.BudgetGroupKey = attr.GroupKey
+		}
 	}
-	if restriction := turn.ToolRestrictionFrom(ctx); restriction != nil {
+	restriction := req.ToolRestriction
+	if restriction == nil {
+		restriction = turn.ToolRestrictionFrom(ctx)
+	}
+	if restriction != nil {
 		budget.AllowedRecipients = slices.Clone(restriction.AllowedRecipients)
 		budget.AllowedDomains = slices.Clone(restriction.AllowedDomains)
 		budget.DenyDestructive = restriction.DenyDestructive
@@ -1296,6 +1673,7 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 	}
 
 	var wtInfo workspace.WorktreeInfo
+	var wtCreated bool
 	if strings.TrimSpace(req.WorkspaceMode) == child.WorkspaceModeWorktree {
 		if b.worktrees == nil || !b.worktrees.Enabled() {
 			return staff.SpawnedDelegation{}, staff.Errorf(staff.ErrorCodeUnavailable, "worktree isolation is unavailable")
@@ -1312,12 +1690,13 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 				repoArg = rel
 			}
 		}
+		baseRef := cmp.Or(strings.TrimSpace(req.BaseCommit), strings.TrimSpace(req.BaseRef))
 		var wtErr error
-		wtInfo, wtErr = b.worktrees.Provision(ctx, childID, child.WorktreeRequest{
+		wtInfo, wtCreated, wtErr = b.worktrees.Ensure(ctx, childID, child.WorktreeRequest{
 			WorkspaceMode: req.WorkspaceMode,
 			WorkspaceRoot: wtRoot,
 			RepoPath:      repoArg,
-			BaseRef:       req.BaseRef,
+			BaseRef:       baseRef,
 			Unconfined:    child.AllowWorktreeUnconfined(ctx, b.unconfined, req.PrincipalClass, req.ParentOrigin),
 		})
 		if wtErr != nil {
@@ -1351,15 +1730,25 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 		WorktreeBranch:           wtInfo.Branch,
 		WorktreeRepo:             wtInfo.RepoRoot,
 		WorktreeBaseCommit:       wtInfo.BaseCommit,
+		Private:                  req.Private,
+		GroupBound:               req.GroupBound,
 	}
 	spawn, created, err := b.starter.StartChild(ctx, spec, time.Now().UTC())
 	if err != nil {
-		if wtInfo.Path != "" {
-			_ = workspace.RemoveWorktree(context.WithoutCancel(ctx), wtInfo.RepoRoot, wtInfo.Path, wtInfo.Branch, true)
+		if wtCreated && wtInfo.Path != "" {
+			childExists := false
+			if store := b.store(); store != nil {
+				if _, found, gErr := store.GetRun(context.WithoutCancel(ctx), childID); gErr == nil && found {
+					childExists = true
+				}
+			}
+			if !childExists {
+				_ = workspace.RemoveWorktree(context.WithoutCancel(ctx), wtInfo.RepoRoot, wtInfo.Path, wtInfo.Branch, true)
+			}
 		}
 		return staff.SpawnedDelegation{}, mapChildErrorToStaff(err)
 	}
-	if !created && wtInfo.Path != "" {
+	if !created && wtCreated && wtInfo.Path != "" && spawn.ID != childID {
 		_ = workspace.RemoveWorktree(context.WithoutCancel(ctx), wtInfo.RepoRoot, wtInfo.Path, wtInfo.Branch, true)
 	}
 	res := staff.SpawnedDelegation{
@@ -1371,6 +1760,8 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 		Deadline:       spawn.Deadline,
 		WorkspaceRoot:  spawn.WorkspaceRoot,
 		WorktreeBranch: spawn.WorktreeBranch,
+		WorktreeRepo:   spawn.WorktreeRepo,
+		BaseCommit:     cmp.Or(spawn.WorktreeBaseCommit, wtInfo.BaseCommit),
 	}
 	if !created {
 		if store := b.store(); store != nil {
@@ -1378,6 +1769,8 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 				res.State = run.State
 				res.WorkspaceRoot = run.WorkspaceRoot
 				res.WorktreeBranch = run.WorktreeBranch
+				res.WorktreeRepo = run.WorktreeRepo
+				res.BaseCommit = cmp.Or(run.WorktreeBaseCommit, wtInfo.BaseCommit)
 			}
 		}
 	}
@@ -4342,7 +4735,18 @@ func (p effectRetentionPort) ProtectedSessions(ctx context.Context, sessionIDs [
 type childRetentionPort struct{ db *sql.DB }
 
 func (p childRetentionPort) ProtectedSessions(ctx context.Context, sessionIDs []string, before time.Time) (protected map[string]bool, durableKeysBySession map[string][]string, err error) {
-	return child.ProtectedSessions(ctx, p.db, sessionIDs, before)
+	protected, durableKeysBySession, err = child.ProtectedSessions(ctx, p.db, sessionIDs, before)
+	if err != nil {
+		return nil, nil, err
+	}
+	staffProtected, err := staff.ProtectedSessions(ctx, p.db, sessionIDs, before)
+	if err != nil {
+		return nil, nil, err
+	}
+	for sid := range staffProtected {
+		protected[sid] = true
+	}
+	return protected, durableKeysBySession, nil
 }
 
 type proposalRetentionPort struct{ db *sql.DB }

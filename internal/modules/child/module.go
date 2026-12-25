@@ -40,6 +40,8 @@ type ModuleDeps struct {
 	Worktrees         *WorktreeManager
 	Checkpoints       *workspace.CheckpointManager
 	Tracker           *workspace.Tracker
+	MergeGuard        MergeGuard
+	PrivacyGuard      PrivacyGuard
 	Unconfined        UnconfinedFunc
 	ExposeDirectTools *bool
 }
@@ -186,6 +188,8 @@ func New(deps *ModuleDeps) (*Module, error) {
 		Checkpoints:         deps.Checkpoints,
 		Tracker:             deps.Tracker,
 		Vault:               deps.Vault,
+		MergeGuard:          deps.MergeGuard,
+		PrivacyGuard:        deps.PrivacyGuard,
 		LatestEventSequence: turnstore.NewEventStore(deps.DB).LastSequence,
 		Logger:              deps.Logger,
 		Now:                 deps.Now,

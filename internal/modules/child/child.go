@@ -52,6 +52,7 @@ type Budget struct {
 	Timeout           time.Duration         `json:"timeout_ns"`
 	BudgetPool        string                `json:"budget_pool,omitempty"`
 	BudgetScopeKey    string                `json:"budget_scope_key,omitempty"`
+	BudgetGroupKey    string                `json:"budget_group_key,omitempty"`
 	AllowedRecipients []string              `json:"allowed_recipients,omitempty"`
 	AllowedDomains    []string              `json:"allowed_domains,omitempty"`
 	DenyDestructive   bool                  `json:"deny_destructive,omitempty"`
@@ -89,6 +90,8 @@ type Spec struct {
 	WorktreeBranch           string
 	WorktreeRepo             string
 	WorktreeBaseCommit       string
+	Private                  bool
+	GroupBound               bool
 	ContextDigest            string
 }
 
@@ -96,6 +99,7 @@ type Spawn struct {
 	ID                 string
 	SessionID          string
 	AgentID            string
+	State              string
 	Generation         int
 	Grants             []Grant
 	DurableKey         string
@@ -111,6 +115,8 @@ type Spawn struct {
 	WorktreeBranch     string
 	WorktreeRepo       string
 	WorktreeBaseCommit string
+	Private            bool
+	GroupBound         bool
 	Task               string
 }
 

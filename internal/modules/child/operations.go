@@ -14,6 +14,14 @@ import (
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
+type MergeGuard interface {
+	CheckAgentMerge(ctx stdcontext.Context, childID string, generation int) error
+}
+
+type PrivacyGuard interface {
+	IsLocalOnly(agentID string) bool
+}
+
 type OperationDeps struct {
 	Store               Store
 	Harvests            HarvestRecorder
@@ -24,6 +32,8 @@ type OperationDeps struct {
 	Checkpoints         *workspace.CheckpointManager
 	Tracker             *workspace.Tracker
 	Vault               *secret.Vault
+	MergeGuard          MergeGuard
+	PrivacyGuard        PrivacyGuard
 	LatestEventSequence func(ctx stdcontext.Context, sessionID string) (uint64, error)
 	Logger              *slog.Logger
 	Now                 func() time.Time
@@ -39,6 +49,8 @@ type Operations struct {
 	checkpoints         *workspace.CheckpointManager
 	tracker             *workspace.Tracker
 	vault               *secret.Vault
+	mergeGuard          MergeGuard
+	privacyGuard        PrivacyGuard
 	latestEventSequence func(ctx stdcontext.Context, sessionID string) (uint64, error)
 	logger              *slog.Logger
 	now                 func() time.Time
@@ -72,6 +84,8 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 		checkpoints:         deps.Checkpoints,
 		tracker:             deps.Tracker,
 		vault:               deps.Vault,
+		mergeGuard:          deps.MergeGuard,
+		privacyGuard:        deps.PrivacyGuard,
 		latestEventSequence: deps.LatestEventSequence,
 		logger:              logger,
 		now:                 now,
@@ -132,6 +146,16 @@ type listRow struct {
 	FailedTool   string `json:"failed_tool,omitempty"`
 }
 
+func (o *Operations) canAgentReadPrivate(call *operation.Call) bool {
+	if call == nil || call.Caller.Surface != operation.SurfaceAgent {
+		return true
+	}
+	if o == nil || o.privacyGuard == nil {
+		return false
+	}
+	return o.privacyGuard.IsLocalOnly(call.Caller.AgentID)
+}
+
 func (o *Operations) list(ctx stdcontext.Context, call *operation.Call) (operation.Result, error) {
 	var in listInput
 	if err := o.ready(call, &in); err != nil {
@@ -141,9 +165,18 @@ func (o *Operations) list(ctx stdcontext.Context, call *operation.Call) (operati
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
+	canReadPrivate := o.canAgentReadPrivate(call)
 	rows := make([]listRow, 0, len(runs))
 	for i := range runs {
 		run := &runs[i]
+		summary := run.TaskSummary
+		errMsg := run.ErrorMessage
+		failedTool := run.FailedTool
+		if run.Private && !canReadPrivate {
+			summary = ""
+			errMsg = ""
+			failedTool = ""
+		}
 		rows = append(rows, listRow{
 			ID:           run.ID,
 			Session:      run.ChildSessionID,
@@ -152,13 +185,13 @@ func (o *Operations) list(ctx stdcontext.Context, call *operation.Call) (operati
 			Deadline:     run.Deadline.UTC().Format(time.RFC3339),
 			Parent:       run.ParentInvocation,
 			AgentID:      run.AgentID,
-			TaskSummary:  run.TaskSummary,
+			TaskSummary:  summary,
 			Background:   run.Background,
 			TokensUsed:   run.TokensUsed,
 			CostMicros:   run.CostMicros,
 			ErrorCode:    run.ErrorCode,
-			ErrorMessage: run.ErrorMessage,
-			FailedTool:   run.FailedTool,
+			ErrorMessage: errMsg,
+			FailedTool:   failedTool,
 		})
 	}
 	return operation.JSONResult(map[string]any{"rows": rows})
@@ -214,6 +247,9 @@ func (o *Operations) show(ctx stdcontext.Context, call *operation.Call) (operati
 	}
 	if !found {
 		return operation.Result{}, moduleFailure(Errorf(ErrorCodeChildNotFound, "child is not found"))
+	}
+	if run.Private && !o.canAgentReadPrivate(call) {
+		return operation.Result{}, moduleFailure(Errorf(ErrorCodeStaffPrivateResult, "private result is kept on this computer"))
 	}
 	resultStatus := run.ResultStatus
 	if resultStatus == "" {
