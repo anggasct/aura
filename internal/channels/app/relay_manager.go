@@ -398,6 +398,7 @@ func (m *RelayManager) ProbeAndApply(ctx context.Context, targetURL string, comm
 	m.mu.Unlock()
 
 	if coalesceSameHost {
+		m.wake()
 		timer := time.NewTimer(relayDialTimeout)
 		defer timer.Stop()
 		for {

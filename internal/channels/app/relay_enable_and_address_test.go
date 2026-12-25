@@ -14,14 +14,17 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	appchannel "github.com/anggasct/aura/internal/channels/app"
 	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/relayproto"
+	"github.com/anggasct/aura/internal/platform/relayserver"
 	"github.com/coder/websocket"
 )
 
@@ -180,6 +183,8 @@ func TestRelayCheckAddressAllFourResultsNoPrivateDialAndNoRedirect(t *testing.T)
 		"https://192.168.1.5",
 		"https://100.64.0.5",
 		"https://[::1]:8443",
+		"https://localhost./",
+		"https://sub.localhost./",
 		"https://lan.aura.test",
 		"https://cgnat.aura.test",
 		"https://loop.aura.test",
@@ -611,5 +616,105 @@ func TestDeviceRevokeClosesDirectAndRelayWSWithinOneSecondAndRefreshesVia(t *tes
 	_ = respAfter.Body.Close()
 	if respAfter.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("credential after revoke got status=%d, want 401", respAfter.StatusCode)
+	}
+}
+
+func TestRelayProbeAndApplyWakesRunFromBackoffSleep(t *testing.T) {
+	t.Parallel()
+
+	var accepting atomic.Bool
+	var dialAttempts atomic.Int64
+
+	rCfg := relayserver.DefaultConfig()
+	rCfg.RateBytesPerSec = 50 << 20
+	rCfg.BurstBytes = 50 << 20
+	rCfg.PublicHost = "127.0.0.1"
+
+	var rSrv *relayserver.Server
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/relay/daemon" {
+			dialAttempts.Add(1)
+			if !accepting.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		}
+		rSrv.Handler().ServeHTTP(w, r)
+	}))
+	ts.Start()
+	t.Cleanup(ts.Close)
+
+	rCfg.PublicHost = strings.TrimPrefix(ts.URL, "http://")
+	var err error
+	rSrv, err = relayserver.New(&rCfg)
+	if err != nil {
+		t.Fatalf("relayserver.New: %v", err)
+	}
+	relayWSURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	rig := newTestRigWithOptions(t, nil, func(opts *appchannel.HandlerOptions) {
+		cfgCopy := *opts.Config
+		cfgCopy.Relay = appchannel.DefaultRelayConfig()
+		cfgCopy.Relay.Enabled = true
+		cfgCopy.Relay.URL = relayWSURL
+		cfgCopy.Relay.ReconnectMinBackoff = configkit.Duration(30 * time.Second)
+		cfgCopy.Relay.ReconnectMaxBackoff = configkit.Duration(30 * time.Second)
+		opts.Config = &cfgCopy
+	})
+
+	runCtx, stopRun := context.WithCancel(context.WithoutCancel(t.Context()))
+	var runWG sync.WaitGroup
+	runWG.Add(1)
+	go func() {
+		defer runWG.Done()
+		_ = rig.handler.RelayManager().Run(runCtx)
+	}()
+	t.Cleanup(func() {
+		stopRun()
+		runWG.Wait()
+	})
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		st := rig.handler.RelayManager().Status()
+		if dialAttempts.Load() >= 1 && st.State == appchannel.RelayStateReconnecting && st.LastError != "" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := dialAttempts.Load(); got < 1 {
+		t.Fatalf("expected at least 1 initial failed dial attempt, got %d", got)
+	}
+	if st := rig.handler.RelayManager().Status(); st.State != appchannel.RelayStateReconnecting || st.LastError == "" {
+		t.Fatalf("expected reconnecting state with last error before backoff sleep, got %+v", st)
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	accepting.Store(true)
+	probeCtx, cancelProbe := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancelProbe()
+
+	var commits atomic.Int32
+	start := time.Now()
+	if err := rig.handler.RelayManager().ProbeAndApply(probeCtx, relayWSURL, func(context.Context) error {
+		commits.Add(1)
+		return nil
+	}); err != nil {
+		t.Fatalf("ProbeAndApply during backoff sleep failed after %v: %v", time.Since(start), err)
+	}
+	if elapsed := time.Since(start); elapsed > 2500*time.Millisecond {
+		t.Fatalf("ProbeAndApply took %v, expected immediate wake out of 30s backoff sleep", elapsed)
+	}
+	if commits.Load() != 1 {
+		t.Fatalf("commitFn calls = %d, want 1", commits.Load())
+	}
+	if st := rig.handler.RelayManager().Status(); st.State != appchannel.RelayStateConnected {
+		t.Fatalf("relay state after ProbeAndApply = %q, want connected", st.State)
+	}
+	if got := dialAttempts.Load(); got != 2 {
+		t.Fatalf("dial attempts = %d, want 2 (1 initial failed + 1 woken coalesced dial, no duplicate probe)", got)
+	}
+	if online := rSrv.Metrics().DaemonsOnline(); online != 1 {
+		t.Fatalf("daemons online = %d, want 1", online)
 	}
 }

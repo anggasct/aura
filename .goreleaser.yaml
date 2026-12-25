@@ -22,6 +22,8 @@ builds:
       - -X github.com/anggasct/aura/internal/app.date={{.Date}}
       - -X github.com/anggasct/aura/internal/platform/capability.buildProfile=native-linux
       - -X github.com/anggasct/aura/internal/platform/capability.buildCapabilities=browser-linux,code-interpreter,desktop-linux,exec-linux,matrix-native,provider-search,public-web,voice-native,workspace-read,workspace-write
+      - -X github.com/anggasct/aura/internal/channels/app.DefaultPublicRelayURL=wss://{{ if index .Env "AURA_SERVICES_HOST" }}{{ .Env.AURA_SERVICES_HOST }}{{ else }}aura-relay.kirana.dev{{ end }}
+      - -X github.com/anggasct/aura/internal/channels/app.OfficialServicesHost={{ if index .Env "AURA_SERVICES_HOST" }}{{ .Env.AURA_SERVICES_HOST }}{{ else }}aura-relay.kirana.dev{{ end }}
       - -X github.com/anggasct/aura/internal/platform/selfupdate.pinnedReleasePubKeyB64={{ if index .Env "AURA_SERVER_MINISIGN_PUBKEY" }}{{ .Env.AURA_SERVER_MINISIGN_PUBKEY }}{{ end }}
   - id: aura-darwin
     main: ./cmd/aura
@@ -40,6 +42,8 @@ builds:
       - -X github.com/anggasct/aura/internal/app.version={{.Version}}
       - -X github.com/anggasct/aura/internal/app.commit={{.ShortCommit}}
       - -X github.com/anggasct/aura/internal/app.date={{.Date}}
+      - -X github.com/anggasct/aura/internal/channels/app.DefaultPublicRelayURL=wss://{{ if index .Env "AURA_SERVICES_HOST" }}{{ .Env.AURA_SERVICES_HOST }}{{ else }}aura-relay.kirana.dev{{ end }}
+      - -X github.com/anggasct/aura/internal/channels/app.OfficialServicesHost={{ if index .Env "AURA_SERVICES_HOST" }}{{ .Env.AURA_SERVICES_HOST }}{{ else }}aura-relay.kirana.dev{{ end }}
       - -X github.com/anggasct/aura/internal/platform/selfupdate.pinnedReleasePubKeyB64={{ if index .Env "AURA_SERVER_MINISIGN_PUBKEY" }}{{ .Env.AURA_SERVER_MINISIGN_PUBKEY }}{{ end }}
   - id: plugin-gmail
     main: ./cmd/aura-connector-gmail

@@ -261,6 +261,11 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 	if maxWS <= 0 {
 		maxWS = DefaultMaxWSPerDevice
 	}
+	checkAddressClient := opts.CheckAddressClient
+	if checkAddressClient == nil {
+		checkAddressClient = egress.NewAPIClient(opts.EgressResolver)
+	}
+	checkAddressClient = hardenCheckAddressClient(checkAddressClient)
 	h := &Handler{
 		cfg:                      opts.Config,
 		defaultDeliveryMode:      turn.ResolveDeliveryMode(turn.DeliveryModeDefault, opts.DefaultDeliveryMode),
@@ -284,7 +289,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		meetings:                 opts.Meetings,
 		meetingHandler:           opts.MeetingHandler,
 		egressResolver:           opts.EgressResolver,
-		checkAddressClient:       opts.CheckAddressClient,
+		checkAddressClient:       checkAddressClient,
 		identityProbes:           newIdentityProbeStore(clock),
 		onPairingOpened:          opts.OnPairingOpened,
 		onPairingCancelled:       opts.OnPairingCancelled,

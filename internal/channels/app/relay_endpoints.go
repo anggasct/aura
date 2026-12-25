@@ -159,7 +159,7 @@ func isPublicHTTPSAddress(raw string) bool {
 	if err != nil || u.Scheme != "https" {
 		return false
 	}
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
 	if host == "" || isLoopbackHost(host) || strings.HasSuffix(host, ".localhost") {
 		return false
 	}
@@ -243,7 +243,7 @@ func (h *Handler) handleRelayCheckAddress(w http.ResponseWriter, r *http.Request
 	probeCtx, cancel := context.WithTimeout(r.Context(), checkAddressTimeout)
 	defer cancel()
 
-	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(parsed.Hostname())), ".")
 	if isLoopbackHost(host) || strings.HasSuffix(host, ".localhost") {
 		writeJSON(w, http.StatusOK, relayCheckAddressResponse{Result: checkAddressResultPrivate})
 		return
@@ -287,11 +287,11 @@ func (h *Handler) handleRelayCheckAddress(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	baseClient := h.checkAddressClient
-	if baseClient == nil {
-		baseClient = egress.NewAPIClient(h.egressResolver)
+	client := h.checkAddressClient
+	if client == nil {
+		client = hardenCheckAddressClient(egress.NewAPIClient(h.egressResolver))
+		defer client.CloseIdleConnections()
 	}
-	client := hardenCheckAddressClient(baseClient)
 
 	resp, err := client.Do(req)
 	if err != nil {

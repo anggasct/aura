@@ -44,6 +44,7 @@ type ModuleDeps struct {
 	ApprovalCards    durable.ApprovalCardStore
 	ApprovalResolver durable.ApprovalResolver
 	Status           StatusInfo
+	StatusFunc       func() StatusInfo
 	ActiveWSCount    func() int
 	OnGrantOpened    func(ctx context.Context, card *durable.ApprovalCard)
 	ProgressWriter   io.Writer
@@ -59,6 +60,7 @@ type Module struct {
 	approvalCards    durable.ApprovalCardStore
 	approvalResolver durable.ApprovalResolver
 	status           StatusInfo
+	statusFunc       func() StatusInfo
 	activeWSCount    func() int
 	onGrantOpened    func(ctx context.Context, card *durable.ApprovalCard)
 	progressWriter   io.Writer
@@ -94,6 +96,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		approvalCards:    deps.ApprovalCards,
 		approvalResolver: deps.ApprovalResolver,
 		status:           deps.Status,
+		statusFunc:       deps.StatusFunc,
 		activeWSCount:    deps.ActiveWSCount,
 		onGrantOpened:    deps.OnGrantOpened,
 		progressWriter:   deps.ProgressWriter,
@@ -101,6 +104,13 @@ func New(deps *ModuleDeps) (*Module, error) {
 		isTerminal:       isTerminal,
 		clock:            clock,
 	}, nil
+}
+
+func (m *Module) currentStatus() StatusInfo {
+	if m.statusFunc != nil {
+		return m.statusFunc()
+	}
+	return m.status
 }
 
 func (m *Module) ensureIdentity() *appdevice.ServerIdentity {
@@ -150,6 +160,7 @@ func (m *Module) runStatus(ctx context.Context, _ *operation.Call) (operation.Re
 	if m.activeWSCount != nil {
 		wsCount = m.activeWSCount()
 	}
+	st := m.currentStatus()
 	return operation.JSONResult(struct {
 		Enabled             bool   `json:"enabled"`
 		ListenAddress       string `json:"listen_address"`
@@ -162,16 +173,16 @@ func (m *Module) runStatus(ctx context.Context, _ *operation.Call) (operation.Re
 		FCMEnabled          bool   `json:"fcm_enabled"`
 		UnifiedPushEnabled  bool   `json:"unifiedpush_enabled"`
 	}{
-		Enabled:             m.status.Enabled,
-		ListenAddress:       m.status.ListenAddress,
-		PublicBaseURL:       m.status.PublicBaseURL,
+		Enabled:             st.Enabled,
+		ListenAddress:       st.ListenAddress,
+		PublicBaseURL:       st.PublicBaseURL,
 		Fingerprint:         fp,
 		PairedDevices:       len(devs),
 		ActiveDevices:       active,
 		ActiveWSConnections: wsCount,
-		APNsEnabled:         m.status.APNsEnabled,
-		FCMEnabled:          m.status.FCMEnabled,
-		UnifiedPushEnabled:  m.status.UnifiedPushEnabled,
+		APNsEnabled:         st.APNsEnabled,
+		FCMEnabled:          st.FCMEnabled,
+		UnifiedPushEnabled:  st.UnifiedPushEnabled,
 	})
 }
 
@@ -224,11 +235,12 @@ func (m *Module) runPair(ctx context.Context, call *operation.Call) (operation.R
 		return operation.Result{}, err
 	}
 	createdBy := string(call.Caller.Surface) + ":" + call.Caller.PrincipalID
+	st := m.currentStatus()
 	fp := ""
 	var relayRouteID, relayRPKRawURL string
 	if id := m.ensureIdentity(); id != nil {
 		fp = id.Fingerprint()
-		if m.status.RelayEnabled && strings.TrimSpace(m.status.RelayURL) != "" {
+		if st.RelayEnabled && strings.TrimSpace(st.RelayURL) != "" {
 			if rID, rErr := id.RelayRouteID(); rErr == nil {
 				relayRouteID = rID
 			}
@@ -238,7 +250,7 @@ func (m *Module) runPair(ctx context.Context, call *operation.Call) (operation.R
 		}
 	}
 	directFallback := ""
-	if listen := strings.TrimSpace(m.status.ListenAddress); listen != "" {
+	if listen := strings.TrimSpace(st.ListenAddress); listen != "" {
 		if host, _, splitErr := net.SplitHostPort(listen); splitErr == nil && appdevice.IsLoopbackHost(host) {
 			directFallback = "http://" + listen
 		}
@@ -258,14 +270,14 @@ func (m *Module) runPair(ctx context.Context, call *operation.Call) (operation.R
 			Fingerprint:          fp,
 			Role:                 codeRec.RequestedRole,
 			IncludeMesh:          codeRec.IncludeMesh,
-			PublicBaseURL:        m.status.PublicBaseURL,
-			PhoneAddress:         m.status.PhoneAddress,
+			PublicBaseURL:        st.PublicBaseURL,
+			PhoneAddress:         st.PhoneAddress,
 			DirectFallbackURL:    directFallback,
-			RelayEnabled:         m.status.RelayEnabled,
-			RelayURL:             m.status.RelayURL,
+			RelayEnabled:         st.RelayEnabled,
+			RelayURL:             st.RelayURL,
 			RelayRouteID:         relayRouteID,
 			RelayStaticX25519B64: relayRPKRawURL,
-			OfficialServicesHost: m.status.OfficialServicesHost,
+			OfficialServicesHost: st.OfficialServicesHost,
 		})
 		if in.QR {
 			qrBlock = fmt.Sprintf("+----------------------------------------+\n| AURA PAIR CODE: %-22s |\n| Phone: %s\n| Other device: %s\n+----------------------------------------+", setupCode, links.Link, links.URI)
