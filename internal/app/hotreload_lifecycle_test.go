@@ -47,6 +47,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 type testAdminSigner struct {
@@ -668,7 +669,12 @@ func TestZeroYAMLModelHotReloadActivatesCognitiveLoopsAndSelfImprove(t *testing.
 	}
 	sharedVault := secret.New()
 
-	consSvc, err := buildMemoryConsolidation(&baseCfg, liveCfg, db, modelReg, nil, sharedVault, nil, slog.New(slog.DiscardHandler))
+	budgetedSrc := newBudgetedModelSource(modelReg, nil, liveModelFn, &usage.Attribution{
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: string(principal.ClassOwner),
+		BudgetPool:     usage.PoolChat,
+	}, slog.New(slog.DiscardHandler))
+	consSvc, err := buildMemoryConsolidation(&baseCfg, liveCfg, db, budgetedSrc, nil, sharedVault, nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("buildMemoryConsolidation: %v", err)
 	}
@@ -715,8 +721,7 @@ func TestZeroYAMLModelHotReloadActivatesCognitiveLoopsAndSelfImprove(t *testing.
 	siModels := &selfImproveModelsAdapter{
 		cfg:     &baseCfg,
 		liveCfg: liveCfg,
-		models:  modelReg,
-		logger:  slog.New(slog.DiscardHandler),
+		models:  budgetedSrc,
 	}
 
 	ccStore, err := configcontrol.NewStore(db, configcontrol.StoreOptions{})
@@ -789,8 +794,7 @@ func TestZeroYAMLModelHotReloadActivatesCognitiveLoopsAndSelfImprove(t *testing.
 	lazyCons := &lazyConsolidationCaller{
 		liveCfg: liveCfg,
 		cfg:     &baseCfg,
-		models:  modelReg,
-		logger:  slog.New(slog.DiscardHandler),
+		models:  budgetedSrc,
 	}
 	if _, err := lazyCons.Extract(ctx, &memoryconsolidation.ExtractionInput{
 		OwnerID: principal.OwnerID,
@@ -816,7 +820,7 @@ func TestZeroYAMLModelHotReloadActivatesCognitiveLoopsAndSelfImprove(t *testing.
 		t.Fatalf("memory summarizer after hot reload = (%q, %v)", summaryText, err)
 	}
 
-	profCaller, ok, err := profile.ResolveConsolidationCaller(ctx, mc, mr, modelReg, nil, slog.New(slog.DiscardHandler))
+	profCaller, ok, err := profile.ResolveConsolidationCaller(ctx, mc, mr, budgetedSrc)
 	if err != nil || !ok || profCaller == nil {
 		t.Fatalf("profile.ResolveConsolidationCaller after hot reload = (ok=%v, err=%v)", ok, err)
 	}

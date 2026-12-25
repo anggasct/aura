@@ -1024,6 +1024,13 @@ func (m *ModelConsolidationCaller) ClassifyContradictions(ctx context.Context, p
 }
 
 func invokeConsolidationLLM(ctx context.Context, model aurallm.LLM, instruction, input string) (string, error) {
+	if existing, ok := platformusage.AttributionFromContext(ctx); !ok || existing.BudgetPool == "" {
+		ctx = platformusage.WithAttribution(ctx, &platformusage.Attribution{
+			BudgetPool:     platformusage.PoolProactive,
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: string(principal.ClassOwner),
+		})
+	}
 	ctx = auramodel.EnsureSessionID(ctx, "bg:profile-consolidate")
 	req := &aurallm.LLMRequest{
 		Config: &aurallm.GenerateContentConfig{

@@ -47,12 +47,17 @@ Configure retention or toggle client diagnostics under **Settings → System →
 
 ### Keeping AI Costs Under Control
 
-Set daily and monthly dollar caps under **Settings → Models & Budget** so background automation can never eat into your interactive chat budget. Aura tracks separate pools for:
+Set daily and monthly dollar caps under **Settings → Models & Budget** so every model request—interactive chat, automatic chat titles, memory and compaction summaries, profile extraction, cloud vision grounding, meetings, Talk, goals, Action Reviewer, self-improvement, and scheduled evaluations—is counted once against your configured budget. Once a cap is reached, Aura blocks further provider requests and explains which limit stopped the turn across Telegram, Discord, and the terminal.
+
+Daily and monthly budget windows (along with constitution daily spend and self-improvement budget pauses) reset at midnight in your configured owner timezone (`owner.timezone`, defaulting to UTC when unset), including daylight-saving transitions. Setting `usage.monthly_budget_micros` to `0` disables the monthly cap while keeping the daily cap active.
+
+Aura tracks separate pools for:
 
 - General interactive chat
 - Proactive checks and daily briefings
 - Optional self-improvement runs
 - Optional Action Reviewer checks
+- Memory consolidation
 - Voice calls and image generation
 
 Check your current spend anytime from the terminal:

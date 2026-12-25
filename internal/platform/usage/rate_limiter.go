@@ -44,6 +44,12 @@ func PrincipalTokenCaps(access *principal.Config) map[string]int64 {
 
 type TurnLedgerOption func(*LedgerOptions)
 
+func WithLocation(loc *time.Location) TurnLedgerOption {
+	return func(o *LedgerOptions) {
+		o.Location = loc
+	}
+}
+
 func WithReviewerPoolCaps(dailyMicros, monthlyMicros int64) TurnLedgerOption {
 	return func(o *LedgerOptions) {
 		if o.Pools == nil {

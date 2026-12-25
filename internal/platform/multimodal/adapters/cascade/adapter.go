@@ -10,10 +10,12 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/llm"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/multimodal"
 	"github.com/anggasct/aura/internal/platform/speech"
+	"github.com/anggasct/aura/internal/platform/usage"
 	"github.com/anggasct/aura/internal/platform/vision"
 )
 
@@ -543,30 +545,35 @@ func (s *cascadeSession) runModelAndSpeak(ctx context.Context, gen uint64, conte
 		}
 	}
 
-	callCtx := model.EnsureSessionID(ctx, "bg:cascade:"+cmp.Or(s.cfg.SessionID, "session"))
+	callCtx := usage.WithAttribution(ctx, &usage.Attribution{
+		AgentID:        s.cfg.AgentID,
+		PrincipalID:    s.cfg.OwnerID,
+		PrincipalClass: "owner",
+		BudgetPool:     usage.PoolChat,
+		ScopeKey:       "talk_session:" + s.cfg.SessionID,
+	})
+	callCtx = model.EnsureSessionID(callCtx, "bg:cascade:"+cmp.Or(s.cfg.SessionID, "session"))
 	var assistantText strings.Builder
-	var inTokens, outTokens int64
 	for resp, err := range s.adapter.model.GenerateContent(callCtx, req, true) {
 		if ctx.Err() != nil || s.currentGeneration() != gen {
 			return
 		}
 		if err != nil {
+			errCode := string(multimodal.ErrorCodeAdapterUnavailable)
+			if fault.HasCode(err, usage.ErrorCodeBudgetExceeded) ||
+				fault.HasCode(err, usage.ErrorCodePoolBudgetExceeded) ||
+				fault.HasCode(err, usage.ErrorCodeScopeBudgetExceeded) {
+				errCode = string(multimodal.ErrorCodeBudgetExceeded)
+			}
 			s.emitEvent(&multimodal.LiveEvent{
 				Kind:         multimodal.LiveEventError,
 				GenerationID: gen,
-				ErrCode:      string(multimodal.ErrorCodeAdapterUnavailable),
+				ErrCode:      errCode,
 				ErrMessage:   err.Error(),
 			})
 			return
 		}
-		if resp == nil {
-			continue
-		}
-		if resp.UsageMetadata != nil {
-			inTokens = int64(resp.UsageMetadata.PromptTokenCount)
-			outTokens = int64(resp.UsageMetadata.CandidatesTokenCount)
-		}
-		if resp.Content == nil {
+		if resp == nil || resp.Content == nil {
 			continue
 		}
 		for _, part := range resp.Content.Parts {
@@ -621,16 +628,6 @@ func (s *cascadeSession) runModelAndSpeak(ctx context.Context, gen uint64, conte
 		s.synthesizeAudio(ctx, gen, fullText)
 	}
 
-	if inTokens > 0 || outTokens > 0 {
-		s.emitEvent(&multimodal.LiveEvent{
-			Kind:         multimodal.LiveEventUsageDelta,
-			GenerationID: gen,
-			Usage: &multimodal.UsageDeltaEvent{
-				InputTokens:  inTokens,
-				OutputTokens: outTokens,
-			},
-		})
-	}
 	if ctx.Err() == nil && s.currentGeneration() == gen {
 		s.emitEvent(&multimodal.LiveEvent{
 			Kind:         multimodal.LiveEventTurnComplete,

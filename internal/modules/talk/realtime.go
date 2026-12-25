@@ -522,6 +522,18 @@ func (s *TalkSession) accountUsageDelta(ctx context.Context, delta *multimodal.U
 	if delta == nil {
 		return nil
 	}
+	inputTokens := max(delta.InputTokens, 0)
+	outputTokens := max(delta.OutputTokens, 0)
+	audioSeconds := max(delta.AudioSeconds, 0)
+	ttsChars := max(delta.TTSCharacters, 0)
+	visionFrames := max(delta.VisionFrames, 0)
+	if s.adapter == multimodal.AdapterCascade {
+		inputTokens = 0
+		outputTokens = 0
+		if audioSeconds == 0 && ttsChars == 0 && visionFrames == 0 {
+			return nil
+		}
+	}
 	maxMicros := int64(math.Round(s.realtimeCfg.MaxSessionUSD * 1_000_000))
 	if s.usageLedger == nil {
 		return nil
@@ -544,11 +556,11 @@ func (s *TalkSession) accountUsageDelta(ctx context.Context, delta *multimodal.U
 		PrincipalClass:           "owner",
 		BudgetPool:               usage.PoolChat,
 		ScopeKey:                 "talk_session:" + sessionID,
-		KnownInputTokens:         max(delta.InputTokens, 0),
-		RequestedMaxOutputTokens: max(delta.OutputTokens, 0),
-		EstimatedAudioSeconds:    max(delta.AudioSeconds, 0),
-		EstimatedTTSChars:        max(delta.TTSCharacters, 0),
-		EstimatedVisionFrames:    max(delta.VisionFrames, 0),
+		KnownInputTokens:         inputTokens,
+		RequestedMaxOutputTokens: outputTokens,
+		EstimatedAudioSeconds:    audioSeconds,
+		EstimatedTTSChars:        ttsChars,
+		EstimatedVisionFrames:    visionFrames,
 	})
 	if err != nil {
 		if fault.HasCode(err, usage.ErrorCodeBudgetExceeded) ||
@@ -565,11 +577,11 @@ func (s *TalkSession) accountUsageDelta(ctx context.Context, delta *multimodal.U
 		ReservationID:           res.ID,
 		ActualModelDefinitionID: modelDefID,
 		Usage: usage.Usage{
-			InputTokens:   max(delta.InputTokens, 0),
-			OutputTokens:  max(delta.OutputTokens, 0),
-			AudioSeconds:  max(delta.AudioSeconds, 0),
-			TTSCharacters: max(delta.TTSCharacters, 0),
-			VisionFrames:  max(delta.VisionFrames, 0),
+			InputTokens:   inputTokens,
+			OutputTokens:  outputTokens,
+			AudioSeconds:  audioSeconds,
+			TTSCharacters: ttsChars,
+			VisionFrames:  visionFrames,
 		},
 	})
 	if err != nil {

@@ -64,6 +64,7 @@ type Ledger struct {
 	db     *sql.DB
 	prices *PriceRegistry
 	caps   atomic.Pointer[capSnapshot]
+	loc    *time.Location
 	now    func() time.Time
 	logger *slog.Logger
 }
@@ -94,6 +95,7 @@ type LedgerOptions struct {
 	Pools            *PoolCaps
 	ReservationTTL   time.Duration
 	PrincipalCaps    map[string]int64
+	Location         *time.Location
 	Now              func() time.Time
 	Logger           *slog.Logger
 }
@@ -195,14 +197,30 @@ func NewLedger(db *sql.DB, opts *LedgerOptions) (*Ledger, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
+	loc := opts.Location
+	if loc == nil {
+		loc = time.UTC
+	}
 	l := &Ledger{
 		db:     db,
 		prices: opts.Prices,
+		loc:    loc,
 		now:    opts.Now,
 		logger: opts.Logger,
 	}
 	l.caps.Store(snap)
 	return l, nil
+}
+
+func (l *Ledger) Location() *time.Location {
+	if l == nil || l.loc == nil {
+		return time.UTC
+	}
+	return l.loc
+}
+
+func (l *Ledger) WindowBounds(now time.Time) WindowBounds {
+	return WindowFor(now, l.Location())
 }
 
 func (l *Ledger) ApplyCaps(opts *LedgerOptions) error {
@@ -290,13 +308,15 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		return nil, err
 	}
 	if scopeCapFound && !scopeEnabled {
-		return nil, codedError(ErrorCodeScopeBudgetExceeded,
-			fmt.Sprintf("usage: scope %q budget is disabled", scopeKey), nil)
+		return nil, refusalError(ErrorCodeScopeBudgetExceeded,
+			fmt.Sprintf("usage: scope %q budget is disabled", scopeKey),
+			BudgetRefusal{Reason: RefusalReasonScope, LimitMicros: scopeCapMicros})
 	}
 	scopeCapsActive := scopeCapFound && scopeEnabled && scopeCapMicros > 0
 
 	caps := l.capSnapshot()
 	now := l.now()
+	bounds := l.WindowBounds(now)
 	poolDailyCap, poolMonthlyCap, err := l.poolCaps(ctx, tx, pool)
 	if err != nil {
 		return nil, err
@@ -308,8 +328,9 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 			return nil, codedError(ErrorCodeInvalidArgument, "usage: estimated_images must be positive for image_gen pool", nil)
 		}
 		if caps.imageGenMaxPerRequest > 0 && req.EstimatedImages > caps.imageGenMaxPerRequest {
-			return nil, codedError(ErrorCodePoolBudgetExceeded,
-				fmt.Sprintf("usage: image_gen request count %d exceeds per-request cap %d", req.EstimatedImages, caps.imageGenMaxPerRequest), nil)
+			return nil, refusalError(ErrorCodePoolBudgetExceeded,
+				fmt.Sprintf("usage: image_gen request count %d exceeds per-request cap %d", req.EstimatedImages, caps.imageGenMaxPerRequest),
+				BudgetRefusal{Reason: RefusalReasonPool})
 		}
 		candidates := req.CandidateModelDefinitionIDs
 		if len(candidates) == 0 {
@@ -326,8 +347,9 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 				continue
 			}
 			if caps.imageGenMaxMicrosPerImage > 0 && candPrice.MicrosPerImage > caps.imageGenMaxMicrosPerImage {
-				return nil, codedError(ErrorCodePoolBudgetExceeded,
-					fmt.Sprintf("usage: image_gen unit price %d exceeds per-image cap %d", candPrice.MicrosPerImage, caps.imageGenMaxMicrosPerImage), nil)
+				return nil, refusalError(ErrorCodePoolBudgetExceeded,
+					fmt.Sprintf("usage: image_gen unit price %d exceeds per-image cap %d", candPrice.MicrosPerImage, caps.imageGenMaxMicrosPerImage),
+					BudgetRefusal{Reason: RefusalReasonPool, LimitMicros: caps.imageGenMaxMicrosPerImage})
 			}
 			if price == nil || candPrice.MicrosPerImage > price.MicrosPerImage {
 				price = candPrice
@@ -348,8 +370,9 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		price = &Price{Currency: caps.currency, MaxReservationRate: 100}
 	}
 	if pool == PoolImageGen && caps.imageGenMaxMicrosPerImage > 0 && price.MicrosPerImage > caps.imageGenMaxMicrosPerImage {
-		return nil, codedError(ErrorCodePoolBudgetExceeded,
-			fmt.Sprintf("usage: image_gen unit price %d exceeds per-image cap %d", price.MicrosPerImage, caps.imageGenMaxMicrosPerImage), nil)
+		return nil, refusalError(ErrorCodePoolBudgetExceeded,
+			fmt.Sprintf("usage: image_gen unit price %d exceeds per-image cap %d", price.MicrosPerImage, caps.imageGenMaxMicrosPerImage),
+			BudgetRefusal{Reason: RefusalReasonPool, LimitMicros: caps.imageGenMaxMicrosPerImage})
 	}
 
 	reserved := price.ReserveRequestCostMicros(req)
@@ -357,7 +380,7 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 	if req.EstimatedAudioSeconds > 0 || req.EstimatedTTSChars > 0 {
 		reservedTokens += req.EstimatedAudioSeconds*100 + (req.EstimatedTTSChars+3)/4
 	}
-	day, month := windowKeys(now)
+	day, month := bounds.Day, bounds.Month
 	expiresAt := now.Add(caps.reservationTTL)
 
 	if pool == PoolImageGen && caps.imageGenDailyCount > 0 {
@@ -366,8 +389,9 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 			return nil, err
 		}
 		if usedImages+int64(req.EstimatedImages) > int64(caps.imageGenDailyCount) {
-			return nil, codedError(ErrorCodePoolBudgetExceeded,
-				fmt.Sprintf("usage: image_gen daily image count %d exceeds cap %d", usedImages+int64(req.EstimatedImages), caps.imageGenDailyCount), nil)
+			return nil, refusalError(ErrorCodePoolBudgetExceeded,
+				fmt.Sprintf("usage: image_gen daily image count %d exceeds cap %d", usedImages+int64(req.EstimatedImages), caps.imageGenDailyCount),
+				BudgetRefusal{Reason: RefusalReasonPool, ResetsAt: bounds.DayReset})
 		}
 	}
 
@@ -377,8 +401,9 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 			return nil, err
 		}
 		if used+reservedTokens > limit {
-			return nil, codedError(ErrorCodeBudgetExceeded,
-				fmt.Sprintf("usage: principal daily tokens %d exceed cap %d", used+reservedTokens, limit), nil)
+			return nil, refusalError(ErrorCodeBudgetExceeded,
+				fmt.Sprintf("usage: principal daily tokens %d exceed cap %d", used+reservedTokens, limit),
+				BudgetRefusal{Reason: RefusalReasonPrincipal, ResetsAt: bounds.DayReset})
 		}
 	}
 
@@ -388,12 +413,14 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 			return nil, err
 		}
 		if poolDailyCap > 0 && poolDayUsed > poolDailyCap {
-			return nil, codedError(ErrorCodePoolBudgetExceeded,
-				fmt.Sprintf("usage: %s daily budget %d exceeds cap %d", pool, poolDayUsed, poolDailyCap), nil)
+			return nil, refusalError(ErrorCodePoolBudgetExceeded,
+				fmt.Sprintf("usage: %s daily budget %d exceeds cap %d", pool, poolDayUsed, poolDailyCap),
+				BudgetRefusal{Reason: RefusalReasonPool, LimitMicros: poolDailyCap, ResetsAt: bounds.DayReset})
 		}
 		if poolMonthlyCap > 0 && poolMonthUsed > poolMonthlyCap {
-			return nil, codedError(ErrorCodePoolBudgetExceeded,
-				fmt.Sprintf("usage: %s monthly budget %d exceeds cap %d", pool, poolMonthUsed, poolMonthlyCap), nil)
+			return nil, refusalError(ErrorCodePoolBudgetExceeded,
+				fmt.Sprintf("usage: %s monthly budget %d exceeds cap %d", pool, poolMonthUsed, poolMonthlyCap),
+				BudgetRefusal{Reason: RefusalReasonPool, LimitMicros: poolMonthlyCap, ResetsAt: bounds.MonthReset})
 		}
 	}
 
@@ -407,8 +434,9 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 			return nil, err
 		}
 		if scopeUsed > scopeCapMicros {
-			return nil, codedError(ErrorCodeScopeBudgetExceeded,
-				fmt.Sprintf("usage: scope %q budget %d exceeds cap %d", scopeKey, scopeUsed, scopeCapMicros), nil)
+			return nil, refusalError(ErrorCodeScopeBudgetExceeded,
+				fmt.Sprintf("usage: scope %q budget %d exceeds cap %d", scopeKey, scopeUsed, scopeCapMicros),
+				BudgetRefusal{Reason: RefusalReasonScope, LimitMicros: scopeCapMicros})
 		}
 	}
 
@@ -418,12 +446,14 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 			return nil, err
 		}
 		if caps.dailyCap > 0 && dayUsed > caps.dailyCap {
-			return nil, codedError(ErrorCodeBudgetExceeded,
-				fmt.Sprintf("usage: daily budget %d exceeds cap %d", dayUsed, caps.dailyCap), nil)
+			return nil, refusalError(ErrorCodeBudgetExceeded,
+				fmt.Sprintf("usage: daily budget %d exceeds cap %d", dayUsed, caps.dailyCap),
+				BudgetRefusal{Reason: RefusalReasonDaily, LimitMicros: caps.dailyCap, ResetsAt: bounds.DayReset})
 		}
 		if caps.monthlyCap > 0 && monthUsed > caps.monthlyCap {
-			return nil, codedError(ErrorCodeBudgetExceeded,
-				fmt.Sprintf("usage: monthly budget %d exceeds cap %d", monthUsed, caps.monthlyCap), nil)
+			return nil, refusalError(ErrorCodeBudgetExceeded,
+				fmt.Sprintf("usage: monthly budget %d exceeds cap %d", monthUsed, caps.monthlyCap),
+				BudgetRefusal{Reason: RefusalReasonMonthly, LimitMicros: caps.monthlyCap, ResetsAt: bounds.MonthReset})
 		}
 	}
 
@@ -830,8 +860,8 @@ func (l *Ledger) WindowUsage(ctx context.Context, day, month string) (int64, err
 }
 
 func (l *Ledger) PrincipalTokensToday(ctx context.Context, principalID string) (int64, error) {
-	day, _ := windowKeys(l.now())
-	return l.principalTokens(ctx, l.db, principalID, day)
+	bounds := l.WindowBounds(l.now())
+	return l.principalTokens(ctx, l.db, principalID, bounds.Day)
 }
 
 func (l *Ledger) principalTokens(ctx context.Context, q queryer, principalID, day string) (int64, error) {
@@ -1081,10 +1111,6 @@ func (l *Ledger) windowSum(ctx context.Context, q queryer, where string, args ..
 
 type queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}
-
-func windowKeys(now time.Time) (day, month string) {
-	return now.Format("2006-01-02"), now.Format("2006-01")
 }
 
 func fmtTime(t time.Time) string {

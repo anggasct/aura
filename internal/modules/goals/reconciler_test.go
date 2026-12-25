@@ -14,6 +14,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/usage"
@@ -436,11 +437,18 @@ func TestModelPlannerBillingFramingCapAndMonotonicTaint(t *testing.T) {
 		outTokens: 500,
 		response:  `{"action":"replan","summary":"Email ops about drop","plan":{"summary":"Send email alert","workflows":[{"slot_name":"notify","spec":{"goal":"email ops"}}],"allowed_tools":["web_fetch","email_send"],"allowed_recipients":["ops@example.com"],"allowed_domains":["vendor.example.com"],"max_runs":5,"max_steps_per_run":5}}`,
 	}
-	mp, err := goals.NewModelPlanner(&goals.ModelPlannerDeps{
-		ResolveModel: func(context.Context, string) (llm.LLM, string, error) {
-			return fakeLLM, "primary", nil
-		},
+	budgetedSrc, err := model.NewBudgetedSource(&model.BudgetedSourceOptions{
+		Source: model.Set{"primary": fakeLLM},
 		Ledger: ledger,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mp, err := goals.NewModelPlanner(&goals.ModelPlannerDeps{
+		ResolveModel: func(rCtx context.Context, _ string) (llm.LLM, string, error) {
+			resolved, rerr := budgetedSrc.LLM(rCtx, "primary")
+			return resolved, "primary", rerr
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

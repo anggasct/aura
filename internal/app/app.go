@@ -1735,6 +1735,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 	}
 	ledger, err := usage.NewTurnLedger(
 		&b.cfg.Usage, b.cfg.Access, b.db, b.prices, b.logger,
+		usage.WithLocation(ownerLocation(b.cfg)),
 		usage.WithReviewerPoolCaps(b.cfg.Reviewer.Budget.DailyCapMicros, b.cfg.Reviewer.Budget.MonthlyCapMicros),
 		usage.WithImageGenPoolCaps(
 			b.cfg.ImageGeneration.DailyBudgetMicros,
@@ -2489,7 +2490,7 @@ func (b *build) buildTurnRuntime() error {
 	b.executor = executor
 	turnHooks := slices.Clone(b.turnHooks)
 	if b.onServer() && b.db != nil {
-		titler, tErr := buildSessionTitler(b.cfg, b.liveCfg, b.db, b.backgroundModels(), b.server.appHub, b.logger)
+		titler, tErr := buildSessionTitler(b.cfg, b.liveCfg, b.db, budgetedSourceOrNil(b.budgetedModels()), b.server.appHub, b.logger)
 		if tErr != nil {
 			return tErr
 		}
@@ -2546,6 +2547,7 @@ func (b *build) buildTurnRuntime() error {
 			Registry:                    b.registry,
 			DefaultKnowledgeContextMode: b.cfg.Knowledge.EffectiveContextMode(),
 		},
+		ProviderDisplayName:    b.providerDisplayName,
 		RepliesToRequester:     b.repliesToRequester,
 		Skills:                 b.modules.skillRenderer,
 		Durable:                durableConfig,
@@ -2911,9 +2913,9 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		).WithPairedPeerIPsProvider(pairedPeerIPsFn)
 	}
 	var cloudGrounder desktop.UIGrounder
-	if b.models != nil {
+	if budgeted := b.budgetedModels(); budgeted != nil {
 		cloudGrounder = &appCloudVisionGrounder{
-			models:  b.models,
+			models:  budgeted,
 			liveCfg: b.liveCfg,
 			cfg:     cfg,
 		}
@@ -3044,7 +3046,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		ledger:        b.ledger,
 		broker:        b.broker,
 		fallbackTools: goalFallbackDefs,
-		models:        modelSourceOrNil(b.models),
+		models:        budgetedSourceOrNil(b.budgetedModelsFor(&usage.Attribution{PrincipalID: principal.OwnerID, PrincipalClass: string(principal.ClassOwner), BudgetPool: usage.PoolProactive})),
 		healthChecks:  func() []health.RegisteredCheck { return s.checks },
 		channels:      func() []runtimechannelhost.ChannelPort { return s.channels },
 		circuits:      func() *model.CircuitManager { return b.models.Circuits() },
@@ -3077,6 +3079,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		ledger:         b.ledger,
 		prices:         b.prices,
 		models:         modelSourceOrNil(b.models),
+		budgeted:       b.budgetedModels(),
 		engine:         b.engine,
 		sessions:       b.sessions,
 		skillsEngine:   b.skillsEngine,
@@ -3106,7 +3109,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		broadcaster: s.broadcastMod.Broadcaster(),
 		ledger:      b.ledger,
 		prices:      b.prices,
-		models:      modelSourceOrNil(b.models),
+		models:      budgetedSourceOrNil(b.budgetedModelsFor(&usage.Attribution{AgentID: auraagent.DefaultID, PrincipalID: principal.OwnerID, PrincipalClass: string(principal.ClassOwner), BudgetPool: usage.PoolReviewer})),
 		broker:      b.broker,
 		approvers:   s.approvalAdapters,
 		dataDir:     reviewerDataDir,
@@ -3259,18 +3262,18 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	}
 	var meetingLocalLLM llm.LLM
 	var meetingCloudLLM llm.LLM
-	if b.models != nil {
+	if budgeted := b.budgetedModels(); budgeted != nil {
 		for _, name := range slices.Sorted(maps.Keys(cfg.Models.Definitions)) {
 			def := cfg.Models.Definitions[name]
 			if def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal {
-				if resolved, mErr := b.models.LLM(ctx, name); mErr == nil {
+				if resolved, mErr := budgeted.LLM(ctx, name); mErr == nil {
 					meetingLocalLLM = resolved
 					break
 				}
 			}
 		}
 		if defID, target, ok := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes); ok {
-			if resolved, mErr := b.models.LLM(ctx, target); mErr == nil {
+			if resolved, mErr := budgeted.LLM(ctx, target); mErr == nil {
 				if def, exists := cfg.Models.Definitions[defID]; exists && def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal {
 					if meetingLocalLLM == nil {
 						meetingLocalLLM = resolved
@@ -3307,8 +3310,8 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	}
 	var talkModel llm.LLM
 	talkDefID, talkTarget, hasTalkModel := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes)
-	if b.models != nil && hasTalkModel {
-		if resolved, mErr := b.models.LLM(ctx, talkTarget); mErr == nil {
+	if budgeted := b.budgetedModels(); budgeted != nil && hasTalkModel {
+		if resolved, mErr := budgeted.LLM(ctx, talkTarget); mErr == nil {
 			talkModel = resolved
 		}
 	}
@@ -3488,6 +3491,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		durableRuntime: s.broadcastRuntime,
 		execJobs:       constExecJobs,
 		desktopSvc:     constDesktopSvc,
+		loc:            ownerLocation(cfg),
 		now:            b.clock.Now,
 		logger:         logger,
 	})

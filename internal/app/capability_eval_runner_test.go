@@ -120,7 +120,7 @@ func TestCapabilityEvalAppRunnerDeterministicAndLiveMetered(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildAgentRegistry: %v", err)
 	}
-	runner, err := newCapabilityEvalRunner(&cfg, store, agentReg, modelSet, prices, nil, nil)
+	runner, err := newCapabilityEvalRunner(&cfg, store, agentReg, modelSet, prices, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("newCapabilityEvalRunner: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestCapabilityEvalAppRunnerDeterministicAndLiveMetered(t *testing.T) {
 		t.Fatalf("zero-budget live Run err = %v, want %s", budgetErr, capabilityeval.ErrorCodeBudgetExhausted)
 	}
 
-	unpricedRunner, err := newCapabilityEvalRunner(&cfg, store, agentReg, modelSet, usage.NewPriceRegistry(), nil, nil)
+	unpricedRunner, err := newCapabilityEvalRunner(&cfg, store, agentReg, modelSet, usage.NewPriceRegistry(), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("newCapabilityEvalRunner(unpriced): %v", err)
 	}
@@ -203,7 +203,7 @@ func TestCapabilityEvalAppRunnerDeterministicAndLiveMetered(t *testing.T) {
 		"metered-persona": &meteredTestModel{name: "metered-persona", reply: "Turn 1 ok.", inTok: 100, outTk: 50, failOnCall: 2},
 		"metered-judge":   &meteredTestModel{name: "metered-judge", reply: `{"score":0.92,"reason":"ok"}`, inTok: 80, outTk: 20},
 	}
-	failingRunner, err := newCapabilityEvalRunner(&cfg, store, agentReg, failingSet, prices, nil, nil)
+	failingRunner, err := newCapabilityEvalRunner(&cfg, store, agentReg, failingSet, prices, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("newCapabilityEvalRunner(failing): %v", err)
 	}

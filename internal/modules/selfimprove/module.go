@@ -21,6 +21,7 @@ type Deps struct {
 	DB              *sql.DB
 	Config          *Config
 	Logger          *slog.Logger
+	Location        *time.Location
 	Now             func() time.Time
 	Limitations     LimitationPort
 	Evals           EvalPort
@@ -44,6 +45,7 @@ type Module struct {
 	cfg             atomic.Pointer[Config]
 	reloadWake      chan struct{}
 	logger          *slog.Logger
+	loc             *time.Location
 	now             func() time.Time
 	limitations     LimitationPort
 	evals           EvalPort
@@ -82,6 +84,10 @@ func New(deps *Deps) (*Module, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	loc := deps.Location
+	if loc == nil {
+		loc = time.UTC
+	}
 	store, err := NewSQLiteStore(deps.DB, &cfg, nowFn)
 	if err != nil {
 		return nil, err
@@ -90,6 +96,7 @@ func New(deps *Deps) (*Module, error) {
 		store:           store,
 		reloadWake:      make(chan struct{}, 1),
 		logger:          logger,
+		loc:             loc,
 		now:             nowFn,
 		limitations:     deps.Limitations,
 		evals:           deps.Evals,

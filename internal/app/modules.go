@@ -304,10 +304,9 @@ func (b *build) buildCompaction(ctx context.Context) error {
 	}
 	mod, err := compaction.New(ctx, &compaction.ModuleDeps{
 		Config:      *b.cfg.Context,
-		Models:      b.backgroundModels(),
+		Models:      budgetedSourceOrNil(b.budgetedModels()),
 		ModelConfig: b.cfg.Models,
 		ModelRoutes: b.cfg.ModelRoutes,
-		UsageLedger: b.ledger,
 		Store:       store,
 		Events:      b.sessions,
 		Logger:      b.logger,
@@ -2370,7 +2369,7 @@ func (b *build) buildLimitation(_ context.Context) error {
 		return err
 	}
 	evalCfg := capabilityConfigFromLimitation(b.cfg.Limitations)
-	evalRunner, err := newCapabilityEvalRunner(b.cfg, evalStore, b.registry, modelSourceOrNil(b.models), b.prices, recorder, b.logger)
+	evalRunner, err := newCapabilityEvalRunner(b.cfg, evalStore, b.registry, modelSourceOrNil(b.models), b.prices, b.ledger, recorder, b.logger)
 	if err != nil {
 		return err
 	}
@@ -2536,13 +2535,11 @@ func modelNameEgressZone(cfg *appconfig.Config, name string) string {
 	return model.EgressZoneCloud
 }
 
-func (b *build) backgroundModels() interface {
-	LLM(ctx context.Context, name string) (aurallm.LLM, error)
-} {
-	if b.models == nil || b.cfg == nil {
-		return b.models
+func (b *build) rawBackgroundModels() model.RawModelSource {
+	if b.models == nil {
+		return nil
 	}
-	if b.privacyLiveCfg == nil && !b.cfg.Privacy.EgressScrub {
+	if b.cfg == nil || (b.privacyLiveCfg == nil && !b.cfg.Privacy.EgressScrub) {
 		return b.models
 	}
 	var obs privacy.ScrubObserver
@@ -2559,6 +2556,91 @@ func (b *build) backgroundModels() interface {
 		scrubObserver: obs,
 		broker:        b.broker,
 	}
+}
+
+func staticModelConfigFunc(cfg *appconfig.Config) func() (model.Config, map[string]model.ModelRoute) {
+	if cfg == nil {
+		return nil
+	}
+	modelsCfg := cfg.Models
+	routesCfg := cfg.ModelRoutes
+	return func() (model.Config, map[string]model.ModelRoute) {
+		return modelsCfg, routesCfg
+	}
+}
+
+func newBudgetedModelSource(
+	raw model.RawModelSource,
+	ledger *usage.Ledger,
+	cfgFn func() (model.Config, map[string]model.ModelRoute),
+	attr *usage.Attribution,
+	logger *slog.Logger,
+) *model.BudgetedSource {
+	if raw == nil {
+		return nil
+	}
+	var baseAttr usage.Attribution
+	if attr != nil {
+		baseAttr = *attr
+	}
+	src, err := model.NewBudgetedSource(&model.BudgetedSourceOptions{
+		Source:      raw,
+		Ledger:      ledger,
+		Config:      cfgFn,
+		Attribution: baseAttr,
+		Logger:      logger,
+	})
+	if err != nil {
+		return nil
+	}
+	return src
+}
+
+func budgetedSourceOrNil(s *model.BudgetedSource) harness.ModelSource {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+func (b *build) budgetedModels() *model.BudgetedSource {
+	return b.budgetedModelsFor(&usage.Attribution{
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: string(principal.ClassOwner),
+		BudgetPool:     usage.PoolChat,
+	})
+}
+
+func (b *build) budgetedModelsFor(attr *usage.Attribution) *model.BudgetedSource {
+	return newBudgetedModelSource(b.rawBackgroundModels(), b.ledger, b.liveModelConfigFunc(), attr, b.logger)
+}
+
+func (b *build) providerDisplayName(agentID string) string {
+	var modelsCfg model.Config
+	var routesCfg map[string]model.ModelRoute
+	if b.onServer() {
+		modelsCfg, routesCfg = b.liveModelConfigFunc()()
+	} else if b.cfg != nil {
+		modelsCfg, routesCfg = b.cfg.Models, b.cfg.ModelRoutes
+	}
+	route := ""
+	if b.registry != nil && strings.TrimSpace(agentID) != "" {
+		if def, ok := b.registry.Lookup(agentID); ok {
+			route = strings.TrimSpace(def.ModelRoute)
+		}
+	}
+	defID, _, err := model.ResolveRouteTarget(modelsCfg, routesCfg, route)
+	if err != nil || defID == "" {
+		defID, _, _ = model.ResolveDefaultTarget(modelsCfg, routesCfg)
+	}
+	def, ok := modelsCfg.Definitions[defID]
+	if !ok {
+		return ""
+	}
+	if resolved, rErr := modelsCfg.ResolveDefinition(&def); rErr == nil {
+		return model.ProviderDisplayName(resolved.ProviderName, resolved.Protocol)
+	}
+	return model.ProviderDisplayName(def.Provider, def.Protocol)
 }
 
 func routeEgressZone(cfg *appconfig.Config, routeName string) string {
@@ -2787,7 +2869,12 @@ func (b *build) buildMemory(ctx context.Context) error {
 	}
 	stage1Holder := &stage1ProfileConsolidatorHolder{}
 	b.modules.stage1ProfileCon = stage1Holder
-	consSvc, err := buildMemoryConsolidation(cfg, b.liveCfg, b.db, b.models, b.ledger, b.sharedSecretVault(), stage1Holder, logger)
+	consModels := b.budgetedModelsFor(&usage.Attribution{
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: string(principal.ClassOwner),
+		BudgetPool:     usage.PoolConsolidation,
+	})
+	consSvc, err := buildMemoryConsolidation(cfg, b.liveCfg, b.db, consModels, b.ledger, b.sharedSecretVault(), stage1Holder, logger)
 	if err != nil {
 		return err
 	}
@@ -2802,7 +2889,7 @@ func (b *build) buildMemory(ctx context.Context) error {
 		SecretSource:    b.liveStrictSecretSource(),
 		Embedder:        embedClient,
 		Embedding:       embedSettings,
-		Models:          b.backgroundModels(),
+		Models:          budgetedSourceOrNil(b.budgetedModels()),
 		ModelConfig:     &cfg.Models,
 		ModelRoutes:     cfg.ModelRoutes,
 		LiveModelConfig: b.liveModelConfigFunc(),
@@ -3025,9 +3112,7 @@ func (a consolidationTaintSpanAdapter) HasTaintInSpan(ctx context.Context, owner
 type lazyConsolidationCaller struct {
 	liveCfg *atomic.Pointer[appconfig.Config]
 	cfg     *appconfig.Config
-	models  *model.Registry
-	ledger  *usage.Ledger
-	logger  *slog.Logger
+	models  *model.BudgetedSource
 }
 
 func (c *lazyConsolidationCaller) currentConfig() *appconfig.Config {
@@ -3054,29 +3139,21 @@ func (c *lazyConsolidationCaller) Extract(ctx context.Context, input *memorycons
 	if role == "" {
 		role = "auxiliary"
 	}
-	defID, target, err := model.ResolveRouteTarget(cfg.Models, cfg.ModelRoutes, role)
+	_, target, err := model.ResolveRouteTarget(cfg.Models, cfg.ModelRoutes, role)
 	if err != nil {
 		var ok bool
-		defID, target, ok = model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes)
+		_, target, ok = model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes)
 		if !ok {
 			return memoryconsolidation.ExtractionResult{}, fault.New(memoryconsolidation.ErrorCodeUnavailable, "consolidation model is not configured")
 		}
 	}
-	rawLLM, lerr := c.models.LLM(ctx, target)
-	if lerr != nil || rawLLM == nil {
+	consLLM, lerr := c.models.LLMWithAttribution(ctx, target, &usage.Attribution{
+		BudgetPool:     usage.PoolConsolidation,
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: string(principal.ClassOwner),
+	})
+	if lerr != nil || consLLM == nil {
 		return memoryconsolidation.ExtractionResult{}, fault.New(memoryconsolidation.ErrorCodeUnavailable, "consolidation model is unavailable")
-	}
-	consLLM := rawLLM
-	if c.ledger != nil {
-		budgeted, berr := usage.NewBudgeted(rawLLM, c.ledger, cmp.Or(defID, target), &usage.Attribution{
-			BudgetPool:     usage.PoolConsolidation,
-			PrincipalID:    principal.OwnerID,
-			PrincipalClass: string(principal.ClassOwner),
-		}, c.logger)
-		if berr != nil {
-			return memoryconsolidation.ExtractionResult{}, berr
-		}
-		consLLM = budgeted
 	}
 	ext, eerr := memoryconsolidation.NewLLMExtractor(consLLM)
 	if eerr != nil {
@@ -3089,7 +3166,7 @@ func buildMemoryConsolidation(
 	cfg *appconfig.Config,
 	liveCfg *atomic.Pointer[appconfig.Config],
 	db *sql.DB,
-	models *model.Registry,
+	models *model.BudgetedSource,
 	ledger *usage.Ledger,
 	vault *secret.Vault,
 	stage1 memoryconsolidation.ProfileConsolidator,
@@ -3113,8 +3190,6 @@ func buildMemoryConsolidation(
 			liveCfg: liveCfg,
 			cfg:     cfg,
 			models:  models,
-			ledger:  ledger,
-			logger:  logger,
 		}
 	}
 	if vault == nil {
@@ -3276,7 +3351,7 @@ func (b *build) buildProfile(ctx context.Context) error {
 		Scopes:          b.registry,
 		Episodes:        episodes,
 		UsageLedger:     b.ledger,
-		Models:          b.backgroundModels(),
+		Models:          budgetedSourceOrNil(b.budgetedModels()),
 		ModelConfig:     cfg.Models,
 		ModelRoutes:     cfg.ModelRoutes,
 		LiveModelConfig: func() (model.Config, model.Routes) { mc, mr := liveModelsFn(); return mc, mr },
@@ -3960,7 +4035,18 @@ func (b *build) buildPersonaEval(_ context.Context) error {
 		return nil
 	}
 	capturer := newPersonaCapturer(b.cfg)
-	models := &behaviorModels{defaultModel: b.primaryModel(), route: b.routeModel, models: b.models, toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime)}
+	defaultDefID, _, _ := model.ResolveDefaultTarget(b.cfg.Models, b.cfg.ModelRoutes)
+	models := &behaviorModels{
+		defaultModel: b.primaryModel(),
+		defaultDefID: defaultDefID,
+		route:        b.routeModel,
+		models:       b.models,
+		judgeModels:  budgetedSourceOrNil(b.budgetedModels()),
+		toolBudget:   toolBudgetFromRuntime(&b.cfg.Runtime),
+		cfg:          b.cfg,
+		ledger:       b.ledger,
+		logger:       b.logger,
+	}
 	mod, err := personaeval.New(&personaeval.ModuleDeps{
 		DB:           b.db,
 		Registry:     b.registry,
@@ -4902,7 +4988,7 @@ func channelAccessSettings(cfg *appconfig.Config, db *sql.DB, recorder *telemetr
 		settings.StandingGrantTTL = time.Duration(cfg.Access.StandingGrantTTL)
 	}
 	if db != nil && cfg.Access != nil {
-		if ledger, err := usage.NewLedger(db, &usage.LedgerOptions{}); err == nil {
+		if ledger, err := usage.NewLedger(db, &usage.LedgerOptions{Location: ownerLocation(cfg)}); err == nil {
 			if gate := usage.NewPrincipalBudgetGate(cfg.Access, ledger, onBudget); gate != nil {
 				settings.Budgets = gate
 			}
@@ -6061,6 +6147,15 @@ func buildSessionTitler(
 					return m, nil
 				}
 				lastErr = err
+			}
+			if curCfg != nil {
+				if _, target, ok := model.ResolveDefaultTarget(curCfg.Models, curCfg.ModelRoutes); ok && strings.TrimSpace(target) != "" {
+					m, err := models.LLM(ctx, target)
+					if err == nil && m != nil {
+						return m, nil
+					}
+					lastErr = err
+				}
 			}
 			return nil, lastErr
 		}
@@ -8159,7 +8254,7 @@ func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
 		RealtimePorts:     rtPorts,
 		ToolExecutor:      toolExec,
 		UsageLedger:       w.usageLedger,
-		ModelDefinitionID: cmp.Or(strings.TrimSpace(w.talkCfg.Realtime.OmniWS.Model), strings.TrimSpace(w.modelDefID)),
+		ModelDefinitionID: resolveTalkModelDefinitionID(&w.modelsCfg, w.talkCfg.Realtime.OmniWS.Model, w.modelDefID),
 		TaintRecorder: &appTalkTaintRecorder{
 			sessions: turnstore.NewSessionService(w.db),
 			events:   turnstore.NewEventStore(w.db),
@@ -8172,6 +8267,36 @@ func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
 		Now:               w.now,
 		Logger:            w.logger,
 	})
+}
+
+func resolveTalkModelDefinitionID(modelsCfg *model.Config, omniModel, fallbackDefID string) string {
+	trimmedOmni := strings.TrimSpace(omniModel)
+	trimmedFallback := strings.TrimSpace(fallbackDefID)
+	if modelsCfg != nil && trimmedOmni != "" {
+		if _, ok := modelsCfg.Definitions[trimmedOmni]; ok {
+			return trimmedOmni
+		}
+		for _, defID := range slices.Sorted(maps.Keys(modelsCfg.Definitions)) {
+			if strings.EqualFold(strings.TrimSpace(modelsCfg.Definitions[defID].Model), trimmedOmni) {
+				return defID
+			}
+		}
+	}
+	if trimmedFallback != "" {
+		if modelsCfg == nil {
+			return trimmedFallback
+		}
+		if _, ok := modelsCfg.Definitions[trimmedFallback]; ok {
+			return trimmedFallback
+		}
+		for _, defID := range slices.Sorted(maps.Keys(modelsCfg.Definitions)) {
+			if strings.EqualFold(strings.TrimSpace(modelsCfg.Definitions[defID].Model), trimmedFallback) {
+				return defID
+			}
+		}
+		return trimmedFallback
+	}
+	return trimmedOmni
 }
 
 type byokRealtimeTarget struct {
@@ -9215,6 +9340,7 @@ func buildImageGenModule(w *imageGenModuleWiring) (*imagegenmod.Module, bool, er
 			w.db,
 			prices,
 			w.logger,
+			usage.WithLocation(ownerLocation(w.cfg)),
 			usage.WithImageGenPoolCaps(
 				w.cfg.ImageGeneration.DailyBudgetMicros,
 				w.cfg.ImageGeneration.MonthlyBudgetMicros,
@@ -12538,8 +12664,10 @@ func (d *workflowCompletionDeliverer) DeliverReply(ctx context.Context, target *
 
 type behaviorModels struct {
 	defaultModel string
+	defaultDefID string
 	route        func(string) (string, error)
 	models       harness.ModelSource
+	judgeModels  harness.ModelSource
 	toolBudget   harness.ToolBudget
 	cfg          *appconfig.Config
 	ledger       *usage.Ledger
@@ -12547,20 +12675,38 @@ type behaviorModels struct {
 	logger       *slog.Logger
 }
 
+func (m *behaviorModels) judgeSource() harness.ModelSource {
+	if m == nil {
+		return nil
+	}
+	if m.judgeModels != nil {
+		return m.judgeModels
+	}
+	return m.models
+}
+
 func routedBehaviorModels(cfg *appconfig.Config, models harness.ModelSource) (*behaviorModels, error) {
-	defaultModel := cfg.Models.Definitions["primary"].Model
+	defaultDefID, defaultTarget, _ := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes)
+	defaultModel := cmp.Or(defaultTarget, cfg.Models.Definitions["primary"].Model)
 	route, err := model.RouteModelName(cfg.Models, cfg.ModelRoutes, defaultModel)
 	if err != nil {
 		return nil, err
 	}
-	return &behaviorModels{defaultModel: defaultModel, route: route, models: models, cfg: cfg, toolBudget: toolBudgetFromRuntime(&cfg.Runtime)}, nil
+	return &behaviorModels{
+		defaultModel: defaultModel,
+		defaultDefID: defaultDefID,
+		route:        route,
+		models:       models,
+		cfg:          cfg,
+		toolBudget:   toolBudgetFromRuntime(&cfg.Runtime),
+	}, nil
 }
 
 func (m *behaviorModels) newExecutor(sessions harness.SessionPort, definition *auraagent.Definition) (*harness.Executor, error) {
 	return m.newExecutorWithAttribution(nil, sessions, definition, "")
 }
 
-func (m *behaviorModels) newExecutorWithAttribution(attr *usage.Attribution, sessions harness.SessionPort, definition *auraagent.Definition, modelDefID string) (*harness.Executor, error) {
+func (m *behaviorModels) newExecutorWithAttribution(_ *usage.Attribution, sessions harness.SessionPort, definition *auraagent.Definition, modelDefID string) (*harness.Executor, error) {
 	opts := []harness.ExecutorOption{
 		harness.WithToolBudget(effectiveToolBudget(m.toolBudget)),
 		harness.WithBuiltinToolExecutor(catalogExecutor{}),
@@ -12578,8 +12724,8 @@ func (m *behaviorModels) newExecutorWithAttribution(attr *usage.Attribution, ses
 	if m.extraContext != nil {
 		opts = append(opts, harness.WithContextProvider(m.extraContext))
 	}
-	if m.ledger != nil && attr != nil && (attr.BudgetPool == usage.PoolSelfImprovement || attr.ScopeKey != "") {
-		opts = append(opts, harness.WithBudgetLedger(m.ledger, modelDefID))
+	if m.ledger != nil {
+		opts = append(opts, harness.WithBudgetLedger(m.ledger, cmp.Or(strings.TrimSpace(modelDefID), m.defaultDefID, "primary")))
 	}
 	return harness.NewExecutor("aura", m.defaultModel, m.models, sessions, personaEvalDenyAll{}, nil, m.logger, opts...)
 }
@@ -12599,10 +12745,11 @@ func (m *behaviorModels) converse(ctx context.Context, definition *auraagent.Def
 		if err != nil {
 			return nil, err
 		}
+		runID := runtimeengine.NewTurnID()
 		transcript := make([]personaeval.Exchange, 0, len(turns))
 		for i, text := range turns {
 			req := &turn.TurnRequest{
-				TurnID: fmt.Sprintf("persona-eval-behavior-%d", i+1), SessionID: personaeval.SessionID, PrincipalID: "discord:eval", PrincipalClass: class,
+				TurnID: fmt.Sprintf("persona-eval-behavior-%s-%d", runID, i+1), SessionID: personaeval.SessionID, PrincipalID: "discord:eval", PrincipalClass: class,
 				Origin: "discord", AgentID: definition.ID, Parts: []runtimeingress.InputPart{{Text: text}},
 			}
 			var produced []turn.Event
@@ -12645,22 +12792,13 @@ func (m *behaviorModels) judge(route string) personaeval.Judge {
 		if err != nil {
 			return "", err
 		}
-		judgeModel, err := m.models.LLM(ctx, name)
+		src := m.judgeSource()
+		if src == nil {
+			return "", errors.New("judge model source is unavailable")
+		}
+		judgeModel, err := src.LLM(ctx, name)
 		if err != nil {
 			return "", fmt.Errorf("resolve judge model %q: %w", name, err)
-		}
-		if m.ledger != nil {
-			if attr, ok := usage.AttributionFromContext(ctx); ok && (attr.BudgetPool == usage.PoolSelfImprovement || attr.ScopeKey != "") {
-				judgeDefID := ""
-				if m.cfg != nil {
-					judgeDefID = resolveModelDefID(m.cfg, route)
-				}
-				wrapped, berr := usage.NewBudgeted(judgeModel, m.ledger, judgeDefID, &attr, m.logger)
-				if berr != nil {
-					return "", berr
-				}
-				judgeModel = wrapped
-			}
 		}
 		ctx = model.EnsureSessionID(ctx, "bg:persona-eval")
 		var temperature float32
@@ -12918,10 +13056,11 @@ func newCapabilityEvalRunner(
 	agentRegistry *auraagent.Registry,
 	models harness.ModelSource,
 	prices *usage.PriceRegistry,
+	ledger *usage.Ledger,
 	recorder capabilityeval.MetricsRecorder,
 	logger *slog.Logger,
 ) (*capabilityeval.Runner, error) {
-	return newCandidateCapabilityEvalRunner(cfg, store, agentRegistry, models, prices, nil, nil, recorder, logger)
+	return newCandidateCapabilityEvalRunner(cfg, store, agentRegistry, models, prices, ledger, nil, recorder, logger)
 }
 
 func newCandidateCapabilityEvalRunner(
@@ -12984,26 +13123,33 @@ func newCandidateCapabilityEvalRunner(
 		Logger:    logger,
 	}
 
-	if models != nil && cfg != nil && cfg.Models.Definitions["primary"].Model != "" {
-		bm, err := routedBehaviorModels(cfg, models)
-		if err != nil {
-			return nil, err
-		}
-		bm.ledger = ledger
-		bm.extraContext = extraContext
-		bm.logger = logger
-		currency := cfg.Usage.Currency
-		if currency == "" {
-			currency = "USD"
-		}
-		deps.Converse = func(ctx context.Context, agentID string, turns []string) ([]personaeval.Exchange, int64, error) {
-			def, err := resolveAgent(agentID)
+	if models != nil && cfg != nil {
+		if _, _, hasModel := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes); hasModel {
+			bm, err := routedBehaviorModels(cfg, models)
 			if err != nil {
-				return nil, 0, err
+				return nil, err
 			}
-			return converseMetered(ctx, bm, cfg, prices, currency, def, turns)
+			bm.ledger = ledger
+			bm.extraContext = extraContext
+			bm.logger = logger
+			bm.judgeModels = budgetedSourceOrNil(newBudgetedModelSource(models, ledger, staticModelConfigFunc(cfg), &usage.Attribution{
+				PrincipalID:    principal.OwnerID,
+				PrincipalClass: string(principal.ClassOwner),
+				BudgetPool:     usage.PoolChat,
+			}, logger))
+			currency := cfg.Usage.Currency
+			if currency == "" {
+				currency = "USD"
+			}
+			deps.Converse = func(ctx context.Context, agentID string, turns []string) ([]personaeval.Exchange, int64, error) {
+				def, err := resolveAgent(agentID)
+				if err != nil {
+					return nil, 0, err
+				}
+				return converseMetered(ctx, bm, cfg, prices, currency, def, turns)
+			}
+			deps.Judge = judgeMetered(bm, cfg, prices, currency, evalCfg.JudgeRoute)
 		}
-		deps.Judge = judgeMetered(bm, cfg, prices, currency, evalCfg.JudgeRoute)
 	}
 
 	return capabilityeval.NewRunner(deps)
@@ -13108,10 +13254,11 @@ func converseMetered(
 		if err != nil {
 			return nil, err
 		}
+		runID := runtimeengine.NewTurnID()
 		out := make([]personaeval.Exchange, 0, len(turns))
 		for i, text := range turns {
 			req := &turn.TurnRequest{
-				TurnID:         fmt.Sprintf("capability-eval-live-%d", i+1),
+				TurnID:         fmt.Sprintf("capability-eval-live-%s-%d", runID, i+1),
 				SessionID:      personaeval.SessionID,
 				PrincipalID:    principal.OwnerID,
 				PrincipalClass: principal.ClassOwner,
@@ -13167,16 +13314,13 @@ func judgeMetered(bm *behaviorModels, cfg *appconfig.Config, prices *usage.Price
 		if err := requireModelPrice(prices, modelDefID, currency, now); err != nil {
 			return "", 0, err
 		}
-		judgeModel, err := bm.models.LLM(ctx, name)
+		src := bm.judgeSource()
+		if src == nil {
+			return "", 0, errors.New("judge model source is unavailable")
+		}
+		judgeModel, err := src.LLM(ctx, name)
 		if err != nil {
 			return "", 0, fmt.Errorf("resolve judge model %q: %w", name, err)
-		}
-		if attr, ok := usage.AttributionFromContext(ctx); bm.ledger != nil && ok && (attr.BudgetPool == usage.PoolSelfImprovement || attr.ScopeKey != "") {
-			wrapped, werr := usage.NewBudgeted(judgeModel, bm.ledger, modelDefID, &attr, bm.logger)
-			if werr != nil {
-				return "", 0, fmt.Errorf("wrap judge model with budget: %w", werr)
-			}
-			judgeModel = wrapped
 		}
 		ctx = model.EnsureSessionID(ctx, "bg:eval-judge")
 		var temperature float32
@@ -13241,17 +13385,11 @@ func resolveModelDefID(cfg *appconfig.Config, route string) string {
 	if cfg == nil {
 		return "primary"
 	}
-	if route == "" {
-		return "primary"
+	if defID, _, err := model.ResolveRouteTarget(cfg.Models, cfg.ModelRoutes, route); err == nil && defID != "" {
+		return defID
 	}
-	if _, ok := cfg.Models.Definitions[route]; ok {
-		return route
-	}
-	if r, ok := cfg.ModelRoutes[route]; ok && len(r.Candidates) > 0 {
-		return r.Candidates[0]
-	}
-	if _, ok := cfg.Models.Definitions["primary"]; ok {
-		return "primary"
+	if defID, _, ok := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes); ok && defID != "" {
+		return defID
 	}
 	return "primary"
 }
@@ -15303,7 +15441,6 @@ func buildGoalsModule(ctx context.Context, w *goalsModuleWiring) (*goals.Module,
 	if w.models != nil {
 		mp, err := goals.NewModelPlanner(&goals.ModelPlannerDeps{
 			ResolveModel: buildGoalModelResolver(w.cfg, w.models),
-			Ledger:       w.ledger,
 			Logger:       w.logger,
 		})
 		if err != nil {
@@ -16722,6 +16859,7 @@ func restoreSelfImproveOverlays(ctx context.Context, db *sql.DB, cfg *appconfig.
 	mod, err := selfimprove.New(&selfimprove.Deps{
 		DB:       db,
 		Config:   siCfg,
+		Location: ownerLocation(cfg),
 		Logger:   logger,
 		Personas: selfImprovePersonasAdapter{registry: registry},
 	})
@@ -16741,6 +16879,7 @@ type selfImproveModuleWiring struct {
 	ledger         *usage.Ledger
 	prices         *usage.PriceRegistry
 	models         harness.ModelSource
+	budgeted       *model.BudgetedSource
 	engine         *runtimeengine.Engine
 	sessions       turnstore.SessionService
 	skillsEngine   *skills.Engine
@@ -16802,14 +16941,26 @@ func buildSelfImproveModule(w *selfImproveModuleWiring) (*selfimprove.Module, er
 		personasPort = selfImprovePersonasAdapter{registry: w.registry}
 	}
 	var modelsPort selfimprove.ModelPort
-	if w.models != nil {
+	siBudgeted := w.budgeted
+	if siBudgeted == nil && w.models != nil {
+		siBudgeted = newBudgetedModelSource(w.models, w.ledger, staticModelConfigFunc(w.cfg), &usage.Attribution{
+			AgentID:        auraagent.DefaultID,
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: string(principal.ClassOwner),
+			BudgetPool:     usage.PoolSelfImprovement,
+		}, w.logger)
+	}
+	if siBudgeted != nil {
 		modelsPort = &selfImproveModelsAdapter{
 			cfg:     w.cfg,
 			liveCfg: w.liveCfg,
-			models:  w.models,
-			ledger:  w.ledger,
-			prices:  w.prices,
-			logger:  w.logger,
+			models: siBudgeted.WithAttribution(&usage.Attribution{
+				AgentID:        auraagent.DefaultID,
+				PrincipalID:    principal.OwnerID,
+				PrincipalClass: string(principal.ClassOwner),
+				BudgetPool:     usage.PoolSelfImprovement,
+			}),
+			prices: w.prices,
 		}
 	}
 	var approvalsPort selfimprove.ApprovalPort
@@ -16834,6 +16985,7 @@ func buildSelfImproveModule(w *selfImproveModuleWiring) (*selfimprove.Module, er
 	return selfimprove.New(&selfimprove.Deps{
 		DB:          w.db,
 		Config:      w.cfg.SelfImprovement,
+		Location:    ownerLocation(w.cfg),
 		Logger:      w.logger,
 		Limitations: &selfImproveLimitationsAdapter{store: limStore},
 		Evals: &selfImproveEvalsAdapter{
@@ -16862,6 +17014,7 @@ func buildSelfImproveModule(w *selfImproveModuleWiring) (*selfimprove.Module, er
 			configPath: w.configPath,
 			store:      personaStore,
 			models:     w.models,
+			budgeted:   siBudgeted,
 			ledger:     w.ledger,
 			logger:     w.logger,
 		},
@@ -17175,6 +17328,7 @@ type selfImprovePersonaEvalsAdapter struct {
 	configPath string
 	store      *personaeval.SQLiteStore
 	models     harness.ModelSource
+	budgeted   *model.BudgetedSource
 	ledger     *usage.Ledger
 	logger     *slog.Logger
 }
@@ -17241,6 +17395,15 @@ func (a *selfImprovePersonaEvalsAdapter) EvaluateCandidate(ctx context.Context, 
 		}
 		bm.ledger = a.ledger
 		bm.logger = a.logger
+		if a.budgeted != nil {
+			bm.judgeModels = a.budgeted
+		} else {
+			bm.judgeModels = budgetedSourceOrNil(newBudgetedModelSource(a.models, a.ledger, staticModelConfigFunc(cfg), &usage.Attribution{
+				PrincipalID:    principal.OwnerID,
+				PrincipalClass: string(principal.ClassOwner),
+				BudgetPool:     usage.PoolSelfImprovement,
+			}, a.logger))
+		}
 		behReport, rerr := personaeval.RunBehavior(evalCtx, &def, cases, bm.converse, bm.judge(def.EvalBehavior.JudgeRoute))
 		if rerr != nil {
 			return selfimprove.PersonaEvalGateResult{}, rerr
@@ -17550,10 +17713,8 @@ func (v selfImproveConfigValidator) ValidateMergePatch(ctx context.Context, patc
 type selfImproveModelsAdapter struct {
 	cfg     *appconfig.Config
 	liveCfg *atomic.Pointer[appconfig.Config]
-	models  harness.ModelSource
-	ledger  *usage.Ledger
+	models  *model.BudgetedSource
 	prices  *usage.PriceRegistry
-	logger  *slog.Logger
 }
 
 func (a *selfImproveModelsAdapter) currentConfig() *appconfig.Config {
@@ -17574,10 +17735,6 @@ func (a *selfImproveModelsAdapter) InvokeZeroTool(ctx context.Context, req *self
 	if err != nil {
 		return selfimprove.ModelCallResult{}, err
 	}
-	llmModel, err := a.models.LLM(ctx, resolvedModelName)
-	if err != nil {
-		return selfimprove.ModelCallResult{}, fmt.Errorf("resolve self_improvement model %q: %w", resolvedModelName, err)
-	}
 	if modelDefID == "" {
 		modelDefID = resolveModelDefID(cfg, strings.TrimSpace(req.Route))
 	}
@@ -17588,14 +17745,11 @@ func (a *selfImproveModelsAdapter) InvokeZeroTool(ctx context.Context, req *self
 		BudgetPool:     usage.PoolSelfImprovement,
 		ScopeKey:       selfimprove.ScopeKeyForProposal(req.ProposalID),
 	}
-	callCtx := usage.WithAttribution(ctx, attr)
-	if a.ledger != nil {
-		wrapped, berr := usage.NewBudgeted(llmModel, a.ledger, modelDefID, attr, a.logger)
-		if berr != nil {
-			return selfimprove.ModelCallResult{}, berr
-		}
-		llmModel = wrapped
+	llmModel, err := a.models.LLMWithAttribution(ctx, resolvedModelName, attr)
+	if err != nil {
+		return selfimprove.ModelCallResult{}, fmt.Errorf("resolve self_improvement model %q: %w", resolvedModelName, err)
 	}
+	callCtx := usage.WithAttribution(ctx, attr)
 
 	var temperature float32
 	genCfg := &aurallm.GenerateContentConfig{
@@ -18245,11 +18399,18 @@ func newBenchmarkRunner(
 		Telemetry: recorder,
 		Logger:    logger,
 	}
-	if models != nil && cfg != nil && cfg.Models.Definitions["primary"].Model != "" {
-		if bm, err := routedBehaviorModels(cfg, models); err == nil {
-			bm.ledger = ledger
-			bm.logger = logger
-			deps.Judge = benchmark.RubricJudge(judgeMetered(bm, cfg, prices, currency, benchmark.DefaultJudgeRoute))
+	if models != nil && cfg != nil {
+		if _, _, hasModel := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes); hasModel {
+			if bm, err := routedBehaviorModels(cfg, models); err == nil {
+				bm.ledger = ledger
+				bm.logger = logger
+				bm.judgeModels = budgetedSourceOrNil(newBudgetedModelSource(models, ledger, staticModelConfigFunc(cfg), &usage.Attribution{
+					PrincipalID:    principal.OwnerID,
+					PrincipalClass: string(principal.ClassOwner),
+					BudgetPool:     usage.PoolChat,
+				}, logger))
+				deps.Judge = benchmark.RubricJudge(judgeMetered(bm, cfg, prices, currency, benchmark.DefaultJudgeRoute))
+			}
 		}
 	}
 	return benchmark.NewRunner(deps)
@@ -19101,9 +19262,7 @@ func buildReviewerModule(w *reviewerModuleWiring) (*reviewer.Module, error) {
 		modelsPort = &reviewerModelsAdapter{
 			cfg:    w.cfg,
 			models: w.models,
-			ledger: w.ledger,
 			prices: w.prices,
-			logger: w.logger,
 		}
 	}
 	var catalogPort reviewer.TargetCatalog
@@ -19194,32 +19353,18 @@ func (c *staticReviewerCatalog) LookupTarget(target string) reviewer.TargetInfo 
 type reviewerModelsAdapter struct {
 	cfg    *appconfig.Config
 	models harness.ModelSource
-	ledger *usage.Ledger
 	prices *usage.PriceRegistry
-	logger *slog.Logger
 }
 
 func (a *reviewerModelsAdapter) InvokeZeroTool(ctx context.Context, req *reviewer.ModelCallRequest) (reviewer.ModelCallResult, error) {
 	if a.models == nil || a.cfg == nil || req == nil {
 		return reviewer.ModelCallResult{}, errors.New("reviewer model runner is unavailable")
 	}
-	defaultModel := a.cfg.Models.Definitions["primary"].Model
-	if defaultModel == "" {
-		for k := range a.cfg.Models.Definitions {
-			if m := a.cfg.Models.Definitions[k].Model; m != "" {
-				defaultModel = m
-				break
-			}
-		}
-	}
-	routeFn, err := model.RouteModelName(a.cfg.Models, a.cfg.ModelRoutes, defaultModel)
+	modelDefID, resolvedModelName, err := model.ResolveRouteTarget(a.cfg.Models, a.cfg.ModelRoutes, strings.TrimSpace(req.Route))
 	if err != nil {
-		return reviewer.ModelCallResult{}, err
-	}
-	resolvedModelName := defaultModel
-	if strings.TrimSpace(req.Route) != "" {
-		resolvedModelName, err = routeFn(strings.TrimSpace(req.Route))
-		if err != nil {
+		var ok bool
+		modelDefID, resolvedModelName, ok = model.ResolveDefaultTarget(a.cfg.Models, a.cfg.ModelRoutes)
+		if !ok {
 			return reviewer.ModelCallResult{}, err
 		}
 	}
@@ -19227,7 +19372,9 @@ func (a *reviewerModelsAdapter) InvokeZeroTool(ctx context.Context, req *reviewe
 	if err != nil {
 		return reviewer.ModelCallResult{}, fmt.Errorf("resolve reviewer model %q: %w", resolvedModelName, err)
 	}
-	modelDefID := resolveModelDefIDForName(a.cfg, strings.TrimSpace(req.Route), resolvedModelName)
+	if modelDefID == "" {
+		modelDefID = resolveModelDefIDForName(a.cfg, strings.TrimSpace(req.Route), resolvedModelName)
+	}
 	attr := &usage.Attribution{
 		AgentID:        auraagent.DefaultID,
 		PrincipalID:    principal.OwnerID,
@@ -19235,13 +19382,6 @@ func (a *reviewerModelsAdapter) InvokeZeroTool(ctx context.Context, req *reviewe
 		BudgetPool:     usage.PoolReviewer,
 	}
 	callCtx := usage.WithAttribution(ctx, attr)
-	if a.ledger != nil {
-		wrapped, berr := usage.NewBudgeted(llmModel, a.ledger, modelDefID, attr, a.logger)
-		if berr != nil {
-			return reviewer.ModelCallResult{}, berr
-		}
-		llmModel = wrapped
-	}
 
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 || maxTokens > 4096 {
@@ -22112,6 +22252,7 @@ type constitutionModuleWiring struct {
 	durableRuntime durable.Runtime
 	execJobs       *shellexec.JobManager
 	desktopSvc     *desktop.Service
+	loc            *time.Location
 	now            func() time.Time
 	logger         *slog.Logger
 }
@@ -22157,7 +22298,7 @@ func buildConstitutionModule(w *constitutionModuleWiring) (*constitution.Module,
 		Archive:           archivePort,
 		Trustees:          trustees,
 		ChallengeNotifier: challengeNotifier,
-		Spend:             &appConstitutionDailySpendTracker{db: w.db, now: w.now},
+		Spend:             &appConstitutionDailySpendTracker{db: w.db, loc: w.loc, now: w.now},
 		Now:               w.now,
 		Logger:            w.logger,
 	})
@@ -22415,6 +22556,7 @@ func (n *appConstitutionTrusteeNotifier) NotifyEstateChallenge(ctx context.Conte
 
 type appConstitutionDailySpendTracker struct {
 	db  *sql.DB
+	loc *time.Location
 	now func() time.Time
 }
 
@@ -22426,13 +22568,14 @@ func (t *appConstitutionDailySpendTracker) DailySpendUSD(ctx context.Context, _ 
 	if clock == nil {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
-	dayStart := clock().UTC().Truncate(24 * time.Hour).Format(time.RFC3339Nano)
+	dayWindow := usage.DayWindow(clock(), t.loc)
 	var totalMicros int64
 	if err := t.db.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(cost_micros), 0)
-		FROM usage_entry
-		WHERE recorded_at >= ?
-	`, dayStart).Scan(&totalMicros); err != nil {
+		SELECT COALESCE(SUM(e.cost_micros), 0)
+		FROM usage_entry e
+		JOIN usage_reservation r ON r.id = e.reservation_id
+		WHERE r.window_day = ?
+	`, dayWindow).Scan(&totalMicros); err != nil {
 		return 0, err
 	}
 	return float64(totalMicros) / 1_000_000.0, nil
@@ -24747,7 +24890,7 @@ func (c *appLocalOnlyEgressChecker) VerifyLocalOnlyEgress(ctx context.Context) e
 }
 
 type appCloudVisionGrounder struct {
-	models  *model.Registry
+	models  *model.BudgetedSource
 	liveCfg *atomic.Pointer[appconfig.Config]
 	cfg     *appconfig.Config
 }

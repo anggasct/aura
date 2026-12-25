@@ -988,13 +988,21 @@ func TestResolveConsolidationCallerUsesResolvedModelDefinitionIDForBudgeting(t *
 		"auxiliary": {Candidates: []string{"primary"}},
 	}
 	rawLLM := &fakeConsolidationLLM{response: `[{"category":"preference","key":"editor","value":"Neovim","episode_id":"ep-1"}]`}
+	budgeted, err := model.NewBudgetedSource(&model.BudgetedSourceOptions{
+		Source: staticProfileModelSource{wantName: "auxiliary", llm: rawLLM},
+		Ledger: ledger,
+		Config: func() (model.Config, map[string]model.ModelRoute) {
+			return modelCfg, routes
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewBudgetedSource: %v", err)
+	}
 	caller, ok, err := profile.ResolveConsolidationCaller(
 		ctx,
 		modelCfg,
 		routes,
-		staticProfileModelSource{wantName: "auxiliary", llm: rawLLM},
-		ledger,
-		nil,
+		budgeted,
 	)
 	if err != nil || !ok || caller == nil {
 		t.Fatalf("ResolveConsolidationCaller() = (%v, %v, %v), want valid caller", caller, ok, err)

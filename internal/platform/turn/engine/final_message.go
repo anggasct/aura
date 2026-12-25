@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -26,10 +27,18 @@ const (
 	finalNone        finalKind = "none"
 )
 
+type budgetFailure struct {
+	Reason      string `json:"reason,omitempty"`
+	LimitMicros int64  `json:"limit_micros,omitempty"`
+	ResetsAt    string `json:"resets_at,omitempty"`
+	Provider    string `json:"provider,omitempty"`
+}
+
 type finalMessage struct {
 	Kind    finalKind                           `json:"kind"`
 	Code    turn.ErrorCode                      `json:"code,omitempty"`
 	Detail  string                              `json:"detail,omitempty"`
+	Budget  *budgetFailure                      `json:"budget,omitempty"`
 	Parts   []string                            `json:"parts"`
 	Audio   *runtimechannelhost.AudioAttachment `json:"audio,omitempty"`
 	Tainted bool                                `json:"tainted,omitempty"`
@@ -91,6 +100,7 @@ type turnEnd struct {
 	cancelled bool
 	code      turn.ErrorCode
 	detail    string
+	budget    *budgetFailure
 }
 
 func (e *Engine) endOf(ctxErr, execErr error) turnEnd {
@@ -111,7 +121,19 @@ func (e *Engine) endOf(ctxErr, execErr error) turnEnd {
 				code = turn.ErrorCodeRuntimeInternal
 			}
 		}
-		return turnEnd{code: code, detail: "turn execution failed: " + execErr.Error()}
+		var budget *budgetFailure
+		if refusal, hasRefusal := usage.BudgetRefusalOf(execErr); hasRefusal {
+			resetsAt := ""
+			if !refusal.ResetsAt.IsZero() {
+				resetsAt = refusal.ResetsAt.UTC().Format(time.RFC3339)
+			}
+			budget = &budgetFailure{
+				Reason:      string(refusal.Reason),
+				LimitMicros: refusal.LimitMicros,
+				ResetsAt:    resetsAt,
+			}
+		}
+		return turnEnd{code: code, detail: "turn execution failed: " + execErr.Error(), budget: budget}
 	default:
 		return turnEnd{}
 	}
@@ -132,15 +154,31 @@ func (m *finalMessage) valid() bool {
 
 func (m *finalMessage) terminal(agentID string, delivered deliveryRecord) (kind string, payload []byte) {
 	if m.failed() {
-		return turn.EventKindTurnFailed, failedPayload(m.Code, m.Detail, nil, agentID)
+		return turn.EventKindTurnFailed, failedPayloadWithBudget(m.Code, m.Detail, nil, agentID, m.Budget)
 	}
 	return delivered.terminal(agentID)
 }
 
+func (e *Engine) providerDisplayName(req *turn.TurnRequest) string {
+	if e == nil || e.deps.ProviderDisplayName == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.deps.ProviderDisplayName(e.agentID(req)))
+}
+
 func (e *Engine) planFinalMessage(ctx context.Context, req *turn.TurnRequest, events []turn.Event, end turnEnd) finalMessage {
+	var budget *budgetFailure
+	if end.budget != nil {
+		copied := *end.budget
+		if copied.Provider == "" {
+			copied.Provider = e.providerDisplayName(req)
+		}
+		budget = &copied
+	}
 	final := finalMessage{
 		Code:    end.code,
 		Detail:  end.detail,
+		Budget:  budget,
 		Parts:   []string{},
 		Tainted: e.isTurnTainted(ctx, req, events),
 	}
@@ -152,6 +190,12 @@ func (e *Engine) planFinalMessage(ctx context.Context, req *turn.TurnRequest, ev
 		final.Parts = []string{e.fallbackText(req, agent.MessageTurnTimeout)}
 	case end.code != "":
 		final.Kind = finalTurnFailed
+		if budget != nil {
+			if msg := usage.FormatBudgetRefusalText(usage.RefusalReason(budget.Reason), budget.LimitMicros, budget.Provider); msg != "" {
+				final.Parts = []string{msg}
+				break
+			}
+		}
 		final.Parts = []string{e.fallbackText(req, agent.MessageTurnFailed)}
 	default:
 		e.planCompletedMessage(req, events, &final)
