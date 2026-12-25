@@ -163,8 +163,8 @@ describe('OperationsHubScreen desktop panic and reviewer status', () => {
   });
 });
 
-describe('SetupWizard passkey fallback and Ollama probe', () => {
-  it('advances to Step 2 with a non-blocking warning when passkey enrollment fails after claim, and probes Ollama with private endpoint proof', async () => {
+describe('SetupWizard passkey fallback and local Ollama check', () => {
+  it('offers Try again and Continue without when passkey prompt is cancelled, then checks local Ollama without an unlock confirmation', async () => {
     const keySpy = vi
       .spyOn(cryptoPlatform, 'generateAndStoreDeviceKey')
       .mockResolvedValue({ alg: 'ecdsa_p256', publicKeyB64: 'cHViX2tleQ==' });
@@ -172,8 +172,12 @@ describe('SetupWizard passkey fallback and Ollama probe', () => {
     const createCredSpy = vi
       .spyOn(webauthnPlatform, 'createWebAuthnCredential')
       .mockRejectedValue(new Error('User cancelled passkey prompt'));
+    window.history.replaceState({}, '', '/setup?token=tok_single_use');
 
     const bridge = new MockRuntimeBridge((path, method) => {
+      if (path === '/v1/app/web/me') {
+        return new AuraApiError(401, 'unauthorized', 'Not signed in');
+      }
       if (path === '/v1/app/setup/status' && method === 'GET') {
         return { unclaimed: true, server_fingerprint: 'sha256:1234567890abcdef' };
       }
@@ -202,19 +206,37 @@ describe('SetupWizard passkey fallback and Ollama probe', () => {
           timeout: 60000,
         };
       }
-      if (path === '/v1/app/config/challenge' && method === 'POST') {
+      if (path === '/v1/app/setup/progress' && method === 'GET') {
         return {
-          nonce: 'nonce_ollama',
-          domain: 'aura-config-apply-v1',
-          device_id: 'dev_owner',
-          action_kind: 'config_apply',
-          base_revision: 0,
-          payload_sha256: 'a'.repeat(64),
-          expires_at: '2027-01-01T00:00:00Z',
+          needs_ai: true,
+          owner_name: '',
+          time_zone: 'UTC',
+          approval_mode: 'auto_safe',
+          config_file: '',
+          locked: [],
         };
       }
-      if (path === '/v1/app/config/test-connection' && method === 'POST') {
-        return { ok: true, status: 200, latency_ms: 12 };
+      if (path === '/v1/app/ai/local' && method === 'GET') {
+        return {
+          state: 'running',
+          recommended: 'qwen3:8b',
+          models: [{ id: 'qwen3:8b', size_bytes: 5_000_000_000, tools: true, vision: false, context_max: 40960 }],
+        };
+      }
+      if (path === '/v1/app/ai/check' && method === 'POST') {
+        return {
+          ok: true,
+          problem: '',
+          provider_message: '',
+          model: 'qwen3:8b',
+          models: [{ id: 'qwen3:8b', recommended: true, price_known: false }],
+          reply: 'Hello from Ollama!',
+          first_reply_ms: 1100,
+          tools_ok: true,
+          price_known: false,
+          context_tokens: 32768,
+          local: true,
+        };
       }
       return {};
     });
@@ -229,25 +251,20 @@ describe('SetupWizard passkey fallback and Ollama probe', () => {
         />,
       );
 
-      fireEvent.change(screen.getByLabelText('Single-Use Setup Token'), { target: { value: 'tok_single_use' } });
-      fireEvent.click(screen.getByRole('button', { name: /Claim Owner Device/i }));
+      await waitFor(() => expect(screen.getByRole('button', { name: /Continue with a passkey/i })).toBeInTheDocument());
+      fireEvent.click(screen.getByRole('button', { name: /Continue with a passkey/i }));
 
-      await waitFor(() => expect(screen.getByTestId('setup-passkey-warning')).toBeInTheDocument());
-      expect(screen.getByTestId('setup-passkey-warning')).toHaveTextContent(/User cancelled passkey prompt/i);
-      expect(screen.getByLabelText('Provider Preset')).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByTestId('setup-passkey-cancelled')).toBeInTheDocument());
+      expect(screen.getByText("The passkey wasn't created")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /Continue without/i }));
 
-      fireEvent.change(screen.getByLabelText('Provider Preset'), { target: { value: 'ollama' } });
-      fireEvent.click(screen.getByTestId('wizard-connect-discover'));
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Connect$/i })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }));
 
-      await waitFor(() => expect(screen.getByText(/Connection verified/i)).toBeInTheDocument());
-      const probeCall = bridge.calls.find((c) => c.path === '/v1/app/config/test-connection');
-      expect(probeCall?.body).toMatchObject({
-        kind: 'model',
-        provider: 'ollama',
-        base_url: 'http://127.0.0.1:11434/api/tags',
-        allow_private_endpoint: true,
-        unlock_proof: expect.objectContaining({ nonce: 'nonce_ollama' }),
-      });
+      await waitFor(() => expect(screen.getByText('Hello from Ollama!')).toBeInTheDocument());
+      const checkCall = bridge.calls.find((c) => c.path === '/v1/app/ai/check');
+      expect(checkCall?.body).toMatchObject({ provider: 'ollama' });
+      expect(bridge.calls.find((c) => c.path === '/v1/app/config/challenge')).toBeUndefined();
     } finally {
       keySpy.mockRestore();
       webauthnSupportSpy.mockRestore();

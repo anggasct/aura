@@ -257,6 +257,8 @@ async fn keychain_zero_leak_pairing_and_proxied_api_request() {
                 body_base64: None,
                 response_encoding: None,
                 skip_identity_cache: false,
+                timeout_ms: None,
+                request_id: None,
             },
         )
         .await
@@ -278,6 +280,8 @@ async fn keychain_zero_leak_pairing_and_proxied_api_request() {
                 body_base64: None,
                 response_encoding: None,
                 skip_identity_cache: false,
+                timeout_ms: None,
+                request_id: None,
             },
         )
         .await
@@ -713,6 +717,8 @@ async fn proxied_api_request_decodes_body_base64_matching_sha256() {
                 body_base64: Some("not!valid!base64".to_string()),
                 response_encoding: None,
                 skip_identity_cache: false,
+                timeout_ms: None,
+                request_id: None,
             },
         )
         .await
@@ -734,6 +740,8 @@ async fn proxied_api_request_decodes_body_base64_matching_sha256() {
                 body_base64: Some(BASE64.encode(&raw_bytes)),
                 response_encoding: None,
                 skip_identity_cache: false,
+                timeout_ms: None,
+                request_id: None,
             },
         )
         .await

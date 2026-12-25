@@ -31,6 +31,7 @@ import {
 import { TrustedApprovalOverlay } from '../../components/TrustedApprovalOverlay';
 import { bytesToBase64 } from '../../platform/crypto';
 import type { BinaryAudioFrame, RealtimeStatus, RealtimeTransport } from '../../platform/ws';
+import { BudgetLimitCard, type BudgetFailureInfo } from './BudgetLimitCard';
 import { Composer, type ComposerSkillOption, type ComposerSubmitPayload } from './Composer';
 
 const SAFE_RASTER_IMAGE_MIMES = new Set([
@@ -124,6 +125,7 @@ export interface ChatTimelineItem {
   toolCallId?: string;
   toolKind?: 'call' | 'response';
   isError?: boolean;
+  budgetFailure?: BudgetFailureInfo;
   streaming?: boolean;
   createdAt?: string;
 }
@@ -636,6 +638,8 @@ const ChatMessageRow = memo(function ChatMessageRow({
   isLatestAssistant,
   onRetry,
   onOpenCapabilitiesSettings,
+  onRaiseBudgetLimit,
+  onOpenBudgetSettings,
   onFetchAttachmentBytes,
 }: {
   item: ChatTimelineItem;
@@ -644,9 +648,16 @@ const ChatMessageRow = memo(function ChatMessageRow({
   isLatestAssistant?: boolean;
   onRetry?: () => void;
   onOpenCapabilitiesSettings?: () => void;
+  onRaiseBudgetLimit?: (params: {
+    period: 'daily' | 'monthly';
+    nextLimitMicros: number;
+    keptMessageText?: string;
+  }) => Promise<void>;
+  onOpenBudgetSettings?: () => void;
   onFetchAttachmentBytes?: (artifactId: string) => Promise<{ bytes: Uint8Array; mediaType: string }>;
 }) {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [budgetDismissed, setBudgetDismissed] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -672,6 +683,20 @@ const ChatMessageRow = memo(function ChatMessageRow({
       timerRef.current = setTimeout(() => setCopyState('idle'), 1500);
     });
   };
+
+  if (item.budgetFailure) {
+    if (budgetDismissed) return null;
+    return (
+      <div className="msg-row system">
+        <BudgetLimitCard
+          failure={item.budgetFailure}
+          onRaiseLimit={onRaiseBudgetLimit}
+          onOpenBudgetSettings={onOpenBudgetSettings}
+          onDismiss={() => setBudgetDismissed(true)}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className={`msg-row ${item.role}`}>
@@ -815,6 +840,12 @@ interface ChatWorkspaceProps {
   onSubmit: (payload: ComposerSubmitPayload) => Promise<void>;
   onRetryLastTurn?: () => Promise<void> | void;
   onOpenCapabilitiesSettings?: () => void;
+  onRaiseBudgetLimit?: (params: {
+    period: 'daily' | 'monthly';
+    nextLimitMicros: number;
+    keptMessageText?: string;
+  }) => Promise<void>;
+  onOpenBudgetSettings?: () => void;
   isCrossChannelReadOnly?: boolean;
   onContinueInApp?: () => Promise<void> | void;
   isTainted?: boolean;
@@ -882,6 +913,8 @@ export function ChatWorkspace({
   onSubmit,
   onRetryLastTurn,
   onOpenCapabilitiesSettings,
+  onRaiseBudgetLimit,
+  onOpenBudgetSettings,
   isCrossChannelReadOnly = false,
   onContinueInApp,
   isTainted = false,
@@ -1070,6 +1103,8 @@ export function ChatWorkspace({
                     isLatestAssistant={entry.item.id === latestAssistantId}
                     onRetry={onRetryLastTurn ? () => void onRetryLastTurn() : undefined}
                     onOpenCapabilitiesSettings={onOpenCapabilitiesSettings}
+                    onRaiseBudgetLimit={onRaiseBudgetLimit}
+                    onOpenBudgetSettings={onOpenBudgetSettings}
                     onFetchAttachmentBytes={onFetchAttachmentBytes}
                   />
                 ),

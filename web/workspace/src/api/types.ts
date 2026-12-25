@@ -458,6 +458,9 @@ export interface ClientErrorWsEvent {
 export interface SetupStatusResponse {
   unclaimed: boolean;
   server_fingerprint?: string;
+  server_public_key_b64?: string;
+  protocol_version?: number;
+  listen_address?: string;
   public_base_url?: string;
 }
 
@@ -465,6 +468,126 @@ export interface SetupClaimResponse {
   device_id: string;
   owner_id: string;
   credential: string;
+  capabilities?: string[];
+  server_fingerprint?: string;
+  protocol_version?: number;
+}
+
+export interface SetupProgressResponse {
+  needs_ai: boolean;
+  owner_name: string;
+  time_zone: string;
+  approval_mode: string;
+  config_file: string;
+  locked: string[];
+}
+
+export type AILocalState = 'running' | 'installed' | 'absent';
+
+export interface AILocalModel {
+  id: string;
+  size_bytes: number;
+  tools: boolean;
+  vision: boolean;
+  context_max: number;
+}
+
+export interface AILocalResponse {
+  state: AILocalState | string;
+  recommended: string;
+  models: AILocalModel[];
+}
+
+export type AICheckProblem =
+  | ''
+  | 'key_rejected'
+  | 'no_credit'
+  | 'busy'
+  | 'unreachable'
+  | 'bad_address'
+  | 'address_not_allowed'
+  | 'local_not_running'
+  | 'local_no_model'
+  | 'choose_model'
+  | 'model_missing'
+  | 'no_tools'
+  | 'little_room'
+  | 'no_answer'
+  | 'provider_error';
+
+export interface AICheckRequest {
+  provider: string;
+  protocol?: string;
+  base_url?: string;
+  api_key?: string;
+  model?: string;
+  give_more_room?: boolean;
+  allow_private_endpoint?: boolean;
+  unlock_proof?: UnlockProof;
+}
+
+export interface AICheckModelItem {
+  id: string;
+  display_name?: string;
+  recommended: boolean;
+  price_known: boolean;
+}
+
+export interface AICheckResponse {
+  ok: boolean;
+  problem: AICheckProblem | string;
+  provider_message: string;
+  model: string;
+  models: AICheckModelItem[];
+  reply: string;
+  first_reply_ms: number;
+  tools_ok: boolean;
+  price_known: boolean;
+  context_tokens: number;
+  context_needed?: number;
+  can_give_more_room?: boolean;
+  local: boolean;
+}
+
+export interface SetupFinishRequest {
+  provider: string;
+  protocol?: string;
+  base_url?: string;
+  model: string;
+  api_key?: string;
+  allow_private_endpoint?: boolean;
+  daily_limit_micros?: number;
+  owner_name: string;
+  time_zone: string;
+  approval_mode: string;
+  base_revision: number;
+  unlock_proof?: UnlockProof;
+}
+
+export interface SetupFinishResponse {
+  revision: number;
+  model: string;
+  restarting: boolean;
+}
+
+export interface DesktopDaemonStatus {
+  state: string;
+  runtime_mode?: string;
+  device_role?: string;
+  local_server_running: boolean;
+  remote_exec_enabled?: boolean;
+  pid?: number | null;
+  bind_address?: string | null;
+  workspace_root?: string | null;
+  safe_mode?: boolean;
+  crashes_in_window?: number;
+}
+
+export interface DesktopSetupLocalResult {
+  device_id: string;
+  owner_id: string;
+  server_fingerprint: string;
+  capabilities: string[];
 }
 
 export interface WebAuthnCredentialInfo {

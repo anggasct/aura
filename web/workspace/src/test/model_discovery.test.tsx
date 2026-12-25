@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { AuraWorkspaceClient } from '../api/client';
+import { AuraApiError, AuraWorkspaceClient } from '../api/client';
 import { SetupWizard } from '../features/auth/SetupWizard';
 import { SettingsHub } from '../features/settings/SettingsHub';
 import { MockRuntimeBridge } from './mockBridge';
@@ -217,8 +217,12 @@ describe('Live Provider Model Discovery (Web Workspace)', () => {
     expect(screen.getByTestId('custom-model-fallback-openai')).toBeInTheDocument();
   });
 
-  it('discovers live models in one round-trip during SetupWizard Step 2 using transient API key', async () => {
-    const bridge = new MockRuntimeBridge((path, method) => {
+  it('verifies a live AI answer and switches models via /v1/app/ai/check during SetupWizard Step 2', async () => {
+    window.history.replaceState({}, '', '/setup?token=setup-tok-123');
+    const bridge = new MockRuntimeBridge((path, method, body) => {
+      if (path === '/v1/app/web/me') {
+        return new AuraApiError(401, 'unauthorized', 'Not signed in');
+      }
       if (path === '/v1/app/setup/status') {
         return { unclaimed: true, server_fingerprint: 'fp_setup_123' };
       }
@@ -237,16 +241,37 @@ describe('Live Provider Model Discovery (Web Workspace)', () => {
           passkey_enrolled: false,
         };
       }
-      if (path === '/v1/app/config/test-connection' && method === 'POST') {
+      if (path === '/v1/app/setup/progress') {
+        return {
+          needs_ai: true,
+          owner_name: '',
+          time_zone: 'UTC',
+          approval_mode: 'auto_safe',
+          config_file: '',
+          locked: [],
+        };
+      }
+      if (path === '/v1/app/ai/local') {
+        return { state: 'absent', recommended: '', models: [] };
+      }
+      if (path === '/v1/app/ai/check' && method === 'POST') {
+        const req = (body || {}) as { model?: string };
+        const chosen = req.model || 'gemini-2.5-pro';
         return {
           ok: true,
-          latency_ms: 33,
-          status: 200,
-          discovery_supported: true,
-          discovered_models: [
-            { id: 'gemini-2.5-pro', display_name: 'Gemini 2.5 Pro', context_tokens: 1048576, owned_by: 'google' },
-            { id: 'gemini-2.5-flash', display_name: 'Gemini 2.5 Flash', context_tokens: 1048576, owned_by: 'google' },
+          problem: '',
+          provider_message: '',
+          model: chosen,
+          models: [
+            { id: 'gemini-2.5-pro', display_name: 'Gemini 2.5 Pro', recommended: true, price_known: true },
+            { id: 'gemini-2.5-flash', display_name: 'Gemini 2.5 Flash', recommended: false, price_known: true },
           ],
+          reply: `Hello from ${chosen}!`,
+          first_reply_ms: 900,
+          tools_ok: true,
+          price_known: true,
+          context_tokens: 1048576,
+          local: false,
         };
       }
       return {};
@@ -255,26 +280,22 @@ describe('Live Provider Model Discovery (Web Workspace)', () => {
     const client = new AuraWorkspaceClient(bridge);
     render(<SetupWizard client={client} onComplete={vi.fn(async () => undefined)} onAlreadyClaimed={vi.fn()} />);
 
-    await waitFor(() => expect(screen.getByLabelText('Single-Use Setup Token')).toBeInTheDocument());
-    fireEvent.change(screen.getByLabelText('Single-Use Setup Token'), { target: { value: 'setup-tok-123' } });
-    fireEvent.click(screen.getByRole('button', { name: /Claim Owner Device/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Continue/i })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
 
-    await waitFor(() => expect(screen.getByLabelText('Provider Preset')).toBeInTheDocument());
-    fireEvent.change(screen.getByLabelText('Provider Preset'), { target: { value: 'gemini' } });
-    fireEvent.change(screen.getByLabelText(/API Key/i), { target: { value: 'AIza-live-key' } });
+    await waitFor(() => expect(screen.getByLabelText(/Google Gemini/i)).toBeInTheDocument());
+    fireEvent.click(screen.getByLabelText(/Google Gemini/i));
+    fireEvent.change(screen.getByLabelText(/Google Gemini key/i), { target: { value: 'AIza-live-key' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }));
 
-    fireEvent.click(screen.getByTestId('wizard-connect-discover'));
-
-    await waitFor(() => expect(screen.getByTestId('discovered-model-gemini-2.5-flash')).toBeInTheDocument());
-    const probeCall = bridge.calls.find((c) => c.path === '/v1/app/config/test-connection');
-    expect(probeCall?.body).toMatchObject({
-      kind: 'model',
+    await waitFor(() => expect(screen.getByText('Hello from gemini-2.5-pro!')).toBeInTheDocument());
+    const checkCalls = bridge.calls.filter((c) => c.path === '/v1/app/ai/check');
+    expect(checkCalls[0]?.body).toMatchObject({
       provider: 'gemini',
-      transient_credential: 'AIza-live-key',
+      api_key: 'AIza-live-key',
     });
 
-    const flashRow = screen.getByTestId('discovered-model-gemini-2.5-flash');
-    fireEvent.click(flashRow.querySelector('button')!);
-    expect(screen.getByText(/Primary: gemini-2.5-flash/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'gemini-2.5-flash' } });
+    await waitFor(() => expect(screen.getByText('Hello from gemini-2.5-flash!')).toBeInTheDocument());
   });
 });

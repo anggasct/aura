@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { AuraWorkspaceClient } from '../api/client';
+import { AuraApiError, AuraWorkspaceClient } from '../api/client';
 import type { JsonSchemaNode } from '../api/types';
 import { SchemaFormRenderer } from '../components/SchemaFormRenderer';
 import { SetupWizard } from '../features/auth/SetupWizard';
@@ -207,15 +207,61 @@ describe('Cross-Surface IA Parity Gate & End-User UX P0 (B1-B4, H3)', () => {
     await waitFor(() => expect(screen.getByText(/Aura is restarting/i)).toBeInTheDocument());
   });
 
-  it('leaves host capabilities auto-enabled by default and uses canonical persona id main in SetupWizard', async () => {
-    const applyRequests: Array<Record<string, unknown>> = [];
-    const validateRequests: Array<Record<string, unknown>> = [];
+  it('uses server-owned /v1/app/setup/finish without client-side model patches in SetupWizard', async () => {
+    const finishRequests: Array<Record<string, unknown>> = [];
+    window.history.replaceState({}, '', '/setup?token=tok_123');
     const bridge = new MockRuntimeBridge((path, method, body) => {
+      if (path === '/v1/app/web/me') {
+        return new AuraApiError(401, 'unauthorized', 'Not signed in');
+      }
       if (path === '/v1/app/setup/status') {
-        return { unclaimed: true, setup_locked: false, server_fingerprint: 'sha256:abc', daemon_version: '1.0.0' };
+        return { unclaimed: true, server_fingerprint: 'sha256:abc' };
       }
       if (path === '/v1/app/setup/claim' && method === 'POST') {
-        return { device_id: 'dev_1', owner_id: 'local-owner', csrf_token: 'csrf_1', claimed: true };
+        return { device_id: 'dev_1', owner_id: 'local-owner', credential: 'cred_1' };
+      }
+      if (path === '/v1/app/web/session' && method === 'POST') {
+        return {
+          device_id: 'dev_1',
+          owner_id: 'local-owner',
+          device_name: 'Chrome on Linux',
+          platform: 'web',
+          capabilities: ['chat', 'config_admin'],
+          csrf_token: 'csrf_1',
+          expires_at: '2027-01-01T00:00:00Z',
+        };
+      }
+      if (path === '/v1/app/setup/progress' && method === 'GET') {
+        return {
+          needs_ai: true,
+          owner_name: '',
+          time_zone: 'UTC',
+          approval_mode: 'auto_safe',
+          config_file: '',
+          locked: [],
+        };
+      }
+      if (path === '/v1/app/ai/local' && method === 'GET') {
+        return {
+          state: 'running',
+          recommended: 'qwen3:8b',
+          models: [{ id: 'qwen3:8b', size_bytes: 5_000_000_000, tools: true, vision: false, context_max: 40960 }],
+        };
+      }
+      if (path === '/v1/app/ai/check' && method === 'POST') {
+        return {
+          ok: true,
+          problem: '',
+          provider_message: '',
+          model: 'qwen3:8b',
+          models: [{ id: 'qwen3:8b', recommended: true, price_known: false }],
+          reply: 'Hello!',
+          first_reply_ms: 400,
+          tools_ok: true,
+          price_known: false,
+          context_tokens: 32768,
+          local: true,
+        };
       }
       if (path === '/v1/app/config' && method === 'GET') {
         return {
@@ -231,17 +277,6 @@ describe('Cross-Surface IA Parity Gate & End-User UX P0 (B1-B4, H3)', () => {
           provenance: {},
         };
       }
-      if (path === '/v1/app/config/validate' && method === 'POST') {
-        validateRequests.push((body || {}) as Record<string, unknown>);
-        return {
-          valid: true,
-          tier_required: 2,
-          biometric_required: true,
-          restart_required: true,
-          canonical_patch_sha256: 'a'.repeat(64),
-          diff: [],
-        };
-      }
       if (path === '/v1/app/config/challenge' && method === 'POST') {
         return {
           nonce: 'setup_nonce_1',
@@ -253,18 +288,11 @@ describe('Cross-Surface IA Parity Gate & End-User UX P0 (B1-B4, H3)', () => {
           expires_at: '2026-12-22T15:00:00Z',
         };
       }
-      if (path === '/v1/app/config/apply' && method === 'POST') {
-        applyRequests.push((body || {}) as Record<string, unknown>);
+      if (path === '/v1/app/setup/finish' && method === 'POST') {
+        finishRequests.push((body || {}) as Record<string, unknown>);
         return {
           revision: 1,
-          active_revision: 1,
-          global_revision: 0,
-          node_local_revision: 1,
-          tier_applied: 2,
-          restart_required: true,
-          pending_restart: true,
-          pending_restart_fields: ['capabilities.enabled'],
-          biometric_verified: true,
+          model: 'qwen3:8b',
           restarting: false,
         };
       }
@@ -274,27 +302,26 @@ describe('Cross-Surface IA Parity Gate & End-User UX P0 (B1-B4, H3)', () => {
     const onComplete = vi.fn(async () => undefined);
     render(<SetupWizard client={new AuraWorkspaceClient(bridge)} onComplete={onComplete} onAlreadyClaimed={vi.fn()} />);
 
-    await waitFor(() => expect(screen.getByLabelText(/Setup Token/i)).toBeInTheDocument());
-    fireEvent.change(screen.getByLabelText(/Setup Token/i), { target: { value: 'tok_123' } });
-    fireEvent.click(screen.getByRole('button', { name: /Claim/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Continue/i })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
 
-    await waitFor(() => expect(screen.getByRole('button', { name: /Continue to Persona/i })).toBeInTheDocument());
-    fireEvent.click(screen.getByRole('button', { name: /Continue to Persona/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Connect$/i })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }));
 
-    await waitFor(() => expect(screen.getByTestId('setup-capabilities-ready-note')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('It works')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }));
 
-    fireEvent.click(screen.getByRole('button', { name: /Continue to Channels/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Finish Setup & Open Aura/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Finish$/i })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /^Finish$/i }));
 
+    await waitFor(() => expect(screen.getByText('Aura is ready')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /Start chatting/i }));
     await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1));
-    expect(validateRequests).toHaveLength(1);
-    expect(validateRequests[0].mesh_scope).toBeUndefined();
-    expect(applyRequests).toHaveLength(1);
-    expect(applyRequests[0].mesh_scope).toBeUndefined();
-    expect(applyRequests[0].restart_after_apply).toBe(true);
-    const patch = (applyRequests[0].patch || {}) as Record<string, unknown>;
-    expect(patch.capabilities).toBeUndefined();
-    expect((patch.agents as { definitions: Array<{ id: string }> }).definitions[0].id).toBe('main');
+
+    expect(finishRequests).toHaveLength(1);
+    expect(finishRequests[0].provider).toBe('ollama');
+    expect(finishRequests[0].model).toBe('qwen3:8b');
+    expect(bridge.calls.find((c) => c.path === '/v1/app/config/apply')).toBeUndefined();
   });
 
   it('matches canonical Inbox tabs, 7 Operations tabs, and Live Agent kinds from app-contracts.json', async () => {

@@ -19,6 +19,7 @@ import type {
   SessionEvent,
   SessionListItem,
   SettingsSection,
+  SetupProgressResponse,
   UnlockProof,
   WebAuthnRequestOptions,
   WebMeResponse,
@@ -62,7 +63,8 @@ import type { TalkSpeakTextEvent, TalkStartedEvent, TalkTranscriptEntry } from '
 import { CLARIFICATION_MULTI_DONE_SENTINEL } from './components/TrustedApprovalOverlay';
 import { DesktopProfileConnectScreen } from './features/auth/DesktopProfileConnectScreen';
 import { LoginScreen } from './features/auth/LoginScreen';
-import { SetupWizard } from './features/auth/SetupWizard';
+import { SetupWizard, type SetupInitialMode, type SetupReadyTarget } from './features/auth/SetupWizard';
+import type { BudgetFailureInfo } from './features/chat/BudgetLimitCard';
 import {
   ChatWorkspace,
   isSafeRasterImageMime,
@@ -85,6 +87,7 @@ import { filterVisibleChatPersonas } from './features/settings/personaUtils';
 import type { WorkbenchTab } from './features/workbench/CodingWorkbench';
 import { generateNativeSessionId } from './platform/crypto';
 import type { ServerVersionDriftEvent } from './platform/bridge';
+import { probeServerBootId } from './platform/restartWait';
 import { addTelemetryBreadcrumb, attachTelemetryClient, installGlobalTelemetry } from './platform/telemetry';
 import { createWebAuthnCredential, isWebAuthnSupported } from './platform/webauthn';
 import type { BinaryAudioFrame, RealtimeStatus, RealtimeTransport } from './platform/ws';
@@ -582,6 +585,45 @@ function formatTurnFailure(payload?: Record<string, unknown>): string {
   return detail || (code ? `Turn failed (${code}).` : 'Turn failed.');
 }
 
+function parseBudgetFailure(
+  payload?: Record<string, unknown>,
+  keptMessageText?: string,
+): BudgetFailureInfo | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const code = typeof payload.code === 'string' ? payload.code.trim() : '';
+  if (code !== 'budget_exhausted' && code !== 'scope_budget_exhausted') {
+    return undefined;
+  }
+  const rawReason = typeof payload.reason === 'string' ? payload.reason.trim().toLowerCase() : '';
+  const reason = rawReason || (code === 'scope_budget_exhausted' ? 'scope' : 'daily');
+  const limitMicros =
+    typeof payload.limit_micros === 'number' && Number.isFinite(payload.limit_micros)
+      ? payload.limit_micros
+      : 0;
+  const resetsAt = typeof payload.resets_at === 'string' ? payload.resets_at.trim() : undefined;
+  const provider = typeof payload.provider === 'string' ? payload.provider.trim() : undefined;
+  return {
+    code,
+    reason,
+    limitMicros,
+    ...(resetsAt ? { resetsAt } : {}),
+    ...(provider ? { provider } : {}),
+    ...(keptMessageText ? { keptMessageText } : {}),
+  };
+}
+
+function extractHostPortFromUrl(rawUrl?: string | null): string | undefined {
+  if (!rawUrl) return undefined;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.hostname && parsed.port) {
+      return `${parsed.hostname}:${parsed.port}`;
+    }
+  } catch {
+  }
+  return undefined;
+}
+
 function extractEventText(payload?: Record<string, unknown>, directText?: string): string {
   if (directText) return parseAttachedFileBlock(directText).cleanText;
   if (!payload || typeof payload !== 'object') return '';
@@ -996,11 +1038,20 @@ function mapSessionEventsToTimeline(events: SessionEvent[]): ChatTimelineItem[] 
         });
       }
     } else if (kind === 'turn.failed') {
+      let lastUserText: string | undefined;
+      for (let i = out.length - 1; i >= 0; i -= 1) {
+        if (out[i].role === 'user' && out[i].content.trim().length > 0) {
+          lastUserText = out[i].content.trim();
+          break;
+        }
+      }
+      const budgetFailure = parseBudgetFailure(payload, lastUserText);
       out.push({
         id: `ev-${seq}`,
         role: 'system',
         content: formatTurnFailure(payload),
         isError: true,
+        budgetFailure,
         sequence: seq,
         turnId,
         createdAt,
@@ -1137,6 +1188,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [availableSkills, setAvailableSkills] = useState<ComposerSkillOption[]>([]);
 
   const [booting, setBooting] = useState(true);
+  const [desktopStartingLocal, setDesktopStartingLocal] = useState(false);
+  const [setupInitialMode, setSetupInitialMode] = useState<SetupInitialMode>('auto');
+  const [setupResumeProgress, setSetupResumeProgress] = useState<SetupProgressResponse | null>(null);
   const [me, setMe] = useState<WebMeResponse | null>(null);
   const [desktopDisconnectNotice, setDesktopDisconnectNotice] = useState<string | null>(null);
   const [wsStatus, setWsStatus] = useState<RealtimeStatus>('closed');
@@ -1610,10 +1664,63 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     }
     const run = (async () => {
       setBooting(true);
+      setDesktopStartingLocal(false);
       try {
+        if (client.bridge.mode === 'tauri' && client.bridge.listProfiles) {
+          const desktopProfiles = await client.bridge.listProfiles().catch(() => null);
+          if (desktopProfiles && desktopProfiles.length === 0) {
+            setSetupResumeProgress(null);
+            setSetupInitialMode('desktop_choice');
+            setAuthRoute('setup');
+            return;
+          }
+          const activeDesktopProfile =
+            (await client.bridge.getActiveProfile?.().catch(() => null)) ?? desktopProfiles?.[0] ?? null;
+          if (
+            activeDesktopProfile &&
+            activeDesktopProfile.mode === 'local' &&
+            client.bridge.startLocalDaemon
+          ) {
+            const daemonStatus = await client.bridge.getDaemonStatus?.().catch(() => null);
+            if (!daemonStatus?.local_server_running) {
+              setDesktopStartingLocal(true);
+              await client.bridge.startLocalDaemon({
+                profile_id: activeDesktopProfile.id,
+                bind_address: extractHostPortFromUrl(activeDesktopProfile.base_url) || '127.0.0.1:0',
+              });
+              const readyDeadline = Date.now() + 15_000;
+              while (Date.now() < readyDeadline) {
+                const probe = await probeServerBootId(client);
+                if (probe.reachable) {
+                  break;
+                }
+                const liveStatus = await client.bridge.getDaemonStatus?.().catch(() => null);
+                if (liveStatus && !liveStatus.local_server_running) {
+                  break;
+                }
+                await new Promise<void>((resolve) => {
+                  setTimeout(resolve, 200);
+                });
+              }
+            }
+          }
+        }
         const profile = await client.getMe();
         setMe(profile);
         setDesktopDisconnectNotice(null);
+        const hasConfigAdmin =
+          Array.isArray(profile.capabilities) && profile.capabilities.includes('config_admin');
+        if (hasConfigAdmin) {
+          const setupProgress = await client.getSetupProgress().catch(() => null);
+          if (setupProgress?.needs_ai) {
+            setSetupResumeProgress(setupProgress);
+            setSetupInitialMode('resume_ai');
+            setAuthRoute('setup');
+            return;
+          }
+        }
+        setSetupResumeProgress(null);
+        setSetupInitialMode('auto');
         setAuthRoute(null);
         await loadWorkspaceData();
       } catch (err) {
@@ -1641,6 +1748,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           }
         }
       } finally {
+        setDesktopStartingLocal(false);
         setBooting(false);
         hydrateInFlightRef.current = null;
       }
@@ -2030,12 +2138,21 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 typeof frame.session_seq === 'number' && frame.session_seq > 0
                   ? `ev-${frame.session_seq}`
                   : `turn-failed-${frame.turn_id || frame.ws_seq || Date.now()}`;
+              let lastUserText: string | undefined;
+              for (let idx = settled.length - 1; idx >= 0; idx -= 1) {
+                if (settled[idx].role === 'user' && settled[idx].content.trim().length > 0) {
+                  lastUserText = settled[idx].content.trim();
+                  break;
+                }
+              }
+              const budgetFailure = parseBudgetFailure(payload, lastUserText);
               return mergeTimelineItems(settled, [
                 {
                   id: failId,
                   role: 'system',
                   content: formatTurnFailure(payload),
                   isError: true,
+                  budgetFailure,
                   turnId: frame.turn_id,
                   sequence: frame.session_seq,
                 },
@@ -3348,6 +3465,63 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     };
   }, [viewportWidth, railCollapsed, railWidth, workbenchWidth, drawerOpen, nav]);
 
+  const handleRaiseBudgetLimit = useCallback(
+    async (params: {
+      period: 'daily' | 'monthly';
+      nextLimitMicros: number;
+      keptMessageText?: string;
+    }) => {
+      const liveDoc = await client.getConfig();
+      const baseRevision = typeof liveDoc?.active_revision === 'number' ? liveDoc.active_revision : 0;
+      const patchField = params.period === 'daily' ? 'daily_budget_micros' : 'monthly_budget_micros';
+      const patch: Record<string, unknown> = {
+        usage: {
+          [patchField]: params.nextLimitMicros,
+        },
+      };
+      const plan = await client.validatePatch(baseRevision, patch);
+      if (!plan.valid) {
+        const msg =
+          (plan.errors || []).map((e) => e.message).join('; ') || 'Unable to update spending limit';
+        throw new Error(msg);
+      }
+      let unlockProof: UnlockProof | undefined;
+      if (plan.biometric_required) {
+        const challenge = await client.issueChallenge(
+          'config_apply',
+          baseRevision,
+          plan.canonical_patch_sha256,
+        );
+        unlockProof = await client.bridge.signUnlockChallenge({
+          domain: 'config',
+          nonce: challenge.nonce,
+          deviceId: challenge.device_id,
+          baseRevision: challenge.base_revision,
+          payloadSha256: challenge.payload_sha256,
+          webauthnOptions: challenge.webauthn_options,
+        });
+      }
+      await client.applyPatch({
+        baseRevision,
+        patch,
+        reason: `raise ${params.period} spending limit`,
+        unlockProof,
+      });
+      const textToResend = params.keptMessageText?.trim();
+      if (textToResend) {
+        await handleSendMessage({
+          text: textToResend,
+          tierHint: '',
+          effortHint: '',
+          skill: '',
+          attachmentIds: [],
+          projectId: activeProject?.id || null,
+        });
+      }
+    },
+    [client, handleSendMessage, activeProject?.id],
+  );
+
   const handleRetryLastTurn = useCallback(async () => {
     if (activeTurnSessionId === activeSessionId) return;
     if (activeSession?.origin && activeSession.origin !== 'app') return;
@@ -3387,13 +3561,41 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   );
 
   if (authRoute === 'setup') {
+    const handleReadyTarget = async (target: SetupReadyTarget) => {
+      setSetupInitialMode('auto');
+      setSetupResumeProgress(null);
+      if (target === 'devices') {
+        navigate('/settings/sessions_devices');
+      } else if (target === 'plugins') {
+        navigate('/plugins');
+      } else if (target === 'projects') {
+        navigate('/settings/projects');
+      } else {
+        navigate('/settings/security_reviewer');
+      }
+    };
     return (
       <SetupWizard
         client={client}
+        initialMode={setupInitialMode}
+        initialProgress={setupResumeProgress}
+        passkeyEnrolled={Boolean(me?.passkey_enrolled)}
         onComplete={async () => {
+          setSetupInitialMode('auto');
+          setSetupResumeProgress(null);
           navigate('/');
         }}
-        onAlreadyClaimed={() => navigate('/login')}
+        onAlreadyClaimed={() => {
+          setSetupInitialMode('auto');
+          setSetupResumeProgress(null);
+          navigate('/login');
+        }}
+        onOpenDesktopConnect={() => {
+          setSetupInitialMode('auto');
+          setSetupResumeProgress(null);
+          setAuthRoute('login');
+        }}
+        onNavigateToTarget={handleReadyTarget}
       />
     );
   }
@@ -3426,7 +3628,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     return (
       <div className="wizard-shell">
         <div className="wizard-card">
-          <CardSkeleton label="Connecting to Aura Workspace" />
+          <CardSkeleton
+            label={desktopStartingLocal ? 'Aura is starting' : 'Connecting to Aura Workspace'}
+          />
         </div>
       </div>
     );
@@ -4453,6 +4657,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             }}
             onRetryLastTurn={handleRetryLastTurn}
             onOpenCapabilitiesSettings={() => navigate('/settings/security_reviewer')}
+            onRaiseBudgetLimit={handleRaiseBudgetLimit}
+            onOpenBudgetSettings={() => navigate('/settings/models')}
             isCrossChannelReadOnly={Boolean(activeSession?.origin && activeSession.origin !== 'app')}
             onContinueInApp={() => handleForkSession(activeSessionId)}
             isTainted={Boolean(activeSession?.tainted)}

@@ -17,7 +17,14 @@ Built-in updates are cryptographically signed over HTTPS and always ask for your
 - **Local Engine Profiles:** Because the local Aura server is bundled and digest-pinned inside Aura Desktop, **Settings → System → Operations & Runtime** directs you to **Desktop Updates** so the desktop shell and local server update together safely. When you apply a setting that restarts Aura (`Save & Restart`), the local sidecar exits cleanly with code `75` and Aura Desktop restarts it immediately on the exact same loopback port with a fresh local IPC channel—never counting requested restarts as crashes or triggering Safe Mode.
 - **Remote Server Profiles:** When connected to a self-hosted Linux `systemd --user` server, you can trigger 1-tap signed server updates and rollbacks directly from **Settings → System → Operations & Runtime** using Aura Desktop's native OS confirmation dialog. Aura Desktop also sends its client platform and version headers on every HTTP and WebSocket request for smooth server compatibility checks.
 
-## Connection Modes
+## First-Time Setup & Connection Modes
+
+On a clean start without any saved profiles, Aura Desktop asks **"Where should Aura live?"**:
+
+- **On this computer** *(Works while the Aura app is open)*: Automatically creates a local profile on a fixed loopback port with a private default workspace folder, starts the bundled local Aura engine, claims ownership silently using your OS keychain (no terminal link or passkey needed), and opens Step 2 of the 4-step setup wizard to connect and verify your AI. When you reopen Aura Desktop later, it starts your local Aura engine automatically—and if another program took the saved port, Aura Desktop picks a new free loopback port and updates the profile address while keeping your pinned server fingerprint intact.
+- **I already have Aura**: Opens the profile connect and remote pairing screen to connect to an existing Aura server.
+
+When verifying a local or online AI during setup, Aura Desktop supports long-running local model checks (up to 200 seconds) and immediate request cancellation when you press **Cancel**. In chat, hitting a daily or monthly spending limit displays an inline card letting you double the limit and resend your kept message in one click.
 
 You can set up one or more profiles in the Desktop App using three connection modes:
 

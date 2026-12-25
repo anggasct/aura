@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { AuraWorkspaceClient } from '../api/client';
+import { AuraApiError, AuraWorkspaceClient } from '../api/client';
 import type { ApprovalCard, ConfigDocumentResponse } from '../api/types';
 import { TrustedApprovalOverlay } from '../components/TrustedApprovalOverlay';
 import { SetupWizard } from '../features/auth/SetupWizard';
@@ -104,13 +104,17 @@ describe('Cross-surface approval, setup, probe digest, and security UI contracts
     expect(bridge.calls.find((c) => c.path.endsWith('/challenge'))).toBeUndefined();
   });
 
-  it('fetches live active_revision and persists channels.app.enabled + public_base_url in SetupWizard', async () => {
+  it('fetches live active_revision and commits through /v1/app/setup/finish in SetupWizard', async () => {
     const keySpy = vi
       .spyOn(cryptoPlatform, 'generateAndStoreDeviceKey')
       .mockResolvedValue({ alg: 'ecdsa_p256', publicKeyB64: 'cHViX2tleQ==' });
     const webauthnSupportSpy = vi.spyOn(webauthnPlatform, 'isWebAuthnSupported').mockReturnValue(false);
+    window.history.replaceState({}, '', '/setup?token=tok_setup_1');
 
     const bridge = new MockRuntimeBridge((path, method) => {
+      if (path === '/v1/app/web/me') {
+        return new AuraApiError(401, 'unauthorized', 'Not signed in');
+      }
       if (path === '/v1/app/setup/status' && method === 'GET') {
         return { unclaimed: true, server_fingerprint: 'sha256:1234567890abcdef' };
       }
@@ -128,30 +132,60 @@ describe('Cross-surface approval, setup, probe digest, and security UI contracts
           expires_at: '2027-01-01T00:00:00Z',
         };
       }
+      if (path === '/v1/app/setup/progress' && method === 'GET') {
+        return {
+          needs_ai: true,
+          owner_name: '',
+          time_zone: 'Asia/Jakarta',
+          approval_mode: 'auto_safe',
+          config_file: '',
+          locked: [],
+        };
+      }
+      if (path === '/v1/app/ai/local' && method === 'GET') {
+        return {
+          state: 'running',
+          recommended: 'qwen3:8b',
+          models: [{ id: 'qwen3:8b', size_bytes: 5_000_000_000, tools: true, vision: false, context_max: 40960 }],
+        };
+      }
+      if (path === '/v1/app/ai/check' && method === 'POST') {
+        return {
+          ok: true,
+          problem: '',
+          provider_message: '',
+          model: 'qwen3:8b',
+          models: [{ id: 'qwen3:8b', display_name: 'qwen3:8b', recommended: true, price_known: false }],
+          reply: 'Hello! I am ready.',
+          first_reply_ms: 850,
+          tools_ok: true,
+          price_known: false,
+          context_tokens: 32768,
+          local: true,
+        };
+      }
       if (path === '/v1/app/config' && method === 'GET') {
         return makeDoc({
           active_revision: 3,
-          config: { channels: { app: { enabled: false } } },
+          config: { channels: { app: { enabled: true } } },
         });
       }
-      if (path === '/v1/app/config/validate' && method === 'POST') {
+      if (path === '/v1/app/config/challenge' && method === 'POST') {
         return {
-          valid: true,
-          tier_required: 1,
-          biometric_required: false,
-          restart_required: false,
-          canonical_patch_sha256: 'b'.repeat(64),
-          diff: [],
+          nonce: 'finish_nonce_3',
+          domain: 'aura-config-apply-v1',
+          device_id: 'dev_owner',
+          action_kind: 'config_apply',
+          base_revision: 3,
+          payload_sha256: 'b'.repeat(64),
+          expires_at: '2027-01-01T00:00:00Z',
         };
       }
-      if (path === '/v1/app/config/apply' && method === 'POST') {
+      if (path === '/v1/app/setup/finish' && method === 'POST') {
         return {
           revision: 4,
-          active_revision: 4,
-          global_revision: 4,
-          node_local_revision: 0,
-          tier_applied: 1,
-          restart_required: false,
+          model: 'qwen3:8b',
+          restarting: false,
         };
       }
       return {};
@@ -162,33 +196,28 @@ describe('Cross-surface approval, setup, probe digest, and security UI contracts
       const client = new AuraWorkspaceClient(bridge);
       render(<SetupWizard client={client} onComplete={onComplete} onAlreadyClaimed={vi.fn()} />);
 
-      fireEvent.change(screen.getByLabelText('Single-Use Setup Token'), { target: { value: 'tok_setup_1' } });
-      fireEvent.click(screen.getByRole('button', { name: /Claim Owner Device/i }));
-      await waitFor(() => expect(screen.getByLabelText('Provider Preset')).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Continue$/i })).toBeInTheDocument());
+      fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }));
 
-      fireEvent.change(screen.getByLabelText('Provider Preset'), { target: { value: 'ollama' } });
-      fireEvent.click(screen.getByRole('button', { name: /Continue to Persona/i }));
-      await waitFor(() => expect(screen.getByRole('button', { name: /Continue to Channels/i })).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Connect$/i })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }));
 
-      fireEvent.click(screen.getByRole('button', { name: /Continue to Channels/i }));
-      await waitFor(() => expect(screen.getByRole('button', { name: /Finish Setup & Open Aura/i })).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByText('It works')).toBeInTheDocument());
+      fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }));
 
-      fireEvent.click(screen.getByRole('button', { name: /Finish Setup & Open Aura/i }));
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Finish$/i })).toBeInTheDocument());
+      fireEvent.click(screen.getByRole('button', { name: /^Finish$/i }));
+
+      await waitFor(() => expect(screen.getByText('Aura is ready')).toBeInTheDocument());
+      fireEvent.click(screen.getByRole('button', { name: /Start chatting/i }));
       await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1));
 
-      const validateCall = bridge.calls.find((c) => c.path === '/v1/app/config/validate');
-      const applyCall = bridge.calls.find((c) => c.path === '/v1/app/config/apply');
-      expect(validateCall?.body).toMatchObject({ base_revision: 3 });
-      expect(applyCall?.body).toMatchObject({
+      const finishCall = bridge.calls.find((c) => c.path === '/v1/app/setup/finish');
+      expect(finishCall?.body).toMatchObject({
         base_revision: 3,
-        patch: {
-          channels: {
-            app: {
-              enabled: true,
-              public_base_url: expect.stringMatching(/^https?:\/\/.+/),
-            },
-          },
-        },
+        provider: 'ollama',
+        model: 'qwen3:8b',
+        approval_mode: 'auto_safe',
       });
     } finally {
       keySpy.mockRestore();

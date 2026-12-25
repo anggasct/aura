@@ -377,6 +377,38 @@ impl ProfileStore {
         Ok(updated)
     }
 
+    pub fn update_base_url(
+        &self,
+        profile_id: &str,
+        raw_base_url: &str,
+    ) -> Result<DesktopProfile, DesktopError> {
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| DesktopError::new(ErrorCode::Internal, "profile store lock poisoned"))?;
+        let profile = guard
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == profile_id)
+            .ok_or_else(|| {
+                DesktopError::new(ErrorCode::ProfileNotFound, "profile does not exist")
+            })?;
+        let allow_loopback = profile.mode != ConnectionMode::Remote;
+        let canonical = canonicalize_base_url(raw_base_url, allow_loopback)?;
+        if matches!(profile.mode, ConnectionMode::Local | ConnectionMode::Hybrid)
+            && !is_loopback_url(&canonical)?
+        {
+            return Err(DesktopError::invalid_argument(
+                "local and hybrid mode profiles must bind to a loopback base_url",
+            ));
+        }
+        profile.base_url = canonical;
+        profile.updated_at = Utc::now().to_rfc3339();
+        let updated = profile.clone();
+        persist_atomic(&self.path, &guard)?;
+        Ok(updated)
+    }
+
     pub fn switch(&self, profile_id: &str) -> Result<DesktopProfile, DesktopError> {
         let mut guard = self
             .state

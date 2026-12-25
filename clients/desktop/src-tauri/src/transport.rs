@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -51,6 +51,10 @@ const WS_OUTBOUND_CHANNEL_CAP: usize = 256;
 const WS_CLOSE_DEVICE_REVOKED: u16 = 4001;
 const WS_CLOSE_TOO_MANY_SOCKETS: u16 = 4008;
 const IDENTITY_CACHE_TTL: Duration = Duration::from_secs(300);
+const DEFAULT_API_REQUEST_TIMEOUT_MS: u64 = 30_000;
+const MIN_API_REQUEST_TIMEOUT_MS: u64 = 1_000;
+const MAX_API_REQUEST_TIMEOUT_MS: u64 = 300_000;
+const MAX_API_REQUEST_ID_LEN: usize = 128;
 
 const ED25519_SMALL_ORDER_POINTS: [[u8; 32]; 8] = [
     [
@@ -264,6 +268,42 @@ pub struct ApiRequestInput {
     pub response_encoding: Option<String>,
     #[serde(default)]
     pub skip_identity_cache: bool,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+}
+
+pub fn validate_api_request_id(raw: &str) -> Result<String, DesktopError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_API_REQUEST_ID_LEN
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(DesktopError::invalid_argument(
+            "request_id must be 1..=128 ASCII alphanumeric, hyphen, or underscore characters",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+struct InflightRequestGuard<'a> {
+    map: &'a Mutex<HashMap<String, (u64, oneshot::Sender<()>)>>,
+    request_id: Option<(String, u64)>,
+}
+
+impl Drop for InflightRequestGuard<'_> {
+    fn drop(&mut self) {
+        if let Some((ref id, generation)) = self.request_id {
+            if let Ok(mut guard) = self.map.lock() {
+                if matches!(guard.get(id), Some((stored_gen, _)) if *stored_gen == generation) {
+                    guard.remove(id);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -603,9 +643,12 @@ struct CachedVerification {
 
 pub struct TransportService {
     client: Client,
+    api_client: Client,
     keychain: KeychainService,
     verified_cache: Mutex<HashMap<String, CachedVerification>>,
     pending_pairings: Mutex<HashMap<String, PendingRemotePairing>>,
+    inflight_requests: Mutex<HashMap<String, (u64, oneshot::Sender<()>)>>,
+    next_request_gen: AtomicU64,
 }
 
 impl TransportService {
@@ -616,12 +659,36 @@ impl TransportService {
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to build HTTP client"))?;
+        let api_client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|_| {
+                DesktopError::new(ErrorCode::Internal, "failed to build API HTTP client")
+            })?;
         Ok(Self {
             client,
+            api_client,
             keychain,
             verified_cache: Mutex::new(HashMap::new()),
             pending_pairings: Mutex::new(HashMap::new()),
+            inflight_requests: Mutex::new(HashMap::new()),
+            next_request_gen: AtomicU64::new(1),
         })
+    }
+
+    pub fn cancel_api_request(&self, request_id: &str) -> Result<bool, DesktopError> {
+        let validated = validate_api_request_id(request_id)?;
+        let tx = self
+            .inflight_requests
+            .lock()
+            .map_err(|_| DesktopError::new(ErrorCode::Internal, "inflight requests lock poisoned"))?
+            .remove(&validated);
+        if let Some((_, sender)) = tx {
+            let _ = sender.send(());
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub fn invalidate_profile(&self, profile_id: &str) {
@@ -1040,6 +1107,8 @@ impl TransportService {
                 body_base64: None,
                 response_encoding: None,
                 skip_identity_cache: false,
+                timeout_ms: None,
+                request_id: None,
             },
         )
         .await
@@ -1060,6 +1129,8 @@ impl TransportService {
                 body_base64: None,
                 response_encoding: None,
                 skip_identity_cache: false,
+                timeout_ms: None,
+                request_id: None,
             },
         )
         .await
@@ -1081,6 +1152,32 @@ impl TransportService {
             .map_err(|_| DesktopError::invalid_argument("invalid HTTP method"))?;
         let request_body = decode_api_request_body(input.body, input.body_base64)?;
         let response_encoding = parse_response_encoding(input.response_encoding.as_deref())?;
+        let effective_timeout_ms = input
+            .timeout_ms
+            .unwrap_or(DEFAULT_API_REQUEST_TIMEOUT_MS)
+            .clamp(MIN_API_REQUEST_TIMEOUT_MS, MAX_API_REQUEST_TIMEOUT_MS);
+        let validated_request_id = match input.request_id.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => Some(validate_api_request_id(raw)?),
+            _ => None,
+        };
+        let (cancel_rx, guard_entry) = if let Some(req_id) = validated_request_id {
+            let generation = self.next_request_gen.fetch_add(1, Ordering::Relaxed);
+            let (tx, rx) = oneshot::channel();
+            let mut guard = self.inflight_requests.lock().map_err(|_| {
+                DesktopError::new(ErrorCode::Internal, "inflight requests lock poisoned")
+            })?;
+            if let Some((_, prev)) = guard.insert(req_id.clone(), (generation, tx)) {
+                let _ = prev.send(());
+            }
+            (Some(rx), Some((req_id, generation)))
+        } else {
+            (None, None)
+        };
+        let _inflight_guard = InflightRequestGuard {
+            map: &self.inflight_requests,
+            request_id: guard_entry,
+        };
+
         let pinned = self.resolve_authoritative_fingerprint(profile)?;
 
         self.ensure_identity_verified(
@@ -1111,51 +1208,81 @@ impl TransportService {
             headers.insert(name, val);
         }
 
-        let mut req_builder = self.client.request(method, &url).headers(headers);
+        let mut req_builder = self
+            .api_client
+            .request(method, &url)
+            .headers(headers)
+            .timeout(Duration::from_millis(effective_timeout_ms));
         if let Some(bytes) = request_body {
             req_builder = req_builder.body(bytes);
         }
 
-        let mut resp = req_builder.send().await.map_err(|_| {
-            DesktopError::new(ErrorCode::TransportFailed, "proxied API request failed")
-        })?;
-        let status = resp.status().as_u16();
-        let mut resp_headers = HashMap::new();
-        for (k, v) in resp.headers() {
-            let key = k.as_str().to_ascii_lowercase();
-            if key == "authorization" || key == "set-cookie" {
-                continue;
+        let execute = async move {
+            let mut resp = req_builder.send().await.map_err(|err| {
+                if err.is_timeout() {
+                    DesktopError::new(ErrorCode::TransportFailed, "proxied API request timed out")
+                } else {
+                    DesktopError::new(ErrorCode::TransportFailed, "proxied API request failed")
+                }
+            })?;
+            let status = resp.status().as_u16();
+            let mut resp_headers = HashMap::new();
+            for (k, v) in resp.headers() {
+                let key = k.as_str().to_ascii_lowercase();
+                if key == "authorization" || key == "set-cookie" {
+                    continue;
+                }
+                if let Ok(val) = v.to_str() {
+                    resp_headers.insert(key, val.to_string());
+                }
             }
-            if let Ok(val) = v.to_str() {
-                resp_headers.insert(key, val.to_string());
-            }
-        }
 
-        let mut buf = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|_| {
-            DesktopError::new(
-                ErrorCode::TransportFailed,
-                "failed reading API response body",
-            )
-        })? {
-            if buf.len().saturating_add(chunk.len()) > MAX_API_RESPONSE_BYTES {
-                return Err(DesktopError::new(
+            let mut buf = Vec::new();
+            while let Some(chunk) = resp.chunk().await.map_err(|_| {
+                DesktopError::new(
                     ErrorCode::TransportFailed,
-                    "API response exceeded maximum allowed size",
-                ));
+                    "failed reading API response body",
+                )
+            })? {
+                if buf.len().saturating_add(chunk.len()) > MAX_API_RESPONSE_BYTES {
+                    return Err(DesktopError::new(
+                        ErrorCode::TransportFailed,
+                        "API response exceeded maximum allowed size",
+                    ));
+                }
+                buf.extend_from_slice(&chunk);
             }
-            buf.extend_from_slice(&chunk);
-        }
-        let (body, body_base64) = match response_encoding {
-            ResponseEncoding::Utf8 => (String::from_utf8_lossy(&buf).into_owned(), None),
-            ResponseEncoding::Base64 => (String::new(), Some(BASE64.encode(&buf))),
+            let (body, body_base64) = match response_encoding {
+                ResponseEncoding::Utf8 => (String::from_utf8_lossy(&buf).into_owned(), None),
+                ResponseEncoding::Base64 => (String::new(), Some(BASE64.encode(&buf))),
+            };
+            Ok(ApiResponseOutput {
+                status,
+                headers: resp_headers,
+                body,
+                body_base64,
+            })
         };
-        Ok(ApiResponseOutput {
-            status,
-            headers: resp_headers,
-            body,
-            body_base64,
-        })
+
+        let timed = tokio::time::timeout(Duration::from_millis(effective_timeout_ms), execute);
+        match cancel_rx {
+            Some(rx) => {
+                tokio::select! {
+                    _ = rx => Err(DesktopError::new(ErrorCode::TransportFailed, "API request cancelled")),
+                    res = timed => match res {
+                        Ok(inner) => inner,
+                        Err(_) => Err(DesktopError::new(ErrorCode::TransportFailed, "proxied API request timed out")),
+                    },
+                }
+            }
+            None => match timed.await {
+                Ok(inner) => inner,
+                Err(_) => Err(DesktopError::new(
+                    ErrorCode::TransportFailed,
+                    "proxied API request timed out",
+                )),
+            },
+        }
     }
 
     pub async fn ensure_identity_verified(
@@ -1599,6 +1726,8 @@ mod tests {
                     body_base64: None,
                     response_encoding: None,
                     skip_identity_cache: false,
+                    timeout_ms: None,
+                    request_id: None,
                 },
             )
             .await
@@ -1699,6 +1828,8 @@ mod tests {
                     body_base64: None,
                     response_encoding: Some("hex".to_string()),
                     skip_identity_cache: false,
+                    timeout_ms: None,
+                    request_id: None,
                 },
             )
             .await
@@ -1717,6 +1848,8 @@ mod tests {
                     body_base64: None,
                     response_encoding: Some("base64".to_string()),
                     skip_identity_cache: false,
+                    timeout_ms: None,
+                    request_id: None,
                 },
             )
             .await
@@ -1802,6 +1935,8 @@ mod tests {
                     body_base64: None,
                     response_encoding: None,
                     skip_identity_cache: false,
+                    timeout_ms: None,
+                    request_id: None,
                 },
             )
             .await
