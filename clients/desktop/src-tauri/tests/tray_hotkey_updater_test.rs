@@ -293,6 +293,7 @@ async fn panic_kill_switch_broadcasts_valid_hub_frames_and_stops_daemon() {
         let sig = server_key.sign(&msg);
         let proof = IdentityProof {
             protocol_version: 1,
+            api_level: 2,
             fingerprint: format!("sha256:{}", hex::encode(Sha256::digest(pub_bytes))),
             public_key_ed25519: BASE64.encode(pub_bytes),
             public_base_url: base_url_clone,

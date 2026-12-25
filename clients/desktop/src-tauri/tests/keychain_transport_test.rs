@@ -50,6 +50,7 @@ fn sign_identity_proof(signing_key: &SigningKey, nonce_hex: &str, base_url: &str
     let sig = signing_key.sign(&msg);
     IdentityProof {
         protocol_version: 1,
+        api_level: 2,
         fingerprint: fp,
         public_key_ed25519: BASE64.encode(pub_bytes),
         public_base_url: base_url.to_string(),

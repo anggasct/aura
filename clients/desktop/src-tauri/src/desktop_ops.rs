@@ -482,6 +482,7 @@ mod tests {
                         let sig = server_key.sign(&msg);
                         let payload = serde_json::to_string(&IdentityProof {
                             protocol_version: 1,
+                            api_level: 2,
                             fingerprint: fp_clone.clone(),
                             public_key_ed25519: BASE64.encode(pub_bytes),
                             public_base_url: base_url_clone.clone(),
