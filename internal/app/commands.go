@@ -1139,7 +1139,10 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 			if err != nil {
 				return nil, err
 			}
-			cliLedger, _ := usage.NewLedger(a.db, &usage.LedgerOptions{Currency: cfg.Usage.Currency})
+			cliLedger, err := usage.NewLedger(a.db, &usage.LedgerOptions{Currency: cfg.Usage.Currency})
+			if err != nil {
+				return nil, err
+			}
 			staffSvc, err = staff.NewService(&staff.ServiceDeps{
 				Config:      cfg.Staff,
 				Catalog:     staffCatalog,

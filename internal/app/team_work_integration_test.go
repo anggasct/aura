@@ -4,7 +4,11 @@ import (
 	"testing"
 	"time"
 
+	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/memory"
+	"github.com/anggasct/aura/internal/modules/staff"
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
@@ -166,5 +170,89 @@ func TestMemorySkipsPrivateLocalOnlyChildSession(t *testing.T) {
 	}
 	if len(pubHits) != 1 {
 		t.Fatalf("expected public session to be indexed, got %d hits", len(pubHits))
+	}
+}
+
+func TestStaffPrivacyResolverHasLocalModelRouteAndNilLedgerAdapter(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	cfgUnrelatedLocal := &appconfig.Config{
+		Models: model.Config{
+			Definitions: map[string]model.Definition{
+				"cloud_main": {
+					Model:        "gpt-5",
+					Capabilities: model.Capabilities{EgressZone: model.EgressZoneCloud},
+				},
+				"unused_local": {
+					Model:        "llama3",
+					Capabilities: model.Capabilities{EgressZone: model.EgressZoneLocal},
+				},
+			},
+		},
+		ModelRoutes: map[string]model.ModelRoute{
+			"primary": model.SingleCandidateRoute("cloud_main"),
+		},
+	}
+	resUnrelated := staffPrivacyResolver{cfg: cfgUnrelatedLocal}
+	if resUnrelated.HasLocalModelRoute("main") {
+		t.Fatal("HasLocalModelRoute must be false when only an unrelated unused model definition is local")
+	}
+
+	cfgEdgeLocal := &appconfig.Config{
+		Models: model.Config{
+			Definitions: map[string]model.Definition{
+				"cloud_main": {
+					Model:        "gpt-5",
+					Capabilities: model.Capabilities{EgressZone: model.EgressZoneCloud},
+				},
+				"local_edge": {
+					Model:        "qwen-local",
+					Capabilities: model.Capabilities{EgressZone: model.EgressZoneLocal},
+				},
+			},
+			Adaptive: &model.AdaptiveConfig{
+				EdgeRoute: "local_edge",
+			},
+		},
+		ModelRoutes: map[string]model.ModelRoute{
+			"primary": model.SingleCandidateRoute("cloud_main"),
+		},
+	}
+	resEdge := staffPrivacyResolver{cfg: cfgEdgeLocal}
+	if !resEdge.HasLocalModelRoute("main") {
+		t.Fatal("HasLocalModelRoute must be true when configured adaptive edge_route is local")
+	}
+
+	cfgPrimaryLocal := &appconfig.Config{
+		Models: model.Config{
+			Definitions: map[string]model.Definition{
+				"local_primary": {
+					Model:        "qwen-local",
+					Capabilities: model.Capabilities{EgressZone: model.EgressZoneLocal},
+				},
+			},
+		},
+		ModelRoutes: map[string]model.ModelRoute{
+			"primary": model.SingleCandidateRoute("local_primary"),
+		},
+	}
+	resPrimary := staffPrivacyResolver{cfg: cfgPrimaryLocal}
+	if !resPrimary.HasLocalModelRoute("main") {
+		t.Fatal("HasLocalModelRoute must be true when agent primary route is local")
+	}
+
+	nilAdapter := staffUsageGroupCapAdapter{ledger: nil}
+	if err := nilAdapter.SetGroupCap(ctx, "staff-group:g1", 100); !fault.HasCode(err, staff.ErrorCodeUnavailable) {
+		t.Fatalf("nil SetGroupCap err = %v, want %s", err, staff.ErrorCodeUnavailable)
+	}
+	if _, err := nilAdapter.GroupUsedMicros(ctx, "staff-group:g1"); !fault.HasCode(err, staff.ErrorCodeUnavailable) {
+		t.Fatalf("nil GroupUsedMicros err = %v, want %s", err, staff.ErrorCodeUnavailable)
+	}
+	if _, err := nilAdapter.ListGroupCapKeys(ctx, "staff-group:"); !fault.HasCode(err, staff.ErrorCodeUnavailable) {
+		t.Fatalf("nil ListGroupCapKeys err = %v, want %s", err, staff.ErrorCodeUnavailable)
+	}
+	if _, err := nilAdapter.DeleteGroupCaps(ctx, []string{"staff-group:g1"}); !fault.HasCode(err, staff.ErrorCodeUnavailable) {
+		t.Fatalf("nil DeleteGroupCaps err = %v, want %s", err, staff.ErrorCodeUnavailable)
 	}
 }

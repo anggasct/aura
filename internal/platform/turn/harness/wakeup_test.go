@@ -13,6 +13,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/llm"
 	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/privacy"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
@@ -205,5 +206,51 @@ func TestGroupResultWakeupPreservesByteIdenticalPromptPrefix(t *testing.T) {
 	}
 	if !bytes.Equal(prefix1, prefix2) {
 		t.Fatalf("earlier history prefix changed after group report:\nbefore: %s\nafter:  %s", prefix1, prefix2)
+	}
+}
+
+type privacyHintCapturingModel struct {
+	sawPrivacyMode string
+}
+
+func (m *privacyHintCapturingModel) Name() string { return "hint-model" }
+
+func (m *privacyHintCapturingModel) GenerateContent(ctx context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		m.sawPrivacyMode = auramodel.AdaptiveHintsFromContext(ctx).PrivacyMode
+		yield(&llm.LLMResponse{
+			Content:      &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{{Text: "ok"}}},
+			TurnComplete: true,
+		}, nil)
+	}
+}
+
+func TestExecutorPropagatesContextLocalOnlyPrivacyToAdaptiveHints(t *testing.T) {
+	db, sessions, _ := newSessionTestDB(t)
+	mustCreateSession(t, db, "session-priv-hint")
+	model := &privacyHintCapturingModel{}
+	models := auramodel.Set{"hint-model": model}
+	resolver := &stubResolver{definition: auraagent.Definition{ID: auraagent.DefaultID, Name: auraagent.DefaultName, PrivacyMode: "hybrid"}}
+	executor, err := NewExecutor("aura", "hint-model", models, sessions, &fakeBroker{}, nil, nil, WithAgentResolver(resolver, nil))
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+
+	ctx := privacy.WithPrivacyMode(t.Context(), string(privacy.ModeLocalOnly))
+	req := &turn.TurnRequest{
+		TurnID:         "turn-priv-hint",
+		SessionID:      "session-priv-hint",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginChild,
+		Parts:          []runtimeingress.InputPart{{Text: "check private result"}},
+	}
+	for _, err := range executor.Execute(ctx, req) {
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+	}
+	if model.sawPrivacyMode != string(privacy.ModeLocalOnly) {
+		t.Fatalf("AdaptiveHints.PrivacyMode = %q, want %q", model.sawPrivacyMode, privacy.ModeLocalOnly)
 	}
 }

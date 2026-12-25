@@ -819,6 +819,27 @@ func (s *SQLiteStore) ScheduleAutoRetryTask(ctx context.Context, groupID string,
 	return n > 0, nil
 }
 
+func (s *SQLiteStore) StorePendingMessage(ctx context.Context, groupID string, position int, expectedState, expectedChildID, pendingMessage string, now time.Time) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, errNilArgument("db")
+	}
+	nowText := sqlite.FormatTime(now.UTC())
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE staff_group_task
+		SET pending_message = ?, updated_at = ?
+		WHERE group_id = ? AND position = ? AND state = ? AND child_id = ?`,
+		pendingMessage, nowText, groupID, position, expectedState, expectedChildID,
+	)
+	if err != nil {
+		return false, sqlite.Classify(fmt.Errorf("store task pending message: %w", err))
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, sqlite.Classify(fmt.Errorf("store task pending message rows: %w", err))
+	}
+	return n > 0, nil
+}
+
 func (s *SQLiteStore) SetTaskPendingMessage(ctx context.Context, groupID string, position int, expectedState, expectedChildID, nextState, pendingMessage, errorCode string, now time.Time) (bool, error) {
 	if s == nil || s.db == nil {
 		return false, errNilArgument("db")
@@ -1179,6 +1200,23 @@ func (s *SQLiteStore) LatestCheckerChild(ctx context.Context, groupID string, ro
 	return rec, true, nil
 }
 
+func (s *SQLiteStore) NextCheckerAttempt(ctx context.Context, groupID string, round int) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, errNilArgument("db")
+	}
+	var next int
+	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(attempt), 0) + 1
+		FROM staff_group_child
+		WHERE group_id = ? AND role = 'checker' AND round = ?`,
+		strings.TrimSpace(groupID), round,
+	).Scan(&next)
+	if err != nil {
+		return 0, sqlite.Classify(fmt.Errorf("next checker attempt: %w", err))
+	}
+	return max(next, 1), nil
+}
+
 func (s *SQLiteStore) MarkCheckDue(ctx context.Context, groupID string, round int, checkPrivate bool, now time.Time) (bool, error) {
 	if s == nil || s.db == nil {
 		return false, errNilArgument("db")
@@ -1187,7 +1225,7 @@ func (s *SQLiteStore) MarkCheckDue(ctx context.Context, groupID string, round in
 	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		UPDATE staff_group
 		SET state = 'checking', check_state = 'due', check_private = ?, updated_at = ?
-		WHERE id = ? AND state = 'working' AND round = ? AND check_state = 'none'`,
+		WHERE id = ? AND state = 'working' AND round = ? AND check_state IN ('none','due')`,
 		boolToInt(checkPrivate), nowText, groupID, round,
 	)
 	if err != nil {
@@ -1372,14 +1410,18 @@ func (s *SQLiteStore) ReopenGroupNewRound(ctx context.Context, groupID, fromStat
 	return nextRound, true, nil
 }
 
-func (s *SQLiteStore) ExtendGroupLimit(ctx context.Context, groupID, fromState string, expectedRound int, newMaxCostMicros int64, now time.Time) (bool, error) {
+func (s *SQLiteStore) ExtendGroupLimit(ctx context.Context, groupID, fromState string, expectedRound int, newMaxCostMicros int64, resumeCheck bool, now time.Time) (bool, error) {
 	if s == nil || s.db == nil {
 		return false, errNilArgument("db")
 	}
 	nowText := sqlite.FormatTime(now.UTC())
 	nextState := fromState
 	if fromState == GroupStatePausedLimit {
-		nextState = GroupStateWorking
+		if resumeCheck {
+			nextState = GroupStateChecking
+		} else {
+			nextState = GroupStateWorking
+		}
 	}
 	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		UPDATE staff_group

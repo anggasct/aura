@@ -380,6 +380,7 @@ type Service struct {
 	secrets     secret.Source
 	now         func() time.Time
 
+	extendMu      sync.Mutex
 	idemMu        sync.Mutex
 	extendResults map[string]ExtendResponse
 	retryResults  map[string]RetryResponse
@@ -1084,18 +1085,31 @@ func (s *Service) buildGroupDelegateResponse(
 		}
 		isPrivate := t.Private || (hasRec && rec.Private)
 		outText := rec.Output
+		errCode := publicTaskErrorCode(t.State, t.ErrorCode, rec.ErrorCode)
 		errMsg := rec.ErrorMessage
 		failedTool := rec.FailedTool
+		wsRoot := rec.WorkspaceRoot
+		wtBranch := rec.WorktreeBranch
+		changedFiles := slices.Clone(rec.ChangedFiles)
+		commitsAhead := rec.CommitsAhead
+		dirty := rec.Dirty
+		diffStat := rec.DiffStat
 		if isPrivate && !allowPrivate {
 			if t.State == TaskStateDone || strings.TrimSpace(outText) != "" {
 				outText = PrivateResultNotice
 			}
-			if t.ErrorCode != "" || rec.ErrorCode != "" {
-				errMsg = FixedErrorSentence(cmpOr(t.ErrorCode, rec.ErrorCode))
+			if errCode != "" {
+				errMsg = FixedErrorSentence(errCode)
 			} else {
 				errMsg = ""
 			}
 			failedTool = ""
+			wsRoot = ""
+			wtBranch = ""
+			changedFiles = nil
+			commitsAhead = 0
+			dirty = false
+			diffStat = ""
 		}
 		budgetTokens := rec.BudgetTokens
 		if budgetTokens == 0 {
@@ -1121,15 +1135,15 @@ func (s *Service) buildGroupDelegateResponse(
 			Tainted:        rec.Tainted,
 			Private:        isPrivate,
 			StaleInput:     t.StaleInput,
-			ErrorCode:      cmpOr(t.ErrorCode, rec.ErrorCode),
+			ErrorCode:      errCode,
 			ErrorMessage:   errMsg,
 			FailedTool:     failedTool,
-			WorkspaceRoot:  rec.WorkspaceRoot,
-			WorktreeBranch: rec.WorktreeBranch,
-			ChangedFiles:   slices.Clone(rec.ChangedFiles),
-			CommitsAhead:   rec.CommitsAhead,
-			Dirty:          rec.Dirty,
-			DiffStat:       rec.DiffStat,
+			WorkspaceRoot:  wsRoot,
+			WorktreeBranch: wtBranch,
+			ChangedFiles:   changedFiles,
+			CommitsAhead:   commitsAhead,
+			Dirty:          dirty,
+			DiffStat:       diffStat,
 		}
 		resp.Delegations = append(resp.Delegations, outcome)
 		resp.Attribution = append(resp.Attribution, AttributionEntry{
@@ -1289,12 +1303,22 @@ func (s *Service) messageGroupChild(ctx context.Context, req *MessageRequest, gc
 	if idemKey == "" {
 		idemKey = fmt.Sprintf("staff-msg:%s:%d", gc.ChildID, now.UnixNano())
 	}
+	allowPrivate := CanExposePrivateContent(!req.IsAgent, isAgentLocalOnly(s.privacy, cmpOr(req.CallerAgentID, group.ParentAgentID)))
+	if !req.Background && group.DeliveredTo == idemKey && group.DeliveredRound == group.Round {
+		stored := s.buildGroupDelegateResponse(ctx, &group, tasks, nil, allowPrivate, false, "")
+		return messageResponseFromGroupWait(&stored, gc.ChildID, "delivered"), nil
+	}
 	isSettled := IsSettledGroupState(group.State)
 	if isSettled && req.IsAgent && req.ParentWakeupDepth >= maxStaffWakeupDepth {
 		return MessageResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "wakeup depth limit (%d) reached for follow-up round", maxStaffWakeupDepth))
 	}
 
+	pendingPayload := encodePendingFollowUp(msgText, req.AdditionalTokens, req.Interrupt)
+
 	if !isSettled && task.State == TaskStateRunning {
+		if !req.Background {
+			_, _ = s.store.SetWaiterLease(ctx, group.ID, group.Round, idemKey, now.Add(waiterLeaseDuration), now)
+		}
 		outcome, msgErr := s.backend.Message(ctx, &MessageDelegationRequest{
 			ChildID:           gc.ChildID,
 			ParentSessionID:   group.SessionID,
@@ -1308,8 +1332,11 @@ func (s *Service) messageGroupChild(ctx context.Context, req *MessageRequest, gc
 			ParentTaintSource: cmpOr(req.ParentTaintSource, group.TaintSource),
 		})
 		if msgErr != nil {
+			if !req.Background {
+				_ = s.store.ClearWaiterLease(context.WithoutCancel(ctx), group.ID, idemKey, s.now().UTC())
+			}
 			if fault.HasCode(msgErr, ErrorCodeRuntimeOverloaded) {
-				_, _ = s.store.SetTaskPendingMessage(ctx, group.ID, task.Position, task.State, task.ChildID, TaskStateWaiting, msgText, "", now)
+				_, _ = s.store.SetTaskPendingMessage(ctx, group.ID, task.Position, task.State, task.ChildID, TaskStateWaiting, pendingPayload, "", now)
 				if s.dispatcher != nil {
 					s.dispatcher.Nudge()
 				}
@@ -1336,25 +1363,51 @@ func (s *Service) messageGroupChild(ctx context.Context, req *MessageRequest, gc
 				Tainted:        group.Tainted || req.ParentTainted,
 			}, nil
 		}
-		allowPrivate := CanExposePrivateContent(!req.IsAgent, isAgentLocalOnly(s.privacy, cmpOr(req.CallerAgentID, group.ParentAgentID)))
 		waitDeadline := s.resolveWaitDeadline(req.Timeout, req.ParentDeadline)
+		renewCtx, cancelRenew := context.WithCancel(ctx)
+		renewDone := make(chan struct{})
+		go func() {
+			defer close(renewDone)
+			t := time.NewTicker(waiterLeaseRenewInterval)
+			defer t.Stop()
+			for {
+				select {
+				case <-renewCtx.Done():
+					return
+				case <-t.C:
+					leaseNow := s.now().UTC()
+					_, _ = s.store.SetWaiterLease(renewCtx, group.ID, group.Round, idemKey, leaseNow.Add(waiterLeaseDuration), leaseNow)
+				}
+			}
+		}()
 		resp, wErr := s.waitForMessageSettlement(ctx, &outcome, req.ParentTainted || group.Tainted, waitDeadline)
+		cancelRenew()
+		<-renewDone
 		if wErr != nil {
+			_ = s.store.ClearWaiterLease(context.WithoutCancel(ctx), group.ID, idemKey, s.now().UTC())
 			return MessageResponse{}, wErr
+		}
+		if s.dispatcher != nil {
+			_ = s.dispatcher.DispatchOnce(ctx)
+		}
+		if latest, found, gErr := s.store.GetGroup(ctx, group.ID); gErr == nil && found && IsSettledGroupState(latest.State) && latest.Round == group.Round {
+			taken, takeErr := s.store.TakeWaiterReport(ctx, group.ID, group.Round, idemKey, s.now().UTC())
+			if takeErr == nil && !taken && latest.DeliveredTo != idemKey {
+				resp.Guidance = "reported separately"
+			}
+		} else {
+			_ = s.store.ClearWaiterLease(context.WithoutCancel(ctx), group.ID, idemKey, s.now().UTC())
 		}
 		resp.GroupID = group.ID
 		resp.Round = group.Round
 		if task.Private && !allowPrivate && strings.TrimSpace(resp.Output) != "" {
 			resp.Output = PrivateResultNotice
 		}
-		if s.dispatcher != nil {
-			_ = s.dispatcher.DispatchOnce(ctx)
-		}
 		return resp, nil
 	}
 
 	if !isSettled && (task.State == TaskStateWaiting || task.State == TaskStateStarting || task.State == TaskStatePaused) {
-		if _, err := s.store.SetTaskPendingMessage(ctx, group.ID, task.Position, task.State, task.ChildID, task.State, msgText, task.ErrorCode, now); err != nil {
+		if _, err := s.store.StorePendingMessage(ctx, group.ID, task.Position, task.State, task.ChildID, pendingPayload, now); err != nil {
 			return MessageResponse{}, err
 		}
 		if s.dispatcher != nil {
@@ -1371,6 +1424,8 @@ func (s *Service) messageGroupChild(ctx context.Context, req *MessageRequest, gc
 	}
 
 	targetRound := group.Round
+	lostRace := false
+	var cancelTargets []CancelTarget
 	maxDur := time.Duration(s.cfg.GroupMaxDuration)
 	if maxDur <= 0 {
 		maxDur = defaultGroupMaxDuration
@@ -1386,10 +1441,14 @@ func (s *Service) messageGroupChild(ctx context.Context, req *MessageRequest, gc
 				return rErr
 			}
 			if !reopened {
+				lostRace = true
 				return nil
 			}
 			targetRound = newRound
 		} else {
+			if target, hasTarget := s.prepareCancelActiveChecker(txCtx, &group, now); hasTarget {
+				cancelTargets = append(cancelTargets, target)
+			}
 			if err := s.store.ResetGroupCheck(txCtx, group.ID, group.Round, now); err != nil {
 				return err
 			}
@@ -1405,7 +1464,7 @@ func (s *Service) messageGroupChild(ctx context.Context, req *MessageRequest, gc
 				}
 			}
 		}
-		_, err := s.store.SetTaskPendingMessage(txCtx, group.ID, task.Position, task.State, task.ChildID, TaskStateWaiting, msgText, "", now)
+		_, err := s.store.SetTaskPendingMessage(txCtx, group.ID, task.Position, task.State, task.ChildID, TaskStateWaiting, pendingPayload, "", now)
 		if err != nil {
 			return err
 		}
@@ -1415,6 +1474,30 @@ func (s *Service) messageGroupChild(ctx context.Context, req *MessageRequest, gc
 		return nil
 	}); err != nil {
 		return MessageResponse{}, err
+	}
+
+	if len(cancelTargets) > 0 {
+		_ = s.FinalizeCancel(ctx, cancelTargets)
+	}
+
+	if lostRace {
+		latestGroup, _, _ := s.store.GetGroup(ctx, group.ID)
+		latestTasks, _ := s.store.ListGroupTasks(ctx, group.ID)
+		curTaskState := task.State
+		for i := range latestTasks {
+			if latestTasks[i].Position == task.Position {
+				curTaskState = latestTasks[i].State
+				break
+			}
+		}
+		return MessageResponse{
+			GroupID:       latestGroup.ID,
+			Round:         latestGroup.Round,
+			ChildID:       gc.ChildID,
+			State:         curTaskState,
+			DeliveredMode: "state_changed",
+			Tainted:       latestGroup.Tainted || req.ParentTainted,
+		}, nil
 	}
 
 	if s.dispatcher != nil {
@@ -1432,13 +1515,27 @@ func (s *Service) messageGroupChild(ctx context.Context, req *MessageRequest, gc
 			Tainted:       group.Tainted || req.ParentTainted,
 		}, nil
 	}
-	allowPrivate := CanExposePrivateContent(!req.IsAgent, isAgentLocalOnly(s.privacy, cmpOr(req.CallerAgentID, group.ParentAgentID)))
 	waitDeadline := s.resolveWaitDeadline(req.Timeout, req.ParentDeadline)
 	waitResp, wErr := s.waitForGroupRound(ctx, group.ID, targetRound, idemKey, allowPrivate, waitDeadline)
 	if wErr != nil {
 		return MessageResponse{}, wErr
 	}
 	return messageResponseFromGroupWait(&waitResp, gc.ChildID, "queued_followup"), nil
+}
+
+func (s *Service) prepareCancelActiveChecker(ctx context.Context, group *GroupRecord, now time.Time) (CancelTarget, bool) {
+	if group == nil || (group.CheckState != CheckStateStarting && group.CheckState != CheckStateRunning) {
+		return CancelTarget{}, false
+	}
+	checker, hasChecker, err := s.store.LatestCheckerChild(ctx, group.ID, group.Round)
+	if err != nil || !hasChecker || strings.TrimSpace(checker.ChildID) == "" {
+		return CancelTarget{}, false
+	}
+	target, cErr := s.backend.PrepareCancelOne(ctx, group.SessionID, checker.ChildID, now)
+	if cErr != nil {
+		return CancelTarget{}, false
+	}
+	return target, true
 }
 
 func messageResponseFromGroupWait(waitResp *DelegateResponse, childID, deliveredMode string) MessageResponse {
@@ -1764,16 +1861,27 @@ func (s *Service) ShowGroup(ctx context.Context, req *ShowGroupRequest) (GroupDe
 		}
 		isPrivate := t.Private || (hasRec && rec.Private)
 		outText := rec.Output
+		errCode := publicTaskErrorCode(t.State, t.ErrorCode, rec.ErrorCode)
 		errMsg := rec.ErrorMessage
+		wsRoot := rec.WorkspaceRoot
+		wtBranch := rec.WorktreeBranch
+		changedFiles := slices.Clone(rec.ChangedFiles)
+		commitsAhead := rec.CommitsAhead
+		dirty := rec.Dirty
 		if isPrivate && !allowPrivate {
 			if t.State == TaskStateDone || strings.TrimSpace(outText) != "" {
 				outText = PrivateResultNotice
 			}
-			if code := cmpOr(t.ErrorCode, rec.ErrorCode); code != "" {
-				errMsg = FixedErrorSentence(code)
+			if errCode != "" {
+				errMsg = FixedErrorSentence(errCode)
 			} else {
 				errMsg = ""
 			}
+			wsRoot = ""
+			wtBranch = ""
+			changedFiles = nil
+			commitsAhead = 0
+			dirty = false
 		}
 		after := t.AfterPositions()
 		if after == nil {
@@ -1793,13 +1901,13 @@ func (s *Service) ShowGroup(ctx context.Context, req *ShowGroupRequest) (GroupDe
 			Output:         outText,
 			TokensUsed:     rec.TokensUsed,
 			CostMicros:     rec.CostMicros,
-			ErrorCode:      cmpOr(t.ErrorCode, rec.ErrorCode),
+			ErrorCode:      errCode,
 			ErrorMessage:   errMsg,
-			WorkspaceRoot:  rec.WorkspaceRoot,
-			WorktreeBranch: rec.WorktreeBranch,
-			ChangedFiles:   slices.Clone(rec.ChangedFiles),
-			CommitsAhead:   rec.CommitsAhead,
-			Dirty:          rec.Dirty,
+			WorkspaceRoot:  wsRoot,
+			WorktreeBranch: wtBranch,
+			ChangedFiles:   changedFiles,
+			CommitsAhead:   commitsAhead,
+			Dirty:          dirty,
 		})
 	}
 	if group.CheckState == CheckStateStarting || group.CheckState == CheckStateRunning {
@@ -1873,8 +1981,25 @@ func (s *Service) Retry(ctx context.Context, req *RetryRequest) (RetryResponse, 
 	if s == nil || s.store == nil {
 		return RetryResponse{}, Errorf(ErrorCodeUnavailable, "staff service is unavailable")
 	}
+	var resp RetryResponse
+	var cancelTargets []CancelTarget
+	if err := s.store.RunInTx(ctx, func(txCtx context.Context) error {
+		var txErr error
+		resp, cancelTargets, txErr = s.PrepareRetry(txCtx, req)
+		return txErr
+	}); err != nil {
+		return RetryResponse{}, err
+	}
+	s.FinalizeRetry(ctx, cancelTargets)
+	return resp, nil
+}
+
+func (s *Service) PrepareRetry(ctx context.Context, req *RetryRequest) (RetryResponse, []CancelTarget, error) {
+	if s == nil || s.store == nil {
+		return RetryResponse{}, nil, Errorf(ErrorCodeUnavailable, "staff service is unavailable")
+	}
 	if req == nil || strings.TrimSpace(req.GroupID) == "" {
-		return RetryResponse{}, Errorf(ErrorCodeInvalidArgument, "group_id is required")
+		return RetryResponse{}, nil, Errorf(ErrorCodeInvalidArgument, "group_id is required")
 	}
 	idemKey := strings.TrimSpace(req.IdempotencyKey)
 	if idemKey != "" {
@@ -1883,30 +2008,28 @@ func (s *Service) Retry(ctx context.Context, req *RetryRequest) (RetryResponse, 
 		prev, ok := s.retryResults[cacheKey]
 		s.idemMu.Unlock()
 		if ok {
-			return prev, nil
+			return prev, nil, nil
 		}
 	}
-
 	group, found, err := s.store.GetGroup(ctx, req.GroupID)
 	if err != nil {
-		return RetryResponse{}, err
+		return RetryResponse{}, nil, err
 	}
 	if !found {
-		return RetryResponse{}, Errorf(ErrorCodeGroupNotFound, "group %q not found", req.GroupID)
+		return RetryResponse{}, nil, Errorf(ErrorCodeGroupNotFound, "group %q not found", req.GroupID)
 	}
 	if req.CheckSession && strings.TrimSpace(req.ParentSessionID) != group.SessionID {
-		return RetryResponse{}, Errorf(ErrorCodePermissionDenied, "session does not own group %q", req.GroupID)
+		return RetryResponse{}, nil, Errorf(ErrorCodePermissionDenied, "session does not own group %q", req.GroupID)
 	}
 	if group.State == GroupStatePausedLimit {
-		return RetryResponse{}, Errorf(ErrorCodeGroupPaused, "group %q is paused at its spending limit", group.ID)
+		return RetryResponse{}, nil, Errorf(ErrorCodeGroupPaused, "group %q is paused at its spending limit", group.ID)
 	}
 	if IsSettledGroupState(group.State) && req.IsAgent && req.ParentWakeupDepth >= maxStaffWakeupDepth {
-		return RetryResponse{}, Errorf(ErrorCodePermissionDenied, "wakeup depth limit (%d) reached for retry", maxStaffWakeupDepth)
+		return RetryResponse{}, nil, Errorf(ErrorCodePermissionDenied, "wakeup depth limit (%d) reached for retry", maxStaffWakeupDepth)
 	}
-
 	tasks, err := s.store.ListGroupTasks(ctx, group.ID)
 	if err != nil {
-		return RetryResponse{}, err
+		return RetryResponse{}, nil, err
 	}
 	taskByPos := make(map[int]*GroupTaskRecord, len(tasks))
 	for i := range tasks {
@@ -1924,7 +2047,7 @@ func (s *Service) Retry(ctx context.Context, req *RetryRequest) (RetryResponse, 
 		for _, pos := range req.Positions {
 			t, ok := taskByPos[pos]
 			if !ok {
-				return RetryResponse{}, Errorf(ErrorCodeInvalidArgument, "position %d does not exist in group %q", pos, group.ID)
+				return RetryResponse{}, nil, Errorf(ErrorCodeInvalidArgument, "position %d does not exist in group %q", pos, group.ID)
 			}
 			if t.State == TaskStateFailed || t.State == TaskStateCancelled || t.State == TaskStateSkipped {
 				selected[pos] = true
@@ -1958,150 +2081,161 @@ func (s *Service) Retry(ctx context.Context, req *RetryRequest) (RetryResponse, 
 			}
 		}
 	}
-
 	positions := make([]int, 0, len(selected))
 	for pos := range selected {
 		positions = append(positions, pos)
 	}
 	slices.Sort(positions)
 	if len(positions) == 0 {
-		return RetryResponse{GroupID: group.ID, Round: group.Round, Positions: []int{}}, nil
+		return RetryResponse{GroupID: group.ID, Round: group.Round, Positions: []int{}}, nil, nil
 	}
-
 	now := s.now().UTC()
 	maxDur := time.Duration(s.cfg.GroupMaxDuration)
 	if maxDur <= 0 {
 		maxDur = defaultGroupMaxDuration
 	}
 	targetRound := group.Round
-	if err := s.store.RunInTx(ctx, func(txCtx context.Context) error {
-		latest, ok, gErr := s.store.GetGroup(txCtx, group.ID)
-		if gErr != nil || !ok {
-			return gErr
+	var cancelTargets []CancelTarget
+	if IsSettledGroupState(group.State) {
+		nextDepth := 0
+		if req.IsAgent {
+			nextDepth = req.ParentWakeupDepth
 		}
-		if latest.State == GroupStatePausedLimit {
-			return Errorf(ErrorCodeGroupPaused, "group %q is paused at its spending limit", group.ID)
+		newRound, reopened, rErr := s.store.ReopenGroupNewRound(ctx, group.ID, group.State, group.Round, strings.TrimSpace(req.ParentTurnID), nextDepth, now.Add(maxDur), now)
+		if rErr != nil {
+			return RetryResponse{}, nil, rErr
 		}
-		if IsSettledGroupState(latest.State) {
-			nextDepth := 0
-			if req.IsAgent {
-				nextDepth = req.ParentWakeupDepth
-			}
-			newRound, reopened, rErr := s.store.ReopenGroupNewRound(txCtx, latest.ID, latest.State, latest.Round, strings.TrimSpace(req.ParentTurnID), nextDepth, now.Add(maxDur), now)
-			if rErr != nil {
-				return rErr
-			}
-			if !reopened {
-				targetRound = latest.Round
-				return nil
-			}
-			targetRound = newRound
-		} else {
-			targetRound = latest.Round
-			if err := s.store.ResetGroupCheck(txCtx, latest.ID, latest.Round, now); err != nil {
-				return err
-			}
+		if !reopened {
+			return RetryResponse{GroupID: group.ID, Round: group.Round, Positions: positions}, nil, nil
 		}
-		for _, pos := range positions {
-			t := taskByPos[pos]
-			_, err := s.store.ResetTaskForRetry(txCtx, latest.ID, pos, t.State, now)
-			if err != nil {
-				return err
-			}
+		targetRound = newRound
+	} else {
+		if target, hasTarget := s.prepareCancelActiveChecker(ctx, &group, now); hasTarget {
+			cancelTargets = append(cancelTargets, target)
 		}
-		return nil
-	}); err != nil {
-		return RetryResponse{}, err
+		if err := s.store.ResetGroupCheck(ctx, group.ID, group.Round, now); err != nil {
+			return RetryResponse{}, nil, err
+		}
 	}
-
-	if s.dispatcher != nil {
-		_ = s.dispatcher.DispatchOnce(ctx)
-		s.dispatcher.Nudge()
+	for _, pos := range positions {
+		t := taskByPos[pos]
+		if _, err := s.store.ResetTaskForRetry(ctx, group.ID, pos, t.State, now); err != nil {
+			return RetryResponse{}, nil, err
+		}
 	}
-
 	res := RetryResponse{GroupID: group.ID, Round: targetRound, Positions: positions}
 	if idemKey != "" {
 		s.recordRetryResult(group.ID+":"+idemKey, res)
 	}
-	return res, nil
+	return res, cancelTargets, nil
+}
+
+func (s *Service) FinalizeRetry(ctx context.Context, cancelTargets []CancelTarget) {
+	if s == nil {
+		return
+	}
+	if len(cancelTargets) > 0 {
+		_ = s.FinalizeCancel(ctx, cancelTargets)
+	}
+	if s.dispatcher != nil {
+		_ = s.dispatcher.DispatchOnce(ctx)
+		s.dispatcher.Nudge()
+	}
+}
+
+type FinishSideEffects struct {
+	GroupID       string
+	ChildIDs      []string
+	CancelTargets []CancelTarget
+}
+
+func (s *Service) PrepareFinish(ctx context.Context, req *FinishRequest) (FinishResponse, FinishSideEffects, error) {
+	if s == nil || s.store == nil || s.backend == nil {
+		return FinishResponse{}, FinishSideEffects{}, Errorf(ErrorCodeUnavailable, "staff service is unavailable")
+	}
+	if req == nil || strings.TrimSpace(req.GroupID) == "" {
+		return FinishResponse{}, FinishSideEffects{}, Errorf(ErrorCodeInvalidArgument, "group_id is required")
+	}
+	group, found, err := s.store.GetGroup(ctx, req.GroupID)
+	if err != nil {
+		return FinishResponse{}, FinishSideEffects{}, err
+	}
+	if !found {
+		return FinishResponse{}, FinishSideEffects{}, Errorf(ErrorCodeGroupNotFound, "group %q not found", req.GroupID)
+	}
+	if req.CheckSession && strings.TrimSpace(req.ParentSessionID) != group.SessionID {
+		return FinishResponse{}, FinishSideEffects{}, Errorf(ErrorCodePermissionDenied, "session does not own group %q", req.GroupID)
+	}
+	if IsSettledGroupState(group.State) {
+		return FinishResponse{GroupID: group.ID, State: group.State}, FinishSideEffects{}, nil
+	}
+
+	now := s.now().UTC()
+	var effects FinishSideEffects
+	effects.GroupID = group.ID
+	tasks, tErr := s.store.ListGroupTasks(ctx, group.ID)
+	if tErr != nil {
+		return FinishResponse{}, FinishSideEffects{}, tErr
+	}
+	for i := range tasks {
+		t := &tasks[i]
+		if IsSettledTaskState(t.State) {
+			continue
+		}
+		if strings.TrimSpace(t.ChildID) != "" {
+			effects.ChildIDs = append(effects.ChildIDs, t.ChildID)
+			if target, cErr := s.backend.PrepareCancelOne(ctx, group.SessionID, t.ChildID, now); cErr == nil {
+				effects.CancelTargets = append(effects.CancelTargets, target)
+			}
+			_ = s.store.CancelByChild(ctx, t.ChildID, now)
+		}
+		_, _ = s.store.TransitionTask(ctx, group.ID, t.Position, t.State, t.ChildID, TaskStateCancelled, "cancelled", true, true, now)
+		t.State = TaskStateCancelled
+	}
+	if checker, hasChecker, _ := s.store.LatestCheckerChild(ctx, group.ID, group.Round); hasChecker {
+		if target, cErr := s.backend.PrepareCancelOne(ctx, group.SessionID, checker.ChildID, now); cErr == nil {
+			effects.CancelTargets = append(effects.CancelTargets, target)
+		}
+	}
+	finalState := deriveSettledGroupState(tasks)
+	if _, err := s.store.FinishGroupState(ctx, group.ID, group.State, group.Round, finalState, now); err != nil {
+		return FinishResponse{}, FinishSideEffects{}, err
+	}
+	return FinishResponse{GroupID: group.ID, State: finalState}, effects, nil
+}
+
+func (s *Service) FinalizeFinish(ctx context.Context, effects *FinishSideEffects) {
+	if s == nil || effects == nil || effects.GroupID == "" {
+		return
+	}
+	if s.approvals != nil && len(effects.ChildIDs) > 0 {
+		_ = s.approvals.CancelApprovalsForChildren(ctx, effects.ChildIDs)
+	}
+	_ = s.FinalizeCancel(ctx, effects.CancelTargets)
+	s.groupBus.Notify(effects.GroupID)
+	if s.dispatcher != nil {
+		s.dispatcher.Nudge()
+	}
 }
 
 func (s *Service) Finish(ctx context.Context, req *FinishRequest) (FinishResponse, error) {
 	if s == nil || s.store == nil || s.backend == nil {
 		return FinishResponse{}, Errorf(ErrorCodeUnavailable, "staff service is unavailable")
 	}
-	if req == nil || strings.TrimSpace(req.GroupID) == "" {
-		return FinishResponse{}, Errorf(ErrorCodeInvalidArgument, "group_id is required")
-	}
-	group, found, err := s.store.GetGroup(ctx, req.GroupID)
-	if err != nil {
-		return FinishResponse{}, err
-	}
-	if !found {
-		return FinishResponse{}, Errorf(ErrorCodeGroupNotFound, "group %q not found", req.GroupID)
-	}
-	if req.CheckSession && strings.TrimSpace(req.ParentSessionID) != group.SessionID {
-		return FinishResponse{}, Errorf(ErrorCodePermissionDenied, "session does not own group %q", req.GroupID)
-	}
-	if IsSettledGroupState(group.State) {
-		return FinishResponse{GroupID: group.ID, State: group.State}, nil
-	}
-
-	now := s.now().UTC()
-	var cancelTargets []CancelTarget
-	var childIDs []string
-	var finalState string
+	var resp FinishResponse
+	var effects FinishSideEffects
 	if err := s.store.RunInTx(ctx, func(txCtx context.Context) error {
-		latest, ok, gErr := s.store.GetGroup(txCtx, group.ID)
-		if gErr != nil || !ok {
-			return gErr
-		}
-		if IsSettledGroupState(latest.State) {
-			finalState = latest.State
-			return nil
-		}
-		tasks, tErr := s.store.ListGroupTasks(txCtx, latest.ID)
-		if tErr != nil {
-			return tErr
-		}
-		for i := range tasks {
-			t := &tasks[i]
-			if IsSettledTaskState(t.State) {
-				continue
-			}
-			if strings.TrimSpace(t.ChildID) != "" {
-				childIDs = append(childIDs, t.ChildID)
-				if target, cErr := s.backend.PrepareCancelOne(txCtx, latest.SessionID, t.ChildID, now); cErr == nil {
-					cancelTargets = append(cancelTargets, target)
-				}
-				_ = s.store.CancelByChild(txCtx, t.ChildID, now)
-			}
-			_, _ = s.store.TransitionTask(txCtx, latest.ID, t.Position, t.State, t.ChildID, TaskStateCancelled, "cancelled", true, true, now)
-			t.State = TaskStateCancelled
-		}
-		if checker, hasChecker, _ := s.store.LatestCheckerChild(txCtx, latest.ID, latest.Round); hasChecker {
-			if target, cErr := s.backend.PrepareCancelOne(txCtx, latest.SessionID, checker.ChildID, now); cErr == nil {
-				cancelTargets = append(cancelTargets, target)
-			}
-		}
-		finalState = deriveSettledGroupState(tasks)
-		_, err := s.store.FinishGroupState(txCtx, latest.ID, latest.State, latest.Round, finalState, now)
-		return err
+		var txErr error
+		resp, effects, txErr = s.PrepareFinish(txCtx, req)
+		return txErr
 	}); err != nil {
 		return FinishResponse{}, err
 	}
-	if s.approvals != nil && len(childIDs) > 0 {
-		_ = s.approvals.CancelApprovalsForChildren(ctx, childIDs)
-	}
-	_ = s.FinalizeCancel(ctx, cancelTargets)
-	s.groupBus.Notify(group.ID)
-	if s.dispatcher != nil {
-		s.dispatcher.Nudge()
-	}
-	return FinishResponse{GroupID: group.ID, State: finalState}, nil
+	s.FinalizeFinish(ctx, &effects)
+	return resp, nil
 }
 
-func (s *Service) Extend(ctx context.Context, req *ExtendRequest) (ExtendResponse, error) {
+func (s *Service) PrepareExtend(ctx context.Context, req *ExtendRequest) (ExtendResponse, error) {
 	if s == nil || s.store == nil {
 		return ExtendResponse{}, Errorf(ErrorCodeUnavailable, "staff service is unavailable")
 	}
@@ -2126,76 +2260,93 @@ func (s *Service) Extend(ctx context.Context, req *ExtendRequest) (ExtendRespons
 	}
 
 	now := s.now().UTC()
-	var updatedMax int64
-	if err := s.store.RunInTx(ctx, func(txCtx context.Context) error {
-		group, found, gErr := s.store.GetGroup(txCtx, req.GroupID)
-		if gErr != nil {
-			return gErr
-		}
-		if !found {
-			return Errorf(ErrorCodeGroupNotFound, "group %q not found", req.GroupID)
-		}
-		if req.CheckSession && strings.TrimSpace(req.ParentSessionID) != group.SessionID {
-			return Errorf(ErrorCodePermissionDenied, "session does not own group %q", req.GroupID)
-		}
-		if IsSettledGroupState(group.State) {
-			return Errorf(ErrorCodeGroupClosed, "group %q is already settled (%s)", group.ID, group.State)
-		}
-		updatedMax = group.MaxCostMicros + req.AmountMicros
-		ok, eErr := s.store.ExtendGroupLimit(txCtx, group.ID, group.State, group.Round, updatedMax, now)
-		if eErr != nil {
-			return eErr
-		}
-		if !ok {
-			latest, _, _ := s.store.GetGroup(txCtx, group.ID)
-			updatedMax = latest.MaxCostMicros
-			return nil
-		}
-		if !group.WaitingSince.IsZero() {
-			pausedDur := now.Sub(group.WaitingSince)
-			if pausedDur < 0 {
-				pausedDur = 0
-			}
-			_ = s.store.UpdateGroupTiming(txCtx, group.ID, group.Round, group.DeadlineAt.Add(pausedDur), time.Time{}, now)
-		}
-		if s.usageCaps != nil {
-			if err := s.usageCaps.SetGroupCap(txCtx, GroupUsageKey(group.ID), updatedMax); err != nil {
-				return err
-			}
-		}
-		tasks, tErr := s.store.ListGroupTasks(txCtx, group.ID)
-		if tErr != nil {
-			return tErr
-		}
-		allTasksSettled := true
-		for i := range tasks {
-			t := &tasks[i]
-			if !IsSettledTaskState(t.State) {
-				allTasksSettled = false
-			}
-			if t.State == TaskStatePaused {
-				_, _ = s.store.SetTaskPendingMessage(txCtx, group.ID, t.Position, TaskStatePaused, t.ChildID, TaskStateWaiting, pausedContinueMessage, "", now)
-			}
-		}
-		if group.State == GroupStatePausedLimit && allTasksSettled && group.CheckState == CheckStateDue {
-			_, _ = s.store.MarkCheckDue(txCtx, group.ID, group.Round, group.CheckPrivate, now)
-		}
-		return nil
-	}); err != nil {
-		return ExtendResponse{}, err
+	group, found, gErr := s.store.GetGroup(ctx, req.GroupID)
+	if gErr != nil {
+		return ExtendResponse{}, gErr
 	}
-
-	s.groupBus.Notify(req.GroupID)
-	if s.dispatcher != nil {
-		_ = s.dispatcher.DispatchOnce(ctx)
-		s.dispatcher.Nudge()
+	if !found {
+		return ExtendResponse{}, Errorf(ErrorCodeGroupNotFound, "group %q not found", req.GroupID)
 	}
-
+	if req.CheckSession && strings.TrimSpace(req.ParentSessionID) != group.SessionID {
+		return ExtendResponse{}, Errorf(ErrorCodePermissionDenied, "session does not own group %q", req.GroupID)
+	}
+	if IsSettledGroupState(group.State) {
+		return ExtendResponse{}, Errorf(ErrorCodeGroupClosed, "group %q is already settled (%s)", group.ID, group.State)
+	}
+	tasks, tErr := s.store.ListGroupTasks(ctx, group.ID)
+	if tErr != nil {
+		return ExtendResponse{}, tErr
+	}
+	allTasksSettled := true
+	for i := range tasks {
+		if !IsSettledTaskState(tasks[i].State) {
+			allTasksSettled = false
+			break
+		}
+	}
+	resumeCheck := group.State == GroupStatePausedLimit && allTasksSettled && group.CheckState == CheckStateDue
+	updatedMax := group.MaxCostMicros + req.AmountMicros
+	ok, eErr := s.store.ExtendGroupLimit(ctx, group.ID, group.State, group.Round, updatedMax, resumeCheck, now)
+	if eErr != nil {
+		return ExtendResponse{}, eErr
+	}
+	if !ok {
+		latest, _, _ := s.store.GetGroup(ctx, group.ID)
+		return ExtendResponse{GroupID: req.GroupID, MaxCostMicros: latest.MaxCostMicros}, nil
+	}
+	if !group.WaitingSince.IsZero() {
+		pausedDur := now.Sub(group.WaitingSince)
+		if pausedDur < 0 {
+			pausedDur = 0
+		}
+		_ = s.store.UpdateGroupTiming(ctx, group.ID, group.Round, group.DeadlineAt.Add(pausedDur), time.Time{}, now)
+	}
+	if s.usageCaps != nil {
+		if err := s.usageCaps.SetGroupCap(ctx, GroupUsageKey(group.ID), updatedMax); err != nil {
+			return ExtendResponse{}, err
+		}
+	}
+	for i := range tasks {
+		t := &tasks[i]
+		if t.State == TaskStatePaused {
+			_, _ = s.store.SetTaskPendingMessage(ctx, group.ID, t.Position, TaskStatePaused, t.ChildID, TaskStateWaiting, pausedContinueMessage, "", now)
+		}
+	}
 	res := ExtendResponse{GroupID: req.GroupID, MaxCostMicros: updatedMax}
 	if idemKey != "" {
 		s.recordExtendResult(req.GroupID+":"+idemKey, res)
 	}
 	return res, nil
+}
+
+func (s *Service) FinalizeExtend(ctx context.Context, groupID string) {
+	if s == nil || strings.TrimSpace(groupID) == "" {
+		return
+	}
+	s.groupBus.Notify(groupID)
+	if s.dispatcher != nil {
+		_ = s.dispatcher.DispatchOnce(ctx)
+		s.dispatcher.Nudge()
+	}
+}
+
+func (s *Service) Extend(ctx context.Context, req *ExtendRequest) (ExtendResponse, error) {
+	if s == nil || s.store == nil {
+		return ExtendResponse{}, Errorf(ErrorCodeUnavailable, "staff service is unavailable")
+	}
+	s.extendMu.Lock()
+	var resp ExtendResponse
+	err := s.store.RunInTx(ctx, func(txCtx context.Context) error {
+		var txErr error
+		resp, txErr = s.PrepareExtend(txCtx, req)
+		return txErr
+	})
+	s.extendMu.Unlock()
+	if err != nil {
+		return ExtendResponse{}, err
+	}
+	s.FinalizeExtend(ctx, resp.GroupID)
+	return resp, nil
 }
 
 func (s *Service) CancelGroupsByTurn(ctx context.Context, sessionID, turnID string) error {
@@ -2322,7 +2473,16 @@ func (s *Service) PrepareCancel(ctx context.Context, req *CancelRequest) ([]Canc
 			}
 			targets = append(targets, gTargets...)
 		}
-		if !req.Everywhere && strings.TrimSpace(req.ParentSessionID) != "" {
+		if req.Everywhere {
+			childTargets, cErr := s.backend.PrepareCancelAll(ctx, "", "", now)
+			if cErr != nil {
+				return nil, cErr
+			}
+			for i := range childTargets {
+				_ = s.store.CancelByChild(ctx, childTargets[i].ChildID, now)
+			}
+			targets = append(targets, childTargets...)
+		} else if strings.TrimSpace(req.ParentSessionID) != "" {
 			childTargets, cErr := s.backend.PrepareCancelAll(ctx, strings.TrimSpace(req.ParentSessionID), strings.TrimSpace(req.ParentTurnID), now)
 			if cErr != nil {
 				return nil, cErr

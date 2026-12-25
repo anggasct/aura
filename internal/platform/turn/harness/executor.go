@@ -20,6 +20,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/hooks"
 	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/privacy"
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	"github.com/anggasct/aura/internal/platform/toolcall"
 	auratools "github.com/anggasct/aura/internal/platform/tools"
@@ -506,6 +507,10 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 		extra.askQuestionAvailable = askQuestionAvailableForTurn(req, extra.plan)
 		runCtx = withOperationPlan(runCtx, extra.plan)
 		personaEffort, _ := auramodel.ParseEffortLevel(definition.ReasoningEffort)
+		effectivePrivacyMode := strings.TrimSpace(definition.PrivacyMode)
+		if ctxPrivacy := strings.TrimSpace(privacy.PrivacyModeFromContext(runCtx)); strings.EqualFold(ctxPrivacy, string(privacy.ModeLocalOnly)) {
+			effectivePrivacyMode = string(privacy.ModeLocalOnly)
+		}
 		runCtx = auramodel.WithAdaptiveHints(runCtx, &auramodel.AdaptiveHints{
 			TierHint:      req.TierHint,
 			EffortHint:    req.EffortHint,
@@ -513,7 +518,7 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			Origin:        string(req.Origin),
 			HasSkillPin:   req.Skill != nil,
 			StepSignals:   effortSignals,
-			PrivacyMode:   definition.PrivacyMode,
+			PrivacyMode:   effectivePrivacyMode,
 		})
 		ownerCtx := x.ownerContextFor(req)
 		modelName, resolvedModel, err := x.resolveModelWithName(runCtx, &definition)

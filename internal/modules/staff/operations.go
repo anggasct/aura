@@ -558,8 +558,9 @@ func (o *Operations) retry(ctx context.Context, call *operation.Call) (operation
 	if isAgent {
 		wakeupDepth = call.Caller.WakeupDepth
 	}
+	var cancelTargets []CancelTarget
 	result, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
-		resp, txErr := o.service.Retry(txCtx, &RetryRequest{
+		resp, targets, txErr := o.service.PrepareRetry(txCtx, &RetryRequest{
 			IdempotencyKey:    call.IdempotencyKey,
 			GroupID:           groupID,
 			ParentSessionID:   call.Caller.SessionID,
@@ -572,11 +573,13 @@ func (o *Operations) retry(ctx context.Context, call *operation.Call) (operation
 		if txErr != nil {
 			return operation.Result{}, txErr
 		}
+		cancelTargets = targets
 		return operation.JSONResult(resp)
 	})
 	if err != nil {
 		return result, moduleFailure(err)
 	}
+	o.service.FinalizeRetry(ctx, cancelTargets)
 	return result, nil
 }
 
@@ -593,8 +596,9 @@ func (o *Operations) finish(ctx context.Context, call *operation.Call) (operatio
 	if isAgent && strings.TrimSpace(call.Caller.SessionID) == "" {
 		return operation.Result{}, moduleFailure(Errorf(ErrorCodePermissionDenied, "agent session is required"))
 	}
+	var effects FinishSideEffects
 	result, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
-		resp, txErr := o.service.Finish(txCtx, &FinishRequest{
+		resp, fx, txErr := o.service.PrepareFinish(txCtx, &FinishRequest{
 			GroupID:         groupID,
 			ParentSessionID: call.Caller.SessionID,
 			CheckSession:    isAgent,
@@ -602,11 +606,13 @@ func (o *Operations) finish(ctx context.Context, call *operation.Call) (operatio
 		if txErr != nil {
 			return operation.Result{}, txErr
 		}
+		effects = fx
 		return operation.JSONResult(resp)
 	})
 	if err != nil {
 		return result, moduleFailure(err)
 	}
+	o.service.FinalizeFinish(ctx, &effects)
 	return result, nil
 }
 
@@ -623,8 +629,9 @@ func (o *Operations) extend(ctx context.Context, call *operation.Call) (operatio
 		return operation.Result{}, usage("amount_micros must be between 100000 and 100000000")
 	}
 	isAgent := call.Caller.Surface == operation.SurfaceAgent
+	var extendedGroupID string
 	result, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
-		resp, txErr := o.service.Extend(txCtx, &ExtendRequest{
+		resp, txErr := o.service.PrepareExtend(txCtx, &ExtendRequest{
 			IdempotencyKey:  call.IdempotencyKey,
 			GroupID:         groupID,
 			ParentSessionID: call.Caller.SessionID,
@@ -635,11 +642,13 @@ func (o *Operations) extend(ctx context.Context, call *operation.Call) (operatio
 		if txErr != nil {
 			return operation.Result{}, txErr
 		}
+		extendedGroupID = resp.GroupID
 		return operation.JSONResult(resp)
 	})
 	if err != nil {
 		return result, moduleFailure(err)
 	}
+	o.service.FinalizeExtend(ctx, extendedGroupID)
 	return result, nil
 }
 

@@ -445,6 +445,8 @@ func newTeamWorkHarness(t *testing.T) *teamWorkHarness {
 		"sess-chk-wt", "sess-cost", "sess-deadline", "sess-priv-dep",
 		"sess-priv-dep-2", "sess-priv", "sess-open-no-child", "sess-old-settled",
 		"sess-sec-group_title", "sess-sec-task_title", "sess-sec-task_prompt",
+		"sess-chk-budget", "sess-priv-wt", "sess-followup-start", "sess-followup-wait",
+		"sess-sync-msg", "sess-cancel-chk", "sess-ext-race", "sess-everywhere-1", "sess-everywhere-2",
 	} {
 		seedStaffTestSession(t.Context(), t, db, sessID)
 	}
@@ -1871,5 +1873,531 @@ func TestIsActingToolAndFilterReadOnlyDefinitions(t *testing.T) {
 	}
 	if err := errors.New("check sentinel"); err == nil {
 		t.Fatal("unreachable")
+	}
+}
+
+func TestCheckerGroupBudgetExceededAutoRetryPauseExtendAndSettle(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newTeamWorkHarness(t)
+
+	resp, err := h.svc.Delegate(ctx, &DelegateRequest{
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "sess-chk-budget",
+		ParentTurnID:       "turn-chk-budget",
+		OwnerID:            principal.OwnerID,
+		PrincipalClass:     principal.ClassOwner,
+		IsAgent:            true,
+		Check:              true,
+		Background:         true,
+		Tasks: []DelegationTaskSpec{
+			{Title: "Write patch", AgentID: "coder", Task: "Apply patch"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Delegate: %v", err)
+	}
+	_ = h.dispatcher.DispatchOnce(ctx)
+	tasks, _ := h.store.ListGroupTasks(ctx, resp.GroupID)
+	h.backend.settle(tasks[0].ChildID, "succeeded", "patch applied", 20, 500_000, false)
+	_ = h.dispatcher.DispatchOnce(ctx)
+
+	checker1, ok, err := h.store.LatestCheckerChild(ctx, resp.GroupID, 1)
+	if err != nil || !ok {
+		t.Fatalf("LatestCheckerChild 1 = (%+v, %v, %v)", checker1, ok, err)
+	}
+	h.backend.settleWithError(checker1.ChildID, "failed", "", "group_budget_exceeded", "checker hit cap", 10, 1_500_000, false)
+	_ = h.dispatcher.DispatchOnce(ctx)
+
+	checker2, ok, err := h.store.LatestCheckerChild(ctx, resp.GroupID, 1)
+	if err != nil || !ok || checker2.ChildID == checker1.ChildID || checker2.Attempt <= checker1.Attempt {
+		t.Fatalf("expected auto-retry checker with fresh child_id & higher attempt, got c1=%+v c2=%+v (%v, %v)", checker1, checker2, ok, err)
+	}
+	var checkerSpawnKeys []string
+	for i := range h.backend.spawnRequests {
+		if h.backend.spawnRequests[i].TargetAgentID == "main" {
+			checkerSpawnKeys = append(checkerSpawnKeys, h.backend.spawnRequests[i].IdempotencyKey)
+		}
+	}
+	if len(checkerSpawnKeys) != 2 || checkerSpawnKeys[0] == checkerSpawnKeys[1] {
+		t.Fatalf("checker retries must use distinct child-keyed idempotency keys, got %v", checkerSpawnKeys)
+	}
+
+	h.backend.settleWithError(checker2.ChildID, "failed", "", "group_budget_exceeded", "checker hit cap again", 10, 1_500_000, false)
+	_ = h.dispatcher.DispatchOnce(ctx)
+
+	grpPaused, _, _ := h.store.GetGroup(ctx, resp.GroupID)
+	if grpPaused.State != GroupStatePausedLimit || grpPaused.CheckState != CheckStateDue {
+		t.Fatalf("expected paused_limit with check_state=due, got state=%s check=%s", grpPaused.State, grpPaused.CheckState)
+	}
+
+	extResp, err := h.svc.Extend(ctx, &ExtendRequest{
+		GroupID:         resp.GroupID,
+		ParentSessionID: "sess-chk-budget",
+		CheckSession:    true,
+		IsAgent:         false,
+		AmountMicros:    1_000_000,
+	})
+	if err != nil || extResp.MaxCostMicros != 3_000_000 {
+		t.Fatalf("Extend = (%+v, %v)", extResp, err)
+	}
+
+	grpResumed, _, _ := h.store.GetGroup(ctx, resp.GroupID)
+	if grpResumed.State != GroupStateChecking || grpResumed.CheckState != CheckStateRunning {
+		t.Fatalf("expected extend to transition paused_limit -> checking/running, got state=%s check=%s", grpResumed.State, grpResumed.CheckState)
+	}
+	checker3, ok, err := h.store.LatestCheckerChild(ctx, resp.GroupID, 1)
+	if err != nil || !ok || checker3.ChildID == checker2.ChildID || checker3.Attempt <= checker2.Attempt {
+		t.Fatalf("expected new checker after extend, got c2=%+v c3=%+v (%v, %v)", checker2, checker3, ok, err)
+	}
+	h.backend.settle(checker3.ChildID, "succeeded", `{"verdict":"approved","summary":"Checked after extend","findings":[]}`, 10, 200_000, false)
+	_ = h.dispatcher.DispatchOnce(ctx)
+
+	grpDone, _, _ := h.store.GetGroup(ctx, resp.GroupID)
+	if grpDone.State != GroupStateDone || grpDone.CheckState != CheckStateApproved {
+		t.Fatalf("expected group done with approved check, got state=%s check=%s", grpDone.State, grpDone.CheckState)
+	}
+	h.dispatcher.repairMu.Lock()
+	remRepair := len(h.dispatcher.checkerRepairTried)
+	remBudget := len(h.dispatcher.checkerBudgetRetried)
+	h.dispatcher.repairMu.Unlock()
+	if remRepair != 0 || remBudget != 0 {
+		t.Fatalf("expected checker trackers cleared after completion, got repair=%d budget=%d", remRepair, remBudget)
+	}
+}
+
+func TestLocalOnlyWorktreeDiffMetadataRedactedFromNonLocalAgent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newTeamWorkHarness(t)
+	h.privacy.modes["private_agent"] = privacy.ModeLocalOnly
+	h.privacy.modes["main"] = privacy.ModeHybrid
+
+	resp, err := h.svc.Delegate(ctx, &DelegateRequest{
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "sess-priv-wt",
+		ParentTurnID:       "turn-priv-wt",
+		OwnerID:            principal.OwnerID,
+		PrincipalClass:     principal.ClassOwner,
+		IsAgent:            true,
+		Background:         true,
+		Tasks: []DelegationTaskSpec{
+			{Title: "Secret repo work", AgentID: "private_agent", Task: "Inspect private notes"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Delegate: %v", err)
+	}
+	_ = h.dispatcher.DispatchOnce(ctx)
+	tasks, _ := h.store.ListGroupTasks(ctx, resp.GroupID)
+
+	h.backend.mu.Lock()
+	rec := h.backend.records[tasks[0].ChildID]
+	rec.WorkspaceRoot = "/secret/private-worktree-path"
+	rec.WorktreeBranch = "aura/wt/secret-branch-name"
+	rec.ChangedFiles = []string{"salaries_2026.csv"}
+	rec.CommitsAhead = 2
+	rec.Dirty = true
+	rec.DiffStat = "salaries_2026.csv | 42 ++++++"
+	h.backend.records[tasks[0].ChildID] = rec
+	h.backend.mu.Unlock()
+
+	if _, err := h.store.db.ExecContext(ctx,
+		`UPDATE staff_group_task SET error_code = ? WHERE group_id = ? AND position = 1`,
+		taskErrorBudgetRetryPending, resp.GroupID,
+	); err != nil {
+		t.Fatalf("set internal sentinel error_code: %v", err)
+	}
+
+	agentShow, err := h.svc.ShowGroup(ctx, &ShowGroupRequest{
+		GroupID:         resp.GroupID,
+		ParentSessionID: "sess-priv-wt",
+		CheckSession:    true,
+		IsOwnerSurface:  false,
+		CallerAgentID:   "main",
+	})
+	if err != nil {
+		t.Fatalf("agent ShowGroup: %v", err)
+	}
+	rawAgent, err := json.Marshal(agentShow)
+	if err != nil {
+		t.Fatalf("marshal agentShow: %v", err)
+	}
+	for _, leaked := range []string{"/secret/private-worktree-path", "secret-branch-name", "salaries_2026.csv", taskErrorBudgetRetryPending} {
+		if strings.Contains(string(rawAgent), leaked) {
+			t.Fatalf("agent ShowGroup leaked %q: %s", leaked, string(rawAgent))
+		}
+	}
+	if agentShow.Tasks[0].CommitsAhead != 0 || agentShow.Tasks[0].Dirty {
+		t.Fatalf("agent ShowGroup leaked commits/dirty metadata: %+v", agentShow.Tasks[0])
+	}
+
+	grp, _, _ := h.store.GetGroup(ctx, resp.GroupID)
+	tasks, _ = h.store.ListGroupTasks(ctx, resp.GroupID)
+	delResp := h.svc.buildGroupDelegateResponse(ctx, &grp, tasks, nil, false, false, "")
+	rawDel, err := json.Marshal(delResp)
+	if err != nil {
+		t.Fatalf("marshal delResp: %v", err)
+	}
+	for _, leaked := range []string{"/secret/private-worktree-path", "secret-branch-name", "salaries_2026.csv", "42 ++++++", taskErrorBudgetRetryPending} {
+		if strings.Contains(string(rawDel), leaked) {
+			t.Fatalf("agent DelegateResponse leaked %q: %s", leaked, string(rawDel))
+		}
+	}
+	if delResp.Delegations[0].CommitsAhead != 0 || delResp.Delegations[0].Dirty || delResp.Delegations[0].DiffStat != "" {
+		t.Fatalf("agent DelegateResponse leaked worktree fields: %+v", delResp.Delegations[0])
+	}
+
+	ownerShow, err := h.svc.ShowGroup(ctx, &ShowGroupRequest{
+		GroupID:         resp.GroupID,
+		ParentSessionID: "sess-priv-wt",
+		CheckSession:    true,
+		IsOwnerSurface:  true,
+	})
+	if err != nil {
+		t.Fatalf("owner ShowGroup: %v", err)
+	}
+	if ownerShow.Tasks[0].WorkspaceRoot != "/secret/private-worktree-path" || len(ownerShow.Tasks[0].ChangedFiles) != 1 || ownerShow.Tasks[0].CommitsAhead != 2 {
+		t.Fatalf("owner ShowGroup must retain worktree metadata: %+v", ownerShow.Tasks[0])
+	}
+}
+
+func TestFollowUpDuringStartingAndPreSpawnWaitingPreservesClaimAndAdditionalTokens(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newTeamWorkHarness(t)
+
+	blockSpawn := true
+	h.backend.spawnErrFn = func(*SpawnDelegationRequest) error {
+		if blockSpawn {
+			return Errorf(ErrorCodeRuntimeOverloaded, "hold before spawn")
+		}
+		return nil
+	}
+
+	respStart, err := h.svc.Delegate(ctx, &DelegateRequest{
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "sess-followup-start",
+		ParentTurnID:       "turn-fs",
+		OwnerID:            principal.OwnerID,
+		PrincipalClass:     principal.ClassOwner,
+		IsAgent:            true,
+		Background:         true,
+		Tasks: []DelegationTaskSpec{
+			{Title: "Start task", AgentID: "researcher", Task: "Initial work"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Delegate start: %v", err)
+	}
+	blockSpawn = false
+
+	claimedChildID := "ch_starting_claim_1"
+	claimedAt := h.clock.Now()
+	_, _ = h.store.db.ExecContext(ctx, `DELETE FROM staff_group_child WHERE group_id = ?`, respStart.GroupID)
+	if _, err := h.store.db.ExecContext(ctx,
+		`UPDATE staff_group_task SET state = ?, child_id = ?, claimed_at = ? WHERE group_id = ? AND position = 1`,
+		TaskStateStarting, claimedChildID, claimedAt.UTC().Format(time.RFC3339Nano), respStart.GroupID,
+	); err != nil {
+		t.Fatalf("force starting state: %v", err)
+	}
+	if _, err := h.store.db.ExecContext(ctx,
+		`INSERT INTO staff_group_child (child_id, group_id, role, position, attempt, round, base_commit, check_digest, created_at)
+		 VALUES (?, ?, 'worker', 1, 1, 1, '', '', ?)`,
+		claimedChildID, respStart.GroupID, claimedAt.UTC().Format(time.RFC3339Nano),
+	); err != nil {
+		t.Fatalf("insert group child: %v", err)
+	}
+
+	msgResp, err := h.svc.Message(ctx, &MessageRequest{
+		ParentSessionID:  "sess-followup-start",
+		PrincipalClass:   principal.ClassOwner,
+		IsAgent:          true,
+		ChildID:          claimedChildID,
+		Message:          "extra instructions while starting",
+		AdditionalTokens: 5000,
+		Background:       true,
+	})
+	if err != nil || msgResp.DeliveredMode != "stored_pending" {
+		t.Fatalf("Message while starting = (%+v, %v)", msgResp, err)
+	}
+	tasks, _ := h.store.ListGroupTasks(ctx, respStart.GroupID)
+	if tasks[0].ClaimedAt.IsZero() {
+		t.Fatal("storing pending_message on starting task must preserve claimed_at")
+	}
+
+	h.clock.Advance(61 * time.Second)
+	if err := h.dispatcher.DispatchOnce(ctx); err != nil {
+		t.Fatalf("DispatchOnce launch initial child: %v", err)
+	}
+	tasks, _ = h.store.ListGroupTasks(ctx, respStart.GroupID)
+	if tasks[0].State != TaskStateRunning || strings.TrimSpace(tasks[0].PendingMessage) == "" {
+		t.Fatalf("initial spawn must transition to running while preserving pending_message, got %+v", tasks[0])
+	}
+
+	h.backend.settle(claimedChildID, "succeeded", "gen 1 done", 10, 100, false)
+	if err := h.dispatcher.DispatchOnce(ctx); err != nil {
+		t.Fatalf("DispatchOnce deliver queued follow-up: %v", err)
+	}
+	if len(h.backend.msgRequests) != 1 {
+		t.Fatalf("expected queued follow-up delivered after gen 1 settled, got %d", len(h.backend.msgRequests))
+	}
+	if h.backend.msgRequests[0].Message != "extra instructions while starting" || h.backend.msgRequests[0].AdditionalTokens != 5000 {
+		t.Fatalf("unexpected follow-up request: %+v", h.backend.msgRequests[0])
+	}
+
+	blockSpawn = true
+	respWait, err := h.svc.Delegate(ctx, &DelegateRequest{
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "sess-followup-wait",
+		ParentTurnID:       "turn-fw",
+		OwnerID:            principal.OwnerID,
+		PrincipalClass:     principal.ClassOwner,
+		IsAgent:            true,
+		Background:         true,
+		Tasks: []DelegationTaskSpec{
+			{Title: "Waiting task", AgentID: "researcher", Task: "Initial waiting work"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Delegate waiting: %v", err)
+	}
+	blockSpawn = false
+	if _, err := h.store.db.ExecContext(ctx,
+		`UPDATE staff_group_task SET pending_message = ? WHERE group_id = ? AND position = 1`,
+		encodePendingFollowUp("pre-spawn queued note", 3000, false), respWait.GroupID,
+	); err != nil {
+		t.Fatalf("seed pre-spawn pending_message: %v", err)
+	}
+	if err := h.dispatcher.DispatchOnce(ctx); err != nil {
+		t.Fatalf("DispatchOnce pre-spawn waiting: %v", err)
+	}
+	waitTasks, _ := h.store.ListGroupTasks(ctx, respWait.GroupID)
+	if waitTasks[0].State != TaskStateRunning || waitTasks[0].ErrorCode == "spawn_failed" {
+		t.Fatalf("pre-spawn waiting task with pending_message must spawn first without spawn_failed, got %+v", waitTasks[0])
+	}
+	h.backend.settle(waitTasks[0].ChildID, "succeeded", "waiting gen 1 done", 10, 100, false)
+	if err := h.dispatcher.DispatchOnce(ctx); err != nil {
+		t.Fatalf("DispatchOnce deliver pre-spawn waiting follow-up: %v", err)
+	}
+	if len(h.backend.msgRequests) != 2 || h.backend.msgRequests[1].Message != "pre-spawn queued note" || h.backend.msgRequests[1].AdditionalTokens != 3000 {
+		t.Fatalf("expected pre-spawn waiting follow-up delivered after gen 1, got %+v", h.backend.msgRequests)
+	}
+}
+
+func TestSyncMessageWaiterLeaseCrashResumeAndLostRace(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newTeamWorkHarness(t)
+
+	resp, err := h.svc.Delegate(ctx, &DelegateRequest{
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "sess-sync-msg",
+		ParentTurnID:       "turn-sm",
+		OwnerID:            principal.OwnerID,
+		PrincipalClass:     principal.ClassOwner,
+		IsAgent:            true,
+		Background:         true,
+		Tasks: []DelegationTaskSpec{
+			{Title: "Sync msg", AgentID: "researcher", Task: "Work"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Delegate: %v", err)
+	}
+	_ = h.dispatcher.DispatchOnce(ctx)
+	tasks, _ := h.store.ListGroupTasks(ctx, resp.GroupID)
+	childID := tasks[0].ChildID
+
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		h.backend.mu.Lock()
+		rec := h.backend.records[childID]
+		rec.Generation = 2
+		h.backend.records[childID] = rec
+		h.backend.mu.Unlock()
+		h.backend.settle(childID, "succeeded", "steered result", 15, 150, false)
+	}()
+
+	syncResp, err := h.svc.Message(ctx, &MessageRequest{
+		IdempotencyKey:  "sync-msg-key-1",
+		ParentSessionID: "sess-sync-msg",
+		PrincipalClass:  principal.ClassOwner,
+		IsAgent:         true,
+		ChildID:         childID,
+		Message:         "finish fast",
+		Background:      false,
+		Timeout:         2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("sync Message on running group task: %v", err)
+	}
+	if syncResp.Output != "steered result" {
+		t.Fatalf("sync Message output = %q, want steered result", syncResp.Output)
+	}
+	_ = h.dispatcher.DispatchOnce(ctx)
+	if h.admitter.count() != 0 {
+		t.Fatalf("sweeper must not double-deliver after sync Message took waiter report, got %d", h.admitter.count())
+	}
+
+	resumedResp, err := h.svc.Message(ctx, &MessageRequest{
+		IdempotencyKey:  "sync-msg-key-1",
+		ParentSessionID: "sess-sync-msg",
+		PrincipalClass:  principal.ClassOwner,
+		IsAgent:         true,
+		ChildID:         childID,
+		Message:         "finish fast",
+		Background:      false,
+		Timeout:         2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("crash-resume Message: %v", err)
+	}
+	if resumedResp.DeliveredMode != "delivered" || resumedResp.Output != "steered result" {
+		t.Fatalf("crash-resume response = %+v", resumedResp)
+	}
+	if len(h.backend.msgRequests) != 1 {
+		t.Fatalf("crash-resume must not send duplicate message to backend, got %d", len(h.backend.msgRequests))
+	}
+}
+
+func TestMessageAndRetryCancelRunningChecker(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newTeamWorkHarness(t)
+
+	resp, err := h.svc.Delegate(ctx, &DelegateRequest{
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "sess-cancel-chk",
+		ParentTurnID:       "turn-cc",
+		OwnerID:            principal.OwnerID,
+		PrincipalClass:     principal.ClassOwner,
+		IsAgent:            true,
+		Check:              true,
+		Background:         true,
+		Tasks: []DelegationTaskSpec{
+			{Title: "Task 1", AgentID: "researcher", Task: "Work 1"},
+			{Title: "Task 2", AgentID: "researcher", Task: "Work 2"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Delegate: %v", err)
+	}
+	_ = h.dispatcher.DispatchOnce(ctx)
+	tasks, _ := h.store.ListGroupTasks(ctx, resp.GroupID)
+	h.backend.settle(tasks[0].ChildID, "succeeded", "ok 1", 10, 100, false)
+	h.backend.settleWithError(tasks[1].ChildID, "failed", "", "tool_failed", "err 2", 10, 100, false)
+	_ = h.dispatcher.DispatchOnce(ctx)
+
+	checker1, ok, err := h.store.LatestCheckerChild(ctx, resp.GroupID, 1)
+	if err != nil || !ok {
+		t.Fatalf("expected running checker before retry: (%+v, %v, %v)", checker1, ok, err)
+	}
+
+	if _, err := h.svc.Retry(ctx, &RetryRequest{
+		GroupID:         resp.GroupID,
+		ParentSessionID: "sess-cancel-chk",
+		CheckSession:    true,
+		IsAgent:         true,
+		Positions:       []int{2},
+	}); err != nil {
+		t.Fatalf("Retry during checking: %v", err)
+	}
+	if !slices.Contains(h.backend.cancelledKeys, "child:"+checker1.ChildID) {
+		t.Fatalf("Retry resetting active check must cancel running checker, cancelled=%v", h.backend.cancelledKeys)
+	}
+
+	tasks, _ = h.store.ListGroupTasks(ctx, resp.GroupID)
+	h.backend.settle(tasks[1].ChildID, "succeeded", "ok 2", 10, 100, false)
+	_ = h.dispatcher.DispatchOnce(ctx)
+	checker2, ok, err := h.store.LatestCheckerChild(ctx, resp.GroupID, 1)
+	if err != nil || !ok || checker2.ChildID == checker1.ChildID {
+		t.Fatalf("expected second running checker before message: (%+v, %v, %v)", checker2, ok, err)
+	}
+
+	if _, err := h.svc.Message(ctx, &MessageRequest{
+		ParentSessionID: "sess-cancel-chk",
+		PrincipalClass:  principal.ClassOwner,
+		IsAgent:         true,
+		ChildID:         tasks[0].ChildID,
+		Message:         "update task 1 while checking",
+		Background:      true,
+	}); err != nil {
+		t.Fatalf("Message during checking: %v", err)
+	}
+	if !slices.Contains(h.backend.cancelledKeys, "child:"+checker2.ChildID) {
+		t.Fatalf("Message resetting active check must cancel running checker, cancelled=%v", h.backend.cancelledKeys)
+	}
+}
+
+func TestConcurrentDirectExtendAndCancelEverywhereUngrouped(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newTeamWorkHarness(t)
+
+	resp, err := h.svc.Delegate(ctx, &DelegateRequest{
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "sess-ext-race",
+		ParentTurnID:       "turn-er",
+		OwnerID:            principal.OwnerID,
+		PrincipalClass:     principal.ClassOwner,
+		IsAgent:            true,
+		Background:         true,
+		Tasks: []DelegationTaskSpec{
+			{Title: "Extend race", AgentID: "researcher", Task: "Work"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Delegate: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = h.svc.Extend(ctx, &ExtendRequest{
+				IdempotencyKey:  "same-concurrent-key",
+				GroupID:         resp.GroupID,
+				ParentSessionID: "sess-ext-race",
+				CheckSession:    true,
+				IsAgent:         false,
+				AmountMicros:    500_000,
+			})
+		}()
+	}
+	wg.Wait()
+	grp, _, _ := h.store.GetGroup(ctx, resp.GroupID)
+	if grp.MaxCostMicros != h.cfg.GroupMaxCostMicros+500_000 {
+		t.Fatalf("concurrent direct Extend incremented cap multiple times: got %d, want %d", grp.MaxCostMicros, h.cfg.GroupMaxCostMicros+500_000)
+	}
+
+	h.backend.putRecord(DelegationRecord{
+		ChildID:         "ch_ungrouped_1",
+		ChildSessionID:  "child:ch_ungrouped_1",
+		ParentSessionID: "sess-everywhere-1",
+		DurableKey:      "child:ch_ungrouped_1",
+		State:           "running",
+	})
+	h.backend.putRecord(DelegationRecord{
+		ChildID:         "ch_ungrouped_2",
+		ChildSessionID:  "child:ch_ungrouped_2",
+		ParentSessionID: "sess-everywhere-2",
+		DurableKey:      "child:ch_ungrouped_2",
+		State:           "running",
+	})
+
+	targets, err := h.svc.PrepareCancel(ctx, &CancelRequest{
+		All:        true,
+		Everywhere: true,
+	})
+	if err != nil {
+		t.Fatalf("PrepareCancel everywhere: %v", err)
+	}
+	if err := h.svc.FinalizeCancel(ctx, targets); err != nil {
+		t.Fatalf("FinalizeCancel everywhere: %v", err)
+	}
+	if !slices.Contains(h.backend.cancelledKeys, "child:ch_ungrouped_1") || !slices.Contains(h.backend.cancelledKeys, "child:ch_ungrouped_2") {
+		t.Fatalf("cancel --all --everywhere must also cancel active ungrouped children across sessions, got %v", h.backend.cancelledKeys)
 	}
 }

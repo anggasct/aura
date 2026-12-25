@@ -28,7 +28,58 @@ const (
 	taskErrorBudgetRetryPending  = "group_budget_retry"
 	taskErrorBudgetFinal         = "group_budget_exceeded_final"
 	pausedContinueMessage        = "continue"
+	pendingFollowUpPrefix        = "\x00fg:"
+	maxDispatcherTrackerEntries  = 512
 )
+
+type pendingFollowUpEnvelope struct {
+	Message          string `json:"m"`
+	AdditionalTokens int64  `json:"t,omitempty"`
+	Interrupt        bool   `json:"i,omitempty"`
+}
+
+func encodePendingFollowUp(msg string, additionalTokens int64, interrupt bool) string {
+	if additionalTokens == 0 && !interrupt {
+		return msg
+	}
+	raw, err := json.Marshal(pendingFollowUpEnvelope{
+		Message:          msg,
+		AdditionalTokens: additionalTokens,
+		Interrupt:        interrupt,
+	})
+	if err != nil {
+		return msg
+	}
+	return pendingFollowUpPrefix + string(raw)
+}
+
+func decodePendingFollowUp(raw string) (msg string, additionalTokens int64, interrupt bool) {
+	if !strings.HasPrefix(raw, pendingFollowUpPrefix) {
+		return raw, 0, false
+	}
+	var env pendingFollowUpEnvelope
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(raw, pendingFollowUpPrefix)), &env); err != nil {
+		return raw, 0, false
+	}
+	return env.Message, env.AdditionalTokens, env.Interrupt
+}
+
+func publicTaskErrorCode(taskState, taskCode, childCode string) string {
+	code := strings.TrimSpace(taskCode)
+	switch code {
+	case taskErrorBudgetRetryPending:
+		if taskState == TaskStateWaiting || taskState == TaskStateStarting || taskState == TaskStateRunning {
+			return ""
+		}
+		return "group_budget_exceeded"
+	case taskErrorBudgetFinal:
+		return "group_budget_exceeded"
+	case "":
+		return strings.TrimSpace(childCode)
+	default:
+		return code
+	}
+}
 
 type DispatcherDeps struct {
 	Config        *Config
@@ -278,7 +329,7 @@ func (d *Dispatcher) syncRunningTasks(ctx context.Context, group *GroupRecord, t
 		}
 		if t.State == TaskStateStarting && !isTerminalChildState(rec.State) {
 			if rec.State == "running" {
-				if ok, trErr := d.store.TransitionTask(ctx, group.ID, t.Position, TaskStateStarting, t.ChildID, TaskStateRunning, "", true, true, now); trErr == nil && ok {
+				if ok, trErr := d.store.TransitionTask(ctx, group.ID, t.Position, TaskStateStarting, t.ChildID, TaskStateRunning, "", true, false, now); trErr == nil && ok {
 					t.State = TaskStateRunning
 					changed = true
 				}
@@ -741,7 +792,9 @@ func (d *Dispatcher) launchClaimedTask(ctx context.Context, group *GroupRecord, 
 	}
 
 	if strings.TrimSpace(task.PendingMessage) != "" {
-		return d.launchTaskFollowUp(ctx, group, task, &storedReq, now)
+		if _, exists, getErr := d.backend.Get(ctx, task.ChildID); getErr == nil && exists {
+			return d.launchTaskFollowUp(ctx, group, task, &storedReq, now)
+		}
 	}
 
 	prompt, inputTainted, inputTaintSource, err := d.composeTaskPrompt(ctx, task, &storedReq, allTasks)
@@ -834,7 +887,7 @@ func (d *Dispatcher) launchClaimedTask(ctx context.Context, group *GroupRecord, 
 	if strings.TrimSpace(spawned.BaseCommit) != "" && storedBaseCommit == "" {
 		_ = d.store.SaveChildBaseCommit(ctx, task.ChildID, spawned.BaseCommit)
 	}
-	_, err = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateRunning, "", true, true, now)
+	_, err = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateRunning, "", true, false, now)
 	return err
 }
 
@@ -848,15 +901,17 @@ func (d *Dispatcher) launchTaskFollowUp(ctx context.Context, group *GroupRecord,
 	if timeout <= 0 {
 		timeout = defaultDelegationTimeout
 	}
+	followUpMsg, additionalTokens, interrupt := decodePendingFollowUp(task.PendingMessage)
 	idemKey := fmt.Sprintf("sg-msg:%s:r%d:p%d:g%d:%d", group.ID, group.Round, task.Position, max(rec.Generation, 1), group.MaxCostMicros)
 	_, msgErr := d.backend.Message(ctx, &MessageDelegationRequest{
 		ChildID:           task.ChildID,
 		ParentSessionID:   group.SessionID,
 		IdempotencyKey:    idemKey,
-		Message:           task.PendingMessage,
-		Interrupt:         false,
+		Message:           followUpMsg,
+		Interrupt:         interrupt,
 		Background:        true,
 		Timeout:           timeout,
+		AdditionalTokens:  additionalTokens,
 		ParentTainted:     group.Tainted,
 		ParentTaintSource: group.TaintSource,
 	})
@@ -963,6 +1018,14 @@ func (d *Dispatcher) advanceCheckAndSettle(ctx context.Context, group *GroupReco
 				return gErr
 			}
 			*group = groupFresh
+			if group.State == GroupStateChecking && group.CheckState == CheckStateDue {
+				if err := d.startGroupCheck(ctx, group, tasks, now); err != nil {
+					return err
+				}
+				if reloaded, ok, rErr := d.store.GetGroup(ctx, group.ID); rErr == nil && ok {
+					*group = reloaded
+				}
+			}
 		}
 	}
 
@@ -1069,11 +1132,15 @@ func (d *Dispatcher) startGroupCheck(ctx context.Context, group *GroupRecord, ta
 		if mintErr != nil {
 			return mintErr
 		}
+		nextAttempt, aErr := d.store.NextCheckerAttempt(txCtx, group.ID, group.Round)
+		if aErr != nil {
+			return aErr
+		}
 		if insErr := d.store.InsertGroupChild(txCtx, &GroupChildRecord{
 			ChildID:   checkerChildID,
 			GroupID:   group.ID,
 			Role:      ChildRoleChecker,
-			Attempt:   group.CheckCount + 1,
+			Attempt:   nextAttempt,
 			Round:     group.Round,
 			CreatedAt: now,
 		}); insErr != nil {
@@ -1161,7 +1228,7 @@ func (d *Dispatcher) spawnClaimedChecker(ctx context.Context, group *GroupRecord
 
 	_, spawnErr := d.backend.Spawn(launchCtx, &SpawnDelegationRequest{
 		ChildID:                  checkerChild.ChildID,
-		IdempotencyKey:           fmt.Sprintf("sg-check:%s:r%d:c%d", group.ID, group.Round, checkerChild.Attempt),
+		IdempotencyKey:           "sg-check:" + checkerChild.ChildID,
 		ParentSessionID:          group.SessionID,
 		ParentTurnID:             cmpOr(group.RoundTurnID, group.ID),
 		ParentInvocation:         group.ID,
@@ -1299,20 +1366,15 @@ func (d *Dispatcher) syncRunningCheck(ctx context.Context, group *GroupRecord, t
 	if rec.Tainted {
 		_ = d.store.MarkGroupTainted(ctx, group.ID, string(turn.TaintSourceStaffGroup), now)
 	}
+	retryKey := fmt.Sprintf("%s:%d", group.ID, group.Round)
 	if rec.State == "failed" && strings.TrimSpace(rec.ErrorCode) == "group_budget_exceeded" {
 		_, _ = d.store.RequeueCheckDue(ctx, group.ID, group.Round, true, now)
-		retryKey := fmt.Sprintf("%s:%d", group.ID, group.Round)
-		d.repairMu.Lock()
-		prevCost := d.checkerBudgetRetried[retryKey]
-		d.repairMu.Unlock()
-		if prevCost == group.MaxCostMicros {
+		if d.hasCheckerBudgetRetried(retryKey, group.MaxCostMicros) {
 			_, _ = d.store.PauseGroupAtLimit(ctx, group.ID, group.State, group.Round, now)
 			d.groupBus.Notify(group.ID)
 			return nil
 		}
-		d.repairMu.Lock()
-		d.checkerBudgetRetried[retryKey] = group.MaxCostMicros
-		d.repairMu.Unlock()
+		d.recordCheckerBudgetRetried(retryKey, group.MaxCostMicros)
 		return nil
 	}
 
@@ -1333,13 +1395,7 @@ func (d *Dispatcher) syncRunningCheck(ctx context.Context, group *GroupRecord, t
 	} else {
 		verdict, reason = ParseCheckVerdict(rec.Output, group.Round, checkerChild.ChildID, now)
 		if reason != CheckFailureNone && rec.Generation <= 1 {
-			d.repairMu.Lock()
-			tried := d.checkerRepairTried[checkerChild.ChildID]
-			if !tried {
-				d.checkerRepairTried[checkerChild.ChildID] = true
-			}
-			d.repairMu.Unlock()
-			if !tried {
+			if d.markCheckerRepairTried(checkerChild.ChildID) {
 				repairPrompt := buildCheckerRepairPrompt(group.Round, reason)
 				_, msgErr := d.backend.Message(ctx, &MessageDelegationRequest{
 					ChildID:           checkerChild.ChildID,
@@ -1386,10 +1442,46 @@ func (d *Dispatcher) syncRunningCheck(ctx context.Context, group *GroupRecord, t
 	if _, err := d.store.CompleteCheck(ctx, group.ID, group.Round, verdict.Status, string(raw), group.CheckPrivate, now); err != nil {
 		return err
 	}
+	d.clearCheckerTrackers(checkerChild.ChildID, retryKey)
 	if reason != CheckFailureNone {
 		d.observeCheckFailure(ctx, group, reason)
 	}
 	return nil
+}
+
+func (d *Dispatcher) hasCheckerBudgetRetried(retryKey string, maxCostMicros int64) bool {
+	d.repairMu.Lock()
+	defer d.repairMu.Unlock()
+	return d.checkerBudgetRetried[retryKey] == maxCostMicros
+}
+
+func (d *Dispatcher) recordCheckerBudgetRetried(retryKey string, maxCostMicros int64) {
+	d.repairMu.Lock()
+	defer d.repairMu.Unlock()
+	if len(d.checkerBudgetRetried) >= maxDispatcherTrackerEntries {
+		clear(d.checkerBudgetRetried)
+	}
+	d.checkerBudgetRetried[retryKey] = maxCostMicros
+}
+
+func (d *Dispatcher) markCheckerRepairTried(checkerChildID string) bool {
+	d.repairMu.Lock()
+	defer d.repairMu.Unlock()
+	if d.checkerRepairTried[checkerChildID] {
+		return false
+	}
+	if len(d.checkerRepairTried) >= maxDispatcherTrackerEntries {
+		clear(d.checkerRepairTried)
+	}
+	d.checkerRepairTried[checkerChildID] = true
+	return true
+}
+
+func (d *Dispatcher) clearCheckerTrackers(checkerChildID, retryKey string) {
+	d.repairMu.Lock()
+	defer d.repairMu.Unlock()
+	delete(d.checkerRepairTried, checkerChildID)
+	delete(d.checkerBudgetRetried, retryKey)
 }
 
 func (d *Dispatcher) observeCheckFailure(ctx context.Context, group *GroupRecord, reason CheckFailureReason) {
@@ -1516,7 +1608,7 @@ func (d *Dispatcher) formatGroupReport(ctx context.Context, group *GroupRecord, 
 				}
 			}
 		} else {
-			code := cmpOr(t.ErrorCode, rec.ErrorCode, t.State)
+			code := cmpOr(publicTaskErrorCode(t.State, t.ErrorCode, rec.ErrorCode), t.State)
 			if isPrivate && !allowPrivate {
 				failures = append(failures, fmt.Sprintf("- Task %d (%s): %s (%s)", t.Position, t.Title, FixedErrorSentence(code), code))
 			} else {

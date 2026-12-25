@@ -1212,6 +1212,10 @@ func (r staffPrivacyResolver) HasLocalModelRoute(agentID string) bool {
 		return false
 	}
 	routeName := "primary"
+	edgeRouteName := ""
+	if cfg.Models.Adaptive != nil {
+		edgeRouteName = strings.TrimSpace(cfg.Models.Adaptive.EdgeRoute)
+	}
 	if reg != nil {
 		if def, ok := reg.Lookup(strings.TrimSpace(agentID)); ok && strings.TrimSpace(def.ModelRoute) != "" {
 			routeName = strings.TrimSpace(def.ModelRoute)
@@ -1220,10 +1224,8 @@ func (r staffPrivacyResolver) HasLocalModelRoute(agentID string) bool {
 	if routeEgressZone(cfg, routeName) == model.EgressZoneLocal {
 		return true
 	}
-	for name := range cfg.Models.Definitions {
-		if def, ok := cfg.Models.Definitions[name]; ok && strings.TrimSpace(def.Model) != "" && def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal {
-			return true
-		}
+	if edgeRouteName != "" && routeEgressZone(cfg, edgeRouteName) == model.EgressZoneLocal {
+		return true
 	}
 	return false
 }
@@ -1234,14 +1236,14 @@ type staffUsageGroupCapAdapter struct {
 
 func (a staffUsageGroupCapAdapter) SetGroupCap(ctx context.Context, groupKey string, capMicros int64) error {
 	if a.ledger == nil {
-		return nil
+		return staff.Errorf(staff.ErrorCodeUnavailable, "usage ledger is unavailable")
 	}
 	return a.ledger.SetGroupCap(ctx, groupKey, capMicros)
 }
 
 func (a staffUsageGroupCapAdapter) GroupUsedMicros(ctx context.Context, groupKey string) (int64, error) {
 	if a.ledger == nil {
-		return 0, nil
+		return 0, staff.Errorf(staff.ErrorCodeUnavailable, "usage ledger is unavailable")
 	}
 	st, err := a.ledger.GroupStatus(ctx, groupKey)
 	if err != nil {
@@ -1252,14 +1254,14 @@ func (a staffUsageGroupCapAdapter) GroupUsedMicros(ctx context.Context, groupKey
 
 func (a staffUsageGroupCapAdapter) ListGroupCapKeys(ctx context.Context, prefix string) ([]string, error) {
 	if a.ledger == nil {
-		return nil, nil
+		return nil, staff.Errorf(staff.ErrorCodeUnavailable, "usage ledger is unavailable")
 	}
 	return a.ledger.ListGroupCapKeys(ctx, prefix)
 }
 
 func (a staffUsageGroupCapAdapter) DeleteGroupCaps(ctx context.Context, groupKeys []string) (int64, error) {
 	if a.ledger == nil {
-		return 0, nil
+		return 0, staff.Errorf(staff.ErrorCodeUnavailable, "usage ledger is unavailable")
 	}
 	return a.ledger.DeleteGroupCaps(ctx, groupKeys)
 }

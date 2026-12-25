@@ -950,6 +950,31 @@ func (s *SQLiteStore) SetResult(ctx context.Context, id string, result *StoredRe
 	return nil
 }
 
+func (s *SQLiteStore) ActiveAll(ctx context.Context) ([]Run, error) {
+	if s == nil || s.db == nil {
+		return nil, errNilArgument("db")
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		selectChildRunColumns+` WHERE state IN ('queued','running') ORDER BY created_at, id`,
+	)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list all active child runs: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	runs := []Run{}
+	for rows.Next() {
+		run, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list all active child runs: %w", err))
+	}
+	return runs, nil
+}
+
 func (s *SQLiteStore) ActiveForParent(ctx context.Context, parentSessionID string) ([]Run, error) {
 	if s == nil || s.db == nil {
 		return nil, errNilArgument("db")
@@ -1082,10 +1107,15 @@ func (s *SQLiteStore) PrepareCancelByParent(ctx context.Context, parentSessionID
 	}
 	var runs []Run
 	var err error
-	if strings.TrimSpace(parentTurnID) != "" {
-		runs, err = s.ActiveForParentTurn(ctx, strings.TrimSpace(parentSessionID), strings.TrimSpace(parentTurnID))
-	} else {
-		runs, err = s.ActiveForParent(ctx, strings.TrimSpace(parentSessionID))
+	trimmedParent := strings.TrimSpace(parentSessionID)
+	trimmedTurn := strings.TrimSpace(parentTurnID)
+	switch {
+	case trimmedParent == "":
+		runs, err = s.ActiveAll(ctx)
+	case trimmedTurn != "":
+		runs, err = s.ActiveForParentTurn(ctx, trimmedParent, trimmedTurn)
+	default:
+		runs, err = s.ActiveForParent(ctx, trimmedParent)
 	}
 	if err != nil {
 		return nil, err

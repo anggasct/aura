@@ -121,6 +121,8 @@ func classifyErrorCode(state string, execErr error) string {
 		switch {
 		case strings.Contains(lower, "tool_budget") || strings.Contains(lower, "tool budget"):
 			return FailureCodeToolBudgetExceeded
+		case strings.Contains(lower, "group_budget_exceeded") || strings.Contains(lower, "group_budget_exhausted"):
+			return FailureCodeGroupBudgetExceeded
 		case strings.Contains(lower, "budget_exceeded") || strings.Contains(lower, "budget exceeded") || strings.Contains(lower, "budget_exhausted"):
 			return FailureCodeBudgetExceeded
 		case strings.Contains(lower, "rate limit") || strings.Contains(lower, "rate_limit") || strings.Contains(lower, "429") || strings.Contains(lower, "too many requests"):

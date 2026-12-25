@@ -542,5 +542,18 @@ func TestChildrenMergeStrategiesCheckpointConflictTaintAndDiscard(t *testing.T) 
 		if approvalPrompts != 3 {
 			t.Fatalf("discard approval prompts = %d, want 3", approvalPrompts)
 		}
+
+		allowApproval = true
+		discUncheckedReq := operationtest.RequestFor(operation.ToolName("children.discard"), json.RawMessage(`{"id":"c-agent-discard","force":true}`), "agent-discard-allow-unchecked")
+		discUncheckedReq.PrincipalID = principal.OwnerID
+		discUncheckedReq.PrincipalClass = principal.ClassOwner
+		discUncheckedReq.Origin = turn.OriginTerminal
+		discUncheckedReq.SessionID = parentSess
+		if out := agentRig.Execute(subCtx, discUncheckedReq); out.Err != nil || out.Class != toolbroker.ResultOK {
+			t.Fatalf("unchecked agent discard must succeed after owner approval, got class=%s err=%v output=%s", out.Class, out.Err, out.Output)
+		}
+		if approvalPrompts != 4 {
+			t.Fatalf("discard approval prompts after allow = %d, want 4", approvalPrompts)
+		}
 	})
 }

@@ -373,9 +373,6 @@ func (o *Operations) discard(ctx stdcontext.Context, call *operation.Call) (oper
 	if err != nil {
 		return operation.Result{}, err
 	}
-	if err := o.enforceAgentMergeGuard(ctx, call, &run); err != nil {
-		return operation.Result{}, moduleFailure(err)
-	}
 	if !isTerminalState(run.State) {
 		return operation.Result{}, moduleFailure(Errorf(ErrorCodeChildConflict, "cannot discard a non-terminal child run"))
 	}
