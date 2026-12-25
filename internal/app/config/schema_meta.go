@@ -101,6 +101,8 @@ func exactFieldMeta(p string) (FieldMeta, bool) {
 	case p == "channels.app.relay",
 		strings.HasPrefix(p, "channels.app.relay."):
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeNodeLocal, Group: "channels"}, true
+	case p == "channels.app.push.gateway_allowed":
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "channels"}, true
 	case strings.HasPrefix(p, "channels.app."):
 		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "channels"}, true
 	case strings.HasPrefix(p, "resilience.dependency_circuit"):
@@ -114,7 +116,8 @@ func exactFieldMeta(p string) (FieldMeta, bool) {
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricOnLower, MeshScope: MeshScopeGlobal, Group: "self_improvement"}, true
 	case strings.HasPrefix(p, "self_improvement."):
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "self_improvement"}, true
-	case p == "privacy.egress_scrub",
+	case p == "privacy.mode",
+		p == "privacy.egress_scrub",
 		p == "privacy.local_ner_enabled",
 		p == "privacy.classes":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricOnLower, MeshScope: MeshScopeGlobal, Group: "privacy"}, true

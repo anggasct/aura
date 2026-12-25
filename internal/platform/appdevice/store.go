@@ -2,11 +2,16 @@ package appdevice
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base32"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,6 +27,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/relayproto"
 	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 )
+
+const pushAuthAEADInfo = "aura-push-auth-aead-v1"
 
 const (
 	defaultMaxDevices         = 16
@@ -42,6 +49,7 @@ var tokenBase32 = base32.StdEncoding.WithPadding(base32.NoPadding)
 type StoreOptions struct {
 	DB                  *sql.DB
 	Identity            *ServerIdentity
+	PushAuthVaultKey    []byte
 	ApprovalCards       durable.ApprovalCardStore
 	Clock               func() time.Time
 	MaxDevices          int
@@ -60,6 +68,7 @@ type StoreOptions struct {
 type Store struct {
 	db                  *sql.DB
 	identity            *ServerIdentity
+	pushAuthAEADKey     []byte
 	approvalCards       durable.ApprovalCardStore
 	clock               func() time.Time
 	maxDevices          int
@@ -110,9 +119,22 @@ func NewStore(opts *StoreOptions) *Store {
 	if rotGrace <= 0 {
 		rotGrace = defaultTokenRotationGrace
 	}
+	var pushAuthAEADKey []byte
+	keyMat := opts.PushAuthVaultKey
+	if len(keyMat) == 0 && opts.Identity != nil {
+		if derived, err := opts.Identity.DeriveSecretVaultKEK(); err == nil {
+			keyMat = derived
+		}
+	}
+	if len(keyMat) > 0 {
+		if aeadKey, err := hkdf.Key(sha256.New, keyMat, nil, pushAuthAEADInfo, 32); err == nil {
+			pushAuthAEADKey = aeadKey
+		}
+	}
 	return &Store{
 		db:                  opts.DB,
 		identity:            opts.Identity,
+		pushAuthAEADKey:     pushAuthAEADKey,
 		approvalCards:       opts.ApprovalCards,
 		clock:               clock,
 		maxDevices:          maxDev,
@@ -1346,10 +1368,20 @@ func (s *Store) revokeDeviceRecordsTx(txCtx context.Context, deviceID, nowStr st
 		return fmt.Errorf("revoke device: %w", execErr)
 	}
 	if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+		DELETE FROM app_device_push WHERE device_id = ?`, deviceID); execErr != nil {
+		return fmt.Errorf("delete revoked device push: %w", execErr)
+	}
+	if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
 		UPDATE app_push_delivery
-		SET state = 'superseded', updated_at = ?
+		SET state = 'superseded', title = '', text = '', fallback_after = '', updated_at = ?
 		WHERE device_id = ? AND state IN ('pending', 'held')`, nowStr, deviceID); execErr != nil {
 		return fmt.Errorf("supersede revoked device pushes: %w", execErr)
+	}
+	if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+		UPDATE app_push_delivery
+		SET fallback_after = '', title = '', text = '', updated_at = ?
+		WHERE device_id = ? AND state = 'sent'`, nowStr, deviceID); execErr != nil {
+		return fmt.Errorf("clear revoked device pending fallbacks: %w", execErr)
 	}
 	if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
 		UPDATE app_web_session
@@ -1424,16 +1456,122 @@ func (s *Store) RenameDevice(ctx context.Context, deviceID, newName string) (*De
 	return dev, err
 }
 
+func decodeFlexibleBase64(encoded string, wantLen int) ([]byte, error) {
+	if encoded == "" || strings.ContainsAny(encoded, " \t\r\n") {
+		return nil, fault.New(ErrorCodePushInvalid, "invalid base64 push key encoding")
+	}
+	encodings := []*base64.Encoding{
+		base64.RawURLEncoding.Strict(),
+		base64.URLEncoding.Strict(),
+		base64.StdEncoding.Strict(),
+		base64.RawStdEncoding.Strict(),
+	}
+	for _, enc := range encodings {
+		raw, err := enc.DecodeString(encoded)
+		if err == nil && len(raw) == wantLen {
+			return raw, nil
+		}
+	}
+	return nil, fault.New(ErrorCodePushInvalid, "push key encoding or length is invalid")
+}
+
+func DecodeWebPushKeys(p256dhB64, authB64 string) (pubBytes, authBytes []byte, canonicalP256DH string, err error) {
+	pubBytes, err = decodeFlexibleBase64(strings.TrimSpace(p256dhB64), relayproto.PushP256PublicKeyBytes)
+	if err != nil {
+		return nil, nil, "", fault.New(ErrorCodePushInvalid, "p256dh must be a 65-byte uncompressed P-256 public key")
+	}
+	if pubBytes[0] != 0x04 {
+		return nil, nil, "", fault.New(ErrorCodePushInvalid, "p256dh must be uncompressed P-256 point")
+	}
+	if _, keyErr := ecdh.P256().NewPublicKey(pubBytes); keyErr != nil {
+		return nil, nil, "", fault.Wrap(ErrorCodePushInvalid, "p256dh is not a valid P-256 public key", keyErr)
+	}
+	authBytes, err = decodeFlexibleBase64(strings.TrimSpace(authB64), relayproto.PushAuthSecretBytes)
+	if err != nil {
+		return nil, nil, "", fault.New(ErrorCodePushInvalid, "auth must be a 16-byte Web Push auth secret")
+	}
+	return pubBytes, authBytes, base64.RawURLEncoding.EncodeToString(pubBytes), nil
+}
+
+func (s *Store) encryptPushAuth(deviceID string, authSecret []byte) ([]byte, error) {
+	if len(s.pushAuthAEADKey) != 32 {
+		return nil, invalidArg("push auth encryption key is not initialized")
+	}
+	block, err := aes.NewCipher(s.pushAuthAEADKey)
+	if err != nil {
+		return nil, fmt.Errorf("create push auth cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("create push auth gcm: %w", err)
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, fmt.Errorf("generate push auth nonce: %w", err)
+	}
+	return gcm.Seal(nonce, nonce, authSecret, []byte(deviceID)), nil
+}
+
+func (s *Store) DecryptPushAuth(deviceID string, authEnc []byte) ([]byte, error) {
+	if s == nil || len(s.pushAuthAEADKey) != 32 {
+		return nil, invalidArg("push auth encryption key is not initialized")
+	}
+	if len(authEnc) == 0 {
+		return nil, nil
+	}
+	block, err := aes.NewCipher(s.pushAuthAEADKey)
+	if err != nil {
+		return nil, fmt.Errorf("create push auth cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("create push auth gcm: %w", err)
+	}
+	if len(authEnc) < gcm.NonceSize()+gcm.Overhead() {
+		return nil, fault.New(ErrorCodePushInvalid, "encrypted push auth secret is truncated")
+	}
+	plain, err := gcm.Open(nil, authEnc[:gcm.NonceSize()], authEnc[gcm.NonceSize():], []byte(deviceID))
+	if err != nil {
+		return nil, fault.Wrap(ErrorCodePushInvalid, "decrypt push auth secret failed", err)
+	}
+	if len(plain) != relayproto.PushAuthSecretBytes {
+		return nil, fault.New(ErrorCodePushInvalid, "decrypted push auth secret has invalid length")
+	}
+	return plain, nil
+}
+
 func (s *Store) UpdateDevicePush(ctx context.Context, deviceID, provider, target, env string, resolver egress.Resolver) (*Device, error) {
+	return s.UpsertDevicePush(ctx, &UpsertDevicePushRequest{
+		DeviceID:    deviceID,
+		Provider:    provider,
+		Target:      target,
+		Environment: env,
+	}, resolver)
+}
+
+func (s *Store) UpsertDevicePush(ctx context.Context, req *UpsertDevicePushRequest, resolver egress.Resolver) (*Device, error) {
 	if s == nil || s.db == nil {
 		return nil, invalidArg("app device store requires a database")
 	}
-	deviceID = strings.ToLower(strings.TrimSpace(deviceID))
-	provider = strings.ToLower(strings.TrimSpace(provider))
-	target = strings.TrimSpace(target)
-	env = strings.ToLower(strings.TrimSpace(env))
+	if req == nil {
+		return nil, invalidArg("push registration request is required")
+	}
+	deviceID := strings.ToLower(strings.TrimSpace(req.DeviceID))
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	target := strings.TrimSpace(req.Target)
+	env := strings.ToLower(strings.TrimSpace(req.Environment))
+	p256dh := strings.TrimSpace(req.P256DH)
+	authRaw := strings.TrimSpace(req.Auth)
 
 	switch provider {
+	case PushProviderGateway:
+		if target == "" || len(target) > 4096 {
+			return nil, fault.New(ErrorCodePushInvalid, "gateway push handle is invalid")
+		}
+		if p256dh == "" || authRaw == "" {
+			return nil, fault.New(ErrorCodePushInvalid, "gateway push requires p256dh and auth encryption keys")
+		}
+		env = ""
 	case PushProviderAPNs:
 		if target == "" || len(target) > 512 {
 			return nil, fault.New(ErrorCodePushInvalid, "apns device token is invalid")
@@ -1444,6 +1582,8 @@ func (s *Store) UpdateDevicePush(ctx context.Context, deviceID, provider, target
 		if env != PushEnvProduction && env != PushEnvSandbox {
 			return nil, fault.New(ErrorCodePushInvalid, "apns push_environment must be production or sandbox")
 		}
+		p256dh = ""
+		authRaw = ""
 	case PushProviderFCM:
 		if target == "" || len(target) > 4096 {
 			return nil, fault.New(ErrorCodePushInvalid, "fcm registration token is invalid")
@@ -1461,20 +1601,57 @@ func (s *Store) UpdateDevicePush(ctx context.Context, deviceID, provider, target
 		return nil, fault.New(ErrorCodePushInvalid, "unsupported push provider")
 	}
 
-	res, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
-		UPDATE app_device
-		SET push_provider = ?, push_target = ?, push_environment = ?
-		WHERE id = ? AND revoked_at = ''`,
-		provider, target, env, deviceID)
-	if err != nil {
-		return nil, fmt.Errorf("update device push: %w", err)
+	var canonicalP256DH string
+	var authEnc []byte
+	if p256dh != "" || authRaw != "" {
+		if p256dh == "" || authRaw == "" {
+			return nil, fault.New(ErrorCodePushInvalid, "p256dh and auth must both be provided")
+		}
+		_, authBytes, normPub, keyErr := DecodeWebPushKeys(p256dh, authRaw)
+		if keyErr != nil {
+			return nil, keyErr
+		}
+		enc, encErr := s.encryptPushAuth(deviceID, authBytes)
+		clear(authBytes)
+		if encErr != nil {
+			return nil, encErr
+		}
+		canonicalP256DH = normPub
+		authEnc = enc
 	}
-	affected, err := res.RowsAffected()
+
+	nowStr := formatUTCNano(s.nowUTC())
+	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := dbsqlite.Conn(txCtx, s.db)
+		var active int
+		if qErr := conn.QueryRowContext(txCtx, `SELECT COUNT(*) FROM app_device WHERE id = ? AND revoked_at = ''`, deviceID).Scan(&active); qErr != nil {
+			return fmt.Errorf("check active device for push registration: %w", qErr)
+		}
+		if active == 0 {
+			return fault.New(ErrorCodeNotFound, "active device not found")
+		}
+		if _, execErr := conn.ExecContext(txCtx, `
+			INSERT INTO app_device_push (
+				device_id, provider, environment, target, p256dh, auth_enc,
+				registered_at, checked_at, check_result
+			) VALUES (?, ?, ?, ?, ?, ?, ?, '', '')
+			ON CONFLICT(device_id) DO UPDATE SET
+				provider = excluded.provider,
+				environment = excluded.environment,
+				target = excluded.target,
+				p256dh = excluded.p256dh,
+				auth_enc = excluded.auth_enc,
+				registered_at = excluded.registered_at,
+				checked_at = '',
+				check_result = ''`,
+			deviceID, provider, env, target, canonicalP256DH, authEnc, nowStr,
+		); execErr != nil {
+			return fmt.Errorf("upsert device push: %w", execErr)
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("update device push rows affected: %w", err)
-	}
-	if affected == 0 {
-		return nil, fault.New(ErrorCodeNotFound, "active device not found")
+		return nil, err
 	}
 	dev, _, err := s.GetDevice(ctx, deviceID)
 	return dev, err
@@ -1485,14 +1662,140 @@ func (s *Store) ClearDevicePush(ctx context.Context, deviceID string) error {
 		return invalidArg("app device store requires a database")
 	}
 	deviceID = strings.ToLower(strings.TrimSpace(deviceID))
+	nowStr := formatUTCNano(s.nowUTC())
+	return dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := dbsqlite.Conn(txCtx, s.db)
+		if _, err := conn.ExecContext(txCtx, `DELETE FROM app_device_push WHERE device_id = ?`, deviceID); err != nil {
+			return fmt.Errorf("delete device push: %w", err)
+		}
+		if _, err := conn.ExecContext(txCtx, `
+			UPDATE app_device
+			SET push_provider = '', push_target = '', push_environment = ''
+			WHERE id = ?`, deviceID); err != nil {
+			return fmt.Errorf("clear legacy device push: %w", err)
+		}
+		if _, err := conn.ExecContext(txCtx, `
+			UPDATE app_push_delivery
+			SET state = 'superseded', title = '', text = '', fallback_after = '', updated_at = ?
+			WHERE device_id = ? AND state IN ('pending', 'held')`, nowStr, deviceID); err != nil {
+			return fmt.Errorf("supersede cleared device pushes: %w", err)
+		}
+		if _, err := conn.ExecContext(txCtx, `
+			UPDATE app_push_delivery
+			SET last_error_code = 'cleared', updated_at = ?
+			WHERE device_id = ? AND state = 'failed'
+			  AND last_error_code IN ('token_gone', 'fcm_unregistered', 'unifiedpush_unregistered', 'apns_unregistered')`,
+			nowStr, deviceID); err != nil {
+			return fmt.Errorf("clear unregistered marker: %w", err)
+		}
+		return nil
+	})
+}
+
+func (s *Store) ClearDevicePushIfMatches(ctx context.Context, deviceID string, expectedRegisteredAt time.Time, expectedTarget string) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, invalidArg("app device store requires a database")
+	}
+	deviceID = strings.ToLower(strings.TrimSpace(deviceID))
+	regStr := formatUTCNano(expectedRegisteredAt)
+	var removed bool
+	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := dbsqlite.Conn(txCtx, s.db)
+		res, execErr := conn.ExecContext(txCtx, `
+			DELETE FROM app_device_push
+			WHERE device_id = ? AND registered_at = ? AND target = ?`,
+			deviceID, regStr, expectedTarget)
+		if execErr != nil {
+			return fmt.Errorf("cas delete device push: %w", execErr)
+		}
+		affected, affErr := res.RowsAffected()
+		if affErr != nil {
+			return fmt.Errorf("cas delete device push rows affected: %w", affErr)
+		}
+		if affected > 0 {
+			removed = true
+			if _, clrErr := conn.ExecContext(txCtx, `
+				UPDATE app_device
+				SET push_provider = '', push_target = '', push_environment = ''
+				WHERE id = ? AND push_target = ?`, deviceID, expectedTarget); clrErr != nil {
+				return fmt.Errorf("clear legacy push columns after cas delete: %w", clrErr)
+			}
+		}
+		return nil
+	})
+	return removed, err
+}
+
+func (s *Store) RecordDevicePushTestResult(ctx context.Context, deviceID, result string, checkedAt time.Time) error {
+	if s == nil || s.db == nil {
+		return invalidArg("app device store requires a database")
+	}
+	deviceID = strings.ToLower(strings.TrimSpace(deviceID))
 	_, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
-		UPDATE app_device
-		SET push_provider = '', push_target = '', push_environment = ''
-		WHERE id = ?`, deviceID)
+		UPDATE app_device_push
+		SET checked_at = ?, check_result = ?
+		WHERE device_id = ?`,
+		formatUTCNano(checkedAt), strings.TrimSpace(result), deviceID)
 	if err != nil {
-		return fmt.Errorf("clear device push: %w", err)
+		return fmt.Errorf("record device push test result: %w", err)
 	}
 	return nil
+}
+
+func (s *Store) GetDevicePushStatuses(ctx context.Context, ownerID string) (map[string]DevicePushStatus, error) {
+	if s == nil || s.db == nil {
+		return nil, invalidArg("app device store requires a database")
+	}
+	out := map[string]DevicePushStatus{}
+	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT d.id,
+		       COALESCE(p.provider, ''),
+		       COALESCE(p.checked_at, ''),
+		       COALESCE(p.check_result, ''),
+		       EXISTS (
+		           SELECT 1 FROM app_push_delivery dl
+		           WHERE dl.device_id = d.id
+		             AND dl.state = 'failed'
+		             AND dl.last_error_code IN ('token_gone', 'fcm_unregistered', 'unifiedpush_unregistered', 'apns_unregistered')
+		       )
+		FROM app_device d
+		LEFT JOIN app_device_push p ON p.device_id = d.id
+		WHERE d.owner_id = ?`, strings.TrimSpace(ownerID))
+	if err != nil {
+		return nil, fmt.Errorf("query device push statuses: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var devID, provider, checkedRaw, checkResult string
+		var hasUnregistered bool
+		if scanErr := rows.Scan(&devID, &provider, &checkedRaw, &checkResult, &hasUnregistered); scanErr != nil {
+			return nil, fmt.Errorf("scan device push status: %w", scanErr)
+		}
+		if provider != "" {
+			checkedFmt := ""
+			if checkedRaw != "" {
+				if parsed, pErr := time.Parse(time.RFC3339Nano, checkedRaw); pErr == nil {
+					checkedFmt = parsed.UTC().Format(time.RFC3339)
+				}
+			}
+			out[devID] = DevicePushStatus{
+				State:       PushStatusStateOn,
+				Provider:    provider,
+				CheckedAt:   checkedFmt,
+				CheckResult: checkResult,
+			}
+			continue
+		}
+		if hasUnregistered {
+			out[devID] = DevicePushStatus{State: PushStatusStateUnreachable}
+			continue
+		}
+		out[devID] = DevicePushStatus{State: PushStatusStateOff}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate device push statuses: %w", err)
+	}
+	return out, nil
 }
 
 func (s *Store) UpdateDeviceVia(ctx context.Context, deviceID, via string) error {
@@ -1516,23 +1819,34 @@ func (s *Store) UpdateDeviceVia(ctx context.Context, deviceID, via string) error
 }
 
 const deviceColumns = `
-	id, owner_id, principal_id, principal_class, name, platform, via,
-	public_key_alg, public_key_b64, capabilities_json,
-	secret_sha256, prev_secret_sha256, prev_secret_expires_at, last_rotate_key,
-	credential_version, push_provider, push_target, push_environment,
-	paired_at, last_seen_at, idle_expires_at, revoked_at`
+	d.id, d.owner_id, d.principal_id, d.principal_class, d.name, d.platform, d.via,
+	d.public_key_alg, d.public_key_b64, d.capabilities_json,
+	d.secret_sha256, d.prev_secret_sha256, d.prev_secret_expires_at, d.last_rotate_key,
+	d.credential_version,
+	COALESCE(p.provider, ''), COALESCE(p.target, ''), COALESCE(p.environment, ''),
+	COALESCE(p.p256dh, ''), p.auth_enc, COALESCE(p.registered_at, ''),
+	COALESCE(p.checked_at, ''), COALESCE(p.check_result, ''),
+	d.paired_at, d.last_seen_at, d.idle_expires_at, d.revoked_at`
 
 func scanDevice(scanner interface{ Scan(dest ...any) error }) (*Device, error) {
 	var d Device
 	var capsJSON, prevExpRaw, pairedRaw, lastSeenRaw, idleExpRaw, revokedRaw string
+	var pushRegRaw, pushCheckedRaw string
+	var pushAuthEnc []byte
 	if err := scanner.Scan(
 		&d.ID, &d.OwnerID, &d.PrincipalID, &d.PrincipalClass, &d.Name, &d.Platform, &d.Via,
 		&d.PublicKeyAlg, &d.PublicKeyB64, &capsJSON,
 		&d.secretSHA256, &d.prevSecretSHA256, &prevExpRaw, &d.lastRotateKey,
-		&d.CredentialVersion, &d.PushProvider, &d.PushTarget, &d.PushEnvironment,
+		&d.CredentialVersion,
+		&d.PushProvider, &d.PushTarget, &d.PushEnvironment,
+		&d.PushP256DH, &pushAuthEnc, &pushRegRaw,
+		&pushCheckedRaw, &d.PushCheckResult,
 		&pairedRaw, &lastSeenRaw, &idleExpRaw, &revokedRaw,
 	); err != nil {
 		return nil, err
+	}
+	if len(pushAuthEnc) > 0 {
+		d.PushAuthEnc = append([]byte(nil), pushAuthEnc...)
 	}
 	if err := json.Unmarshal([]byte(capsJSON), &d.Capabilities); err != nil {
 		return nil, fmt.Errorf("decode device capabilities: %w", err)
@@ -1558,12 +1872,22 @@ func scanDevice(scanner interface{ Scan(dest ...any) error }) (*Device, error) {
 			return nil, fmt.Errorf("parse revoked_at: %w", err)
 		}
 	}
+	if pushRegRaw != "" {
+		if d.PushRegisteredAt, err = time.Parse(time.RFC3339Nano, pushRegRaw); err != nil {
+			return nil, fmt.Errorf("parse push registered_at: %w", err)
+		}
+	}
+	if pushCheckedRaw != "" {
+		if d.PushCheckedAt, err = time.Parse(time.RFC3339Nano, pushCheckedRaw); err != nil {
+			return nil, fmt.Errorf("parse push checked_at: %w", err)
+		}
+	}
 	return &d, nil
 }
 
 func (s *Store) getDeviceTx(ctx context.Context, deviceID string) (*Device, bool, error) {
 	row := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx,
-		`SELECT `+deviceColumns+` FROM app_device WHERE id = ?`, deviceID)
+		`SELECT `+deviceColumns+` FROM app_device d LEFT JOIN app_device_push p ON p.device_id = d.id WHERE d.id = ?`, deviceID)
 	dev, err := scanDevice(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -1585,13 +1909,13 @@ func (s *Store) ListDevices(ctx context.Context, ownerID string) ([]Device, erro
 	if s == nil || s.db == nil {
 		return nil, invalidArg("app device store requires a database")
 	}
-	query := `SELECT ` + deviceColumns + ` FROM app_device`
+	query := `SELECT ` + deviceColumns + ` FROM app_device d LEFT JOIN app_device_push p ON p.device_id = d.id`
 	var args []any
 	if strings.TrimSpace(ownerID) != "" {
-		query += ` WHERE owner_id = ?`
+		query += ` WHERE d.owner_id = ?`
 		args = append(args, strings.TrimSpace(ownerID))
 	}
-	query += ` ORDER BY paired_at DESC, id ASC`
+	query += ` ORDER BY d.paired_at DESC, d.id ASC`
 	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list app devices: %w", err)

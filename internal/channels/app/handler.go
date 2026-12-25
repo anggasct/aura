@@ -109,8 +109,13 @@ type HandlerOptions struct {
 	Config                *Config
 	DefaultDeliveryMode   turn.DeliveryMode
 	Identity              *appdevice.ServerIdentity
+	VAPIDKey              *appdevice.VAPIDKey
 	BootID                string
 	Store                 *appdevice.Store
+	PushDispatcher        *appdevice.PushDispatcher
+	LivePushConfig        func() PushConfig
+	PushGatewayURL        func() string
+	OnPhoneBackgrounded   func(ctx context.Context, ownerID, deviceID string)
 	Sessions              SessionStore
 	Turns                 TurnSubmitter
 	Personas              PersonaLookup
@@ -169,8 +174,13 @@ type Handler struct {
 	cfg                   *Config
 	defaultDeliveryMode   turn.DeliveryMode
 	identity              *appdevice.ServerIdentity
+	vapidKey              *appdevice.VAPIDKey
 	bootID                string
 	store                 *appdevice.Store
+	pushDispatcher        *appdevice.PushDispatcher
+	livePushConfig        func() PushConfig
+	pushGatewayURL        func() string
+	onPhoneBackgrounded   func(ctx context.Context, ownerID, deviceID string)
 	sessions              SessionStore
 	turns                 TurnSubmitter
 	personas              PersonaLookup
@@ -232,6 +242,7 @@ type Handler struct {
 	pairStatusLimiter        *fixedWindowLimiter
 	globalPairLimiter        *fixedWindowLimiter
 	checkAddressLimiter      *fixedWindowLimiter
+	pushTestLimiter          *fixedWindowLimiter
 	grounderProbeLimiter     *fixedWindowLimiter
 	qrPollLimiter            *fixedWindowLimiter
 	cliLoginLockout          *cliLoginLockout
@@ -277,8 +288,13 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		cfg:                      opts.Config,
 		defaultDeliveryMode:      turn.ResolveDeliveryMode(turn.DeliveryModeDefault, opts.DefaultDeliveryMode),
 		identity:                 opts.Identity,
+		vapidKey:                 opts.VAPIDKey,
 		bootID:                   bootID,
 		store:                    opts.Store,
+		pushDispatcher:           opts.PushDispatcher,
+		livePushConfig:           opts.LivePushConfig,
+		pushGatewayURL:           opts.PushGatewayURL,
+		onPhoneBackgrounded:      opts.OnPhoneBackgrounded,
 		sessions:                 opts.Sessions,
 		turns:                    opts.Turns,
 		personas:                 opts.Personas,
@@ -338,6 +354,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		pairStatusLimiter:        newFixedWindowLimiter(pairStatusRatePerMin, clock),
 		globalPairLimiter:        newFixedWindowLimiter(globalPairRatePerMin, clock),
 		checkAddressLimiter:      newFixedWindowLimiter(checkAddressRatePerMin, clock),
+		pushTestLimiter:          newFixedWindowLimiter(pushTestRateLimitPerMin, clock),
 		grounderProbeLimiter:     newFixedWindowLimiter(grounderProbeMaxPerMinute, clock),
 		qrPollLimiter:            newFixedWindowLimiter(qrPollRatePerMin, clock),
 		cliLoginLockout:          newCLILoginLockout(clock),
@@ -558,6 +575,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/v1/app/auth/rotate" && r.Method == http.MethodPost:
 		h.handleRotate(w, r, dev, authCtx)
 		return
+	case path == "/v1/app/device/push/options" && r.Method == http.MethodGet:
+		h.handleGetPushOptions(w, r)
+		return
 	case path == "/v1/app/device/push" && r.Method == http.MethodPut:
 		if !requireCap(w, dev, appdevice.CapabilityNotifications) {
 			return
@@ -570,6 +590,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.handleDeletePush(w, r, dev)
 		return
+	case path == "/v1/app/device/push/ack" && r.Method == http.MethodPost:
+		if !requireCap(w, dev, appdevice.CapabilityNotifications) {
+			return
+		}
+		h.handlePushAck(w, r, dev)
+		return
+	case strings.HasPrefix(path, "/v1/app/devices/") && strings.HasSuffix(path, "/push/test") && r.Method == http.MethodPost:
+		targetID := strings.TrimSuffix(strings.TrimPrefix(path, "/v1/app/devices/"), "/push/test")
+		if targetID != "" && !strings.Contains(targetID, "/") {
+			h.handlePushTest(w, r, dev, targetID)
+			return
+		}
 	case path == "/v1/app/personas" && r.Method == http.MethodGet:
 		if !requireCap(w, dev, appdevice.CapabilityChat) {
 			return
@@ -1350,37 +1382,11 @@ func (h *Handler) handleRotate(w http.ResponseWriter, r *http.Request, dev *appd
 	writeJSON(w, http.StatusOK, res)
 }
 
-func (h *Handler) handleSetPush(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
-	var body struct {
-		PushProvider    string `json:"push_provider"`
-		PushTarget      string `json:"push_target"`
-		PushEnvironment string `json:"push_environment"`
+func (h *Handler) IsDeviceForeground(deviceID string) bool {
+	if h == nil || h.wsMgr == nil {
+		return false
 	}
-	if !decodeJSONBody(w, r, &body) {
-		return
-	}
-	updated, err := h.store.UpdateDevicePush(r.Context(), dev.ID, body.PushProvider, body.PushTarget, body.PushEnvironment, h.egressResolver)
-	if err != nil {
-		writeFaultError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, struct {
-		DeviceID        string `json:"device_id"`
-		PushProvider    string `json:"push_provider"`
-		PushEnvironment string `json:"push_environment,omitempty"`
-	}{
-		DeviceID:        updated.ID,
-		PushProvider:    updated.PushProvider,
-		PushEnvironment: updated.PushEnvironment,
-	})
-}
-
-func (h *Handler) handleDeletePush(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
-	if err := h.store.ClearDevicePush(r.Context(), dev.ID); err != nil {
-		writeFaultError(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	return h.wsMgr.isDeviceForeground(strings.ToLower(strings.TrimSpace(deviceID)))
 }
 
 func (h *Handler) handleListPersonas(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
@@ -3273,7 +3279,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusUnauthorized
 		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(appdevice.ErrorCodeUnlockProofInvalid), string(appdevice.ErrorCodeRoleEscalationDenied), string(appdevice.ErrorCodeMeshDisabled), string(appdevice.ErrorCodeQRLoginCodeMismatch), string(durablesqlite.ErrorCodeApprovalDenied), string(durablesqlite.ErrorCodePurchaseBiometricRequired), canvasErrForbidden, canvasErrTaintedOpDenied, "staff_permission_denied":
 			status = http.StatusForbidden
-		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(appdevice.ErrorCodeWebSessionNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound), canvasErrNotFound, "staff_not_found":
+		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(appdevice.ErrorCodeDeliveryNotFound), string(appdevice.ErrorCodeWebSessionNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound), canvasErrNotFound, "staff_not_found":
 			status = http.StatusNotFound
 		case string(ErrorCodeUnavailable), canvasErrUnavailable, "staff_unavailable":
 			status = http.StatusServiceUnavailable
@@ -3285,7 +3291,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(appdevice.ErrorCodePairingLocked), string(appdevice.ErrorCodeCLILoginLocked), string(ErrorCodeRateLimited):
 			status = http.StatusTooManyRequests
-		case string(ErrorCodeConflict), string(ErrorCodeConfigLocked), string(ErrorCodePhoneUnreachable), string(appdevice.ErrorCodePairingUsed), string(appdevice.ErrorCodeDeviceLimit), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
+		case string(ErrorCodeConflict), string(ErrorCodeConfigLocked), string(ErrorCodePhoneUnreachable), string(ErrorCodePushNotAvailable), string(appdevice.ErrorCodePairingUsed), string(appdevice.ErrorCodeDeviceLimit), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
 			status = http.StatusConflict
 		case string(ErrorCodePayloadTooLarge):
 			status = http.StatusRequestEntityTooLarge

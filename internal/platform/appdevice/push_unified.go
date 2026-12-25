@@ -5,29 +5,46 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/egress"
+	"github.com/anggasct/aura/internal/platform/relayproto"
 )
 
 type UnifiedPushSenderOptions struct {
 	Resolver   egress.Resolver
 	HTTPClient *http.Client
+	VAPID      *VAPIDKey
+	Subject    string
+	Clock      func() time.Time
 }
 
 type UnifiedPushSender struct {
 	resolver egress.Resolver
 	client   *http.Client
+	vapid    *VAPIDKey
+	subject  string
+	clock    func() time.Time
 }
 
 func NewUnifiedPushSender(opts *UnifiedPushSenderOptions) *UnifiedPushSender {
 	if opts == nil {
 		return &UnifiedPushSender{
 			client: newHardenedPushClient(nil, nil),
+			clock:  func() time.Time { return time.Now().UTC() },
 		}
+	}
+	clock := opts.Clock
+	if clock == nil {
+		clock = func() time.Time { return time.Now().UTC() }
 	}
 	return &UnifiedPushSender{
 		resolver: opts.Resolver,
 		client:   newHardenedPushClient(opts.Resolver, opts.HTTPClient),
+		vapid:    opts.VAPID,
+		subject:  opts.Subject,
+		clock:    clock,
 	}
 }
 
@@ -38,18 +55,42 @@ func (s *UnifiedPushSender) Send(ctx context.Context, dev *Device, payload *Push
 	if _, err := egress.Validate(ctx, dev.PushTarget, s.resolver); err != nil {
 		return &PushSendError{Kind: PushErrorPermanent, Code: string(ErrorCodePushInvalid), Message: "unifiedpush endpoint denied by egress policy", Err: err}
 	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return err
+
+	var body []byte
+	var contentType string
+	var contentEncoding string
+	if len(payload.Ciphertext) > 0 {
+		body = payload.Ciphertext
+		contentType = "application/octet-stream"
+		contentEncoding = "aes128gcm"
+	} else {
+		var err error
+		body, err = json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		contentType = "application/json"
 	}
+
+	ttl := payload.TTLSeconds
+	if ttl <= 0 {
+		ttl = 86400
+	}
+	if ttl > relayproto.PushMaxTTLSeconds {
+		ttl = relayproto.PushMaxTTLSeconds
+	}
+
 	callCtx, cancel := context.WithTimeout(ctx, pushCallTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, dev.PushTarget, bytes.NewReader(body))
 	if err != nil {
 		return &PushSendError{Kind: PushErrorPermanent, Code: "unifiedpush_request_invalid", Err: err}
 	}
-	req.Header.Set("content-type", "application/json")
-	req.Header.Set("ttl", "300")
+	req.Header.Set("content-type", contentType)
+	if contentEncoding != "" {
+		req.Header.Set("content-encoding", contentEncoding)
+	}
+	req.Header.Set("ttl", strconv.Itoa(ttl))
 	if payload.Priority == PushPriorityUrgent || payload.Priority == PushPriorityTimeSensitive {
 		req.Header.Set("urgency", "high")
 	} else {
@@ -57,6 +98,13 @@ func (s *UnifiedPushSender) Send(ctx context.Context, dev *Device, payload *Push
 	}
 	if payload.CollapseKey != "" {
 		req.Header.Set("topic", payload.CollapseKey)
+	}
+	if s.vapid != nil {
+		authHeader, signErr := s.vapid.SignAuthorizationHeader(dev.PushTarget, s.subject, s.clock().UTC())
+		if signErr != nil {
+			return &PushSendError{Kind: PushErrorPermanent, Code: "unifiedpush_vapid_failed", Message: "failed to sign vapid header", Err: signErr}
+		}
+		req.Header.Set("authorization", authHeader)
 	}
 
 	resp, err := s.client.Do(req)

@@ -171,6 +171,7 @@ type OutputField struct {
 	Name     string
 	Secret   bool
 	Surfaces []Surface
+	Format   func(json.RawMessage) string `json:"-"`
 }
 
 type Caller struct {

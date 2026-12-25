@@ -32,7 +32,7 @@ func (d *Descriptor) renderOn(surface Surface, out io.Writer, data json.RawMessa
 				return err
 			}
 		}
-		return renderTable(out, object, fields, escape)
+		return renderTable(out, object, fields, d.Output.Fields, escape)
 	case OutputText:
 		return renderText(out, object, escape)
 	case OutputRecord:
@@ -146,7 +146,7 @@ func renderList(out io.Writer, key string, items []json.RawMessage, escape bool)
 	return nil
 }
 
-func renderTable(out io.Writer, object map[string]json.RawMessage, fields []string, escape bool) error {
+func renderTable(out io.Writer, object map[string]json.RawMessage, fields []string, defs []OutputField, escape bool) error {
 	var rows []map[string]json.RawMessage
 	if raw, present := object[tableRowsKey]; present {
 		if err := json.Unmarshal(raw, &rows); err != nil {
@@ -155,6 +155,12 @@ func renderTable(out io.Writer, object map[string]json.RawMessage, fields []stri
 	}
 	if len(fields) == 0 && len(rows) > 0 {
 		fields = orderedKeys(rows[0], nil)
+	}
+	formatters := make(map[string]func(json.RawMessage) string, len(defs))
+	for i := range defs {
+		if defs[i].Format != nil {
+			formatters[defs[i].Name] = defs[i].Format
+		}
 	}
 	header := make([]string, len(fields))
 	for i, field := range fields {
@@ -167,7 +173,16 @@ func renderTable(out io.Writer, object map[string]json.RawMessage, fields []stri
 		cells := make([]string, len(fields))
 		for i, field := range fields {
 			if raw, present := row[field]; present {
-				cells[i] = cellText(raw, escape)
+				if fn, ok := formatters[field]; ok {
+					formatted := fn(raw)
+					if escape {
+						cells[i] = displayText(formatted, true)
+					} else {
+						cells[i] = strings.NewReplacer("\t", " ", "\n", " ", "\r", " ").Replace(formatted)
+					}
+				} else {
+					cells[i] = cellText(raw, escape)
+				}
 			}
 		}
 		if _, err := fmt.Fprintln(out, strings.Join(cells, "\t")); err != nil {

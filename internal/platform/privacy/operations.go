@@ -45,7 +45,7 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 	}
 	liveCfg := deps.LiveConfig
 	if liveCfg == nil {
-		liveCfg = NewLiveConfig(deps.Config)
+		liveCfg = NewLiveConfig(&deps.Config)
 	}
 	return &Operations{
 		liveCfg:      liveCfg,
@@ -176,7 +176,8 @@ func (o *Operations) testScrub(ctx context.Context, call *operation.Call) (opera
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
-	scrubber := NewScrubber(o.currentConfig())
+	cfg := o.currentConfig()
+	scrubber := NewScrubber(&cfg)
 	scrubbed := scrubber.ScrubText(text, scrubMap)
 
 	classCounts := scrubMap.ClassCounts()

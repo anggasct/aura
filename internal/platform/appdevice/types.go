@@ -53,6 +53,7 @@ const (
 	GrantStateRejected = "rejected"
 	GrantStateExpired  = "expired"
 
+	PushProviderGateway     = "gateway"
 	PushProviderAPNs        = "apns"
 	PushProviderFCM         = "fcm"
 	PushProviderUnifiedPush = "unifiedpush"
@@ -69,13 +70,25 @@ const (
 	PushEventTurnCompleted  = "turn_completed"
 	PushEventProactiveAlert = "proactive_alert"
 	PushEventIncomingCall   = "incoming_call"
+	PushEventJobFailed      = "job_failed"
+	PushEventResolved       = "resolved"
+	PushEventTest           = "test"
 
 	PushStatePending      = "pending"
 	PushStateHeld         = "held"
-	PushStateDelivered    = "delivered"
+	PushStateSent         = "sent"
+	PushStateShown        = "shown"
+	PushStateNotShown     = "not_shown"
 	PushStateFailed       = "failed"
 	PushStateSuperseded   = "superseded"
 	PushStateFallbackSent = "fallback_sent"
+
+	PushStatusStateOn          = "on"
+	PushStatusStateOff         = "off"
+	PushStatusStateUnreachable = "unreachable"
+
+	PushCheckResultArrived  = "arrived"
+	PushCheckResultNotShown = "not_shown"
 
 	AttachmentKindImage = "image"
 	AttachmentKindAudio = "audio"
@@ -187,6 +200,11 @@ type Device struct {
 	PushProvider        string    `json:"push_provider,omitempty"`
 	PushTarget          string    `json:"-"`
 	PushEnvironment     string    `json:"push_environment,omitempty"`
+	PushP256DH          string    `json:"-"`
+	PushAuthEnc         []byte    `json:"-"`
+	PushRegisteredAt    time.Time `json:"-"`
+	PushCheckedAt       time.Time `json:"-"`
+	PushCheckResult     string    `json:"-"`
 	PairedAt            time.Time `json:"paired_at"`
 	LastSeenAt          time.Time `json:"last_seen_at"`
 	IdleExpiresAt       time.Time `json:"idle_expires_at"`
@@ -316,6 +334,22 @@ type ApprovalChallenge struct {
 	ExpiresAt       time.Time `json:"expires_at"`
 }
 
+type DevicePushStatus struct {
+	State       string `json:"state"`
+	Provider    string `json:"provider,omitempty"`
+	CheckedAt   string `json:"checked_at,omitempty"`
+	CheckResult string `json:"check_result,omitempty"`
+}
+
+type UpsertDevicePushRequest struct {
+	DeviceID    string
+	Provider    string
+	Environment string
+	Target      string
+	P256DH      string
+	Auth        string
+}
+
 type PushDelivery struct {
 	ID            string    `json:"id"`
 	DeviceID      string    `json:"device_id"`
@@ -327,8 +361,23 @@ type PushDelivery struct {
 	Attempts      int       `json:"attempts"`
 	NotBefore     time.Time `json:"not_before,omitempty"`
 	LastErrorCode string    `json:"last_error_code,omitempty"`
+	Title         string    `json:"-"`
+	Text          string    `json:"-"`
+	ExpiresAt     time.Time `json:"expires_at,omitempty"`
+	SentAt        time.Time `json:"sent_at,omitempty"`
+	AckedAt       time.Time `json:"acked_at,omitempty"`
+	FallbackAfter time.Time `json:"fallback_after,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+type PushAckResult struct {
+	DeliveryID string
+	DeviceID   string
+	OwnerID    string
+	EventType  string
+	Shown      bool
+	AfterMS    int64
 }
 
 type AttachmentUpload struct {

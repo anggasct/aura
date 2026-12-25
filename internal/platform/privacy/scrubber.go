@@ -171,7 +171,11 @@ type Scrubber struct {
 	customTerms []string
 }
 
-func NewScrubber(cfg Config) *Scrubber {
+func NewScrubber(cfg *Config) *Scrubber {
+	if cfg == nil {
+		def := Default()
+		cfg = &def
+	}
 	cls := make(map[string]bool)
 	for _, c := range cfg.EffectiveClasses() {
 		cls[c] = true

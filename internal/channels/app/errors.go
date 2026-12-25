@@ -36,6 +36,7 @@ const (
 	ErrorCodeCheckRunning          ErrorCode = "check_running"
 	ErrorCodeSetupCheckRequired    ErrorCode = "setup_check_required"
 	ErrorCodeSetupAlreadyFinished  ErrorCode = "setup_already_finished"
+	ErrorCodePushNotAvailable      ErrorCode = "push_not_available"
 )
 
 func invalidArg(msg string) error {

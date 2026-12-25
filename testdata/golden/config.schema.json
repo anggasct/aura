@@ -5030,6 +5030,24 @@
     "privacy": {
       "type": "object",
       "properties": {
+        "mode": {
+          "type": "string",
+          "description": "Default privacy posture for turns and notifications (hybrid, scrub_cloud, or local_only).",
+          "enum": [
+            "hybrid",
+            "scrub_cloud",
+            "local_only"
+          ],
+          "x-aura-biometric": "on_lower",
+          "x-aura-group": "privacy",
+          "x-aura-help": "Default privacy posture for turns and notifications (hybrid, scrub_cloud, or local_only).",
+          "x-aura-label": "Privacy Mode",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "hot",
+          "x-aura-reload-tier": "hot",
+          "x-aura-tier": 1,
+          "x-aura-widget": "segmented"
+        },
         "egress_scrub": {
           "type": "boolean",
           "description": "Automatically redact configured PII classes before sending prompts to cloud models.",
@@ -15555,6 +15573,19 @@
             "push": {
               "type": "object",
               "properties": {
+                "gateway_allowed": {
+                  "type": "boolean",
+                  "description": "Allow paired phones to receive encrypted notifications through Aura's push service.",
+                  "x-aura-biometric": "never",
+                  "x-aura-group": "channels",
+                  "x-aura-help": "Allow paired phones to receive encrypted notifications through Aura's push service.",
+                  "x-aura-label": "Use Aura's service for notifications",
+                  "x-aura-mesh-scope": "global",
+                  "x-aura-reload": "hot",
+                  "x-aura-reload-tier": "hot",
+                  "x-aura-tier": 1,
+                  "x-aura-widget": "toggle"
+                },
                 "apns": {
                   "type": "object",
                   "properties": {
@@ -15680,31 +15711,6 @@
                   "x-aura-biometric": "never",
                   "x-aura-group": "channels",
                   "x-aura-label": "FCM",
-                  "x-aura-mesh-scope": "global",
-                  "x-aura-reload": "restart",
-                  "x-aura-reload-tier": "restart",
-                  "x-aura-tier": 1,
-                  "x-aura-widget": "section"
-                },
-                "unifiedpush": {
-                  "type": "object",
-                  "properties": {
-                    "enabled": {
-                      "type": "boolean",
-                      "x-aura-biometric": "never",
-                      "x-aura-group": "channels",
-                      "x-aura-label": "Enabled",
-                      "x-aura-mesh-scope": "global",
-                      "x-aura-reload": "restart",
-                      "x-aura-reload-tier": "restart",
-                      "x-aura-tier": 1,
-                      "x-aura-widget": "toggle"
-                    }
-                  },
-                  "additionalProperties": false,
-                  "x-aura-biometric": "never",
-                  "x-aura-group": "channels",
-                  "x-aura-label": "Unifiedpush",
                   "x-aura-mesh-scope": "global",
                   "x-aura-reload": "restart",
                   "x-aura-reload-tier": "restart",

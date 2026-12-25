@@ -49,10 +49,12 @@ type recordingFallback struct {
 	events []string
 }
 
-func (f *recordingFallback) NotifyOwnerFallback(_ context.Context, eventType, refID, priority string) error {
+func (f *recordingFallback) NotifyOwnerFallback(_ context.Context, msg *appdevice.FallbackMessage) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.events = append(f.events, eventType+":"+refID+":"+priority)
+	if msg != nil {
+		f.events = append(f.events, msg.EventType+":"+msg.RefID+":"+msg.Priority)
+	}
 	return nil
 }
 

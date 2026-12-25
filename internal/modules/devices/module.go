@@ -34,6 +34,7 @@ type StatusInfo struct {
 	RelayEnabled         bool
 	RelayURL             string
 	OfficialServicesHost string
+	GatewayAllowed       bool
 	APNsEnabled          bool
 	FCMEnabled           bool
 	UnifiedPushEnabled   bool
@@ -181,6 +182,7 @@ func (m *Module) runStatus(ctx context.Context, _ *operation.Call) (operation.Re
 		PairedDevices       int    `json:"paired_devices"`
 		ActiveDevices       int    `json:"active_devices"`
 		ActiveWSConnections int    `json:"active_ws_connections"`
+		GatewayAllowed      bool   `json:"gateway_allowed"`
 		APNsEnabled         bool   `json:"apns_enabled"`
 		FCMEnabled          bool   `json:"fcm_enabled"`
 		UnifiedPushEnabled  bool   `json:"unifiedpush_enabled"`
@@ -192,6 +194,7 @@ func (m *Module) runStatus(ctx context.Context, _ *operation.Call) (operation.Re
 		PairedDevices:       len(devs),
 		ActiveDevices:       active,
 		ActiveWSConnections: wsCount,
+		GatewayAllowed:      st.GatewayAllowed,
 		APNsEnabled:         st.APNsEnabled,
 		FCMEnabled:          st.FCMEnabled,
 		UnifiedPushEnabled:  st.UnifiedPushEnabled,
@@ -203,16 +206,21 @@ func (m *Module) runList(ctx context.Context, _ *operation.Call) (operation.Resu
 	if err != nil {
 		return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](err)
 	}
+	pushStatuses, err := m.store.GetDevicePushStatuses(ctx, principal.OwnerID)
+	if err != nil {
+		return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](err)
+	}
 	now := m.clock().UTC()
 	type row struct {
-		ID           string `json:"id"`
-		Name         string `json:"name"`
-		Platform     string `json:"platform"`
-		Via          string `json:"via"`
-		Capabilities string `json:"capabilities"`
-		PairedAt     string `json:"paired_at"`
-		LastSeenAt   string `json:"last_seen_at"`
-		Status       string `json:"status"`
+		ID           string                     `json:"id"`
+		Name         string                     `json:"name"`
+		Platform     string                     `json:"platform"`
+		Via          string                     `json:"via"`
+		Push         appdevice.DevicePushStatus `json:"push"`
+		Capabilities string                     `json:"capabilities"`
+		PairedAt     string                     `json:"paired_at"`
+		LastSeenAt   string                     `json:"last_seen_at"`
+		Status       string                     `json:"status"`
 	}
 	rows := make([]row, 0, len(devs))
 	for i := range devs {
@@ -224,11 +232,16 @@ func (m *Module) runList(ctx context.Context, _ *operation.Call) (operation.Resu
 		case !now.Before(d.IdleExpiresAt):
 			status = "idle_expired"
 		}
+		pushSt, ok := pushStatuses[d.ID]
+		if !ok {
+			pushSt = appdevice.DevicePushStatus{State: appdevice.PushStatusStateOff}
+		}
 		rows = append(rows, row{
 			ID:           d.ID,
 			Name:         d.Name,
 			Platform:     d.Platform,
 			Via:          d.Via,
+			Push:         pushSt,
 			Capabilities: strings.Join(d.Capabilities, ","),
 			PairedAt:     d.PairedAt.UTC().Format(time.RFC3339),
 			LastSeenAt:   d.LastSeenAt.UTC().Format(time.RFC3339),

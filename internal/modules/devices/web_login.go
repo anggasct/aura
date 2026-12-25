@@ -33,7 +33,7 @@ func WebCatalog() operation.Catalog {
 				SurfaceReason: "host recovery login codes are issued exclusively from the local station CLI",
 				Risk:          operation.RiskTrustGrant,
 				Commit:        operation.CommitTransactional,
-				Output:        fieldsOutput(operation.OutputRecord, "code", "login_url", "expires_at"),
+				Output:        recordFieldsOutput("code", "login_url", "expires_at"),
 			},
 		},
 	}

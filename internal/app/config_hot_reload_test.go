@@ -422,7 +422,8 @@ func TestHotReloadSelfImprovementReviewerProactiveResilienceAndPrivacy(t *testin
 		t.Fatalf("toolbroker.New: %v", err)
 	}
 	resAlerts := newResilienceAlertBridge(true, nil, nil, logger)
-	privLive := privacy.NewLiveConfig(privacy.Default())
+	privDef := privacy.Default()
+	privLive := privacy.NewLiveConfig(&privDef)
 	privOps, err := privacy.NewOperations(&privacy.OperationDeps{
 		Config:     privacy.Default(),
 		LiveConfig: privLive,

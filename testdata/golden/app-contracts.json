@@ -5273,6 +5273,7 @@
           "name",
           "platform",
           "via",
+          "push",
           "capabilities",
           "paired_at",
           "last_seen_at",
@@ -5415,6 +5416,7 @@
           "paired_devices",
           "active_devices",
           "active_ws_connections",
+          "gateway_allowed",
           "apns_enabled",
           "fcm_enabled",
           "unifiedpush_enabled"
@@ -19557,24 +19559,54 @@
     {
       "method": "DELETE",
       "path": "/v1/app/device/push",
-      "auth": "owner_notifications",
-      "response_fields": [
-        "deleted",
-        "device_id"
-      ]
+      "auth": "owner_notifications"
     },
     {
       "method": "PUT",
       "path": "/v1/app/device/push",
       "auth": "owner_notifications",
       "request_fields": [
-        "endpoint",
-        "platform",
-        "token"
+        "auth",
+        "environment",
+        "p256dh",
+        "project_id",
+        "push_environment",
+        "push_provider",
+        "push_target"
       ],
       "response_fields": [
         "device_id",
+        "push_environment",
+        "push_provider",
         "registered"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/device/push/ack",
+      "auth": "owner_notifications",
+      "request_fields": [
+        "delivery_id",
+        "shown"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/device/push/options",
+      "auth": "owner",
+      "response_fields": [
+        "fcm_project_id",
+        "gateway_url",
+        "providers",
+        "vapid_public_key"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/devices/:id/push/test",
+      "auth": "owner",
+      "response_fields": [
+        "delivery_id"
       ]
     },
     {
@@ -21001,11 +21033,13 @@
     "server_types": [
       "config.restart_required",
       "config.updated",
+      "device.push.changed",
       "diagnostics.client_error",
       "error",
       "message.accepted",
       "pong",
       "project.changed",
+      "push.result",
       "resumed",
       "session.deleted",
       "session.updated",
@@ -21014,6 +21048,7 @@
       "system.update.progress"
     ],
     "client_types": [
+      "app.foreground",
       "approval.resolve",
       "clarification.answer",
       "desktop.control.abort",
@@ -21088,6 +21123,7 @@
     "project_path_symlink_denied",
     "project_root_unavailable",
     "project_slug_conflict",
+    "push_not_available",
     "qr_login_already_claimed",
     "qr_login_code_mismatch",
     "qr_login_not_pending",

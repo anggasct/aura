@@ -1,6 +1,11 @@
 package devices
 
-import "github.com/anggasct/aura/internal/platform/operation"
+import (
+	"encoding/json"
+
+	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/operation"
+)
 
 const (
 	GroupName = "devices"
@@ -13,12 +18,12 @@ const (
 	operationGrant  = "devices.grant"
 )
 
-func fieldsOutput(kind operation.OutputKind, names ...string) operation.Output {
+func recordFieldsOutput(names ...string) operation.Output {
 	fields := make([]operation.OutputField, 0, len(names))
 	for _, name := range names {
 		fields = append(fields, operation.OutputField{Name: name})
 	}
-	return operation.Output{Kind: kind, Fields: fields}
+	return operation.Output{Kind: operation.OutputRecord, Fields: fields}
 }
 
 func Catalog() operation.Catalog {
@@ -35,16 +40,29 @@ func Catalog() operation.Catalog {
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
-				Output:      fieldsOutput(operation.OutputRecord, "enabled", "listen_address", "public_base_url", "fingerprint", "paired_devices", "active_devices", "active_ws_connections", "apns_enabled", "fcm_enabled", "unifiedpush_enabled"),
+				Output:      recordFieldsOutput("enabled", "listen_address", "public_base_url", "fingerprint", "paired_devices", "active_devices", "active_ws_connections", "gateway_allowed", "apns_enabled", "fcm_enabled", "unifiedpush_enabled"),
 			},
 			{
 				ID:          operationList,
 				Summary:     "List paired first-party app devices",
-				Description: "Lists all paired owner app devices with platform, granted capabilities, pairing time, last activity, and status.",
+				Description: "Lists all paired owner app devices with platform, push status, granted capabilities, pairing time, last activity, and status.",
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
-				Output:      fieldsOutput(operation.OutputTable, "id", "name", "platform", "via", "capabilities", "paired_at", "last_seen_at", "status"),
+				Output: operation.Output{
+					Kind: operation.OutputTable,
+					Fields: []operation.OutputField{
+						{Name: "id"},
+						{Name: "name"},
+						{Name: "platform"},
+						{Name: "via"},
+						{Name: "push", Format: formatDevicePushColumn},
+						{Name: "capabilities"},
+						{Name: "paired_at"},
+						{Name: "last_seen_at"},
+						{Name: "status"},
+					},
+				},
 			},
 			{
 				ID:          operationPair,
@@ -67,7 +85,7 @@ func Catalog() operation.Catalog {
 						Surfaces: []operation.Surface{operation.SurfaceCLI},
 					},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "code_id", "code", "link", "uri", "phone_ready", "fingerprint", "expires_at", "qr", "device_id", "state"),
+				Output: recordFieldsOutput("code_id", "code", "link", "uri", "phone_ready", "fingerprint", "expires_at", "qr", "device_id", "state"),
 			},
 			{
 				ID:          operationRevoke,
@@ -87,7 +105,7 @@ func Catalog() operation.Catalog {
 						Summary:   "device id",
 					},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "id", "name", "revoked_at"),
+				Output: recordFieldsOutput("id", "name", "revoked_at"),
 			},
 			{
 				ID:          operationRename,
@@ -116,7 +134,7 @@ func Catalog() operation.Catalog {
 						Summary:   "new device display name",
 					},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "id", "name"),
+				Output: recordFieldsOutput("id", "name"),
 			},
 			{
 				ID:            operationGrant,
@@ -148,8 +166,26 @@ func Catalog() operation.Catalog {
 						Summary:   "comma-separated capabilities to grant (chat, approvals, notifications, voice, canvas, nodes)",
 					},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "grant_request_id", "approval_token_id", "device_id", "capabilities", "state"),
+				Output: recordFieldsOutput("grant_request_id", "approval_token_id", "device_id", "capabilities", "state"),
 			},
 		},
+	}
+}
+
+func formatDevicePushColumn(raw json.RawMessage) string {
+	var st appdevice.DevicePushStatus
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return appdevice.PushStatusStateOff
+	}
+	switch st.State {
+	case appdevice.PushStatusStateOn:
+		if st.Provider != "" {
+			return "on (" + st.Provider + ")"
+		}
+		return "on"
+	case appdevice.PushStatusStateUnreachable:
+		return appdevice.PushStatusStateUnreachable
+	default:
+		return appdevice.PushStatusStateOff
 	}
 }

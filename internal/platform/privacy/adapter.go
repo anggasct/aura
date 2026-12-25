@@ -153,7 +153,7 @@ func NewScrubbingAdapter(opts *ScrubbingAdapterOptions) (*ScrubbingAdapter, erro
 	return &ScrubbingAdapter{
 		inner:        opts.Inner,
 		cfg:          opts.Config,
-		scrubber:     NewScrubber(opts.Config),
+		scrubber:     NewScrubber(&opts.Config),
 		personaMode:  opts.PersonaMode,
 		egressZone:   zone,
 		secretScreen: opts.SecretScreen,
