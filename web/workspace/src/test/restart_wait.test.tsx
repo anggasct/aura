@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuraApiError, AuraWorkspaceClient } from '../api/client';
 import { SettingsHub } from '../features/settings/SettingsHub';
@@ -79,7 +79,6 @@ describe('waitForServerRestart', () => {
   });
 
   it('shows late banner in SettingsHub after 60s and recovers when Try again is clicked', async () => {
-    vi.useFakeTimers();
     let currentBootId: string | 'error' | 'rate_limit' = 'boot-1';
     let identityCalls = 0;
     let pendingRestart = true;
@@ -160,16 +159,17 @@ describe('waitForServerRestart', () => {
     const client = new AuraWorkspaceClient(bridge);
     render(<SettingsHub client={client} initialSection="appearance" />);
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10);
+    await waitFor(() => {
+      expect(screen.getByTestId('restart-required-banner')).toBeInTheDocument();
     });
 
-    expect(screen.getByTestId('restart-required-banner')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Restart Daemon/i }));
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Restart Daemon/i }));
-      await vi.advanceTimersByTimeAsync(10);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Verify & Confirm/i })).toBeInTheDocument();
     });
+
+    vi.useFakeTimers();
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /Verify & Confirm/i }));
