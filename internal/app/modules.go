@@ -10014,17 +10014,14 @@ func (s *appBroadcastSender) Send(ctx context.Context, req *broadcast.SendReques
 		} else if s.push != nil {
 			if dispatcher := s.push(); dispatcher != nil {
 				title, body, bypassQuiet := formatBroadcastNoticeNotification(req)
-				pushPriority := appdevice.PushPriorityNormal
-				if bypassQuiet {
-					pushPriority = appdevice.PushPriorityUrgent
-				}
 				if pushErr := dispatcher.Notify(ctx, &appdevice.NotifyRequest{
 					OwnerID:          principal.OwnerID,
 					EventType:        appdevice.PushEventProactiveAlert,
 					RefID:            refID,
 					Title:            title,
 					Text:             body,
-					Priority:         pushPriority,
+					Priority:         broadcastPushPriority(req),
+					CollapseKey:      "broadcast:" + refID,
 					TTL:              24 * time.Hour,
 					BypassQuietHours: bypassQuiet,
 				}); pushErr != nil && s.logger != nil {
@@ -21875,7 +21872,7 @@ func (h privacyReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config)
 	if h.live == nil || cfg == nil {
 		return nil
 	}
-	return h.live.Apply(cfg.Privacy)
+	return h.live.Apply(&cfg.Privacy)
 }
 
 type identityEnvelopeSigner struct {
@@ -26462,6 +26459,20 @@ func (n *ownerNotifier) NotifyBackgroundWorkFailed(ctx context.Context, ownerID 
 	})
 }
 
+func broadcastPushPriority(req *broadcast.SendRequest) string {
+	if req == nil {
+		return appdevice.PushPriorityNormal
+	}
+	switch strings.TrimSpace(req.Priority) {
+	case broadcast.PriorityUrgent:
+		return appdevice.PushPriorityUrgent
+	case broadcast.PriorityWarning:
+		return appdevice.PushPriorityTimeSensitive
+	default:
+		return appdevice.PushPriorityNormal
+	}
+}
+
 func (n *ownerNotifier) NotifyBroadcastNotice(ctx context.Context, req *broadcast.SendRequest, refID string) error {
 	disp := n.dispatcher()
 	if disp == nil || req == nil || strings.TrimSpace(refID) == "" {
@@ -26469,17 +26480,14 @@ func (n *ownerNotifier) NotifyBroadcastNotice(ctx context.Context, req *broadcas
 	}
 	rawTitle, rawText, bypassQuiet := formatBroadcastNoticeNotification(req)
 	title, text := n.applyPrivacyAndRedaction(ctx, "", "", appdevice.PushEventProactiveAlert, "", rawTitle, rawText)
-	priority := appdevice.PushPriorityNormal
-	if bypassQuiet {
-		priority = appdevice.PushPriorityUrgent
-	}
 	return disp.Notify(ctx, &appdevice.NotifyRequest{
 		OwnerID:          principal.OwnerID,
 		EventType:        appdevice.PushEventProactiveAlert,
 		RefID:            refID,
 		Title:            title,
 		Text:             text,
-		Priority:         priority,
+		Priority:         broadcastPushPriority(req),
+		CollapseKey:      "broadcast:" + refID,
 		TTL:              24 * time.Hour,
 		BypassQuietHours: bypassQuiet,
 	})

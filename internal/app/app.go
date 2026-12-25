@@ -1903,7 +1903,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 		b.privacyStats = privacy.NewStats()
 	}
 	if b.privacyLiveCfg == nil {
-		b.privacyLiveCfg = privacy.NewLiveConfig(b.cfg.Privacy)
+		b.privacyLiveCfg = privacy.NewLiveConfig(&b.cfg.Privacy)
 	}
 	privacyRecorder, err := telemetry.NewPrivacyRecorder(b.meters())
 	if err != nil {
