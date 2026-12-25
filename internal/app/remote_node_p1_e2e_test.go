@@ -177,7 +177,7 @@ func TestUnifiedNodeAndMeshPairingSettlement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RedeemPairingCode(standalone+mesh): %v", err)
 	}
-	if !strings.Contains(redeemResult.ApprovalCard.CardText, "Standalone + E2EE Mesh Standby") ||
+	if !strings.Contains(redeemResult.ApprovalCard.CardText, "Standalone Aura computer (standby sync)") ||
 		!strings.Contains(redeemResult.ApprovalCard.CardText, meshNodeID) {
 		t.Fatalf("approval card missing role or mesh details: %q", redeemResult.ApprovalCard.CardText)
 	}
