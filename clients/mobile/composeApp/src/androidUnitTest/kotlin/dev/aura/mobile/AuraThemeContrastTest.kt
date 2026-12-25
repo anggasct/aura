@@ -3,15 +3,23 @@ package dev.aura.mobile
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.sp
 import dev.aura.mobile.security.AuraPalette
+import dev.aura.mobile.ui.theme.AuraRadius
+import dev.aura.mobile.ui.theme.AuraTokens
 import dev.aura.mobile.ui.theme.auraColorsFor
 import dev.aura.mobile.ui.theme.buildAuraTypography
 import dev.aura.mobile.ui.theme.toMaterialColorScheme
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import kotlin.math.pow
 
 class AuraThemeContrastTest {
@@ -40,6 +48,81 @@ class AuraThemeContrastTest {
         assertEquals(15, slots.size)
         for ((name, style) in slots) {
             assertEquals("Expected $name to use custom sansFont", customSans, style.fontFamily)
+            assertTrue(
+                "Expected $name fontSize >= 12.sp, got ${style.fontSize}",
+                style.fontSize.value >= 12f,
+            )
+        }
+        assertEquals(AuraTokens.Type.Title.size, typography.displayLarge.fontSize)
+        assertEquals(AuraTokens.Type.Title.size, typography.headlineSmall.fontSize)
+        assertEquals(AuraTokens.Type.Section.size, typography.titleLarge.fontSize)
+        assertEquals(AuraTokens.Type.Strong.size, typography.titleMedium.fontSize)
+        assertEquals(AuraTokens.Type.Reading.size, typography.bodyLarge.fontSize)
+        assertEquals(AuraTokens.Type.Body.size, typography.bodyMedium.fontSize)
+        assertEquals(AuraTokens.Type.Control.size, typography.titleSmall.fontSize)
+        assertEquals(AuraTokens.Type.Control.size, typography.labelLarge.fontSize)
+        assertEquals(AuraTokens.Type.Meta.size, typography.bodySmall.fontSize)
+        assertEquals(AuraTokens.Type.Meta.size, typography.labelMedium.fontSize)
+        assertEquals(12.sp, typography.labelSmall.fontSize)
+        assertEquals(16.sp, typography.labelSmall.lineHeight)
+        assertEquals(24f, AuraRadius.Xl.value)
+    }
+
+    @Test
+    fun allSixPalettesMatchCanonicalDesignTokensRgbaChannels() {
+        val tokensFile = locateDesignTokensFile()
+        val root = Json.parseToJsonElement(tokensFile.readText()).jsonObject
+        val palettesObj = root["palettes"]?.jsonObject ?: error("Missing palettes in design/tokens.json")
+
+        val paletteKeyMap = mapOf(
+            AuraPalette.MONOCHROME to "graphite",
+            AuraPalette.STONE to "stone",
+            AuraPalette.PINE to "pine",
+        )
+
+        for (palette in AuraPalette.entries) {
+            val paletteKey = paletteKeyMap.getValue(palette)
+            val paletteObj = palettesObj[paletteKey]?.jsonObject
+                ?: error("Missing palette $paletteKey in design/tokens.json")
+
+            for (isDark in listOf(false, true)) {
+                val modeKey = if (isDark) "dark" else "light"
+                val modeObj = paletteObj[modeKey]?.jsonObject
+                    ?: error("Missing $paletteKey/$modeKey in design/tokens.json")
+                val colors = auraColorsFor(palette, isDark)
+                val mapped = mapOf(
+                    "bg-canvas" to colors.bg,
+                    "bg-rail" to colors.bgRail,
+                    "bg-surface" to colors.surface,
+                    "bg-subtle" to colors.surface2,
+                    "bg-bubble-user" to colors.bubbleUser,
+                    "bg-attention" to colors.bgAttention,
+                    "border-subtle" to colors.hairline,
+                    "border-strong" to colors.hairlineStrong,
+                    "ink-primary" to colors.ink,
+                    "ink-secondary" to colors.ink2,
+                    "ink-muted" to colors.ink3,
+                    "accent-bg" to colors.primaryBg,
+                    "accent-ink" to colors.primaryFg,
+                    "success-ink" to colors.ok,
+                    "warn-ink" to colors.warn,
+                    "warn-bg" to colors.warnBg,
+                    "danger-ink" to colors.danger,
+                    "danger-bg" to colors.dangerBg,
+                )
+
+                assertEquals(modeObj.size, mapped.size)
+                for ((tokenName, color) in mapped) {
+                    val expectedHex = modeObj[tokenName]?.jsonPrimitive?.content
+                        ?: error("Missing $paletteKey/$modeKey/$tokenName in design/tokens.json")
+                    val expectedArgb = parseHexToArgb(expectedHex)
+                    assertEquals(
+                        "RGBA channel mismatch for $paletteKey/$modeKey/$tokenName ($expectedHex)",
+                        expectedArgb,
+                        color.toArgb(),
+                    )
+                }
+            }
         }
     }
 
@@ -48,26 +131,30 @@ class AuraThemeContrastTest {
         for (palette in AuraPalette.entries) {
             for (isDark in listOf(true, false)) {
                 val colors = auraColorsFor(palette, isDark)
-                val dangerOnSurface = contrastRatio(colors.danger, colors.surface)
-                val dangerOnSurface2 = contrastRatio(colors.danger, colors.surface2)
-                val warnOnSurface = contrastRatio(colors.warn, colors.surface)
-                val warnOnSurface2 = contrastRatio(colors.warn, colors.surface2)
-                assertTrue(
-                    "Expected danger/surface >= 4.5 for $palette (dark=$isDark), got $dangerOnSurface",
-                    dangerOnSurface >= 4.5,
+                val surfaces = listOf(
+                    "bg" to colors.bg,
+                    "bgRail" to colors.bgRail,
+                    "surface" to colors.surface,
+                    "surface2" to colors.surface2,
+                    "bgAttention" to colors.bgAttention,
                 )
-                assertTrue(
-                    "Expected danger/surface2 >= 4.5 for $palette (dark=$isDark), got $dangerOnSurface2",
-                    dangerOnSurface2 >= 4.5,
+                val inks = listOf(
+                    "ink" to colors.ink,
+                    "ink2" to colors.ink2,
+                    "ink3" to colors.ink3,
+                    "ok" to colors.ok,
+                    "warn" to colors.warn,
+                    "danger" to colors.danger,
                 )
-                assertTrue(
-                    "Expected warn/surface >= 4.5 for $palette (dark=$isDark), got $warnOnSurface",
-                    warnOnSurface >= 4.5,
-                )
-                assertTrue(
-                    "Expected warn/surface2 >= 4.5 for $palette (dark=$isDark), got $warnOnSurface2",
-                    warnOnSurface2 >= 4.5,
-                )
+                for ((inkName, inkColor) in inks) {
+                    for ((surfaceName, surfaceColor) in surfaces) {
+                        val ratio = contrastRatio(inkColor, surfaceColor)
+                        assertTrue(
+                            "Expected $inkName/$surfaceName >= 4.5 for $palette (dark=$isDark), got $ratio",
+                            ratio >= 4.5,
+                        )
+                    }
+                }
             }
         }
     }
@@ -79,6 +166,7 @@ class AuraThemeContrastTest {
                 val colors = auraColorsFor(palette, isDark)
                 val ratioBg = contrastRatio(colors.ink3, colors.bg)
                 val ratioSurface = contrastRatio(colors.ink3, colors.surface)
+                val ratioAttention = contrastRatio(colors.ink3, colors.bgAttention)
                 assertTrue(
                     "Expected ink3/bg contrast >= 4.5 for $palette (dark=$isDark), got $ratioBg",
                     ratioBg >= 4.5,
@@ -86,6 +174,10 @@ class AuraThemeContrastTest {
                 assertTrue(
                     "Expected ink3/surface contrast >= 4.5 for $palette (dark=$isDark), got $ratioSurface",
                     ratioSurface >= 4.5,
+                )
+                assertTrue(
+                    "Expected ink3/bgAttention contrast >= 4.5 for $palette (dark=$isDark), got $ratioAttention",
+                    ratioAttention >= 4.5,
                 )
                 assertTrue(
                     "Expected ink2/bg contrast >= 4.5 for $palette (dark=$isDark)",
@@ -122,6 +214,36 @@ class AuraThemeContrastTest {
                 assertNotEquals(stock.surfaceContainerHigh, scheme.surfaceContainerHigh)
                 assertNotEquals(stock.outlineVariant, scheme.outlineVariant)
             }
+        }
+    }
+
+    private fun locateDesignTokensFile(): File {
+        var cur = File(System.getProperty("user.dir") ?: ".").canonicalFile
+        repeat(8) {
+            val candidate = File(cur, "design/tokens.json")
+            if (candidate.isFile) {
+                return candidate
+            }
+            cur = cur.parentFile ?: return@repeat
+        }
+        error("Unable to locate design/tokens.json from ${System.getProperty("user.dir")}")
+    }
+
+    private fun parseHexToArgb(raw: String): Int {
+        val hex = raw.removePrefix("#")
+        return when (hex.length) {
+            6 -> {
+                val rgb = hex.toLong(16)
+                (0xFF000000L or rgb).toInt()
+            }
+            8 -> {
+                val r = hex.substring(0, 2).toInt(16)
+                val g = hex.substring(2, 4).toInt(16)
+                val b = hex.substring(4, 6).toInt(16)
+                val a = hex.substring(6, 8).toInt(16)
+                (a shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            else -> error("Unsupported hex token format: $raw")
         }
     }
 

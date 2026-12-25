@@ -11,23 +11,41 @@ interface RGBA {
   a: number;
 }
 
-function parseColor(raw: string): RGBA {
+interface RGBA8 {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+function parseColor8(raw: string): RGBA8 {
   const s = raw.trim();
-  const hexMatch = /^#([0-9a-f]{6})$/i.exec(s);
-  if (hexMatch) {
-    const n = Number.parseInt(hexMatch[1], 16);
-    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255, a: 1 };
+  const hex6 = /^#([0-9a-f]{6})$/i.exec(s);
+  if (hex6) {
+    const n = Number.parseInt(hex6[1], 16);
+    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255, a: 255 };
+  }
+  const hex8 = /^#([0-9a-f]{8})$/i.exec(s);
+  if (hex8) {
+    const n = Number.parseInt(hex8[1], 16);
+    return { r: (n >>> 24) & 255, g: (n >>> 16) & 255, b: (n >>> 8) & 255, a: n & 255 };
   }
   const rgbaMatch = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([0-9.]+)\s*)?\)$/i.exec(s);
   if (rgbaMatch) {
+    const alpha = rgbaMatch[4] === undefined ? 1 : Number(rgbaMatch[4]);
     return {
       r: Number(rgbaMatch[1]),
       g: Number(rgbaMatch[2]),
       b: Number(rgbaMatch[3]),
-      a: rgbaMatch[4] === undefined ? 1 : Number(rgbaMatch[4]),
+      a: Math.round(alpha * 255),
     };
   }
   throw new Error(`Unsupported color token format: ${raw}`);
+}
+
+function parseColor(raw: string): RGBA {
+  const c = parseColor8(raw);
+  return { r: c.r, g: c.g, b: c.b, a: c.a / 255 };
 }
 
 function compositeOver(fg: RGBA, bg: RGBA): RGBA {
@@ -102,6 +120,34 @@ function resolveTokensFor(css: string, theme: 'light' | 'dark', palette: 'graphi
     Object.assign(resolved, b.vars);
   }
   return resolved;
+}
+
+async function loadCombinedTokensCss(): Promise<{
+  generatedCss: string;
+  combinedCss: string;
+  tokensJson: { palettes: Record<string, Record<string, Record<string, string>>> };
+}> {
+  const fsSpec = 'node:' + 'fs';
+  const pathSpec = 'node:' + 'path';
+  const fsMod = (await import(/* @vite-ignore */ fsSpec)) as {
+    readFileSync: (filePath: string, encoding: 'utf8') => string;
+  };
+  const pathMod = (await import(/* @vite-ignore */ pathSpec)) as {
+    resolve: (...segments: string[]) => string;
+    dirname: (p: string) => string;
+  };
+  const tokensCssPath = pathMod.resolve('src/styles/tokens.css');
+  const rawTokensCss = fsMod.readFileSync(tokensCssPath, 'utf8');
+  const importPattern = /@import\s+['"]\.\/tokens\.generated\.css['"]\s*;/;
+  expect(rawTokensCss).toMatch(importPattern);
+  const generatedPath = pathMod.resolve(pathMod.dirname(tokensCssPath), 'tokens.generated.css');
+  const generatedCss = fsMod.readFileSync(generatedPath, 'utf8');
+  const combinedCss = rawTokensCss.replace(importPattern, generatedCss);
+  const tokensJsonRaw = fsMod.readFileSync(pathMod.resolve('..', '..', 'design', 'tokens.json'), 'utf8');
+  const tokensJson = JSON.parse(tokensJsonRaw) as {
+    palettes: Record<string, Record<string, Record<string, string>>>;
+  };
+  return { generatedCss, combinedCss, tokensJson };
 }
 
 function createAuthenticatedBridge(): MockRuntimeBridge {
@@ -206,15 +252,7 @@ describe('Aura v2 Craft Web Workspace design system', () => {
   });
 
   it('enforces WCAG AA (>= 4.5:1) contrast and dark-mode cascade integrity across all 6 palette x mode combinations', async () => {
-    const fsSpec = 'node:' + 'fs';
-    const pathSpec = 'node:' + 'path';
-    const fsMod = (await import(/* @vite-ignore */ fsSpec)) as {
-      readFileSync: (filePath: string, encoding: 'utf8') => string;
-    };
-    const pathMod = (await import(/* @vite-ignore */ pathSpec)) as {
-      resolve: (...segments: string[]) => string;
-    };
-    const css = fsMod.readFileSync(pathMod.resolve('src/styles/tokens.css'), 'utf8');
+    const { combinedCss: css } = await loadCombinedTokensCss();
     expect(css.length).toBeGreaterThan(1000);
     const modes: Array<'light' | 'dark'> = ['light', 'dark'];
     const palettes: Array<'graphite' | 'stone' | 'pine'> = ['graphite', 'stone', 'pine'];
@@ -224,11 +262,16 @@ describe('Aura v2 Craft Web Workspace design system', () => {
         const t = resolveTokensFor(css, theme, palette);
         const label = `${palette}/${theme}`;
 
-        // Primary, secondary, and muted ink across primary surfaces
-        for (const bgKey of ['--bg-canvas', '--bg-rail', '--bg-surface', '--bg-subtle', '--bg-bubble-user']) {
+        // Primary, secondary, muted, and semantic inks across primary and attention surfaces
+        for (const bgKey of ['--bg-canvas', '--bg-rail', '--bg-surface', '--bg-subtle', '--bg-bubble-user', '--bg-attention']) {
           expect(contrastRatio(t['--ink-primary'], t[bgKey]), `${label} ink-primary on ${bgKey}`).toBeGreaterThanOrEqual(4.5);
           expect(contrastRatio(t['--ink-secondary'], t[bgKey]), `${label} ink-secondary on ${bgKey}`).toBeGreaterThanOrEqual(4.5);
           expect(contrastRatio(t['--ink-muted'], t[bgKey]), `${label} ink-muted on ${bgKey}`).toBeGreaterThanOrEqual(4.5);
+        }
+        for (const bgKey of ['--bg-canvas', '--bg-rail', '--bg-surface', '--bg-subtle', '--bg-attention']) {
+          expect(contrastRatio(t['--success-ink'], t[bgKey]), `${label} success-ink on ${bgKey}`).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(t['--warn-ink'], t[bgKey]), `${label} warn-ink on ${bgKey}`).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(t['--danger-ink'], t[bgKey]), `${label} danger-ink on ${bgKey}`).toBeGreaterThanOrEqual(4.5);
         }
 
         // Secondary ink on active/hovered rail surfaces
@@ -253,6 +296,29 @@ describe('Aura v2 Craft Web Workspace design system', () => {
             contrastRatio(t[fgKey], t[bgKey], t['--bg-surface']),
             `${label} ${fgKey} on ${bgKey} over surface`,
           ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
+  it('resolves identical 8-bit RGBA channels between design/tokens.json and tokens.generated.css in all 6 combinations', async () => {
+    const { generatedCss, combinedCss, tokensJson } = await loadCombinedTokensCss();
+    const modes: Array<'light' | 'dark'> = ['light', 'dark'];
+    const palettes: Array<'graphite' | 'stone' | 'pine'> = ['graphite', 'stone', 'pine'];
+
+    for (const palette of palettes) {
+      for (const mode of modes) {
+        const expectedColors = tokensJson.palettes[palette][mode];
+        const fromGenerated = resolveTokensFor(generatedCss, mode, palette);
+        const fromCombined = resolveTokensFor(combinedCss, mode, palette);
+        const label = `${palette}/${mode}`;
+
+        for (const [tokenName, canonicalHex] of Object.entries(expectedColors)) {
+          const cssVar = `--${tokenName}`;
+          expect(fromGenerated[cssVar], `${label} ${cssVar} present in tokens.generated.css`).toBeDefined();
+          expect(fromCombined[cssVar], `${label} ${cssVar} present in combined tokens.css`).toBeDefined();
+          expect(parseColor8(fromGenerated[cssVar]), `${label} ${cssVar} generated RGBA8`).toEqual(parseColor8(canonicalHex));
+          expect(parseColor8(fromCombined[cssVar]), `${label} ${cssVar} combined RGBA8`).toEqual(parseColor8(canonicalHex));
         }
       }
     }
