@@ -248,40 +248,6 @@ object ControlPlaneDomainCatalog {
     fun allMappedMutableSections(): Set<String> = sectionToTab.keys
 }
 
-enum class SetupCapabilityPreset(
-    val id: String,
-    val label: String,
-    val subtitle: String,
-    val capabilities: Set<String>,
-) {
-    CHAT_RESEARCH(
-        id = "chat_research",
-        label = "Chat & Research",
-        subtitle = "Web search & reading (Recommended)",
-        capabilities = setOf("provider-search", "public-web"),
-    ),
-    CODING_FILES(
-        id = "coding_files",
-        label = "Coding & Files",
-        subtitle = "Web, project files & terminal",
-        capabilities = setOf("provider-search", "public-web", "workspace-read", "workspace-write", "exec-linux"),
-    ),
-    CHAT_ONLY(
-        id = "chat_only",
-        label = "Chat Only",
-        subtitle = "No web or host tools",
-        capabilities = emptySet(),
-    ),
-}
-
-enum class SetupWizardStep(val stepNumber: Int, val title: String) {
-    CLAIM_DEVICE(1, "Claim Owner Device"),
-    LLM_PROVIDER(2, "Connect LLM Provider"),
-    PERSONA_SAFETY(3, "Persona & Safety"),
-    OPTIONAL_CHANNELS(4, "Optional Channels"),
-    COMPLETE(4, "Ready"),
-}
-
 enum class ConfigControlPhase(val label: String) {
     IDLE(""),
     LOADING("Loading configuration…"),
@@ -291,58 +257,6 @@ enum class ConfigControlPhase(val label: String) {
     RELOADING_SUBSYSTEMS("Reloading subsystems…"),
     PROBING_PROVIDER("Probing provider…"),
     RESTARTING("Restarting server…"),
-}
-
-const val MIN_SETUP_BUDGET_TOKENS = 1000
-
-data class SetupWizardUiState(
-    val step: SetupWizardStep = SetupWizardStep.CLAIM_DEVICE,
-    val setupUriInput: String = "",
-    val deviceName: String = "Aura Mobile",
-    val claimedDeviceId: String = "",
-    val serverFingerprint: String = "",
-    val selectedProvider: LlmProviderPreset = LlmProviderPreset.ALL.first(),
-    val modelId: String = LlmProviderPreset.ALL.first().defaultModel,
-    val baseUrl: String = LlmProviderPreset.ALL.first().defaultBaseUrl,
-    val apiKey: String = "",
-    val savedSecretRef: String = "",
-    val connectionTest: TestConnectionResponse? = null,
-    val discoveredModels: List<DiscoveredModel> = emptyList(),
-    val discoverySupported: Boolean = true,
-    val discoveryNote: String? = null,
-    val showCustomModelFallback: Boolean = false,
-    val modelQuery: String = "",
-    val selectedDiscoveredModel: DiscoveredModel? = null,
-    val fallbackModelId: String = "",
-    val fastModelId: String = "",
-    val personaName: String = "Aura",
-    val inlineSoul: String = "You are Aura, a calm, precise, and trustworthy personal AI assistant.",
-    val defaultBudgetTokens: Int = 32000,
-    val budgetTokensDraft: String = defaultBudgetTokens.toString(),
-    val safetyPreset: String = "auto_safe",
-    val enabledCapabilities: Set<String> = emptySet(),
-    val optionalChannelKind: String = "",
-    val optionalChannelToken: String = "",
-    val phase: ConfigControlPhase = ConfigControlPhase.IDLE,
-    val error: String? = null,
-    val committedRevision: Long = 0L,
-    val restartPending: Boolean = false,
-    val restarting: Boolean = false,
-    val restartTimedOut: Boolean = false,
-    val restartPreviousBootId: String? = null,
-) {
-    val budgetTokensValidationError: String?
-        get() {
-            val parsed = budgetTokensDraft.toIntOrNull()
-            return when {
-                budgetTokensDraft.isEmpty() -> "Enter a token budget of at least 1,000"
-                parsed == null || parsed < MIN_SETUP_BUDGET_TOKENS -> "Minimum budget is 1,000 tokens"
-                else -> null
-            }
-        }
-
-    val isBudgetTokensValid: Boolean
-        get() = budgetTokensValidationError == null
 }
 
 data class ModelDiscoveryUiState(
@@ -1967,91 +1881,6 @@ object ConfigPatchBuilders {
                 }
                 if (monthlySpendCapUsd != null) {
                     put("monthly_budget_micros", maxOf(0L, (monthlySpendCapUsd * 1_000_000.0).roundToLong()))
-                }
-            }
-        }
-    }
-
-    fun buildProviderAndModelPatch(
-        providerId: String,
-        modelId: String,
-        baseUrl: String,
-        secretRef: String?,
-        dailySpendCapUsd: Double? = null,
-        monthlySpendCapUsd: Double? = null,
-        fallbackOrder: List<String> = emptyList(),
-        hasExplicitPricing: Boolean = false,
-        pricing: DiscoveredModelPricing? = null,
-    ): JsonObject {
-        val pid = providerId.trim().lowercase()
-        val mid = modelId.trim()
-        val hasRates = hasExplicitPricing || (pricing != null && (pricing.microsPerMillionInputTokens > 0 || pricing.microsPerMillionOutputTokens > 0))
-        return buildJsonObject {
-            putJsonObject("models") {
-                val modelDef = buildJsonObject {
-                    if (pid == "ollama") {
-                        put("protocol", "openai_chat_compat")
-                    } else {
-                        put("provider", pid)
-                    }
-                    put("model", mid)
-                    if (baseUrl.isNotBlank()) put("base_url", baseUrl.trim())
-                    if (!secretRef.isNullOrBlank()) put("api_key_ref", secretRef.trim())
-                    putJsonObject("capabilities") {
-                        if (pid == "ollama") {
-                            put("egress_zone", "local")
-                            put("context_tokens", 32_768)
-                            put("tokenizer", "heuristic")
-                        } else {
-                            val defaultCtx = when (pid) {
-                                "gemini" -> 1_000_000
-                                else -> 200_000
-                            }
-                            val defaultTok = when (pid) {
-                                "anthropic" -> "claude"
-                                "gemini" -> "gemini"
-                                "openai" -> "o200k_base"
-                                else -> "cl100k_base"
-                            }
-                            put("context_tokens", defaultCtx)
-                            put("tokenizer", defaultTok)
-                            if (hasRates && pricing != null) {
-                                if (pricing.microsPerMillionInputTokens > 0) put("micros_per_million_input_tokens", pricing.microsPerMillionInputTokens)
-                                if (pricing.microsPerMillionOutputTokens > 0) put("micros_per_million_output_tokens", pricing.microsPerMillionOutputTokens)
-                                if (pricing.microsPerMillionCacheTokens > 0) put("micros_per_million_cache_tokens", pricing.microsPerMillionCacheTokens)
-                                if (pricing.microsPerMillionCacheWriteTokens > 0) put("micros_per_million_cache_write_tokens", pricing.microsPerMillionCacheWriteTokens)
-                                if (pricing.microsPerMillionReasoningTokens > 0) put("micros_per_million_reasoning_tokens", pricing.microsPerMillionReasoningTokens)
-                            } else if (!hasRates) {
-                                put("unmetered", true)
-                            }
-                        }
-                    }
-                }
-                putJsonObject("definitions") {
-                    put("primary", modelDef)
-                }
-            }
-            val routeModels = if (fallbackOrder.isNotEmpty()) fallbackOrder else listOf("primary")
-            putJsonObject("model_routes") {
-                putJsonObject("default") {
-                    put("candidates", buildJsonArray { routeModels.forEach { add(JsonPrimitive(it)) } })
-                }
-                putJsonObject("primary") {
-                    put("candidates", buildJsonArray { routeModels.forEach { add(JsonPrimitive(it)) } })
-                }
-                putJsonObject("auxiliary") {
-                    put("candidates", buildJsonArray { routeModels.forEach { add(JsonPrimitive(it)) } })
-                }
-            }
-            putJsonObject("limitations") {
-                putJsonObject("eval") {
-                    put("judge_route", "default")
-                }
-            }
-            if (dailySpendCapUsd != null || monthlySpendCapUsd != null) {
-                putJsonObject("usage") {
-                    if (dailySpendCapUsd != null) put("daily_budget_micros", (dailySpendCapUsd * 1_000_000.0).roundToLong())
-                    if (monthlySpendCapUsd != null) put("monthly_budget_micros", (monthlySpendCapUsd * 1_000_000.0).roundToLong())
                 }
             }
         }

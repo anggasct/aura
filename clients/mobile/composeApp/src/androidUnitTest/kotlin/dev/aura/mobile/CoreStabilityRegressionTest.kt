@@ -262,35 +262,36 @@ class CoreStabilityRegressionTest {
     }
 
     @Test
-    fun setupWizardBudgetTokensPreservesDraftOnBackspaceAndValidatesOnSubmit() = runTest(UnconfinedTestDispatcher()) {
+    fun setupWizardDailyLimitPreservesDraftOnBackspaceAndValidatesOnSubmit() = runTest(UnconfinedTestDispatcher()) {
         val controller = buildPairedController { respond("{}", HttpStatusCode.OK, jsonHeaders) }
 
-        assertEquals("32000", controller.state.value.setupWizard.budgetTokensDraft)
-        assertEquals(32000, controller.state.value.setupWizard.defaultBudgetTokens)
-        assertTrue(controller.state.value.setupWizard.isBudgetTokensValid)
+        assertEquals("10", controller.state.value.setupWizard.dailyLimitDraft)
+        assertEquals(10, controller.state.value.setupWizard.dailyLimitDollars)
+        assertTrue(controller.state.value.setupWizard.isDailyLimitValid)
 
-        controller.updateSetupBudgetTokens("320")
-        assertEquals("320", controller.state.value.setupWizard.budgetTokensDraft)
-        assertFalse(controller.state.value.setupWizard.isBudgetTokensValid)
-        assertNotNull(controller.state.value.setupWizard.budgetTokensValidationError)
+        controller.updateSetupDailyLimitDraft("")
+        assertEquals("", controller.state.value.setupWizard.dailyLimitDraft)
+        assertFalse(controller.state.value.setupWizard.isDailyLimitValid)
+        assertNotNull(controller.state.value.setupWizard.dailyLimitValidationError)
 
-        controller.updateSetupBudgetTokens("")
-        assertEquals("", controller.state.value.setupWizard.budgetTokensDraft)
-        assertFalse(controller.state.value.setupWizard.isBudgetTokensValid)
-        assertNotNull(controller.state.value.setupWizard.budgetTokensValidationError)
+        controller.updateSetupDailyLimitDraft("0")
+        assertEquals("0", controller.state.value.setupWizard.dailyLimitDraft)
+        assertFalse(controller.state.value.setupWizard.isDailyLimitValid)
+        assertNotNull(controller.state.value.setupWizard.dailyLimitValidationError)
 
-        controller.continueSetupToChannels()
-        assertEquals(SetupWizardStep.CLAIM_DEVICE, controller.state.value.setupWizard.step)
-        assertNotNull(controller.state.value.setupWizard.error)
+        controller.updateSetupDailyLimitDraft("1500")
+        assertEquals("1500", controller.state.value.setupWizard.dailyLimitDraft)
+        assertFalse(controller.state.value.setupWizard.isDailyLimitValid)
+        assertNotNull(controller.state.value.setupWizard.dailyLimitValidationError)
 
-        controller.updateSetupBudgetTokens("64,000abc")
-        assertEquals("64000", controller.state.value.setupWizard.budgetTokensDraft)
-        assertEquals(64000, controller.state.value.setupWizard.defaultBudgetTokens)
-        assertTrue(controller.state.value.setupWizard.isBudgetTokensValid)
-        assertNull(controller.state.value.setupWizard.budgetTokensValidationError)
+        controller.updateSetupDailyLimitDraft("$25abc")
+        assertEquals("25", controller.state.value.setupWizard.dailyLimitDraft)
+        assertEquals(25, controller.state.value.setupWizard.dailyLimitDollars)
+        assertTrue(controller.state.value.setupWizard.isDailyLimitValid)
+        assertNull(controller.state.value.setupWizard.dailyLimitValidationError)
 
-        controller.continueSetupToChannels()
-        assertEquals(SetupWizardStep.OPTIONAL_CHANNELS, controller.state.value.setupWizard.step)
+        controller.continueSetupToBasics()
+        assertEquals(SetupWizardStep.BASICS, controller.state.value.setupWizard.step)
         assertNull(controller.state.value.setupWizard.error)
     }
 

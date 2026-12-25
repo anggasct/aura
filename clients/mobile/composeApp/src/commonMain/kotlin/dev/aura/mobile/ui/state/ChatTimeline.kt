@@ -1,5 +1,6 @@
 package dev.aura.mobile.ui.state
 
+import dev.aura.mobile.protocol.BudgetLimitFailure
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.protocol.TurnEventExtractor
@@ -52,6 +53,12 @@ sealed interface ChatTimelineItem {
         override val key: String,
         val detail: String,
         val retryPrompt: String?,
+    ) : ChatTimelineItem
+
+    data class BudgetLimitCard(
+        override val key: String,
+        val failure: BudgetLimitFailure,
+        val keptMessage: String?,
     ) : ChatTimelineItem
 
     data class CommandResult(
@@ -208,13 +215,24 @@ fun buildChatTimeline(
 
         if (TurnEventExtractor.isTurnFailed(ev)) {
             flushAssistantTurn(inProgress = false)
-            timeline.add(
-                ChatTimelineItem.FailureNotice(
-                    key = "fail:$evKey",
-                    detail = TurnEventExtractor.extractFailureDetail(ev),
-                    retryPrompt = lastUserPrompt,
-                ),
-            )
+            val budgetFailure = TurnEventExtractor.extractBudgetLimitFailure(ev)
+            if (budgetFailure != null) {
+                timeline.add(
+                    ChatTimelineItem.BudgetLimitCard(
+                        key = "budget:$evKey",
+                        failure = budgetFailure,
+                        keptMessage = lastUserPrompt,
+                    ),
+                )
+            } else {
+                timeline.add(
+                    ChatTimelineItem.FailureNotice(
+                        key = "fail:$evKey",
+                        detail = TurnEventExtractor.extractFailureDetail(ev),
+                        retryPrompt = lastUserPrompt,
+                    ),
+                )
+            }
             return@forEachIndexed
         }
 

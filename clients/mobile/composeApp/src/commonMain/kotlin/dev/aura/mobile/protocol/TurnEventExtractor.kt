@@ -18,6 +18,14 @@ data class FileAttachmentRef(
     val sizeBytes: Long = 0L,
 )
 
+data class BudgetLimitFailure(
+    val code: String,
+    val reason: String,
+    val limitMicros: Long = 0L,
+    val resetsAt: String = "",
+    val provider: String = "",
+)
+
 data class WakeupEventInfo(
     val source: String,
     val childId: String? = null,
@@ -120,6 +128,31 @@ object TurnEventExtractor {
 
     fun isTurnFailed(event: TurnEvent): Boolean =
         event.kind == "turn.failed"
+
+    fun extractBudgetLimitFailure(event: TurnEvent): BudgetLimitFailure? {
+        if (!isTurnFailed(event)) return null
+        val obj = event.payload as? JsonObject ?: return null
+        val code = obj["code"].asStringOrNull()?.trim()?.lowercase().orEmpty()
+        if (code != "budget_exhausted" && code != "scope_budget_exhausted") {
+            return null
+        }
+        val rawReason = obj["reason"].asStringOrNull()?.trim()?.lowercase().orEmpty()
+        val reason = when {
+            rawReason.isNotEmpty() -> rawReason
+            code == "scope_budget_exhausted" -> "scope"
+            else -> "daily"
+        }
+        val limitMicros = ((obj["limit_micros"] as? JsonPrimitive)?.longOrNull ?: 0L).coerceAtLeast(0L)
+        val resetsAt = obj["resets_at"].asStringOrNull()?.trim().orEmpty()
+        val provider = obj["provider"].asStringOrNull()?.trim().orEmpty()
+        return BudgetLimitFailure(
+            code = code,
+            reason = reason,
+            limitMicros = limitMicros,
+            resetsAt = resetsAt,
+            provider = provider,
+        )
+    }
 
     fun extractFailureDetail(event: TurnEvent): String {
         val obj = event.payload as? JsonObject ?: return "Turn failed"

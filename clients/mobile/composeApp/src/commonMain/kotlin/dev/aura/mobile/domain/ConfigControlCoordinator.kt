@@ -6,6 +6,9 @@ import dev.aura.mobile.crypto.IdentityVerificationException
 import dev.aura.mobile.crypto.PlatformCrypto
 import dev.aura.mobile.crypto.SetupUri
 import dev.aura.mobile.network.AuraApiClient
+import dev.aura.mobile.protocol.AiCheckRequest
+import dev.aura.mobile.protocol.AiCheckResponse
+import dev.aura.mobile.protocol.AiLocalResponse
 import dev.aura.mobile.protocol.AppApiException
 import dev.aura.mobile.protocol.ConfigApplyRequest
 import dev.aura.mobile.protocol.ConfigApplyResponse
@@ -27,6 +30,10 @@ import dev.aura.mobile.protocol.SecretMigrateRequest
 import dev.aura.mobile.protocol.SecretMigrateResponse
 import dev.aura.mobile.protocol.SecretWriteRequest
 import dev.aura.mobile.protocol.SetupClaimRequest
+import dev.aura.mobile.protocol.SetupFinishRequest
+import dev.aura.mobile.protocol.SetupFinishResponse
+import dev.aura.mobile.protocol.SetupProgressResponse
+import dev.aura.mobile.protocol.SetupStatusResponse
 import dev.aura.mobile.protocol.SystemRestartRequest
 import dev.aura.mobile.protocol.SystemRestartResponse
 import dev.aura.mobile.protocol.SystemCapabilitiesResponse
@@ -145,6 +152,74 @@ class ConfigControlCoordinator(
         )
         credentialStore.save(state)
         return state
+    }
+
+    suspend fun getSetupStatus(serverUrl: String): SetupStatusResponse =
+        api.getSetupStatus(serverUrl)
+
+    suspend fun getSetupProgress(): SetupProgressResponse {
+        val paired = requirePaired()
+        return api.getSetupProgress(paired.baseUrl, paired.credential)
+    }
+
+    suspend fun getAiLocal(): AiLocalResponse {
+        val paired = requirePaired()
+        return api.getAiLocal(paired.baseUrl, paired.credential)
+    }
+
+    suspend fun checkAi(
+        request: AiCheckRequest,
+        requirePrivateUnlock: Boolean = false,
+        timeoutMs: Long = AuraApiClient.HTTP_AI_CHECK_TIMEOUT_MS,
+    ): AiCheckResponse {
+        val paired = requirePaired()
+        val effectiveRequest = if (requirePrivateUnlock) {
+            val rev = fetchConfig().activeRevision
+            val payload = buildAiCheckUnlockDigestPayload(
+                provider = request.provider,
+                protocol = request.protocol,
+                baseUrl = request.baseUrl,
+                allowPrivateEndpoint = true,
+            )
+            val proof = signConfigAction(
+                actionKind = "config_apply",
+                baseRevision = rev,
+                payloadForDigest = payload,
+                promptTitle = "Confirm home-network address",
+                promptSubtitle = "Allow Aura to check this address in your own network",
+            )
+            request.copy(allowPrivateEndpoint = true, unlockProof = proof)
+        } else {
+            request
+        }
+        return api.checkAi(
+            baseUrl = paired.baseUrl,
+            credential = paired.credential,
+            request = effectiveRequest,
+            timeoutMs = timeoutMs,
+        )
+    }
+
+    suspend fun finishSetup(request: SetupFinishRequest): SetupFinishResponse {
+        val paired = requirePaired()
+        val rev = fetchConfig().activeRevision
+        val unsigned = request.copy(
+            baseRevision = rev,
+            unlockProof = null,
+        )
+        val payload = buildSetupFinishUnlockDigestPayload(unsigned)
+        val proof = signConfigAction(
+            actionKind = "config_apply",
+            baseRevision = rev,
+            payloadForDigest = payload,
+            promptTitle = "Confirm setup",
+            promptSubtitle = "Save your AI and settings, then restart Aura",
+        )
+        return api.finishSetup(
+            baseUrl = paired.baseUrl,
+            credential = paired.credential,
+            request = unsigned.copy(unlockProof = proof),
+        )
     }
 
     suspend fun fetchConfig(section: String? = null): ConfigDocumentResponse {
@@ -582,6 +657,50 @@ class ConfigControlCoordinator(
     companion object {
         fun normalizeProbeBaseUrl(rawUrl: String?): String =
             rawUrl?.trim()?.trimEnd('/').orEmpty()
+
+        fun buildAiCheckUnlockDigestPayload(
+            provider: String,
+            protocol: String?,
+            baseUrl: String?,
+            allowPrivateEndpoint: Boolean,
+        ): JsonObject = buildJsonObject {
+            put("action", "ai_check")
+            put("provider", provider.trim().lowercase())
+            put("protocol", protocol?.trim()?.lowercase().orEmpty())
+            put("base_url", normalizeProbeBaseUrl(baseUrl))
+            put("allow_private_endpoint", allowPrivateEndpoint)
+        }
+
+        fun buildSetupFinishUnlockDigestPayload(request: SetupFinishRequest): JsonObject {
+            val apiKey = request.apiKey
+            val keyHash = if (!apiKey.isNullOrEmpty()) {
+                HexCodec.encodeLower(PlatformCrypto.sha256(apiKey.encodeToByteArray()))
+            } else {
+                ""
+            }
+            return buildJsonObject {
+                put("action", "setup_finish")
+                put("api_key_sha256", keyHash)
+                put("provider", request.provider)
+                put("model", request.model)
+                put("owner_name", request.ownerName)
+                put("time_zone", request.timeZone)
+                put("approval_mode", request.approvalMode)
+                put("base_revision", request.baseRevision)
+                if (!request.protocol.isNullOrEmpty()) {
+                    put("protocol", request.protocol)
+                }
+                if (!request.baseUrl.isNullOrEmpty()) {
+                    put("base_url", request.baseUrl)
+                }
+                if (request.allowPrivateEndpoint) {
+                    put("allow_private_endpoint", true)
+                }
+                if (request.dailyLimitMicros != null) {
+                    put("daily_limit_micros", request.dailyLimitMicros)
+                }
+            }
+        }
 
         fun buildProbeUnlockDigestPayload(
             action: String,
