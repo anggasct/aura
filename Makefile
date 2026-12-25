@@ -23,7 +23,7 @@ PROFILES  := core exec-linux browser-linux native-linux
 # paths, or process vocabulary in shipped code.
 INTERNAL_REFS := (AC|IMP|CAP|ADR)-[0-9]+|feat-[a-z0-9-]+|specs?/|project-docs|development-plan|delivery queue|delivery os|hermes|kanban
 
-.PHONY: web-build web-test build build-all build-profiles build-voice-native test-voice-native plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets plugin-google-drive plugin-google-contacts plugin-google-tasks plugins-google plugin-caldav plugin-carddav plugins-dav test test-shard e2e vet fmt-check lint refs-check model-registry-check arch-check contract-check update-contracts web-bundle-check static-check static-check-darwin verify security eval load soak integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check install deploy-station rollback-station clean
+.PHONY: web-build web-test build build-all build-profiles build-voice-native test-voice-native plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets plugin-google-drive plugin-google-contacts plugin-google-tasks plugins-google plugin-caldav plugin-carddav plugins-dav test test-shard e2e vet fmt-check lint refs-check model-registry-check arch-check contract-check update-contracts tokens-check update-tokens web-bundle-check static-check static-check-darwin verify security eval load soak integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check install deploy-station rollback-station clean
 
 web-build:
 	@if [ "$(SKIP_WEB_BUILD)" = "1" ]; then \
@@ -163,6 +163,12 @@ contract-check:
 update-contracts:
 	$(GO) run ./scripts/export-contracts -write
 
+tokens-check:
+	$(GO) run ./scripts/design-tokens -check
+
+update-tokens:
+	$(GO) run ./scripts/design-tokens -write
+
 refs-check:
 	@found="$$(grep -rInEi '$(INTERNAL_REFS)' --include='*.go' \
 		--exclude-dir=.worktree --exclude-dir=dist . || true)"; \
@@ -183,7 +189,7 @@ model-registry-check:
 web-bundle-check: web-build
 	bash scripts/check-web-bundle.sh
 
-static-check: fmt-check vet lint refs-check model-registry-check arch-check contract-check web-bundle-check release-check
+static-check: fmt-check vet lint refs-check model-registry-check arch-check contract-check tokens-check web-bundle-check release-check
 
 static-check-darwin:
 	GOOS=darwin $(GO) vet ./...

@@ -13,8 +13,12 @@ async function loadTokensCss(): Promise<string> {
   };
   const pathMod = (await import(/* @vite-ignore */ pathSpec)) as {
     resolve: (...parts: string[]) => string;
+    dirname: (p: string) => string;
   };
-  return fsMod.readFileSync(pathMod.resolve('src/styles/tokens.css'), 'utf8');
+  const tokensPath = pathMod.resolve('src/styles/tokens.css');
+  const raw = fsMod.readFileSync(tokensPath, 'utf8');
+  const generated = fsMod.readFileSync(pathMod.resolve(pathMod.dirname(tokensPath), 'tokens.generated.css'), 'utf8');
+  return raw.replace(/@import\s+['"]\.\/tokens\.generated\.css['"]\s*;/, generated);
 }
 
 function makeBaseChatProps(items: ChatTimelineItem[], overrides: Partial<Parameters<typeof ChatWorkspace>[0]> = {}) {

@@ -1,3 +1,5 @@
+@import './tokens.generated.css';
+
 /* ==========================================================================
    Aura v2 Craft — Calm Minimalist & Tactical Precision
    Unified palettes (Monochrome · Stone · Pine) in Light & Dark modes.
@@ -9,41 +11,23 @@
   --font-sans: 'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
-  /* Monochrome Light */
-  --bg-canvas: #ffffff;
-  --bg-rail: #f7f7f8;
-  --bg-surface: #ffffff;
-  --bg-subtle: #f3f3f5;
+  /* Monochrome Light non-token accents & chrome */
   --bg-hover: rgba(17, 17, 19, 0.045);
   --bg-elevated: #ffffff;
-  --bg-bubble-user: #f1f1f4;
   --bg-overlay: rgba(10, 10, 12, 0.48);
 
-  --border-subtle: rgba(10, 10, 12, 0.08);
-  --border-strong: rgba(10, 10, 12, 0.16);
   --border-focus: #111113;
 
-  --ink-primary: #111113;
-  --ink-secondary: #4d4d55;
-  --ink-muted: #5d5d67;
-
-  --accent-bg: #111113;
   --accent-bg-hover: #27272c;
-  --accent-ink: #ffffff;
   --accent-soft: rgba(17, 17, 19, 0.065);
   --accent-soft-ink: #111113;
 
   --success-bg: rgba(31, 122, 76, 0.08);
   --success-border: rgba(31, 122, 76, 0.22);
-  --success-ink: #17663e;
 
-  --warn-bg: rgba(143, 85, 4, 0.08);
   --warn-border: rgba(143, 85, 4, 0.24);
-  --warn-ink: #874e05;
 
-  --danger-bg: rgba(185, 28, 28, 0.07);
   --danger-border: rgba(185, 28, 28, 0.22);
-  --danger-ink: #a61b1b;
   --danger-solid: #b91c1c;
   --danger-solid-hover: #991b1b;
 
@@ -86,11 +70,6 @@
   --shadow-md: 0 6px 20px rgba(10, 10, 12, 0.07), 0 1px 2px rgba(10, 10, 12, 0.04);
   --shadow-lg: 0 18px 44px rgba(10, 10, 12, 0.14), 0 2px 6px rgba(10, 10, 12, 0.05);
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-pill: 999px;
-
   --shimmer-from: rgba(17, 17, 19, 0.05);
   --shimmer-mid: rgba(17, 17, 19, 0.11);
 
@@ -103,54 +82,20 @@
 
 /* Stone Light (Warm Paper) — declared before [data-theme='dark'] so dark overrides cleanly */
 [data-palette='stone'] {
-  --bg-canvas: #faf8f4;
-  --bg-rail: #f2efe9;
-  --bg-surface: #fdfcf9;
-  --bg-subtle: #eeeae2;
   --bg-hover: rgba(28, 26, 23, 0.045);
   --bg-elevated: #ffffff;
-  --bg-bubble-user: #ece7de;
-
-  --border-subtle: rgba(28, 26, 23, 0.085);
-  --border-strong: rgba(28, 26, 23, 0.16);
   --border-focus: #1c1a17;
-
-  --ink-primary: #1a1815;
-  --ink-secondary: #504a42;
-  --ink-muted: #5d564d;
-
-  --accent-bg: #1c1a17;
   --accent-bg-hover: #322e29;
-  --accent-ink: #faf8f4;
   --accent-soft: rgba(28, 26, 23, 0.065);
   --accent-soft-ink: #1a1815;
-
-  --success-ink: #1e623f;
-  --warn-ink: #824d0a;
-  --danger-ink: #a42f2a;
 }
 
 /* Pine Light (Crisp Mineral) — declared before [data-theme='dark'] so dark overrides cleanly */
 [data-palette='pine'] {
-  --bg-canvas: #fbfcfb;
-  --bg-rail: #f2f5f3;
-  --bg-surface: #ffffff;
-  --bg-subtle: #e9efec;
   --bg-hover: rgba(15, 23, 19, 0.045);
   --bg-elevated: #ffffff;
-  --bg-bubble-user: #eaf0ed;
-
-  --border-subtle: rgba(15, 23, 19, 0.085);
-  --border-strong: rgba(15, 23, 19, 0.16);
   --border-focus: #13211a;
-
-  --ink-primary: #111915;
-  --ink-secondary: #435249;
-  --ink-muted: #516157;
-
-  --accent-bg: #13211a;
   --accent-bg-hover: #22382d;
-  --accent-ink: #fbfcfb;
   --accent-soft: rgba(19, 33, 26, 0.07);
   --accent-soft-ink: #111915;
 }
@@ -159,40 +104,22 @@
 [data-theme='dark'],
 [data-theme='dark'][data-palette='graphite'],
 [data-theme='dark'][data-palette='monochrome'] {
-  --bg-canvas: #0a0a0b;
-  --bg-rail: #101012;
-  --bg-surface: #131316;
-  --bg-subtle: #19191d;
   --bg-hover: rgba(255, 255, 255, 0.05);
   --bg-elevated: #18181c;
-  --bg-bubble-user: #1d1d22;
   --bg-overlay: rgba(0, 0, 0, 0.72);
 
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.16);
   --border-focus: rgba(245, 245, 247, 0.78);
 
-  --ink-primary: #f5f5f7;
-  --ink-secondary: #b4b4bd;
-  --ink-muted: #93939e;
-
-  --accent-bg: #f5f5f7;
   --accent-bg-hover: #e2e2e7;
-  --accent-ink: #0a0a0b;
   --accent-soft: rgba(255, 255, 255, 0.085);
   --accent-soft-ink: #f5f5f7;
 
   --success-bg: rgba(56, 161, 105, 0.12);
   --success-border: rgba(56, 161, 105, 0.28);
-  --success-ink: #68d391;
 
-  --warn-bg: rgba(199, 141, 54, 0.12);
   --warn-border: rgba(199, 141, 54, 0.28);
-  --warn-ink: #e8b366;
 
-  --danger-bg: rgba(224, 102, 102, 0.12);
   --danger-border: rgba(224, 102, 102, 0.28);
-  --danger-ink: #f08a8a;
   --danger-solid: #dc2626;
   --danger-solid-hover: #b91c1c;
 
@@ -241,50 +168,20 @@
 
 /* Stone Dark (Warm Obsidian) */
 [data-theme='dark'][data-palette='stone'] {
-  --bg-canvas: #11100f;
-  --bg-rail: #161412;
-  --bg-surface: #191715;
-  --bg-subtle: #23201d;
   --bg-hover: rgba(240, 234, 224, 0.05);
   --bg-elevated: #1e1b18;
-  --bg-bubble-user: #24211e;
-
-  --border-subtle: rgba(240, 234, 224, 0.085);
-  --border-strong: rgba(240, 234, 224, 0.16);
   --border-focus: rgba(235, 229, 220, 0.78);
-
-  --ink-primary: #f2eee7;
-  --ink-secondary: #b5ada2;
-  --ink-muted: #9c9489;
-
-  --accent-bg: #ebe5dc;
   --accent-bg-hover: #dbd2c5;
-  --accent-ink: #141210;
   --accent-soft: rgba(240, 234, 224, 0.085);
   --accent-soft-ink: #f2eee7;
 }
 
 /* Pine Dark (Deep Forest Charcoal) */
 [data-theme='dark'][data-palette='pine'] {
-  --bg-canvas: #0b0d0c;
-  --bg-rail: #101311;
-  --bg-surface: #131614;
-  --bg-subtle: #1b201d;
   --bg-hover: rgba(235, 242, 237, 0.05);
   --bg-elevated: #171c19;
-  --bg-bubble-user: #1c221f;
-
-  --border-subtle: rgba(235, 242, 237, 0.085);
-  --border-strong: rgba(235, 242, 237, 0.16);
   --border-focus: rgba(231, 237, 233, 0.78);
-
-  --ink-primary: #f1f4f2;
-  --ink-secondary: #a7b3ac;
-  --ink-muted: #8f9c94;
-
-  --accent-bg: #e7ede9;
   --accent-bg-hover: #d4dfd8;
-  --accent-ink: #0b0d0c;
   --accent-soft: rgba(235, 242, 237, 0.085);
   --accent-soft-ink: #f1f4f2;
 }
