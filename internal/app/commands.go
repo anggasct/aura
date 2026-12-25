@@ -715,7 +715,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
-	cliBudgeted := newBudgetedModelSource(a.models, usageLedger, staticModelConfigFunc(cfg), &usage.Attribution{
+	cliBudgeted := newBudgetedModelSource(modelSourceOrNil(a.models), usageLedger, staticModelConfigFunc(cfg), &usage.Attribution{
 		PrincipalID:    principal.OwnerID,
 		PrincipalClass: string(principal.ClassOwner),
 		BudgetPool:     usage.PoolChat,
@@ -1257,7 +1257,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		}
 		models.ledger = usageLedger
 		models.logger = a.logger
-		models.judgeModels = budgetedSourceOrNil(newBudgetedModelSource(a.models, usageLedger, staticModelConfigFunc(cfg), &usage.Attribution{
+		models.judgeModels = budgetedSourceOrNil(newBudgetedModelSource(modelSourceOrNil(a.models), usageLedger, staticModelConfigFunc(cfg), &usage.Attribution{
 			PrincipalID:    principal.OwnerID,
 			PrincipalClass: string(principal.ClassOwner),
 			BudgetPool:     usage.PoolChat,
@@ -1415,9 +1415,13 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		ledger:        usageLedger,
 		broker:        lookup,
 		fallbackTools: goalFallbackDefs,
-		models:        modelSourceOrNil(a.models),
-		circuits:      goalCircuits,
-		logger:        a.logger,
+		models: budgetedSourceOrNil(cliBudgeted.WithAttribution(&usage.Attribution{
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: string(principal.ClassOwner),
+			BudgetPool:     usage.PoolProactive,
+		})),
+		circuits: goalCircuits,
+		logger:   a.logger,
 	})
 	if err != nil {
 		return nil, err
@@ -1630,7 +1634,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		db:            a.db,
 		broadcaster:   broadcaster,
 		ledger:        usageLedger,
-		models:        budgetedSourceOrNil(newBudgetedModelSource(a.models, usageLedger, staticModelConfigFunc(cfg), &usage.Attribution{AgentID: auraagent.DefaultID, PrincipalID: principal.OwnerID, PrincipalClass: string(principal.ClassOwner), BudgetPool: usage.PoolReviewer}, a.logger)),
+		models:        budgetedSourceOrNil(newBudgetedModelSource(modelSourceOrNil(a.models), usageLedger, staticModelConfigFunc(cfg), &usage.Attribution{AgentID: auraagent.DefaultID, PrincipalID: principal.OwnerID, PrincipalClass: string(principal.ClassOwner), BudgetPool: usage.PoolReviewer}, a.logger)),
 		staticCatalog: newStaticReviewerCatalog(),
 		dataDir:       reviewerDataDir,
 		logger:        a.logger,

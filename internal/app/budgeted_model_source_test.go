@@ -16,9 +16,11 @@ import (
 	"io/fs"
 	"iter"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,6 +32,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/desktop"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/goals"
+	"github.com/anggasct/aura/internal/modules/meetings"
 	"github.com/anggasct/aura/internal/modules/memory"
 	memoryconsolidation "github.com/anggasct/aura/internal/modules/memory/consolidation"
 	"github.com/anggasct/aura/internal/modules/profile"
@@ -116,6 +119,9 @@ func (s *svc) directField(ctx context.Context) {
 func directParam(ctx context.Context, reg *model.Registry, ledger *usage.Ledger) {
 	m, _ := reg.LLM(ctx, "primary")
 	_, _ = usage.NewBudgeted(m, ledger, "primary", nil, nil)
+	_ = &goalsModuleWiring{models: modelSourceOrNil(reg)}
+	raw := modelSourceOrNil(reg)
+	_ = raw
 }
 `
 	fset := token.NewFileSet()
@@ -124,8 +130,8 @@ func directParam(ctx context.Context, reg *model.Registry, ledger *usage.Ledger)
 		t.Fatalf("ParseFile(bad): %v", err)
 	}
 	violations := findBudgetSourceViolations(fset, "internal/modules/bad/service.go", badFile)
-	if len(violations) < 3 {
-		t.Fatalf("got %d violations %v, want at least 3", len(violations), violations)
+	if len(violations) < 5 {
+		t.Fatalf("got %d violations %v, want at least 5", len(violations), violations)
 	}
 
 	goodSrc := `package good
@@ -139,8 +145,12 @@ type svc struct {
 	models *model.BudgetedSource
 }
 
-func (s *svc) ok(ctx context.Context) {
+func (s *svc) ok(ctx context.Context, reg *model.Registry) {
 	_, _ = s.models.LLM(ctx, "primary")
+	_ = newBudgetedModelSource(modelSourceOrNil(reg))
+	_ = newCapabilityEvalRunner(modelSourceOrNil(reg))
+	_ = newBenchmarkRunner(modelSourceOrNil(reg))
+	_ = &selfImproveModuleWiring{models: modelSourceOrNil(reg)}
 }
 `
 	goodFile, err := parser.ParseFile(fset, "internal/modules/good/service.go", goodSrc, 0)
@@ -229,7 +239,14 @@ func findBudgetSourceViolations(fset *token.FileSet, relPath string, file *ast.F
 			}
 		}
 
+		var stack []ast.Node
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if n == nil {
+				if len(stack) > 0 {
+					stack = stack[:len(stack)-1]
+				}
+				return false
+			}
 			switch node := n.(type) {
 			case *ast.CompositeLit:
 				if !allowPrivacyLit && baseTypeName(node.Type) == "privacyModelSource" {
@@ -241,6 +258,10 @@ func findBudgetSourceViolations(fset *token.FileSet, relPath string, file *ast.F
 					pos := fset.Position(node.Pos())
 					violations = append(violations, fmt.Sprintf("%s:%d calls usage.NewBudgeted outside harness/executor.go or model/budgeted.go", relPath, pos.Line))
 				}
+				if isModelSourceOrNilCall(node.Fun) && !isAllowedModelSourceOrNilSite(node, stack) {
+					pos := fset.Position(node.Pos())
+					violations = append(violations, fmt.Sprintf("%s:%d passes unwrapped modelSourceOrNil outside eval/benchmark/selfimprove/budgeted wiring in %s", relPath, pos.Line, funcKey))
+				}
 				if !allowRegistryInFunc {
 					if sel, ok := node.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "LLM" {
 						if receiverIsModelRegistry(sel.X, regVars, structVars, registryStructFields) {
@@ -250,6 +271,7 @@ func findBudgetSourceViolations(fset *token.FileSet, relPath string, file *ast.F
 					}
 				}
 			}
+			stack = append(stack, n)
 			return true
 		})
 	}
@@ -298,6 +320,64 @@ func isBudgetedWrapCall(expr ast.Expr, usageAliases map[string]bool, relPath str
 	return false
 }
 
+func isModelSourceOrNilCall(expr ast.Expr) bool {
+	return callIdentName(expr) == "modelSourceOrNil"
+}
+
+func isAllowedModelSourceOrNilSite(call *ast.CallExpr, ancestors []ast.Node) bool {
+	if len(ancestors) == 0 {
+		return false
+	}
+	parent := ancestors[len(ancestors)-1]
+	if parentCall, ok := parent.(*ast.CallExpr); ok {
+		switch callIdentName(parentCall.Fun) {
+		case "newBudgetedModelSource":
+			return len(parentCall.Args) > 0 && parentCall.Args[0] == call
+		case "newCapabilityEvalRunner", "newCandidateCapabilityEvalRunner", "newBenchmarkRunner":
+			return slices.Contains(parentCall.Args, ast.Expr(call))
+		}
+		return false
+	}
+	if kv, ok := parent.(*ast.KeyValueExpr); ok && kv.Value == call {
+		keyID, ok := kv.Key.(*ast.Ident)
+		if !ok || keyID.Name != "models" || len(ancestors) < 2 {
+			return false
+		}
+		lit, ok := ancestors[len(ancestors)-2].(*ast.CompositeLit)
+		return ok && baseTypeName(lit.Type) == "selfImproveModuleWiring"
+	}
+	return false
+}
+
+func callIdentName(expr ast.Expr) string {
+	switch fn := expr.(type) {
+	case *ast.Ident:
+		return fn.Name
+	case *ast.SelectorExpr:
+		return fn.Sel.Name
+	}
+	return ""
+}
+
+func TestNewBudgetedModelSourceNilRegistry(t *testing.T) {
+	t.Parallel()
+
+	src := newBudgetedModelSource(modelSourceOrNil(nil), nil, nil, &usage.Attribution{
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: string(principal.ClassOwner),
+		BudgetPool:     usage.PoolChat,
+	}, slog.New(slog.DiscardHandler))
+	if src != nil {
+		t.Fatalf("newBudgetedModelSource(modelSourceOrNil(nil)) = %v, want nil", src)
+	}
+	if budgetedSourceOrNil(src) != nil {
+		t.Fatal("budgetedSourceOrNil(nil) != nil")
+	}
+	if src.WithAttribution(&usage.Attribution{BudgetPool: usage.PoolProactive}) != nil {
+		t.Fatal("nil.WithAttribution() != nil")
+	}
+}
+
 func baseTypeName(expr ast.Expr) string {
 	for {
 		switch node := expr.(type) {
@@ -339,6 +419,10 @@ func TestBudgetLimitCoversEveryCallWithSingleEntryPerRequest(t *testing.T) {
 
 		reply := "Hello from stand-in provider."
 		switch {
+		case strings.Contains(lower, "transcript_data_untrusted"):
+			reply = `{"goals":["Keep context compact"],"decisions":[],"constraints":[],"open_work":[],"facts":["Conversation history summarized."]}`
+		case strings.Contains(lower, "untrusted_meeting_transcript"):
+			reply = "- Discussed daily budget caps."
 		case strings.Contains(lower, "x_norm"):
 			reply = `{"x_norm":500,"y_norm":500,"confidence":0.95,"element_label":"Save"}`
 		case strings.Contains(lower, "score"):
@@ -623,24 +707,94 @@ func TestBudgetLimitCoversEveryCallWithSingleEntryPerRequest(t *testing.T) {
 		return serr
 	}
 
-	runCompaction := func() error {
-		store, serr := compaction.NewIndexedEventSummaryStore(turnstore.NewEventKindReader(db), turnstore.NewEventStore(db))
+	runCompaction := func(sessionID string) error {
+		sessions := turnstore.NewSessionService(db)
+		if err := sessions.Create(ctx, &turn.Session{
+			ID:      sessionID,
+			OwnerID: principal.OwnerID,
+			AgentID: auraagent.DefaultID,
+			Origin:  string(turn.OriginApp),
+		}); err != nil {
+			return err
+		}
+		events := turnstore.NewEventStore(db)
+		baseTime := time.Date(2026, 6, 15, 10, 0, 0, 0, time.UTC)
+		for i := 1; i <= 3; i++ {
+			turnID := fmt.Sprintf("compact-turn-%d", i)
+			userPayload, merr := json.Marshal(map[string]any{
+				"content": map[string]any{
+					"role":  "user",
+					"parts": []map[string]any{{"text": strings.Repeat("user-budget-detail ", 20) + turnID}},
+				},
+			})
+			if merr != nil {
+				return merr
+			}
+			if _, aerr := events.AppendSequenced(ctx, sessionID, &turn.Event{
+				ID:            sessionID + "-" + turnID + "-u",
+				SessionID:     sessionID,
+				TurnID:        turnID,
+				InvocationID:  "inv-" + turnID,
+				Author:        "user",
+				Kind:          turnstore.EventKindMessage,
+				SchemaVersion: 1,
+				Payload:       userPayload,
+				CreatedAt:     baseTime.Add(time.Duration(i*2) * time.Second),
+			}); aerr != nil {
+				return aerr
+			}
+			modelPayload, merr := json.Marshal(map[string]any{
+				"content": map[string]any{
+					"role":  "model",
+					"parts": []map[string]any{{"text": strings.Repeat("assistant-budget-reply ", 20) + turnID}},
+				},
+			})
+			if merr != nil {
+				return merr
+			}
+			if _, aerr := events.AppendSequenced(ctx, sessionID, &turn.Event{
+				ID:            sessionID + "-" + turnID + "-a",
+				SessionID:     sessionID,
+				TurnID:        turnID,
+				InvocationID:  "inv-" + turnID,
+				Author:        "aura",
+				Kind:          turnstore.EventKindMessage,
+				SchemaVersion: 1,
+				Payload:       modelPayload,
+				CreatedAt:     baseTime.Add(time.Duration(i*2+1) * time.Second),
+			}); aerr != nil {
+				return aerr
+			}
+		}
+		store, serr := compaction.NewIndexedEventSummaryStore(turnstore.NewEventKindReader(db), events)
 		if serr != nil {
 			return serr
 		}
+		compactCfg := *cfg.Context
+		compactCfg.Enabled = true
+		compactCfg.RecentCompleteTurns = 1
 		mod, merr := compaction.New(ctx, &compaction.ModuleDeps{
-			Config:      *cfg.Context,
+			Config:      compactCfg,
 			Models:      budgeted,
 			ModelConfig: cfg.Models,
 			ModelRoutes: cfg.ModelRoutes,
 			Store:       store,
-			Events:      turnstore.NewSessionService(db),
+			Events:      sessions,
 			Logger:      slog.New(slog.DiscardHandler),
 		})
 		if merr != nil {
 			return merr
 		}
-		_ = mod
+		res, cerr := mod.CompactSession(ctx, compaction.ProactiveCompactRequest{
+			SessionID:       sessionID,
+			KeepRecentTurns: 1,
+		})
+		if cerr != nil {
+			return cerr
+		}
+		if res.Degraded || res.SummariesWritten == 0 {
+			return fmt.Errorf("compaction did not summarize: degraded=%v summaries=%d reason=%s", res.Degraded, res.SummariesWritten, res.Reason)
+		}
 		return nil
 	}
 
@@ -697,19 +851,44 @@ func TestBudgetLimitCoversEveryCallWithSingleEntryPerRequest(t *testing.T) {
 	}
 
 	runMeetings := func() error {
-		m, merr := budgeted.LLM(ctx, "primary")
-		if merr != nil {
-			return merr
-		}
-		for _, gerr := range m.GenerateContent(ctx, &aurallm.LLMRequest{
-			Contents: []*aurallm.Content{aurallm.NewContentFromText("Summarize meeting notes", aurallm.RoleUser)},
-			Config:   &aurallm.GenerateContentConfig{MaxOutputTokens: 64},
-		}, false) {
-			if gerr != nil {
-				return gerr
+		var meetingLocalLLM aurallm.LLM
+		var meetingCloudLLM aurallm.LLM
+		for _, name := range slices.Sorted(maps.Keys(cfg.Models.Definitions)) {
+			def := cfg.Models.Definitions[name]
+			if def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal {
+				if resolved, mErr := budgeted.LLM(ctx, name); mErr == nil {
+					meetingLocalLLM = resolved
+					break
+				}
 			}
 		}
-		return nil
+		if defID, target, ok := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes); ok {
+			if resolved, mErr := budgeted.LLM(ctx, target); mErr == nil {
+				if def, exists := cfg.Models.Definitions[defID]; exists && def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal {
+					if meetingLocalLLM == nil {
+						meetingLocalLLM = resolved
+					}
+				} else {
+					meetingCloudLLM = resolved
+				}
+			}
+		}
+		synth, serr := meetings.NewLLMSynthesizer(&meetings.LLMSynthesizerOptions{
+			LocalLLM:      meetingLocalLLM,
+			CloudLLM:      meetingCloudLLM,
+			PrivacyConfig: cfg.Privacy,
+			SecretSource:  &strictSecretSource{cfg: &cfg},
+		})
+		if serr != nil {
+			return serr
+		}
+		_, uerr := synth.UpdateRollingNotes(ctx, &meetings.Meeting{
+			ID:    "mtg-budget-1",
+			Title: "Budget Review",
+		}, "", []meetings.TranscriptSegment{
+			{Seq: 1, StartMS: 0, EndMS: 5000, SpeakerLabel: "Owner", Text: "Review daily budget caps."},
+		})
+		return uerr
 	}
 
 	runTalk := func() error {
@@ -819,27 +998,37 @@ func TestBudgetLimitCoversEveryCallWithSingleEntryPerRequest(t *testing.T) {
 		return serr
 	}
 
-	runPersonaEvalAndJudge := func() error {
+	buildPersonaBehaviorModels := func() (*behaviorModels, error) {
 		bm, berr := routedBehaviorModels(&cfg, modelReg)
 		if berr != nil {
-			return berr
+			return nil, berr
 		}
 		bm.ledger = ledger
 		bm.logger = slog.New(slog.DiscardHandler)
 		bm.judgeModels = budgeted
+		return bm, nil
+	}
+
+	runPersonaEvalConverse := func() error {
+		bm, berr := buildPersonaBehaviorModels()
+		if berr != nil {
+			return berr
+		}
 		def, ok := agentReg.Lookup(auraagent.DefaultID)
 		if !ok {
 			return errors.New("default persona missing")
 		}
-		if _, cerr := bm.converse(ctx, &def, principal.ClassOwner, []string{"Hello persona"}); cerr != nil {
-			return cerr
+		_, cerr := bm.converse(ctx, &def, principal.ClassOwner, []string{"Hello persona"})
+		return cerr
+	}
+
+	runPersonaEvalJudge := func() error {
+		bm, berr := buildPersonaBehaviorModels()
+		if berr != nil {
+			return berr
 		}
 		_, jerr := bm.judge("primary")(ctx, "Score this reply as JSON")
 		return jerr
-	}
-
-	if err := runCompaction(); err != nil {
-		t.Fatalf("compaction setup: %v", err)
 	}
 
 	beforePhase := []struct {
@@ -849,6 +1038,7 @@ func TestBudgetLimitCoversEveryCallWithSingleEntryPerRequest(t *testing.T) {
 		{"chat", func() error { return runChat("turn-before-1") }},
 		{"title", func() error { return runTitle("app:main:title-before") }},
 		{"memory_summary", runMemorySummary},
+		{"compaction", func() error { return runCompaction("app:main:compact-before") }},
 		{"profile", runProfile},
 		{"memory_consolidation", runMemoryConsolidation},
 		{"vision_grounding", runVisionGrounding},
@@ -857,7 +1047,8 @@ func TestBudgetLimitCoversEveryCallWithSingleEntryPerRequest(t *testing.T) {
 		{"goals", runGoals},
 		{"reviewer", runReviewer},
 		{"self_improve", runSelfImprove},
-		{"persona_eval_and_judge", runPersonaEvalAndJudge},
+		{"persona_eval_converse", runPersonaEvalConverse},
+		{"persona_eval_judge", runPersonaEvalJudge},
 	}
 
 	for _, step := range beforePhase {
@@ -889,6 +1080,7 @@ func TestBudgetLimitCoversEveryCallWithSingleEntryPerRequest(t *testing.T) {
 		{"chat", false, func() error { return runChat("turn-after-1") }},
 		{"title", true, func() error { return runTitle("app:main:title-after") }},
 		{"memory_summary", false, runMemorySummary},
+		{"compaction", false, func() error { return runCompaction("app:main:compact-after") }},
 		{"profile", false, runProfile},
 		{"memory_consolidation", false, runMemoryConsolidation},
 		{"vision_grounding", false, runVisionGrounding},
@@ -897,7 +1089,8 @@ func TestBudgetLimitCoversEveryCallWithSingleEntryPerRequest(t *testing.T) {
 		{"goals", false, runGoals},
 		{"reviewer", false, runReviewer},
 		{"self_improve", false, runSelfImprove},
-		{"persona_eval_and_judge", false, runPersonaEvalAndJudge},
+		{"persona_eval_converse", false, runPersonaEvalConverse},
+		{"persona_eval_judge", false, runPersonaEvalJudge},
 	}
 
 	for _, step := range afterPhase {

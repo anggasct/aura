@@ -146,3 +146,69 @@ func TestProviderDisplayName(t *testing.T) {
 		}
 	}
 }
+
+func TestBudgetedSourceResolveDefinitionID(t *testing.T) {
+	t.Parallel()
+
+	modelsCfg := Config{
+		Routing: map[string]string{
+			"agent":     "primary",
+			"summarize": "aux",
+		},
+		Definitions: map[string]Definition{
+			"zeta_shared":  {Protocol: ProtocolOpenAIResponses, Model: "shared-model"},
+			"alpha_shared": {Protocol: ProtocolOpenAIResponses, Model: "shared-model"},
+			"mid_shared":   {Protocol: ProtocolOpenAIResponses, Model: "shared-model"},
+			"custom_main":  {Protocol: ProtocolOpenAIResponses, Model: "gpt-custom"},
+		},
+	}
+	routesCfg := map[string]ModelRoute{
+		"primary": {Candidates: []string{"custom_main"}},
+		"aux":     {Candidates: []string{"zeta_shared"}},
+	}
+
+	src, err := NewBudgetedSource(&BudgetedSourceOptions{
+		Source: Set{},
+		Config: func() (Config, map[string]ModelRoute) { return modelsCfg, routesCfg },
+	})
+	if err != nil {
+		t.Fatalf("NewBudgetedSource: %v", err)
+	}
+
+	if got := src.resolveDefinitionID(""); got != "custom_main" {
+		t.Fatalf("resolveDefinitionID(empty) = %q, want custom_main", got)
+	}
+	if got := src.resolveDefinitionID("   "); got != "custom_main" {
+		t.Fatalf("resolveDefinitionID(blank) = %q, want custom_main", got)
+	}
+	if got := src.resolveDefinitionID("primary"); got != "custom_main" {
+		t.Fatalf("resolveDefinitionID(primary) = %q, want custom_main", got)
+	}
+	if got := src.resolveDefinitionID("summarize"); got != "zeta_shared" {
+		t.Fatalf("resolveDefinitionID(summarize) = %q, want zeta_shared", got)
+	}
+	for range 20 {
+		if got := src.resolveDefinitionID("shared-model"); got != "alpha_shared" {
+			t.Fatalf("resolveDefinitionID(shared-model) = %q, want alpha_shared", got)
+		}
+	}
+
+	emptyCfgSrc, err := NewBudgetedSource(&BudgetedSourceOptions{
+		Source: Set{},
+		Config: func() (Config, map[string]ModelRoute) { return Config{}, nil },
+	})
+	if err != nil {
+		t.Fatalf("NewBudgetedSource(emptyCfg): %v", err)
+	}
+	if got := emptyCfgSrc.resolveDefinitionID(""); got != "primary" {
+		t.Fatalf("resolveDefinitionID(empty with empty cfg) = %q, want primary", got)
+	}
+
+	nilCfgSrc, err := NewBudgetedSource(&BudgetedSourceOptions{Source: Set{}})
+	if err != nil {
+		t.Fatalf("NewBudgetedSource(nilCfg): %v", err)
+	}
+	if got := nilCfgSrc.resolveDefinitionID(""); got != "primary" {
+		t.Fatalf("resolveDefinitionID(empty with nil cfg) = %q, want primary", got)
+	}
+}

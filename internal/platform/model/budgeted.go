@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 
 	aurallm "github.com/anggasct/aura/internal/platform/llm"
@@ -127,10 +129,16 @@ func (s *BudgetedSource) LLMWithAttribution(ctx context.Context, name string, at
 
 func (s *BudgetedSource) resolveDefinitionID(name string) string {
 	trimmed := strings.TrimSpace(name)
-	if s.config == nil || trimmed == "" {
+	if s.config == nil {
 		return cmp.Or(trimmed, "primary")
 	}
 	modelsCfg, routesCfg := s.config()
+	if trimmed == "" {
+		if defID, _, ok := ResolveDefaultTarget(modelsCfg, routesCfg); ok && strings.TrimSpace(defID) != "" {
+			return strings.TrimSpace(defID)
+		}
+		return "primary"
+	}
 	if r, ok := routesCfg[trimmed]; ok && len(r.Candidates) > 0 {
 		if candidate := strings.TrimSpace(r.Candidates[0]); candidate != "" {
 			return candidate
@@ -149,7 +157,7 @@ func (s *BudgetedSource) resolveDefinitionID(name string) string {
 			return mapped
 		}
 	}
-	for defID := range modelsCfg.Definitions {
+	for _, defID := range slices.Sorted(maps.Keys(modelsCfg.Definitions)) {
 		if modelsCfg.Definitions[defID].Model == trimmed {
 			return defID
 		}

@@ -93,7 +93,7 @@ func formatUSDLimit(micros int64) string {
 	if micros%10_000 == 0 {
 		return fmt.Sprintf("$%d.%02d", micros/1_000_000, (micros%1_000_000)/10_000)
 	}
-	formatted := fmt.Sprintf("$%.6f", float64(micros)/1_000_000)
+	formatted := fmt.Sprintf("$%d.%06d", micros/1_000_000, micros%1_000_000)
 	return strings.TrimRight(formatted, "0")
 }
 

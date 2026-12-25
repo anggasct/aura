@@ -465,6 +465,13 @@ func TestFormatBudgetRefusalText(t *testing.T) {
 			want:        "Today's $10.50 limit is reached. Nothing more goes to your AI provider until midnight unless you allow it.",
 		},
 		{
+			name:        "daily sub-cent micros",
+			reason:      RefusalReasonDaily,
+			limitMicros: 1_500,
+			provider:    "OpenAI",
+			want:        "Today's $0.0015 limit is reached. Nothing more goes to OpenAI until midnight unless you allow it.",
+		},
+		{
 			name:        "monthly",
 			reason:      RefusalReasonMonthly,
 			limitMicros: 50_000_000,
