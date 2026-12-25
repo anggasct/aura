@@ -1562,14 +1562,14 @@ impl DaemonSupervisor {
     }
 
     pub fn status(&self) -> Result<DaemonStatus, DesktopError> {
-        struct PendingRestart {
-            req: LastRuntimeRequest,
+        struct PendingExitWork {
+            restart: Option<(Duration, Box<LastRuntimeRequest>)>,
             old_ipc: Option<AstralIpcServerHandle>,
             prev_watcher: Option<JoinHandle<()>>,
             rt: tokio::runtime::Handle,
         }
 
-        let mut restart_now: Option<PendingRestart> = None;
+        let mut exit_work: Option<PendingExitWork> = None;
         let status = {
             let mut guard = self.inner.lock().map_err(|_| {
                 DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
@@ -1580,23 +1580,39 @@ impl DaemonSupervisor {
             if let Some(ref mut proc) = guard.running {
                 if let Some(rt) = rt_handle {
                     if let Ok(Some(exit_status)) = proc.child.try_wait() {
+                        let req = proc.last_request.clone();
+                        let old_ipc = proc.astral_ipc.take();
+                        let prev_watcher = guard.watcher.take();
+                        guard.running = None;
                         if exit_status.code() == Some(EXIT_CODE_RESTART_REQUESTED) {
-                            let req = proc.last_request.clone();
-                            let old_ipc = proc.astral_ipc.take();
-                            let prev_watcher = guard.watcher.take();
-                            guard.running = None;
                             guard.restart_pending = true;
-                            restart_now = Some(PendingRestart {
-                                req,
+                            exit_work = Some(PendingExitWork {
+                                restart: Some((Duration::ZERO, Box::new(req))),
                                 old_ipc,
                                 prev_watcher,
                                 rt,
                             });
                         } else {
-                            guard.running = None;
-                            let decision = guard.backoff.record_crash(Instant::now());
-                            if decision == BackoffDecision::RequireSafeMode {
-                                guard.safe_mode_required = true;
+                            match guard.backoff.record_crash(Instant::now()) {
+                                BackoffDecision::RestartAfter(delay) => {
+                                    guard.restart_pending = true;
+                                    exit_work = Some(PendingExitWork {
+                                        restart: Some((delay, Box::new(req))),
+                                        old_ipc,
+                                        prev_watcher,
+                                        rt,
+                                    });
+                                }
+                                BackoffDecision::RequireSafeMode => {
+                                    guard.safe_mode_required = true;
+                                    guard.restart_pending = false;
+                                    exit_work = Some(PendingExitWork {
+                                        restart: None,
+                                        old_ipc,
+                                        prev_watcher,
+                                        rt,
+                                    });
+                                }
                             }
                         }
                     }
@@ -1604,12 +1620,12 @@ impl DaemonSupervisor {
             }
             build_status(&guard)
         };
-        if let Some(PendingRestart {
-            req,
+        if let Some(PendingExitWork {
+            restart,
             old_ipc,
             prev_watcher,
             rt,
-        }) = restart_now
+        }) = exit_work
         {
             if let Some(handle) = prev_watcher {
                 handle.abort();
@@ -1619,17 +1635,23 @@ impl DaemonSupervisor {
                 if let Some(ipc) = old_ipc {
                     ipc.shutdown().await;
                 }
-                let should_restart = supervisor
-                    .inner
-                    .lock()
-                    .map(|mut g| {
-                        let ok = g.running.is_none() && !g.safe_mode_required && g.restart_pending;
-                        g.restart_pending = false;
-                        ok
-                    })
-                    .unwrap_or(false);
-                if should_restart {
-                    supervisor.restart_from_last(req).await;
+                if let Some((delay, req)) = restart {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    let should_restart = supervisor
+                        .inner
+                        .lock()
+                        .map(|mut g| {
+                            let ok =
+                                g.running.is_none() && !g.safe_mode_required && g.restart_pending;
+                            g.restart_pending = false;
+                            ok
+                        })
+                        .unwrap_or(false);
+                    if should_restart {
+                        supervisor.restart_from_last(*req).await;
+                    }
                 }
             });
         }
