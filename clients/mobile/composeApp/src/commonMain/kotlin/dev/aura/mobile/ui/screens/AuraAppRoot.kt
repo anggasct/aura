@@ -1630,6 +1630,7 @@ private fun AuraSettingsAndConfigRouteScreen(
                         onSelectOptionalChannel = { controller.selectSetupOptionalChannel(it) },
                         onUpdateOptionalChannelToken = { controller.updateSetupOptionalChannelToken(it) },
                         onFinishSetup = { skip -> controller.finishSetupWizard(skip) },
+                        onRetryRestartWait = { controller.retrySetupRestartWait() },
                         onEnterApp = { controller.completeOnboarding() },
                     ),
                 )
@@ -1659,6 +1660,7 @@ private fun AuraSettingsAndConfigRouteScreen(
                     onExportYaml = { controller.exportConfigYaml() },
                     onImportYaml = { yaml, reason -> controller.importConfigYaml(yaml, reason) },
                     onRequestRestart = { controller.requestServerRestart() },
+                    onRetryRestartWait = { controller.retryConfigRestartWait() },
                     onUpdateInspectorQuery = { controller.updateInspectorQuery(it) },
                     onOpenPairedDevices = {
                         controller.openDevicesAndNodes(returnTo = AppRoute.CONFIG_CONTROL)

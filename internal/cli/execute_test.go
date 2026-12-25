@@ -60,12 +60,15 @@ func TestExecuteContextUnknownCommandViaProcessArgs(t *testing.T) {
 func TestContextForCommandCancelsOnInterrupt(t *testing.T) {
 	signals := make(chan os.Signal, 1)
 	ctx := context.Background()
-	executionCtx, stop := contextForCommand(ctx, NewRootCommand(), []string{"server"}, signals)
+	executionCtx, interrupted, stop := contextForCommand(ctx, NewRootCommand(), []string{"server"}, signals)
 	signals <- os.Interrupt
 	select {
 	case <-executionCtx.Done():
 	case <-time.After(time.Second):
 		t.Fatal("non-chat command context was not cancelled")
+	}
+	if !interrupted() {
+		t.Fatal("interrupted = false, want true")
 	}
 	stop()
 }
@@ -73,12 +76,15 @@ func TestContextForCommandCancelsOnInterrupt(t *testing.T) {
 func TestContextForChatLeavesInterruptsForConsole(t *testing.T) {
 	signals := make(chan os.Signal, 1)
 	ctx := context.Background()
-	executionCtx, stop := contextForCommand(ctx, NewRootCommand(), []string{"chat"}, signals)
+	executionCtx, interrupted, stop := contextForCommand(ctx, NewRootCommand(), []string{"chat"}, signals)
 	defer stop()
 	signals <- os.Interrupt
 	select {
 	case <-executionCtx.Done():
 		t.Fatal("chat context cancelled by process interrupt bridge")
 	default:
+	}
+	if interrupted() {
+		t.Fatal("chat context marked interrupted")
 	}
 }

@@ -35,7 +35,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -8042,6 +8041,7 @@ func buildAppChannel(
 			Config:                settings,
 			DefaultDeliveryMode:   cfg.Runtime.DeliveryMode,
 			Identity:              identity,
+			BootID:                rand.Text(),
 			Store:                 store,
 			Sessions:              &appSessionStoreAdapter{db: db, ss: turnstore.NewSessionService(db), ts: appTurns},
 			Turns:                 &appTurnSubmitter{engine: engine, hub: hub, logger: logger},
@@ -21764,6 +21764,7 @@ type configControlWiring struct {
 	diagStore        *diagnostics.Store
 	diagForwarder    *diagnostics.SentryForwarder
 	appServerRef     *atomic.Pointer[appchannel.Server]
+	requestRestart   func()
 	logger           *slog.Logger
 }
 
@@ -21872,14 +21873,10 @@ func buildConfigControlService(ctx context.Context, w *configControlWiring) (*ap
 	}
 
 	restartFn := func(context.Context) error {
-		go func() {
-			time.Sleep(150 * time.Millisecond)
-			if proc, findErr := os.FindProcess(os.Getpid()); findErr == nil {
-				if sigErr := proc.Signal(syscall.SIGTERM); sigErr != nil {
-					_ = proc.Kill()
-				}
-			}
-		}()
+		if w.requestRestart == nil {
+			return fault.New(configcontrol.ErrorCodeUnavailable, "server restart controller is unavailable")
+		}
+		w.requestRestart()
 		return nil
 	}
 

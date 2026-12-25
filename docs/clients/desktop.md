@@ -14,7 +14,7 @@ Aura Desktop is packaged as native installers for each platform:
 
 Built-in updates are cryptographically signed over HTTPS and always ask for your confirmation before installing.
 
-- **Local Engine Profiles:** Because the local Aura server is bundled and digest-pinned inside Aura Desktop, **Settings → System → Operations & Runtime** directs you to **Desktop Updates** so the desktop shell and local server update together safely.
+- **Local Engine Profiles:** Because the local Aura server is bundled and digest-pinned inside Aura Desktop, **Settings → System → Operations & Runtime** directs you to **Desktop Updates** so the desktop shell and local server update together safely. When you apply a setting that restarts Aura (`Save & Restart`), the local sidecar exits cleanly with code `75` and Aura Desktop restarts it immediately on the exact same loopback port with a fresh local IPC channel—never counting requested restarts as crashes or triggering Safe Mode.
 - **Remote Server Profiles:** When connected to a self-hosted Linux `systemd --user` server, you can trigger 1-tap signed server updates and rollbacks directly from **Settings → System → Operations & Runtime** using Aura Desktop's native OS confirmation dialog. Aura Desktop also sends its client platform and version headers on every HTTP and WebSocket request for smooth server compatibility checks.
 
 ## Connection Modes

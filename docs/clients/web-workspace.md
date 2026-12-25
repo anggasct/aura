@@ -78,4 +78,4 @@ Web, Desktop, and Mobile share the **exact same 6-group Settings hierarchy**—z
 
 ### Automatic Workspace Reload After Server Updates
 
-Because the Web App is embedded directly inside your Aura Server binary, open browser tabs watch server version headers automatically. As soon as your server updates (or reports a newer minimum workspace version), Aura displays a **Reload Web Workspace** banner so you can refresh into the matching UI in one click without losing your session.
+Because the Web App is embedded directly inside your Aura Server binary, open browser tabs watch server version headers automatically. As soon as your server updates (or reports a newer minimum workspace version), Aura displays a **Reload Web Workspace** banner so you can refresh into the matching UI in one click without losing your session. Whenever you trigger a server restart (**Save & Restart** or **Restart**), the Web and Desktop workspace polls `GET /v1/app/identity` every 2 seconds until the server's `boot_id` changes—treating temporary connection errors and `429` responses as still starting—and shows `"Aura hasn't come back yet"` with a **Try again** button after 60 seconds.

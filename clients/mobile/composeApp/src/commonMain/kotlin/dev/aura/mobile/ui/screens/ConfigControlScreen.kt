@@ -107,6 +107,7 @@ data class ConfigControlCallbacks(
     val onExportYaml: () -> Unit,
     val onImportYaml: (yaml: String, reason: String) -> Unit,
     val onRequestRestart: () -> Unit,
+    val onRetryRestartWait: () -> Unit = {},
     val onUpdateInspectorQuery: (String) -> Unit,
     val onOpenPairedDevices: () -> Unit,
 )
@@ -142,6 +143,11 @@ fun ConfigControlScreen(
                 )
             },
         )
+
+        if (state.restartTimedOut) {
+            RestartLateBanner(onTryAgain = callbacks.onRetryRestartWait)
+            HorizontalDivider(color = c.hairline)
+        }
 
         if (state.pendingRestart) {
             Row(
@@ -1799,5 +1805,38 @@ private fun StatusCard(text: String, isError: Boolean) {
             modifier = Modifier.size(16.dp),
         )
         Text(text, style = MaterialTheme.typography.labelMedium, color = if (isError) c.danger else c.ink)
+    }
+}
+
+@Composable
+private fun RestartLateBanner(onTryAgain: () -> Unit) {
+    val c = LocalAuraColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(c.warnBg)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(AuraIcons.AlertTriangle, contentDescription = null, tint = c.warn, modifier = Modifier.size(16.dp))
+            Text(
+                "Aura hasn't come back yet",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = c.warn,
+            )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        AuraActionButton(
+            label = "Try again",
+            variant = AuraButtonVariant.Primary,
+            dense = true,
+            onClick = onTryAgain,
+        )
     }
 }

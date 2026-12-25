@@ -52,6 +52,12 @@ import {
   normalizeProbeBaseUrl,
   resolveCanonicalProbeTarget,
 } from '../../platform/probeDigest';
+import {
+  RESTART_LATE_MESSAGE,
+  fetchCurrentBootId,
+  probeServerBootId,
+  waitForServerRestart,
+} from '../../platform/restartWait';
 import { createWebAuthnCredential } from '../../platform/webauthn';
 import { AdvancedInspectorScreen } from './AdvancedInspectorScreen';
 import { AuraAstralSettingsScreen } from './AuraAstralSettingsScreen';
@@ -111,6 +117,13 @@ interface PendingPasskeyAction {
   execute: () => Promise<void>;
   executeSecondary?: () => Promise<void>;
   onCancel?: () => void;
+}
+
+interface RestartWaitState {
+  status: 'waiting' | 'late';
+  previousBootId: string | null;
+  revision?: number;
+  onCommitted?: () => Promise<void>;
 }
 
 interface AvatarProfileRecord {
@@ -206,6 +219,7 @@ export function SettingsHub({
   const [schemaDirty, setSchemaDirty] = useState(false);
   const [remoteConfigStale, setRemoteConfigStale] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [restartWait, setRestartWait] = useState<RestartWaitState | null>(null);
 
   const dirtyRef = useRef(false);
   dirtyRef.current = formDirty || schemaDirty || passkeyModal !== null;
@@ -213,6 +227,14 @@ export function SettingsHub({
   activeRevisionRef.current = doc?.active_revision ?? null;
   const lastHandledConfigFrameRef = useRef<HubFrame | null>(null);
   const restartingRef = useRef(false);
+  const restartAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      restartAbortRef.current?.abort();
+      restartAbortRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     setSection(normalizeSettingsSection(initialSection));
@@ -533,6 +555,7 @@ export function SettingsHub({
             webauthnOptions: ch.webauthn_options,
           });
         }
+        const previousBootId = restartAfterApply ? await fetchCurrentBootId(client) : null;
         const res = await client.applyPatch({
           baseRevision: doc.active_revision,
           patch,
@@ -566,7 +589,13 @@ export function SettingsHub({
                 }
               : { kind: 'success', text: `Saved revision #${res.revision}.` },
         );
-        if (!res.restarting) {
+        if (res.restarting) {
+          void beginRestartWait({
+            previousBootId,
+            revision: res.revision,
+            onCommitted,
+          });
+        } else {
           await refreshAll();
         }
         resolve(true);
@@ -940,6 +969,60 @@ export function SettingsHub({
     }
   };
 
+  const beginRestartWait = async (params: {
+    previousBootId: string | null;
+    revision?: number;
+    onCommitted?: () => Promise<void>;
+  }) => {
+    restartAbortRef.current?.abort();
+    const controller = new AbortController();
+    restartAbortRef.current = controller;
+    setRestartWait({
+      status: 'waiting',
+      previousBootId: params.previousBootId,
+      revision: params.revision,
+      onCommitted: params.onCommitted,
+    });
+    const outcome = await waitForServerRestart({
+      previousBootId: params.previousBootId,
+      probe: () => probeServerBootId(client),
+      signal: controller.signal,
+    });
+    if (controller.signal.aborted || outcome.status === 'cancelled') {
+      return;
+    }
+    if (outcome.status === 'timed_out') {
+      setRestartWait({
+        status: 'late',
+        previousBootId: params.previousBootId,
+        revision: params.revision,
+        onCommitted: params.onCommitted,
+      });
+      return;
+    }
+    restartingRef.current = false;
+    setRestartWait(null);
+    let postCommitError: string | null = null;
+    if (params.onCommitted) {
+      try {
+        await params.onCommitted();
+      } catch (postErr) {
+        postCommitError = postErr instanceof Error ? postErr.message : 'Post-commit update failed';
+      }
+    }
+    setNotice(
+      postCommitError
+        ? {
+            kind: 'danger',
+            text: `Aura is back, but follow-up update failed: ${postCommitError}`,
+          }
+        : params.revision
+          ? { kind: 'success', text: `Changes saved (rev #${params.revision}). Aura is back.` }
+          : { kind: 'success', text: 'Aura is back.' },
+    );
+    await refreshAll();
+  };
+
   const handleRestart = async () => {
     if (!doc) return;
     setNotice(null);
@@ -952,6 +1035,7 @@ export function SettingsHub({
         reasons: ['system_restart'],
         diffs: [],
         execute: async () => {
+          const previousBootId = await fetchCurrentBootId(client);
           const ch = await client.issueChallenge('system_restart', doc.active_revision, payloadSHA);
           const proof = await client.bridge.signUnlockChallenge({
             domain: 'config',
@@ -962,8 +1046,10 @@ export function SettingsHub({
             webauthnOptions: ch.webauthn_options,
           });
           await client.restartSystem(reason, proof);
+          restartingRef.current = true;
           setPasskeyModal(null);
-          setNotice({ kind: 'success', text: 'Graceful restart scheduled.' });
+          setNotice({ kind: 'success', text: 'Aura is restarting and will reconnect automatically.' });
+          void beginRestartWait({ previousBootId });
         },
       });
     } catch (err) {
@@ -1055,6 +1141,29 @@ export function SettingsHub({
         </div>
 
         <DesktopUpdatePanel bridge={client.bridge} />
+
+      {restartWait?.status === 'late' && (
+        <div className="banner banner-warn" role="alert" data-testid="restart-late-banner">
+          <div className="row-actions">
+            <AlertTriangleIcon size={18} />
+            <span>{RESTART_LATE_MESSAGE}</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() =>
+              void beginRestartWait({
+                previousBootId: restartWait.previousBootId,
+                revision: restartWait.revision,
+                onCommitted: restartWait.onCommitted,
+              })
+            }
+          >
+            <RefreshIcon size={14} />
+            <span>Try again</span>
+          </button>
+        </div>
+      )}
 
       {doc?.pending_restart && (
         <div className="banner" role="alert" data-testid="restart-required-banner">

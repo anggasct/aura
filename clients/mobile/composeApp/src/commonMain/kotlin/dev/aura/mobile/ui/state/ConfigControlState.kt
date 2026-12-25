@@ -328,6 +328,8 @@ data class SetupWizardUiState(
     val committedRevision: Long = 0L,
     val restartPending: Boolean = false,
     val restarting: Boolean = false,
+    val restartTimedOut: Boolean = false,
+    val restartPreviousBootId: String? = null,
 ) {
     val budgetTokensValidationError: String?
         get() {
@@ -450,6 +452,8 @@ data class ConfigControlUiState(
     val statusNotice: String? = null,
     val error: String? = null,
     val missingConfigAdmin: Boolean = false,
+    val restartTimedOut: Boolean = false,
+    val restartPreviousBootId: String? = null,
 ) {
     val activeRevision: Long get() = document?.activeRevision ?: 0L
     val pendingRestart: Boolean get() = document?.pendingRestart == true

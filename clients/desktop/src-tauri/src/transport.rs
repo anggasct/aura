@@ -133,6 +133,8 @@ pub struct IdentityProof {
     pub signature: String,
     #[serde(default)]
     pub api_level: i32,
+    #[serde(default)]
+    pub boot_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +145,8 @@ pub struct VerifiedServerIdentity {
     pub public_base_url: String,
     #[serde(default)]
     pub api_level: i32,
+    #[serde(default)]
+    pub boot_id: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -543,6 +547,7 @@ pub fn verify_server_identity_proof(
         public_key_ed25519: BASE64.encode(pub_arr),
         public_base_url: expected_canonical,
         api_level: proof.api_level,
+        boot_id: proof.boot_id.clone(),
     })
 }
 

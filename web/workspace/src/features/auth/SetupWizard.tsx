@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AuraApiError, type AuraWorkspaceClient } from '../../api/client';
 import type {
   DiscoveredModel,
@@ -10,6 +10,12 @@ import { formatContextTokens } from '../../components/ModelDiscoveryPicker';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import { canonicalJson, generateAndStoreDeviceKey, sha256Hex } from '../../platform/crypto';
 import { computeProbeUnlockPayloadSha256 } from '../../platform/probeDigest';
+import {
+  RESTART_LATE_MESSAGE,
+  fetchCurrentBootId,
+  probeServerBootId,
+  waitForServerRestart,
+} from '../../platform/restartWait';
 import { createWebAuthnCredential, isWebAuthnSupported } from '../../platform/webauthn';
 import { formatPricingPill, slugifyModelKey } from '../settings/ModelsScreen';
 
@@ -121,6 +127,15 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
   const [telegramToken, setTelegramToken] = useState('');
   const [phase, setPhase] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [restartLate, setRestartLate] = useState<{ previousBootId: string | null } | null>(null);
+  const restartAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      restartAbortRef.current?.abort();
+      restartAbortRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -537,6 +552,7 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
         });
       }
 
+      const previousBootId = restartAfterApply ? await fetchCurrentBootId(client) : null;
       const applied = await client.applyPatch({
         baseRevision,
         patch,
@@ -546,16 +562,8 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
       });
 
       if (applied.restarting) {
-        setPhase('Activating capabilities & restarting Aura…');
-        for (let attempt = 0; attempt < 12; attempt += 1) {
-          await new Promise((resolve) => setTimeout(resolve, 600));
-          try {
-            await client.getMe();
-            break;
-          } catch {
-            // Daemon is mid-restart; retry until back online.
-          }
-        }
+        await waitAndCompleteRestart(previousBootId);
+        return;
       }
 
       setPhase(null);
@@ -563,6 +571,35 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
     } catch (err) {
       setPhase(null);
       setError(err instanceof Error ? err.message : 'Failed to commit initial configuration');
+    }
+  };
+
+  const waitAndCompleteRestart = async (previousBootId: string | null) => {
+    restartAbortRef.current?.abort();
+    const controller = new AbortController();
+    restartAbortRef.current = controller;
+    setRestartLate(null);
+    setError(null);
+    setPhase('Activating capabilities & restarting Aura…');
+    try {
+      const outcome = await waitForServerRestart({
+        previousBootId,
+        probe: () => probeServerBootId(client),
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || outcome.status === 'cancelled') {
+        return;
+      }
+      if (outcome.status === 'timed_out') {
+        setPhase(null);
+        setRestartLate({ previousBootId });
+        return;
+      }
+      setPhase(null);
+      await onComplete();
+    } catch (err) {
+      setPhase(null);
+      setError(err instanceof Error ? err.message : 'Failed to reconnect after restart');
     }
   };
 
@@ -624,6 +661,19 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
         </div>
 
         {phase && <PhaseProgress label={phase} />}
+        {restartLate && (
+          <div className="banner banner-warn" role="alert" data-testid="setup-restart-late-banner">
+            <span>{RESTART_LATE_MESSAGE}</span>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => void waitAndCompleteRestart(restartLate.previousBootId)}
+            >
+              <RefreshIcon size={14} />
+              <span>Try again</span>
+            </button>
+          </div>
+        )}
         {error && (
           <div className="banner banner-danger" role="alert">
             <span>{error}</span>

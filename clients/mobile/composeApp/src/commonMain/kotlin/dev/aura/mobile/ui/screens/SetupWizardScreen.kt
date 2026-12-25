@@ -93,6 +93,7 @@ data class SetupWizardCallbacks(
     val onSelectOptionalChannel: (String) -> Unit,
     val onUpdateOptionalChannelToken: (String) -> Unit,
     val onFinishSetup: (skipChannel: Boolean) -> Unit,
+    val onRetryRestartWait: () -> Unit = {},
     val onEnterApp: () -> Unit,
 )
 
@@ -534,6 +535,7 @@ fun SetupWizardScreen(
 
                 SetupWizardStep.COMPLETE -> {
                     val readySubtitle = when {
+                        state.restartTimedOut -> "Aura hasn't come back yet"
                         state.restarting -> "Setup is locked. Aura is restarting now to activate your selected capabilities and will reconnect automatically."
                         state.restartPending -> "Setup is locked (rev #${state.committedRevision}). Restart your Aura server so newly enabled capabilities become active."
                         else -> "Setup Mode is now permanently locked. Configuration revision #${state.committedRevision} is active."
@@ -542,6 +544,14 @@ fun SetupWizardScreen(
                         title = "Aura Is Ready",
                         subtitle = readySubtitle,
                     ) {
+                        if (state.restartTimedOut) {
+                            AuraActionButton(
+                                label = "Try again",
+                                variant = AuraButtonVariant.Secondary,
+                                fullWidth = true,
+                                onClick = callbacks.onRetryRestartWait,
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

@@ -19554,6 +19554,7 @@
       "auth": "public",
       "response_fields": [
         "api_level",
+        "boot_id",
         "fingerprint",
         "min_client_version",
         "nonce",

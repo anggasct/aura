@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sync/atomic"
 
 	"github.com/spf13/cobra"
 
@@ -19,36 +20,42 @@ func ExecuteContext(ctx context.Context, interrupts <-chan os.Signal, args ...st
 	root := NewRootCommand()
 	root.SetArgs(effective)
 	ctx = app.WithInterrupts(ctx, interrupts)
-	executionCtx, stopInterrupts := contextForCommand(ctx, root, effective, interrupts)
-	defer stopInterrupts()
+	executionCtx, interrupted, stopInterrupts := contextForCommand(ctx, root, effective, interrupts)
 	err := root.ExecuteContext(executionCtx)
-	if err != nil {
+	stopInterrupts()
+	if app.IsRestartRequested(err) && (ctx.Err() != nil || interrupted()) {
+		err = nil
+	}
+	if err != nil && !app.IsRestartRequested(err) {
 		fmt.Fprintln(os.Stderr, "aura:", logging.SanitizeText(err.Error()))
 	}
 	return app.ExitCode(root, effective, err)
 }
 
-func contextForCommand(ctx context.Context, root *cobra.Command, args []string, signals <-chan os.Signal) (executionCtx context.Context, stop func()) {
+func contextForCommand(ctx context.Context, root *cobra.Command, args []string, signals <-chan os.Signal) (executionCtx context.Context, interrupted func() bool, stop func()) {
+	never := func() bool { return false }
 	command, _, err := root.Find(args)
 	if err != nil || command.Name() == "chat" {
-		return ctx, func() {}
+		return ctx, never, func() {}
 	}
 	if signals == nil {
-		return ctx, func() {}
+		return ctx, never, func() {}
 	}
 	interruptCtx, cancel := context.WithCancel(ctx)
+	var gotInterrupt atomic.Bool
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		select {
 		case _, ok := <-signals:
 			if ok {
+				gotInterrupt.Store(true)
 				cancel()
 			}
 		case <-interruptCtx.Done():
 		}
 	}()
-	return interruptCtx, func() {
+	return interruptCtx, gotInterrupt.Load, func() {
 		cancel()
 		<-done
 	}
