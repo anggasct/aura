@@ -1355,7 +1355,7 @@ impl DaemonSupervisor {
         enum WatcherAction {
             Restart {
                 delay: Duration,
-                req: LastRuntimeRequest,
+                req: Box<LastRuntimeRequest>,
                 old_ipc: Option<AstralIpcServerHandle>,
             },
             StopSafeMode {
@@ -1387,7 +1387,7 @@ impl DaemonSupervisor {
                                 guard.restart_pending = true;
                                 Some(WatcherAction::Restart {
                                     delay: Duration::ZERO,
-                                    req,
+                                    req: Box::new(req),
                                     old_ipc,
                                 })
                             } else {
@@ -1396,7 +1396,7 @@ impl DaemonSupervisor {
                                         guard.restart_pending = true;
                                         Some(WatcherAction::Restart {
                                             delay,
-                                            req,
+                                            req: Box::new(req),
                                             old_ipc,
                                         })
                                     }
@@ -1442,7 +1442,7 @@ impl DaemonSupervisor {
                             })
                             .unwrap_or(false);
                         if should_restart {
-                            supervisor.restart_from_last(req).await;
+                            supervisor.restart_from_last(*req).await;
                         }
                         return;
                     }
@@ -1562,12 +1562,14 @@ impl DaemonSupervisor {
     }
 
     pub fn status(&self) -> Result<DaemonStatus, DesktopError> {
-        let mut restart_now: Option<(
-            LastRuntimeRequest,
-            Option<AstralIpcServerHandle>,
-            Option<JoinHandle<()>>,
-            tokio::runtime::Handle,
-        )> = None;
+        struct PendingRestart {
+            req: LastRuntimeRequest,
+            old_ipc: Option<AstralIpcServerHandle>,
+            prev_watcher: Option<JoinHandle<()>>,
+            rt: tokio::runtime::Handle,
+        }
+
+        let mut restart_now: Option<PendingRestart> = None;
         let status = {
             let mut guard = self.inner.lock().map_err(|_| {
                 DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
@@ -1584,7 +1586,12 @@ impl DaemonSupervisor {
                             let prev_watcher = guard.watcher.take();
                             guard.running = None;
                             guard.restart_pending = true;
-                            restart_now = Some((req, old_ipc, prev_watcher, rt));
+                            restart_now = Some(PendingRestart {
+                                req,
+                                old_ipc,
+                                prev_watcher,
+                                rt,
+                            });
                         } else {
                             guard.running = None;
                             let decision = guard.backoff.record_crash(Instant::now());
@@ -1597,7 +1604,13 @@ impl DaemonSupervisor {
             }
             build_status(&guard)
         };
-        if let Some((req, old_ipc, prev_watcher, rt)) = restart_now {
+        if let Some(PendingRestart {
+            req,
+            old_ipc,
+            prev_watcher,
+            rt,
+        }) = restart_now
+        {
             if let Some(handle) = prev_watcher {
                 handle.abort();
             }
