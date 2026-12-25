@@ -195,6 +195,7 @@ func (e *BrokerExecutor) Execute(ctx context.Context, request *BuiltinToolReques
 		ContentTaintTracked: request.ContentTaintTracked,
 		VisionSupported:     request.VisionSupported,
 		ForceApprovalReason: request.ForceApprovalReason,
+		PreCallText:         request.PreCallText,
 	})
 	if err != nil {
 		return BuiltinToolResult{}, err

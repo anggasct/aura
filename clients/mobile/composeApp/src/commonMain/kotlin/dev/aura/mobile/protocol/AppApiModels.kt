@@ -620,6 +620,18 @@ data class PairingApprovalPayloadView(
 )
 
 @Serializable
+data class ApprovalAskView(
+    val title: String = "",
+    val detail: String = "",
+    val more: String = "",
+    val says: String = "",
+    val from: String = "",
+    val outside: Boolean = false,
+    val every: String = "",
+    @SerialName("detail_truncated") val detailTruncated: Boolean = false,
+)
+
+@Serializable
 data class ApprovalCardView(
     @SerialName("token_id") val tokenId: String,
     @SerialName("approval_id") val approvalId: String = "",
@@ -635,6 +647,8 @@ data class ApprovalCardView(
     @SerialName("preview_digest") val previewDigest: String = "",
     @SerialName("card_text") val cardText: String = "",
     @SerialName("full_arguments") val fullArguments: String? = null,
+    @SerialName("full_view_required") val fullViewRequired: Boolean = false,
+    val ask: ApprovalAskView? = null,
     @SerialName("reason_code") val reasonCode: String? = null,
     @SerialName("taint_source") val taintSource: String? = null,
     @SerialName("standing_allowed") val standingAllowed: Boolean = false,

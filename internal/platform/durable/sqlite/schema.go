@@ -698,6 +698,14 @@ ALTER TABLE durable_approval_card
     CHECK (pairing_payload_json = '' OR json_valid(pairing_payload_json));
 `
 
+const askJSONStepVersion = 142
+
+const askJSONStepSQL = `
+ALTER TABLE durable_approval_card
+    ADD COLUMN ask_json TEXT NOT NULL DEFAULT ''
+    CHECK (ask_json = '' OR (json_valid(ask_json) AND length(CAST(ask_json AS BLOB)) <= 32768));
+`
+
 func Schema() dbsqlite.SchemaOwner {
 	return dbsqlite.StaticSchema{
 		Name: "durable",
@@ -736,6 +744,10 @@ func Schema() dbsqlite.SchemaOwner {
 			{
 				Version: pairingPayloadStepVersion,
 				SQL:     pairingPayloadStepSQL,
+			},
+			{
+				Version: askJSONStepVersion,
+				SQL:     askJSONStepSQL,
 			},
 		},
 	}

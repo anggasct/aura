@@ -13747,24 +13747,32 @@ func (b *durableApprovalBridge) recordAndFanoutOpenedCard(ctx context.Context, c
 		if card.PairingPayloadJSON != "" {
 			pairingRaw = json.RawMessage(card.PairingPayloadJSON)
 		}
+		var askRaw json.RawMessage
+		if card.AskJSON != "" && json.Valid([]byte(card.AskJSON)) {
+			askRaw = json.RawMessage(card.AskJSON)
+		}
 		raw, err := json.Marshal(struct {
-			TokenID         string          `json:"token_id"`
-			ApprovalID      string          `json:"approval_id"`
-			Kind            string          `json:"kind"`
-			ToolName        string          `json:"tool_name"`
-			ArgumentsDigest string          `json:"arguments_digest"`
-			UnlockRequired  bool            `json:"unlock_required"`
-			Pairing         json.RawMessage `json:"pairing,omitempty"`
-			ExpiresAt       string          `json:"expires_at"`
+			TokenID          string          `json:"token_id"`
+			ApprovalID       string          `json:"approval_id"`
+			Kind             string          `json:"kind"`
+			ToolName         string          `json:"tool_name"`
+			ArgumentsDigest  string          `json:"arguments_digest"`
+			UnlockRequired   bool            `json:"unlock_required"`
+			FullViewRequired bool            `json:"full_view_required,omitempty"`
+			Ask              json.RawMessage `json:"ask,omitempty"`
+			Pairing          json.RawMessage `json:"pairing,omitempty"`
+			ExpiresAt        string          `json:"expires_at"`
 		}{
-			TokenID:         card.TokenID,
-			ApprovalID:      card.ApprovalID,
-			Kind:            card.EffectiveKind(),
-			ToolName:        card.ToolName,
-			ArgumentsDigest: card.ArgumentsDigest,
-			UnlockRequired:  card.RequiresAppUnlock(),
-			Pairing:         pairingRaw,
-			ExpiresAt:       card.ExpiresAt.UTC().Format(time.RFC3339Nano),
+			TokenID:          card.TokenID,
+			ApprovalID:       card.ApprovalID,
+			Kind:             card.EffectiveKind(),
+			ToolName:         card.ToolName,
+			ArgumentsDigest:  card.ArgumentsDigest,
+			UnlockRequired:   card.RequiresAppUnlock(),
+			FullViewRequired: card.FullArgumentsText != nil,
+			Ask:              askRaw,
+			Pairing:          pairingRaw,
+			ExpiresAt:        card.ExpiresAt.UTC().Format(time.RFC3339Nano),
 		})
 		if err == nil {
 			b.hub.Publish(principal.OwnerID, &turn.HubFrame{
@@ -13838,8 +13846,28 @@ func (b *durableApprovalBridge) openDirectApprovalCard(ctx context.Context, req 
 			return nil, fault.New(toolbroker.ResultPolicyDenied, "approval card contains a sensitive secret")
 		}
 	}
+	var askJSON string
+	if p.Ask != nil {
+		encoded, mErr := json.Marshal(p.Ask)
+		if mErr != nil {
+			return nil, fault.New(toolbroker.ResultPolicyDenied, "approval card ask payload could not be encoded")
+		}
+		if len(encoded) > durable.MaxApprovalAskJSONBytes {
+			return nil, fault.New(toolbroker.ResultPolicyDenied, "approval card ask payload exceeds size limit")
+		}
+		if _, matched := secret.MatchSensitive(string(encoded), b.vault); matched {
+			return nil, fault.New(toolbroker.ResultPolicyDenied, "approval card ask payload contains a sensitive secret")
+		}
+		askJSON = string(encoded)
+	}
 	var standingTTL time.Duration
-	if p.StandingGrantAllowed && sourceOrigin != turn.OriginChild && b.access != nil {
+	standingEligible := req.RequesterClass == principal.ClassTrusted &&
+		p.StandingGrantAllowed &&
+		sourceOrigin != turn.OriginChild &&
+		p.ReasonCode != policyapproval.ReasonUntrustedInput &&
+		p.ReasonCode != policyapproval.ReasonUntrustedTrustGrant &&
+		p.ScopedGrantKey == ""
+	if standingEligible && b.access != nil {
 		standingTTL = time.Duration(b.access.StandingGrantTTL)
 	}
 	var assessmentJSON string
@@ -13849,7 +13877,7 @@ func (b *durableApprovalBridge) openDirectApprovalCard(ctx context.Context, req 
 		}
 	}
 	cardKind := durable.ApprovalKindTurn
-	standingAllowed := p.StandingGrantAllowed && sourceOrigin != turn.OriginChild && p.ScopedGrantKey == "" && standingTTL > 0
+	standingAllowed := standingEligible && standingTTL > 0
 	scopedGrantKey := p.ScopedGrantKey
 	scopedGrantLabel := p.ScopedGrantLabel
 	freshApproval := p.FreshApproval
@@ -13893,6 +13921,7 @@ func (b *durableApprovalBridge) openDirectApprovalCard(ctx context.Context, req 
 		State:                  durable.ApprovalCardStatePending,
 		ReviewerAssessmentJSON: assessmentJSON,
 		PurchasePayloadJSON:    p.PurchasePayloadJSON,
+		AskJSON:                askJSON,
 		CreatedAt:              req.OpenedAt.UTC(),
 		ExpiresAt:              req.ExpiresAt.UTC(),
 	}

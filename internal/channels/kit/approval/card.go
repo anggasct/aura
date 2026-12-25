@@ -151,23 +151,33 @@ func RenderCard(prompt *Prompt, opts CardOptions) RenderedCard {
 	escape := func(text string) string { return clean(tools.EscapeDisplayText(text)) }
 	personaName := cmp.Or(def.Name, def.ID, opts.FallbackName, auraagent.DefaultName)
 
-	var action string
-	if key, known := toolActionMessageKeys[prompt.ToolName]; known {
-		action = clean(def.Message(key))
-	} else {
-		tool := escape(prompt.ToolName)
-		if opts.InlineCodeTool {
-			tool = inlineCode(tool)
+	lines := make([]string, 0, 9)
+	hasAsk := prompt.Ask != nil && strings.TrimSpace(prompt.Ask.Title) != ""
+	if hasAsk {
+		lines = append(lines, clean(strings.TrimSpace(prompt.Ask.Title)))
+		if !prompt.Ask.Outside && strings.TrimSpace(prompt.Ask.Says) != "" {
+			lines = append(lines, clean("Aura says: '"+strings.TrimSpace(prompt.Ask.Says)+"'"))
 		}
-		action = clean(def.FormatMessage(auraagent.MessageApprovalActionGeneric, auraagent.ToolPlaceholder, tool))
+		if strings.TrimSpace(prompt.Ask.Every) != "" {
+			lines = append(lines, clean(strings.TrimSpace(prompt.Ask.Every)))
+		}
+	} else {
+		var action string
+		if key, known := toolActionMessageKeys[prompt.ToolName]; known {
+			action = clean(def.Message(key))
+		} else {
+			tool := escape(prompt.ToolName)
+			if opts.InlineCodeTool {
+				tool = inlineCode(tool)
+			}
+			action = clean(def.FormatMessage(auraagent.MessageApprovalActionGeneric, auraagent.ToolPlaceholder, tool))
+		}
+		lines = append(lines, clean(def.FormatMessage(
+			auraagent.MessageApprovalSummary,
+			auraagent.PersonaPlaceholder, escape(personaName),
+			auraagent.ActionPlaceholder, action,
+		)))
 	}
-
-	lines := make([]string, 0, 7)
-	lines = append(lines, clean(def.FormatMessage(
-		auraagent.MessageApprovalSummary,
-		auraagent.PersonaPlaceholder, escape(personaName),
-		auraagent.ActionPlaceholder, action,
-	)))
 	if prompt.Delegation != nil {
 		specName := cmp.Or(strings.TrimSpace(prompt.Delegation.SpecialistName), strings.TrimSpace(prompt.Delegation.SpecialistAgentID))
 		specID := strings.TrimSpace(prompt.Delegation.SpecialistAgentID)
@@ -227,6 +237,12 @@ func RenderCard(prompt *Prompt, opts CardOptions) RenderedCard {
 		arguments = "{}"
 	}
 	details := toolLine + "\n" + arguments
+	if hasAsk && strings.TrimSpace(prompt.Ask.Detail) != "" {
+		details = clean(strings.TrimSpace(prompt.Ask.Detail))
+		if more := strings.TrimSpace(prompt.Ask.More); more != "" {
+			details += "\n" + clean(more)
+		}
+	}
 	header := strings.Join(lines, "\n")
 	return RenderedCard{
 		Header:  header,

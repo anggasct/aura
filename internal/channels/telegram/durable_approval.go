@@ -127,6 +127,13 @@ func (a *Adapter) OpenDurableApprovalCard(ctx context.Context, req *toolbroker.D
 		}
 	}
 
+	var askJSON string
+	if req.Prompt.Ask != nil {
+		if encoded, mErr := json.Marshal(req.Prompt.Ask); mErr == nil && len(encoded) <= durable.MaxApprovalAskJSONBytes {
+			askJSON = string(encoded)
+		}
+	}
+
 	scope := scopeOf(dest)
 	isDoc := len(built.fileBody) > 0
 	card := &durable.ApprovalCard{
@@ -164,6 +171,7 @@ func (a *Adapter) OpenDurableApprovalCard(ctx context.Context, req *toolbroker.D
 		ScopedGrantLabel:       scopedLabel,
 		State:                  durable.ApprovalCardStateOpening,
 		ReviewerAssessmentJSON: assessmentJSON,
+		AskJSON:                askJSON,
 		CreatedAt:              req.OpenedAt.UTC(),
 		ExpiresAt:              req.ExpiresAt.UTC(),
 	}
@@ -596,5 +604,6 @@ func approvalPromptFromToolBroker(p *toolbroker.ApprovalPrompt) *approval.Prompt
 		ScopedGrantLabel:     p.ScopedGrantLabel,
 		Delegation:           p.Delegation.Clone(),
 		ReviewerAssessment:   approval.FromToolBrokerAssessment(p.ReviewerAssessment),
+		Ask:                  p.Ask.Clone(),
 	}
 }

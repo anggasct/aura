@@ -17,6 +17,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/toolbroker/ask"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
@@ -93,6 +94,7 @@ type Prompt struct {
 	ScopedGrantLabel     string
 	Delegation           *turn.DelegationContext
 	ReviewerAssessment   *ReviewerAssessment
+	Ask                  *ask.Card
 }
 
 type Requester struct {

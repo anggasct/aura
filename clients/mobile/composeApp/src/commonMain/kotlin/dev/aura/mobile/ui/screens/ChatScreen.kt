@@ -2829,7 +2829,9 @@ fun InlineApprovalBlock(
     val c = LocalAuraColors.current
     val monoFont = LocalAuraMonoFont.current
     val settled = card.state != "opening" && card.state != "pending"
-    val showQuickActions = !settled && onApprove != null && onReject != null
+    val fullViewPending = (card.fullViewRequired || card.ask?.detailTruncated == true) &&
+        card.fullArguments.isNullOrBlank()
+    val showQuickActions = !settled && !fullViewPending && onApprove != null && onReject != null
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2847,7 +2849,7 @@ fun InlineApprovalBlock(
         ) {
             val kicker = when {
                 settled -> "${card.decision ?: card.state} · ${card.resolvedSurface ?: "synced"}"
-                !card.taintSource.isNullOrBlank() -> "APPROVAL REQUIRED · EXTERNAL CONTENT"
+                card.ask?.outside == true || !card.taintSource.isNullOrBlank() -> "APPROVAL REQUIRED · EXTERNAL CONTENT"
                 else -> "APPROVAL REQUIRED"
             }
             Text(
@@ -2871,12 +2873,23 @@ fun InlineApprovalBlock(
             ApprovalTargetMetadataBlock(metadata = targetMetadata, compact = true)
         }
 
+        val askTitle = card.ask?.title?.ifBlank { null }
+        if (askTitle != null) {
+            Text(
+                text = askTitle,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = c.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Text(
-            text = card.cardText.ifBlank { formatToolDisplayName(card.toolName) },
+            text = card.ask?.detail?.ifBlank { null }
+                ?: card.cardText.ifBlank { formatToolDisplayName(card.toolName) },
             fontFamily = monoFont,
             fontSize = 12.sp,
             lineHeight = 17.sp,
-            color = c.ink,
+            color = c.ink2,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )

@@ -81,6 +81,7 @@ internal/platform/
   internal/platform/telephony/telephonytest
   internal/platform/textsearch
   internal/platform/toolbroker
+  internal/platform/toolbroker/ask
   internal/platform/toolbroker/toolbrokertest
   internal/platform/toolcall
   internal/platform/tools

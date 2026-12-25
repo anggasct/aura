@@ -2082,7 +2082,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 if (isOpen) {
                   client.bridge.notify(
                     'Aura Approval Required',
-                    card.card_text ? `${card.tool_name}: ${card.card_text}` : card.tool_name,
+                    card.ask?.title || (card.card_text ? `${card.tool_name}: ${card.card_text}` : card.tool_name),
                   );
                 }
               })();
@@ -3025,6 +3025,15 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         }
       }
       throw err;
+    }
+  };
+
+  const handleLoadFullApproval = async (card: ApprovalCard) => {
+    const full = await client.getApproval(card.token_id);
+    if (full && full.token_id) {
+      setApprovals((prev) =>
+        prev.map((item) => (item.token_id === full.token_id ? { ...item, ...full } : item)),
+      );
     }
   };
 
@@ -4491,6 +4500,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               setActiveTurnSessionId(null);
             }}
             onResolveApproval={handleResolveApproval}
+            onLoadFullArguments={handleLoadFullApproval}
             onAnswerClarification={handleAnswerClarification}
             onOpenRewind={() => {
               setDrawerOpen(true);
@@ -4571,6 +4581,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     settledClarifications={settledClarifications}
                     latestBroadcastFrame={latestBroadcastFrame}
                     onResolveApproval={handleResolveApproval}
+                    onLoadFullArguments={handleLoadFullApproval}
                     onAnswerClarification={handleAnswerClarification}
                     onContinueInChat={(prompt) => {
                       navigate('/chat');

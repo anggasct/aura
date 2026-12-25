@@ -1435,6 +1435,17 @@ export interface PairingApprovalPayload {
   mesh?: PairingApprovalMesh;
 }
 
+export interface ApprovalAsk {
+  title: string;
+  detail: string;
+  more?: string;
+  says?: string;
+  from?: string;
+  outside?: boolean;
+  every?: string;
+  detail_truncated?: boolean;
+}
+
 export interface ApprovalCard {
   token_id: string;
   approval_id: string;
@@ -1450,6 +1461,8 @@ export interface ApprovalCard {
   preview_digest?: string;
   card_text: string;
   full_arguments?: string;
+  full_view_required?: boolean;
+  ask?: ApprovalAsk;
   reason_code?: string;
   taint_source?: string;
   standing_allowed: boolean;

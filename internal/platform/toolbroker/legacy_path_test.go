@@ -162,7 +162,11 @@ func TestLegacyToolsKeepTheirJournaledPathPromptsAndResults(t *testing.T) {
 				t.Fatalf("canonicalArgumentsDigest: %v", err)
 			}
 			for i := range prompts {
+				if prompts[i].Ask == nil || prompts[i].Ask.Title == "" {
+					t.Errorf("prompt[%d].Ask missing readable title: %+v", i, prompts[i].Ask)
+				}
 				prompts[i].ExpiresAt = time.Time{}
+				prompts[i].Ask = nil
 				wantPrompt := tc.prompts[i]
 				wantPrompt.ArgumentsDigest = wantDigest
 				if !reflect.DeepEqual(prompts[i], wantPrompt) {

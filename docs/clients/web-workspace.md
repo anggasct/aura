@@ -60,7 +60,7 @@ Open the **Talk Mode** drawer for hands-free, two-way voice conversation right i
 
 Web, Desktop, and Mobile share the exact same separation between **Inbox** (things waiting on you) and **Operations** (running systems):
 
-- **Inbox (`/inbox`):** Three tabs—**Pending** (action approvals with Action Reviewer risk signals plus live open clarifications from Aura and delegated specialists with instant badge updates and notifications, cleared automatically when answered, expired, or cancelled), **Updates** (broadcast notifications and daily briefs with `Continue in Chat`), and **History** (recently resolved items).
+- **Inbox (`/inbox`):** Three tabs—**Pending** (readable action approvals with plain titles, full argument details, optional `"Aura says"` context on clean turns, outside-content warnings, `"Show everything"` full-argument verification for oversized payloads, Action Reviewer risk signals, and live open clarifications from Aura and delegated specialists with instant badge updates and notifications, cleared automatically when answered, expired, or cancelled), **Updates** (broadcast notifications and daily briefs with `Continue in Chat`), and **History** (recently resolved items).
 - **Operations (`/operations`):** Seven interactive tabs—**Schedules** (run now, pause/resume, confirm), **Workflows** (inspect, approve steps, cancel, review proposals), **Handoffs** (reply/release), **Goals** (inspect, check, pause/resume, approve, cancel), **Memory & Vault** (search, knowledge graph, playbooks, cryptographic forget), **Active Nodes** (paired computers, emergency stop, Spatial Bus, Smart Home), and **Health & Evolution** (diagnostics, client error log, limitations, self-improvement proposals, evals).
 
 ## Unified Settings (`/settings/*`)

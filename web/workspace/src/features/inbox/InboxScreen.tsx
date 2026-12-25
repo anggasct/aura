@@ -33,6 +33,7 @@ interface InboxScreenProps {
   settledClarifications?: ClarificationItem[];
   latestBroadcastFrame?: HubFrame | null;
   onResolveApproval: (card: ApprovalCard, action: ApprovalResolveAction) => Promise<void>;
+  onLoadFullArguments?: (card: ApprovalCard) => Promise<void>;
   onAnswerClarification: (item: ClarificationItem, freeText: string, selectedOption?: string) => Promise<void>;
   onContinueInChat?: (prompt: string) => void;
 }
@@ -46,6 +47,7 @@ export function InboxScreen({
   settledClarifications: externalSettledClarifications = [],
   latestBroadcastFrame,
   onResolveApproval,
+  onLoadFullArguments,
   onAnswerClarification,
   onContinueInChat,
 }: InboxScreenProps) {
@@ -182,6 +184,7 @@ export function InboxScreen({
               approvals={pendingApprovals}
               clarifications={openClarifications}
               onResolveApproval={onResolveApproval}
+              onLoadFullArguments={onLoadFullArguments}
               onAnswerClarification={onAnswerClarification}
             />
           )}
@@ -256,7 +259,7 @@ export function InboxScreen({
               {settledApprovals.map((card) => (
                 <div key={card.token_id} className="card card-compact" data-testid={`history-approval-${card.token_id}`}>
                   <div className="card-header">
-                    <strong>{card.tool_name || 'Action approval'}</strong>
+                    <strong>{card.ask?.title || card.tool_name || 'Action approval'}</strong>
                     <span
                       className={`badge ${
                         card.state === 'approved' ? 'badge-success' : card.state === 'denied' ? 'badge-danger' : ''
@@ -265,7 +268,7 @@ export function InboxScreen({
                       {card.state}
                     </span>
                   </div>
-                  <p className="card-subtitle">{card.card_text}</p>
+                  <p className="card-subtitle">{card.ask?.detail || card.card_text}</p>
                 </div>
               ))}
               {resolvedClarifications.map((item) => {

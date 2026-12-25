@@ -498,9 +498,10 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			ResponseFields: sortedFields("approvals"),
 		},
 		{
-			Method: http.MethodGet,
-			Path:   "/v1/app/approvals/:token_id",
-			Auth:   "owner_approvals",
+			Method:         http.MethodGet,
+			Path:           "/v1/app/approvals/:token_id",
+			Auth:           "owner_approvals",
+			ResponseFields: fieldsOf[approvalCardView](),
 		},
 		{
 			Method:         http.MethodPost,
