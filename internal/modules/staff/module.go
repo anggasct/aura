@@ -115,7 +115,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		service:        service,
 		operations:     NewOperations(service, clarifications),
 		tools:          NewToolProvider(clarifications),
-		contextProv:    NewContextProvider(cfg, deps.Catalog),
+		contextProv:    NewContextProvider(cfg, deps.Catalog, deps.Logger),
 		wakeup:         wakeup,
 		reconciler:     reconciler,
 	}, nil

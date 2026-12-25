@@ -58,6 +58,16 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 		InputTainted:     true,
 		InputTaintSource: turn.TaintSourceParentChild,
 		WakeupDepth:      1,
+		Wakeup: &turn.WakeupMeta{
+			Source:         turn.WakeupSourceChildResult,
+			ChildID:        "ch_1",
+			SpecialistID:   "writer",
+			SpecialistName: "Writer",
+			ChildState:     "succeeded",
+			TokenID:        "tok_1",
+			JobID:          "job_1",
+			JobState:       "succeeded",
+		},
 		ToolRestriction: &turn.ToolRestriction{
 			Allowed:           []string{"read_file"},
 			AllowedRecipients: []string{"alice@example.com"},

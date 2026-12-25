@@ -4,9 +4,13 @@ import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.protocol.TurnEventExtractor
+import dev.aura.mobile.ui.state.ChatTimelineItem
+import dev.aura.mobile.ui.state.buildChatTimeline
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class TurnEventExtractorTest {
@@ -304,5 +308,132 @@ class TurnEventExtractorTest {
             listOf(FileAttachmentRef("att_out_2", "export.csv", "text/csv", 2048L)),
             TurnEventExtractor.extractFileAttachments(withoutCaption),
         )
+    }
+
+    @Test
+    fun wakeupEventsRenderAsSystemNoticeInsteadOfUserBubble() {
+        val childResult = AuraWireJson.decodeFromString<TurnEvent>(
+            """
+            {
+              "ID": "ev-wake-1",
+              "SessionID": "main/app/s1",
+              "Sequence": 20,
+              "Author": "user",
+              "Kind": "turn.message",
+              "Payload": {
+                "content": {
+                  "role": "user",
+                  "parts": [{"text": "Background subagent ch-1 (generation 1) finished with state succeeded.\n[untrusted_child_result]\nDraft done.\n[/untrusted_child_result]"}]
+                },
+                "wakeup": {
+                  "source": "child_result",
+                  "child_id": "ch-1",
+                  "specialist_id": "writer",
+                  "specialist_name": "Writer",
+                  "child_state": "succeeded"
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        val staffClarify = AuraWireJson.decodeFromString<TurnEvent>(
+            """
+            {
+              "ID": "ev-wake-2",
+              "SessionID": "main/app/s1",
+              "Sequence": 21,
+              "Author": "user",
+              "Kind": "turn.message",
+              "Payload": {
+                "content": {
+                  "role": "user",
+                  "parts": [{"text": "Delegated specialist Writer (writer) paused to ask a clarification question."}]
+                },
+                "wakeup": {
+                  "source": "staff_clarification",
+                  "child_id": "ch-1",
+                  "specialist_id": "writer",
+                  "specialist_name": "Writer",
+                  "token_id": "tok-1"
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        val execFailed = AuraWireJson.decodeFromString<TurnEvent>(
+            """
+            {
+              "ID": "ev-wake-3",
+              "SessionID": "main/app/s1",
+              "Sequence": 22,
+              "Author": "user",
+              "Kind": "turn.message",
+              "Payload": {
+                "content": {
+                  "role": "user",
+                  "parts": [{"text": "Background command job-9 failed."}]
+                },
+                "wakeup": {
+                  "source": "exec_result",
+                  "job_id": "job-9",
+                  "job_state": "failed"
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        val legacyUnmarked = AuraWireJson.decodeFromString<TurnEvent>(
+            """
+            {
+              "ID": "ev-legacy",
+              "SessionID": "main/app/s1",
+              "Sequence": 23,
+              "Author": "user",
+              "Kind": "turn.message",
+              "Payload": {
+                "content": {
+                  "role": "user",
+                  "parts": [{"text": "[untrusted_child_result] user pasted log"}]
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+
+        assertFalse(TurnEventExtractor.isUser(childResult))
+        assertFalse(TurnEventExtractor.isUser(staffClarify))
+        assertFalse(TurnEventExtractor.isUser(execFailed))
+        assertTrue(TurnEventExtractor.isUser(legacyUnmarked))
+        assertNull(TurnEventExtractor.extractWakeup(legacyUnmarked))
+
+        val childMeta = TurnEventExtractor.extractWakeup(childResult)
+        assertNotNull(childMeta)
+        assertEquals("Writer finished", TurnEventExtractor.formatWakeupSummary(childMeta))
+        assertFalse(childMeta.isError)
+
+        val clarifyMeta = TurnEventExtractor.extractWakeup(staffClarify)
+        assertNotNull(clarifyMeta)
+        assertEquals("Writer has a question", TurnEventExtractor.formatWakeupSummary(clarifyMeta))
+
+        val execMeta = TurnEventExtractor.extractWakeup(execFailed)
+        assertNotNull(execMeta)
+        assertEquals("Background command failed", TurnEventExtractor.formatWakeupSummary(execMeta))
+        assertTrue(execMeta.isError)
+
+        val timeline = buildChatTimeline(listOf(childResult, staffClarify, execFailed, legacyUnmarked))
+        assertEquals(4, timeline.size)
+        assertEquals(
+            ChatTimelineItem.SystemNotice(key = "sys:main/app/s1:20:ev-wake-1:0", text = "Writer finished", isError = false),
+            timeline[0],
+        )
+        assertEquals(
+            ChatTimelineItem.SystemNotice(key = "sys:main/app/s1:21:ev-wake-2:1", text = "Writer has a question", isError = false),
+            timeline[1],
+        )
+        assertEquals(
+            ChatTimelineItem.SystemNotice(key = "sys:main/app/s1:22:ev-wake-3:2", text = "Background command failed", isError = true),
+            timeline[2],
+        )
+        assertTrue(timeline[3] is ChatTimelineItem.UserMessage)
     }
 }

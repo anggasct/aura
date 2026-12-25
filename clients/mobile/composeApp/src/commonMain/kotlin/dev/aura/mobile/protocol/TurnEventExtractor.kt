@@ -18,6 +18,26 @@ data class FileAttachmentRef(
     val sizeBytes: Long = 0L,
 )
 
+data class WakeupEventInfo(
+    val source: String,
+    val childId: String? = null,
+    val specialistId: String? = null,
+    val specialistName: String? = null,
+    val childState: String? = null,
+    val tokenId: String? = null,
+    val jobId: String? = null,
+    val jobState: String? = null,
+) {
+    val isError: Boolean
+        get() = when (source) {
+            "child_result" -> childState.equals("failed", ignoreCase = true) ||
+                childState.equals("deadline_exceeded", ignoreCase = true)
+            "exec_result" -> jobState.equals("failed", ignoreCase = true) ||
+                jobState.equals("deadline_exceeded", ignoreCase = true)
+            else -> false
+        }
+}
+
 object TurnEventExtractor {
     private const val EXTRACTED_CONTENT_START = "--- extracted_content ---"
     private const val EXTRACTED_CONTENT_END = "--- end_extracted_content ---"
@@ -44,8 +64,51 @@ object TurnEventExtractor {
         "channel.requested",
     )
 
+    fun extractWakeup(event: TurnEvent): WakeupEventInfo? {
+        val obj = event.payload as? JsonObject ?: return null
+        val wakeupObj = obj["wakeup"] as? JsonObject ?: return null
+        val source = wakeupObj["source"].asStringOrNull()?.trim().orEmpty()
+        if (source.isBlank()) return null
+        return WakeupEventInfo(
+            source = source,
+            childId = wakeupObj["child_id"].asStringOrNull()?.trim()?.ifBlank { null },
+            specialistId = wakeupObj["specialist_id"].asStringOrNull()?.trim()?.ifBlank { null },
+            specialistName = wakeupObj["specialist_name"].asStringOrNull()?.trim()?.ifBlank { null },
+            childState = wakeupObj["child_state"].asStringOrNull()?.trim()?.ifBlank { null },
+            tokenId = wakeupObj["token_id"].asStringOrNull()?.trim()?.ifBlank { null },
+            jobId = wakeupObj["job_id"].asStringOrNull()?.trim()?.ifBlank { null },
+            jobState = wakeupObj["job_state"].asStringOrNull()?.trim()?.ifBlank { null },
+        )
+    }
+
+    fun formatWakeupSummary(wakeup: WakeupEventInfo): String {
+        val label = wakeup.specialistName
+            ?: wakeup.specialistId
+            ?: "Specialist"
+        return when (wakeup.source) {
+            "staff_clarification" -> "$label has a question"
+            "child_result" -> when (wakeup.childState?.lowercase()) {
+                null, "", "succeeded" -> "$label finished"
+                "failed" -> "$label failed"
+                "cancelled" -> "$label was cancelled"
+                "deadline_exceeded" -> "$label timed out"
+                "interrupted" -> "$label was interrupted"
+                else -> "$label finished (${wakeup.childState})"
+            }
+            "exec_result" -> when (wakeup.jobState?.lowercase()) {
+                null, "", "succeeded" -> "Background command finished"
+                "failed" -> "Background command failed"
+                "cancelled" -> "Background command was cancelled"
+                "deadline_exceeded" -> "Background command timed out"
+                else -> "Background command finished (${wakeup.jobState})"
+            }
+            else -> "Background update"
+        }
+    }
+
     fun isUser(event: TurnEvent): Boolean {
         if (event.kind == "file.shared") return false
+        if (extractWakeup(event) != null) return false
         val obj = event.payload as? JsonObject
         val contentRole = (obj?.get("content") as? JsonObject)?.get("role").asStringOrNull()
         if (contentRole != null) {

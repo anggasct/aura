@@ -67,6 +67,7 @@ type Descriptor struct {
 	InputTainted         bool                       `json:"input_tainted,omitempty"`
 	InputTaintSource     string                     `json:"input_taint_source,omitempty"`
 	WakeupDepth          int                        `json:"wakeup_depth,omitempty"`
+	Wakeup               *turn.WakeupMeta           `json:"wakeup,omitempty"`
 	ToolRestriction      *turn.ToolRestriction      `json:"tool_restriction,omitempty"`
 	JobTaint             string                     `json:"job_taint,omitempty"`
 	JobID                string                     `json:"job_id,omitempty"`

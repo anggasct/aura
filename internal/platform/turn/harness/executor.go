@@ -588,6 +588,7 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			yield(turn.Event{}, err)
 			return
 		}
+		loop.wakeup = req.Wakeup.Clone()
 		if req.PrincipalClass != "" && req.PrincipalClass != principal.ClassOwner && req.PrincipalID != "" {
 			if !x.hasOtherPrincipalMark(runCtx, req, eventSnapshot) {
 				otherMark := turn.TaintMark{Source: turn.TaintSourceOtherPrincipal, Principal: req.PrincipalID}

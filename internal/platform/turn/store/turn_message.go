@@ -22,6 +22,25 @@ type turnMessagePayload struct {
 	LongRunningToolIDs []string         `json:"longRunningToolIds,omitempty"`
 	Partial            bool             `json:"partial,omitempty"`
 	FinishReason       llm.FinishReason `json:"finishReason,omitempty"`
+	Wakeup             *turn.WakeupMeta `json:"wakeup,omitempty"`
+}
+
+func eventWakeupMetadata(ev *llm.Event) *turn.WakeupMeta {
+	if ev == nil || ev.CustomMetadata == nil {
+		return nil
+	}
+	raw, ok := ev.CustomMetadata["wakeup"]
+	if !ok || raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case *turn.WakeupMeta:
+		return v.Clone()
+	case turn.WakeupMeta:
+		return v.Clone()
+	default:
+		return nil
+	}
 }
 
 func EventModelMetadata(ev *llm.Event) (definitionID, modelVersion string) {
@@ -47,6 +66,7 @@ func RuntimeEventFromLLM(sessionID, turnID string, ev *llm.Event) (turn.Event, e
 		LongRunningToolIDs: ev.LongRunningToolIDs,
 		Partial:            ev.Partial,
 		FinishReason:       ev.FinishReason,
+		Wakeup:             eventWakeupMetadata(ev),
 	})
 	if err != nil {
 		return turn.Event{}, fmt.Errorf("marshal turn message event %s payload: %w", ev.ID, err)
@@ -99,12 +119,20 @@ func RuntimeEventToLLM(e *turn.Event) (*llm.Event, error) {
 		}
 	}
 
+	var customMeta map[string]any
+	if payload.Wakeup != nil {
+		customMeta = map[string]any{
+			"wakeup": payload.Wakeup.Clone(),
+		}
+	}
+
 	return &llm.Event{
 		LLMResponse: llm.LLMResponse{
-			Content:       payload.Content,
-			UsageMetadata: usage,
-			Partial:       payload.Partial,
-			FinishReason:  payload.FinishReason,
+			Content:        payload.Content,
+			UsageMetadata:  usage,
+			Partial:        payload.Partial,
+			FinishReason:   payload.FinishReason,
+			CustomMetadata: customMeta,
 		},
 		ID:                 e.ID,
 		Timestamp:          e.CreatedAt,

@@ -38,6 +38,8 @@ type WakeupTurnRequest struct {
 	WakeupDepth      int
 	InputTainted     bool
 	InputTaintSource turn.TaintSource
+	JobID            string
+	JobState         string
 }
 
 type WakeupAdmitter interface {
@@ -286,6 +288,8 @@ func (s *OutboxSweeper) SweepOnce(ctx context.Context) (int, error) {
 			}, s.vault),
 			WakeupDepth:  row.wakeupDepth + 1,
 			InputTainted: row.tainted,
+			JobID:        row.jobID,
+			JobState:     row.jobState,
 		}
 		if row.tainted {
 			req.InputTaintSource = turn.TaintSourceExecBackground

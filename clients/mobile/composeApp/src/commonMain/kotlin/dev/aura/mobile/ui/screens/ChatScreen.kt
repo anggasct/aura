@@ -1000,6 +1000,13 @@ private fun ChatTimelineList(
                             onReviewAndConfirm = callbacks.onReviewAndConfirmCommand,
                         )
                     }
+
+                    is ChatTimelineItem.SystemNotice -> {
+                        SystemNoticeItem(
+                            text = item.text,
+                            isError = item.isError,
+                        )
+                    }
                 }
             }
 
@@ -2179,6 +2186,34 @@ private fun CompletedToolsPill(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SystemNoticeItem(
+    text: String,
+    isError: Boolean,
+) {
+    val c = LocalAuraColors.current
+    val bgColor = if (isError) c.dangerBg else c.surface2
+    val borderColor = if (isError) c.danger.copy(alpha = 0.28f) else c.border
+    val textColor = if (isError) c.danger else c.ink2
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(bgColor)
+            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = textColor,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 

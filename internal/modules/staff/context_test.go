@@ -1,6 +1,9 @@
 package staff
 
 import (
+	"bytes"
+	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -74,7 +77,7 @@ func TestContextProviderBoundedAndGated(t *testing.T) {
 		id := "spec-" + string(rune('a'+i))
 		sp := SpecialistInfo{
 			ID:          id,
-			Name:        "Specialist " + strings.ToUpper(id),
+			Name:        "Domain Research Specialist " + strings.ToUpper(id),
 			Description: "Handles complex domain research, coding, verification, and synthesis tasks reliably.",
 			RoutingTags: []string{"research", "analysis"},
 			MemoryScope: "persona",
@@ -86,16 +89,19 @@ func TestContextProviderBoundedAndGated(t *testing.T) {
 		specialists: map[string][]SpecialistInfo{"main": many},
 		byID:        byID,
 	}
-	prov := NewContextProvider(cfg, cat)
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	prov := NewContextProvider(cfg, cat, logger)
 	if prov.Required(&turn.TurnRequest{}) {
 		t.Fatal("staff context provider must not be required")
 	}
 
-	blocks, err := prov.TurnContext(t.Context(), &turn.TurnRequest{
+	req := &turn.TurnRequest{
 		PrincipalClass: principal.ClassOwner,
 		Origin:         turn.OriginTerminal,
 		AgentID:        "main",
-	})
+	}
+	blocks, err := prov.TurnContext(t.Context(), req)
 	if err != nil {
 		t.Fatalf("TurnContext: %v", err)
 	}
@@ -110,6 +116,27 @@ func TestContextProviderBoundedAndGated(t *testing.T) {
 	}
 	if !strings.Contains(blocks[0].Content, "[trusted_specialist_roster]") || !strings.Contains(blocks[0].Content, "aura_staff_delegate") {
 		t.Fatalf("unexpected roster content: %s", blocks[0].Content)
+	}
+	included := 0
+	for _, sp := range many {
+		if strings.Contains(blocks[0].Content, "- "+sp.ID+" (") {
+			included++
+		}
+	}
+	omitted := len(many) - included
+	if omitted <= 0 {
+		t.Fatalf("expected 20 long-named specialists to truncate within %d bytes, included=%d", maxContextBlockBytes, included)
+	}
+	wantOverflow := "+" + strconv.Itoa(omitted) + " more, see aura_staff_specialists"
+	if !strings.Contains(blocks[0].Content, wantOverflow) {
+		t.Fatalf("expected overflow hint %q in roster:\n%s", wantOverflow, blocks[0].Content)
+	}
+	if !strings.Contains(logBuf.String(), "staff specialist roster truncated") || !strings.Contains(logBuf.String(), "omitted="+strconv.Itoa(omitted)) {
+		t.Fatalf("expected truncation warning log with omitted=%d, got: %s", omitted, logBuf.String())
+	}
+	blocksAgain, err := prov.TurnContext(t.Context(), req)
+	if err != nil || len(blocksAgain) != 1 || blocksAgain[0].Content != blocks[0].Content {
+		t.Fatalf("expected deterministic roster output across repeated calls")
 	}
 
 	for _, tc := range []struct {
@@ -133,12 +160,63 @@ func TestContextProviderBoundedAndGated(t *testing.T) {
 	disabledCfg := Default()
 	disabledCfg.Enabled = true
 	disabledCfg.IncludeRosterInContext = false
-	out, err := NewContextProvider(disabledCfg, cat).TurnContext(t.Context(), &turn.TurnRequest{
+	out, err := NewContextProvider(disabledCfg, cat, slog.New(slog.DiscardHandler)).TurnContext(t.Context(), req)
+	if err != nil || len(out) != 0 {
+		t.Fatalf("expected nil blocks when IncludeRosterInContext=false, got (%+v, %v)", out, err)
+	}
+}
+
+func TestContextProviderEightSpecialistsIncludesAllIDs(t *testing.T) {
+	t.Parallel()
+
+	cfg := Default()
+	cfg.Enabled = true
+	cfg.IncludeRosterInContext = true
+
+	eight := []SpecialistInfo{
+		{ID: "cook", Name: "Cook", Description: "Plans weekly meals, recipes, grocery lists, and kitchen prep steps fast.", RoutingTags: []string{"food", "recipes"}, MemoryScope: "persona"},
+		{ID: "engineer", Name: "Engineer", Description: "Builds, refactors, debugs, and tests code changes across repositories.", RoutingTags: []string{"code", "debug"}, MemoryScope: "persona"},
+		{ID: "finance", Name: "Finance", Description: "Tracks budgets, recurring bills, tax checklists, and spending summaries.", RoutingTags: []string{"money", "budget"}, MemoryScope: "persona"},
+		{ID: "researcher", Name: "Researcher", Description: "Gathers evidence, compares sources, and synthesizes structured findings.", RoutingTags: []string{"research", "web"}, MemoryScope: "persona"},
+		{ID: "reviewer", Name: "Reviewer", Description: "Audits diffs, security boundaries, edge cases, and test completeness.", RoutingTags: []string{"review", "audit"}, MemoryScope: "persona"},
+		{ID: "travel", Name: "Travel", Description: "Researches flights, hotels, itineraries, visas, and local transport tips.", RoutingTags: []string{"travel", "trips"}, MemoryScope: "persona"},
+		{ID: "tutor", Name: "Tutor", Description: "Explains concepts step by step with exercises and clear feedback loops.", RoutingTags: []string{"learn", "study"}, MemoryScope: "persona"},
+		{ID: "writer", Name: "Writer", Description: "Drafts, edits, and polishes clear articles, memos, and user messages.", RoutingTags: []string{"writing", "docs"}, MemoryScope: "persona"},
+	}
+	byID := make(map[string]SpecialistInfo, len(eight))
+	for _, sp := range eight {
+		byID[sp.ID] = sp
+	}
+	cat := &stubCatalog{
+		specialists: map[string][]SpecialistInfo{"main": eight},
+		byID:        byID,
+	}
+	var logBuf bytes.Buffer
+	prov := NewContextProvider(cfg, cat, slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	blocks, err := prov.TurnContext(t.Context(), &turn.TurnRequest{
 		PrincipalClass: principal.ClassOwner,
 		Origin:         turn.OriginTerminal,
 		AgentID:        "main",
 	})
-	if err != nil || len(out) != 0 {
-		t.Fatalf("expected nil blocks when IncludeRosterInContext=false, got (%+v, %v)", out, err)
+	if err != nil {
+		t.Fatalf("TurnContext: %v", err)
+	}
+	if len(blocks) != 1 {
+		t.Fatalf("expected 1 block, got %d", len(blocks))
+	}
+	if len(blocks[0].Content) > maxContextBlockBytes {
+		t.Fatalf("block length = %d exceeds %d", len(blocks[0].Content), maxContextBlockBytes)
+	}
+	for _, sp := range eight {
+		wantPrefix := "- " + sp.ID + " (" + sp.Name + ")"
+		if !strings.Contains(blocks[0].Content, wantPrefix) {
+			t.Fatalf("missing specialist %q in roster:\n%s", wantPrefix, blocks[0].Content)
+		}
+	}
+	if strings.Contains(blocks[0].Content, "more, see aura_staff_specialists") {
+		t.Fatalf("did not expect overflow notice for 8 specialists:\n%s", blocks[0].Content)
+	}
+	if logBuf.Len() != 0 {
+		t.Fatalf("did not expect warning log when all 8 specialists fit, got: %s", logBuf.String())
 	}
 }

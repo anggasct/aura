@@ -609,6 +609,83 @@ function extractEventText(payload?: Record<string, unknown>, directText?: string
   return '';
 }
 
+interface WakeupPayloadMeta {
+  source: string;
+  child_id?: string;
+  specialist_id?: string;
+  specialist_name?: string;
+  child_state?: string;
+  token_id?: string;
+  job_id?: string;
+  job_state?: string;
+}
+
+function extractWakeupPayload(payload?: Record<string, unknown>): WakeupPayloadMeta | null {
+  if (!payload || typeof payload.wakeup !== 'object' || payload.wakeup === null) return null;
+  const raw = payload.wakeup as Record<string, unknown>;
+  const source = typeof raw.source === 'string' ? raw.source.trim() : '';
+  if (!source) return null;
+  return {
+    source,
+    child_id: typeof raw.child_id === 'string' && raw.child_id.trim() ? raw.child_id.trim() : undefined,
+    specialist_id:
+      typeof raw.specialist_id === 'string' && raw.specialist_id.trim() ? raw.specialist_id.trim() : undefined,
+    specialist_name:
+      typeof raw.specialist_name === 'string' && raw.specialist_name.trim() ? raw.specialist_name.trim() : undefined,
+    child_state: typeof raw.child_state === 'string' && raw.child_state.trim() ? raw.child_state.trim() : undefined,
+    token_id: typeof raw.token_id === 'string' && raw.token_id.trim() ? raw.token_id.trim() : undefined,
+    job_id: typeof raw.job_id === 'string' && raw.job_id.trim() ? raw.job_id.trim() : undefined,
+    job_state: typeof raw.job_state === 'string' && raw.job_state.trim() ? raw.job_state.trim() : undefined,
+  };
+}
+
+function formatWakeupNotice(wakeup: WakeupPayloadMeta): { label: string; text: string; isError: boolean } {
+  const specialistLabel = wakeup.specialist_name || wakeup.specialist_id || 'Specialist';
+  if (wakeup.source === 'staff_clarification') {
+    return {
+      label: 'Specialist',
+      text: `${specialistLabel} has a question`,
+      isError: false,
+    };
+  }
+  if (wakeup.source === 'child_result') {
+    const state = (wakeup.child_state || '').toLowerCase();
+    if (!state || state === 'succeeded') {
+      return { label: 'Specialist', text: `${specialistLabel} finished`, isError: false };
+    }
+    if (state === 'failed') {
+      return { label: 'Specialist', text: `${specialistLabel} failed`, isError: true };
+    }
+    if (state === 'cancelled') {
+      return { label: 'Specialist', text: `${specialistLabel} was cancelled`, isError: false };
+    }
+    if (state === 'deadline_exceeded') {
+      return { label: 'Specialist', text: `${specialistLabel} timed out`, isError: true };
+    }
+    if (state === 'interrupted') {
+      return { label: 'Specialist', text: `${specialistLabel} was interrupted`, isError: false };
+    }
+    return { label: 'Specialist', text: `${specialistLabel} finished (${wakeup.child_state})`, isError: false };
+  }
+  if (wakeup.source === 'exec_result') {
+    const state = (wakeup.job_state || '').toLowerCase();
+    if (!state || state === 'succeeded') {
+      return { label: 'Background', text: 'Background command finished', isError: false };
+    }
+    if (state === 'failed') {
+      return { label: 'Background', text: 'Background command failed', isError: true };
+    }
+    if (state === 'cancelled') {
+      return { label: 'Background', text: 'Background command was cancelled', isError: false };
+    }
+    if (state === 'deadline_exceeded') {
+      return { label: 'Background', text: 'Background command timed out', isError: true };
+    }
+    return { label: 'Background', text: `Background command finished (${wakeup.job_state})`, isError: false };
+  }
+  return { label: 'Background', text: 'Background update', isError: false };
+}
+
 function extractTurnMessageItems(params: {
   seq: number;
   turnId?: string;
@@ -619,6 +696,23 @@ function extractTurnMessageItems(params: {
   fallbackId: string;
 }): ChatTimelineItem[] {
   const { seq, turnId, createdAt, author, payload, directText, fallbackId } = params;
+  const sequence = seq > 0 ? seq : undefined;
+  const wakeup = extractWakeupPayload(payload);
+  if (wakeup) {
+    const notice = formatWakeupNotice(wakeup);
+    return [
+      {
+        id: seq > 0 ? `ev-${seq}` : fallbackId,
+        role: 'system',
+        metaLabel: notice.label,
+        content: notice.text,
+        isError: notice.isError,
+        sequence,
+        turnId,
+        createdAt,
+      },
+    ];
+  }
   const items: ChatTimelineItem[] = [];
   const content = payload?.content as { role?: unknown; parts?: TurnContentPart[] } | undefined;
   const parts: TurnContentPart[] = Array.isArray(content?.parts)
@@ -628,7 +722,6 @@ function extractTurnMessageItems(params: {
       : [];
   const contentRole = typeof content?.role === 'string' ? content.role.toLowerCase() : '';
   const effectiveRole = author || contentRole;
-  const sequence = seq > 0 ? seq : undefined;
 
   const text = extractEventText(payload, directText);
   const attachments = extractTurnAttachments(payload, parts, directText, seq > 0 ? `ev-${seq}` : fallbackId);
@@ -2081,6 +2174,91 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           }
         } else if (frame.stream === 'activity') {
           setLatestActivityFrame(frame);
+          if (frame.type === 'activity.staff.clarification') {
+            const tokenId = String(payload.token_id || '');
+            const state = String(payload.state || '').toLowerCase();
+            if (tokenId) {
+              if (state && state !== 'pending') {
+                recordBoundedToken(settledClarificationsRef.current, tokenId);
+                const foundClarification = clarificationsRef.current.find((c) => c.token_id === tokenId);
+                if (foundClarification) {
+                  setSettledClarifications((hist) => [
+                    { ...foundClarification, state },
+                    ...hist.filter((h) => h.token_id !== tokenId),
+                  ].slice(0, 50));
+                }
+                setClarifications((prev) => prev.filter((c) => c.token_id !== tokenId));
+              } else {
+                void (async () => {
+                  let hydrated: ClarificationItem | null = null;
+                  try {
+                    const fetched = await client.getClarification(tokenId);
+                    if (fetched && fetched.token_id) {
+                      hydrated = fetched;
+                    }
+                  } catch {
+                    hydrated = null;
+                  }
+                  if (!hydrated) {
+                    try {
+                      const list = await client.listClarifications();
+                      hydrated = list.find((c) => c.token_id === tokenId) || null;
+                    } catch {
+                      hydrated = null;
+                    }
+                  }
+                  if (!hydrated) {
+                    const questionText = typeof payload.question === 'string' ? payload.question.trim() : '';
+                    if (questionText) {
+                      const parentSessionId = String(payload.parent_session_id || frame.session_id || '');
+                      const contextSummary =
+                        typeof payload.context_summary === 'string' ? payload.context_summary.trim() : '';
+                      hydrated = {
+                        kind: 'staff',
+                        token_id: tokenId,
+                        clarification_id: tokenId,
+                        session_id: parentSessionId,
+                        parent_session_id: parentSessionId || undefined,
+                        child_id: typeof payload.child_id === 'string' ? payload.child_id : undefined,
+                        specialist_id:
+                          typeof payload.specialist_id === 'string' ? payload.specialist_id : undefined,
+                        specialist_name:
+                          typeof payload.specialist_name === 'string' ? payload.specialist_name : undefined,
+                        questions: [
+                          {
+                            question: contextSummary ? `${questionText}\n\n${contextSummary}` : questionText,
+                            options: [],
+                            allow_other: true,
+                          },
+                        ],
+                        current_index: 0,
+                        awaiting_free_text: true,
+                        state: 'pending',
+                        created_at: new Date().toISOString(),
+                        expires_at: typeof payload.expires_at === 'string' ? payload.expires_at : '',
+                      };
+                    }
+                  }
+                  if (!hydrated || settledClarificationsRef.current.has(tokenId)) {
+                    return;
+                  }
+                  const item = hydrated;
+                  const isOpen = !item.state || item.state === 'pending';
+                  setClarifications((prev) => {
+                    const rest = prev.filter((c) => c.token_id !== item.token_id);
+                    return isOpen ? [item, ...rest] : rest;
+                  });
+                  if (isOpen) {
+                    const specialistLabel = item.specialist_name || item.specialist_id || 'Specialist';
+                    const questionText =
+                      item.questions?.[0]?.question ||
+                      (typeof payload.question === 'string' ? payload.question : 'Needs your input');
+                    client.bridge.notify('Aura Question from Specialist', `${specialistLabel}: ${questionText}`);
+                  }
+                })();
+              }
+            }
+          }
         } else if (frame.stream === 'system' && frame.type === 'security.changed') {
           setLatestSecurityFrame(frame);
           void client.listSessions({ limit: 50 }).then((res) => {

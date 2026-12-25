@@ -1089,6 +1089,13 @@ func (a *staffWakeupAdmitter) AdmitClarificationWakeup(ctx context.Context, req 
 		WakeupDepth:      req.WakeupDepth,
 		InputTainted:     req.InputTainted,
 		InputTaintSource: req.InputTaintSource,
+		Wakeup: &turn.WakeupMeta{
+			Source:         turn.WakeupSourceStaffClarification,
+			ChildID:        req.ChildID,
+			SpecialistID:   req.SpecialistID,
+			SpecialistName: req.SpecialistName,
+			TokenID:        req.TokenID,
+		},
 	}
 	_, err := a.build.engine.Admit(ctx, turnReq)
 	return err
@@ -2133,6 +2140,7 @@ func (r childAgentToolResolver) EffectiveDelegatedTools(parentAgentID, targetAge
 type childWakeupAdmitter struct {
 	engine   *runtimeengine.Engine
 	sessions turnstore.SessionService
+	registry *auraagent.Registry
 }
 
 func (a *childWakeupAdmitter) AdmitChildWakeup(ctx context.Context, req *child.WakeupTurnRequest) error {
@@ -2143,6 +2151,13 @@ func (a *childWakeupAdmitter) AdmitChildWakeup(ctx context.Context, req *child.W
 	if a.sessions != nil && strings.TrimSpace(req.SessionID) != "" {
 		if sess, err := a.sessions.Get(ctx, strings.TrimSpace(req.SessionID)); err == nil && strings.TrimSpace(sess.OwnerID) != "" {
 			ownerID = strings.TrimSpace(sess.OwnerID)
+		}
+	}
+	specialistID := strings.TrimSpace(req.ChildAgentID)
+	specialistName := ""
+	if specialistID != "" && a.registry != nil {
+		if def, ok := a.registry.Lookup(specialistID); ok && strings.TrimSpace(def.Name) != "" {
+			specialistName = strings.TrimSpace(def.Name)
 		}
 	}
 	turnReq := &turn.TurnRequest{
@@ -2157,6 +2172,13 @@ func (a *childWakeupAdmitter) AdmitChildWakeup(ctx context.Context, req *child.W
 		WakeupDepth:      req.WakeupDepth,
 		InputTainted:     req.InputTainted,
 		InputTaintSource: req.InputTaintSource,
+		Wakeup: &turn.WakeupMeta{
+			Source:         turn.WakeupSourceChildResult,
+			ChildID:        req.ChildID,
+			SpecialistID:   specialistID,
+			SpecialistName: specialistName,
+			ChildState:     req.ChildState,
+		},
 	}
 	_, err := a.engine.Admit(ctx, turnReq)
 	return err
@@ -2189,6 +2211,11 @@ func (a *execWakeupAdmitter) AdmitExecWakeup(ctx context.Context, req *shellexec
 		WakeupDepth:      req.WakeupDepth,
 		InputTainted:     req.InputTainted,
 		InputTaintSource: req.InputTaintSource,
+		Wakeup: &turn.WakeupMeta{
+			Source:   turn.WakeupSourceExecResult,
+			JobID:    req.JobID,
+			JobState: req.JobState,
+		},
 	}
 	_, err := a.engine.Admit(ctx, turnReq)
 	return err

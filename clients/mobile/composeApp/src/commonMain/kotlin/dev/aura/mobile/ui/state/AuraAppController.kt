@@ -4105,6 +4105,8 @@ class AuraAppController(
         events.forEachIndexed { idx, ev ->
             if (ev.kind == "turn.completed" || ev.kind == "turn.cancelled" || TurnEventExtractor.isTurnFailed(ev)) {
                 startIdx = idx + 1
+            } else if (TurnEventExtractor.extractWakeup(ev) != null) {
+                startIdx = idx + 1
             } else if (TurnEventExtractor.isUser(ev)) {
                 val hasUserContent = TurnEventExtractor.extractText(ev).isNotBlank() ||
                     TurnEventExtractor.extractImageArtifactIds(ev).isNotEmpty() ||
@@ -4118,7 +4120,7 @@ class AuraAppController(
     }
 
     private fun isCommittedModelMessage(ev: TurnEvent): Boolean {
-        if (TurnEventExtractor.isUser(ev)) return false
+        if (TurnEventExtractor.isUser(ev) || TurnEventExtractor.extractWakeup(ev) != null) return false
         if (ev.kind != "turn.message" && ev.kind != "adk_event" && ev.kind != "message.completed") return false
         return TurnEventExtractor.extractText(ev).isNotBlank() ||
             TurnEventExtractor.extractToolCalls(ev).isNotEmpty() ||
@@ -4131,6 +4133,7 @@ class AuraAppController(
 
     private fun isTurnStartEvent(ev: TurnEvent): Boolean {
         if (ev.kind == "turn.accepted" || ev.kind == "turn.started") return true
+        if (TurnEventExtractor.extractWakeup(ev) != null) return true
         if (!TurnEventExtractor.isUser(ev)) return false
         return TurnEventExtractor.extractText(ev).isNotBlank() ||
             TurnEventExtractor.extractImageArtifactIds(ev).isNotEmpty() ||
@@ -4655,7 +4658,8 @@ class AuraAppController(
                                 kind = frame.type,
                                 payload = payloadObj,
                             )
-                            val isModelMessage = !TurnEventExtractor.isUser(liveEvent)
+                            val isWakeupMessage = TurnEventExtractor.extractWakeup(liveEvent) != null
+                            val isModelMessage = !TurnEventExtractor.isUser(liveEvent) && !isWakeupMessage
                             if (isModelMessage) {
                                 clearPendingStreamingDelta()
                             } else {

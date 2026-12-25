@@ -195,6 +195,33 @@ func (d *DelegationContext) Clone() *DelegationContext {
 	return &copied
 }
 
+type WakeupSource string
+
+const (
+	WakeupSourceChildResult        WakeupSource = "child_result"
+	WakeupSourceStaffClarification WakeupSource = "staff_clarification"
+	WakeupSourceExecResult         WakeupSource = "exec_result"
+)
+
+type WakeupMeta struct {
+	Source         WakeupSource `json:"source"`
+	ChildID        string       `json:"child_id,omitempty"`
+	SpecialistID   string       `json:"specialist_id,omitempty"`
+	SpecialistName string       `json:"specialist_name,omitempty"`
+	ChildState     string       `json:"child_state,omitempty"`
+	TokenID        string       `json:"token_id,omitempty"`
+	JobID          string       `json:"job_id,omitempty"`
+	JobState       string       `json:"job_state,omitempty"`
+}
+
+func (w *WakeupMeta) Clone() *WakeupMeta {
+	if w == nil {
+		return nil
+	}
+	copied := *w
+	return &copied
+}
+
 type TurnRequest struct {
 	TurnID               string
 	SessionID            string
@@ -220,6 +247,7 @@ type TurnRequest struct {
 	InputTainted         bool
 	InputTaintSource     TaintSource
 	WakeupDepth          int
+	Wakeup               *WakeupMeta
 	ToolRestriction      *ToolRestriction
 	JobTaint             string
 	JobID                string
