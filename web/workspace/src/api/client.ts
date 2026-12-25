@@ -291,6 +291,7 @@ export class AuraWorkspaceClient {
     public_key_alg: string;
     public_key_b64: string;
     requested_capabilities: string[];
+    match?: number;
   }): Promise<PairRedeemResponse> {
     return this.bridge.request<PairRedeemResponse>('/v1/app/pair/redeem', {
       method: 'POST',

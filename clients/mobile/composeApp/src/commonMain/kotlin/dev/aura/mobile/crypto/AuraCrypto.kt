@@ -67,6 +67,15 @@ object AuraCrypto {
     const val WEB_QR_APPROVE_DOMAIN = "aura-web-qr-approve-v1"
     const val CONFIG_APPLY_DOMAIN = "aura-config-apply-v1"
     const val SYSTEM_UPDATE_DOMAIN = "aura-system-update-v1"
+    const val PAIR_MATCH_DOMAIN = "aura-pair-match-v1"
+    const val PAIR_MATCH_MIN_API_LEVEL = 2
+    private val ED25519_SPKI_PREFIX = byteArrayOf(
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    )
+    private val P256_SPKI_PREFIX = byteArrayOf(
+        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86.toByte(), 0x48, 0xce.toByte(), 0x3d, 0x02, 0x01,
+        0x06, 0x08, 0x2a, 0x86.toByte(), 0x48, 0xce.toByte(), 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+    )
     private val VALID_UNLOCK_ACTIONS = setOf("approve", "allow_standing", "allow_scoped")
     private val VALID_SYSTEM_UPDATE_ACTIONS = setOf("apply", "rollback")
 
@@ -368,6 +377,65 @@ object AuraCrypto {
         receipt: ActionReceiptPayload,
         trustedPublicKeysByKeyId: Map<String, Pair<String, ByteArray>> = emptyMap(),
     ): ReceiptVerificationOutcome = ActionReceiptVerifier.verify(receipt, trustedPublicKeysByKeyId)
+
+    fun normalizePairRawPublicKey(keyAlg: String, keyBytes: ByteArray): ByteArray {
+        val alg = keyAlg.trim().lowercase()
+        return when (alg) {
+            "ed25519" -> when {
+                keyBytes.size == 32 -> keyBytes.copyOf()
+                keyBytes.size == 44 && hasBytePrefix(keyBytes, ED25519_SPKI_PREFIX) ->
+                    keyBytes.copyOfRange(ED25519_SPKI_PREFIX.size, keyBytes.size)
+                else -> throw IllegalArgumentException("invalid ed25519 public key encoding")
+            }
+            "ecdsa_p256" -> when {
+                keyBytes.size == 65 && keyBytes[0] == 0x04.toByte() -> keyBytes.copyOf()
+                keyBytes.size == 91 &&
+                    hasBytePrefix(keyBytes, P256_SPKI_PREFIX) &&
+                    keyBytes[P256_SPKI_PREFIX.size] == 0x04.toByte() ->
+                    keyBytes.copyOfRange(P256_SPKI_PREFIX.size, keyBytes.size)
+                else -> throw IllegalArgumentException("invalid ecdsa_p256 public key encoding")
+            }
+            else -> throw IllegalArgumentException("unsupported key_alg for pair match number: $keyAlg")
+        }
+    }
+
+    fun computePairMatchNumber(
+        requestId: String,
+        keyAlg: String,
+        publicKeyB64: String,
+        serverFingerprint: String,
+    ): String {
+        val cleanReqId = requestId.trim()
+        val cleanAlg = keyAlg.trim().lowercase()
+        val cleanFp = serverFingerprint.trim().lowercase()
+        require(cleanReqId.isNotEmpty() && '\u0000' !in cleanReqId) { "invalid request_id" }
+        require(cleanFp.isNotEmpty() && '\u0000' !in cleanFp) { "invalid server_fingerprint" }
+        val decoded = PlatformCrypto.base64Decode(publicKeyB64.trim())
+        val rawKey = normalizePairRawPublicKey(cleanAlg, decoded)
+        val input = joinNullDelimited(
+            listOf(
+                PAIR_MATCH_DOMAIN.encodeToByteArray(),
+                cleanReqId.encodeToByteArray(),
+                cleanAlg.encodeToByteArray(),
+                rawKey,
+                cleanFp.encodeToByteArray(),
+            ),
+        )
+        val digest = PlatformCrypto.sha256(input)
+        var value = 0uL
+        for (i in 0 until 8) {
+            value = (value shl 8) or (digest[i].toUByte().toULong())
+        }
+        return ((value % 90uL) + 10uL).toString()
+    }
+
+    private fun hasBytePrefix(data: ByteArray, prefix: ByteArray): Boolean {
+        if (data.size < prefix.size) return false
+        for (i in prefix.indices) {
+            if (data[i] != prefix[i]) return false
+        }
+        return true
+    }
 
     private fun joinNullDelimited(parts: List<ByteArray>): ByteArray {
         val totalLen = parts.sumOf { it.size } + (parts.size - 1)

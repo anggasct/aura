@@ -23,6 +23,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/relayproto"
 	"github.com/coder/websocket"
 )
 
@@ -163,52 +164,68 @@ func nodeOSPlatform() string {
 	return runtime.GOOS
 }
 
+const pairMatchMinAPILevel = 2
+
+type VerifiedServerIdentity struct {
+	PublicKeyEd25519 string
+	Fingerprint      string
+	APILevel         int
+}
+
 func VerifyServerIdentity(ctx context.Context, client *http.Client, baseURL, expectedFP string) (string, error) {
+	verified, err := VerifyServerIdentityDetailed(ctx, client, baseURL, expectedFP)
+	if err != nil {
+		return "", err
+	}
+	return verified.PublicKeyEd25519, nil
+}
+
+func VerifyServerIdentityDetailed(ctx context.Context, client *http.Client, baseURL, expectedFP string) (VerifiedServerIdentity, error) {
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
-		return "", err
+		return VerifiedServerIdentity{}, err
 	}
 	nonceHex := hex.EncodeToString(nonce[:])
 	canonicalURL, err := appdevice.CanonicalPublicBaseURL(baseURL)
 	if err != nil {
-		return "", wrapErr(ErrorCodeInvalidArgument, "invalid server base url", err)
+		return VerifiedServerIdentity{}, wrapErr(ErrorCodeInvalidArgument, "invalid server base url", err)
 	}
 	endpoint := canonicalURL + "/v1/app/identity?nonce=" + url.QueryEscape(nonceHex)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
-		return "", err
+		return VerifiedServerIdentity{}, err
 	}
 	if client == nil {
 		client = http.DefaultClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", wrapErr(ErrorCodeNetworkFailed, "fetch server identity", err)
+		return VerifiedServerIdentity{}, wrapErr(ErrorCodeNetworkFailed, "fetch server identity", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPResponseBytes))
 	if err != nil {
-		return "", wrapErr(ErrorCodeNetworkFailed, "read server identity", err)
+		return VerifiedServerIdentity{}, wrapErr(ErrorCodeNetworkFailed, "read server identity", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", errorf(ErrorCodeNetworkFailed, "server identity returned status %d", resp.StatusCode)
+		return VerifiedServerIdentity{}, errorf(ErrorCodeNetworkFailed, "server identity returned status %d", resp.StatusCode)
 	}
 	var proof appdevice.IdentityProof
 	if err := json.Unmarshal(raw, &proof); err != nil {
-		return "", wrapErr(ErrorCodeInvalidSignature, "decode server identity", err)
+		return VerifiedServerIdentity{}, wrapErr(ErrorCodeInvalidSignature, "decode server identity", err)
 	}
 	pubRaw, err := base64.StdEncoding.DecodeString(proof.PublicKeyEd25519)
 	if err != nil || len(pubRaw) != ed25519.PublicKeySize {
-		return "", newErr(ErrorCodeInvalidSignature, "invalid server public key")
+		return VerifiedServerIdentity{}, newErr(ErrorCodeInvalidSignature, "invalid server public key")
 	}
 	fpSum := sha256.Sum256(pubRaw)
 	derivedFP := "sha256:" + hex.EncodeToString(fpSum[:])
 	if !strings.EqualFold(derivedFP, strings.TrimSpace(expectedFP)) || !strings.EqualFold(strings.TrimSpace(proof.Fingerprint), derivedFP) {
-		return "", newErr(ErrorCodeInvalidSignature, "server fingerprint does not match pairing URI")
+		return VerifiedServerIdentity{}, newErr(ErrorCodeInvalidSignature, "server fingerprint does not match pairing URI")
 	}
 	sigRaw, err := base64.StdEncoding.DecodeString(proof.Signature)
 	if err != nil || len(sigRaw) != ed25519.SignatureSize {
-		return "", newErr(ErrorCodeInvalidSignature, "invalid server identity signature")
+		return VerifiedServerIdentity{}, newErr(ErrorCodeInvalidSignature, "invalid server identity signature")
 	}
 	msg := make([]byte, 0, len("aura-app-identity-v1")+1+len(nonce)+1+len(canonicalURL))
 	msg = append(msg, "aura-app-identity-v1"...)
@@ -217,16 +234,22 @@ func VerifyServerIdentity(ctx context.Context, client *http.Client, baseURL, exp
 	msg = append(msg, 0)
 	msg = append(msg, canonicalURL...)
 	if !ed25519.Verify(ed25519.PublicKey(pubRaw), msg, sigRaw) {
-		return "", newErr(ErrorCodeInvalidSignature, "server identity proof signature verification failed")
+		return VerifiedServerIdentity{}, newErr(ErrorCodeInvalidSignature, "server identity proof signature verification failed")
 	}
-	return proof.PublicKeyEd25519, nil
+	return VerifiedServerIdentity{
+		PublicKeyEd25519: proof.PublicKeyEd25519,
+		Fingerprint:      derivedFP,
+		APILevel:         proof.APILevel,
+	}, nil
 }
 
 type PairOptions struct {
-	DeviceName   string
-	Role         string
-	MeshEnroll   *appdevice.MeshEnrollRequest
-	PollInterval time.Duration
+	DeviceName     string
+	Role           string
+	MeshEnroll     *appdevice.MeshEnrollRequest
+	PollInterval   time.Duration
+	ServerAPILevel int
+	OnMatchNumber  func(matchNumber, requestID string)
 }
 
 func CompletePairing(ctx context.Context, client *http.Client, parsed PairURI, serverPubB64 string) (*Credentials, error) {
@@ -272,6 +295,9 @@ func CompletePairingWithOptions(ctx context.Context, client *http.Client, parsed
 	if meshEnroll != nil {
 		payloadMap["mesh_enroll"] = meshEnroll
 	}
+	if opts != nil && opts.ServerAPILevel >= pairMatchMinAPILevel {
+		payloadMap["match"] = 1
+	}
 	redeemBody, err := json.Marshal(payloadMap)
 	if err != nil {
 		return nil, err
@@ -305,6 +331,11 @@ func CompletePairingWithOptions(ctx context.Context, client *http.Client, parsed
 	}
 	if err := json.Unmarshal(redeemRaw, &redeemOut); err != nil || strings.TrimSpace(redeemOut.RequestID) == "" || strings.TrimSpace(redeemOut.PollToken) == "" {
 		return nil, newErr(ErrorCodeNetworkFailed, "invalid pair redeem response")
+	}
+	if opts != nil && opts.OnMatchNumber != nil {
+		if matchNum, mnErr := relayproto.PairMatchNumber(redeemOut.RequestID, appdevice.KeyAlgEd25519, pub, parsed.Fingerprint); mnErr == nil {
+			opts.OnMatchNumber(matchNum, redeemOut.RequestID)
+		}
 	}
 
 	statusURL := strings.TrimRight(parsed.BaseURL, "/") + "/v1/app/pair/status/" + url.PathEscape(redeemOut.RequestID)

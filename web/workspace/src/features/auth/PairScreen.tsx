@@ -3,6 +3,8 @@ import { AuraApiError, type AuraWorkspaceClient } from '../../api/client';
 import { AuraBrandMark, CheckCircleIcon, FingerprintIcon, QrCodeIcon, ShieldLockIcon } from '../../components/Icons';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import {
+  PAIR_MATCH_MIN_API_LEVEL,
+  computePairMatchNumber,
   generateAndStoreDeviceKey,
   generateRandomHex,
   verifyServerIdentityProof,
@@ -48,6 +50,7 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
   const [expectedFingerprint, setExpectedFingerprint] = useState('');
   const [deviceName, setDeviceName] = useState('Operator Browser');
   const [verifiedFingerprint, setVerifiedFingerprint] = useState<string | null>(null);
+  const [matchNumber, setMatchNumber] = useState<string | null>(null);
   const [pairedWaitingPasskey, setPairedWaitingPasskey] = useState(false);
   const [waitingApproval, setWaitingApproval] = useState(false);
   const [phase, setPhase] = useState<string | null>(null);
@@ -114,6 +117,7 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
     clearPendingSleep();
     cancelPendingPairing({ keepalive: true });
     setWaitingApproval(false);
+    setMatchNumber(null);
     setPhase(null);
     setError(null);
   };
@@ -167,6 +171,7 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
 
     setError(null);
     setWaitingApproval(false);
+    setMatchNumber(null);
     setPhase('Verifying server Ed25519 identity proof');
     try {
       const nonce = generateRandomHex(16);
@@ -197,18 +202,34 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
       }
 
       setPhase('Redeeming pairing code...');
-      const redeemed = await client.redeemPairing({
+      const redeemPayload: Parameters<AuraWorkspaceClient['redeemPairing']>[0] = {
         setup_code: setupCode.trim(),
         device_name: deviceName.trim() || 'Operator Browser',
         platform: 'web',
         public_key_alg: key.alg,
         public_key_b64: key.publicKeyB64,
         requested_capabilities: DEFAULT_WEB_CAPABILITIES,
+      };
+      if ((proof.api_level ?? 0) >= PAIR_MATCH_MIN_API_LEVEL) {
+        redeemPayload.match = 1;
+      }
+      const redeemed = await client.redeemPairing(redeemPayload);
+      if (isCancelled()) {
+        void client.cancelPairing(redeemed.request_id, redeemed.poll_token, { keepalive: true }).catch(() => undefined);
+        return;
+      }
+
+      const computedMatchNumber = await computePairMatchNumber({
+        requestId: redeemed.request_id,
+        keyAlg: key.alg,
+        publicKeyB64: key.publicKeyB64,
+        serverFingerprint: proof.fingerprint,
       });
       if (isCancelled()) {
         void client.cancelPairing(redeemed.request_id, redeemed.poll_token, { keepalive: true }).catch(() => undefined);
         return;
       }
+      setMatchNumber(computedMatchNumber);
 
       pendingRequestRef.current = {
         requestId: redeemed.request_id,
@@ -264,6 +285,7 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
         return;
       }
       setWaitingApproval(false);
+      setMatchNumber(null);
       if (!credential) {
         cancelPendingPairing({ keepalive: true });
         throw new Error('Pairing approval timed out');
@@ -283,6 +305,7 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
         return;
       }
       setWaitingApproval(false);
+      setMatchNumber(null);
       setPhase(null);
       setError(err instanceof Error ? err.message : 'Browser pairing failed');
     }
@@ -322,6 +345,31 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
             </div>
           </div>
         </div>
+
+        {waitingApproval && matchNumber && (
+          <div
+            className="banner"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 6,
+              padding: '16px 14px',
+              textAlign: 'center',
+            }}
+            data-testid="pair-match-banner"
+          >
+            <span className="field-hint">Compare this number on your other device</span>
+            <strong
+              className="mono"
+              style={{ fontSize: 36, lineHeight: 1.1, letterSpacing: '0.08em' }}
+              data-testid="pair-match-number"
+            >
+              {matchNumber}
+            </strong>
+            <span className="field-hint">The other device must show the same number.</span>
+          </div>
+        )}
 
         {phase && (
           <div className="row-actions" style={{ justifyContent: 'space-between', alignItems: 'center' }}>

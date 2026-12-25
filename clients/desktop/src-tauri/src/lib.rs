@@ -52,7 +52,8 @@ use crate::profiles::{
     ProfileStore, ProfileUpsertInput, ProfilesSnapshot,
 };
 use crate::transport::{
-    ApiRequestInput, ApiResponseOutput, PairRemoteRequest, PairRemoteResult, TransportService,
+    ApiRequestInput, ApiResponseOutput, PairRemoteRequest, PairRemoteResult,
+    PairRemoteStartRequest, PairRemoteStarted, PairRemoteWaitRequest, TransportService,
     WsFrameSink, WsManager,
 };
 use crate::tray::{setup_system_tray, TrayController, TraySnapshot, TrayState, TRAY_ID};
@@ -427,6 +428,39 @@ async fn keychain_pair_remote(
         .transport
         .pair_remote(request, Some(&state.profiles))
         .await
+}
+
+#[tauri::command]
+async fn keychain_pair_remote_start(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    request: PairRemoteStartRequest,
+) -> Result<PairRemoteStarted, DesktopError> {
+    ensure_main_window(window.label())?;
+    state.transport.pair_remote_start(request).await
+}
+
+#[tauri::command]
+async fn keychain_pair_remote_wait(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    request: PairRemoteWaitRequest,
+) -> Result<PairRemoteResult, DesktopError> {
+    ensure_main_window(window.label())?;
+    state
+        .transport
+        .pair_remote_wait(request, Some(&state.profiles))
+        .await
+}
+
+#[tauri::command]
+async fn keychain_pair_remote_cancel(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    request_id: String,
+) -> Result<(), DesktopError> {
+    ensure_main_window(window.label())?;
+    state.transport.pair_remote_cancel(&request_id).await
 }
 
 #[tauri::command]
@@ -1158,6 +1192,9 @@ pub fn run() {
             device_role_get,
             device_role_update,
             keychain_pair_remote,
+            keychain_pair_remote_start,
+            keychain_pair_remote_wait,
+            keychain_pair_remote_cancel,
             daemon_start,
             executor_tunnel_start,
             daemon_setup_claim,

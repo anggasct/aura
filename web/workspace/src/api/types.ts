@@ -1412,6 +1412,28 @@ export interface AttachmentUploadResponse {
   size_bytes?: number;
 }
 
+export interface PairingApprovalMesh {
+  node_id: string;
+  mesh_role: string;
+  sig_alg: string;
+  sig_key_prefix: string;
+  kem_alg: string;
+  kem_key_prefix: string;
+  leader_notice: string;
+}
+
+export interface PairingApprovalPayload {
+  code_id: string;
+  device_name: string;
+  platform: string;
+  role: string;
+  role_label?: string;
+  match_number: string;
+  via: 'relay' | 'address' | 'local' | string;
+  abilities: string[];
+  mesh?: PairingApprovalMesh;
+}
+
 export interface ApprovalCard {
   token_id: string;
   approval_id: string;
@@ -1446,6 +1468,7 @@ export interface ApprovalCard {
   mesh_role?: string;
   mesh_sig_fingerprint?: string;
   mesh_kem_fingerprint?: string;
+  pairing?: PairingApprovalPayload;
   reviewer_assessment?: {
     signal?: string;
     summary?: string;

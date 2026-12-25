@@ -63,6 +63,7 @@ data class PairRedeemRequest(
     @SerialName("public_key_alg") val publicKeyAlg: String,
     @SerialName("public_key_b64") val publicKeyB64: String,
     @SerialName("requested_capabilities") val requestedCapabilities: List<String>,
+    val match: Int? = null,
 )
 
 @Serializable
@@ -594,6 +595,30 @@ data class ReviewerAssessmentView(
 )
 
 @Serializable
+data class PairingApprovalMeshView(
+    @SerialName("node_id") val nodeId: String = "",
+    @SerialName("mesh_role") val meshRole: String = "",
+    @SerialName("sig_alg") val sigAlg: String = "",
+    @SerialName("sig_key_prefix") val sigKeyPrefix: String = "",
+    @SerialName("kem_alg") val kemAlg: String = "",
+    @SerialName("kem_key_prefix") val kemKeyPrefix: String = "",
+    @SerialName("leader_notice") val leaderNotice: String = "",
+)
+
+@Serializable
+data class PairingApprovalPayloadView(
+    @SerialName("code_id") val codeId: String = "",
+    @SerialName("device_name") val deviceName: String = "",
+    val platform: String = "",
+    val role: String = "",
+    @SerialName("role_label") val roleLabel: String = "",
+    @SerialName("match_number") val matchNumber: String = "",
+    val via: String = "",
+    val abilities: List<String> = emptyList(),
+    val mesh: PairingApprovalMeshView? = null,
+)
+
+@Serializable
 data class ApprovalCardView(
     @SerialName("token_id") val tokenId: String,
     @SerialName("approval_id") val approvalId: String = "",
@@ -630,6 +655,7 @@ data class ApprovalCardView(
     @SerialName("mesh_fingerprint") val meshFingerprint: String? = null,
     @SerialName("target_rect") val targetRect: DesktopTargetRect? = null,
     @SerialName("preview_artifact_id") val previewArtifactId: String? = null,
+    val pairing: PairingApprovalPayloadView? = null,
 )
 
 @Serializable

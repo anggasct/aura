@@ -1,10 +1,12 @@
 package devices
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -18,6 +20,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/relayproto"
 )
 
 type StatusInfo struct {
@@ -39,6 +42,8 @@ type ModuleDeps struct {
 	ActiveWSCount    func() int
 	OnGrantOpened    func(ctx context.Context, card *durable.ApprovalCard)
 	ProgressWriter   io.Writer
+	ConfirmReader    io.Reader
+	IsTerminal       func() bool
 	Clock            func() time.Time
 }
 
@@ -52,7 +57,17 @@ type Module struct {
 	activeWSCount    func() int
 	onGrantOpened    func(ctx context.Context, card *durable.ApprovalCard)
 	progressWriter   io.Writer
+	confirmReader    io.Reader
+	isTerminal       func() bool
 	clock            func() time.Time
+}
+
+func defaultIsTerminal() bool {
+	fi, err := os.Stdin.Stat()
+	if err != nil {
+		return false
+	}
+	return fi.Mode()&os.ModeCharDevice != 0
 }
 
 func New(deps *ModuleDeps) (*Module, error) {
@@ -62,6 +77,10 @@ func New(deps *ModuleDeps) (*Module, error) {
 	clock := deps.Clock
 	if clock == nil {
 		clock = func() time.Time { return time.Now().UTC() }
+	}
+	isTerminal := deps.IsTerminal
+	if isTerminal == nil {
+		isTerminal = defaultIsTerminal
 	}
 	return &Module{
 		store:            deps.Store,
@@ -73,6 +92,8 @@ func New(deps *ModuleDeps) (*Module, error) {
 		activeWSCount:    deps.ActiveWSCount,
 		onGrantOpened:    deps.OnGrantOpened,
 		progressWriter:   deps.ProgressWriter,
+		confirmReader:    deps.ConfirmReader,
+		isTerminal:       isTerminal,
 		clock:            clock,
 	}, nil
 }
@@ -264,44 +285,112 @@ func (m *Module) runPair(ctx context.Context, call *operation.Call) (operation.R
 		_, _ = fmt.Fprintln(w, qrBlock)
 	}
 	_, _ = fmt.Fprintln(w, "Waiting for device to redeem pairing code...")
+	type confirmInput struct {
+		line string
+		err  error
+	}
+	var confirmCh chan confirmInput
+	prompted := false
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
+waitLoop:
 	for {
 		if !m.clock().UTC().Before(codeRec.ExpiresAt) {
 			state = "expired"
-			break
+			break waitLoop
 		}
 		pr, found, gErr := m.store.GetPairingRequestByCodeID(ctx, codeRec.ID)
 		if gErr == nil && found {
-			if pr.State == appdevice.PairingStatePending && m.approvalResolver != nil && m.approvalCards != nil && pr.ApprovalTokenID != "" {
-				if card, cFound, cErr := m.approvalCards.GetCardByToken(ctx, pr.ApprovalTokenID); cErr == nil && cFound {
-					if _, rErr := m.approvalResolver.Resolve(ctx, &durable.ResolveApprovalCardRequest{
-						TokenID:         card.TokenID,
-						Action:          durable.ApprovalActionApprove,
-						Channel:         "cli",
-						Actor:           principal.OwnerID,
-						ResolvedBy:      principal.OwnerID,
-						DeviceLabel:     "CLI",
-						ArgumentsDigest: card.ArgumentsDigest,
-						CheckDigest:     true,
-					}); rErr == nil {
-						pr2, ok2, _ := m.store.GetPairingRequestByCodeID(ctx, codeRec.ID)
-						if ok2 {
-							deviceID = pr2.DeviceID
-							state = pr2.State
-						}
-						break
-					}
-				}
-			} else if pr.State != appdevice.PairingStatePending {
+			if pr.State != appdevice.PairingStatePending {
 				deviceID = pr.DeviceID
 				state = pr.State
-				break
+				break waitLoop
+			}
+			if !prompted {
+				prompted = true
+				matchNum := ""
+				if fp != "" {
+					if mn, mnErr := relayproto.PairMatchNumberFromBase64(pr.ID, pr.PublicKeyAlg, pr.PublicKeyB64, fp); mnErr == nil {
+						matchNum = mn
+					}
+				}
+				abilities := appdevice.DescribeCapabilities(pr.RequestedCapabilities)
+				_, _ = fmt.Fprintf(w, "\nDevice: %s (%s)\n", pr.DeviceName, pr.Platform)
+				if matchNum != "" {
+					_, _ = fmt.Fprintf(w, "Match number: %s\n", matchNum)
+				}
+				if len(abilities) > 0 {
+					_, _ = fmt.Fprintln(w, "Abilities:")
+					for _, ab := range abilities {
+						_, _ = fmt.Fprintf(w, "- %s\n", ab)
+					}
+				}
+				if m.isTerminal() && m.approvalResolver != nil && m.approvalCards != nil && pr.ApprovalTokenID != "" {
+					_, _ = fmt.Fprint(w, "Connect this device? Type yes: ")
+					reader := m.confirmReader
+					if reader == nil {
+						reader = os.Stdin
+					}
+					confirmCh = make(chan confirmInput, 1)
+					go func(r io.Reader, ch chan<- confirmInput) {
+						br := bufio.NewReader(io.LimitReader(r, 1024))
+						line, rErr := br.ReadString('\n')
+						ch <- confirmInput{line: line, err: rErr}
+					}(reader, confirmCh)
+				} else {
+					_, _ = fmt.Fprintln(w, "No interactive terminal attached. Waiting for approval on another surface...")
+				}
 			}
 		}
 		select {
 		case <-ctx.Done():
 			return operation.Result{}, ctx.Err()
+		case ans := <-confirmCh:
+			prNow, okNow, pErr := m.store.GetPairingRequestByCodeID(ctx, codeRec.ID)
+			if pErr == nil && okNow && prNow.State != appdevice.PairingStatePending {
+				deviceID = prNow.DeviceID
+				state = prNow.State
+				break waitLoop
+			}
+			if pErr != nil || !okNow || prNow.ApprovalTokenID == "" {
+				state = appdevice.PairingStateRejected
+				break waitLoop
+			}
+			card, cFound, cErr := m.approvalCards.GetCardByToken(ctx, prNow.ApprovalTokenID)
+			if cErr != nil || !cFound {
+				state = appdevice.PairingStateRejected
+				break waitLoop
+			}
+			action := durable.ApprovalActionReject
+			if (ans.err == nil || (errors.Is(ans.err, io.EOF) && ans.line != "")) && strings.TrimSpace(ans.line) == "yes" {
+				action = durable.ApprovalActionApprove
+			}
+			if _, rErr := m.approvalResolver.Resolve(ctx, &durable.ResolveApprovalCardRequest{
+				TokenID:         card.TokenID,
+				Action:          action,
+				Channel:         "cli",
+				Actor:           principal.OwnerID,
+				ResolvedBy:      principal.OwnerID,
+				DeviceLabel:     "CLI",
+				ArgumentsDigest: card.ArgumentsDigest,
+				CheckDigest:     true,
+			}); rErr == nil {
+				if pr2, ok2, _ := m.store.GetPairingRequestByCodeID(ctx, codeRec.ID); ok2 {
+					deviceID = pr2.DeviceID
+					state = pr2.State
+				} else if action == durable.ApprovalActionReject {
+					state = appdevice.PairingStateRejected
+				}
+			} else if pr2, ok2, _ := m.store.GetPairingRequestByCodeID(ctx, codeRec.ID); ok2 {
+				deviceID = pr2.DeviceID
+				state = pr2.State
+			} else {
+				state = appdevice.PairingStateRejected
+			}
+			if state == appdevice.PairingStateRejected {
+				_, _ = fmt.Fprintln(w, "Connection rejected.")
+			}
+			break waitLoop
 		case <-ticker.C:
 		}
 	}

@@ -34,6 +34,24 @@ class AndroidHardwareKeyStore(
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "dev.aura.mobile.approval_unlock_ecdsa_p256"
         private const val DEVICE_CREDENTIAL_VALIDITY_SECONDS = 30
+        private val P256_SPKI_PREFIX = byteArrayOf(
+            0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86.toByte(), 0x48, 0xce.toByte(), 0x3d, 0x02, 0x01,
+            0x06, 0x08, 0x2a, 0x86.toByte(), 0x48, 0xce.toByte(), 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+        )
+
+        fun stripP256SpkiToRawUncompressed(spki: ByteArray): ByteArray {
+            if (spki.size == 65 && spki[0] == 0x04.toByte()) {
+                return spki.copyOf()
+            }
+            require(
+                spki.size == 91 &&
+                    spki[P256_SPKI_PREFIX.size] == 0x04.toByte() &&
+                    P256_SPKI_PREFIX.indices.all { spki[it] == P256_SPKI_PREFIX[it] },
+            ) {
+                "expected 91-byte P-256 X.509 SPKI DER or 65-byte uncompressed point"
+            }
+            return spki.copyOfRange(P256_SPKI_PREFIX.size, spki.size)
+        }
     }
 
     private val appContext = context.applicationContext
@@ -45,9 +63,10 @@ class AndroidHardwareKeyStore(
         }
         val cert = ks.getCertificate(KEY_ALIAS)
             ?: throw IllegalStateException("hardware unlock certificate missing")
+        val rawUncompressed = stripP256SpkiToRawUncompressed(cert.publicKey.encoded)
         DevicePublicKey(
             algorithm = "ecdsa_p256",
-            publicKeyB64 = PlatformCrypto.base64Encode(cert.publicKey.encoded),
+            publicKeyB64 = PlatformCrypto.base64Encode(rawUncompressed),
         )
     }
 

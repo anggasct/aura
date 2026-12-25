@@ -21,15 +21,19 @@ import (
 
 func startTestRelay(t *testing.T, cfg *relayserver.Config) (srv *relayserver.Server, ts *httptest.Server, wsBase string) {
 	t.Helper()
-	if cfg.PublicHost == "" {
-		cfg.PublicHost = "relay.test.local"
+	ts = httptest.NewUnstartedServer(nil)
+	if cfg.PublicHost == "" && len(cfg.PublicHosts) == 0 {
+		cfg.PublicHost = ts.Listener.Addr().String()
+	} else {
+		cfg.PublicHosts = append(cfg.PublicHosts, ts.Listener.Addr().String())
 	}
 	var err error
 	srv, err = relayserver.New(cfg)
 	if err != nil {
 		t.Fatalf("relayserver.New: %v", err)
 	}
-	ts = httptest.NewServer(srv.Handler())
+	ts.Config.Handler = srv.Handler()
+	ts.Start()
 	t.Cleanup(ts.Close)
 	wsBase = "ws" + strings.TrimPrefix(ts.URL, "http")
 	return srv, ts, wsBase

@@ -23,6 +23,7 @@ const (
 	RejectProtocolViolation  = "protocol_violation"
 	RejectQueueOverflow      = "queue_overflow"
 	RejectBandwidthExceeded  = "bandwidth_exceeded"
+	RejectUnknownHost        = "unknown_host"
 )
 
 type Metrics struct {
@@ -50,6 +51,7 @@ func newMetrics() *Metrics {
 		RejectProtocolViolation,
 		RejectQueueOverflow,
 		RejectBandwidthExceeded,
+		RejectUnknownHost,
 	}
 	m := &Metrics{
 		rejections: make(map[string]*atomic.Uint64, len(reasons)),

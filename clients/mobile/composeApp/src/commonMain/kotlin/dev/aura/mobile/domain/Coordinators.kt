@@ -44,6 +44,7 @@ data class VerifiedPairingServer(
     val uri: PairingUri,
     val serverFingerprint: String,
     val canonicalBaseUrl: String,
+    val apiLevel: Int = 1,
 )
 
 data class PendingPairingRequest(
@@ -53,6 +54,7 @@ data class PendingPairingRequest(
     val expiresAt: String,
     val deviceName: String,
     val publicKeyAlg: String,
+    val matchNumber: String = "",
     val requestedCapabilities: List<String> = OWNER_PAIRING_CAPABILITIES,
 )
 
@@ -106,6 +108,7 @@ class PairingCoordinator(
                 uri = parsed,
                 serverFingerprint = parsed.serverFingerprint,
                 canonicalBaseUrl = parsed.serverUrl,
+                apiLevel = proof.apiLevel ?: 1,
             )
         } catch (c: CancellationException) {
             if (parsed.hasRelay) {
@@ -134,6 +137,7 @@ class PairingCoordinator(
     ): PendingPairingRequest {
         return try {
             val key = hardwareKeyStore.ensureUnlockKeyPair()
+            val matchField = if (server.apiLevel >= AuraCrypto.PAIR_MATCH_MIN_API_LEVEL) 1 else null
             val resp = api.redeemPairing(
                 baseUrl = server.canonicalBaseUrl,
                 request = PairRedeemRequest(
@@ -143,7 +147,14 @@ class PairingCoordinator(
                     publicKeyAlg = key.algorithm,
                     publicKeyB64 = key.publicKeyB64,
                     requestedCapabilities = requestedCapabilities,
+                    match = matchField,
                 ),
+            )
+            val matchNumber = AuraCrypto.computePairMatchNumber(
+                requestId = resp.requestId,
+                keyAlg = key.algorithm,
+                publicKeyB64 = key.publicKeyB64,
+                serverFingerprint = server.serverFingerprint,
             )
             PendingPairingRequest(
                 server = server,
@@ -152,6 +163,7 @@ class PairingCoordinator(
                 expiresAt = resp.expiresAt,
                 deviceName = deviceName.trim(),
                 publicKeyAlg = key.algorithm,
+                matchNumber = matchNumber,
                 requestedCapabilities = requestedCapabilities,
             )
         } catch (c: CancellationException) {

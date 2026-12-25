@@ -31,7 +31,7 @@ const approvalCardColumns = `
 	full_arguments_text, reason_code, taint_source,
 	standing_allowed, standing_ttl_ns, scoped_grant_key, scoped_grant_label,
 	state, decision, resolved_by, resolved_surface, resolved_device_label,
-	reviewer_assessment_json, purchase_payload_json, created_at, expires_at, resolved_at`
+	reviewer_assessment_json, purchase_payload_json, pairing_payload_json, created_at, expires_at, resolved_at`
 
 func scanApprovalCard(scanner interface{ Scan(dest ...any) error }) (*durable.ApprovalCard, error) {
 	var c durable.ApprovalCard
@@ -49,7 +49,7 @@ func scanApprovalCard(scanner interface{ Scan(dest ...any) error }) (*durable.Ap
 		&fullArgs, &c.ReasonCode, &c.TaintSource,
 		&standingAllowed, &standingTTLNS, &c.ScopedGrantKey, &c.ScopedGrantLabel,
 		&c.State, &c.Decision, &c.ResolvedBy, &c.ResolvedSurface, &c.ResolvedDeviceLabel,
-		&c.ReviewerAssessmentJSON, &c.PurchasePayloadJSON, &createdAt, &expiresAt, &resolvedAt,
+		&c.ReviewerAssessmentJSON, &c.PurchasePayloadJSON, &c.PairingPayloadJSON, &createdAt, &expiresAt, &resolvedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -166,6 +166,9 @@ func (s *ApprovalCardStore) CreateCard(ctx context.Context, card *durable.Approv
 	if card.PurchasePayloadJSON != "" && !json.Valid([]byte(card.PurchasePayloadJSON)) {
 		return invalidArgument("approval card purchase_payload_json must be valid JSON")
 	}
+	if card.PairingPayloadJSON != "" && !json.Valid([]byte(card.PairingPayloadJSON)) {
+		return invalidArgument("approval card pairing_payload_json must be valid JSON")
+	}
 	var runKey sql.NullString
 	if card.RunKey != "" {
 		runKey = sql.NullString{String: card.RunKey, Valid: true}
@@ -196,8 +199,8 @@ func (s *ApprovalCardStore) CreateCard(ctx context.Context, card *durable.Approv
 			full_arguments_text, reason_code, taint_source,
 			standing_allowed, standing_ttl_ns, scoped_grant_key, scoped_grant_label,
 			state, decision, resolved_by, resolved_surface, resolved_device_label,
-			reviewer_assessment_json, purchase_payload_json, created_at, expires_at, resolved_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			reviewer_assessment_json, purchase_payload_json, pairing_payload_json, created_at, expires_at, resolved_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		card.TokenID, card.ApprovalID, kind, card.RiskClass, boolToInt(card.FreshApproval), runKey, card.SignalName, card.SessionID, card.TurnID,
 		card.ToolName, card.ToolVersion, card.ArgumentsDigest, card.PreviewDigest,
 		card.Requester, card.RequesterClass, card.PersonaID,
@@ -207,7 +210,7 @@ func (s *ApprovalCardStore) CreateCard(ctx context.Context, card *durable.Approv
 		fullArgs, card.ReasonCode, card.TaintSource,
 		boolToInt(card.StandingAllowed), int64(card.StandingTTL), card.ScopedGrantKey, card.ScopedGrantLabel,
 		state, card.Decision, card.ResolvedBy, card.ResolvedSurface, card.ResolvedDeviceLabel,
-		card.ReviewerAssessmentJSON, card.PurchasePayloadJSON,
+		card.ReviewerAssessmentJSON, card.PurchasePayloadJSON, card.PairingPayloadJSON,
 		card.CreatedAt.UTC().Format(time.RFC3339Nano),
 		card.ExpiresAt.UTC().Format(time.RFC3339Nano),
 		resolvedAt,

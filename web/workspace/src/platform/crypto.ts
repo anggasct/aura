@@ -274,6 +274,108 @@ export function buildSystemUpdateMessage(params: {
   return new TextEncoder().encode(payload);
 }
 
+export const PAIR_MATCH_MIN_API_LEVEL = 2;
+
+const ED25519_SPKI_PREFIX = new Uint8Array([
+  0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+]);
+
+const P256_SPKI_PREFIX = new Uint8Array([
+  0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
+  0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+]);
+
+function hasBytePrefix(buf: Uint8Array, prefix: Uint8Array): boolean {
+  if (buf.byteLength < prefix.byteLength) return false;
+  for (let i = 0; i < prefix.byteLength; i++) {
+    if (buf[i] !== prefix[i]) return false;
+  }
+  return true;
+}
+
+export function normalizePairRawPublicKey(keyAlg: string, keyBytes: Uint8Array): Uint8Array {
+  const alg = keyAlg.trim().toLowerCase();
+  if (alg === 'ed25519') {
+    if (keyBytes.byteLength === 32) {
+      return keyBytes;
+    }
+    if (keyBytes.byteLength === 44 && hasBytePrefix(keyBytes, ED25519_SPKI_PREFIX)) {
+      return keyBytes.slice(ED25519_SPKI_PREFIX.byteLength);
+    }
+    throw new Error('invalid ed25519 public key encoding');
+  }
+  if (alg === 'ecdsa_p256') {
+    if (keyBytes.byteLength === 65 && keyBytes[0] === 0x04) {
+      return keyBytes;
+    }
+    if (
+      keyBytes.byteLength === 91 &&
+      hasBytePrefix(keyBytes, P256_SPKI_PREFIX) &&
+      keyBytes[P256_SPKI_PREFIX.byteLength] === 0x04
+    ) {
+      return keyBytes.slice(P256_SPKI_PREFIX.byteLength);
+    }
+    throw new Error('invalid ecdsa_p256 public key encoding');
+  }
+  throw new Error(`unsupported key_alg for pair match number: ${keyAlg}`);
+}
+
+export async function computePairMatchNumber(params: {
+  requestId: string;
+  keyAlg: string;
+  publicKeyB64: string;
+  serverFingerprint: string;
+}): Promise<string> {
+  const reqId = params.requestId.trim();
+  const alg = params.keyAlg.trim().toLowerCase();
+  const fp = params.serverFingerprint.trim().toLowerCase();
+  if (!reqId || reqId.includes('\0')) {
+    throw new Error('invalid request_id');
+  }
+  if (!fp || fp.includes('\0')) {
+    throw new Error('invalid server_fingerprint');
+  }
+  const decoded = base64ToBytes(params.publicKeyB64);
+  const rawKey = normalizePairRawPublicKey(alg, decoded);
+
+  const enc = new TextEncoder();
+  const domainBytes = enc.encode('aura-pair-match-v1');
+  const reqBytes = enc.encode(reqId);
+  const algBytes = enc.encode(alg);
+  const fpBytes = enc.encode(fp);
+
+  const input = new Uint8Array(
+    domainBytes.byteLength +
+      1 +
+      reqBytes.byteLength +
+      1 +
+      algBytes.byteLength +
+      1 +
+      rawKey.byteLength +
+      1 +
+      fpBytes.byteLength,
+  );
+  let offset = 0;
+  input.set(domainBytes, offset);
+  offset += domainBytes.byteLength;
+  input[offset++] = 0;
+  input.set(reqBytes, offset);
+  offset += reqBytes.byteLength;
+  input[offset++] = 0;
+  input.set(algBytes, offset);
+  offset += algBytes.byteLength;
+  input[offset++] = 0;
+  input.set(rawKey, offset);
+  offset += rawKey.byteLength;
+  input[offset++] = 0;
+  input.set(fpBytes, offset);
+
+  const digest = await crypto.subtle.digest('SHA-256', input as BufferSource);
+  const view = new DataView(digest);
+  const num = (view.getBigUint64(0, false) % 90n) + 10n;
+  return num.toString(10);
+}
+
 export async function verifyServerIdentityProof(params: {
   fingerprint: string;
   publicKeyEd25519: string;

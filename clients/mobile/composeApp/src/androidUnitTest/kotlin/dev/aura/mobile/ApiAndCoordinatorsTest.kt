@@ -27,6 +27,7 @@ import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -167,6 +168,65 @@ class ApiAndCoordinatorsTest {
         assertTrue(approved is PairPollOutcome.Approved)
         assertEquals("dev123456789", credStore.load()?.deviceId)
         assertEquals("aura_dev_dev123456789_secret", credStore.load()?.credential)
+        assertEquals(2, pending.matchNumber.length)
+    }
+
+    @Test
+    fun pairingCoordinatorSendsMatchFieldOnlyWhenServerApiLevelSupportsIt() = runTest {
+        for ((apiLevel, expectMatch) in listOf(1 to false, 2 to true)) {
+            val kpg = Ed25519KeyPairGenerator()
+            kpg.init(Ed25519KeyGenerationParameters(SecureRandom()))
+            val kp = kpg.generateKeyPair()
+            val priv = kp.private as Ed25519PrivateKeyParameters
+            val pubBytes = (kp.public as Ed25519PublicKeyParameters).encoded
+            val fp = AuraCrypto.computeFingerprint(pubBytes)
+            var capturedRedeemBody = ""
+
+            val engine = MockEngine { req ->
+                when (req.url.encodedPath) {
+                    "/v1/app/identity" -> {
+                        val nonce = req.url.parameters["nonce"].orEmpty()
+                        val msg = AuraCrypto.buildIdentityChallengeMessage(nonce, "https://aura.example.com")
+                        val signer = Ed25519Signer()
+                        signer.init(true, priv)
+                        signer.update(msg, 0, msg.size)
+                        val sig = PlatformCrypto.base64Encode(signer.generateSignature())
+                        respond(
+                            content = """{"protocol_version":1,"fingerprint":"$fp","public_key_ed25519":"${PlatformCrypto.base64Encode(pubBytes)}","public_base_url":"https://aura.example.com","nonce":"$nonce","signature":"$sig","api_level":$apiLevel}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                    "/v1/app/pair/redeem" -> {
+                        capturedRedeemBody = req.body.toByteArray().decodeToString()
+                        respond(
+                            content = """{"request_id":"pair_api_level_$apiLevel","poll_token":"poll_secret","expires_at":"2026-12-26T00:00:00Z"}""",
+                            status = HttpStatusCode.Accepted,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                    else -> respond("not found", HttpStatusCode.NotFound)
+                }
+            }
+
+            val coordinator = PairingCoordinator(AuraApiClient(engine), RecordingKeyStore(), InMemoryCredentialStore())
+            val uri = "aura://pair?code=abcd2345-efgh6723ijkl4567&fp=$fp&url=https%3A%2F%2Faura.example.com&v=1"
+            val verified = coordinator.verifyServerFromUri(uri)
+            assertEquals(apiLevel, verified.apiLevel)
+            val pending = coordinator.redeem(verified, "Pixel 9", "android")
+            val wantNum = AuraCrypto.computePairMatchNumber(
+                requestId = "pair_api_level_$apiLevel",
+                keyAlg = "ecdsa_p256",
+                publicKeyB64 = "BEBkftPV3zvjUuI0oiqndHieQffXL5C8Fh3ItAuxbeRNMwtjjMQCQSXdOnt4qvsKTvXp6C1f0xa8Xy8v/lWsBAA=",
+                serverFingerprint = fp,
+            )
+            assertEquals(wantNum, pending.matchNumber)
+            if (expectMatch) {
+                assertTrue("expected match:1 in body: $capturedRedeemBody", capturedRedeemBody.contains("\"match\":1"))
+            } else {
+                assertFalse("expected no match field in body: $capturedRedeemBody", capturedRedeemBody.contains("\"match\""))
+            }
+        }
     }
 
     @Test
@@ -328,7 +388,10 @@ class ApiAndCoordinatorsTest {
         var deleted: Boolean = false
 
         override suspend fun ensureUnlockKeyPair(): DevicePublicKey =
-            DevicePublicKey(algorithm = "ecdsa_p256", publicKeyB64 = "BA==")
+            DevicePublicKey(
+                algorithm = "ecdsa_p256",
+                publicKeyB64 = "BEBkftPV3zvjUuI0oiqndHieQffXL5C8Fh3ItAuxbeRNMwtjjMQCQSXdOnt4qvsKTvXp6C1f0xa8Xy8v/lWsBAA=",
+            )
 
         override suspend fun signApprovalUnlock(
             canonicalMessage: ByteArray,

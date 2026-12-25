@@ -19,6 +19,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/relayproto"
 	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 )
 
@@ -232,6 +233,7 @@ type RedeemPairingRequest struct {
 	RequestedCapabilities []string
 	RequestedRole         string
 	MeshEnroll            *MeshEnrollRequest
+	Via                   string
 }
 
 type RedeemPairingResult struct {
@@ -275,20 +277,6 @@ func normalizeMeshEnroll(req *MeshEnrollRequest) (*MeshEnrollRequest, error) {
 		return nil, invalidArg("mesh_enroll requires node_id, node_name, sig_alg, pubkey_sig_b64, kem_alg, and pubkey_kem_b64")
 	}
 	return out, nil
-}
-
-func formatRoleDisplay(role string, hasMesh bool) string {
-	switch role {
-	case RoleExecutor:
-		return "Executor Node"
-	case RoleStandalone:
-		if hasMesh {
-			return "Standalone + E2EE Mesh Standby"
-		}
-		return "Standalone Node"
-	default:
-		return "Companion"
-	}
 }
 
 func shortFingerprint(raw string) string {
@@ -467,46 +455,63 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 	fullArgs := string(digestRaw)
 	reqExpires := now.Add(s.pairingRequestTTL)
 
-	cardText := fmt.Sprintf(
-		"Approve app device pairing for %s (%s)\nRole: %s\nCapabilities: %s",
-		deviceName,
-		platform,
-		formatRoleDisplay(reqRole, meshEnroll != nil),
-		strings.Join(caps, ", "),
-	)
-	if meshEnroll != nil {
-		cardText += fmt.Sprintf(
-			"\nMesh Node: %s (role: %s, sig: %s/%s, kem: %s/%s)\nSingle-leader fencing remains active for cron and bots.",
-			meshEnroll.NodeID,
-			meshEnroll.MeshRole,
-			meshEnroll.SigAlg,
-			shortFingerprint(meshEnroll.PubKeySigB64),
-			meshEnroll.KEMAlg,
-			shortFingerprint(meshEnroll.PubKeyKEMB64),
-		)
+	matchNumber := ""
+	if s.identity != nil && s.identity.Fingerprint() != "" {
+		mn, mnErr := relayproto.PairMatchNumberFromBase64(requestID, keyAlg, normalizedPub, s.identity.Fingerprint())
+		if mnErr != nil {
+			return nil, fmt.Errorf("compute pairing match number: %w", mnErr)
+		}
+		matchNumber = mn
 	}
+	pairingPayload := PairingApprovalPayload{
+		CodeID:      codeID,
+		DeviceName:  deviceName,
+		Platform:    platform,
+		Role:        reqRole,
+		RoleLabel:   DescribePairingRole(reqRole, meshEnroll != nil),
+		MatchNumber: matchNumber,
+		Via:         NormalizePairingVia(req.Via),
+		Abilities:   DescribeCapabilities(caps),
+	}
+	if meshEnroll != nil {
+		pairingPayload.Mesh = &PairingApprovalMesh{
+			NodeID:       meshEnroll.NodeID,
+			MeshRole:     meshEnroll.MeshRole,
+			SigAlg:       meshEnroll.SigAlg,
+			SigKeyPrefix: shortFingerprint(meshEnroll.PubKeySigB64),
+			KEMAlg:       meshEnroll.KEMAlg,
+			KEMKeyPrefix: shortFingerprint(meshEnroll.PubKeyKEMB64),
+			LeaderNotice: "Single-leader fencing remains active for cron and bots.",
+		}
+	}
+	pairingPayloadRaw, err := json.Marshal(pairingPayload)
+	if err != nil {
+		return nil, fmt.Errorf("encode pairing payload: %w", err)
+	}
+	cardText := FormatPairingApprovalCardText(&pairingPayload)
 
 	card := &durable.ApprovalCard{
-		TokenID:           approvalTokenID,
-		ApprovalID:        "pairing:" + requestID,
-		Kind:              durable.ApprovalKindPairing,
-		RiskClass:         durable.ApprovalRiskTrustGrant,
-		FreshApproval:     true,
-		SignalName:        "pairing:" + requestID,
-		SessionID:         "system/pairing/" + requestID,
-		TurnID:            requestID,
-		ToolName:          "devices.pair",
-		ToolVersion:       "v1",
-		ArgumentsDigest:   argsDigest,
-		Requester:         ownerID,
-		RequesterClass:    string(principal.ClassOwner),
-		PersonaID:         "main",
-		Channel:           durable.ApprovalChannelApp,
-		CardText:          cardText,
-		FullArgumentsText: &fullArgs,
-		State:             durable.ApprovalCardStatePending,
-		CreatedAt:         now,
-		ExpiresAt:         reqExpires,
+		TokenID:            approvalTokenID,
+		ApprovalID:         "pairing:" + requestID,
+		Kind:               durable.ApprovalKindPairing,
+		RiskClass:          durable.ApprovalRiskTrustGrant,
+		FreshApproval:      true,
+		SignalName:         "pairing:" + requestID,
+		SessionID:          "system/pairing/" + requestID,
+		TurnID:             requestID,
+		ToolName:           "devices.pair",
+		ToolVersion:        "v1",
+		ArgumentsDigest:    argsDigest,
+		Requester:          ownerID,
+		RequesterClass:     string(principal.ClassOwner),
+		PersonaID:          "main",
+		Channel:            durable.ApprovalChannelApp,
+		CardText:           cardText,
+		FullArgumentsText:  &fullArgs,
+		PairingPayloadJSON: string(pairingPayloadRaw),
+		State:              durable.ApprovalCardStatePending,
+		CreatedAt:          now,
+		ExpiresAt:          reqExpires,
 	}
 
 	err = dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {

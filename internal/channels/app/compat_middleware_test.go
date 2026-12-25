@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -114,8 +115,9 @@ func TestMinimalPublicIdentityVsAuthenticatedCapabilities(t *testing.T) {
 	if got := hdrs.Get(appchannel.HeaderServerVersion); got != "v0.4.2" {
 		t.Fatalf("X-Aura-Server-Version = %q, want v0.4.2", got)
 	}
-	if got := hdrs.Get(appchannel.HeaderServerAPILevel); got != "1" {
-		t.Fatalf("X-Aura-Api-Level = %q, want 1", got)
+	wantLevel := strconv.Itoa(appchannel.CurrentAPILevel)
+	if got := hdrs.Get(appchannel.HeaderServerAPILevel); got != wantLevel {
+		t.Fatalf("X-Aura-Api-Level = %q, want %s", got, wantLevel)
 	}
 
 	var idMap map[string]any
@@ -161,8 +163,8 @@ func TestMinimalPublicIdentityVsAuthenticatedCapabilities(t *testing.T) {
 	if got := qTokHdrs.Get(appchannel.HeaderServerVersion); got != "v0.4.2" {
 		t.Fatalf("query token 401 X-Aura-Server-Version = %q, want v0.4.2", got)
 	}
-	if got := qTokHdrs.Get(appchannel.HeaderServerAPILevel); got != "1" {
-		t.Fatalf("query token 401 X-Aura-Api-Level = %q, want 1", got)
+	if got := qTokHdrs.Get(appchannel.HeaderServerAPILevel); got != wantLevel {
+		t.Fatalf("query token 401 X-Aura-Api-Level = %q, want %s", got, wantLevel)
 	}
 
 	_, token, _ := rig.pairDevice(t, []string{appdevice.CapabilityChat})
@@ -173,8 +175,8 @@ func TestMinimalPublicIdentityVsAuthenticatedCapabilities(t *testing.T) {
 	if capStatus != http.StatusOK {
 		t.Fatalf("capabilities status = %d, body = %s", capStatus, string(capRaw))
 	}
-	if got := capHdrs.Get(appchannel.HeaderServerAPILevel); got != "1" {
-		t.Fatalf("capabilities X-Aura-Api-Level = %q, want 1", got)
+	if got := capHdrs.Get(appchannel.HeaderServerAPILevel); got != wantLevel {
+		t.Fatalf("capabilities X-Aura-Api-Level = %q, want %s", got, wantLevel)
 	}
 	var caps appchannel.SystemCapabilitiesResponse
 	if err := json.Unmarshal(capRaw, &caps); err != nil {
@@ -183,7 +185,7 @@ func TestMinimalPublicIdentityVsAuthenticatedCapabilities(t *testing.T) {
 	if caps.ServerVersion != "v0.4.2" || caps.ServerCommit != "abc12345" || caps.ServerProfile != "native-linux" {
 		t.Fatalf("unexpected capabilities metadata: %+v", caps)
 	}
-	if caps.APILevel != 1 || caps.UpdateMode != string(selfupdate.HostingModeSystemdBinary) || !caps.UpdateSupported {
+	if caps.APILevel != appchannel.CurrentAPILevel || caps.UpdateMode != string(selfupdate.HostingModeSystemdBinary) || !caps.UpdateSupported {
 		t.Fatalf("unexpected capabilities update fields: %+v", caps)
 	}
 	if !slices.Contains(caps.Features, "selfupdate.v1") || !slices.Contains(caps.Features, "astral.v1") {
@@ -222,7 +224,7 @@ func TestClientCompat426EnforcementExemptionsAndPassThrough(t *testing.T) {
 	if status != http.StatusUpgradeRequired {
 		t.Fatalf("outdated android /v1/app/sessions status = %d, want 426; body = %s", status, string(raw))
 	}
-	if hdrs.Get(appchannel.HeaderServerVersion) != "v1.0.0" || hdrs.Get(appchannel.HeaderServerAPILevel) != "1" {
+	if hdrs.Get(appchannel.HeaderServerVersion) != "v1.0.0" || hdrs.Get(appchannel.HeaderServerAPILevel) != strconv.Itoa(appchannel.CurrentAPILevel) {
 		t.Fatalf("missing server headers on 426 response: %v", hdrs)
 	}
 	var env struct {

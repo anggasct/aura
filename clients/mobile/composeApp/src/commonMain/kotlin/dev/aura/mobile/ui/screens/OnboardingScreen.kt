@@ -158,6 +158,10 @@ fun OnboardingScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = c.ink2,
                 )
+                val matchNum = state.pendingPairing?.matchNumber.orEmpty()
+                if (matchNum.isNotEmpty()) {
+                    PairingMatchNumberCard(matchNum)
+                }
                 Column {
                     HorizontalDivider(color = c.hairline)
                     PairingInfoRow("Request", state.pendingPairing?.requestId ?: "—")
@@ -205,6 +209,31 @@ fun OnboardingScreen(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun PairingMatchNumberCard(matchNumber: String) {
+    val c = LocalAuraColors.current
+    val monoFont = LocalAuraMonoFont.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Lg))
+            .background(c.surface2)
+            .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Lg))
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text("Compare this number on your computer", style = MaterialTheme.typography.labelMedium, color = c.ink2)
+        Text(
+            text = matchNumber,
+            fontFamily = monoFont,
+            fontSize = 40.sp,
+            color = c.ink,
+        )
+        Text("Both screens must show the same number.", style = MaterialTheme.typography.bodySmall, color = c.ink3)
     }
 }
 

@@ -4,6 +4,9 @@ import { AuraWorkspaceClient } from '../api/client';
 import { PairScreen } from '../features/auth/PairScreen';
 import { MockRuntimeBridge } from './mockBridge';
 
+const TEST_P256_RAW_B64 =
+  'BEBkftPV3zvjUuI0oiqndHieQffXL5C8Fh3ItAuxbeRNMwtjjMQCQSXdOnt4qvsKTvXp6C1f0xa8Xy8v/lWsBAA=';
+
 vi.mock('../platform/crypto', async () => {
   const actual = await vi.importActual<typeof import('../platform/crypto')>('../platform/crypto');
   return {
@@ -12,7 +15,7 @@ vi.mock('../platform/crypto', async () => {
     verifyServerIdentityProof: vi.fn(async () => true),
     generateAndStoreDeviceKey: vi.fn(async () => ({
       alg: 'ecdsa_p256' as const,
-      publicKeyB64: 'BTestPublicKeyBase64==',
+      publicKeyB64: TEST_P256_RAW_B64,
     })),
   };
 });
@@ -20,30 +23,32 @@ vi.mock('../platform/crypto', async () => {
 function buildPairRoutes(options: {
   expiresAtMs: () => number;
   pollResponse: () => { state: string; credential?: string };
+  apiLevel?: number;
 }) {
   return (path: string, method: string) => {
     if (path.startsWith('/v1/app/identity') && method === 'GET') {
       return {
-        fingerprint: 'sha256:0123456789abcdef0123456789abcdef',
+        fingerprint: 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
         public_key_ed25519: 'ed25519pubkey',
         public_base_url: 'https://aura.example.com',
         nonce: '00112233445566778899aabbccddeeff',
         signature: 'sig',
+        api_level: options.apiLevel ?? 2,
       };
     }
     if (path === '/v1/app/pair/redeem' && method === 'POST') {
       return {
-        request_id: 'req_pair_1',
+        request_id: 'pair_req_p256_01',
         poll_token: 'poll_tok_1',
         expires_at: new Date(options.expiresAtMs()).toISOString(),
       };
     }
-    if (path === '/v1/app/pair/status/req_pair_1' && method === 'GET') {
+    if (path === '/v1/app/pair/status/pair_req_p256_01' && method === 'GET') {
       return options.pollResponse();
     }
-    if (path === '/v1/app/pair/req_pair_1/cancel' && method === 'POST') {
+    if (path === '/v1/app/pair/pair_req_p256_01/cancel' && method === 'POST') {
       return {
-        request_id: 'req_pair_1',
+        request_id: 'pair_req_p256_01',
         state: 'expired',
       };
     }
@@ -126,6 +131,9 @@ describe('PairScreen pairing approval polling and cancellation', () => {
     expect(
       screen.getByText('Waiting for owner approval on your phone or terminal (5:00 remaining)...'),
     ).toBeInTheDocument();
+    expect(screen.getByTestId('pair-match-number')).toHaveTextContent('12');
+    const redeemCall = bridge.calls.find((c) => c.path === '/v1/app/pair/redeem');
+    expect((redeemCall?.body as { match?: number } | undefined)?.match).toBe(1);
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
 
     await act(async () => {
@@ -144,7 +152,7 @@ describe('PairScreen pairing approval polling and cancellation', () => {
       screen.getByText('Browser paired cleanly with HttpOnly cookie session.'),
     ).toBeInTheDocument();
     expect(bridge.calls.some((c) => c.path === '/v1/app/web/session')).toBe(true);
-    expect(bridge.calls.some((c) => c.path === '/v1/app/pair/req_pair_1/cancel')).toBe(false);
+    expect(bridge.calls.some((c) => c.path === '/v1/app/pair/pair_req_p256_01/cancel')).toBe(false);
   });
 
   it('cancels the server pairing request and stops polling when the user clicks Cancel', async () => {
@@ -181,7 +189,7 @@ describe('PairScreen pairing approval polling and cancellation', () => {
     });
 
     const pollsAfterCancel = bridge.calls.filter(
-      (c) => c.path === '/v1/app/pair/status/req_pair_1',
+      (c) => c.path === '/v1/app/pair/status/pair_req_p256_01',
     ).length;
 
     await act(async () => {
@@ -189,10 +197,10 @@ describe('PairScreen pairing approval polling and cancellation', () => {
     });
 
     expect(
-      bridge.calls.filter((c) => c.path === '/v1/app/pair/status/req_pair_1').length,
+      bridge.calls.filter((c) => c.path === '/v1/app/pair/status/pair_req_p256_01').length,
     ).toBe(pollsAfterCancel);
     const cancelCalls = bridge.calls.filter(
-      (c) => c.path === '/v1/app/pair/req_pair_1/cancel' && c.method === 'POST',
+      (c) => c.path === '/v1/app/pair/pair_req_p256_01/cancel' && c.method === 'POST',
     );
     expect(cancelCalls).toHaveLength(1);
     expect(cancelCalls[0].keepalive).toBe(true);
@@ -229,7 +237,7 @@ describe('PairScreen pairing approval polling and cancellation', () => {
     });
 
     const pollsBeforeUnmount = bridge.calls.filter(
-      (c) => c.path === '/v1/app/pair/status/req_pair_1',
+      (c) => c.path === '/v1/app/pair/status/pair_req_p256_01',
     ).length;
 
     unmount();
@@ -239,10 +247,10 @@ describe('PairScreen pairing approval polling and cancellation', () => {
     });
 
     expect(
-      bridge.calls.filter((c) => c.path === '/v1/app/pair/status/req_pair_1').length,
+      bridge.calls.filter((c) => c.path === '/v1/app/pair/status/pair_req_p256_01').length,
     ).toBe(pollsBeforeUnmount);
     const cancelCalls = bridge.calls.filter(
-      (c) => c.path === '/v1/app/pair/req_pair_1/cancel' && c.method === 'POST',
+      (c) => c.path === '/v1/app/pair/pair_req_p256_01/cancel' && c.method === 'POST',
     );
     expect(cancelCalls).toHaveLength(1);
     expect(cancelCalls[0].keepalive).toBe(true);
@@ -282,7 +290,7 @@ describe('PairScreen pairing approval polling and cancellation', () => {
     unmount();
 
     const cancelCalls = bridge.calls.filter(
-      (c) => c.path === '/v1/app/pair/req_pair_1/cancel' && c.method === 'POST',
+      (c) => c.path === '/v1/app/pair/pair_req_p256_01/cancel' && c.method === 'POST',
     );
     expect(cancelCalls).toHaveLength(1);
     expect(cancelCalls[0].keepalive).toBe(true);
@@ -314,14 +322,14 @@ describe('PairScreen pairing approval polling and cancellation', () => {
 
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: /Verify Identity & Pair/i }));
-        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(0);
       });
 
       expect(screen.getByRole('alert')).toHaveTextContent(`Pairing request was ${terminalState}`);
       expect(
-        bridge.calls.filter((c) => c.path === '/v1/app/pair/status/req_pair_1').length,
+        bridge.calls.filter((c) => c.path === '/v1/app/pair/status/pair_req_p256_01').length,
       ).toBe(1);
-      expect(bridge.calls.some((c) => c.path === '/v1/app/pair/req_pair_1/cancel')).toBe(false);
+      expect(bridge.calls.some((c) => c.path === '/v1/app/pair/pair_req_p256_01/cancel')).toBe(false);
     },
   );
 
@@ -362,8 +370,41 @@ describe('PairScreen pairing approval polling and cancellation', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent('Pairing approval timed out');
     const cancelCalls = bridge.calls.filter(
-      (c) => c.path === '/v1/app/pair/req_pair_1/cancel' && c.method === 'POST',
+      (c) => c.path === '/v1/app/pair/pair_req_p256_01/cancel' && c.method === 'POST',
     );
     expect(cancelCalls).toHaveLength(1);
+  });
+
+  it('omits match field when server api_level is below 2 while still showing match number', async () => {
+    const startMs = Date.now();
+    const bridge = new MockRuntimeBridge(
+      buildPairRoutes({
+        expiresAtMs: () => startMs + 60_000,
+        pollResponse: () => ({ state: 'pending' }),
+        apiLevel: 1,
+      }),
+    );
+    const client = new AuraWorkspaceClient(bridge);
+
+    render(
+      <PairScreen
+        client={client}
+        onAuthenticated={vi.fn(async () => undefined)}
+        onNavigate={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Pairing Setup Code/i), {
+      target: { value: 'PAIR-LEGACY-1' },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Verify Identity & Pair/i }));
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('pair-match-number')).toHaveTextContent('12');
+    const redeemCall = bridge.calls.find((c) => c.path === '/v1/app/pair/redeem');
+    expect((redeemCall?.body as { match?: number } | undefined)?.match).toBeUndefined();
   });
 });

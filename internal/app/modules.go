@@ -13601,14 +13601,19 @@ func (b *durableApprovalBridge) recordAndFanoutOpenedCard(ctx context.Context, c
 		}
 	}
 	if b.hub != nil {
+		var pairingRaw json.RawMessage
+		if card.PairingPayloadJSON != "" {
+			pairingRaw = json.RawMessage(card.PairingPayloadJSON)
+		}
 		raw, err := json.Marshal(struct {
-			TokenID         string `json:"token_id"`
-			ApprovalID      string `json:"approval_id"`
-			Kind            string `json:"kind"`
-			ToolName        string `json:"tool_name"`
-			ArgumentsDigest string `json:"arguments_digest"`
-			UnlockRequired  bool   `json:"unlock_required"`
-			ExpiresAt       string `json:"expires_at"`
+			TokenID         string          `json:"token_id"`
+			ApprovalID      string          `json:"approval_id"`
+			Kind            string          `json:"kind"`
+			ToolName        string          `json:"tool_name"`
+			ArgumentsDigest string          `json:"arguments_digest"`
+			UnlockRequired  bool            `json:"unlock_required"`
+			Pairing         json.RawMessage `json:"pairing,omitempty"`
+			ExpiresAt       string          `json:"expires_at"`
 		}{
 			TokenID:         card.TokenID,
 			ApprovalID:      card.ApprovalID,
@@ -13616,6 +13621,7 @@ func (b *durableApprovalBridge) recordAndFanoutOpenedCard(ctx context.Context, c
 			ToolName:        card.ToolName,
 			ArgumentsDigest: card.ArgumentsDigest,
 			UnlockRequired:  card.RequiresAppUnlock(),
+			Pairing:         pairingRaw,
 			ExpiresAt:       card.ExpiresAt.UTC().Format(time.RFC3339Nano),
 		})
 		if err == nil {

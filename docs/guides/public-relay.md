@@ -2,7 +2,12 @@
 
 Use **Aura Mobile** from anywhere with your **Aura Desktop Local Engine** or home server—without renting a VPS for Aura, configuring a domain, forwarding router ports, or setting up a VPN.
 
-Aura's **Public Encrypted Relay** is an opt-in, stateless, zero-knowledge rendezvous tunnel (`aura-relay.v1`) secured end-to-end with **Noise (`Noise_NK_25519_AESGCM_SHA256`)**. The relay server forwards opaque ciphertext only and can never read your messages, tool outputs, files, or device credentials.
+Aura's **Public Encrypted Relay** is an opt-in, stateless rendezvous tunnel (`aura-relay.v1`) secured end-to-end with **Noise (`Noise_NK_25519_AESGCM_SHA256`)**. The relay forwards opaque ciphertext only and can never read your messages, tool outputs, files, or device credentials.
+
+### What the Relay Service Can and Cannot See
+
+- **Cannot see:** Your chats, files, tool outputs, AI prompts/responses, or device credentials (all stay end-to-end encrypted between your phone and your Aura server).
+- **Can see:** Which server key route and network address are connected, when connections happen, how much encrypted data flows, and that a phone opened the static `/p` install page.
 
 ## How It Works
 
@@ -37,8 +42,8 @@ The relay is a stateless rendezvous pipe—it never hosts your AI engine, creden
 4. Pick a relay preset (**Aura Public Relay** or **Custom Self-Hosted Relay** `wss://...`).
 5. Confirm the change with your OS biometric/passkey prompt if prompted. Once the status pill shows **Connected · E2EE Verified**, click **Pair Mobile (QR Code)**.
 6. Open **Aura Mobile** on your phone, tap **Open Camera QR Scanner**, and scan the QR code.
-   - Aura Mobile displays **Connecting via Encrypted Relay (E2EE)** while verifying your server's Ed25519 fingerprint and X25519 relay key.
-   - Approve the pending pairing request on Aura Desktop.
+   - Aura Mobile displays **Connecting via Encrypted Relay (E2EE)** while verifying your server's Ed25519 fingerprint and X25519 relay key, then shows a two-digit **match number**.
+   - Confirm that the two-digit match number on your computer matches your phone, review what the phone will be able to do in plain words, and approve the request on Aura Desktop.
 7. Once paired, **Settings → This Device** on Mobile shows the active transport badge (**Encrypted Relay · E2EE** or **Direct HTTPS**).
 
 ::: tip Instant Emergency Cut
@@ -53,9 +58,9 @@ Encrypted Relay transport is available now on **Aura Desktop (macOS, Windows, Li
 
 You can run your own stateless, zero-database relay for personal, family, or team use. A single small VPS handles thousands of idle daemons (`< 64 KiB` RAM per idle connection).
 
-### Option 1: Docker + Caddy (Recommended)
+### Option 1: Docker Compose + Caddy (Recommended)
 
-Build the minimal distroless container from the repository (`deploy/relay/Dockerfile`):
+Use `deploy/relay/docker-compose.yml` or build the minimal distroless container from `deploy/relay/Dockerfile`:
 
 ```bash
 docker build -f deploy/relay/Dockerfile -t aura-relay:latest .
@@ -69,7 +74,9 @@ docker run -d \
   --listen :8443 \
   --public-host relay.example.com \
   --metrics-listen 127.0.0.1:9100 \
-  --trust-proxy-headers
+  --client-ip-header X-Forwarded-For \
+  --trusted-proxies 127.0.0.1/32,::1/128,172.16.0.0/12 \
+  --app-url https://github.com/anggasct/aura/releases/latest
 ```
 
 Place Caddy in front of `127.0.0.1:8443` using `deploy/relay/Caddyfile.example`:
@@ -79,11 +86,23 @@ relay.example.com {
 	encode zstd gzip
 
 	reverse_proxy 127.0.0.1:8443 {
+		header_up Host {host}
 		header_up X-Forwarded-For {remote_host}
 		flush_interval -1
 	}
 }
 ```
+
+#### Behind Cloudflare
+
+If your relay sits behind Cloudflare, restrict origin traffic to Cloudflare IP ranges at your firewall or proxy, pass `CF-Connecting-IP` from your reverse proxy, and configure `aura-relay` with:
+
+```bash
+--client-ip-header CF-Connecting-IP \
+--trusted-proxies 127.0.0.1/32,::1/128
+```
+
+`aura-relay` honors `--client-ip-header` **only** when the direct TCP peer address is inside `--trusted-proxies`; forged headers from untrusted peers are ignored. All IPv6 rate limits are bucketed per `/64` prefix.
 
 Then enter `wss://relay.example.com` under **Settings → This Device → Remote Access → Custom Self-Hosted Relay** in Aura Desktop (or set `channels.app.relay.enabled: true` and `channels.app.relay.url: "wss://relay.example.com"` in your server configuration).
 
@@ -103,22 +122,39 @@ aura-relay \
   --rate-bytes-per-sec 1048576 \
   --burst-bytes 4194304 \
   --pow-auto-threshold 500 \
-  --trust-proxy-headers
+  --client-ip-header X-Forwarded-For \
+  --trusted-proxies 127.0.0.1/32,::1/128 \
+  --app-url https://github.com/anggasct/aura/releases/latest \
+  --app-cert-sha256 AA:BB:CC:...
 ```
 
 | Flag | Default | Purpose |
 | --- | --- | --- |
-| `--listen` | `:8443` | Listen address for WebSocket relay traffic and health probes (`/healthz`, `/readyz`). |
-| `--public-host` | *(required)* | Canonical public `host[:port]` verified inside daemon Ed25519 registration signatures to block cross-relay reflection attacks. |
+| `--listen` | `:8443` | Listen address for WebSocket relay traffic, static `/p` install page, `/.well-known/assetlinks.json`, and health probes (`/healthz`, `/readyz`). |
+| `--public-host` | *(required, repeatable)* | Allowed canonical public `host[:port]` names validated against `Host` on every relay WebSocket request and bound inside daemon Ed25519 registration signatures. Repeat to migrate cleanly between an old and new domain. |
 | `--metrics-listen` | `127.0.0.1:9100` | Loopback HTTP address for Prometheus `/metrics` (set to empty string `""` to disable). |
 | `--max-daemons` | `10000` | Global cap on concurrent online daemons. |
-| `--max-daemons-per-ip` | `16` | Maximum concurrent daemons per source IP. |
+| `--max-daemons-per-ip` | `16` | Maximum concurrent daemons per source IPv4 address or IPv6 `/64` prefix. |
 | `--max-sessions-per-daemon` | `8` | Maximum concurrent mobile client sessions per daemon. |
 | `--max-frame-bytes` | `262144` | Maximum WebSocket binary frame size (`256 KiB`). |
 | `--rate-bytes-per-sec` | `1048576` | Sustained per-route bandwidth limit (`1 MiB/s`). |
 | `--burst-bytes` | `4194304` | Per-route burst allowance (`4 MiB`). |
 | `--pow-auto-threshold` | `500` | Online daemon threshold that activates adaptive SHA-256 proof-of-work challenges (`0` bits idle, scaling under burst load). |
-| `--trust-proxy-headers` | `false` | Trust `X-Forwarded-For` from your reverse proxy (enable only when `aura-relay` binds to loopback/private network behind Caddy or Nginx). |
+| `--client-ip-header` | `""` | HTTP header carrying the client IP (for example `CF-Connecting-IP` or `X-Forwarded-For`). Honored only when the direct peer matches `--trusted-proxies`. |
+| `--trusted-proxies` | `""` *(repeatable)* | CIDR or IP allowlist of trusted reverse proxies allowed to supply `--client-ip-header`. Required whenever `--client-ip-header` is set. |
+| `--app-url` | `""` | HTTPS download URL linked by the static `/p` install page. |
+| `--app-cert-sha256` | `""` *(repeatable)* | Android APK signing certificate SHA-256 fingerprint(s) served at `/.well-known/assetlinks.json` for verified Android App Links. |
+
+### Static Install Page, App Links & External Checks
+
+- **Install Page (`GET /p`):** Serves a static HTML page with zero JavaScript, zero cookies, zero external requests, and a strict `Content-Security-Policy` header (`default-src 'none'; script-src 'none'`). Pairing parameters carried after `#` in phone links stay in the browser fragment and are never transmitted to the relay.
+- **Android App Links (`GET /.well-known/assetlinks.json`):** Lists every signing fingerprint configured via `--app-cert-sha256` for `dev.aura.mobile`.
+- **External Verification:** Confirm both HTTP probes and WebSocket upgrades through your public proxy:
+  ```bash
+  curl -fsS https://relay.example.com/healthz
+  curl -fsS https://relay.example.com/p | head -n 5
+  curl -fsS https://relay.example.com/.well-known/assetlinks.json
+  ```
 
 ### Health Probes & Prometheus Metrics
 

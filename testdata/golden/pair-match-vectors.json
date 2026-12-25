@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "domain": "aura-pair-match-v1",
+  "vectors": [
+    {
+      "name": "ed25519_raw",
+      "request_id": "pair_req_ed25519_01",
+      "key_alg": "ed25519",
+      "encoding": "raw",
+      "public_key_b64": "k1qQDnODEGQvC1OCgufDaRn+vNcxmfs8zasah+gs65M=",
+      "server_fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "expected_sha256_hex": "6ddc8df95680106b79f7a29cc30db7b225ead9ce1eb476a6099d0ecbd8e5d664",
+      "expected_number": "31"
+    },
+    {
+      "name": "ed25519_spki_der",
+      "request_id": "pair_req_ed25519_01",
+      "key_alg": "ed25519",
+      "encoding": "spki_der",
+      "public_key_b64": "MCowBQYDK2VwAyEAk1qQDnODEGQvC1OCgufDaRn+vNcxmfs8zasah+gs65M=",
+      "server_fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "expected_sha256_hex": "6ddc8df95680106b79f7a29cc30db7b225ead9ce1eb476a6099d0ecbd8e5d664",
+      "expected_number": "31"
+    },
+    {
+      "name": "ed25519_uppercase_normalized",
+      "request_id": "pair_req_ed25519_01",
+      "key_alg": "ED25519",
+      "encoding": "raw",
+      "public_key_b64": "k1qQDnODEGQvC1OCgufDaRn+vNcxmfs8zasah+gs65M=",
+      "server_fingerprint": "SHA256:0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+      "expected_sha256_hex": "6ddc8df95680106b79f7a29cc30db7b225ead9ce1eb476a6099d0ecbd8e5d664",
+      "expected_number": "31"
+    },
+    {
+      "name": "ecdsa_p256_raw",
+      "request_id": "pair_req_p256_01",
+      "key_alg": "ecdsa_p256",
+      "encoding": "raw",
+      "public_key_b64": "BEBkftPV3zvjUuI0oiqndHieQffXL5C8Fh3ItAuxbeRNMwtjjMQCQSXdOnt4qvsKTvXp6C1f0xa8Xy8v/lWsBAA=",
+      "server_fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "expected_sha256_hex": "117f04cae7b455924e52ffd52fa0d0d7476f1d0f94260a1e479f3ff0a9d61b95",
+      "expected_number": "12"
+    },
+    {
+      "name": "ecdsa_p256_spki_der",
+      "request_id": "pair_req_p256_01",
+      "key_alg": "ecdsa_p256",
+      "encoding": "spki_der",
+      "public_key_b64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEQGR+09XfO+NS4jSiKqd0eJ5B99cvkLwWHci0C7Ft5E0zC2OMxAJBJd06e3iq+wpO9enoLV/TFrxfLy/+VawEAA==",
+      "server_fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "expected_sha256_hex": "117f04cae7b455924e52ffd52fa0d0d7476f1d0f94260a1e479f3ff0a9d61b95",
+      "expected_number": "12"
+    },
+    {
+      "name": "ecdsa_p256_high_bit_uint64",
+      "request_id": "pair_highbit_001",
+      "key_alg": "ecdsa_p256",
+      "encoding": "raw",
+      "public_key_b64": "BEBkftPV3zvjUuI0oiqndHieQffXL5C8Fh3ItAuxbeRNMwtjjMQCQSXdOnt4qvsKTvXp6C1f0xa8Xy8v/lWsBAA=",
+      "server_fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "expected_sha256_hex": "b0c99991dd1374d46f1f572571b20a51206e06323a781a329e24714636d6bd02",
+      "expected_number": "68"
+    },
+    {
+      "name": "ecdsa_p256_high_bit_spki_der",
+      "request_id": "pair_highbit_001",
+      "key_alg": "ecdsa_p256",
+      "encoding": "spki_der",
+      "public_key_b64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEQGR+09XfO+NS4jSiKqd0eJ5B99cvkLwWHci0C7Ft5E0zC2OMxAJBJd06e3iq+wpO9enoLV/TFrxfLy/+VawEAA==",
+      "server_fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "expected_sha256_hex": "b0c99991dd1374d46f1f572571b20a51206e06323a781a329e24714636d6bd02",
+      "expected_number": "68"
+    }
+  ]
+}
