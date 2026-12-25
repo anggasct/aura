@@ -154,6 +154,7 @@ import (
 	platformtelephony "github.com/anggasct/aura/internal/platform/telephony"
 	"github.com/anggasct/aura/internal/platform/telephony/adapters/twilio"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/toolbroker/ask"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/trigger"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -13747,24 +13748,41 @@ func (b *durableApprovalBridge) recordAndFanoutOpenedCard(ctx context.Context, c
 		if card.PairingPayloadJSON != "" {
 			pairingRaw = json.RawMessage(card.PairingPayloadJSON)
 		}
+		fullViewRequired := card.FullArgumentsText != nil
+		var askRaw json.RawMessage
+		if card.AskJSON != "" && json.Valid([]byte(card.AskJSON)) {
+			askRaw = json.RawMessage(card.AskJSON)
+		} else if card.PairingPayloadJSON == "" {
+			fallback := ask.Fallback(card.ToolName, card.CardText, card.TaintSource != "")
+			if fallback.DetailTruncated {
+				fullViewRequired = true
+			}
+			if encoded, mErr := json.Marshal(fallback); mErr == nil {
+				askRaw = encoded
+			}
+		}
 		raw, err := json.Marshal(struct {
-			TokenID         string          `json:"token_id"`
-			ApprovalID      string          `json:"approval_id"`
-			Kind            string          `json:"kind"`
-			ToolName        string          `json:"tool_name"`
-			ArgumentsDigest string          `json:"arguments_digest"`
-			UnlockRequired  bool            `json:"unlock_required"`
-			Pairing         json.RawMessage `json:"pairing,omitempty"`
-			ExpiresAt       string          `json:"expires_at"`
+			TokenID          string          `json:"token_id"`
+			ApprovalID       string          `json:"approval_id"`
+			Kind             string          `json:"kind"`
+			ToolName         string          `json:"tool_name"`
+			ArgumentsDigest  string          `json:"arguments_digest"`
+			UnlockRequired   bool            `json:"unlock_required"`
+			FullViewRequired bool            `json:"full_view_required,omitempty"`
+			Ask              json.RawMessage `json:"ask,omitempty"`
+			Pairing          json.RawMessage `json:"pairing,omitempty"`
+			ExpiresAt        string          `json:"expires_at"`
 		}{
-			TokenID:         card.TokenID,
-			ApprovalID:      card.ApprovalID,
-			Kind:            card.EffectiveKind(),
-			ToolName:        card.ToolName,
-			ArgumentsDigest: card.ArgumentsDigest,
-			UnlockRequired:  card.RequiresAppUnlock(),
-			Pairing:         pairingRaw,
-			ExpiresAt:       card.ExpiresAt.UTC().Format(time.RFC3339Nano),
+			TokenID:          card.TokenID,
+			ApprovalID:       card.ApprovalID,
+			Kind:             card.EffectiveKind(),
+			ToolName:         card.ToolName,
+			ArgumentsDigest:  card.ArgumentsDigest,
+			UnlockRequired:   card.RequiresAppUnlock(),
+			FullViewRequired: fullViewRequired,
+			Ask:              askRaw,
+			Pairing:          pairingRaw,
+			ExpiresAt:        card.ExpiresAt.UTC().Format(time.RFC3339Nano),
 		})
 		if err == nil {
 			b.hub.Publish(principal.OwnerID, &turn.HubFrame{
@@ -13839,7 +13857,13 @@ func (b *durableApprovalBridge) openDirectApprovalCard(ctx context.Context, req 
 		}
 	}
 	var standingTTL time.Duration
-	if p.StandingGrantAllowed && sourceOrigin != turn.OriginChild && b.access != nil {
+	standingEligible := req.RequesterClass == principal.ClassTrusted &&
+		p.StandingGrantAllowed &&
+		sourceOrigin != turn.OriginChild &&
+		p.ReasonCode != policyapproval.ReasonUntrustedInput &&
+		p.ReasonCode != policyapproval.ReasonUntrustedTrustGrant &&
+		p.ScopedGrantKey == ""
+	if standingEligible && b.access != nil {
 		standingTTL = time.Duration(b.access.StandingGrantTTL)
 	}
 	var assessmentJSON string
@@ -13849,7 +13873,7 @@ func (b *durableApprovalBridge) openDirectApprovalCard(ctx context.Context, req 
 		}
 	}
 	cardKind := durable.ApprovalKindTurn
-	standingAllowed := p.StandingGrantAllowed && sourceOrigin != turn.OriginChild && p.ScopedGrantKey == "" && standingTTL > 0
+	standingAllowed := standingEligible && standingTTL > 0
 	scopedGrantKey := p.ScopedGrantKey
 	scopedGrantLabel := p.ScopedGrantLabel
 	freshApproval := p.FreshApproval
@@ -13860,6 +13884,24 @@ func (b *durableApprovalBridge) openDirectApprovalCard(ctx context.Context, req 
 		scopedGrantKey = ""
 		scopedGrantLabel = ""
 		freshApproval = true
+	}
+	var askJSON string
+	if p.Ask != nil {
+		askCopy := p.Ask.Clone()
+		if !standingAllowed {
+			askCopy.Every = ""
+		}
+		encoded, mErr := json.Marshal(askCopy)
+		if mErr != nil {
+			return nil, fault.New(toolbroker.ResultPolicyDenied, "approval card ask payload could not be encoded")
+		}
+		if len(encoded) > durable.MaxApprovalAskJSONBytes {
+			return nil, fault.New(toolbroker.ResultPolicyDenied, "approval card ask payload exceeds size limit")
+		}
+		if _, matched := secret.MatchSensitive(string(encoded), b.vault); matched {
+			return nil, fault.New(toolbroker.ResultPolicyDenied, "approval card ask payload contains a sensitive secret")
+		}
+		askJSON = string(encoded)
 	}
 	card := &durable.ApprovalCard{
 		TokenID:                tokenID,
@@ -13893,6 +13935,7 @@ func (b *durableApprovalBridge) openDirectApprovalCard(ctx context.Context, req 
 		State:                  durable.ApprovalCardStatePending,
 		ReviewerAssessmentJSON: assessmentJSON,
 		PurchasePayloadJSON:    p.PurchasePayloadJSON,
+		AskJSON:                askJSON,
 		CreatedAt:              req.OpenedAt.UTC(),
 		ExpiresAt:              req.ExpiresAt.UTC(),
 	}

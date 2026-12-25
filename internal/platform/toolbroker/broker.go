@@ -29,6 +29,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/storage"
+	"github.com/anggasct/aura/internal/platform/toolbroker/ask"
 	"github.com/anggasct/aura/internal/platform/toolcall"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -83,6 +84,7 @@ type ToolRequest struct {
 
 	AllocateEventSequence bool
 	ForceApprovalReason   string
+	PreCallText           string
 }
 
 type ToolResult struct {
@@ -186,6 +188,7 @@ type ApprovalPrompt struct {
 	ScopedGrantLabel     string
 	Delegation           *turn.DelegationContext
 	ReviewerAssessment   *ReviewerAssessment
+	Ask                  *ask.Card
 }
 
 type ApprovalDecider func(ctx context.Context, prompt *ApprovalPrompt) (bool, error)
@@ -222,6 +225,7 @@ type Options struct {
 	ApprovalReachable            func(sessionID string) bool
 	ApprovalFullViewLimit        func(sessionID string) int
 	ApprovalMode                 func(ctx context.Context, class principal.Class, origin turn.Origin) security.ApprovalMode
+	StandingGrantTTL             time.Duration
 	PlanningReadOnly             func(ctx context.Context, sessionID string) bool
 	HostCapabilities             []string
 	ArgumentChecks               map[string]ArgumentCheck
@@ -270,6 +274,7 @@ type Broker struct {
 	approvalReachable            func(sessionID string) bool
 	approvalFullViewLimit        func(sessionID string) int
 	approvalMode                 func(ctx context.Context, class principal.Class, origin turn.Origin) security.ApprovalMode
+	standingGrantTTL             time.Duration
 	planningReadOnly             func(ctx context.Context, sessionID string) bool
 	argumentChecks               map[string]ArgumentCheck
 	previewers                   map[string]Previewer
@@ -369,6 +374,7 @@ func New(options *Options) (*Broker, error) {
 		approvalReachable:            options.ApprovalReachable,
 		approvalFullViewLimit:        options.ApprovalFullViewLimit,
 		approvalMode:                 options.ApprovalMode,
+		standingGrantTTL:             options.StandingGrantTTL,
 		planningReadOnly:             options.PlanningReadOnly,
 		argumentChecks:               argumentChecks,
 		previewers:                   map[string]Previewer{},
@@ -1371,16 +1377,17 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			return ToolResult{}, err
 		}
 		call := &authorization{
-			canonical:     &canonical,
-			definition:    definition,
-			decision:      decision,
-			previewLines:  previewLines,
-			exactDisplay:  definition.ExactDisplay || dynDecision.Outcome == DynamicPolicyRequireApproval || remoteDecision.ExactDisplay,
-			freshApproval: dynDecision.FreshApproval,
-			bypass:        true,
-			preGate:       preGate,
-			strict:        strict,
-			expiry:        b.absoluteApprovalExpiry(canonical.Deadline),
+			canonical:        &canonical,
+			definition:       definition,
+			decision:         decision,
+			previewLines:     previewLines,
+			targetDeviceName: remoteDecision.DeviceName,
+			exactDisplay:     definition.ExactDisplay || dynDecision.Outcome == DynamicPolicyRequireApproval || remoteDecision.ExactDisplay,
+			freshApproval:    dynDecision.FreshApproval,
+			bypass:           true,
+			preGate:          preGate,
+			strict:           strict,
+			expiry:           b.absoluteApprovalExpiry(canonical.Deadline),
 		}
 		authOutcome, err = b.authorize(ctx, slot, call)
 		approvalState = authOutcome.State
@@ -1441,6 +1448,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			definition:          definition,
 			decision:            decision,
 			previewLines:        previewLines,
+			targetDeviceName:    remoteDecision.DeviceName,
 			purchasePayloadJSON: dynDecision.PurchasePayloadJSON,
 			exactDisplay:        definition.ExactDisplay || dynDecision.Outcome == DynamicPolicyRequireApproval || purchaseRequiresOwner || remoteDecision.ExactDisplay,
 			freshApproval:       dynDecision.FreshApproval || purchaseRequiresOwner,
@@ -2492,6 +2500,36 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 	if err != nil {
 		return nil, errorf(ResultPolicyDenied, "tool %q approval digest failed closed", request.ToolName)
 	}
+	secrets := b.secretValues()
+	pluginID := ""
+	if call.definition.Plugin != nil {
+		pluginID = call.definition.Plugin.ID
+	}
+	networkAllowed := decision.Constraints.AllowNetwork || call.definition.ReachesNetwork
+	standingTTL := b.standingGrantTTL
+	askCard := ask.Format(&ask.Input{
+		ToolName:         request.ToolName,
+		Server:           call.definition.Server,
+		PluginID:         pluginID,
+		Operation:        call.definition.Operation,
+		Arguments:        request.Arguments,
+		PreCallText:      request.PreCallText,
+		SessionID:        request.SessionID,
+		AgentID:          request.AgentID,
+		PrincipalID:      request.PrincipalID,
+		PrincipalClass:   requestClass(request),
+		Tainted:          request.Tainted,
+		Network:          networkAllowed,
+		Delegation:       request.Delegation,
+		ExecutionTarget:  request.ExecutionTarget,
+		TargetDeviceName: call.targetDeviceName,
+		StandingAllowed:  call.standingAllowed && requestClass(request) == principal.ClassTrusted && !request.Tainted && call.scopedGrantKey == "",
+		StandingTTL:      standingTTL,
+		Secrets:          secrets,
+		Redact: func(text string) string {
+			return string(redact([]byte(text), secrets))
+		},
+	})
 	var display, fullArgs string
 	var fullView bool
 	if !call.definition.ExactDisplay && !call.exactDisplay {
@@ -2499,21 +2537,42 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 		if err != nil {
 			return nil, err
 		}
+		if askCard.DetailTruncated {
+			limit := b.fullViewLimit(request)
+			if limit <= 0 {
+				limit = tools.ApprovalFullViewLimit
+			}
+			exactText, exactErr := b.renderedText(request.Arguments, call.definition.Name, func(arguments json.RawMessage, redactFn func(string) string) (string, error) {
+				if len(call.previewLines) > 0 {
+					return call.definition.PreviewApprovalTextWithLimit(arguments, call.previewLines, redactFn, limit)
+				}
+				return call.definition.ExactApprovalTextWithLimit(arguments, redactFn, limit)
+			})
+			if exactErr != nil {
+				return nil, exactErr
+			}
+			fullArgs = exactText
+			fullView = true
+		}
 	} else {
 		exactText, err := b.exactCardText(call.definition, request, call.previewLines)
 		if err != nil {
 			return nil, err
 		}
-		if len(exactText) <= tools.ApprovalDisplayLimit {
+		if len(exactText) <= tools.ApprovalDisplayLimit && !askCard.DetailTruncated {
 			display = exactText
 		} else {
-			summary, err := b.renderedText(request.Arguments, call.definition.Name, func(arguments json.RawMessage, redact func(string) string) (string, error) {
-				return call.definition.SummaryApprovalText(arguments, call.previewLines, redact, tools.ApprovalDisplayLimit)
-			})
-			if err != nil {
-				return nil, err
+			if len(exactText) <= tools.ApprovalDisplayLimit {
+				display = exactText
+			} else {
+				summary, err := b.renderedText(request.Arguments, call.definition.Name, func(arguments json.RawMessage, redact func(string) string) (string, error) {
+					return call.definition.SummaryApprovalText(arguments, call.previewLines, redact, tools.ApprovalDisplayLimit)
+				})
+				if err != nil {
+					return nil, err
+				}
+				display = summary
 			}
-			display = summary
 			fullArgs = exactText
 			fullView = true
 		}
@@ -2530,7 +2589,7 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 		PreviewDigest:       request.PreviewDigest,
 		FullArguments:       fullArgs,
 		FullViewRequired:    fullView,
-		Network:             decision.Constraints.AllowNetwork || call.definition.ReachesNetwork,
+		Network:             networkAllowed,
 		Timeout:             decision.Constraints.Timeout,
 		MaxOutputBytes:      decision.Constraints.MaxOutputBytes,
 		PolicyVersion:       decision.PolicyVersion,
@@ -2547,6 +2606,7 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 		ScopedGrantLabel:     call.scopedGrantLabel,
 		Delegation:           request.Delegation.Clone(),
 		ReviewerAssessment:   call.reviewerAssessment,
+		Ask:                  &askCard,
 	}, nil
 }
 

@@ -11,6 +11,7 @@ import (
 
 	kitapproval "github.com/anggasct/aura/internal/channels/kit/approval"
 	"github.com/anggasct/aura/internal/platform/approval"
+	toolask "github.com/anggasct/aura/internal/platform/toolbroker/ask"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
@@ -36,6 +37,7 @@ type ApprovalCard struct {
 	ScopedGrantKey   string
 	ScopedGrantLabel string
 	Delegation       *turn.DelegationContext
+	Ask              *toolask.Card
 	recordAlways     func(context.Context) error
 }
 
@@ -166,6 +168,25 @@ func renderApprovalCard(card *ApprovalCard, width int) string {
 		arguments = "{}"
 	}
 	var b strings.Builder
+	if card.Ask != nil && strings.TrimSpace(card.Ask.Title) != "" {
+		fmt.Fprintf(&b, "%s\n", sanitizeText(card.Ask.Title))
+		if !card.Ask.Outside && strings.TrimSpace(card.Ask.Says) != "" {
+			fmt.Fprintf(&b, "  Aura says: '%s'\n", sanitizeText(card.Ask.Says))
+		}
+		if strings.TrimSpace(card.Ask.From) != "" {
+			fmt.Fprintf(&b, "  from: %s\n", sanitizeText(card.Ask.From))
+		}
+		if detail := sanitizeText(strings.TrimSpace(card.Ask.Detail)); detail != "" {
+			if strings.Contains(detail, "\n") {
+				fmt.Fprintf(&b, "  details:\n%s\n", indentLines(detail, "    "))
+			} else {
+				fmt.Fprintf(&b, "  details: %s\n", detail)
+			}
+		}
+		if more := sanitizeText(strings.TrimSpace(card.Ask.More)); more != "" {
+			fmt.Fprintf(&b, "  %s\n", more)
+		}
+	}
 	fmt.Fprintf(&b, "approval required: %s@%s\n", sanitizeText(card.ToolName), sanitizeText(card.ToolVersion))
 	if card.Delegation != nil {
 		specName := cmp.Or(strings.TrimSpace(card.Delegation.SpecialistName), strings.TrimSpace(card.Delegation.SpecialistAgentID))

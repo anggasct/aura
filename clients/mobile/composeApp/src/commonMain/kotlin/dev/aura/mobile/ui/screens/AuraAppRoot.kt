@@ -634,6 +634,8 @@ fun AuraAppRoot(
                     ApprovalDetailSheet(
                         card = card,
                         busy = state.approvalBusy,
+                        loadError = state.inspectingApprovalLoadError,
+                        onRetryLoad = { controller.inspectApproval(card.tokenId) },
                         onDismiss = { controller.dismissApprovalSheet() },
                         onApprove = { action -> controller.approveInspecting(action) },
                         onReject = { controller.rejectInspecting() },

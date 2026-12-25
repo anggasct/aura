@@ -16,6 +16,7 @@ flowchart TB
 Every message, tool action, and approval is saved step by step in Aura's built-in local database:
 
 - **Resumes After Restarts:** If your computer restarts or Aura stops in the middle of a task or while waiting for your approval, it picks up cleanly when it starts again without repeating actions that already finished.
+- **Readable Approval Requests:** Before running a sensitive tool, Aura builds a plain-language approval card directly from the exact arguments (showing the action, target host or computer, folder, network posture, every edited file, and any extra settings—never hiding arguments). On clean turns it quotes Aura's last sentence before the call (`Aura says: '...'`), while automatically suppressing that quote whenever outside or untrusted content is present or when sensitive credentials appear. Large payloads require loading the full arguments before approval is enabled. Multi-day standing grants are offered only for paired trusted guests (never creating unused owner grants).
 - **Clarifying Questions:** When your request is ambiguous, Aura can pause and send you a structured clarification card with quick-reply options across the Web App, Mobile App, Discord, Telegram, or Terminal.
 - **Control How New Messages Behave:** While Aura is still working on a reply, you can choose how your next message is handled right from the chat bar (and set your default under **Settings → Runtime & Ops**):
   - **Queue** *(default)*: Wait for the current reply to finish, then handle your new message next.

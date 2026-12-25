@@ -32,7 +32,7 @@ The Aura Mobile App brings your personal assistant, approvals, voice chat, and f
 
 Open **Hub** for quick access to Aura's active tools and dashboards, using the exact same structure as the Web and Desktop apps:
 
-- **Inbox:** Resolve pending action approvals and open clarifications together under **Pending**, read scheduled briefs and alerts under **Updates**, and review **History**.
+- **Inbox:** Resolve pending readable action approvals (showing plain titles, full details, `"Aura says"` context on clean turns, outside-content warnings, and full-arguments loading guards before approving large requests) and open clarifications together under **Pending**, read scheduled briefs and alerts under **Updates**, and review **History**.
 - **Live Agents:** Monitor, steer or interrupt, cancel, or retry running multi-agent tasks (`Delegated` personas and `Command Runs`).
 - **Plugins:** Browse **Your Plugins** and categorized **Discover** shelves (Google Workspace, GitHub, CalDAV/CardDAV, and curated MCP presets), install plugins or add custom MCP servers, configure 1-time Google OAuth or token credentials in Aura Vault, complete PKCE OAuth browser sign-in with paste fallback, approve with **Enable for Aura**, and toggle per-persona access from the Details sheet.
 - **Canvas:** Jump to active interactive panels and forms.

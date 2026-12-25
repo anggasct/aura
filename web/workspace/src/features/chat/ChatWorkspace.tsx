@@ -823,6 +823,7 @@ interface ChatWorkspaceProps {
     card: ApprovalCard,
     action: ApprovalResolveAction,
   ) => Promise<void>;
+  onLoadFullArguments?: (card: ApprovalCard) => Promise<void>;
   onAnswerClarification: (item: ClarificationItem, freeText: string, selectedOption?: string) => Promise<void>;
   onOpenRewind: () => void;
   onToggleTalk: () => void;
@@ -886,6 +887,7 @@ export function ChatWorkspace({
   isTainted = false,
   onCancelTurn,
   onResolveApproval,
+  onLoadFullArguments,
   onAnswerClarification,
   onOpenRewind,
   onToggleTalk,
@@ -1111,6 +1113,7 @@ export function ChatWorkspace({
           approvals={sessionApprovals}
           clarifications={sessionClarifications}
           onResolveApproval={onResolveApproval}
+          onLoadFullArguments={onLoadFullArguments}
           onAnswerClarification={onAnswerClarification}
         />
 

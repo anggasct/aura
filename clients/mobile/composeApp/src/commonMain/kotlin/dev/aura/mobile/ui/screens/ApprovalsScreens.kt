@@ -228,7 +228,8 @@ fun ApprovalsInboxScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = formatToolDisplayName(card.toolName.ifBlank { card.kind }),
+                                            text = card.ask?.title?.ifBlank { null }
+                                                ?: formatToolDisplayName(card.toolName.ifBlank { card.kind }),
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = c.ink,
                                         )
@@ -395,12 +396,16 @@ fun ApprovalDetailSheet(
     onApprove: (String) -> Unit,
     onReject: () -> Unit,
     onCopyText: (String) -> Unit = {},
+    loadError: String? = null,
+    onRetryLoad: () -> Unit = {},
 ) {
     val c = LocalAuraColors.current
-    val monoFont = LocalAuraMonoFont.current
     val haptics = LocalHapticFeedback.current
     val isPending = card.state == "opening" || card.state == "pending"
-    val fullArgs = card.fullArguments?.ifBlank { card.cardText } ?: card.cardText
+    val requiresFullView = card.fullViewRequired || card.ask?.detailTruncated == true
+    val fullViewLoading = requiresFullView && card.fullArguments.isNullOrBlank()
+    var viewedFullArgs by remember(card.tokenId) { mutableStateOf(false) }
+    val fullViewBlocked = requiresFullView && (card.fullArguments.isNullOrBlank() || !viewedFullArgs)
     var showSecurityDetails by remember(card.tokenId) { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -413,12 +418,13 @@ fun ApprovalDetailSheet(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = formatToolDisplayName(card.toolName.ifBlank { "Approval Required" }),
+                    text = card.ask?.title?.ifBlank { null }
+                        ?: formatToolDisplayName(card.toolName.ifBlank { "Approval Required" }),
                     style = MaterialTheme.typography.titleMedium,
                     color = c.ink,
                 )
                 Text(
-                    text = formatRiskClassLabel(card.riskClass),
+                    text = card.ask?.from?.ifBlank { null } ?: formatRiskClassLabel(card.riskClass),
                     style = MaterialTheme.typography.labelMedium,
                     color = if (card.riskClass == "destructive" || card.riskClass == "trust_grant") c.danger else c.ink3,
                 )
@@ -438,7 +444,7 @@ fun ApprovalDetailSheet(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (!card.taintSource.isNullOrBlank()) {
+            if (card.ask?.outside == true || !card.taintSource.isNullOrBlank()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -449,15 +455,17 @@ fun ApprovalDetailSheet(
                     Box(modifier = Modifier.width(3.dp).fillMaxHeight().background(c.warn))
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                         Text(
-                            text = "External content in chat",
+                            text = "This includes text from outside. Read it carefully.",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = c.warn,
                         )
-                        Text(
-                            text = "This conversation includes external data (${card.taintSource}). Review every argument carefully before approving.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.ink,
-                        )
+                        if (!card.taintSource.isNullOrBlank()) {
+                            Text(
+                                text = "Source: ${card.taintSource}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.ink,
+                            )
+                        }
                     }
                 }
             }
@@ -471,43 +479,17 @@ fun ApprovalDetailSheet(
                 ApprovalTargetMetadataBlock(metadata = targetMetadata, compact = false)
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Action details", style = MaterialTheme.typography.labelSmall, color = c.ink3)
-                    AuraPillChip(
-                        label = "Copy",
-                        compact = true,
-                        leadingIcon = AuraIcons.Copy,
-                        contentDescription = "Copy details",
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onCopyText(fullArgs)
-                        },
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(AuraRadius.Md))
-                        .background(c.surface)
-                        .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
-                        .padding(12.dp),
-                ) {
-                    SelectionContainer {
-                        Text(
-                            text = fullArgs,
-                            fontFamily = monoFont,
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                            color = c.ink,
-                        )
-                    }
-                }
-            }
+            ApprovalAskDetailsBlock(
+                card = card,
+                fullViewLoading = fullViewLoading,
+                loadError = loadError,
+                onRetryLoad = onRetryLoad,
+                onViewedFullArgs = { viewedFullArgs = true },
+                onCopyText = { text ->
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCopyText(text)
+                },
+            )
 
             Column(
                 modifier = Modifier
@@ -565,17 +547,32 @@ fun ApprovalDetailSheet(
                 AuraActionButton(
                     label = when {
                         busy -> "Verifying…"
+                        fullViewLoading -> if (loadError != null) "Retry loading details" else "Loading full details…"
+                        fullViewBlocked -> "Show everything first"
                         card.unlockRequired -> "Approve with Biometrics"
                         else -> "Approve"
                     },
                     variant = AuraButtonVariant.Primary,
                     fullWidth = true,
-                    enabled = !busy,
+                    enabled = !busy && !fullViewBlocked,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onApprove("approve")
                     },
                 )
+
+                if (card.standingAllowed && card.scopedGrantLabel.isNullOrBlank()) {
+                    AuraActionButton(
+                        label = "Allow without asking",
+                        variant = AuraButtonVariant.Secondary,
+                        fullWidth = true,
+                        enabled = !busy && !fullViewBlocked,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onApprove("allow_standing")
+                        },
+                    )
+                }
 
                 AuraActionButton(
                     label = "Reject",
@@ -599,6 +596,147 @@ fun ApprovalDetailSheet(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ApprovalAskDetailsBlock(
+    card: ApprovalCardView,
+    fullViewLoading: Boolean,
+    loadError: String?,
+    onRetryLoad: () -> Unit,
+    onViewedFullArgs: () -> Unit,
+    onCopyText: (String) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val monoFont = LocalAuraMonoFont.current
+    val ask = card.ask
+    val bodyText = ask?.detail?.ifBlank { null }
+        ?: card.fullArguments?.ifBlank { null }
+        ?: card.cardText
+    var showFullArgs by remember(card.tokenId) { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Action details", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+            AuraPillChip(
+                label = "Copy",
+                compact = true,
+                leadingIcon = AuraIcons.Copy,
+                contentDescription = "Copy details",
+                onClick = { onCopyText(card.fullArguments?.ifBlank { null } ?: bodyText) },
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(AuraRadius.Md))
+                .background(c.surface)
+                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
+                .padding(12.dp),
+        ) {
+            SelectionContainer {
+                Text(
+                    text = bodyText,
+                    fontFamily = monoFont,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = c.ink,
+                )
+            }
+        }
+        if (ask != null && ask.more.isNotBlank()) {
+            Text(
+                text = ask.more,
+                style = MaterialTheme.typography.bodySmall,
+                color = c.ink2,
+            )
+        }
+        if (ask != null && !ask.outside && ask.says.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(AuraRadius.Sm))
+                    .background(c.surface2)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "Aura says: '${ask.says}'",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.ink,
+                )
+            }
+        }
+        if (card.standingAllowed && ask != null && ask.every.isNotBlank()) {
+            Text(
+                text = ask.every,
+                style = MaterialTheme.typography.bodySmall,
+                color = c.ink2,
+            )
+        }
+        if (fullViewLoading) {
+            if (!loadError.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = loadError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.danger,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AuraPillChip(
+                        label = "Retry",
+                        compact = true,
+                        onClick = onRetryLoad,
+                    )
+                }
+            } else {
+                Text(
+                    text = "Loading full arguments before approval is enabled…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.warn,
+                )
+            }
+        } else if (!card.fullArguments.isNullOrBlank() && ask != null) {
+            AuraPillChip(
+                label = if (showFullArgs) "Hide full arguments" else "Show everything",
+                compact = true,
+                onClick = {
+                    val next = !showFullArgs
+                    showFullArgs = next
+                    if (next) {
+                        onViewedFullArgs()
+                    }
+                },
+            )
+            if (showFullArgs) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Md))
+                        .background(c.surface2)
+                        .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
+                        .padding(12.dp),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = card.fullArguments,
+                            fontFamily = monoFont,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            color = c.ink,
+                        )
+                    }
+                }
             }
         }
     }

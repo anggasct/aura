@@ -300,7 +300,7 @@ func (l *turnLoop) run(ctx context.Context, userID, sessionID string, userMsg *l
 			}
 			thoughtOnlyCount = 0
 
-			respEv := l.executeToolCalls(ctx, userID, sessionID, invocationID, calls, toolMap)
+			respEv := l.executeToolCalls(ctx, userID, sessionID, invocationID, extractTextContent(lastModelEv.Content), calls, toolMap)
 			if signals := auramodel.AdaptiveHintsFromContext(ctx).StepSignals; signals != nil {
 				recordToolRoundSignals(signals, respEv)
 			}
@@ -481,7 +481,7 @@ func (l *turnLoop) buildRequest(sessionID string, events []*llm.Event, activeToo
 
 func (l *turnLoop) executeToolCalls(
 	ctx context.Context,
-	userID, sessionID, invocationID string,
+	userID, sessionID, invocationID, preCallText string,
 	calls []*llm.FunctionCall,
 	toolMap map[string]Tool,
 ) *llm.Event {
@@ -497,6 +497,7 @@ func (l *turnLoop) executeToolCalls(
 				InvocationID:   invocationID,
 				AgentName:      l.agentName,
 				FunctionCallID: call.ID,
+				PreCallText:    preCallText,
 			}
 			t, found := toolMap[call.Name]
 			if !found {

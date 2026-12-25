@@ -31,7 +31,7 @@ const approvalCardColumns = `
 	full_arguments_text, reason_code, taint_source,
 	standing_allowed, standing_ttl_ns, scoped_grant_key, scoped_grant_label,
 	state, decision, resolved_by, resolved_surface, resolved_device_label,
-	reviewer_assessment_json, purchase_payload_json, pairing_payload_json, created_at, expires_at, resolved_at`
+	reviewer_assessment_json, purchase_payload_json, pairing_payload_json, ask_json, created_at, expires_at, resolved_at`
 
 func scanApprovalCard(scanner interface{ Scan(dest ...any) error }) (*durable.ApprovalCard, error) {
 	var c durable.ApprovalCard
@@ -49,7 +49,7 @@ func scanApprovalCard(scanner interface{ Scan(dest ...any) error }) (*durable.Ap
 		&fullArgs, &c.ReasonCode, &c.TaintSource,
 		&standingAllowed, &standingTTLNS, &c.ScopedGrantKey, &c.ScopedGrantLabel,
 		&c.State, &c.Decision, &c.ResolvedBy, &c.ResolvedSurface, &c.ResolvedDeviceLabel,
-		&c.ReviewerAssessmentJSON, &c.PurchasePayloadJSON, &c.PairingPayloadJSON, &createdAt, &expiresAt, &resolvedAt,
+		&c.ReviewerAssessmentJSON, &c.PurchasePayloadJSON, &c.PairingPayloadJSON, &c.AskJSON, &createdAt, &expiresAt, &resolvedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -169,6 +169,14 @@ func (s *ApprovalCardStore) CreateCard(ctx context.Context, card *durable.Approv
 	if card.PairingPayloadJSON != "" && !json.Valid([]byte(card.PairingPayloadJSON)) {
 		return invalidArgument("approval card pairing_payload_json must be valid JSON")
 	}
+	if card.AskJSON != "" {
+		if !json.Valid([]byte(card.AskJSON)) {
+			return invalidArgument("approval card ask_json must be valid JSON")
+		}
+		if len(card.AskJSON) > durable.MaxApprovalAskJSONBytes {
+			return invalidArgument("approval card ask_json exceeds 32768 bytes")
+		}
+	}
 	var runKey sql.NullString
 	if card.RunKey != "" {
 		runKey = sql.NullString{String: card.RunKey, Valid: true}
@@ -199,8 +207,8 @@ func (s *ApprovalCardStore) CreateCard(ctx context.Context, card *durable.Approv
 			full_arguments_text, reason_code, taint_source,
 			standing_allowed, standing_ttl_ns, scoped_grant_key, scoped_grant_label,
 			state, decision, resolved_by, resolved_surface, resolved_device_label,
-			reviewer_assessment_json, purchase_payload_json, pairing_payload_json, created_at, expires_at, resolved_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			reviewer_assessment_json, purchase_payload_json, pairing_payload_json, ask_json, created_at, expires_at, resolved_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		card.TokenID, card.ApprovalID, kind, card.RiskClass, boolToInt(card.FreshApproval), runKey, card.SignalName, card.SessionID, card.TurnID,
 		card.ToolName, card.ToolVersion, card.ArgumentsDigest, card.PreviewDigest,
 		card.Requester, card.RequesterClass, card.PersonaID,
@@ -210,7 +218,7 @@ func (s *ApprovalCardStore) CreateCard(ctx context.Context, card *durable.Approv
 		fullArgs, card.ReasonCode, card.TaintSource,
 		boolToInt(card.StandingAllowed), int64(card.StandingTTL), card.ScopedGrantKey, card.ScopedGrantLabel,
 		state, card.Decision, card.ResolvedBy, card.ResolvedSurface, card.ResolvedDeviceLabel,
-		card.ReviewerAssessmentJSON, card.PurchasePayloadJSON, card.PairingPayloadJSON,
+		card.ReviewerAssessmentJSON, card.PurchasePayloadJSON, card.PairingPayloadJSON, card.AskJSON,
 		card.CreatedAt.UTC().Format(time.RFC3339Nano),
 		card.ExpiresAt.UTC().Format(time.RFC3339Nano),
 		resolvedAt,
@@ -636,6 +644,7 @@ func (s *ApprovalCardStore) ListOrphanedOpenCards(ctx context.Context, now time.
 		c.full_arguments_text, c.reason_code, c.taint_source,
 		c.standing_allowed, c.standing_ttl_ns, c.scoped_grant_key, c.scoped_grant_label,
 		c.state, c.decision, c.resolved_by, c.resolved_surface, c.resolved_device_label,
+		c.ask_json,
 		c.created_at, c.expires_at, c.resolved_at,
 		COALESCE(r.state, ''), COALESCE(r.cancel_requested, 0), COALESCE(w.outcome, '')
 		FROM durable_approval_card c
@@ -674,6 +683,7 @@ func (s *ApprovalCardStore) ListOrphanedOpenCards(ctx context.Context, now time.
 			&fullArgs, &c.ReasonCode, &c.TaintSource,
 			&standingAllowed, &standingTTLNS, &c.ScopedGrantKey, &c.ScopedGrantLabel,
 			&c.State, &c.Decision, &c.ResolvedBy, &c.ResolvedSurface, &c.ResolvedDeviceLabel,
+			&c.AskJSON,
 			&createdAt, &expiresAt, &resolvedAt,
 			&runState, &cancelRequested, &waitOutcome,
 		); err != nil {

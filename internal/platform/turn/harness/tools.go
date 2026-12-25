@@ -78,6 +78,7 @@ type BuiltinToolRequest struct {
 	ContentTaintTracked bool
 	VisionSupported     bool
 	ForceApprovalReason string
+	PreCallText         string
 }
 
 type BuiltinToolResult struct {

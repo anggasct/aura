@@ -1064,9 +1064,13 @@ func (x *Executor) executeBuiltinToolWithApproval(callCtx context.Context, meta 
 		ContentTaintTracked: access.contentTaintTracked,
 		VisionSupported:     access.visionSupported,
 		ForceApprovalReason: forceApprovalReason,
+		PreCallText:         meta.PreCallText,
 	}
 	taintTracker := turnTaintTrackerFromContext(callCtx)
 	taintTracker.prepareCall(callCtx, slot, request, definition)
+	if request.Tainted {
+		request.PreCallText = ""
+	}
 	slot.TaintRecorded()
 	if access.restriction != nil {
 		if !slices.Contains(access.restriction.Allowed, definition.Name) {

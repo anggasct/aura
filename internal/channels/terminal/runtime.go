@@ -201,6 +201,7 @@ func ApprovalDeciderWithScopedGrants(approvals *ApprovalBridge, scopedGrants kit
 			TaintSource:      prompt.TaintSource,
 			ExpiresAt:        prompt.ExpiresAt,
 			Delegation:       prompt.Delegation.Clone(),
+			Ask:              prompt.Ask.Clone(),
 		}
 		if scopedGrants != nil && prompt.ScopedGrantKey != "" && prompt.ScopedGrantLabel != "" && kitapproval.OffersScopedReason(prompt.ReasonCode) {
 			card.ScopedGrantKey = prompt.ScopedGrantKey

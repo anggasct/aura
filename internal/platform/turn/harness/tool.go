@@ -14,6 +14,7 @@ type CallMeta struct {
 	AgentName      string
 	Branch         string
 	FunctionCallID string
+	PreCallText    string
 }
 
 type Tool interface {

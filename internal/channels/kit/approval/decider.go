@@ -51,6 +51,7 @@ func Decider(channels []Channel) toolbroker.ApprovalDecider {
 				ScopedGrantLabel:     prompt.ScopedGrantLabel,
 				Delegation:           prompt.Delegation.Clone(),
 				ReviewerAssessment:   FromToolBrokerAssessment(prompt.ReviewerAssessment),
+				Ask:                  prompt.Ask.Clone(),
 			})
 		}
 		return false, nil

@@ -2,6 +2,7 @@ package discord
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -266,31 +267,39 @@ func (a *Adapter) buildToolCard(prompt *ApprovalPrompt, persona *auraagent.Defin
 		Location:         a.ownerLoc,
 		Clean:            neutralizeMentions,
 	}, standing, utf8.RuneCountInString)
+	showStanding := standing && scopedLabel == ""
 	var standingTTL time.Duration
-	if standing && scopedLabel == "" {
+	if showStanding {
 		standingTTL = a.access.StandingGrantTTL
 	}
 	buttons := approval.RenderScopedButtons(persona, standingTTL, scopedLabel)
-	if !prompt.FullViewRequired {
-		content := renderApprovalCard(prompt, persona)
-		if utf8.RuneCountInString(content)+1+longest > discordMessageLimit {
-			return builtToolCard{}, approvalUnavailable("approval card exceeds discord message limit")
-		}
-		return builtToolCard{content: content, buttons: buttons}, nil
-	}
-	fullCap := a.OwnerFullViewLimit()
-	if fullCap == 0 || len(prompt.FullArguments) > fullCap {
-		return builtToolCard{}, approvalUnavailable("approval arguments exceed discord attachment limit")
-	}
-	fileName, fileBody, ok := approval.FullArgumentsAttachment(prompt.ToolName, prompt.ToolVersion, prompt.ArgumentsDigest, prompt.PreviewDigest, prompt.FullArguments)
-	if !ok || a.cfg == nil || int64(len(fileBody)) > a.cfg.MaxAttachmentBytes {
-		return builtToolCard{}, approvalUnavailable("approval attachment is invalid or exceeds discord limit")
-	}
 	rendered := approval.RenderCard(prompt, approval.CardOptions{
 		Persona:        persona,
 		InlineCodeTool: true,
+		ShowStanding:   showStanding,
 		Clean:          neutralizeMentions,
 	})
+	if !prompt.FullViewRequired {
+		content := rendered.Header + "\n" + fenceBlock(rendered.Details)
+		if utf8.RuneCountInString(content)+1+longest <= discordMessageLimit {
+			return builtToolCard{content: content, buttons: buttons}, nil
+		}
+		if prompt.Ask == nil {
+			return builtToolCard{}, approvalUnavailable("approval card exceeds discord message limit")
+		}
+	}
+	fullArgs := cmp.Or(prompt.FullArguments, prompt.Arguments)
+	if fullArgs == "" && prompt.Ask != nil {
+		fullArgs = prompt.Ask.Detail
+	}
+	fullCap := a.OwnerFullViewLimit()
+	if fullCap == 0 || len(fullArgs) > fullCap {
+		return builtToolCard{}, approvalUnavailable("approval arguments exceed discord attachment limit")
+	}
+	fileName, fileBody, ok := approval.FullArgumentsAttachment(prompt.ToolName, prompt.ToolVersion, prompt.ArgumentsDigest, prompt.PreviewDigest, fullArgs)
+	if !ok || a.cfg == nil || int64(len(fileBody)) > a.cfg.MaxAttachmentBytes {
+		return builtToolCard{}, approvalUnavailable("approval attachment is invalid or exceeds discord limit")
+	}
 	notice := neutralizeMentions(approval.FullViewNotice(fileName, prompt.ArgumentsDigest))
 	content, ok := fitDiscordFullViewCard(rendered.Header, rendered.Details, notice, longest)
 	if !ok {
@@ -304,40 +313,60 @@ func (a *Adapter) buildToolCard(prompt *ApprovalPrompt, persona *auraagent.Defin
 	}, nil
 }
 
+func dropSaysHeaderLine(header string) string {
+	lines := strings.Split(header, "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.HasPrefix(line, "Aura says: ") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
+}
+
 func fitDiscordFullViewCard(header, details, notice string, longestOutcome int) (string, bool) {
-	compose := func(d string) string {
-		return header + "\n" + fenceBlock(d) + "\n" + notice
+	const marker = "...[see full view]"
+	tryFit := func(h string) (string, bool) {
+		compose := func(d string) string {
+			return h + "\n" + fenceBlock(d) + "\n" + notice
+		}
+		fits := func(d string) (string, bool) {
+			c := compose(d)
+			return c, utf8.RuneCountInString(c)+1+longestOutcome <= discordMessageLimit
+		}
+		if content, ok := fits(details); ok {
+			return content, true
+		}
+		base, ok := fits(marker)
+		if !ok {
+			return "", false
+		}
+		runes := []rune(details)
+		low, high := 0, len(runes)
+		best := base
+		for low <= high {
+			mid := low + (high-low)/2
+			candidate := string(runes[:mid]) + marker
+			if c, ok := fits(candidate); ok {
+				best = c
+				low = mid + 1
+			} else {
+				high = mid - 1
+			}
+		}
+		return best, true
 	}
-	fits := func(d string) (string, bool) {
-		c := compose(d)
-		return c, utf8.RuneCountInString(c)+1+longestOutcome <= discordMessageLimit
-	}
-	if content, ok := fits(details); ok {
+	if content, ok := tryFit(header); ok {
 		return content, true
 	}
-	toolLine, rest, hasArgs := strings.Cut(details, "\n")
-	if !hasArgs {
-		return "", false
-	}
-	base, ok := fits(toolLine)
-	if !ok {
-		return "", false
-	}
-	const marker = "...[see full view]"
-	runes := []rune(rest)
-	low, high := 0, len(runes)
-	best := base
-	for low <= high {
-		mid := low + (high-low)/2
-		candidate := toolLine + "\n" + string(runes[:mid]) + marker
-		if c, ok := fits(candidate); ok {
-			best = c
-			low = mid + 1
-		} else {
-			high = mid - 1
+	trimmedHeader := dropSaysHeaderLine(header)
+	if trimmedHeader != header {
+		if content, ok := tryFit(trimmedHeader); ok {
+			return content, true
 		}
 	}
-	return best, true
+	return "", false
 }
 
 func (a *Adapter) decideForOwner(ctx context.Context, prompt *ApprovalPrompt, requester *approvalBinding) (bool, error) {

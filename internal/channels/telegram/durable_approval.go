@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -102,6 +103,9 @@ func (a *Adapter) OpenDurableApprovalCard(ctx context.Context, req *toolbroker.D
 		standingTTL = a.access.StandingGrantTTL
 	}
 
+	if prompt.Ask != nil && !standing {
+		prompt.Ask.Every = ""
+	}
 	built, err := a.buildToolCard(prompt, &definition, scoped || standing, scopedLabel)
 	if err != nil {
 		return nil, err
@@ -114,16 +118,25 @@ func (a *Adapter) OpenDurableApprovalCard(ctx context.Context, req *toolbroker.D
 		}
 	}
 
+	fullView := prompt.FullViewRequired || len(built.fileBody) > 0
 	var fullArgsPtr *string
-	if prompt.FullViewRequired && prompt.FullArguments != "" {
-		v := prompt.FullArguments
-		fullArgsPtr = &v
+	if fullView {
+		if v := cmp.Or(prompt.FullArguments, prompt.Arguments); v != "" {
+			fullArgsPtr = &v
+		}
 	}
 
 	var assessmentJSON string
 	if req.Prompt.ReviewerAssessment != nil {
 		if encoded, mErr := json.Marshal(req.Prompt.ReviewerAssessment); mErr == nil {
 			assessmentJSON = string(encoded)
+		}
+	}
+
+	var askJSON string
+	if prompt.Ask != nil {
+		if encoded, mErr := json.Marshal(prompt.Ask); mErr == nil && len(encoded) <= durable.MaxApprovalAskJSONBytes {
+			askJSON = string(encoded)
 		}
 	}
 
@@ -164,6 +177,7 @@ func (a *Adapter) OpenDurableApprovalCard(ctx context.Context, req *toolbroker.D
 		ScopedGrantLabel:       scopedLabel,
 		State:                  durable.ApprovalCardStateOpening,
 		ReviewerAssessmentJSON: assessmentJSON,
+		AskJSON:                askJSON,
 		CreatedAt:              req.OpenedAt.UTC(),
 		ExpiresAt:              req.ExpiresAt.UTC(),
 	}
@@ -185,7 +199,7 @@ func (a *Adapter) OpenDurableApprovalCard(ctx context.Context, req *toolbroker.D
 		}
 	}
 
-	rows := durableTelegramButtons(card.TokenID, built.buttons, scoped || standing, prompt.FullViewRequired)
+	rows := durableTelegramButtons(card.TokenID, built.buttons, scoped || standing, fullView)
 	call, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
 	var sent sentMessage
@@ -596,5 +610,6 @@ func approvalPromptFromToolBroker(p *toolbroker.ApprovalPrompt) *approval.Prompt
 		ScopedGrantLabel:     p.ScopedGrantLabel,
 		Delegation:           p.Delegation.Clone(),
 		ReviewerAssessment:   approval.FromToolBrokerAssessment(p.ReviewerAssessment),
+		Ask:                  p.Ask.Clone(),
 	}
 }

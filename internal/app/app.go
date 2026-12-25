@@ -827,6 +827,9 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerEx
 		brokerOpts.ApprovalMode = in.securityPolicy.ApprovalModeFor
 		brokerOpts.Unconfined = in.securityPolicy.UnconfinedFor
 	}
+	if in.result.Config.Access != nil {
+		brokerOpts.StandingGrantTTL = time.Duration(in.result.Config.Access.StandingGrantTTL)
+	}
 	if in.planReadOnly != nil {
 		brokerOpts.PlanningReadOnly = in.planReadOnly
 	}

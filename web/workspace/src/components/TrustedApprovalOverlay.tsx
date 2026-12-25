@@ -12,6 +12,7 @@ interface TrustedApprovalOverlayProps {
     action: ApprovalResolveAction,
   ) => Promise<void>;
   onAnswerClarification: (item: ClarificationItem, freeText: string, selectedOption?: string) => Promise<void>;
+  onLoadFullArguments?: (card: ApprovalCard) => Promise<void>;
 }
 
 interface ParsedApprovalMeta {
@@ -77,9 +78,12 @@ export function TrustedApprovalOverlay({
   clarifications,
   onResolveApproval,
   onAnswerClarification,
+  onLoadFullArguments,
 }: TrustedApprovalOverlayProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [loadingFullId, setLoadingFullId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [viewedFullIds, setViewedFullIds] = useState<Record<string, boolean>>({});
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
 
@@ -99,6 +103,21 @@ export function TrustedApprovalOverlay({
       setError(err instanceof Error ? err.message : 'Approval action failed');
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const loadFullArguments = async (card: ApprovalCard) => {
+    if (!onLoadFullArguments) return;
+    setError(null);
+    setLoadingFullId(card.token_id);
+    try {
+      await onLoadFullArguments(card);
+      setExpandedId(card.token_id);
+      setViewedFullIds((prev) => ({ ...prev, [card.token_id]: true }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load full arguments');
+    } finally {
+      setLoadingFullId(null);
     }
   };
 
@@ -147,6 +166,11 @@ export function TrustedApprovalOverlay({
             meta.meshKemFp,
         );
         const containmentInfo = meta.containment ? formatContainmentLabel(meta.containment) : null;
+        const ask = card.ask;
+        const requiresFullView = Boolean(card.full_view_required || ask?.detail_truncated);
+        const hasFullArgs = Boolean(card.full_arguments && card.full_arguments.length > 0);
+        const fullViewPending = requiresFullView && !hasFullArgs;
+        const fullViewBlocked = requiresFullView && (!hasFullArgs || !viewedFullIds[card.token_id]);
 
         return (
           <div key={card.token_id} className="trusted-approval-card" data-testid={`approval-card-${card.token_id}`}>
@@ -310,6 +334,24 @@ export function TrustedApprovalOverlay({
                   );
                 })()}
               </div>
+            ) : ask?.title ? (
+              <div className="approval-ask-block" data-testid={`approval-ask-${card.token_id}`}>
+                <strong className="approval-ask-title">{ask.title}</strong>
+                {ask.from && <span className="approval-ask-from">{ask.from}</span>}
+                {ask.outside && (
+                  <div className="banner approval-ask-outside" role="note">
+                    This includes text from outside. Read it carefully.
+                  </div>
+                )}
+                {ask.detail && <div className="approval-ask-detail">{ask.detail}</div>}
+                {ask.more && <div className="approval-ask-more">{ask.more}</div>}
+                {ask.says && !ask.outside && (
+                  <div className="approval-ask-says">Aura says: &apos;{ask.says}&apos;</div>
+                )}
+                {card.standing_allowed && ask.every && (
+                  <div className="approval-ask-every">{ask.every}</div>
+                )}
+              </div>
             ) : (
               <div style={{ fontSize: 13.5, whiteSpace: 'pre-line' }}>{card.card_text}</div>
             )}
@@ -344,14 +386,35 @@ export function TrustedApprovalOverlay({
               </div>
             )}
 
+            {fullViewPending && (
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={loadingFullId === card.token_id || !onLoadFullArguments}
+                  onClick={() => void loadFullArguments(card)}
+                  data-testid={`approval-load-full-${card.token_id}`}
+                >
+                  {loadingFullId === card.token_id ? 'Loading everything…' : 'Show everything'}
+                </button>
+              </div>
+            )}
+
             {card.full_arguments && (
               <div>
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
-                  onClick={() => setExpandedId(expandedId === card.token_id ? null : card.token_id)}
+                  data-testid={`approval-toggle-full-${card.token_id}`}
+                  onClick={() => {
+                    const nextExpanded = expandedId === card.token_id ? null : card.token_id;
+                    setExpandedId(nextExpanded);
+                    if (nextExpanded === card.token_id) {
+                      setViewedFullIds((prev) => ({ ...prev, [card.token_id]: true }));
+                    }
+                  }}
                 >
-                  {expandedId === card.token_id ? 'Hide Full Arguments' : 'Inspect Full Arguments'}
+                  {expandedId === card.token_id ? 'Hide Full Arguments' : 'Show everything'}
                 </button>
                 {expandedId === card.token_id && (
                   <pre
@@ -384,16 +447,27 @@ export function TrustedApprovalOverlay({
                 <button
                   type="button"
                   className="btn btn-sm"
-                  disabled={busyId === card.token_id}
+                  disabled={busyId === card.token_id || fullViewBlocked}
                   onClick={() => void runApproval(card, 'allow_scoped')}
                 >
                   Allow Scoped ({card.scoped_grant_label})
                 </button>
               )}
+              {card.standing_allowed && !card.scoped_grant_label && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busyId === card.token_id || fullViewBlocked}
+                  onClick={() => void runApproval(card, 'allow_standing')}
+                  data-testid={`approval-standing-${card.token_id}`}
+                >
+                  Allow without asking
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
-                disabled={busyId === card.token_id}
+                disabled={busyId === card.token_id || fullViewBlocked}
                 onClick={() => void runApproval(card, 'approve')}
               >
                 {card.unlock_required && <FingerprintIcon size={14} />}

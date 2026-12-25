@@ -27,6 +27,7 @@ type authorization struct {
 	bypass     bool
 
 	previewLines        []string
+	targetDeviceName    string
 	purchasePayloadJSON string
 
 	exactDisplay       bool

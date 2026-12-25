@@ -43,7 +43,10 @@ const (
 	ApprovalRiskDestructive = "destructive"
 )
 
-const MaxApprovalFullArgumentsBytes = 262144
+const (
+	MaxApprovalFullArgumentsBytes = 262144
+	MaxApprovalAskJSONBytes       = 32768
+)
 
 type ApprovalDecisionPayload struct {
 	Decision        string    `json:"decision"`
@@ -138,6 +141,7 @@ type ApprovalCard struct {
 	ReviewerAssessmentJSON string
 	PurchasePayloadJSON    string
 	PairingPayloadJSON     string
+	AskJSON                string
 	CreatedAt              time.Time
 	ExpiresAt              time.Time
 	ResolvedAt             time.Time

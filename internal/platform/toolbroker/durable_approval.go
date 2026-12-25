@@ -109,6 +109,9 @@ func (b *Broker) screenApprovalText(toolName string, prompt *ApprovalPrompt) err
 	if prompt.Delegation != nil {
 		fields = append(fields, prompt.Delegation.TaskSummary, prompt.Delegation.SpecialistName)
 	}
+	if prompt.Ask != nil {
+		fields = append(fields, prompt.Ask.Title, prompt.Ask.Detail, prompt.Ask.More, prompt.Ask.Says, prompt.Ask.From, prompt.Ask.Every)
+	}
 	for _, text := range fields {
 		if text == "" {
 			continue

@@ -32,6 +32,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/speech"
+	"github.com/anggasct/aura/internal/platform/toolbroker/ask"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
@@ -2691,6 +2692,8 @@ type approvalCardView struct {
 	PreviewDigest       string          `json:"preview_digest,omitempty"`
 	CardText            string          `json:"card_text"`
 	FullArguments       string          `json:"full_arguments,omitempty"`
+	FullViewRequired    bool            `json:"full_view_required,omitempty"`
+	Ask                 json.RawMessage `json:"ask,omitempty"`
 	ReasonCode          string          `json:"reason_code,omitempty"`
 	TaintSource         string          `json:"taint_source,omitempty"`
 	StandingAllowed     bool            `json:"standing_allowed"`
@@ -2723,6 +2726,7 @@ func toApprovalView(c *durable.ApprovalCard, includeFullArgs bool) approvalCardV
 		ArgumentsDigest:     c.ArgumentsDigest,
 		PreviewDigest:       c.PreviewDigest,
 		CardText:            c.CardText,
+		FullViewRequired:    c.FullArgumentsText != nil,
 		ReasonCode:          c.ReasonCode,
 		TaintSource:         c.TaintSource,
 		StandingAllowed:     c.StandingAllowed,
@@ -2752,6 +2756,20 @@ func toApprovalView(c *durable.ApprovalCard, includeFullArgs bool) approvalCardV
 			v.CardText = cleanedText
 			v.TargetRect = metaRect
 			v.PreviewArtifactID = metaArt
+		}
+	}
+	if c.AskJSON != "" && json.Valid([]byte(c.AskJSON)) {
+		v.Ask = json.RawMessage(c.AskJSON)
+	} else if c.PairingPayloadJSON == "" {
+		fallback := ask.Fallback(c.ToolName, v.CardText, c.TaintSource != "")
+		if fallback.DetailTruncated && c.FullArgumentsText == nil {
+			v.FullViewRequired = true
+			if includeFullArgs && (c.State == durable.ApprovalCardStateOpening || c.State == durable.ApprovalCardStatePending) {
+				v.FullArguments = v.CardText
+			}
+		}
+		if encoded, err := json.Marshal(fallback); err == nil {
+			v.Ask = encoded
 		}
 	}
 	return v
