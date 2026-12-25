@@ -229,7 +229,90 @@ export function TrustedApprovalOverlay({
               </div>
             )}
 
-            <div style={{ fontSize: 13.5, whiteSpace: 'pre-line' }}>{card.card_text}</div>
+            {card.pairing ? (
+              <div
+                style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+                data-testid={`approval-pairing-${card.token_id}`}
+              >
+                {(() => {
+                  const p = card.pairing;
+                  const isNode = p.role === 'executor' || p.role === 'standalone' || Boolean(p.mesh);
+                  const isPhone = !isNode && (p.platform === 'android' || p.platform === 'ios');
+                  const title = isNode
+                    ? 'Connect this computer to your Aura?'
+                    : isPhone
+                      ? 'Is this your phone?'
+                      : 'Connect this device to your Aura?';
+                  const compareHint = isPhone
+                    ? 'Make sure your phone shows the same number.'
+                    : 'The other device must show the same number.';
+                  return (
+                    <>
+                      <strong style={{ fontSize: 15 }}>{title}</strong>
+                      <div
+                        className="row-actions"
+                        style={{
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '10px 12px',
+                          border: '1px solid var(--border-subtle)',
+                          borderRadius: 10,
+                        }}
+                      >
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                          <strong>{p.device_name}</strong>
+                          <span className="field-hint">{p.platform}</span>
+                          {isNode && p.role_label && (
+                            <span className="field-hint">{p.role_label}</span>
+                          )}
+                        </div>
+                        {p.match_number && (
+                          <div style={{ textAlign: 'right' }}>
+                            <div
+                              className="mono"
+                              style={{ fontSize: 28, fontWeight: 700, lineHeight: 1.1 }}
+                              data-testid={`approval-match-number-${card.token_id}`}
+                            >
+                              {p.match_number}
+                            </div>
+                            <span className="field-hint">{compareHint}</span>
+                          </div>
+                        )}
+                      </div>
+                      {p.abilities.length > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <span className="field-label">What it will be able to do</span>
+                          <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13.5 }}>
+                            {p.abilities.map((ability) => (
+                              <li key={ability}>{ability}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {p.mesh && (
+                        <details style={{ fontSize: 12.5 }}>
+                          <summary style={{ cursor: 'pointer', color: 'var(--ink-muted)' }}>
+                            Technical details
+                          </summary>
+                          <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            <div className="mono">
+                              Mesh Node: {p.mesh.node_id} ({p.mesh.mesh_role})
+                            </div>
+                            <div className="mono">
+                              Signing key: {p.mesh.sig_alg}/{p.mesh.sig_key_prefix} · KEM: {p.mesh.kem_alg}/
+                              {p.mesh.kem_key_prefix}
+                            </div>
+                            <div className="field-hint">{p.mesh.leader_notice}</div>
+                          </div>
+                        </details>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+            ) : (
+              <div style={{ fontSize: 13.5, whiteSpace: 'pre-line' }}>{card.card_text}</div>
+            )}
 
             {card.reviewer_assessment && (
               <div

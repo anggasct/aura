@@ -137,6 +137,7 @@ type ApprovalCard struct {
 	ResolvedDeviceLabel    string
 	ReviewerAssessmentJSON string
 	PurchasePayloadJSON    string
+	PairingPayloadJSON     string
 	CreatedAt              time.Time
 	ExpiresAt              time.Time
 	ResolvedAt             time.Time

@@ -638,7 +638,10 @@ class CanvasModelsAndStateTest {
     }
 
     private class TestKeyStore : HardwareKeyStore {
-        override suspend fun ensureUnlockKeyPair() = DevicePublicKey("ecdsa_p256", "BA==")
+        override suspend fun ensureUnlockKeyPair() = DevicePublicKey(
+            "ecdsa_p256",
+            "BEBkftPV3zvjUuI0oiqndHieQffXL5C8Fh3ItAuxbeRNMwtjjMQCQSXdOnt4qvsKTvXp6C1f0xa8Xy8v/lWsBAA=",
+        )
         override suspend fun signApprovalUnlock(canonicalMessage: ByteArray, promptTitle: String, promptSubtitle: String) =
             UnlockSignature("asn1_der", "MEQCIA==")
         override suspend fun deleteUnlockKey() = Unit

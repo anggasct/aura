@@ -888,6 +888,61 @@ func (h *Handler) handleRelayReconnect(w http.ResponseWriter, _ *http.Request, d
 	})
 }
 
+type pairCodeRequest struct {
+	RequestedRole string `json:"requested_role"`
+	IncludeMesh   bool   `json:"include_mesh"`
+	SuggestedName string `json:"suggested_name"`
+}
+
+type pairCodeResponse struct {
+	CodeID        string    `json:"code_id"`
+	Code          string    `json:"code"`
+	URI           string    `json:"uri"`
+	CLICommand    string    `json:"cli_command"`
+	RequestedRole string    `json:"requested_role"`
+	IncludeMesh   bool      `json:"include_mesh"`
+	Fingerprint   string    `json:"fingerprint"`
+	ExpiresAt     time.Time `json:"expires_at"`
+	RelayURL      string    `json:"relay_url,omitempty"`
+	RelayRouteID  string    `json:"relay_route_id,omitempty"`
+	TransportMode string    `json:"transport_mode"`
+}
+
+type pairRedeemRequest struct {
+	SetupCode             string                       `json:"setup_code"`
+	DeviceName            string                       `json:"device_name"`
+	Platform              string                       `json:"platform"`
+	PublicKeyAlg          string                       `json:"public_key_alg"`
+	PublicKeyB64          string                       `json:"public_key_b64"`
+	RequestedCapabilities []string                     `json:"requested_capabilities"`
+	RequestedRole         string                       `json:"requested_role"`
+	MeshEnroll            *appdevice.MeshEnrollRequest `json:"mesh_enroll,omitempty"`
+	Match                 int                          `json:"match,omitempty"`
+}
+
+type pairRedeemResponse struct {
+	RequestID string    `json:"request_id"`
+	PollToken string    `json:"poll_token"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (h *Handler) derivePairingVia(r *http.Request) string {
+	if isRelayRequest(r.Context()) {
+		return appdevice.PairingViaRelay
+	}
+	pubBase := strings.TrimSpace(h.cfg.PublicBaseURL)
+	if pubBase != "" && strings.HasPrefix(strings.ToLower(pubBase), "https://") && !isLoopbackURL(pubBase) {
+		if parsed, err := url.Parse(pubBase); err == nil {
+			reqHost := strings.ToLower(strings.TrimSpace(r.Host))
+			pubHost := strings.ToLower(strings.TrimSpace(parsed.Host))
+			if reqHost == "" || reqHost == pubHost || strings.TrimSuffix(reqHost, ":443") == strings.TrimSuffix(pubHost, ":443") {
+				return appdevice.PairingViaAddress
+			}
+		}
+	}
+	return appdevice.PairingViaLocal
+}
+
 func (h *Handler) handlePairCodeCreate(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
 	w.Header().Set("Cache-Control", "no-store")
 	if dev == nil || dev.PrincipalClass != string(principal.ClassOwner) {
@@ -902,11 +957,7 @@ func (h *Handler) handlePairCodeCreate(w http.ResponseWriter, r *http.Request, d
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "pairing service is unavailable")
 		return
 	}
-	var body struct {
-		RequestedRole string `json:"requested_role"`
-		IncludeMesh   bool   `json:"include_mesh"`
-		SuggestedName string `json:"suggested_name"`
-	}
+	var body pairCodeRequest
 	if r.ContentLength != 0 && !decodeJSONBody(w, r, &body) {
 		return
 	}
@@ -981,18 +1032,8 @@ func (h *Handler) handlePairCodeCreate(w http.ResponseWriter, r *http.Request, d
 	if rec.IncludeMesh {
 		cliCmd = fmt.Sprintf("aura node pair --role %s --mesh --uri '%s'", rec.RequestedRole, pairURI)
 	}
-	writeJSON(w, http.StatusCreated, struct {
-		Code          string    `json:"code"`
-		URI           string    `json:"uri"`
-		CLICommand    string    `json:"cli_command"`
-		RequestedRole string    `json:"requested_role"`
-		IncludeMesh   bool      `json:"include_mesh"`
-		Fingerprint   string    `json:"fingerprint"`
-		ExpiresAt     time.Time `json:"expires_at"`
-		RelayURL      string    `json:"relay_url,omitempty"`
-		RelayRouteID  string    `json:"relay_route_id,omitempty"`
-		TransportMode string    `json:"transport_mode"`
-	}{
+	writeJSON(w, http.StatusCreated, pairCodeResponse{
+		CodeID:        rec.ID,
 		Code:          setupCode,
 		URI:           pairURI,
 		CLICommand:    cliCmd,
@@ -1016,17 +1057,12 @@ func (h *Handler) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "device store is unavailable")
 		return
 	}
-	var body struct {
-		SetupCode             string                       `json:"setup_code"`
-		DeviceName            string                       `json:"device_name"`
-		Platform              string                       `json:"platform"`
-		PublicKeyAlg          string                       `json:"public_key_alg"`
-		PublicKeyB64          string                       `json:"public_key_b64"`
-		RequestedCapabilities []string                     `json:"requested_capabilities"`
-		RequestedRole         string                       `json:"requested_role"`
-		MeshEnroll            *appdevice.MeshEnrollRequest `json:"mesh_enroll,omitempty"`
-	}
+	var body pairRedeemRequest
 	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+	if body.Match != 0 && body.Match != 1 {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "unsupported match version")
 		return
 	}
 	res, err := h.store.RedeemPairingCode(r.Context(), &appdevice.RedeemPairingRequest{
@@ -1038,6 +1074,7 @@ func (h *Handler) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
 		RequestedCapabilities: body.RequestedCapabilities,
 		RequestedRole:         body.RequestedRole,
 		MeshEnroll:            body.MeshEnroll,
+		Via:                   h.derivePairingVia(r),
 	})
 	if err != nil {
 		writeFaultError(w, err)
@@ -1046,11 +1083,7 @@ func (h *Handler) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
 	if h.onPairingOpened != nil && res.ApprovalCard != nil {
 		h.onPairingOpened(r.Context(), res.ApprovalCard)
 	}
-	writeJSON(w, http.StatusAccepted, struct {
-		RequestID string    `json:"request_id"`
-		PollToken string    `json:"poll_token"`
-		ExpiresAt time.Time `json:"expires_at"`
-	}{
+	writeJSON(w, http.StatusAccepted, pairRedeemResponse{
 		RequestID: res.Request.ID,
 		PollToken: res.PollToken,
 		ExpiresAt: res.Request.ExpiresAt,
@@ -2492,6 +2525,7 @@ type approvalCardView struct {
 	ResolvedDeviceLabel string          `json:"resolved_device_label,omitempty"`
 	ReviewerAssessment  json.RawMessage `json:"reviewer_assessment,omitempty"`
 	PurchaseCard        json.RawMessage `json:"purchase_card,omitempty"`
+	Pairing             json.RawMessage `json:"pairing,omitempty"`
 	TargetRect          json.RawMessage `json:"target_rect,omitempty"`
 	PreviewArtifactID   string          `json:"preview_artifact_id,omitempty"`
 	CreatedAt           time.Time       `json:"created_at"`
@@ -2532,6 +2566,9 @@ func toApprovalView(c *durable.ApprovalCard, includeFullArgs bool) approvalCardV
 	}
 	if c.PurchasePayloadJSON != "" {
 		v.PurchaseCard = json.RawMessage(c.PurchasePayloadJSON)
+	}
+	if c.PairingPayloadJSON != "" {
+		v.Pairing = json.RawMessage(c.PairingPayloadJSON)
 	}
 	switch c.ToolName {
 	case "aura_desktop_commit", "aura_desktop_type_secret", "desktop.commit", "desktop.type-secret":

@@ -260,6 +260,25 @@ export interface RuntimeBridge {
     device_name: string;
     expected_fingerprint?: string;
   }) => Promise<{ profile_id: string; device_id: string; server_fingerprint: string; paired: boolean }>;
+  pairRemoteStationStart?: (input: {
+    profile_id: string;
+    base_url: string;
+    setup_code: string;
+    device_name: string;
+    expected_fingerprint?: string;
+  }) => Promise<{
+    profile_id: string;
+    request_id: string;
+    server_fingerprint: string;
+    match_number: string;
+    expires_at: string;
+  }>;
+  pairRemoteStationWait?: (input: {
+    request_id: string;
+    poll_timeout_secs?: number;
+    poll_interval_ms?: number;
+  }) => Promise<{ profile_id: string; device_id: string; server_fingerprint: string; paired: boolean }>;
+  pairRemoteStationCancel?: (requestId: string) => Promise<void>;
   pickWorkspaceFolder?: () => Promise<string | null>;
   triggerPanicKillSwitch?: () => Promise<void>;
   getDeviceRoleConfig?: (profileId?: string) => Promise<DesktopDeviceRoleSnapshot>;
@@ -1028,6 +1047,45 @@ export class TauriRuntimeBridge implements RuntimeBridge {
       server_fingerprint: string;
       paired: boolean;
     }>('keychain_pair_remote', { request: input });
+  };
+
+  pairRemoteStationStart = async (input: {
+    profile_id: string;
+    base_url: string;
+    setup_code: string;
+    device_name: string;
+    expected_fingerprint?: string;
+  }): Promise<{
+    profile_id: string;
+    request_id: string;
+    server_fingerprint: string;
+    match_number: string;
+    expires_at: string;
+  }> => {
+    return this.invoke<{
+      profile_id: string;
+      request_id: string;
+      server_fingerprint: string;
+      match_number: string;
+      expires_at: string;
+    }>('keychain_pair_remote_start', { request: input });
+  };
+
+  pairRemoteStationWait = async (input: {
+    request_id: string;
+    poll_timeout_secs?: number;
+    poll_interval_ms?: number;
+  }): Promise<{ profile_id: string; device_id: string; server_fingerprint: string; paired: boolean }> => {
+    return this.invoke<{
+      profile_id: string;
+      device_id: string;
+      server_fingerprint: string;
+      paired: boolean;
+    }>('keychain_pair_remote_wait', { request: input });
+  };
+
+  pairRemoteStationCancel = async (requestId: string): Promise<void> => {
+    await this.invoke<void>('keychain_pair_remote_cancel', { requestId });
   };
 
   pickWorkspaceFolder = () => this.invoke<string | null>('workspace_pick_folder');

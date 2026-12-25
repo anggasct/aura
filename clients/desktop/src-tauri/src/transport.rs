@@ -29,6 +29,18 @@ use crate::profiles::{
 };
 
 const IDENTITY_CHALLENGE_PREFIX: &str = "aura-app-identity-v1";
+const PAIR_MATCH_DOMAIN: &str = "aura-pair-match-v1";
+const PAIR_MATCH_MIN_API_LEVEL: i32 = 2;
+const MAX_PENDING_PAIRINGS: usize = 16;
+const PENDING_PAIRING_TTL: Duration = Duration::from_secs(600);
+const MAX_PAIR_REQUEST_ID_LEN: usize = 128;
+const ED25519_SPKI_PREFIX: [u8; 12] = [
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
+const P256_SPKI_PREFIX: [u8; 26] = [
+    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
+    0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+];
 const HEADER_CLIENT_PLATFORM: &str = "x-aura-client-platform";
 const HEADER_CLIENT_VERSION: &str = "x-aura-client-version";
 const DESKTOP_CLIENT_PLATFORM: &str = "desktop";
@@ -119,6 +131,8 @@ pub struct IdentityProof {
     pub public_base_url: String,
     pub nonce: String,
     pub signature: String,
+    #[serde(default)]
+    pub api_level: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +141,76 @@ pub struct VerifiedServerIdentity {
     pub fingerprint: String,
     pub public_key_ed25519: String,
     pub public_base_url: String,
+    #[serde(default)]
+    pub api_level: i32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PairRemoteStartRequest {
+    pub profile_id: String,
+    pub base_url: String,
+    pub setup_code: String,
+    pub device_name: String,
+    #[serde(default)]
+    pub expected_fingerprint: Option<String>,
+    #[serde(default)]
+    pub requested_capabilities: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PairRemoteStarted {
+    pub profile_id: String,
+    pub request_id: String,
+    pub server_fingerprint: String,
+    pub match_number: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PairRemoteWaitRequest {
+    pub request_id: String,
+    #[serde(default = "default_pair_timeout_secs")]
+    pub poll_timeout_secs: u64,
+    #[serde(default = "default_pair_interval_ms")]
+    pub poll_interval_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+struct PendingRemotePairing {
+    profile_id: String,
+    canonical_base_url: String,
+    poll_token: String,
+    server_fingerprint: String,
+    server_pubkey_ed25519: String,
+    expires_at: Instant,
+}
+
+struct PendingPairingGuard<'a> {
+    map: &'a Mutex<HashMap<String, PendingRemotePairing>>,
+    request_id: String,
+}
+
+impl Drop for PendingPairingGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.map.lock() {
+            guard.remove(&self.request_id);
+        }
+    }
+}
+
+pub fn validate_pair_request_id(raw: &str) -> Result<String, DesktopError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_PAIR_REQUEST_ID_LEN
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(DesktopError::invalid_argument(
+            "pairing request_id must be 1..=128 ASCII alphanumeric, hyphen, or underscore characters",
+        ));
+    }
+    Ok(trimmed.to_string())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -235,12 +319,90 @@ struct PairRedeemPayload<'a> {
     public_key_alg: &'a str,
     public_key_b64: &'a str,
     requested_capabilities: &'a [String],
+    #[serde(rename = "match", skip_serializing_if = "Option::is_none")]
+    match_version: Option<u8>,
 }
 
 #[derive(Debug, Deserialize)]
 struct PairRedeemResponse {
     request_id: String,
     poll_token: String,
+    #[serde(default)]
+    expires_at: String,
+}
+
+pub fn normalize_pair_raw_public_key(
+    key_alg: &str,
+    key_bytes: &[u8],
+) -> Result<Vec<u8>, DesktopError> {
+    let alg = key_alg.trim().to_ascii_lowercase();
+    match alg.as_str() {
+        "ed25519" => {
+            if key_bytes.len() == 32 {
+                return Ok(key_bytes.to_vec());
+            }
+            if key_bytes.len() == 44 && key_bytes.starts_with(&ED25519_SPKI_PREFIX) {
+                return Ok(key_bytes[ED25519_SPKI_PREFIX.len()..].to_vec());
+            }
+            Err(DesktopError::invalid_argument(
+                "invalid ed25519 public key encoding",
+            ))
+        }
+        "ecdsa_p256" => {
+            if key_bytes.len() == 65 && key_bytes[0] == 0x04 {
+                return Ok(key_bytes.to_vec());
+            }
+            if key_bytes.len() == 91
+                && key_bytes.starts_with(&P256_SPKI_PREFIX)
+                && key_bytes[P256_SPKI_PREFIX.len()] == 0x04
+            {
+                return Ok(key_bytes[P256_SPKI_PREFIX.len()..].to_vec());
+            }
+            Err(DesktopError::invalid_argument(
+                "invalid ecdsa_p256 public key encoding",
+            ))
+        }
+        _ => Err(DesktopError::invalid_argument(
+            "unsupported public key algorithm for pair match number",
+        )),
+    }
+}
+
+pub fn compute_pair_match_number(
+    request_id: &str,
+    key_alg: &str,
+    public_key_b64: &str,
+    server_fingerprint: &str,
+) -> Result<String, DesktopError> {
+    let req_id = request_id.trim();
+    let alg = key_alg.trim().to_ascii_lowercase();
+    let fp = server_fingerprint.trim().to_ascii_lowercase();
+    if req_id.is_empty() || req_id.contains('\0') {
+        return Err(DesktopError::invalid_argument("invalid request_id"));
+    }
+    if fp.is_empty() || fp.contains('\0') {
+        return Err(DesktopError::invalid_argument("invalid server_fingerprint"));
+    }
+    let decoded = BASE64
+        .decode(public_key_b64.trim())
+        .map_err(|_| DesktopError::invalid_argument("public_key_b64 must be valid base64"))?;
+    let raw_key = normalize_pair_raw_public_key(&alg, &decoded)?;
+    let mut hasher = Sha256::new();
+    hasher.update(PAIR_MATCH_DOMAIN.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(req_id.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(alg.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(&raw_key);
+    hasher.update([0u8]);
+    hasher.update(fp.as_bytes());
+    let digest = hasher.finalize();
+    let prefix: [u8; 8] = digest[..8]
+        .try_into()
+        .map_err(|_| DesktopError::new(ErrorCode::Internal, "sha256 digest length mismatch"))?;
+    let num = (u64::from_be_bytes(prefix) % 90) + 10;
+    Ok(num.to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -380,6 +542,7 @@ pub fn verify_server_identity_proof(
         fingerprint: computed_fp,
         public_key_ed25519: BASE64.encode(pub_arr),
         public_base_url: expected_canonical,
+        api_level: proof.api_level,
     })
 }
 
@@ -437,6 +600,7 @@ pub struct TransportService {
     client: Client,
     keychain: KeychainService,
     verified_cache: Mutex<HashMap<String, CachedVerification>>,
+    pending_pairings: Mutex<HashMap<String, PendingRemotePairing>>,
 }
 
 impl TransportService {
@@ -451,6 +615,7 @@ impl TransportService {
             client,
             keychain,
             verified_cache: Mutex::new(HashMap::new()),
+            pending_pairings: Mutex::new(HashMap::new()),
         })
     }
 
@@ -536,11 +701,10 @@ impl TransportService {
         verify_server_identity_proof(&proof, &nonce, &canonical, pinned_fingerprint)
     }
 
-    pub async fn pair_remote(
+    pub async fn pair_remote_start(
         &self,
-        req: PairRemoteRequest,
-        profiles: Option<&ProfileStore>,
-    ) -> Result<PairRemoteResult, DesktopError> {
+        req: PairRemoteStartRequest,
+    ) -> Result<PairRemoteStarted, DesktopError> {
         let allow_loopback = is_loopback_url(&req.base_url)?;
         let canonical = canonicalize_base_url(&req.base_url, allow_loopback)?;
         let setup_code = req.setup_code.trim();
@@ -570,6 +734,12 @@ impl TransportService {
             req.requested_capabilities.clone()
         };
 
+        let match_version = if verified.api_level >= PAIR_MATCH_MIN_API_LEVEL {
+            Some(1u8)
+        } else {
+            None
+        };
+
         let redeem_resp = self
             .client
             .post(format!("{canonical}/v1/app/pair/redeem"))
@@ -580,6 +750,7 @@ impl TransportService {
                 public_key_alg: "ed25519",
                 public_key_b64: &pubkey_b64,
                 requested_capabilities: &caps,
+                match_version,
             })
             .send()
             .await
@@ -602,22 +773,98 @@ impl TransportService {
             "malformed pairing redeem response",
         )
         .await?;
-        if redeem.request_id.trim().is_empty() || redeem.poll_token.trim().is_empty() {
+        if redeem.poll_token.trim().is_empty() {
             return Err(DesktopError::new(
                 ErrorCode::TransportFailed,
                 "incomplete pairing redeem response",
             ));
         }
+        let request_id = validate_pair_request_id(&redeem.request_id)?;
 
-        let deadline = Instant::now() + Duration::from_secs(req.poll_timeout_secs.clamp(1, 300));
+        let match_number =
+            compute_pair_match_number(&request_id, "ed25519", &pubkey_b64, &verified.fingerprint)?;
+
+        {
+            let now = Instant::now();
+            let mut guard = self.pending_pairings.lock().map_err(|_| {
+                DesktopError::new(ErrorCode::Internal, "pending pairings lock poisoned")
+            })?;
+            guard.retain(|_, entry| entry.expires_at > now);
+            if !guard.contains_key(&request_id) && guard.len() >= MAX_PENDING_PAIRINGS {
+                if let Some(oldest_key) = guard
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.expires_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    guard.remove(&oldest_key);
+                }
+            }
+            guard.insert(
+                request_id.clone(),
+                PendingRemotePairing {
+                    profile_id: req.profile_id.clone(),
+                    canonical_base_url: canonical,
+                    poll_token: redeem.poll_token,
+                    server_fingerprint: verified.fingerprint.clone(),
+                    server_pubkey_ed25519: verified.public_key_ed25519,
+                    expires_at: now + PENDING_PAIRING_TTL,
+                },
+            );
+        }
+
+        Ok(PairRemoteStarted {
+            profile_id: req.profile_id,
+            request_id,
+            server_fingerprint: verified.fingerprint,
+            match_number,
+            expires_at: redeem.expires_at,
+        })
+    }
+
+    pub async fn pair_remote_wait(
+        &self,
+        req: PairRemoteWaitRequest,
+        profiles: Option<&ProfileStore>,
+    ) -> Result<PairRemoteResult, DesktopError> {
+        let request_id = validate_pair_request_id(&req.request_id)?;
+        let pending = {
+            let now = Instant::now();
+            let mut guard = self.pending_pairings.lock().map_err(|_| {
+                DesktopError::new(ErrorCode::Internal, "pending pairings lock poisoned")
+            })?;
+            guard.retain(|_, entry| entry.expires_at > now);
+            guard.get(&request_id).cloned().ok_or_else(|| {
+                DesktopError::invalid_argument("unknown or cancelled pairing request_id")
+            })?
+        };
+        let _cleanup_guard = PendingPairingGuard {
+            map: &self.pending_pairings,
+            request_id: request_id.clone(),
+        };
+
+        let deadline = Instant::now() + Duration::from_secs(req.poll_timeout_secs.clamp(1, 600));
         let interval = Duration::from_millis(req.poll_interval_ms.clamp(25, 5000));
-        let status_url = format!("{canonical}/v1/app/pair/status/{}", redeem.request_id);
+        let status_url = format!(
+            "{}/v1/app/pair/status/{request_id}",
+            pending.canonical_base_url
+        );
 
         loop {
+            let still_pending = self
+                .pending_pairings
+                .lock()
+                .map(|g| g.contains_key(&request_id))
+                .unwrap_or(false);
+            if !still_pending {
+                return Err(DesktopError::new(
+                    ErrorCode::TransportFailed,
+                    "pairing request was cancelled",
+                ));
+            }
             let poll_resp = self
                 .client
                 .get(&status_url)
-                .header(AUTHORIZATION, format!("Bearer {}", redeem.poll_token))
+                .header(AUTHORIZATION, format!("Bearer {}", pending.poll_token))
                 .send()
                 .await
                 .map_err(|_| {
@@ -648,30 +895,39 @@ impl TransportService {
                         ));
                     }
                     self.keychain
-                        .store_bearer_token(&req.profile_id, &status.credential)?;
+                        .store_bearer_token(&pending.profile_id, &status.credential)?;
+                    self.keychain.store_pinned_fingerprint(
+                        &pending.profile_id,
+                        &pending.server_fingerprint,
+                    )?;
+                    self.keychain.store_server_pubkey_b64(
+                        &pending.profile_id,
+                        &pending.server_pubkey_ed25519,
+                    )?;
                     self.keychain
-                        .store_pinned_fingerprint(&req.profile_id, &verified.fingerprint)?;
-                    self.keychain
-                        .store_server_pubkey_b64(&req.profile_id, &verified.public_key_ed25519)?;
-                    self.keychain
-                        .store_device_id(&req.profile_id, &status.device_id)?;
+                        .store_device_id(&pending.profile_id, &status.device_id)?;
                     if let Some(store) = profiles {
                         let _ = store.update_pairing_metadata(
-                            &req.profile_id,
+                            &pending.profile_id,
                             &status.device_id,
-                            &verified.fingerprint,
+                            &pending.server_fingerprint,
                         );
                     }
-                    self.record_verified(&req.profile_id, &canonical, &verified.fingerprint);
+                    self.record_verified(
+                        &pending.profile_id,
+                        &pending.canonical_base_url,
+                        &pending.server_fingerprint,
+                    );
                     return Ok(PairRemoteResult {
-                        profile_id: req.profile_id,
+                        profile_id: pending.profile_id,
                         device_id: status.device_id,
-                        server_fingerprint: verified.fingerprint,
+                        server_fingerprint: pending.server_fingerprint,
                         paired: true,
                     });
                 }
                 "pending" => {
                     if Instant::now() >= deadline {
+                        let _ = self.pair_remote_cancel(&request_id).await;
                         return Err(DesktopError::new(
                             ErrorCode::TransportFailed,
                             "pairing approval timed out",
@@ -687,6 +943,54 @@ impl TransportService {
                 }
             }
         }
+    }
+
+    pub async fn pair_remote_cancel(&self, request_id: &str) -> Result<(), DesktopError> {
+        if request_id.trim().is_empty() {
+            return Ok(());
+        }
+        let validated = validate_pair_request_id(request_id)?;
+        let pending = self
+            .pending_pairings
+            .lock()
+            .ok()
+            .and_then(|mut g| g.remove(&validated));
+        if let Some(p) = pending {
+            let cancel_url = format!("{}/v1/app/pair/{validated}/cancel", p.canonical_base_url);
+            let _ = self
+                .client
+                .post(&cancel_url)
+                .header(AUTHORIZATION, format!("Bearer {}", p.poll_token))
+                .send()
+                .await;
+        }
+        Ok(())
+    }
+
+    pub async fn pair_remote(
+        &self,
+        req: PairRemoteRequest,
+        profiles: Option<&ProfileStore>,
+    ) -> Result<PairRemoteResult, DesktopError> {
+        let started = self
+            .pair_remote_start(PairRemoteStartRequest {
+                profile_id: req.profile_id,
+                base_url: req.base_url,
+                setup_code: req.setup_code,
+                device_name: req.device_name,
+                expected_fingerprint: req.expected_fingerprint,
+                requested_capabilities: req.requested_capabilities,
+            })
+            .await?;
+        self.pair_remote_wait(
+            PairRemoteWaitRequest {
+                request_id: started.request_id,
+                poll_timeout_secs: req.poll_timeout_secs,
+                poll_interval_ms: req.poll_interval_ms,
+            },
+            profiles,
+        )
+        .await
     }
 
     pub async fn dispatch_node_panic(
@@ -1582,5 +1886,193 @@ mod tests {
             "x-aura-client-version: {}\r\n",
             env!("CARGO_PKG_VERSION").to_ascii_lowercase()
         )));
+    }
+
+    #[test]
+    fn pair_match_number_matches_shared_golden_vectors() {
+        #[derive(Deserialize)]
+        struct VectorFile {
+            version: i32,
+            domain: String,
+            vectors: Vec<Vector>,
+        }
+        #[derive(Deserialize)]
+        struct Vector {
+            name: String,
+            request_id: String,
+            key_alg: String,
+            public_key_b64: String,
+            server_fingerprint: String,
+            expected_number: String,
+        }
+
+        let raw = include_str!("../../../../testdata/golden/pair-match-vectors.json");
+        let parsed: VectorFile = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.version, 1);
+        assert_eq!(parsed.domain, PAIR_MATCH_DOMAIN);
+        assert!(parsed.vectors.len() >= 6);
+        for v in parsed.vectors {
+            let got = compute_pair_match_number(
+                &v.request_id,
+                &v.key_alg,
+                &v.public_key_b64,
+                &v.server_fingerprint,
+            )
+            .unwrap();
+            assert_eq!(got, v.expected_number, "mismatch on vector {}", v.name);
+        }
+    }
+
+    #[tokio::test]
+    async fn pair_remote_split_start_wait_plumbs_api_level_and_computes_match_number() {
+        use ed25519_dalek::{Signer, SigningKey};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        for (api_level, expect_match) in [(1, false), (2, true)] {
+            let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+            let verifying_key = signing_key.verifying_key();
+            let pub_b64 = BASE64.encode(verifying_key.to_bytes());
+            let fp = format!(
+                "sha256:{}",
+                hex::encode(Sha256::digest(verifying_key.to_bytes()))
+            );
+
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let base_url = format!("http://{addr}");
+            let base_url_srv = base_url.clone();
+            let fp_srv = fp.clone();
+            let pub_srv = pub_b64.clone();
+
+            let (redeem_tx, redeem_rx) = tokio::sync::oneshot::channel::<serde_json::Value>();
+            let server_task = tokio::spawn(async move {
+                let mut redeem_tx = Some(redeem_tx);
+                for _ in 0..3 {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut buf = vec![0u8; 8192];
+                    let n = stream.read(&mut buf).await.unwrap();
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                    let (status, body) =
+                        if let Some(q) = path.strip_prefix("/v1/app/identity?nonce=") {
+                            let nonce_bytes = hex::decode(q).unwrap();
+                            let mut msg = Vec::new();
+                            msg.extend_from_slice(IDENTITY_CHALLENGE_PREFIX.as_bytes());
+                            msg.push(0);
+                            msg.extend_from_slice(&nonce_bytes);
+                            msg.push(0);
+                            msg.extend_from_slice(base_url_srv.as_bytes());
+                            let sig = signing_key.sign(&msg);
+                            (
+                                "200 OK",
+                                serde_json::json!({
+                                    "protocol_version": 1,
+                                    "fingerprint": fp_srv,
+                                    "public_key_ed25519": pub_srv,
+                                    "public_base_url": base_url_srv,
+                                    "nonce": q,
+                                    "signature": BASE64.encode(sig.to_bytes()),
+                                    "api_level": api_level,
+                                })
+                                .to_string(),
+                            )
+                        } else if path == "/v1/app/pair/redeem" {
+                            let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("{}");
+                            let parsed_body: serde_json::Value =
+                                serde_json::from_str(body_part).unwrap_or(serde_json::Value::Null);
+                            if let Some(tx) = redeem_tx.take() {
+                                let _ = tx.send(parsed_body);
+                            }
+                            (
+                                "202 Accepted",
+                                serde_json::json!({
+                                    "request_id": "pair_rust_req_1",
+                                    "poll_token": "poll_rust_secret",
+                                    "expires_at": "2026-12-26T00:00:00Z",
+                                })
+                                .to_string(),
+                            )
+                        } else {
+                            (
+                                "200 OK",
+                                serde_json::json!({
+                                    "request_id": "pair_rust_req_1",
+                                    "state": "approved",
+                                    "device_id": "dev_rust_1",
+                                    "credential": "aura_dev_rust_secret",
+                                })
+                                .to_string(),
+                            )
+                        };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                }
+            });
+
+            let mem = Arc::new(crate::keychain::MemorySecretStore::new());
+            let keychain = KeychainService::new(mem);
+            let transport = TransportService::new(keychain.clone()).unwrap();
+
+            let started = transport
+                .pair_remote_start(PairRemoteStartRequest {
+                    profile_id: format!("prof_split_{api_level}"),
+                    base_url: base_url.clone(),
+                    setup_code: "abcd1234-efgh5678ijkl9012".to_string(),
+                    device_name: "Aura Desktop".to_string(),
+                    expected_fingerprint: Some(fp.clone()),
+                    requested_capabilities: vec!["chat".to_string()],
+                })
+                .await
+                .unwrap();
+
+            let device_pub = keychain
+                .generate_or_load_ed25519_pubkey(&format!("prof_split_{api_level}"))
+                .unwrap();
+            let want_num =
+                compute_pair_match_number("pair_rust_req_1", "ed25519", &device_pub, &fp).unwrap();
+            assert_eq!(started.match_number, want_num);
+            assert_eq!(started.request_id, "pair_rust_req_1");
+
+            let waited = transport
+                .pair_remote_wait(
+                    PairRemoteWaitRequest {
+                        request_id: started.request_id,
+                        poll_timeout_secs: 5,
+                        poll_interval_ms: 25,
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+            assert!(waited.paired);
+            assert_eq!(waited.device_id, "dev_rust_1");
+
+            server_task.await.unwrap();
+            let redeem_json = redeem_rx.await.unwrap();
+            if expect_match {
+                assert_eq!(redeem_json.get("match"), Some(&serde_json::json!(1)));
+            } else {
+                assert_eq!(redeem_json.get("match"), None);
+            }
+        }
+    }
+
+    #[test]
+    fn validate_pair_request_id_rejects_unsafe_paths_and_oversized_values() {
+        assert_eq!(
+            validate_pair_request_id("pair_abc-123").unwrap(),
+            "pair_abc-123"
+        );
+        assert!(validate_pair_request_id("").is_err());
+        assert!(validate_pair_request_id("../admin").is_err());
+        assert!(validate_pair_request_id("pair/status").is_err());
+        assert!(validate_pair_request_id("pair?x=1").is_err());
+        assert!(validate_pair_request_id(&"a".repeat(MAX_PAIR_REQUEST_ID_LEN + 1)).is_err());
     }
 }

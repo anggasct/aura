@@ -80,9 +80,9 @@ These flags work with any `aura` command:
 
 | Command | Subcommands / Purpose |
 | --- | --- |
-| `aura devices` | `pair`, `list`, `status`, `rename`, `grant`, `revoke` — manage paired Web, Desktop, and Mobile devices |
+| `aura devices` | `pair` (`--wait` prints the requesting device name, two-digit match number, and plain-word abilities and requires an explicit typed `yes` in a terminal; without a terminal it only waits for approval on another surface and never auto-approves), `list`, `status`, `rename`, `grant`, `revoke` — manage paired Web, Desktop, and Mobile devices |
 | `aura mesh` | `status`, `sync-now`, `peers-list`, `peers-approve`, `peers-revoke`, `failover` — manage encrypted multi-device sync |
-| `aura node` | `pair`, `run`, `status`, `actions validate` — run the headless desktop node companion on a secondary computer |
+| `aura node` | `pair` (prints the two-digit match number while waiting for owner approval), `run`, `status`, `actions validate` — run the headless desktop node companion on a secondary computer |
 | `aura nodes` | `list`, `audit`, `capability`, `capture`, `command`, `query`, `sense`, `calendar`, `message`, `delete`, `panic`, `resume`, `workspace` — operate paired computers and phones |
 | `aura ambient` | Manage ambient room/sensor nodes, local rules, and safe actuation |
 

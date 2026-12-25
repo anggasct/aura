@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/relayproto"
 )
 
 type syncBuffer struct {
@@ -54,6 +56,8 @@ type testDevicesRig struct {
 	clock       *durabletest.ManualClock
 	grantOpened *atomic.Int32
 	progress    *syncBuffer
+	confirmW    *io.PipeWriter
+	isTTY       *atomic.Bool
 }
 
 func newTestDevicesRig(t *testing.T) *testDevicesRig {
@@ -79,6 +83,13 @@ func newTestDevicesRig(t *testing.T) *testDevicesRig {
 	})
 	var grantOpened atomic.Int32
 	progress := &syncBuffer{}
+	confirmR, confirmW := io.Pipe()
+	t.Cleanup(func() {
+		_ = confirmW.Close()
+		_ = confirmR.Close()
+	})
+	var isTTY atomic.Bool
+	isTTY.Store(true)
 	mod, err := devices.New(&devices.ModuleDeps{
 		Store:            store,
 		Identity:         identity,
@@ -97,6 +108,8 @@ func newTestDevicesRig(t *testing.T) *testDevicesRig {
 			grantOpened.Add(1)
 		},
 		ProgressWriter: progress,
+		ConfirmReader:  confirmR,
+		IsTerminal:     isTTY.Load,
 		Clock:          clock.Now,
 	})
 	if err != nil {
@@ -118,6 +131,8 @@ func newTestDevicesRig(t *testing.T) *testDevicesRig {
 		clock:       clock,
 		grantOpened: &grantOpened,
 		progress:    progress,
+		confirmW:    confirmW,
+		isTTY:       &isTTY,
 	}
 }
 
@@ -274,89 +289,349 @@ func TestDevicesStatusPairRenameGrantRevoke(t *testing.T) {
 	}
 }
 
-func TestDevicesPairWaitBootstrapsViaCLI(t *testing.T) {
-	rig := newTestDevicesRig(t)
-	reg, store := rig.registry, rig.store
-
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-
-	done := make(chan operation.Result, 1)
-	errCh := make(chan error, 1)
-	go func() {
-		res, err := reg.Invoke(ctx, "devices.pair", &operation.Call{
-			Caller: operation.Caller{
-				Surface:     operation.SurfaceCLI,
-				PrincipalID: principal.OwnerID,
-				Class:       principal.ClassOwner,
-				Direct:      true,
-			},
-			Input: json.RawMessage(`{"wait":true,"qr":true}`),
-		})
-		if err != nil {
-			errCh <- err
-			return
-		}
-		done <- res
-	}()
-
-	var setupCode string
+func waitForProgressSubstring(t *testing.T, buf *syncBuffer, want string) {
+	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		out := rig.progress.String()
-		for line := range strings.SplitSeq(out, "\n") {
-			if code, ok := strings.CutPrefix(line, "Setup code: "); ok && strings.TrimSpace(code) != "" {
-				setupCode = strings.TrimSpace(code)
-				break
-			}
-		}
-		if setupCode != "" {
-			break
+		if strings.Contains(buf.String(), want) {
+			return
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	if setupCode == "" {
-		t.Fatalf("pair --wait did not emit setup code before waiting; progress=%q", rig.progress.String())
-	}
+	t.Fatalf("timed out waiting for %q in progress output:\n%s", want, buf.String())
+}
 
-	pub, _, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("GenerateKey: %v", err)
+func extractSetupCodeFromProgress(t *testing.T, buf *syncBuffer) string {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		out := buf.String()
+		for line := range strings.SplitSeq(out, "\n") {
+			if code, ok := strings.CutPrefix(line, "Setup code: "); ok && strings.TrimSpace(code) != "" {
+				return strings.TrimSpace(code)
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
 	}
-	redeemRes, err := store.RedeemPairingCode(ctx, &appdevice.RedeemPairingRequest{
-		SetupCode:             setupCode,
-		DeviceName:            "Bootstrap Phone",
-		Platform:              appdevice.PlatformIOS,
-		PublicKeyAlg:          appdevice.KeyAlgEd25519,
-		PublicKeyB64:          base64.StdEncoding.EncodeToString(pub),
-		RequestedCapabilities: []string{appdevice.CapabilityChat, appdevice.CapabilityApprovals},
+	t.Fatalf("pair --wait did not emit setup code before waiting; progress=%q", buf.String())
+	return ""
+}
+
+func TestDevicesPairWaitRequiresTypedYesAndNeverAutoApproves(t *testing.T) {
+	t.Run("typed_yes_approves_after_printing_match_number_and_abilities", func(t *testing.T) {
+		rig := newTestDevicesRig(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+
+		done := make(chan operation.Result, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			res, err := rig.registry.Invoke(ctx, "devices.pair", &operation.Call{
+				Caller: operation.Caller{
+					Surface:     operation.SurfaceCLI,
+					PrincipalID: principal.OwnerID,
+					Class:       principal.ClassOwner,
+					Direct:      true,
+				},
+				Input: json.RawMessage(`{"wait":true,"qr":true}`),
+			})
+			if err != nil {
+				errCh <- err
+				return
+			}
+			done <- res
+		}()
+
+		setupCode := extractSetupCodeFromProgress(t, rig.progress)
+		pub, _, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatalf("GenerateKey: %v", err)
+		}
+		redeemRes, err := rig.store.RedeemPairingCode(ctx, &appdevice.RedeemPairingRequest{
+			SetupCode:             setupCode,
+			DeviceName:            "Pixel 9",
+			Platform:              appdevice.PlatformAndroid,
+			PublicKeyAlg:          appdevice.KeyAlgEd25519,
+			PublicKeyB64:          base64.StdEncoding.EncodeToString(pub),
+			RequestedCapabilities: []string{appdevice.CapabilityChat, appdevice.CapabilityApprovals},
+		})
+		if err != nil {
+			t.Fatalf("RedeemPairingCode: %v", err)
+		}
+		wantNum, err := relayproto.PairMatchNumber(redeemRes.Request.ID, appdevice.KeyAlgEd25519, pub, rig.identity.Fingerprint())
+		if err != nil {
+			t.Fatalf("PairMatchNumber: %v", err)
+		}
+
+		waitForProgressSubstring(t, rig.progress, "Connect this device? Type yes")
+		out := rig.progress.String()
+		for _, want := range []string{
+			"Device: Pixel 9 (android)",
+			"Match number: " + wantNum,
+			"Chat and see your history",
+			"Answer questions and permissions",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("progress output missing %q:\n%s", want, out)
+			}
+		}
+
+		select {
+		case res := <-done:
+			t.Fatalf("pair --wait auto-approved without typed yes: %s", res.Data)
+		case err := <-errCh:
+			t.Fatalf("pair --wait failed before confirmation: %v", err)
+		case <-time.After(150 * time.Millisecond):
+		}
+
+		_, _ = io.WriteString(rig.confirmW, "yes\n")
+
+		select {
+		case err := <-errCh:
+			t.Fatalf("pair --wait failed: %v", err)
+		case res := <-done:
+			var waitOut struct {
+				DeviceID string `json:"device_id"`
+				State    string `json:"state"`
+			}
+			if err := json.Unmarshal(res.Data, &waitOut); err != nil {
+				t.Fatalf("unmarshal wait result: %v", err)
+			}
+			if waitOut.State != appdevice.PairingStateApproved || waitOut.DeviceID == "" {
+				t.Fatalf("unexpected wait result: %+v", waitOut)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("pair --wait did not approve after typing yes")
+		}
+
+		claimed, err := rig.store.ClaimPairingStatus(ctx, redeemRes.Request.ID, redeemRes.PollToken)
+		if err != nil || claimed.State != appdevice.PairingStateApproved || claimed.Credential == "" {
+			t.Fatalf("ClaimPairingStatus = %+v, %v", claimed, err)
+		}
 	})
-	if err != nil {
-		t.Fatalf("RedeemPairingCode: %v", err)
+
+	for _, tc := range []struct {
+		name  string
+		input string
+		eof   bool
+	}{
+		{name: "single_y_rejects", input: "y\n"},
+		{name: "empty_line_rejects", input: "\n"},
+		{name: "no_rejects", input: "no\n"},
+		{name: "eof_rejects", eof: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newTestDevicesRig(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+
+			done := make(chan operation.Result, 1)
+			errCh := make(chan error, 1)
+			go func() {
+				res, err := rig.registry.Invoke(ctx, "devices.pair", &operation.Call{
+					Caller: operation.Caller{
+						Surface:     operation.SurfaceCLI,
+						PrincipalID: principal.OwnerID,
+						Class:       principal.ClassOwner,
+						Direct:      true,
+					},
+					Input: json.RawMessage(`{"wait":true}`),
+				})
+				if err != nil {
+					errCh <- err
+					return
+				}
+				done <- res
+			}()
+
+			setupCode := extractSetupCodeFromProgress(t, rig.progress)
+			pub, _, _ := ed25519.GenerateKey(rand.Reader)
+			redeemRes, err := rig.store.RedeemPairingCode(ctx, &appdevice.RedeemPairingRequest{
+				SetupCode:             setupCode,
+				DeviceName:            "Untrusted Phone",
+				Platform:              appdevice.PlatformAndroid,
+				PublicKeyAlg:          appdevice.KeyAlgEd25519,
+				PublicKeyB64:          base64.StdEncoding.EncodeToString(pub),
+				RequestedCapabilities: []string{appdevice.CapabilityChat},
+			})
+			if err != nil {
+				t.Fatalf("RedeemPairingCode: %v", err)
+			}
+
+			waitForProgressSubstring(t, rig.progress, "Connect this device? Type yes")
+			if tc.eof {
+				_ = rig.confirmW.Close()
+			} else {
+				_, _ = io.WriteString(rig.confirmW, tc.input)
+			}
+
+			select {
+			case err := <-errCh:
+				t.Fatalf("pair --wait error: %v", err)
+			case res := <-done:
+				var waitOut struct {
+					DeviceID string `json:"device_id"`
+					State    string `json:"state"`
+				}
+				if err := json.Unmarshal(res.Data, &waitOut); err != nil {
+					t.Fatalf("unmarshal: %v", err)
+				}
+				if waitOut.State != appdevice.PairingStateRejected || waitOut.DeviceID != "" {
+					t.Fatalf("expected rejected with no device_id, got %+v", waitOut)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("pair --wait did not reject")
+			}
+
+			polled, err := rig.store.ClaimPairingStatus(ctx, redeemRes.Request.ID, redeemRes.PollToken)
+			if err != nil || polled.State != appdevice.PairingStateRejected {
+				t.Fatalf("expected rejected pairing status, got %+v, err=%v", polled, err)
+			}
+		})
 	}
 
-	select {
-	case err := <-errCh:
-		t.Fatalf("pair --wait failed: %v", err)
-	case res := <-done:
-		var out struct {
-			DeviceID string `json:"device_id"`
-			State    string `json:"state"`
-		}
-		if err := json.Unmarshal(res.Data, &out); err != nil {
-			t.Fatalf("unmarshal wait result: %v", err)
-		}
-		if out.State != appdevice.PairingStateApproved || out.DeviceID == "" {
-			t.Fatalf("unexpected wait result: %+v", out)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("pair --wait did not auto-approve pairing request")
-	}
+	t.Run("non_tty_never_approves_and_waits_for_other_surface", func(t *testing.T) {
+		rig := newTestDevicesRig(t)
+		rig.isTTY.Store(false)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
 
-	claimed, err := store.ClaimPairingStatus(ctx, redeemRes.Request.ID, redeemRes.PollToken)
-	if err != nil || claimed.State != appdevice.PairingStateApproved || claimed.Credential == "" {
-		t.Fatalf("ClaimPairingStatus = %+v, %v", claimed, err)
-	}
+		done := make(chan operation.Result, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			res, err := rig.registry.Invoke(ctx, "devices.pair", &operation.Call{
+				Caller: operation.Caller{
+					Surface:     operation.SurfaceCLI,
+					PrincipalID: principal.OwnerID,
+					Class:       principal.ClassOwner,
+					Direct:      true,
+				},
+				Input: json.RawMessage(`{"wait":true}`),
+			})
+			if err != nil {
+				errCh <- err
+				return
+			}
+			done <- res
+		}()
+
+		setupCode := extractSetupCodeFromProgress(t, rig.progress)
+		pub, _, _ := ed25519.GenerateKey(rand.Reader)
+		redeemRes, err := rig.store.RedeemPairingCode(ctx, &appdevice.RedeemPairingRequest{
+			SetupCode:             setupCode,
+			DeviceName:            "Headless Phone",
+			Platform:              appdevice.PlatformAndroid,
+			PublicKeyAlg:          appdevice.KeyAlgEd25519,
+			PublicKeyB64:          base64.StdEncoding.EncodeToString(pub),
+			RequestedCapabilities: []string{appdevice.CapabilityChat},
+		})
+		if err != nil {
+			t.Fatalf("RedeemPairingCode: %v", err)
+		}
+
+		waitForProgressSubstring(t, rig.progress, "Waiting for approval on another surface")
+		select {
+		case res := <-done:
+			t.Fatalf("non-tty pair --wait must never auto-approve: %s", res.Data)
+		case err := <-errCh:
+			t.Fatalf("non-tty pair --wait failed: %v", err)
+		case <-time.After(200 * time.Millisecond):
+		}
+
+		if _, err := rig.resolver.Resolve(ctx, &durable.ResolveApprovalCardRequest{
+			TokenID:         redeemRes.ApprovalCard.TokenID,
+			Action:          durable.ApprovalActionApprove,
+			Channel:         durable.ApprovalChannelTelegram,
+			Actor:           principal.OwnerID,
+			ResolvedBy:      principal.OwnerID,
+			DeviceLabel:     "Telegram",
+			ArgumentsDigest: redeemRes.ApprovalCard.ArgumentsDigest,
+			CheckDigest:     true,
+		}); err != nil {
+			t.Fatalf("resolve on another surface: %v", err)
+		}
+
+		select {
+		case err := <-errCh:
+			t.Fatalf("non-tty pair --wait error: %v", err)
+		case res := <-done:
+			var waitOut struct {
+				DeviceID string `json:"device_id"`
+				State    string `json:"state"`
+			}
+			if err := json.Unmarshal(res.Data, &waitOut); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if waitOut.State != appdevice.PairingStateApproved || waitOut.DeviceID == "" {
+				t.Fatalf("expected approved from other surface, got %+v", waitOut)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("non-tty pair --wait did not observe external approval")
+		}
+	})
+
+	t.Run("missing_approval_card_exits_immediately_without_hanging", func(t *testing.T) {
+		rig := newTestDevicesRig(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+
+		done := make(chan operation.Result, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			res, err := rig.registry.Invoke(ctx, "devices.pair", &operation.Call{
+				Caller: operation.Caller{
+					Surface:     operation.SurfaceCLI,
+					PrincipalID: principal.OwnerID,
+					Class:       principal.ClassOwner,
+					Direct:      true,
+				},
+				Input: json.RawMessage(`{"wait":true}`),
+			})
+			if err != nil {
+				errCh <- err
+				return
+			}
+			done <- res
+		}()
+
+		setupCode := extractSetupCodeFromProgress(t, rig.progress)
+		pub, _, _ := ed25519.GenerateKey(rand.Reader)
+		redeemRes, err := rig.store.RedeemPairingCode(ctx, &appdevice.RedeemPairingRequest{
+			SetupCode:             setupCode,
+			DeviceName:            "Missing Card Phone",
+			Platform:              appdevice.PlatformAndroid,
+			PublicKeyAlg:          appdevice.KeyAlgEd25519,
+			PublicKeyB64:          base64.StdEncoding.EncodeToString(pub),
+			RequestedCapabilities: []string{appdevice.CapabilityChat},
+		})
+		if err != nil {
+			t.Fatalf("RedeemPairingCode: %v", err)
+		}
+
+		waitForProgressSubstring(t, rig.progress, "Connect this device? Type yes")
+		if _, err := rig.db.ExecContext(ctx, `DELETE FROM durable_approval_card WHERE token_id = ?`, redeemRes.ApprovalCard.TokenID); err != nil {
+			t.Fatalf("delete approval card: %v", err)
+		}
+		_, _ = io.WriteString(rig.confirmW, "yes\n")
+
+		select {
+		case err := <-errCh:
+			t.Fatalf("pair --wait error: %v", err)
+		case res := <-done:
+			var waitOut struct {
+				DeviceID string `json:"device_id"`
+				State    string `json:"state"`
+			}
+			if err := json.Unmarshal(res.Data, &waitOut); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if waitOut.State != appdevice.PairingStateRejected || waitOut.DeviceID != "" {
+				t.Fatalf("expected rejected with no device_id, got %+v", waitOut)
+			}
+		case <-time.After(1500 * time.Millisecond):
+			t.Fatal("pair --wait hung when approval card was missing on confirmation")
+		}
+	})
 }
 
 func runDevicesCLI(t *testing.T, reg *operation.Registry, args ...string) string {

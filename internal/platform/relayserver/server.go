@@ -8,9 +8,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,9 +25,9 @@ import (
 )
 
 const (
-	httpReadHeaderTimeout = 5 * time.Second
-	wsWriteTimeout        = 5 * time.Second
-	shutdownGrace         = 5 * time.Second
+	wsWriteTimeout          = 5 * time.Second
+	shutdownGrace           = 5 * time.Second
+	maxHTTPRequestBodyBytes = 4096
 )
 
 type outboundWSFrame struct {
@@ -145,11 +148,15 @@ func (rs *relaySession) terminate(code websocket.StatusCode, reason string, noti
 }
 
 type Server struct {
-	cfg           Config
-	canonicalHost string
-	metrics       *Metrics
-	pow           *adaptivePoW
-	logger        *slog.Logger
+	cfg            Config
+	allowedHosts   map[string]struct{}
+	clientIPHeader string
+	trustedProxies []netip.Prefix
+	pairPageHTML   []byte
+	assetLinksJSON []byte
+	metrics        *Metrics
+	pow            *adaptivePoW
+	logger         *slog.Logger
 
 	mu          sync.Mutex
 	daemons     map[string]*daemonSlot
@@ -169,19 +176,47 @@ func New(cfg *Config) (*Server, error) {
 	if err := resolved.Validate(); err != nil {
 		return nil, err
 	}
-	canonicalHost, err := relayproto.CanonicalHostPort(resolved.PublicHost)
+	publicHosts, err := resolved.normalizedPublicHosts()
 	if err != nil {
-		return nil, errWrap(ErrorCodeInvalidArgument, "normalize public host", err)
+		return nil, err
+	}
+	allowedHosts := make(map[string]struct{}, len(publicHosts))
+	for _, h := range publicHosts {
+		allowedHosts[h] = struct{}{}
+	}
+	trustedProxies, err := parseTrustedProxies(resolved.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
+	appURL, err := validateAppURL(resolved.AppURL)
+	if err != nil {
+		return nil, err
+	}
+	certFingerprints, err := normalizeAppCertSHA256(resolved.AppCertSHA256)
+	if err != nil {
+		return nil, err
+	}
+	pairPageHTML, err := renderPairPageHTML(appURL)
+	if err != nil {
+		return nil, err
+	}
+	assetLinksJSON, err := renderAssetLinksJSON(resolved.AppPackageName, certFingerprints)
+	if err != nil {
+		return nil, err
 	}
 	return &Server{
-		cfg:           resolved,
-		canonicalHost: canonicalHost,
-		metrics:       newMetrics(),
-		pow:           newAdaptivePoW(resolved.PoWForcedBits, resolved.PoWBitsBase, resolved.PoWAutoThreshold, resolved.PoWPerIPBurst),
-		logger:        resolved.Logger,
-		daemons:       make(map[string]*daemonSlot),
-		daemonsByIP:   make(map[string]int),
-		ready:         make(chan struct{}),
+		cfg:            resolved,
+		allowedHosts:   allowedHosts,
+		clientIPHeader: strings.TrimSpace(resolved.ClientIPHeader),
+		trustedProxies: trustedProxies,
+		pairPageHTML:   pairPageHTML,
+		assetLinksJSON: assetLinksJSON,
+		metrics:        newMetrics(),
+		pow:            newAdaptivePoW(resolved.PoWForcedBits, resolved.PoWBitsBase, resolved.PoWAutoThreshold, resolved.PoWPerIPBurst),
+		logger:         resolved.Logger,
+		daemons:        make(map[string]*daemonSlot),
+		daemonsByIP:    make(map[string]int),
+		ready:          make(chan struct{}),
 	}, nil
 }
 
@@ -195,11 +230,42 @@ func (s *Server) MetricsHandler() http.Handler {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", s.handleHealthz)
-	mux.HandleFunc("/readyz", s.handleReadyz)
+	mux.HandleFunc("/healthz", s.withHTTPBodyGuard(s.handleHealthz))
+	mux.HandleFunc("/readyz", s.withHTTPBodyGuard(s.handleReadyz))
+	mux.HandleFunc("/p", s.withHTTPBodyGuard(s.handleStaticPairPage))
+	mux.HandleFunc("/.well-known/assetlinks.json", s.withHTTPBodyGuard(s.handleAssetLinks))
 	mux.HandleFunc("/v1/relay/daemon", s.handleDaemonWS)
 	mux.HandleFunc("/v1/relay/client", s.handleClientWS)
 	return mux
+}
+
+func (s *Server) withHTTPBodyGuard(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Now().Add(s.cfg.HTTPBodyReadTimeout))
+		defer func() {
+			_ = rc.SetReadDeadline(time.Time{})
+		}()
+		if r.Body != nil && r.Body != http.NoBody && (r.ContentLength != 0 || r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch) {
+			r.Body = http.MaxBytesReader(w, r.Body, maxHTTPRequestBodyBytes)
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				w.Header().Set("Connection", "close")
+				var maxErr *http.MaxBytesError
+				if errors.As(err, &maxErr) {
+					http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+					return
+				}
+				var netErr net.Error
+				if errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+					http.Error(w, "request body read timeout", http.StatusRequestTimeout)
+					return
+				}
+				http.Error(w, "invalid request body", http.StatusBadRequest)
+				return
+			}
+		}
+		next(w, r)
+	}
 }
 
 func (s *Server) BoundAddr(ctx context.Context) (string, error) {
@@ -242,13 +308,15 @@ func (s *Server) Run(ctx context.Context) error {
 		metricsMux.Handle("/metrics", s.metrics)
 		metricsSrv = &http.Server{
 			Handler:           metricsMux,
-			ReadHeaderTimeout: httpReadHeaderTimeout,
+			ReadHeaderTimeout: s.cfg.HTTPReadHeaderTimeout,
+			IdleTimeout:       s.cfg.HTTPIdleTimeout,
 		}
 	}
 
 	mainSrv := &http.Server{
 		Handler:           s.Handler(),
-		ReadHeaderTimeout: httpReadHeaderTimeout,
+		ReadHeaderTimeout: s.cfg.HTTPReadHeaderTimeout,
+		IdleTimeout:       s.cfg.HTTPIdleTimeout,
 	}
 
 	errCh := make(chan error, 2)
@@ -349,23 +417,89 @@ func hasRequiredSubprotocol(r *http.Request) bool {
 	return false
 }
 
-func (s *Server) clientIP(r *http.Request) string {
-	if s.cfg.TrustProxyHeaders {
-		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			first, _, _ := strings.Cut(xff, ",")
-			if ip := net.ParseIP(strings.TrimSpace(first)); ip != nil {
-				return ip.String()
-			}
+func (s *Server) matchPublicHost(rawHost string) (string, bool) {
+	canonical, err := relayproto.CanonicalHostPort(rawHost)
+	if err != nil {
+		return "", false
+	}
+	_, ok := s.allowedHosts[canonical]
+	return canonical, ok
+}
+
+func (s *Server) isTrustedProxy(addr netip.Addr) bool {
+	if !addr.IsValid() || len(s.trustedProxies) == 0 {
+		return false
+	}
+	unmapped := addr.Unmap()
+	for _, p := range s.trustedProxies {
+		if p.Contains(unmapped) {
+			return true
 		}
 	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil && host != "" {
-		return host
+	return false
+}
+
+func parseRemoteAddr(remoteAddr string) (netip.Addr, bool) {
+	trimmed := strings.TrimSpace(remoteAddr)
+	if trimmed == "" {
+		return netip.Addr{}, false
+	}
+	if ap, err := netip.ParseAddrPort(trimmed); err == nil {
+		return ap.Addr().Unmap(), true
+	}
+	if host, _, err := net.SplitHostPort(trimmed); err == nil {
+		if addr, addrErr := netip.ParseAddr(strings.TrimSpace(host)); addrErr == nil {
+			return addr.Unmap(), true
+		}
+	}
+	if addr, err := netip.ParseAddr(trimmed); err == nil {
+		return addr.Unmap(), true
+	}
+	return netip.Addr{}, false
+}
+
+func rateLimitBucketKey(addr netip.Addr) string {
+	unmapped := addr.Unmap()
+	if unmapped.Is6() {
+		return netip.PrefixFrom(unmapped, 64).Masked().String()
+	}
+	return unmapped.String()
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	peer, peerOK := parseRemoteAddr(r.RemoteAddr)
+	if peerOK && s.clientIPHeader != "" && s.isTrustedProxy(peer) {
+		var candidates []netip.Addr
+		for _, hdrVal := range r.Header.Values(s.clientIPHeader) {
+			for token := range strings.SplitSeq(hdrVal, ",") {
+				addr, err := netip.ParseAddr(strings.TrimSpace(token))
+				if err == nil {
+					candidates = append(candidates, addr.Unmap())
+				}
+			}
+		}
+		if len(candidates) > 0 {
+			for i := len(candidates) - 1; i >= 0; i-- {
+				if !s.isTrustedProxy(candidates[i]) {
+					return rateLimitBucketKey(candidates[i])
+				}
+			}
+			return rateLimitBucketKey(candidates[0])
+		}
+	}
+	if peerOK {
+		return rateLimitBucketKey(peer)
 	}
 	return strings.TrimSpace(r.RemoteAddr)
 }
 
 func (s *Server) handleDaemonWS(w http.ResponseWriter, r *http.Request) {
+	relayHost, ok := s.matchPublicHost(r.Host)
+	if !ok {
+		s.metrics.IncRejection(RejectUnknownHost)
+		http.Error(w, "unknown public host", http.StatusBadRequest)
+		return
+	}
 	if !hasRequiredSubprotocol(r) {
 		s.metrics.IncRejection(RejectMissingSubprotocol)
 		http.Error(w, "missing required websocket subprotocol", http.StatusBadRequest)
@@ -386,14 +520,14 @@ func (s *Server) handleDaemonWS(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(int64(s.cfg.MaxFrameBytes) + relayproto.DaemonFrameHeaderSize)
 
 	ip := s.clientIP(r)
-	slot, slotCtx, ok := s.authenticateDaemon(r.Context(), conn, ip)
+	slot, slotCtx, ok := s.authenticateDaemon(r.Context(), conn, ip, relayHost)
 	if !ok {
 		return
 	}
 	s.serveDaemonSlot(slotCtx, slot)
 }
 
-func (s *Server) authenticateDaemon(reqCtx context.Context, conn *websocket.Conn, ip string) (*daemonSlot, context.Context, bool) {
+func (s *Server) authenticateDaemon(reqCtx context.Context, conn *websocket.Conn, ip, relayHost string) (*daemonSlot, context.Context, bool) {
 	hsCtx, cancel := context.WithTimeout(reqCtx, s.cfg.HandshakeTimeout)
 	defer cancel()
 
@@ -413,7 +547,7 @@ func (s *Server) authenticateDaemon(reqCtx context.Context, conn *websocket.Conn
 	challengeRaw, err := json.Marshal(relayproto.ChallengeMessage{
 		Type:           relayproto.MsgTypeChallenge,
 		Nonce:          nonceHex,
-		RelayHost:      s.canonicalHost,
+		RelayHost:      relayHost,
 		PoWBits:        powBits,
 		ServerTimeUnix: time.Now().UTC().Unix(),
 	})
@@ -455,7 +589,7 @@ func (s *Server) authenticateDaemon(reqCtx context.Context, conn *websocket.Conn
 		_ = conn.Close(websocket.StatusCode(relayproto.CloseCodeAuthFailed), "invalid_signature")
 		return nil, nil, false
 	}
-	if err := relayproto.VerifyRegisterSignature(ed25519.PublicKey(pubRaw), reg.RouteID, s.canonicalHost, nonceRaw, sigRaw); err != nil {
+	if err := relayproto.VerifyRegisterSignature(ed25519.PublicKey(pubRaw), reg.RouteID, relayHost, nonceRaw, sigRaw); err != nil {
 		s.metrics.IncRejection(RejectAuthFailed)
 		_ = conn.Close(websocket.StatusCode(relayproto.CloseCodeAuthFailed), "signature_verification_failed")
 		return nil, nil, false
@@ -701,6 +835,11 @@ func (s *Server) daemonHeartbeatLoop(ctx context.Context, slot *daemonSlot, canc
 }
 
 func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.matchPublicHost(r.Host); !ok {
+		s.metrics.IncRejection(RejectUnknownHost)
+		http.Error(w, "unknown public host", http.StatusBadRequest)
+		return
+	}
 	if r.URL.Query().Has("route") {
 		s.metrics.IncRejection(RejectQueryRouteParam)
 		http.Error(w, "route query parameter is forbidden", http.StatusBadRequest)

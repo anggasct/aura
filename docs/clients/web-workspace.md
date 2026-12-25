@@ -7,7 +7,7 @@ Aura includes a built-in Web App that runs automatically whenever `aura server` 
 Aura avoids static passwords in favor of device pairing and Passkeys:
 
 - **First-Time Setup (`/setup`):** When you start Aura for the first time, open the one-time setup link printed in your terminal to claim ownership and enroll a Passkey (Touch ID, Face ID, Windows Hello, or a hardware security key). Once claimed, the setup page is permanently closed.
-- **Adding Another Browser (`/pair`):** Generate a 5-minute pairing code from **Settings → Fleet & Devices → Active Sessions & Apps** or by running `aura devices pair`, enter it on `/pair`, and approve the new browser from an existing device.
+- **Adding Another Browser (`/pair`):** Generate a 5-minute pairing code from **Settings → Fleet & Devices → Active Sessions & Apps** or by running `aura devices pair`, enter it on `/pair`, compare the two-digit **match number** shown on both screens, review the plain-word abilities on the approval card, and approve the new browser from an existing device.
 - **Passkey & Mobile QR Sign-In (`/login`):** Paired browsers sign in quickly with a Passkey or by scanning the rotating QR code with the Aura Mobile App, using protected `HttpOnly` browser sessions with real-time live updates for chat, approvals, and notifications.
 
 To access the Web App remotely over the internet, place Aura behind an HTTPS reverse proxy (such as Caddy or Nginx) and set your public HTTPS address in **Settings → Channels → App**. See [Running & Maintaining Aura](/operations/deployment-and-ops) for examples.

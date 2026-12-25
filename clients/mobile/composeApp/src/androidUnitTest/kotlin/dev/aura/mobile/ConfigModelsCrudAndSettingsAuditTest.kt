@@ -76,7 +76,10 @@ class ConfigModelsCrudAndSettingsAuditTest {
     }
 
     private class FakeKeyStore : HardwareKeyStore {
-        override suspend fun ensureUnlockKeyPair(): DevicePublicKey = DevicePublicKey("ed25519", "AAAA")
+        override suspend fun ensureUnlockKeyPair(): DevicePublicKey = DevicePublicKey(
+            "ed25519",
+            "k1qQDnODEGQvC1OCgufDaRn+vNcxmfs8zasah+gs65M=",
+        )
         override suspend fun signApprovalUnlock(
             canonicalMessage: ByteArray,
             promptTitle: String,

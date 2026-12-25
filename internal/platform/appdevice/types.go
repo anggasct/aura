@@ -253,6 +253,28 @@ type PairingSettledEvent struct {
 	MeshEnroll    *MeshEnrollRequest
 }
 
+type PairingApprovalMesh struct {
+	NodeID       string `json:"node_id"`
+	MeshRole     string `json:"mesh_role"`
+	SigAlg       string `json:"sig_alg"`
+	SigKeyPrefix string `json:"sig_key_prefix"`
+	KEMAlg       string `json:"kem_alg"`
+	KEMKeyPrefix string `json:"kem_key_prefix"`
+	LeaderNotice string `json:"leader_notice"`
+}
+
+type PairingApprovalPayload struct {
+	CodeID      string               `json:"code_id"`
+	DeviceName  string               `json:"device_name"`
+	Platform    string               `json:"platform"`
+	Role        string               `json:"role"`
+	RoleLabel   string               `json:"role_label,omitempty"`
+	MatchNumber string               `json:"match_number"`
+	Via         string               `json:"via"`
+	Abilities   []string             `json:"abilities"`
+	Mesh        *PairingApprovalMesh `json:"mesh,omitempty"`
+}
+
 type PairingRequest struct {
 	ID                    string             `json:"id"`
 	PairingCodeID         string             `json:"pairing_code_id"`

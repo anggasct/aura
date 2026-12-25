@@ -19822,6 +19822,9 @@
       "path": "/v1/app/pair/:request_id/cancel",
       "auth": "public",
       "response_fields": [
+        "credential",
+        "device_id",
+        "mesh_bootstrap",
         "request_id",
         "state"
       ]
@@ -19832,11 +19835,13 @@
       "auth": "owner_approvals",
       "request_fields": [
         "include_mesh",
-        "requested_role"
+        "requested_role",
+        "suggested_name"
       ],
       "response_fields": [
         "cli_command",
         "code",
+        "code_id",
         "expires_at",
         "fingerprint",
         "include_mesh",
@@ -19852,17 +19857,20 @@
       "path": "/v1/app/pair/redeem",
       "auth": "public",
       "request_fields": [
-        "code",
         "device_name",
+        "match",
+        "mesh_enroll",
         "platform",
-        "pubkey_ed25519",
-        "requested_role"
+        "public_key_alg",
+        "public_key_b64",
+        "requested_capabilities",
+        "requested_role",
+        "setup_code"
       ],
       "response_fields": [
-        "approval_token_id",
         "expires_at",
-        "request_id",
-        "state"
+        "poll_token",
+        "request_id"
       ]
     },
     {
@@ -19870,12 +19878,10 @@
       "path": "/v1/app/pair/status/:request_id",
       "auth": "public",
       "response_fields": [
-        "capabilities",
+        "credential",
         "device_id",
-        "device_token",
-        "expires_at",
+        "mesh_bootstrap",
         "request_id",
-        "role",
         "state"
       ]
     },

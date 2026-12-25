@@ -8,6 +8,12 @@ import dev.aura.mobile.crypto.PlatformCrypto
 import dev.aura.mobile.protocol.BinaryAudioFrame
 import dev.aura.mobile.protocol.IdentityProof
 import dev.aura.mobile.protocol.NativeSessionId
+import dev.aura.mobile.security.AndroidHardwareKeyStore
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator
 import org.bouncycastle.crypto.params.Ed25519KeyGenerationParameters
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
@@ -19,6 +25,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.File
 import java.security.KeyPairGenerator
 import java.security.SecureRandom
 import java.security.Signature
@@ -157,5 +164,51 @@ class CryptoAndPairingTest {
         assertTrue(id.startsWith("engineer/app/"))
         assertTrue(NativeSessionId.isValid(id))
         assertFalse(NativeSessionId.isValid("main/discord:123"))
+    }
+
+    @Test
+    fun pairMatchNumberMatchesSharedGoldenVectorsAndAndroidSpkiStripping() {
+        var cur = File(System.getProperty("user.dir") ?: ".").canonicalFile
+        var vectorFile: File? = null
+        repeat(8) {
+            val candidate = File(cur, "testdata/golden/pair-match-vectors.json")
+            if (candidate.isFile) {
+                vectorFile = candidate
+                return@repeat
+            }
+            cur = cur.parentFile ?: return@repeat
+        }
+        val file = requireNotNull(vectorFile) { "Unable to locate testdata/golden/pair-match-vectors.json" }
+        val root = Json.parseToJsonElement(file.readText()).jsonObject
+        assertEquals(1, root["version"]?.jsonPrimitive?.int)
+        assertEquals(AuraCrypto.PAIR_MATCH_DOMAIN, root["domain"]?.jsonPrimitive?.content)
+        val vectors = root["vectors"]?.jsonArray ?: error("missing vectors array")
+        assertTrue(vectors.size >= 6)
+
+        var rawP256Bytes: ByteArray? = null
+        var spkiP256Bytes: ByteArray? = null
+        for (el in vectors) {
+            val obj = el.jsonObject
+            val name = obj["name"]?.jsonPrimitive?.content.orEmpty()
+            val reqId = obj["request_id"]?.jsonPrimitive?.content.orEmpty()
+            val keyAlg = obj["key_alg"]?.jsonPrimitive?.content.orEmpty()
+            val pubB64 = obj["public_key_b64"]?.jsonPrimitive?.content.orEmpty()
+            val fp = obj["server_fingerprint"]?.jsonPrimitive?.content.orEmpty()
+            val expected = obj["expected_number"]?.jsonPrimitive?.content.orEmpty()
+
+            val got = AuraCrypto.computePairMatchNumber(reqId, keyAlg, pubB64, fp)
+            assertEquals("mismatch for vector $name", expected, got)
+
+            if (name == "ecdsa_p256_raw") {
+                rawP256Bytes = PlatformCrypto.base64Decode(pubB64)
+            }
+            if (name == "ecdsa_p256_spki_der") {
+                spkiP256Bytes = PlatformCrypto.base64Decode(pubB64)
+            }
+        }
+
+        val stripped = AndroidHardwareKeyStore.stripP256SpkiToRawUncompressed(requireNotNull(spkiP256Bytes))
+        assertEquals(65, stripped.size)
+        assertArrayEquals(requireNotNull(rawP256Bytes), stripped)
     }
 }

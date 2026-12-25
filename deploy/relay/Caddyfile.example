@@ -1,8 +1,34 @@
+# Example 1: Direct Caddy reverse proxy (no Cloudflare)
+# Run aura-relay with:
+#   --public-host relay.example.com
+#   --client-ip-header X-Forwarded-For
+#   --trusted-proxies 127.0.0.1/32,::1/128
+#   --app-url https://github.com/anggasct/aura/releases/latest/download/aura-mobile.apk
+#   --app-cert-sha256 AA:BB:...
 relay.example.com {
 	encode zstd gzip
 
 	reverse_proxy 127.0.0.1:8443 {
+		header_up Host {host}
 		header_up X-Forwarded-For {remote_host}
 		flush_interval -1
 	}
 }
+
+# Example 2: Behind Cloudflare proxy (restrict origin firewall to Cloudflare IPs)
+# Run aura-relay with:
+#   --public-host relay.example.com
+#   --client-ip-header CF-Connecting-IP
+#   --trusted-proxies 127.0.0.1/32,::1/128
+# In Caddy, preserve CF-Connecting-IP and forward WebSocket upgrades transparently:
+#
+# relay.example.com {
+# 	@not_cf not remote_ip <cloudflare-ipv4-and-ipv6-cidrs>
+# 	respond @not_cf 403
+#
+# 	reverse_proxy 127.0.0.1:8443 {
+# 		header_up Host {host}
+# 		header_up CF-Connecting-IP {http.request.header.CF-Connecting-IP}
+# 		flush_interval -1
+# 	}
+# }

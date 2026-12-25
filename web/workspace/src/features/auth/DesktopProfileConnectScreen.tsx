@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AuraWorkspaceClient } from '../../api/client';
 import type { DesktopProfile } from '../../api/types';
 import {
@@ -74,6 +74,10 @@ export function DesktopProfileConnectScreen({
   const [setupCode, setSetupCode] = useState('');
   const [deviceName, setDeviceName] = useState('Aura Desktop');
   const [pairing, setPairing] = useState(false);
+  const [pendingPair, setPendingPair] = useState<{ requestId: string; matchNumber: string } | null>(null);
+  const pendingPairRef = useRef<{ requestId: string; matchNumber: string } | null>(null);
+  const cancelledReqIdRef = useRef<string | null>(null);
+  const unmountedRef = useRef(false);
 
   const loadProfiles = useCallback(async () => {
     if (!client.bridge.listProfiles) {
@@ -95,6 +99,21 @@ export function DesktopProfileConnectScreen({
   useEffect(() => {
     void loadProfiles();
   }, [loadProfiles]);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      const active = pendingPairRef.current;
+      if (active) {
+        cancelledReqIdRef.current = active.requestId;
+        pendingPairRef.current = null;
+        if (client.bridge.pairRemoteStationCancel) {
+          void client.bridge.pairRemoteStationCancel(active.requestId).catch(() => undefined);
+        }
+      }
+    };
+  }, [client]);
 
   const handleSelectProfile = async (profileId: string) => {
     setError(null);
@@ -123,9 +142,23 @@ export function DesktopProfileConnectScreen({
     }
   };
 
+  const handleCancelPairRemote = async () => {
+    const active = pendingPairRef.current || pendingPair;
+    if (active) {
+      cancelledReqIdRef.current = active.requestId;
+    }
+    pendingPairRef.current = null;
+    setPendingPair(null);
+    setPairing(false);
+    setError(null);
+    if (active && client.bridge.pairRemoteStationCancel) {
+      await client.bridge.pairRemoteStationCancel(active.requestId).catch(() => undefined);
+    }
+  };
+
   const handlePairRemote = async (event: FormEvent) => {
     event.preventDefault();
-    if (!client.bridge.pairRemoteStation) {
+    if (!client.bridge.pairRemoteStation && !client.bridge.pairRemoteStationStart) {
       return;
     }
     const trimmedUrl = normalizeStationUrl(stationUrl);
@@ -135,7 +168,11 @@ export function DesktopProfileConnectScreen({
       return;
     }
     setError(null);
+    pendingPairRef.current = null;
+    cancelledReqIdRef.current = null;
+    setPendingPair(null);
     setPairing(true);
+    let activeRequestId: string | null = null;
     try {
       const existingRemote = profiles.find(
         (profile) =>
@@ -154,22 +191,61 @@ export function DesktopProfileConnectScreen({
           base_url: trimmedUrl,
         });
       }
-      await client.bridge.pairRemoteStation({
-        profile_id: targetProfileId,
-        base_url: trimmedUrl,
-        setup_code: trimmedCode,
-        device_name: trimmedName,
-      });
+      if (client.bridge.pairRemoteStationStart && client.bridge.pairRemoteStationWait) {
+        const started = await client.bridge.pairRemoteStationStart({
+          profile_id: targetProfileId,
+          base_url: trimmedUrl,
+          setup_code: trimmedCode,
+          device_name: trimmedName,
+        });
+        activeRequestId = started.request_id;
+        if (unmountedRef.current) {
+          if (client.bridge.pairRemoteStationCancel) {
+            void client.bridge.pairRemoteStationCancel(started.request_id).catch(() => undefined);
+          }
+          return;
+        }
+        const pending = { requestId: started.request_id, matchNumber: started.match_number };
+        pendingPairRef.current = pending;
+        setPendingPair(pending);
+        await client.bridge.pairRemoteStationWait({
+          request_id: started.request_id,
+          poll_timeout_secs: 300,
+          poll_interval_ms: 1000,
+        });
+      } else if (client.bridge.pairRemoteStation) {
+        await client.bridge.pairRemoteStation({
+          profile_id: targetProfileId,
+          base_url: trimmedUrl,
+          setup_code: trimmedCode,
+          device_name: trimmedName,
+        });
+      }
+      if (unmountedRef.current || (activeRequestId && cancelledReqIdRef.current === activeRequestId)) {
+        return;
+      }
       if (client.bridge.switchProfile) {
         await client.bridge.switchProfile(targetProfileId);
       }
+      pendingPairRef.current = null;
+      setPendingPair(null);
       setSetupCode('');
       setPairOpen(false);
       await onConnected();
     } catch (err) {
+      pendingPairRef.current = null;
+      if (unmountedRef.current) {
+        return;
+      }
+      setPendingPair(null);
+      if (activeRequestId && cancelledReqIdRef.current === activeRequestId) {
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Failed to pair remote Aura Station');
     } finally {
-      setPairing(false);
+      if (!unmountedRef.current) {
+        setPairing(false);
+      }
     }
   };
 
@@ -266,7 +342,7 @@ export function DesktopProfileConnectScreen({
         </section>
 
         <div className="row-actions" style={{ justifyContent: 'space-between', paddingTop: 4 }}>
-          {client.bridge.pairRemoteStation ? (
+          {client.bridge.pairRemoteStation || client.bridge.pairRemoteStationStart ? (
             <button
               type="button"
               className="btn btn-sm"
@@ -291,12 +367,43 @@ export function DesktopProfileConnectScreen({
           </button>
         </div>
 
-        {pairOpen && client.bridge.pairRemoteStation && (
+        {pairOpen && (client.bridge.pairRemoteStation || client.bridge.pairRemoteStationStart) && (
           <form
             onSubmit={(e) => void handlePairRemote(e)}
             style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 4 }}
             data-testid="desktop-pair-form"
           >
+            {pendingPair && (
+              <div
+                className="banner"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '14px 12px',
+                  textAlign: 'center',
+                }}
+                data-testid="desktop-pair-match-banner"
+              >
+                <span className="field-hint">Waiting for approval. Compare this number on your other device:</span>
+                <strong
+                  className="mono"
+                  style={{ fontSize: 34, lineHeight: 1.1, letterSpacing: '0.08em' }}
+                  data-testid="desktop-pair-match-number"
+                >
+                  {pendingPair.matchNumber}
+                </strong>
+                <span className="field-hint">The other device must show the same number.</span>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => void handleCancelPairRemote()}
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
             <div className="field">
               <label className="field-label" htmlFor="desktop-pair-url">
                 Station URL

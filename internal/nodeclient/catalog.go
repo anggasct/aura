@@ -178,7 +178,7 @@ func handleNodePair(ctx context.Context, call *operation.Call) (operation.Result
 		}
 		workspaces = append(workspaces, ws)
 	}
-	pubB64, err := VerifyServerIdentity(ctx, nil, parsed.BaseURL, parsed.Fingerprint)
+	verified, err := VerifyServerIdentityDetailed(ctx, nil, parsed.BaseURL, parsed.Fingerprint)
 	if err != nil {
 		return operation.Result{}, err
 	}
@@ -200,10 +200,14 @@ func handleNodePair(ctx context.Context, call *operation.Call) (operation.Result
 			return operation.Result{}, err
 		}
 	}
-	creds, err := CompletePairingWithOptions(ctx, nil, parsed, pubB64, &PairOptions{
-		DeviceName: hostName,
-		Role:       role,
-		MeshEnroll: meshEnroll,
+	creds, err := CompletePairingWithOptions(ctx, nil, parsed, verified.PublicKeyEd25519, &PairOptions{
+		DeviceName:     hostName,
+		Role:           role,
+		MeshEnroll:     meshEnroll,
+		ServerAPILevel: verified.APILevel,
+		OnMatchNumber: func(matchNumber, _ string) {
+			_, _ = fmt.Fprintf(os.Stderr, "Match number: %s\nWaiting for owner approval on your computer or phone...\n", matchNumber)
+		},
 	})
 	if err != nil {
 		return operation.Result{}, err

@@ -690,6 +690,14 @@ CREATE INDEX durable_approval_card_unclosed_idx
     WHERE delivery_closed = 0 AND state IN ('resolved', 'expired', 'cancelled') AND delivery_message_id <> '';
 `
 
+const pairingPayloadStepVersion = 139
+
+const pairingPayloadStepSQL = `
+ALTER TABLE durable_approval_card
+    ADD COLUMN pairing_payload_json TEXT NOT NULL DEFAULT ''
+    CHECK (pairing_payload_json = '' OR json_valid(pairing_payload_json));
+`
+
 func Schema() dbsqlite.SchemaOwner {
 	return dbsqlite.StaticSchema{
 		Name: "durable",
@@ -724,6 +732,10 @@ func Schema() dbsqlite.SchemaOwner {
 				Version:            purchaseApprovalKindStepVersion,
 				SQL:                purchaseApprovalKindStepSQL,
 				DisableForeignKeys: true,
+			},
+			{
+				Version: pairingPayloadStepVersion,
+				SQL:     pairingPayloadStepSQL,
 			},
 		},
 	}

@@ -60,7 +60,10 @@ class RelayTransportTest {
 
     private class FakeHardwareKeyStore : HardwareKeyStore {
         override suspend fun ensureUnlockKeyPair(): DevicePublicKey =
-            DevicePublicKey("ecdsa_p256", PlatformCrypto.base64Encode(ByteArray(32) { 7 }))
+            DevicePublicKey(
+                "ecdsa_p256",
+                "BEBkftPV3zvjUuI0oiqndHieQffXL5C8Fh3ItAuxbeRNMwtjjMQCQSXdOnt4qvsKTvXp6C1f0xa8Xy8v/lWsBAA=",
+            )
 
         override suspend fun signApprovalUnlock(
             canonicalMessage: ByteArray,

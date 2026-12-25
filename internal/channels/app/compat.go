@@ -13,7 +13,8 @@ import (
 )
 
 const (
-	CurrentAPILevel = 1
+	CurrentAPILevel   = 2
+	PairMatchAPILevel = 2
 
 	HeaderServerVersion  = "X-Aura-Server-Version"
 	HeaderServerAPILevel = "X-Aura-Api-Level"

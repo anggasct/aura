@@ -24,7 +24,7 @@ You can set up one or more profiles in the Desktop App using three connection mo
 | Mode | Best For | How It Works |
 | --- | --- | --- |
 | **Local Engine** | Running Aura directly on this computer | Automatically runs and manages the bundled local Aura server on your machine only (never exposed to the network). |
-| **Remote Server** | Connecting to your Aura home server or VPS | Connects over HTTPS to your existing Aura server after verifying its fingerprint and pairing code. |
+| **Remote Server** | Connecting to your Aura home server or VPS | Connects over HTTPS to your existing Aura server after verifying its fingerprint, redeeming the pairing code, and comparing a two-digit match number before approval. |
 | **Hybrid Standby** | Having an offline-ready local copy synced with your main server | Runs a local standby copy synced over Aura's encrypted mesh. It stays strictly in standby so it never runs duplicate schedules or sends duplicate messages. |
 
 ## Device Roles & Safe Folder Access

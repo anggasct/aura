@@ -53,13 +53,20 @@ func TestSystemUpdateMigrationUpgradeFromV106ToV138(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schema history: %v", err)
 	}
-	if len(all) < 2 || all[len(all)-1].Version != 138 {
-		t.Fatalf("unexpected migrations tail: %+v", all[len(all)-1])
+	v138Idx := -1
+	for i, m := range all {
+		if m.Version == 138 {
+			v138Idx = i
+			break
+		}
 	}
-	if err := dbsqlite.Migrate(t.Context(), db, all[:len(all)-1]); err != nil {
+	if v138Idx < 1 {
+		t.Fatalf("migration v138 not found in history: %+v", all)
+	}
+	if err := dbsqlite.Migrate(t.Context(), db, all[:v138Idx]); err != nil {
 		t.Fatalf("migrate to pre-v138: %v", err)
 	}
-	if err := dbsqlite.Migrate(t.Context(), db, all); err != nil {
+	if err := dbsqlite.Migrate(t.Context(), db, all[:v138Idx+1]); err != nil {
 		t.Fatalf("migrate pre-v138 -> v138: %v", err)
 	}
 
