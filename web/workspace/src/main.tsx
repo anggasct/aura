@@ -2,6 +2,7 @@ import '@fontsource-variable/plus-jakarta-sans';
 import '@fontsource-variable/jetbrains-mono';
 import 'katex/dist/katex.min.css';
 import './styles/tokens.css';
+import './styles/ui-foundation.css';
 
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';

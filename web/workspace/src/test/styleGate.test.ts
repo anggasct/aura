@@ -10,25 +10,60 @@ interface FileSystem {
   readFileSync: (path: string, encoding: 'utf8') => string;
 }
 
+interface DesignTokensFile {
+  type: Record<string, { size: number; line: number; weight: number }>;
+}
+
+const LEGACY_INLINE_STYLE_CEILING = 924;
+
 let css = '';
+let uiFoundationCss = '';
+let combinedTokensCss = '';
 let components: Array<{ path: string; source: string }> = [];
+let sourceFiles: Array<{ path: string; source: string }> = [];
+let allowedTypeNames = new Set<string>();
+let allowedRemValues = new Set<string>();
 
 beforeAll(async () => {
   const fsModName = 'node:fs';
+  const pathModName = 'node:path';
   const fs = (await import(/* @vite-ignore */ fsModName)) as FileSystem;
-  const filesWithExtension = (dir: string, extension: string): string[] =>
+  const pathMod = (await import(/* @vite-ignore */ pathModName)) as {
+    resolve: (...segments: string[]) => string;
+  };
+
+  const filesWithExtensions = (dir: string, extensions: readonly string[]): string[] =>
     fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-      const path = `${dir}/${entry.name}`;
-      if (entry.isDirectory()) return entry.name === 'test' ? [] : filesWithExtension(path, extension);
-      return entry.name.endsWith(extension) ? [path] : [];
+      const fullPath = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) return entry.name === 'test' ? [] : filesWithExtensions(fullPath, extensions);
+      return extensions.some((ext) => entry.name.endsWith(ext)) ? [fullPath] : [];
     });
-  css = filesWithExtension('src', '.css')
-    .map((path) => fs.readFileSync(path, 'utf8'))
-    .join('\n');
-  components = filesWithExtension('src', '.tsx').map((path) => ({
-    path: path.slice('src/'.length),
-    source: fs.readFileSync(path, 'utf8'),
+
+  const cssPaths = filesWithExtensions('src', ['.css']);
+  css = cssPaths.map((filePath) => fs.readFileSync(filePath, 'utf8')).join('\n');
+  uiFoundationCss = fs.readFileSync('src/styles/ui-foundation.css', 'utf8');
+  combinedTokensCss = [
+    fs.readFileSync('src/styles/tokens.generated.css', 'utf8'),
+    fs.readFileSync('src/styles/tokens.css', 'utf8'),
+  ].join('\n');
+
+  components = filesWithExtensions('src', ['.tsx']).map((filePath) => ({
+    path: filePath.slice('src/'.length),
+    source: fs.readFileSync(filePath, 'utf8'),
   }));
+
+  sourceFiles = filesWithExtensions('src', ['.ts', '.tsx', '.css']).map((filePath) => ({
+    path: filePath.slice('src/'.length),
+    source: fs.readFileSync(filePath, 'utf8'),
+  }));
+
+  const tokensJson = JSON.parse(
+    fs.readFileSync(pathMod.resolve('..', '..', 'design', 'tokens.json'), 'utf8'),
+  ) as DesignTokensFile;
+  allowedTypeNames = new Set(Object.keys(tokensJson.type));
+  allowedRemValues = new Set(
+    Object.values(tokensJson.type).map((entry) => `${entry.size / 16}rem`),
+  );
 });
 
 function classNamesIn(source: string): string[] {
@@ -43,6 +78,45 @@ function classNamesIn(source: string): string[] {
     for (const branch of match[1].matchAll(/(?:^|[?:&|])\s*'([^']*)'/g)) groups.push(branch[1]);
   }
   return groups.flatMap((group) => group.split(/\s+/)).filter(Boolean);
+}
+
+function isGuardedFoundationPath(relativePath: string): boolean {
+  return (
+    relativePath.startsWith('components/ui/') ||
+    relativePath.startsWith('features/team/') ||
+    relativePath === 'styles/ui-foundation.css'
+  );
+}
+
+function findInlineStyleAttributes(source: string): string[] {
+  return [...source.matchAll(/\bstyle\s*=/g)].map((match) => match[0]);
+}
+
+function findHexColors(source: string): string[] {
+  return [...source.matchAll(/#[0-9a-fA-F]{3,8}\b/g)].map((match) => match[0]);
+}
+
+function findOffScaleFontSizes(source: string): string[] {
+  const violations: string[] = [];
+
+  for (const match of source.matchAll(/font-size\s*:\s*([^;}\n]+)/gi)) {
+    const value = match[1].trim();
+    const tokenMatch = /^var\(\s*--type-([a-z0-9-]+)-size\s*\)$/i.exec(value);
+    if (tokenMatch && allowedTypeNames.has(tokenMatch[1])) continue;
+    if (allowedRemValues.has(value) || value === 'inherit') continue;
+    violations.push(`font-size: ${value}`);
+  }
+
+  for (const match of source.matchAll(/\bfontSize\s*:\s*([^,}\n]+)/g)) {
+    const value = match[1].trim();
+    const cleaned = value.replace(/^['"]|['"]$/g, '');
+    const tokenMatch = /^var\(\s*--type-([a-z0-9-]+)-size\s*\)$/i.exec(cleaned);
+    if (tokenMatch && allowedTypeNames.has(tokenMatch[1])) continue;
+    if (allowedRemValues.has(cleaned) || cleaned === 'inherit') continue;
+    violations.push(`fontSize: ${value}`);
+  }
+
+  return violations;
 }
 
 describe('stylesheet contract', () => {
@@ -82,5 +156,64 @@ describe('stylesheet contract', () => {
       ),
     );
     expect([...new Set(unstyled)]).toEqual([]);
+  });
+});
+
+describe('design foundation style guards', () => {
+  it('forbids inline style=, hex colours, and off-scale font sizes under components/ui, features/team, and ui-foundation.css', () => {
+    const guarded = sourceFiles.filter(({ path }) => isGuardedFoundationPath(path));
+    expect(guarded.length).toBeGreaterThanOrEqual(7);
+
+    const violations: string[] = [];
+    for (const { path, source } of guarded) {
+      for (const match of findInlineStyleAttributes(source)) {
+        violations.push(`${path}: inline ${match}`);
+      }
+      for (const hex of findHexColors(source)) {
+        violations.push(`${path}: hex ${hex}`);
+      }
+      for (const badSize of findOffScaleFontSizes(source)) {
+        violations.push(`${path}: ${badSize}`);
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it('defines every CSS variable referenced by styles/ui-foundation.css in the token stylesheets', () => {
+    const definedVars = new Set<string>();
+    for (const match of combinedTokensCss.matchAll(/(--[a-z0-9-]+)\s*:/gi)) {
+      definedVars.add(match[1]);
+    }
+    const undefinedRefs: string[] = [];
+    for (const match of uiFoundationCss.matchAll(/var\(\s*(--[a-z0-9-]+)\s*\)/gi)) {
+      if (!definedVars.has(match[1])) {
+        undefinedRefs.push(match[1]);
+      }
+    }
+    expect([...new Set(undefinedRefs)]).toEqual([]);
+  });
+
+  it('keeps legacy inline style={{ count outside guarded folders at or below the recorded ceiling', () => {
+    const legacyFiles = sourceFiles.filter(
+      ({ path }) =>
+        (path.endsWith('.ts') || path.endsWith('.tsx')) &&
+        !path.startsWith('components/ui/') &&
+        !path.startsWith('features/team/'),
+    );
+    const totalInlineStyles = legacyFiles.reduce(
+      (sum, { source }) => sum + [...source.matchAll(/style=\{\{/g)].length,
+      0,
+    );
+    expect(totalInlineStyles).toBeLessThanOrEqual(LEGACY_INLINE_STYLE_CEILING);
+  });
+
+  it('detects synthetic inline style=, hex colour, and off-scale font-size violations', () => {
+    expect(findInlineStyleAttributes('<div style={{ gap: 8 }} />')).toHaveLength(1);
+    expect(findInlineStyleAttributes('<div style="color:red" />')).toHaveLength(1);
+    expect(findHexColors('color: #f5f5f7; border-color: #fff;')).toEqual(['#f5f5f7', '#fff']);
+    expect(findOffScaleFontSizes('font-size: 11px; font-size: var(--type-body-size);')).toEqual(['font-size: 11px']);
+    expect(findOffScaleFontSizes('fontSize: 13, fontSize: "0.875rem"')).toEqual(['fontSize: 13']);
+    expect(findOffScaleFontSizes('font-size: var(--type-control-size); font-size: 1rem;')).toEqual([]);
   });
 });
