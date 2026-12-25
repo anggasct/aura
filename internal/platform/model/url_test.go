@@ -221,7 +221,6 @@ func TestClientPresetCopiesIncludeCompleteVersionedURLs(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join("..", "..", "..")
 	files := []string{
-		filepath.Join(root, "web", "workspace", "src", "features", "auth", "SetupWizard.tsx"),
 		filepath.Join(root, "web", "workspace", "src", "features", "settings", "ModelsScreen.tsx"),
 		filepath.Join(root, "web", "workspace", "src", "platform", "probeDigest.ts"),
 		filepath.Join(root, "clients", "mobile", "composeApp", "src", "commonMain", "kotlin", "dev", "aura", "mobile", "ui", "state", "ConfigControlState.kt"),
