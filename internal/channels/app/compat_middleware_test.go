@@ -197,7 +197,15 @@ func TestMinimalPublicIdentityVsAuthenticatedCapabilities(t *testing.T) {
 }
 
 func TestClientCompat426EnforcementExemptionsAndPassThrough(t *testing.T) {
-	t.Parallel()
+	prevHost := appchannel.OfficialServicesHost
+	prevRelay := appchannel.DefaultPublicRelayURL
+	appchannel.OfficialServicesHost = "aura-relay.kirana.dev"
+	appchannel.DefaultPublicRelayURL = "wss://aura-relay.kirana.dev"
+	t.Cleanup(func() {
+		appchannel.OfficialServicesHost = prevHost
+		appchannel.DefaultPublicRelayURL = prevRelay
+	})
+
 	rig := newTestRigWithOptions(t, nil, func(opts *appchannel.HandlerOptions) {
 		opts.RuntimeMeta = &compatStubRuntimeMeta{
 			meta: appchannel.ServerRuntimeMeta{

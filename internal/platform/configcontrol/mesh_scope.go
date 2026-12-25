@@ -47,6 +47,7 @@ func IsNodeLocalPath(dotPath string) bool {
 		"channels.app.enabled",
 		"channels.app.listen_address",
 		"channels.app.public_base_url",
+		"channels.app.phone_address",
 		"channels.app.tls_cert_file",
 		"channels.app.tls_key_file",
 		"channels.app.max_devices",
@@ -83,6 +84,25 @@ func IsNodeLocalPath(dotPath string) bool {
 	}
 }
 
+func StripDeprecatedConfigFields(root map[string]any) {
+	if root == nil {
+		return
+	}
+	channels, ok := root["channels"].(map[string]any)
+	if !ok {
+		return
+	}
+	appCfg, ok := channels["app"].(map[string]any)
+	if !ok {
+		return
+	}
+	relay, ok := appCfg["relay"].(map[string]any)
+	if !ok {
+		return
+	}
+	delete(relay, "allowed_public_relay")
+}
+
 func ValidateGlobalPatchMap(patch map[string]any, secretScopeLookup SecretScopeLookup) error {
 	if len(patch) == 0 {
 		return nil
@@ -98,6 +118,9 @@ func ValidateGlobalPatchMap(patch map[string]any, secretScopeLookup SecretScopeL
 
 	var walk func(v any, prefix string)
 	walk = func(v any, prefix string) {
+		if prefix == "channels.app.relay.allowed_public_relay" {
+			return
+		}
 		switch node := v.(type) {
 		case map[string]any:
 			if len(node) == 0 && prefix != "" && IsNodeLocalPath(prefix) {

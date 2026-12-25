@@ -6507,12 +6507,16 @@ func buildAppDevicesStatus(cfg *appchannel.Config) devices.StatusInfo {
 		return devices.StatusInfo{}
 	}
 	return devices.StatusInfo{
-		Enabled:            cfg.Enabled,
-		ListenAddress:      cfg.ListenAddress,
-		PublicBaseURL:      cfg.PublicBaseURL,
-		APNsEnabled:        cfg.Push.APNs.Enabled,
-		FCMEnabled:         cfg.Push.FCM.Enabled,
-		UnifiedPushEnabled: cfg.Push.UnifiedPush.Enabled,
+		Enabled:              cfg.Enabled,
+		ListenAddress:        cfg.ListenAddress,
+		PublicBaseURL:        cfg.PublicBaseURL,
+		PhoneAddress:         cfg.PhoneAddress,
+		RelayEnabled:         cfg.Relay.Enabled,
+		RelayURL:             cfg.Relay.URL,
+		OfficialServicesHost: appchannel.EffectiveOfficialServicesHost(),
+		APNsEnabled:          cfg.Push.APNs.Enabled,
+		FCMEnabled:           cfg.Push.FCM.Enabled,
+		UnifiedPushEnabled:   cfg.Push.UnifiedPush.Enabled,
 	}
 }
 
@@ -25632,6 +25636,9 @@ func (h channelsRelayReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.C
 	srv := h.appServerRef.Load()
 	if srv == nil || srv.Handler() == nil {
 		return nil
+	}
+	if err := srv.Handler().ApplyPhoneAddress(cfg.Channels.App.PhoneAddress); err != nil {
+		return err
 	}
 	return srv.Handler().ApplyRelayConfig(cfg.Channels.App.Relay)
 }

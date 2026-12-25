@@ -89,6 +89,12 @@ func (s *stubPerfConfigControl) DiscoverModels(_ context.Context, _ *appdevice.D
 func (s *stubPerfConfigControl) Restart(_ context.Context, _ *appdevice.Device, _ appchannel.SystemRestartRequest) (*appchannel.SystemRestartResponse, error) {
 	return nil, errPerfStubUnused
 }
+func (s *stubPerfConfigControl) PreflightRelayPatch(_ context.Context, _ *appdevice.Device, _ int64, _ map[string]any, _ string, _ *configcontrol.UnlockProof) error {
+	return errPerfStubUnused
+}
+func (s *stubPerfConfigControl) CommitRelayPatch(_ context.Context, _ *appdevice.Device, _ int64, _ map[string]any, _ string, _ *configcontrol.UnlockProof) (*appchannel.ConfigApplyResponse, error) {
+	return nil, errPerfStubUnused
+}
 
 type countingScopeResolver struct {
 	calls atomic.Int64

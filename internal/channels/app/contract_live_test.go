@@ -215,6 +215,14 @@ func (liveContractConfigControl) Restart(context.Context, *appdevice.Device, app
 	return &appchannel.SystemRestartResponse{Restarting: true, ScheduledAt: time.Now().UTC()}, nil
 }
 
+func (liveContractConfigControl) PreflightRelayPatch(context.Context, *appdevice.Device, int64, map[string]any, string, *configcontrol.UnlockProof) error {
+	return nil
+}
+
+func (liveContractConfigControl) CommitRelayPatch(context.Context, *appdevice.Device, int64, map[string]any, string, *configcontrol.UnlockProof) (*appchannel.ConfigApplyResponse, error) {
+	return &appchannel.ConfigApplyResponse{Revision: 2, ActiveRevision: 2, PendingRestartFields: []string{}}, nil
+}
+
 func TestLiveAppContractHTTPAndWS(t *testing.T) {
 	t.Parallel()
 	manifest := loadGoldenContractManifest(t)

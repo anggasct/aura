@@ -900,3 +900,223 @@ func TestDevicesGrantPreviewAndConfirmLifecycle(t *testing.T) {
 		t.Fatal("expected preview error for revoked device")
 	}
 }
+
+func TestDevicesPairPrintsPhoneAndOtherDeviceLinksAndListExposesVia(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	rig := newTestDevicesRig(t)
+
+	modWithRelay, err := devices.New(&devices.ModuleDeps{
+		Store:            rig.store,
+		Identity:         rig.identity,
+		ApprovalCards:    rig.cards,
+		ApprovalResolver: rig.resolver,
+		Status: devices.StatusInfo{
+			Enabled:              true,
+			ListenAddress:        "127.0.0.1:8285",
+			PublicBaseURL:        "http://127.0.0.1:8285",
+			RelayEnabled:         true,
+			RelayURL:             "wss://aura-relay.kirana.dev",
+			OfficialServicesHost: "aura-relay.kirana.dev",
+		},
+		Clock: rig.clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("devices.New: %v", err)
+	}
+	reg := operationtest.NewRig(t, &operationtest.Options{
+		DB:       rig.db,
+		Catalogs: []operation.Catalog{devices.Catalog(), devices.WebCatalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return modWithRelay.Bindings() },
+	})
+
+	pairRes, err := reg.Registry.Invoke(ctx, "devices.pair", &operation.Call{
+		Caller: operation.Caller{
+			Surface:     operation.SurfaceCLI,
+			PrincipalID: principal.OwnerID,
+			Class:       principal.ClassOwner,
+			Direct:      true,
+		},
+		Input: json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("devices.pair: %v", err)
+	}
+	var out struct {
+		CodeID     string `json:"code_id"`
+		Code       string `json:"code"`
+		Link       string `json:"link"`
+		URI        string `json:"uri"`
+		PhoneReady bool   `json:"phone_ready"`
+	}
+	if err := json.Unmarshal(pairRes.Data, &out); err != nil {
+		t.Fatalf("unmarshal devices.pair: %v", err)
+	}
+	if out.CodeID == "" || !out.PhoneReady {
+		t.Fatalf("expected code_id and phone_ready=true, got %+v", out)
+	}
+	if !strings.HasPrefix(out.Link, "https://aura-relay.kirana.dev/p#") || !strings.Contains(out.Link, "relay=wss") {
+		t.Fatalf("unexpected Phone link: %q", out.Link)
+	}
+	if !strings.HasPrefix(out.URI, "aura://pair?") || strings.Contains(out.URI, ".relay.aura.internal") || !strings.Contains(out.URI, "127.0.0.1") {
+		t.Fatalf("Other device URI must remain direct on loopback even when relay is on: %q", out.URI)
+	}
+
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	redeemRes, err := rig.store.RedeemPairingCode(ctx, &appdevice.RedeemPairingRequest{
+		SetupCode:             out.Code,
+		DeviceName:            "Relay Phone",
+		Platform:              appdevice.PlatformAndroid,
+		PublicKeyAlg:          appdevice.KeyAlgEd25519,
+		PublicKeyB64:          base64.StdEncoding.EncodeToString(pub),
+		RequestedCapabilities: []string{appdevice.CapabilityChat},
+		Via:                   appdevice.PairingViaRelay,
+	})
+	if err != nil {
+		t.Fatalf("RedeemPairingCode: %v", err)
+	}
+	if _, err := rig.resolver.Resolve(ctx, &durable.ResolveApprovalCardRequest{
+		TokenID:         redeemRes.ApprovalCard.TokenID,
+		Action:          durable.ApprovalActionApprove,
+		Channel:         "cli",
+		ResolvedBy:      principal.OwnerID,
+		ArgumentsDigest: redeemRes.ApprovalCard.ArgumentsDigest,
+		CheckDigest:     true,
+	}); err != nil {
+		t.Fatalf("Resolve pairing: %v", err)
+	}
+
+	listRes, err := reg.Registry.Invoke(ctx, "devices.list", &operation.Call{
+		Caller: operation.Caller{
+			Surface:     operation.SurfaceCLI,
+			PrincipalID: principal.OwnerID,
+			Class:       principal.ClassOwner,
+			Direct:      true,
+		},
+		Input: json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("devices.list: %v", err)
+	}
+	var listOut struct {
+		Rows []struct {
+			ID  string `json:"id"`
+			Via string `json:"via"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(listRes.Data, &listOut); err != nil {
+		t.Fatalf("unmarshal devices.list: %v", err)
+	}
+	if len(listOut.Rows) != 1 || listOut.Rows[0].Via != appdevice.PairingViaRelay {
+		t.Fatalf("devices.list rows = %+v, want 1 row with via=relay", listOut.Rows)
+	}
+}
+
+func TestDevicesModuleStatusFuncUpdatesDynamicallyWithoutRestart(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	rig := newTestDevicesRig(t)
+
+	var currentStatus atomic.Pointer[devices.StatusInfo]
+	initial := devices.StatusInfo{
+		Enabled:              true,
+		ListenAddress:        "127.0.0.1:8285",
+		PublicBaseURL:        "http://127.0.0.1:8285",
+		OfficialServicesHost: "aura-relay.kirana.dev",
+	}
+	currentStatus.Store(&initial)
+
+	mod, err := devices.New(&devices.ModuleDeps{
+		Store:            rig.store,
+		Identity:         rig.identity,
+		ApprovalCards:    rig.cards,
+		ApprovalResolver: rig.resolver,
+		Status:           initial,
+		StatusFunc: func() devices.StatusInfo {
+			return *currentStatus.Load()
+		},
+		Clock: rig.clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("devices.New: %v", err)
+	}
+	opRig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       rig.db,
+		Catalogs: []operation.Catalog{devices.Catalog(), devices.WebCatalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return mod.Bindings() },
+	})
+
+	invokePair := func() (link, uri string, phoneReady bool) {
+		t.Helper()
+		res := invokeDevicesOp(t, opRig.Registry, operation.SurfaceCLI, "devices.pair", map[string]any{})
+		var out struct {
+			Link       string `json:"link"`
+			URI        string `json:"uri"`
+			PhoneReady bool   `json:"phone_ready"`
+		}
+		if err := json.Unmarshal(res.Data, &out); err != nil {
+			t.Fatalf("unmarshal devices.pair: %v", err)
+		}
+		return out.Link, out.URI, out.PhoneReady
+	}
+
+	_, _, phoneReady := invokePair()
+	if phoneReady {
+		t.Fatal("expected phone_ready=false before enabling relay or phone_address")
+	}
+
+	withRelay := initial
+	withRelay.RelayEnabled = true
+	withRelay.RelayURL = "wss://aura-relay.kirana.dev"
+	currentStatus.Store(&withRelay)
+
+	relayLink, _, phoneReady := invokePair()
+	if !phoneReady || !strings.HasPrefix(relayLink, "https://aura-relay.kirana.dev/p#") || !strings.Contains(relayLink, "relay=wss") {
+		t.Fatalf("expected live relay link after hot StatusFunc update, got phoneReady=%v link=%q", phoneReady, relayLink)
+	}
+
+	withAddress := initial
+	withAddress.PublicBaseURL = "https://phone.example.com"
+	withAddress.PhoneAddress = "https://phone.example.com"
+	currentStatus.Store(&withAddress)
+
+	addrLink, _, phoneReady := invokePair()
+	if !phoneReady || !strings.Contains(addrLink, "phone.example.com") || strings.Contains(addrLink, "relay=") {
+		t.Fatalf("expected live phone_address link without relay after hot StatusFunc update, got phoneReady=%v link=%q", phoneReady, addrLink)
+	}
+
+	statusRes := invokeDevicesOp(t, opRig.Registry, operation.SurfaceCLI, "devices.status", map[string]any{})
+	var statusOut struct {
+		PublicBaseURL string `json:"public_base_url"`
+	}
+	if err := json.Unmarshal(statusRes.Data, &statusOut); err != nil {
+		t.Fatalf("unmarshal devices.status: %v", err)
+	}
+	if statusOut.PublicBaseURL != "https://phone.example.com" {
+		t.Fatalf("devices.status public_base_url = %q, want https://phone.example.com", statusOut.PublicBaseURL)
+	}
+
+	webLoginRes, err := opRig.Registry.Invoke(ctx, "web.login", &operation.Call{
+		Caller: operation.Caller{
+			Surface:     operation.SurfaceCLI,
+			PrincipalID: principal.OwnerID,
+			Class:       principal.ClassOwner,
+			Direct:      true,
+		},
+		Input: json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("web.login: %v", err)
+	}
+	var loginOut struct {
+		LoginURL string `json:"login_url"`
+	}
+	if err := json.Unmarshal(webLoginRes.Data, &loginOut); err != nil {
+		t.Fatalf("unmarshal web.login: %v", err)
+	}
+	if loginOut.LoginURL != "https://phone.example.com/login?mode=recovery" {
+		t.Fatalf("web.login login_url = %q, want https://phone.example.com/login?mode=recovery", loginOut.LoginURL)
+	}
+}

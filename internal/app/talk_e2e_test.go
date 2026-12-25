@@ -153,6 +153,7 @@ func TestAppChannelTalkModeWebSocketE2E(t *testing.T) {
 		"public_key_alg":         "ed25519",
 		"public_key_b64":         base64.StdEncoding.EncodeToString(pub),
 		"requested_capabilities": []string{appdevice.CapabilityChat, appdevice.CapabilityVoice},
+		"match":                  1,
 	})
 	if redeemResp.Status != http.StatusAccepted {
 		t.Fatalf("pair redeem status=%d body=%s", redeemResp.Status, string(redeemResp.Body))

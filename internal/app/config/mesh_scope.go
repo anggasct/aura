@@ -39,6 +39,9 @@ func ValidateMeshScopePartition(
 
 	touchedPaths := collectPatchLeafPaths(patch, "")
 	for _, dotPath := range touchedPaths {
+		if dotPath == "channels.app.relay.allowed_public_relay" {
+			continue
+		}
 		if FieldMetaForPath(dotPath).MeshScope == MeshScopeNodeLocal {
 			addErr(dotPath, "node_local field is forbidden inside a global mesh_scope revision")
 		}

@@ -94,9 +94,9 @@ func exactFieldMeta(p string) (FieldMeta, bool) {
 		strings.HasPrefix(p, "channels.app.max_devices"),
 		strings.HasPrefix(p, "channels.app.device_idle_expiry"):
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "channels"}, true
-	case p == "channels.app.relay.enabled",
-		p == "channels.app.relay.url",
-		p == "channels.app.relay.allowed_public_relay":
+	case p == "channels.app.phone_address",
+		p == "channels.app.relay.enabled",
+		p == "channels.app.relay.url":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "channels"}, true
 	case p == "channels.app.relay",
 		strings.HasPrefix(p, "channels.app.relay."):

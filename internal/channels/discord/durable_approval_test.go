@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/channels/kit/approval"
+	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
@@ -174,5 +175,59 @@ func TestDiscordDurableApprovalSurvivesRestartAndHandlesFullViewAndDoubleClick(t
 	posts, callbacks, patches := stub.counts()
 	if posts != 1 || callbacks < 4 || patches != 1 {
 		t.Fatalf("stub counts = (posts=%d, callbacks=%d, patches=%d), want posts=1, callbacks>=4, patches=1", posts, callbacks, patches)
+	}
+}
+
+func TestDiscordSiblingPairingApprovalCardRendersMatchNumberAbilitiesAndRole(t *testing.T) {
+	stub := newApprovalStub(t)
+	adapter, _ := newHTTPOwnerAdapter(t, stub, []string{"discord:777"}, accessPersonas())
+
+	payload := appdevice.PairingApprovalPayload{
+		CodeID:      "code5678",
+		DeviceName:  "Workstation",
+		Platform:    appdevice.PlatformLinux,
+		Role:        appdevice.RoleStandalone,
+		RoleLabel:   appdevice.DescribePairingRole(appdevice.RoleStandalone, true),
+		MatchNumber: "83",
+		Via:         appdevice.PairingViaLocal,
+		Abilities:   appdevice.DescribeCapabilities([]string{appdevice.CapabilityNodes}),
+		Mesh: &appdevice.PairingApprovalMesh{
+			NodeID:       "node-ws-1",
+			MeshRole:     appdevice.MeshRoleStandby,
+			SigAlg:       "ed25519",
+			SigKeyPrefix: "abcdef0123456789",
+			KEMAlg:       "x25519",
+			KEMKeyPrefix: "0123456789abcdef",
+			LeaderNotice: "Single-leader fencing remains active for cron and bots.",
+		},
+	}
+	card := &durable.ApprovalCard{
+		TokenID:   "aprpair_discord_test_01",
+		Kind:      durable.ApprovalKindPairing,
+		ToolName:  "devices.pair",
+		PersonaID: "main",
+		CardText:  appdevice.FormatPairingApprovalCardText(&payload),
+	}
+	del, err := adapter.OpenSiblingApprovalCard(t.Context(), card)
+	if err != nil || del == nil {
+		t.Fatalf("OpenSiblingApprovalCard: del=%+v err=%v", del, err)
+	}
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	if len(stub.posts) != 1 {
+		t.Fatalf("discord posts = %d, want 1", len(stub.posts))
+	}
+	content, _ := stub.posts[0].body["content"].(string)
+	for _, want := range []string{
+		"Connect this computer to your Aura?",
+		"Workstation (linux)",
+		"Match number: 83",
+		"Standalone Aura computer (standby sync)",
+		"Use Screen control and phone sensors, only after you turn them on",
+		"node-ws-1",
+	} {
+		if !strings.Contains(content, want) {
+			t.Errorf("Discord pairing card missing %q:\n%s", want, content)
+		}
 	}
 }

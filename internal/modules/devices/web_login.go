@@ -45,12 +45,13 @@ func (m *Module) runWebLogin(ctx context.Context, call *operation.Call) (operati
 		if err != nil {
 			return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](err)
 		}
-		baseURL := strings.TrimSpace(m.status.PublicBaseURL)
+		st := m.currentStatus()
+		baseURL := strings.TrimSpace(st.PublicBaseURL)
 		if baseURL != "" {
 			if canonical, cErr := appdevice.CanonicalPublicBaseURL(baseURL); cErr == nil {
 				baseURL = canonical
 			}
-		} else if listen := strings.TrimSpace(m.status.ListenAddress); listen != "" {
+		} else if listen := strings.TrimSpace(st.ListenAddress); listen != "" {
 			baseURL = configcontrol.ResolveSetupBaseURL("", listen)
 		}
 		loginURL := "/login?mode=recovery"

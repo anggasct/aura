@@ -288,6 +288,7 @@ func TestAppAPIEndToEndLifecycle(t *testing.T) {
 		"public_key_alg":         "ed25519",
 		"public_key_b64":         base64.StdEncoding.EncodeToString(unlockPub),
 		"requested_capabilities": []string{"chat", "approvals"},
+		"match":                  1,
 	})
 	if redeemResp.Status != http.StatusAccepted {
 		t.Fatalf("redeem status = %d, body = %s", redeemResp.Status, redeemResp.Body)
@@ -824,6 +825,7 @@ func TestAppAPIE2ECanvasFlow(t *testing.T) {
 		"public_key_alg":         "ed25519",
 		"public_key_b64":         base64.StdEncoding.EncodeToString(pub),
 		"requested_capabilities": []string{appdevice.CapabilityChat, appdevice.CapabilityCanvas},
+		"match":                  1,
 	})
 	if redeemResp.Status != http.StatusAccepted {
 		t.Fatalf("pair redeem status=%d body=%s", redeemResp.Status, string(redeemResp.Body))

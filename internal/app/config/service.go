@@ -348,7 +348,10 @@ func (s *ControlService) applyPatchLocked(
 		}
 	}
 
-	patchBytes, err := configcontrol.CanonicalJSON(patch)
+	sanitizedPatch := cloneAnyMap(patch)
+	configcontrol.StripDeprecatedConfigFields(sanitizedPatch)
+
+	patchBytes, err := configcontrol.CanonicalJSON(sanitizedPatch)
 	if err != nil {
 		return nil, err
 	}
@@ -1003,6 +1006,89 @@ func (s *ControlService) Restart(ctx context.Context, dev *appdevice.Device, req
 		Restarting:  true,
 		ScheduledAt: s.clock().UTC(),
 	}, nil
+}
+
+func (s *ControlService) PreflightRelayPatch(
+	ctx context.Context,
+	dev *appdevice.Device,
+	baseRevision int64,
+	patch map[string]any,
+	challengePayloadSHA string,
+	unlockProof *configcontrol.UnlockProof,
+) error {
+	s.mu.Lock()
+	eff, active, err := s.currentEffectiveLocked(ctx)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	var domainOverrides map[string]any
+	if s.domainOverrides != nil {
+		domainOverrides = s.domainOverrides(ctx)
+	}
+	plan, planErr := ValidateAndClassifyPatch(eff, patch, domainOverrides)
+	s.mu.Unlock()
+	if planErr != nil {
+		return planErr
+	}
+	if len(plan.LockedFields) > 0 {
+		lockedFile := ""
+		if eff.ConfigMode == ConfigModeGitOpsLocked {
+			for _, lf := range plan.LockedFields {
+				if hasOverlappingPath(eff.YAMLPaths, lf) {
+					lockedFile = eff.BaseConfigPath
+					break
+				}
+			}
+		}
+		return appchannel.NewConfigLockedError(lockedFile, "cannot modify locked fields: "+strings.Join(plan.LockedFields, ", "))
+	}
+	if baseRevision != active.ActiveRevision {
+		return fault.New(configcontrol.ErrorCodeRevisionConflict, fmt.Sprintf("base_revision %d does not match active revision %d", baseRevision, active.ActiveRevision))
+	}
+	if !plan.Valid {
+		msgs := make([]string, 0, len(plan.Errors))
+		for _, fe := range plan.Errors {
+			msgs = append(msgs, fe.Path+": "+fe.Message)
+		}
+		return fault.New(configcontrol.ErrorCodeInvalidArgument, strings.Join(msgs, "; "))
+	}
+	if unlockProof == nil {
+		return fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric unlock_proof is required")
+	}
+	return s.store.VerifyChallengeWithoutConsuming(ctx, dev, configcontrol.ActionConfigApply, baseRevision, challengePayloadSHA, unlockProof)
+}
+
+func (s *ControlService) CommitRelayPatch(
+	ctx context.Context,
+	dev *appdevice.Device,
+	baseRevision int64,
+	patch map[string]any,
+	challengePayloadSHA string,
+	unlockProof *configcontrol.UnlockProof,
+) (*appchannel.ConfigApplyResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if unlockProof == nil {
+		return nil, fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric unlock_proof is required")
+	}
+	eff, _, err := s.currentEffectiveLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.applyPatchLocked(ctx, dev, baseRevision, patch, configcontrol.MeshScopeNodeLocal, "relay enable", configcontrol.ActionConfigApply, 0, challengePayloadSHA, unlockProof)
+	if err != nil {
+		if fault.HasCode(err, configcontrol.ErrorCodeFieldLocked) {
+			lockedFile := ""
+			if eff.ConfigMode == ConfigModeGitOpsLocked {
+				lockedFile = eff.BaseConfigPath
+			}
+			return nil, appchannel.NewConfigLockedError(lockedFile, err.Error())
+		}
+		return nil, err
+	}
+	return res, nil
 }
 
 func (s *ControlService) Store() *configcontrol.Store {

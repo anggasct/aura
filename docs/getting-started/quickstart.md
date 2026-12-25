@@ -61,9 +61,11 @@ To connect more devices after setup, generate a short-lived pairing code (valid 
 aura devices pair
 ```
 
-- **Mobile App (Android / iOS):** Scan the QR code (or enter your server URL and pairing code), then approve the new device from an already-signed-in device or the terminal.
-- **Desktop App (macOS / Linux / Windows):** Choose **Remote Server**, **Local Engine**, or **Hybrid Standby**, enter your server URL and pairing code, verify the server fingerprint matches, and finish pairing.
-- **Another Browser:** Open `/pair` on your Aura server, enter the pairing code, approve the request, and optionally register a Passkey on that browser too.
+`aura devices pair` prints both a **Phone** link (carrying your relay or HTTPS phone address when configured) and an **Other device** direct link for computers and browsers.
+
+- **Mobile App (Android / iOS):** Scan the QR code (or paste the **Phone** link), compare the two-digit match number on both screens, and approve the new device from an already-signed-in device or the terminal (`aura devices pair --wait`).
+- **Desktop App (macOS / Linux / Windows):** Choose **Remote Server**, **Local Engine**, or **Hybrid Standby**, enter your server URL and pairing code (or **Other device** link), verify the server fingerprint and match number, and finish pairing.
+- **Another Browser:** Open `/pair` on your Aura server, enter the pairing code, compare the match number, approve the request, and optionally register a Passkey on that browser too.
 
 You can check or remove paired devices anytime in **Settings → Devices & Nodes** or from the terminal:
 
@@ -84,13 +86,13 @@ aura doctor
 
 You can also view app health and any client error logs right inside the Web App under **Operations → Health**.
 
-## 6. Accessing Aura Away from Home (HTTPS)
+## 6. Accessing Aura Away from Home (Relay or HTTPS)
 
-By default, Aura listens only on your local machine (`127.0.0.1:8285`). To connect your phone or laptop from outside your local network, put Aura behind an HTTPS reverse proxy such as **Caddy**, **Nginx**, or **Traefik**:
+By default, Aura listens only on your local machine (`127.0.0.1:8285`). To connect your phone from outside your local network, choose either:
 
-- Open **Settings → Channels → App** and set your public HTTPS URL (for example `https://aura.example.com`).
-- Make sure your proxy forwards WebSocket connections so live chat and approvals work smoothly.
-- Plain `http://` is only allowed on localhost; remote connections always require `https://`.
+- **Encrypted Connection Service (Zero-Config):** Enable the opt-in encrypted relay (`channels.app.relay.enabled: true`) to connect your phone without opening router ports or renting a domain. See [Public Encrypted Relay](/guides/public-relay).
+- **Your Own HTTPS Reverse Proxy:** Put Aura behind **Caddy**, **Nginx**, or **Traefik** and set `channels.app.phone_address` (for example `https://phone.example.com`) so phones connect directly over HTTPS without changing your browser `public_base_url` or existing passkeys (or set `channels.app.public_base_url` if you also access the Web App remotely).
+- Make sure your proxy forwards WebSocket connections so live chat and approvals work smoothly. Plain `http://` is only allowed on localhost; phones always require `https://` or the encrypted relay.
 
 See [Running & Maintaining Aura](/operations/deployment-and-ops) for ready-to-copy Caddy and Nginx examples.
 

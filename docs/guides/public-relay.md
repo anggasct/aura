@@ -36,15 +36,23 @@ The relay is a stateless rendezvous pipe—it never hosts your AI engine, creden
 
 ## Zero-Config Desktop-to-Mobile Setup
 
-1. Open **Aura Desktop** on your **Local Engine** (or **Hybrid Standby**) profile.
-2. Go to **Settings → This Device → Remote Access**.
-3. Turn on **Mobile Access via Encrypted Relay** (opt-in; off by default).
-4. Pick a relay preset (**Aura Public Relay** or **Custom Self-Hosted Relay** `wss://...`).
-5. Confirm the change with your OS biometric/passkey prompt if prompted. Once the status pill shows **Connected · E2EE Verified**, click **Pair Mobile (QR Code)**.
-6. Open **Aura Mobile** on your phone, tap **Open Camera QR Scanner**, and scan the QR code.
-   - Aura Mobile displays **Connecting via Encrypted Relay (E2EE)** while verifying your server's Ed25519 fingerprint and X25519 relay key, then shows a two-digit **match number**.
-   - Confirm that the two-digit match number on your computer matches your phone, review what the phone will be able to do in plain words, and approve the request on Aura Desktop.
-7. Once paired, **Settings → This Device** on Mobile shows the active transport badge (**Encrypted Relay · E2EE** or **Direct HTTPS**).
+Default builds embed the official connection service host via `AURA_SERVICES_HOST` (default `aura-relay.kirana.dev`, overridable at build time; pass `AURA_SERVICES_HOST=` to build without an official service). Aura contacts the connection service only after you explicitly turn it on.
+
+1. Open **Aura Desktop** or the **Web App**.
+2. Turn on mobile remote access:
+   - Choose the **official connection service** (`mode: "official"`), a **custom self-hosted relay** (`mode: "custom"` with `wss://...`), or your **own HTTPS address** (`mode: "address"`, stored in `channels.app.phone_address` so your web `public_base_url` and passkeys stay untouched).
+   - For an own HTTPS address, Aura checks reachability first via `POST /v1/app/relay/check-address` (returning `ok`, `no_answer`, `other_server`, or `private` without dialing private or VPN addresses).
+   - Enabling a relay runs `POST /v1/app/relay/enable`, which tests the relay before saving; if the relay cannot be reached, nothing changes and your confirmation proof remains reusable within its 60-second window.
+3. Confirm the change with your OS biometric or passkey prompt. The relay connects immediately with no server restart required.
+4. Scan the pairing QR code with your phone camera or **Aura Mobile**:
+   - The phone link (`https://<services host>/p#...`) opens **Aura Mobile** directly when installed, or shows the static `/p` install page first if not installed yet.
+   - Pairing requires a client that supports the two-digit **match number** (`match: 1`); older clients receive `426 client_upgrade_required` with the install page download URL.
+   - Confirm that the two-digit match number on your computer matches your phone, review what the phone can do in plain words, and approve the request.
+5. Once paired, **Settings → This Device** on Mobile shows the active transport badge (**Encrypted Relay · E2EE** or **Direct HTTPS**), and `aura devices list` reports each device's connection path (`relay`, `address`, or `local`).
+
+::: info Custom Build Host & Android App Links
+If you build Aura from source with a custom `AURA_SERVICES_HOST`, phone links point to `https://<your host>/p#...`. Verified Android App Links require an Android app build matching that host and a relay configured with `--app-cert-sha256` for that app's signing key.
+:::
 
 ::: tip Instant Emergency Cut
 Triggering the **Panic Kill-Switch** from the Desktop system tray or **Operations → Panic** immediately calls `POST /v1/app/relay/disconnect`, severs the outbound relay socket, zeroes active Noise session keys in under 50 ms, and latches Remote Access into **Paused** until you explicitly reconnect.

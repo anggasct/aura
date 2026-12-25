@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/anggasct/aura/internal/channels/kit/chatcommand"
@@ -126,6 +127,7 @@ type HandlerOptions struct {
 	Meetings              MeetingService
 	MeetingHandler        StreamFrameHandler
 	EgressResolver        egress.Resolver
+	CheckAddressClient    *http.Client
 	OnPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
 	OnPairingCancelled    func(ctx context.Context, card *durable.ApprovalCard)
 	Canvas                CanvasService
@@ -184,6 +186,9 @@ type Handler struct {
 	meetings              MeetingService
 	meetingHandler        StreamFrameHandler
 	egressResolver        egress.Resolver
+	checkAddressClient    *http.Client
+	phoneAddress          atomic.Pointer[string]
+	identityProbes        *identityProbeStore
 	onPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
 	onPairingCancelled    func(ctx context.Context, card *durable.ApprovalCard)
 	canvas                CanvasService
@@ -223,6 +228,7 @@ type Handler struct {
 	publicLimiter            *fixedWindowLimiter
 	pairStatusLimiter        *fixedWindowLimiter
 	globalPairLimiter        *fixedWindowLimiter
+	checkAddressLimiter      *fixedWindowLimiter
 	grounderProbeLimiter     *fixedWindowLimiter
 	qrPollLimiter            *fixedWindowLimiter
 	cliLoginLockout          *cliLoginLockout
@@ -255,6 +261,11 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 	if maxWS <= 0 {
 		maxWS = DefaultMaxWSPerDevice
 	}
+	checkAddressClient := opts.CheckAddressClient
+	if checkAddressClient == nil {
+		checkAddressClient = egress.NewAPIClient(opts.EgressResolver)
+	}
+	checkAddressClient = hardenCheckAddressClient(checkAddressClient)
 	h := &Handler{
 		cfg:                      opts.Config,
 		defaultDeliveryMode:      turn.ResolveDeliveryMode(turn.DeliveryModeDefault, opts.DefaultDeliveryMode),
@@ -278,6 +289,8 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		meetings:                 opts.Meetings,
 		meetingHandler:           opts.MeetingHandler,
 		egressResolver:           opts.EgressResolver,
+		checkAddressClient:       checkAddressClient,
+		identityProbes:           newIdentityProbeStore(clock),
 		onPairingOpened:          opts.OnPairingOpened,
 		onPairingCancelled:       opts.OnPairingCancelled,
 		canvas:                   opts.Canvas,
@@ -316,6 +329,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		publicLimiter:            newFixedWindowLimiter(publicRatePerMin, clock),
 		pairStatusLimiter:        newFixedWindowLimiter(pairStatusRatePerMin, clock),
 		globalPairLimiter:        newFixedWindowLimiter(globalPairRatePerMin, clock),
+		checkAddressLimiter:      newFixedWindowLimiter(checkAddressRatePerMin, clock),
 		grounderProbeLimiter:     newFixedWindowLimiter(grounderProbeMaxPerMinute, clock),
 		qrPollLimiter:            newFixedWindowLimiter(qrPollRatePerMin, clock),
 		cliLoginLockout:          newCLILoginLockout(clock),
@@ -326,8 +340,41 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		wsMgr:                    newWSManager(maxWS),
 		uploadLocks:              newUploadKeyLocker(),
 	}
+	_ = h.ApplyPhoneAddress(opts.Config.PhoneAddress)
 	h.relay = newRelayManager(h, opts.Identity, opts.Config.Relay, clock, logger)
 	return h, nil
+}
+
+func (h *Handler) ApplyPhoneAddress(raw string) error {
+	if h == nil {
+		return fault.New(ErrorCodeUnavailable, "app handler is unavailable")
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		empty := ""
+		h.phoneAddress.Store(&empty)
+		return nil
+	}
+	canonical, err := appdevice.CanonicalPublicBaseURL(trimmed)
+	if err != nil {
+		return fault.Wrap(ErrorCodeInvalidArgument, "invalid phone_address", err)
+	}
+	parsed, err := url.Parse(canonical)
+	if err != nil || parsed.Scheme != "https" {
+		return fault.New(ErrorCodeInvalidArgument, "phone_address must use https scheme")
+	}
+	h.phoneAddress.Store(&canonical)
+	return nil
+}
+
+func (h *Handler) CurrentPhoneAddress() string {
+	if h == nil {
+		return ""
+	}
+	if p := h.phoneAddress.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 func (h *Handler) RelayManager() *RelayManager {
@@ -709,6 +756,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/v1/app/relay/status" && r.Method == http.MethodGet:
 		h.handleRelayStatus(w, r, dev)
 		return
+	case path == "/v1/app/relay/check-address" && r.Method == http.MethodPost:
+		h.handleRelayCheckAddress(w, r, dev)
+		return
+	case path == "/v1/app/relay/enable" && r.Method == http.MethodPost:
+		h.handleRelayEnable(w, r, dev)
+		return
 	case path == "/v1/app/relay/disconnect" && r.Method == http.MethodPost:
 		h.handleRelayDisconnect(w, r, dev)
 		return
@@ -766,6 +819,10 @@ func (h *Handler) authenticateDevice(w http.ResponseWriter, r *http.Request) (*a
 				return nil, requestAuthContext{}, false
 			}
 		}
+		if via := h.derivePairingVia(r); dev.Via != via {
+			_ = h.store.UpdateDeviceVia(r.Context(), dev.ID, via)
+			dev.Via = via
+		}
 		return dev, requestAuthContext{}, true
 	}
 	if sessionToken, ok := h.readWebSessionCookie(r); ok {
@@ -785,6 +842,10 @@ func (h *Handler) authenticateDevice(w http.ResponseWriter, r *http.Request) (*a
 				writeFaultError(w, bindErr)
 				return nil, requestAuthContext{}, false
 			}
+		}
+		if via := h.derivePairingVia(r); authSess.Device.Via != via {
+			_ = h.store.UpdateDeviceVia(r.Context(), authSess.Device.ID, via)
+			authSess.Device.Via = via
 		}
 		return authSess.Device, requestAuthContext{
 			viaCookie:     true,
@@ -829,14 +890,55 @@ func (h *Handler) handleIdentity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nonce := r.URL.Query().Get("nonce")
-	baseURL := h.effectiveIdentityBaseURL()
-	if isRelayRequest(r.Context()) && (strings.TrimSpace(h.cfg.PublicBaseURL) == "" || isLoopbackURL(h.cfg.PublicBaseURL)) {
-		routeID, routeErr := h.identity.RelayRouteID()
-		if routeErr != nil {
-			writeFaultError(w, routeErr)
+	rawOrigin := strings.TrimSpace(r.URL.Query().Get("origin"))
+	var baseURL string
+	if rawOrigin != "" {
+		canonicalOrigin, err := appdevice.CanonicalPublicBaseURL(rawOrigin)
+		if err != nil {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeOriginUnknown, "requested identity origin is not allowed")
 			return
 		}
-		baseURL = relaySyntheticOrigin(routeID)
+		allowed := false
+		if pub := strings.TrimSpace(h.cfg.PublicBaseURL); pub != "" {
+			if c, cErr := appdevice.CanonicalPublicBaseURL(pub); cErr == nil && c == canonicalOrigin {
+				allowed = true
+			}
+		}
+		if !allowed {
+			if eff := h.effectiveIdentityBaseURL(); eff != "" {
+				if c, cErr := appdevice.CanonicalPublicBaseURL(eff); cErr == nil && c == canonicalOrigin {
+					allowed = true
+				}
+			}
+		}
+		if !allowed {
+			if phoneAddr := h.CurrentPhoneAddress(); phoneAddr != "" && phoneAddr == canonicalOrigin {
+				allowed = true
+			}
+		}
+		if !allowed && isRelayRequest(r.Context()) {
+			if routeID, routeErr := h.identity.RelayRouteID(); routeErr == nil && relaySyntheticOrigin(routeID) == canonicalOrigin {
+				allowed = true
+			}
+		}
+		if !allowed && h.identityProbes != nil && h.identityProbes.Consume(nonce, canonicalOrigin) {
+			allowed = true
+		}
+		if !allowed {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeOriginUnknown, "requested identity origin is not allowed")
+			return
+		}
+		baseURL = canonicalOrigin
+	} else {
+		baseURL = h.effectiveIdentityBaseURL()
+		if isRelayRequest(r.Context()) && (strings.TrimSpace(h.cfg.PublicBaseURL) == "" || isLoopbackURL(h.cfg.PublicBaseURL)) {
+			routeID, routeErr := h.identity.RelayRouteID()
+			if routeErr != nil {
+				writeFaultError(w, routeErr)
+				return
+			}
+			baseURL = relaySyntheticOrigin(routeID)
+		}
 	}
 	proof, err := h.identity.SignIdentityChallenge(nonce, baseURL)
 	if err != nil {
@@ -855,7 +957,7 @@ func (h *Handler) handleRelayStatus(w http.ResponseWriter, _ *http.Request, dev 
 		writeAppError(w, http.StatusForbidden, ErrorCodeCapabilityDenied, "device lacks chat or config_admin capability")
 		return
 	}
-	writeJSON(w, http.StatusOK, h.relay.Status())
+	writeJSON(w, http.StatusOK, h.relayStatus())
 }
 
 func (h *Handler) handleRelayDisconnect(w http.ResponseWriter, _ *http.Request, dev *appdevice.Device) {
@@ -889,6 +991,7 @@ func (h *Handler) handleRelayReconnect(w http.ResponseWriter, _ *http.Request, d
 }
 
 type pairCodeRequest struct {
+	For           string `json:"for,omitempty"`
 	RequestedRole string `json:"requested_role"`
 	IncludeMesh   bool   `json:"include_mesh"`
 	SuggestedName string `json:"suggested_name"`
@@ -897,7 +1000,9 @@ type pairCodeRequest struct {
 type pairCodeResponse struct {
 	CodeID        string    `json:"code_id"`
 	Code          string    `json:"code"`
+	Link          string    `json:"link"`
 	URI           string    `json:"uri"`
+	PhoneReady    bool      `json:"phone_ready"`
 	CLICommand    string    `json:"cli_command"`
 	RequestedRole string    `json:"requested_role"`
 	IncludeMesh   bool      `json:"include_mesh"`
@@ -926,18 +1031,40 @@ type pairRedeemResponse struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+func hostMatchesURLHost(reqHost, targetURL string) bool {
+	trimmedTarget := strings.TrimSpace(targetURL)
+	if trimmedTarget == "" {
+		return false
+	}
+	parsed, err := url.Parse(trimmedTarget)
+	if err != nil {
+		return false
+	}
+	pubHost := strings.ToLower(strings.TrimSpace(parsed.Host))
+	if pubHost == "" {
+		return false
+	}
+	h := strings.ToLower(strings.TrimSpace(reqHost))
+	return h == pubHost || strings.TrimSuffix(h, ":443") == strings.TrimSuffix(pubHost, ":443")
+}
+
 func (h *Handler) derivePairingVia(r *http.Request) string {
 	if isRelayRequest(r.Context()) {
 		return appdevice.PairingViaRelay
 	}
+	reqHost := strings.TrimSpace(r.Host)
+	fwdHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	fwdProto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")))
+
+	if phoneAddr := h.CurrentPhoneAddress(); phoneAddr != "" {
+		if hostMatchesURLHost(reqHost, phoneAddr) || hostMatchesURLHost(fwdHost, phoneAddr) || fwdProto == "https" {
+			return appdevice.PairingViaAddress
+		}
+	}
 	pubBase := strings.TrimSpace(h.cfg.PublicBaseURL)
 	if pubBase != "" && strings.HasPrefix(strings.ToLower(pubBase), "https://") && !isLoopbackURL(pubBase) {
-		if parsed, err := url.Parse(pubBase); err == nil {
-			reqHost := strings.ToLower(strings.TrimSpace(r.Host))
-			pubHost := strings.ToLower(strings.TrimSpace(parsed.Host))
-			if reqHost == "" || reqHost == pubHost || strings.TrimSuffix(reqHost, ":443") == strings.TrimSuffix(pubHost, ":443") {
-				return appdevice.PairingViaAddress
-			}
+		if reqHost == "" || hostMatchesURLHost(reqHost, pubBase) || hostMatchesURLHost(fwdHost, pubBase) {
+			return appdevice.PairingViaAddress
 		}
 	}
 	return appdevice.PairingViaLocal
@@ -961,11 +1088,12 @@ func (h *Handler) handlePairCodeCreate(w http.ResponseWriter, r *http.Request, d
 	if r.ContentLength != 0 && !decodeJSONBody(w, r, &body) {
 		return
 	}
-	setupCode, rec, err := h.store.CreatePairingCodeWithOptions(r.Context(), dev.OwnerID, dev.ID, body.RequestedRole, body.IncludeMesh)
-	if err != nil {
-		writeFaultError(w, err)
+	forTarget := strings.ToLower(strings.TrimSpace(body.For))
+	if forTarget != "" && forTarget != "phone" {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "unsupported pair code target")
 		return
 	}
+
 	relayCfg := h.cfg.Relay
 	if h.relay != nil {
 		relayCfg = h.relay.CurrentConfig()
@@ -988,54 +1116,63 @@ func (h *Handler) handlePairCodeCreate(w http.ResponseWriter, r *http.Request, d
 		relayRPKRawURL = base64.RawURLEncoding.EncodeToString(xPriv.PublicKey().Bytes())
 	}
 
-	baseURL := strings.TrimSpace(h.cfg.PublicBaseURL)
-	transportMode := "direct"
-	if relayEnabled && (baseURL == "" || isLoopbackURL(baseURL)) {
-		baseURL = relaySyntheticOrigin(relayRouteID)
-		transportMode = "relay"
-	} else {
-		if baseURL == "" {
-			scheme := "http"
-			if r.TLS != nil {
-				scheme = "https"
-			}
-			if r.Host != "" {
-				baseURL = scheme + "://" + r.Host
-			}
+	phoneAddr := h.CurrentPhoneAddress()
+	directFallback := h.effectiveIdentityBaseURL()
+	if directFallback == "" && r.Host != "" {
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
 		}
-		if canonical, cErr := appdevice.CanonicalPublicBaseURL(baseURL); cErr == nil {
-			baseURL = canonical
-		}
-		if relayEnabled {
-			transportMode = "hybrid"
-		}
+		directFallback = scheme + "://" + r.Host
 	}
+
+	previewLinks := appdevice.BuildPairingLinks(&appdevice.PairingLinkInput{
+		PublicBaseURL:        h.cfg.PublicBaseURL,
+		PhoneAddress:         phoneAddr,
+		DirectFallbackURL:    directFallback,
+		RelayEnabled:         relayEnabled,
+		RelayURL:             relayURL,
+		RelayRouteID:         relayRouteID,
+		RelayStaticX25519B64: relayRPKRawURL,
+		OfficialServicesHost: EffectiveOfficialServicesHost(),
+	})
+	if forTarget == "phone" && !previewLinks.PhoneReady {
+		writeAppError(w, http.StatusConflict, ErrorCodePhoneUnreachable, "enable the connection service or set an https phone address before pairing a phone")
+		return
+	}
+
+	setupCode, rec, err := h.store.CreatePairingCodeWithOptions(r.Context(), dev.OwnerID, dev.ID, body.RequestedRole, body.IncludeMesh)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+
 	fp := h.identity.Fingerprint()
-	meshFlag := "0"
+	links := appdevice.BuildPairingLinks(&appdevice.PairingLinkInput{
+		Code:                 setupCode,
+		Fingerprint:          fp,
+		Role:                 rec.RequestedRole,
+		IncludeMesh:          rec.IncludeMesh,
+		PublicBaseURL:        h.cfg.PublicBaseURL,
+		PhoneAddress:         phoneAddr,
+		DirectFallbackURL:    directFallback,
+		RelayEnabled:         relayEnabled,
+		RelayURL:             relayURL,
+		RelayRouteID:         relayRouteID,
+		RelayStaticX25519B64: relayRPKRawURL,
+		OfficialServicesHost: EffectiveOfficialServicesHost(),
+	})
+
+	cliCmd := fmt.Sprintf("aura node pair --role %s --uri '%s'", rec.RequestedRole, links.URI)
 	if rec.IncludeMesh {
-		meshFlag = "1"
-	}
-	q := url.Values{}
-	q.Set("v", "1")
-	q.Set("url", baseURL)
-	q.Set("code", setupCode)
-	q.Set("fp", fp)
-	q.Set("role", rec.RequestedRole)
-	q.Set("mesh", meshFlag)
-	if relayEnabled {
-		q.Set("relay", relayURL)
-		q.Set("route", relayRouteID)
-		q.Set("rpk", relayRPKRawURL)
-	}
-	pairURI := "aura://pair?" + q.Encode()
-	cliCmd := fmt.Sprintf("aura node pair --role %s --uri '%s'", rec.RequestedRole, pairURI)
-	if rec.IncludeMesh {
-		cliCmd = fmt.Sprintf("aura node pair --role %s --mesh --uri '%s'", rec.RequestedRole, pairURI)
+		cliCmd = fmt.Sprintf("aura node pair --role %s --mesh --uri '%s'", rec.RequestedRole, links.URI)
 	}
 	writeJSON(w, http.StatusCreated, pairCodeResponse{
 		CodeID:        rec.ID,
 		Code:          setupCode,
-		URI:           pairURI,
+		Link:          links.Link,
+		URI:           links.URI,
+		PhoneReady:    links.PhoneReady,
 		CLICommand:    cliCmd,
 		RequestedRole: rec.RequestedRole,
 		IncludeMesh:   rec.IncludeMesh,
@@ -1043,7 +1180,7 @@ func (h *Handler) handlePairCodeCreate(w http.ResponseWriter, r *http.Request, d
 		ExpiresAt:     rec.ExpiresAt,
 		RelayURL:      relayURL,
 		RelayRouteID:  relayRouteID,
-		TransportMode: transportMode,
+		TransportMode: links.TransportMode,
 	})
 }
 
@@ -1061,7 +1198,26 @@ func (h *Handler) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &body) {
 		return
 	}
-	if body.Match != 0 && body.Match != 1 {
+	if body.Match == 0 {
+		platform := strings.ToLower(strings.TrimSpace(body.Platform))
+		if platform == "" {
+			platform = strings.ToLower(strings.TrimSpace(r.Header.Get(HeaderClientPlatform)))
+		}
+		minVers := h.minClientVersions()
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusUpgradeRequired, clientUpgradeRequiredEnvelope{
+			Error: clientUpgradeRequiredError{
+				Code:    string(ErrorCodeClientUpgradeRequired),
+				Message: "Please update Aura before pairing this device.",
+			},
+			MinVersion:     minVers[platform],
+			CurrentVersion: strings.TrimSpace(r.Header.Get(HeaderClientVersion)),
+			Platform:       platform,
+			DownloadURL:    ClientDownloadURL(platform),
+		})
+		return
+	}
+	if body.Match != 1 {
 		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "unsupported match version")
 		return
 	}
@@ -3073,7 +3229,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 		code = ErrorCode(rawCode)
 		msg = err.Error()
 		switch rawCode {
-		case string(ErrorCodeInvalidArgument), string(ErrorCodeInvalidCursor), string(ErrorCodeSkillUnavailable), string(appdevice.ErrorCodePushInvalid), canvasErrInvalidSpec:
+		case string(ErrorCodeInvalidArgument), string(ErrorCodeInvalidCursor), string(ErrorCodeSkillUnavailable), string(ErrorCodeOriginUnknown), string(appdevice.ErrorCodePushInvalid), canvasErrInvalidSpec:
 			status = http.StatusBadRequest
 		case string(ErrorCodeUnauthorized), string(appdevice.ErrorCodeDeviceUnauthorized), string(appdevice.ErrorCodeDeviceRevoked), string(appdevice.ErrorCodeDeviceIdleExpired), string(appdevice.ErrorCodeCLILoginInvalid), string(appdevice.ErrorCodeCLILoginExpired):
 			status = http.StatusUnauthorized
@@ -3083,13 +3239,15 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusNotFound
 		case string(ErrorCodeUnavailable), canvasErrUnavailable, "staff_unavailable":
 			status = http.StatusServiceUnavailable
+		case string(ErrorCodeRelayUnreachable):
+			status = http.StatusBadGateway
 		case string(appdevice.ErrorCodePairingClaimed), string(appdevice.ErrorCodePairingExpired), string(durablesqlite.ErrorCodeApprovalExpired), string(durablesqlite.ErrorCodeClarificationExpired):
 			status = http.StatusGone
 		case string(appdevice.ErrorCodePairingInvalid):
 			status = http.StatusBadRequest
 		case string(appdevice.ErrorCodePairingLocked), string(appdevice.ErrorCodeCLILoginLocked), string(ErrorCodeRateLimited):
 			status = http.StatusTooManyRequests
-		case string(ErrorCodeConflict), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
+		case string(ErrorCodeConflict), string(ErrorCodeConfigLocked), string(ErrorCodePhoneUnreachable), string(appdevice.ErrorCodePairingUsed), string(appdevice.ErrorCodeDeviceLimit), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
 			status = http.StatusConflict
 		case string(ErrorCodePayloadTooLarge):
 			status = http.StatusRequestEntityTooLarge

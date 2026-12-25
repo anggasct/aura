@@ -44,7 +44,7 @@ func Catalog() operation.Catalog {
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
-				Output:      fieldsOutput(operation.OutputTable, "id", "name", "platform", "capabilities", "paired_at", "last_seen_at", "status"),
+				Output:      fieldsOutput(operation.OutputTable, "id", "name", "platform", "via", "capabilities", "paired_at", "last_seen_at", "status"),
 			},
 			{
 				ID:          operationPair,
@@ -67,7 +67,7 @@ func Catalog() operation.Catalog {
 						Surfaces: []operation.Surface{operation.SurfaceCLI},
 					},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "code", "uri", "fingerprint", "expires_at", "qr", "device_id", "state"),
+				Output: fieldsOutput(operation.OutputRecord, "code_id", "code", "link", "uri", "phone_ready", "fingerprint", "expires_at", "qr", "device_id", "state"),
 			},
 			{
 				ID:          operationRevoke,

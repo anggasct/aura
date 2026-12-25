@@ -175,6 +175,17 @@ func (c *testConfigControl) Restart(_ context.Context, _ *appdevice.Device, _ ap
 	return &appchannel.SystemRestartResponse{Restarting: true, ScheduledAt: time.Now().UTC()}, nil
 }
 
+func (c *testConfigControl) PreflightRelayPatch(context.Context, *appdevice.Device, int64, map[string]any, string, *configcontrol.UnlockProof) error {
+	return c.applyErr
+}
+
+func (c *testConfigControl) CommitRelayPatch(context.Context, *appdevice.Device, int64, map[string]any, string, *configcontrol.UnlockProof) (*appchannel.ConfigApplyResponse, error) {
+	if c.applyErr != nil {
+		return nil, c.applyErr
+	}
+	return &appchannel.ConfigApplyResponse{Revision: 2, ActiveRevision: 2, PendingRestartFields: []string{}}, nil
+}
+
 func TestConfigCapabilityAdminRequiredAndExcludedFromChatDefault(t *testing.T) {
 	rig := newTestRig(t)
 	ctrl := &testConfigControl{}

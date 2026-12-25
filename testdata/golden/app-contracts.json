@@ -5272,6 +5272,7 @@
           "id",
           "name",
           "platform",
+          "via",
           "capabilities",
           "paired_at",
           "last_seen_at",
@@ -5312,8 +5313,11 @@
       "output": {
         "kind": "record",
         "fields": [
+          "code_id",
           "code",
+          "link",
           "uri",
+          "phone_ready",
           "fingerprint",
           "expires_at",
           "qr",
@@ -19834,6 +19838,7 @@
       "path": "/v1/app/pair/code",
       "auth": "owner_approvals",
       "request_fields": [
+        "for",
         "include_mesh",
         "requested_role",
         "suggested_name"
@@ -19845,6 +19850,8 @@
         "expires_at",
         "fingerprint",
         "include_mesh",
+        "link",
+        "phone_ready",
         "relay_route_id",
         "relay_url",
         "requested_role",
@@ -20132,11 +20139,45 @@
     },
     {
       "method": "POST",
+      "path": "/v1/app/relay/check-address",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "address"
+      ],
+      "response_fields": [
+        "result"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/v1/app/relay/disconnect",
       "auth": "owner",
       "response_fields": [
         "closed_sessions",
         "disconnected",
+        "state"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/relay/enable",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "address",
+        "base_revision",
+        "mode",
+        "unlock_proof",
+        "url"
+      ],
+      "response_fields": [
+        "active_clients",
+        "enabled",
+        "last_connected_at",
+        "last_error",
+        "mode",
+        "official_url",
+        "relay_url",
+        "route_id",
         "state"
       ]
     },
@@ -20158,6 +20199,8 @@
         "enabled",
         "last_connected_at",
         "last_error",
+        "mode",
+        "official_url",
         "relay_url",
         "route_id",
         "state"
@@ -20865,6 +20908,7 @@
     "config_field_locked",
     "config_file_secret_ref_forbidden",
     "config_invalid_argument",
+    "config_locked",
     "config_mesh_scope_violation",
     "config_revision_conflict",
     "config_revision_not_found",
@@ -20875,6 +20919,7 @@
     "conflict",
     "connection_failed",
     "csrf_or_origin_rejected",
+    "device_limit",
     "diagnostics_disabled",
     "forbidden",
     "invalid_argument",
@@ -20886,7 +20931,13 @@
     "operation_failed",
     "operation_not_exposed",
     "operation_not_found",
+    "origin_unknown",
+    "pairing_code_expired",
+    "pairing_code_invalid",
+    "pairing_code_locked",
+    "pairing_code_used",
     "payload_too_large",
+    "phone_unreachable",
     "preview_stale",
     "project_archived",
     "project_folder_alias_conflict",
@@ -20908,6 +20959,7 @@
     "qr_login_code_mismatch",
     "qr_login_not_pending",
     "rate_limited",
+    "relay_unreachable",
     "secret_in_use",
     "secret_not_found",
     "selfupdate_backup_failed",

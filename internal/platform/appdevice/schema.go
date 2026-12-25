@@ -8,6 +8,7 @@ const (
 	webSessionStepVersion         = 123
 	pairingRoleMeshStepVersion    = 125
 	webQRLoginStepVersion         = 132
+	pairingViaStepVersion         = 140
 )
 
 const schemaStepSQL = `
@@ -239,6 +240,11 @@ CREATE UNIQUE INDEX app_web_session_id_uidx
     ON app_web_session(session_id) WHERE session_id <> '';
 `
 
+const pairingViaStepSQL = `
+ALTER TABLE app_device ADD COLUMN via TEXT NOT NULL DEFAULT '';
+ALTER TABLE app_pairing_request ADD COLUMN via TEXT NOT NULL DEFAULT '';
+`
+
 func Schema() dbsqlite.SchemaOwner {
 	return dbsqlite.StaticSchema{
 		Name: "appdevice",
@@ -263,6 +269,10 @@ func Schema() dbsqlite.SchemaOwner {
 			{
 				Version: webQRLoginStepVersion,
 				SQL:     webQRLoginStepSQL,
+			},
+			{
+				Version: pairingViaStepVersion,
+				SQL:     pairingViaStepSQL,
 			},
 		},
 	}

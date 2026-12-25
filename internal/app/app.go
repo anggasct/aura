@@ -3802,12 +3802,22 @@ func (b *build) buildOperations() error {
 		if b.server.durableApprovals != nil {
 			onGrantOpened = b.server.durableApprovals.NotifyExternalCardOpened
 		}
+		liveCfg := b.liveCfg
+		fallbackCfg := b.cfg
 		devicesMod, err := devices.New(&devices.ModuleDeps{
 			Store:            b.server.appStore,
 			Identity:         b.server.appIdentity,
 			ApprovalCards:    durablesqlite.NewApprovalCardStore(b.db),
 			ApprovalResolver: approvalResolver,
 			Status:           buildAppDevicesStatus(&b.cfg.Channels.App),
+			StatusFunc: func() devices.StatusInfo {
+				if liveCfg != nil {
+					if cur := liveCfg.Load(); cur != nil {
+						return buildAppDevicesStatus(&cur.Channels.App)
+					}
+				}
+				return buildAppDevicesStatus(&fallbackCfg.Channels.App)
+			},
 			ActiveWSCount: func() int {
 				if b.server.appServer != nil && b.server.appServer.Handler() != nil {
 					return b.server.appServer.Handler().ActiveWSCount()

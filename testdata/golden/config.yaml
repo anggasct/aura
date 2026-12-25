@@ -826,6 +826,7 @@ channels:
     enabled: false
     listen_address: 127.0.0.1:8285
     public_base_url: ""
+    phone_address: ""
     tls_cert_file: ""
     tls_key_file: ""
     pairing_code_ttl: 5m0s
@@ -854,7 +855,6 @@ channels:
     relay:
       enabled: false
       url: ""
-      allowed_public_relay: true
       reconnect_min_backoff: 1s
       reconnect_max_backoff: 30s
       max_concurrent_clients: 8

@@ -31,9 +31,10 @@ const (
 	defaultTokenRotationGrace = 5 * time.Minute
 	defaultGrantRequestTTL    = 10 * time.Minute
 
-	pairingMaxFailedAttempts = 5
-	pairingLockoutDuration   = 10 * time.Minute
-	lastSeenThrottleWindow   = 5 * time.Minute
+	pairingMaxFailedAttempts   = 5
+	pairingLockoutDuration     = 10 * time.Minute
+	pairingCodeRetentionWindow = 24 * time.Hour
+	lastSeenThrottleWindow     = 5 * time.Minute
 )
 
 var tokenBase32 = base32.StdEncoding.WithPadding(base32.NoPadding)
@@ -189,6 +190,17 @@ func (s *Store) CreatePairingCodeWithOptions(ctx context.Context, ownerID, creat
 			return "", nil, fault.New(ErrorCodeMeshDisabled, "mesh is disabled on this station")
 		}
 	}
+	var activeCount int
+	if err := dbsqlite.Conn(ctx, s.db).QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM app_device WHERE owner_id = ? AND revoked_at = ''`,
+		ownerID,
+	).Scan(&activeCount); err != nil {
+		return "", nil, fmt.Errorf("count active devices: %w", err)
+	}
+	if activeCount >= s.maxDevices {
+		return "", nil, fault.New(ErrorCodeDeviceLimit, fmt.Sprintf("active device limit (%d) reached", s.maxDevices))
+	}
 	id, err := randomBase32Lower(8)
 	if err != nil {
 		return "", nil, err
@@ -335,82 +347,6 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 		}
 	}
 
-	now := s.nowUTC()
-	var ownerID, codeRole string
-	var codeIncludeMesh bool
-	var verifyErr error
-	txErr := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
-		conn := dbsqlite.Conn(txCtx, s.db)
-		var secretHash, lockedUntilRaw, consumedAtRaw, expiresAtRaw string
-		var includeMeshInt int
-		err := conn.QueryRowContext(txCtx, `
-			SELECT secret_sha256, owner_id, requested_role, include_mesh, locked_until, consumed_at, expires_at
-			FROM app_pairing_code
-			WHERE id = ?`, codeID).Scan(&secretHash, &ownerID, &codeRole, &includeMeshInt, &lockedUntilRaw, &consumedAtRaw, &expiresAtRaw)
-		if errors.Is(err, sql.ErrNoRows) {
-			verifyErr = fault.New(ErrorCodePairingInvalid, "invalid setup code")
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("read pairing code: %w", err)
-		}
-		codeIncludeMesh = includeMeshInt == 1
-		if consumedAtRaw != "" {
-			verifyErr = fault.New(ErrorCodePairingInvalid, "setup code was already used")
-			return nil
-		}
-		codeExp, parseErr := time.Parse(time.RFC3339Nano, expiresAtRaw)
-		if parseErr != nil || !now.Before(codeExp) {
-			return fault.New(ErrorCodePairingExpired, "setup code has expired")
-		}
-		if lockedUntilRaw != "" {
-			lockedUntil, lockParseErr := time.Parse(time.RFC3339Nano, lockedUntilRaw)
-			if lockParseErr == nil && now.Before(lockedUntil) {
-				return fault.New(ErrorCodePairingLocked, "setup code is temporarily locked")
-			}
-		}
-		if !constantTimeHexEqual(secretHash, sha256Hex(codeSecret)) {
-			lockUntil := formatUTCNano(now.Add(pairingLockoutDuration))
-			var updatedFails int
-			if scanErr := conn.QueryRowContext(txCtx, `
-				UPDATE app_pairing_code
-				SET failed_attempts = failed_attempts + 1,
-				    locked_until = CASE WHEN failed_attempts + 1 >= ? THEN ? ELSE locked_until END
-				WHERE id = ? AND consumed_at = ''
-				RETURNING failed_attempts`, pairingMaxFailedAttempts, lockUntil, codeID).Scan(&updatedFails); scanErr != nil {
-				return fault.New(ErrorCodePairingInvalid, "invalid setup code")
-			}
-			if updatedFails >= pairingMaxFailedAttempts {
-				verifyErr = fault.New(ErrorCodePairingLocked, "too many invalid setup code attempts")
-				return nil
-			}
-			verifyErr = fault.New(ErrorCodePairingInvalid, "invalid setup code")
-			return nil
-		}
-		return nil
-	})
-	if txErr != nil {
-		return nil, txErr
-	}
-	if verifyErr != nil {
-		return nil, verifyErr
-	}
-
-	reqRole := strings.TrimSpace(req.RequestedRole)
-	if reqRole == "" {
-		reqRole = codeRole
-	}
-	reqRole, err = ValidateDeviceRole(reqRole)
-	if err != nil {
-		return nil, err
-	}
-	if DeviceRoleRank(reqRole) > DeviceRoleRank(codeRole) {
-		return nil, fault.New(ErrorCodeRoleEscalationDenied, "requested_role exceeds pairing code role")
-	}
-	if meshEnroll != nil && (!codeIncludeMesh || reqRole != RoleStandalone) {
-		return nil, fault.New(ErrorCodeRoleEscalationDenied, "mesh enrollment is not permitted by this pairing code")
-	}
-
 	reqTok, err := randomBase32Lower(20)
 	if err != nil {
 		return nil, err
@@ -438,85 +374,156 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 		}
 		meshEnrollJSON = string(rawMesh)
 	}
-	digestRaw, err := json.Marshal(pairingDigestPayload{
-		DeviceName:            deviceName,
-		Platform:              platform,
-		PublicKeyAlg:          keyAlg,
-		PublicKeyB64:          normalizedPub,
-		RequestID:             requestID,
-		RequestedCapabilities: caps,
-		RequestedRole:         reqRole,
-		MeshEnroll:            meshEnroll,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("encode pairing digest payload: %w", err)
-	}
-	argsDigest := sha256Hex(string(digestRaw))
-	fullArgs := string(digestRaw)
+
+	now := s.nowUTC()
+	nowStr := formatUTCNano(now)
 	reqExpires := now.Add(s.pairingRequestTTL)
+	normalizedVia := NormalizePairingVia(req.Via)
 
-	matchNumber := ""
-	if s.identity != nil && s.identity.Fingerprint() != "" {
-		mn, mnErr := relayproto.PairMatchNumberFromBase64(requestID, keyAlg, normalizedPub, s.identity.Fingerprint())
-		if mnErr != nil {
-			return nil, fmt.Errorf("compute pairing match number: %w", mnErr)
+	var (
+		reqRole   string
+		card      *durable.ApprovalCard
+		verifyErr error
+	)
+	txErr := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := dbsqlite.Conn(txCtx, s.db)
+		var secretHash, ownerID, codeRole, lockedUntilRaw, consumedAtRaw, expiresAtRaw string
+		var includeMeshInt int
+		err := conn.QueryRowContext(txCtx, `
+			SELECT secret_sha256, owner_id, requested_role, include_mesh, locked_until, consumed_at, expires_at
+			FROM app_pairing_code
+			WHERE id = ?`, codeID).Scan(&secretHash, &ownerID, &codeRole, &includeMeshInt, &lockedUntilRaw, &consumedAtRaw, &expiresAtRaw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fault.New(ErrorCodePairingInvalid, "invalid setup code")
 		}
-		matchNumber = mn
-	}
-	pairingPayload := PairingApprovalPayload{
-		CodeID:      codeID,
-		DeviceName:  deviceName,
-		Platform:    platform,
-		Role:        reqRole,
-		RoleLabel:   DescribePairingRole(reqRole, meshEnroll != nil),
-		MatchNumber: matchNumber,
-		Via:         NormalizePairingVia(req.Via),
-		Abilities:   DescribeCapabilities(caps),
-	}
-	if meshEnroll != nil {
-		pairingPayload.Mesh = &PairingApprovalMesh{
-			NodeID:       meshEnroll.NodeID,
-			MeshRole:     meshEnroll.MeshRole,
-			SigAlg:       meshEnroll.SigAlg,
-			SigKeyPrefix: shortFingerprint(meshEnroll.PubKeySigB64),
-			KEMAlg:       meshEnroll.KEMAlg,
-			KEMKeyPrefix: shortFingerprint(meshEnroll.PubKeyKEMB64),
-			LeaderNotice: "Single-leader fencing remains active for cron and bots.",
+		if err != nil {
+			return fmt.Errorf("read pairing code: %w", err)
 		}
-	}
-	pairingPayloadRaw, err := json.Marshal(pairingPayload)
-	if err != nil {
-		return nil, fmt.Errorf("encode pairing payload: %w", err)
-	}
-	cardText := FormatPairingApprovalCardText(&pairingPayload)
+		codeIncludeMesh := includeMeshInt == 1
+		if consumedAtRaw != "" {
+			return fault.New(ErrorCodePairingUsed, "setup code was already used")
+		}
+		codeExp, parseErr := time.Parse(time.RFC3339Nano, expiresAtRaw)
+		if parseErr != nil || !now.Before(codeExp) {
+			return fault.New(ErrorCodePairingExpired, "setup code has expired")
+		}
+		if lockedUntilRaw != "" {
+			lockedUntil, lockParseErr := time.Parse(time.RFC3339Nano, lockedUntilRaw)
+			if lockParseErr == nil && now.Before(lockedUntil) {
+				return fault.New(ErrorCodePairingLocked, "setup code is temporarily locked")
+			}
+		}
+		if !constantTimeHexEqual(secretHash, sha256Hex(codeSecret)) {
+			lockUntil := formatUTCNano(now.Add(pairingLockoutDuration))
+			var updatedFails int
+			scanErr := conn.QueryRowContext(txCtx, `
+				UPDATE app_pairing_code
+				SET failed_attempts = failed_attempts + 1,
+				    locked_until = CASE WHEN failed_attempts + 1 >= ? THEN ? ELSE locked_until END
+				WHERE id = ? AND consumed_at = ''
+				RETURNING failed_attempts`, pairingMaxFailedAttempts, lockUntil, codeID).Scan(&updatedFails)
+			if scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
+				return fmt.Errorf("record failed pairing attempt: %w", scanErr)
+			}
+			if scanErr == nil && updatedFails >= pairingMaxFailedAttempts {
+				verifyErr = fault.New(ErrorCodePairingLocked, "too many invalid setup code attempts")
+				return nil
+			}
+			verifyErr = fault.New(ErrorCodePairingInvalid, "invalid setup code")
+			return nil
+		}
 
-	card := &durable.ApprovalCard{
-		TokenID:            approvalTokenID,
-		ApprovalID:         "pairing:" + requestID,
-		Kind:               durable.ApprovalKindPairing,
-		RiskClass:          durable.ApprovalRiskTrustGrant,
-		FreshApproval:      true,
-		SignalName:         "pairing:" + requestID,
-		SessionID:          "system/pairing/" + requestID,
-		TurnID:             requestID,
-		ToolName:           "devices.pair",
-		ToolVersion:        "v1",
-		ArgumentsDigest:    argsDigest,
-		Requester:          ownerID,
-		RequesterClass:     string(principal.ClassOwner),
-		PersonaID:          "main",
-		Channel:            durable.ApprovalChannelApp,
-		CardText:           cardText,
-		FullArgumentsText:  &fullArgs,
-		PairingPayloadJSON: string(pairingPayloadRaw),
-		State:              durable.ApprovalCardStatePending,
-		CreatedAt:          now,
-		ExpiresAt:          reqExpires,
-	}
+		reqRole = strings.TrimSpace(req.RequestedRole)
+		if reqRole == "" {
+			reqRole = codeRole
+		}
+		reqRole, err = ValidateDeviceRole(reqRole)
+		if err != nil {
+			return err
+		}
+		if DeviceRoleRank(reqRole) > DeviceRoleRank(codeRole) {
+			return fault.New(ErrorCodeRoleEscalationDenied, "requested_role exceeds pairing code role")
+		}
+		if meshEnroll != nil && (!codeIncludeMesh || reqRole != RoleStandalone) {
+			return fault.New(ErrorCodeRoleEscalationDenied, "mesh enrollment is not permitted by this pairing code")
+		}
 
-	err = dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
-		nowStr := formatUTCNano(now)
-		res, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+		digestRaw, err := json.Marshal(pairingDigestPayload{
+			DeviceName:            deviceName,
+			Platform:              platform,
+			PublicKeyAlg:          keyAlg,
+			PublicKeyB64:          normalizedPub,
+			RequestID:             requestID,
+			RequestedCapabilities: caps,
+			RequestedRole:         reqRole,
+			MeshEnroll:            meshEnroll,
+		})
+		if err != nil {
+			return fmt.Errorf("encode pairing digest payload: %w", err)
+		}
+		argsDigest := sha256Hex(string(digestRaw))
+		fullArgs := string(digestRaw)
+
+		matchNumber := ""
+		if s.identity != nil && s.identity.Fingerprint() != "" {
+			mn, mnErr := relayproto.PairMatchNumberFromBase64(requestID, keyAlg, normalizedPub, s.identity.Fingerprint())
+			if mnErr != nil {
+				return fmt.Errorf("compute pairing match number: %w", mnErr)
+			}
+			matchNumber = mn
+		}
+		pairingPayload := PairingApprovalPayload{
+			CodeID:      codeID,
+			DeviceName:  deviceName,
+			Platform:    platform,
+			Role:        reqRole,
+			RoleLabel:   DescribePairingRoleForDevice(reqRole, platform, meshEnroll != nil),
+			MatchNumber: matchNumber,
+			Via:         normalizedVia,
+			Abilities:   DescribeCapabilities(caps),
+		}
+		if meshEnroll != nil {
+			pairingPayload.Mesh = &PairingApprovalMesh{
+				NodeID:       meshEnroll.NodeID,
+				MeshRole:     meshEnroll.MeshRole,
+				SigAlg:       meshEnroll.SigAlg,
+				SigKeyPrefix: shortFingerprint(meshEnroll.PubKeySigB64),
+				KEMAlg:       meshEnroll.KEMAlg,
+				KEMKeyPrefix: shortFingerprint(meshEnroll.PubKeyKEMB64),
+				LeaderNotice: "Single-leader fencing remains active for cron and bots.",
+			}
+		}
+		pairingPayloadRaw, err := json.Marshal(pairingPayload)
+		if err != nil {
+			return fmt.Errorf("encode pairing payload: %w", err)
+		}
+		cardText := FormatPairingApprovalCardText(&pairingPayload)
+
+		card = &durable.ApprovalCard{
+			TokenID:            approvalTokenID,
+			ApprovalID:         "pairing:" + requestID,
+			Kind:               durable.ApprovalKindPairing,
+			RiskClass:          durable.ApprovalRiskTrustGrant,
+			FreshApproval:      true,
+			SignalName:         "pairing:" + requestID,
+			SessionID:          "system/pairing/" + requestID,
+			TurnID:             requestID,
+			ToolName:           "devices.pair",
+			ToolVersion:        "v1",
+			ArgumentsDigest:    argsDigest,
+			Requester:          ownerID,
+			RequesterClass:     string(principal.ClassOwner),
+			PersonaID:          "main",
+			Channel:            durable.ApprovalChannelApp,
+			CardText:           cardText,
+			FullArgumentsText:  &fullArgs,
+			PairingPayloadJSON: string(pairingPayloadRaw),
+			State:              durable.ApprovalCardStatePending,
+			CreatedAt:          now,
+			ExpiresAt:          reqExpires,
+		}
+
+		res, execErr := conn.ExecContext(txCtx, `
 			UPDATE app_pairing_code
 			SET consumed_at = ?
 			WHERE id = ?
@@ -533,19 +540,37 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 			return fmt.Errorf("pairing code rows affected: %w", rowsErr)
 		}
 		if affected != 1 {
+			var reConsumed, reLocked, reExpires string
+			reErr := conn.QueryRowContext(txCtx, `
+				SELECT consumed_at, locked_until, expires_at
+				FROM app_pairing_code
+				WHERE id = ?`, codeID).Scan(&reConsumed, &reLocked, &reExpires)
+			if reErr == nil {
+				if reConsumed != "" {
+					return fault.New(ErrorCodePairingUsed, "setup code was already used")
+				}
+				if expTime, pErr := time.Parse(time.RFC3339Nano, reExpires); pErr != nil || !now.Before(expTime) {
+					return fault.New(ErrorCodePairingExpired, "setup code has expired")
+				}
+				if reLocked != "" {
+					if lockTime, pErr := time.Parse(time.RFC3339Nano, reLocked); pErr == nil && now.Before(lockTime) {
+						return fault.New(ErrorCodePairingLocked, "setup code is temporarily locked")
+					}
+				}
+			}
 			return fault.New(ErrorCodePairingInvalid, "setup code is no longer valid")
 		}
-		if _, execErr = dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+		if _, execErr = conn.ExecContext(txCtx, `
 			INSERT INTO app_pairing_request (
 				id, pairing_code_id, poll_token_sha256, device_name, platform,
 				public_key_alg, public_key_b64, requested_capabilities_json,
-				requested_role, mesh_enroll_json,
+				requested_role, via, mesh_enroll_json,
 				approval_token_id, state, device_id, issued_credential_enc,
 				expires_at, created_at, decided_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?, '')`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?, '')`,
 			requestID, codeID, sha256Hex(pollToken), deviceName, platform,
 			keyAlg, normalizedPub, string(capsJSON),
-			reqRole, meshEnrollJSON,
+			reqRole, normalizedVia, meshEnrollJSON,
 			approvalTokenID, formatUTCNano(reqExpires), nowStr,
 		); execErr != nil {
 			return fmt.Errorf("insert pairing request: %w", execErr)
@@ -557,8 +582,11 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 		}
 		return nil
 	})
-	if err != nil {
-		return nil, err
+	if txErr != nil {
+		return nil, txErr
+	}
+	if verifyErr != nil {
+		return nil, verifyErr
 	}
 
 	return &RedeemPairingResult{
@@ -571,6 +599,7 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 			PublicKeyB64:          normalizedPub,
 			RequestedCapabilities: caps,
 			RequestedRole:         reqRole,
+			Via:                   normalizedVia,
 			MeshEnroll:            meshEnroll,
 			ApprovalTokenID:       approvalTokenID,
 			State:                 PairingStatePending,
@@ -922,14 +951,14 @@ func (s *Store) OnResolved(ctx context.Context, card *durable.ApprovalCard, deci
 	case durable.ApprovalKindPairing:
 		return dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
 			txConn := dbsqlite.Conn(txCtx, s.db)
-			var reqID, codeID, devName, platform, keyAlg, keyB64, capsJSON, reqRole, meshEnrollJSON, state string
+			var reqID, codeID, devName, platform, keyAlg, keyB64, capsJSON, reqRole, via, meshEnrollJSON, state string
 			err := txConn.QueryRowContext(txCtx, `
 				SELECT id, pairing_code_id, device_name, platform, public_key_alg, public_key_b64,
-				       requested_capabilities_json, requested_role, mesh_enroll_json, state
+				       requested_capabilities_json, requested_role, via, mesh_enroll_json, state
 				FROM app_pairing_request
 				WHERE approval_token_id = ?`, card.TokenID).Scan(
 				&reqID, &codeID, &devName, &platform, &keyAlg, &keyB64,
-				&capsJSON, &reqRole, &meshEnrollJSON, &state,
+				&capsJSON, &reqRole, &via, &meshEnrollJSON, &state,
 			)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
@@ -973,15 +1002,16 @@ func (s *Store) OnResolved(ctx context.Context, card *durable.ApprovalCard, deci
 			}
 			fullCred := DeviceCredentialPrefix + deviceID + "_" + secret
 			idleExp := formatUTCNano(now.Add(s.deviceIdleExpiry))
+			deviceVia := NormalizePairingVia(via)
 			if _, err := txConn.ExecContext(txCtx, `
 				INSERT INTO app_device (
-					id, owner_id, principal_id, principal_class, name, platform,
+					id, owner_id, principal_id, principal_class, name, platform, via,
 					public_key_alg, public_key_b64, capabilities_json,
 					secret_sha256, prev_secret_sha256, prev_secret_expires_at, last_rotate_key,
 					credential_version, push_provider, push_target, push_environment,
 					paired_at, last_seen_at, idle_expires_at, revoked_at
-				) VALUES (?, ?, ?, 'owner', ?, ?, ?, ?, ?, ?, '', '', '', 1, '', '', '', ?, ?, ?, '')`,
-				deviceID, ownerID, ownerID, devName, platform,
+				) VALUES (?, ?, ?, 'owner', ?, ?, ?, ?, ?, ?, ?, '', '', '', 1, '', '', '', ?, ?, ?, '')`,
+				deviceID, ownerID, ownerID, devName, platform, deviceVia,
 				keyAlg, keyB64, capsJSON, sha256Hex(secret),
 				nowStr, nowStr, idleExp,
 			); err != nil {
@@ -1465,8 +1495,28 @@ func (s *Store) ClearDevicePush(ctx context.Context, deviceID string) error {
 	return nil
 }
 
+func (s *Store) UpdateDeviceVia(ctx context.Context, deviceID, via string) error {
+	if s == nil || s.db == nil {
+		return invalidArg("app device store requires a database")
+	}
+	deviceID = strings.ToLower(strings.TrimSpace(deviceID))
+	if deviceID == "" {
+		return invalidArg("device_id is required")
+	}
+	normalized := NormalizePairingVia(via)
+	if _, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE app_device
+		SET via = ?
+		WHERE id = ? AND revoked_at = '' AND via <> ?`,
+		normalized, deviceID, normalized,
+	); err != nil {
+		return fmt.Errorf("update device via: %w", err)
+	}
+	return nil
+}
+
 const deviceColumns = `
-	id, owner_id, principal_id, principal_class, name, platform,
+	id, owner_id, principal_id, principal_class, name, platform, via,
 	public_key_alg, public_key_b64, capabilities_json,
 	secret_sha256, prev_secret_sha256, prev_secret_expires_at, last_rotate_key,
 	credential_version, push_provider, push_target, push_environment,
@@ -1476,7 +1526,7 @@ func scanDevice(scanner interface{ Scan(dest ...any) error }) (*Device, error) {
 	var d Device
 	var capsJSON, prevExpRaw, pairedRaw, lastSeenRaw, idleExpRaw, revokedRaw string
 	if err := scanner.Scan(
-		&d.ID, &d.OwnerID, &d.PrincipalID, &d.PrincipalClass, &d.Name, &d.Platform,
+		&d.ID, &d.OwnerID, &d.PrincipalID, &d.PrincipalClass, &d.Name, &d.Platform, &d.Via,
 		&d.PublicKeyAlg, &d.PublicKeyB64, &capsJSON,
 		&d.secretSHA256, &d.prevSecretSHA256, &prevExpRaw, &d.lastRotateKey,
 		&d.CredentialVersion, &d.PushProvider, &d.PushTarget, &d.PushEnvironment,
@@ -1569,12 +1619,12 @@ func (s *Store) GetPairingRequestByCodeID(ctx context.Context, codeID string) (*
 	var capsJSON, expRaw, createdRaw, decidedRaw string
 	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
 		SELECT id, pairing_code_id, device_name, platform, public_key_alg, public_key_b64,
-		       requested_capabilities_json, approval_token_id, state, device_id,
+		       requested_capabilities_json, via, approval_token_id, state, device_id,
 		       expires_at, created_at, decided_at
 		FROM app_pairing_request
 		WHERE pairing_code_id = ?`, codeID).Scan(
 		&pr.ID, &pr.PairingCodeID, &pr.DeviceName, &pr.Platform, &pr.PublicKeyAlg, &pr.PublicKeyB64,
-		&capsJSON, &pr.ApprovalTokenID, &pr.State, &pr.DeviceID, &expRaw, &createdRaw, &decidedRaw,
+		&capsJSON, &pr.Via, &pr.ApprovalTokenID, &pr.State, &pr.DeviceID, &expRaw, &createdRaw, &decidedRaw,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -1797,10 +1847,13 @@ func (s *Store) ScrubExpired(ctx context.Context) (int64, error) {
 		n, _ = res.RowsAffected()
 		total += n
 
+		codeCutoffStr := formatUTCNano(now.Add(-pairingCodeRetentionWindow))
 		res, err = conn.ExecContext(txCtx, `
 			DELETE FROM app_pairing_code
 			WHERE expires_at <= ?
-			  AND NOT EXISTS (SELECT 1 FROM app_pairing_request r WHERE r.pairing_code_id = app_pairing_code.id AND r.state = 'pending')`, nowStr)
+			  AND (consumed_at = '' OR consumed_at <= ?)
+			  AND NOT EXISTS (SELECT 1 FROM app_pairing_request r WHERE r.pairing_code_id = app_pairing_code.id AND r.state = 'pending')`,
+			codeCutoffStr, codeCutoffStr)
 		if err != nil {
 			return fmt.Errorf("purge expired pairing codes: %w", err)
 		}
@@ -1903,12 +1956,12 @@ func (s *Store) CreateBootstrapOwnerDevice(ctx context.Context, req *BootstrapOw
 	conn := dbsqlite.Conn(ctx, s.db)
 	if _, err := conn.ExecContext(ctx, `
 		INSERT INTO app_device (
-			id, owner_id, principal_id, principal_class, name, platform,
+			id, owner_id, principal_id, principal_class, name, platform, via,
 			public_key_alg, public_key_b64, capabilities_json,
 			secret_sha256, prev_secret_sha256, prev_secret_expires_at, last_rotate_key,
 			credential_version, push_provider, push_target, push_environment,
 			paired_at, last_seen_at, idle_expires_at, revoked_at
-		) VALUES (?, ?, ?, 'owner', ?, ?, ?, ?, ?, ?, '', '', '', 1, '', '', '', ?, ?, ?, '')`,
+		) VALUES (?, ?, ?, 'owner', ?, ?, 'local', ?, ?, ?, ?, '', '', '', 1, '', '', '', ?, ?, ?, '')`,
 		deviceID, ownerID, ownerID, devName, platform,
 		keyAlg, normalizedPub, string(capsJSON), sha256Hex(secretRaw),
 		nowStr, nowStr, idleExpStr,
@@ -1923,6 +1976,7 @@ func (s *Store) CreateBootstrapOwnerDevice(ctx context.Context, req *BootstrapOw
 		PrincipalClass:    string(principal.ClassOwner),
 		Name:              devName,
 		Platform:          platform,
+		Via:               PairingViaLocal,
 		PublicKeyAlg:      keyAlg,
 		PublicKeyB64:      normalizedPub,
 		Capabilities:      caps,

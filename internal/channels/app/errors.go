@@ -28,6 +28,10 @@ const (
 	ErrorCodeCSRFOrOriginRejected  ErrorCode = "csrf_or_origin_rejected"
 	ErrorCodeWorkspacePathDenied   ErrorCode = "workspace_path_denied"
 	ErrorCodeClientUpgradeRequired ErrorCode = "client_upgrade_required"
+	ErrorCodeOriginUnknown         ErrorCode = "origin_unknown"
+	ErrorCodePhoneUnreachable      ErrorCode = "phone_unreachable"
+	ErrorCodeRelayUnreachable      ErrorCode = "relay_unreachable"
+	ErrorCodeConfigLocked          ErrorCode = "config_locked"
 )
 
 func invalidArg(msg string) error {

@@ -202,6 +202,7 @@ func TestPairCodeRoleEscalationAndNodeControlEndpoints(t *testing.T) {
 		"public_key_b64":         base64.StdEncoding.EncodeToString(candPub),
 		"requested_capabilities": []string{"nodes"},
 		"requested_role":         "standalone",
+		"match":                  1,
 	})
 	if err != nil {
 		t.Fatalf("marshal escalation body: %v", err)

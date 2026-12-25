@@ -24,6 +24,11 @@ const (
 	RelayStateReconnecting = "reconnecting"
 	RelayStateConnected    = "connected"
 
+	RelayModeOff      = "off"
+	RelayModeOfficial = "official"
+	RelayModeCustom   = "custom"
+	RelayModeAddress  = "address"
+
 	relayDialTimeout          = 10 * time.Second
 	relaySessionInboundFrames = 64
 	relayDaemonOutboundFrames = 256
@@ -32,6 +37,8 @@ const (
 
 type RelayStatus struct {
 	Enabled         bool   `json:"enabled"`
+	Mode            string `json:"mode"`
+	OfficialURL     string `json:"official_url"`
 	State           string `json:"state"`
 	RelayURL        string `json:"relay_url,omitempty"`
 	RouteID         string `json:"route_id,omitempty"`
@@ -191,11 +198,14 @@ type RelayManager struct {
 	logger        *slog.Logger
 	unauthLimiter *tokenBucketLimiter
 	wakeCh        chan struct{}
+	enableMu      sync.Mutex
 
 	mu              sync.Mutex
 	cfg             RelayConfig
 	state           string
 	paused          bool
+	loopRunning     bool
+	stateCh         chan struct{}
 	lastConnectedAt time.Time
 	lastError       string
 	activeConn      *relayDaemonConn
@@ -222,8 +232,24 @@ func newRelayManager(handler *Handler, identity *appdevice.ServerIdentity, cfg R
 		wakeCh:        make(chan struct{}, 1),
 		cfg:           cfg,
 		state:         initState,
+		stateCh:       make(chan struct{}),
 		sessions:      make(map[[relayproto.SessionIDBytes]byte]*relayDaemonSession),
 	}
+}
+
+func (m *RelayManager) notifyStateChangedLocked() {
+	if m.stateCh != nil {
+		close(m.stateCh)
+	}
+	m.stateCh = make(chan struct{})
+}
+
+func relayConfigEqual(a, b RelayConfig) bool {
+	return a.Enabled == b.Enabled &&
+		strings.TrimSpace(a.URL) == strings.TrimSpace(b.URL) &&
+		a.ReconnectMinBackoff == b.ReconnectMinBackoff &&
+		a.ReconnectMaxBackoff == b.ReconnectMaxBackoff &&
+		a.MaxConcurrentClients == b.MaxConcurrentClients
 }
 
 func (m *RelayManager) CurrentConfig() RelayConfig {
@@ -253,8 +279,19 @@ func (m *RelayManager) Status() RelayStatus {
 			routeID = r
 		}
 	}
+	officialURL := OfficialRelayURL()
+	mode := RelayModeOff
+	if cfg.Enabled && strings.TrimSpace(cfg.URL) != "" {
+		if officialURL != "" && matchesCanonicalRelayURL(cfg.URL, officialURL) {
+			mode = RelayModeOfficial
+		} else {
+			mode = RelayModeCustom
+		}
+	}
 	st := RelayStatus{
 		Enabled:       cfg.Enabled,
+		Mode:          mode,
+		OfficialURL:   officialURL,
 		State:         state,
 		RelayURL:      strings.TrimSpace(cfg.URL),
 		RouteID:       routeID,
@@ -276,6 +313,10 @@ func (m *RelayManager) ApplyConfig(cfg RelayConfig) error {
 	}
 	m.mu.Lock()
 	prev := m.cfg
+	if relayConfigEqual(prev, cfg) {
+		m.mu.Unlock()
+		return nil
+	}
 	m.cfg = cfg
 	var tearDownConn *relayDaemonConn
 	var tearDownSessions []*relayDaemonSession
@@ -286,13 +327,14 @@ func (m *RelayManager) ApplyConfig(cfg RelayConfig) error {
 		tearDownConn, tearDownSessions = m.detachActiveLocked()
 	} else {
 		m.paused = false
-		if !prev.Enabled || strings.TrimSpace(prev.URL) != strings.TrimSpace(cfg.URL) {
+		if !prev.Enabled || !matchesCanonicalRelayURL(prev.URL, cfg.URL) {
 			m.state = RelayStateReconnecting
 			tearDownConn, tearDownSessions = m.detachActiveLocked()
 		} else if m.state == RelayStatePaused || m.state == RelayStateDisabled {
 			m.state = RelayStateReconnecting
 		}
 	}
+	m.notifyStateChangedLocked()
 	m.mu.Unlock()
 
 	for _, s := range tearDownSessions {
@@ -303,6 +345,177 @@ func (m *RelayManager) ApplyConfig(cfg RelayConfig) error {
 		_ = tearDownConn.ws.CloseNow()
 	}
 	m.wake()
+	return nil
+}
+
+func (m *RelayManager) ResumeIfPaused() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if !m.cfg.Enabled || !m.paused {
+		m.mu.Unlock()
+		return
+	}
+	m.paused = false
+	if m.activeConn == nil {
+		m.state = RelayStateReconnecting
+	}
+	m.notifyStateChangedLocked()
+	m.mu.Unlock()
+	m.wake()
+}
+
+func (m *RelayManager) ProbeAndApply(ctx context.Context, targetURL string, commitFn func(context.Context) error) error {
+	if m == nil {
+		return fault.New(ErrorCodeUnavailable, "relay manager is unavailable")
+	}
+	if m.identity == nil {
+		return fault.New(ErrorCodeUnavailable, "server identity is unavailable")
+	}
+	if commitFn == nil {
+		return fault.New(ErrorCodeInvalidArgument, "commit callback is required")
+	}
+	targetHost, err := relayproto.CanonicalHostPort(strings.TrimSpace(targetURL))
+	if err != nil {
+		return fault.Wrap(ErrorCodeInvalidArgument, "invalid relay url", err)
+	}
+
+	m.enableMu.Lock()
+	defer m.enableMu.Unlock()
+
+	m.mu.Lock()
+	currentHost, _ := relayproto.CanonicalHostPort(strings.TrimSpace(m.cfg.URL))
+	if m.state == RelayStateConnected && m.activeConn != nil && currentHost == targetHost {
+		m.mu.Unlock()
+		if err := commitFn(ctx); err != nil {
+			return err
+		}
+		m.ResumeIfPaused()
+		return nil
+	}
+	coalesceSameHost := m.loopRunning && m.cfg.Enabled && !m.paused && m.state == RelayStateReconnecting && currentHost == targetHost
+	m.mu.Unlock()
+
+	if coalesceSameHost {
+		m.wake()
+		timer := time.NewTimer(relayDialTimeout)
+		defer timer.Stop()
+		for {
+			m.mu.Lock()
+			curHost, _ := relayproto.CanonicalHostPort(strings.TrimSpace(m.cfg.URL))
+			if m.state == RelayStateConnected && m.activeConn != nil && curHost == targetHost {
+				m.mu.Unlock()
+				if err := commitFn(ctx); err != nil {
+					return err
+				}
+				m.ResumeIfPaused()
+				return nil
+			}
+			stillCoalescing := m.loopRunning && m.cfg.Enabled && !m.paused && m.state == RelayStateReconnecting && curHost == targetHost
+			ch := m.stateCh
+			m.mu.Unlock()
+			if !stillCoalescing {
+				break
+			}
+			select {
+			case <-ch:
+			case <-timer.C:
+				return fault.New(ErrorCodeRelayUnreachable, "relay server did not connect within timeout")
+			case <-ctx.Done():
+				return fault.Wrap(ErrorCodeRelayUnreachable, "relay connection cancelled", ctx.Err())
+			}
+		}
+	}
+
+	if err := m.probeRelayConnection(ctx, targetURL); err != nil {
+		return fault.Wrap(ErrorCodeRelayUnreachable, "relay server is unreachable", err)
+	}
+	if err := commitFn(ctx); err != nil {
+		return err
+	}
+	m.ResumeIfPaused()
+	return nil
+}
+
+func (m *RelayManager) probeRelayConnection(ctx context.Context, rawURL string) error {
+	dialURL, expectedHost, err := buildDaemonDialURL(rawURL)
+	if err != nil {
+		return err
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, relayDialTimeout)
+	defer cancel()
+	ws, resp, err := websocket.Dial(dialCtx, dialURL, &websocket.DialOptions{
+		Subprotocols: []string{relayproto.Subprotocol},
+	})
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		return err
+	}
+	if ws.Subprotocol() != relayproto.Subprotocol {
+		_ = ws.CloseNow()
+		return fault.New(ErrorCodeRelayUnreachable, "relay server did not negotiate required subprotocol")
+	}
+	ws.SetReadLimit(relayproto.DefaultMaxFrameBytes + relayproto.DaemonFrameHeaderSize)
+
+	msgType, challengeRaw, err := ws.Read(dialCtx)
+	if err != nil || msgType != websocket.MessageText {
+		_ = ws.CloseNow()
+		return errors.New("failed to read relay challenge")
+	}
+	var ch relayproto.ChallengeMessage
+	if err := json.Unmarshal(challengeRaw, &ch); err != nil || ch.Type != relayproto.MsgTypeChallenge {
+		_ = ws.CloseNow()
+		return errors.New("invalid relay challenge message")
+	}
+	challengeHost, err := relayproto.CanonicalHostPort(ch.RelayHost)
+	if err != nil || challengeHost != expectedHost {
+		_ = ws.CloseNow()
+		return fault.New(ErrorCodeRelayUnreachable, "relay_host mismatch during probe")
+	}
+	nonceRaw, err := relayproto.DecodeHexNonce32(ch.Nonce)
+	if err != nil {
+		_ = ws.CloseNow()
+		return err
+	}
+	powNonce, err := relayproto.SolvePoW(dialCtx, nonceRaw, ch.PoWBits)
+	if err != nil {
+		_ = ws.CloseNow()
+		return err
+	}
+	routeID, pubB64, sigB64, err := m.identity.SignRelayRegistration(expectedHost, nonceRaw)
+	if err != nil {
+		_ = ws.CloseNow()
+		return err
+	}
+	regRaw, err := json.Marshal(relayproto.RegisterMessage{
+		Type:             relayproto.MsgTypeRegister,
+		RouteID:          routeID,
+		Ed25519PubKeyB64: pubB64,
+		SignatureB64:     sigB64,
+		PoWNonce:         powNonce,
+	})
+	if err != nil {
+		_ = ws.CloseNow()
+		return err
+	}
+	if err := ws.Write(dialCtx, websocket.MessageText, regRaw); err != nil {
+		_ = ws.CloseNow()
+		return err
+	}
+	ackType, ackRaw, err := ws.Read(dialCtx)
+	if err != nil || ackType != websocket.MessageText {
+		_ = ws.CloseNow()
+		return errors.New("failed to read relay registration confirmation")
+	}
+	var ack relayproto.RegisteredMessage
+	if err := json.Unmarshal(ackRaw, &ack); err != nil || ack.Type != relayproto.MsgTypeRegistered || ack.RouteID != routeID {
+		_ = ws.CloseNow()
+		return errors.New("invalid relay registration confirmation")
+	}
+	_ = ws.Close(websocket.StatusNormalClosure, "probe_ok")
 	return nil
 }
 
@@ -318,6 +531,7 @@ func (m *RelayManager) DisconnectAndPause() int {
 		m.state = RelayStateDisabled
 	}
 	conn, sessions := m.detachActiveLocked()
+	m.notifyStateChangedLocked()
 	m.mu.Unlock()
 
 	for _, s := range sessions {
@@ -344,6 +558,7 @@ func (m *RelayManager) Reconnect() error {
 	if m.activeConn == nil {
 		m.state = RelayStateReconnecting
 	}
+	m.notifyStateChangedLocked()
 	m.mu.Unlock()
 	m.wake()
 	return nil
@@ -390,9 +605,15 @@ func (m *RelayManager) Run(ctx context.Context) error {
 	if m == nil {
 		return fault.New(ErrorCodeUnavailable, "relay manager is nil")
 	}
+	m.mu.Lock()
+	m.loopRunning = true
+	m.notifyStateChangedLocked()
+	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
+		m.loopRunning = false
 		conn, sessions := m.detachActiveLocked()
+		m.notifyStateChangedLocked()
 		m.mu.Unlock()
 		for _, s := range sessions {
 			s.closeAndZero("daemon_shutdown", false)
@@ -612,6 +833,7 @@ func (m *RelayManager) connectAndServe(ctx context.Context, cfg RelayConfig) (bo
 	m.state = RelayStateConnected
 	m.lastConnectedAt = m.clock().UTC()
 	m.lastError = ""
+	m.notifyStateChangedLocked()
 	m.mu.Unlock()
 
 	var wg sync.WaitGroup

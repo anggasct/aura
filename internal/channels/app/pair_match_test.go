@@ -16,8 +16,6 @@ import (
 )
 
 func TestPairRedeemMatchFieldAndApprovalCardPairingPayload(t *testing.T) {
-	t.Parallel()
-
 	rig := newTestRig(t)
 	ctx := t.Context()
 
@@ -142,6 +140,15 @@ func TestPairRedeemMatchFieldAndApprovalCardPairingPayload(t *testing.T) {
 		t.Fatalf("unexpected abilities: %v", card.Pairing.Abilities)
 	}
 
+	prevHost := appchannel.OfficialServicesHost
+	prevRelay := appchannel.DefaultPublicRelayURL
+	appchannel.OfficialServicesHost = "aura-relay.kirana.dev"
+	appchannel.DefaultPublicRelayURL = "wss://aura-relay.kirana.dev"
+	t.Cleanup(func() {
+		appchannel.OfficialServicesHost = prevHost
+		appchannel.DefaultPublicRelayURL = prevRelay
+	})
+
 	legacyCode, _, err := rig.store.CreatePairingCode(ctx, principal.OwnerID, "cli:owner")
 	if err != nil {
 		t.Fatalf("CreatePairingCode legacy: %v", err)
@@ -164,8 +171,36 @@ func TestPairRedeemMatchFieldAndApprovalCardPairingPayload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("legacy redeem: %v", err)
 	}
+	var upgradeEnv struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+		Platform    string `json:"platform"`
+		DownloadURL string `json:"download_url"`
+	}
+	_ = json.NewDecoder(legacyResp.Body).Decode(&upgradeEnv)
 	_ = legacyResp.Body.Close()
-	if legacyResp.StatusCode != http.StatusAccepted {
-		t.Fatalf("omitting match field should remain accepted before enforcement, got %d", legacyResp.StatusCode)
+	if legacyResp.StatusCode != http.StatusUpgradeRequired {
+		t.Fatalf("omitting match field must return 426, got %d", legacyResp.StatusCode)
+	}
+	if upgradeEnv.Error.Code != string(appchannel.ErrorCodeClientUpgradeRequired) || upgradeEnv.DownloadURL != "https://aura-relay.kirana.dev/p" {
+		t.Fatalf("unexpected 426 payload: %+v", upgradeEnv)
+	}
+
+	appchannel.OfficialServicesHost = ""
+	appchannel.DefaultPublicRelayURL = ""
+	legacyReq2, _ := http.NewRequestWithContext(ctx, http.MethodPost, rig.server.URL+"/v1/app/pair/redeem", bytes.NewReader(legacyRaw))
+	legacyReq2.Header.Set("Content-Type", "application/json")
+	legacyResp2, err := http.DefaultClient.Do(legacyReq2)
+	if err != nil {
+		t.Fatalf("legacy redeem without official host: %v", err)
+	}
+	var upgradeEnv2 struct {
+		DownloadURL string `json:"download_url"`
+	}
+	_ = json.NewDecoder(legacyResp2.Body).Decode(&upgradeEnv2)
+	_ = legacyResp2.Body.Close()
+	if legacyResp2.StatusCode != http.StatusUpgradeRequired || upgradeEnv2.DownloadURL != "" {
+		t.Fatalf("expected 426 with empty download_url when no official host, got status=%d env=%+v", legacyResp2.StatusCode, upgradeEnv2)
 	}
 }
