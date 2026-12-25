@@ -470,11 +470,25 @@
   color: var(--ink-secondary);
 }
 
+.setup-limit-editor-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-xs);
+}
+
 .setup-limit-editor {
   display: flex;
   align-items: center;
   gap: var(--space-sm);
   flex-wrap: wrap;
+}
+
+.setup-field-error {
+  margin: 0;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  color: var(--danger-ink);
 }
 
 .setup-limit-input {

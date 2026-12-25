@@ -87,6 +87,7 @@ import { filterVisibleChatPersonas } from './features/settings/personaUtils';
 import type { WorkbenchTab } from './features/workbench/CodingWorkbench';
 import { generateNativeSessionId } from './platform/crypto';
 import type { ServerVersionDriftEvent } from './platform/bridge';
+import { probeServerBootId } from './platform/restartWait';
 import { addTelemetryBreadcrumb, attachTelemetryClient, installGlobalTelemetry } from './platform/telemetry';
 import { createWebAuthnCredential, isWebAuthnSupported } from './platform/webauthn';
 import type { BinaryAudioFrame, RealtimeStatus, RealtimeTransport } from './platform/ws';
@@ -1687,6 +1688,20 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 profile_id: activeDesktopProfile.id,
                 bind_address: extractHostPortFromUrl(activeDesktopProfile.base_url) || '127.0.0.1:0',
               });
+              const readyDeadline = Date.now() + 15_000;
+              while (Date.now() < readyDeadline) {
+                const probe = await probeServerBootId(client);
+                if (probe.reachable) {
+                  break;
+                }
+                const liveStatus = await client.bridge.getDaemonStatus?.().catch(() => null);
+                if (liveStatus && !liveStatus.local_server_running) {
+                  break;
+                }
+                await new Promise<void>((resolve) => {
+                  setTimeout(resolve, 200);
+                });
+              }
             }
           }
         }

@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aura_desktop_lib::daemon::{
-    ensure_default_workspace_dir, resolve_or_rebind_loopback_port, DaemonStartIpcRequest,
+    ensure_default_workspace_dir, resolve_or_rebind_loopback_port, validate_loopback_bind_address,
+    DaemonStartIpcRequest,
 };
 #[cfg(unix)]
 use aura_desktop_lib::daemon::{perform_local_setup, DaemonStartRequest, DaemonSupervisor};
@@ -92,6 +93,15 @@ fn daemon_start_ipc_allows_omitted_workspace_root_and_creates_default_dir() {
     assert!(ws_dir.is_dir());
     assert!(ws_dir.starts_with(profile_dir.canonicalize().unwrap()));
     assert_eq!(fs::read_dir(&ws_dir).unwrap().count(), 0);
+}
+
+#[test]
+fn validate_loopback_bind_address_rejects_non_loopback_before_stop() {
+    assert!(validate_loopback_bind_address("127.0.0.1:0").is_ok());
+    assert!(validate_loopback_bind_address("127.0.0.1:8285").is_ok());
+    assert!(validate_loopback_bind_address("0.0.0.0:8285").is_err());
+    assert!(validate_loopback_bind_address("192.168.1.20:8285").is_err());
+    assert!(validate_loopback_bind_address("not-an-addr").is_err());
 }
 
 #[test]
@@ -395,4 +405,156 @@ async fn api_request_cancel_stops_inflight_slow_request_within_two_seconds() {
         .unwrap()
         .unwrap();
     combined_server.await.unwrap();
+}
+
+#[tokio::test]
+async fn reused_request_id_drop_does_not_evict_newer_inflight_cancel_entry() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let key = SigningKey::from_bytes(&[13u8; 32]);
+    let fp = format!(
+        "sha256:{}",
+        hex::encode(Sha256::digest(key.verifying_key().to_bytes()))
+    );
+    let base_srv = base.clone();
+    let (req1_started_tx, req1_started_rx) = tokio::sync::oneshot::channel::<()>();
+    let (req2_started_tx, req2_started_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let server = tokio::spawn(async move {
+        let mut req1_tx = Some(req1_started_tx);
+        let mut req2_tx = Some(req2_started_tx);
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut req_buf = vec![0u8; 8192];
+            let n = stream.read(&mut req_buf).await.unwrap();
+            let req = String::from_utf8_lossy(&req_buf[..n]);
+            let first_line = req.lines().next().unwrap_or("");
+            if first_line.starts_with("GET /v1/app/identity?nonce=") {
+                let nonce = first_line
+                    .split("nonce=")
+                    .nth(1)
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("");
+                let body = sign_identity_response(&key, nonce, &base_srv);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+            } else {
+                if let Some(tx) = req1_tx.take() {
+                    let _ = tx.send(());
+                } else if let Some(tx) = req2_tx.take() {
+                    let _ = tx.send(());
+                }
+                tokio::spawn(async move {
+                    let mut sink = [0u8; 64];
+                    while matches!(stream.read(&mut sink).await, Ok(n) if n > 0) {}
+                });
+            }
+        }
+    });
+
+    let mem = Arc::new(MemorySecretStore::new());
+    let keychain = KeychainService::new(mem);
+    keychain
+        .store_bearer_token("prof_reuse", "aura_dev_reuse")
+        .unwrap();
+    keychain
+        .store_pinned_fingerprint("prof_reuse", &fp)
+        .unwrap();
+    let transport = Arc::new(TransportService::new(keychain).unwrap());
+    let profile = DesktopProfile {
+        id: "prof_reuse".to_string(),
+        name: "Reuse Test".to_string(),
+        mode: ConnectionMode::Local,
+        base_url: base,
+        workspace_path: None,
+        mesh_remote_url: None,
+        device_id: Some("dev_reuse".to_string()),
+        pinned_fingerprint: Some(fp),
+        device_role: DeviceRole::Companion,
+        remote_exec_enabled: false,
+        workspaces: Vec::new(),
+        primary_station_url: None,
+        created_at: "2026-12-25T00:00:00Z".to_string(),
+        updated_at: "2026-12-25T00:00:00Z".to_string(),
+    };
+
+    let tr1 = Arc::clone(&transport);
+    let p1 = profile.clone();
+    let handle1 = tokio::spawn(async move {
+        tr1.api_request(
+            &p1,
+            ApiRequestInput {
+                profile_id: "prof_reuse".to_string(),
+                method: "POST".to_string(),
+                path: "/v1/app/ai/check".to_string(),
+                headers: HashMap::new(),
+                body: Some(r#"{"provider":"ollama"}"#.to_string()),
+                body_base64: None,
+                response_encoding: None,
+                skip_identity_cache: false,
+                timeout_ms: Some(200_000),
+                request_id: Some("shared_req_id".to_string()),
+            },
+        )
+        .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), req1_started_rx)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let tr2 = Arc::clone(&transport);
+    let p2 = profile.clone();
+    let handle2 = tokio::spawn(async move {
+        tr2.api_request(
+            &p2,
+            ApiRequestInput {
+                profile_id: "prof_reuse".to_string(),
+                method: "POST".to_string(),
+                path: "/v1/app/ai/check".to_string(),
+                headers: HashMap::new(),
+                body: Some(r#"{"provider":"ollama"}"#.to_string()),
+                body_base64: None,
+                response_encoding: None,
+                skip_identity_cache: false,
+                timeout_ms: Some(200_000),
+                request_id: Some("shared_req_id".to_string()),
+            },
+        )
+        .await
+    });
+
+    let err1 = tokio::time::timeout(Duration::from_secs(2), handle1)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err1.code, ErrorCode::TransportFailed);
+    assert!(err1.message.contains("cancelled"));
+
+    tokio::time::timeout(Duration::from_secs(5), req2_started_rx)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let cancelled_second = transport.cancel_api_request("shared_req_id").unwrap();
+    assert!(cancelled_second);
+
+    let err2 = tokio::time::timeout(Duration::from_secs(2), handle2)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err2.code, ErrorCode::TransportFailed);
+    assert!(err2.message.contains("cancelled"));
+    server.await.unwrap();
 }

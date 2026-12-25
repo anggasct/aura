@@ -758,10 +758,219 @@ describe('First Setup Wizard (web and desktop)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(screen.getByTestId('setup-step-2')).toBeInTheDocument());
     expect(startLocalDaemon).toHaveBeenCalledWith({ profile_id: 'local', bind_address: '127.0.0.1:0' });
+    expect(upsertProfile).toHaveBeenCalledTimes(2);
     expect(setupLocalDaemon).toHaveBeenCalledWith({
       profile_id: 'local',
       device_name: expect.stringContaining('Aura Desktop'),
     });
+  });
+
+  it('switching to a failing model on step2_test leaves "It works" and shows the problem card', async () => {
+    const bridge = new MockRuntimeBridge((path, method, body) => {
+      if (path === '/v1/app/ai/local') {
+        return {
+          state: 'running',
+          recommended: 'qwen3:8b',
+          models: [
+            { id: 'qwen3:8b', size_bytes: 5_000_000_000, tools: true, vision: false, context_max: 40960 },
+            { id: 'llama3:8b', size_bytes: 4_700_000_000, tools: true, vision: false, context_max: 8192 },
+          ],
+        };
+      }
+      if (path === '/v1/app/ai/check' && method === 'POST') {
+        const req = body as Record<string, unknown>;
+        if (req.model === 'llama3:8b') {
+          return {
+            ok: false,
+            problem: 'little_room',
+            can_give_more_room: true,
+            model: 'llama3:8b',
+            reply: '',
+            first_reply_ms: 0,
+            local: true,
+            price_known: false,
+            models: [{ id: 'qwen3:8b' }, { id: 'llama3:8b' }],
+          };
+        }
+        return makeOkCheck({
+          model: 'qwen3:8b',
+          local: true,
+          price_known: false,
+          models: [
+            { id: 'qwen3:8b', recommended: true, price_known: false },
+            { id: 'llama3:8b', recommended: false, price_known: false },
+          ],
+        });
+      }
+      return {};
+    });
+
+    render(
+      <SetupWizard
+        client={new AuraWorkspaceClient(bridge)}
+        initialMode="resume_ai"
+        initialProgress={makeDefaultProgress()}
+        onComplete={vi.fn(async () => undefined)}
+        onAlreadyClaimed={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Connect$/i })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }));
+    await waitFor(() => expect(screen.getByTestId('setup-step-2-test')).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'llama3:8b' } });
+
+    await waitFor(() => expect(screen.getByTestId('setup-step-2')).toBeInTheDocument());
+    expect(screen.queryByTestId('setup-step-2-test')).not.toBeInTheDocument();
+    expect(screen.queryByText('It works')).not.toBeInTheDocument();
+    expect(screen.getByText('This model would forget quickly')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Give it more room' })).toBeInTheDocument();
+  });
+
+  it('validates out-of-range daily limit input inline on step2_test', async () => {
+    const bridge = new MockRuntimeBridge((path, method) => {
+      if (path === '/v1/app/ai/local') return { state: 'absent', recommended: '', models: [] };
+      if (path === '/v1/app/ai/check' && method === 'POST') {
+        return makeOkCheck({ model: 'gpt-5-mini', local: false, price_known: true });
+      }
+      return {};
+    });
+
+    render(
+      <SetupWizard
+        client={new AuraWorkspaceClient(bridge)}
+        initialMode="resume_ai"
+        initialProgress={makeDefaultProgress()}
+        onComplete={vi.fn(async () => undefined)}
+        onAlreadyClaimed={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: /OpenAI/i }));
+    fireEvent.change(screen.getByLabelText('OpenAI key'), { target: { value: 'sk-range-test' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }));
+    await waitFor(() => expect(screen.getByTestId('setup-step-2-test')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }));
+    fireEvent.change(screen.getByLabelText('Daily limit in dollars'), { target: { value: '5000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(screen.getByText('Enter an amount between $1 and $1,000.')).toBeInTheDocument();
+    expect(screen.getByText('Stop at $10 a day')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Daily limit in dollars'), { target: { value: '25' } });
+    expect(screen.queryByText('Enter an amount between $1 and $1,000.')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByText('Stop at $25 a day')).toBeInTheDocument();
+  });
+
+  it('409 setup_check_required re-check keeps Step 3 on pass+cancel and moves to Step 2 on failure', async () => {
+    let checkCalls = 0;
+    let signCalls = 0;
+    let recheckShouldFail = false;
+
+    const bridge = new MockRuntimeBridge((path, method) => {
+      if (path === '/v1/app/ai/local') return { state: 'absent', recommended: '', models: [] };
+      if (path === '/v1/app/ai/check' && method === 'POST') {
+        checkCalls += 1;
+        if (recheckShouldFail && checkCalls >= 3) {
+          return {
+            ok: false,
+            problem: 'key_rejected',
+            model: 'gpt-5-mini',
+            reply: '',
+            first_reply_ms: 0,
+            local: false,
+            price_known: true,
+            models: [],
+          };
+        }
+        return makeOkCheck({ model: 'gpt-5-mini', local: false, price_known: true });
+      }
+      if (path === '/v1/app/config') {
+        return {
+          active_revision: 1,
+          global_revision: 1,
+          node_local_revision: 0,
+          config_mode: 'ui',
+          safe_mode: false,
+          pending_restart: false,
+          pending_restart_fields: [],
+          etag: '"1"',
+          config: {},
+          provenance: {},
+        };
+      }
+      if (path === '/v1/app/config/challenge' && method === 'POST') {
+        return {
+          nonce: `nonce_recheck_${signCalls}`,
+          domain: 'aura-config-apply-v1',
+          device_id: 'dev_1',
+          action_kind: 'config_apply',
+          base_revision: 1,
+          payload_sha256: 'a'.repeat(64),
+          expires_at: '2027-01-01T00:00:00Z',
+        };
+      }
+      if (path.startsWith('/v1/app/identity')) {
+        return {
+          boot_id: 'boot-1',
+          fingerprint: 'sha256:1',
+          public_key_ed25519: '',
+          public_base_url: '',
+          nonce: '',
+          signature: '',
+        };
+      }
+      if (path === '/v1/app/setup/finish' && method === 'POST') {
+        return new AuraApiError(409, 'setup_check_required', 'Re-check needed.');
+      }
+      return {};
+    });
+
+    vi.spyOn(bridge, 'signUnlockChallenge').mockImplementation(async (req) => {
+      signCalls += 1;
+      if (signCalls === 2) {
+        throw new DOMException('User cancelled', 'NotAllowedError');
+      }
+      return {
+        nonce: req.nonce,
+        device_id: req.deviceId,
+        base_revision: req.baseRevision,
+        payload_sha256: req.payloadSha256,
+        signature_alg: 'ed25519',
+        signature_b64: 'sig',
+      };
+    });
+
+    render(
+      <SetupWizard
+        client={new AuraWorkspaceClient(bridge)}
+        initialMode="resume_ai"
+        initialProgress={makeDefaultProgress()}
+        onComplete={vi.fn(async () => undefined)}
+        onAlreadyClaimed={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: /OpenAI/i }));
+    fireEvent.change(screen.getByLabelText('OpenAI key'), { target: { value: 'sk-recheck-1' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }));
+    await waitFor(() => expect(screen.getByTestId('setup-step-2-test')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /^Continue$/i }));
+    await waitFor(() => expect(screen.getByTestId('setup-step-3')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /^Finish$/i }));
+    await waitFor(() => expect(screen.getByText('Nothing was saved yet')).toBeInTheDocument());
+    expect(screen.getByTestId('setup-step-3')).toBeInTheDocument();
+    expect(screen.queryByTestId('setup-step-2-test')).not.toBeInTheDocument();
+    expect(checkCalls).toBe(2);
+
+    recheckShouldFail = true;
+    fireEvent.click(screen.getByRole('button', { name: /^Finish$/i }));
+    await waitFor(() => expect(screen.getByTestId('setup-step-2')).toBeInTheDocument());
+    expect(screen.getByText("OpenAI didn't accept this key")).toBeInTheDocument();
   });
 
   it('supports keyboard-only navigation and exposes accessible names on wizard controls', async () => {
@@ -837,5 +1046,77 @@ describe('First Setup Wizard (web and desktop)', () => {
     render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
     await waitFor(() => expect(screen.getByTestId('setup-step-2')).toBeInTheDocument());
     expect(screen.getByText('Which AI should Aura use?')).toBeInTheDocument();
+  });
+
+  it('Desktop reopen waits for local daemon loopback readiness before calling getMe', async () => {
+    window.history.replaceState({}, '', '/');
+    let identityAttempts = 0;
+    let getMeCalledBeforeReady = false;
+    let running = false;
+
+    const startLocalDaemon = vi.fn(async () => {
+      running = true;
+      return { state: 'running', local_server_running: true, bind_address: '127.0.0.1:41235' };
+    });
+    const getDaemonStatus = vi.fn(async () => ({
+      state: running ? 'running' : 'stopped',
+      local_server_running: running,
+      bind_address: running ? '127.0.0.1:41235' : null,
+    }));
+
+    const localProfile = {
+      id: 'local',
+      name: 'This computer',
+      mode: 'local' as const,
+      base_url: 'http://127.0.0.1:41235',
+    };
+
+    const bridge = new MockRuntimeBridge(
+      (path) => {
+        if (path.startsWith('/v1/app/identity')) {
+          identityAttempts += 1;
+          if (identityAttempts < 3) {
+            throw new TypeError('Failed to fetch');
+          }
+          return { boot_id: 'boot-local-ready' };
+        }
+        if (path === '/v1/app/web/me') {
+          if (identityAttempts < 3) {
+            getMeCalledBeforeReady = true;
+          }
+          return {
+            device_id: 'dev_desk_local',
+            owner_id: 'local-owner',
+            device_name: 'Aura Desktop',
+            platform: 'macos',
+            capabilities: ['chat', 'approvals', 'config_admin'],
+            csrf_token: 'csrf_local',
+            passkey_enrolled: true,
+          };
+        }
+        if (path === '/v1/app/setup/progress') {
+          return makeDefaultProgress({ needs_ai: true });
+        }
+        if (path === '/v1/app/ai/local') {
+          return { state: 'absent', recommended: '', models: [] };
+        }
+        return {};
+      },
+      {
+        mode: 'tauri',
+        listProfiles: vi.fn().mockResolvedValue([localProfile]),
+        getActiveProfile: vi.fn().mockResolvedValue(localProfile),
+        getDaemonStatus,
+        startLocalDaemon,
+      },
+    );
+
+    render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
+    await waitFor(() => expect(screen.getByTestId('setup-step-2')).toBeInTheDocument(), {
+      timeout: 5_000,
+    });
+    expect(startLocalDaemon).toHaveBeenCalledTimes(1);
+    expect(identityAttempts).toBe(3);
+    expect(getMeCalledBeforeReady).toBe(false);
   });
 });

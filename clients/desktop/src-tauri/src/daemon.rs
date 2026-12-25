@@ -392,7 +392,7 @@ pub fn resolve_loopback_bind(raw: &str) -> Result<SocketAddr, DesktopError> {
     Ok(parsed)
 }
 
-pub fn resolve_or_rebind_loopback_port(raw: &str) -> Result<(SocketAddr, bool), DesktopError> {
+pub fn validate_loopback_bind_address(raw: &str) -> Result<SocketAddr, DesktopError> {
     let parsed: SocketAddr = raw.trim().parse().map_err(|_| {
         DesktopError::invalid_argument(
             "bind_address must be a valid 127.0.0.1:<port> socket address",
@@ -403,6 +403,11 @@ pub fn resolve_or_rebind_loopback_port(raw: &str) -> Result<(SocketAddr, bool), 
             "local engine sidecar must bind strictly to 127.0.0.1",
         ));
     }
+    Ok(parsed)
+}
+
+pub fn resolve_or_rebind_loopback_port(raw: &str) -> Result<(SocketAddr, bool), DesktopError> {
+    let parsed = validate_loopback_bind_address(raw)?;
     if parsed.port() == 0 {
         let addr = resolve_loopback_bind("127.0.0.1:0")?;
         return Ok((addr, true));
@@ -1056,6 +1061,7 @@ impl DaemonSupervisor {
         }
 
         verify_sidecar_sha256(&req.sidecar_path, &req.expected_sha256)?;
+        validate_loopback_bind_address(&req.bind_address)?;
         self.stop().await?;
         let (bind_addr, _) = resolve_or_rebind_loopback_port(&req.bind_address)?;
         req.bind_address = bind_addr.to_string();
@@ -1169,6 +1175,7 @@ impl DaemonSupervisor {
 
         req.hybrid_mesh.validate_standby()?;
         verify_sidecar_sha256(&req.sidecar_path, &req.expected_sha256)?;
+        validate_loopback_bind_address(&req.bind_address)?;
         self.stop().await?;
         let (bind_addr, _) = resolve_or_rebind_loopback_port(&req.bind_address)?;
         req.bind_address = bind_addr.to_string();

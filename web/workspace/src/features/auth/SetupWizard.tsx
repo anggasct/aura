@@ -230,6 +230,7 @@ export function SetupWizard({
   const [dailyLimitDollars, setDailyLimitDollars] = useState<number>(DEFAULT_DAILY_LIMIT_DOLLARS);
   const [editingLimit, setEditingLimit] = useState<boolean>(false);
   const [limitDraft, setLimitDraft] = useState<string>(String(DEFAULT_DAILY_LIMIT_DOLLARS));
+  const [limitError, setLimitError] = useState<string | null>(null);
 
   const [ownerName, setOwnerName] = useState<string>(initialProgress?.owner_name ?? '');
   const [approvalMode, setApprovalMode] = useState<'auto_safe' | 'strict'>(
@@ -471,18 +472,10 @@ export function SetupWizard({
         });
       }
       if (client.bridge.startLocalDaemon) {
-        const daemon = await client.bridge.startLocalDaemon({
+        await client.bridge.startLocalDaemon({
           profile_id: profileId,
           bind_address: '127.0.0.1:0',
         });
-        if (daemon.bind_address && client.bridge.upsertProfile) {
-          await client.bridge.upsertProfile({
-            id: profileId,
-            name: 'This computer',
-            mode: 'local',
-            base_url: `http://${daemon.bind_address}`,
-          });
-        }
       }
       if (client.bridge.switchProfile) {
         await client.bridge.switchProfile(profileId);
@@ -699,7 +692,7 @@ export function SetupWizard({
       modelOverride?: string;
       giveMoreRoom?: boolean;
       withPrivateConfirm?: boolean;
-      stayOnTest?: boolean;
+      keepViewOnSuccess?: boolean;
     }): Promise<AICheckResponse | null> => {
       if (!selectedProvider) return null;
       setStep2Error(null);
@@ -713,6 +706,7 @@ export function SetupWizard({
 
       if (isPrivateCustom && !opts?.withPrivateConfirm) {
         setPrivateConfirmNeeded(true);
+        setView('step2_choose');
         return null;
       }
 
@@ -740,10 +734,21 @@ export function SetupWizard({
           setAllowPrivateConfirmed(true);
         } catch (err) {
           if (isUserCancelledConfirmation(err)) {
-            setPrivateConfirmNeeded(true);
+            if (opts?.keepViewOnSuccess) {
+              setFinishBanner('Nothing was saved yet');
+            } else {
+              setPrivateConfirmNeeded(true);
+              setView('step2_choose');
+            }
             return null;
           }
-          setStep2Error(err instanceof Error ? err.message : 'Unable to confirm home-network address.');
+          const msg = err instanceof Error ? err.message : 'Unable to confirm home-network address.';
+          if (opts?.keepViewOnSuccess) {
+            setFinishError(msg);
+          } else {
+            setStep2Error(msg);
+            setView('step2_choose');
+          }
           return null;
         }
       }
@@ -783,14 +788,14 @@ export function SetupWizard({
         }
         if (res.ok) {
           setShowModelPicker(false);
-          setView('step2_test');
+          if (!opts?.keepViewOnSuccess) {
+            setView('step2_test');
+          }
           return res;
         }
         if (res.problem === 'choose_model') {
           setShowModelPicker(true);
-          if (!opts?.stayOnTest) {
-            setView('step2_choose');
-          }
+          setView('step2_choose');
           return res;
         }
         const presentation = describeAICheckProblem({
@@ -804,9 +809,7 @@ export function SetupWizard({
         if (presentation?.keepKeyFocus) {
           setTimeout(() => keyInputRef.current?.focus(), 0);
         }
-        if (!opts?.stayOnTest) {
-          setView('step2_choose');
-        }
+        setView('step2_choose');
         return res;
       } catch (err) {
         if (controller.signal.aborted || unmountedRef.current || isAbortError(err)) {
@@ -815,20 +818,38 @@ export function SetupWizard({
         if (err instanceof AuraApiError) {
           if (err.status === 403 && (err.code === 'unlock_required' || err.code === 'unlock_proof_required')) {
             setPrivateConfirmNeeded(true);
+            setView('step2_choose');
             return null;
           }
           if (err.status === 429 || err.code === 'rate_limited') {
             setRateLimitSeconds(RATE_LIMIT_WAIT_SECONDS);
+            if (!opts?.keepViewOnSuccess) {
+              setView('step2_choose');
+            }
             return null;
           }
-          setStep2Error(err.message);
+          if (opts?.keepViewOnSuccess) {
+            setFinishError(err.message);
+          } else {
+            setStep2Error(err.message);
+            setView('step2_choose');
+          }
           return null;
         }
         if (isNetworkFailure(err)) {
           setConnectionLost(true);
+          if (!opts?.keepViewOnSuccess) {
+            setView('step2_choose');
+          }
           return null;
         }
-        setStep2Error(err instanceof Error ? err.message : 'Unable to check AI.');
+        const msg = err instanceof Error ? err.message : 'Unable to check AI.';
+        if (opts?.keepViewOnSuccess) {
+          setFinishError(msg);
+        } else {
+          setStep2Error(msg);
+          setView('step2_choose');
+        }
         return null;
       } finally {
         if (checkAbortRef.current === controller) {
@@ -1014,7 +1035,7 @@ export function SetupWizard({
           const rechecked = await runAICheck({
             modelOverride: currentModel,
             withPrivateConfirm: allowPrivateConfirmed,
-            stayOnTest: true,
+            keepViewOnSuccess: true,
           });
           setFinishBanner(null);
           if (!rechecked || !rechecked.ok) {
@@ -1974,7 +1995,7 @@ export function SetupWizard({
     );
   }
 
-  if (view === 'step2_test' && checkResult && selectedProvider) {
+  if (view === 'step2_test' && checkResult?.ok && selectedProvider) {
     const providerMeta = getProviderMeta(selectedProvider);
     const replySeconds = (Math.max(100, checkResult.first_reply_ms) / 1000).toFixed(1);
     const safeReply = checkResult.reply.slice(0, 500);
@@ -2059,7 +2080,6 @@ export function SetupWizard({
                   void runAICheck({
                     modelOverride: next,
                     withPrivateConfirm: allowPrivateConfirmed,
-                    stayOnTest: true,
                   });
                 }}
               >
@@ -2084,33 +2104,46 @@ export function SetupWizard({
                   </div>
                   {!limitLocked ? (
                     editingLimit ? (
-                      <div className="setup-limit-editor">
-                        <input
-                          type="number"
-                          min={MIN_DAILY_LIMIT_DOLLARS}
-                          max={MAX_DAILY_LIMIT_DOLLARS}
-                          aria-label="Daily limit in dollars"
-                          className="setup-input setup-limit-input"
-                          value={limitDraft}
-                          onChange={(e) => setLimitDraft(e.target.value)}
-                        />
-                        <Button
-                          variant="solid"
-                          size="sm"
-                          onClick={() => {
-                            const parsed = Number(limitDraft);
-                            if (
-                              Number.isFinite(parsed) &&
-                              parsed >= MIN_DAILY_LIMIT_DOLLARS &&
-                              parsed <= MAX_DAILY_LIMIT_DOLLARS
-                            ) {
-                              setDailyLimitDollars(Math.round(parsed));
-                              setEditingLimit(false);
-                            }
-                          }}
-                        >
-                          Save
-                        </Button>
+                      <div className="setup-limit-editor-wrap">
+                        <div className="setup-limit-editor">
+                          <input
+                            type="number"
+                            min={MIN_DAILY_LIMIT_DOLLARS}
+                            max={MAX_DAILY_LIMIT_DOLLARS}
+                            aria-label="Daily limit in dollars"
+                            className="setup-input setup-limit-input"
+                            value={limitDraft}
+                            onChange={(e) => {
+                              setLimitDraft(e.target.value);
+                              if (limitError) setLimitError(null);
+                            }}
+                          />
+                          <Button
+                            variant="solid"
+                            size="sm"
+                            onClick={() => {
+                              const parsed = Number(limitDraft);
+                              if (
+                                Number.isFinite(parsed) &&
+                                parsed >= MIN_DAILY_LIMIT_DOLLARS &&
+                                parsed <= MAX_DAILY_LIMIT_DOLLARS
+                              ) {
+                                setDailyLimitDollars(Math.round(parsed));
+                                setLimitError(null);
+                                setEditingLimit(false);
+                              } else {
+                                setLimitError('Enter an amount between $1 and $1,000.');
+                              }
+                            }}
+                          >
+                            Save
+                          </Button>
+                        </div>
+                        {limitError ? (
+                          <p className="setup-field-error" role="alert">
+                            {limitError}
+                          </p>
+                        ) : null}
                       </div>
                     ) : (
                       <Button
@@ -2118,6 +2151,7 @@ export function SetupWizard({
                         size="sm"
                         onClick={() => {
                           setLimitDraft(String(dailyLimitDollars));
+                          setLimitError(null);
                           setEditingLimit(true);
                         }}
                       >
@@ -2161,7 +2195,7 @@ export function SetupWizard({
             <Button
               variant="solid"
               size="md"
-              disabled={checkingAI}
+              disabled={checkingAI || !checkResult.ok}
               onClick={() => setView('step3_basics')}
             >
               Continue

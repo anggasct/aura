@@ -290,15 +290,17 @@ pub fn validate_api_request_id(raw: &str) -> Result<String, DesktopError> {
 }
 
 struct InflightRequestGuard<'a> {
-    map: &'a Mutex<HashMap<String, oneshot::Sender<()>>>,
-    request_id: Option<String>,
+    map: &'a Mutex<HashMap<String, (u64, oneshot::Sender<()>)>>,
+    request_id: Option<(String, u64)>,
 }
 
 impl Drop for InflightRequestGuard<'_> {
     fn drop(&mut self) {
-        if let Some(ref id) = self.request_id {
+        if let Some((ref id, generation)) = self.request_id {
             if let Ok(mut guard) = self.map.lock() {
-                guard.remove(id);
+                if matches!(guard.get(id), Some((stored_gen, _)) if *stored_gen == generation) {
+                    guard.remove(id);
+                }
             }
         }
     }
@@ -645,7 +647,8 @@ pub struct TransportService {
     keychain: KeychainService,
     verified_cache: Mutex<HashMap<String, CachedVerification>>,
     pending_pairings: Mutex<HashMap<String, PendingRemotePairing>>,
-    inflight_requests: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    inflight_requests: Mutex<HashMap<String, (u64, oneshot::Sender<()>)>>,
+    next_request_gen: AtomicU64,
 }
 
 impl TransportService {
@@ -670,6 +673,7 @@ impl TransportService {
             verified_cache: Mutex::new(HashMap::new()),
             pending_pairings: Mutex::new(HashMap::new()),
             inflight_requests: Mutex::new(HashMap::new()),
+            next_request_gen: AtomicU64::new(1),
         })
     }
 
@@ -680,7 +684,7 @@ impl TransportService {
             .lock()
             .map_err(|_| DesktopError::new(ErrorCode::Internal, "inflight requests lock poisoned"))?
             .remove(&validated);
-        if let Some(sender) = tx {
+        if let Some((_, sender)) = tx {
             let _ = sender.send(());
             return Ok(true);
         }
@@ -1156,21 +1160,22 @@ impl TransportService {
             Some(raw) if !raw.trim().is_empty() => Some(validate_api_request_id(raw)?),
             _ => None,
         };
-        let cancel_rx = if let Some(ref req_id) = validated_request_id {
+        let (cancel_rx, guard_entry) = if let Some(req_id) = validated_request_id {
+            let generation = self.next_request_gen.fetch_add(1, Ordering::Relaxed);
             let (tx, rx) = oneshot::channel();
             let mut guard = self.inflight_requests.lock().map_err(|_| {
                 DesktopError::new(ErrorCode::Internal, "inflight requests lock poisoned")
             })?;
-            if let Some(prev) = guard.insert(req_id.clone(), tx) {
+            if let Some((_, prev)) = guard.insert(req_id.clone(), (generation, tx)) {
                 let _ = prev.send(());
             }
-            Some(rx)
+            (Some(rx), Some((req_id, generation)))
         } else {
-            None
+            (None, None)
         };
         let _inflight_guard = InflightRequestGuard {
             map: &self.inflight_requests,
-            request_id: validated_request_id,
+            request_id: guard_entry,
         };
 
         let pinned = self.resolve_authoritative_fingerprint(profile)?;
