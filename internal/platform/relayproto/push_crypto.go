@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"math"
 	"strings"
 	"unicode/utf8"
 )
@@ -143,8 +144,8 @@ func EncryptWebPushDeterministic(uaPubKey, authSecret, plaintext []byte, asPriv 
 	if len(salt) != PushSaltBytes {
 		return nil, errNew(ErrorCodeInvalidArgument, "salt must be 16 bytes")
 	}
-	if recordSize < PushMinRecordSize {
-		return nil, errNew(ErrorCodeInvalidArgument, "record size must be at least 18 bytes")
+	if recordSize < PushMinRecordSize || recordSize > math.MaxInt32 {
+		return nil, errNew(ErrorCodeInvalidArgument, "record size must be between 18 and 2147483647 bytes")
 	}
 
 	asPubBytes := asPriv.PublicKey().Bytes()
@@ -214,7 +215,7 @@ func DecryptWebPush(uaPriv *ecdh.PrivateKey, authSecret, ciphertext []byte) ([]b
 	}
 	salt := ciphertext[:PushSaltBytes]
 	recordSize := binary.BigEndian.Uint32(ciphertext[PushSaltBytes : PushSaltBytes+4])
-	if recordSize < PushMinRecordSize {
+	if recordSize < PushMinRecordSize || recordSize > math.MaxInt32 {
 		return nil, errNew(ErrorCodeDecryptFailed, "invalid web push record size")
 	}
 	idLen := int(ciphertext[PushSaltBytes+4])

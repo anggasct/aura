@@ -187,17 +187,39 @@ func (g *pushGateway) handleSend(w http.ResponseWriter, r *http.Request, clientI
 		return
 	}
 
-	reqTime := time.Unix(req.Time, 0).UTC()
-	skew := now.Sub(reqTime)
-	if skew < 0 {
-		skew = -skew
-	}
-	if req.Epoch != g.epoch || req.Time <= 0 || skew > pushClockSkewWindow {
+	nowUnix := now.Unix()
+	const skewSecs = int64(pushClockSkewWindow / time.Second)
+	if req.Epoch != g.epoch || req.Time <= 0 || req.Time < nowUnix-skewSecs || req.Time > nowUnix+skewSecs {
 		g.writeOutcome(r, w, PushEndpointSend, PushResultClock, http.StatusConflict, relayproto.PushGatewayErrorResponse{
 			Error: "clock",
 			Epoch: g.epoch,
-			Time:  now.Unix(),
+			Time:  nowUnix,
 		}, 0)
+		return
+	}
+	reqTime := time.Unix(req.Time, 0).UTC()
+	if reqTime.Before(now.Add(-pushClockSkewWindow)) || reqTime.After(now.Add(pushClockSkewWindow)) {
+		g.writeOutcome(r, w, PushEndpointSend, PushResultClock, http.StatusConflict, relayproto.PushGatewayErrorResponse{
+			Error: "clock",
+			Epoch: g.epoch,
+			Time:  nowUnix,
+		}, 0)
+		return
+	}
+
+	if g.nonces.IsReplay(now, handleData.ServerKey, req.Nonce) {
+		g.writeOutcome(r, w, PushEndpointSend, PushResultSignatureInvalid, http.StatusUnauthorized, relayproto.PushGatewayErrorResponse{Error: "signature_invalid"}, 0)
+		return
+	}
+
+	tokenHash := sha256.Sum256([]byte(handleData.Token))
+	if ok, retryAfter := g.phoneLimiter.Allow(now, tokenHash); !ok {
+		g.writeOutcome(r, w, PushEndpointSend, PushResultRateLimited, http.StatusTooManyRequests, relayproto.PushGatewayErrorResponse{Error: "rate_limited"}, retryAfter)
+		return
+	}
+	if ok, retryAfter := g.globalLimiter.Allow(now); !ok {
+		g.metrics.IncPushGlobalCapExceeded()
+		g.writeOutcome(r, w, PushEndpointSend, PushResultGlobalCapExceeded, http.StatusTooManyRequests, relayproto.PushGatewayErrorResponse{Error: "rate_limited"}, retryAfter)
 		return
 	}
 
@@ -211,17 +233,6 @@ func (g *pushGateway) handleSend(w http.ResponseWriter, r *http.Request, clientI
 		g.writeOutcome(r, w, PushEndpointSend, PushResultRateLimited, http.StatusTooManyRequests, relayproto.PushGatewayErrorResponse{Error: "rate_limited"}, nonceRetryAfter)
 		return
 	case nonceAccepted:
-	}
-
-	tokenHash := sha256.Sum256([]byte(handleData.Token))
-	if ok, retryAfter := g.phoneLimiter.Allow(now, tokenHash); !ok {
-		g.writeOutcome(r, w, PushEndpointSend, PushResultRateLimited, http.StatusTooManyRequests, relayproto.PushGatewayErrorResponse{Error: "rate_limited"}, retryAfter)
-		return
-	}
-	if ok, retryAfter := g.globalLimiter.Allow(now); !ok {
-		g.metrics.IncPushGlobalCapExceeded()
-		g.writeOutcome(r, w, PushEndpointSend, PushResultGlobalCapExceeded, http.StatusTooManyRequests, relayproto.PushGatewayErrorResponse{Error: "rate_limited"}, retryAfter)
-		return
 	}
 
 	err := g.sender.SendEncrypted(r.Context(), handleData.Token, req.Body, fcmPriority, time.Duration(req.TTL)*time.Second)

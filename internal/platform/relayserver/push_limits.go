@@ -75,13 +75,26 @@ func (s *pushNonceStore) evictExpiredLocked(now time.Time) {
 	}
 }
 
-func (s *pushNonceStore) CheckAndRecord(now time.Time, serverKey []byte, nonce string, expiresAt time.Time) (nonceCheckStatus, time.Duration) {
+func nonceKey(serverKey []byte, nonce string) [sha256.Size]byte {
 	h := sha256.New()
 	_, _ = h.Write(serverKey)
 	_, _ = h.Write([]byte{0})
 	_, _ = h.Write([]byte(nonce))
 	var key [sha256.Size]byte
 	h.Sum(key[:0])
+	return key
+}
+
+func (s *pushNonceStore) IsReplay(now time.Time, serverKey []byte, nonce string) bool {
+	key := nonceKey(serverKey, nonce)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	exp, exists := s.entries[key]
+	return exists && exp.After(now)
+}
+
+func (s *pushNonceStore) CheckAndRecord(now time.Time, serverKey []byte, nonce string, expiresAt time.Time) (nonceCheckStatus, time.Duration) {
+	key := nonceKey(serverKey, nonce)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

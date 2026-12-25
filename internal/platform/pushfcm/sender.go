@@ -94,6 +94,7 @@ type Sender struct {
 	clock              func() time.Time
 
 	mu          sync.Mutex
+	refreshMu   sync.Mutex
 	accessToken string
 	tokenExpiry time.Time
 }
@@ -124,6 +125,8 @@ func (s *Sender) ProjectID() string {
 	if s == nil {
 		return ""
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.projectID
 }
 
@@ -194,6 +197,20 @@ func (s *Sender) oauthToken(ctx context.Context) (accessToken, projectID string,
 	}
 	s.mu.Unlock()
 
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+
+	now = s.clock().UTC()
+	s.mu.Lock()
+	if s.accessToken != "" && s.projectID != "" && now.Add(fcmRefreshBuffer).Before(s.tokenExpiry) {
+		tok := s.accessToken
+		proj := s.projectID
+		s.mu.Unlock()
+		return tok, proj, nil
+	}
+	configuredProjectID := s.projectID
+	s.mu.Unlock()
+
 	if s.serviceAccountJSON == nil {
 		return "", "", newDeliveryError(ErrorCodeNotConfigured, 0, "push_not_configured", "fcm credentials are incomplete", 0, nil)
 	}
@@ -205,7 +222,7 @@ func (s *Sender) oauthToken(ctx context.Context) (accessToken, projectID string,
 	if err != nil {
 		return "", "", newDeliveryError(ErrorCodePermanent, 0, "fcm_service_account_invalid", "invalid fcm service account json", 0, err)
 	}
-	projectID = s.projectID
+	projectID = configuredProjectID
 	if projectID == "" {
 		projectID = sa.ProjectID
 	}
@@ -395,6 +412,14 @@ func (s *Sender) Send(ctx context.Context, msg *Message) error {
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		s.mu.Lock()
+		if s.accessToken == accessToken {
+			s.accessToken = ""
+			s.tokenExpiry = time.Time{}
+		}
+		s.mu.Unlock()
 	}
 	errInfo := parseFCMErrorBody(respBody)
 	retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"), s.clock().UTC())

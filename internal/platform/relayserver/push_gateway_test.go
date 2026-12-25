@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -817,6 +818,184 @@ func TestPushGatewayZeroSecretDisclosureMarkerTest(t *testing.T) {
 		}
 		if strings.Contains(metricsText, m) {
 			t.Fatalf("metrics output leaked marker %q:\n%s", m, metricsText)
+		}
+	}
+}
+
+func TestPushGatewayFarFutureTimestampRejectedWithoutPollutingNonceStore(t *testing.T) {
+	t.Parallel()
+
+	fcmSrv, fcmState := newFCMStub(t)
+	clk := newMovableClock(time.Date(2026, 12, 25, 19, 0, 0, 0, time.UTC))
+	secret := strings.Repeat("f1", 32)
+	credsPath, secretPath := writePushTestFiles(t, t.TempDir(), "aura-test-proj", fcmSrv.URL+"/token", []string{secret})
+
+	cfg := relayserver.DefaultConfig()
+	cfg.PublicHosts = []string{"relay.push.test"}
+	cfg.PushCredentialsFile = credsPath
+	cfg.PushSecretFile = secretPath
+	cfg.PushFCMBaseURL = fcmSrv.URL
+	cfg.PushHTTPClient = fcmSrv.Client()
+	cfg.PushClock = clk.Now
+	cfg.PushMaxNonceEntries = 2
+
+	srv, err := relayserver.New(&cfg)
+	if err != nil {
+		t.Fatalf("relayserver.New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	serverPub, serverPriv, _ := ed25519.GenerateKey(rand.Reader)
+	uaPriv, _ := ecdh.P256().GenerateKey(rand.Reader)
+	authSecret := bytes.Repeat([]byte{0x71}, 16)
+	validBody := encryptSampleBody(t, uaPriv.PublicKey().Bytes(), authSecret, &relayproto.PushPayload{
+		DeliveryID: "del_far", Event: "test", Title: "T", Text: "B", SentAt: "2026-12-25T19:00:00Z",
+	})
+	handle := registerHandle(t, ts.URL, "tok_far_future", "aura-test-proj", serverPub)
+
+	probe := relayproto.PushSendRequest{
+		Epoch: "", Handle: handle, Body: validBody, Priority: relayproto.PushPriorityHigh, TTL: 60, Time: clk.Now().Unix(), Nonce: "probe",
+	}
+	_ = relayproto.SignPushSendRequest(serverPriv, &probe)
+	probeRes := postJSON(t, http.DefaultClient, ts.URL+"/v1/push/send", probe, nil)
+	if probeRes.statusCode != http.StatusConflict {
+		t.Fatalf("probe status = %d, want 409", probeRes.statusCode)
+	}
+	var clkResp relayproto.PushGatewayErrorResponse
+	_ = json.Unmarshal(probeRes.body, &clkResp)
+	epoch := clkResp.Epoch
+
+	farFutureTimes := []int64{
+		clk.Now().Unix() + 10_000_000_000,
+		math.MaxInt64 / 2,
+		math.MaxInt64,
+		clk.Now().Unix() - 10_000_000_000,
+	}
+	for i, tsUnix := range farFutureTimes {
+		req := relayproto.PushSendRequest{
+			Epoch:    epoch,
+			Handle:   handle,
+			Body:     validBody,
+			Priority: relayproto.PushPriorityHigh,
+			TTL:      60,
+			Time:     tsUnix,
+			Nonce:    fmt.Sprintf("far-future-%d", i),
+		}
+		_ = relayproto.SignPushSendRequest(serverPriv, &req)
+		res := postJSON(t, http.DefaultClient, ts.URL+"/v1/push/send", req, nil)
+		if res.statusCode != http.StatusConflict {
+			t.Fatalf("far timestamp %d status = %d body = %s, want 409 clock", tsUnix, res.statusCode, res.body)
+		}
+	}
+
+	fcmState.mu.Lock()
+	delivered := len(fcmState.requests)
+	fcmState.mu.Unlock()
+	if delivered != 0 {
+		t.Fatalf("far-future requests delivered %d messages to FCM, want 0", delivered)
+	}
+
+	for i := range 2 {
+		req := relayproto.PushSendRequest{
+			Epoch:    epoch,
+			Handle:   handle,
+			Body:     validBody,
+			Priority: relayproto.PushPriorityHigh,
+			TTL:      60,
+			Time:     clk.Now().Unix(),
+			Nonce:    fmt.Sprintf("valid-%d", i),
+		}
+		_ = relayproto.SignPushSendRequest(serverPriv, &req)
+		res := postJSON(t, http.DefaultClient, ts.URL+"/v1/push/send", req, nil)
+		if res.statusCode != http.StatusAccepted {
+			t.Fatalf("valid send %d after far-future rejections status = %d, want 202 (nonce store must remain empty)", i, res.statusCode)
+		}
+	}
+}
+
+func TestPushGatewayOverQuotaBurstsDoNotConsumeNonceStoreSlots(t *testing.T) {
+	t.Parallel()
+
+	fcmSrv, _ := newFCMStub(t)
+	clk := newMovableClock(time.Date(2026, 12, 25, 19, 30, 0, 0, time.UTC))
+	secret := strings.Repeat("f2", 32)
+	credsPath, secretPath := writePushTestFiles(t, t.TempDir(), "aura-test-proj", fcmSrv.URL+"/token", []string{secret})
+
+	cfg := relayserver.DefaultConfig()
+	cfg.PublicHosts = []string{"relay.push.test"}
+	cfg.ClientIPHeader = "CF-Connecting-IP"
+	cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"}
+	cfg.PushCredentialsFile = credsPath
+	cfg.PushSecretFile = secretPath
+	cfg.PushFCMBaseURL = fcmSrv.URL
+	cfg.PushHTTPClient = fcmSrv.Client()
+	cfg.PushClock = clk.Now
+	cfg.PushMaxNonceEntries = 32
+
+	srv, err := relayserver.New(&cfg)
+	if err != nil {
+		t.Fatalf("relayserver.New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	serverPub, serverPriv, _ := ed25519.GenerateKey(rand.Reader)
+	uaPriv, _ := ecdh.P256().GenerateKey(rand.Reader)
+	authSecret := bytes.Repeat([]byte{0x72}, 16)
+	validBody := encryptSampleBody(t, uaPriv.PublicKey().Bytes(), authSecret, &relayproto.PushPayload{
+		DeliveryID: "del_quota", Event: "test", Title: "T", Text: "B", SentAt: "2026-12-25T19:30:00Z",
+	})
+	handleA := registerHandle(t, ts.URL, "tok_phone_a", "aura-test-proj", serverPub)
+	handleB := registerHandle(t, ts.URL, "tok_phone_b", "aura-test-proj", serverPub)
+
+	probe := relayproto.PushSendRequest{
+		Epoch: "", Handle: handleA, Body: validBody, Priority: relayproto.PushPriorityNormal, TTL: 60, Time: clk.Now().Unix(), Nonce: "p",
+	}
+	_ = relayproto.SignPushSendRequest(serverPriv, &probe)
+	probeRes := postJSON(t, http.DefaultClient, ts.URL+"/v1/push/send", probe, http.Header{"CF-Connecting-IP": {"198.51.100.1"}})
+	var clkResp relayproto.PushGatewayErrorResponse
+	_ = json.Unmarshal(probeRes.body, &clkResp)
+	epoch := clkResp.Epoch
+
+	var firstReq relayproto.PushSendRequest
+	for i := range 30 {
+		req := relayproto.PushSendRequest{
+			Epoch: epoch, Handle: handleA, Body: validBody, Priority: relayproto.PushPriorityNormal, TTL: 60, Time: clk.Now().Unix(), Nonce: fmt.Sprintf("a-%d", i),
+		}
+		_ = relayproto.SignPushSendRequest(serverPriv, &req)
+		if i == 0 {
+			firstReq = req
+		}
+		res := postJSON(t, http.DefaultClient, ts.URL+"/v1/push/send", req, http.Header{"CF-Connecting-IP": {"198.51.100.2"}})
+		if res.statusCode != http.StatusAccepted {
+			t.Fatalf("phone A send %d status = %d, want 202", i, res.statusCode)
+		}
+	}
+
+	if res := postJSON(t, http.DefaultClient, ts.URL+"/v1/push/send", firstReq, http.Header{"CF-Connecting-IP": {"198.51.100.2"}}); res.statusCode != http.StatusUnauthorized {
+		t.Fatalf("replay on phone A status = %d, want 401 before phone quota", res.statusCode)
+	}
+
+	for i := range 10 {
+		req := relayproto.PushSendRequest{
+			Epoch: epoch, Handle: handleA, Body: validBody, Priority: relayproto.PushPriorityNormal, TTL: 60, Time: clk.Now().Unix(), Nonce: fmt.Sprintf("a-over-%d", i),
+		}
+		_ = relayproto.SignPushSendRequest(serverPriv, &req)
+		res := postJSON(t, http.DefaultClient, ts.URL+"/v1/push/send", req, http.Header{"CF-Connecting-IP": {"198.51.100.2"}})
+		if res.statusCode != http.StatusTooManyRequests {
+			t.Fatalf("over-quota send %d status = %d, want 429", i, res.statusCode)
+		}
+	}
+
+	for i := range 2 {
+		req := relayproto.PushSendRequest{
+			Epoch: epoch, Handle: handleB, Body: validBody, Priority: relayproto.PushPriorityNormal, TTL: 60, Time: clk.Now().Unix(), Nonce: fmt.Sprintf("b-%d", i),
+		}
+		_ = relayproto.SignPushSendRequest(serverPriv, &req)
+		res := postJSON(t, http.DefaultClient, ts.URL+"/v1/push/send", req, http.Header{"CF-Connecting-IP": {"198.51.100.3"}})
+		if res.statusCode != http.StatusAccepted {
+			t.Fatalf("phone B send %d status = %d, want 202 (over-quota bursts must not consume nonce slots)", i, res.statusCode)
 		}
 	}
 }

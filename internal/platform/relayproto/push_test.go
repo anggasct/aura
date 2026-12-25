@@ -5,12 +5,19 @@ import (
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"io"
+	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -109,6 +116,15 @@ func TestWebPushTamperedByteRejectedAndMultiRecord(t *testing.T) {
 	trailing := append(append([]byte(nil), ct...), 0x00)
 	if _, err := relayproto.DecryptWebPush(uaPriv, authSecret, trailing); !fault.HasCode(err, relayproto.ErrorCodeDecryptFailed) {
 		t.Fatalf("expected trailing byte rejection, got %v", err)
+	}
+
+	if _, err := relayproto.EncryptWebPushDeterministic(uaPriv.PublicKey().Bytes(), authSecret, plaintext, asPriv, salt, uint32(math.MaxInt32)+1); !fault.HasCode(err, relayproto.ErrorCodeInvalidArgument) {
+		t.Fatalf("expected oversized record size rejected on encrypt, got %v", err)
+	}
+	badRS := append([]byte(nil), ct...)
+	binary.BigEndian.PutUint32(badRS[relayproto.PushSaltBytes:relayproto.PushSaltBytes+4], uint32(math.MaxInt32)+1)
+	if _, err := relayproto.DecryptWebPush(uaPriv, authSecret, badRS); !fault.HasCode(err, relayproto.ErrorCodeDecryptFailed) {
+		t.Fatalf("expected oversized record size rejected on decrypt, got %v", err)
 	}
 }
 
@@ -391,4 +407,125 @@ func TestSharedPushVectorsFile(t *testing.T) {
 			t.Fatalf("sig vector %s VerifyPushSendSignature: %v", sv.Name, err)
 		}
 	}
+}
+
+func TestPushGatewayClientSingleRetryAndFreshNonce(t *testing.T) {
+	t.Parallel()
+
+	seed := bytes.Repeat([]byte{0x42}, ed25519.SeedSize)
+	priv := ed25519.NewKeyFromSeed(seed)
+	pub, ok := priv.Public().(ed25519.PublicKey)
+	if !ok {
+		t.Fatal("unexpected ed25519 public key type")
+	}
+	validBody := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x77}, 120))
+	serverNow := time.Date(2026, 12, 25, 20, 0, 0, 0, time.UTC)
+
+	t.Run("stops_after_one_retry_on_consecutive_409_clock", func(t *testing.T) {
+		var mu sync.Mutex
+		var seen []relayproto.PushSendRequest
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			var req relayproto.PushSendRequest
+			if err := json.Unmarshal(raw, &req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			seen = append(seen, req)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(relayproto.PushGatewayErrorResponse{
+				Error: "clock",
+				Epoch: "epoch-after-409",
+				Time:  serverNow.Unix(),
+			})
+		}))
+		t.Cleanup(srv.Close)
+
+		client, err := relayproto.NewPushGatewayClient(&relayproto.PushGatewayClientOptions{
+			BaseURL:          srv.URL,
+			ServerPrivateKey: priv,
+			Clock:            func() time.Time { return serverNow.Add(15 * time.Minute) },
+		})
+		if err != nil {
+			t.Fatalf("NewPushGatewayClient: %v", err)
+		}
+		err = client.Send(t.Context(), "opaque-handle", validBody, relayproto.PushPriorityHigh, 300)
+		if !fault.HasCode(err, relayproto.ErrorCodeClockSkew) {
+			t.Fatalf("expected clock_skew after 2 consecutive 409s, got %v", err)
+		}
+
+		mu.Lock()
+		reqs := append([]relayproto.PushSendRequest(nil), seen...)
+		mu.Unlock()
+		if len(reqs) != 2 {
+			t.Fatalf("attempts = %d, want exactly 2 (initial + 1 retry)", len(reqs))
+		}
+		if reqs[0].Nonce == "" || reqs[1].Nonce == "" || reqs[0].Nonce == reqs[1].Nonce {
+			t.Fatalf("retry must mint a fresh nonce: attempt1=%q attempt2=%q", reqs[0].Nonce, reqs[1].Nonce)
+		}
+		if reqs[1].Epoch != "epoch-after-409" || reqs[1].Time != serverNow.Unix() {
+			t.Fatalf("attempt 2 did not sync epoch/time: %+v", reqs[1])
+		}
+		if err := relayproto.VerifyPushSendSignature(pub, &reqs[0]); err != nil {
+			t.Fatalf("attempt 1 signature invalid: %v", err)
+		}
+		if err := relayproto.VerifyPushSendSignature(pub, &reqs[1]); err != nil {
+			t.Fatalf("attempt 2 signature invalid: %v", err)
+		}
+	})
+
+	t.Run("recovers_on_single_retry_with_fresh_nonce", func(t *testing.T) {
+		var mu sync.Mutex
+		var seen []relayproto.PushSendRequest
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			var req relayproto.PushSendRequest
+			if err := json.Unmarshal(raw, &req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			seen = append(seen, req)
+			n := len(seen)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(relayproto.PushGatewayErrorResponse{
+					Error: "clock",
+					Epoch: "epoch-synced",
+					Time:  serverNow.Unix(),
+				})
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"status":"accepted"}`))
+		}))
+		t.Cleanup(srv.Close)
+
+		client, err := relayproto.NewPushGatewayClient(&relayproto.PushGatewayClientOptions{
+			BaseURL:          srv.URL,
+			ServerPrivateKey: priv,
+			Clock:            func() time.Time { return serverNow.Add(-12 * time.Minute) },
+		})
+		if err != nil {
+			t.Fatalf("NewPushGatewayClient: %v", err)
+		}
+		if err := client.Send(t.Context(), "opaque-handle", validBody, relayproto.PushPriorityNormal, 60); err != nil {
+			t.Fatalf("expected recovery on single retry: %v", err)
+		}
+
+		mu.Lock()
+		reqs := append([]relayproto.PushSendRequest(nil), seen...)
+		mu.Unlock()
+		if len(reqs) != 2 || reqs[0].Nonce == reqs[1].Nonce || reqs[1].Epoch != "epoch-synced" {
+			t.Fatalf("unexpected retry sequence: %+v", reqs)
+		}
+		if err := relayproto.VerifyPushSendSignature(pub, &reqs[1]); err != nil {
+			t.Fatalf("attempt 2 signature invalid: %v", err)
+		}
+	})
 }
