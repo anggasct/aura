@@ -154,6 +154,13 @@ func (s *Store) VerifyAndConsumeConfigUnlock(ctx context.Context, dev *appdevice
 	return s.VerifyAndConsumeChallenge(ctx, dev, actionKind, baseRevision, payloadSHA256, proof)
 }
 
+func (s *Store) VerifyChallengeWithoutConsuming(ctx context.Context, dev *appdevice.Device, actionKind string, baseRevision int64, payloadSHA256 string, proof *UnlockProof) error {
+	if s == nil || s.db == nil {
+		return errorf(ErrorCodeUnavailable, "config store is unavailable")
+	}
+	return s.verifyChallengeConn(ctx, dbsqlite.Conn(ctx, s.db), dev, actionKind, baseRevision, payloadSHA256, proof, false)
+}
+
 func (s *Store) VerifyAndConsumeChallenge(ctx context.Context, dev *appdevice.Device, actionKind string, baseRevision int64, payloadSHA256 string, proof *UnlockProof) error {
 	if s == nil || s.db == nil {
 		return errorf(ErrorCodeUnavailable, "config store is unavailable")
@@ -164,6 +171,10 @@ func (s *Store) VerifyAndConsumeChallenge(ctx context.Context, dev *appdevice.De
 }
 
 func (s *Store) verifyAndConsumeChallengeConn(ctx context.Context, conn dbsqlite.Querier, dev *appdevice.Device, actionKind string, baseRevision int64, payloadSHA256 string, proof *UnlockProof) error {
+	return s.verifyChallengeConn(ctx, conn, dev, actionKind, baseRevision, payloadSHA256, proof, true)
+}
+
+func (s *Store) verifyChallengeConn(ctx context.Context, conn dbsqlite.Querier, dev *appdevice.Device, actionKind string, baseRevision int64, payloadSHA256 string, proof *UnlockProof, consume bool) error {
 	if dev == nil || strings.TrimSpace(dev.ID) == "" {
 		return errorf(ErrorCodeUnlockInvalid, "authenticated device is required")
 	}
@@ -177,8 +188,14 @@ func (s *Store) verifyAndConsumeChallengeConn(ctx context.Context, conn dbsqlite
 	}
 	if proof.WebAuthn != nil {
 		challengeDigest := sha256.Sum256(msg)
-		if err := s.verifyWebAuthnAssertionConn(ctx, conn, dev, challengeDigest[:], proof.WebAuthn); err != nil {
-			return err
+		if consume {
+			if err := s.verifyWebAuthnAssertionConn(ctx, conn, dev, challengeDigest[:], proof.WebAuthn); err != nil {
+				return err
+			}
+		} else {
+			if err := s.verifyWebAuthnAssertionReadOnlyConn(ctx, conn, dev, challengeDigest[:], proof.WebAuthn); err != nil {
+				return err
+			}
 		}
 	} else {
 		if err := appdevice.VerifyDeviceUnlockSignature(dev.PublicKeyAlg, dev.PublicKeyB64, msg, proof.SigFormat, proof.Signature); err != nil {
@@ -212,6 +229,9 @@ func (s *Store) verifyAndConsumeChallengeConn(ctx context.Context, conn dbsqlite
 	now := s.nowUTC()
 	if now.After(expiresAt) {
 		return errorf(ErrorCodeUnlockInvalid, "unlock challenge has expired")
+	}
+	if !consume {
+		return nil
 	}
 
 	res, err := conn.ExecContext(ctx, `

@@ -142,8 +142,8 @@ func TestPairingLifecycle_LockoutAtomicClaimUnlockGrantRotateRevoke(t *testing.T
 		PublicKeyAlg:          appdevice.KeyAlgEd25519,
 		PublicKeyB64:          pubB64,
 		RequestedCapabilities: []string{appdevice.CapabilityChat},
-	}); !fault.HasCode(dupErr, appdevice.ErrorCodePairingInvalid) {
-		t.Fatalf("reuse setup code err = %v, want pairing_code_invalid", dupErr)
+	}); !fault.HasCode(dupErr, appdevice.ErrorCodePairingUsed) {
+		t.Fatalf("reuse setup code err = %v, want pairing_code_used", dupErr)
 	}
 
 	pendingStatus, err := store.ClaimPairingStatus(ctx, redeemed.Request.ID, redeemed.PollToken)

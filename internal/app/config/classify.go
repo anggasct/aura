@@ -86,6 +86,8 @@ func ValidateAndClassifyPatch(current *EffectiveConfig, patch, domainOverrides m
 	if err != nil {
 		return nil, err
 	}
+	sanitizedPatch := cloneAnyMap(patch)
+	configcontrol.StripDeprecatedConfigFields(sanitizedPatch)
 
 	plan := &PatchPlan{
 		Valid:                true,
@@ -94,7 +96,7 @@ func ValidateAndClassifyPatch(current *EffectiveConfig, patch, domainOverrides m
 		Diff:                 []FieldDiff{},
 	}
 
-	touchedPaths := collectPatchLeafPaths(patch, "")
+	touchedPaths := collectPatchLeafPaths(sanitizedPatch, "")
 	slices.Sort(touchedPaths)
 
 	tier3Paths := []string{"version", "storage.path", "master_key_ref", "bootstrap_listen", "config_mode", "safe_mode"}
@@ -142,12 +144,12 @@ func ValidateAndClassifyPatch(current *EffectiveConfig, patch, domainOverrides m
 		}
 	}
 
-	if fileErrs := detectForbiddenNewFileSecretRefs(current, patch, nil); len(fileErrs) > 0 {
+	if fileErrs := detectForbiddenNewFileSecretRefs(current, sanitizedPatch, nil); len(fileErrs) > 0 {
 		plan.Valid = false
 		plan.Errors = append(plan.Errors, fileErrs...)
 	}
 
-	mergedOverlay := ApplyMergePatch(current.OverlayMap, patch)
+	mergedOverlay := ApplyMergePatch(current.OverlayMap, sanitizedPatch)
 	plan.MergedOverlayMap = mergedOverlay
 
 	if !plan.Valid {
@@ -176,7 +178,7 @@ func ValidateAndClassifyPatch(current *EffectiveConfig, patch, domainOverrides m
 	}
 	plan.ResultEffective = proposed
 
-	if fileErrs := detectForbiddenNewFileSecretRefs(current, patch, proposed); len(fileErrs) > 0 {
+	if fileErrs := detectForbiddenNewFileSecretRefs(current, sanitizedPatch, proposed); len(fileErrs) > 0 {
 		plan.Valid = false
 		plan.Errors = append(plan.Errors, fileErrs...)
 		return plan, nil

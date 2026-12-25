@@ -25,7 +25,6 @@ const (
 	ClientCompatStatusUnknown         = "unknown"
 	ClientCompatStatusUpgradeRequired = "client_upgrade_required"
 
-	androidStoreURL   = "https://play.google.com/store/apps/details?id=dev.aura.mobile"
 	iosStoreURL       = "https://apps.apple.com/app/aura"
 	desktopReleaseURL = "https://github.com/anggasct/aura/releases/latest"
 
@@ -53,7 +52,7 @@ func DeclaredFeatures() []string {
 func ClientDownloadURL(platform string) string {
 	switch strings.ToLower(strings.TrimSpace(platform)) {
 	case "android":
-		return androidStoreURL
+		return OfficialInstallPageURL()
 	case "ios":
 		return iosStoreURL
 	case "desktop":

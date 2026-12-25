@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/channels/kit/approval"
+	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
@@ -273,5 +274,59 @@ func TestTelegramDurableFullViewRespectsClockExpiry(t *testing.T) {
 	}
 	if sendDocCalls.Load() != 1 {
 		t.Fatalf("sendDocument calls after expired full view = %d, want 1", sendDocCalls.Load())
+	}
+}
+
+func TestTelegramSiblingPairingApprovalCardRendersMatchNumberAbilitiesAndRole(t *testing.T) {
+	rig := newApprovalRig(t, accessOpts{})
+	var sentText string
+	baseTransport := rig.adapter.bot.http.Transport
+	rig.adapter.bot.http = &http.Client{
+		Transport: inProcessTransport{
+			handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+					var req sendMessageRequest
+					_ = json.NewDecoder(r.Body).Decode(&req)
+					sentText = req.Text
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":77}}`))
+					return
+				}
+				resp, err := baseTransport.RoundTrip(r)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				defer func() { _ = resp.Body.Close() }()
+				w.WriteHeader(resp.StatusCode)
+			}),
+		},
+	}
+
+	payload := appdevice.PairingApprovalPayload{
+		CodeID:      "code1234",
+		DeviceName:  "Pixel 9",
+		Platform:    appdevice.PlatformAndroid,
+		Role:        appdevice.RoleCompanion,
+		RoleLabel:   "Phone",
+		MatchNumber: "47",
+		Via:         appdevice.PairingViaRelay,
+		Abilities:   appdevice.DescribeCapabilities([]string{appdevice.CapabilityChat, appdevice.CapabilityApprovals}),
+	}
+	card := &durable.ApprovalCard{
+		TokenID:   "aprpair_telegram_test_01",
+		Kind:      durable.ApprovalKindPairing,
+		ToolName:  "devices.pair",
+		PersonaID: testPersona,
+		CardText:  appdevice.FormatPairingApprovalCardText(&payload),
+	}
+	del, err := rig.adapter.OpenSiblingApprovalCard(t.Context(), card)
+	if err != nil || del == nil {
+		t.Fatalf("OpenSiblingApprovalCard: del=%+v err=%v", del, err)
+	}
+	for _, want := range []string{"Is this your phone?", "Pixel 9 (android)", "Match number: 47", "Chat and see your history", "Answer questions and permissions"} {
+		if !strings.Contains(sentText, want) {
+			t.Errorf("Telegram pairing card missing %q:\n%s", want, sentText)
+		}
 	}
 }

@@ -33,6 +33,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/capability"
+	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -387,6 +388,7 @@ func decode(doc *document) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	configcontrol.StripDeprecatedConfigFields(input)
 	documentProblems := doc.valueProblems()
 	problems := slices.Concat(documentProblems, collector.errors(), reportUnknownKeys(doc, input))
 	applyDefaultModelCapabilities(input)

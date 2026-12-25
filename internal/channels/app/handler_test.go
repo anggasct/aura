@@ -314,6 +314,7 @@ func (r *testRig) pairDevice(t *testing.T, caps []string) (deviceID, credential 
 		PublicKeyAlg          string   `json:"public_key_alg"`
 		PublicKeyB64          string   `json:"public_key_b64"`
 		RequestedCapabilities []string `json:"requested_capabilities"`
+		Match                 int      `json:"match"`
 	}{
 		SetupCode:             setupCode,
 		DeviceName:            "iPhone 16 Pro",
@@ -321,6 +322,7 @@ func (r *testRig) pairDevice(t *testing.T, caps []string) (deviceID, credential 
 		PublicKeyAlg:          appdevice.KeyAlgEd25519,
 		PublicKeyB64:          base64.StdEncoding.EncodeToString(pub),
 		RequestedCapabilities: caps,
+		Match:                 1,
 	})
 	if err != nil {
 		t.Fatalf("marshal redeem: %v", err)
@@ -679,6 +681,7 @@ func TestAppChannel_PairCancelExpiresRequestAndClosesCard(t *testing.T) {
 		"public_key_alg":         "ed25519",
 		"public_key_b64":         base64.StdEncoding.EncodeToString(pub),
 		"requested_capabilities": []string{appdevice.CapabilityChat},
+		"match":                  1,
 	})
 	if err != nil {
 		t.Fatalf("marshal redeem body: %v", err)

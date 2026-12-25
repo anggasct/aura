@@ -194,7 +194,9 @@ func (m *wsManager) closeDevice(deviceID string) {
 	m.mu.Unlock()
 
 	for _, c := range clients {
-		_ = c.conn.Close(WSCloseDeviceRevoked, "device_revoked")
+		go func(client *wsClient) {
+			_ = client.conn.Close(WSCloseDeviceRevoked, "device_revoked")
+		}(c)
 	}
 }
 
@@ -218,7 +220,9 @@ func (m *wsManager) closeWebSession(sessionSHA256 string) {
 	m.mu.Unlock()
 
 	for _, c := range targets {
-		_ = c.conn.Close(WSCloseDeviceRevoked, "session_logged_out")
+		go func(client *wsClient) {
+			_ = client.conn.Close(WSCloseDeviceRevoked, "session_logged_out")
+		}(c)
 	}
 }
 

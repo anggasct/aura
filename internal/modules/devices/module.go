@@ -4,12 +4,13 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -24,12 +25,16 @@ import (
 )
 
 type StatusInfo struct {
-	Enabled            bool
-	ListenAddress      string
-	PublicBaseURL      string
-	APNsEnabled        bool
-	FCMEnabled         bool
-	UnifiedPushEnabled bool
+	Enabled              bool
+	ListenAddress        string
+	PublicBaseURL        string
+	PhoneAddress         string
+	RelayEnabled         bool
+	RelayURL             string
+	OfficialServicesHost string
+	APNsEnabled          bool
+	FCMEnabled           bool
+	UnifiedPushEnabled   bool
 }
 
 type ModuleDeps struct {
@@ -180,6 +185,7 @@ func (m *Module) runList(ctx context.Context, _ *operation.Call) (operation.Resu
 		ID           string `json:"id"`
 		Name         string `json:"name"`
 		Platform     string `json:"platform"`
+		Via          string `json:"via"`
 		Capabilities string `json:"capabilities"`
 		PairedAt     string `json:"paired_at"`
 		LastSeenAt   string `json:"last_seen_at"`
@@ -199,6 +205,7 @@ func (m *Module) runList(ctx context.Context, _ *operation.Call) (operation.Resu
 			ID:           d.ID,
 			Name:         d.Name,
 			Platform:     d.Platform,
+			Via:          d.Via,
 			Capabilities: strings.Join(d.Capabilities, ","),
 			PairedAt:     d.PairedAt.UTC().Format(time.RFC3339),
 			LastSeenAt:   d.LastSeenAt.UTC().Format(time.RFC3339),
@@ -218,17 +225,27 @@ func (m *Module) runPair(ctx context.Context, call *operation.Call) (operation.R
 	}
 	createdBy := string(call.Caller.Surface) + ":" + call.Caller.PrincipalID
 	fp := ""
+	var relayRouteID, relayRPKRawURL string
 	if id := m.ensureIdentity(); id != nil {
 		fp = id.Fingerprint()
+		if m.status.RelayEnabled && strings.TrimSpace(m.status.RelayURL) != "" {
+			if rID, rErr := id.RelayRouteID(); rErr == nil {
+				relayRouteID = rID
+			}
+			if xPriv, xErr := id.DeriveRelayStaticX25519(); xErr == nil {
+				relayRPKRawURL = base64.RawURLEncoding.EncodeToString(xPriv.PublicKey().Bytes())
+			}
+		}
 	}
-	canonicalURL := strings.TrimSpace(m.status.PublicBaseURL)
-	if canonicalURL != "" {
-		if c, cErr := appdevice.CanonicalPublicBaseURL(canonicalURL); cErr == nil {
-			canonicalURL = c
+	directFallback := ""
+	if listen := strings.TrimSpace(m.status.ListenAddress); listen != "" {
+		if host, _, splitErr := net.SplitHostPort(listen); splitErr == nil && appdevice.IsLoopbackHost(host) {
+			directFallback = "http://" + listen
 		}
 	}
 
-	var setupCode, pairURI, qrBlock string
+	var setupCode, qrBlock string
+	var links appdevice.PairingLinks
 	var codeRec *appdevice.PairingCode
 	committed, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
 		var txErr error
@@ -236,30 +253,40 @@ func (m *Module) runPair(ctx context.Context, call *operation.Call) (operation.R
 		if txErr != nil {
 			return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](txErr)
 		}
-		q := url.Values{}
-		q.Set("v", "1")
-		if canonicalURL != "" {
-			q.Set("url", canonicalURL)
-		}
-		if fp != "" {
-			q.Set("fp", fp)
-		}
-		q.Set("code", setupCode)
-		pairURI = "aura://pair?" + q.Encode()
+		links = appdevice.BuildPairingLinks(&appdevice.PairingLinkInput{
+			Code:                 setupCode,
+			Fingerprint:          fp,
+			Role:                 codeRec.RequestedRole,
+			IncludeMesh:          codeRec.IncludeMesh,
+			PublicBaseURL:        m.status.PublicBaseURL,
+			PhoneAddress:         m.status.PhoneAddress,
+			DirectFallbackURL:    directFallback,
+			RelayEnabled:         m.status.RelayEnabled,
+			RelayURL:             m.status.RelayURL,
+			RelayRouteID:         relayRouteID,
+			RelayStaticX25519B64: relayRPKRawURL,
+			OfficialServicesHost: m.status.OfficialServicesHost,
+		})
 		if in.QR {
-			qrBlock = fmt.Sprintf("+----------------------------------------+\n| AURA PAIR CODE: %-22s |\n| URI: %s\n+----------------------------------------+", setupCode, pairURI)
+			qrBlock = fmt.Sprintf("+----------------------------------------+\n| AURA PAIR CODE: %-22s |\n| Phone: %s\n| Other device: %s\n+----------------------------------------+", setupCode, links.Link, links.URI)
 		}
 		return operation.JSONResult(struct {
+			CodeID      string `json:"code_id"`
 			Code        string `json:"code"`
+			Link        string `json:"link"`
 			URI         string `json:"uri"`
+			PhoneReady  bool   `json:"phone_ready"`
 			Fingerprint string `json:"fingerprint"`
 			ExpiresAt   string `json:"expires_at"`
 			QR          string `json:"qr,omitempty"`
 			DeviceID    string `json:"device_id,omitempty"`
 			State       string `json:"state"`
 		}{
+			CodeID:      codeRec.ID,
 			Code:        setupCode,
-			URI:         pairURI,
+			Link:        links.Link,
+			URI:         links.URI,
+			PhoneReady:  links.PhoneReady,
 			Fingerprint: fp,
 			ExpiresAt:   codeRec.ExpiresAt.UTC().Format(time.RFC3339),
 			QR:          qrBlock,
@@ -279,8 +306,11 @@ func (m *Module) runPair(ctx context.Context, call *operation.Call) (operation.R
 	if w == nil {
 		w = os.Stderr
 	}
-	_, _ = fmt.Fprintf(w, "Setup code: %s\nPair URI: %s\nFingerprint: %s\nExpires at: %s\n",
-		setupCode, pairURI, fp, codeRec.ExpiresAt.UTC().Format(time.RFC3339))
+	_, _ = fmt.Fprintf(w, "Setup code: %s\nPhone: %s\nOther device: %s\nFingerprint: %s\nExpires at: %s\n",
+		setupCode, links.Link, links.URI, fp, codeRec.ExpiresAt.UTC().Format(time.RFC3339))
+	if !links.PhoneReady {
+		_, _ = fmt.Fprintln(w, "Note: Phones cannot reach this Aura yet. Turn on the connection service or set an HTTPS phone address first.")
+	}
 	if qrBlock != "" {
 		_, _ = fmt.Fprintln(w, qrBlock)
 	}
@@ -396,16 +426,22 @@ waitLoop:
 	}
 
 	return operation.JSONResult(struct {
+		CodeID      string `json:"code_id"`
 		Code        string `json:"code"`
+		Link        string `json:"link"`
 		URI         string `json:"uri"`
+		PhoneReady  bool   `json:"phone_ready"`
 		Fingerprint string `json:"fingerprint"`
 		ExpiresAt   string `json:"expires_at"`
 		QR          string `json:"qr,omitempty"`
 		DeviceID    string `json:"device_id,omitempty"`
 		State       string `json:"state"`
 	}{
+		CodeID:      codeRec.ID,
 		Code:        setupCode,
-		URI:         pairURI,
+		Link:        links.Link,
+		URI:         links.URI,
+		PhoneReady:  links.PhoneReady,
 		Fingerprint: fp,
 		ExpiresAt:   codeRec.ExpiresAt.UTC().Format(time.RFC3339),
 		QR:          qrBlock,

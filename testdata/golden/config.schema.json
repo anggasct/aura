@@ -15404,6 +15404,19 @@
               "x-aura-tier": 2,
               "x-aura-widget": "text"
             },
+            "phone_address": {
+              "type": "string",
+              "description": "Direct HTTPS address used by Aura Mobile without changing the web passkey origin.",
+              "x-aura-biometric": "always",
+              "x-aura-group": "channels",
+              "x-aura-help": "Direct HTTPS address used by Aura Mobile without changing the web passkey origin.",
+              "x-aura-label": "Phone HTTPS Address",
+              "x-aura-mesh-scope": "node_local",
+              "x-aura-reload": "hot",
+              "x-aura-reload-tier": "hot",
+              "x-aura-tier": 1,
+              "x-aura-widget": "text"
+            },
             "tls_cert_file": {
               "type": "string",
               "x-aura-biometric": "always",
@@ -15740,20 +15753,6 @@
                   "x-aura-tier": 1,
                   "x-aura-widget": "text"
                 },
-                "allowed_public_relay": {
-                  "type": "boolean",
-                  "description": "Allow using the default public relay URL when no custom self-hosted relay is enforced.",
-                  "x-aura-biometric": "always",
-                  "x-aura-group": "channels",
-                  "x-aura-help": "Allow using the default public relay URL when no custom self-hosted relay is enforced.",
-                  "x-aura-label": "Allow Public Relay",
-                  "x-aura-mesh-scope": "node_local",
-                  "x-aura-order": 3,
-                  "x-aura-reload": "hot",
-                  "x-aura-reload-tier": "hot",
-                  "x-aura-tier": 1,
-                  "x-aura-widget": "toggle"
-                },
                 "reconnect_min_backoff": {
                   "type": "string",
                   "description": "Initial delay before reconnecting after an outbound relay disconnect (500ms to 30s).",
@@ -15763,7 +15762,7 @@
                   "x-aura-help": "Initial delay before reconnecting after an outbound relay disconnect (500ms to 30s).",
                   "x-aura-label": "Reconnect Min Backoff",
                   "x-aura-mesh-scope": "node_local",
-                  "x-aura-order": 4,
+                  "x-aura-order": 3,
                   "x-aura-reload": "hot",
                   "x-aura-reload-tier": "hot",
                   "x-aura-tier": 1,
@@ -15778,7 +15777,7 @@
                   "x-aura-help": "Maximum backoff delay between outbound relay reconnect attempts (5s to 5m).",
                   "x-aura-label": "Reconnect Max Backoff",
                   "x-aura-mesh-scope": "node_local",
-                  "x-aura-order": 5,
+                  "x-aura-order": 4,
                   "x-aura-reload": "hot",
                   "x-aura-reload-tier": "hot",
                   "x-aura-tier": 1,
@@ -15794,7 +15793,7 @@
                   "x-aura-help": "Maximum simultaneous end-to-end encrypted mobile sessions over the relay.",
                   "x-aura-label": "Max Concurrent Relay Clients",
                   "x-aura-mesh-scope": "node_local",
-                  "x-aura-order": 6,
+                  "x-aura-order": 5,
                   "x-aura-reload": "hot",
                   "x-aura-reload-tier": "hot",
                   "x-aura-tier": 1,

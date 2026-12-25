@@ -2,10 +2,12 @@ GO        ?= go
 NPM       ?= npm
 BINARY    := aura
 PKG       := github.com/anggasct/aura/internal/app
+APP_PKG   := github.com/anggasct/aura/internal/channels/app
 CAPS_PKG  := github.com/anggasct/aura/internal/platform/capability
 VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT    ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE      ?= $(shell if [ -n "$$SOURCE_DATE_EPOCH" ]; then date -u -d "@$$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ; else date -u +%Y-%m-%dT%H:%M:%SZ; fi)
+AURA_SERVICES_HOST ?= aura-relay.kirana.dev
 # Default builds automatically include all capabilities supported by the target OS
 # (native-linux with all 10 built-in capabilities on Linux; core with web
 # capabilities on macOS/Windows). Set PROFILE and/or CAPABILITIES explicitly to
@@ -14,7 +16,8 @@ PROFILE   ?=
 CAPABILITIES ?=
 PROFILE_LDFLAGS := $(if $(PROFILE),-X $(CAPS_PKG).buildProfile=$(PROFILE))
 CAPABILITIES_LDFLAGS := $(if $(CAPABILITIES),-X $(CAPS_PKG).buildCapabilities=$(CAPABILITIES))
-LDFLAGS   := -s -w -X $(PKG).version=$(VERSION) -X $(PKG).commit=$(COMMIT) -X $(PKG).date=$(DATE) $(PROFILE_LDFLAGS) $(CAPABILITIES_LDFLAGS)
+SERVICES_LDFLAGS := $(if $(AURA_SERVICES_HOST),-X $(APP_PKG).DefaultPublicRelayURL=wss://$(AURA_SERVICES_HOST) -X $(APP_PKG).OfficialServicesHost=$(AURA_SERVICES_HOST))
+LDFLAGS   := -s -w -X $(PKG).version=$(VERSION) -X $(PKG).commit=$(COMMIT) -X $(PKG).date=$(DATE) $(PROFILE_LDFLAGS) $(CAPABILITIES_LDFLAGS) $(SERVICES_LDFLAGS)
 
 PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 PROFILES  := core exec-linux browser-linux native-linux
@@ -51,13 +54,13 @@ build-all: web-build
 build-profiles: web-build
 	@for profile in $(PROFILES); do \
 		echo "building and testing profile $$profile"; \
-		ldflags="-s -w -X $(PKG).version=$(VERSION) -X $(PKG).commit=$(COMMIT) -X $(PKG).date=$(DATE) -X $(CAPS_PKG).buildProfile=$$profile -X $(CAPS_PKG).buildCapabilities=$(CAPABILITIES)"; \
+		ldflags="-s -w -X $(PKG).version=$(VERSION) -X $(PKG).commit=$(COMMIT) -X $(PKG).date=$(DATE) -X $(CAPS_PKG).buildProfile=$$profile -X $(CAPS_PKG).buildCapabilities=$(CAPABILITIES) $(SERVICES_LDFLAGS)"; \
 		CGO_ENABLED=0 GOOS=linux $(GO) build -trimpath -ldflags "$$ldflags" -o /dev/null ./cmd/aura || exit 1; \
 		$(GO) test -race -count=1 -ldflags "-X $(CAPS_PKG).buildProfile=$$profile" ./internal/platform/capability/... || exit 1; \
 	done
 
 build-voice-native: web-build
-	CGO_ENABLED=1 $(GO) build -trimpath -tags voice_native -ldflags "-s -w -X $(PKG).version=$(VERSION) -X $(PKG).commit=$(COMMIT) -X $(PKG).date=$(DATE) -X $(CAPS_PKG).buildProfile=native-linux -X $(CAPS_PKG).buildCapabilities=voice-native" -o dist/$(BINARY)-voice-native ./cmd/aura
+	CGO_ENABLED=1 $(GO) build -trimpath -tags voice_native -ldflags "-s -w -X $(PKG).version=$(VERSION) -X $(PKG).commit=$(COMMIT) -X $(PKG).date=$(DATE) -X $(CAPS_PKG).buildProfile=native-linux -X $(CAPS_PKG).buildCapabilities=voice-native $(SERVICES_LDFLAGS)" -o dist/$(BINARY)-voice-native ./cmd/aura
 
 test-voice-native:
 	CGO_ENABLED=1 $(GO) test -race -tags voice_native -count=1 ./internal/platform/speech/... ./internal/channels/discord/voice/... ./internal/modules/voice/...

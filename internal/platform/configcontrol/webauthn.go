@@ -581,6 +581,53 @@ func (s *Store) VerifyWebAuthnLoginAssertion(
 	return matchedDeviceID, nil
 }
 
+func (s *Store) verifyWebAuthnAssertionReadOnlyConn(
+	ctx context.Context,
+	conn dbsqlite.Querier,
+	dev *appdevice.Device,
+	expectedChallengeDigest []byte,
+	assertion *WebAuthnAssertion,
+) error {
+	coseBytes, storedSignCount, err := s.loadWebAuthnCredentialForDevice(ctx, conn, dev, assertion)
+	if err != nil {
+		return err
+	}
+	expectedChallengeB64 := base64.RawURLEncoding.EncodeToString(expectedChallengeDigest)
+	_, err = s.verifyWebAuthnCredentialReadOnly(coseBytes, storedSignCount, expectedChallengeB64, assertion)
+	return err
+}
+
+func (s *Store) loadWebAuthnCredentialForDevice(
+	ctx context.Context,
+	conn dbsqlite.Querier,
+	dev *appdevice.Device,
+	assertion *WebAuthnAssertion,
+) (coseBytes []byte, storedSignCount int64, err error) {
+	if dev == nil || dev.Platform != appdevice.PlatformWeb {
+		return nil, 0, errorf(ErrorCodeUnlockInvalid, "webauthn assertion requires platform web device")
+	}
+	if assertion == nil || strings.TrimSpace(assertion.CredentialID) == "" ||
+		strings.TrimSpace(assertion.ClientDataJSON) == "" ||
+		strings.TrimSpace(assertion.AuthenticatorData) == "" ||
+		strings.TrimSpace(assertion.Signature) == "" {
+		return nil, 0, errorf(ErrorCodeUnlockInvalid, "webauthn assertion fields are incomplete")
+	}
+
+	err = conn.QueryRowContext(ctx, `
+		SELECT public_key_cose, sign_count
+		FROM app_webauthn_credential
+		WHERE credential_id_b64 = ? AND device_id = ? AND owner_id = ?`,
+		assertion.CredentialID, dev.ID, dev.OwnerID,
+	).Scan(&coseBytes, &storedSignCount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, 0, errorf(ErrorCodeUnlockInvalid, "webauthn credential not registered for device")
+	}
+	if err != nil {
+		return nil, 0, wrapError(ErrorCodeUnavailable, "lookup webauthn credential", err)
+	}
+	return coseBytes, storedSignCount, nil
+}
+
 func (s *Store) verifyWebAuthnAssertionConn(
 	ctx context.Context,
 	conn dbsqlite.Querier,
@@ -588,33 +635,83 @@ func (s *Store) verifyWebAuthnAssertionConn(
 	expectedChallengeDigest []byte,
 	assertion *WebAuthnAssertion,
 ) error {
-	if dev == nil || dev.Platform != appdevice.PlatformWeb {
-		return errorf(ErrorCodeUnlockInvalid, "webauthn assertion requires platform web device")
-	}
-	if assertion == nil || strings.TrimSpace(assertion.CredentialID) == "" ||
-		strings.TrimSpace(assertion.ClientDataJSON) == "" ||
-		strings.TrimSpace(assertion.AuthenticatorData) == "" ||
-		strings.TrimSpace(assertion.Signature) == "" {
-		return errorf(ErrorCodeUnlockInvalid, "webauthn assertion fields are incomplete")
-	}
-
-	var coseBytes []byte
-	var storedSignCount int64
-	err := conn.QueryRowContext(ctx, `
-		SELECT public_key_cose, sign_count
-		FROM app_webauthn_credential
-		WHERE credential_id_b64 = ? AND device_id = ? AND owner_id = ?`,
-		assertion.CredentialID, dev.ID, dev.OwnerID,
-	).Scan(&coseBytes, &storedSignCount)
-	if errors.Is(err, sql.ErrNoRows) {
-		return errorf(ErrorCodeUnlockInvalid, "webauthn credential not registered for device")
-	}
+	coseBytes, storedSignCount, err := s.loadWebAuthnCredentialForDevice(ctx, conn, dev, assertion)
 	if err != nil {
-		return wrapError(ErrorCodeUnavailable, "lookup webauthn credential", err)
+		return err
 	}
-
 	expectedChallengeB64 := base64.RawURLEncoding.EncodeToString(expectedChallengeDigest)
 	return s.verifyAndAdvanceWebAuthnCredential(ctx, conn, dev.ID, coseBytes, storedSignCount, expectedChallengeB64, assertion)
+}
+
+func (s *Store) verifyWebAuthnCredentialReadOnly(
+	coseBytes []byte,
+	storedSignCount int64,
+	expectedChallengeB64 string,
+	assertion *WebAuthnAssertion,
+) (uint32, error) {
+	clientDataBytes, err := decodeBase64URL(assertion.ClientDataJSON)
+	if err != nil {
+		return 0, errorf(ErrorCodeUnlockInvalid, "invalid webauthn client_data_json")
+	}
+	var clientData webAuthnClientData
+	if err := json.Unmarshal(clientDataBytes, &clientData); err != nil {
+		return 0, errorf(ErrorCodeUnlockInvalid, "malformed webauthn client_data_json")
+	}
+	if clientData.Type != "webauthn.get" {
+		return 0, errorf(ErrorCodeUnlockInvalid, "webauthn assertion type must be webauthn.get")
+	}
+	if clientData.CrossOrigin {
+		return 0, errorf(ErrorCodeUnlockInvalid, "cross-origin webauthn assertion is forbidden")
+	}
+
+	if subtle.ConstantTimeCompare([]byte(clientData.Challenge), []byte(expectedChallengeB64)) != 1 {
+		return 0, errorf(ErrorCodeUnlockInvalid, "webauthn challenge mismatch")
+	}
+
+	rpID, allowedOrigins := s.webAuthnPolicy()
+	if !slices.Contains(allowedOrigins, clientData.Origin) {
+		return 0, errorf(ErrorCodeUnlockInvalid, "webauthn origin %q is not allowed", clientData.Origin)
+	}
+
+	authDataBytes, err := decodeBase64URL(assertion.AuthenticatorData)
+	if err != nil || len(authDataBytes) < 37 {
+		return 0, errorf(ErrorCodeUnlockInvalid, "invalid webauthn authenticator_data")
+	}
+
+	rpHash := sha256.Sum256([]byte(rpID))
+	if subtle.ConstantTimeCompare(authDataBytes[:32], rpHash[:]) != 1 {
+		return 0, errorf(ErrorCodeUnlockInvalid, "webauthn rpIdHash mismatch")
+	}
+
+	flags := authDataBytes[32]
+	if flags&authDataFlagUP == 0 || flags&authDataFlagUV == 0 {
+		return 0, errorf(ErrorCodeUnlockInvalid, "webauthn assertion requires both UP and UV flags")
+	}
+
+	newSignCount := binary.BigEndian.Uint32(authDataBytes[33:37])
+	if (storedSignCount > 0 || newSignCount > 0) && int64(newSignCount) <= storedSignCount {
+		return 0, errorf(ErrorCodeUnlockInvalid, "webauthn sign_count did not advance monotonically")
+	}
+
+	sigBytes, err := decodeBase64URL(assertion.Signature)
+	if err != nil || len(sigBytes) == 0 {
+		return 0, errorf(ErrorCodeUnlockInvalid, "invalid webauthn signature encoding")
+	}
+
+	coseKey, err := parseCOSEPublicKey(coseBytes)
+	if err != nil {
+		return 0, errorf(ErrorCodeUnlockInvalid, "stored webauthn COSE key is invalid")
+	}
+
+	clientDataHash := sha256.Sum256(clientDataBytes)
+	signedPayload := make([]byte, len(authDataBytes)+len(clientDataHash))
+	copy(signedPayload, authDataBytes)
+	copy(signedPayload[len(authDataBytes):], clientDataHash[:])
+
+	if err := verifyCOSESignature(coseKey, signedPayload, sigBytes); err != nil {
+		return 0, err
+	}
+	return newSignCount, nil
 }
 
 func (s *Store) verifyAndAdvanceWebAuthnCredential(
@@ -626,66 +723,8 @@ func (s *Store) verifyAndAdvanceWebAuthnCredential(
 	expectedChallengeB64 string,
 	assertion *WebAuthnAssertion,
 ) error {
-	clientDataBytes, err := decodeBase64URL(assertion.ClientDataJSON)
+	newSignCount, err := s.verifyWebAuthnCredentialReadOnly(coseBytes, storedSignCount, expectedChallengeB64, assertion)
 	if err != nil {
-		return errorf(ErrorCodeUnlockInvalid, "invalid webauthn client_data_json")
-	}
-	var clientData webAuthnClientData
-	if err := json.Unmarshal(clientDataBytes, &clientData); err != nil {
-		return errorf(ErrorCodeUnlockInvalid, "malformed webauthn client_data_json")
-	}
-	if clientData.Type != "webauthn.get" {
-		return errorf(ErrorCodeUnlockInvalid, "webauthn assertion type must be webauthn.get")
-	}
-	if clientData.CrossOrigin {
-		return errorf(ErrorCodeUnlockInvalid, "cross-origin webauthn assertion is forbidden")
-	}
-
-	if subtle.ConstantTimeCompare([]byte(clientData.Challenge), []byte(expectedChallengeB64)) != 1 {
-		return errorf(ErrorCodeUnlockInvalid, "webauthn challenge mismatch")
-	}
-
-	rpID, allowedOrigins := s.webAuthnPolicy()
-	if !slices.Contains(allowedOrigins, clientData.Origin) {
-		return errorf(ErrorCodeUnlockInvalid, "webauthn origin %q is not allowed", clientData.Origin)
-	}
-
-	authDataBytes, err := decodeBase64URL(assertion.AuthenticatorData)
-	if err != nil || len(authDataBytes) < 37 {
-		return errorf(ErrorCodeUnlockInvalid, "invalid webauthn authenticator_data")
-	}
-
-	rpHash := sha256.Sum256([]byte(rpID))
-	if subtle.ConstantTimeCompare(authDataBytes[:32], rpHash[:]) != 1 {
-		return errorf(ErrorCodeUnlockInvalid, "webauthn rpIdHash mismatch")
-	}
-
-	flags := authDataBytes[32]
-	if flags&authDataFlagUP == 0 || flags&authDataFlagUV == 0 {
-		return errorf(ErrorCodeUnlockInvalid, "webauthn assertion requires both UP and UV flags")
-	}
-
-	newSignCount := binary.BigEndian.Uint32(authDataBytes[33:37])
-	if (storedSignCount > 0 || newSignCount > 0) && int64(newSignCount) <= storedSignCount {
-		return errorf(ErrorCodeUnlockInvalid, "webauthn sign_count did not advance monotonically")
-	}
-
-	sigBytes, err := decodeBase64URL(assertion.Signature)
-	if err != nil || len(sigBytes) == 0 {
-		return errorf(ErrorCodeUnlockInvalid, "invalid webauthn signature encoding")
-	}
-
-	coseKey, err := parseCOSEPublicKey(coseBytes)
-	if err != nil {
-		return errorf(ErrorCodeUnlockInvalid, "stored webauthn COSE key is invalid")
-	}
-
-	clientDataHash := sha256.Sum256(clientDataBytes)
-	signedPayload := make([]byte, len(authDataBytes)+len(clientDataHash))
-	copy(signedPayload, authDataBytes)
-	copy(signedPayload[len(authDataBytes):], clientDataHash[:])
-
-	if err := verifyCOSESignature(coseKey, signedPayload, sigBytes); err != nil {
 		return err
 	}
 

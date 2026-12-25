@@ -197,6 +197,37 @@ type SystemRestartResponse struct {
 	ScheduledAt time.Time `json:"scheduled_at"`
 }
 
+type ConfigLockedError struct {
+	File    string
+	Message string
+	cause   error
+}
+
+func NewConfigLockedError(file, message string) *ConfigLockedError {
+	if strings.TrimSpace(message) == "" {
+		message = "settings are managed by a configuration file"
+	}
+	return &ConfigLockedError{
+		File:    strings.TrimSpace(file),
+		Message: message,
+		cause:   fault.New(ErrorCodeConfigLocked, message),
+	}
+}
+
+func (e *ConfigLockedError) Error() string {
+	if e == nil {
+		return string(ErrorCodeConfigLocked)
+	}
+	return e.Message
+}
+
+func (e *ConfigLockedError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.cause
+}
+
 type ConfigControl interface {
 	Schema(ctx context.Context) ([]byte, error)
 	GetConfig(ctx context.Context, section string) (*ConfigDocumentResponse, error)
@@ -215,6 +246,8 @@ type ConfigControl interface {
 	TestConnection(ctx context.Context, dev *appdevice.Device, req *TestConnectionRequest) (*TestConnectionResponse, error)
 	DiscoverModels(ctx context.Context, dev *appdevice.Device, req *DiscoverModelsRequest) (*DiscoverModelsResponse, error)
 	Restart(ctx context.Context, dev *appdevice.Device, req SystemRestartRequest) (*SystemRestartResponse, error)
+	PreflightRelayPatch(ctx context.Context, dev *appdevice.Device, baseRevision int64, patch map[string]any, challengePayloadSHA string, unlockProof *configcontrol.UnlockProof) error
+	CommitRelayPatch(ctx context.Context, dev *appdevice.Device, baseRevision int64, patch map[string]any, challengePayloadSHA string, unlockProof *configcontrol.UnlockProof) (*ConfigApplyResponse, error)
 }
 
 func requireOwnerConfigAdmin(w http.ResponseWriter, dev *appdevice.Device) bool {

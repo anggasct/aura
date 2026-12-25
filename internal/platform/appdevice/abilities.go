@@ -80,6 +80,19 @@ func DescribePairingRole(role string, includeMesh bool) string {
 	}
 }
 
+func DescribePairingRoleForDevice(role, platform string, includeMesh bool) string {
+	if IsNodePairing(role, includeMesh) {
+		return DescribePairingRole(role, includeMesh)
+	}
+	if IsPhonePlatform(platform) {
+		return "Phone"
+	}
+	if strings.EqualFold(strings.TrimSpace(platform), PlatformWeb) {
+		return "Web browser"
+	}
+	return DescribePairingRole(role, includeMesh)
+}
+
 func NormalizePairingVia(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case PairingViaRelay:
@@ -101,12 +114,17 @@ func IsPhonePlatform(platform string) bool {
 	return p == PlatformAndroid || p == PlatformIOS
 }
 
+func IsBrowserPlatform(platform string) bool {
+	return strings.EqualFold(strings.TrimSpace(platform), PlatformWeb)
+}
+
 func FormatPairingApprovalCardText(p *PairingApprovalPayload) string {
 	if p == nil {
 		return "Connect this device to your Aura?"
 	}
 	isNode := IsNodePairing(p.Role, p.Mesh != nil)
 	isPhone := !isNode && IsPhonePlatform(p.Platform)
+	isBrowser := !isNode && IsBrowserPlatform(p.Platform)
 
 	var b strings.Builder
 	switch {
@@ -114,6 +132,8 @@ func FormatPairingApprovalCardText(p *PairingApprovalPayload) string {
 		b.WriteString("Connect this computer to your Aura?")
 	case isPhone:
 		b.WriteString("Is this your phone?")
+	case isBrowser:
+		b.WriteString("Connect this browser to your Aura?")
 	default:
 		b.WriteString("Connect this device to your Aura?")
 	}
@@ -127,11 +147,11 @@ func FormatPairingApprovalCardText(p *PairingApprovalPayload) string {
 			b.WriteString("\nThe other device must show the same number.")
 		}
 	}
-	if isNode {
-		roleLabel := p.RoleLabel
-		if roleLabel == "" {
-			roleLabel = DescribePairingRole(p.Role, p.Mesh != nil)
-		}
+	roleLabel := p.RoleLabel
+	if roleLabel == "" {
+		roleLabel = DescribePairingRoleForDevice(p.Role, p.Platform, p.Mesh != nil)
+	}
+	if isNode || isBrowser {
 		fmt.Fprintf(&b, "\nRole: %s", roleLabel)
 	}
 	if len(p.Abilities) > 0 {

@@ -179,6 +179,7 @@ type Device struct {
 	PrincipalClass      string    `json:"principal_class"`
 	Name                string    `json:"name"`
 	Platform            string    `json:"platform"`
+	Via                 string    `json:"via,omitempty"`
 	PublicKeyAlg        string    `json:"public_key_alg"`
 	PublicKeyB64        string    `json:"public_key_b64"`
 	Capabilities        []string  `json:"capabilities"`
@@ -284,6 +285,7 @@ type PairingRequest struct {
 	PublicKeyB64          string             `json:"public_key_b64"`
 	RequestedCapabilities []string           `json:"requested_capabilities"`
 	RequestedRole         string             `json:"requested_role"`
+	Via                   string             `json:"via,omitempty"`
 	MeshEnroll            *MeshEnrollRequest `json:"mesh_enroll,omitempty"`
 	ApprovalTokenID       string             `json:"approval_token_id,omitempty"`
 	State                 string             `json:"state"`

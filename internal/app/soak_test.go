@@ -628,6 +628,7 @@ func soakPairOwnerDevice(t *testing.T, baseURL string, store *appdevice.Store, c
 		PublicKeyAlg          string   `json:"public_key_alg"`
 		PublicKeyB64          string   `json:"public_key_b64"`
 		RequestedCapabilities []string `json:"requested_capabilities"`
+		Match                 int      `json:"match"`
 	}{
 		SetupCode:             setupCode,
 		DeviceName:            "soak-client",
@@ -635,6 +636,7 @@ func soakPairOwnerDevice(t *testing.T, baseURL string, store *appdevice.Store, c
 		PublicKeyAlg:          appdevice.KeyAlgEd25519,
 		PublicKeyB64:          base64.StdEncoding.EncodeToString(pub),
 		RequestedCapabilities: []string{appdevice.CapabilityChat, appdevice.CapabilityApprovals, appdevice.CapabilityConfigAdmin},
+		Match:                 1,
 	})
 	if err != nil {
 		t.Fatalf("marshal redeem: %v", err)

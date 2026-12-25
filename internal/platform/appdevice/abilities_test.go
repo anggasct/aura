@@ -141,7 +141,7 @@ func TestPairingApprovalCardsForPhoneBrowserAndMeshNode(t *testing.T) {
 		if rErr != nil {
 			t.Fatalf("RedeemPairingCode: %v", rErr)
 		}
-		for _, want := range []string{"Connect this device to your Aura?", "The other device must show the same number.", "Change settings. Asks for your fingerprint or face for sensitive ones"} {
+		for _, want := range []string{"Connect this browser to your Aura?", "Role: Web browser", "The other device must show the same number.", "Change settings. Asks for your fingerprint or face for sensitive ones"} {
 			if !strings.Contains(res.ApprovalCard.CardText, want) {
 				t.Errorf("browser CardText missing %q:\n%s", want, res.ApprovalCard.CardText)
 			}

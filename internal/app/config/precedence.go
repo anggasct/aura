@@ -15,6 +15,7 @@ import (
 	yamlv3 "gopkg.in/yaml.v3"
 
 	"github.com/anggasct/aura/internal/platform/capability"
+	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
 )
@@ -89,6 +90,7 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 		}
 		yamlMap = parsed
 	}
+	configcontrol.StripDeprecatedConfigFields(yamlMap)
 	yamlPaths := collectLeafPaths(yamlMap)
 
 	configMode := ConfigModeUI
@@ -103,6 +105,7 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 	if overlayMap == nil {
 		overlayMap = map[string]any{}
 	}
+	configcontrol.StripDeprecatedConfigFields(overlayMap)
 
 	merged := cloneAnyMap(defaultMap)
 	switch {

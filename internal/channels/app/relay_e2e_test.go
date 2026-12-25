@@ -514,7 +514,9 @@ func TestRelayEndToEndPairingGzip5MiBWSAndRateLimits(t *testing.T) {
 			}
 			var pairBody struct {
 				Code          string `json:"code"`
+				Link          string `json:"link"`
 				URI           string `json:"uri"`
+				PhoneReady    bool   `json:"phone_ready"`
 				RelayURL      string `json:"relay_url"`
 				RelayRouteID  string `json:"relay_route_id"`
 				TransportMode string `json:"transport_mode"`
@@ -528,21 +530,30 @@ func TestRelayEndToEndPairingGzip5MiBWSAndRateLimits(t *testing.T) {
 			if pairResp.StatusCode != http.StatusCreated {
 				t.Fatalf("pair/code status = %d, want 201", pairResp.StatusCode)
 			}
-			if pairBody.TransportMode != "relay" {
-				t.Fatalf("transport_mode = %q, want relay", pairBody.TransportMode)
+			if pairBody.TransportMode != "relay" || !pairBody.PhoneReady {
+				t.Fatalf("transport_mode = %q phone_ready=%v, want relay/true", pairBody.TransportMode, pairBody.PhoneReady)
 			}
-			parsedURI, err := url.Parse(pairBody.URI)
+			if strings.Contains(pairBody.URI, ".relay.aura.internal") {
+				t.Fatalf("direct pair uri must never carry relay internal host: %q", pairBody.URI)
+			}
+			parsedLink, err := url.Parse(pairBody.Link)
 			if err != nil {
-				t.Fatalf("parse pair uri: %v", err)
+				t.Fatalf("parse pair link: %v", err)
 			}
-			q := parsedURI.Query()
+			q := parsedLink.Query()
+			if parsedLink.Fragment != "" {
+				q, err = url.ParseQuery(parsedLink.Fragment)
+				if err != nil {
+					t.Fatalf("parse pair link fragment: %v", err)
+				}
+			}
 			if q.Get("v") != "1" {
-				t.Fatalf("pair uri missing v=1: %q", pairBody.URI)
+				t.Fatalf("pair link missing v=1: %q", pairBody.Link)
 			}
 			routeID := q.Get("route")
 			wantSynthetic := "https://" + routeID + ".relay.aura.internal"
 			if q.Get("url") != wantSynthetic {
-				t.Fatalf("pair uri url = %q, want %q", q.Get("url"), wantSynthetic)
+				t.Fatalf("pair link url = %q, want %q", q.Get("url"), wantSynthetic)
 			}
 			rpkRaw, err := base64.RawURLEncoding.DecodeString(q.Get("rpk"))
 			if err != nil || len(rpkRaw) != 32 {
@@ -601,6 +612,7 @@ func TestRelayEndToEndPairingGzip5MiBWSAndRateLimits(t *testing.T) {
 				"public_key_alg":         appdevice.KeyAlgEd25519,
 				"public_key_b64":         base64.StdEncoding.EncodeToString(mobPub),
 				"requested_capabilities": []string{appdevice.CapabilityChat, appdevice.CapabilityVoice, appdevice.CapabilityNodes, appdevice.CapabilityConfigAdmin},
+				"match":                  1,
 			})
 			status, _, redeemBytes, err := client1.doHTTP(ctx, http.MethodPost, "/v1/app/pair/redeem", map[string][]string{"Content-Type": {"application/json"}}, redeemPayload)
 			if err != nil || status != http.StatusAccepted {
@@ -800,20 +812,25 @@ func TestRelayEndToEndPairingGzip5MiBWSAndRateLimits(t *testing.T) {
 	}
 }
 
-func TestRelayConfigAllowedPublicRelayCanonicalHostMatch(t *testing.T) {
-	prev := appchannel.DefaultPublicRelayURL
+func TestRelayConfigDefaultPublicRelayDisabledRemainsValid(t *testing.T) {
+	prevURL := appchannel.DefaultPublicRelayURL
+	prevHost := appchannel.OfficialServicesHost
 	appchannel.DefaultPublicRelayURL = "wss://relay.aura.example"
-	t.Cleanup(func() { appchannel.DefaultPublicRelayURL = prev })
+	appchannel.OfficialServicesHost = "relay.aura.example"
+	t.Cleanup(func() {
+		appchannel.DefaultPublicRelayURL = prevURL
+		appchannel.OfficialServicesHost = prevHost
+	})
 
 	cfg := appchannel.Default()
 	cfg.Enabled = true
-	cfg.Relay.Enabled = true
-	cfg.Relay.AllowedPublicRelay = false
-	cfg.Relay.URL = "wss://RELAY.AURA.EXAMPLE:443/v1/relay/daemon"
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("expected canonical host match with :443 and path suffix to be rejected when allowed_public_relay is false")
+	cfg.PublicBaseURL = "http://127.0.0.1:8285"
+	cfg.Relay.Enabled = false
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid config with relay disabled must stay valid when default relay URL is set: %v", err)
 	}
 
+	cfg.Relay.Enabled = true
 	cfg.Relay.URL = "wss://custom.relay.example:8443"
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("expected custom relay URL to pass validation, got %v", err)

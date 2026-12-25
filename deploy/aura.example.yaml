@@ -180,6 +180,15 @@ channels:
   http:
     enabled: false
     listen_address: 127.0.0.1:8284
+  app:
+    enabled: false
+    listen_address: 127.0.0.1:8285
+    # Optional direct HTTPS address for mobile apps without changing web public_base_url/passkeys:
+    # phone_address: https://phone.example.com
+    relay:
+      enabled: false
+      # Defaults to the official connection service host embedded at build time (AURA_SERVICES_HOST).
+      # url: wss://aura-relay.kirana.dev
 
 broadcast:
   timezone: UTC

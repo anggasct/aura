@@ -53,12 +53,46 @@ const (
 	MaxRelayMaxConcurrentClients     = 16
 )
 
-var DefaultPublicRelayURL = ""
+var (
+	DefaultPublicRelayURL = ""
+	OfficialServicesHost  = ""
+)
+
+func EffectiveOfficialServicesHost() string {
+	if h := strings.TrimSpace(OfficialServicesHost); h != "" {
+		return h
+	}
+	raw := strings.TrimSpace(DefaultPublicRelayURL)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(u.Host)
+}
+
+func OfficialRelayURL() string {
+	if raw := strings.TrimSpace(DefaultPublicRelayURL); raw != "" {
+		return raw
+	}
+	if host := strings.TrimSpace(OfficialServicesHost); host != "" {
+		return "wss://" + host
+	}
+	return ""
+}
+
+func OfficialInstallPageURL() string {
+	if host := EffectiveOfficialServicesHost(); host != "" {
+		return "https://" + host + "/p"
+	}
+	return ""
+}
 
 type RelayConfig struct {
 	Enabled              bool               `json:"enabled"`
 	URL                  string             `json:"url"`
-	AllowedPublicRelay   bool               `json:"allowed_public_relay"`
 	ReconnectMinBackoff  configkit.Duration `json:"reconnect_min_backoff"`
 	ReconnectMaxBackoff  configkit.Duration `json:"reconnect_max_backoff"`
 	MaxConcurrentClients int                `json:"max_concurrent_clients"`
@@ -67,8 +101,7 @@ type RelayConfig struct {
 func DefaultRelayConfig() RelayConfig {
 	return RelayConfig{
 		Enabled:              false,
-		URL:                  DefaultPublicRelayURL,
-		AllowedPublicRelay:   true,
+		URL:                  OfficialRelayURL(),
 		ReconnectMinBackoff:  configkit.Duration(DefaultRelayReconnectMinBackoff),
 		ReconnectMaxBackoff:  configkit.Duration(DefaultRelayReconnectMaxBackoff),
 		MaxConcurrentClients: DefaultRelayMaxConcurrentClients,
@@ -104,6 +137,7 @@ type Config struct {
 	Enabled            bool               `json:"enabled"`
 	ListenAddress      string             `json:"listen_address"`
 	PublicBaseURL      string             `json:"public_base_url"`
+	PhoneAddress       string             `json:"phone_address"`
 	TLSCertFile        string             `json:"tls_cert_file"`
 	TLSKeyFile         string             `json:"tls_key_file"`
 	PairingCodeTTL     configkit.Duration `json:"pairing_code_ttl"`
@@ -184,6 +218,14 @@ func (c *Config) Validate() error {
 		}
 	} else if c.Enabled && !c.Relay.Enabled {
 		problems = append(problems, configkit.Invalid("public_base_url", "is required when channels.app.enabled is true"))
+	}
+	if rawPhone := strings.TrimSpace(c.PhoneAddress); rawPhone != "" {
+		canonical, err := appdevice.CanonicalPublicBaseURL(rawPhone)
+		if err != nil {
+			problems = append(problems, configkit.Invalid("phone_address", err.Error()))
+		} else if parsed, parseErr := url.Parse(canonical); parseErr != nil || parsed.Scheme != "https" {
+			problems = append(problems, configkit.Invalid("phone_address", "must use https scheme"))
+		}
 	}
 
 	if d := time.Duration(c.PairingCodeTTL); d < MinPairingCodeTTL || d > MaxPairingCodeTTL {
@@ -294,25 +336,24 @@ func (r *RelayConfig) Validate() error {
 				problems = append(problems, configkit.Invalid("relay.url", "must not contain query or fragment"))
 			case scheme == "ws" && !isLoopbackHost(host):
 				problems = append(problems, configkit.Invalid("relay.url", "ws:// scheme is only allowed for loopback hosts"))
-			case !r.AllowedPublicRelay && matchesDefaultPublicRelay(rawURL):
-				problems = append(problems, configkit.Invalid("relay.url", "default public relay URL is disallowed when allowed_public_relay is false"))
 			}
 		}
 	}
 	return errors.Join(problems...)
 }
 
-func matchesDefaultPublicRelay(rawURL string) bool {
-	defURL := strings.TrimSpace(DefaultPublicRelayURL)
-	if defURL == "" {
+func matchesCanonicalRelayURL(rawA, rawB string) bool {
+	a := strings.TrimSpace(rawA)
+	b := strings.TrimSpace(rawB)
+	if a == "" || b == "" {
 		return false
 	}
-	gotHost, gotErr := relayproto.CanonicalHostPort(rawURL)
-	defHost, defErr := relayproto.CanonicalHostPort(defURL)
-	if gotErr == nil && defErr == nil {
-		return gotHost == defHost
+	hostA, errA := relayproto.CanonicalHostPort(a)
+	hostB, errB := relayproto.CanonicalHostPort(b)
+	if errA == nil && errB == nil {
+		return hostA == hostB
 	}
-	return strings.EqualFold(strings.TrimRight(rawURL, "/"), strings.TrimRight(defURL, "/"))
+	return strings.EqualFold(strings.TrimRight(a, "/"), strings.TrimRight(b, "/"))
 }
 
 func validateSecretRef(field string, ref secret.Ref) error {

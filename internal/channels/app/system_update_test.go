@@ -286,6 +286,7 @@ func (r *systemUpdateTestRig) pairDevice(t *testing.T, caps []string) (deviceID,
 		"public_key_alg":         appdevice.KeyAlgEd25519,
 		"public_key_b64":         base64.StdEncoding.EncodeToString(pub),
 		"requested_capabilities": caps,
+		"match":                  1,
 	})
 	if err != nil {
 		t.Fatalf("marshal pair redeem: %v", err)
