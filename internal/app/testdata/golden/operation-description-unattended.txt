@@ -58,6 +58,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - secrets: Manage encrypted vault secret key wrapping on the host: rotate-kek (host), shred-legacy (host)
 - security: Manage owner approval and sandbox modes: status (owner), approval (owner), sandbox (owner), reset (owner)
 - sessions: Fork, replay, compact, and export durable sessions: fork (host), replay (host), transcript (host), export (host), compact?, mode (owner), rewind (owner)
+- setup: Manage first-run setup links on the host: link (host)
 - skills: Inspect and review agent skills: accept^, create?, disable?, doctor, install (owner), list, reject?, review, search, show, validate
 - staff: Delegate tasks to personas, steer active runs, and manage clarifications: specialists, delegate?, message?, list, cancel?, answer
 - storage: SQLite storage, backup, and reconciliation operations: backup (owner), checkpoint (host), drill (host), gc (host), reconcile, restore (host), upgrade (host), verify (host)
