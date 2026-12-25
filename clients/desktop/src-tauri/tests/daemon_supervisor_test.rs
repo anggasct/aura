@@ -489,3 +489,103 @@ async fn daemon_supervisor_restarts_exit_75_ten_times_same_port_fresh_ipc_withou
     }
     crash_sup.stop().await.unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_supervisor_status_from_non_tokio_thread_relaunches_exit_75_same_port() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let profile_dir = dir.path().join("profile");
+    let ws = dir.path().join("workspace");
+    fs::create_dir_all(&ws).unwrap();
+
+    let runs_log = dir.path().join("runs.log");
+    let counter_file = dir.path().join("count");
+    let script = dir.path().join("fake-aura-sync-status-75");
+    fs::write(
+        &script,
+        format!(
+            concat!(
+                "#!/bin/sh\n",
+                "COUNT=0\n",
+                "if [ -f \"{counter}\" ]; then COUNT=$(cat \"{counter}\"); fi\n",
+                "COUNT=$((COUNT + 1))\n",
+                "printf '%s' \"$COUNT\" > \"{counter}\"\n",
+                "printf '%s|%s\\n' \"$COUNT\" \"$AURA_CHANNELS_APP_LISTEN_ADDRESS\" >> \"{log}\"\n",
+                "if [ \"$COUNT\" -eq 1 ]; then\n",
+                "  exit 75\n",
+                "fi\n",
+                "sleep 30 &\n",
+                "CHILD=$!\n",
+                "trap 'kill $CHILD 2>/dev/null; exit 0' TERM INT\n",
+                "wait $CHILD\n"
+            ),
+            counter = counter_file.display(),
+            log = runs_log.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let digest = sha256_file_hex(&script);
+
+    let supervisor = DaemonSupervisor::new(Duration::from_secs(2));
+    let started = supervisor
+        .start(DaemonStartRequest {
+            profile_id: "local-sync-status".to_string(),
+            sidecar_path: script,
+            expected_sha256: digest,
+            profile_dir,
+            workspace_root: ws,
+            bind_address: "127.0.0.1:0".to_string(),
+            safe_mode: false,
+            hybrid_mesh: None,
+        })
+        .await
+        .unwrap();
+    let initial_bind = started.bind_address.expect("resolved bind address");
+    assert!(!initial_bind.ends_with(":0"));
+
+    let sup_for_thread = supervisor.clone();
+    let reaped_outside_tokio = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let st = sup_for_thread.status().unwrap();
+            if st.state == DaemonLifecycleState::Stopped {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    })
+    .join()
+    .expect("sync status thread panicked");
+    assert!(
+        reaped_outside_tokio,
+        "non-Tokio status() thread should observe and reap exit-75 child"
+    );
+
+    let relaunch_deadline = Instant::now() + Duration::from_secs(10);
+    let lines: Vec<String> = loop {
+        if let Ok(content) = fs::read_to_string(&runs_log) {
+            let collected: Vec<String> = content.lines().map(ToOwned::to_owned).collect();
+            if collected.len() >= 2 {
+                break collected;
+            }
+        }
+        assert!(
+            Instant::now() < relaunch_deadline,
+            "timed out waiting for sidecar relaunch after non-Tokio status() reaped exit 75"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+
+    assert_eq!(lines[0], format!("1|{initial_bind}"));
+    assert_eq!(lines[1], format!("2|{initial_bind}"));
+
+    let st = supervisor.status().unwrap();
+    assert_eq!(st.state, DaemonLifecycleState::Running);
+    assert_eq!(st.crashes_in_window, 0);
+    assert_eq!(st.bind_address.as_deref(), Some(initial_bind.as_str()));
+    supervisor.stop().await.unwrap();
+}

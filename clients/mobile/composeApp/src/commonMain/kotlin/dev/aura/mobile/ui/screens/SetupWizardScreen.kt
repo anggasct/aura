@@ -534,14 +534,19 @@ fun SetupWizardScreen(
                 }
 
                 SetupWizardStep.COMPLETE -> {
-                    val readySubtitle = when {
+                    val completeTitle = when {
                         state.restartTimedOut -> "Aura hasn't come back yet"
+                        state.restarting -> "Aura is restarting"
+                        else -> "Aura Is Ready"
+                    }
+                    val readySubtitle = when {
+                        state.restartTimedOut -> "Check that Aura is running, then try again."
                         state.restarting -> "Setup is locked. Aura is restarting now to activate your selected capabilities and will reconnect automatically."
                         state.restartPending -> "Setup is locked (rev #${state.committedRevision}). Restart your Aura server so newly enabled capabilities become active."
                         else -> "Setup Mode is now permanently locked. Configuration revision #${state.committedRevision} is active."
                     }
                     WizardSectionCard(
-                        title = "Aura Is Ready",
+                        title = completeTitle,
                         subtitle = readySubtitle,
                     ) {
                         if (state.restartTimedOut) {
@@ -571,6 +576,7 @@ fun SetupWizardScreen(
                             label = "Start Chatting",
                             variant = AuraButtonVariant.Primary,
                             fullWidth = true,
+                            enabled = !state.restarting,
                             onClick = callbacks.onEnterApp,
                         )
                     }

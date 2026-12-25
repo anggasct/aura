@@ -1174,7 +1174,12 @@ export function SettingsHub({
               <code className="mono">{(doc.pending_restart_fields || []).join(', ') || 'runtime'}</code>
             </div>
           </div>
-          <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleRestart()}>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={restartWait?.status === 'waiting'}
+            onClick={() => void handleRestart()}
+          >
             <FingerprintIcon size={15} />
             <span>Restart Daemon</span>
           </button>

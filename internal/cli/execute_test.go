@@ -2,9 +2,13 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/anggasct/aura/internal/app"
 )
 
 func TestExecuteContextExitCodes(t *testing.T) {
@@ -70,7 +74,21 @@ func TestContextForCommandCancelsOnInterrupt(t *testing.T) {
 	if !interrupted() {
 		t.Fatal("interrupted = false, want true")
 	}
+	cause := context.Cause(executionCtx)
+	if cause == nil || !strings.Contains(cause.Error(), os.Interrupt.String()) {
+		t.Fatalf("cause = %v, want signal cause for %v", cause, os.Interrupt)
+	}
 	stop()
+}
+
+func TestNonRestartErrorPreservesCloseError(t *testing.T) {
+	if got := app.NonRestartError(nil); got != nil {
+		t.Fatalf("NonRestartError(nil) = %v, want nil", got)
+	}
+	closeErr := errors.New("db close failed")
+	if got := app.NonRestartError(closeErr); !errors.Is(got, closeErr) {
+		t.Fatalf("NonRestartError(closeErr) = %v, want %v", got, closeErr)
+	}
 }
 
 func TestContextForChatLeavesInterruptsForConsole(t *testing.T) {

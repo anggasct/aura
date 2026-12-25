@@ -134,6 +134,29 @@ func IsRestartRequested(err error) bool {
 	return errors.Is(err, server.ErrRestartRequested)
 }
 
+func SignalCause(sig os.Signal) error {
+	return &server.SignalCause{Signal: sig}
+}
+
+func NonRestartError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var rest []error
+		for _, sub := range joined.Unwrap() {
+			if subErr := NonRestartError(sub); subErr != nil {
+				rest = append(rest, subErr)
+			}
+		}
+		return errors.Join(rest...)
+	}
+	if errors.Is(err, server.ErrRestartRequested) {
+		return nil
+	}
+	return err
+}
+
 func ExitCode(root *cobra.Command, args []string, err error) int {
 	if err == nil {
 		return 0

@@ -1,8 +1,10 @@
 package dev.aura.mobile
 
 import dev.aura.mobile.domain.ApprovalCoordinator
+import dev.aura.mobile.domain.ConfigControlCoordinator
 import dev.aura.mobile.domain.OutboxCoordinator
 import dev.aura.mobile.domain.PairingCoordinator
+import dev.aura.mobile.domain.RESTART_POLL_INTERVAL_MS
 import dev.aura.mobile.domain.RevocationCoordinator
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.network.AuraRealtimeClient
@@ -30,8 +32,13 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -246,6 +253,167 @@ class AppControllerTest {
 
         assertTrue(controller.state.value.downloadingArtifactIds.isEmpty())
         assertEquals("Attachment expired", controller.state.value.toastMessage)
+    }
+
+    @Test
+    fun handleRevokedCancelsInFlightRestartWaitPolling() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+        val fp = "sha256:" + "c".repeat(64)
+        var identityProbes = 0
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { req ->
+                    when (req.url.encodedPath) {
+                        "/v1/app/identity" -> {
+                            identityProbes += 1
+                            respond(
+                                content = """{"protocol_version":1,"fingerprint":"$fp","public_key_ed25519":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","public_base_url":"https://aura.example.com","nonce":"0123456789abcdef0123456789abcdef","signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==","boot_id":"boot-old"}""",
+                                status = HttpStatusCode.OK,
+                                headers = jsonHeaders,
+                            )
+                        }
+                        "/v1/app/config/challenge" -> respond(
+                            content = """{"nonce":"${"a".repeat(64)}","domain":"aura-config-apply-v1","device_id":"dev1","action_kind":"system_restart","base_revision":1,"payload_sha256":"${"b".repeat(64)}","expires_at":"2026-12-25T12:01:00Z"}""",
+                            status = HttpStatusCode.OK,
+                            headers = jsonHeaders,
+                        )
+                        "/v1/app/system/restart" -> respond(
+                            content = """{"restarting":true}""",
+                            status = HttpStatusCode.OK,
+                            headers = jsonHeaders,
+                        )
+                        "/v1/app/sessions" -> respond("""{"sessions":[]}""", HttpStatusCode.OK, jsonHeaders)
+                        "/v1/app/approvals" -> respond("""{"approvals":[]}""", HttpStatusCode.OK, jsonHeaders)
+                        "/v1/app/clarifications" -> respond("""{"clarifications":[]}""", HttpStatusCode.OK, jsonHeaders)
+                        else -> respond("{}", HttpStatusCode.OK, jsonHeaders)
+                    }
+                }
+            },
+        )
+        val creds = FakeCredStore()
+        creds.save(
+            PairedDeviceState(
+                baseUrl = "https://aura.example.com",
+                serverFingerprint = fp,
+                deviceId = "dev1",
+                credential = "aura_dev_1",
+                deviceName = "Pixel",
+                publicKeyAlg = "ecdsa_p256",
+            ),
+        )
+        val local = FakeLocalStore()
+        val keys = FakeKeyStore()
+        val api = AuraApiClient(engine)
+        val rt = AuraRealtimeClient(api.httpClient)
+        val configCoord = ConfigControlCoordinator(api, keys, creds)
+        val controller = AuraAppController(
+            scope = backgroundScope,
+            api = api,
+            realtime = rt,
+            localStore = local,
+            credentialStore = creds,
+            pairingCoordinator = PairingCoordinator(api, keys, creds),
+            outboxCoordinator = OutboxCoordinator(api, local, creds) { testScheduler.currentTime },
+            approvalCoordinator = ApprovalCoordinator(api, keys, creds, local),
+            revocationCoordinator = RevocationCoordinator(rt, local, creds, keys),
+            configControlCoordinator = configCoord,
+            nowMs = { testScheduler.currentTime },
+        )
+        controller.start()
+        runCurrent()
+
+        controller.requestServerRestart()
+        runCurrent()
+        advanceTimeBy(RESTART_POLL_INTERVAL_MS * 2)
+        runCurrent()
+        val probesBeforeRevoke = identityProbes
+        assertTrue(probesBeforeRevoke >= 2)
+
+        controller.handleRevoked()
+        runCurrent()
+        assertEquals(AppRoute.SIGNED_OUT_REVOKED, controller.state.value.route)
+
+        advanceTimeBy(RESTART_POLL_INTERVAL_MS * 10)
+        runCurrent()
+        assertEquals(probesBeforeRevoke, identityProbes)
+    }
+
+    @Test
+    fun finishSetupWizardPreservesCancellationException() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+        val fp = "sha256:" + "d".repeat(64)
+        val probeGate = CompletableDeferred<Unit>()
+        val probeEntered = CompletableDeferred<Unit>()
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { req ->
+                    when (req.url.encodedPath) {
+                        "/v1/app/config" -> respond(
+                            content = """{"active_revision":0,"global_revision":0,"node_local_revision":0,"config_mode":"ui","safe_mode":false,"pending_restart":false,"pending_restart_fields":[],"etag":"\"rev0\"","config":{},"provenance":{}}""",
+                            status = HttpStatusCode.OK,
+                            headers = jsonHeaders,
+                        )
+                        "/v1/app/config/validate" -> respond(
+                            content = """{"valid":true,"tier_required":2,"biometric_required":false,"biometric_reasons":[],"restart_required":true,"canonical_patch_sha256":"${"e".repeat(64)}","diff":[]}""",
+                            status = HttpStatusCode.OK,
+                            headers = jsonHeaders,
+                        )
+                        "/v1/app/identity" -> {
+                            probeEntered.complete(Unit)
+                            probeGate.await()
+                            respond("{}", HttpStatusCode.OK, jsonHeaders)
+                        }
+                        "/v1/app/sessions" -> respond("""{"sessions":[]}""", HttpStatusCode.OK, jsonHeaders)
+                        "/v1/app/approvals" -> respond("""{"approvals":[]}""", HttpStatusCode.OK, jsonHeaders)
+                        "/v1/app/clarifications" -> respond("""{"clarifications":[]}""", HttpStatusCode.OK, jsonHeaders)
+                        else -> respond("{}", HttpStatusCode.OK, jsonHeaders)
+                    }
+                }
+            },
+        )
+        val creds = FakeCredStore()
+        creds.save(
+            PairedDeviceState(
+                baseUrl = "https://aura.example.com",
+                serverFingerprint = fp,
+                deviceId = "dev1",
+                credential = "aura_dev_1",
+                deviceName = "Pixel",
+                publicKeyAlg = "ecdsa_p256",
+            ),
+        )
+        val local = FakeLocalStore()
+        val keys = FakeKeyStore()
+        val api = AuraApiClient(engine)
+        val rt = AuraRealtimeClient(api.httpClient)
+        val childScope = CoroutineScope(dispatcher + Job())
+        val controller = AuraAppController(
+            scope = childScope,
+            api = api,
+            realtime = rt,
+            localStore = local,
+            credentialStore = creds,
+            pairingCoordinator = PairingCoordinator(api, keys, creds),
+            outboxCoordinator = OutboxCoordinator(api, local, creds) { testScheduler.currentTime },
+            approvalCoordinator = ApprovalCoordinator(api, keys, creds, local),
+            revocationCoordinator = RevocationCoordinator(rt, local, creds, keys),
+            configControlCoordinator = ConfigControlCoordinator(api, keys, creds),
+            nowMs = { testScheduler.currentTime },
+        )
+        controller.start()
+        runCurrent()
+
+        controller.finishSetupWizard(skipChannel = true)
+        runCurrent()
+        probeEntered.await()
+        childScope.cancel()
+        runCurrent()
+
+        assertNull(controller.state.value.setupWizard.error)
     }
 
     private class FakeKeyStore : HardwareKeyStore {

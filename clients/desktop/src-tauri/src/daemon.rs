@@ -733,6 +733,7 @@ impl Drop for WindowsJobGuard {
 struct SupervisorInner {
     running: Option<RunningDaemon>,
     watcher: Option<JoinHandle<()>>,
+    runtime_handle: Option<tokio::runtime::Handle>,
     last_request: Option<LastRuntimeRequest>,
     backoff: CrashBackoffTracker,
     safe_mode_required: bool,
@@ -929,6 +930,7 @@ impl DaemonSupervisor {
             inner: Arc::new(Mutex::new(SupervisorInner {
                 running: None,
                 watcher: None,
+                runtime_handle: None,
                 last_request: None,
                 backoff: CrashBackoffTracker::new(),
                 safe_mode_required: false,
@@ -950,6 +952,7 @@ impl DaemonSupervisor {
             inner: Arc::new(Mutex::new(SupervisorInner {
                 running: None,
                 watcher: None,
+                runtime_handle: None,
                 last_request: None,
                 backoff: CrashBackoffTracker::new(),
                 safe_mode_required: false,
@@ -1080,6 +1083,7 @@ impl DaemonSupervisor {
         } else {
             DeviceRole::Companion
         };
+        let runtime_handle = tokio::runtime::Handle::try_current().ok();
         let status = {
             let mut guard = self.inner.lock().map_err(|_| {
                 DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
@@ -1089,6 +1093,7 @@ impl DaemonSupervisor {
                 guard.backoff.reset();
             }
             let tracked = LastRuntimeRequest::LocalServer(req.clone());
+            guard.runtime_handle = runtime_handle;
             guard.last_request = Some(tracked.clone());
             guard.running = Some(RunningDaemon {
                 generation,
@@ -1214,6 +1219,7 @@ impl DaemonSupervisor {
         let job_guard = assign_windows_job_object(pid)?;
 
         let generation = self.next_gen.fetch_add(1, Ordering::Relaxed);
+        let runtime_handle = tokio::runtime::Handle::try_current().ok();
         let tracked = LastRuntimeRequest::StandaloneMesh(req.clone());
         let status = {
             let mut guard = self.inner.lock().map_err(|_| {
@@ -1223,6 +1229,7 @@ impl DaemonSupervisor {
                 guard.safe_mode_required = false;
                 guard.backoff.reset();
             }
+            guard.runtime_handle = runtime_handle;
             guard.last_request = Some(tracked.clone());
             guard.running = Some(RunningDaemon {
                 generation,
@@ -1300,11 +1307,13 @@ impl DaemonSupervisor {
         let job_guard = assign_windows_job_object(pid)?;
 
         let generation = self.next_gen.fetch_add(1, Ordering::Relaxed);
+        let runtime_handle = tokio::runtime::Handle::try_current().ok();
         let tracked = LastRuntimeRequest::ExecutorTunnel(req.clone());
         let status = {
             let mut guard = self.inner.lock().map_err(|_| {
                 DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
             })?;
+            guard.runtime_handle = runtime_handle;
             guard.last_request = Some(tracked.clone());
             guard.running = Some(RunningDaemon {
                 generation,
@@ -1454,6 +1463,7 @@ impl DaemonSupervisor {
                 DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
             })?;
             guard.restart_pending = false;
+            guard.runtime_handle = None;
             (
                 guard.running.take(),
                 guard.watcher.take(),
@@ -1556,56 +1566,59 @@ impl DaemonSupervisor {
             LastRuntimeRequest,
             Option<AstralIpcServerHandle>,
             Option<JoinHandle<()>>,
+            tokio::runtime::Handle,
         )> = None;
         let status = {
             let mut guard = self.inner.lock().map_err(|_| {
                 DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
             })?;
+            let rt_handle = tokio::runtime::Handle::try_current()
+                .ok()
+                .or_else(|| guard.runtime_handle.clone());
             if let Some(ref mut proc) = guard.running {
-                if let Ok(Some(exit_status)) = proc.child.try_wait() {
-                    if exit_status.code() == Some(EXIT_CODE_RESTART_REQUESTED) {
-                        let req = proc.last_request.clone();
-                        let old_ipc = proc.astral_ipc.take();
-                        let prev_watcher = guard.watcher.take();
-                        guard.running = None;
-                        guard.restart_pending = true;
-                        restart_now = Some((req, old_ipc, prev_watcher));
-                    } else {
-                        guard.running = None;
-                        let decision = guard.backoff.record_crash(Instant::now());
-                        if decision == BackoffDecision::RequireSafeMode {
-                            guard.safe_mode_required = true;
+                if let Some(rt) = rt_handle {
+                    if let Ok(Some(exit_status)) = proc.child.try_wait() {
+                        if exit_status.code() == Some(EXIT_CODE_RESTART_REQUESTED) {
+                            let req = proc.last_request.clone();
+                            let old_ipc = proc.astral_ipc.take();
+                            let prev_watcher = guard.watcher.take();
+                            guard.running = None;
+                            guard.restart_pending = true;
+                            restart_now = Some((req, old_ipc, prev_watcher, rt));
+                        } else {
+                            guard.running = None;
+                            let decision = guard.backoff.record_crash(Instant::now());
+                            if decision == BackoffDecision::RequireSafeMode {
+                                guard.safe_mode_required = true;
+                            }
                         }
                     }
                 }
             }
             build_status(&guard)
         };
-        if let Some((req, old_ipc, prev_watcher)) = restart_now {
+        if let Some((req, old_ipc, prev_watcher, rt)) = restart_now {
             if let Some(handle) = prev_watcher {
                 handle.abort();
             }
-            if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                let supervisor = self.clone();
-                rt.spawn(async move {
-                    if let Some(ipc) = old_ipc {
-                        ipc.shutdown().await;
-                    }
-                    let should_restart = supervisor
-                        .inner
-                        .lock()
-                        .map(|mut g| {
-                            let ok =
-                                g.running.is_none() && !g.safe_mode_required && g.restart_pending;
-                            g.restart_pending = false;
-                            ok
-                        })
-                        .unwrap_or(false);
-                    if should_restart {
-                        supervisor.restart_from_last(req).await;
-                    }
-                });
-            }
+            let supervisor = self.clone();
+            rt.spawn(async move {
+                if let Some(ipc) = old_ipc {
+                    ipc.shutdown().await;
+                }
+                let should_restart = supervisor
+                    .inner
+                    .lock()
+                    .map(|mut g| {
+                        let ok = g.running.is_none() && !g.safe_mode_required && g.restart_pending;
+                        g.restart_pending = false;
+                        ok
+                    })
+                    .unwrap_or(false);
+                if should_restart {
+                    supervisor.restart_from_last(req).await;
+                }
+            });
         }
         Ok(status)
     }

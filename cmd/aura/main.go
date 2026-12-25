@@ -19,8 +19,10 @@ func main() {
 	execPath, execErr := server.ResolveExecutablePath()
 	ctx, cancel := context.WithCancelCause(context.Background())
 	terms := make(chan os.Signal, 1)
+	termsDone := make(chan struct{})
 	signal.Notify(terms, syscall.SIGTERM)
 	go func() {
+		defer close(termsDone)
 		if sig, ok := <-terms; ok {
 			cancel(&server.SignalCause{Signal: sig})
 		}
@@ -29,8 +31,10 @@ func main() {
 	signal.Notify(interrupts, os.Interrupt)
 	code := cli.ExecuteContext(ctx, interrupts)
 	signal.Stop(terms)
+	close(terms)
+	<-termsDone
 	signal.Stop(interrupts)
-	externalSignal := ctx.Err() != nil || hasPendingSignal(terms, interrupts)
+	externalSignal := ctx.Err() != nil || hasPendingSignal(interrupts)
 	cancel(nil)
 	if code == server.ExitCodeRestartRequested {
 		if externalSignal {

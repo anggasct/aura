@@ -24,10 +24,10 @@ func ExecuteContext(ctx context.Context, interrupts <-chan os.Signal, args ...st
 	err := root.ExecuteContext(executionCtx)
 	stopInterrupts()
 	if app.IsRestartRequested(err) && (ctx.Err() != nil || interrupted()) {
-		err = nil
+		err = app.NonRestartError(err)
 	}
-	if err != nil && !app.IsRestartRequested(err) {
-		fmt.Fprintln(os.Stderr, "aura:", logging.SanitizeText(err.Error()))
+	if msgErr := app.NonRestartError(err); msgErr != nil {
+		fmt.Fprintln(os.Stderr, "aura:", logging.SanitizeText(msgErr.Error()))
 	}
 	return app.ExitCode(root, effective, err)
 }
@@ -41,22 +41,22 @@ func contextForCommand(ctx context.Context, root *cobra.Command, args []string, 
 	if signals == nil {
 		return ctx, never, func() {}
 	}
-	interruptCtx, cancel := context.WithCancel(ctx)
+	interruptCtx, cancel := context.WithCancelCause(ctx)
 	var gotInterrupt atomic.Bool
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		select {
-		case _, ok := <-signals:
+		case sig, ok := <-signals:
 			if ok {
 				gotInterrupt.Store(true)
-				cancel()
+				cancel(app.SignalCause(sig))
 			}
 		case <-interruptCtx.Done():
 		}
 	}()
 	return interruptCtx, gotInterrupt.Load, func() {
-		cancel()
+		cancel(nil)
 		<-done
 	}
 }

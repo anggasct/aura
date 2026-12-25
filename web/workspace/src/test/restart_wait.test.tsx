@@ -177,6 +177,7 @@ describe('waitForServerRestart', () => {
     });
 
     expect(identityCalls).toBe(1);
+    expect(screen.getByRole('button', { name: /Restart Daemon/i })).toBeDisabled();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(RESTART_POLL_INTERVAL_MS * 2);
@@ -189,6 +190,7 @@ describe('waitForServerRestart', () => {
 
     const lateBanner = screen.getByTestId('restart-late-banner');
     expect(lateBanner).toHaveTextContent(RESTART_LATE_MESSAGE);
+    expect(screen.getByRole('button', { name: /Restart Daemon/i })).not.toBeDisabled();
     const tryAgainBtn = screen.getByRole('button', { name: /Try again/i });
     expect(tryAgainBtn).toBeInTheDocument();
 

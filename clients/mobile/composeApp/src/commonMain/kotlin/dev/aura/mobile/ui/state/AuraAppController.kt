@@ -3274,6 +3274,10 @@ class AuraAppController(
             pairingJob = null
             webQrLoginJob?.cancel()
             webQrLoginJob = null
+            configRestartWaitJob?.cancel()
+            configRestartWaitJob = null
+            setupRestartWaitJob?.cancel()
+            setupRestartWaitJob = null
             webQrInspectGen++
             webSessionsGen++
             stopCronRunPolling()
@@ -10595,7 +10599,7 @@ class AuraAppController(
         val wiz = _state.value.setupWizard
         scope.launch {
             _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.VALIDATING, error = null)) }
-            runCatching {
+            try {
                 val doc = coord.fetchConfig()
                 val patches = ArrayList<kotlinx.serialization.json.JsonObject>()
                 val discoveredPricing = wiz.selectedDiscoveredModel?.pricing
@@ -10664,8 +10668,6 @@ class AuraAppController(
                     knownPlan = plan,
                     restartAfterApply = plan.restartRequired,
                 )
-                applied to previousBootId
-            }.onSuccess { (applied, previousBootId) ->
                 _state.update {
                     it.copy(
                         setupWizard = it.setupWizard.copy(
@@ -10683,7 +10685,9 @@ class AuraAppController(
                 if (applied.restarting) {
                     launchSetupRestartWait(previousBootId)
                 }
-            }.onFailure { err ->
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
                 _state.update {
                     it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Failed to commit setup"))
                 }

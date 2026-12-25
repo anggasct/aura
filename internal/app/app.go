@@ -576,8 +576,13 @@ func runAndClose(ctx context.Context, app *App) error {
 
 func closeAfter(ctx context.Context, app *App, err error) error {
 	closeErr := app.Close(ctx)
-	if errors.Is(err, server.ErrRestartRequested) && ctx.Err() != nil {
-		err = nil
+	if errors.Is(err, server.ErrRestartRequested) {
+		if closeErr != nil && app.logger != nil {
+			app.logger.ErrorContext(ctx, "app close failed during restart", "component", "app", "error", closeErr)
+		}
+		if ctx.Err() != nil {
+			return closeErr
+		}
 	}
 	switch {
 	case closeErr == nil:

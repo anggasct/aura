@@ -133,6 +133,9 @@ func (s *Server) Run(ctx context.Context) error {
 			delivered, restartTriggered = s.classifyRunStop(ctx, runCtx, sigCh, &externalSignal)
 		case firstErr = <-waitResult:
 			drained = true
+			if firstErr == nil && runCtx.Err() != nil {
+				_, restartTriggered = s.classifyRunStop(ctx, runCtx, sigCh, &externalSignal)
+			}
 		}
 	}
 
