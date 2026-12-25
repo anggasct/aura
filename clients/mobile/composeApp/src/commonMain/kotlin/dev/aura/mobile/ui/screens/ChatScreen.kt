@@ -2196,7 +2196,7 @@ private fun SystemNoticeItem(
 ) {
     val c = LocalAuraColors.current
     val bgColor = if (isError) c.dangerBg else c.surface2
-    val borderColor = if (isError) c.danger.copy(alpha = 0.28f) else c.border
+    val borderColor = if (isError) c.danger.copy(alpha = 0.28f) else c.hairline
     val textColor = if (isError) c.danger else c.ink2
     Row(
         modifier = Modifier
