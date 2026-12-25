@@ -185,6 +185,10 @@ channels:
     listen_address: 127.0.0.1:8285
     # Optional direct HTTPS address for mobile apps without changing web public_base_url/passkeys:
     # phone_address: https://phone.example.com
+    push:
+      # Allow paired phones to receive end-to-end encrypted notifications via Aura's push service.
+      # UnifiedPush is always available on the server with automatic VAPID signing.
+      gateway_allowed: true
     relay:
       enabled: false
       # Defaults to the official connection service host embedded at build time (AURA_SERVICES_HOST).

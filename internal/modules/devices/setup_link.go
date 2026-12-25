@@ -43,7 +43,7 @@ func SetupCatalog() operation.Catalog {
 				SurfaceReason: "setup links are issued exclusively from the local station CLI",
 				Risk:          operation.RiskTrustGrant,
 				Commit:        operation.CommitNone,
-				Output:        fieldsOutput(operation.OutputRecord, "url", "deep_link", "expires_at"),
+				Output:        recordFieldsOutput("url", "deep_link", "expires_at"),
 			},
 		},
 	}

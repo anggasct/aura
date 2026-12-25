@@ -836,6 +836,7 @@ channels:
     requests_per_minute: 120
     keepalive_interval: 15s
     push:
+      gateway_allowed: true
       apns:
         enabled: false
         key_id: ""
@@ -847,8 +848,6 @@ channels:
         enabled: false
         project_id: ""
         service_account_ref: ""
-      unifiedpush:
-        enabled: false
     relay:
       enabled: false
       url: ""

@@ -59,9 +59,15 @@ type realtimeConn interface {
 
 type wsClient struct {
 	deviceID      string
+	platform      string
 	sessionSHA256 string
+	foreground    bool
 	conn          realtimeConn
 	writeMu       sync.Mutex
+}
+
+func isMobilePlatform(platform string) bool {
+	return platform == appdevice.PlatformAndroid || platform == appdevice.PlatformIOS
 }
 
 func withWSWriteDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -123,17 +129,71 @@ func (m *wsManager) register(client *wsClient) (registered, becameOnline bool) {
 	return true, becameOnline
 }
 
-func (m *wsManager) unregister(client *wsClient) (becameOffline bool) {
+func (m *wsManager) unregister(client *wsClient) (becameOffline, leftForeground bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	wasClientFG := client.foreground
+	client.foreground = false
 	if set := m.byDevice[client.deviceID]; set != nil {
 		delete(set, client)
 		if len(set) == 0 {
 			delete(m.byDevice, client.deviceID)
 			becameOffline = true
 		}
+		if wasClientFG {
+			stillFG := false
+			for other := range set {
+				if other.foreground {
+					stillFG = true
+					break
+				}
+			}
+			leftForeground = !stillFG
+		}
 	}
-	return becameOffline
+	return becameOffline, leftForeground
+}
+
+func (m *wsManager) setForeground(client *wsClient, active bool) (leftForeground bool) {
+	if client == nil || !isMobilePlatform(client.platform) {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	set := m.byDevice[client.deviceID]
+	if set == nil {
+		return false
+	}
+	if _, ok := set[client]; !ok {
+		return false
+	}
+	wasAnyFG := false
+	for c := range set {
+		if c.foreground {
+			wasAnyFG = true
+			break
+		}
+	}
+	client.foreground = active
+	nowAnyFG := false
+	for c := range set {
+		if c.foreground {
+			nowAnyFG = true
+			break
+		}
+	}
+	return wasAnyFG && !nowAnyFG
+}
+
+func (m *wsManager) isDeviceForeground(deviceID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for c := range m.byDevice[deviceID] {
+		if c.foreground && isMobilePlatform(c.platform) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *wsManager) isOnline(deviceID string) bool {
@@ -399,6 +459,7 @@ func (h *Handler) serveRealtimeConn(ctx context.Context, r *http.Request, conn r
 
 	client := &wsClient{
 		deviceID:      dev.ID,
+		platform:      dev.Platform,
 		sessionSHA256: authCtx.sessionSHA256,
 		conn:          conn,
 	}
@@ -411,15 +472,19 @@ func (h *Handler) serveRealtimeConn(ctx context.Context, r *http.Request, conn r
 		h.nodeLifecycle.OnDeviceConnected(ctx, dev.ID)
 		h.BroadcastNodePresenceProjects(ctx, dev.OwnerID, dev.ID)
 	}
-	disconnectCtx := context.WithoutCancel(ctx)
-	defer func(dctx context.Context) {
-		becameOffline := h.wsMgr.unregister(client)
+	defer func() {
+		dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer dcancel()
+		becameOffline, leftForeground := h.wsMgr.unregister(client)
+		if leftForeground && h.onPhoneBackgrounded != nil {
+			h.onPhoneBackgrounded(dctx, dev.OwnerID, dev.ID)
+		}
 		if becameOffline && h.nodeLifecycle != nil && dev.HasCapability(appdevice.CapabilityNodes) {
 			h.nodeLifecycle.OnDeviceDisconnected(dctx, dev.ID)
 			h.BroadcastNodePresenceProjects(dctx, dev.OwnerID, dev.ID)
 		}
 		_ = conn.Close(websocket.StatusNormalClosure, "closed")
-	}(disconnectCtx)
+	}()
 
 	if authCtx.viaCookie && authCtx.sessionToken != "" && h.store != nil {
 		if _, authErr := h.store.AuthenticateWebSession(ctx, authCtx.sessionToken); authErr != nil {
@@ -591,7 +656,8 @@ func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev
 	}
 	switch frame.Stream {
 	case turn.HubStreamSystem:
-		if frame.Type == "ping" {
+		switch frame.Type {
+		case "ping":
 			epoch := ""
 			if h.hub != nil {
 				epoch = h.hub.Epoch()
@@ -602,6 +668,20 @@ func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev
 				Type:     "pong",
 				Payload:  frame.Payload,
 			})
+		case wsTypeAppForeground:
+			if !isMobilePlatform(dev.Platform) {
+				return
+			}
+			var body struct {
+				Active bool `json:"active"`
+			}
+			if err := json.Unmarshal(frame.Payload, &body); err != nil {
+				h.writeWSError(ctx, client, turn.HubStreamSystem, string(ErrorCodeInvalidArgument), "invalid app.foreground payload")
+				return
+			}
+			if h.wsMgr.setForeground(client, body.Active) && h.onPhoneBackgrounded != nil {
+				h.onPhoneBackgrounded(ctx, dev.OwnerID, dev.ID)
+			}
 		}
 	case turn.HubStreamChat:
 		if !dev.HasCapability(appdevice.CapabilityChat) {

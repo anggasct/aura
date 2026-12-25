@@ -156,6 +156,13 @@ func (id *ServerIdentity) PublicKey() ed25519.PublicKey {
 	return append(ed25519.PublicKey(nil), id.publicKey...)
 }
 
+func (id *ServerIdentity) PrivateKey() ed25519.PrivateKey {
+	if id == nil || len(id.privateKey) != ed25519.PrivateKeySize {
+		return nil
+	}
+	return append(ed25519.PrivateKey(nil), id.privateKey...)
+}
+
 func (id *ServerIdentity) PublicKeyBase64() string {
 	if id == nil {
 		return ""

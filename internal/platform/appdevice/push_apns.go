@@ -201,7 +201,14 @@ func (s *APNsSender) Send(ctx context.Context, dev *Device, payload *PushWakeupP
 			ContentAvailable: 1,
 			Interruption:     interruption,
 		},
-		Aura: *payload,
+		Aura: PushWakeupPayload{
+			V:           payload.V,
+			EventType:   payload.EventType,
+			RefID:       payload.RefID,
+			Priority:    payload.Priority,
+			CollapseKey: payload.CollapseKey,
+			SentAt:      payload.SentAt,
+		},
 	})
 	if err != nil {
 		return err

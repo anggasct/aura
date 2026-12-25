@@ -215,6 +215,7 @@ type InspectChannelMatrix struct {
 type InspectChannelApp struct {
 	Enabled            bool `json:"enabled"`
 	TLSConfigured      bool `json:"tls_configured"`
+	GatewayAllowed     bool `json:"gateway_allowed"`
 	APNsEnabled        bool `json:"apns_enabled"`
 	FCMEnabled         bool `json:"fcm_enabled"`
 	UnifiedPushEnabled bool `json:"unifiedpush_enabled"`
@@ -598,9 +599,10 @@ func projectInspectChannels(cfg *Config) *InspectChannels {
 		App: InspectChannelApp{
 			Enabled:            cfg.Channels.App.Enabled,
 			TLSConfigured:      strings.TrimSpace(cfg.Channels.App.TLSCertFile) != "" && strings.TrimSpace(cfg.Channels.App.TLSKeyFile) != "",
+			GatewayAllowed:     cfg.Channels.App.Push.GatewayAllowed,
 			APNsEnabled:        cfg.Channels.App.Push.APNs.Enabled,
 			FCMEnabled:         cfg.Channels.App.Push.FCM.Enabled,
-			UnifiedPushEnabled: cfg.Channels.App.Push.UnifiedPush.Enabled,
+			UnifiedPushEnabled: true,
 		},
 		Matrix: InspectChannelMatrix{
 			Enabled:                cfg.Channels.Matrix.Enabled,

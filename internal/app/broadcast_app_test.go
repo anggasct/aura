@@ -221,7 +221,7 @@ func TestAppBroadcastSenderRejectsInvalidInputsAndFallbackSkipsAppSelfLoop(t *te
 		t.Fatalf("NewBroadcaster: %v", err)
 	}
 	fb := &broadcastFallbackNotifier{broadcaster: bcaster, ownerDestination: "default"}
-	if err := fb.NotifyOwnerFallback(ctx, appdevice.PushEventApproval, "apr_1", appdevice.PushPriorityUrgent); err != nil {
+	if err := fb.NotifyOwnerFallback(ctx, &appdevice.FallbackMessage{EventType: appdevice.PushEventApproval, RefID: "apr_1", Priority: appdevice.PushPriorityUrgent, Title: "Aura needs your OK"}); err != nil {
 		t.Fatalf("NotifyOwnerFallback: %v", err)
 	}
 	items, err := bStore.ListItems(ctx, nil, 10)

@@ -9,6 +9,7 @@ const (
 	pairingRoleMeshStepVersion    = 125
 	webQRLoginStepVersion         = 132
 	pairingViaStepVersion         = 140
+	pushEncryptedV2StepVersion    = 143
 )
 
 const schemaStepSQL = `
@@ -245,6 +246,79 @@ ALTER TABLE app_device ADD COLUMN via TEXT NOT NULL DEFAULT '';
 ALTER TABLE app_pairing_request ADD COLUMN via TEXT NOT NULL DEFAULT '';
 `
 
+const pushEncryptedV2StepSQL = `
+CREATE TABLE app_device_push (
+    device_id TEXT PRIMARY KEY REFERENCES app_device(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL CHECK (provider IN ('gateway', 'unifiedpush', 'fcm', 'apns')),
+    environment TEXT NOT NULL DEFAULT '' CHECK (environment IN ('', 'production', 'sandbox')),
+    target TEXT NOT NULL CHECK (length(trim(target)) > 0),
+    p256dh TEXT NOT NULL DEFAULT '',
+    auth_enc BLOB,
+    registered_at TEXT NOT NULL CHECK (length(trim(registered_at)) > 0),
+    checked_at TEXT NOT NULL DEFAULT '',
+    check_result TEXT NOT NULL DEFAULT ''
+);
+
+INSERT INTO app_device_push (
+    device_id, provider, environment, target, p256dh, auth_enc,
+    registered_at, checked_at, check_result
+)
+SELECT id, push_provider, push_environment, push_target, '', NULL, paired_at, '', ''
+FROM app_device
+WHERE revoked_at = '' AND push_provider <> '' AND push_target <> '';
+
+CREATE TABLE app_push_delivery_v142 (
+    id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0),
+    device_id TEXT NOT NULL REFERENCES app_device(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL CHECK (event_type IN (
+        'approval', 'clarification', 'turn_completed', 'proactive_alert',
+        'incoming_call', 'job_failed', 'resolved', 'test'
+    )),
+    ref_id TEXT NOT NULL CHECK (length(trim(ref_id)) > 0),
+    priority TEXT NOT NULL CHECK (priority IN ('normal', 'time_sensitive', 'urgent')),
+    collapse_key TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL CHECK (state IN (
+        'pending', 'held', 'sent', 'shown', 'not_shown', 'failed', 'superseded', 'fallback_sent'
+    )),
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    not_before TEXT NOT NULL DEFAULT '',
+    last_error_code TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL DEFAULT '',
+    sent_at TEXT NOT NULL DEFAULT '',
+    acked_at TEXT NOT NULL DEFAULT '',
+    fallback_after TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0)
+);
+
+INSERT INTO app_push_delivery_v142 (
+    id, device_id, event_type, ref_id, priority, collapse_key,
+    state, attempts, not_before, last_error_code,
+    title, text, expires_at, sent_at, acked_at, fallback_after,
+    created_at, updated_at
+)
+SELECT
+    id, device_id, event_type, ref_id, priority, collapse_key,
+    CASE WHEN state = 'delivered' THEN 'sent' ELSE state END,
+    attempts, not_before, last_error_code,
+    '', '', '',
+    CASE WHEN state = 'delivered' THEN updated_at ELSE '' END,
+    '', '',
+    created_at, updated_at
+FROM app_push_delivery;
+
+DROP TABLE app_push_delivery;
+ALTER TABLE app_push_delivery_v142 RENAME TO app_push_delivery;
+
+CREATE INDEX app_push_delivery_pending_idx ON app_push_delivery(state, not_before);
+
+CREATE INDEX app_push_delivery_collapse_idx
+    ON app_push_delivery(device_id, collapse_key, state)
+    WHERE collapse_key <> '';
+`
+
 func Schema() dbsqlite.SchemaOwner {
 	return dbsqlite.StaticSchema{
 		Name: "appdevice",
@@ -273,6 +347,10 @@ func Schema() dbsqlite.SchemaOwner {
 			{
 				Version: pairingViaStepVersion,
 				SQL:     pairingViaStepSQL,
+			},
+			{
+				Version: pushEncryptedV2StepVersion,
+				SQL:     pushEncryptedV2StepSQL,
 			},
 		},
 	}

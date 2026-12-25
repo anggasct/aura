@@ -218,6 +218,7 @@ func schemaEnrichmentRegistry() map[string]schemaEnrichment {
 		"diagnostics.max_groups":     {Label: "Max Error Groups", Help: "Maximum deduplicated client error groups retained in SQLite.", Order: 3, Min: numPtr(50), Max: numPtr(2000)},
 		"diagnostics.sentry_dsn_ref": {Label: "GlitchTip / Sentry DSN Ref", Help: "Optional secret reference for async scrubbed forwarding to a self-hosted GlitchTip or Sentry instance.", Order: 4},
 
+		"privacy.mode":              {Label: "Privacy Mode", Help: "Default privacy posture for turns and notifications (hybrid, scrub_cloud, or local_only).", Enum: privacyModes(), Order: 0},
 		"privacy.egress_scrub":      {Label: "Scrub Cloud Egress", Help: "Automatically redact configured PII classes before sending prompts to cloud models.", Order: 1},
 		"privacy.local_ner_enabled": {Label: "Local NER Pass", Help: "Run a local edge model to extract names and addresses before cloud egress.", Order: 2},
 		"privacy.local_ner_timeout": {Label: "Local NER Timeout", Help: "Maximum wait for local NER extraction (500ms to 30s).", Order: 3},
@@ -251,6 +252,7 @@ func schemaEnrichmentRegistry() map[string]schemaEnrichment {
 		"channels.app.max_upload_bytes":                {Label: "Max Upload Bytes", Unit: "bytes", Min: numPtr(1024), Max: numPtr(104857600)},
 		"channels.app.requests_per_minute":             {Label: "Requests / Minute", Min: numPtr(1), Max: numPtr(1200)},
 		"channels.app.phone_address":                   {Label: "Phone HTTPS Address", Help: "Direct HTTPS address used by Aura Mobile without changing the web passkey origin."},
+		"channels.app.push.gateway_allowed":            {Label: "Use Aura's service for notifications", Help: "Allow paired phones to receive encrypted notifications through Aura's push service."},
 		"channels.app.relay":                           {Label: "Encrypted Remote Relay", Help: "Opt-in outbound end-to-end encrypted relay tunnel for zero-config mobile remote access."},
 		"channels.app.relay.enabled":                   {Label: "Enable Remote Relay", Help: "Connect outbound to an encrypted relay server so paired mobile apps can reach this device without inbound ports.", Order: 1},
 		"channels.app.relay.url":                       {Label: "Relay Server URL", Help: "WebSocket URL (wss://...) of the public or self-hosted relay server.", Order: 2},

@@ -621,9 +621,11 @@ func TestAppPushQuietHoursAndFallback(t *testing.T) {
 	failingSender := &e2eFailingPushSender{}
 	var fallbackMu sync.Mutex
 	var fallbackReasons []string
-	fallbackFn := fallbackFunc(func(_ context.Context, eventType, _ string, _ string) error {
+	fallbackFn := fallbackFunc(func(_ context.Context, msg *appdevice.FallbackMessage) error {
 		fallbackMu.Lock()
-		fallbackReasons = append(fallbackReasons, eventType)
+		if msg != nil {
+			fallbackReasons = append(fallbackReasons, msg.EventType)
+		}
 		fallbackMu.Unlock()
 		return nil
 	})
@@ -667,10 +669,10 @@ func TestAppPushQuietHoursAndFallback(t *testing.T) {
 	}
 }
 
-type fallbackFunc func(ctx context.Context, eventType, refID, priority string) error
+type fallbackFunc func(ctx context.Context, msg *appdevice.FallbackMessage) error
 
-func (f fallbackFunc) NotifyOwnerFallback(ctx context.Context, eventType, refID, priority string) error {
-	return f(ctx, eventType, refID, priority)
+func (f fallbackFunc) NotifyOwnerFallback(ctx context.Context, msg *appdevice.FallbackMessage) error {
+	return f(ctx, msg)
 }
 
 func TestAppAPIPersonaLookupListPersonas(t *testing.T) {

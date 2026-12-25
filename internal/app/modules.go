@@ -6378,53 +6378,81 @@ func (s *appTurnSubmitter) HasActiveTurn(ctx context.Context, sessionID string) 
 }
 
 type broadcastQuietHoursPolicy struct {
+	mu       sync.RWMutex
 	enabled  bool
 	location *time.Location
 	startMin int
 	endMin   int
 }
 
-func newBroadcastQuietHoursPolicy(cfg *broadcast.Config) appdevice.QuietHoursPolicy {
-	if cfg == nil || !cfg.QuietHours.Enabled {
-		return &broadcastQuietHoursPolicy{}
+func newBroadcastQuietHoursPolicy(cfg *broadcast.Config) *broadcastQuietHoursPolicy {
+	p := &broadcastQuietHoursPolicy{}
+	p.Apply(cfg, "")
+	return p
+}
+
+func (p *broadcastQuietHoursPolicy) Apply(cfg *broadcast.Config, ownerTZ string) {
+	if p == nil {
+		return
 	}
-	loc, err := time.LoadLocation(cfg.Timezone)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if cfg == nil || !cfg.QuietHours.Enabled {
+		p.enabled = false
+		p.location = nil
+		p.startMin = 0
+		p.endMin = 0
+		return
+	}
+	tzName := cmp.Or(strings.TrimSpace(cfg.Timezone), strings.TrimSpace(ownerTZ), "UTC")
+	loc, err := time.LoadLocation(tzName)
 	if err != nil || loc == nil {
 		loc = time.UTC
 	}
 	startMin, err1 := broadcast.ParseHourMinute(cfg.QuietHours.Start)
 	endMin, err2 := broadcast.ParseHourMinute(cfg.QuietHours.End)
 	if err1 != nil || err2 != nil || startMin == endMin {
-		return &broadcastQuietHoursPolicy{}
+		p.enabled = false
+		p.location = nil
+		p.startMin = 0
+		p.endMin = 0
+		return
 	}
-	return &broadcastQuietHoursPolicy{
-		enabled:  true,
-		location: loc,
-		startMin: startMin,
-		endMin:   endMin,
-	}
+	p.enabled = true
+	p.location = loc
+	p.startMin = startMin
+	p.endMin = endMin
 }
 
 func (p *broadcastQuietHoursPolicy) InQuietHours(now time.Time) (bool, time.Time) {
-	if p == nil || !p.enabled || p.location == nil {
+	if p == nil {
 		return false, time.Time{}
 	}
-	wall := now.In(p.location)
+	p.mu.RLock()
+	enabled := p.enabled
+	location := p.location
+	startMin := p.startMin
+	endMin := p.endMin
+	p.mu.RUnlock()
+	if !enabled || location == nil {
+		return false, time.Time{}
+	}
+	wall := now.In(location)
 	wallMin := wall.Hour()*60 + wall.Minute()
 	var inWindow bool
-	if p.startMin < p.endMin {
-		inWindow = wallMin >= p.startMin && wallMin < p.endMin
+	if startMin < endMin {
+		inWindow = wallMin >= startMin && wallMin < endMin
 	} else {
-		inWindow = wallMin >= p.startMin || wallMin < p.endMin
+		inWindow = wallMin >= startMin || wallMin < endMin
 	}
 	if !inWindow {
 		return false, time.Time{}
 	}
-	endHour, endMinute := p.endMin/60, p.endMin%60
-	release := wallclock.ResolveLocalInstant(p.location, wall.Year(), wall.Month(), wall.Day(), endHour, endMinute)
+	endHour, endMinute := endMin/60, endMin%60
+	release := wallclock.ResolveLocalInstant(location, wall.Year(), wall.Month(), wall.Day(), endHour, endMinute)
 	if !release.After(now) {
 		next := wall.AddDate(0, 0, 1)
-		release = wallclock.ResolveLocalInstant(p.location, next.Year(), next.Month(), next.Day(), endHour, endMinute)
+		release = wallclock.ResolveLocalInstant(location, next.Year(), next.Month(), next.Day(), endHour, endMinute)
 	}
 	return true, release.UTC()
 }
@@ -6434,38 +6462,53 @@ type broadcastFallbackNotifier struct {
 	ownerDestination string
 }
 
-func (f *broadcastFallbackNotifier) NotifyOwnerFallback(ctx context.Context, eventType, refID, priority string) error {
+func (f *broadcastFallbackNotifier) NotifyOwnerFallback(ctx context.Context, msg *appdevice.FallbackMessage) error {
 	if f == nil {
 		return errors.New("broadcast fallback notifier is not initialized")
 	}
-	if f.broadcaster == nil {
+	if f.broadcaster == nil || msg == nil {
 		return nil
 	}
 	dest := strings.TrimSpace(f.ownerDestination)
 	if dest == "" {
-		dest = "default"
+		if pol := f.broadcaster.PolicySnapshot(); strings.TrimSpace(pol.OwnerDestination) != "" {
+			dest = strings.TrimSpace(pol.OwnerDestination)
+		} else {
+			dest = "default"
+		}
 	}
 	if route, resolveErr := f.broadcaster.Resolve(dest); resolveErr == nil && route.Source == appchannel.CommandChannel {
 		return nil
 	}
 	mappedPriority := broadcast.PriorityInfo
-	switch priority {
+	switch msg.Priority {
 	case appdevice.PushPriorityUrgent:
 		mappedPriority = broadcast.PriorityUrgent
 	case appdevice.PushPriorityTimeSensitive:
 		mappedPriority = broadcast.PriorityWarning
 	}
+	title := strings.TrimSpace(msg.Title)
+	body := strings.TrimSpace(msg.Text)
+	rendered := title
+	switch {
+	case title != "" && body != "":
+		rendered = title + "\n" + body
+	case title == "" && body != "":
+		rendered = body
+	case title == "" && body == "":
+		rendered = "Aura needs your attention"
+	}
 	contentRaw, err := json.Marshal(struct {
 		Text string `json:"text"`
 	}{
-		Text: fmt.Sprintf("Aura notification (%s): ref %s (open Aura to view details)", eventType, refID),
+		Text: rendered,
 	})
 	if err != nil {
 		return err
 	}
 	_, _, err = f.broadcaster.Submit(ctx, &broadcast.Notification{
 		Producer:         "app_push_fallback",
-		IdempotencyKey:   "app-fallback:" + eventType + ":" + refID,
+		IdempotencyKey:   "app-fallback:" + msg.EventType + ":" + msg.RefID,
 		Priority:         mappedPriority,
 		DestinationAlias: dest,
 		ContentJSON:      string(contentRaw),
@@ -6474,11 +6517,53 @@ func (f *broadcastFallbackNotifier) NotifyOwnerFallback(ctx context.Context, eve
 	return err
 }
 
-func buildAppPushSender(cfg *appchannel.Config) appdevice.PushSender {
+func buildAppPushSender(
+	cfg *appchannel.Config,
+	liveCfg *atomic.Pointer[appconfig.Config],
+	identity *appdevice.ServerIdentity,
+	vapid *appdevice.VAPIDKey,
+	appServerRef *atomic.Pointer[appchannel.Server],
+) appdevice.PushSender {
 	if cfg == nil {
 		return nil
 	}
-	router := &appdevice.RouterPushSender{}
+	liveAppCfg := func() appchannel.Config {
+		if liveCfg != nil {
+			if loaded := liveCfg.Load(); loaded != nil {
+				return loaded.Channels.App
+			}
+		}
+		return *cfg
+	}
+	gwAllowed := func() bool {
+		return liveAppCfg().Push.GatewayAllowed
+	}
+	gwBaseURL := func() string {
+		cur := liveAppCfg()
+		if appServerRef != nil {
+			if srv := appServerRef.Load(); srv != nil && srv.Handler() != nil {
+				st := srv.Handler().RelayStatus()
+				cur.Relay.Enabled = st.Enabled
+				if st.RelayURL != "" {
+					cur.Relay.URL = st.RelayURL
+				}
+			}
+		}
+		return appchannel.EffectivePushGatewayURL(&cur)
+	}
+	router := &appdevice.RouterPushSender{
+		UnifiedPush: appdevice.NewUnifiedPushSender(&appdevice.UnifiedPushSenderOptions{
+			VAPID:   vapid,
+			Subject: cfg.PublicBaseURL,
+		}),
+	}
+	if identity != nil {
+		router.Gateway = appdevice.NewGatewayPushSender(&appdevice.GatewayPushSenderOptions{
+			BaseURL:          gwBaseURL,
+			GatewayAllowed:   gwAllowed,
+			ServerPrivateKey: identity.PrivateKey(),
+		})
+	}
 	if cfg.Push.APNs.Enabled {
 		ref := cfg.Push.APNs.PrivateKeyRef.Reference()
 		router.APNs = appdevice.NewAPNsSender(&appdevice.APNsSenderOptions{
@@ -6496,9 +6581,6 @@ func buildAppPushSender(cfg *appchannel.Config) appdevice.PushSender {
 			ServiceAccountJSON: ref.Resolve,
 		})
 	}
-	if cfg.Push.UnifiedPush.Enabled {
-		router.UnifiedPush = appdevice.NewUnifiedPushSender(&appdevice.UnifiedPushSenderOptions{})
-	}
 	return router
 }
 
@@ -6514,9 +6596,10 @@ func buildAppDevicesStatus(cfg *appchannel.Config) devices.StatusInfo {
 		RelayEnabled:         cfg.Relay.Enabled,
 		RelayURL:             cfg.Relay.URL,
 		OfficialServicesHost: appchannel.EffectiveOfficialServicesHost(),
+		GatewayAllowed:       cfg.Push.GatewayAllowed,
 		APNsEnabled:          cfg.Push.APNs.Enabled,
 		FCMEnabled:           cfg.Push.FCM.Enabled,
-		UnifiedPushEnabled:   cfg.Push.UnifiedPush.Enabled,
+		UnifiedPushEnabled:   true,
 	}
 }
 
@@ -6536,6 +6619,9 @@ type appWorkspaceWiring struct {
 	safeMode               bool
 	meshMod                *mesh.Module
 	diagnostics            appchannel.DiagnosticsService
+	vapidKey               *appdevice.VAPIDKey
+	pushDispatcher         *appdevice.PushDispatcher
+	onPhoneBackgrounded    func(context.Context, string, string)
 	onPairingCancelled     func(context.Context, *durable.ApprovalCard)
 	onSelfUpdateJobManager func(closeFn func(context.Context) error)
 	secretVault            *secret.Vault
@@ -7888,7 +7974,7 @@ type selfUpdateBootReconciler struct {
 	storagePath string
 	probe       *health.ProbeServer
 	hub         *turn.SessionHub
-	push        *appdevice.PushDispatcher
+	notifier    *ownerNotifier
 	logger      *slog.Logger
 	now         func() time.Time
 }
@@ -7906,15 +7992,8 @@ func (r *selfUpdateBootReconciler) Run(ctx context.Context) {
 		Now:         r.now,
 		OnComplete: func(cbCtx context.Context, state selfupdate.JobState) error {
 			appchannel.PublishSystemUpdateCompleted(r.hub, principal.OwnerID, version, &state)
-			if r.push != nil && (state.State == selfupdate.JobPhaseRolledBack || state.State == selfupdate.JobPhaseFailed) {
-				_ = r.push.EnqueueForOwner(
-					cbCtx,
-					principal.OwnerID,
-					appdevice.PushEventProactiveAlert,
-					"selfupdate:"+state.JobID,
-					appdevice.PushPriorityTimeSensitive,
-					"selfupdate:"+state.JobID,
-				)
+			if r.notifier != nil && (state.State == selfupdate.JobPhaseRolledBack || state.State == selfupdate.JobPhaseFailed) {
+				_ = r.notifier.NotifyFailedUpdate(cbCtx, state.JobID)
 			}
 			return nil
 		},
@@ -7983,6 +8062,9 @@ func buildAppChannel(
 	var wsSecurity *security.Policy
 	var runtimeMeta appchannel.RuntimeMetaProvider
 	var diagnosticsSvc appchannel.DiagnosticsService
+	var vapidKey *appdevice.VAPIDKey
+	var pushDispatcher *appdevice.PushDispatcher
+	var onPhoneBackgrounded func(context.Context, string, string)
 	var onPairingCancelled func(context.Context, *durable.ApprovalCard)
 	var secretVault *secret.Vault
 	var liveCfg *atomic.Pointer[appconfig.Config]
@@ -8004,6 +8086,9 @@ func buildAppChannel(
 			meshMod:  wsWiring.meshMod,
 		}
 		diagnosticsSvc = wsWiring.diagnostics
+		vapidKey = wsWiring.vapidKey
+		pushDispatcher = wsWiring.pushDispatcher
+		onPhoneBackgrounded = wsWiring.onPhoneBackgrounded
 		onPairingCancelled = wsWiring.onPairingCancelled
 		secretVault = wsWiring.secretVault
 		liveCfg = wsWiring.liveCfg
@@ -8039,11 +8124,22 @@ func buildAppChannel(
 	}
 	srv, err := appchannel.New(&appchannel.Deps{
 		Handler: appchannel.HandlerOptions{
-			Config:                settings,
-			DefaultDeliveryMode:   cfg.Runtime.DeliveryMode,
-			Identity:              identity,
-			BootID:                rand.Text(),
-			Store:                 store,
+			Config:              settings,
+			DefaultDeliveryMode: cfg.Runtime.DeliveryMode,
+			Identity:            identity,
+			VAPIDKey:            vapidKey,
+			BootID:              rand.Text(),
+			Store:               store,
+			PushDispatcher:      pushDispatcher,
+			LivePushConfig: func() appchannel.PushConfig {
+				if liveCfg != nil {
+					if loaded := liveCfg.Load(); loaded != nil {
+						return loaded.Channels.App.Push
+					}
+				}
+				return settings.Push
+			},
+			OnPhoneBackgrounded:   onPhoneBackgrounded,
 			Sessions:              &appSessionStoreAdapter{db: db, ss: turnstore.NewSessionService(db), ts: appTurns},
 			Turns:                 &appTurnSubmitter{engine: engine, hub: hub, logger: logger},
 			Personas:              &appPersonaLookup{registry: registry},
@@ -8378,7 +8474,7 @@ type telephonyModuleWiring struct {
 	tts              speech.TextToSpeechPort
 	constitutionGate telephony.ConstitutionGate
 	usageLedger      *usage.Ledger
-	push             *appdevice.PushDispatcher
+	notifier         *ownerNotifier
 	now              func() time.Time
 	logger           *slog.Logger
 }
@@ -8399,8 +8495,8 @@ func buildTelephonyModule(w *telephonyModuleWiring) (*telephony.Module, error) {
 		provider = tw
 	}
 	var pushDisp telephony.PushDispatcher
-	if w.push != nil {
-		pushDisp = &appTelephonyPushAdapter{push: w.push}
+	if w.notifier != nil {
+		pushDisp = &appTelephonyPushAdapter{notifier: w.notifier}
 	}
 	var synth telephony.SpeechSynthesizer
 	if w.tts != nil {
@@ -8510,17 +8606,17 @@ func (a *appTelephonyAuditAdapter) RecordTelephonyAudit(ctx context.Context, own
 }
 
 type appTelephonyPushAdapter struct {
-	push *appdevice.PushDispatcher
+	notifier *ownerNotifier
 }
 
 func (a *appTelephonyPushAdapter) SendIncomingCall(ctx context.Context, ownerID string, payload *telephony.IncomingCallPush) error {
 	if a == nil {
 		return errors.New("telephony push adapter is not initialized")
 	}
-	if a.push == nil || payload == nil {
+	if a.notifier == nil || payload == nil {
 		return nil
 	}
-	return a.push.EnqueueForOwner(ctx, ownerID, appdevice.PushEventIncomingCall, payload.CallID, "high", "telephony:"+payload.CallID)
+	return a.notifier.NotifyIncomingCall(ctx, ownerID, payload)
 }
 
 type appTelephonyServiceAdapter struct {
@@ -9854,17 +9950,19 @@ func (s *telegramBroadcastSender) Send(ctx context.Context, req *broadcast.SendR
 }
 
 type appBroadcastDeps struct {
-	hub    *turn.SessionHub
-	push   func() *appdevice.PushDispatcher
-	now    func() time.Time
-	logger *slog.Logger
+	hub      *turn.SessionHub
+	push     func() *appdevice.PushDispatcher
+	notifier *ownerNotifier
+	now      func() time.Time
+	logger   *slog.Logger
 }
 
 type appBroadcastSender struct {
-	hub    *turn.SessionHub
-	push   func() *appdevice.PushDispatcher
-	now    func() time.Time
-	logger *slog.Logger
+	hub      *turn.SessionHub
+	push     func() *appdevice.PushDispatcher
+	notifier *ownerNotifier
+	now      func() time.Time
+	logger   *slog.Logger
 }
 
 func (s *appBroadcastSender) Send(ctx context.Context, req *broadcast.SendRequest) (broadcast.SendOutcome, error) {
@@ -9907,25 +10005,29 @@ func (s *appBroadcastSender) Send(ctx context.Context, req *broadcast.SendReques
 		Type:    appchannel.ActivityFrameBroadcastDelivered,
 		Payload: raw,
 	})
-	if s.push != nil {
-		if dispatcher := s.push(); dispatcher != nil {
-			pushPriority := appdevice.PushPriorityNormal
-			switch priority {
-			case broadcast.PriorityUrgent:
-				pushPriority = appdevice.PushPriorityUrgent
-			case broadcast.PriorityWarning:
-				pushPriority = appdevice.PushPriorityTimeSensitive
+	refID := cmp.Or(itemID, strings.TrimSpace(req.OriginKey), strings.TrimSpace(req.IdempotencyKey))
+	if refID != "" {
+		if s.notifier != nil {
+			if pushErr := s.notifier.NotifyBroadcastNotice(ctx, req, refID); pushErr != nil && s.logger != nil {
+				s.logger.WarnContext(ctx, "app broadcast push enqueue failed", "component", "broadcast", "error", pushErr)
 			}
-			refID := cmp.Or(itemID, strings.TrimSpace(req.OriginKey), strings.TrimSpace(req.IdempotencyKey))
-			if refID != "" {
-				if pushErr := dispatcher.EnqueueForOwnerDirect(
-					ctx,
-					principal.OwnerID,
-					appdevice.PushEventProactiveAlert,
-					refID,
-					pushPriority,
-					"broadcast:"+refID,
-				); pushErr != nil && s.logger != nil {
+		} else if s.push != nil {
+			if dispatcher := s.push(); dispatcher != nil {
+				title, body, bypassQuiet := formatBroadcastNoticeNotification(req)
+				pushPriority := appdevice.PushPriorityNormal
+				if bypassQuiet {
+					pushPriority = appdevice.PushPriorityUrgent
+				}
+				if pushErr := dispatcher.Notify(ctx, &appdevice.NotifyRequest{
+					OwnerID:          principal.OwnerID,
+					EventType:        appdevice.PushEventProactiveAlert,
+					RefID:            refID,
+					Title:            title,
+					Text:             body,
+					Priority:         pushPriority,
+					TTL:              24 * time.Hour,
+					BypassQuietHours: bypassQuiet,
+				}); pushErr != nil && s.logger != nil {
 					s.logger.WarnContext(ctx, "app broadcast push enqueue failed", "component", "broadcast", "error", pushErr)
 				}
 			}
@@ -9960,10 +10062,11 @@ func buildBroadcastSenders(cfg *appconfig.Config, adapters []runtimechannelhost.
 	}
 	if cfg != nil && cfg.Channels.App.Enabled && appDeps != nil && appDeps.hub != nil {
 		senders[appchannel.CommandChannel] = &appBroadcastSender{
-			hub:    appDeps.hub,
-			push:   appDeps.push,
-			now:    appDeps.now,
-			logger: appDeps.logger,
+			hub:      appDeps.hub,
+			push:     appDeps.push,
+			notifier: appDeps.notifier,
+			now:      appDeps.now,
+			logger:   appDeps.logger,
 		}
 	}
 	return senders
@@ -13459,6 +13562,7 @@ type durableApprovalBridge struct {
 	appEnabled  bool
 	hub         *turn.SessionHub
 	push        *appdevice.PushDispatcher
+	notifier    *ownerNotifier
 }
 
 func newDurableApprovalBridge(
@@ -13794,9 +13898,10 @@ func (b *durableApprovalBridge) recordAndFanoutOpenedCard(ctx context.Context, c
 			})
 		}
 	}
-	activeAppLive := card.Channel == durable.ApprovalChannelApp && b.hub != nil && b.hub.ActiveSubscribers(principal.OwnerID) > 0
-	if b.push != nil && !activeAppLive {
-		_ = b.push.EnqueueForOwner(ctx, principal.OwnerID, appdevice.PushEventApproval, card.TokenID, appdevice.PushPriorityUrgent, "approval:"+card.TokenID)
+	if b.notifier != nil {
+		_ = b.notifier.NotifyApprovalCard(ctx, card, "")
+	} else if b.push != nil {
+		_ = b.push.EnqueueForOwner(ctx, principal.OwnerID, appdevice.PushEventApproval, card.TokenID, appdevice.PushPriorityUrgent, "")
 	}
 }
 
@@ -14037,8 +14142,10 @@ func (b *durableApprovalBridge) CloseCard(ctx context.Context, card *durable.App
 	if card == nil {
 		return nil
 	}
-	if b.push != nil {
-		_ = b.push.SupersedeByRef(ctx, appdevice.PushEventApproval, card.TokenID)
+	if b.notifier != nil {
+		_ = b.notifier.ResolveRef(ctx, principal.OwnerID, appdevice.PushEventApproval, card.TokenID)
+	} else if b.push != nil {
+		_ = b.push.ResolveByRef(ctx, principal.OwnerID, appdevice.PushEventApproval, card.TokenID)
 	}
 	if b.hub != nil {
 		raw, err := json.Marshal(struct {
@@ -14338,6 +14445,7 @@ type durableClarificationBridge struct {
 	appEnabled bool
 	hub        *turn.SessionHub
 	push       *appdevice.PushDispatcher
+	notifier   *ownerNotifier
 }
 
 func newDurableClarificationBridge(channels []runtimechannelhost.ChannelPort) *durableClarificationBridge {
@@ -14451,8 +14559,10 @@ func (b *durableClarificationBridge) fanoutClarificationOpened(ctx context.Conte
 			})
 		}
 	}
-	if b.push != nil {
-		_ = b.push.EnqueueForOwner(ctx, principal.OwnerID, appdevice.PushEventClarification, rec.TokenID, appdevice.PushPriorityUrgent, "clarification:"+rec.TokenID)
+	if b.notifier != nil {
+		_ = b.notifier.NotifyClarification(ctx, rec, "")
+	} else if b.push != nil {
+		_ = b.push.EnqueueForOwner(ctx, principal.OwnerID, appdevice.PushEventClarification, rec.TokenID, appdevice.PushPriorityUrgent, "")
 	}
 }
 
@@ -14523,8 +14633,10 @@ func (b *durableClarificationBridge) ClosePrompt(ctx context.Context, rec *durab
 	if rec == nil {
 		return nil
 	}
-	if b.push != nil {
-		_ = b.push.SupersedeByRef(ctx, appdevice.PushEventClarification, rec.TokenID)
+	if b.notifier != nil {
+		_ = b.notifier.ResolveRef(ctx, principal.OwnerID, appdevice.PushEventClarification, rec.TokenID)
+	} else if b.push != nil {
+		_ = b.push.ResolveByRef(ctx, principal.OwnerID, appdevice.PushEventClarification, rec.TokenID)
 	}
 	if b.hub != nil {
 		raw, err := json.Marshal(struct {
@@ -21052,7 +21164,7 @@ type appStaffClarificationAdapter struct {
 	sessions turnstore.SessionService
 	registry *auraagent.Registry
 	vault    *secret.Vault
-	push     *appdevice.PushDispatcher
+	notifier *ownerNotifier
 }
 
 func newAppStaffClarificationAdapter(
@@ -21060,7 +21172,7 @@ func newAppStaffClarificationAdapter(
 	staffMod *staff.Module,
 	registry *auraagent.Registry,
 	vault *secret.Vault,
-	push *appdevice.PushDispatcher,
+	notifier *ownerNotifier,
 ) *appStaffClarificationAdapter {
 	if staffMod == nil || staffMod.Store() == nil || staffMod.Clarifications() == nil {
 		return nil
@@ -21074,7 +21186,7 @@ func newAppStaffClarificationAdapter(
 		sessions: sessions,
 		registry: registry,
 		vault:    vault,
-		push:     push,
+		notifier: notifier,
 	}
 }
 
@@ -21177,16 +21289,16 @@ func (a *appStaffClarificationAdapter) AnswerForOwner(ctx context.Context, owner
 	if err := a.staffMod.Clarifications().DeliverAnswerSignal(ctx, &rec, payload); err != nil {
 		return appchannel.StaffClarificationItem{}, err
 	}
-	if a.push != nil {
-		_ = a.push.SupersedeByRef(ctx, appdevice.PushEventClarification, rec.TokenID)
+	if a.notifier != nil {
+		_ = a.notifier.ResolveRef(ctx, ownerID, appdevice.PushEventClarification, rec.TokenID)
 	}
 	return a.toItem(ctx, &rec), nil
 }
 
 type appActivityBridge struct {
-	svc     *appActivityService
-	emitter *appchannel.ActivityEmitter
-	push    *appdevice.PushDispatcher
+	svc      *appActivityService
+	emitter  *appchannel.ActivityEmitter
+	notifier *ownerNotifier
 
 	mu     sync.Mutex
 	unsubs []func()
@@ -21196,12 +21308,12 @@ type appActivityBridge struct {
 func newAppActivityBridge(
 	svc *appActivityService,
 	emitter *appchannel.ActivityEmitter,
-	push *appdevice.PushDispatcher,
+	notifier *ownerNotifier,
 ) *appActivityBridge {
 	b := &appActivityBridge{
-		svc:     svc,
-		emitter: emitter,
-		push:    push,
+		svc:      svc,
+		emitter:  emitter,
+		notifier: notifier,
 	}
 	if svc == nil || emitter == nil {
 		return b
@@ -21312,29 +21424,18 @@ func (b *appActivityBridge) emitChild(childID, focusTool string, overrideTokens,
 		UpdatedAt:       b.svc.clock().UTC(),
 	}, immediate)
 
-	if b.push != nil && immediate {
+	if b.notifier != nil && immediate {
 		switch run.State {
 		case child.StatusFailed, child.StatusDeadline, child.StatusInterrupted:
 			if run.Background {
-				_ = b.push.EnqueueForOwner(
-					ctx,
-					ownerID,
-					appdevice.PushEventProactiveAlert,
-					"live_agents:"+kind+":"+run.ID,
-					appdevice.PushPriorityTimeSensitive,
-					"activity-failed:"+run.ID,
-				)
+				_ = b.notifier.NotifyBackgroundWorkFailed(ctx, ownerID, &run, kind)
 			}
 		case child.StatusSucceeded:
 			if wt != nil && (wt.CommitsAhead > 0 || wt.Dirty) {
-				_ = b.push.EnqueueForOwner(
-					ctx,
-					ownerID,
-					appdevice.PushEventTurnCompleted,
-					"live_agents:"+kind+":"+run.ID,
-					appdevice.PushPriorityNormal,
-					"activity-harvest:"+run.ID,
-				)
+				hasParentWakeup := !run.SuppressCompletionWakeup && strings.TrimSpace(run.ParentSessionID) != ""
+				if !hasParentWakeup {
+					_ = b.notifier.NotifyWorkChangesReady(ctx, ownerID, &run, kind)
+				}
 			}
 		}
 	}
@@ -21362,20 +21463,13 @@ func (b *appActivityBridge) onStaffClarificationLifecycle(rec *staff.Clarificati
 		ExpiresAt:       rec.ExpiresAt,
 		State:           rec.State,
 	})
-	if b.push == nil {
+	if b.notifier == nil {
 		return
 	}
 	if rec.State == staff.ClarificationStatePending {
-		_ = b.push.EnqueueForOwner(
-			ctx,
-			ownerID,
-			appdevice.PushEventClarification,
-			rec.TokenID,
-			appdevice.PushPriorityUrgent,
-			"staff-clarification:"+rec.TokenID,
-		)
+		_ = b.notifier.NotifyStaffClarification(ctx, ownerID, rec, "")
 	} else {
-		_ = b.push.SupersedeByRef(ctx, appdevice.PushEventClarification, rec.TokenID)
+		_ = b.notifier.ResolveRef(ctx, ownerID, appdevice.PushEventClarification, rec.TokenID)
 	}
 }
 
@@ -21510,18 +21604,34 @@ type broadcastReloadHook struct {
 	mod         *broadcast.Module
 	broadcaster *broadcast.Broadcaster
 	runner      *broadcast.Runner
+	pushQuiet   *broadcastQuietHoursPolicy
+	push        *appdevice.PushDispatcher
 }
 
 func (h broadcastReloadHook) Name() string { return "broadcast" }
 
-func (h broadcastReloadHook) WatchedSections() []string { return []string{"broadcast"} }
+func (h broadcastReloadHook) WatchedSections() []string { return []string{"broadcast", "owner"} }
 
 func (h broadcastReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
 	if cfg == nil {
 		return nil
 	}
+	ownerTZ := ""
+	if cfg.Owner != nil {
+		ownerTZ = strings.TrimSpace(cfg.Owner.Timezone)
+	}
+	bcCopy := cfg.Broadcast
+	if strings.TrimSpace(bcCopy.Timezone) == "" && ownerTZ != "" {
+		bcCopy.Timezone = ownerTZ
+	}
+	if h.pushQuiet != nil {
+		h.pushQuiet.Apply(&bcCopy, ownerTZ)
+	}
+	if h.push != nil {
+		h.push.NotifyQuietHoursChanged()
+	}
 	if h.mod != nil {
-		return h.mod.ApplyConfig(&cfg.Broadcast)
+		return h.mod.ApplyConfig(&bcCopy)
 	}
 	if h.broadcaster == nil && h.runner == nil {
 		return nil
@@ -21791,6 +21901,8 @@ type configControlWiring struct {
 	logCtrl          *logging.Controller
 	ledger           *usage.Ledger
 	broadcastMod     *broadcast.Module
+	pushQuiet        *broadcastQuietHoursPolicy
+	appPush          *appdevice.PushDispatcher
 	agentReg         *auraagent.Registry
 	knowledgeMod     *knowledge.Module
 	modelReg         *model.Registry
@@ -21822,7 +21934,7 @@ func buildReloadCoordinator(w *configControlWiring, memVault *secret.Vault) *app
 		liveConfigReloadHook{liveCfg: w.liveCfg, vault: memVault},
 		loggingReloadHook{ctrl: w.logCtrl},
 		usageReloadHook{ledger: w.ledger},
-		broadcastReloadHook{mod: w.broadcastMod, broadcaster: bcaster, runner: runner},
+		broadcastReloadHook{mod: w.broadcastMod, broadcaster: bcaster, runner: runner, pushQuiet: w.pushQuiet, push: w.appPush},
 		agentReloadHook{registry: w.agentReg, knowledgeMod: w.knowledgeMod},
 		modelReloadHook{registry: w.modelReg, db: w.db, artifactRoot: w.artifactRoot, prices: w.prices, logger: w.logger},
 		securityReloadHook{policy: w.securityPolicy, hub: w.appHub},
@@ -25887,4 +25999,943 @@ func (s *appDiagnosticsService) Delete(ctx context.Context, groupID string) (int
 
 func (s *appDiagnosticsService) sentryEnabled() bool {
 	return s != nil && s.forwarder != nil && s.forwarder.Enabled()
+}
+
+const longJobNotifyThreshold = 60 * time.Second
+
+type ownerNotifier struct {
+	db            *sql.DB
+	cfg           *appconfig.Config
+	liveCfg       *atomic.Pointer[appconfig.Config]
+	registry      *auraagent.Registry
+	vault         *secret.Vault
+	sessions      turnstore.SessionService
+	approvalCards durable.ApprovalCardStore
+	clarStore     durable.ClarificationStore
+	staffMod      *staff.Module
+	pushRef       atomic.Pointer[appdevice.PushDispatcher]
+}
+
+func (n *ownerNotifier) currentConfig() *appconfig.Config {
+	if n != nil && n.liveCfg != nil {
+		if loaded := n.liveCfg.Load(); loaded != nil {
+			return loaded
+		}
+	}
+	if n == nil {
+		return nil
+	}
+	return n.cfg
+}
+
+func (n *ownerNotifier) dispatcher() *appdevice.PushDispatcher {
+	if n == nil {
+		return nil
+	}
+	return n.pushRef.Load()
+}
+
+func (n *ownerNotifier) isPrivateWork(ctx context.Context, sessionID, agentID string) bool {
+	if privacy.PrivacyModeFromContext(ctx) == string(privacy.ModeLocalOnly) {
+		return true
+	}
+	cfg := n.currentConfig()
+	if cfg != nil && cfg.Privacy.Mode == privacy.ModeLocalOnly {
+		return true
+	}
+	resolvedAgent := strings.TrimSpace(agentID)
+	if resolvedAgent == "" && strings.TrimSpace(sessionID) != "" && n.sessions != nil {
+		if sess, err := n.sessions.Get(ctx, strings.TrimSpace(sessionID)); err == nil && strings.TrimSpace(sess.AgentID) != "" {
+			resolvedAgent = strings.TrimSpace(sess.AgentID)
+		}
+	}
+	if resolvedAgent != "" && n.registry != nil {
+		if def, ok := n.registry.Lookup(resolvedAgent); ok && strings.EqualFold(strings.TrimSpace(def.PrivacyMode), string(privacy.ModeLocalOnly)) {
+			return true
+		}
+	}
+	if n.db != nil {
+		var hasConfMeeting bool
+		if err := n.db.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM meeting
+				WHERE confidential = 1 AND status IN ('draft', 'capturing', 'synthesizing')
+			)`).Scan(&hasConfMeeting); err == nil && hasConfMeeting {
+			return true
+		}
+		if strings.TrimSpace(sessionID) != "" && cfg != nil && cfg.Desktop.Grounding.Preset == desktop.GroundingPresetLocalOnly {
+			var hasActiveDesktop bool
+			if err := n.db.QueryRowContext(ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM desktop_session
+					WHERE conversation_session_id = ?
+					  AND state IN ('starting', 'active', 'paused_owner', 'paused_doom_loop', 'paused_unexpected_dialog')
+				)`, strings.TrimSpace(sessionID)).Scan(&hasActiveDesktop); err == nil && hasActiveDesktop {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (n *ownerNotifier) scrubText(raw string) string {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return ""
+	}
+	var vaultRef *secret.Vault
+	if n != nil {
+		vaultRef = n.vault
+	}
+	if vaultRef != nil {
+		text = vaultRef.Redact(text)
+	}
+	if _, matched := secret.MatchSensitive(text, vaultRef); matched {
+		return ""
+	}
+	return strings.TrimSpace(strings.Join(strings.Fields(text), " "))
+}
+
+func privateNotificationTitle(eventType, approvalKind, normalTitle string) string {
+	switch eventType {
+	case appdevice.PushEventApproval:
+		if approvalKind == durable.ApprovalKindPairing {
+			return "Is this your device?"
+		}
+		return "Aura needs your OK"
+	case appdevice.PushEventClarification:
+		return "Aura has a question"
+	case appdevice.PushEventIncomingCall:
+		return "Aura is calling"
+	case appdevice.PushEventTurnCompleted:
+		if normalTitle == "Changes are ready" {
+			return "Changes are ready"
+		}
+		return "Aura is done"
+	case appdevice.PushEventJobFailed:
+		return "Something didn't work"
+	case appdevice.PushEventProactiveAlert:
+		return "Message from Aura"
+	default:
+		return "Message from Aura"
+	}
+}
+
+func (n *ownerNotifier) applyPrivacyAndRedaction(ctx context.Context, sessionID, agentID, eventType, approvalKind, title, text string) (outTitle, outText string) {
+	if n.isPrivateWork(ctx, sessionID, agentID) {
+		return privateNotificationTitle(eventType, approvalKind, title), ""
+	}
+	outTitle = n.scrubText(title)
+	outText = n.scrubText(text)
+	if outTitle == "" {
+		outTitle = privateNotificationTitle(eventType, approvalKind, title)
+	}
+	return outTitle, outText
+}
+
+func (n *ownerNotifier) sessionTitle(ctx context.Context, sessionID string) string {
+	if n == nil || n.sessions == nil || strings.TrimSpace(sessionID) == "" {
+		return ""
+	}
+	sess, err := n.sessions.Get(ctx, strings.TrimSpace(sessionID))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(sess.Title)
+}
+
+func plainToolLabelForPush(toolName string) string {
+	name := strings.TrimSpace(toolName)
+	if name == "" {
+		return "Use a tool"
+	}
+	actionLabels := map[string]string{
+		"shell_exec":       "Run a command",
+		"code_exec":        "Run code",
+		"code_mode":        "Run code",
+		"write_file":       "Write a file",
+		"edit_file":        "Edit a file",
+		"multi_edit":       "Edit files",
+		"read_file":        "Read a file",
+		"list_dir":         "List files",
+		"grep_search":      "Search files",
+		"find_files":       "Find files",
+		"send_email":       "Send an email",
+		"web_fetch":        "Read a web page",
+		"web_search":       "Search the web",
+		"git_commit":       "Commit changes",
+		"git_push":         "Push git changes",
+		"git_status":       "Check git status",
+		"git_diff":         "Check git diff",
+		"browser_navigate": "Open a web page",
+		"browser_click":    "Click in the browser",
+		"browser_type":     "Type in the browser",
+	}
+	if lbl, ok := actionLabels[name]; ok {
+		return lbl
+	}
+	if strings.HasPrefix(name, "browser_") {
+		return "Use the browser"
+	}
+	if strings.HasPrefix(name, "git_") {
+		return "Run a git action"
+	}
+	if strings.HasPrefix(name, "desktop_") || strings.HasPrefix(name, "desktop.") {
+		return "Control the desktop"
+	}
+	if strings.HasPrefix(name, "smarthome") {
+		return "Control a smart device"
+	}
+	return "Use a tool"
+}
+
+func firstLineOfText(raw string) string {
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func firstSentenceOfText(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	firstLine := firstLineOfText(trimmed)
+	if firstLine == "" {
+		return ""
+	}
+	for i, r := range firstLine {
+		if r == '.' || r == '!' || r == '?' {
+			end := i + utf8.RuneLen(r)
+			if end == len(firstLine) {
+				return firstLine
+			}
+			next, _ := utf8.DecodeRuneInString(firstLine[end:])
+			if unicode.IsSpace(next) {
+				return strings.TrimSpace(firstLine[:end])
+			}
+		}
+	}
+	return firstLine
+}
+
+func formatMinorCurrencyAmount(minor int64, currency string) string {
+	cur := strings.ToUpper(strings.TrimSpace(currency))
+	whole := minor / 100
+	frac := minor % 100
+	if frac < 0 {
+		frac = -frac
+	}
+	if cur == "" {
+		return fmt.Sprintf("%d.%02d", whole, frac)
+	}
+	return fmt.Sprintf("%s %d.%02d", cur, whole, frac)
+}
+
+func formatBroadcastNoticeNotification(req *broadcast.SendRequest) (title, text string, bypassQuiet bool) {
+	if req == nil {
+		return "Message from Aura", "", false
+	}
+	title = "Message from Aura"
+	producer := strings.ToLower(strings.TrimSpace(req.Producer))
+	key := strings.ToLower(strings.TrimSpace(req.IdempotencyKey + " " + req.OriginKey))
+	if producer == "proactive" {
+		switch {
+		case strings.Contains(key, "morning_brief"):
+			title = "Your morning brief"
+		case strings.Contains(key, "evening_brief"):
+			title = "Your evening brief"
+		case strings.Contains(key, "watch") || strings.Contains(key, "proactive:bundle:"):
+			title = "Something you asked Aura to watch"
+		}
+	}
+	return title, firstLineOfText(req.Text), req.Priority == broadcast.PriorityUrgent
+}
+
+func (n *ownerNotifier) NotifyApprovalCard(ctx context.Context, card *durable.ApprovalCard, onlyDeviceID string) error {
+	disp := n.dispatcher()
+	if disp == nil || card == nil {
+		return nil
+	}
+	kind := card.EffectiveKind()
+	var title string
+	text := ""
+	bypassQuiet := true
+	excludeDeviceID := ""
+
+	switch kind {
+	case durable.ApprovalKindPairing:
+		title = "Is this your device?"
+		if card.PairingPayloadJSON != "" {
+			var pp struct {
+				DeviceName string `json:"device_name"`
+				DeviceID   string `json:"device_id"`
+			}
+			if json.Unmarshal([]byte(card.PairingPayloadJSON), &pp) == nil {
+				text = strings.TrimSpace(pp.DeviceName)
+				excludeDeviceID = strings.TrimSpace(pp.DeviceID)
+			}
+		}
+		if text == "" {
+			text = "New device"
+		}
+	case durable.ApprovalKindPurchase:
+		title = "Aura wants to buy something"
+		if card.PurchasePayloadJSON != "" {
+			var p struct {
+				MerchantName string `json:"merchant_name"`
+				TotalMinor   int64  `json:"total_minor"`
+				Currency     string `json:"currency"`
+			}
+			if json.Unmarshal([]byte(card.PurchasePayloadJSON), &p) == nil {
+				amt := formatMinorCurrencyAmount(p.TotalMinor, p.Currency)
+				if strings.TrimSpace(p.MerchantName) != "" {
+					text = strings.TrimSpace(p.MerchantName) + " · " + amt
+				} else {
+					text = amt
+				}
+			}
+		}
+	case durable.ApprovalKindTurn:
+		title = "Aura needs your OK"
+		toolLabel := plainToolLabelForPush(card.ToolName)
+		if card.AskJSON != "" {
+			var parsedAsk struct {
+				Title string `json:"title"`
+			}
+			if json.Unmarshal([]byte(card.AskJSON), &parsedAsk) == nil && strings.TrimSpace(parsedAsk.Title) != "" {
+				toolLabel = strings.TrimSpace(parsedAsk.Title)
+			}
+		}
+		chatName := n.sessionTitle(ctx, card.SessionID)
+		if chatName != "" {
+			text = toolLabel + ", in " + chatName
+		} else {
+			text = toolLabel
+		}
+	case durable.ApprovalKindSelfImprove:
+		title = "Aura needs your OK"
+		text = "Self-improvement proposal"
+		bypassQuiet = false
+	case durable.ApprovalKindDeviceGrant:
+		title = "Aura needs your OK"
+		text = "New ability for a device"
+		bypassQuiet = false
+		if card.FullArgumentsText != nil && strings.TrimSpace(*card.FullArgumentsText) != "" {
+			var gp struct {
+				DeviceID string `json:"device_id"`
+			}
+			if json.Unmarshal([]byte(*card.FullArgumentsText), &gp) == nil {
+				excludeDeviceID = strings.TrimSpace(gp.DeviceID)
+			}
+		}
+	default:
+		title = "Aura needs your OK"
+		text = "Approval request"
+		bypassQuiet = false
+	}
+
+	title, text = n.applyPrivacyAndRedaction(ctx, card.SessionID, card.PersonaID, appdevice.PushEventApproval, kind, title, text)
+	priority := appdevice.PushPriorityNormal
+	if bypassQuiet {
+		priority = appdevice.PushPriorityUrgent
+	}
+	return disp.Notify(ctx, &appdevice.NotifyRequest{
+		OwnerID:          principal.OwnerID,
+		EventType:        appdevice.PushEventApproval,
+		RefID:            card.TokenID,
+		Title:            title,
+		Text:             text,
+		Priority:         priority,
+		ExpiresAt:        card.ExpiresAt,
+		BypassQuietHours: bypassQuiet,
+		ExcludeDeviceID:  excludeDeviceID,
+		OnlyDeviceID:     onlyDeviceID,
+	})
+}
+
+func (n *ownerNotifier) NotifyClarification(ctx context.Context, rec *durable.PendingClarification, onlyDeviceID string) error {
+	disp := n.dispatcher()
+	if disp == nil || rec == nil {
+		return nil
+	}
+	questionText := ""
+	if rec.QuestionsJSON != "" {
+		var qs []durable.ClarificationQuestion
+		if json.Unmarshal([]byte(rec.QuestionsJSON), &qs) == nil && len(qs) > 0 {
+			idx := rec.CurrentIndex
+			if idx < 0 || idx >= len(qs) {
+				idx = 0
+			}
+			questionText = strings.TrimSpace(qs[idx].Prompt)
+		}
+	}
+	title, text := n.applyPrivacyAndRedaction(ctx, rec.SessionID, rec.PersonaID, appdevice.PushEventClarification, "", "Aura has a question", questionText)
+	return disp.Notify(ctx, &appdevice.NotifyRequest{
+		OwnerID:          principal.OwnerID,
+		EventType:        appdevice.PushEventClarification,
+		RefID:            rec.TokenID,
+		Title:            title,
+		Text:             text,
+		Priority:         appdevice.PushPriorityUrgent,
+		ExpiresAt:        rec.ExpiresAt,
+		BypassQuietHours: true,
+		OnlyDeviceID:     onlyDeviceID,
+	})
+}
+
+func (n *ownerNotifier) NotifyStaffClarification(ctx context.Context, ownerID string, rec *staff.ClarificationRecord, onlyDeviceID string) error {
+	disp := n.dispatcher()
+	if disp == nil || rec == nil {
+		return nil
+	}
+	title, text := n.applyPrivacyAndRedaction(ctx, rec.ParentSessionID, rec.ParentAgentID, appdevice.PushEventClarification, "", "Aura has a question", rec.Question)
+	return disp.Notify(ctx, &appdevice.NotifyRequest{
+		OwnerID:          cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
+		EventType:        appdevice.PushEventClarification,
+		RefID:            rec.TokenID,
+		Title:            title,
+		Text:             text,
+		Priority:         appdevice.PushPriorityUrgent,
+		ExpiresAt:        rec.ExpiresAt,
+		BypassQuietHours: true,
+		OnlyDeviceID:     onlyDeviceID,
+	})
+}
+
+func (n *ownerNotifier) NotifyIncomingCall(ctx context.Context, ownerID string, payload *telephony.IncomingCallPush) error {
+	disp := n.dispatcher()
+	if disp == nil || payload == nil {
+		return nil
+	}
+	caller := cmp.Or(strings.TrimSpace(payload.CallerLabel), "Aura")
+	title, text := n.applyPrivacyAndRedaction(ctx, "", "", appdevice.PushEventIncomingCall, "", "Aura is calling", caller)
+	return disp.Notify(ctx, &appdevice.NotifyRequest{
+		OwnerID:          cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
+		EventType:        appdevice.PushEventIncomingCall,
+		RefID:            payload.CallID,
+		Title:            title,
+		Text:             text,
+		Priority:         appdevice.PushPriorityUrgent,
+		TTL:              60 * time.Second,
+		BypassQuietHours: true,
+	})
+}
+
+func (n *ownerNotifier) NotifyWorkChangesReady(ctx context.Context, ownerID string, run *child.Run, kind string) error {
+	disp := n.dispatcher()
+	if disp == nil || run == nil {
+		return nil
+	}
+	title, text := n.applyPrivacyAndRedaction(ctx, run.ParentSessionID, run.AgentID, appdevice.PushEventTurnCompleted, "", "Changes are ready", run.TaskSummary)
+	return disp.Notify(ctx, &appdevice.NotifyRequest{
+		OwnerID:          cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
+		EventType:        appdevice.PushEventTurnCompleted,
+		RefID:            "live_agents:" + kind + ":" + run.ID,
+		Title:            title,
+		Text:             text,
+		Priority:         appdevice.PushPriorityNormal,
+		TTL:              24 * time.Hour,
+		BypassQuietHours: false,
+	})
+}
+
+func (n *ownerNotifier) NotifyBackgroundWorkFailed(ctx context.Context, ownerID string, run *child.Run, kind string) error {
+	disp := n.dispatcher()
+	if disp == nil || run == nil {
+		return nil
+	}
+	title, text := n.applyPrivacyAndRedaction(ctx, run.ParentSessionID, run.AgentID, appdevice.PushEventJobFailed, "", "Something didn't work", run.TaskSummary)
+	return disp.Notify(ctx, &appdevice.NotifyRequest{
+		OwnerID:          cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
+		EventType:        appdevice.PushEventJobFailed,
+		RefID:            "live_agents:" + kind + ":" + run.ID,
+		Title:            title,
+		Text:             text,
+		Priority:         appdevice.PushPriorityNormal,
+		TTL:              24 * time.Hour,
+		BypassQuietHours: false,
+	})
+}
+
+func (n *ownerNotifier) NotifyBroadcastNotice(ctx context.Context, req *broadcast.SendRequest, refID string) error {
+	disp := n.dispatcher()
+	if disp == nil || req == nil || strings.TrimSpace(refID) == "" {
+		return nil
+	}
+	rawTitle, rawText, bypassQuiet := formatBroadcastNoticeNotification(req)
+	title, text := n.applyPrivacyAndRedaction(ctx, "", "", appdevice.PushEventProactiveAlert, "", rawTitle, rawText)
+	priority := appdevice.PushPriorityNormal
+	if bypassQuiet {
+		priority = appdevice.PushPriorityUrgent
+	}
+	return disp.Notify(ctx, &appdevice.NotifyRequest{
+		OwnerID:          principal.OwnerID,
+		EventType:        appdevice.PushEventProactiveAlert,
+		RefID:            refID,
+		Title:            title,
+		Text:             text,
+		Priority:         priority,
+		TTL:              24 * time.Hour,
+		BypassQuietHours: bypassQuiet,
+	})
+}
+
+func (n *ownerNotifier) NotifyFailedUpdate(ctx context.Context, jobID string) error {
+	disp := n.dispatcher()
+	if disp == nil || strings.TrimSpace(jobID) == "" {
+		return nil
+	}
+	title, text := n.applyPrivacyAndRedaction(ctx, "", "", appdevice.PushEventProactiveAlert, "", "The update didn't work", "Aura went back to the version before")
+	return disp.Notify(ctx, &appdevice.NotifyRequest{
+		OwnerID:          principal.OwnerID,
+		EventType:        appdevice.PushEventProactiveAlert,
+		RefID:            "selfupdate:" + strings.TrimSpace(jobID),
+		Title:            title,
+		Text:             text,
+		Priority:         appdevice.PushPriorityNormal,
+		TTL:              24 * time.Hour,
+		BypassQuietHours: false,
+	})
+}
+
+func (n *ownerNotifier) ResolveRef(ctx context.Context, ownerID, eventType, refID string) error {
+	disp := n.dispatcher()
+	if disp == nil {
+		return nil
+	}
+	return disp.ResolveByRef(ctx, ownerID, eventType, refID)
+}
+
+func (n *ownerNotifier) NotifyOpenItemsForBackgroundedPhone(ctx context.Context, ownerID, deviceID string) {
+	if n == nil || n.dispatcher() == nil || strings.TrimSpace(deviceID) == "" {
+		return
+	}
+	if n.approvalCards != nil {
+		if cards, err := n.approvalCards.ListOpenCards(ctx, "", 50); err == nil {
+			for i := range cards {
+				card := &cards[i]
+				if ownerID == principal.OwnerID || card.OwnerActor == ownerID {
+					_ = n.NotifyApprovalCard(ctx, card, deviceID)
+				}
+			}
+		}
+	}
+	if n.clarStore != nil {
+		if clars, err := n.clarStore.ListOpen(ctx, "", 50); err == nil {
+			for i := range clars {
+				rec := &clars[i]
+				if ownerID == principal.OwnerID || rec.OwnerActor == ownerID {
+					_ = n.NotifyClarification(ctx, rec, deviceID)
+				}
+			}
+		}
+	}
+	if n.staffMod != nil && n.staffMod.Store() != nil {
+		if recs, err := n.staffMod.Store().ListPendingByParent(ctx, "", 50); err == nil {
+			for i := range recs {
+				rec := &recs[i]
+				_ = n.NotifyStaffClarification(ctx, ownerID, rec, deviceID)
+			}
+		}
+	}
+}
+
+type timeInterval struct {
+	start time.Time
+	end   time.Time
+}
+
+func mergedIntervalDuration(intervals []timeInterval, clampStart, clampEnd time.Time) time.Duration {
+	if len(intervals) == 0 || !clampEnd.After(clampStart) {
+		return 0
+	}
+	clamped := make([]timeInterval, 0, len(intervals))
+	for _, iv := range intervals {
+		s := iv.start
+		e := iv.end
+		if s.Before(clampStart) {
+			s = clampStart
+		}
+		if e.After(clampEnd) {
+			e = clampEnd
+		}
+		if e.After(s) {
+			clamped = append(clamped, timeInterval{start: s, end: e})
+		}
+	}
+	if len(clamped) == 0 {
+		return 0
+	}
+	slices.SortFunc(clamped, func(a, b timeInterval) int {
+		if a.start.Before(b.start) {
+			return -1
+		}
+		if a.start.After(b.start) {
+			return 1
+		}
+		return 0
+	})
+	var total time.Duration
+	cur := clamped[0]
+	for i := 1; i < len(clamped); i++ {
+		next := clamped[i]
+		if !next.start.After(cur.end) {
+			if next.end.After(cur.end) {
+				cur.end = next.end
+			}
+		} else {
+			total += cur.end.Sub(cur.start)
+			cur = next
+		}
+	}
+	total += cur.end.Sub(cur.start)
+	return total
+}
+
+func queryOwnerWaitIntervals(ctx context.Context, db *sql.DB, sessionID, turnID string) []timeInterval {
+	if db == nil || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	var out []timeInterval
+	appendFromQuery := func(query string, args ...any) {
+		rows, err := db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var startRaw, endRaw sql.NullString
+			if scanErr := rows.Scan(&startRaw, &endRaw); scanErr != nil || !startRaw.Valid || !endRaw.Valid || startRaw.String == "" || endRaw.String == "" {
+				continue
+			}
+			s, err1 := time.Parse(time.RFC3339Nano, startRaw.String)
+			e, err2 := time.Parse(time.RFC3339Nano, endRaw.String)
+			if err1 == nil && err2 == nil && e.After(s) {
+				out = append(out, timeInterval{start: s.UTC(), end: e.UTC()})
+			}
+		}
+		_ = rows.Err()
+	}
+	if strings.TrimSpace(turnID) != "" {
+		appendFromQuery(`SELECT created_at, resolved_at FROM durable_approval_card WHERE session_id = ? AND turn_id = ? AND resolved_at <> ''`, sessionID, turnID)
+		appendFromQuery(`SELECT created_at, resolved_at FROM pending_clarification WHERE session_id = ? AND turn_id = ? AND resolved_at <> ''`, sessionID, turnID)
+	} else {
+		appendFromQuery(`SELECT created_at, resolved_at FROM durable_approval_card WHERE session_id = ? AND resolved_at <> ''`, sessionID)
+		appendFromQuery(`SELECT created_at, resolved_at FROM pending_clarification WHERE session_id = ? AND resolved_at <> ''`, sessionID)
+		appendFromQuery(`SELECT created_at, resolved_at FROM staff_clarification WHERE child_session_id = ? AND resolved_at IS NOT NULL AND resolved_at <> ''`, sessionID)
+	}
+	return out
+}
+
+func computeTurnActiveDuration(ctx context.Context, db *sql.DB, req *turn.TurnRequest, events []turn.Event) time.Duration {
+	if req == nil || strings.TrimSpace(req.SessionID) == "" || strings.TrimSpace(req.TurnID) == "" {
+		return 0
+	}
+	var turnStart, turnEnd time.Time
+	observe := func(ts time.Time) {
+		if ts.IsZero() {
+			return
+		}
+		u := ts.UTC()
+		if turnStart.IsZero() || u.Before(turnStart) {
+			turnStart = u
+		}
+		if turnEnd.IsZero() || u.After(turnEnd) {
+			turnEnd = u
+		}
+	}
+	for i := range events {
+		observe(events[i].CreatedAt)
+	}
+	if db != nil {
+		var minRaw, maxRaw sql.NullString
+		if err := db.QueryRowContext(ctx, `
+			SELECT MIN(created_at), MAX(created_at)
+			FROM runtime_event
+			WHERE session_id = ? AND turn_id = ?`, req.SessionID, req.TurnID).Scan(&minRaw, &maxRaw); err == nil {
+			if minRaw.Valid && minRaw.String != "" {
+				if t, pErr := time.Parse(time.RFC3339Nano, minRaw.String); pErr == nil {
+					observe(t)
+				}
+			}
+			if maxRaw.Valid && maxRaw.String != "" {
+				if t, pErr := time.Parse(time.RFC3339Nano, maxRaw.String); pErr == nil {
+					observe(t)
+				}
+			}
+		}
+	}
+
+	var active time.Duration
+	if !turnStart.IsZero() && turnEnd.After(turnStart) {
+		waits := queryOwnerWaitIntervals(ctx, db, req.SessionID, req.TurnID)
+		waitDur := mergedIntervalDuration(waits, turnStart, turnEnd)
+		span := turnEnd.Sub(turnStart)
+		if span > waitDur {
+			active += span - waitDur
+		}
+	}
+
+	if db == nil {
+		return active
+	}
+	seenChild := map[string]bool{}
+	addChild := func(childID, childSessID, createdRaw string, completedRaw sql.NullString, updatedRaw string) {
+		if childID == "" || seenChild[childID] {
+			return
+		}
+		seenChild[childID] = true
+		cStart, err1 := time.Parse(time.RFC3339Nano, createdRaw)
+		if err1 != nil {
+			return
+		}
+		endStr := updatedRaw
+		if completedRaw.Valid && completedRaw.String != "" {
+			endStr = completedRaw.String
+		}
+		cEnd, err2 := time.Parse(time.RFC3339Nano, endStr)
+		if err2 != nil || !cEnd.After(cStart) {
+			return
+		}
+		cWaits := queryOwnerWaitIntervals(ctx, db, childSessID, "")
+		cWaitDur := mergedIntervalDuration(cWaits, cStart.UTC(), cEnd.UTC())
+		cSpan := cEnd.UTC().Sub(cStart.UTC())
+		if cSpan > cWaitDur {
+			active += cSpan - cWaitDur
+		}
+	}
+
+	if rows, err := db.QueryContext(ctx, `
+		SELECT id, child_session_id, created_at, completed_at, updated_at
+		FROM child_run
+		WHERE parent_session_id = ? AND parent_turn_id = ?`, req.SessionID, req.TurnID); err == nil {
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var cid, csess, cAt, uAt string
+			var compAt sql.NullString
+			if scanErr := rows.Scan(&cid, &csess, &cAt, &compAt, &uAt); scanErr == nil {
+				addChild(cid, csess, cAt, compAt, uAt)
+			}
+		}
+		_ = rows.Err()
+	}
+	if req.Wakeup != nil && strings.TrimSpace(req.Wakeup.ChildID) != "" {
+		var cid, csess, cAt, uAt string
+		var compAt sql.NullString
+		if err := db.QueryRowContext(ctx, `
+			SELECT id, child_session_id, created_at, completed_at, updated_at
+			FROM child_run
+			WHERE id = ?`, strings.TrimSpace(req.Wakeup.ChildID)).Scan(&cid, &csess, &cAt, &compAt, &uAt); err == nil {
+			addChild(cid, csess, cAt, compAt, uAt)
+		}
+	}
+	return active
+}
+
+func extractFinalAssistantText(events []turn.Event) string {
+	for i := len(events) - 1; i >= 0; i-- {
+		ev := &events[i]
+		if ev.Kind != turn.EventKindMessageCompleted || len(ev.Payload) == 0 {
+			continue
+		}
+		var msg struct {
+			Role  string `json:"role"`
+			Text  string `json:"text"`
+			Parts []struct {
+				Text string `json:"text"`
+			} `json:"parts"`
+		}
+		if err := json.Unmarshal(ev.Payload, &msg); err != nil {
+			continue
+		}
+		if msg.Role != "" && msg.Role != "model" && msg.Role != "assistant" {
+			continue
+		}
+		if t := strings.TrimSpace(msg.Text); t != "" {
+			return t
+		}
+		var parts []string
+		for _, p := range msg.Parts {
+			if t := strings.TrimSpace(p.Text); t != "" {
+				parts = append(parts, t)
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, " ")
+		}
+	}
+	return ""
+}
+
+func (n *ownerNotifier) hasOpenTurnQuestion(ctx context.Context, sessionID, turnID string) bool {
+	if n == nil || n.db == nil || strings.TrimSpace(sessionID) == "" {
+		return false
+	}
+	var openClar bool
+	if err := n.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM pending_clarification
+			WHERE session_id = ? AND turn_id = ? AND state = 'pending'
+		)`, sessionID, turnID).Scan(&openClar); err == nil && openClar {
+		return true
+	}
+	var openApp bool
+	if err := n.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM durable_approval_card
+			WHERE session_id = ? AND turn_id = ? AND state = 'pending'
+		)`, sessionID, turnID).Scan(&openApp); err == nil && openApp {
+		return true
+	}
+	return false
+}
+
+func (n *ownerNotifier) NotifyLongJobDone(ctx context.Context, req *turn.TurnRequest, outcome turn.Outcome, events []turn.Event) error {
+	disp := n.dispatcher()
+	if disp == nil || req == nil {
+		return nil
+	}
+	if outcome.TerminalKind != turn.EventKindTurnCompleted {
+		return nil
+	}
+	if req.PrincipalClass != principal.ClassOwner || req.Origin == turn.OriginChild {
+		return nil
+	}
+	if n.hasOpenTurnQuestion(ctx, req.SessionID, req.TurnID) {
+		return nil
+	}
+	active := computeTurnActiveDuration(ctx, n.db, req, events)
+	if active <= longJobNotifyThreshold {
+		return nil
+	}
+	chatName := n.sessionTitle(ctx, req.SessionID)
+	normalTitle := "Aura is done"
+	if chatName != "" {
+		normalTitle = "Done: " + chatName
+	}
+	rawAnswer := firstSentenceOfText(extractFinalAssistantText(events))
+	title, text := n.applyPrivacyAndRedaction(ctx, req.SessionID, req.AgentID, appdevice.PushEventTurnCompleted, "", normalTitle, rawAnswer)
+	return disp.Notify(ctx, &appdevice.NotifyRequest{
+		OwnerID:          cmp.Or(strings.TrimSpace(req.PrincipalID), principal.OwnerID),
+		EventType:        appdevice.PushEventTurnCompleted,
+		RefID:            "turn:" + req.TurnID,
+		Title:            title,
+		Text:             text,
+		Priority:         appdevice.PushPriorityNormal,
+		TTL:              24 * time.Hour,
+		BypassQuietHours: false,
+	})
+}
+
+type longJobPushOutcomeHook struct {
+	notifier *ownerNotifier
+}
+
+func (h longJobPushOutcomeHook) AfterTurnOutcome(ctx context.Context, req *turn.TurnRequest, outcome turn.Outcome, events []turn.Event) error {
+	if h.notifier == nil {
+		return nil
+	}
+	return h.notifier.NotifyLongJobDone(ctx, req, outcome, events)
+}
+
+type appPushFallbackGuard struct {
+	db *sql.DB
+}
+
+func (g *appPushFallbackGuard) ShouldSendFallback(ctx context.Context, eventType, refID string) bool {
+	if g == nil || g.db == nil || strings.TrimSpace(refID) == "" {
+		return true
+	}
+	switch eventType {
+	case appdevice.PushEventApproval:
+		var state string
+		if err := g.db.QueryRowContext(ctx, `SELECT state FROM durable_approval_card WHERE token_id = ?`, refID).Scan(&state); err == nil {
+			if state != durable.ApprovalCardStatePending {
+				return false
+			}
+		}
+		var hasMessengerSibling bool
+		if err := g.db.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM durable_approval_delivery
+				WHERE token_id = ? AND closed = 0 AND surface IN ('telegram', 'discord')
+			)`, refID).Scan(&hasMessengerSibling); err == nil && hasMessengerSibling {
+			return false
+		}
+		return true
+	case appdevice.PushEventClarification:
+		var state string
+		if err := g.db.QueryRowContext(ctx, `SELECT state FROM pending_clarification WHERE token_id = ?`, refID).Scan(&state); err == nil {
+			if state != durable.ClarificationStatePending {
+				return false
+			}
+			var hasMessengerSibling bool
+			if sErr := g.db.QueryRowContext(ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM pending_clarification_delivery
+					WHERE token_id = ? AND closed = 0 AND surface IN ('telegram', 'discord')
+				)`, refID).Scan(&hasMessengerSibling); sErr == nil && hasMessengerSibling {
+				return false
+			}
+			return true
+		}
+		if err := g.db.QueryRowContext(ctx, `SELECT state FROM staff_clarification WHERE token_id = ?`, refID).Scan(&state); err == nil {
+			return state == staff.ClarificationStatePending
+		}
+		return true
+	case appdevice.PushEventIncomingCall:
+		var state string
+		if err := g.db.QueryRowContext(ctx, `SELECT state FROM telephony_call WHERE id = ?`, refID).Scan(&state); err == nil {
+			return state == "dialing" || state == "ringing"
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+type appPushForegroundTracker struct {
+	appServerRef *atomic.Pointer[appchannel.Server]
+}
+
+func (t *appPushForegroundTracker) IsDeviceForeground(deviceID string) bool {
+	if t == nil || t.appServerRef == nil {
+		return false
+	}
+	srv := t.appServerRef.Load()
+	if srv == nil || srv.Handler() == nil {
+		return false
+	}
+	return srv.Handler().IsDeviceForeground(deviceID)
+}
+
+type appPushEventObserver struct {
+	appServerRef *atomic.Pointer[appchannel.Server]
+}
+
+func (o *appPushEventObserver) OnPushStateChanged(ownerID, deviceID, state, provider string) {
+	if o == nil || o.appServerRef == nil {
+		return
+	}
+	srv := o.appServerRef.Load()
+	if srv == nil || srv.Handler() == nil {
+		return
+	}
+	srv.Handler().PublishDevicePushChanged(ownerID, deviceID, state, provider)
+}
+
+func (o *appPushEventObserver) OnPushTestResult(ownerID, deviceID, deliveryID, result string, afterMS int64) {
+	if o == nil || o.appServerRef == nil {
+		return
+	}
+	srv := o.appServerRef.Load()
+	if srv == nil || srv.Handler() == nil {
+		return
+	}
+	srv.Handler().PublishPushTestResult(ownerID, deviceID, deliveryID, result, afterMS)
 }

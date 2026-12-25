@@ -272,17 +272,34 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			ResponseFields: sortedFields("device_id", "device_token", "rotated_at"),
 		},
 		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/device/push/options",
+			Auth:           "owner",
+			ResponseFields: fieldsOf[pushOptionsResponse](),
+		},
+		{
 			Method:         http.MethodPut,
 			Path:           "/v1/app/device/push",
 			Auth:           "owner_notifications",
-			RequestFields:  sortedFields("endpoint", "platform", "token"),
-			ResponseFields: sortedFields("device_id", "registered"),
+			RequestFields:  fieldsOf[setDevicePushRequest](),
+			ResponseFields: fieldsOf[setDevicePushResponse](),
 		},
 		{
-			Method:         http.MethodDelete,
-			Path:           "/v1/app/device/push",
-			Auth:           "owner_notifications",
-			ResponseFields: sortedFields("deleted", "device_id"),
+			Method: http.MethodDelete,
+			Path:   "/v1/app/device/push",
+			Auth:   "owner_notifications",
+		},
+		{
+			Method:        http.MethodPost,
+			Path:          "/v1/app/device/push/ack",
+			Auth:          "owner_notifications",
+			RequestFields: fieldsOf[pushAckRequest](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/devices/:id/push/test",
+			Auth:           "owner",
+			ResponseFields: fieldsOf[pushTestResponse](),
 		},
 		{
 			Method:         http.MethodGet,
@@ -1165,8 +1182,10 @@ func ContractWSFrames() WSFramesContract {
 		turn.HubTypeSyncRequired,
 		wsTypeConfigRestartRequired,
 		wsTypeConfigUpdated,
+		wsTypeDevicePushChanged,
 		wsTypeDiagnosticsClientError,
 		wsTypeProjectChanged,
+		wsTypePushResult,
 		wsTypeSystemUpdateCompleted,
 		wsTypeSystemUpdateProgress,
 		"error",
@@ -1178,6 +1197,7 @@ func ContractWSFrames() WSFramesContract {
 	slices.Sort(serverTypes)
 
 	clientTypes := []string{
+		wsTypeAppForeground,
 		"approval.resolve",
 		"clarification.answer",
 		"desktop.control.abort",
@@ -1239,6 +1259,7 @@ func ContractErrorCodes() []string {
 		string(ErrorCodeCheckRunning),
 		string(ErrorCodeSetupCheckRequired),
 		string(ErrorCodeSetupAlreadyFinished),
+		string(ErrorCodePushNotAvailable),
 		string(appdevice.ErrorCodePairingInvalid),
 		string(appdevice.ErrorCodePairingUsed),
 		string(appdevice.ErrorCodePairingExpired),

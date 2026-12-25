@@ -90,6 +90,43 @@ func OfficialInstallPageURL() string {
 	return ""
 }
 
+func DerivePushGatewayURL(relayURL string) string {
+	raw := strings.TrimSpace(relayURL)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || strings.TrimSpace(u.Host) == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "wss", "https":
+		scheme = "https"
+	case "ws", "http":
+		scheme = "http"
+	default:
+		return ""
+	}
+	path := strings.TrimRight(u.EscapedPath(), "/")
+	return scheme + "://" + u.Host + path
+}
+
+func EffectivePushGatewayURL(cfg *Config) string {
+	if cfg == nil || !cfg.Push.GatewayAllowed {
+		return ""
+	}
+	if cfg.Relay.Enabled {
+		if derived := DerivePushGatewayURL(cfg.Relay.URL); derived != "" {
+			return derived
+		}
+	}
+	if host := EffectiveOfficialServicesHost(); host != "" {
+		return "https://" + host
+	}
+	return DerivePushGatewayURL(cfg.Relay.URL)
+}
+
 type RelayConfig struct {
 	Enabled              bool               `json:"enabled"`
 	URL                  string             `json:"url"`
@@ -123,14 +160,10 @@ type FCMPushConfig struct {
 	ServiceAccountRef secret.Ref `json:"service_account_ref"`
 }
 
-type UnifiedPushConfig struct {
-	Enabled bool `json:"enabled"`
-}
-
 type PushConfig struct {
-	APNs        APNsPushConfig    `json:"apns"`
-	FCM         FCMPushConfig     `json:"fcm"`
-	UnifiedPush UnifiedPushConfig `json:"unifiedpush"`
+	GatewayAllowed bool           `json:"gateway_allowed"`
+	APNs           APNsPushConfig `json:"apns"`
+	FCM            FCMPushConfig  `json:"fcm"`
 }
 
 type Config struct {
@@ -165,6 +198,7 @@ func Default() Config {
 		MaxUploadBytes:     DefaultMaxUploadBytes,
 		RequestsPerMinute:  DefaultRequestsPerMinute,
 		KeepaliveInterval:  configkit.Duration(DefaultKeepaliveInterval),
+		Push:               PushConfig{GatewayAllowed: true},
 		Relay:              DefaultRelayConfig(),
 	}
 }

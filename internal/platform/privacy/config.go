@@ -45,6 +45,7 @@ var validClasses = []string{
 }
 
 type Config struct {
+	Mode            Mode               `json:"mode,omitempty"`
 	EgressScrub     bool               `json:"egress_scrub"`
 	LocalNEREnabled bool               `json:"local_ner_enabled"`
 	LocalNERTimeout configkit.Duration `json:"local_ner_timeout"`
@@ -104,6 +105,9 @@ func ResolveEffectiveMode(globalEgressScrub bool, personaModes ...string) Mode {
 
 func (c Config) Validate() error {
 	var problems []error
+	if !ValidMode(string(c.Mode)) {
+		problems = append(problems, configkit.Invalid("mode", "must be hybrid, scrub_cloud, or local_only"))
+	}
 	timeout := time.Duration(c.LocalNERTimeout)
 	if timeout != 0 && (timeout < MinLocalNERTimeout || timeout > MaxLocalNERTimeout) {
 		problems = append(problems, configkit.Invalid("local_ner_timeout", "must be between 500ms and 30s"))

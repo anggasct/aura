@@ -96,11 +96,12 @@ func StripDeprecatedConfigFields(root map[string]any) {
 	if !ok {
 		return
 	}
-	relay, ok := appCfg["relay"].(map[string]any)
-	if !ok {
-		return
+	if relay, ok := appCfg["relay"].(map[string]any); ok {
+		delete(relay, "allowed_public_relay")
 	}
-	delete(relay, "allowed_public_relay")
+	if push, ok := appCfg["push"].(map[string]any); ok {
+		delete(push, "unifiedpush")
+	}
 }
 
 func ValidateGlobalPatchMap(patch map[string]any, secretScopeLookup SecretScopeLookup) error {
@@ -118,7 +119,9 @@ func ValidateGlobalPatchMap(patch map[string]any, secretScopeLookup SecretScopeL
 
 	var walk func(v any, prefix string)
 	walk = func(v any, prefix string) {
-		if prefix == "channels.app.relay.allowed_public_relay" {
+		if prefix == "channels.app.relay.allowed_public_relay" ||
+			prefix == "channels.app.push.unifiedpush" ||
+			strings.HasPrefix(prefix, "channels.app.push.unifiedpush.") {
 			return
 		}
 		switch node := v.(type) {

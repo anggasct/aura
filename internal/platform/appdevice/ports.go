@@ -16,17 +16,41 @@ type QuietHoursPolicy interface {
 	InQuietHours(now time.Time) (quiet bool, resumeAt time.Time)
 }
 
+type FallbackMessage struct {
+	EventType string
+	RefID     string
+	Priority  string
+	Title     string
+	Text      string
+}
+
 type FallbackNotifier interface {
-	NotifyOwnerFallback(ctx context.Context, eventType, refID, priority string) error
+	NotifyOwnerFallback(ctx context.Context, msg *FallbackMessage) error
+}
+
+type FallbackGuard interface {
+	ShouldSendFallback(ctx context.Context, eventType, refID string) bool
+}
+
+type ForegroundTracker interface {
+	IsDeviceForeground(deviceID string) bool
+}
+
+type PushEventObserver interface {
+	OnPushStateChanged(ownerID, deviceID, state, provider string)
+	OnPushTestResult(ownerID, deviceID, deliveryID, result string, afterMS int64)
 }
 
 type PushWakeupPayload struct {
 	V           int    `json:"v"`
+	DeliveryID  string `json:"delivery_id,omitempty"`
 	EventType   string `json:"event_type"`
 	RefID       string `json:"ref_id"`
 	Priority    string `json:"priority"`
 	CollapseKey string `json:"collapse_key,omitempty"`
+	TTLSeconds  int    `json:"-"`
 	SentAt      string `json:"sent_at"`
+	Ciphertext  []byte `json:"-"`
 }
 
 type PushSender interface {

@@ -1029,8 +1029,11 @@ type serverBuild struct {
 	durableApprovals         *durableApprovalBridge
 	appHub                   *turn.SessionHub
 	appIdentity              *appdevice.ServerIdentity
+	appVAPID                 *appdevice.VAPIDKey
 	appStore                 *appdevice.Store
 	appPush                  *appdevice.PushDispatcher
+	pushQuietHours           *broadcastQuietHoursPolicy
+	appNotifier              *ownerNotifier
 	appServer                *appchannel.Server
 	unclaimedSetupMode       bool
 	devicesMod               *devices.Module
@@ -2149,6 +2152,11 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 			return toolWiring{}, idErr
 		}
 		s.appIdentity = appIdentity
+		vapidKey, vapidErr := appdevice.LoadOrCreateVAPIDKey(dataRoot, appIdentity)
+		if vapidErr != nil {
+			return toolWiring{}, vapidErr
+		}
+		s.appVAPID = vapidKey
 	}
 	rpID, webAuthnOrigins := configcontrol.ResolveWebAuthnOrigin(cfg.Channels.App.PublicBaseURL, cfg.Channels.App.ListenAddress)
 	ccStore, ccErr := configcontrol.NewStore(db, configcontrol.StoreOptions{
@@ -2161,9 +2169,18 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	if ccErr != nil {
 		return toolWiring{}, ccErr
 	}
+	var pushAuthVaultKey []byte
+	if s.appIdentity != nil {
+		kek, kekErr := secret.ResolveMasterKEKWithDefault(cfg.MasterKeyRef, s.appIdentity.DeriveSecretVaultKEK)
+		if kekErr != nil {
+			return toolWiring{}, fmt.Errorf("resolve push auth vault key: %w", kekErr)
+		}
+		pushAuthVaultKey = kek
+	}
 	s.appStore = appdevice.NewStore(&appdevice.StoreOptions{
 		DB:                 db,
 		Identity:           s.appIdentity,
+		PushAuthVaultKey:   pushAuthVaultKey,
 		ApprovalCards:      durablesqlite.NewApprovalCardStore(db),
 		Clock:              b.clock.Now,
 		MaxDevices:         cfg.Channels.App.MaxDevices,
@@ -2511,6 +2528,19 @@ func (b *build) buildTurnRuntime() error {
 		turnHooks = append(turnHooks, titler)
 	}
 	outcomeHooks := slices.Clone(b.outcomeHooks)
+	if b.onServer() && b.db != nil {
+		b.server.appNotifier = &ownerNotifier{
+			db:            b.db,
+			cfg:           b.cfg,
+			liveCfg:       b.liveCfg,
+			registry:      b.registry,
+			vault:         b.sharedSecretVault(),
+			sessions:      b.sessions,
+			approvalCards: durablesqlite.NewApprovalCardStore(b.db),
+			clarStore:     durablesqlite.NewClarificationStore(b.db),
+		}
+		outcomeHooks = append(outcomeHooks, longJobPushOutcomeHook{notifier: b.server.appNotifier})
+	}
 	var onTurnCancel func(context.Context, *turn.TurnRequest)
 	if b.childMod != nil || b.commandCenterMod != nil || b.staffMod != nil {
 		childMod := b.childMod
@@ -2631,8 +2661,9 @@ func (b *build) buildBroadcast() error {
 		push: func() *appdevice.PushDispatcher {
 			return s.appPush
 		},
-		now:    b.clock.Now,
-		logger: logger,
+		notifier: s.appNotifier,
+		now:      b.clock.Now,
+		logger:   logger,
 	})
 	broadcastRecorder, err := telemetry.NewBroadcastRecorder(b.meters())
 	if err != nil {
@@ -3371,7 +3402,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		tts:              b.speechService,
 		constitutionGate: s.constitutionHaltGate,
 		usageLedger:      b.ledger,
-		push:             s.appPush,
+		notifier:         s.appNotifier,
 		now:              b.clock.Now,
 		logger:           logger,
 	})
@@ -4125,20 +4156,31 @@ func (b *build) buildProbe() error {
 				ownerDestination: cfg.Broadcast.OwnerDestination,
 			}
 		}
+		var appRelayServerRef atomic.Pointer[appchannel.Server]
+		s.pushQuietHours = newBroadcastQuietHoursPolicy(&cfg.Broadcast)
 		s.appPush = appdevice.NewPushDispatcher(&appdevice.PushDispatcherOptions{
-			DB:         b.db,
-			Store:      s.appStore,
-			Sender:     buildAppPushSender(&cfg.Channels.App),
-			QuietHours: newBroadcastQuietHoursPolicy(&cfg.Broadcast),
-			Fallback:   fb,
-			Clock:      b.clock.Now,
-			Logger:     b.logger,
+			DB:            b.db,
+			Store:         s.appStore,
+			Sender:        buildAppPushSender(&cfg.Channels.App, b.liveCfg, s.appIdentity, s.appVAPID, &appRelayServerRef),
+			QuietHours:    s.pushQuietHours,
+			Fallback:      fb,
+			FallbackGuard: &appPushFallbackGuard{db: b.db},
+			Foreground:    &appPushForegroundTracker{appServerRef: &appRelayServerRef},
+			Observer:      &appPushEventObserver{appServerRef: &appRelayServerRef},
+			Clock:         b.clock.Now,
+			Logger:        b.logger,
 		})
+		if s.appNotifier != nil {
+			s.appNotifier.staffMod = b.staffMod
+			s.appNotifier.pushRef.Store(s.appPush)
+		}
 		if s.durableApprovals != nil {
 			s.durableApprovals.push = s.appPush
+			s.durableApprovals.notifier = s.appNotifier
 		}
 		if s.clarificationBridge != nil {
 			s.clarificationBridge.push = s.appPush
+			s.clarificationBridge.notifier = s.appNotifier
 		}
 		var onPairingOpened func(context.Context, *durable.ApprovalCard)
 		var onPairingCancelled func(context.Context, *durable.ApprovalCard)
@@ -4168,9 +4210,9 @@ func (b *build) buildProbe() error {
 		}
 		activityVault := b.sharedSecretVault()
 		activitySvc := newAppActivityService(b.db, b.childMod, b.staffMod, b.commandCenterMod, b.registry, activityVault, nil)
-		staffClarifications := newAppStaffClarificationAdapter(b.db, b.staffMod, b.registry, activityVault, s.appPush)
+		staffClarifications := newAppStaffClarificationAdapter(b.db, b.staffMod, b.registry, activityVault, s.appNotifier)
 		activityEmitter := appchannel.NewActivityEmitter(s.appHub, 0)
-		activityBridge := newAppActivityBridge(activitySvc, activityEmitter, s.appPush)
+		activityBridge := newAppActivityBridge(activitySvc, activityEmitter, s.appNotifier)
 		if err := b.group.Defer("app_activity", func(context.Context) error {
 			activityBridge.Close()
 			return nil
@@ -4196,7 +4238,6 @@ func (b *build) buildProbe() error {
 			return fwdErr
 		}
 		safeMode := b.opts.SafeMode || os.Getenv("AURA_SAFE_MODE") == "1"
-		var appRelayServerRef atomic.Pointer[appchannel.Server]
 		configCtrl, cfgCleanup, cfgCtrlErr := buildConfigControlService(
 			context.Background(), &configControlWiring{
 				cfg:              cfg,
@@ -4209,6 +4250,8 @@ func (b *build) buildProbe() error {
 				logCtrl:          b.logCtrl,
 				ledger:           b.ledger,
 				broadcastMod:     s.broadcastMod,
+				pushQuiet:        s.pushQuietHours,
+				appPush:          s.appPush,
 				agentReg:         b.registry,
 				knowledgeMod:     b.modules.knowledgeMod,
 				modelReg:         b.models,
@@ -4296,15 +4339,18 @@ func (b *build) buildProbe() error {
 			activitySvc, staffClarifications, activityEmitter, configCtrl, setupCtrl, onPairingOpened,
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
 			&appWorkspaceWiring{
-				checkpoints:        b.checkpoints,
-				projects:           b.projectStore,
-				securityPolicy:     b.securityPolicy,
-				profile:            string(b.result.CapabilityReport.Profile()),
-				configPath:         b.result.Path,
-				safeMode:           safeMode,
-				meshMod:            s.meshMod,
-				diagnostics:        diagnosticsSvc,
-				onPairingCancelled: onPairingCancelled,
+				checkpoints:         b.checkpoints,
+				projects:            b.projectStore,
+				securityPolicy:      b.securityPolicy,
+				profile:             string(b.result.CapabilityReport.Profile()),
+				configPath:          b.result.Path,
+				safeMode:            safeMode,
+				meshMod:             s.meshMod,
+				diagnostics:         diagnosticsSvc,
+				vapidKey:            s.appVAPID,
+				pushDispatcher:      s.appPush,
+				onPhoneBackgrounded: s.appNotifier.NotifyOpenItemsForBackgroundedPhone,
+				onPairingCancelled:  onPairingCancelled,
 				onSelfUpdateJobManager: func(closeFn func(context.Context) error) {
 					closeSelfUpdateJobs = closeFn
 				},
@@ -4349,7 +4395,7 @@ func (b *build) buildProbe() error {
 			storagePath: dataRoot,
 			probe:       probeServer,
 			hub:         s.appHub,
-			push:        s.appPush,
+			notifier:    s.appNotifier,
 			logger:      b.logger,
 			now:         b.clock.Now,
 		}

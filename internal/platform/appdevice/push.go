@@ -48,6 +48,7 @@ func jwtBase64URL(raw []byte) string {
 }
 
 type RouterPushSender struct {
+	Gateway     PushSender
 	APNs        PushSender
 	FCM         PushSender
 	UnifiedPush PushSender
@@ -58,6 +59,11 @@ func (r *RouterPushSender) Send(ctx context.Context, dev *Device, payload *PushW
 		return &PushSendError{Kind: PushErrorPermanent, Code: "invalid_push_request", Message: "push request is incomplete"}
 	}
 	switch dev.PushProvider {
+	case PushProviderGateway:
+		if r.Gateway == nil {
+			return &PushSendError{Kind: PushErrorPermanent, Code: string(ErrorCodePushNotAvailable), Message: "push gateway sender is not available"}
+		}
+		return r.Gateway.Send(ctx, dev, payload)
 	case PushProviderAPNs:
 		if r.APNs == nil {
 			return &PushSendError{Kind: PushErrorPermanent, Code: string(ErrorCodePushNotConfigured), Message: "apns push sender is not configured"}
