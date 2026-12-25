@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 func (m *Module) RunCurationCycle(ctx context.Context, origin, actor, surface string) (*CycleRunResult, error) {
@@ -17,11 +19,11 @@ func (m *Module) RunCurationCycle(ctx context.Context, origin, actor, surface st
 	if origin == OriginScheduled && (!st.Enabled || st.Paused) {
 		return m.recordCycle(ctx, CycleKindCurate, CycleOutcomePaused, 0, nil, 0, 0, "loop disabled or paused")
 	}
-	if origin == OriginScheduled && st.BudgetPausedWindow == m.now().UTC().Format("2006-01-02") {
+	if origin == OriginScheduled && st.BudgetPausedWindow == usage.DayWindow(m.now(), m.loc) {
 		return &CycleRunResult{
 			Mode:    CycleKindCurate,
 			Outcome: CycleOutcomeBudgetPaused,
-			Reason:  "budget paused for current utc day",
+			Reason:  "budget paused for current day",
 		}, nil
 	}
 	if st.ZoneLevels[ZoneCuration] == LevelOff {

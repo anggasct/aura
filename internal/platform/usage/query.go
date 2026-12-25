@@ -42,8 +42,8 @@ func (s *Status) MonthRemainingMicros() *int64 {
 }
 
 func (l *Ledger) Status(ctx context.Context) (*Status, error) {
-	now := l.now()
-	day, month := windowKeys(now)
+	bounds := l.WindowBounds(l.now())
+	day, month := bounds.Day, bounds.Month
 	caps := l.capSnapshot()
 	st := &Status{
 		Day:              day,
@@ -77,8 +77,8 @@ func (l *Ledger) PoolStatus(ctx context.Context, pool string) (*Status, error) {
 	if err != nil {
 		return nil, err
 	}
-	now := l.now()
-	day, month := windowKeys(now)
+	bounds := l.WindowBounds(l.now())
+	day, month := bounds.Day, bounds.Month
 	conn := sqlite.Conn(ctx, l.db)
 	dailyCap, monthlyCap, err := l.poolCaps(ctx, conn, normalized)
 	if err != nil {
@@ -262,7 +262,8 @@ func (a *AgentSpend) DayUsedMicros() int64 { return a.DayReservedMicros + a.DayS
 func (a *AgentSpend) MonthUsedMicros() int64 { return a.MonthReservedMicros + a.MonthSettledMicros }
 
 func (l *Ledger) StatusByAgent(ctx context.Context) ([]AgentSpend, error) {
-	day, month := windowKeys(l.now())
+	bounds := l.WindowBounds(l.now())
+	day, month := bounds.Day, bounds.Month
 	rows, err := l.db.QueryContext(ctx, `
 		SELECT
 			COALESCE(r.agent_id, ''),

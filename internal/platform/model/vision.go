@@ -133,7 +133,19 @@ func collectVisionImages(contents []*llm.Content) ([]VisionImage, error) {
 				if !isSupportedVisionMIME(mime) {
 					return nil, newError(ErrorCodeProtocolInvalid, "", "", "inline image media type is not supported")
 				}
-				images = append(images, VisionImage{MIME: mime, EncodedBytes: int64(len(part.InlineData.Data)), Data: part.InlineData.Data})
+				var width, height int
+				if len(part.InlineData.Data) > 0 {
+					if cfg, _, err := image.DecodeConfig(bytes.NewReader(part.InlineData.Data)); err == nil {
+						width, height = cfg.Width, cfg.Height
+					}
+				}
+				images = append(images, VisionImage{
+					MIME:         mime,
+					Width:        width,
+					Height:       height,
+					EncodedBytes: int64(len(part.InlineData.Data)),
+					Data:         part.InlineData.Data,
+				})
 			}
 		}
 	}

@@ -29,14 +29,12 @@ type ModelResolver func(ctx context.Context, agentID string) (llm llm.LLM, model
 
 type ModelPlannerDeps struct {
 	ResolveModel ModelResolver
-	Ledger       *usage.Ledger
 	MaxBytes     int
 	Logger       *slog.Logger
 }
 
 type ModelPlanner struct {
 	resolve  ModelResolver
-	ledger   *usage.Ledger
 	maxBytes int
 	logger   *slog.Logger
 }
@@ -55,7 +53,6 @@ func NewModelPlanner(deps *ModelPlannerDeps) (*ModelPlanner, error) {
 	}
 	return &ModelPlanner{
 		resolve:  deps.ResolveModel,
-		ledger:   deps.Ledger,
 		maxBytes: maxBytes,
 		logger:   logger,
 	}, nil
@@ -68,33 +65,26 @@ func (p *ModelPlanner) PlanNext(ctx context.Context, req *PlanNextRequest) (*Pla
 	if req == nil || req.Goal == nil {
 		return nil, errorf(ErrorCodeInvalidArgument, "plan next request requires a goal")
 	}
-	resolvedModel, modelDefID, err := p.resolve(ctx, req.Goal.AgentID)
+	planCtx := usage.WithAttribution(ctx, &usage.Attribution{
+		AgentID:        req.Goal.AgentID,
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: string(principal.ClassOwner),
+		BudgetPool:     usage.PoolProactive,
+		ScopeKey:       ScopeKeyForGoal(req.Goal.ID),
+	})
+	resolvedModel, _, err := p.resolve(planCtx, req.Goal.AgentID)
 	if err != nil {
 		return nil, err
 	}
 	if resolvedModel == nil {
 		return nil, errorf(ErrorCodeInvalidArgument, "goals model resolver returned nil model")
 	}
-	activeLLM := resolvedModel
-	if p.ledger != nil {
-		budgeted, berr := usage.NewBudgeted(resolvedModel, p.ledger, cmp.Or(strings.TrimSpace(modelDefID), resolvedModel.Name()), &usage.Attribution{
-			AgentID:        req.Goal.AgentID,
-			PrincipalID:    principal.OwnerID,
-			PrincipalClass: string(principal.ClassOwner),
-			BudgetPool:     usage.PoolProactive,
-			ScopeKey:       ScopeKeyForGoal(req.Goal.ID),
-		}, p.logger)
-		if berr != nil {
-			return nil, wrapError(ErrorCodeStorageFailed, "wrap goals planner with budget ledger", berr)
-		}
-		activeLLM = budgeted
-	}
 
 	prompt := buildPlannerPrompt(req)
-	planCtx := model.EnsureSessionID(ctx, "bg:goal-plan:"+cmp.Or(req.Goal.ID, "goal"))
+	planCtx = model.EnsureSessionID(planCtx, "bg:goal-plan:"+cmp.Or(req.Goal.ID, "goal"))
 	var collected strings.Builder
 	oversized := false
-	for resp, gerr := range activeLLM.GenerateContent(planCtx, &llm.LLMRequest{
+	for resp, gerr := range resolvedModel.GenerateContent(planCtx, &llm.LLMRequest{
 		Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: prompt}}}},
 		Config: &llm.GenerateContentConfig{
 			MaxOutputTokens: maxPlannerOutputTokens,

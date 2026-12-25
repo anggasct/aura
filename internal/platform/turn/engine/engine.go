@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
@@ -29,6 +30,7 @@ type Deps struct {
 	Config                 Config
 	DefaultAgentID         string
 	Personas               turn.Personas
+	ProviderDisplayName    func(agentID string) string
 	RepliesToRequester     func(toolName string) bool
 	Skills                 SkillRenderer
 	Durable                *DurableConfig
@@ -1430,14 +1432,43 @@ func completedPayload(agentID string) []byte {
 	return []byte(`{"outcome":"completed"}`)
 }
 
+type failedEventPayload struct {
+	Code        turn.ErrorCode `json:"code"`
+	Detail      string         `json:"detail"`
+	AgentID     string         `json:"agent_id,omitempty"`
+	Reason      string         `json:"reason,omitempty"`
+	LimitMicros int64          `json:"limit_micros,omitempty"`
+	ResetsAt    string         `json:"resets_at,omitempty"`
+	Provider    string         `json:"provider,omitempty"`
+}
+
 func failedPayload(code turn.ErrorCode, detail string, cause error, agentID string) []byte {
+	return failedPayloadWithBudget(code, detail, cause, agentID, nil)
+}
+
+func failedPayloadWithBudget(code turn.ErrorCode, detail string, cause error, agentID string, budget *budgetFailure) []byte {
 	if cause != nil {
 		detail = detail + ": " + cause.Error()
 	}
-	if agentID != "" {
-		return []byte(fmt.Sprintf(`{"code":%q,"detail":%q,"agent_id":%q}`, code, detail, agentID))
+	payload := failedEventPayload{
+		Code:    code,
+		Detail:  detail,
+		AgentID: agentID,
 	}
-	return []byte(fmt.Sprintf(`{"code":%q,"detail":%q}`, code, detail))
+	if budget != nil {
+		payload.Reason = budget.Reason
+		payload.LimitMicros = budget.LimitMicros
+		payload.ResetsAt = budget.ResetsAt
+		payload.Provider = budget.Provider
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		if agentID != "" {
+			return []byte(fmt.Sprintf(`{"code":%q,"detail":%q,"agent_id":%q}`, code, detail, agentID))
+		}
+		return []byte(fmt.Sprintf(`{"code":%q,"detail":%q}`, code, detail))
+	}
+	return raw
 }
 
 func cancelledPayload(detail, agentID string) []byte {

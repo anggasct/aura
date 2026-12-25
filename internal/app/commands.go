@@ -709,14 +709,28 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	}
 	usageLedger, err := usage.NewTurnLedger(
 		&cfg.Usage, cfg.Access, a.db, priceReg, a.logger,
+		usage.WithLocation(ownerLocation(cfg)),
 		usage.WithReviewerPoolCaps(cfg.Reviewer.Budget.DailyCapMicros, cfg.Reviewer.Budget.MonthlyCapMicros),
 	)
 	if err != nil {
 		return nil, err
 	}
+	cliBudgeted := newBudgetedModelSource(a.models, usageLedger, staticModelConfigFunc(cfg), &usage.Attribution{
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: string(principal.ClassOwner),
+		BudgetPool:     usage.PoolChat,
+	}, a.logger)
 	memoryOperations := memory.UnavailableOperations()
 	if a.memory != nil {
-		consSvc, cerr := buildMemoryConsolidation(cfg, nil, a.db, a.models, usageLedger, secretVault, nil, a.logger)
+		consModels := cliBudgeted
+		if consModels != nil {
+			consModels = consModels.WithAttribution(&usage.Attribution{
+				PrincipalID:    principal.OwnerID,
+				PrincipalClass: string(principal.ClassOwner),
+				BudgetPool:     usage.PoolConsolidation,
+			})
+		}
+		consSvc, cerr := buildMemoryConsolidation(cfg, nil, a.db, consModels, usageLedger, secretVault, nil, a.logger)
 		if cerr != nil {
 			return nil, cerr
 		}
@@ -750,8 +764,8 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 				profCfg = *cfg.Profile
 			}
 			var consCaller profile.ConsolidationCaller
-			if a.models != nil {
-				resolved, ok, resolveErr := profile.ResolveConsolidationCaller(ctx, cfg.Models, cfg.ModelRoutes, a.models, usageLedger, a.logger)
+			if cliBudgeted != nil {
+				resolved, ok, resolveErr := profile.ResolveConsolidationCaller(ctx, cfg.Models, cfg.ModelRoutes, cliBudgeted)
 				if resolveErr != nil {
 					a.logger.WarnContext(ctx, "profile consolidation model unavailable", "component", "profile", "error", resolveErr)
 				} else if ok {
@@ -1241,6 +1255,13 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		if err != nil {
 			return nil, err
 		}
+		models.ledger = usageLedger
+		models.logger = a.logger
+		models.judgeModels = budgetedSourceOrNil(newBudgetedModelSource(a.models, usageLedger, staticModelConfigFunc(cfg), &usage.Attribution{
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: string(principal.ClassOwner),
+			BudgetPool:     usage.PoolChat,
+		}, a.logger))
 		evalDeps.Converse = models.converse
 		evalDeps.JudgeFor = models.judge
 	}
@@ -1256,7 +1277,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
-	capabilityEvalRunner, err := newCapabilityEvalRunner(cfg, capabilityEvalStore, agentRegistry, modelSourceOrNil(a.models), priceReg, nil, a.logger)
+	capabilityEvalRunner, err := newCapabilityEvalRunner(cfg, capabilityEvalStore, agentRegistry, modelSourceOrNil(a.models), priceReg, usageLedger, nil, a.logger)
 	if err != nil {
 		return nil, err
 	}
@@ -1314,10 +1335,9 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		}
 		compactionMod, err = compaction.New(ctx, &compaction.ModuleDeps{
 			Config:      *cfg.Context,
-			Models:      modelSourceOrNil(a.models),
+			Models:      budgetedSourceOrNil(cliBudgeted),
 			ModelConfig: cfg.Models,
 			ModelRoutes: cfg.ModelRoutes,
-			UsageLedger: usageLedger,
 			Store:       summaryStore,
 			Events:      turnstore.NewSessionService(a.db),
 			Logger:      a.logger,
@@ -1610,7 +1630,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		db:            a.db,
 		broadcaster:   broadcaster,
 		ledger:        usageLedger,
-		models:        modelSourceOrNil(a.models),
+		models:        budgetedSourceOrNil(newBudgetedModelSource(a.models, usageLedger, staticModelConfigFunc(cfg), &usage.Attribution{AgentID: auraagent.DefaultID, PrincipalID: principal.OwnerID, PrincipalClass: string(principal.ClassOwner), BudgetPool: usage.PoolReviewer}, a.logger)),
 		staticCatalog: newStaticReviewerCatalog(),
 		dataDir:       reviewerDataDir,
 		logger:        a.logger,
@@ -1645,6 +1665,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		artifactRoot: artifactRoot,
 		db:           a.db,
 		archiveSvc:   archiveMod.Service(),
+		loc:          ownerLocation(cfg),
 		logger:       a.logger,
 	})
 	if err != nil {

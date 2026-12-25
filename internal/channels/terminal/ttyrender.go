@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -86,6 +87,7 @@ type TTYRenderer struct {
 	final           string
 	finalSet        bool
 	progress        []string
+	failureMessage  string
 	terminalHit     bool
 	dirty           bool
 	frameLines      int
@@ -118,6 +120,7 @@ func (r *TTYRenderer) Begin() {
 	r.final = ""
 	r.finalSet = false
 	r.progress = nil
+	r.failureMessage = ""
 	r.terminalHit = false
 	r.dirty = false
 	r.frameLines = 0
@@ -206,7 +209,10 @@ func (r *TTYRenderer) Observe(ev Event) {
 			return
 		}
 		r.applyCommandCenterSnapshot(&snap)
-	case "turn.completed", "turn.failed", "turn.cancelled":
+	case "turn.failed":
+		r.failureMessage = failedTurnMessage(ev.Payload)
+		r.terminalHit = true
+	case "turn.completed", "turn.cancelled":
 		r.terminalHit = true
 	default:
 		return
@@ -417,7 +423,7 @@ func (r *TTYRenderer) buildFrame(failed, cancelled bool) (frame string, lines in
 	var body string
 	switch {
 	case failed:
-		body = "turn failed"
+		body = cmp.Or(r.failureMessage, "turn failed")
 	case cancelled:
 		body = "turn cancelled"
 	case r.finalSet:

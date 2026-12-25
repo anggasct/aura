@@ -5,6 +5,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/logging"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 const (
@@ -76,7 +77,7 @@ func (PlainRenderer) RenderTurn(stream []Event) (assistant string, diagnostics [
 			diagnostics = appendDiagnostic(diagnostics, "turn cancelled")
 		case "turn.failed":
 			terminal = true
-			diagnostics = appendDiagnostic(diagnostics, "turn failed")
+			diagnostics = appendDiagnostic(diagnostics, failedTurnMessage(ev.Payload))
 		case "model.delta":
 			if !finalSet {
 				buf = appendLimited(buf, decodeDelta(ev.Payload))
@@ -219,4 +220,25 @@ func limitText(text string) string {
 
 func sanitizeText(text string) string {
 	return logging.SanitizeText(text)
+}
+
+func failedTurnMessage(payload json.RawMessage) string {
+	if len(payload) == 0 || len(payload) > 4*maxRenderBytes {
+		return "turn failed"
+	}
+	var body struct {
+		Code        string `json:"code"`
+		Reason      string `json:"reason"`
+		LimitMicros int64  `json:"limit_micros"`
+		Provider    string `json:"provider"`
+	}
+	if err := json.Unmarshal(payload, &body); err != nil {
+		return "turn failed"
+	}
+	if (body.Code == "budget_exhausted" || body.Code == "scope_budget_exhausted") && body.Reason != "" {
+		if msg := usage.FormatBudgetRefusalText(usage.RefusalReason(body.Reason), body.LimitMicros, body.Provider); msg != "" {
+			return msg
+		}
+	}
+	return "turn failed"
 }

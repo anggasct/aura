@@ -1,7 +1,6 @@
 package profile
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"log/slog"
@@ -141,7 +140,7 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	llm, producer, defID, err := resolveProfilingLLM(ctx, deps.ModelConfig, deps.ModelRoutes, deps.Models)
+	llm, producer, err := resolveProfilingLLM(ctx, deps.ModelConfig, deps.ModelRoutes, deps.Models)
 	if err != nil {
 		logger.WarnContext(ctx, "profile extraction unavailable", "component", "profile", "error", err)
 	}
@@ -155,19 +154,12 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 		if deps.LiveModelConfig != nil && deps.Models != nil {
 			liveCfg := deps.LiveModelConfig
 			models := deps.Models
-			ledger := deps.UsageLedger
 			consCallerResolver = func(rCtx context.Context) (ConsolidationCaller, bool, error) {
 				mc, mr := liveCfg()
-				return ResolveConsolidationCaller(rCtx, mc, mr, models, ledger, logger)
+				return ResolveConsolidationCaller(rCtx, mc, mr, models)
 			}
 		} else if llm != nil {
-			wrapped, ok, wrapErr := wrapConsolidationCaller(llm, producer, defID, deps.ModelConfig, deps.UsageLedger, logger)
-			if wrapErr != nil {
-				return nil, wrapErr
-			}
-			if ok {
-				consCaller = wrapped
-			}
+			consCaller = NewModelConsolidationCaller(llm, producer)
 		}
 	}
 	mod.consolidator, err = NewConsolidator(&ConsolidatorDeps{
@@ -240,7 +232,7 @@ func (c *liveProfileModelCaller) Extract(ctx context.Context, req *ExtractReques
 		return nil, fault.New(ErrorCodeProfileUnavailable, "extractor has no live model source")
 	}
 	mc, mr := c.liveConfig()
-	llm, producer, _, err := resolveProfilingLLM(ctx, mc, mr, c.models)
+	llm, producer, err := resolveProfilingLLM(ctx, mc, mr, c.models)
 	if err != nil || llm == nil {
 		if c.health != nil {
 			c.health.unavailable.Store(true)
@@ -256,19 +248,19 @@ func (c *liveProfileModelCaller) Extract(ctx context.Context, req *ExtractReques
 	return NewModelCaller(llm, producer, c.maxTokens).Extract(ctx, req)
 }
 
-func resolveProfilingLLM(ctx context.Context, models model.Config, routes model.Routes, source ModelSource) (aurallm.LLM, ModelProducer, string, error) {
+func resolveProfilingLLM(ctx context.Context, models model.Config, routes model.Routes, source ModelSource) (aurallm.LLM, ModelProducer, error) {
 	if source == nil {
-		return nil, ModelProducer{}, "", nil
+		return nil, ModelProducer{}, nil
 	}
-	producer, defID, err := ResolveProducerAndDefinition(models, routes)
+	producer, _, err := ResolveProducerAndDefinition(models, routes)
 	if err != nil {
-		return nil, ModelProducer{}, "", err
+		return nil, ModelProducer{}, err
 	}
 	llm, err := source.LLM(ctx, ProfilingRole(models))
 	if err != nil {
-		return nil, ModelProducer{}, "", err
+		return nil, ModelProducer{}, err
 	}
-	return llm, producer, defID, nil
+	return llm, producer, nil
 }
 
 func (m *Module) Bindings() []operation.Binding {
@@ -371,46 +363,18 @@ func ResolveConsolidationCaller(
 	modelCfg model.Config,
 	routes model.Routes,
 	models ModelSource,
-	ledger *platformusage.Ledger,
-	logger *slog.Logger,
 ) (ConsolidationCaller, bool, error) {
 	if models == nil {
 		return nil, false, nil
 	}
-	llm, producer, defID, err := resolveProfilingLLM(ctx, modelCfg, routes, models)
+	llm, producer, err := resolveProfilingLLM(ctx, modelCfg, routes, models)
 	if err != nil {
 		return nil, false, err
 	}
 	if llm == nil {
 		return nil, false, nil
 	}
-	return wrapConsolidationCaller(llm, producer, defID, modelCfg, ledger, logger)
-}
-
-func wrapConsolidationCaller(
-	llm aurallm.LLM,
-	producer ModelProducer,
-	defID string,
-	modelCfg model.Config,
-	ledger *platformusage.Ledger,
-	logger *slog.Logger,
-) (ConsolidationCaller, bool, error) {
-	if llm == nil {
-		return nil, false, nil
-	}
-	consLLM := llm
-	if ledger != nil {
-		budgeted, err := platformusage.NewBudgeted(llm, ledger, cmp.Or(defID, ProfilingRole(modelCfg)), &platformusage.Attribution{
-			BudgetPool:     platformusage.PoolProactive,
-			PrincipalID:    principal.OwnerID,
-			PrincipalClass: string(principal.ClassOwner),
-		}, logger)
-		if err != nil {
-			return nil, false, err
-		}
-		consLLM = budgeted
-	}
-	return NewModelConsolidationCaller(consLLM, producer), true, nil
+	return NewModelConsolidationCaller(llm, producer), true, nil
 }
 
 func recorderObserver(recorder *telemetry.ProfileRecorder) Observer {

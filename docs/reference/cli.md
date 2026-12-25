@@ -118,7 +118,7 @@ These flags work with any `aura` command:
 | `aura proactive` | Manage proactive background checks, briefs, and triggers |
 | `aura broadcast` | Inspect and send owner notifications |
 | `aura models` | Inspect active model routes and provider health status |
-| `aura usage` | Inspect spending totals, per-persona breakdowns, prices, and entries |
+| `aura usage` | Inspect spending totals (using `owner.timezone` day/month windows), per-persona breakdowns, prices, and entries |
 | `aura limitations` | Inspect, report, and triage recorded assistant limitations |
 | `aura evals` | Manage and run capability evaluation checks |
 | `aura benchmarks` | Capture conversation replay fixtures and run regression checks |

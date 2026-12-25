@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 type CycleRunResult struct {
@@ -65,7 +67,7 @@ func (m *Module) Tick(ctx context.Context) error {
 		return nil
 	}
 	now := m.now().UTC()
-	today := now.Format("2006-01-02")
+	today := usage.DayWindow(now, m.loc)
 	if st.BudgetPausedWindow != "" {
 		if st.BudgetPausedWindow == today {
 			return nil
@@ -195,11 +197,11 @@ func (m *Module) RunProposeCycle(
 	if origin == OriginScheduled && (!st.Enabled || st.Paused) {
 		return m.recordCycle(ctx, CycleKindPropose, CycleOutcomePaused, 0, nil, 0, 0, "loop disabled or paused")
 	}
-	if origin == OriginScheduled && st.BudgetPausedWindow == m.now().UTC().Format("2006-01-02") {
+	if origin == OriginScheduled && st.BudgetPausedWindow == usage.DayWindow(m.now(), m.loc) {
 		return &CycleRunResult{
 			Mode:    CycleKindPropose,
 			Outcome: CycleOutcomeBudgetPaused,
-			Reason:  "budget paused for current utc day",
+			Reason:  "budget paused for current day",
 		}, nil
 	}
 	if m.limitations == nil {
@@ -357,7 +359,7 @@ func (m *Module) handleBudgetExhaustedCycle(
 	costMicros int64,
 	cause error,
 ) (*CycleRunResult, error) {
-	window := m.now().UTC().Format("2006-01-02")
+	window := usage.DayWindow(m.now(), m.loc)
 	shouldNotify := false
 	_, _ = m.store.UpdateState(ctx, func(cur *State) error {
 		if cur.BudgetPausedWindow != window {
