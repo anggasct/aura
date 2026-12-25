@@ -58,6 +58,13 @@ import dev.aura.mobile.ui.theme.AuraTouchTarget
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
+@Retention(AnnotationRetention.RUNTIME)
+@Target(AnnotationTarget.FUNCTION, AnnotationTarget.CLASS)
+annotation class LegacyAuraPrimitive(
+    val replacement: String,
+)
+
+@LegacyAuraPrimitive(replacement = "AuraButtonStyle")
 enum class AuraButtonVariant {
     Primary,
     Secondary,
@@ -72,6 +79,7 @@ data class AuraSegmentOption<T>(
     val accentColor: Color? = null,
 )
 
+@LegacyAuraPrimitive(replacement = "ViewTabItem")
 data class AuraTabItem<T>(
     val id: T,
     val label: String,
@@ -389,6 +397,7 @@ fun <T> AuraSegmentedControl(
     }
 }
 
+@LegacyAuraPrimitive(replacement = "ViewTabs")
 @Composable
 fun <T> AuraTabStrip(
     tabs: List<AuraTabItem<T>>,
@@ -466,6 +475,7 @@ fun <T> AuraTabStrip(
     }
 }
 
+@LegacyAuraPrimitive(replacement = "AuraButton")
 @Composable
 fun AuraActionButton(
     label: String,
