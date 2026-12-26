@@ -187,6 +187,18 @@ func Require(have Primitives) error {
 	return Errorf(ErrorCodeSandboxUnavailable, "missing mandatory containment primitive(s): %s", strings.Join(missing, ", "))
 }
 
+type ContainmentProbeResult struct {
+	Locked bool
+	Reason string
+}
+
+func ProbeContainment(ctx context.Context) ContainmentProbeResult {
+	if ctx == nil {
+		return ContainmentProbeResult{Locked: false, Reason: "invalid_context"}
+	}
+	return probeContainment(ctx)
+}
+
 func CapabilityDependencies() capability.Dependencies {
 	deps := capability.Dependencies{}
 	primitives, err := Negotiate()

@@ -49,25 +49,27 @@ func (c *Card) Clone() *Card {
 }
 
 type Input struct {
-	ToolName         string
-	Server           string
-	PluginID         string
-	Operation        string
-	Arguments        json.RawMessage
-	PreCallText      string
-	SessionID        string
-	AgentID          string
-	PrincipalID      string
-	PrincipalClass   principal.Class
-	Tainted          bool
-	Network          bool
-	Delegation       *turn.DelegationContext
-	ExecutionTarget  *turn.ExecutionTarget
-	TargetDeviceName string
-	StandingAllowed  bool
-	StandingTTL      time.Duration
-	Secrets          []string
-	Redact           func(string) string
+	ToolName          string
+	Server            string
+	PluginID          string
+	Operation         string
+	Arguments         json.RawMessage
+	PreCallText       string
+	SessionID         string
+	AgentID           string
+	PrincipalID       string
+	PrincipalClass    principal.Class
+	Tainted           bool
+	Network           bool
+	Delegation        *turn.DelegationContext
+	ExecutionTarget   *turn.ExecutionTarget
+	TargetDeviceName  string
+	Containment       string
+	ContainmentReason string
+	StandingAllowed   bool
+	StandingTTL       time.Duration
+	Secrets           []string
+	Redact            func(string) string
 }
 
 func CanAsk(def *tools.Definition) bool {
@@ -119,6 +121,20 @@ func Format(in *Input) Card {
 		escapedWorker := escape(worker)
 		if !strings.HasPrefix(title, escapedWorker+": ") {
 			title = escapedWorker + ": " + title
+		}
+	}
+
+	if in.ToolName != "exec" && in.ToolName != "code_execute" {
+		if c := containmentSummary(ctx); c != "" {
+			if detail != "" {
+				detail += "\n"
+			}
+			detail += "containment: " + c
+			if strings.HasPrefix(in.ToolName, "git_") || in.ToolName == "aura_nodes_command" {
+				if w := openCommandWarning(ctx); w != "" {
+					detail += "\n" + w
+				}
+			}
 		}
 	}
 

@@ -52,6 +52,25 @@ func folderLabel(ctx *formatContext) string {
 	return "default workspace"
 }
 
+func containmentSummary(ctx *formatContext) string {
+	c := strings.TrimSpace(ctx.in.Containment)
+	if c == "" {
+		return ""
+	}
+	r := strings.TrimSpace(ctx.in.ContainmentReason)
+	if r == "" {
+		return escape(c)
+	}
+	return escape(c) + " (" + escape(r) + ")"
+}
+
+func openCommandWarning(ctx *formatContext) string {
+	if strings.TrimSpace(ctx.in.Containment) != "open" {
+		return ""
+	}
+	return "This command can reach everything of your account on " + escape(targetNodeLabel(ctx)) + ", not only your folders."
+}
+
 func formatExec(ctx *formatContext) (title, detail string) {
 	node := targetNodeLabel(ctx)
 	title = "Run a command on " + escape(node) + "?"
@@ -68,6 +87,12 @@ func formatExec(ctx *formatContext) (title, detail string) {
 		"folder: " + escape(folderLabel(ctx)),
 		"cwd: " + cwd,
 		"network: " + netMode,
+	}
+	if c := containmentSummary(ctx); c != "" {
+		lines = append(lines, "containment: "+c)
+	}
+	if w := openCommandWarning(ctx); w != "" {
+		lines = append(lines, w)
 	}
 	for _, key := range []string{"shell", "background", "timeout_seconds", "wait_seconds"} {
 		if val, ok := ctx.val(key); ok {
@@ -318,6 +343,12 @@ func formatCodeExecute(ctx *formatContext) (title, detail string) {
 	var lines []string
 	if runtime != "" {
 		lines = append(lines, "runtime: "+escape(runtime))
+	}
+	if c := containmentSummary(ctx); c != "" {
+		lines = append(lines, "containment: "+c)
+	}
+	if w := openCommandWarning(ctx); w != "" {
+		lines = append(lines, w)
 	}
 	for _, key := range []string{"source", "stdin", "output_files"} {
 		if val, ok := ctx.val(key); ok {

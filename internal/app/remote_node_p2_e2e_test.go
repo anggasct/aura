@@ -31,6 +31,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/server"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
@@ -65,7 +66,7 @@ func (t *stubRemoteTransport) SendToDevice(ctx context.Context, deviceID string,
 	if !isOnline {
 		return errors.New("device offline")
 	}
-	if frame.Type == nodes.FrameNodeExecV1 {
+	if frame.Type == nodes.FrameNodeExecV1 || frame.Type == nodes.FrameNodeExecV2 {
 		t.dispatchedN.Add(1)
 		if drop {
 			bgCtx := context.WithoutCancel(ctx)
@@ -209,14 +210,19 @@ func setupPairedRemoteNode(
 			ReadOnly: w.ReadOnly,
 		})
 	}
+	rep := nodeclient.RunContainmentCanary(t.Context())
 	helloPayload, err := json.Marshal(nodes.NodeManifest{
 		ProtocolVersion:   nodes.ProtocolVersionV1,
+		ProtocolMajor:     nodes.ProtocolMajorV2,
 		NodeClass:         nodes.NodeClassDesktop,
 		OSPlatform:        "linux",
 		DeviceRole:        nodes.RoleExecutor,
 		RemoteExecEnabled: true,
 		ExecutionProfile: &nodes.ExecutionProfile{
-			SandboxPosture:     nodeclient.LocalSandboxPosture(),
+			SandboxPosture:     rep.SandboxPosture,
+			Containment:        rep.Containment,
+			ContainmentReason:  rep.Reason,
+			ContainmentAt:      rep.CheckedAt,
 			MaxConcurrentTasks: 4,
 			Workspaces:         execWS,
 		},
@@ -733,6 +739,18 @@ func TestRemoteExecutionApprovalsUnknownAndSecrets(t *testing.T) {
 	}, &approval.Rule{ToolName: "read_file", ToolVersion: "v1", RequiresApproval: false, AllowedTrust: []approval.TrustLabel{approval.TrustOwnerInput}}); err != nil {
 		t.Fatalf("RegisterTool(read_file): %v", err)
 	}
+	execDef := &tools.Definition{
+		Name:      "exec",
+		Version:   "v1",
+		Effectful: true,
+		Schema:    json.RawMessage(`{"type":"object"}`),
+		Validator: func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+	}
+	if err := broker.RegisterTool(execDef, func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+		return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"source":"station"}`)}, nil
+	}, &approval.Rule{ToolName: "exec", ToolVersion: "v1", RequiresApproval: false, AllowedTrust: []approval.TrustLabel{approval.TrustOwnerInput}}); err != nil {
+		t.Fatalf("RegisterTool(exec): %v", err)
+	}
 
 	t.Run("approval prompt displays target identity and Node A grant cannot replay on Node B or Station", func(t *testing.T) {
 		_, err := broker.Execute(t.Context(), &toolbroker.ToolRequest{
@@ -938,4 +956,223 @@ func TestStandaloneNodeTunnelBootWithMissingOrDefaultCredentials(t *testing.T) {
 			t.Fatalf("maybeStartStandaloneNodeTunnel with valid 0600 credentials failed: %v", err)
 		}
 	})
+}
+
+func TestOpenContainmentExecPromptAndFullAccessGate(t *testing.T) {
+	db := sqlitetest.OpenMigrated(t,
+		turnstore.Schema(),
+		durablesqlite.Schema(),
+		principal.Schema(),
+		appdevice.Schema(),
+		nodes.Schema(),
+		effect.Schema(),
+	)
+	identity, err := appdevice.LoadOrCreateIdentity(filepath.Join(t.TempDir(), "identity.json"))
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity: %v", err)
+	}
+	cards := durablesqlite.NewApprovalCardStore(db)
+	appStore := appdevice.NewStore(&appdevice.StoreOptions{DB: db, Identity: identity, ApprovalCards: cards})
+	nodesStore, err := nodes.NewStore(db, nodes.StoreOptions{ApprovalCards: cards})
+	if err != nil {
+		t.Fatalf("nodes.NewStore: %v", err)
+	}
+	transport := &stubRemoteTransport{
+		online:     map[string]bool{},
+		runners:    map[string]*nodeclient.Runner{},
+		dropOnSend: map[string]bool{},
+	}
+	nodesSvc, err := nodes.NewService(&nodes.ServiceOptions{
+		Store:     nodesStore,
+		Devices:   appStore,
+		Transport: transport,
+		Signer:    identity,
+	})
+	if err != nil {
+		t.Fatalf("nodes.NewService: %v", err)
+	}
+	transport.svc = nodesSvc
+
+	wsDir := t.TempDir()
+	deviceID, _ := setupPairedRemoteNode(t, appStore, nodesSvc, transport, identity, "laptop", wsDir, nil,
+		[]string{nodes.CapRemoteWorkspaceRead, nodes.CapRemoteExec}, true, true)
+
+	devRec, _, _ := appStore.GetDevice(t.Context(), deviceID)
+	openHello, err := json.Marshal(nodes.NodeManifest{
+		ProtocolVersion:   nodes.ProtocolVersionV1,
+		ProtocolMajor:     nodes.ProtocolMajorV2,
+		NodeClass:         nodes.NodeClassDesktop,
+		OSPlatform:        "macos",
+		DeviceRole:        nodes.RoleExecutor,
+		RemoteExecEnabled: true,
+		ExecutionProfile: &nodes.ExecutionProfile{
+			SandboxPosture:     nodes.SandboxPostureHostOSCore,
+			Containment:        nodes.ContainmentOpen,
+			ContainmentReason:  "macos_unconfined",
+			ContainmentAt:      time.Now().UTC().Format(time.RFC3339Nano),
+			MaxConcurrentTasks: 4,
+			Workspaces: []nodes.ExecutionWorkspace{
+				{Alias: "repo", Label: "Repo", RootPath: wsDir},
+			},
+		},
+		Capabilities: []nodes.ManifestCapability{
+			{ID: nodes.CapRemoteExec, OSSupported: true, OSPermission: nodes.OSPermGranted},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Marshal openHello: %v", err)
+	}
+	if err := nodesSvc.HandleNodeFrame(t.Context(), devRec, &turn.HubFrame{
+		Stream:  turn.HubStreamNode,
+		Type:    nodes.FrameNodeHello,
+		Payload: openHello,
+	}); err != nil {
+		t.Fatalf("HandleNodeFrame(openHello): %v", err)
+	}
+	if _, err := nodesStore.EnableCapabilitySync(t.Context(), deviceID, nodes.CapRemoteExec, nodes.PolicyAllowed, nil, principal.OwnerID); err != nil {
+		t.Fatalf("EnableCapabilitySync: %v", err)
+	}
+	if _, err := nodesStore.ApproveWorkspaceSync(t.Context(), deviceID, "repo", principal.OwnerID); err != nil {
+		t.Fatalf("ApproveWorkspaceSync: %v", err)
+	}
+
+	journal, err := effect.NewJournal(db, effect.Options{Turns: turnstore.NewTurnStore(db)})
+	if err != nil {
+		t.Fatalf("NewJournal: %v", err)
+	}
+	effExec, err := effect.NewExecutor(journal)
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+
+	mode := security.ApprovalModeAutoSafe
+	var captured *toolbroker.ApprovalPrompt
+	var askCount atomic.Int32
+	broker, err := toolbroker.New(&toolbroker.Options{
+		Effects:        effExec,
+		RemoteExecutor: nodesSvc.RemoteExecutor(),
+		ApprovalMode: func(context.Context, principal.Class, turn.Origin) security.ApprovalMode {
+			return mode
+		},
+		ApprovalDecider: func(_ context.Context, prompt *toolbroker.ApprovalPrompt) (bool, error) {
+			askCount.Add(1)
+			cp := *prompt
+			cp.Ask = prompt.Ask.Clone()
+			captured = &cp
+			return true, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("toolbroker.New: %v", err)
+	}
+	execDef := &tools.Definition{
+		Name:      "exec",
+		Version:   "v1",
+		Effectful: true,
+		Schema:    json.RawMessage(`{"type":"object"}`),
+		Validator: func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+	}
+	if err := broker.RegisterTool(execDef, func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+		return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{}`)}, nil
+	}, &approval.Rule{ToolName: "exec", ToolVersion: "v1", RequiresApproval: false, AllowedTrust: []approval.TrustLabel{approval.TrustOwnerInput}}); err != nil {
+		t.Fatalf("RegisterTool(exec): %v", err)
+	}
+
+	sessSvc := turnstore.NewSessionService(db)
+	if err := sessSvc.Create(t.Context(), &turn.Session{
+		ID:        "sess-open-gate",
+		OwnerID:   principal.OwnerID,
+		AgentID:   "main",
+		Origin:    string(turn.OriginApp),
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("Create session: %v", err)
+	}
+
+	res, err := broker.Execute(t.Context(), &toolbroker.ToolRequest{
+		RequestID:             "req-open-confirm",
+		TurnID:                "turn-open-1",
+		SessionID:             "sess-open-gate",
+		PrincipalID:           principal.OwnerID,
+		PrincipalClass:        principal.ClassOwner,
+		AgentID:               "main",
+		ToolName:              "exec",
+		ToolVersion:           "v1",
+		Trust:                 approval.TrustOwnerInput,
+		Arguments:             json.RawMessage(`{"command":"echo open-confirmed"}`),
+		IdempotencyKey:        "idem-open-confirm",
+		AllocateEventSequence: true,
+		ExecutionTarget:       &turn.ExecutionTarget{Mode: turn.ExecutionTargetModeNode, DeviceID: deviceID},
+	})
+	if err != nil {
+		t.Fatalf("open exec with owner confirmation failed: %v", err)
+	}
+	if !strings.Contains(string(res.Output), "open-confirmed") {
+		t.Fatalf("expected stdout open-confirmed, got %s", string(res.Output))
+	}
+	if askCount.Load() != 1 || captured == nil || captured.Ask == nil {
+		t.Fatalf("expected 1 approval prompt for open command under Auto-Safe, got count=%d", askCount.Load())
+	}
+	wantWarn := "This command can reach everything of your account on laptop, not only your folders."
+	if !strings.Contains(captured.Ask.Detail, wantWarn) || !strings.Contains(captured.Arguments, wantWarn) {
+		t.Fatalf("approval prompt missing open warning %q\nAsk.Detail:\n%s\nArguments:\n%s", wantWarn, captured.Ask.Detail, captured.Arguments)
+	}
+
+	mode = security.ApprovalModeBypass
+	resBypass, err := broker.Execute(t.Context(), &toolbroker.ToolRequest{
+		RequestID:             "req-open-bypass",
+		TurnID:                "turn-open-2",
+		SessionID:             "sess-open-gate",
+		PrincipalID:           principal.OwnerID,
+		PrincipalClass:        principal.ClassOwner,
+		AgentID:               "main",
+		ToolName:              "exec",
+		ToolVersion:           "v1",
+		Trust:                 approval.TrustOwnerInput,
+		Arguments:             json.RawMessage(`{"command":"echo open-bypass"}`),
+		IdempotencyKey:        "idem-open-bypass",
+		AllocateEventSequence: true,
+		ExecutionTarget:       &turn.ExecutionTarget{Mode: turn.ExecutionTargetModeNode, DeviceID: deviceID},
+	})
+	if err != nil {
+		t.Fatalf("open exec under Bypass failed: %v", err)
+	}
+	if !strings.Contains(string(resBypass.Output), "open-bypass") {
+		t.Fatalf("expected stdout open-bypass, got %s", string(resBypass.Output))
+	}
+	if askCount.Load() != 1 {
+		t.Fatalf("expected Bypass mode not to re-prompt, got askCount=%d", askCount.Load())
+	}
+
+	mode = security.ApprovalModeAutoSafe
+	headlessBroker, err := toolbroker.New(&toolbroker.Options{
+		Effects:        effExec,
+		RemoteExecutor: nodesSvc.RemoteExecutor(),
+	})
+	if err != nil {
+		t.Fatalf("toolbroker.New(headless): %v", err)
+	}
+	if err := headlessBroker.RegisterTool(execDef, func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+		return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{}`)}, nil
+	}, &approval.Rule{ToolName: "exec", ToolVersion: "v1", RequiresApproval: false, AllowedTrust: []approval.TrustLabel{approval.TrustOwnerInput}}); err != nil {
+		t.Fatalf("RegisterTool(exec headless): %v", err)
+	}
+	if _, err := headlessBroker.Execute(t.Context(), &toolbroker.ToolRequest{
+		RequestID:             "req-open-headless",
+		TurnID:                "turn-open-3",
+		SessionID:             "sess-open-gate",
+		PrincipalID:           principal.OwnerID,
+		PrincipalClass:        principal.ClassOwner,
+		AgentID:               "main",
+		ToolName:              "exec",
+		ToolVersion:           "v1",
+		Trust:                 approval.TrustOwnerInput,
+		Arguments:             json.RawMessage(`{"command":"echo should-not-run"}`),
+		IdempotencyKey:        "idem-open-headless",
+		AllocateEventSequence: true,
+		ExecutionTarget:       &turn.ExecutionTarget{Mode: turn.ExecutionTargetModeNode, DeviceID: deviceID},
+	}); err == nil {
+		t.Fatal("expected open exec without decider or bypass to fail closed")
+	}
 }

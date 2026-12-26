@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -24,6 +25,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/relayproto"
+	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/coder/websocket"
 )
 
@@ -404,23 +406,33 @@ func CompletePairingWithOptions(ctx context.Context, client *http.Client, parsed
 }
 
 type Runner struct {
-	Creds                 *Credentials
-	Config                *NodeConfig
-	Actions               *ActionsFile
-	Replay                *ReplayCache
-	Outbox                *EventOutbox
-	HTTPClient            *http.Client
-	Clock                 func() time.Time
-	HeartbeatInterval     time.Duration
-	BackoffBase           time.Duration
-	BackoffMax            time.Duration
-	OnAbort               func(scope, commandID string)
-	BrowserDesktopHandler func(ctx context.Context, toolName string, args json.RawMessage) (json.RawMessage, error)
+	Creds                    *Credentials
+	Config                   *NodeConfig
+	ConfigPath               string
+	Actions                  *ActionsFile
+	Replay                   *ReplayCache
+	Outbox                   *EventOutbox
+	HTTPClient               *http.Client
+	Clock                    func() time.Time
+	HeartbeatInterval        time.Duration
+	ContainmentCheckInterval time.Duration
+	ContainmentProbe         func(context.Context) ContainmentReport
+	BackoffBase              time.Duration
+	BackoffMax               time.Duration
+	OnAbort                  func(scope, commandID string)
+	BrowserDesktopHandler    func(ctx context.Context, toolName string, args json.RawMessage) (json.RawMessage, error)
 
-	panicHalted atomic.Bool
-	mu          sync.Mutex
-	activeCmds  map[string]context.CancelFunc
-	activeKills map[string]func()
+	panicHalted       atomic.Bool
+	mu                sync.Mutex
+	activeCmds        map[string]context.CancelFunc
+	activeKills       map[string]func()
+	containmentMu     sync.Mutex
+	lastContainment   ContainmentReport
+	lastWorkspaceSig  string
+	lastContainmentAt time.Time
+	lastConfigModTime time.Time
+	sendHelloFn       func(context.Context) error
+	linuxSandboxRun   func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error)
 }
 
 func (r *Runner) IsPanicHalted() bool {
@@ -655,7 +667,139 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 }
 
-func (r *Runner) buildHelloPayload() ([]byte, error) {
+func workspaceSignature(cfg *NodeConfig) string {
+	if cfg == nil || len(cfg.Workspaces) == 0 {
+		return ""
+	}
+	copied := slices.Clone(cfg.Workspaces)
+	slices.SortFunc(copied, func(a, b WorkspaceConfig) int {
+		return strings.Compare(a.Alias, b.Alias)
+	})
+	var b strings.Builder
+	for _, ws := range copied {
+		fmt.Fprintf(&b, "%s\x00%s\x00%s\x00%t\n", ws.Alias, ws.Label, ws.Path, ws.ReadOnly)
+	}
+	sum := sha256.Sum256([]byte(b.String()))
+	return hex.EncodeToString(sum[:])
+}
+
+func (r *Runner) containmentInterval() time.Duration {
+	if r != nil && r.ContainmentCheckInterval > 0 {
+		return r.ContainmentCheckInterval
+	}
+	return ContainmentCheckInterval
+}
+
+func (r *Runner) runContainmentProbe(ctx context.Context) ContainmentReport {
+	if r != nil && r.ContainmentProbe != nil {
+		rep := r.ContainmentProbe(ctx)
+		if rep.CheckedAt == "" {
+			rep.CheckedAt = r.nowUTC().Format(time.RFC3339Nano)
+		}
+		if rep.Containment == ContainmentLocked {
+			rep.SandboxPosture = SandboxPostureLinuxLandlock
+		} else {
+			rep.Containment = ContainmentOpen
+			rep.SandboxPosture = SandboxPostureHostOSCore
+		}
+		return rep
+	}
+	return AssessContainment(ctx, r.nowUTC())
+}
+
+func (r *Runner) currentWorkspaceSignature() string {
+	r.mu.Lock()
+	cfg := r.Config
+	r.mu.Unlock()
+	return workspaceSignature(cfg)
+}
+
+func (r *Runner) RefreshContainment(ctx context.Context) ContainmentReport {
+	sig := r.currentWorkspaceSignature()
+	now := r.nowUTC()
+	rep := r.runContainmentProbe(ctx)
+	r.containmentMu.Lock()
+	r.lastContainment = rep
+	r.lastWorkspaceSig = sig
+	r.lastContainmentAt = now
+	sendFn := r.sendHelloFn
+	r.containmentMu.Unlock()
+	if sendFn != nil {
+		_ = sendFn(ctx)
+	}
+	return rep
+}
+
+func (r *Runner) EnsureContainmentFresh(ctx context.Context) (ContainmentReport, bool) {
+	sig := r.currentWorkspaceSignature()
+	now := r.nowUTC()
+	interval := r.containmentInterval()
+	r.containmentMu.Lock()
+	cached := r.lastContainment
+	sameSig := sig == r.lastWorkspaceSig
+	freshTime := !r.lastContainmentAt.IsZero() && now.Before(r.lastContainmentAt.Add(interval))
+	r.containmentMu.Unlock()
+	if cached.Containment != "" && sameSig && freshTime {
+		return cached, false
+	}
+	rep := r.runContainmentProbe(ctx)
+	r.containmentMu.Lock()
+	r.lastContainment = rep
+	r.lastWorkspaceSig = sig
+	r.lastContainmentAt = now
+	r.containmentMu.Unlock()
+	return rep, true
+}
+
+func (r *Runner) UpdateWorkspaces(ctx context.Context, workspaces []WorkspaceConfig) error {
+	if r == nil {
+		return newErr(ErrorCodeInvalidArgument, "runner must not be nil")
+	}
+	r.mu.Lock()
+	if r.Config == nil {
+		r.Config = &NodeConfig{
+			Role:               appdevice.RoleExecutor,
+			RemoteExecEnabled:  true,
+			MaxConcurrentTasks: DefaultMaxConcurrentTasks,
+		}
+	}
+	cp := *r.Config
+	cp.Workspaces = slices.Clone(workspaces)
+	r.Config = &cp
+	r.mu.Unlock()
+	r.RefreshContainment(ctx)
+	return nil
+}
+
+func (r *Runner) maybeReloadConfigFile() bool {
+	if r == nil || strings.TrimSpace(r.ConfigPath) == "" {
+		return false
+	}
+	info, err := os.Stat(r.ConfigPath)
+	if err != nil {
+		return false
+	}
+	modTime := info.ModTime()
+	r.containmentMu.Lock()
+	prevMod := r.lastConfigModTime
+	r.containmentMu.Unlock()
+	if !prevMod.IsZero() && !modTime.After(prevMod) {
+		return false
+	}
+	loaded, err := LoadNodeConfig(r.ConfigPath)
+	if err != nil {
+		return false
+	}
+	r.mu.Lock()
+	r.Config = loaded
+	r.mu.Unlock()
+	r.containmentMu.Lock()
+	r.lastConfigModTime = modTime
+	r.containmentMu.Unlock()
+	return true
+}
+
+func (r *Runner) buildHelloPayload(ctx context.Context) ([]byte, error) {
 	type desktopActionManifest struct {
 		ActionID    string         `json:"action_id"`
 		Summary     string         `json:"summary"`
@@ -681,18 +825,21 @@ func (r *Runner) buildHelloPayload() ([]byte, error) {
 	maxTasks := DefaultMaxConcurrentTasks
 	var workspaces []map[string]any
 	var capNames []string
-	if r.Config != nil {
-		if strings.TrimSpace(r.Config.Role) != "" {
-			role = strings.TrimSpace(r.Config.Role)
+	r.mu.Lock()
+	cfg := r.Config
+	r.mu.Unlock()
+	if cfg != nil {
+		if strings.TrimSpace(cfg.Role) != "" {
+			role = strings.TrimSpace(cfg.Role)
 		}
-		remoteExec = r.Config.RemoteExecEnabled || role == appdevice.RoleExecutor
-		if strings.TrimSpace(r.Config.MeshNodeID) != "" {
-			meshNodeID = strings.TrimSpace(r.Config.MeshNodeID)
+		remoteExec = cfg.RemoteExecEnabled || role == appdevice.RoleExecutor
+		if strings.TrimSpace(cfg.MeshNodeID) != "" {
+			meshNodeID = strings.TrimSpace(cfg.MeshNodeID)
 		}
-		if r.Config.MaxConcurrentTasks > 0 {
-			maxTasks = r.Config.MaxConcurrentTasks
+		if cfg.MaxConcurrentTasks > 0 {
+			maxTasks = cfg.MaxConcurrentTasks
 		}
-		for _, ws := range r.Config.Workspaces {
+		for _, ws := range cfg.Workspaces {
 			workspaces = append(workspaces, map[string]any{
 				"alias":     ws.Alias,
 				"label":     ws.Label,
@@ -700,7 +847,7 @@ func (r *Runner) buildHelloPayload() ([]byte, error) {
 				"read_only": ws.ReadOnly,
 			})
 		}
-		capNames = append(capNames, r.Config.Capabilities...)
+		capNames = append(capNames, cfg.Capabilities...)
 	}
 	if role == "" {
 		role = appdevice.RoleCompanion
@@ -724,6 +871,7 @@ func (r *Runner) buildHelloPayload() ([]byte, error) {
 	}
 	hello := map[string]any{
 		"protocol_version":    ProtocolVersionV1,
+		"protocol_major":      ProtocolMajorV2,
 		"node_class":          "desktop",
 		"os_platform":         nodeOSPlatform(),
 		"os_version":          runtime.GOARCH,
@@ -740,11 +888,18 @@ func (r *Runner) buildHelloPayload() ([]byte, error) {
 		if workspaces == nil {
 			workspaces = []map[string]any{}
 		}
-		hello["execution_profile"] = map[string]any{
-			"sandbox_posture":      LocalSandboxPosture(),
+		rep, _ := r.EnsureContainmentFresh(ctx)
+		execProf := map[string]any{
+			"sandbox_posture":      rep.SandboxPosture,
+			"containment":          rep.Containment,
+			"containment_at":       rep.CheckedAt,
 			"max_concurrent_tasks": maxTasks,
 			"workspaces":           workspaces,
 		}
+		if rep.Reason != "" {
+			execProf["containment_reason"] = rep.Reason
+		}
+		hello["execution_profile"] = execProf
 	}
 	return json.Marshal(hello)
 }
@@ -806,7 +961,15 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 
 	_, _ = r.Outbox.FlushHTTP(ctx, r.HTTPClient, r.Creds.ServerURL, r.Creds.BearerToken)
 
-	helloPayload, err := r.buildHelloPayload()
+	if strings.TrimSpace(r.ConfigPath) != "" {
+		if info, statErr := os.Stat(r.ConfigPath); statErr == nil {
+			r.containmentMu.Lock()
+			r.lastConfigModTime = info.ModTime()
+			r.containmentMu.Unlock()
+		}
+	}
+	r.RefreshContainment(ctx)
+	helloPayload, err := r.buildHelloPayload(ctx)
 	if err != nil {
 		return err
 	}
@@ -822,6 +985,21 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 	connCtx, connCancel := context.WithCancel(ctx)
 	defer connCancel()
 
+	r.containmentMu.Lock()
+	r.sendHelloFn = func(sCtx context.Context) error {
+		payload, hErr := r.buildHelloPayload(sCtx)
+		if hErr != nil {
+			return hErr
+		}
+		return writeFrame(sCtx, "node.hello", payload)
+	}
+	r.containmentMu.Unlock()
+	defer func() {
+		r.containmentMu.Lock()
+		r.sendHelloFn = nil
+		r.containmentMu.Unlock()
+	}()
+
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -833,6 +1011,15 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 			case <-connCtx.Done():
 				return
 			case <-ticker.C:
+				r.maybeReloadConfigFile()
+				if _, refreshed := r.EnsureContainmentFresh(connCtx); refreshed {
+					if payload, hErr := r.buildHelloPayload(connCtx); hErr == nil {
+						if wErr := writeFrame(connCtx, "node.hello", payload); wErr != nil {
+							connCancel()
+							return
+						}
+					}
+				}
 				now := r.nowUTC()
 				uptime := int64(now.Sub(startedAt).Seconds())
 				if uptime < 0 {
@@ -857,8 +1044,11 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 	defer wg.Wait()
 
 	maxTasks := DefaultMaxConcurrentTasks
-	if r.Config != nil && r.Config.MaxConcurrentTasks > 0 {
-		maxTasks = r.Config.MaxConcurrentTasks
+	r.mu.Lock()
+	cfg := r.Config
+	r.mu.Unlock()
+	if cfg != nil && cfg.MaxConcurrentTasks > 0 {
+		maxTasks = cfg.MaxConcurrentTasks
 	}
 	cmdSem := make(chan struct{}, maxTasks)
 
@@ -946,7 +1136,7 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 					_ = writeFrame(connCtx, "node.cmd.result", resPayload)
 				}
 			}
-		case "node.exec.v1":
+		case "node.exec.v2":
 			var execFrame ExecFrame
 			if err := json.Unmarshal(env.Payload, &execFrame); err != nil {
 				continue
@@ -983,6 +1173,22 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 				if mErr == nil {
 					_ = writeFrame(connCtx, "node.exec.result", resPayload)
 				}
+			}
+		case "node.exec.v1":
+			var execFrame ExecFrame
+			if err := json.Unmarshal(env.Payload, &execFrame); err != nil {
+				continue
+			}
+			resPayload, mErr := json.Marshal(ExecResultFrame{
+				CommandID:    execFrame.CommandID,
+				IntentID:     execFrame.IntentID,
+				Status:       "denied",
+				ErrorCode:    string(ErrorCodeInvalidArgument),
+				ErrorMessage: "node.exec.v1 is unsupported; use node.exec.v2",
+				Untrusted:    true,
+			})
+			if mErr == nil {
+				_ = writeFrame(connCtx, "node.exec.result", resPayload)
 			}
 		}
 	}

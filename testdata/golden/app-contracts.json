@@ -11186,6 +11186,9 @@
           "device_id",
           "fingerprint",
           "sandbox_posture",
+          "containment",
+          "containment_reason",
+          "containment_at",
           "workspaces"
         ]
       }

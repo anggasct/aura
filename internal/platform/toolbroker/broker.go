@@ -1132,7 +1132,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 					return ToolResult{}, dErr
 				}
 				if projectDecision.selectedFolder != nil && remoteDecision.DeviceName != "" {
-					projectDecision.previewLines = ProjectApprovalPreviewLines(canonical.ExecutionTarget, projectDecision.selectedFolder, remoteDecision.DeviceName)
+					projectDecision.previewLines = ProjectApprovalPreviewLinesWithContainment(canonical.ExecutionTarget, projectDecision.selectedFolder, remoteDecision.DeviceName, remoteDecision.Containment)
 				}
 			}
 		}
@@ -1377,17 +1377,19 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			return ToolResult{}, err
 		}
 		call := &authorization{
-			canonical:        &canonical,
-			definition:       definition,
-			decision:         decision,
-			previewLines:     previewLines,
-			targetDeviceName: remoteDecision.DeviceName,
-			exactDisplay:     definition.ExactDisplay || dynDecision.Outcome == DynamicPolicyRequireApproval || remoteDecision.ExactDisplay,
-			freshApproval:    dynDecision.FreshApproval,
-			bypass:           true,
-			preGate:          preGate,
-			strict:           strict,
-			expiry:           b.absoluteApprovalExpiry(canonical.Deadline),
+			canonical:         &canonical,
+			definition:        definition,
+			decision:          decision,
+			previewLines:      previewLines,
+			targetDeviceName:  remoteDecision.DeviceName,
+			containment:       remoteDecision.Containment,
+			containmentReason: remoteDecision.ContainmentReason,
+			exactDisplay:      definition.ExactDisplay || dynDecision.Outcome == DynamicPolicyRequireApproval || remoteDecision.ExactDisplay,
+			freshApproval:     dynDecision.FreshApproval,
+			bypass:            true,
+			preGate:           preGate,
+			strict:            strict,
+			expiry:            b.absoluteApprovalExpiry(canonical.Deadline),
 		}
 		authOutcome, err = b.authorize(ctx, slot, call)
 		approvalState = authOutcome.State
@@ -1449,6 +1451,8 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			decision:            decision,
 			previewLines:        previewLines,
 			targetDeviceName:    remoteDecision.DeviceName,
+			containment:         remoteDecision.Containment,
+			containmentReason:   remoteDecision.ContainmentReason,
 			purchasePayloadJSON: dynDecision.PurchasePayloadJSON,
 			exactDisplay:        definition.ExactDisplay || dynDecision.Outcome == DynamicPolicyRequireApproval || purchaseRequiresOwner || remoteDecision.ExactDisplay,
 			freshApproval:       dynDecision.FreshApproval || purchaseRequiresOwner,
@@ -1538,6 +1542,13 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	disableRetry := definition.ExternalDispatch || definition.DisableEffectRetry
 	if remoteDecision.Routed && remoteExec != nil {
 		rd := remoteDecision
+		if rd.AccessMode == "whole" ||
+			approvalState == ApprovalApproved ||
+			approvalState == ApprovalAttached ||
+			approvalState == ApprovalReplayed ||
+			approvalState == ApprovalBypass {
+			rd.OpenContainmentAllowed = true
+		}
 		effectiveAdapter = func(execCtx context.Context, execReq *ToolRequest, execConstraints approval.Constraints) (ToolResult, error) {
 			return remoteExec.ExecuteRemote(execCtx, execReq, &rd, execConstraints)
 		}
@@ -2508,24 +2519,26 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 	networkAllowed := decision.Constraints.AllowNetwork || call.definition.ReachesNetwork
 	standingTTL := b.standingGrantTTL
 	askCard := ask.Format(&ask.Input{
-		ToolName:         request.ToolName,
-		Server:           call.definition.Server,
-		PluginID:         pluginID,
-		Operation:        call.definition.Operation,
-		Arguments:        request.Arguments,
-		PreCallText:      request.PreCallText,
-		SessionID:        request.SessionID,
-		AgentID:          request.AgentID,
-		PrincipalID:      request.PrincipalID,
-		PrincipalClass:   requestClass(request),
-		Tainted:          request.Tainted,
-		Network:          networkAllowed,
-		Delegation:       request.Delegation,
-		ExecutionTarget:  request.ExecutionTarget,
-		TargetDeviceName: call.targetDeviceName,
-		StandingAllowed:  call.standingAllowed && requestClass(request) == principal.ClassTrusted && !request.Tainted && call.scopedGrantKey == "",
-		StandingTTL:      standingTTL,
-		Secrets:          secrets,
+		ToolName:          request.ToolName,
+		Server:            call.definition.Server,
+		PluginID:          pluginID,
+		Operation:         call.definition.Operation,
+		Arguments:         request.Arguments,
+		PreCallText:       request.PreCallText,
+		SessionID:         request.SessionID,
+		AgentID:           request.AgentID,
+		PrincipalID:       request.PrincipalID,
+		PrincipalClass:    requestClass(request),
+		Tainted:           request.Tainted,
+		Network:           networkAllowed,
+		Delegation:        request.Delegation,
+		ExecutionTarget:   request.ExecutionTarget,
+		TargetDeviceName:  call.targetDeviceName,
+		Containment:       call.containment,
+		ContainmentReason: call.containmentReason,
+		StandingAllowed:   call.standingAllowed && requestClass(request) == principal.ClassTrusted && !request.Tainted && call.scopedGrantKey == "",
+		StandingTTL:       standingTTL,
+		Secrets:           secrets,
 		Redact: func(text string) string {
 			return string(redact([]byte(text), secrets))
 		},

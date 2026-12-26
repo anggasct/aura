@@ -21,7 +21,13 @@ import (
 func signTestExecFrame(t *testing.T, priv ed25519.PrivateKey, frame *ExecFrame) *ExecFrame {
 	t.Helper()
 	if frame.ProtocolVersion == "" {
-		frame.ProtocolVersion = ProtocolVersionV1
+		frame.ProtocolVersion = ProtocolVersionV2
+	}
+	if frame.Containment == "" {
+		frame.Containment = ContainmentOpen
+	}
+	if frame.AccessMode == "" {
+		frame.AccessMode = AccessModeFolders
 	}
 	if frame.Args == nil {
 		frame.Args = json.RawMessage(`{}`)
@@ -401,7 +407,7 @@ func TestNodeExecutorContainmentDriftAndPanicAbort(t *testing.T) {
 			t.Fatalf("LoadNodeConfig: %v", err)
 		}
 		r1 := &Runner{Creds: runner.Creds, Config: loaded1}
-		h1, err := r1.buildHelloPayload()
+		h1, err := r1.buildHelloPayload(t.Context())
 		if err != nil {
 			t.Fatalf("buildHelloPayload 1: %v", err)
 		}
@@ -414,7 +420,7 @@ func TestNodeExecutorContainmentDriftAndPanicAbort(t *testing.T) {
 			t.Fatalf("LoadNodeConfig 2: %v", err)
 		}
 		r2 := &Runner{Creds: runner.Creds, Config: loaded2}
-		h2, err := r2.buildHelloPayload()
+		h2, err := r2.buildHelloPayload(t.Context())
 		if err != nil {
 			t.Fatalf("buildHelloPayload 2: %v", err)
 		}

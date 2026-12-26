@@ -7,12 +7,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
 	ProtocolVersionV1 = "node.v1"
+	ProtocolVersionV2 = "node.v2"
+	ProtocolMajorV1   = 1
+	ProtocolMajorV2   = 2
 	utcNanoLayout     = "2006-01-02T15:04:05.000000000Z"
 
 	NodeClassMobile        = "mobile"
@@ -28,6 +32,13 @@ const (
 
 	SandboxPostureLinuxLandlock = "linux_landlock"
 	SandboxPostureHostOSCore    = "host_os_core"
+
+	ContainmentLocked  = "locked"
+	ContainmentOpen    = "open"
+	ContainmentUnknown = "unknown"
+
+	AccessModeFolders = "folders"
+	AccessModeWhole   = "whole"
 
 	SigAlgEd25519 = "ed25519"
 
@@ -101,6 +112,7 @@ const (
 	FrameNodeAbort              = "node.abort"
 	FrameNodePresenceChanged    = "node.presence.changed"
 	FrameNodeExecV1             = "node.exec.v1"
+	FrameNodeExecV2             = "node.exec.v2"
 	FrameNodeExecStream         = "node.exec.stream"
 	FrameNodeExecResult         = "node.exec.result"
 	FrameNodeDesktopRPC         = "node.desktop.rpc"
@@ -117,6 +129,8 @@ const (
 
 	MaxCommandLeaseTTL       = 60 * time.Second
 	MaxRemoteExecLeaseTTL    = 300 * time.Second
+	MaxExecTimeout           = 24 * time.Hour
+	MaxExecTimeoutMS         = int64(MaxExecTimeout / time.Millisecond)
 	MaxStreamChunkBytes      = 16 * 1024
 	MaxDesktopPreviewBytes   = 256 * 1024
 	MaxGrounderPayloadBytes  = 512 * 1024
@@ -283,6 +297,10 @@ type ExecutionWorkspace struct {
 
 type ExecutionProfile struct {
 	SandboxPosture      string               `json:"sandbox_posture"`
+	Containment         string               `json:"containment,omitempty"`
+	ContainmentReason   string               `json:"containment_reason,omitempty"`
+	ContainmentAt       string               `json:"containment_at,omitempty"`
+	AccessMode          string               `json:"access_mode,omitempty"`
 	MaxConcurrentTasks  int                  `json:"max_concurrent_tasks"`
 	Workspaces          []ExecutionWorkspace `json:"workspaces"`
 	SupportedToolGroups []string             `json:"supported_tool_groups,omitempty"`
@@ -290,6 +308,7 @@ type ExecutionProfile struct {
 
 type NodeManifest struct {
 	ProtocolVersion   string               `json:"protocol_version"`
+	ProtocolMajor     int                  `json:"protocol_major,omitempty"`
 	NodeClass         string               `json:"node_class"`
 	OSPlatform        string               `json:"os_platform"`
 	OSVersion         string               `json:"os_version,omitempty"`
@@ -375,6 +394,7 @@ func CanonicalActionsDigest(actions []DesktopAction) (string, error) {
 type canonicalExecManifest struct {
 	DeviceRole          string               `json:"device_role"`
 	SandboxPosture      string               `json:"sandbox_posture"`
+	Containment         string               `json:"containment,omitempty"`
 	MaxConcurrentTasks  int                  `json:"max_concurrent_tasks"`
 	Workspaces          []ExecutionWorkspace `json:"workspaces"`
 	SupportedToolGroups []string             `json:"supported_tool_groups"`
@@ -393,12 +413,26 @@ func CanonicalExecutionManifestDigest(m *NodeManifest) (string, error) {
 		role = RoleCompanion
 	}
 	posture := SandboxPostureHostOSCore
+	containment := ""
 	maxTasks := 0
 	var workspaces []ExecutionWorkspace
 	var toolGroups []string
 	if m.ExecutionProfile != nil {
-		if ValidSandboxPosture(strings.TrimSpace(m.ExecutionProfile.SandboxPosture)) {
-			posture = strings.TrimSpace(m.ExecutionProfile.SandboxPosture)
+		rawContainment := strings.TrimSpace(m.ExecutionProfile.Containment)
+		switch rawContainment {
+		case ContainmentLocked:
+			if m.OSPlatform == "linux" && strings.TrimSpace(m.ExecutionProfile.ContainmentAt) != "" {
+				containment = ContainmentLocked
+				posture = SandboxPostureLinuxLandlock
+			} else {
+				containment = ContainmentOpen
+				posture = SandboxPostureHostOSCore
+			}
+		case ContainmentOpen:
+			containment = ContainmentOpen
+			posture = SandboxPostureHostOSCore
+		default:
+			posture = SandboxPostureHostOSCore
 		}
 		maxTasks = m.ExecutionProfile.MaxConcurrentTasks
 		workspaces = make([]ExecutionWorkspace, 0, len(m.ExecutionProfile.Workspaces))
@@ -436,6 +470,7 @@ func CanonicalExecutionManifestDigest(m *NodeManifest) (string, error) {
 	raw, err := canonicalJSON(canonicalExecManifest{
 		DeviceRole:          role,
 		SandboxPosture:      posture,
+		Containment:         containment,
 		MaxConcurrentTasks:  maxTasks,
 		Workspaces:          workspaces,
 		SupportedToolGroups: toolGroups,
@@ -604,6 +639,10 @@ type PresenceChangedFrame struct {
 	RemoteExecEnabled bool                    `json:"remote_exec_enabled"`
 	PanicHalted       bool                    `json:"panic_halted"`
 	SandboxPosture    string                  `json:"sandbox_posture"`
+	Containment       string                  `json:"containment"`
+	ContainmentReason string                  `json:"containment_reason,omitempty"`
+	ContainmentAt     string                  `json:"containment_at,omitempty"`
+	ProtocolMajor     int                     `json:"protocol_major"`
 	Workspaces        []PresenceWorkspaceView `json:"workspaces"`
 }
 
@@ -772,9 +811,12 @@ type ExecFrame struct {
 	ToolName           string          `json:"tool_name"`
 	ToolVersion        string          `json:"tool_version"`
 	WorkspaceAlias     string          `json:"workspace_alias"`
+	Containment        string          `json:"containment"`
+	AccessMode         string          `json:"access_mode"`
 	Args               json.RawMessage `json:"args"`
 	ArgsSHA256         string          `json:"args_sha256"`
 	TimeoutMS          int64           `json:"timeout_ms"`
+	Background         bool            `json:"background"`
 	VisibleIndicator   bool            `json:"visible_indicator"`
 	IssuedAt           string          `json:"issued_at"`
 	ExpiresAt          string          `json:"expires_at"`
@@ -828,16 +870,41 @@ func CanonicalExecSigningPayload(frame *ExecFrame) ([]byte, error) {
 	if argsHash == "" {
 		argsHash = CanonicalExecArgsHash(frame.Args)
 	}
-	parts := []string{
-		"aura-node-exec-v1",
-		frame.DeviceID,
-		frame.IntentID,
-		frame.CapabilityID,
-		frame.ToolName,
-		frame.WorkspaceAlias,
-		argsHash,
-		frame.IssuedAt,
-		frame.ExpiresAt,
+	var parts []string
+	if frame.ProtocolVersion == ProtocolVersionV1 {
+		parts = []string{
+			"aura-node-exec-v1",
+			frame.DeviceID,
+			frame.IntentID,
+			frame.CapabilityID,
+			frame.ToolName,
+			frame.WorkspaceAlias,
+			argsHash,
+			frame.IssuedAt,
+			frame.ExpiresAt,
+		}
+	} else {
+		proto := frame.ProtocolVersion
+		if proto == "" {
+			proto = ProtocolVersionV2
+		}
+		parts = []string{
+			"aura-node-exec-v2",
+			proto,
+			frame.DeviceID,
+			frame.IntentID,
+			frame.CommandID,
+			frame.CapabilityID,
+			frame.ToolName,
+			frame.WorkspaceAlias,
+			frame.Containment,
+			frame.AccessMode,
+			argsHash,
+			strconv.FormatInt(frame.TimeoutMS, 10),
+			strconv.FormatBool(frame.Background),
+			frame.IssuedAt,
+			frame.ExpiresAt,
+		}
 	}
 	for _, p := range parts[1:] {
 		if strings.ContainsRune(p, 0) {
@@ -920,6 +987,10 @@ type NodeTargetView struct {
 	RemoteExecEnabled    bool              `json:"remote_exec_enabled"`
 	PanicHalted          bool              `json:"panic_halted"`
 	SandboxPosture       string            `json:"sandbox_posture"`
+	Containment          string            `json:"containment"`
+	ContainmentReason    string            `json:"containment_reason,omitempty"`
+	ContainmentAt        string            `json:"containment_at,omitempty"`
+	ProtocolMajor        int               `json:"protocol_major"`
 	ManifestDrift        bool              `json:"manifest_drift"`
 	LastHeartbeatAt      string            `json:"last_heartbeat_at,omitempty"`
 	MeshNodeID           string            `json:"mesh_node_id,omitempty"`

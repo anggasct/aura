@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -24,19 +25,25 @@ const (
 	proxyListenBacklog   = 128
 )
 
+type canaryTarget struct {
+	ReadPath  string `json:"read_path"`
+	WritePath string `json:"write_path"`
+}
+
 type childConfig struct {
-	Profile            Profile  `json:"profile"`
-	WorkingDir         string   `json:"working_dir"`
-	WorkingDirReadOnly bool     `json:"working_dir_read_only,omitempty"`
-	Subdir             string   `json:"subdir,omitempty"`
-	ReadOnlyPaths      []string `json:"read_only_paths"`
-	ReadWritePaths     []string `json:"read_write_paths"`
-	AllowEnv           []string `json:"allow_env"`
-	Limits             Limits   `json:"limits"`
-	Command            string   `json:"command"`
-	Args               []string `json:"args"`
-	BrowserProxyFD     int      `json:"browser_proxy_fd,omitempty"`
-	KeepFDsEnd         uint     `json:"keep_fds_end,omitempty"`
+	Profile            Profile       `json:"profile"`
+	WorkingDir         string        `json:"working_dir"`
+	WorkingDirReadOnly bool          `json:"working_dir_read_only,omitempty"`
+	Subdir             string        `json:"subdir,omitempty"`
+	ReadOnlyPaths      []string      `json:"read_only_paths"`
+	ReadWritePaths     []string      `json:"read_write_paths"`
+	AllowEnv           []string      `json:"allow_env"`
+	Limits             Limits        `json:"limits"`
+	Command            string        `json:"command"`
+	Args               []string      `json:"args"`
+	Canary             *canaryTarget `json:"canary,omitempty"`
+	BrowserProxyFD     int           `json:"browser_proxy_fd,omitempty"`
+	KeepFDsEnd         uint          `json:"keep_fds_end,omitempty"`
 }
 
 func parseChildFDs(args []string) (configFD, errFD int) {
@@ -73,11 +80,46 @@ func RunChild() int {
 		reportChildInit(errFD, err)
 		return childInitFailedExit
 	}
+	if cfg.Canary != nil {
+		if err := executeCanaryTarget(cfg.Canary); err != nil {
+			_, _ = os.Stderr.WriteString(err.Error())
+			return 1
+		}
+		return 0
+	}
 	if err := unix.Exec(cfg.Command, append([]string{cfg.Command}, cfg.Args...), cfg.AllowEnv); err != nil {
 		reportChildInit(errFD, fmt.Errorf("exec %s: %w", cfg.Command, err))
 		return childInitFailedExit
 	}
 	return 0
+}
+
+func isContainmentErrno(err error) bool {
+	return errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) ||
+		errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM)
+}
+
+func executeCanaryTarget(target *canaryTarget) error {
+	if target == nil || target.ReadPath == "" || target.WritePath == "" {
+		return errors.New("invalid canary target")
+	}
+	readFD, readErr := unix.Open(target.ReadPath, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if readErr == nil {
+		_ = unix.Close(readFD)
+		return errors.New("outside read succeeded")
+	}
+	if !isContainmentErrno(readErr) {
+		return fmt.Errorf("outside read failed without EACCES/EPERM: %w", readErr)
+	}
+	writeFD, writeErr := unix.Open(target.WritePath, unix.O_CREAT|unix.O_WRONLY|unix.O_CLOEXEC, 0o600)
+	if writeErr == nil {
+		_ = unix.Close(writeFD)
+		return errors.New("outside write succeeded")
+	}
+	if !isContainmentErrno(writeErr) {
+		return fmt.Errorf("outside write failed without EACCES/EPERM: %w", writeErr)
+	}
+	return nil
 }
 
 func readChildConfig(configFD int) (childConfig, error) {

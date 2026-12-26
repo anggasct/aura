@@ -18,6 +18,11 @@ type RemoteTargetDecision struct {
 	WorkspaceAlias          string
 	WorkspaceRootPath       string
 	SandboxPosture          string
+	Containment             string
+	ContainmentReason       string
+	AccessMode              string
+	ProtocolMajor           int
+	OpenContainmentAllowed  bool
 	ExecutionManifestSHA256 string
 	CapabilityID            string
 	PolicyMode              string
@@ -59,9 +64,12 @@ func remoteTargetBindingDigest(d *RemoteTargetDecision) string {
 		return ""
 	}
 	payload := strings.Join([]string{
-		"aura-remote-target-v1",
+		"aura-remote-target-v2",
 		strings.TrimSpace(d.DeviceID),
 		strings.TrimSpace(d.WorkspaceAlias),
+		strings.TrimSpace(d.WorkspaceRootPath),
+		strings.TrimSpace(d.Containment),
+		strings.TrimSpace(d.AccessMode),
 		strings.TrimSpace(d.ExecutionManifestSHA256),
 	}, "\x00")
 	sum := sha256.Sum256([]byte(payload))

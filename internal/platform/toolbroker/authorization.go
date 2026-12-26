@@ -28,6 +28,8 @@ type authorization struct {
 
 	previewLines        []string
 	targetDeviceName    string
+	containment         string
+	containmentReason   string
 	purchasePayloadJSON string
 
 	exactDisplay       bool

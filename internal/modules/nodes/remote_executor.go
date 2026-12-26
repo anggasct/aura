@@ -254,15 +254,15 @@ func (e *serviceRemoteExecutor) EvaluateTarget(ctx context.Context, req *toolbro
 	}
 
 	deviceName := e.svc.deviceDisplayName(ctx, node.DeviceID)
+	containment, containmentReason, _ := containmentFromNode(&node)
+	accessMode := accessModeFromNode(&node)
 	posture := sandboxPostureFromNode(&node)
+	protocolMajor := protocolMajorFromNode(&node)
 	wsAlias := ""
 	wsRoot := ""
 	if resolvedWS != nil {
 		wsAlias = resolvedWS.WorkspaceAlias
 		wsRoot = resolvedWS.RootPath
-		if ValidSandboxPosture(resolvedWS.SandboxPosture) {
-			posture = resolvedWS.SandboxPosture
-		}
 	}
 	previewLines := []string{
 		fmt.Sprintf("Target Node: %s (%s, %s)", deviceName, node.DeviceID, node.OSPlatform),
@@ -270,12 +270,23 @@ func (e *serviceRemoteExecutor) EvaluateTarget(ctx context.Context, req *toolbro
 	if wsAlias != "" {
 		previewLines = append(previewLines, fmt.Sprintf("Workspace: %s (%s)", wsAlias, wsRoot))
 	}
-	previewLines = append(previewLines, "Containment: "+posture)
+	previewLines = append(previewLines, "Containment: "+containmentDisplay(containment, containmentReason))
+	isCommandCap := capID == CapRemoteExec
+	if containment == ContainmentOpen && isCommandCap {
+		previewLines = append(previewLines, fmt.Sprintf("This command can reach everything of your account on %s, not only your folders.", deviceName))
+	}
 
 	spec, _ := LookupCapability(capID)
-	highRiskExec := capID == CapRemoteExec && isHighRiskRemoteExecArgs(req.Arguments)
-	requireApproval := capRec.Policy == PolicyAskEachTime || capID == CapRemoteBrowserDesktop || highRiskExec || req.Tainted
-	noStandingGrant := capRec.Policy == PolicyAskEachTime || capID == CapRemoteBrowserDesktop || highRiskExec || req.Tainted
+	highRiskExec := isCommandCap && isHighRiskRemoteExecArgs(req.Arguments)
+	openCommandRequiresAsk := containment == ContainmentOpen && isCommandCap
+	wholeCommandRequiresAsk := accessMode == AccessModeWhole && isCommandCap
+	requireApproval := capRec.Policy == PolicyAskEachTime ||
+		capID == CapRemoteBrowserDesktop ||
+		highRiskExec ||
+		req.Tainted ||
+		openCommandRequiresAsk ||
+		wholeCommandRequiresAsk
+	noStandingGrant := requireApproval
 	exactDisplay := noStandingGrant || requireApproval
 
 	return toolbroker.RemoteTargetDecision{
@@ -286,6 +297,10 @@ func (e *serviceRemoteExecutor) EvaluateTarget(ctx context.Context, req *toolbro
 		WorkspaceAlias:          wsAlias,
 		WorkspaceRootPath:       wsRoot,
 		SandboxPosture:          posture,
+		Containment:             containment,
+		ContainmentReason:       containmentReason,
+		AccessMode:              accessMode,
+		ProtocolMajor:           protocolMajor,
 		ExecutionManifestSHA256: node.ExecutionManifestSHA256,
 		CapabilityID:            capID,
 		PolicyMode:              capRec.Policy,
@@ -321,6 +336,23 @@ func (e *serviceRemoteExecutor) ExecuteRemote(
 	if ownerID == "" {
 		ownerID = principal.OwnerID
 	}
+	if decision.Containment == ContainmentOpen && decision.CapabilityID == CapRemoteExec && !decision.OpenContainmentAllowed {
+		_, _ = s.store.RecordUsageLog(ctx, &UsageLogRecord{
+			OwnerID:          ownerID,
+			DeviceID:         decision.DeviceID,
+			CapabilityID:     decision.CapabilityID,
+			Action:           req.ToolName,
+			IntentID:         req.EffectIntentID,
+			SessionID:        req.SessionID,
+			TurnID:           req.TurnID,
+			PersonaID:        req.AgentID,
+			Status:           UsageStatusDenied,
+			VisibleIndicator: decision.VisibleIndicator,
+			SummaryRedacted:  "open containment command rejected without explicit authorization",
+			CompletedAt:      formatUTCNano(s.clock()),
+		})
+		return toolbroker.ToolResult{}, toolbroker.NotPerformed("approval_required", errorf(ErrorCodeToolTierDenied, "open containment command on device %q requires explicit owner confirmation, Full access, or whole-device access", decision.DeviceID))
+	}
 	if s.transport == nil || !s.transport.IsDeviceOnline(decision.DeviceID) {
 		_, _ = s.store.RecordUsageLog(ctx, &UsageLogRecord{
 			OwnerID:          ownerID,
@@ -351,23 +383,48 @@ func (e *serviceRemoteExecutor) ExecuteRemote(
 	if decision.CapabilityID == CapRemoteExec {
 		maxTTL = MaxRemoteExecLeaseTTL
 	}
-	timeout := constraints.Timeout
-	if timeout <= 0 {
-		timeout = time.Duration(s.cfg.CommandTimeout)
+	execTimeout := constraints.Timeout
+	if execTimeout <= 0 {
+		execTimeout = time.Duration(s.cfg.CommandTimeout)
 	}
-	if timeout <= 0 {
-		timeout = 30 * time.Second
+	if execTimeout <= 0 {
+		execTimeout = 30 * time.Second
 	}
-	if timeout > maxTTL {
-		timeout = maxTTL
+	if execTimeout > MaxExecTimeout {
+		execTimeout = MaxExecTimeout
 	}
+	leaseTTL := min(execTimeout, maxTTL)
 	now := s.clock()
 	args := req.Arguments
 	if len(args) == 0 {
 		args = json.RawMessage(`{}`)
 	}
+	var execArgFlags struct {
+		Background bool `json:"background"`
+	}
+	_ = json.Unmarshal(args, &execArgFlags)
+	containment := strings.TrimSpace(decision.Containment)
+	if containment == "" {
+		containment = ContainmentOpen
+	}
+	accessMode := strings.TrimSpace(decision.AccessMode)
+	if accessMode == "" {
+		accessMode = AccessModeFolders
+	}
+	useV2 := decision.ProtocolMajor >= ProtocolMajorV2
+	frameProto := ProtocolVersionV2
+	frameType := FrameNodeExecV2
+	timeoutMS := execTimeout.Milliseconds()
+	if !useV2 {
+		frameProto = ProtocolVersionV1
+		frameType = FrameNodeExecV1
+		if execTimeout > maxTTL {
+			execTimeout = maxTTL
+			timeoutMS = execTimeout.Milliseconds()
+		}
+	}
 	execFrame := &ExecFrame{
-		ProtocolVersion:  ProtocolVersionV1,
+		ProtocolVersion:  frameProto,
 		IntentID:         intentID,
 		CommandID:        commandID,
 		DeviceID:         decision.DeviceID,
@@ -375,12 +432,15 @@ func (e *serviceRemoteExecutor) ExecuteRemote(
 		ToolName:         req.ToolName,
 		ToolVersion:      req.ToolVersion,
 		WorkspaceAlias:   decision.WorkspaceAlias,
+		Containment:      containment,
+		AccessMode:       accessMode,
 		Args:             args,
 		ArgsSHA256:       CanonicalExecArgsHash(args),
-		TimeoutMS:        timeout.Milliseconds(),
+		TimeoutMS:        timeoutMS,
+		Background:       execArgFlags.Background,
 		VisibleIndicator: decision.VisibleIndicator,
 		IssuedAt:         formatUTCNano(now),
-		ExpiresAt:        formatUTCNano(now.Add(timeout)),
+		ExpiresAt:        formatUTCNano(now.Add(leaseTTL)),
 	}
 	if err := SignExecLease(execFrame, s.signer.Sign); err != nil {
 		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeInvalidArgument), err)
@@ -424,7 +484,7 @@ func (e *serviceRemoteExecutor) ExecuteRemote(
 
 	hubFrame := &turn.HubFrame{
 		Stream:  turn.HubStreamNode,
-		Type:    FrameNodeExecV1,
+		Type:    frameType,
 		Payload: payload,
 	}
 	if sendErr := s.transport.SendToDevice(ctx, decision.DeviceID, hubFrame); sendErr != nil {
@@ -435,7 +495,7 @@ func (e *serviceRemoteExecutor) ExecuteRemote(
 		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeRemoteNodeOffline), errorf(ErrorCodeRemoteNodeOffline, "device %q is offline or unreachable", decision.DeviceID))
 	}
 
-	timer := time.NewTimer(timeout)
+	timer := time.NewTimer(execTimeout)
 	defer timer.Stop()
 
 	select {
@@ -485,6 +545,9 @@ func (e *serviceRemoteExecutor) ExecuteRemote(
 				_ = s.store.CompleteUsageLog(ctx, logID, UsageStatusDenied, true, res.ErrorMessage, "")
 			}
 			s.metrics.recordCommand(ctx, NodeClassDesktop, decision.CapabilityID, UsageStatusDenied, s.clock().Sub(start))
+			if res.ErrorCode == string(ErrorCodeContainmentUnavailable) {
+				return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeContainmentUnavailable), errorf(ErrorCodeContainmentUnavailable, "remote node refused locked execution: %s", res.ErrorMessage))
+			}
 			return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeRemoteNodeCapabilityDisabled), errorf(ErrorCodeRemoteNodeCapabilityDisabled, "remote node denied execution: %s", res.ErrorMessage))
 		case "timed_out":
 			if logID != "" {

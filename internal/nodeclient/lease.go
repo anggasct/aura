@@ -13,6 +13,8 @@ import (
 
 const (
 	ProtocolVersionV1  = "node.v1"
+	ProtocolVersionV2  = "node.v2"
+	ProtocolMajorV2    = 2
 	SigAlgEd25519      = "ed25519"
 	MaxCommandLeaseTTL = 60 * time.Second
 	maxReplayEntries   = 4096

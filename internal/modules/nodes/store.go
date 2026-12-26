@@ -299,7 +299,7 @@ func (s *Store) UpsertHello(ctx context.Context, deviceID, ownerID string, manif
 		if syncErr != nil {
 			return syncErr
 		}
-		wsDrifted, wsErr := s.syncWorkspacesTx(txCtx, deviceID, manifest.ExecutionProfile, execDigest, nowStr)
+		wsDrifted, wsErr := s.syncWorkspacesTx(txCtx, deviceID, manifest.OSPlatform, manifest.ExecutionProfile, execDigest, nowStr)
 		if wsErr != nil {
 			return wsErr
 		}
@@ -494,13 +494,13 @@ func (s *Store) syncCapabilitiesTx(ctx context.Context, deviceID string, caps []
 	return drifted, nil
 }
 
-func (s *Store) syncWorkspacesTx(ctx context.Context, deviceID string, profile *ExecutionProfile, execDigest, nowStr string) (bool, error) {
+func (s *Store) syncWorkspacesTx(ctx context.Context, deviceID, osPlatform string, profile *ExecutionProfile, execDigest, nowStr string) (bool, error) {
 	conn := dbsqlite.Conn(ctx, s.db)
 	posture := SandboxPostureHostOSCore
 	var workspaces []ExecutionWorkspace
 	if profile != nil {
-		if ValidSandboxPosture(strings.TrimSpace(profile.SandboxPosture)) {
-			posture = strings.TrimSpace(profile.SandboxPosture)
+		if osPlatform == "linux" && strings.TrimSpace(profile.Containment) == ContainmentLocked && strings.TrimSpace(profile.ContainmentAt) != "" {
+			posture = SandboxPostureLinuxLandlock
 		}
 		workspaces = profile.Workspaces
 	}
@@ -1427,6 +1427,7 @@ func (s *Store) CreateWorkspaceApprovalRequest(ctx context.Context, deviceID, al
 	if ws.ReadOnly {
 		modeStr = "read-only"
 	}
+	containment, containmentReason, _ := containmentFromNode(&node)
 	card := &durable.ApprovalCard{
 		TokenID:           tokenID,
 		ApprovalID:        WorkspaceApprovalToolPrefix + reqID,
@@ -1443,7 +1444,7 @@ func (s *Store) CreateWorkspaceApprovalRequest(ctx context.Context, deviceID, al
 		RequesterClass:    string(principal.ClassOwner),
 		PersonaID:         "main",
 		Channel:           durable.ApprovalChannelApp,
-		CardText:          fmt.Sprintf("Approve workspace %s (%s, %s) on device %s\nContainment: %s", alias, ws.RootPath, modeStr, deviceID, ws.SandboxPosture),
+		CardText:          fmt.Sprintf("Approve workspace %s (%s, %s) on device %s\nContainment: %s", alias, ws.RootPath, modeStr, deviceID, containmentDisplay(containment, containmentReason)),
 		FullArgumentsText: &fullArgs,
 		State:             durable.ApprovalCardStatePending,
 		CreatedAt:         now,
