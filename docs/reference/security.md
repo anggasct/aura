@@ -30,7 +30,9 @@ When Aura reads a web page, opens an incoming email, inspects an external reposi
 Aura tracks the source of information throughout each conversation:
 
 - **Direct Owner Instructions:** Requests that come directly from you.
-- **External / Untrusted Content:** Content loaded from web pages, emails, non-owner chats, or external files.
+- **External / Untrusted Content:** Content loaded from web pages, emails, non-owner chats, or uploaded/synced documents.
+- **Documents as Outside Text & Scoped Taint:** Uploaded files in **My documents** (`my-documents`) default to on-demand retrieval and `untrusted` status so uploading a document never silently injects into or taints unrelated chats. Only turns that retrieve unvouched passages via `kb_search` or `kb_read` are marked tainted, preventing prompt-injection text inside documents from triggering actions without your explicit approval.
+- **Proof-Gated Memory Actions:** Keeping learned facts without Passkey/biometric confirmation is strictly limited on the server to untainted derived facts from direct owner chats (`app`, `terminal`, `discord`, `telegram`) with zero attachments or forwarded messages. Keeping facts with outside/mixed/tainted evidence, attaching server folders, trusting a collection, or running **Erase for good** always requires fresh hardware/Passkey confirmation (`unlock_proof`).
 
 Whenever untrusted external content enters a conversation:
 

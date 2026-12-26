@@ -256,13 +256,49 @@ func (s *TurnStore) DeleteSessionsByID(ctx context.Context, ownerID string, ids 
 	if err != nil {
 		return fmt.Errorf("encode session ids: %w", err)
 	}
-	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
-		`DELETE FROM session WHERE owner_id = ? AND id IN (SELECT value FROM json_each(?))`,
-		ownerID, string(encoded),
-	); err != nil {
-		return classify(fmt.Errorf("delete sessions: %w", err))
-	}
-	return nil
+	hooks := s.snapshotSessionDeleteHooks()
+	return sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := sqlite.Conn(txCtx, s.db)
+		var matched []string
+		if err := func() error {
+			rows, qErr := conn.QueryContext(txCtx,
+				`SELECT id FROM session WHERE owner_id = ? AND id IN (SELECT value FROM json_each(?))`,
+				ownerID, string(encoded),
+			)
+			if qErr != nil {
+				return classify(fmt.Errorf("select sessions for delete: %w", qErr))
+			}
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var id string
+				if sErr := rows.Scan(&id); sErr != nil {
+					return classify(fmt.Errorf("scan session for delete: %w", sErr))
+				}
+				matched = append(matched, id)
+			}
+			if rErr := rows.Err(); rErr != nil {
+				return classify(fmt.Errorf("iterate sessions for delete: %w", rErr))
+			}
+			return nil
+		}(); err != nil {
+			return err
+		}
+		if len(matched) == 0 {
+			return nil
+		}
+		if _, err := conn.ExecContext(txCtx,
+			`DELETE FROM session WHERE owner_id = ? AND id IN (SELECT value FROM json_each(?))`,
+			ownerID, string(encoded),
+		); err != nil {
+			return classify(fmt.Errorf("delete sessions: %w", err))
+		}
+		for _, hook := range hooks {
+			if err := hook(txCtx, ownerID, matched); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 type acceptedTurnPair struct {

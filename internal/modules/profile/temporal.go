@@ -144,15 +144,17 @@ type TimelineQuery struct {
 }
 
 type SetFactInput struct {
-	OwnerID    string
-	AgentID    string
-	Category   string
-	Key        string
-	Value      string
-	Origin     string
-	ValidFrom  *time.Time
-	ValidUntil *time.Time
-	Entities   []EntityLinkInput
+	OwnerID      string
+	AgentID      string
+	Category     string
+	Key          string
+	Value        string
+	Sentence     string
+	SentenceLang string
+	Origin       string
+	ValidFrom    *time.Time
+	ValidUntil   *time.Time
+	Entities     []EntityLinkInput
 }
 
 type DateFactInput struct {
@@ -167,15 +169,17 @@ type DateFactInput struct {
 }
 
 type TemporalProposal struct {
-	OwnerID    string
-	AgentID    string
-	Category   string
-	Key        string
-	Value      string
-	ValidFrom  *time.Time
-	ValidUntil *time.Time
-	Entities   []EntityLinkInput
-	Evidence   *Evidence
+	OwnerID      string
+	AgentID      string
+	Category     string
+	Key          string
+	Value        string
+	Sentence     string
+	SentenceLang string
+	ValidFrom    *time.Time
+	ValidUntil   *time.Time
+	Entities     []EntityLinkInput
+	Evidence     *Evidence
 }
 
 type ForgetRequest struct {
@@ -1147,7 +1151,8 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 		ftsMatch := textsearch.FTSAndQuery(textsearch.FilterStopwords(tokens))
 		sqlQuery.WriteString(`SELECT DISTINCT f.id, f.owner_id, f.agent_id, f.category, f.fact_key, f.fact_value, f.value_digest, f.status, f.origin,
 			f.owner_verified, f.confidence, f.confidence_policy_version, f.conflicts_with_id,
-			f.superseded_by_id, f.valid_from, f.valid_until, f.faded_at, f.created_at, f.updated_at, f.taint_source
+			f.superseded_by_id, f.valid_from, f.valid_until, f.faded_at, f.created_at, f.updated_at, f.taint_source,
+			f.sentence, f.sentence_lang, f.last_used_at
 			FROM profile_fact_fts
 			JOIN profile_fact f ON f.rowid = profile_fact_fts.rowid`)
 		if len(entityIDs) > 0 {
@@ -1158,7 +1163,8 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 	} else {
 		sqlQuery.WriteString(`SELECT DISTINCT f.id, f.owner_id, f.agent_id, f.category, f.fact_key, f.fact_value, f.value_digest, f.status, f.origin,
 			f.owner_verified, f.confidence, f.confidence_policy_version, f.conflicts_with_id,
-			f.superseded_by_id, f.valid_from, f.valid_until, f.faded_at, f.created_at, f.updated_at, f.taint_source
+			f.superseded_by_id, f.valid_from, f.valid_until, f.faded_at, f.created_at, f.updated_at, f.taint_source,
+			f.sentence, f.sentence_lang, f.last_used_at
 			FROM profile_fact f`)
 		if len(entityIDs) > 0 {
 			sqlQuery.WriteString(` JOIN profile_fact_entity fe ON fe.fact_id = f.id`)
@@ -1263,7 +1269,8 @@ func (s *SQLiteStore) TimelineFacts(ctx context.Context, query *TimelineQuery) (
 		entClause, entArgs := agentInClause("fe.entity_id", entityIDs)
 		sqlQuery := `SELECT DISTINCT f.id, f.owner_id, f.agent_id, f.category, f.fact_key, f.fact_value, f.value_digest, f.status, f.origin,
 			f.owner_verified, f.confidence, f.confidence_policy_version, f.conflicts_with_id,
-			f.superseded_by_id, f.valid_from, f.valid_until, f.faded_at, f.created_at, f.updated_at, f.taint_source
+			f.superseded_by_id, f.valid_from, f.valid_until, f.faded_at, f.created_at, f.updated_at, f.taint_source,
+			f.sentence, f.sentence_lang, f.last_used_at
 			FROM profile_fact f
 			JOIN profile_fact_entity fe ON fe.fact_id = f.id
 			WHERE f.owner_id = ? AND f.status != 'deleted' AND ` + entClause
@@ -1475,7 +1482,8 @@ func (s *SQLiteStore) ResolveForgetTargets(ctx context.Context, req *ForgetReque
 		clause, entArgs := agentInClause("fe.entity_id", entityIDs)
 		sqlQuery := `SELECT DISTINCT f.id, f.owner_id, f.agent_id, f.category, f.fact_key, f.fact_value, f.value_digest, f.status, f.origin,
 			f.owner_verified, f.confidence, f.confidence_policy_version, f.conflicts_with_id,
-			f.superseded_by_id, f.valid_from, f.valid_until, f.faded_at, f.created_at, f.updated_at, f.taint_source
+			f.superseded_by_id, f.valid_from, f.valid_until, f.faded_at, f.created_at, f.updated_at, f.taint_source,
+			f.sentence, f.sentence_lang, f.last_used_at
 			FROM profile_fact f
 			JOIN profile_fact_entity fe ON fe.fact_id = f.id
 			WHERE f.owner_id = ? AND f.status != 'deleted' AND ` + clause

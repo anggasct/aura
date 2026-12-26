@@ -112,11 +112,22 @@ func (p *Provider) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]tu
 	if evidence != nil {
 		content := turn.RenderUntrustedRecallBounded(evidence, recallRenderByteBudget(p.service.tokens))
 		if content != "" {
+			var docIDs []string
+			for i := range evidence.Documents {
+				if id := strings.TrimSpace(evidence.Documents[i].ID); id != "" {
+					docIDs = append(docIDs, id)
+				}
+			}
+			var used *turn.ContextUsed
+			if len(docIDs) > 0 {
+				used = &turn.ContextUsed{MemoryDocIDs: docIDs}
+			}
 			block := turn.ContextBlock{
 				Order:     turn.ContextOrderRecall,
 				Placement: turn.ContextPlacementEphemeral,
 				Content:   content,
 				Caveat:    turn.RecallEvidenceCaveat,
+				Used:      used,
 			}
 			if evidence.Tainted {
 				block.Taint = &turn.TaintMark{Source: turn.TaintSourceRecall}

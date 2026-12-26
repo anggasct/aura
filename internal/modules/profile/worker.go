@@ -246,7 +246,8 @@ func (e *Extractor) handle(ctx stdcontext.Context, job Job, queueAge time.Durati
 		return
 	}
 	now = time.Now().UTC()
-	for _, candidate := range candidates {
+	for i := range candidates {
+		candidate := &candidates[i]
 		candidate.Category = NormalizeDerivedCategory(candidate.Category, candidate.Key, candidate.Value)
 		if reason := DerivedSensitiveReason(candidate.Category, candidate.Key, candidate.Value, e.scanner); reason != "" {
 			outcome.Screened++
@@ -260,6 +261,13 @@ func (e *Extractor) handle(ctx stdcontext.Context, job Job, queueAge time.Durati
 			outcome.Skipped++
 			continue
 		}
+		validatedSentence, validSentence := ValidateSentence(candidate.Key, candidate.Value, candidate.Sentence, candidate.ValueTranslation)
+		sentenceLang := ""
+		if validSentence {
+			sentenceLang = normalizeSentenceLang(candidate.SentenceLang)
+		} else {
+			validatedSentence = ""
+		}
 		evidence := 0
 		for _, sequence := range candidate.Sources {
 			event, ok := bySequence[sequence]
@@ -268,14 +276,16 @@ func (e *Extractor) handle(ctx stdcontext.Context, job Job, queueAge time.Durati
 			}
 			taintSource := e.taintSourceAt(ctx, job.SessionID, event.Sequence, job.OwnerID)
 			_, err := e.service.ProposeTemporalFact(ctx, &TemporalProposal{
-				OwnerID:    job.OwnerID,
-				AgentID:    agentID,
-				Category:   candidate.Category,
-				Key:        candidate.Key,
-				Value:      candidate.Value,
-				ValidFrom:  candidate.ValidFrom,
-				ValidUntil: candidate.ValidUntil,
-				Entities:   candidate.Entities,
+				OwnerID:      job.OwnerID,
+				AgentID:      agentID,
+				Category:     candidate.Category,
+				Key:          candidate.Key,
+				Value:        candidate.Value,
+				Sentence:     validatedSentence,
+				SentenceLang: sentenceLang,
+				ValidFrom:    candidate.ValidFrom,
+				ValidUntil:   candidate.ValidUntil,
+				Entities:     candidate.Entities,
 				Evidence: &Evidence{
 					SourceEventID: event.ID,
 					SourceDigest:  ValueDigest(event.Text),

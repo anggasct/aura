@@ -322,8 +322,8 @@ func TestNewServiceValidatesMinVectorCosineAndEventTTL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService(default): %v", err)
 	}
-	if svc.minVectorCosine != defaultMinVectorCosine || svc.eventTTL != 0 {
-		t.Fatalf("defaults = cosine:%v ttl:%v, want %v / 0", svc.minVectorCosine, svc.eventTTL, defaultMinVectorCosine)
+	if svc.minVectorCosine != defaultMinVectorCosine || svc.eventTTL.Load() != 0 {
+		t.Fatalf("defaults = cosine:%v ttl:%v, want %v / 0", svc.minVectorCosine, time.Duration(svc.eventTTL.Load()), defaultMinVectorCosine)
 	}
 }
 

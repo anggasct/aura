@@ -162,6 +162,16 @@ SET approval_expires_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+24 hours')
 WHERE approval_mode = 'bypass' AND approval_expires_at IS NULL;
 `
 
+const sessionLearnStepVersion = 159
+
+const sessionLearnStepSQL = `
+ALTER TABLE session ADD COLUMN learn INTEGER NOT NULL DEFAULT 1 CHECK (learn IN (0, 1));
+
+UPDATE session
+SET learn = 0
+WHERE json_extract(options_json, '$.learn') = 0;
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "turn",
@@ -177,6 +187,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: sessionSecurityModesStepVersion, SQL: sessionSecurityModesStepSQL},
 			{Version: sessionOwnerUpdatedIndexStepVersion, SQL: sessionOwnerUpdatedIndexStepSQL},
 			{Version: sessionApprovalExpiryAndOptionsStepVersion, SQL: sessionApprovalExpiryAndOptionsStepSQL},
+			{Version: sessionLearnStepVersion, SQL: sessionLearnStepSQL},
 		},
 	}
 }

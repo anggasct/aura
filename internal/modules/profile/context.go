@@ -26,6 +26,7 @@ func (m *Module) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]turn
 		}
 		allowedAgents = agents
 	}
+	now := time.Now().UTC()
 	part, err := m.service.Retrieve(ctx, &RetrieveQuery{
 		OwnerID:       principal.OwnerID,
 		AllowedAgents: allowedAgents,
@@ -33,17 +34,49 @@ func (m *Module) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]turn
 		MaxTokens:     m.maxTokens,
 		VerifiedOnly:  true,
 		StatedKeys:    m.stated,
-	}, time.Now().UTC())
+	}, now)
 	if err != nil {
 		return nil, err
 	}
+	var aboutBody string
+	if m.store != nil {
+		if about, found, aErr := m.store.GetOwnerAbout(ctx, principal.OwnerID); aErr == nil && found {
+			trimmed := strings.TrimSpace(about.Body)
+			if trimmed != "" && (m.service.scanner == nil || !m.service.scanner.Contains(trimmed)) {
+				aboutBody = trimmed
+			}
+		}
+	}
 	block := strings.TrimSpace(part.Render())
+	if aboutBody != "" {
+		aboutSection := "[owner_about]\n" + aboutBody + "\n[/owner_about]"
+		if block == "" {
+			block = aboutSection
+		} else {
+			block = aboutSection + "\n\n" + block
+		}
+	}
 	if block == "" {
 		return nil, nil
+	}
+	var usedIDs []string
+	if len(part.Facts) > 0 {
+		usedIDs = make([]string, 0, len(part.Facts))
+		for i := range part.Facts {
+			usedIDs = append(usedIDs, part.Facts[i].ID)
+		}
+		if m.store != nil {
+			_ = m.store.TouchFactsLastUsed(ctx, usedIDs, now)
+		}
+	}
+	var used *turn.ContextUsed
+	if len(usedIDs) > 0 {
+		used = &turn.ContextUsed{ProfileFactIDs: usedIDs}
 	}
 	return []turn.ContextBlock{{
 		Order:   turn.ContextOrderProfile,
 		Content: block,
+		Used:    used,
 	}}, nil
 }
 

@@ -41,7 +41,7 @@ const (
 
 const (
 	defaultSummaryPromptVersion = "memory-summary-v1"
-	defaultSummaryTTL           = 720 * time.Hour
+	defaultSummaryTTL           = 8760 * time.Hour
 )
 
 const (
@@ -261,17 +261,23 @@ type Summarizer interface {
 	Summarize(ctx context.Context, prompt *SummaryPrompt) (string, error)
 }
 
+type SessionLearnChecker interface {
+	IsSessionLearnEnabled(ctx context.Context, sessionID string) (bool, error)
+}
+
 type ServiceOptions struct {
 	MaxDocuments         int
 	TokenBudget          int
 	MaxContentBytes      int
 	SummaryTTL           time.Duration
+	SummaryTTLSet        bool
 	EventTTL             time.Duration
 	FallbackMaxDocuments int
 	FallbackTokenBudget  int
 	RangeThreshold       int
 	RangeLiveWindow      int
 	TaintMarks           TaintMarksReader
+	LearnChecker         SessionLearnChecker
 	Observer             Observer
 	EmbeddingEnabled     bool
 	Embedder             Embedder
@@ -291,6 +297,7 @@ type Service struct {
 	secrets            Secrets
 	secretSource       SecretSource
 	taintMarks         TaintMarksReader
+	learnChecker       SessionLearnChecker
 	observer           Observer
 	onForget           func(ctx context.Context, ownerID string, docIDs, sessionIDs []string) error
 	logger             *slog.Logger
@@ -305,8 +312,8 @@ type Service struct {
 	maxDocs            int
 	tokens             int
 	maxBytes           int
-	summaryTTL         time.Duration
-	eventTTL           time.Duration
+	summaryTTL         atomic.Int64
+	eventTTL           atomic.Int64
 	fallbackDocs       int
 	fallbackTokens     int
 	rangeThreshold     int
@@ -336,8 +343,11 @@ func NewService(documents DocumentStore, secrets Secrets, config *ServiceOptions
 	if maxBytes == 0 {
 		maxBytes = maxContentBytes
 	}
+	if config.SummaryTTL < 0 {
+		return nil, fault.New(ErrorCodeInvalidArgument, "summary ttl must not be negative")
+	}
 	summaryTTL := config.SummaryTTL
-	if summaryTTL == 0 {
+	if summaryTTL == 0 && !config.SummaryTTLSet {
 		summaryTTL = defaultSummaryTTL
 	}
 	if config.EventTTL < 0 {
@@ -392,6 +402,7 @@ func NewService(documents DocumentStore, secrets Secrets, config *ServiceOptions
 		secrets:           secrets,
 		secretSource:      config.SecretSource,
 		taintMarks:        config.TaintMarks,
+		learnChecker:      config.LearnChecker,
 		observer:          config.Observer,
 		onForget:          config.OnForget,
 		logger:            logger,
@@ -404,13 +415,13 @@ func NewService(documents DocumentStore, secrets Secrets, config *ServiceOptions
 		maxDocs:           maxDocs,
 		tokens:            tokens,
 		maxBytes:          maxBytes,
-		summaryTTL:        summaryTTL,
-		eventTTL:          config.EventTTL,
 		fallbackDocs:      fallbackDocs,
 		fallbackTokens:    fallbackTokens,
 		rangeThreshold:    rangeThreshold,
 		rangeLiveWindow:   rangeLiveWindow,
 	}
+	svc.summaryTTL.Store(int64(summaryTTL))
+	svc.eventTTL.Store(int64(config.EventTTL))
 	if svc.EmbeddingActive() {
 		svc.embedQueue = make(chan embedTask, embedQueueCapacity)
 	}
@@ -680,8 +691,8 @@ func (s *Service) writeProjection(ctx context.Context, ownerID string, p *projec
 		createdAt = time.Now().UTC()
 	}
 	var expiresAt *time.Time
-	if s.eventTTL > 0 {
-		exp := createdAt.Add(s.eventTTL)
+	if ttl := time.Duration(s.eventTTL.Load()); ttl > 0 {
+		exp := createdAt.Add(ttl)
 		expiresAt = &exp
 	}
 	document := Document{
@@ -1312,8 +1323,8 @@ func (s *Service) Summarize(ctx context.Context, ownerID, sessionID, query strin
 	if record.ToSequence, err = sequenceToDB(to); err != nil {
 		return RecallContext{}, fault.New(ErrorCodeProjectionCorrupt, "summary source range is not valid")
 	}
-	if s.summaryTTL > 0 {
-		expires := now.Add(s.summaryTTL)
+	if ttl := time.Duration(s.summaryTTL.Load()); ttl > 0 {
+		expires := now.Add(ttl)
 		record.ExpiresAt = &expires
 	}
 	if _, err := s.documents.UpsertDocument(ctx, record); err != nil {

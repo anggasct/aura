@@ -354,11 +354,13 @@ func (w *folderWalkState) syncFile(ctx context.Context, relPath string) error {
 	}
 	if info.Size() > MaxSourceBytes {
 		w.recordFileError(ErrorCodeSourceTooLarge)
+		w.recordSkippedSource(ctx, uri, relPath, SourceStateSkipped, "file exceeds maximum size limit")
 		return nil
 	}
 	file, err := w.root.Open(relPath)
 	if err != nil {
 		w.recordFileError(ErrorCodeFetchFailed)
+		w.recordSkippedSource(ctx, uri, relPath, SourceStateError, "file could not be opened")
 		return nil
 	}
 	defer func() { _ = file.Close() }()
@@ -375,9 +377,15 @@ func (w *folderWalkState) syncFile(ctx context.Context, relPath string) error {
 			return ctx.Err()
 		}
 		w.result.Failed++
+		code := reasonCode(err)
 		if w.result.LastError == "" {
-			w.result.LastError = reasonCode(err)
+			w.result.LastError = code
 		}
+		state := SourceStateError
+		if fault.HasCode(err, ErrorCodeSourceUnsupported) || fault.HasCode(err, ErrorCodeSecretInvalid) || fault.HasCode(err, ErrorCodeSourceTooLarge) || fault.HasCode(err, ErrorCodeSourceNotUTF8) || fault.HasCode(err, ErrorCodeSourceNotRegular) {
+			state = SourceStateSkipped
+		}
+		w.recordSkippedSource(ctx, uri, relPath, state, code)
 		return nil
 	}
 	prepared.folderID = w.folder.ID

@@ -32,21 +32,23 @@ type recentOwnerTurn struct {
 }
 
 type ModuleDeps struct {
-	Store     *SQLiteStore
-	Config    *Config
-	Vault     *secret.Vault
-	Logger    *slog.Logger
-	Telemetry *telemetry.LimitationRecorder
-	Now       func() time.Time
+	Store        *SQLiteStore
+	Config       *Config
+	Vault        *secret.Vault
+	LearnChecker SessionLearnChecker
+	Logger       *slog.Logger
+	Telemetry    *telemetry.LimitationRecorder
+	Now          func() time.Time
 }
 
 type Module struct {
-	store     *SQLiteStore
-	cfg       *Config
-	vault     *secret.Vault
-	logger    *slog.Logger
-	telemetry *telemetry.LimitationRecorder
-	now       func() time.Time
+	store        *SQLiteStore
+	cfg          *Config
+	vault        *secret.Vault
+	learnChecker SessionLearnChecker
+	logger       *slog.Logger
+	telemetry    *telemetry.LimitationRecorder
+	now          func() time.Time
 
 	mu      sync.Mutex
 	history map[string][]recentOwnerTurn
@@ -69,13 +71,14 @@ func NewModule(deps *ModuleDeps) (*Module, error) {
 		now = time.Now
 	}
 	return &Module{
-		store:     deps.Store,
-		cfg:       cfg,
-		vault:     deps.Vault,
-		logger:    logger,
-		telemetry: deps.Telemetry,
-		now:       now,
-		history:   map[string][]recentOwnerTurn{},
+		store:        deps.Store,
+		cfg:          cfg,
+		vault:        deps.Vault,
+		learnChecker: deps.LearnChecker,
+		logger:       logger,
+		telemetry:    deps.Telemetry,
+		now:          now,
+		history:      map[string][]recentOwnerTurn{},
 	}, nil
 }
 
@@ -92,6 +95,9 @@ func (m *Module) Behaviors() []operation.Behavior {
 
 func (m *Module) ObserveTool(ctx context.Context, obs *toolbroker.Observation) {
 	if m == nil || m.store == nil || m.cfg == nil || !m.cfg.Enabled || obs == nil {
+		return
+	}
+	if !m.isSessionLearnEnabled(ctx, obs.SessionID) {
 		return
 	}
 	if strings.HasPrefix(obs.OperationID, "limitations.") || strings.HasPrefix(obs.OperationID, "evals.") {
@@ -185,6 +191,9 @@ func (m *Module) RecordVerifierFailure(ctx context.Context, in *VerifierFailureI
 	if m == nil || m.store == nil || m.cfg == nil || !m.cfg.Enabled || in == nil {
 		return
 	}
+	if !m.isSessionLearnEnabled(ctx, in.SessionID) {
+		return
+	}
 	reason := sanitizeMetaString(in.ReasonCode, 64)
 	if reason == "" {
 		reason = "invalid_format"
@@ -241,6 +250,9 @@ type StaffCheckFailureInput struct {
 
 func (m *Module) RecordStaffCheckFailure(ctx context.Context, in *StaffCheckFailureInput) {
 	if m == nil || m.store == nil || m.cfg == nil || !m.cfg.Enabled || in == nil {
+		return
+	}
+	if !m.isSessionLearnEnabled(ctx, in.SessionID) {
 		return
 	}
 	reason := sanitizeMetaString(in.ReasonCode, 64)
@@ -438,6 +450,9 @@ func (m *Module) AfterTurnOutcome(ctx context.Context, req *turn.TurnRequest, ou
 	if !m.cfg.Enabled || req == nil {
 		return nil
 	}
+	if !m.isSessionLearnEnabled(ctx, req.SessionID) {
+		return nil
+	}
 	if outcome.ErrorCode != "" {
 		in, ok := m.mapTurnError(req, outcome.ErrorCode)
 		if !ok {
@@ -545,6 +560,9 @@ func extractRequestText(req *turn.TurnRequest) string {
 
 func (m *Module) checkRepeatedRequest(ctx context.Context, req *turn.TurnRequest, events []turn.Event) {
 	if req.PrincipalClass != principal.ClassOwner || req.SessionID == "" || !hasAssistantReply(events) {
+		return
+	}
+	if !m.isSessionLearnEnabled(ctx, req.SessionID) {
 		return
 	}
 	trimmed := extractRequestText(req)

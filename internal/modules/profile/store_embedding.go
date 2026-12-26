@@ -391,7 +391,8 @@ func (s *SQLiteStore) searchFactVectors(ctx stdcontext.Context, ownerID string, 
 	formattedNow := sqlite.FormatTime(nowUTC)
 	sqlQuery := `SELECT f.id, f.owner_id, f.agent_id, f.category, f.fact_key, f.fact_value, f.value_digest, f.status, f.origin,
 		f.owner_verified, f.confidence, f.confidence_policy_version, f.conflicts_with_id,
-		f.superseded_by_id, f.valid_from, f.valid_until, f.faded_at, f.created_at, f.updated_at, f.taint_source, e.content_sha256, e.vector
+		f.superseded_by_id, f.valid_from, f.valid_until, f.faded_at, f.created_at, f.updated_at, f.taint_source,
+		f.sentence, f.sentence_lang, f.last_used_at, e.content_sha256, e.vector
 		FROM profile_embedding e
 		JOIN profile_fact f ON f.id = e.fact_id
 		WHERE e.fingerprint = ? AND f.owner_id = ? AND f.status = 'active' AND f.owner_verified = 1 AND f.faded_at IS NULL
@@ -500,7 +501,8 @@ func (s *SQLiteStore) FindSemanticDuplicateScoped(ctx stdcontext.Context, ownerI
 	formattedNow := sqlite.FormatTime(nowUTC)
 	sqlQuery := `SELECT f.id, f.owner_id, f.agent_id, f.category, f.fact_key, f.fact_value, f.value_digest, f.status, f.origin,
 		f.owner_verified, f.confidence, f.confidence_policy_version, f.conflicts_with_id,
-		f.superseded_by_id, f.valid_from, f.valid_until, f.faded_at, f.created_at, f.updated_at, f.taint_source, e.content_sha256, e.vector
+		f.superseded_by_id, f.valid_from, f.valid_until, f.faded_at, f.created_at, f.updated_at, f.taint_source,
+		f.sentence, f.sentence_lang, f.last_used_at, e.content_sha256, e.vector
 		FROM profile_embedding e
 		JOIN profile_fact f ON f.id = e.fact_id
 		WHERE e.fingerprint = ? AND f.owner_id = ? AND f.agent_id = ? AND f.status = 'active' AND f.owner_verified = 1 AND f.faded_at IS NULL
@@ -570,12 +572,13 @@ func (s *SQLiteStore) FindSemanticDuplicateScoped(ctx stdcontext.Context, ownerI
 
 func scanProfileVectorRow(rows *sql.Rows) (fact Fact, digest string, blob []byte, err error) {
 	var verified int64
-	var conflicts, supersededBy, validFrom, validUntil, fadedAt, taintSource sql.NullString
+	var conflicts, supersededBy, validFrom, validUntil, fadedAt, taintSource, lastUsedAt sql.NullString
 	var created, updated string
 	if err := rows.Scan(
 		&fact.ID, &fact.OwnerID, &fact.AgentID, &fact.Category, &fact.Key, &fact.Value, &fact.ValueDigest,
 		&fact.Status, &fact.Origin, &verified, &fact.Confidence, &fact.ConfidencePolicy,
-		&conflicts, &supersededBy, &validFrom, &validUntil, &fadedAt, &created, &updated, &taintSource, &digest, &blob,
+		&conflicts, &supersededBy, &validFrom, &validUntil, &fadedAt, &created, &updated, &taintSource,
+		&fact.Sentence, &fact.SentenceLang, &lastUsedAt, &digest, &blob,
 	); err != nil {
 		return Fact{}, "", nil, sqlite.Classify(fmt.Errorf("scan profile vector row: %w", err))
 	}
@@ -602,6 +605,9 @@ func scanProfileVectorRow(rows *sql.Rows) (fact Fact, digest string, blob []byte
 	}
 	if err := assignOptionalProfileTime(fadedAt, &fact.FadedAt); err != nil {
 		return Fact{}, "", nil, fmt.Errorf("parse profile fact faded_at: %w", err)
+	}
+	if err := assignOptionalProfileTime(lastUsedAt, &fact.LastUsedAt); err != nil {
+		return Fact{}, "", nil, fmt.Errorf("parse profile fact last_used_at: %w", err)
 	}
 	return fact, digest, blob, nil
 }

@@ -22,8 +22,14 @@ func TestMemoryConfigValidate(t *testing.T) {
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("Default().Validate() = %v", err)
 		}
-		if cfg.EventTTL != configkit.Duration(720*time.Hour) {
-			t.Fatalf("Default().EventTTL = %v, want 720h", cfg.EventTTL)
+		if cfg.RecallWindow != configkit.Duration(8760*time.Hour) {
+			t.Fatalf("Default().RecallWindow = %v, want 8760h", cfg.RecallWindow)
+		}
+		if cfg.EventTTL != configkit.Duration(8760*time.Hour) {
+			t.Fatalf("Default().EventTTL = %v, want 8760h", cfg.EventTTL)
+		}
+		if cfg.SummaryTTL != configkit.Duration(8760*time.Hour) {
+			t.Fatalf("Default().SummaryTTL = %v, want 8760h", cfg.SummaryTTL)
 		}
 	})
 
@@ -36,9 +42,12 @@ func TestMemoryConfigValidate(t *testing.T) {
 			{"max documents", func(c *Config) { c.MaxDocuments = 50 }},
 			{"min budget", func(c *Config) { c.RecallTokenBudget = 1 }},
 			{"max budget", func(c *Config) { c.RecallTokenBudget = 8000 }},
+			{"zero summary ttl disables expiry", func(c *Config) { c.SummaryTTL = 0 }},
 			{"positive ttl", func(c *Config) { c.SummaryTTL = configkit.Duration(time.Second) }},
 			{"zero event ttl disables expiry", func(c *Config) { c.EventTTL = 0 }},
 			{"positive event ttl", func(c *Config) { c.EventTTL = configkit.Duration(24 * time.Hour) }},
+			{"recall window 30d", func(c *Config) { c.RecallWindow = configkit.Duration(RecallWindow30Days) }},
+			{"recall window forever", func(c *Config) { c.RecallWindow = 0 }},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -61,7 +70,8 @@ func TestMemoryConfigValidate(t *testing.T) {
 			{"too many documents", func(c *Config) { c.MaxDocuments = 51 }, "max_documents"},
 			{"zero budget", func(c *Config) { c.RecallTokenBudget = 0 }, "recall_token_budget"},
 			{"too large budget", func(c *Config) { c.RecallTokenBudget = 8001 }, "recall_token_budget"},
-			{"non-positive ttl", func(c *Config) { c.SummaryTTL = 0 }, "summary_ttl"},
+			{"invalid recall window", func(c *Config) { c.RecallWindow = configkit.Duration(48 * time.Hour) }, "recall_window"},
+			{"negative summary ttl", func(c *Config) { c.SummaryTTL = configkit.Duration(-time.Second) }, "summary_ttl"},
 			{"negative event ttl", func(c *Config) { c.EventTTL = configkit.Duration(-time.Second) }, "event_ttl"},
 			{"english stemming", func(c *Config) { c.EnglishStemming = true }, "english_stemming"},
 			{"locale", func(c *Config) { c.Locale = "en-US" }, "locale"},
@@ -82,7 +92,7 @@ func TestMemoryConfigValidate(t *testing.T) {
 		cfg := Config{
 			MaxDocuments:      0,
 			RecallTokenBudget: 8001,
-			SummaryTTL:        0,
+			SummaryTTL:        configkit.Duration(-time.Second),
 			EnglishStemming:   true,
 			Locale:            "en",
 		}

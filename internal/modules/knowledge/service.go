@@ -36,6 +36,15 @@ const (
 
 	TrustUntrusted = "untrusted"
 	TrustTrusted   = "trusted"
+
+	DefaultCollectionID    = "my-documents"
+	DefaultCollectionLabel = "My documents"
+
+	SourceStatePending   = "pending"
+	SourceStateIngesting = "ingesting"
+	SourceStateReady     = "ready"
+	SourceStateSkipped   = "skipped"
+	SourceStateError     = "error"
 )
 
 type HTMLReducer func(ctx context.Context, source []byte, maxBytes int64) (markdown string, truncated bool, err error)
@@ -63,16 +72,22 @@ type SourceWrite struct {
 	HTTPEtag         string
 	HTTPLastModified string
 	FolderID         string
+	State            string
+	SkipReason       string
+	ArtifactID       string
 }
 
 type CollectionSummary struct {
-	ID         string
-	Generation int64
-	Sources    int
-	Chunks     int
-	Trust      string
-	TrustedAt  *time.Time
-	CreatedAt  time.Time
+	ID                   string
+	Generation           int64
+	Sources              int
+	Chunks               int
+	Trust                string
+	TrustedAt            *time.Time
+	CreatedAt            time.Time
+	IsDefault            bool
+	ContextMode          string
+	EmbeddingFingerprint string
 }
 
 type SourceRecord struct {
@@ -90,6 +105,9 @@ type SourceRecord struct {
 	HTTPEtag         string
 	HTTPLastModified string
 	FolderID         string
+	State            string
+	SkipReason       string
+	ArtifactID       string
 }
 
 func (s *SourceRecord) Vouched() bool {
@@ -268,6 +286,7 @@ type Prepared struct {
 	lastModified string
 	notModified  bool
 	folderID     string
+	artifactID   string
 }
 
 type Stream struct {
@@ -408,6 +427,8 @@ func (s *Service) Write(ctx context.Context, action string, prepared *Prepared) 
 			HTTPEtag:         prepared.etag,
 			HTTPLastModified: prepared.lastModified,
 			FolderID:         prepared.folderID,
+			State:            SourceStateReady,
+			ArtifactID:       prepared.artifactID,
 		})
 	}
 	if err != nil {

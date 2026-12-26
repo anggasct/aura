@@ -102,9 +102,9 @@ These flags work with any `aura` command:
 | `aura plugin` | `search`, `install`, `list`, `review`, `approve`, `login`, `logout`, `disable`, `reload`, `remove` — manage built-in and manual connector plugins |
 | `aura connector <id>` | Internal sandboxed connector entrypoint launched by Aura inside Linux Landlock + seccomp confinement (exits `2` if invoked directly outside the sandbox) |
 | `aura mcp` | `list`, `trust`, `serve` — review external MCP tool servers and serve allowlisted Aura features over MCP |
-| `aura memory` | Inspect, search, consolidate, approve/retire playbooks, and delete memories |
-| `aura profile` | Inspect (`list [--limit 1..500]`, `show`, `query`, `timeline`, `entities`), confirm, and manage learned owner preferences |
-| `aura kb` | Manage personal knowledge base collections, trust vouching, and rebuilds |
+| `aura memory` | Inspect, search, consolidate, approve/retire playbooks, configure recall windows (`memory.recall_window`), and delete memories |
+| `aura profile` | Inspect (`list [--limit 1..500]`, `show`, `query`, `timeline`, `entities`), confirm, and manage learned owner preferences (including sentence rendering and digest-only forget tombstones) |
+| `aura kb` | Manage personal knowledge base collections (including default `my-documents`), host-only server folders (`kb folder add`), trust vouching (`kb trust`), and rebuilds |
 | `aura attachments` | List, inspect, and share uploaded file attachments |
 | `aura canvas` | Manage interactive Canvas panels |
 | `aura images` | Generate, edit, and inspect generated images |

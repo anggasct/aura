@@ -78,6 +78,21 @@ ALTER TABLE kb_source ADD COLUMN vouched_at TEXT;
 
 const folderSyncStepVersion = 38
 
+const defaultCollectionStepVersion = 160
+
+const defaultCollectionStepSQL = `
+ALTER TABLE kb_collection ADD COLUMN is_default   INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1));
+ALTER TABLE kb_collection ADD COLUMN context_mode TEXT NOT NULL DEFAULT 'on_demand' CHECK (context_mode IN ('always','on_demand'));
+CREATE UNIQUE INDEX kb_collection_default_uidx ON kb_collection(is_default) WHERE is_default = 1;
+
+ALTER TABLE kb_source ADD COLUMN state       TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('pending','ingesting','ready','skipped','error'));
+ALTER TABLE kb_source ADD COLUMN skip_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE kb_source ADD COLUMN artifact_id TEXT NOT NULL DEFAULT '';
+
+INSERT OR IGNORE INTO kb_collection (id, generation, created_at, trust, is_default, context_mode)
+VALUES ('my-documents', 0, '1970-01-01T00:00:00Z', 'untrusted', 1, 'on_demand');
+`
+
 const folderSyncStepSQL = `
 CREATE TABLE kb_folder (
     id TEXT PRIMARY KEY,
@@ -109,6 +124,7 @@ func Schema() sqlite.SchemaOwner {
 		Steps: []sqlite.Step{
 			{Version: trustStepVersion, SQL: trustStepSQL},
 			{Version: folderSyncStepVersion, SQL: folderSyncStepSQL},
+			{Version: defaultCollectionStepVersion, SQL: defaultCollectionStepSQL},
 		},
 	}
 }

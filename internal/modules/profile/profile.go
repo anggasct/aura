@@ -64,6 +64,9 @@ type Fact struct {
 	FadedAt          *time.Time
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+	Sentence         string
+	SentenceLang     string
+	LastUsedAt       *time.Time
 	Entities         []EntityLink
 }
 
@@ -460,6 +463,7 @@ func (s *Service) ProposeTemporalFact(ctx stdcontext.Context, input *TemporalPro
 			TaintSource: evidence.TaintSource,
 			Confidence:  ConfidenceV1(1), ConfidencePolicy: ConfidencePolicyV1,
 			ValidFrom: input.ValidFrom, ValidUntil: input.ValidUntil,
+			Sentence: input.Sentence, SentenceLang: input.SentenceLang,
 			CreatedAt: now, UpdatedAt: now,
 		}
 		if initialStatus == StatusCandidate {

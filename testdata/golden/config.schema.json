@@ -8030,6 +8030,20 @@
           "x-aura-tier": 1,
           "x-aura-widget": "toggle"
         },
+        "recall_window": {
+          "type": "string",
+          "description": "How long Aura recalls old chats: 720h (30 days), 8760h (1 year), or 0s (forever).",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$",
+          "x-aura-biometric": "never",
+          "x-aura-group": "cognition",
+          "x-aura-help": "How long Aura recalls old chats: 720h (30 days), 8760h (1 year), or 0s (forever).",
+          "x-aura-label": "Chat Recall Window",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-reload-tier": "restart",
+          "x-aura-tier": 1,
+          "x-aura-widget": "duration"
+        },
         "summary_ttl": {
           "type": "string",
           "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$",
