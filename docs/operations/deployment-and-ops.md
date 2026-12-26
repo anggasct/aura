@@ -144,26 +144,31 @@ If `aura.service` is active under `systemd --user`, `aura update` verifies `/rea
 All of Aura's durable data lives in its local storage folder (database plus saved file artifacts).
 
 ```bash
-# Run a safe verified backup while Aura is running
+# Run a safe verified complete backup while Aura is running
 # Creates a unique timestamped snapshot folder under storage.backup_directory (safe to run repeatedly)
-aura storage backup
+aura backup create
+# (or: aura storage backup)
 
-# Verify database integrity, backups, and saved artifacts
-aura storage verify --input <backup-dir>
+# List local backup sets and their verification status
+aura backup list
 
-# Check for missing or leftover files and clean up old unused blobs
+# Verify database integrity, vault secrets, keys, and saved artifacts
+aura backup verify <backup-dir>
+# (or: aura storage verify --input <backup-dir>)
+
+# Check for missing or leftover files and clean up old unused blobs (sparing backup-pinned blobs)
 aura storage reconcile
 aura storage gc
 
 # Safely back up, verify, and apply database upgrades when updating Aura
 aura storage upgrade
 
-# Restore from a verified backup (stop aura server first)
-aura storage restore --input <backup-dir>
+# Restore verbatim onto an empty or stopped server (stop aura server first)
+aura backup restore <backup-dir> --exact
+# (or: aura storage restore --input <backup-dir> --exact)
 ```
 
-- **Automatic Daily Backups, Retention & 1-Click UI:** Aura's background hygiene runner automatically creates a verified backup on first startup when no recent snapshot exists and runs daily backups thereafter (`storage.backup_interval`, default `24h`), pruning older timestamped snapshots to `storage.backup_retention` (default `7`). You can also trigger a backup or install Browser and Code Interpreter runtimes with one click from **Operations → Health → Diagnostics (Station Runtimes & Backup)** in Web Workspace or the Mobile App.
-- **Timestamped Snapshots & Health Check:** Running `aura storage backup` without `--output` creates a new UTC timestamped subdirectory (`backup-<YYYYMMDDTHHMMSS.nnnnnnnnnZ>`) inside your configured backup directory, prunes older snapshots beyond `storage.backup_retention`, prints its `path`, and immediately clears the `backup/backup_missing` (`create-backup`) health finding. Pass `--output <dir>` when you want to write to a specific empty directory.
+- **Scheduled Backups, Retention & Going Back:** Aura schedules verified complete backups in your owner time zone via `storage.backup_at` (default `"03:00"`), `storage.backup_every` (`"daily"` or `"weekly"`), and `storage.backup_retention` (`3`–`30`, default `7`), with missed-window catch-up 10 minutes after startup and independent retention buckets (`nightly`, `manual`, `before_update`, and timestamped 7-day `before_going_back` Undo sets). See [Backups & Going Back](/operations/backups-and-restore) for full details on pre-migration safety, hard erasure vs. backup-pinned retention, and crash-safe going back.
 
 - **Moving to a New Computer:** Use `aura archive export` and `aura archive import` to create portable, signed, encrypted archives of your conversations, memory, profile, goals, and playbooks.
 - **Syncing Text Assets with Git:** Use `aura sync` to synchronize reviewed text assets (skills, persona instructions, and workspace notes) with a Git repository while automatically blocking secret files.

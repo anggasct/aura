@@ -12,12 +12,15 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/anggasct/aura/internal/platform/fault"
 )
 
 const (
 	VaultKEKSalt        = "aura-secret-vault-kek-v1"
 	VaultKEKInfo        = "aura-secret-vault-aead-v1"
 	VaultMasterKEKSalt  = "aura-secret-vault-master-v1"
+	VaultKEKFPInfo      = "aura-kek-fingerprint-v1"
 	VaultAADPrefix      = "aura-secret-vault-v1"
 	VaultKeySize        = 32
 	VaultNonceSize      = 12
@@ -107,6 +110,18 @@ func deriveKEKFromMaterial(material string) ([]byte, error) {
 func SecretFingerprint(plaintext []byte) string {
 	sum := sha256.Sum256(plaintext)
 	return "sha256:" + hex.EncodeToString(sum[:])[:fingerprintHexChars]
+}
+
+func KEKFingerprint(kek []byte) (string, error) {
+	if len(kek) != VaultKeySize {
+		return "", Errorf(ErrorCodeScopeViolation, "KEK must be %d bytes", VaultKeySize)
+	}
+	derived, err := hkdf.Key(sha256.New, kek, nil, VaultKEKFPInfo, 16)
+	if err != nil {
+		return "", fault.Wrap(ErrorCodeScopeViolation, "derive KEK fingerprint", err)
+	}
+	defer clear(derived)
+	return hex.EncodeToString(derived), nil
 }
 
 func buildVaultAAD(name string, keyVersion int) []byte {

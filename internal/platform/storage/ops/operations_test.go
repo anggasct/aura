@@ -155,13 +155,13 @@ func TestStorageOperationsLifecycle(t *testing.T) {
 		offlineBindings[b.ID] = b.Handle
 	}
 
-	restoreNoForce := mustJSON(t, map[string]any{"input": backupDir, "force": false})
-	if _, err := offlineBindings["storage.restore"](t.Context(), &operation.Call{Input: restoreNoForce}); err == nil {
-		t.Fatal("storage.restore without force over existing db: expected error, got nil")
+	restoreNoExact := mustJSON(t, map[string]any{"input": backupDir, "exact": false})
+	if _, err := offlineBindings["storage.restore"](t.Context(), &operation.Call{Input: restoreNoExact}); err == nil {
+		t.Fatal("storage.restore without exact over existing db: expected error, got nil")
 	}
-	restoreForce := mustJSON(t, map[string]any{"input": backupDir, "force": true})
-	if _, err := offlineBindings["storage.restore"](t.Context(), &operation.Call{Input: restoreForce}); err != nil {
-		t.Fatalf("storage.restore with force: %v", err)
+	restoreExact := mustJSON(t, map[string]any{"input": backupDir, "exact": true})
+	if _, err := offlineBindings["storage.restore"](t.Context(), &operation.Call{Input: restoreExact}); err != nil {
+		t.Fatalf("storage.restore with exact: %v", err)
 	}
 
 	res, err = offlineBindings["storage.upgrade"](t.Context(), &operation.Call{Input: json.RawMessage(`{}`)})

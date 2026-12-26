@@ -57,6 +57,7 @@ export default withMermaid({
         text: 'Setup & Operations',
         items: [
           { text: 'Settings & Configuration', link: '/guides/configuration' },
+          { text: 'Backups & Going Back', link: '/operations/backups-and-restore' },
           { text: 'Running & Maintaining Aura', link: '/operations/deployment-and-ops' },
         ],
       },
@@ -117,6 +118,7 @@ export default withMermaid({
         collapsed: false,
         items: [
           { text: 'Settings & Configuration', link: '/guides/configuration' },
+          { text: 'Backups & Going Back', link: '/operations/backups-and-restore' },
           { text: 'Running & Maintaining Aura', link: '/operations/deployment-and-ops' },
         ],
       },

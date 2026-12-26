@@ -60,9 +60,16 @@ func setupDrillFixture(t *testing.T) drillFixture {
 		t.Fatalf("Put artifact: %v", err)
 	}
 
-	kek := make([]byte, secret.VaultKeySize)
-	for i := range kek {
-		kek[i] = byte(i + 1)
+	seed := make([]byte, 32)
+	for i := range seed {
+		seed[i] = byte(i + 1)
+	}
+	if err := os.WriteFile(filepath.Join(root, backupIdentityKeyName), seed, 0o600); err != nil {
+		t.Fatalf("write identity key: %v", err)
+	}
+	kek, err := secret.DeriveDefaultKEK(seed)
+	if err != nil {
+		t.Fatalf("DeriveDefaultKEK: %v", err)
 	}
 	vaultStore, err := configcontrol.NewSecretStore(db, configcontrol.SecretStoreOptions{KEK: kek})
 	if err != nil {

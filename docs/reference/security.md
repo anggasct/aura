@@ -58,7 +58,13 @@ Manage API keys, bot tokens, and service credentials directly in **Settings → 
 - **Encrypted at Rest:** Secrets saved through the Setup Wizard or Settings are encrypted inside Aura's built-in vault—never saved as plain text.
 - **Guided Migration:** If you previously stored keys in files on disk, **Settings → Secrets Vault** provides a guided migration tool to move them safely into the encrypted vault.
 - **Automatic Redaction:** Aura automatically hides saved secret values from tool outputs, logs, and exported chat transcripts so an API key does not accidentally leak into a reply or log file.
-- **Key Rotation:** Server administrators can rotate the vault's master encryption key offline anytime with `aura secrets rotate-kek`.
+- **Key Rotation:** Server administrators can rotate the vault's master encryption key offline anytime with `aura secrets rotate-kek`. Existing local backup manifests are marked with revoked key status so stale key copies do not linger unnoticed.
+
+## Backup Encryption & Key Hygiene
+
+- **8-Word Recovery Phrase & Self-Contained Envelopes (`backup_envelope_v1`):** Encrypted backup envelopes use 8 words sampled uniformly via `crypto/rand` from the standard English BIP-39 2,048-word list, stretched with Argon2id (`64 MiB`, `t=3`, `p=1`) and HKDF-SHA256 into an X25519 keypair and per-blob HMAC naming key. Concurrent Argon2id derivations are bounded to 2 (128 MiB max RAM), sensitive key material is zeroed from RAM immediately after derivation, and every envelope embeds its salt and parameters so the 8 words alone can decrypt an exported backup on a fresh computer.
+- **Backup Key Inventory & Strict Confinement:** Local backup sets store `keys/` with `0700` directory permissions and `0600` file permissions, confined via `os.Root` with strict symlink rejection. `circle-keys.json` in backups is strictly stripped to `wrapped_preserve_deks` (zero raw Shamir shares or unwrapped circle DEKs).
+- **Restore Safety Guardrails:** Going back to an earlier backup never re-admits revoked devices or browser sessions, never lowers active approval/sandbox/privacy/reviewer/self-improvement guardrails, never re-enables disabled capabilities, never raises spending limits, and never redirects configured AI provider `base_url` endpoints.
 
 ## Operating System Sandboxing (Linux vs. macOS & Windows)
 

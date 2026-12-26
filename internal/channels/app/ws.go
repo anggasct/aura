@@ -569,13 +569,24 @@ func (h *Handler) serveRealtimeConn(ctx context.Context, r *http.Request, conn r
 			lastWSSeq = parsed
 		}
 	}
+	dataEpochStr := strings.TrimSpace(r.Header.Get("X-Aura-Data-Epoch"))
+	if dataEpochStr == "" {
+		dataEpochStr = strings.TrimSpace(r.URL.Query().Get("data_epoch"))
+	}
+	var clientDataEpoch int64
+	if dataEpochStr != "" {
+		parsed, pErr := strconv.ParseInt(dataEpochStr, 10, 64)
+		if pErr == nil && parsed > 0 {
+			clientDataEpoch = parsed
+		}
+	}
 
 	wsCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	var sub *turn.HubSubscription
 	if h.hub != nil {
-		sub = h.hub.Subscribe(wsCtx, dev.OwnerID, hubEpoch, lastWSSeq)
+		sub = h.hub.SubscribeWithDataEpoch(wsCtx, dev.OwnerID, hubEpoch, lastWSSeq, clientDataEpoch)
 		defer sub.Close()
 	}
 

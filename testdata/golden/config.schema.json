@@ -5295,28 +5295,45 @@
           "x-aura-tier": 2,
           "x-aura-widget": "text"
         },
-        "backup_interval": {
+        "backup_at": {
           "type": "string",
-          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$",
-          "x-aura-biometric": "always",
-          "x-aura-group": "runtime",
-          "x-aura-label": "Backup Interval",
+          "description": "Local wall-clock time in HH:MM (24-hour) format.",
+          "x-aura-biometric": "never",
+          "x-aura-group": "operations",
+          "x-aura-help": "Local wall-clock time in HH:MM (24-hour) format.",
+          "x-aura-label": "Nightly Backup Time",
           "x-aura-mesh-scope": "node_local",
-          "x-aura-reload": "restart",
-          "x-aura-reload-tier": "restart",
-          "x-aura-tier": 2,
-          "x-aura-widget": "duration"
+          "x-aura-reload": "hot",
+          "x-aura-reload-tier": "hot",
+          "x-aura-tier": 1,
+          "x-aura-widget": "text"
+        },
+        "backup_every": {
+          "type": "string",
+          "enum": [
+            "daily",
+            "weekly"
+          ],
+          "x-aura-biometric": "never",
+          "x-aura-group": "operations",
+          "x-aura-label": "Backup Frequency",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "hot",
+          "x-aura-reload-tier": "hot",
+          "x-aura-tier": 1,
+          "x-aura-widget": "segmented"
         },
         "backup_retention": {
           "type": "integer",
-          "minimum": 1,
-          "x-aura-biometric": "always",
-          "x-aura-group": "runtime",
+          "minimum": 3,
+          "maximum": 30,
+          "x-aura-biometric": "never",
+          "x-aura-group": "operations",
           "x-aura-label": "Backup Retention Count",
           "x-aura-mesh-scope": "node_local",
-          "x-aura-reload": "restart",
-          "x-aura-reload-tier": "restart",
-          "x-aura-tier": 2,
+          "x-aura-reload": "hot",
+          "x-aura-reload-tier": "hot",
+          "x-aura-tier": 1,
           "x-aura-widget": "number"
         }
       },

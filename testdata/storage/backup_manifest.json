@@ -1,1 +1,1 @@
-{"CreatedAt":"2026-08-02T00:00:00Z","Blobs":[{"Digest":"sha256-abc","SizeBytes":42,"RelativePath":"session-1/f.bin"}]}
+{"version":2,"kind":"manual","created_at":"2026-08-02T00:00:00Z","counts":{"sessions":0,"messages":0,"facts":0,"notes":0,"documents":0,"blobs":0,"secrets":0},"verification":{"status":"","verified_at":"0001-01-01T00:00:00Z","verified_vault_rows":0,"verified_blobs":0,"skipped_erased_blobs":0},"Blobs":[{"Digest":"sha256-abc","SizeBytes":42,"RelativePath":"session-1/f.bin"}]}

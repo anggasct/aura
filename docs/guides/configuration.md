@@ -106,6 +106,20 @@ When configuring model providers or definitions manually (in YAML or via the Adv
   - `micros_per_million_reasoning_tokens`
   - Custom `prices.yaml` files use `version: 2` with the same `micros_per_million_*_tokens` field names.
 
+### Backup Schedule (`storage.*`)
+
+Configure scheduled complete backups in `storage`:
+
+```yaml
+storage:
+  backup_directory: backups
+  backup_at: "03:00"      # HH:MM (24-hour) in owner.timezone, DST-aware
+  backup_every: daily     # daily | weekly
+  backup_retention: 7     # 3..30 nightly sets kept
+```
+
+See [Backups & Going Back](/operations/backups-and-restore) for independent retention buckets (`nightly`, `manual`, `before_update`, `before_going_back`) and disk-space preflight rules.
+
 ### Minimal Startup Example (`gitops_locked`)
 
 ```yaml

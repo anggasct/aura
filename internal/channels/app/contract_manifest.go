@@ -12,6 +12,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/selfupdate"
+	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
@@ -1651,6 +1652,51 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 		},
 		{
 			Method:         http.MethodGet,
+			Path:           "/v1/app/backups",
+			Auth:           "owner_chat",
+			ResponseFields: fieldsOf[BackupListResponse](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/backups",
+			Auth:           "owner_chat",
+			ResponseFields: fieldsOf[BackupCreateResponse](),
+		},
+		{
+			Method:         http.MethodPut,
+			Path:           "/v1/app/backups/plan",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[BackupPlanRequest](),
+			ResponseFields: fieldsOf[BackupPlanResponse](),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/backups/going-back",
+			Auth:           "owner_chat",
+			ResponseFields: fieldsOf[BackupGoingBackStatusResponse](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/backups/undo-going-back",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[BackupUndoGoBackRequest](),
+			ResponseFields: fieldsOf[BackupGoBackAcceptedResponse](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/backups/{id}/look",
+			Auth:           "owner_config_admin",
+			ResponseFields: fieldsOf[storage.RestorePreview](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/backups/{id}/go-back",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[BackupGoBackRequest](),
+			ResponseFields: fieldsOf[BackupGoBackAcceptedResponse](),
+		},
+		{
+			Method:         http.MethodGet,
 			Path:           "/v1/app/system/update/check",
 			Auth:           "owner_config_admin",
 			ResponseFields: fieldsOf[SystemUpdateCheckResponse](),
@@ -1886,6 +1932,10 @@ func ContractErrorCodes() []string {
 		string(ErrorCodeAIOffline),
 		string(ErrorCodeGitOpsLocked),
 		string(ErrorCodeLocalOnlyBlocked),
+		string(ErrorCodeGoingBack),
+		string(ErrorCodeBackupDamaged),
+		string(ErrorCodeSchemaNewer),
+		string(ErrorCodeInsufficientSpace),
 		string(appdevice.ErrorCodePairingInvalid),
 		string(appdevice.ErrorCodePairingUsed),
 		string(appdevice.ErrorCodePairingExpired),

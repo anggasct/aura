@@ -4830,6 +4830,75 @@ func runSessionRetentionAfterPrune(db *sql.DB, turns *turnstore.TurnStore, artif
 	}, nil
 }
 
+func listReferencedBlobDigests(ctx context.Context, db *sql.DB) (map[string]struct{}, error) {
+	if db == nil {
+		return nil, storage.Errorf(storage.ErrorCodeInvalidArgument, "database handle is required")
+	}
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT blob_digest FROM artifact_ref`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]struct{}{}
+	for rows.Next() {
+		var d string
+		if scanErr := rows.Scan(&d); scanErr != nil {
+			return nil, scanErr
+		}
+		out[d] = struct{}{}
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, iterErr
+	}
+	return out, nil
+}
+
+func newScopedPrincipalBlobEraser(beforeReferenced map[string]struct{}) principal.BlobCollector {
+	return func(ctx context.Context, db *sql.DB, artifactRoot string, _ time.Time) (int, error) {
+		if db == nil {
+			return 0, storage.Errorf(storage.ErrorCodeInvalidArgument, "database handle is required")
+		}
+		afterReferenced, err := listReferencedBlobDigests(ctx, db)
+		if err != nil {
+			return 0, err
+		}
+		var newlyUnreferenced []string
+		for d := range beforeReferenced {
+			if _, stillRef := afterReferenced[d]; !stillRef {
+				newlyUnreferenced = append(newlyUnreferenced, d)
+				delete(beforeReferenced, d)
+			}
+		}
+		if len(newlyUnreferenced) == 0 {
+			return 0, nil
+		}
+		return storage.EraseBlobsByDigests(ctx, db, artifactRoot, newlyUnreferenced, storage.EraseReasonPrincipalErase)
+	}
+}
+
+func hardErasePrincipalBlobs(ctx context.Context, db *sql.DB, artifactRoot string, before time.Time) (int, error) {
+	if db == nil {
+		return 0, storage.Errorf(storage.ErrorCodeInvalidArgument, "database handle is required")
+	}
+	rows, err := db.QueryContext(ctx, `SELECT digest FROM blob b WHERE NOT EXISTS (SELECT 1 FROM artifact_ref r WHERE r.blob_digest = b.digest) AND b.created_at < ?`, sqlite.FormatTime(before))
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	var digests []string
+	for rows.Next() {
+		var d string
+		if scanErr := rows.Scan(&d); scanErr != nil {
+			return 0, scanErr
+		}
+		digests = append(digests, d)
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return 0, iterErr
+	}
+	return storage.EraseBlobsByDigests(ctx, db, artifactRoot, digests, storage.EraseReasonPrincipalErase)
+}
+
 func collectErasedBlobs(ctx context.Context, db *sql.DB, artifactRoot string, before time.Time) (int, error) {
 	collected, err := storage.Collect(ctx, db, artifactRoot, before)
 	if err != nil {
@@ -4840,13 +4909,17 @@ func collectErasedBlobs(ctx context.Context, db *sql.DB, artifactRoot string, be
 
 func erasePrincipal(ctx context.Context, db *sql.DB, scope principal.ErasureScope, artifactRoot string) (principal.ErasureReport, int, error) {
 	if db == nil {
-		return principal.EraseWithBlobs(ctx, nil, scope, nil, artifactRoot, collectErasedBlobs)
+		return principal.EraseWithBlobs(ctx, nil, scope, nil, artifactRoot, hardErasePrincipalBlobs)
+	}
+	beforeRef, err := listReferencedBlobDigests(ctx, db)
+	if err != nil {
+		return principal.ErasureReport{}, 0, err
 	}
 	participants, err := erasureParticipants(db)
 	if err != nil {
 		return principal.ErasureReport{}, 0, err
 	}
-	return principal.EraseWithBlobs(ctx, db, scope, participants, artifactRoot, collectErasedBlobs)
+	return principal.EraseWithBlobs(ctx, db, scope, participants, artifactRoot, newScopedPrincipalBlobEraser(beforeRef))
 }
 
 type runCanceller interface {
@@ -4934,7 +5007,13 @@ func (a *liveRunCancellerAdapter) CancelForPrincipal(ctx context.Context, princi
 
 func forgetPrincipal(ctx context.Context, db *sql.DB, runs *erasureRuns, scope principal.ErasureScope, artifactRoot string) (cancelled []string, err error) {
 	var participants []principal.Eraser
+	var collector principal.BlobCollector = hardErasePrincipalBlobs
 	if db != nil {
+		beforeRef, refErr := listReferencedBlobDigests(ctx, db)
+		if refErr != nil {
+			return nil, refErr
+		}
+		collector = newScopedPrincipalBlobEraser(beforeRef)
 		participants, err = erasureParticipants(db)
 		if err != nil {
 			return nil, err
@@ -4944,7 +5023,7 @@ func forgetPrincipal(ctx context.Context, db *sql.DB, runs *erasureRuns, scope p
 	if runs != nil {
 		liveRuns = &liveRunCancellerAdapter{db: db, runs: runs}
 	}
-	cancelled, _, err = principal.ForgetPrincipal(ctx, db, liveRuns, scope, participants, artifactRoot, collectErasedBlobs)
+	cancelled, _, err = principal.ForgetPrincipal(ctx, db, liveRuns, scope, participants, artifactRoot, collector)
 	return cancelled, err
 }
 
@@ -4975,6 +5054,10 @@ func sweepRetention(ctx context.Context, cfg *appconfig.Config, db *sql.DB, arti
 	if err != nil {
 		return nil, err
 	}
+	beforeRef, err := listReferencedBlobDigests(ctx, db)
+	if err != nil {
+		return nil, err
+	}
 	participants, err := erasureParticipants(db)
 	if err != nil {
 		return nil, err
@@ -4983,7 +5066,7 @@ func sweepRetention(ctx context.Context, cfg *appconfig.Config, db *sql.DB, arti
 		ctx, cfg.Access, db,
 		allowlistedPrincipals(cfg, owners),
 		turnStoreActivityReader{turns: turnstore.NewTurnStore(db)},
-		participants, artifactRoot, collectErasedBlobs, now,
+		participants, artifactRoot, newScopedPrincipalBlobEraser(beforeRef), now,
 	)
 	if err != nil {
 		return swept, err
@@ -5060,9 +5143,9 @@ func runRetentionSweepOnce(ctx context.Context, cfg *appconfig.Config, db *sql.D
 	}
 }
 
-func listExpiredAudioArtifactIDs(ctx context.Context, db *sql.DB, cutoff time.Time) ([]string, error) {
+func listExpiredAudioBlobDigests(ctx context.Context, db *sql.DB, cutoff time.Time) ([]string, error) {
 	rows, err := db.QueryContext(ctx,
-		`SELECT ar.id
+		`SELECT DISTINCT ar.blob_digest
 		 FROM artifact_ref ar
 		 JOIN blob b ON b.digest = ar.blob_digest
 		 WHERE b.media_type LIKE 'audio/%'
@@ -5073,18 +5156,18 @@ func listExpiredAudioArtifactIDs(ctx context.Context, db *sql.DB, cutoff time.Ti
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var expired []string
+	var digests []string
 	for rows.Next() {
-		var id string
-		if scanErr := rows.Scan(&id); scanErr != nil {
+		var d string
+		if scanErr := rows.Scan(&d); scanErr != nil {
 			return nil, scanErr
 		}
-		expired = append(expired, id)
+		digests = append(digests, d)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return expired, nil
+	return digests, nil
 }
 
 func pruneExpiredAudioArtifacts(ctx context.Context, cfg *appconfig.Config, db *sql.DB, artifactRoot string, logger *slog.Logger, now time.Time) error {
@@ -5095,28 +5178,19 @@ func pruneExpiredAudioArtifacts(ctx context.Context, cfg *appconfig.Config, db *
 	if retention <= 0 {
 		return nil
 	}
-	expired, err := listExpiredAudioArtifactIDs(ctx, db, now.UTC().Add(-retention))
+	digests, err := listExpiredAudioBlobDigests(ctx, db, now.UTC().Add(-retention))
 	if err != nil {
 		return err
 	}
-	if len(expired) == 0 {
+	if len(digests) == 0 {
 		return nil
 	}
-	store := storage.NewArtifactStore(db, artifactRoot, int64(cfg.Storage.ArtifactQuota))
-	unlinked := 0
-	for _, id := range expired {
-		if unlinkErr := store.Unlink(ctx, id); unlinkErr != nil {
-			return unlinkErr
-		}
-		unlinked++
+	erased, err := storage.EraseBlobsByDigests(ctx, db, artifactRoot, digests, storage.EraseReasonVoiceRetention)
+	if err != nil {
+		return err
 	}
-	if artifactRoot != "" {
-		if _, err := storage.Collect(ctx, db, artifactRoot, now.UTC()); err != nil {
-			return err
-		}
-	}
-	if logger != nil && unlinked > 0 {
-		logger.InfoContext(ctx, "audio artifact retention sweep", "component", "voice", "unlinked", unlinked)
+	if logger != nil && erased > 0 {
+		logger.InfoContext(ctx, "audio artifact retention sweep", "component", "voice", "unlinked", erased)
 	}
 	return nil
 }
@@ -7093,6 +7167,8 @@ type appWorkspaceWiring struct {
 	limitationMod          *limitation.Module
 	archiveMod             *archive.Module
 	storageDataRoot        string
+	artifactRoot           string
+	requestRestart         func()
 }
 
 type appPersonaCapabilitiesCatalogProvider struct {
@@ -8388,6 +8464,89 @@ func (r *selfUpdateBootReconciler) Run(ctx context.Context) {
 	}
 }
 
+const (
+	defaultRestoreBootVerifyTimeout = 60 * time.Second
+	defaultRestoreBootPollInterval  = 250 * time.Millisecond
+)
+
+type restoreBootVerifier struct {
+	dataRoot     string
+	probe        *health.ProbeServer
+	timeout      time.Duration
+	pollInterval time.Duration
+	logger       *slog.Logger
+	onFail       func(error)
+}
+
+func (r *restoreBootVerifier) Run(ctx context.Context) {
+	if r == nil || r.probe == nil || strings.TrimSpace(r.dataRoot) == "" {
+		return
+	}
+	st, err := storage.ReadRestoreState(r.dataRoot)
+	if err != nil || st == nil || st.Phase != storage.PhaseBootVerifying {
+		return
+	}
+	timeout := r.timeout
+	if timeout <= 0 {
+		timeout = defaultRestoreBootVerifyTimeout
+	}
+	pollInterval := r.pollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultRestoreBootPollInterval
+	}
+	verifyCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	addr, err := r.probe.BoundAddr(verifyCtx)
+	if err != nil {
+		if ctx.Err() == nil && r.onFail != nil {
+			r.onFail(storage.Errorf(storage.ErrorCodeRestoreFailed, "restored server probe did not bind: %v", err))
+		}
+		return
+	}
+	probeURL := resolveLoopbackProbeURL(addr)
+	client := &http.Client{Timeout: 2 * time.Second}
+	checkOnce := func() bool {
+		req, reqErr := http.NewRequestWithContext(verifyCtx, http.MethodGet, probeURL, http.NoBody)
+		if reqErr != nil {
+			return false
+		}
+		resp, doErr := client.Do(req)
+		if doErr != nil {
+			return false
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	}
+	if checkOnce() {
+		if _, mErr := storage.MarkRestoreBootVerified(r.dataRoot); mErr != nil && r.logger != nil {
+			r.logger.WarnContext(ctx, "restore boot verification state write failed", "component", "storage", "error", mErr.Error())
+		}
+		return
+	}
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-verifyCtx.Done():
+			if r.onFail != nil {
+				r.onFail(storage.Errorf(storage.ErrorCodeRestoreFailed, "restored server readiness check did not pass within %s", timeout))
+			}
+			return
+		case <-ticker.C:
+			if checkOnce() {
+				if _, mErr := storage.MarkRestoreBootVerified(r.dataRoot); mErr != nil && r.logger != nil {
+					r.logger.WarnContext(ctx, "restore boot verification state write failed", "component", "storage", "error", mErr.Error())
+				}
+				return
+			}
+		}
+	}
+}
+
 func buildAppChannel(
 	cfg *appconfig.Config,
 	db *sql.DB,
@@ -8581,6 +8740,14 @@ func buildAppChannel(
 		inboxEffects = builtEffects
 		inboxCleanup = cleanupFn
 	}
+	var backupSvc appchannel.BackupService
+	var appArtifactRoot string
+	var appRequestRestart func()
+	if wsWiring != nil {
+		appArtifactRoot = wsWiring.artifactRoot
+		appRequestRestart = wsWiring.requestRestart
+	}
+	backupSvc = newAppBackupService(cfg, liveCfg, configPath, db, identity, configControl, configStore, engine, hub, appArtifactRoot, appRequestRestart, logger)
 	srv, err := appchannel.New(&appchannel.Deps{
 		Handler: appchannel.HandlerOptions{
 			Config:              settings,
@@ -8674,6 +8841,7 @@ func buildAppChannel(
 			WorkspaceCheckpoints: wsCheckpoints,
 			SecretRedactor:       secretVault,
 			DraftKeys:            draftKeyStore,
+			Backups:              backupSvc,
 			Logger:               logger,
 		},
 		ShutdownGrace: time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
@@ -23458,8 +23626,26 @@ type configControlWiring struct {
 	diagStore        *diagnostics.Store
 	diagForwarder    *diagnostics.SentryForwarder
 	appServerRef     *atomic.Pointer[appchannel.Server]
+	hygieneRunnerRef *atomic.Pointer[storage.HygieneRunner]
 	requestRestart   func()
 	logger           *slog.Logger
+}
+
+type storageBackupReloadHook struct {
+	hygieneRef *atomic.Pointer[storage.HygieneRunner]
+}
+
+func (h storageBackupReloadHook) Name() string { return "storage" }
+
+func (h storageBackupReloadHook) WatchedSections() []string { return []string{"storage"} }
+
+func (h storageBackupReloadHook) ApplyConfig(_ context.Context, _ *appconfig.Config) error {
+	if h.hygieneRef != nil {
+		if r := h.hygieneRef.Load(); r != nil {
+			r.NotifyScheduleChanged()
+		}
+	}
+	return nil
 }
 
 func buildReloadCoordinator(w *configControlWiring, memVault *secret.Vault) *appconfig.ReloadCoordinator {
@@ -23471,6 +23657,7 @@ func buildReloadCoordinator(w *configControlWiring, memVault *secret.Vault) *app
 	}
 	return appconfig.NewReloadCoordinator(
 		liveConfigReloadHook{liveCfg: w.liveCfg, vault: memVault},
+		storageBackupReloadHook{hygieneRef: w.hygieneRunnerRef},
 		loggingReloadHook{ctrl: w.logCtrl},
 		usageReloadHook{ledger: w.ledger},
 		broadcastReloadHook{mod: w.broadcastMod, broadcaster: bcaster, runner: runner, pushQuiet: w.pushQuiet, push: w.appPush},
@@ -23603,6 +23790,84 @@ func buildConfigControlService(ctx context.Context, w *configControlWiring) (*ap
 	return svc, cleanup, nil
 }
 
+type PrepareDBOptions struct {
+	Migrations []sqlite.Migration
+}
+
+func PrepareDatabaseBeforeOpen(ctx context.Context, loaded *appconfig.LoadResult, opts *PrepareDBOptions) (*storage.DBLock, *storage.RestoreState, error) {
+	if loaded == nil || loaded.Config == nil {
+		return nil, nil, nil
+	}
+	dbPath, artifactRoot, backupDir, err := storage.ResolvePaths(&loaded.Config.Storage)
+	if err != nil {
+		return nil, nil, err
+	}
+	if strings.TrimSpace(dbPath) == "" || dbPath == ":memory:" {
+		return nil, nil, nil
+	}
+	dataRoot := filepath.Dir(dbPath)
+	lock, err := storage.AcquireDBLock(dataRoot)
+	if err != nil {
+		return nil, nil, err
+	}
+	migrations := Migrations()
+	if opts != nil && len(opts.Migrations) > 0 {
+		migrations = opts.Migrations
+	}
+	liveKEKFn := func() ([]byte, error) {
+		if id, idErr := appdevice.LoadOrCreateIdentity(dataRoot); idErr == nil {
+			return secret.ResolveMasterKEKWithDefault(loaded.Config.MasterKeyRef, id.DeriveSecretVaultKEK)
+		}
+		return secret.ResolveMasterKEKWithDefault(loaded.Config.MasterKeyRef, nil)
+	}
+	var extKEKFn func() ([]byte, error)
+	if !loaded.Config.MasterKeyRef.IsZero() || strings.TrimSpace(os.Getenv(secret.MasterKeyFileEnvVar)) != "" {
+		extKEKFn = func() ([]byte, error) {
+			return secret.ResolveMasterKEKWithDefault(loaded.Config.MasterKeyRef, nil)
+		}
+	}
+	restoreState, rErr := storage.ExecuteOrResumeRestore(ctx, &storage.RestoreEngineOptions{
+		DataRoot:            dataRoot,
+		BackupDir:           backupDir,
+		ArtifactRoot:        artifactRoot,
+		ConfigPath:          loaded.Path,
+		Migrations:          migrations,
+		LiveKEKResolver:     liveKEKFn,
+		ExternalKEKResolver: extKEKFn,
+		ClampConfig: func(liveSnap, backupSnap string) (string, []storage.ClampedSettingNote, error) {
+			return appconfig.ClampRestoreSnapshotJSON(loaded.Path, liveSnap, backupSnap)
+		},
+	})
+	if rErr != nil {
+		if errors.Is(rErr, storage.ErrNoRestorePending) {
+			return lock, nil, nil
+		}
+		_ = lock.Release()
+		return nil, restoreState, rErr
+	}
+	return lock, restoreState, nil
+}
+
+func handleRestoreBootFailure(ctx context.Context, loaded *appconfig.LoadResult, state *storage.RestoreState, cause error) {
+	if loaded == nil || loaded.Config == nil || state == nil || state.Phase != storage.PhaseBootVerifying || state.BootAttempts < 2 {
+		return
+	}
+	dbPath, artifactRoot, backupDir, err := storage.ResolvePaths(&loaded.Config.Storage)
+	if err != nil || dbPath == "" || dbPath == ":memory:" {
+		return
+	}
+	reason := "restored server failed startup verification"
+	if cause != nil {
+		reason = cause.Error()
+	}
+	_, _ = storage.RevertRestoreInProcess(ctx, &storage.RestoreEngineOptions{
+		DataRoot:     filepath.Dir(dbPath),
+		BackupDir:    backupDir,
+		ArtifactRoot: artifactRoot,
+		ConfigPath:   loaded.Path,
+	}, state, reason)
+}
+
 func applyStartupConfigOverlay(ctx context.Context, loaded *appconfig.LoadResult, safeMode bool) (func(), error) {
 	noop := func() {}
 	if loaded == nil || loaded.Config == nil {
@@ -23618,25 +23883,31 @@ func applyStartupConfigOverlay(ctx context.Context, loaded *appconfig.LoadResult
 	if _, statErr := os.Stat(dbPath); os.IsNotExist(statErr) {
 		return noop, nil
 	}
-	db, err := sqlite.Open(ctx, dbPath, sqlite.Options{
-		BusyTimeout:        time.Duration(loaded.Config.Storage.BusyTimeout),
-		MaxOpenConnections: 1,
+	kekSource := storage.BackupKEKSourceIdentity
+	var extKEKFn func() ([]byte, error)
+	if !loaded.Config.MasterKeyRef.IsZero() || strings.TrimSpace(os.Getenv(secret.MasterKeyFileEnvVar)) != "" {
+		kekSource = storage.BackupKEKSourceExternal
+		extKEKFn = func() ([]byte, error) {
+			return secret.ResolveMasterKEKWithDefault(loaded.Config.MasterKeyRef, nil)
+		}
+	}
+	db, _, err := storage.OpenAndMigrateWithBackup(ctx, &loaded.Config.Storage, Migrations(), &storage.UpgradeBackupOptions{
+		ConfigPath:          loaded.Path,
+		AuraVersion:         version,
+		KEKSource:           kekSource,
+		ExternalKEKResolver: extKEKFn,
+		MaxOpenConnections:  1,
 	})
 	if err != nil {
 		return noop, err
 	}
 	defer func() { _ = db.Close() }()
-	if err := sqlite.Migrate(ctx, db, Migrations()); err != nil {
-		return noop, err
-	}
 
 	cleanup := noop
 	identityDir := filepath.Dir(dbPath)
 	if identity, idErr := appdevice.LoadOrCreateIdentity(identityDir); idErr == nil {
 		if kek, kekErr := secret.ResolveMasterKEKWithDefault(loaded.Config.MasterKeyRef, identity.DeriveSecretVaultKEK); kekErr == nil {
 			if ss, ssErr := configcontrol.NewSecretStore(db, configcontrol.SecretStoreOptions{KEK: kek}); ssErr == nil {
-				// Load all vault secrets into a snapshot map so the early resolver
-				// does not retain a reference to this short-lived startup DB handle.
 				resolved := map[string]string{}
 				if metas, listErr := ss.List(ctx); listErr == nil {
 					for _, m := range metas {
@@ -23703,6 +23974,9 @@ func applyReadOnlyConfigOverlay(ctx context.Context, loaded *appconfig.LoadResul
 	}
 	dbPath, _, _, err := storage.ResolvePaths(&loaded.Config.Storage)
 	if err != nil || strings.TrimSpace(dbPath) == "" || dbPath == ":memory:" {
+		return noop
+	}
+	if locked, probeErr := storage.ProbeDBLock(filepath.Dir(dbPath)); probeErr != nil || locked {
 		return noop
 	}
 	if _, statErr := os.Stat(dbPath); os.IsNotExist(statErr) {
@@ -24554,11 +24828,14 @@ func buildMeetingsModule(w *meetingsModuleWiring) (*meetings.Module, error) {
 	}
 
 	var memoryCleaner meetings.MemoryCleaner
-	if w.memorySvc != nil || w.profileSvc != nil {
+	if w.memorySvc != nil || w.profileSvc != nil || w.db != nil {
+		_, meetingArtifactRoot, _, _ := storage.ResolvePaths(&w.cfg.Storage)
 		memoryCleaner = &meetingsMemoryCleaner{
-			memorySvc:  w.memorySvc,
-			profileSvc: w.profileSvc,
-			now:        w.now,
+			memorySvc:    w.memorySvc,
+			profileSvc:   w.profileSvc,
+			db:           w.db,
+			artifactRoot: meetingArtifactRoot,
+			now:          w.now,
 		}
 	}
 
@@ -25340,9 +25617,11 @@ func (d *meetingsFollowUpDispatcher) ApplyOwnerItem(ctx context.Context, ownerID
 }
 
 type meetingsMemoryCleaner struct {
-	memorySvc  *memory.Service
-	profileSvc *profile.Service
-	now        func() time.Time
+	memorySvc    *memory.Service
+	profileSvc   *profile.Service
+	db           *sql.DB
+	artifactRoot string
+	now          func() time.Time
 }
 
 func (c *meetingsMemoryCleaner) ListLinkedMemory(ctx context.Context, ownerID, meetingID string, links []meetings.MeetingMemoryLink) ([]meetings.LinkedMemoryItem, error) {
@@ -25440,7 +25719,470 @@ func (c *meetingsMemoryCleaner) EraseLinkedMemory(ctx context.Context, ownerID, 
 			}
 		}
 	}
+	if c.db != nil {
+		for _, sessID := range []string{"meeting:" + meetingID, "bg:meeting:" + meetingID} {
+			if _, err := storage.EraseBlobsForSession(ctx, c.db, c.artifactRoot, sessID, storage.EraseReasonMeetingPurge); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
 	return errors.Join(errs...)
+}
+
+type appBackupService struct {
+	cfg            *appconfig.Config
+	liveCfg        *atomic.Pointer[appconfig.Config]
+	configPath     string
+	db             *sql.DB
+	identity       *appdevice.ServerIdentity
+	configControl  appchannel.ConfigControl
+	configStore    *configcontrol.Store
+	engine         *runtimeengine.Engine
+	hub            *turn.SessionHub
+	artifactRoot   string
+	requestRestart func()
+	logger         *slog.Logger
+	goingBack      atomic.Bool
+}
+
+func newAppBackupService(
+	cfg *appconfig.Config,
+	liveCfg *atomic.Pointer[appconfig.Config],
+	configPath string,
+	db *sql.DB,
+	identity *appdevice.ServerIdentity,
+	configControl appchannel.ConfigControl,
+	configStore *configcontrol.Store,
+	engine *runtimeengine.Engine,
+	hub *turn.SessionHub,
+	artifactRoot string,
+	requestRestart func(),
+	logger *slog.Logger,
+) *appBackupService {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	return &appBackupService{
+		cfg:            cfg,
+		liveCfg:        liveCfg,
+		configPath:     configPath,
+		db:             db,
+		identity:       identity,
+		configControl:  configControl,
+		configStore:    configStore,
+		engine:         engine,
+		hub:            hub,
+		artifactRoot:   artifactRoot,
+		requestRestart: requestRestart,
+		logger:         logger,
+	}
+}
+
+func (s *appBackupService) activeConfig() *appconfig.Config {
+	if s.liveCfg != nil {
+		if loaded := s.liveCfg.Load(); loaded != nil {
+			return loaded
+		}
+	}
+	return s.cfg
+}
+
+func (s *appBackupService) IsGoingBack() bool {
+	if s == nil {
+		return false
+	}
+	return s.goingBack.Load()
+}
+
+func (s *appBackupService) CurrentDataEpoch(ctx context.Context) int64 {
+	if s != nil && s.hub != nil {
+		if ep := s.hub.DataEpoch(); ep > 0 {
+			return ep
+		}
+	}
+	if s != nil && s.db != nil {
+		if ep, err := storage.GetDataEpoch(ctx, s.db); err == nil && ep > 0 {
+			return ep
+		}
+	}
+	return 1
+}
+
+func (s *appBackupService) resolvePaths() (dataRoot, artifactRoot, backupDir string, err error) {
+	cfg := s.activeConfig()
+	if cfg == nil {
+		return "", "", "", storage.Errorf(storage.ErrorCodeInvalidArgument, "storage config is unavailable")
+	}
+	dbPath, artRoot, bDir, pErr := storage.ResolvePaths(&cfg.Storage)
+	if pErr != nil {
+		return "", "", "", pErr
+	}
+	if s.artifactRoot != "" {
+		artRoot = s.artifactRoot
+	}
+	return filepath.Dir(dbPath), artRoot, bDir, nil
+}
+
+func (s *appBackupService) backupMeta() (kekSource, kekFP, serverID string, extKEK func() ([]byte, error)) {
+	cfg := s.activeConfig()
+	kekSource = storage.BackupKEKSourceIdentity
+	if cfg != nil && (!cfg.MasterKeyRef.IsZero() || strings.TrimSpace(os.Getenv(secret.MasterKeyFileEnvVar)) != "") {
+		kekSource = storage.BackupKEKSourceExternal
+		extKEK = func() ([]byte, error) {
+			return secret.ResolveMasterKEKWithDefault(cfg.MasterKeyRef, nil)
+		}
+	}
+	if s.identity != nil {
+		serverID = s.identity.Fingerprint()
+	}
+	if kekSource == storage.BackupKEKSourceExternal && extKEK != nil {
+		if k, err := extKEK(); err == nil {
+			kekFP, _ = secret.KEKFingerprint(k)
+			clear(k)
+		}
+	} else if s.identity != nil {
+		if k, err := s.identity.DeriveSecretVaultKEK(); err == nil {
+			kekFP, _ = secret.KEKFingerprint(k)
+			clear(k)
+		}
+	}
+	return kekSource, kekFP, serverID, extKEK
+}
+
+func (s *appBackupService) ListBackups(ctx context.Context) (appchannel.BackupListResponse, error) {
+	cfg := s.activeConfig()
+	_, _, backupDir, err := s.resolvePaths()
+	if err != nil {
+		return appchannel.BackupListResponse{}, err
+	}
+	sets, err := storage.ListBackups(backupDir)
+	if err != nil {
+		return appchannel.BackupListResponse{}, err
+	}
+	if sets == nil {
+		sets = []storage.BackupSetSummary{}
+	}
+	return appchannel.BackupListResponse{
+		Backups: sets,
+		Plan: appchannel.BackupPlan{
+			BackupAt:        cfg.Storage.BackupAt,
+			BackupEvery:     cfg.Storage.BackupEvery,
+			BackupRetention: cfg.Storage.BackupRetention,
+		},
+		DataEpoch: s.CurrentDataEpoch(ctx),
+	}, nil
+}
+
+func (s *appBackupService) CreateBackup(ctx context.Context) (appchannel.BackupCreateResponse, error) {
+	if s.goingBack.Load() {
+		return appchannel.BackupCreateResponse{}, storage.Errorf(storage.ErrorCodeRestoreBusy, "backup unavailable while going back")
+	}
+	dataRoot, artifactRoot, backupDir, err := s.resolvePaths()
+	if err != nil {
+		return appchannel.BackupCreateResponse{}, err
+	}
+	kekSource, kekFP, serverID, extKEK := s.backupMeta()
+	now := time.Now().UTC()
+	id := storage.BackupSnapshotDirNameForKind(now, storage.BackupKindManual)
+	destDir := filepath.Join(backupDir, id)
+	if _, err := storage.BackupV2(ctx, s.db, destDir, &storage.BackupOptions{
+		Kind:           storage.BackupKindManual,
+		DataRoot:       dataRoot,
+		ConfigPath:     s.configPath,
+		AuraVersion:    version,
+		ServerID:       serverID,
+		KEKSource:      kekSource,
+		KEKFingerprint: kekFP,
+		Now:            func() time.Time { return now },
+	}); err != nil {
+		return appchannel.BackupCreateResponse{}, err
+	}
+	report, err := storage.VerifyBackupSet(ctx, destDir, artifactRoot, storage.VerifyBackupOptions{
+		LiveDB:              s.db,
+		ExternalKEKResolver: extKEK,
+		UpdateManifest:      true,
+		AllowOfflineExtKEK:  extKEK == nil,
+		Now:                 func() time.Time { return now },
+	})
+	if err != nil {
+		return appchannel.BackupCreateResponse{}, err
+	}
+	if report.Status != storage.BackupVerificationOK {
+		return appchannel.BackupCreateResponse{}, storage.Errorf(storage.ErrorCodeBackupDamaged, "backup verification failed: %s", report.FailureReason)
+	}
+	cfg := s.activeConfig()
+	policy := storage.DefaultRetentionPolicy(cfg.Storage.BackupRetention)
+	_, _ = storage.PruneBackupsByPolicy(ctx, backupDir, policy, func(cCtx context.Context) error {
+		_, cErr := storage.CollectWithBackupDir(cCtx, s.db, artifactRoot, backupDir, time.Now().UTC().Add(-storage.CollectGracePeriod))
+		return cErr
+	})
+	sets, err := storage.ListBackups(backupDir)
+	if err != nil {
+		return appchannel.BackupCreateResponse{}, err
+	}
+	for i := range sets {
+		if sets[i].ID == id {
+			return appchannel.BackupCreateResponse{Backup: sets[i]}, nil
+		}
+	}
+	return appchannel.BackupCreateResponse{
+		Backup: storage.BackupSetSummary{
+			ID:        id,
+			Kind:      storage.BackupKindManual,
+			Version:   storage.BackupManifestVersion2,
+			CreatedAt: now,
+			Verification: storage.BackupVerification{
+				Status: report.Status,
+			},
+		},
+	}, nil
+}
+
+func (s *appBackupService) UpdateBackupPlan(ctx context.Context, dev *appdevice.Device, req appchannel.BackupPlanRequest) (appchannel.BackupPlanResponse, error) {
+	if s.configControl == nil {
+		return appchannel.BackupPlanResponse{}, storage.Errorf(storage.ErrorCodeRestoreFailed, "config control service is unavailable")
+	}
+	candidate := s.activeConfig().Storage
+	if strings.TrimSpace(req.BackupAt) != "" {
+		candidate.BackupAt = strings.TrimSpace(req.BackupAt)
+	}
+	if strings.TrimSpace(req.BackupEvery) != "" {
+		candidate.BackupEvery = strings.TrimSpace(req.BackupEvery)
+	}
+	if req.BackupRetention != 0 {
+		candidate.BackupRetention = req.BackupRetention
+	}
+	if err := candidate.Validate(); err != nil {
+		return appchannel.BackupPlanResponse{}, storage.Errorf(storage.ErrorCodeInvalidArgument, "%v", err)
+	}
+	doc, err := s.configControl.GetConfig(ctx, "storage")
+	if err != nil {
+		return appchannel.BackupPlanResponse{}, err
+	}
+	patch := map[string]any{
+		"storage": map[string]any{
+			"backup_at":        candidate.BackupAt,
+			"backup_every":     candidate.BackupEvery,
+			"backup_retention": candidate.BackupRetention,
+		},
+	}
+	if _, err := s.configControl.Apply(ctx, dev, appchannel.ConfigApplyRequest{
+		BaseRevision: doc.ActiveRevision,
+		Patch:        patch,
+		Reason:       "update backup schedule",
+	}); err != nil {
+		return appchannel.BackupPlanResponse{}, err
+	}
+	return appchannel.BackupPlanResponse{
+		Plan: appchannel.BackupPlan{
+			BackupAt:        candidate.BackupAt,
+			BackupEvery:     candidate.BackupEvery,
+			BackupRetention: candidate.BackupRetention,
+		},
+	}, nil
+}
+
+func (s *appBackupService) PreviewBackup(ctx context.Context, backupID string) (storage.RestorePreview, error) {
+	dataRoot, artifactRoot, backupDir, err := s.resolvePaths()
+	if err != nil {
+		return storage.RestorePreview{}, err
+	}
+	targetDir := filepath.Join(backupDir, filepath.Base(backupID))
+	_, _, _, extKEK := s.backupMeta()
+	liveKEK := func() ([]byte, error) {
+		if extKEK != nil {
+			return extKEK()
+		}
+		if s.identity != nil {
+			return s.identity.DeriveSecretVaultKEK()
+		}
+		return nil, storage.Errorf(storage.ErrorCodeInvalidArgument, "live KEK unavailable")
+	}
+	return storage.PreviewBackupRestore(ctx, s.db, targetDir, artifactRoot, &storage.RestoreEngineOptions{
+		DataRoot:            dataRoot,
+		BackupDir:           backupDir,
+		ArtifactRoot:        artifactRoot,
+		ConfigPath:          s.configPath,
+		Migrations:          Migrations(),
+		LiveKEKResolver:     liveKEK,
+		ExternalKEKResolver: extKEK,
+		ClampConfig: func(liveSnap, backupSnap string) (string, []storage.ClampedSettingNote, error) {
+			return appconfig.ClampRestoreSnapshotJSON(s.configPath, liveSnap, backupSnap)
+		},
+	})
+}
+
+func (s *appBackupService) StartGoBack(ctx context.Context, dev *appdevice.Device, backupID string, req appchannel.BackupGoBackRequest) (appchannel.BackupGoBackAcceptedResponse, error) {
+	return s.startRestoreFlow(ctx, dev, backupID, req.ManifestSHA256, storage.RestoreModeInPlace, req.UnlockProof)
+}
+
+func (s *appBackupService) StartUndoGoBack(ctx context.Context, dev *appdevice.Device, req appchannel.BackupUndoGoBackRequest) (appchannel.BackupGoBackAcceptedResponse, error) {
+	backupID := strings.TrimSpace(req.BackupID)
+	manifestSHA := strings.TrimSpace(req.ManifestSHA256)
+	if backupID == "" {
+		_, _, backupDir, err := s.resolvePaths()
+		if err != nil {
+			return appchannel.BackupGoBackAcceptedResponse{}, err
+		}
+		sets, err := storage.ListBackups(backupDir)
+		if err != nil {
+			return appchannel.BackupGoBackAcceptedResponse{}, err
+		}
+		for i := range sets {
+			set := &sets[i]
+			if set.Kind == storage.BackupKindBeforeGoingBack && set.Verification.Status == storage.BackupVerificationOK {
+				backupID = set.ID
+				if manifestSHA == "" {
+					manifestSHA = set.ManifestSHA256
+				}
+				break
+			}
+		}
+		if backupID == "" {
+			return appchannel.BackupGoBackAcceptedResponse{}, storage.Errorf(storage.ErrorCodeBackupInvalid, "no undo backup set available")
+		}
+	}
+	return s.startRestoreFlow(ctx, dev, backupID, manifestSHA, storage.RestoreModeUndo, req.UnlockProof)
+}
+
+func (s *appBackupService) startRestoreFlow(
+	ctx context.Context,
+	dev *appdevice.Device,
+	backupID, manifestSHA string,
+	mode storage.RestoreMode,
+	proof *configcontrol.UnlockProof,
+) (appchannel.BackupGoBackAcceptedResponse, error) {
+	if s.configStore == nil {
+		return appchannel.BackupGoBackAcceptedResponse{}, storage.Errorf(storage.ErrorCodeRestoreFailed, "config control store is unavailable")
+	}
+	cleanID := filepath.Base(strings.TrimSpace(backupID))
+	if cleanID == "" || cleanID == "." || cleanID == ".." {
+		return appchannel.BackupGoBackAcceptedResponse{}, storage.Errorf(storage.ErrorCodeInvalidArgument, "backup_id is required")
+	}
+	dataRoot, artifactRoot, backupDir, err := s.resolvePaths()
+	if err != nil {
+		return appchannel.BackupGoBackAcceptedResponse{}, err
+	}
+	targetDir := filepath.Join(backupDir, cleanID)
+	actualHash, err := storage.ManifestSHA256(targetDir)
+	if err != nil {
+		return appchannel.BackupGoBackAcceptedResponse{}, storage.Errorf(storage.ErrorCodeBackupDamaged, "target backup not found or unreadable")
+	}
+	if strings.TrimSpace(manifestSHA) == "" {
+		manifestSHA = actualHash
+	}
+	if !strings.EqualFold(manifestSHA, actualHash) {
+		return appchannel.BackupGoBackAcceptedResponse{}, storage.Errorf(storage.ErrorCodeBackupDamaged, "backup manifest digest mismatch")
+	}
+	manifest, mErr := storage.ReadBackupManifest(targetDir)
+	if mErr != nil {
+		return appchannel.BackupGoBackAcceptedResponse{}, storage.Errorf(storage.ErrorCodeBackupDamaged, "backup manifest unreadable")
+	}
+	migs := Migrations()
+	if len(migs) > 0 && manifest.SchemaVersion > migs[len(migs)-1].Version {
+		return appchannel.BackupGoBackAcceptedResponse{}, storage.Errorf(storage.ErrorCodeSchemaNewer, "backup schema version %d is newer than this binary supports (%d)", manifest.SchemaVersion, migs[len(migs)-1].Version)
+	}
+	kekSource, kekFP, serverID, extKEK := s.backupMeta()
+	vReport, vErr := storage.VerifyBackupSet(ctx, targetDir, artifactRoot, storage.VerifyBackupOptions{
+		LiveDB:              s.db,
+		ExternalKEKResolver: extKEK,
+		UpdateManifest:      true,
+		AllowOfflineExtKEK:  extKEK == nil,
+	})
+	if vErr != nil || vReport.Status != storage.BackupVerificationOK {
+		if vErr != nil && fault.HasCode(vErr, storage.ErrorCodeBackupDamaged) {
+			return appchannel.BackupGoBackAcceptedResponse{}, vErr
+		}
+		return appchannel.BackupGoBackAcceptedResponse{}, storage.Errorf(storage.ErrorCodeBackupDamaged, "target backup verification failed: %s", vReport.FailureReason)
+	}
+	dataEpoch := s.CurrentDataEpoch(ctx)
+	payloadSHA := configcontrol.BuildBackupGoBackPayloadSHA256(string(mode), cleanID, actualHash)
+	if err := s.configStore.VerifyAndConsumeChallenge(ctx, dev, configcontrol.ActionBackupGoBack, dataEpoch, payloadSHA, proof); err != nil {
+		return appchannel.BackupGoBackAcceptedResponse{}, err
+	}
+
+	if !s.goingBack.CompareAndSwap(false, true) {
+		return appchannel.BackupGoBackAcceptedResponse{}, storage.Errorf(storage.ErrorCodeRestoreBusy, "restore is already in progress")
+	}
+
+	now := time.Now().UTC()
+	beforeID := storage.BackupSnapshotDirNameForKind(now, storage.BackupKindBeforeGoingBack)
+	beforeDir := filepath.Join(backupDir, beforeID)
+	if _, err := storage.BackupV2(ctx, s.db, beforeDir, &storage.BackupOptions{
+		Kind:           storage.BackupKindBeforeGoingBack,
+		DataRoot:       dataRoot,
+		ConfigPath:     s.configPath,
+		AuraVersion:    version,
+		ServerID:       serverID,
+		KEKSource:      kekSource,
+		KEKFingerprint: kekFP,
+		Now:            func() time.Time { return now },
+	}); err != nil {
+		s.goingBack.Store(false)
+		return appchannel.BackupGoBackAcceptedResponse{}, err
+	}
+	bReport, bErr := storage.VerifyBackupSet(ctx, beforeDir, artifactRoot, storage.VerifyBackupOptions{
+		LiveDB:              s.db,
+		ExternalKEKResolver: extKEK,
+		UpdateManifest:      true,
+		AllowOfflineExtKEK:  extKEK == nil,
+		Now:                 func() time.Time { return now },
+	})
+	if bErr != nil || bReport.Status != storage.BackupVerificationOK {
+		s.goingBack.Store(false)
+		if bErr != nil {
+			return appchannel.BackupGoBackAcceptedResponse{}, bErr
+		}
+		return appchannel.BackupGoBackAcceptedResponse{}, storage.Errorf(storage.ErrorCodeBackupDamaged, "safety snapshot verification failed")
+	}
+
+	actorDeviceID := ""
+	if dev != nil {
+		actorDeviceID = dev.ID
+	}
+	if err := storage.WriteRestoreRequest(dataRoot, &storage.RestoreRequest{
+		BackupID:       cleanID,
+		ManifestSHA256: actualHash,
+		BeforeBackupID: beforeID,
+		Mode:           mode,
+		ActorDeviceID:  actorDeviceID,
+		RequestedAt:    now,
+	}); err != nil {
+		s.goingBack.Store(false)
+		return appchannel.BackupGoBackAcceptedResponse{}, err
+	}
+
+	restarting := false
+	if s.requestRestart != nil {
+		restarting = true
+		s.requestRestart()
+	}
+
+	return appchannel.BackupGoBackAcceptedResponse{
+		Accepted:       true,
+		BackupID:       cleanID,
+		BeforeBackupID: beforeID,
+		Mode:           mode,
+		Restarting:     restarting,
+	}, nil
+}
+
+func (s *appBackupService) GoingBackStatus(_ context.Context) (appchannel.BackupGoingBackStatusResponse, error) {
+	dataRoot, _, _, err := s.resolvePaths()
+	if err != nil {
+		return appchannel.BackupGoingBackStatusResponse{}, err
+	}
+	st, stErr := storage.ReadRestoreState(dataRoot)
+	if stErr != nil {
+		if errors.Is(stErr, os.ErrNotExist) {
+			return appchannel.BackupGoingBackStatusResponse{Active: s.goingBack.Load()}, nil
+		}
+		return appchannel.BackupGoingBackStatusResponse{}, stErr
+	}
+	return appchannel.BackupGoingBackStatusResponse{
+		Active: s.goingBack.Load() || st.Phase.IsActive(),
+		State:  st,
+	}, nil
 }
 
 type meetingsUsageLogAnonymizer struct {

@@ -572,6 +572,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		skills.UnavailableOperations().Bindings(),
 		staff.UnavailableOperations().Bindings(),
 		storageOperations.Bindings(),
+		storageOperations.BackupBindings(),
 		gitsync.NewOperations(nil).Bindings(),
 		avatarMod.Bindings(),
 		talkMod.Bindings(),

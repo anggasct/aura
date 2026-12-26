@@ -1715,6 +1715,122 @@
       }
     },
     {
+      "id": "backup.create",
+      "group": "backup",
+      "exposure": "host",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "output",
+          "kind": "string",
+          "required": false
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "path",
+          "blobs",
+          "verified_blobs",
+          "sessions",
+          "events",
+          "pruned"
+        ]
+      }
+    },
+    {
+      "id": "backup.list",
+      "group": "backup",
+      "exposure": "host",
+      "risk": "read",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "cli"
+      ],
+      "params": [],
+      "output": {
+        "kind": "table",
+        "fields": [
+          "id",
+          "kind",
+          "status",
+          "schema_version",
+          "created_at"
+        ]
+      }
+    },
+    {
+      "id": "backup.restore",
+      "group": "backup",
+      "exposure": "host",
+      "risk": "destructive",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "exact",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "input",
+          "kind": "string",
+          "required": true
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "sessions",
+          "events",
+          "verified_blobs"
+        ]
+      }
+    },
+    {
+      "id": "backup.verify",
+      "group": "backup",
+      "exposure": "host",
+      "risk": "read",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "input",
+          "kind": "string",
+          "required": true
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "sessions",
+          "events",
+          "dedupe_keys",
+          "artifact_refs",
+          "verified_blobs",
+          "checksum_mismatches",
+          "missing_blobs"
+        ]
+      }
+    },
+    {
       "id": "benchmarks.activate",
       "group": "benchmarks",
       "exposure": "owner",
@@ -17842,7 +17958,7 @@
       ],
       "params": [
         {
-          "name": "force",
+          "name": "exact",
           "kind": "boolean",
           "required": false
         },
@@ -19842,6 +19958,95 @@
     },
     {
       "method": "GET",
+      "path": "/v1/app/backups",
+      "auth": "owner_chat",
+      "response_fields": [
+        "backups",
+        "data_epoch",
+        "plan"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/backups",
+      "auth": "owner_chat",
+      "response_fields": [
+        "backup"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/backups/going-back",
+      "auth": "owner_chat",
+      "response_fields": [
+        "active",
+        "state"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/app/backups/plan",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "backup_at",
+        "backup_every",
+        "backup_retention"
+      ],
+      "response_fields": [
+        "plan"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/backups/undo-going-back",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "backup_id",
+        "manifest_sha256",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "accepted",
+        "backup_id",
+        "before_backup_id",
+        "mode",
+        "restarting"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/backups/{id}/go-back",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "manifest_sha256",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "accepted",
+        "backup_id",
+        "before_backup_id",
+        "mode",
+        "restarting"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/backups/{id}/look",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "automations_may_have_run",
+        "backup_id",
+        "comes_back",
+        "manifest_sha256",
+        "missing",
+        "missing_keys",
+        "not_taken",
+        "unusable_reason",
+        "usable"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/v1/app/canvas/panels",
       "auth": "owner_canvas",
       "response_fields": [
@@ -20707,6 +20912,7 @@
       "response_fields": [
         "api_level",
         "boot_id",
+        "data_epoch",
         "fingerprint",
         "min_client_version",
         "nonce",
@@ -23021,6 +23227,7 @@
     "ai_offline",
     "app_unavailable",
     "aura_stopped",
+    "backup_damaged",
     "bridge_offline",
     "browser_login_forbidden",
     "camera_locked",
@@ -23051,9 +23258,11 @@
     "diagnostics_disabled",
     "forbidden",
     "gitops_locked",
+    "going_back",
     "ha_auth_failed",
     "ha_unreachable",
     "hazard_floor_violation",
+    "insufficient_space",
     "invalid_argument",
     "invalid_cursor",
     "invalid_endpoint",
@@ -23130,6 +23339,7 @@
     "relay_unreachable",
     "review_confirmation_required",
     "rewind_conflict",
+    "schema_newer",
     "secret_in_use",
     "secret_not_found",
     "selfupdate_backup_failed",

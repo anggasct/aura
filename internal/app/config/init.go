@@ -349,6 +349,8 @@ storage:
   busy_timeout: 5s
   artifact_quota: 1GiB
   backup_directory: backups
+  backup_at: "03:00"
+  backup_every: daily
   backup_retention: 14
 
 tools:

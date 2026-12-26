@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -44,6 +45,7 @@ type SessionHubOptions struct {
 	RingSize         int
 	RingTTL          time.Duration
 	SubscriberBuffer int
+	DataEpoch        int64
 	Clock            func() time.Time
 }
 
@@ -68,11 +70,12 @@ type hubOwnerState struct {
 }
 
 type SessionHub struct {
-	epoch   string
-	ringCap int
-	ringTTL time.Duration
-	subBuf  int
-	clock   func() time.Time
+	epoch     string
+	ringCap   int
+	ringTTL   time.Duration
+	subBuf    int
+	clock     func() time.Time
+	dataEpoch atomic.Int64
 
 	mu     sync.Mutex
 	nextID uint64
@@ -105,7 +108,7 @@ func NewSessionHub(opts SessionHubOptions) *SessionHub {
 	if clock == nil {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
-	return &SessionHub{
+	hub := &SessionHub{
 		epoch:   newHubEpoch(),
 		ringCap: ringCap,
 		ringTTL: ringTTL,
@@ -113,6 +116,26 @@ func NewSessionHub(opts SessionHubOptions) *SessionHub {
 		clock:   clock,
 		owners:  map[string]*hubOwnerState{},
 	}
+	dataEpoch := opts.DataEpoch
+	if dataEpoch <= 0 {
+		dataEpoch = 1
+	}
+	hub.dataEpoch.Store(dataEpoch)
+	return hub
+}
+
+func (h *SessionHub) DataEpoch() int64 {
+	if h == nil {
+		return 1
+	}
+	return h.dataEpoch.Load()
+}
+
+func (h *SessionHub) SetDataEpoch(epoch int64) {
+	if h == nil || epoch <= 0 {
+		return
+	}
+	h.dataEpoch.Store(epoch)
 }
 
 func newHubEpoch() string {
@@ -175,6 +198,7 @@ func (h *SessionHub) pruneRingLocked(state *hubOwnerState, now time.Time) {
 
 type hubSystemPayload struct {
 	HubEpoch    string `json:"hub_epoch"`
+	DataEpoch   int64  `json:"data_epoch"`
 	LatestWSSeq uint64 `json:"latest_ws_seq"`
 	Reason      string `json:"reason,omitempty"`
 }
@@ -240,6 +264,10 @@ func (h *SessionHub) ActiveSubscribers(ownerID string) int {
 }
 
 func (h *SessionHub) Subscribe(ctx context.Context, ownerID, clientEpoch string, lastWSSeq uint64) *HubSubscription {
+	return h.SubscribeWithDataEpoch(ctx, ownerID, clientEpoch, lastWSSeq, 0)
+}
+
+func (h *SessionHub) SubscribeWithDataEpoch(ctx context.Context, ownerID, clientEpoch string, lastWSSeq uint64, clientDataEpoch int64) *HubSubscription {
 	subCtx, cancel := context.WithCancel(ctx)
 	now := h.clock().UTC()
 
@@ -262,7 +290,11 @@ func (h *SessionHub) Subscribe(ctx context.Context, ownerID, clientEpoch string,
 
 	needSync := false
 	syncReason := ""
+	serverDataEpoch := h.DataEpoch()
 	switch {
+	case clientDataEpoch > 0 && clientDataEpoch != serverDataEpoch:
+		needSync = true
+		syncReason = "data_epoch_changed"
 	case clientEpoch == "" && lastWSSeq == 0:
 	case clientEpoch != h.epoch:
 		needSync = true
@@ -305,6 +337,7 @@ func (h *SessionHub) Subscribe(ctx context.Context, ownerID, clientEpoch string,
 func (h *SessionHub) systemFrame(kind string, latestSeq uint64, reason string) HubFrame {
 	raw, err := json.Marshal(hubSystemPayload{
 		HubEpoch:    h.epoch,
+		DataEpoch:   h.DataEpoch(),
 		LatestWSSeq: latestSeq,
 		Reason:      reason,
 	})

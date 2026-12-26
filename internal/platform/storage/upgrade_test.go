@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -62,7 +61,7 @@ func TestUpgradeBacksUpThePreviousSchemaBeforeMigrating(t *testing.T) {
 	if result.Applied != previous || result.Latest != latest || result.Report.Sessions != 1 {
 		t.Fatalf("result = %+v", result)
 	}
-	if want := fmt.Sprintf("pre-upgrade-v%d-v%d-20261102T143000Z", previous, latest); result.Backup != want {
+	if want := BackupSnapshotDirNameForKind(now, BackupKindBeforeUpdate); result.Backup != want {
 		t.Fatalf("backup = %q, want %q", result.Backup, want)
 	}
 	backup, err := sqlite.OpenReadOnly(ctx, filepath.Join(root, "backups", result.Backup, backupDatabaseFilename))

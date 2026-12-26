@@ -28,15 +28,55 @@ const (
 	ActionSecretWrite    = "secret_write"
 	ActionSecretDelete   = "secret_delete"
 	ActionSystemRestart  = "system_restart"
+	ActionBackupGoBack   = "backup_go_back"
+	ActionBackupPlace    = "backup_place"
+	ActionBackupSave     = "backup_save"
+	ActionUpdateAuto     = "update_auto"
+	ActionImproveLevel   = "improve_level"
 )
 
 func ValidActionKind(kind string) bool {
 	switch kind {
-	case ActionConfigApply, ActionConfigRollback, ActionConfigImport, ActionSecretWrite, ActionSecretDelete, ActionSystemRestart:
+	case ActionConfigApply, ActionConfigRollback, ActionConfigImport,
+		ActionSecretWrite, ActionSecretDelete, ActionSystemRestart,
+		ActionBackupGoBack, ActionBackupPlace, ActionBackupSave,
+		ActionUpdateAuto, ActionImproveLevel:
 		return true
 	default:
 		return false
 	}
+}
+
+func hashNULFields(fields ...string) string {
+	var b bytes.Buffer
+	for i, f := range fields {
+		if i > 0 {
+			b.WriteByte(0)
+		}
+		b.WriteString(f)
+	}
+	sum := sha256.Sum256(b.Bytes())
+	return hex.EncodeToString(sum[:])
+}
+
+func BuildBackupGoBackPayloadSHA256(mode, backupID, manifestSHA256 string) string {
+	return hashNULFields(ActionBackupGoBack, strings.TrimSpace(mode), strings.TrimSpace(backupID), strings.ToLower(strings.TrimSpace(manifestSHA256)))
+}
+
+func BuildBackupPlacePayloadSHA256(op, kind, target string) string {
+	return hashNULFields(ActionBackupPlace, strings.TrimSpace(op), strings.TrimSpace(kind), strings.TrimSpace(target))
+}
+
+func BuildBackupSavePayloadSHA256(backupID, manifestSHA256 string) string {
+	return hashNULFields(ActionBackupSave, strings.TrimSpace(backupID), strings.ToLower(strings.TrimSpace(manifestSHA256)))
+}
+
+func BuildUpdateAutoPayloadSHA256(look, auto string) string {
+	return hashNULFields(ActionUpdateAuto, strings.TrimSpace(look), strings.TrimSpace(auto))
+}
+
+func BuildImproveLevelPayloadSHA256(level string) string {
+	return hashNULFields(ActionImproveLevel, strings.TrimSpace(level))
 }
 
 type Challenge struct {

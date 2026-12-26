@@ -36,7 +36,8 @@ These flags work with any `aura` command:
 | --- | --- |
 | `aura projects` | `list`, `add`, `update`, `archive`, `remove`, `folder add\|update\|remove` — manage multi-folder projects |
 | `aura config` | `check` (validate config), `init` (create starter `minimal` or `full` YAML), `inspect` (redacted active summary), `export` (export YAML with secret references only), `rollback` (revert in-app settings revision), `schema` (print JSON Schema) |
-| `aura storage` | `upgrade` (back up, verify, and upgrade database), `backup` (live verified backup into a timestamped subdirectory under `storage.backup_directory` by default, or explicit `--output <dir>`), `verify` (check database and backups), `reconcile` (find missing/unused artifacts), `gc` (clean up unused blobs), `restore` (offline restore) |
+| `aura backup` | `create`, `list`, `verify <dir>`, `restore <dir> [--exact]` — user-friendly aliases for creating, listing, verifying, and restoring complete backup sets |
+| `aura storage` | `upgrade` (back up, verify, and upgrade database), `backup` (live verified complete backup set under `storage.backup_directory` or explicit `--output <dir>`), `verify` (check database, vault, keys, and blobs), `reconcile` (find missing/unused artifacts), `gc` (clean up unpinned unused blobs), `restore` (offline restore, `--exact` for full empty-server recovery) |
 | `aura secrets` | `rotate-kek` — rotate the vault's master encryption key offline |
 | `aura archive` | `export`, `verify`, `import`, `rewrap`, `forget`, `rebuild-indices` — portable signed/encrypted archives and permanent deletion |
 | `aura sync` | Synchronize reviewed text assets (skills, persona prompts, notes) with a Git remote |
