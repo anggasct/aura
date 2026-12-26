@@ -2,9 +2,9 @@ package halt
 
 import "github.com/anggasct/aura/internal/platform/sqlite"
 
-const schemaStep151Version = 151
+const schemaStep152Version = 152
 
-const schemaStep151SQL = `
+const schemaStep152SQL = `
 CREATE TABLE owner_halt (
     owner_id    TEXT PRIMARY KEY,
     halted_at   TEXT NOT NULL,
@@ -20,8 +20,8 @@ func Schema() sqlite.SchemaOwner {
 		Name: "halt",
 		Steps: []sqlite.Step{
 			{
-				Version: schemaStep151Version,
-				SQL:     schemaStep151SQL,
+				Version: schemaStep152Version,
+				SQL:     schemaStep152SQL,
 			},
 		},
 	}

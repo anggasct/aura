@@ -8,7 +8,7 @@ const taintStepVersion = 32
 const checkpointStepVersion = 100
 const projectsStepVersion = 126
 const projectSecurityModesStepVersion = 131
-const projectApprovalExpiryStepVersion = 149
+const projectApprovalExpiryStepVersion = 150
 
 const taintStepSQL = `
 CREATE TABLE workspace_taint (

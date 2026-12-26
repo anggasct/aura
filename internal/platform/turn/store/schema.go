@@ -148,7 +148,7 @@ CREATE INDEX IF NOT EXISTS idx_session_owner_updated_id
     ON session(owner_id, updated_at DESC, id DESC);
 `
 
-const sessionApprovalExpiryAndOptionsStepVersion = 150
+const sessionApprovalExpiryAndOptionsStepVersion = 151
 
 const sessionApprovalExpiryAndOptionsStepSQL = `
 ALTER TABLE session ADD COLUMN approval_expires_at TEXT
