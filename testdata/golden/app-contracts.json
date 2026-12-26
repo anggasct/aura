@@ -1179,6 +1179,22 @@
       }
     },
     {
+      "id": "aura.resume",
+      "group": "aura",
+      "exposure": "host",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "cli"
+      ],
+      "params": [],
+      "output": {
+        "kind": "text"
+      }
+    },
+    {
       "id": "aura.server",
       "group": "aura",
       "exposure": "host",
@@ -1231,6 +1247,28 @@
           "status",
           "findings"
         ]
+      }
+    },
+    {
+      "id": "aura.stop",
+      "group": "aura",
+      "exposure": "host",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "reason",
+          "kind": "string",
+          "required": false
+        }
+      ],
+      "output": {
+        "kind": "text"
       }
     },
     {
@@ -7391,7 +7429,7 @@
       "risk": "change",
       "preview": false,
       "confirmation": "",
-      "fresh_approval": false,
+      "fresh_approval": true,
       "surfaces": [
         "agent",
         "chat",
@@ -15914,6 +15952,81 @@
       }
     },
     {
+      "id": "safety.exceptions",
+      "group": "safety",
+      "exposure": "owner",
+      "risk": "read",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "exceptions"
+        ]
+      }
+    },
+    {
+      "id": "safety.resume",
+      "group": "safety",
+      "exposure": "owner",
+      "risk": "trust_grant",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": true,
+      "surfaces": [
+        "cli"
+      ],
+      "params": [],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "waiting",
+          "constitution_still_halted"
+        ]
+      }
+    },
+    {
+      "id": "safety.stop",
+      "group": "safety",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "reason",
+          "kind": "string",
+          "required": false
+        },
+        {
+          "name": "scope",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "all"
+          ]
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "ended",
+          "failed"
+        ]
+      }
+    },
+    {
       "id": "secrets.rotate-kek",
       "group": "secrets",
       "exposure": "host",
@@ -15988,15 +16101,23 @@
             "bypass",
             "strict"
           ]
+        },
+        {
+          "name": "ttl",
+          "kind": "string",
+          "required": false
         }
       ],
       "output": {
         "kind": "record",
         "fields": [
           "approval_mode",
+          "approval_label",
           "approval_source",
+          "approval_expires_at",
           "configured_approval_mode",
           "sandbox_mode",
+          "sandbox_label",
           "sandbox_source",
           "configured_sandbox_mode",
           "sandbox_expires_at",
@@ -16022,9 +16143,12 @@
         "kind": "record",
         "fields": [
           "approval_mode",
+          "approval_label",
           "approval_source",
+          "approval_expires_at",
           "configured_approval_mode",
           "sandbox_mode",
+          "sandbox_label",
           "sandbox_source",
           "configured_sandbox_mode",
           "sandbox_expires_at",
@@ -16065,9 +16189,12 @@
         "kind": "record",
         "fields": [
           "approval_mode",
+          "approval_label",
           "approval_source",
+          "approval_expires_at",
           "configured_approval_mode",
           "sandbox_mode",
+          "sandbox_label",
           "sandbox_source",
           "configured_sandbox_mode",
           "sandbox_expires_at",
@@ -16093,9 +16220,12 @@
         "kind": "record",
         "fields": [
           "approval_mode",
+          "approval_label",
           "approval_source",
+          "approval_expires_at",
           "configured_approval_mode",
           "sandbox_mode",
+          "sandbox_label",
           "sandbox_source",
           "configured_sandbox_mode",
           "sandbox_expires_at",
@@ -20681,6 +20811,7 @@
       "path": "/v1/app/operations/:operation_id/challenge",
       "auth": "owner_approvals",
       "request_fields": [
+        "payload_sha256",
         "preview_digest",
         "request_digest"
       ],
@@ -21138,6 +21269,79 @@
     },
     {
       "method": "GET",
+      "path": "/v1/app/safety",
+      "auth": "owner_chat",
+      "response_fields": [
+        "exceptions",
+        "full_access",
+        "level",
+        "stopped"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/safety/exceptions",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "effect",
+        "expires_at",
+        "group",
+        "target"
+      ],
+      "response_fields": [
+        "detail",
+        "effect",
+        "expires_at",
+        "group",
+        "id",
+        "needs_proof",
+        "source",
+        "target",
+        "title"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/safety/exceptions/:exception_id",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "preview_digest",
+        "request_digest",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "deleted",
+        "id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/safety/resume",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "preview_digest",
+        "request_digest",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "constitution_still_halted",
+        "waiting"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/safety/stop",
+      "auth": "owner_chat",
+      "request_fields": [
+        "reason"
+      ],
+      "response_fields": [
+        "ended",
+        "failed"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/v1/app/secrets",
       "auth": "owner_config_admin",
       "response_fields": [
@@ -21244,14 +21448,28 @@
       "auth": "owner_chat",
       "request_fields": [
         "approval_mode",
+        "approval_ttl",
+        "learn",
+        "model",
+        "pace",
+        "preview_digest",
         "project_id",
+        "request_digest",
         "sandbox_mode",
-        "sandbox_ttl"
+        "sandbox_ttl",
+        "skill",
+        "unlock_proof"
       ],
       "response_fields": [
+        "approval_expires_at",
         "approval_mode",
         "approval_mode_override",
         "approval_source",
+        "learn",
+        "model",
+        "models_available",
+        "pace",
+        "paces_available",
         "project_folder_count",
         "project_host_kind",
         "project_id",
@@ -21261,7 +21479,8 @@
         "sandbox_mode",
         "sandbox_mode_override",
         "sandbox_source",
-        "session_id"
+        "session_id",
+        "skill"
       ]
     },
     {
@@ -21980,6 +22199,8 @@
       "project.changed",
       "push.result",
       "resumed",
+      "safety.changed",
+      "security.mode.expired",
       "session.deleted",
       "session.revoked",
       "session.updated",
@@ -22065,6 +22286,7 @@
     "meeting_retain_audio_disallowed",
     "meeting_stt_missing",
     "meeting_unavailable",
+    "model_unavailable",
     "not_found",
     "note_revision_conflict",
     "oauth_account_changed",
@@ -22118,6 +22340,7 @@
     "selfupdate_signature_invalid",
     "selfupdate_target_changed",
     "sentry_dsn_invalid",
+    "setting_locked",
     "setup_already_claimed",
     "setup_already_finished",
     "setup_check_required",
