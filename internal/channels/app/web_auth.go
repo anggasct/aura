@@ -585,7 +585,7 @@ func (h *Handler) handleWebAuthLoginFinish(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if !dev.Active() {
-		writeAppError(w, http.StatusUnauthorized, ErrorCodeUnauthorized, "device has been revoked")
+		writeAppError(w, http.StatusUnauthorized, ErrorCode(appdevice.ErrorCodeDeviceRevoked), "device has been revoked")
 		return
 	}
 	if dev.Platform != appdevice.PlatformWeb {

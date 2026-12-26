@@ -308,6 +308,8 @@ func isLoopbackURL(raw string) bool {
 
 func isLoopbackHost(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
+	h = strings.TrimPrefix(h, "[")
+	h = strings.TrimSuffix(h, "]")
 	if h == "localhost" {
 		return true
 	}

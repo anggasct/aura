@@ -378,6 +378,21 @@ func TestWebLoginOptions426ExemptAndZeroOracle(t *testing.T) {
 	if optLAN.FingerprintPossible {
 		t.Fatalf("expected fingerprint_possible=false on non-loopback http origin")
 	}
+
+	v6Req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/app/web/login-options", http.NoBody)
+	v6Req.Host = "[::1]"
+	v6Rec := httptest.NewRecorder()
+	srv.handler.ServeHTTP(v6Rec, v6Req)
+	if v6Rec.Code != http.StatusOK {
+		t.Fatalf("login-options [::1] status = %d", v6Rec.Code)
+	}
+	var optV6 struct {
+		FingerprintPossible bool `json:"fingerprint_possible"`
+	}
+	_ = json.Unmarshal(v6Rec.Body.Bytes(), &optV6)
+	if !optV6.FingerprintPossible {
+		t.Fatalf("expected fingerprint_possible=true on bare [::1] host")
+	}
 }
 
 func TestWebDraftKeyCookieOnlyHKDFAndRotation(t *testing.T) {
@@ -815,6 +830,33 @@ func TestStayCookiesWSKeepaliveZeroWritePasskeySurvivalAndSessionRevoked(t *test
 	})
 	if finishResp.StatusCode != http.StatusOK {
 		t.Fatalf("passkey login/finish after 45d idle status=%d", finishResp.StatusCode)
+	}
+
+	if _, revErr := srv.store.RevokeDevice(t.Context(), revDev.ID); revErr != nil {
+		t.Fatalf("RevokeDevice: %v", revErr)
+	}
+	beginRevResp, beginRevRaw := doHTTPJSON(t, http.MethodPost, srv.server.URL+"/v1/app/web/auth/login/begin", map[string]string{
+		"Origin": srv.server.URL,
+	}, nil, map[string]any{"device_id": revDev.ID})
+	if beginRevResp.StatusCode != http.StatusOK {
+		t.Fatalf("login/begin for revoked device status=%d", beginRevResp.StatusCode)
+	}
+	var beginRevBody struct {
+		Challenge string `json:"challenge"`
+	}
+	_ = json.Unmarshal(beginRevRaw, &beginRevBody)
+	revAssertion := signTestWebAuthnES256(t, passkeyPriv, credIDB64, beginRevBody.Challenge, srv.server.URL, u.Hostname(), 0x01|0x04, 2)
+	revFinishResp, revFinishRaw := doHTTPJSON(t, http.MethodPost, srv.server.URL+"/v1/app/web/auth/login/finish", map[string]string{
+		"Origin": srv.server.URL,
+	}, nil, map[string]any{
+		"challenge":          beginRevBody.Challenge,
+		"credential_id":      revAssertion.CredentialID,
+		"client_data_json":   revAssertion.ClientDataJSON,
+		"authenticator_data": revAssertion.AuthenticatorData,
+		"signature":          revAssertion.Signature,
+	})
+	if revFinishResp.StatusCode != http.StatusUnauthorized || !strings.Contains(string(revFinishRaw), string(appdevice.ErrorCodeDeviceRevoked)) {
+		t.Fatalf("revoked passkey login/finish = (%d, %s), want 401 device_revoked", revFinishResp.StatusCode, string(revFinishRaw))
 	}
 }
 

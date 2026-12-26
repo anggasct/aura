@@ -645,6 +645,7 @@ func (h *Handler) serveRealtimeConn(ctx context.Context, r *http.Request, conn r
 	audioState := &wsAudioState{}
 	defer audioState.close()
 
+readLoop:
 	for {
 		msgType, data, readErr := conn.Read(wsCtx)
 		if readErr != nil {
@@ -670,7 +671,7 @@ func (h *Handler) serveRealtimeConn(ctx context.Context, r *http.Request, conn r
 			if client.viaCookie && client.sessionToken != "" && h.store != nil {
 				if _, sessErr := h.store.AuthenticateWebSession(wsCtx, client.sessionToken); sessErr != nil {
 					_ = conn.Close(WSCloseDeviceRevoked, "web_session_ended")
-					break
+					break readLoop
 				}
 			}
 			switch data[0] {
