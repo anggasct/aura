@@ -166,7 +166,7 @@ soak:
 # passwordless sudo; fails closed anywhere else.
 integration:
 ifeq ($(shell uname -s),Linux)
-	@sudo -n env PATH="$(PATH)" bash -ec 'echo $$$$ > /sys/fs/cgroup/cgroup.procs && cd "$(CURDIR)" && $(GO) test -tags=integration -race -count=1 ./internal/platform/sandbox/... && $(GO) test -tags=integration -race -count=1 -run "^TestIntegration" ./internal/app/'
+	@sudo -n env PATH="$(PATH)" bash -ec 'echo $$$$ > /sys/fs/cgroup/cgroup.procs && cd "$(CURDIR)" && $(GO) test -tags=integration -race -count=1 ./internal/platform/sandbox/... && $(GO) test -tags=integration -race -count=1 ./cmd/aura && $(GO) test -tags=integration -race -count=1 -run "^TestIntegration" ./internal/app/'
 else
 	@echo "integration: containment suite is Linux-only; nothing to run on $(shell uname -s)"
 endif

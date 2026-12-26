@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -28,8 +29,8 @@ func TestMain(m *testing.M) {
 	if sandbox.IsChild(os.Args) {
 		os.Exit(sandbox.RunChild())
 	}
-	if len(os.Args) >= 4 && os.Args[1] == testConnectorJailArg {
-		os.Exit(runTestConnectorJail(os.Args[2], os.Args[3], os.Args[4:]))
+	if len(os.Args) >= 5 && os.Args[1] == testConnectorJailArg {
+		os.Exit(runTestConnectorJail(os.Args[2], os.Args[3], os.Args[4], os.Args[5:]))
 	}
 	os.Exit(m.Run())
 }
@@ -43,7 +44,8 @@ type testLandlockPathBeneathAttr struct {
 	parentFd      int32
 }
 
-func runTestConnectorJail(workDir, exe string, args []string) int {
+func runTestConnectorJail(workDir, scratchDir, exe string, args []string) int {
+	runtime.LockOSThread()
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return 11
 	}
@@ -87,6 +89,9 @@ func runTestConnectorJail(workDir, exe string, args []string) int {
 	if err := addRule(workDir, uint64(unix.LANDLOCK_ACCESS_FS_EXECUTE|unix.LANDLOCK_ACCESS_FS_READ_FILE|unix.LANDLOCK_ACCESS_FS_READ_DIR)); err != nil {
 		return 14
 	}
+	if err := addRule(scratchDir, handled); err != nil {
+		return 19
+	}
 	if _, _, e := unix.Syscall(unix.SYS_LANDLOCK_RESTRICT_SELF, ruleset, 0, 0); e != 0 {
 		return 15
 	}
@@ -106,7 +111,7 @@ func runTestConnectorJail(workDir, exe string, args []string) int {
 	if err := unix.Chdir(workDir); err != nil {
 		return 17
 	}
-	if err := unix.Exec(exe, append([]string{exe}, args...), []string{}); err != nil {
+	if err := unix.Exec(exe, append([]string{exe}, args...), []string{"TMPDIR=" + scratchDir}); err != nil {
 		return 18
 	}
 	return 0
@@ -141,6 +146,15 @@ func makeEmptyReadOnlyDir(t *testing.T) string {
 		t.Fatalf("chmod: %v", err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	return dir
+}
+
+func makeTestScratchDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), sandbox.ConnectorScratchPrefix+"test")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("mkdir scratch dir: %v", err)
+	}
 	return dir
 }
 
@@ -181,7 +195,8 @@ func runJailedConnectorDescribe(t *testing.T, workDir, exe string, args []string
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
 	}
-	cmdArgs := append([]string{testConnectorJailArg, workDir, exe}, args...)
+	scratchDir := makeTestScratchDir(t)
+	cmdArgs := append([]string{testConnectorJailArg, workDir, scratchDir, exe}, args...)
 	cmd := exec.CommandContext(t.Context(), selfExe, cmdArgs...)
 	cmd.Stdin = bytes.NewReader(append(bytes.Clone(payload), '\n'))
 	var stdout, stderr bytes.Buffer
@@ -206,12 +221,15 @@ func TestConnectorDispatchFailsClosedOutsideSandbox(t *testing.T) {
 	t.Parallel()
 	exe := buildAuraForConnectorTest(t)
 
+	scratchDir := makeTestScratchDir(t)
+
 	cases := []struct {
 		name string
 		env  []string
 	}{
 		{name: "inherited_env", env: os.Environ()},
 		{name: "empty_env_unsandboxed", env: []string{}},
+		{name: "scratch_tmpdir_unsandboxed", env: []string{"TMPDIR=" + scratchDir}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -299,5 +317,68 @@ func TestConnectorDispatchUnknownIDExitsCode2InsideSandbox(t *testing.T) {
 	}
 	if exitCode != 0 && exitCode != 2 {
 		t.Fatalf("unknown connector exit code = %d, want 2", exitCode)
+	}
+}
+
+func TestValidateConnectorEnv(t *testing.T) {
+	t.Parallel()
+
+	validScratch := makeTestScratchDir(t)
+
+	root := t.TempDir()
+	wrongPrefix := filepath.Join(root, "other-dir")
+	if err := os.Mkdir(wrongPrefix, 0o700); err != nil {
+		t.Fatalf("mkdir wrongPrefix: %v", err)
+	}
+	tooPermissive := filepath.Join(root, sandbox.ConnectorScratchPrefix+"wide")
+	if err := os.Mkdir(tooPermissive, 0o755); err != nil {
+		t.Fatalf("mkdir tooPermissive: %v", err)
+	}
+	if err := os.Chmod(tooPermissive, 0o755); err != nil {
+		t.Fatalf("chmod tooPermissive: %v", err)
+	}
+	regularFile := filepath.Join(root, sandbox.ConnectorScratchPrefix+"file")
+	if err := os.WriteFile(regularFile, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write regularFile: %v", err)
+	}
+	symlinkScratch := filepath.Join(root, sandbox.ConnectorScratchPrefix+"link")
+	if err := os.Symlink(validScratch, symlinkScratch); err != nil {
+		t.Fatalf("symlink scratch: %v", err)
+	}
+	barePrefix := filepath.Join(root, sandbox.ConnectorScratchPrefix)
+	if err := os.Mkdir(barePrefix, 0o700); err != nil {
+		t.Fatalf("mkdir barePrefix: %v", err)
+	}
+	missingScratch := filepath.Join(root, sandbox.ConnectorScratchPrefix+"missing")
+
+	cases := []struct {
+		name    string
+		env     []string
+		wantErr bool
+	}{
+		{name: "empty", env: nil, wantErr: false},
+		{name: "valid_sandbox_scratch", env: []string{"TMPDIR=" + validScratch}, wantErr: false},
+		{name: "extra_env_with_scratch", env: []string{"TMPDIR=" + validScratch, "PATH=/usr/bin"}, wantErr: true},
+		{name: "non_tmpdir_var", env: []string{"PATH=/usr/bin"}, wantErr: true},
+		{name: "empty_tmpdir", env: []string{"TMPDIR="}, wantErr: true},
+		{name: "wrong_prefix", env: []string{"TMPDIR=" + wrongPrefix}, wantErr: true},
+		{name: "bare_prefix", env: []string{"TMPDIR=" + barePrefix}, wantErr: true},
+		{name: "relative_path", env: []string{"TMPDIR=" + sandbox.ConnectorScratchPrefix + "rel"}, wantErr: true},
+		{name: "unclean_path", env: []string{"TMPDIR=" + validScratch + "/"}, wantErr: true},
+		{name: "too_permissive_mode", env: []string{"TMPDIR=" + tooPermissive}, wantErr: true},
+		{name: "regular_file", env: []string{"TMPDIR=" + regularFile}, wantErr: true},
+		{name: "symlink", env: []string{"TMPDIR=" + symlinkScratch}, wantErr: true},
+		{name: "nonexistent", env: []string{"TMPDIR=" + missingScratch}, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := validateConnectorEnv(tc.env)
+			if tc.wantErr && got == nil {
+				t.Fatalf("validateConnectorEnv(%v) = nil, want error", tc.env)
+			}
+			if !tc.wantErr && got != nil {
+				t.Fatalf("validateConnectorEnv(%v) = %v, want nil", tc.env, got)
+			}
+		})
 	}
 }

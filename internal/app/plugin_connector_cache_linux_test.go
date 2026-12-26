@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"syscall"
 	"testing"
@@ -31,7 +32,8 @@ type appLandlockPathBeneathAttr struct {
 	parentFd      int32
 }
 
-func runAppConnectorTestJail(workDir, exe string, args []string) int {
+func runAppConnectorTestJail(workDir, scratchDir, exe string, args []string) int {
+	runtime.LockOSThread()
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return 11
 	}
@@ -75,6 +77,9 @@ func runAppConnectorTestJail(workDir, exe string, args []string) int {
 	if err := addRule(workDir, uint64(unix.LANDLOCK_ACCESS_FS_EXECUTE|unix.LANDLOCK_ACCESS_FS_READ_FILE|unix.LANDLOCK_ACCESS_FS_READ_DIR)); err != nil {
 		return 14
 	}
+	if err := addRule(scratchDir, handled); err != nil {
+		return 19
+	}
 	if _, _, e := unix.Syscall(unix.SYS_LANDLOCK_RESTRICT_SELF, ruleset, 0, 0); e != 0 {
 		return 15
 	}
@@ -94,7 +99,7 @@ func runAppConnectorTestJail(workDir, exe string, args []string) int {
 	if err := unix.Chdir(workDir); err != nil {
 		return 17
 	}
-	if err := unix.Exec(exe, append([]string{exe}, args...), []string{}); err != nil {
+	if err := unix.Exec(exe, append([]string{exe}, args...), []string{"TMPDIR=" + scratchDir}); err != nil {
 		return 18
 	}
 	return 0
@@ -228,22 +233,33 @@ func (s *countingSandboxStarter) StartSession(ctx context.Context, req *connecto
 	if err != nil {
 		return nil, err
 	}
-	cmdArgs := append([]string{appConnectorTestJailArg, req.WorkingDir, req.Executable}, req.Arguments...)
+	baseTmp, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return nil, err
+	}
+	scratchDir, err := os.MkdirTemp(baseTmp, sandbox.ConnectorScratchPrefix)
+	if err != nil {
+		return nil, err
+	}
+	cmdArgs := append([]string{appConnectorTestJailArg, req.WorkingDir, scratchDir, req.Executable}, req.Arguments...)
 	cmd := exec.CommandContext(ctx, selfExe, cmdArgs...)
 	cmd.Dir = req.WorkingDir
 	cmd.Env = []string{}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		_ = os.RemoveAll(scratchDir)
 		return nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		_ = os.RemoveAll(scratchDir)
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
+		_ = os.RemoveAll(scratchDir)
 		return nil, err
 	}
-	session := &processSession{cmd: cmd, stdin: stdin, lines: make(chan []byte), done: make(chan struct{})}
+	session := &processSession{cmd: cmd, stdin: stdin, lines: make(chan []byte), done: make(chan struct{}), scratchDir: scratchDir}
 	go func() {
 		defer close(session.lines)
 		reader := bufio.NewReaderSize(stdout, 4<<20)
