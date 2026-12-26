@@ -208,7 +208,11 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
                         AndroidQrScannerView(
                             onScanned = onScanned,
                             onNonAuraQr = {
-                                container.controller.showToast("Not a valid Aura QR code", isError = true)
+                                if (container.controller.state.value.route == AppRoute.ONBOARDING) {
+                                    container.controller.reportNonAuraQrCode()
+                                } else {
+                                    container.controller.showToast("This isn't an Aura code", isError = true)
+                                }
                             },
                             onClose = onClose,
                         )

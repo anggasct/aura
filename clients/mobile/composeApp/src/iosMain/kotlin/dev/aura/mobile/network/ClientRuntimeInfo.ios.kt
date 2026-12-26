@@ -33,3 +33,12 @@ internal actual fun platformAvailableTimeZoneIds(): List<String> =
         .filterIsInstance<String>()
         .filter { id -> id == "UTC" || ('/' in id && !id.startsWith("Etc/")) }
         .sorted()
+
+internal actual fun platformOfficialServicesHost(): String =
+    (NSBundle.mainBundle.objectForInfoDictionaryKey("AURA_SERVICES_HOST") as? String)
+        ?.trim()
+        ?.lowercase()
+        ?: "aura-relay.kirana.dev"
+
+internal actual fun platformEpochNowMs(): Long =
+    (NSDate().timeIntervalSince1970 * 1000.0).toLong()

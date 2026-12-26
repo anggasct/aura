@@ -406,7 +406,7 @@ class RelayTransportTest {
 
                 when {
                     head.path.startsWith("/v1/app/identity") -> {
-                        val nonce = head.path.substringAfter("nonce=", "")
+                        val nonce = head.path.substringAfter("nonce=", "").substringBefore("&")
                         val idSig = signEd25519(edPriv, AuraCrypto.buildIdentityChallengeMessage(nonce, origin))
                         val proof = IdentityProof(
                             protocolVersion = 1,

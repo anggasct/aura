@@ -6,14 +6,22 @@ import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.security.PairedDeviceState
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.engine.HttpClientEngineBase
+import io.ktor.client.engine.HttpClientEngineCapability
+import io.ktor.client.engine.HttpClientEngineConfig
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.HttpTimeoutCapability
+import io.ktor.client.plugins.websocket.WebSocketCapability
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocketSession
+import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
 import io.ktor.client.request.header
 import io.ktor.client.request.url
 import io.ktor.http.HttpHeaders
 import io.ktor.http.Url
+import io.ktor.utils.io.InternalAPI
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
@@ -534,6 +542,41 @@ class RelayTransportManager(
     suspend fun closeSessionForRoute(routeId: String) {
         val sess = mu.withLock { activeSessions.remove(routeId) }
         sess?.close()
+    }
+
+    suspend fun createIsolatedRelayEngine(route: RelayRouteConfig): RelayHttpClientEngine {
+        if (!isCryptoSupported()) {
+            throw RelayUnavailableOnPlatformException()
+        }
+        val nonClosingDialer = object : RelayWireDialer {
+            override suspend fun dial(route: RelayRouteConfig, scope: CoroutineScope): RelayMuxSession =
+                dialer.dial(route, scope)
+        }
+        val isolatedManager = RelayTransportManager(
+            dialer = nonClosingDialer,
+            directConnectBudgetMs = directConnectBudgetMs,
+            relayStickinessMs = relayStickinessMs,
+            directProbeCooldownMs = directProbeCooldownMs,
+            nowMs = nowMs,
+            isCryptoSupported = isCryptoSupported,
+        )
+        isolatedManager.setPersistentRoute(route)
+        val syntheticOnlyDirect = object : HttpClientEngineBase("aura-relay-isolated-direct") {
+            override val config: HttpClientEngineConfig = HttpClientEngineConfig()
+            override val supportedCapabilities: Set<HttpClientEngineCapability<*>> = setOf(
+                HttpTimeoutCapability,
+                WebSocketCapability,
+            )
+
+            @InternalAPI
+            override suspend fun execute(data: HttpRequestData): HttpResponseData {
+                throw RelayProtocolException("Isolated relay verifier cannot dial direct transport")
+            }
+        }
+        return RelayHttpClientEngine(
+            directDelegate = syntheticOnlyDirect,
+            relayManager = isolatedManager,
+        )
     }
 
     fun close() {

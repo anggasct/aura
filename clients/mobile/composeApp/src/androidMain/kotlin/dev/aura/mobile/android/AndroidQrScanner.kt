@@ -20,8 +20,6 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,7 +29,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,7 +47,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -63,7 +59,11 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import dev.aura.mobile.crypto.isSupportedAuraQrUri
+import dev.aura.mobile.ui.components.AuraButton
+import dev.aura.mobile.ui.components.AuraButtonSize
+import dev.aura.mobile.ui.components.AuraButtonStyle
 import dev.aura.mobile.ui.icons.AuraIcons
+import dev.aura.mobile.ui.theme.AuraSpacing
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
@@ -99,56 +99,44 @@ fun AndroidQrScannerView(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(16.dp),
+                .padding(AuraSpacing.Xl),
             contentAlignment = Alignment.Center,
         ) {
             Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
             ) {
                 Text(
-                    text = "Camera permission required to scan QR code",
+                    text = "Aura needs the camera to scan",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink,
+                )
+                Text(
+                    text = "Allow camera access in your phone\u2019s settings, or paste a link instead.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.ink2,
                 )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.primaryBg)
-                            .clickable { launcher.launch(Manifest.permission.CAMERA) }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            text = "Grant",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.primaryFg,
+                AuraButton(
+                    label = "Open settings",
+                    style = AuraButtonStyle.Solid,
+                    size = AuraButtonSize.Card,
+                    fullWidth = true,
+                    onClick = {
+                        val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null),
                         )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.surface)
-                            .border(1.dp, colors.hairlineStrong, RoundedCornerShape(10.dp))
-                            .clickable {
-                                val intent = Intent(
-                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.fromParts("package", context.packageName, null),
-                                )
-                                runCatching { context.startActivity(intent) }
-                            }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            text = "Open Settings",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                            color = colors.ink,
-                        )
-                    }
-                }
+                        runCatching { context.startActivity(intent) }
+                    },
+                )
+                AuraButton(
+                    label = "Paste a link instead",
+                    style = AuraButtonStyle.Line,
+                    size = AuraButtonSize.Card,
+                    fullWidth = true,
+                    onClick = onClose,
+                )
             }
         }
         return

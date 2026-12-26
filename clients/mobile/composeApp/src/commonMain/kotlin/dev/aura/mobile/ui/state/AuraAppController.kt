@@ -2,6 +2,7 @@ package dev.aura.mobile.ui.state
 
 import dev.aura.mobile.crypto.ActionReceiptPayload
 import dev.aura.mobile.crypto.AuraCrypto
+import dev.aura.mobile.crypto.AuraLink
 import dev.aura.mobile.crypto.HexCodec
 import dev.aura.mobile.crypto.PairingUri
 import dev.aura.mobile.crypto.PlatformCrypto
@@ -385,6 +386,10 @@ data class AuraUiState(
     val onboardingBusy: Boolean = false,
     val onboardingViaRelay: Boolean = false,
     val onboardingError: String? = null,
+    val pairingProblem: PairingProblem? = null,
+    val pairingShowPasteLink: Boolean = false,
+    val pairingLastUri: String = "",
+    val disconnectedServerName: String = "",
 
     val voiceMuted: Boolean = false,
     val voiceTranscriptUser: String = "",
@@ -586,6 +591,8 @@ class AuraAppController(
     private var pendingWebLoginUri: String? = null
     private var pendingShare: PendingIncomingShare? = null
     private var pairingJob: Job? = null
+    private var relayMigrationJob: Job? = null
+    private val relayMigrationMutex = Mutex()
     private var smartHomeCanvasRefreshJob: Job? = null
     private var cronRunPollJob: Job? = null
     private var appUpdateJob: Job? = null
@@ -866,7 +873,10 @@ class AuraAppController(
                     recoverTalkSessionAfterReconnect()
                     onNodeRealtimeConnected()
                     refreshServerCapabilitiesAsync()
-                    _state.value.paired?.let { checkSetupProgressIfNeeded(it) }
+                    _state.value.paired?.let {
+                        checkSetupProgressIfNeeded(it)
+                        scheduleRelayAddressMigrationCheck(it)
+                    }
                     val currentState = _state.value
                     if (currentState.serverUpdate.isJobActive || currentState.route == AppRoute.SERVER_UPDATES) {
                         refreshServerUpdateState(refresh = false)
@@ -893,24 +903,35 @@ class AuraAppController(
         val trimmed = rawUri.trim()
         if (trimmed.isBlank()) return
         val current = _state.value
-        if (isWebLoginQrUri(trimmed)) {
-            if (current.appLocked || current.route == AppRoute.LOADING) {
-                pendingWebLoginUri = trimmed
-                return
-            }
-            if (current.paired != null) {
-                openLinkWebSessionSheet(trimmed)
-            } else {
-                showToast("Pair this device with your Aura station first before signing in a web browser.", isError = true)
+        val link = AuraLink.parseOrNull(trimmed)
+        if (link == null) {
+            if (current.paired == null && !current.appLocked && current.route != AppRoute.LOADING) {
+                verifyPairingUri(trimmed)
             }
             return
         }
-        if (SetupUri.isSetupUri(trimmed) && !current.appLocked && current.route != AppRoute.LOADING) {
-            openSetupWizard(trimmed)
-            return
-        }
-        if (current.paired == null && !current.appLocked && current.route != AppRoute.LOADING) {
-            verifyPairingUri(trimmed)
+        when (link) {
+            is AuraLink.WebLogin -> {
+                if (current.appLocked || current.route == AppRoute.LOADING) {
+                    pendingWebLoginUri = trimmed
+                    return
+                }
+                if (current.paired != null) {
+                    openLinkWebSessionSheet(trimmed)
+                } else {
+                    showToast("Pair this device with your Aura first before signing in a browser.", isError = true)
+                }
+            }
+            is AuraLink.Setup -> {
+                if (!current.appLocked && current.route != AppRoute.LOADING) {
+                    openSetupWizard(trimmed)
+                }
+            }
+            is AuraLink.Pair -> {
+                if (current.paired == null && !current.appLocked && current.route != AppRoute.LOADING) {
+                    verifyPairingUri(trimmed)
+                }
+            }
         }
     }
 
@@ -1271,57 +1292,157 @@ class AuraAppController(
         showToast("Reconnecting…")
     }
 
-    fun verifyPairingUri(rawUri: String) {
-        if (isWebLoginQrUri(rawUri)) {
-            if (_state.value.paired != null) {
-                openLinkWebSessionSheet(rawUri)
-            } else {
-                _state.update {
-                    it.copy(
-                        onboardingBusy = false,
-                        onboardingError = "Pair this phone with your Aura Station first before linking a Web session.",
-                    )
-                }
+    fun setPairingShowPasteLink(show: Boolean) {
+        _state.update {
+            it.copy(
+                pairingShowPasteLink = show,
+                pairingProblem = if (show && it.pairingProblem is PairingProblem.CameraNotAllowed) null else it.pairingProblem,
+            )
+        }
+    }
+
+    fun openNoAuraYetState() {
+        _state.update {
+            it.copy(
+                pairingProblem = PairingProblem.NoAuraYet,
+                pairingShowPasteLink = false,
+                onboardingError = null,
+            )
+        }
+    }
+
+    fun setPairingCameraDenied() {
+        _state.update {
+            it.copy(
+                pairingProblem = PairingProblem.CameraNotAllowed,
+                onboardingError = null,
+            )
+        }
+    }
+
+    fun reportNonAuraQrCode() {
+        _state.update {
+            it.copy(
+                pairingProblem = PairingProblem.NotAuraCode,
+                onboardingBusy = false,
+                onboardingError = "This isn't an Aura code",
+            )
+        }
+    }
+
+    fun resetPairingScanState() {
+        pairingJob?.cancel()
+        pairingJob = null
+        scope.launch {
+            pairingCoordinator.clearTransientPairingRoute()
+        }
+        _state.update {
+            it.copy(
+                onboardingStep = 1,
+                verifiedServer = null,
+                pendingPairing = null,
+                onboardingBusy = false,
+                onboardingViaRelay = false,
+                onboardingError = null,
+                pairingProblem = null,
+            )
+        }
+    }
+
+    fun retryPairingAction() {
+        val st = _state.value
+        val pending = st.pendingPairing
+        if (st.onboardingStep == 2 && pending != null) {
+            pairingJob?.cancel()
+            pairingJob = scope.launch {
+                _state.update { it.copy(pairingProblem = null, onboardingError = null) }
+                pollPendingPairing(pending)
             }
             return
         }
-        if (SetupUri.isSetupUri(rawUri)) {
-            openSetupWizard(rawUri)
+        val lastUri = st.pairingLastUri.trim()
+        if (lastUri.isNotEmpty()) {
+            verifyPairingUri(lastUri)
+        } else {
+            resetPairingScanState()
+        }
+    }
+
+    fun verifyPairingUri(rawUri: String) {
+        val trimmed = rawUri.trim()
+        val parsedLink = try {
+            AuraLink.parse(trimmed)
+        } catch (_: Exception) {
+            _state.update {
+                it.copy(
+                    onboardingBusy = false,
+                    onboardingViaRelay = false,
+                    pairingProblem = PairingProblem.NotAuraCode,
+                    onboardingError = "This isn't an Aura code",
+                )
+            }
             return
         }
-        pairingJob?.cancel()
-        val parsedViaRelay = try {
-            PairingUri.parse(rawUri).hasRelay
-        } catch (_: Exception) {
-            false
+        when (parsedLink) {
+            is AuraLink.WebLogin -> {
+                if (_state.value.paired != null) {
+                    openLinkWebSessionSheet(trimmed)
+                } else {
+                    _state.update {
+                        it.copy(
+                            onboardingBusy = false,
+                            pairingProblem = null,
+                            onboardingError = "Connect to your Aura on a computer first before signing in a browser.",
+                        )
+                    }
+                }
+                return
+            }
+            is AuraLink.Setup -> {
+                openSetupWizard(trimmed)
+                return
+            }
+            is AuraLink.Pair -> Unit
         }
+        val pairUri = parsedLink.uri
+        pairingJob?.cancel()
         pairingJob = scope.launch {
             _state.update {
                 it.copy(
                     onboardingBusy = true,
-                    onboardingViaRelay = parsedViaRelay,
+                    onboardingViaRelay = pairUri.hasRelay,
                     onboardingError = null,
+                    pairingProblem = null,
+                    pairingShowPasteLink = false,
+                    pairingLastUri = trimmed,
                 )
             }
             try {
-                val verified = pairingCoordinator.verifyServerFromUri(rawUri)
+                val verified = pairingCoordinator.verifyServerFromUri(trimmed)
                 _state.update {
                     it.copy(
                         verifiedServer = verified,
                         onboardingBusy = false,
                         onboardingViaRelay = verified.uri.hasRelay,
                         onboardingError = null,
+                        pairingProblem = null,
                     )
                 }
                 redeemAndPoll(verified)
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
+                val problem = classifyPairingError(
+                    error = e,
+                    duringWait = false,
+                    serverName = pairUri.computerName,
+                )
                 _state.update {
                     it.copy(
                         onboardingBusy = false,
                         onboardingViaRelay = false,
-                        onboardingError = e.message ?: "Failed to verify pairing URI",
+                        pairingProblem = problem,
+                        onboardingError = resolvePairingProblemCopy(problem).title,
                     )
                 }
             }
@@ -1342,12 +1463,13 @@ class AuraAppController(
                 onboardingBusy = false,
                 onboardingViaRelay = false,
                 onboardingError = null,
+                pairingProblem = null,
             )
         }
     }
 
     private suspend fun redeemAndPoll(verified: VerifiedPairingServer) {
-        _state.update { it.copy(onboardingBusy = true, onboardingError = null) }
+        _state.update { it.copy(onboardingBusy = true, onboardingError = null, pairingProblem = null) }
         try {
             val pending = pairingCoordinator.redeem(
                 server = verified,
@@ -1359,37 +1481,87 @@ class AuraAppController(
                     pendingPairing = pending,
                     onboardingStep = 2,
                     onboardingBusy = false,
+                    pairingProblem = null,
                 )
             }
-            when (val outcome = pairingCoordinator.pollUntilSettled(pending)) {
+            pollPendingPairing(pending)
+        } catch (c: CancellationException) {
+            withContext(NonCancellable) {
+                pairingCoordinator.clearTransientPairingRoute()
+            }
+            throw c
+        } catch (e: Exception) {
+            pairingCoordinator.clearTransientPairingRoute()
+            val problem = classifyPairingError(
+                error = e,
+                duringWait = false,
+                serverName = verified.uri.computerName,
+            )
+            _state.update {
+                it.copy(
+                    onboardingStep = 1,
+                    pendingPairing = null,
+                    onboardingBusy = false,
+                    onboardingViaRelay = false,
+                    pairingProblem = problem,
+                    onboardingError = resolvePairingProblemCopy(problem).title,
+                )
+            }
+        }
+    }
+
+    private suspend fun pollPendingPairing(pending: PendingPairingRequest) {
+        try {
+            val outcome = pairingCoordinator.pollUntilSettled(
+                pending = pending,
+                onTransientError = { err ->
+                    val transient = classifyPairingError(
+                        error = err,
+                        duringWait = true,
+                        serverName = pending.server.uri.computerName,
+                    )
+                    _state.update { it.copy(pairingProblem = transient) }
+                },
+                onRecoveredFromError = {
+                    _state.update { st ->
+                        if (st.pairingProblem != null) st.copy(pairingProblem = null) else st
+                    }
+                },
+            )
+            when (outcome) {
                 is PairPollOutcome.Approved -> {
                     _state.update {
                         it.copy(
                             paired = outcome.state,
                             onboardingStep = 3,
+                            pairingProblem = null,
                             onboardingError = null,
                         )
                     }
                 }
                 PairPollOutcome.Rejected -> {
                     pairingCoordinator.clearTransientPairingRoute()
+                    val problem = PairingProblem.RejectedOnComputer
                     _state.update {
                         it.copy(
                             onboardingStep = 1,
                             pendingPairing = null,
                             onboardingViaRelay = false,
-                            onboardingError = "Pairing was rejected by owner",
+                            pairingProblem = problem,
+                            onboardingError = resolvePairingProblemCopy(problem).title,
                         )
                     }
                 }
                 PairPollOutcome.Expired, PairPollOutcome.Pending -> {
                     pairingCoordinator.clearTransientPairingRoute()
+                    val problem = PairingProblem.NobodyAnswered
                     _state.update {
                         it.copy(
                             onboardingStep = 1,
                             pendingPairing = null,
                             onboardingViaRelay = false,
-                            onboardingError = "Pairing request expired",
+                            pairingProblem = problem,
+                            onboardingError = resolvePairingProblemCopy(problem).title,
                         )
                     }
                 }
@@ -1401,13 +1573,19 @@ class AuraAppController(
             throw c
         } catch (e: Exception) {
             pairingCoordinator.clearTransientPairingRoute()
+            val problem = classifyPairingError(
+                error = e,
+                duringWait = true,
+                serverName = pending.server.uri.computerName,
+            )
             _state.update {
                 it.copy(
                     onboardingStep = 1,
                     pendingPairing = null,
                     onboardingBusy = false,
                     onboardingViaRelay = false,
-                    onboardingError = e.message ?: "Pairing failed",
+                    pairingProblem = problem,
+                    onboardingError = resolvePairingProblemCopy(problem).title,
                 )
             }
         }
@@ -3302,6 +3480,7 @@ class AuraAppController(
     }
 
     fun handleRevoked() {
+        val lastServerName = _state.value.paired?.serverName?.trim()?.takeIf { it.isNotEmpty() } ?: ""
         scope.launch {
             stopLocalSpeechPlayback()
             talkGenerationGate.reset(0L)
@@ -3312,6 +3491,8 @@ class AuraAppController(
             pendingShare = null
             pairingJob?.cancel()
             pairingJob = null
+            relayMigrationJob?.cancel()
+            relayMigrationJob = null
             webQrLoginJob?.cancel()
             webQrLoginJob = null
             configRestartWaitJob?.cancel()
@@ -3344,7 +3525,29 @@ class AuraAppController(
                     route = AppRoute.SIGNED_OUT_REVOKED,
                     palette = it.palette,
                     themeMode = it.themeMode,
+                    disconnectedServerName = lastServerName,
                 )
+            }
+        }
+    }
+
+    private fun scheduleRelayAddressMigrationCheck(paired: PairedDeviceState) {
+        if (paired.relayUrl.isNullOrBlank() || paired.relayRouteId.isNullOrBlank() || paired.relayStaticPubKeyB64.isNullOrBlank()) {
+            return
+        }
+        if (relayMigrationJob?.isActive == true) {
+            return
+        }
+        relayMigrationJob = scope.launch {
+            relayMigrationMutex.withLock {
+                val currentPaired = _state.value.paired ?: return@withLock
+                if (currentPaired.deviceId != paired.deviceId) return@withLock
+                val updated = pairingCoordinator.checkAndMigrateRelayAddress(currentPaired)
+                if (updated != null) {
+                    _state.update { st ->
+                        if (st.paired?.deviceId == updated.deviceId) st.copy(paired = updated) else st
+                    }
+                }
             }
         }
     }
@@ -3357,6 +3560,7 @@ class AuraAppController(
             initialHubEpoch = paired.hubEpoch,
             initialLastWsSeq = paired.lastWsSeq,
         )
+        scheduleRelayAddressMigrationCheck(paired)
         scope.launch {
             val active = _state.value.activeSessionId
             coroutineScope {
@@ -16113,6 +16317,21 @@ class AuraAppController(
         downloadUrl: String,
         message: String,
     ) {
+        val currentState = _state.value
+        if (currentState.paired == null && currentState.route == AppRoute.ONBOARDING) {
+            _state.update { st ->
+                val problem = PairingProblem.AppTooOld(downloadUrl.trim())
+                st.copy(
+                    onboardingStep = 1,
+                    onboardingBusy = false,
+                    onboardingViaRelay = false,
+                    pendingPairing = null,
+                    pairingProblem = problem,
+                    onboardingError = resolvePairingProblemCopy(problem).title,
+                )
+            }
+            return
+        }
         var needsHydration = false
         _state.update { st ->
             val existing = st.clientUpgradeRequired

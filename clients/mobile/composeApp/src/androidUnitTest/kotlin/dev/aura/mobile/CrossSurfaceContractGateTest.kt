@@ -1,6 +1,15 @@
 package dev.aura.mobile
 
+import dev.aura.mobile.protocol.ApprovalCardView
+import dev.aura.mobile.protocol.AuraWireJson
+import dev.aura.mobile.protocol.IdentityProof
+import dev.aura.mobile.protocol.IssuePairCodeResponse
 import dev.aura.mobile.protocol.OperationDataParser
+import dev.aura.mobile.protocol.PairRedeemRequest
+import dev.aura.mobile.protocol.PairRedeemResponse
+import dev.aura.mobile.protocol.PairStatusResponse
+import dev.aura.mobile.protocol.PairedDeviceItem
+import dev.aura.mobile.protocol.RelayStatusResponse
 import dev.aura.mobile.protocol.WorkflowRunItem
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -467,5 +476,135 @@ class CrossSurfaceContractGateTest {
         )
         assertEquals(1, parsedFacts.size)
         assertTrue(parsedFacts[0].conflict, "parseProfileFacts must flag conflict=true when conflicts_with is non-blank")
+    }
+
+    @Test
+    fun pairingAndRelayContractsMatchGoldenManifestAndDecodeRealServerFixtures() {
+        val repoRoot = locateRepoRoot()
+        val manifest = loadManifest(repoRoot)
+
+        val requiredErrorCodes = setOf(
+            "pairing_code_used",
+            "pairing_code_invalid",
+            "pairing_code_expired",
+            "device_limit",
+            "phone_unreachable",
+            "origin_unknown",
+            "relay_unreachable",
+            "client_upgrade_required",
+        )
+        for (code in requiredErrorCodes) {
+            assertTrue(code in manifest.errorCodes, "Expected error code '$code' in app-contracts.json")
+        }
+
+        val rawRoot = Json.parseToJsonElement(File(repoRoot, "testdata/golden/app-contracts.json").readText()).jsonObject
+        val endpoints = (rawRoot["rest_endpoints"] as JsonArray).map { it.jsonObject }
+        fun responseFieldsFor(method: String, path: String): Set<String> {
+            val ep = endpoints.firstOrNull {
+                it["method"]?.jsonPrimitive?.content == method && it["path"]?.jsonPrimitive?.content == path
+            } ?: error("Missing endpoint $method $path in app-contracts.json")
+            return (ep["response_fields"] as? JsonArray)?.map { it.jsonPrimitive.content }?.toSet() ?: emptySet()
+        }
+
+        val identityFields = responseFieldsFor("GET", "/v1/app/identity")
+        assertTrue("api_level" in identityFields)
+        assertTrue("min_client_version" in identityFields)
+        val identityJson = """
+            {
+              "protocol_version": 1,
+              "fingerprint": "sha256:${"a".repeat(64)}",
+              "public_key_ed25519": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+              "public_base_url": "https://aura.example.com",
+              "nonce": "0123456789abcdef0123456789abcdef",
+              "signature": "sig==",
+              "relay_route_id": "${"a".repeat(32)}",
+              "relay_static_x25519_b64": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+              "relay_binding_signature_b64": "bindsig==",
+              "server_version": "0.1.0",
+              "api_level": 2,
+              "min_client_version": {"android": "0.1.0"},
+              "boot_id": "boot-1"
+            }
+        """.trimIndent()
+        val decodedIdentity = AuraWireJson.decodeFromString(IdentityProof.serializer(), identityJson)
+        assertEquals(2, decodedIdentity.apiLevel)
+        assertEquals("boot-1", decodedIdentity.bootId)
+
+        val pairCodeFields = responseFieldsFor("POST", "/v1/app/pair/code")
+        assertTrue(setOf("code_id", "code", "link", "uri", "phone_ready", "transport_mode").all { it in pairCodeFields })
+        val pairCodeJson = """
+            {
+              "code_id": "code_1",
+              "code": "abcd2345-efgh6723ijkl4567",
+              "link": "https://aura-relay.kirana.dev/p#v=1",
+              "uri": "aura://pair?v=1",
+              "phone_ready": true,
+              "relay_url": "wss://aura-relay.kirana.dev",
+              "relay_route_id": "${"a".repeat(32)}",
+              "transport_mode": "relay",
+              "cli_command": "aura devices pair",
+              "requested_role": "companion",
+              "include_mesh": false,
+              "fingerprint": "sha256:${"a".repeat(64)}",
+              "expires_at": "2026-12-26T12:10:00Z"
+            }
+        """.trimIndent()
+        val decodedCode = AuraWireJson.decodeFromString(IssuePairCodeResponse.serializer(), pairCodeJson)
+        assertEquals("code_1", decodedCode.codeId)
+        assertTrue(decodedCode.phoneReady)
+        assertEquals("relay", decodedCode.transportMode)
+
+        val redeemFields = responseFieldsFor("POST", "/v1/app/pair/redeem")
+        assertTrue(setOf("request_id", "poll_token", "expires_at").all { it in redeemFields })
+        val redeemReqJson = AuraWireJson.encodeToString(
+            PairRedeemRequest.serializer(),
+            PairRedeemRequest(
+                setupCode = "abcd2345-efgh6723ijkl4567",
+                deviceName = "Pixel 9",
+                platform = "android",
+                publicKeyAlg = "ecdsa_p256",
+                publicKeyB64 = "BPub==",
+                requestedCapabilities = listOf("chat"),
+                match = 1,
+            ),
+        )
+        assertTrue(redeemReqJson.contains("\"match\":1"))
+        val decodedRedeem = AuraWireJson.decodeFromString(
+            PairRedeemResponse.serializer(),
+            """{"request_id":"req_1","poll_token":"poll_1","expires_at":"2026-12-26T12:10:00Z"}""",
+        )
+        assertEquals("req_1", decodedRedeem.requestId)
+
+        val statusFields = responseFieldsFor("GET", "/v1/app/pair/status/:request_id")
+        assertTrue(setOf("request_id", "state", "device_id", "credential").all { it in statusFields })
+        val decodedPairStatus = AuraWireJson.decodeFromString(
+            PairStatusResponse.serializer(),
+            """{"request_id":"req_1","state":"approved","device_id":"dev_1","credential":"aura_dev_1"}""",
+        )
+        assertEquals("approved", decodedPairStatus.state)
+
+        val relayStatusFields = responseFieldsFor("GET", "/v1/app/relay/status")
+        assertTrue(setOf("enabled", "state", "mode", "relay_url", "official_url", "route_id").all { it in relayStatusFields })
+        val decodedRelayStatus = AuraWireJson.decodeFromString(
+            RelayStatusResponse.serializer(),
+            """{"enabled":true,"state":"connected","mode":"official","relay_url":"wss://aura-relay.kirana.dev","official_url":"wss://aura-relay.kirana.dev","route_id":"${"a".repeat(32)}","last_connected_at":"2026-12-26T12:00:00Z","last_error":"","active_clients":1}""",
+        )
+        assertTrue(decodedRelayStatus.enabled)
+        assertEquals("official", decodedRelayStatus.mode)
+
+        val devicesListOp = requireNotNull(manifest.operations["devices.list"])
+        assertTrue("via" in devicesListOp.outputFields, "devices.list must declare via in app-contracts.json")
+        val decodedDevice = AuraWireJson.decodeFromString(
+            PairedDeviceItem.serializer(),
+            """{"id":"dev_1","name":"Pixel 9","platform":"android","via":"relay","capabilities":["chat"],"paired_at":"2026-12-26T12:00:00Z","last_seen_at":"2026-12-26T12:01:00Z","status":"active"}""",
+        )
+        assertEquals("relay", decodedDevice.via)
+
+        val decodedApproval = AuraWireJson.decodeFromString(
+            ApprovalCardView.serializer(),
+            """{"token_id":"tok_1","kind":"device_pairing","pairing":{"code_id":"code_1","device_name":"Pixel 9","platform":"android","role":"companion","role_label":"Phone or tablet","match_number":"47","via":"relay","abilities":["Chat and see your history"]}}""",
+        )
+        assertEquals("47", decodedApproval.pairing?.matchNumber)
+        assertEquals("relay", decodedApproval.pairing?.via)
     }
 }

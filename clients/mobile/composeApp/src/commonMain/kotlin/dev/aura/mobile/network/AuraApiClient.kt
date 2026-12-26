@@ -86,6 +86,7 @@ import dev.aura.mobile.protocol.PairRedeemRequest
 import dev.aura.mobile.protocol.PairRedeemResponse
 import dev.aura.mobile.protocol.PairStatusResponse
 import dev.aura.mobile.protocol.PatchSessionResponse
+import dev.aura.mobile.protocol.RelayStatusResponse
 import dev.aura.mobile.protocol.PersonaCapabilitiesCatalog
 import dev.aura.mobile.protocol.PluginOAuthCompleteRequest
 import dev.aura.mobile.protocol.PluginOAuthCompleteResponse
@@ -246,9 +247,22 @@ class AuraApiClient(
     }
 
     suspend fun getIdentity(baseUrl: String, nonceHex: String): IdentityProof {
-        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/identity"
+        val canonical = CanonicalBaseUrl.normalize(baseUrl)
+        val url = "$canonical/v1/app/identity"
         val response = httpClient.get(url) {
             parameter("nonce", nonceHex)
+            parameter("origin", canonical)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun getRelayStatus(
+        baseUrl: String,
+        credential: String,
+    ): RelayStatusResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/relay/status"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
         }
         return decodeOrThrow(response)
     }

@@ -30,3 +30,7 @@ internal actual fun platformAvailableTimeZoneIds(): List<String> = try {
 } catch (_: Exception) {
     emptyList()
 }
+
+internal actual fun platformOfficialServicesHost(): String = BuildConfig.AURA_SERVICES_HOST.trim().lowercase()
+
+internal actual fun platformEpochNowMs(): Long = System.currentTimeMillis()

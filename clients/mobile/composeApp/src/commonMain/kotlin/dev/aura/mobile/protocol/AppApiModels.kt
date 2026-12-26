@@ -85,6 +85,19 @@ data class PairStatusResponse(
 )
 
 @Serializable
+data class RelayStatusResponse(
+    val enabled: Boolean = false,
+    val state: String = "disabled",
+    val mode: String = "off",
+    @SerialName("relay_url") val relayUrl: String = "",
+    @SerialName("official_url") val officialUrl: String = "",
+    @SerialName("route_id") val routeId: String = "",
+    @SerialName("last_connected_at") val lastConnectedAt: String? = null,
+    @SerialName("last_error") val lastError: String? = null,
+    @SerialName("active_clients") val activeClients: Int = 0,
+)
+
+@Serializable
 data class RotateResponse(
     @SerialName("device_id") val deviceId: String,
     val credential: String,

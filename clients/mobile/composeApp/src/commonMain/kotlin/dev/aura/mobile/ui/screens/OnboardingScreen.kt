@@ -2,7 +2,6 @@ package dev.aura.mobile.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,12 +19,14 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,31 +34,52 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.aura.mobile.ui.components.AuraActionButton
 import dev.aura.mobile.ui.components.AuraBrandMark
-import dev.aura.mobile.ui.components.AuraButtonVariant
+import dev.aura.mobile.ui.components.AuraButton
+import dev.aura.mobile.ui.components.AuraButtonSize
+import dev.aura.mobile.ui.components.AuraButtonStyle
 import dev.aura.mobile.ui.components.AuraTextField
 import dev.aura.mobile.ui.components.IndeterminateProgressBar
+import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
+import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AuraUiState
+import dev.aura.mobile.ui.state.PairingProblem
+import dev.aura.mobile.ui.state.PairingProblemAction
+import dev.aura.mobile.ui.state.PairingProblemTone
+import dev.aura.mobile.ui.state.resolvePairingProblemCopy
+import dev.aura.mobile.ui.theme.AuraIconSize
 import dev.aura.mobile.ui.theme.AuraRadius
+import dev.aura.mobile.ui.theme.AuraSpacing
 import dev.aura.mobile.ui.theme.LocalAuraColors
-import dev.aura.mobile.ui.theme.LocalAuraMonoFont
+
+@Immutable
+data class OnboardingCallbacks(
+    val onSubmitUri: (String) -> Unit,
+    val onCancelPairing: () -> Unit,
+    val onTogglePasteLink: (Boolean) -> Unit,
+    val onNoAuraYet: () -> Unit,
+    val onScanAgain: () -> Unit,
+    val onRetryPairing: () -> Unit,
+    val onOpenAppSettings: () -> Unit,
+    val onSendInstallLink: () -> Unit,
+    val onOpenUpdateUrl: (String) -> Unit,
+    val onRequestNotificationsAndFinish: () -> Unit,
+    val onSkipNotificationsAndFinish: () -> Unit,
+)
 
 @Composable
 fun OnboardingScreen(
     state: AuraUiState,
     qrScannerSlot: @Composable (onScanned: (String) -> Unit, onClose: () -> Unit) -> Unit,
-    onSubmitUri: (String) -> Unit,
-    onCancelPairing: () -> Unit = {},
-    onRequestNotificationsAndFinish: () -> Unit,
-    onSkipNotificationsAndFinish: () -> Unit,
+    callbacks: OnboardingCallbacks,
 ) {
     val c = LocalAuraColors.current
-    val monoFont = LocalAuraMonoFont.current
-    var manualUri by remember { mutableStateOf("") }
-    var showScanner by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -66,187 +88,476 @@ fun OnboardingScreen(
             .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+            .padding(horizontal = AuraSpacing.Xl, vertical = AuraSpacing.Xl),
+        verticalArrangement = Arrangement.spacedBy(AuraSpacing.Xl),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                AuraBrandMark(size = 26.dp)
-                Text("Pair Device", style = MaterialTheme.typography.titleMedium, color = c.ink)
-            }
-            Text("${state.onboardingStep} / 3", style = MaterialTheme.typography.labelMedium, color = c.ink3)
-        }
-        HorizontalDivider(color = c.hairline)
+        PairingBrandHeader()
 
         when (state.onboardingStep) {
-            1 -> {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Scan setup QR code", style = MaterialTheme.typography.headlineSmall, color = c.ink)
-                    Text(
-                        text = "Open Settings → This Device → Remote Access on Aura Desktop, or run aura devices pair, then scan the QR code or paste the pairing link.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.ink2,
-                    )
-                }
-
-                if (showScanner) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(280.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Lg))
-                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Lg)),
-                    ) {
-                        qrScannerSlot(
-                            { scanned ->
-                                showScanner = false
-                                manualUri = scanned
-                                onSubmitUri(scanned)
-                            },
-                            { showScanner = false },
-                        )
-                    }
-                } else {
-                    AuraActionButton(
-                        label = "Open Camera QR Scanner",
-                        onClick = { showScanner = true },
-                        variant = AuraButtonVariant.Primary,
-                        fullWidth = true,
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AuraTextField(
-                        value = manualUri,
-                        onValueChange = { manualUri = it },
-                        label = "OR PASTE PAIRING URI",
-                        placeholder = "aura://pair?code=...&fp=sha256:...&url=https://...&v=1",
-                        monospace = true,
-                        singleLine = false,
-                        maxLines = 4,
-                    )
-
-                    AuraActionButton(
-                        label = when {
-                            state.onboardingBusy && state.onboardingViaRelay -> "Connecting via Encrypted Relay (E2EE)…"
-                            state.onboardingBusy -> "Verifying server identity…"
-                            else -> "Verify & Pair"
-                        },
-                        onClick = { onSubmitUri(manualUri) },
-                        variant = AuraButtonVariant.Secondary,
-                        fullWidth = true,
-                        enabled = manualUri.isNotBlank() && !state.onboardingBusy,
-                    )
-                }
-
-                if (!state.onboardingError.isNullOrBlank()) {
-                    Text(text = state.onboardingError, style = MaterialTheme.typography.bodyMedium, color = c.danger)
-                }
-            }
-
-            2 -> {
-                Text("Approve on existing surface", style = MaterialTheme.typography.headlineSmall, color = c.ink)
-                Text(
-                    text = "Hardware unlock key registered. Confirm this pairing request on Aura Desktop or Web (or via CLI, Discord DM, or Telegram private chat).",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.ink2,
-                )
-                val matchNum = state.pendingPairing?.matchNumber.orEmpty()
-                if (matchNum.isNotEmpty()) {
-                    PairingMatchNumberCard(matchNum)
-                }
-                Column {
-                    HorizontalDivider(color = c.hairline)
-                    PairingInfoRow("Request", state.pendingPairing?.requestId ?: "—")
-                    PairingInfoRow("Server Pin", state.verifiedServer?.serverFingerprint?.take(22)?.plus("…") ?: "—")
-                    if (state.verifiedServer?.uri?.hasRelay == true) {
-                        PairingInfoRow("Transport", "Encrypted Relay · E2EE")
-                    }
-                    PairingInfoRow("Unlock Key", state.pendingPairing?.publicKeyAlg ?: "ecdsa_p256")
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IndeterminateProgressBar(
-                        trackColor = c.surface2,
-                        fillColor = c.primaryBg,
-                        modifier = Modifier.fillMaxWidth().height(3.dp),
-                    )
-                    Text("Waiting for owner confirmation…", style = MaterialTheme.typography.bodyMedium, color = c.ink3)
-                }
-                AuraActionButton(
-                    label = "Cancel",
-                    onClick = onCancelPairing,
-                    variant = AuraButtonVariant.Secondary,
-                    fullWidth = true,
-                )
-            }
-
-            3 -> {
-                Text("Content-free notifications", style = MaterialTheme.typography.headlineSmall, color = c.ink)
-                Text(
-                    text = "Allow notifications so Aura can alert you for approvals and completed tasks. Push payloads contain zero message text or tool arguments.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.ink2,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                AuraActionButton(
-                    label = "Allow Notifications",
-                    onClick = onRequestNotificationsAndFinish,
-                    variant = AuraButtonVariant.Primary,
-                    fullWidth = true,
-                )
-                AuraActionButton(
-                    label = "Not Now",
-                    onClick = onSkipNotificationsAndFinish,
-                    variant = AuraButtonVariant.Secondary,
-                    fullWidth = true,
-                )
-            }
+            1 -> PairingScanStep(
+                state = state,
+                qrScannerSlot = qrScannerSlot,
+                callbacks = callbacks,
+            )
+            2 -> PairingWaitStep(
+                state = state,
+                callbacks = callbacks,
+            )
+            else -> PairingDoneNotificationsStep(
+                state = state,
+                callbacks = callbacks,
+            )
         }
     }
 }
 
 @Composable
-private fun PairingMatchNumberCard(matchNumber: String) {
+private fun PairingBrandHeader() {
     val c = LocalAuraColors.current
-    val monoFont = LocalAuraMonoFont.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        AuraBrandMark(size = 32.dp)
+        Text(
+            text = "Aura",
+            style = MaterialTheme.typography.titleLarge,
+            color = c.ink,
+        )
+    }
+}
+
+@Composable
+private fun PairingScanStep(
+    state: AuraUiState,
+    qrScannerSlot: @Composable (onScanned: (String) -> Unit, onClose: () -> Unit) -> Unit,
+    callbacks: OnboardingCallbacks,
+) {
+    val c = LocalAuraColors.current
+    val reducedMotion = rememberReducedMotionEnabled()
+    var pastedLink by remember { mutableStateOf("") }
+    val problem = state.pairingProblem
+
+    Column(verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
+        Text(
+            text = "Connect to your Aura",
+            style = MaterialTheme.typography.headlineSmall,
+            color = c.ink,
+            modifier = Modifier.semantics { heading() },
+        )
+        Text(
+            text = "On your computer, open Aura, then Settings, Phones and computers.",
+            style = MaterialTheme.typography.bodyLarge,
+            color = c.ink2,
+        )
+    }
+
+    if (problem != null) {
+        PairingProblemCard(
+            problem = problem,
+            busy = state.onboardingBusy,
+            callbacks = callbacks,
+        )
+    } else if (state.onboardingBusy) {
+        PairingConnectingCard(
+            viaRelay = state.onboardingViaRelay,
+            reducedMotion = reducedMotion,
+        )
+    } else if (state.pairingShowPasteLink) {
+        PairingPasteLinkSection(
+            value = pastedLink,
+            onValueChange = { pastedLink = it },
+            onConnect = { callbacks.onSubmitUri(pastedLink) },
+            onBackToCamera = { callbacks.onTogglePasteLink(false) },
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(300.dp)
+                .clip(RoundedCornerShape(AuraRadius.Lg))
+                .background(c.surface2)
+                .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Lg)),
+        ) {
+            qrScannerSlot(
+                { scanned -> callbacks.onSubmitUri(scanned) },
+                { callbacks.onTogglePasteLink(true) },
+            )
+        }
+    }
+
+    if (!state.onboardingError.isNullOrBlank() && problem == null) {
+        Text(
+            text = state.onboardingError,
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.danger,
+        )
+    }
+
+    if (problem == null && !state.pairingShowPasteLink && !state.onboardingBusy) {
+        Column(verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
+            AuraButton(
+                label = "Paste a link instead",
+                style = AuraButtonStyle.Ghost,
+                size = AuraButtonSize.Card,
+                fullWidth = true,
+                onClick = { callbacks.onTogglePasteLink(true) },
+            )
+            AuraButton(
+                label = "I don\u2019t have Aura on a computer yet",
+                style = AuraButtonStyle.Ghost,
+                size = AuraButtonSize.Card,
+                fullWidth = true,
+                onClick = callbacks.onNoAuraYet,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PairingConnectingCard(
+    viaRelay: Boolean,
+    reducedMotion: Boolean,
+) {
+    val c = LocalAuraColors.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(AuraRadius.Lg))
-            .background(c.surface2)
-            .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Lg))
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .background(c.surface)
+            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg))
+            .padding(AuraSpacing.Xl),
+        verticalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
     ) {
-        Text("Compare this number on your computer", style = MaterialTheme.typography.labelMedium, color = c.ink2)
         Text(
-            text = matchNumber,
-            fontFamily = monoFont,
-            fontSize = 40.sp,
+            text = if (viaRelay) "Connecting via encrypted relay…" else "Connecting to your Aura…",
+            style = MaterialTheme.typography.titleMedium,
             color = c.ink,
         )
-        Text("Both screens must show the same number.", style = MaterialTheme.typography.bodySmall, color = c.ink3)
+        if (!reducedMotion) {
+            IndeterminateProgressBar(
+                trackColor = c.surface2,
+                fillColor = c.primaryBg,
+                modifier = Modifier.fillMaxWidth().height(3.dp),
+            )
+        }
     }
 }
 
 @Composable
-private fun PairingInfoRow(label: String, value: String) {
+private fun PairingPasteLinkSection(
+    value: String,
+    onValueChange: (String) -> Unit,
+    onConnect: () -> Unit,
+    onBackToCamera: () -> Unit,
+) {
     val c = LocalAuraColors.current
-    val monoFont = LocalAuraMonoFont.current
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Lg))
+            .background(c.surface)
+            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg))
+            .padding(AuraSpacing.Xl),
+        verticalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = c.ink3)
-        Text(value, fontFamily = monoFont, fontSize = 12.sp, color = c.ink)
+        AuraTextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = "Link from your computer",
+            placeholder = "Paste the link here",
+            monospace = false,
+            singleLine = false,
+            maxLines = 4,
+            containerColor = c.bg,
+        )
+        AuraButton(
+            label = "Connect",
+            style = AuraButtonStyle.Solid,
+            size = AuraButtonSize.Card,
+            fullWidth = true,
+            disabled = value.isBlank(),
+            disabledReason = if (value.isBlank()) "Paste the link from your computer" else null,
+            onClick = onConnect,
+        )
+        AuraButton(
+            label = "Scan with camera",
+            style = AuraButtonStyle.Line,
+            size = AuraButtonSize.Card,
+            fullWidth = true,
+            onClick = onBackToCamera,
+        )
     }
-    HorizontalDivider(color = c.hairline)
+}
+
+@Composable
+private fun PairingWaitStep(
+    state: AuraUiState,
+    callbacks: OnboardingCallbacks,
+) {
+    val c = LocalAuraColors.current
+    val computerName = state.verifiedServer?.uri?.computerName?.takeIf { it.isNotBlank() } ?: "your computer"
+    val matchNum = state.pendingPairing?.matchNumber.orEmpty()
+    val transientProblem = state.pairingProblem
+
+    Column(verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
+        Text(
+            text = "Now say yes on your computer",
+            style = MaterialTheme.typography.headlineSmall,
+            color = c.ink,
+            modifier = Modifier.semantics { heading() },
+        )
+        Text(
+            text = "Your computer is asking whether this phone is yours.",
+            style = MaterialTheme.typography.bodyLarge,
+            color = c.ink2,
+        )
+    }
+
+    if (transientProblem != null) {
+        PairingProblemCard(
+            problem = transientProblem,
+            busy = false,
+            callbacks = callbacks,
+        )
+    } else {
+        PairingFoundServerRow(computerName = computerName)
+    }
+
+    if (matchNum.isNotEmpty()) {
+        PairingMatchNumberRow(matchNumber = matchNum)
+    }
+
+    Spacer(modifier = Modifier.height(AuraSpacing.Sm))
+
+    AuraButton(
+        label = "Cancel",
+        style = AuraButtonStyle.Line,
+        size = AuraButtonSize.Card,
+        fullWidth = true,
+        onClick = callbacks.onCancelPairing,
+    )
+}
+
+@Composable
+private fun PairingFoundServerRow(computerName: String) {
+    val c = LocalAuraColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Lg))
+            .background(c.surface)
+            .padding(AuraSpacing.Lg),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(9.dp)
+                .clip(CircleShape)
+                .background(c.ok),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Found Aura on $computerName",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = c.ink,
+            )
+            Text(
+                text = "Encrypted connection ready",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.ink2,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PairingMatchNumberRow(matchNumber: String) {
+    val c = LocalAuraColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Lg))
+            .background(c.surface)
+            .padding(horizontal = AuraSpacing.Xl, vertical = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Xl),
+    ) {
+        Text(
+            text = matchNumber,
+            fontSize = 36.sp,
+            lineHeight = 44.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 2.sp,
+            color = c.ink,
+        )
+        Text(
+            text = "Your computer must show the same number.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.ink2,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun PairingDoneNotificationsStep(
+    state: AuraUiState,
+    callbacks: OnboardingCallbacks,
+) {
+    val c = LocalAuraColors.current
+    val computerName = state.paired?.serverName?.takeIf { it.isNotBlank() } ?: "your computer"
+
+    Column(verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
+        Text(
+            text = "Connected to $computerName",
+            style = MaterialTheme.typography.headlineSmall,
+            color = c.ink,
+            modifier = Modifier.semantics { heading() },
+        )
+        Text(
+            text = "Allow notifications so Aura can alert you when a question needs you or work finishes.",
+            style = MaterialTheme.typography.bodyLarge,
+            color = c.ink2,
+        )
+        if (!state.paired?.relayUrl.isNullOrBlank()) {
+            Text(
+                text = "Connected through encrypted relay.",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.ink3,
+            )
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
+        AuraButton(
+            label = "Allow notifications",
+            style = AuraButtonStyle.Solid,
+            size = AuraButtonSize.Card,
+            fullWidth = true,
+            onClick = callbacks.onRequestNotificationsAndFinish,
+        )
+        AuraButton(
+            label = "Not now",
+            style = AuraButtonStyle.Line,
+            size = AuraButtonSize.Card,
+            fullWidth = true,
+            onClick = callbacks.onSkipNotificationsAndFinish,
+        )
+    }
+}
+
+@Composable
+fun PairingProblemCard(
+    problem: PairingProblem,
+    busy: Boolean,
+    callbacks: OnboardingCallbacks,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalAuraColors.current
+    val presentation = remember(problem) { resolvePairingProblemCopy(problem) }
+    val accent = when (presentation.tone) {
+        PairingProblemTone.WARN -> c.warn
+        PairingProblemTone.DANGER -> c.danger
+        PairingProblemTone.NEUTRAL -> c.ink2
+    }
+    val icon = pairingProblemIcon(problem)
+    val shape = RoundedCornerShape(AuraRadius.Lg)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(c.surface)
+            .border(1.dp, c.hairline, shape)
+            .padding(AuraSpacing.Xl),
+        verticalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(AuraIconSize.Lg),
+            )
+            Text(
+                text = presentation.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = c.ink,
+                modifier = Modifier.semantics { heading() },
+            )
+        }
+        Text(
+            text = presentation.body,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Normal),
+            color = c.ink2,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
+            AuraButton(
+                label = presentation.primaryLabel,
+                style = AuraButtonStyle.Solid,
+                size = AuraButtonSize.Card,
+                busy = busy,
+                fullWidth = true,
+                onClick = { dispatchPairingProblemAction(presentation.primaryAction, problem, callbacks) },
+            )
+            val secondaryLabel = presentation.secondaryLabel
+            val secondaryAction = presentation.secondaryAction
+            if (secondaryLabel != null && secondaryAction != null) {
+                AuraButton(
+                    label = secondaryLabel,
+                    style = AuraButtonStyle.Line,
+                    size = AuraButtonSize.Card,
+                    fullWidth = true,
+                    onClick = { dispatchPairingProblemAction(secondaryAction, problem, callbacks) },
+                )
+            }
+        }
+    }
+}
+
+private fun pairingProblemIcon(problem: PairingProblem): ImageVector = when (problem) {
+    PairingProblem.CodeExpired,
+    PairingProblem.NobodyAnswered,
+    -> AuraIcons.Clock
+    PairingProblem.CodeAlreadyUsed,
+    PairingProblem.NotAuraCode,
+    PairingProblem.IdentityMismatch,
+    -> AuraIcons.AlertTriangle
+    PairingProblem.CameraNotAllowed -> AuraIcons.Camera
+    is PairingProblem.ComputerOffline,
+    PairingProblem.RelayNotReachable,
+    is PairingProblem.DisconnectedLater,
+    -> AuraIcons.WifiOff
+    PairingProblem.RejectedOnComputer -> AuraIcons.Close
+    PairingProblem.NoAuraYet -> AuraIcons.Cpu
+    is PairingProblem.AppTooOld -> AuraIcons.Download
+}
+
+private fun dispatchPairingProblemAction(
+    action: PairingProblemAction,
+    problem: PairingProblem,
+    callbacks: OnboardingCallbacks,
+) {
+    when (action) {
+        PairingProblemAction.SCAN_AGAIN,
+        PairingProblemAction.BACK_TO_SCAN,
+        -> callbacks.onScanAgain()
+        PairingProblemAction.TRY_AGAIN -> callbacks.onRetryPairing()
+        PairingProblemAction.OPEN_SETTINGS -> callbacks.onOpenAppSettings()
+        PairingProblemAction.PASTE_LINK -> callbacks.onTogglePasteLink(true)
+        PairingProblemAction.SEND_INSTALL_LINK -> callbacks.onSendInstallLink()
+        PairingProblemAction.OPEN_UPDATE_URL -> {
+            val url = (problem as? PairingProblem.AppTooOld)?.downloadUrl.orEmpty()
+            if (url.isNotBlank()) {
+                callbacks.onOpenUpdateUrl(url)
+            } else {
+                callbacks.onScanAgain()
+            }
+        }
+    }
 }

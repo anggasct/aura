@@ -175,6 +175,7 @@ data class PairedDeviceItem(
     val id: String,
     val name: String = "",
     val platform: String = "",
+    val via: String = "",
     val capabilities: List<String> = emptyList(),
     @SerialName("paired_at") val pairedAt: String = "",
     @SerialName("last_seen_at") val lastSeenAt: String = "",

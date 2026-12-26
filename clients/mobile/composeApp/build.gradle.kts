@@ -88,6 +88,22 @@ android {
     val auraVersionCode = providers.gradleProperty("auraVersionCode").orNull?.toIntOrNull() ?: 1
     val auraVersionName = providers.gradleProperty("auraVersionName").orNull?.takeIf { it.isNotBlank() } ?: "0.1.0"
     val debugKeystorePath = providers.environmentVariable("AURA_DEBUG_KEYSTORE_PATH").orNull?.takeIf { it.isNotBlank() }
+    val auraServicesHostProp = providers.gradleProperty("auraServicesHost").orNull
+    val auraServicesHostEnv = providers.environmentVariable("AURA_SERVICES_HOST").orNull
+    val rawServicesHost = auraServicesHostProp ?: auraServicesHostEnv ?: "aura-relay.kirana.dev"
+    val auraServicesHost = rawServicesHost
+        .trim()
+        .removePrefix("https://")
+        .removePrefix("http://")
+        .trimEnd('/')
+        .lowercase()
+    require(
+        auraServicesHost.none {
+            it.isWhitespace() || it == '"' || it == '\\' || it == '/' || it == '?' || it == '#'
+        },
+    ) {
+        "Invalid AURA_SERVICES_HOST: $rawServicesHost"
+    }
 
     defaultConfig {
         applicationId = "dev.aura.mobile"
@@ -95,6 +111,9 @@ android {
         targetSdk = 35
         versionCode = auraVersionCode
         versionName = auraVersionName
+        buildConfigField("String", "AURA_SERVICES_HOST", "\"$auraServicesHost\"")
+        manifestPlaceholders["auraServicesHost"] =
+            auraServicesHost.ifEmpty { "__aura_disabled_services_host__" }
     }
 
     if (debugKeystorePath != null) {
@@ -201,6 +220,29 @@ val verifyPlayStoreReleaseManifestCompliance = tasks.register("verifyPlayStoreRe
         }
         if (content.contains("DirectFossUpdateFileProvider") || content.contains(".updateprovider")) {
             throw GradleException("Play Store release merged manifest must not declare self-update FileProvider")
+        }
+    }
+}
+
+val disabledServicesHostSentinel = "__aura_disabled_services_host__"
+
+tasks.matching { it.name.startsWith("process") && it.name.endsWith("Manifest") }.configureEach {
+    doLast {
+        val manifestFiles = outputs.files.files
+            .flatMap { root ->
+                if (root.isDirectory) root.walkTopDown().filter { it.isFile && it.name == "AndroidManifest.xml" }.toList()
+                else if (root.isFile && root.name == "AndroidManifest.xml") listOf(root)
+                else emptyList()
+            }
+        val disabledFilterRegex = Regex(
+            """\s*<intent-filter\b[^>]*>(?:(?!</intent-filter>).)*?android:host="$disabledServicesHostSentinel"(?:(?!</intent-filter>).)*?</intent-filter>""",
+            setOf(RegexOption.DOT_MATCHES_ALL),
+        )
+        for (manifestFile in manifestFiles) {
+            val content = manifestFile.readText()
+            if (content.contains(disabledServicesHostSentinel)) {
+                manifestFile.writeText(disabledFilterRegex.replace(content, ""))
+            }
         }
     }
 }
