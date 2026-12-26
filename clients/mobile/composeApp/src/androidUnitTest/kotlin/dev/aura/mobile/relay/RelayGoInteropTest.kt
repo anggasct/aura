@@ -272,8 +272,9 @@ class RelayGoInteropTest {
         }
     }
 
-    @Test
-    fun realRelayBinaryEndToEndPairingChatMoveAddressAndRevoke() = runBlocking {
+    private suspend fun withBinaryPairingHarness(
+        block: suspend (GoBinaryPairingHarnessInfo) -> Unit,
+    ) {
         val goBin = resolveGoBinary()
         assumeTrue("go binary not found on PATH; skipping live relay binary interop test", goBin != null)
 
@@ -324,96 +325,9 @@ class RelayGoInteropTest {
             proc.destroyForcibly()
             error("Go relay binary harness did not emit INTEROP_READY:\n$outputLog")
         }
-
-        val directEngine = createPlatformHttpEngine()
-        val relayManager = RelayTransportManager(directEngine = directEngine)
-        val relayEngine = RelayHttpClientEngine(directDelegate = directEngine, relayManager = relayManager)
-        val credStore = InteropCredentialStore()
-        val localStore = InteropLocalStore()
-        val keyStore = InteropKeyStore()
-        lateinit var api: AuraApiClient
-        lateinit var realtime: AuraRealtimeClient
-        var revokedCallbackCalled = false
-        val revoker by lazy { RevocationCoordinator(realtime, localStore, credStore, keyStore) }
-        api = AuraApiClient(
-            engine = relayEngine,
-            onDeviceRevoked = {
-                revokedCallbackCalled = true
-                revoker.wipeOnRevocation()
-            },
-        )
-        realtime = AuraRealtimeClient(httpClient = api.httpClient)
-        val coordinator = PairingCoordinator(
-            api = api,
-            hardwareKeyStore = keyStore,
-            credentialStore = credStore,
-            relayManager = relayManager,
-        )
-        val rtScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
         try {
-            val parsedPhoneLink = AuraLink.parse(harness.link, allowedServicesHost = "aura-relay.kirana.dev")
-            assertTrue("Expected AuraLink.Pair for server phone link", parsedPhoneLink is AuraLink.Pair)
-            val parsedTermLink = AuraLink.parse(harness.terminalLink, allowedServicesHost = "aura-relay.kirana.dev")
-            assertTrue("Expected AuraLink.Pair for terminal link", parsedTermLink is AuraLink.Pair)
-
-            val verified = coordinator.verifyServerFromUri(harness.link)
-            assertEquals(ActiveTransportMode.ENCRYPTED_RELAY_E2EE, relayManager.activeTransportMode.value)
-
-            val pending = coordinator.redeem(verified, "Interop Pixel", "android")
-            assertEquals(2, pending.matchNumber.length)
-
-            httpGetSimple("${harness.controlUrl}/approve?request_id=${pending.requestId}&match_number=${pending.matchNumber}")
-            val settled = coordinator.pollUntilSettled(pending, intervalMs = 100L, maxAttempts = 50)
-            val approved = settled as? PairPollOutcome.Approved
-                ?: error("Expected Approved outcome, got $settled")
-
-            val origin = approved.state.baseUrl
-            val createdSess = api.createSession(origin, approved.state.credential, CreateSessionRequest(agentId = "main"))
-            val sent = api.sendMessage(
-                baseUrl = origin,
-                credential = approved.state.credential,
-                sessionId = createdSess.session.id,
-                request = SendMessageRequest(text = "hello over real relay binary"),
-                idempotencyKey = "interop-chat-1",
-            )
-            assertTrue(sent.turnId.isNotBlank())
-
-            val wsEvents = ArrayList<RealtimeEvent>()
-            val collectorJob = rtScope.launch { realtime.controlEvents.collect { wsEvents.add(it) } }
-            realtime.connect(rtScope, origin, approved.state.credential)
-            withTimeout(10_000L) {
-                realtime.state.first { it == RealtimeConnectionState.CONNECTED }
-            }
-            withTimeout(10_000L) {
-                while (wsEvents.none { it is RealtimeEvent.Resumed }) {
-                    kotlinx.coroutines.delay(25L)
-                }
-            }
-            realtime.disconnect()
-            collectorJob.cancel()
-
-            httpGetSimple("${harness.controlUrl}/move-relay")
-            val migrated = coordinator.checkAndMigrateRelayAddress(approved.state)
-            assertEquals(harness.movedRelayUrl, migrated?.relayUrl)
-            assertEquals(harness.movedRelayUrl, credStore.load()?.relayUrl)
-
-            val sessionsAfterMove = api.listSessions(origin, approved.state.credential)
-            assertTrue(sessionsAfterMove.sessions.any { it.id == createdSess.session.id })
-
-            httpGetSimple("${harness.controlUrl}/revoke?device_id=${approved.state.deviceId}")
-            try {
-                api.listSessions(origin, approved.state.credential)
-                fail("expected 401 device_revoked after revocation")
-            } catch (e: AppApiException) {
-                assertTrue(e.isRevokedOrExpired)
-            }
-            assertTrue(revokedCallbackCalled)
-            assertNull(credStore.load())
-            assertTrue(keyStore.deleted)
+            block(harness)
         } finally {
-            rtScope.cancel()
-            api.close()
             try {
                 stopFile.writeText("stop")
             } catch (_: Exception) {
@@ -422,6 +336,136 @@ class RelayGoInteropTest {
                 proc.destroyForcibly()
             }
             stopFile.delete()
+        }
+    }
+
+    @Test
+    fun realRelayBinaryTerminalLinkRedeemAndApproval() = runBlocking {
+        withBinaryPairingHarness { harness ->
+            val parsedTermLink = AuraLink.parse(harness.terminalLink, allowedServicesHost = "aura-relay.kirana.dev")
+            assertTrue("Expected AuraLink.Pair for terminal link", parsedTermLink is AuraLink.Pair)
+
+            val directEngine = createPlatformHttpEngine()
+            val relayManager = RelayTransportManager(directEngine = directEngine)
+            val relayEngine = RelayHttpClientEngine(directDelegate = directEngine, relayManager = relayManager)
+            val api = AuraApiClient(engine = relayEngine)
+            val credStore = InteropCredentialStore()
+            val keyStore = InteropKeyStore()
+            val coordinator = PairingCoordinator(
+                api = api,
+                hardwareKeyStore = keyStore,
+                credentialStore = credStore,
+                relayManager = relayManager,
+            )
+            try {
+                val verified = coordinator.verifyServerFromUri(harness.terminalLink)
+                val pending = coordinator.redeem(verified, "Interop Term Pixel", "android")
+                assertEquals(2, pending.matchNumber.length)
+                httpGetSimple("${harness.controlUrl}/approve?request_id=${pending.requestId}&match_number=${pending.matchNumber}")
+                val settled = coordinator.pollUntilSettled(pending, intervalMs = 100L, maxAttempts = 50)
+                assertTrue("Expected Approved outcome for terminal link, got $settled", settled is PairPollOutcome.Approved)
+            } finally {
+                api.close()
+            }
+        }
+    }
+
+    @Test
+    fun realRelayBinaryEndToEndPairingChatMoveAddressAndRevoke() = runBlocking {
+        withBinaryPairingHarness { harness ->
+            val directEngine = createPlatformHttpEngine()
+            val relayManager = RelayTransportManager(directEngine = directEngine)
+            val relayEngine = RelayHttpClientEngine(directDelegate = directEngine, relayManager = relayManager)
+            val credStore = InteropCredentialStore()
+            val localStore = InteropLocalStore()
+            val keyStore = InteropKeyStore()
+            lateinit var api: AuraApiClient
+            lateinit var realtime: AuraRealtimeClient
+            var revokedCallbackCalled = false
+            val revoker by lazy { RevocationCoordinator(realtime, localStore, credStore, keyStore) }
+            api = AuraApiClient(
+                engine = relayEngine,
+                onDeviceRevoked = {
+                    revokedCallbackCalled = true
+                    revoker.wipeOnRevocation()
+                },
+            )
+            realtime = AuraRealtimeClient(httpClient = api.httpClient)
+            val coordinator = PairingCoordinator(
+                api = api,
+                hardwareKeyStore = keyStore,
+                credentialStore = credStore,
+                relayManager = relayManager,
+            )
+            val rtScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+            try {
+                val parsedPhoneLink = AuraLink.parse(harness.link, allowedServicesHost = "aura-relay.kirana.dev")
+                assertTrue("Expected AuraLink.Pair for server phone link", parsedPhoneLink is AuraLink.Pair)
+                val parsedTermLink = AuraLink.parse(harness.terminalLink, allowedServicesHost = "aura-relay.kirana.dev")
+                assertTrue("Expected AuraLink.Pair for terminal link", parsedTermLink is AuraLink.Pair)
+
+                val verified = coordinator.verifyServerFromUri(harness.link)
+                assertEquals(ActiveTransportMode.ENCRYPTED_RELAY_E2EE, relayManager.activeTransportMode.value)
+
+                val pending = coordinator.redeem(verified, "Interop Pixel", "android")
+                assertEquals(2, pending.matchNumber.length)
+
+                httpGetSimple("${harness.controlUrl}/approve?request_id=${pending.requestId}&match_number=${pending.matchNumber}")
+                val settled = coordinator.pollUntilSettled(pending, intervalMs = 100L, maxAttempts = 50)
+                val approved = settled as? PairPollOutcome.Approved
+                    ?: error("Expected Approved outcome, got $settled")
+
+                val origin = approved.state.baseUrl
+                val createdSess = api.createSession(origin, approved.state.credential, CreateSessionRequest(agentId = "main"))
+                val sent = api.sendMessage(
+                    baseUrl = origin,
+                    credential = approved.state.credential,
+                    sessionId = createdSess.session.id,
+                    request = SendMessageRequest(text = "hello over real relay binary"),
+                    idempotencyKey = "interop-chat-1",
+                )
+                assertTrue(sent.turnId.isNotBlank())
+
+                val wsEvents = ArrayList<RealtimeEvent>()
+                val collectorJob = rtScope.launch { realtime.controlEvents.collect { wsEvents.add(it) } }
+                realtime.connect(rtScope, origin, approved.state.credential)
+                withTimeout(10_000L) {
+                    realtime.state.first { it == RealtimeConnectionState.CONNECTED }
+                }
+                withTimeout(10_000L) {
+                    while (wsEvents.none { it is RealtimeEvent.Resumed }) {
+                        kotlinx.coroutines.delay(25L)
+                    }
+                }
+                realtime.disconnect()
+                collectorJob.cancel()
+
+                httpGetSimple("${harness.controlUrl}/move-relay")
+                val migrated = coordinator.checkAndMigrateRelayAddress(approved.state)
+                assertEquals(harness.movedRelayUrl, migrated?.relayUrl)
+                assertEquals(harness.movedRelayUrl, credStore.load()?.relayUrl)
+
+                val sessionsAfterMove = api.listSessions(origin, approved.state.credential)
+                assertTrue(sessionsAfterMove.sessions.any { it.id == createdSess.session.id })
+
+                httpGetSimple("${harness.controlUrl}/revoke?device_id=${approved.state.deviceId}")
+                try {
+                    api.listSessions(origin, approved.state.credential)
+                    fail("expected 401 device_revoked after revocation")
+                } catch (e: AppApiException) {
+                    assertTrue(
+                        "Expected 401 device_revoked/device_idle_expired, got status=${e.statusCode} code=${e.errorCode} msg=${e.message}",
+                        e.isRevokedOrExpired,
+                    )
+                }
+                assertTrue(revokedCallbackCalled)
+                assertNull(credStore.load())
+                assertTrue(keyStore.deleted)
+            } finally {
+                rtScope.cancel()
+                api.close()
+            }
         }
     }
 

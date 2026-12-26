@@ -1320,6 +1320,19 @@ class AuraAppController(
         }
     }
 
+    fun clearPairingCameraDenied() {
+        _state.update {
+            if (it.pairingProblem == PairingProblem.CameraNotAllowed) {
+                it.copy(
+                    pairingProblem = null,
+                    onboardingError = null,
+                )
+            } else {
+                it
+            }
+        }
+    }
+
     fun reportNonAuraQrCode() {
         _state.update {
             it.copy(

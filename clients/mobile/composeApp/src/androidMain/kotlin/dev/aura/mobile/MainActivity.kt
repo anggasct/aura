@@ -214,6 +214,14 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
                                     container.controller.showToast("This isn't an Aura code", isError = true)
                                 }
                             },
+                            onPermissionDenied = if (container.controller.state.value.route == AppRoute.ONBOARDING) {
+                                { container.controller.setPairingCameraDenied() }
+                            } else {
+                                null
+                            },
+                            onPermissionGranted = {
+                                container.controller.clearPairingCameraDenied()
+                            },
                             onClose = onClose,
                         )
                     },
@@ -327,6 +335,9 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
         super.onResume()
         resumedForeground = true
         container.controller.refreshNodePermissions()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            container.controller.clearPairingCameraDenied()
+        }
     }
 
     override fun onPause() {

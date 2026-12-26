@@ -28,7 +28,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +52,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
@@ -74,6 +78,8 @@ import java.util.concurrent.atomic.AtomicLong
 fun AndroidQrScannerView(
     onScanned: (String) -> Unit,
     onNonAuraQr: (String) -> Unit = {},
+    onPermissionDenied: (() -> Unit)? = null,
+    onPermissionGranted: (() -> Unit)? = null,
     onClose: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -87,6 +93,32 @@ fun AndroidQrScannerView(
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasPermission = granted
+        if (granted) {
+            onPermissionGranted?.invoke()
+        } else {
+            onPermissionDenied?.invoke()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val grantedNow = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CAMERA,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (grantedNow != hasPermission) {
+                    hasPermission = grantedNow
+                    if (grantedNow) {
+                        onPermissionGranted?.invoke()
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -99,6 +131,7 @@ fun AndroidQrScannerView(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(AuraSpacing.Xl),
             contentAlignment = Alignment.Center,
         ) {
@@ -130,13 +163,15 @@ fun AndroidQrScannerView(
                         runCatching { context.startActivity(intent) }
                     },
                 )
-                AuraButton(
-                    label = "Paste a link instead",
-                    style = AuraButtonStyle.Line,
-                    size = AuraButtonSize.Card,
-                    fullWidth = true,
-                    onClick = onClose,
-                )
+                if (onPermissionDenied == null) {
+                    AuraButton(
+                        label = "Paste a link instead",
+                        style = AuraButtonStyle.Line,
+                        size = AuraButtonSize.Card,
+                        fullWidth = true,
+                        onClick = onClose,
+                    )
+                }
             }
         }
         return

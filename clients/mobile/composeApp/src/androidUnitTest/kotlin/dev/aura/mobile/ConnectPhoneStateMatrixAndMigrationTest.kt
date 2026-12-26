@@ -19,12 +19,14 @@ import dev.aura.mobile.relay.MuxFrame
 import dev.aura.mobile.relay.MuxFrameTransport
 import dev.aura.mobile.relay.MuxOpenHttpPayload
 import dev.aura.mobile.relay.RelayDaemonOfflineException
+import dev.aura.mobile.relay.RelayHttpClientEngine
 import dev.aura.mobile.relay.RelayMuxConstants
 import dev.aura.mobile.relay.RelayMuxSession
 import dev.aura.mobile.relay.RelayProtocol
 import dev.aura.mobile.relay.RelayRouteConfig
 import dev.aura.mobile.relay.RelayTransportManager
 import dev.aura.mobile.relay.RelayWireDialer
+import dev.aura.mobile.relay.toRelayRouteConfig
 import dev.aura.mobile.security.AuraPalette
 import dev.aura.mobile.security.AuraThemeMode
 import dev.aura.mobile.security.DevicePublicKey
@@ -311,6 +313,14 @@ class ConnectPhoneStateMatrixAndMigrationTest {
         controller.start()
         runCurrent()
 
+        controller.setPairingCameraDenied()
+        runCurrent()
+        assertEquals(PairingProblem.CameraNotAllowed, controller.state.value.pairingProblem)
+
+        controller.clearPairingCameraDenied()
+        runCurrent()
+        assertNull(controller.state.value.pairingProblem)
+
         controller.verifyPairingUri("https://evil.example/p#v=1")
         runCurrent()
         assertEquals(PairingProblem.NotAuraCode, controller.state.value.pairingProblem)
@@ -505,8 +515,105 @@ class ConnectPhoneStateMatrixAndMigrationTest {
         api.close()
     }
 
+    @Test
+    fun movingRelayAddressEvictsOldActiveSessionAndNextRequestDialsNewRelay() = runTest {
+        val serverA = generateTestServerIdentity()
+        val oldRelay = "wss://old-relay.example"
+        val newGoodRelay = "wss://new-relay.example"
+        val syntheticOrigin = RelayProtocol.relaySyntheticOrigin(serverA.routeId)
+
+        val dialedRelayUrls = mutableListOf<String>()
+        val requestRelayUrls = mutableListOf<String>()
+        val transportClosedFlags = mutableMapOf<String, Boolean>()
+
+        val directEngine = MockEngine { req ->
+            if (req.url.encodedPath == "/v1/app/relay/status") {
+                respond(
+                    content = """{"enabled":true,"state":"connected","mode":"official","relay_url":"$newGoodRelay","official_url":"$newGoodRelay","route_id":"${serverA.routeId}"}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+            } else {
+                respond("not found", HttpStatusCode.NotFound)
+            }
+        }
+
+        val fakeDialer = object : RelayWireDialer {
+            override suspend fun dial(route: RelayRouteConfig, scope: CoroutineScope): RelayMuxSession {
+                dialedRelayUrls += route.relayUrl
+                val transport = FakeHttpIdentityMuxTransport(
+                    responder = { path ->
+                        requestRelayUrls += route.relayUrl
+                        val nonce = path.substringAfter("nonce=").substringBefore("&")
+                        signIdentityJson(serverA, nonce, syntheticOrigin)
+                    },
+                    onClosed = { transportClosedFlags[route.relayUrl] = true },
+                )
+                return RelayMuxSession(transport, scope).also { it.start() }
+            }
+        }
+
+        val relayManager = RelayTransportManager(dialer = fakeDialer, isCryptoSupported = { true })
+        val relayEngine = RelayHttpClientEngine(directDelegate = directEngine, relayManager = relayManager)
+        val relayApi = AuraApiClient(relayEngine)
+        val credStore = FakeCredStore()
+        val initial = PairedDeviceState(
+            baseUrl = syntheticOrigin,
+            serverFingerprint = serverA.fingerprint,
+            deviceId = "dev_1",
+            credential = "aura_dev_1",
+            deviceName = "Pixel",
+            publicKeyAlg = "ecdsa_p256",
+            relayUrl = oldRelay,
+            relayRouteId = serverA.routeId,
+            relayStaticPubKeyB64 = serverA.rpkB64Std,
+            serverName = "home-server",
+        )
+        credStore.save(initial)
+        relayManager.setPersistentRoute(initial.toRelayRouteConfig())
+
+        val initialSession = relayManager.getOrConnectSession(requireNotNull(initial.toRelayRouteConfig()))
+        val oldNonce = AuraCrypto.generateChallengeNonceHex(16)
+        relayApi.getIdentity(syntheticOrigin, oldNonce)
+        assertEquals(listOf(oldRelay), dialedRelayUrls)
+        assertEquals(listOf(oldRelay), requestRelayUrls)
+        assertFalse(initialSession.isClosed)
+
+        val directApi = AuraApiClient(directEngine)
+        val coordinator = PairingCoordinator(
+            api = directApi,
+            hardwareKeyStore = FakeKeyStore(),
+            credentialStore = credStore,
+            relayManager = relayManager,
+            isCryptoSupported = { true },
+        )
+
+        val migrated = coordinator.checkAndMigrateRelayAddress(initial)
+        assertEquals(newGoodRelay, migrated?.relayUrl)
+        assertTrue("Expected old active RelayMuxSession to close on migration", initialSession.isClosed)
+        assertTrue("Expected old relay transport to close on migration", transportClosedFlags[oldRelay] == true)
+
+        val newNonce = AuraCrypto.generateChallengeNonceHex(16)
+        val proof = relayApi.getIdentity(syntheticOrigin, newNonce)
+        AuraCrypto.verifyIdentityProof(
+            proof = proof,
+            expectedNonceHex = newNonce,
+            expectedFingerprint = serverA.fingerprint,
+            expectedBaseUrl = syntheticOrigin,
+            expectedRelayRouteId = serverA.routeId,
+            expectedRelayStaticPubKeyB64Url = serverA.rpkB64Url,
+        )
+        assertEquals(listOf(oldRelay, newGoodRelay, newGoodRelay), requestRelayUrls)
+        assertEquals(newGoodRelay, dialedRelayUrls.last())
+
+        relayApi.close()
+        directApi.close()
+        relayManager.close()
+    }
+
     private class FakeHttpIdentityMuxTransport(
         private val responder: (path: String) -> String,
+        private val onClosed: () -> Unit = {},
     ) : MuxFrameTransport {
         private val incoming = kotlinx.coroutines.channels.Channel<ByteArray>(kotlinx.coroutines.channels.Channel.UNLIMITED)
 
@@ -544,6 +651,7 @@ class ConnectPhoneStateMatrixAndMigrationTest {
         }
 
         override suspend fun close() {
+            onClosed()
             incoming.close()
         }
     }

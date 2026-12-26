@@ -373,7 +373,8 @@ class RelayTransportManager(
     suspend fun setPersistentRoute(route: RelayRouteConfig?) {
         val sessionsToClose = ArrayList<RelayMuxSession>()
         mu.withLock {
-            val prevIds = persistentRoutesByRouteId.keys.toSet()
+            val prevRoutes = HashMap(persistentRoutesByRouteId)
+            val prevIds = (prevRoutes.keys + activeSessions.keys).toSet()
             persistentRoutesByHost.clear()
             persistentRoutesByRouteId.clear()
             if (route != null) {
@@ -382,8 +383,18 @@ class RelayTransportManager(
                 val syntheticHost = "${route.routeId}${RelayProtocol.SYNTHETIC_HOST_SUFFIX}"
                 persistentRoutesByHost[syntheticHost] = route
             }
+            val transient = transientRoute
             for (oldId in prevIds) {
-                if (oldId != route?.routeId && transientRoute?.routeId != oldId) {
+                val prevRoute = prevRoutes[oldId]
+                val sameAsNewPersistent = route != null &&
+                    oldId == route.routeId &&
+                    prevRoute != null &&
+                    prevRoute.relayUrl == route.relayUrl &&
+                    prevRoute.staticPubKey32.contentEquals(route.staticPubKey32)
+                val sameAsTransient = transient != null &&
+                    transient.routeId == oldId &&
+                    (route == null || (transient.relayUrl == route.relayUrl && transient.staticPubKey32.contentEquals(route.staticPubKey32)))
+                if (!sameAsNewPersistent && !sameAsTransient) {
                     activeSessions.remove(oldId)?.let { sessionsToClose.add(it) }
                 }
             }
@@ -425,31 +436,34 @@ class RelayTransportManager(
         }
     }
 
-    suspend fun getOrConnectSession(route: RelayRouteConfig): RelayMuxSession {
+    suspend fun getOrConnectSession(route: RelayRouteConfig): RelayMuxSession =
+        getOrConnectSessionWithReuseInfo(route).first
+
+    internal suspend fun getOrConnectSessionWithReuseInfo(route: RelayRouteConfig): Pair<RelayMuxSession, Boolean> {
         if (!isCryptoSupported()) {
             throw RelayUnavailableOnPlatformException()
         }
         mu.withLock {
             val existing = activeSessions[route.routeId]
             if (existing != null && !existing.isClosed) {
-                return existing
+                return existing to true
             }
             activeSessions.remove(route.routeId)
         }
         val dialed = dialer.dial(route, scope)
-        val (winner, superseded) = mu.withLock {
+        val (winner, superseded, reused) = mu.withLock {
             val current = activeSessions[route.routeId]
             if (current != null && !current.isClosed) {
-                current to dialed
+                Triple(current, dialed, true)
             } else {
                 activeSessions[route.routeId] = dialed
-                dialed to null
+                Triple(dialed, null, false)
             }
         }
         if (superseded != null) {
             superseded.close()
         }
-        return winner
+        return winner to reused
     }
 
     suspend fun invalidateSession(routeId: String, session: RelayMuxSession) {
