@@ -158,7 +158,7 @@ func resumeOperation(ctx context.Context, run *Run, resumed *resumption) (Outcom
 	recovery := &command.OperationRecovery{
 		Provider: resumed.provider,
 		Settle: func(lines []string, record json.RawMessage) (effect.Outcome, error) {
-			receipt, err := json.Marshal(Receipt{Lines: lines, OperationID: resumed.provider.operationID, Data: record})
+			receipt, err := json.Marshal(Receipt{Lines: lines, OperationID: resumed.provider.operationID, Data: extractSettledData(record)})
 			if err != nil {
 				return effect.Outcome{}, fault.New(ErrorCodeReceiptInvalid, "command receipt is not serializable")
 			}
@@ -175,7 +175,26 @@ func resumeOperation(ctx context.Context, run *Run, resumed *resumption) (Outcom
 	if len(result.Lines) == 0 {
 		return Outcome{}, nil
 	}
-	return Outcome{IntentID: intent.ID, Receipt: &Receipt{Lines: result.Lines, Code: string(result.Code), Diagnostic: result.Diagnostic, OperationID: resumed.provider.operationID, Data: result.Record}}, nil
+	return Outcome{IntentID: intent.ID, Receipt: &Receipt{Lines: result.Lines, Code: string(result.Code), Diagnostic: result.Diagnostic, OperationID: resumed.provider.operationID, Data: receiptData(result.Data, result.Record)}}, nil
+}
+
+func receiptData(data, record json.RawMessage) json.RawMessage {
+	if len(data) > 0 {
+		return data
+	}
+	return record
+}
+
+func extractSettledData(record json.RawMessage) json.RawMessage {
+	var wrapped struct {
+		Output struct {
+			Data json.RawMessage `json:"data"`
+		} `json:"output"`
+	}
+	if json.Unmarshal(record, &wrapped) == nil && len(wrapped.Output.Data) > 0 {
+		return wrapped.Output.Data
+	}
+	return record
 }
 
 func decodeReceipt(raw json.RawMessage) (Receipt, bool) {
@@ -229,7 +248,8 @@ func (p *commandProvider) Invoke(ctx context.Context, _ *effect.Invocation) (eff
 			return effect.Outcome{Ambiguous: true}, nil
 		}
 	}
-	receipt := Receipt{Lines: result.Lines, Code: p.code, Diagnostic: result.Diagnostic, OperationID: p.operationID, Data: result.Record}
+	data := receiptData(result.Data, result.Record)
+	receipt := Receipt{Lines: result.Lines, Code: p.code, Diagnostic: result.Diagnostic, OperationID: p.operationID, Data: data}
 	if result.Turn != nil {
 		receipt.Turn = true
 		receipt.Skill = result.Turn.Skill

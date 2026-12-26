@@ -443,13 +443,54 @@ func (s *ClarificationService) FinishWait(
 	if err != nil {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "clarification signal payload is unreadable")
 	}
-	if res.Status == "timed_out" {
-		return encodeAskCoordinatorResult(&ClarificationSignalPayload{Status: "timed_out"})
+	if res.Status == "timed_out" || res.Status == "cancelled" {
+		return encodeAskCoordinatorResult(&ClarificationSignalPayload{Status: res.Status})
 	}
 	if res.Status != "answered" || strings.TrimSpace(res.Answer) == "" {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "clarification signal payload has invalid status %q", res.Status)
 	}
 	return encodeAskCoordinatorResult(&res)
+}
+
+func (s *ClarificationService) CancelAndSignal(ctx context.Context, tokenID string, now time.Time) error {
+	if s == nil || s.store == nil {
+		return Errorf(ErrorCodeUnavailable, "staff clarification service is unavailable")
+	}
+	trimmed := strings.TrimSpace(tokenID)
+	if trimmed == "" {
+		return Errorf(ErrorCodeInvalidArgument, "token_id must not be blank")
+	}
+	if now.IsZero() {
+		now = s.now().UTC()
+	}
+	existing, found, err := s.store.GetByToken(ctx, trimmed)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return Errorf(ErrorCodeNotFound, "clarification %q not found", trimmed)
+	}
+	if existing.State != ClarificationStatePending {
+		return Errorf(ErrorCodeConflict, "clarification %q is already %s", trimmed, existing.State)
+	}
+	if err := s.store.MarkCancelled(ctx, trimmed, now); err != nil {
+		return err
+	}
+	if s.bus != nil {
+		existing.State = ClarificationStateCancelled
+		s.bus.NotifyLifecycle(&existing)
+	}
+	if s.signals == nil || strings.TrimSpace(existing.RunKey) == "" || strings.TrimSpace(existing.SignalName) == "" {
+		return Errorf(ErrorCodeUnavailable, "clarification signal sender is unavailable")
+	}
+	payload, err := json.Marshal(ClarificationSignalPayload{Status: "cancelled"})
+	if err != nil {
+		return Wrapf(ErrorCodeUnavailable, err, "encode clarification cancel signal")
+	}
+	if err := s.signals.Signal(ctx, existing.RunKey, existing.SignalName, payload); err != nil {
+		return Wrapf(ErrorCodeUnavailable, err, "deliver clarification cancel signal")
+	}
+	return nil
 }
 
 func (s *ClarificationService) CancelWait(ctx context.Context, tokenID string, now time.Time) error {

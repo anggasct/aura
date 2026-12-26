@@ -319,7 +319,7 @@ func (c *Chat) invoke(ctx context.Context, pending *chatCall) command.OperationR
 			}
 		} else {
 			if !preview.Direct && (!apply || (preview.Empty && !resumedApply)) {
-				return recordedReply(descriptor.ID, previewLines(&preview))
+				return recordedReply(descriptor.ID, previewLines(&preview), nil)
 			}
 			call.PreviewDigest = preview.Digest
 			call.Confirmation = pending.run.Plan.Code
@@ -335,7 +335,8 @@ func (c *Chat) invoke(ctx context.Context, pending *chatCall) command.OperationR
 		reply.Fate = command.FatePerformed
 		return reply
 	}
-	reply := recordedReply(descriptor.ID, lines)
+	safeData := safeOperationData(descriptor, result.Data)
+	reply := recordedReply(descriptor.ID, lines, safeData)
 	var sessionSwitch struct {
 		NewSessionID string `json:"new_session_id"`
 	}
@@ -369,7 +370,7 @@ func (c *Chat) resume(ctx context.Context, pending *chatCall) command.OperationR
 			if err != nil {
 				return effect.Outcome{}, err
 			}
-			record, err := chatRecord(descriptor.ID, lines)
+			record, err := chatRecord(descriptor.ID, lines, safeOperationData(descriptor, data))
 			if err != nil {
 				return effect.Outcome{}, err
 			}
@@ -384,15 +385,27 @@ func (c *Chat) resume(ctx context.Context, pending *chatCall) command.OperationR
 	if err := json.Unmarshal(result.Data, &recorded); err != nil || len(recorded.Lines) == 0 {
 		return failedReply(NewError(ErrorCodeFailed, "the recorded reply is unreadable"))
 	}
-	return command.OperationReply{Lines: recorded.Lines}
+	return command.OperationReply{Lines: recorded.Lines, Data: recorded.Data}
 }
 
 type chatOutput struct {
-	Lines []string `json:"lines"`
+	Lines []string        `json:"lines"`
+	Data  json.RawMessage `json:"data,omitempty"`
 }
 
-func chatRecord(id string, lines []string) (json.RawMessage, error) {
-	output, err := encodeJSON(chatOutput{Lines: lines})
+func safeOperationData(descriptor *Descriptor, data json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if descriptor != nil && (descriptor.UntrustedOutput || descriptor.ResultTaint != nil) {
+		return jsonDisplaySafe(trimmed)
+	}
+	return trimmed
+}
+
+func chatRecord(id string, lines []string, data json.RawMessage) (json.RawMessage, error) {
+	output, err := encodeJSON(chatOutput{Lines: lines, Data: data})
 	if err != nil {
 		return nil, err
 	}
@@ -403,12 +416,12 @@ func chatRecord(id string, lines []string) (json.RawMessage, error) {
 	return record, nil
 }
 
-func recordedReply(id string, lines []string) command.OperationReply {
-	record, err := chatRecord(id, lines)
+func recordedReply(id string, lines []string, data json.RawMessage) command.OperationReply {
+	record, err := chatRecord(id, lines, data)
 	if err != nil {
 		return failedReply(err)
 	}
-	return command.OperationReply{Lines: lines, Record: record}
+	return command.OperationReply{Lines: lines, Record: record, Data: data}
 }
 
 func failedRun(err error, notPerformed bool) command.OperationReply {

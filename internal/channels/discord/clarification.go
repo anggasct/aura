@@ -603,7 +603,13 @@ func (a *Adapter) handleOwnerQuestionComponent(ctx context.Context, interaction 
 	}
 	if cb.Op == kitclarify.OwnerQuestionOpCancel {
 		if a.ownerQuestionResolver != nil {
-			_ = a.ownerQuestionResolver.CancelOwnerQuestion(ctx, cb.TokenID)
+			if err := a.ownerQuestionResolver.CancelOwnerQuestion(ctx, cb.TokenID); err != nil {
+				if a.logger != nil {
+					a.logger.WarnContext(ctx, "cancel owner question failed", "component", "discord", "token_id", cb.TokenID, "error", err)
+				}
+				a.ackInteractionEphemeral(ctx, interaction, "Could not cancel that question")
+				return true
+			}
 		}
 		a.ackInteractionEphemeral(ctx, interaction, "Question cancelled")
 		return true

@@ -322,6 +322,15 @@ func NewStaffClarificationBridge(resolver kitclarify.OwnerQuestionResolver) *Sta
 	}
 }
 
+func (b *StaffClarificationBridge) BindResolver(resolver kitclarify.OwnerQuestionResolver) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.resolver = resolver
+	b.mu.Unlock()
+}
+
 func (b *StaffClarificationBridge) Enqueue(prompt *kitclarify.OwnerQuestionPrompt) {
 	if b == nil || prompt == nil || strings.TrimSpace(prompt.TokenID) == "" {
 		return
@@ -387,10 +396,16 @@ func (b *StaffClarificationBridge) PendingForSession(sessionID string) []kitclar
 }
 
 func (b *StaffClarificationBridge) Answer(ctx context.Context, tokenID, answer string) error {
-	if b == nil || b.resolver == nil {
+	if b == nil {
 		return errors.New("terminal: staff clarification resolver is unavailable")
 	}
-	if err := b.resolver.AnswerOwnerQuestion(ctx, tokenID, answer, principal.OwnerID); err != nil {
+	b.mu.Lock()
+	resolver := b.resolver
+	b.mu.Unlock()
+	if resolver == nil {
+		return errors.New("terminal: staff clarification resolver is unavailable")
+	}
+	if err := resolver.AnswerOwnerQuestion(ctx, tokenID, answer, principal.OwnerID); err != nil {
 		return err
 	}
 	b.Close(tokenID)

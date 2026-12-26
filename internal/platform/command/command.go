@@ -138,6 +138,7 @@ type Result struct {
 	Pending    *Invocation
 	Turn       *TurnStart
 	Record     json.RawMessage
+	Data       json.RawMessage
 	Fate       OperationFate
 }
 
@@ -223,6 +224,7 @@ type OperationReply struct {
 	Code       ErrorCode
 	Fate       OperationFate
 	Record     json.RawMessage
+	Data       json.RawMessage
 	SessionID  string
 	InProgress bool
 }

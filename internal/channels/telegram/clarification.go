@@ -506,7 +506,12 @@ func (a *Adapter) handleOwnerQuestionCallback(ctx context.Context, query *callba
 	}
 	if cb.Op == kitclarify.OwnerQuestionOpCancel {
 		if a.ownerQuestionResolver != nil {
-			_ = a.ownerQuestionResolver.CancelOwnerQuestion(ctx, cb.TokenID)
+			if err := a.ownerQuestionResolver.CancelOwnerQuestion(ctx, cb.TokenID); err != nil {
+				if a.logger != nil {
+					a.logger.WarnContext(ctx, "cancel owner question failed", "component", "telegram", "token_id", cb.TokenID, "error", err)
+				}
+				return true, "Could not cancel that question"
+			}
 		}
 		return true, "Question cancelled"
 	}

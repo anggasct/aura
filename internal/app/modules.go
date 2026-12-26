@@ -29006,7 +29006,7 @@ func (b *staffOwnerClarificationBridge) CancelOwnerQuestion(ctx context.Context,
 	if b == nil || b.staffMod == nil || b.staffMod.Clarifications() == nil {
 		return staff.Errorf(staff.ErrorCodeUnavailable, "staff clarification service is unavailable")
 	}
-	return b.staffMod.Clarifications().CancelWait(ctx, strings.TrimSpace(tokenID), time.Now().UTC())
+	return b.staffMod.Clarifications().CancelAndSignal(ctx, strings.TrimSpace(tokenID), time.Now().UTC())
 }
 
 func (b *staffOwnerClarificationBridge) personaName(agentID string) string {

@@ -17,6 +17,7 @@ type stubTelegramOwnerQuestionResolver struct {
 	answered  map[string]string
 	actors    map[string]string
 	cancelled []string
+	cancelErr error
 }
 
 func (s *stubTelegramOwnerQuestionResolver) AnswerOwnerQuestion(_ context.Context, tokenID, answer, resolvedBy string) error {
@@ -36,6 +37,9 @@ func (s *stubTelegramOwnerQuestionResolver) AnswerOwnerQuestion(_ context.Contex
 func (s *stubTelegramOwnerQuestionResolver) CancelOwnerQuestion(_ context.Context, tokenID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cancelErr != nil {
+		return s.cancelErr
+	}
 	s.cancelled = append(s.cancelled, tokenID)
 	return nil
 }
@@ -142,5 +146,34 @@ func TestTelegramOwnerQuestionConcurrentCardsReplyButtonAndClose(t *testing.T) {
 	}
 	if h.api.count("editMessageText") == 0 {
 		t.Fatalf("expected editMessageText when closing owner question card")
+	}
+
+	resolver.mu.Lock()
+	resolver.cancelErr = context.DeadlineExceeded
+	resolver.mu.Unlock()
+	pErr := &kitclarify.OwnerQuestionPrompt{
+		TokenID:          "tok-tg-err",
+		ChildID:          "ch-err",
+		ParentSessionID:  "telegram:main:100",
+		PersonaName:      "Reviewer",
+		Question:         "Fail cancel test?",
+		ReplyContextJSON: string(replyCtx),
+		State:            "pending",
+	}
+	if err := adapter.OpenOwnerQuestion(t.Context(), pErr); err != nil {
+		t.Fatalf("OpenOwnerQuestion pErr: %v", err)
+	}
+	canErrCB, _ := kitclarify.FormatOwnerQuestionCallback("tok-tg-err", kitclarify.OwnerQuestionOpCancel)
+	handledErr, toastErr := adapter.handleOwnerQuestionCallback(t.Context(), &callbackQuery{
+		ID:   "cb-cancel-err",
+		From: &user{ID: 424242},
+		Data: canErrCB,
+		Message: &message{
+			MessageID: 703,
+			Chat:      chat{ID: 100, Type: chatTypePrivate},
+		},
+	})
+	if !handledErr || !strings.Contains(toastErr, "Could not cancel") {
+		t.Fatalf("cancel error callback = (%v, %q), want Could not cancel", handledErr, toastErr)
 	}
 }

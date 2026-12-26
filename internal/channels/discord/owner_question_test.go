@@ -21,6 +21,7 @@ type stubDiscordOwnerQuestionResolver struct {
 	mu        sync.Mutex
 	answered  map[string]string
 	cancelled []string
+	cancelErr error
 }
 
 func (s *stubDiscordOwnerQuestionResolver) AnswerOwnerQuestion(_ context.Context, tokenID, answer, _ string) error {
@@ -36,6 +37,9 @@ func (s *stubDiscordOwnerQuestionResolver) AnswerOwnerQuestion(_ context.Context
 func (s *stubDiscordOwnerQuestionResolver) CancelOwnerQuestion(_ context.Context, tokenID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cancelErr != nil {
+		return s.cancelErr
+	}
 	s.cancelled = append(s.cancelled, tokenID)
 	return nil
 }
@@ -153,5 +157,39 @@ func TestDiscordOwnerQuestionConcurrentCardsReplyButtonCancelAndClose(t *testing
 	resolver.mu.Unlock()
 	if ans1 != "Yes, strict" || len(canc) != 1 || canc[0] != "tok-dc-2" {
 		t.Fatalf("resolver state = (ans1=%q, cancelled=%v)", ans1, canc)
+	}
+
+	resolver.mu.Lock()
+	resolver.cancelErr = context.DeadlineExceeded
+	resolver.mu.Unlock()
+	pErr := &kitclarify.OwnerQuestionPrompt{
+		TokenID:          "tok-dc-err",
+		ChildID:          "ch-err",
+		ParentSessionID:  "discord:main:chan-1",
+		PersonaName:      "Reviewer",
+		Question:         "Fail cancel?",
+		ReplyContextJSON: string(replyCtx),
+		State:            "pending",
+	}
+	if err := adapter.OpenOwnerQuestion(t.Context(), pErr); err != nil {
+		t.Fatalf("OpenOwnerQuestion pErr: %v", err)
+	}
+	canErrCB, _ := kitclarify.FormatOwnerQuestionCallback("tok-dc-err", kitclarify.OwnerQuestionOpCancel)
+	if !adapter.handleOwnerQuestionComponent(t.Context(), &interactionPayload{
+		ID:        "int-cancel-err",
+		Token:     "tok-int-err",
+		Type:      interactionMessageComponent,
+		GuildID:   "guild-1",
+		ChannelID: "chan-1",
+		User:      &userPayload{ID: "123456"},
+		Data:      interactionData{CustomID: canErrCB},
+	}) {
+		t.Fatalf("Cancel error interaction should be handled")
+	}
+	mu.Lock()
+	lastCall := calls[len(calls)-1]
+	mu.Unlock()
+	if data, _ := lastCall.body["data"].(map[string]any); !strings.Contains(fmt.Sprint(data["content"]), "Could not cancel") {
+		t.Fatalf("expected failure ephemeral ack, got %+v", lastCall.body)
 	}
 }

@@ -5050,8 +5050,9 @@ func (b *build) buildChatSurface(ctx context.Context) error {
 	var staffClarBridge *terminal.StaffClarificationBridge
 	if b.staffMod != nil {
 		teamChecklists = newStaffTerminalChecklistSubscriber(b.staffMod, b.registry, b.sharedSecretVault())
-		staffClarBridge = terminal.NewStaffClarificationBridge(newStaffOwnerClarificationBridge(b.staffMod, nil, b.registry, b.sharedSecretVault(), nil))
+		staffClarBridge = terminal.NewStaffClarificationBridge(nil)
 		ownerBridge := newStaffOwnerClarificationBridge(b.staffMod, nil, b.registry, b.sharedSecretVault(), staffClarBridge)
+		staffClarBridge.BindResolver(ownerBridge)
 		if err := b.group.Defer("terminal_staff_clarification_bridge", func(context.Context) error {
 			ownerBridge.Close()
 			return nil

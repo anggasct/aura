@@ -18,6 +18,7 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	appchannel "github.com/anggasct/aura/internal/channels/app"
+	"github.com/anggasct/aura/internal/channels/kit/chatcommand"
 	"github.com/anggasct/aura/internal/channels/terminal"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/child"
@@ -25,6 +26,8 @@ import (
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
+	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
@@ -54,6 +57,18 @@ func (r *recordingWakeupSender) AdmitClarificationWakeup(_ context.Context, req 
 		r.woke = append(r.woke, req.TokenID)
 	}
 	return nil
+}
+
+type stubTeamCmdSessions struct{}
+
+func (stubTeamCmdSessions) EventCount(context.Context, string) (int, error) { return 1, nil }
+
+func (stubTeamCmdSessions) Create(_ context.Context, caller *command.Caller) (command.Session, error) {
+	return command.Session{ID: caller.SessionID, OwnerID: caller.PrincipalID, AgentID: caller.AgentID}, nil
+}
+
+func (stubTeamCmdSessions) Switch(_ context.Context, _ *command.Caller, id string) (command.Session, error) {
+	return command.Session{ID: id}, nil
 }
 
 func TestTeamWorkAPIServiceBridgePushAndClarifications(t *testing.T) {
@@ -254,16 +269,25 @@ func TestTeamWorkAPIServiceBridgePushAndClarifications(t *testing.T) {
 		t.Fatalf("Settle unpriced: %v", sErr)
 	}
 
+	waitCh2 := make(chan toolbroker.ToolResult, 1)
+	var staffModRef *staff.Module
 	fakeRuntime := durabletest.NewFake()
 	fakeRuntime.RegisterHandler(child.HandlerName, func(context.Context, durable.Invocation) error { return nil })
 	fakeRuntime.RegisterHandler("hold_child", func(hCtx context.Context, _ durable.Invocation) error {
 		<-hCtx.Done()
 		return nil
 	})
-	for _, k := range []string{"child/ch-priv-1/g1", "child/ch-priv-2/g1"} {
-		if _, sErr := fakeRuntime.Start(ctx, durable.StartRequest{Key: k, Handler: "hold_child", Payload: []byte(`{}`)}); sErr != nil {
-			t.Fatalf("fakeRuntime.Start(%s): %v", k, sErr)
+	fakeRuntime.RegisterHandler("wait_clarify_cancel", func(hCtx context.Context, inv durable.Invocation) error {
+		sigPayload, ok := inv.Signal(hCtx, "clrf-2")
+		res, fErr := staffModRef.Clarifications().FinishWait(hCtx, &toolbroker.DurableWaitOpenResult{TokenID: "clrf-2"}, sigPayload, !ok, now)
+		if fErr != nil {
+			return fErr
 		}
+		waitCh2 <- res
+		return nil
+	})
+	if _, sErr := fakeRuntime.Start(ctx, durable.StartRequest{Key: "child/ch-priv-1/g1", Handler: "hold_child", Payload: []byte(`{}`)}); sErr != nil {
+		t.Fatalf("fakeRuntime.Start(ch-priv-1): %v", sErr)
 	}
 	journal, err := effect.NewJournal(db, effect.Options{Logger: slog.New(slog.DiscardHandler), Turns: ts})
 	if err != nil {
@@ -328,6 +352,10 @@ func TestTeamWorkAPIServiceBridgePushAndClarifications(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("staff.New: %v", err)
+	}
+	staffModRef = staffMod
+	if _, sErr := fakeRuntime.Start(ctx, durable.StartRequest{Key: "child/ch-priv-2/g1", Handler: "wait_clarify_cancel", Payload: []byte(`{}`)}); sErr != nil {
+		t.Fatalf("fakeRuntime.Start(ch-priv-2): %v", sErr)
 	}
 	if err := broker.RegisterProvider(staffMod); err != nil {
 		t.Fatalf("RegisterProvider(staffMod): %v", err)
@@ -788,8 +816,7 @@ func TestTeamWorkAPIServiceBridgePushAndClarifications(t *testing.T) {
 	termBridge := terminal.NewStaffClarificationBridge(nil)
 	ownerBridge := newStaffOwnerClarificationBridge(staffMod, nil, registry, rig.notifier.vault, termBridge)
 	t.Cleanup(ownerBridge.Close)
-	termBridge = terminal.NewStaffClarificationBridge(ownerBridge)
-	ownerBridge.terminal = termBridge
+	termBridge.BindResolver(ownerBridge)
 
 	rec1, _, _ := staffMod.Store().GetByToken(ctx, open1.TokenID)
 	rec2, _, _ := staffMod.Store().GetByToken(ctx, open2.TokenID)
@@ -822,6 +849,18 @@ func TestTeamWorkAPIServiceBridgePushAndClarifications(t *testing.T) {
 	}
 	if left := termBridge.PendingForSession("main/app/team-s2"); len(left) != 1 || left[0].TokenID != open2.TokenID {
 		t.Fatalf("pending after first answer = %+v", left)
+	}
+
+	if err := ownerBridge.CancelOwnerQuestion(ctx, open2.TokenID); err != nil {
+		t.Fatalf("CancelOwnerQuestion 2: %v", err)
+	}
+	select {
+	case res2 := <-waitCh2:
+		if !strings.Contains(string(res2.Output), `"cancelled"`) {
+			t.Fatalf("waiting child result after cancel = %s, want cancelled", res2.Output)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("CancelOwnerQuestion did not wake suspended waiting child")
 	}
 
 	stubChan := &stubPresenceChannel{name: "telegram"}
@@ -885,5 +924,57 @@ func TestTeamWorkAPIServiceBridgePushAndClarifications(t *testing.T) {
 	}
 	if !slices.Contains([]string{staff.GroupStateWorking, staff.GroupStateDone}, delOut.State) && delOut.GroupID == "" {
 		t.Fatalf("unexpected DelegateResponse: %+v", delOut)
+	}
+
+	opChat, err := operation.NewChat(&operation.ChatDeps{
+		Registry:     opReg,
+		Capabilities: capabilitytest.Host(t),
+	})
+	if err != nil {
+		t.Fatalf("operation.NewChat: %v", err)
+	}
+	opDefs := operation.ChatGroups([]operation.Catalog{staff.Catalog()})
+	cmdBinding := appchannel.CommandBinding()
+	for i := range opDefs {
+		cmdBinding.Names = append(cmdBinding.Names, opDefs[i].Name)
+	}
+	cmdReg, err := command.NewRegistry(append(command.Catalog(), opDefs...), cmdBinding)
+	if err != nil {
+		t.Fatalf("command.NewRegistry: %v", err)
+	}
+	cmdDisp, err := command.NewDispatcher(cmdReg, &command.Ports{
+		Sessions:   stubTeamCmdSessions{},
+		Operations: opChat,
+	}, nil)
+	if err != nil {
+		t.Fatalf("command.NewDispatcher: %v", err)
+	}
+	inv, matched := command.Parse(`/staff delegate --agent-id reviewer --task "Verify real chat op"`)
+	if !matched {
+		t.Fatalf("command.Parse failed")
+	}
+	outcome, err := chatcommand.Execute(ctx, &chatcommand.Run{
+		Effects:    effectsExec,
+		Dispatcher: cmdDisp,
+		Logger:     slog.New(slog.DiscardHandler),
+		Caller: &command.Caller{
+			Channel:         appchannel.CommandChannel,
+			PrincipalID:     principal.OwnerID,
+			Class:           principal.ClassOwner,
+			ConversationKey: "main/app/team-s1",
+			SessionID:       "main/app/team-s1",
+			AgentID:         "main",
+			Direct:          true,
+		},
+		Invocation:     &inv,
+		IdempotencyKey: "cmd-real-staff-delegate-1",
+		EffectSession:  "main/app/team-s1",
+	})
+	if err != nil || outcome.Receipt == nil {
+		t.Fatalf("chatcommand.Execute(/staff delegate) = (%+v, %v)", outcome, err)
+	}
+	var cmdData staff.DelegateResponse
+	if err := json.Unmarshal(outcome.Receipt.Data, &cmdData); err != nil || strings.TrimSpace(cmdData.GroupID) == "" {
+		t.Fatalf("command receipt data missing group_id: data=%s err=%v receipt=%+v", outcome.Receipt.Data, err, outcome.Receipt)
 	}
 }
