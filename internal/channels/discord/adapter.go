@@ -19,6 +19,7 @@ import (
 	discordvoice "github.com/anggasct/aura/internal/channels/discord/voice"
 	"github.com/anggasct/aura/internal/channels/kit/access"
 	"github.com/anggasct/aura/internal/channels/kit/approval"
+	kitclarify "github.com/anggasct/aura/internal/channels/kit/clarify"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -216,6 +217,11 @@ type Adapter struct {
 	stops                 *approval.Registry
 	clarificationStore    durable.ClarificationStore
 	clarificationResolver durable.ClarificationResolver
+	ownerQuestionResolver kitclarify.OwnerQuestionResolver
+	ownerQuestionsMu      sync.Mutex
+	ownerQuestions        map[string]*discordOwnerQuestion
+	ownerQuestionByMsg    map[string]string
+	ownerQuestionAwait    map[string]string
 	ownerLoc              *time.Location
 	proposalTTL           time.Duration
 	proposalSettled       func()

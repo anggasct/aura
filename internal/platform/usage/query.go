@@ -305,6 +305,69 @@ func (l *Ledger) GroupStatus(ctx context.Context, groupKey string) (*GroupStatus
 	return st, nil
 }
 
+func (l *Ledger) ModelHasPrice(modelDefinitionID string) bool {
+	if l == nil || l.prices == nil {
+		return false
+	}
+	id := strings.TrimSpace(modelDefinitionID)
+	if id == "" {
+		return false
+	}
+	caps := l.capSnapshot()
+	p, err := l.prices.At(id, caps.currency, l.now())
+	return err == nil && p != nil
+}
+
+func (l *Ledger) GroupCostKnown(ctx context.Context, groupKey string) (bool, error) {
+	if l == nil {
+		return false, codedError(ErrorCodeInvalidArgument, "usage: ledger must not be nil", nil)
+	}
+	trimmed := strings.TrimSpace(groupKey)
+	if trimmed == "" {
+		return false, codedError(ErrorCodeInvalidArgument, "usage: group key must not be empty", nil)
+	}
+	rows, err := sqlite.Conn(ctx, l.db).QueryContext(ctx, `
+		SELECT r.model_definition_id, e.id IS NOT NULL, COALESCE(e.price_version, '')
+		FROM usage_reservation r
+		LEFT JOIN usage_entry e ON e.reservation_id = r.id
+		WHERE r.group_key = ? AND r.state IN (?, ?, ?)`,
+		trimmed, stateActive, stateExpired, stateSettled,
+	)
+	if err != nil {
+		return false, fmt.Errorf("usage: check group cost known: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	caps := l.capSnapshot()
+	now := l.now()
+	known := true
+	for rows.Next() {
+		var modelID string
+		var hasEntry bool
+		var priceVer string
+		if scanErr := rows.Scan(&modelID, &hasEntry, &priceVer); scanErr != nil {
+			return false, fmt.Errorf("usage: scan group cost row: %w", scanErr)
+		}
+		if hasEntry {
+			if strings.TrimSpace(priceVer) == "" {
+				known = false
+			}
+			continue
+		}
+		if l.prices == nil {
+			known = false
+			continue
+		}
+		p, pErr := l.prices.At(modelID, caps.currency, now)
+		if pErr != nil || p == nil {
+			known = false
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("usage: iterate group cost rows: %w", err)
+	}
+	return known, nil
+}
+
 func (l *Ledger) ListGroupCapKeys(ctx context.Context, prefix string) ([]string, error) {
 	if l == nil {
 		return nil, codedError(ErrorCodeInvalidArgument, "usage: ledger must not be nil", nil)

@@ -68,7 +68,7 @@ These flags work with any `aura` command:
 | `aura bindings` | Inspect which channels and accounts route to each persona |
 | `aura center` | Inspect, steer, and cancel Live Agent (Command Center) runs |
 | `aura children` | Inspect background worker runs and diff, merge, or discard isolated Git worktrees |
-| `aura staff` | `specialists`, `list`, `show`, `message --session-id`, `cancel`, `retry`, `finish`, `extend`, `answer` — delegate team work groups, inspect outputs and checks, steer workers, extend limits, and manage clarifications |
+| `aura staff` | `specialists`, `list`, `show`, `message --session-id`, `cancel`, `retry`, `finish`, `extend`, `answer` — delegate team work groups, inspect outputs and checks, steer workers, extend limits, and manage clarifications (also usable via `/staff answer <token_id>` during live `aura chat` sessions with live group checklists) |
 | `aura handoff` | Inspect, reply to, and release handed-off conversations |
 | `aura plan` | Control Plan Mode (plan first, then approve, then execute) |
 | `aura todo` | Inspect or clear the current chat's todo checklist |

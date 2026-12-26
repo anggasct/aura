@@ -50,6 +50,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/kit/access"
 	"github.com/anggasct/aura/internal/channels/kit/approval"
 	"github.com/anggasct/aura/internal/channels/kit/chatcommand"
+	kitclarify "github.com/anggasct/aura/internal/channels/kit/clarify"
 	"github.com/anggasct/aura/internal/channels/kit/media"
 	"github.com/anggasct/aura/internal/channels/matrix"
 	"github.com/anggasct/aura/internal/channels/slack"
@@ -8436,6 +8437,7 @@ func buildAppChannel(
 	purchasesSvc *purchases.Service,
 	desktopSvc *desktop.Service,
 	activitySvc appchannel.ActivityService,
+	teamSvc appchannel.TeamService,
 	staffClarifications appchannel.StaffClarificationService,
 	activityEmitter *appchannel.ActivityEmitter,
 	configControl appchannel.ConfigControl,
@@ -8595,6 +8597,7 @@ func buildAppChannel(
 			Skills:               commands.skills,
 			Operations:           commands.operations,
 			Activity:             activitySvc,
+			Team:                 teamSvc,
 			StaffClarifications:  staffClarifications,
 			ActivityEmitter:      activityEmitter,
 			ConfigControl:        configControl,
@@ -13957,22 +13960,23 @@ func priceMetadata(prices *usage.PriceRegistry, modelDefID, currency string, met
 const approvalCardReconcileInterval = time.Minute
 
 type durableApprovalBridge struct {
-	store       *durablesqlite.ApprovalCardStore
-	discord     []*discord.Adapter
-	telegram    []*telegram.Adapter
-	registry    *auraagent.Registry
-	access      *principal.Config
-	events      turnstore.EventStore
-	clock       durable.Clock
-	logger      *slog.Logger
-	closer      durable.ApprovalCardCloser
-	resolver    durable.ApprovalResolver
-	vault       secret.Screen
-	httpEnabled bool
-	appEnabled  bool
-	hub         *turn.SessionHub
-	push        *appdevice.PushDispatcher
-	notifier    *ownerNotifier
+	store                *durablesqlite.ApprovalCardStore
+	discord              []*discord.Adapter
+	telegram             []*telegram.Adapter
+	registry             *auraagent.Registry
+	access               *principal.Config
+	events               turnstore.EventStore
+	clock                durable.Clock
+	logger               *slog.Logger
+	closer               durable.ApprovalCardCloser
+	resolver             durable.ApprovalResolver
+	vault                secret.Screen
+	httpEnabled          bool
+	appEnabled           bool
+	hub                  *turn.SessionHub
+	push                 *appdevice.PushDispatcher
+	notifier             *ownerNotifier
+	onCardSessionChanged func(ctx context.Context, sessionID string)
 }
 
 func newDurableApprovalBridge(
@@ -14313,6 +14317,9 @@ func (b *durableApprovalBridge) recordAndFanoutOpenedCard(ctx context.Context, c
 	} else if b.push != nil {
 		_ = b.push.EnqueueForOwner(ctx, principal.OwnerID, appdevice.PushEventApproval, card.TokenID, appdevice.PushPriorityUrgent, "")
 	}
+	if b.onCardSessionChanged != nil && strings.TrimSpace(card.SessionID) != "" {
+		b.onCardSessionChanged(ctx, card.SessionID)
+	}
 }
 
 func (b *durableApprovalBridge) openAppApprovalCard(ctx context.Context, req *toolbroker.DurableApprovalOpenRequest, sourceOrigin turn.Origin, tokenID string) (*durable.ApprovalCard, error) {
@@ -14556,6 +14563,9 @@ func (b *durableApprovalBridge) CloseCard(ctx context.Context, card *durable.App
 		_ = b.notifier.ResolveRef(ctx, principal.OwnerID, appdevice.PushEventApproval, card.TokenID)
 	} else if b.push != nil {
 		_ = b.push.ResolveByRef(ctx, principal.OwnerID, appdevice.PushEventApproval, card.TokenID)
+	}
+	if b.onCardSessionChanged != nil && strings.TrimSpace(card.SessionID) != "" {
+		b.onCardSessionChanged(ctx, card.SessionID)
 	}
 	if b.hub != nil {
 		raw, err := json.Marshal(struct {
@@ -15362,6 +15372,159 @@ func checklistUpdateFromSnapshot(snap *cc.CommandCenterSnapshot) *runtimechannel
 		Title:         snap.Title,
 		Focus:         snap.Focus,
 		State:         string(snap.State),
+		Steps:         steps,
+		ActiveWorkers: activeWorkers,
+		Verification:  verification,
+		PendingAction: pendingAction,
+	}
+}
+
+func (b *commandCenterPresenceBridge) AttachStaff(staffMod *staff.Module, childMod *child.Module, registry *auraagent.Registry, vault *secret.Vault) func() {
+	if b == nil || staffMod == nil || staffMod.GroupBus() == nil || staffMod.Store() == nil {
+		return func() {}
+	}
+	var unsubs []func()
+	notifyGroup := func(groupID string) {
+		if strings.TrimSpace(groupID) == "" {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		group, found, err := staffMod.Store().GetGroup(ctx, groupID)
+		if err != nil || !found || strings.TrimSpace(group.SessionID) == "" {
+			return
+		}
+		tasks, tErr := staffMod.Store().ListGroupTasks(ctx, group.ID)
+		if tErr != nil {
+			return
+		}
+		b.mu.RLock()
+		active, ok := b.bySession[group.SessionID]
+		b.mu.RUnlock()
+		if !ok || active == nil || active.port == nil || active.req == nil {
+			return
+		}
+		checklist := checklistUpdateFromStaffGroup(ctx, &group, tasks, staffMod.Store(), registry, vault)
+		active.mu.Lock()
+		defer active.mu.Unlock()
+		if active.ended {
+			return
+		}
+		_ = active.port.PresenceUpdated(ctx, active.req, runtimechannelhost.PresenceUpdate{
+			Checklist: checklist,
+		})
+	}
+	unsubs = append(unsubs, staffMod.GroupBus().Subscribe(notifyGroup))
+	if childMod != nil && childMod.ActivityBus() != nil {
+		unsubs = append(unsubs, childMod.ActivityBus().Subscribe(func(ev child.ActivityEvent) {
+			if ev.Progress || strings.TrimSpace(ev.ChildID) == "" {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			gc, ok, err := staffMod.Store().GetGroupChild(ctx, ev.ChildID)
+			if err == nil && ok {
+				notifyGroup(gc.GroupID)
+			}
+		}))
+	}
+	if staffMod.Clarifications() != nil && staffMod.Clarifications().Bus() != nil {
+		unsubs = append(unsubs, staffMod.Clarifications().Bus().SubscribeLifecycle(func(rec *staff.ClarificationRecord) {
+			if rec == nil || strings.TrimSpace(rec.ChildID) == "" {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			gc, ok, err := staffMod.Store().GetGroupChild(ctx, rec.ChildID)
+			if err == nil && ok {
+				notifyGroup(gc.GroupID)
+			}
+		}))
+	}
+	return func() {
+		for _, fn := range unsubs {
+			if fn != nil {
+				fn()
+			}
+		}
+	}
+}
+
+func mapStaffTaskChecklistStatus(state string) string {
+	switch state {
+	case staff.TaskStateStarting, staff.TaskStateRunning:
+		return "in_progress"
+	case staff.TaskStateDone:
+		return "done"
+	case staff.TaskStateFailed, staff.TaskStateCancelled:
+		return "failed"
+	case staff.TaskStateSkipped:
+		return "skipped"
+	default:
+		return "pending"
+	}
+}
+
+func checklistUpdateFromStaffGroup(
+	ctx context.Context,
+	group *staff.GroupRecord,
+	tasks []staff.GroupTaskRecord,
+	store *staff.SQLiteStore,
+	registry *auraagent.Registry,
+	vault *secret.Vault,
+) *runtimechannelhost.ChecklistUpdate {
+	steps := make([]runtimechannelhost.ChecklistStep, 0, len(tasks))
+	activeWorkers := 0
+	focus := ""
+	childIDs := make([]string, 0, len(tasks))
+	for i := range tasks {
+		t := &tasks[i]
+		ownerName := t.AgentID
+		if registry != nil {
+			if def, ok := registry.Lookup(t.AgentID); ok && strings.TrimSpace(def.Name) != "" {
+				ownerName = strings.TrimSpace(def.Name)
+			}
+		}
+		if t.State == staff.TaskStateStarting || t.State == staff.TaskStateRunning {
+			activeWorkers++
+			if focus == "" {
+				focus = secret.RedactSensitive(strings.TrimSpace(t.Title), vault)
+			}
+		}
+		if strings.TrimSpace(t.ChildID) != "" {
+			childIDs = append(childIDs, t.ChildID)
+		}
+		steps = append(steps, runtimechannelhost.ChecklistStep{
+			Title:       secret.RedactSensitive(strings.TrimSpace(t.Title), vault),
+			Status:      mapStaffTaskChecklistStatus(t.State),
+			OwnerWorker: ownerName,
+		})
+	}
+	verification := ""
+	switch group.CheckState {
+	case staff.CheckStateDue, staff.CheckStateStarting, staff.CheckStateRunning:
+		verification = "running"
+		if focus == "" {
+			focus = "Checking results"
+		}
+	case staff.CheckStateApproved, staff.CheckStateChangesRequested, staff.CheckStateUnavailable, staff.CheckStateSkipped:
+		verification = group.CheckState
+	}
+	pendingAction := ""
+	if group.State == staff.GroupStatePausedLimit {
+		pendingAction = "Paused at spending limit"
+		if focus == "" {
+			focus = pendingAction
+		}
+	} else if store != nil && len(childIDs) > 0 {
+		if pending, err := store.ListPendingByChildIDs(ctx, childIDs); err == nil && len(pending) > 0 {
+			pendingAction = "Waiting for your answer"
+		}
+	}
+	return &runtimechannelhost.ChecklistUpdate{
+		Title:         secret.RedactSensitive(strings.TrimSpace(group.Title), vault),
+		Focus:         focus,
+		State:         group.State,
 		Steps:         steps,
 		ActiveWorkers: activeWorkers,
 		Verification:  verification,
@@ -21834,7 +21997,7 @@ func (b *appActivityBridge) emitChild(childID, focusTool string, overrideTokens,
 		UpdatedAt:       b.svc.clock().UTC(),
 	}, immediate)
 
-	if b.notifier != nil && immediate {
+	if b.notifier != nil && immediate && !run.GroupBound {
 		switch run.State {
 		case child.StatusFailed, child.StatusDeadline, child.StatusInterrupted:
 			if run.Background {
@@ -26528,6 +26691,9 @@ func privateNotificationTitle(eventType, approvalKind, normalTitle string) strin
 	case appdevice.PushEventJobFailed:
 		return "Something didn't work"
 	case appdevice.PushEventProactiveAlert:
+		if normalTitle == "Paused at the limit" {
+			return "Paused at the limit"
+		}
 		return "Message from Aura"
 	default:
 		return "Message from Aura"
@@ -26806,7 +26972,21 @@ func (n *ownerNotifier) NotifyStaffClarification(ctx context.Context, ownerID st
 	if disp == nil || rec == nil {
 		return nil
 	}
-	title, text := n.applyPrivacyAndRedaction(ctx, rec.ParentSessionID, rec.ParentAgentID, appdevice.PushEventClarification, "", "Aura has a question", rec.Question)
+	heading := "Aura has a question"
+	privacyAgentID := rec.ParentAgentID
+	if rec.OwnerOnly {
+		privacyAgentID = rec.SpecialistAgentID
+		if n.registry != nil {
+			if def, ok := n.registry.Lookup(rec.SpecialistAgentID); ok && strings.TrimSpace(def.Name) != "" {
+				heading = strings.TrimSpace(def.Name) + " has a question"
+			} else if strings.TrimSpace(rec.SpecialistAgentID) != "" {
+				heading = strings.TrimSpace(rec.SpecialistAgentID) + " has a question"
+			}
+		} else if strings.TrimSpace(rec.SpecialistAgentID) != "" {
+			heading = strings.TrimSpace(rec.SpecialistAgentID) + " has a question"
+		}
+	}
+	title, text := n.applyPrivacyAndRedaction(ctx, rec.ParentSessionID, privacyAgentID, appdevice.PushEventClarification, "", heading, rec.Question)
 	return disp.Notify(ctx, &appdevice.NotifyRequest{
 		OwnerID:          cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
 		EventType:        appdevice.PushEventClarification,
@@ -26817,6 +26997,81 @@ func (n *ownerNotifier) NotifyStaffClarification(ctx context.Context, ownerID st
 		ExpiresAt:        rec.ExpiresAt,
 		BypassQuietHours: true,
 		OnlyDeviceID:     onlyDeviceID,
+	})
+}
+
+func (n *ownerNotifier) hasTeamPushSent(ctx context.Context, eventType, refID string) bool {
+	if n == nil || n.db == nil || strings.TrimSpace(eventType) == "" || strings.TrimSpace(refID) == "" {
+		return false
+	}
+	var exists bool
+	if err := n.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM app_push_delivery
+			WHERE event_type = ? AND ref_id = ?
+		)`, eventType, refID).Scan(&exists); err == nil && exists {
+		return true
+	}
+	return false
+}
+
+func (n *ownerNotifier) NotifyTeamGroupChangesReady(ctx context.Context, ownerID string, group *appchannel.TeamGroup) error {
+	disp := n.dispatcher()
+	if disp == nil || group == nil {
+		return nil
+	}
+	refID := fmt.Sprintf("team_group:%s:%d", group.ID, max(group.Round, 1))
+	if n.hasTeamPushSent(ctx, appdevice.PushEventTurnCompleted, refID) {
+		return nil
+	}
+	privacyAgentID := ""
+	for i := range group.Tasks {
+		if group.Tasks[i].Private {
+			privacyAgentID = group.Tasks[i].Persona.ID
+			break
+		}
+	}
+	title, text := n.applyPrivacyAndRedaction(ctx, group.SessionID, privacyAgentID, appdevice.PushEventTurnCompleted, "", "Changes are ready", group.Title)
+	return disp.Notify(ctx, &appdevice.NotifyRequest{
+		OwnerID:          cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
+		EventType:        appdevice.PushEventTurnCompleted,
+		RefID:            refID,
+		CollapseKey:      refID + ":changes_ready",
+		Title:            title,
+		Text:             text,
+		Priority:         appdevice.PushPriorityNormal,
+		TTL:              24 * time.Hour,
+		BypassQuietHours: false,
+	})
+}
+
+func (n *ownerNotifier) NotifyTeamGroupPausedAtLimit(ctx context.Context, ownerID string, group *appchannel.TeamGroup) error {
+	disp := n.dispatcher()
+	if disp == nil || group == nil {
+		return nil
+	}
+	refID := fmt.Sprintf("team_group:%s:%d", group.ID, max(group.Round, 1))
+	if n.hasTeamPushSent(ctx, appdevice.PushEventProactiveAlert, refID) {
+		return nil
+	}
+	privacyAgentID := ""
+	for i := range group.Tasks {
+		if group.Tasks[i].Private {
+			privacyAgentID = group.Tasks[i].Persona.ID
+			break
+		}
+	}
+	title, text := n.applyPrivacyAndRedaction(ctx, group.SessionID, privacyAgentID, appdevice.PushEventProactiveAlert, "", "Paused at the limit", group.Title)
+	return disp.Notify(ctx, &appdevice.NotifyRequest{
+		OwnerID:          cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
+		EventType:        appdevice.PushEventProactiveAlert,
+		RefID:            refID,
+		CollapseKey:      refID + ":paused_limit",
+		Title:            title,
+		Text:             text,
+		Priority:         appdevice.PushPriorityTimeSensitive,
+		TTL:              24 * time.Hour,
+		BypassQuietHours: false,
 	})
 }
 
@@ -27362,4 +27617,1516 @@ func (o *appPushEventObserver) OnPushTestResult(ownerID, deviceID, deliveryID, r
 		return
 	}
 	srv.Handler().PublishPushTestResult(ownerID, deviceID, deliveryID, result, afterMS)
+}
+
+const (
+	teamRecentWindow    = 24 * time.Hour
+	maxTeamFocusEntries = 512
+	maxTeamPushEntries  = 1024
+	maxTeamTaskPreview  = 280
+)
+
+type appTeamService struct {
+	db            *sql.DB
+	sessions      turnstore.SessionService
+	turnStore     *turnstore.TurnStore
+	childMod      *child.Module
+	staffMod      *staff.Module
+	registry      *auraagent.Registry
+	ledger        *usage.Ledger
+	approvalCards durable.ApprovalCardStore
+	vault         *secret.Vault
+	clock         func() time.Time
+
+	focusMu    sync.Mutex
+	focusTools map[string]string
+}
+
+func newAppTeamService(
+	db *sql.DB,
+	childMod *child.Module,
+	staffMod *staff.Module,
+	registry *auraagent.Registry,
+	ledger *usage.Ledger,
+	approvalCards durable.ApprovalCardStore,
+	vault *secret.Vault,
+	clock func() time.Time,
+) *appTeamService {
+	if clock == nil {
+		clock = func() time.Time { return time.Now().UTC() }
+	}
+	var sessions turnstore.SessionService
+	var ts *turnstore.TurnStore
+	if db != nil {
+		sessions = turnstore.NewSessionService(db)
+		ts = turnstore.NewTurnStore(db)
+	}
+	return &appTeamService{
+		db:            db,
+		sessions:      sessions,
+		turnStore:     ts,
+		childMod:      childMod,
+		staffMod:      staffMod,
+		registry:      registry,
+		ledger:        ledger,
+		approvalCards: approvalCards,
+		vault:         vault,
+		clock:         clock,
+		focusTools:    make(map[string]string),
+	}
+}
+
+func (s *appTeamService) setFocusTool(childID, focusTool string, isTerminal bool) {
+	if s == nil || strings.TrimSpace(childID) == "" {
+		return
+	}
+	cid := strings.TrimSpace(childID)
+	s.focusMu.Lock()
+	defer s.focusMu.Unlock()
+	if s.focusTools == nil {
+		s.focusTools = make(map[string]string)
+	}
+	if isTerminal {
+		delete(s.focusTools, cid)
+		return
+	}
+	if strings.TrimSpace(focusTool) != "" {
+		if len(s.focusTools) >= maxTeamFocusEntries {
+			clear(s.focusTools)
+		}
+		s.focusTools[cid] = strings.TrimSpace(focusTool)
+	}
+}
+
+func (s *appTeamService) focusToolFor(childID string) string {
+	if s == nil || strings.TrimSpace(childID) == "" {
+		return ""
+	}
+	s.focusMu.Lock()
+	defer s.focusMu.Unlock()
+	return s.focusTools[strings.TrimSpace(childID)]
+}
+
+func (s *appTeamService) sessionMeta(ctx context.Context, sessionID string) (ownerID, title string) {
+	if s == nil || s.sessions == nil || strings.TrimSpace(sessionID) == "" {
+		return "", ""
+	}
+	sess, err := s.sessions.Get(ctx, strings.TrimSpace(sessionID))
+	if err != nil {
+		return "", ""
+	}
+	return strings.TrimSpace(sess.OwnerID), s.redact(sess.Title)
+}
+
+func (s *appTeamService) redact(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return ""
+	}
+	var vault *secret.Vault
+	if s != nil {
+		vault = s.vault
+	}
+	out := secret.RedactSensitive(trimmed, vault)
+	var screen secret.Screen
+	if vault != nil {
+		screen = vault
+	}
+	if _, matched := secret.MatchSensitive(out, screen); matched {
+		return "[REDACTED]"
+	}
+	return out
+}
+
+func truncateTeamRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:maxRunes])
+}
+
+func (s *appTeamService) personaRef(agentID string) appchannel.TeamPersonaRef {
+	id := strings.TrimSpace(agentID)
+	name := id
+	isBuiltin := false
+	if s != nil && s.registry != nil && id != "" {
+		if def, ok := s.registry.Lookup(id); ok {
+			if strings.TrimSpace(def.Name) != "" {
+				name = strings.TrimSpace(def.Name)
+			}
+			isBuiltin = def.IsBuiltin
+		}
+	}
+	return appchannel.TeamPersonaRef{
+		ID:        id,
+		Name:      name,
+		IsBuiltin: isBuiltin,
+	}
+}
+
+func isRetryableTeamError(errCode, taskState string) bool {
+	if taskState == staff.TaskStateCancelled || taskState == staff.TaskStateSkipped {
+		return true
+	}
+	switch strings.TrimSpace(errCode) {
+	case "provider_rate_limited", "provider_error", "model_unavailable", "deadline_exceeded", "interrupted", "group_budget_exceeded":
+		return true
+	default:
+		return taskState == staff.TaskStateFailed
+	}
+}
+
+func (s *appTeamService) teamTaskChanges(ctx context.Context, run *child.Run) appchannel.TeamTaskChanges {
+	if run == nil || strings.TrimSpace(run.WorktreeBranch) == "" {
+		return appchannel.TeamTaskChanges{State: "none"}
+	}
+	branch := strings.TrimSpace(run.WorktreeBranch)
+	switch strings.TrimSpace(run.HarvestState) {
+	case "merged":
+		return appchannel.TeamTaskChanges{State: "merged", Branch: branch, Files: 0}
+	case "discarded", "cleaned":
+		return appchannel.TeamTaskChanges{State: "discarded", Branch: branch, Files: 0}
+	}
+	if strings.TrimSpace(run.WorkspaceRoot) == "" {
+		return appchannel.TeamTaskChanges{State: "none", Branch: branch}
+	}
+	inspected, err := workspace.InspectWorktree(ctx, run.WorkspaceRoot, run.WorktreeBaseCommit)
+	if err != nil {
+		return appchannel.TeamTaskChanges{State: "none", Branch: branch}
+	}
+	files := len(inspected.ChangedFiles)
+	if inspected.CommitsAhead > 0 || inspected.Dirty || files > 0 {
+		return appchannel.TeamTaskChanges{State: "ready", Branch: branch, Files: files}
+	}
+	return appchannel.TeamTaskChanges{State: "none", Branch: branch, Files: 0}
+}
+
+func (s *appTeamService) pendingApprovalForSession(ctx context.Context, childSessionID string) *appchannel.TeamTaskApproval {
+	if s == nil || s.approvalCards == nil || strings.TrimSpace(childSessionID) == "" {
+		return nil
+	}
+	cards, err := s.approvalCards.ListOpenCards(ctx, strings.TrimSpace(childSessionID), 1)
+	if err != nil || len(cards) == 0 {
+		return nil
+	}
+	card := &cards[0]
+	summary := plainToolLabelForPush(card.ToolName)
+	if card.AskJSON != "" {
+		var parsed struct {
+			Title string `json:"title"`
+		}
+		if json.Unmarshal([]byte(card.AskJSON), &parsed) == nil && strings.TrimSpace(parsed.Title) != "" {
+			summary = strings.TrimSpace(parsed.Title)
+		}
+	}
+	return &appchannel.TeamTaskApproval{
+		TokenID: card.TokenID,
+		Summary: s.redact(summary),
+	}
+}
+
+func (s *appTeamService) buildTeamTaskFromRecord(
+	ctx context.Context,
+	t *staff.GroupTaskRecord,
+	run *child.Run,
+	clarByChild map[string]staff.ClarificationRecord,
+) appchannel.TeamTask {
+	after := t.AfterPositions()
+	if after == nil {
+		after = []int{}
+	}
+	var startedAt *time.Time
+	var completedAt *time.Time
+	var costMicros int64
+	var preview string
+	var errView *appchannel.TeamTaskError
+	isPrivate := t.Private
+	focusTool := ""
+	changes := appchannel.TeamTaskChanges{State: "none"}
+	var approvalView *appchannel.TeamTaskApproval
+
+	if run != nil {
+		if run.Private {
+			isPrivate = true
+		}
+		if !run.CreatedAt.IsZero() {
+			ts := run.CreatedAt.UTC()
+			startedAt = &ts
+		}
+		if !run.CompletedAt.IsZero() {
+			ts := run.CompletedAt.UTC()
+			completedAt = &ts
+		}
+		costMicros = run.CostMicros
+		preview = truncateTeamRunes(s.redact(run.ResultOutput), maxTeamTaskPreview)
+		if t.State == staff.TaskStateStarting || t.State == staff.TaskStateRunning || run.State == child.StatusRunning {
+			focusTool = s.focusToolFor(run.ID)
+		}
+		changes = s.teamTaskChanges(ctx, run)
+		approvalView = s.pendingApprovalForSession(ctx, run.ChildSessionID)
+	} else if !t.ClaimedAt.IsZero() {
+		ts := t.ClaimedAt.UTC()
+		startedAt = &ts
+	}
+
+	errCode := strings.TrimSpace(t.ErrorCode)
+	if errCode == "" && run != nil {
+		errCode = strings.TrimSpace(run.ErrorCode)
+	}
+	if errCode != "" || t.State == staff.TaskStateFailed {
+		msg := ""
+		if run != nil && strings.TrimSpace(run.ErrorMessage) != "" {
+			msg = firstSentenceOfText(s.redact(run.ErrorMessage))
+		}
+		if msg == "" && errCode != "" {
+			msg = staff.FixedErrorSentence(errCode)
+		}
+		if msg == "" {
+			msg = "Task failed."
+		}
+		errView = &appchannel.TeamTaskError{
+			Code:      errCode,
+			Message:   msg,
+			Retryable: isRetryableTeamError(errCode, t.State),
+		}
+	}
+
+	var questionView *appchannel.TeamTaskQuestion
+	if strings.TrimSpace(t.ChildID) != "" {
+		if clar, ok := clarByChild[t.ChildID]; ok {
+			questionView = &appchannel.TeamTaskQuestion{
+				TokenID:   clar.TokenID,
+				Text:      s.redact(clar.Question),
+				ExpiresAt: clar.ExpiresAt.UTC(),
+			}
+		}
+	}
+
+	return appchannel.TeamTask{
+		Position:    t.Position,
+		Title:       s.redact(t.Title),
+		State:       t.State,
+		Attempt:     max(t.Attempt, 1),
+		After:       after,
+		Persona:     s.personaRef(t.AgentID),
+		ChildID:     t.ChildID,
+		FocusTool:   focusTool,
+		StartedAt:   startedAt,
+		CompletedAt: completedAt,
+		CostMicros:  costMicros,
+		Private:     isPrivate,
+		StaleInput:  t.StaleInput,
+		Preview:     preview,
+		Error:       errView,
+		Changes:     changes,
+		Question:    questionView,
+		Approval:    approvalView,
+	}
+}
+
+func (s *appTeamService) buildTeamGroup(ctx context.Context, g *staff.GroupRecord, sessionTitle string) (appchannel.TeamGroup, error) {
+	tasks, err := s.staffMod.Store().ListGroupTasks(ctx, g.ID)
+	if err != nil {
+		return appchannel.TeamGroup{}, err
+	}
+	childIDs := make([]string, 0, len(tasks))
+	for i := range tasks {
+		if strings.TrimSpace(tasks[i].ChildID) != "" {
+			childIDs = append(childIDs, tasks[i].ChildID)
+		}
+	}
+	clarByChild := make(map[string]staff.ClarificationRecord)
+	if len(childIDs) > 0 {
+		if clars, cErr := s.staffMod.Store().ListPendingByChildIDs(ctx, childIDs); cErr == nil {
+			for i := range clars {
+				clarByChild[clars[i].ChildID] = clars[i]
+			}
+		}
+	}
+
+	queued := g.State == staff.GroupStateWorking || g.State == staff.GroupStateChecking
+	needsYou := g.State == staff.GroupStatePausedLimit
+	if g.CheckState == staff.CheckStateStarting || g.CheckState == staff.CheckStateRunning {
+		queued = false
+	}
+
+	counts := appchannel.TeamGroupCounts{Total: len(tasks)}
+	teamTasks := make([]appchannel.TeamTask, 0, len(tasks))
+	for i := range tasks {
+		t := &tasks[i]
+		if t.State == staff.TaskStateStarting || t.State == staff.TaskStateRunning {
+			queued = false
+		}
+		switch t.State {
+		case staff.TaskStateDone:
+			counts.Done++
+		case staff.TaskStateFailed:
+			counts.Failed++
+		}
+		var runPtr *child.Run
+		if strings.TrimSpace(t.ChildID) != "" && s.childMod != nil && s.childMod.Store() != nil {
+			if run, found, rErr := s.childMod.Store().GetRun(ctx, t.ChildID); rErr == nil && found {
+				runCopy := run
+				runPtr = &runCopy
+			}
+		}
+		tt := s.buildTeamTaskFromRecord(ctx, t, runPtr, clarByChild)
+		if tt.Question != nil || tt.Approval != nil {
+			needsYou = true
+		}
+		teamTasks = append(teamTasks, tt)
+	}
+
+	var spentMicros int64
+	costKnown := true
+	if s.ledger != nil {
+		if st, sErr := s.ledger.GroupStatus(ctx, staff.GroupUsageKey(g.ID)); sErr == nil && st != nil {
+			spentMicros = st.UsedMicros()
+		}
+		if known, kErr := s.ledger.GroupCostKnown(ctx, staff.GroupUsageKey(g.ID)); kErr == nil {
+			costKnown = known
+		}
+	}
+
+	checkState := g.CheckState
+	switch checkState {
+	case staff.CheckStateDue, staff.CheckStateStarting:
+		checkState = staff.CheckStateRunning
+	case "":
+		checkState = staff.CheckStateNone
+	}
+	checkView := appchannel.TeamCheck{
+		State:    checkState,
+		Findings: []appchannel.TeamCheckFinding{},
+	}
+	if strings.TrimSpace(g.CheckJSON) != "" {
+		var verdict staff.CheckVerdict
+		if json.Unmarshal([]byte(g.CheckJSON), &verdict) == nil {
+			checkView.Summary = s.redact(verdict.Summary)
+			for i := range verdict.Findings {
+				f := &verdict.Findings[i]
+				checkView.Findings = append(checkView.Findings, appchannel.TeamCheckFinding{
+					Severity:   f.Severity,
+					Location:   s.redact(f.Location),
+					Issue:      s.redact(f.Issue),
+					Suggestion: s.redact(f.Suggestion),
+				})
+			}
+		}
+	}
+
+	var completedAt *time.Time
+	if !g.CompletedAt.IsZero() {
+		ts := g.CompletedAt.UTC()
+		completedAt = &ts
+	}
+	return appchannel.TeamGroup{
+		ID:            g.ID,
+		SessionID:     g.SessionID,
+		SessionTitle:  sessionTitle,
+		Title:         s.redact(g.Title),
+		State:         g.State,
+		Round:         max(g.Round, 1),
+		Queued:        queued,
+		NeedsYou:      needsYou,
+		Tainted:       g.Tainted,
+		Counts:        counts,
+		SpentMicros:   spentMicros,
+		MaxCostMicros: g.MaxCostMicros,
+		CostKnown:     costKnown,
+		Tasks:         teamTasks,
+		Check:         checkView,
+		CreatedAt:     g.CreatedAt.UTC(),
+		UpdatedAt:     g.UpdatedAt.UTC(),
+		CompletedAt:   completedAt,
+	}, nil
+}
+
+func mapUngroupedChildStates(childState string) (groupState, taskState string, queued bool) {
+	switch childState {
+	case child.StatusQueued:
+		return staff.GroupStateWorking, staff.TaskStateWaiting, true
+	case child.StatusRunning:
+		return staff.GroupStateWorking, staff.TaskStateRunning, false
+	case child.StatusSucceeded:
+		return staff.GroupStateDone, staff.TaskStateDone, false
+	case child.StatusCancelled:
+		return staff.GroupStateCancelled, staff.TaskStateCancelled, false
+	default:
+		return staff.GroupStateFailed, staff.TaskStateFailed, false
+	}
+}
+
+func (s *appTeamService) buildTeamGroupFromUngroupedChild(ctx context.Context, run *child.Run, sessionID, sessionTitle string) appchannel.TeamGroup {
+	groupState, taskState, queued := mapUngroupedChildStates(run.State)
+	var clarByChild map[string]staff.ClarificationRecord
+	if s.staffMod != nil && s.staffMod.Store() != nil {
+		if clars, err := s.staffMod.Store().ListPendingByChildIDs(ctx, []string{run.ID}); err == nil && len(clars) > 0 {
+			clarByChild = map[string]staff.ClarificationRecord{clars[0].ChildID: clars[0]}
+		}
+	}
+	title := s.redact(run.TaskSummary)
+	pRef := s.personaRef(run.AgentID)
+	if title == "" {
+		title = cmp.Or(pRef.Name, "Background task")
+	}
+	syntheticTask := staff.GroupTaskRecord{
+		Position:  1,
+		Title:     title,
+		AgentID:   run.AgentID,
+		State:     taskState,
+		Attempt:   max(run.Generation, 1),
+		ChildID:   run.ID,
+		Private:   run.Private,
+		ErrorCode: run.ErrorCode,
+		CreatedAt: run.CreatedAt,
+		UpdatedAt: run.UpdatedAt,
+	}
+	tt := s.buildTeamTaskFromRecord(ctx, &syntheticTask, run, clarByChild)
+	needsYou := tt.Question != nil || tt.Approval != nil
+	counts := appchannel.TeamGroupCounts{Total: 1}
+	switch taskState {
+	case staff.TaskStateDone:
+		counts.Done = 1
+	case staff.TaskStateFailed:
+		counts.Failed = 1
+	}
+	costKnown := true
+	if s.ledger != nil && strings.TrimSpace(run.ResultModel) != "" {
+		costKnown = s.ledger.ModelHasPrice(run.ResultModel)
+	}
+	var completedAt *time.Time
+	if !run.CompletedAt.IsZero() {
+		ts := run.CompletedAt.UTC()
+		completedAt = &ts
+	}
+	return appchannel.TeamGroup{
+		ID:            "child:" + run.ID,
+		SessionID:     sessionID,
+		SessionTitle:  sessionTitle,
+		Title:         title,
+		State:         groupState,
+		Round:         max(run.Generation, 1),
+		Queued:        queued,
+		NeedsYou:      needsYou,
+		Tainted:       run.ParentTainted,
+		Counts:        counts,
+		SpentMicros:   run.CostMicros,
+		MaxCostMicros: 0,
+		CostKnown:     costKnown,
+		Tasks:         []appchannel.TeamTask{tt},
+		Check: appchannel.TeamCheck{
+			State:    staff.CheckStateNone,
+			Findings: []appchannel.TeamCheckFinding{},
+		},
+		CreatedAt:   run.CreatedAt.UTC(),
+		UpdatedAt:   run.UpdatedAt.UTC(),
+		CompletedAt: completedAt,
+	}
+}
+
+func (s *appTeamService) isUngroupedChild(ctx context.Context, run *child.Run) bool {
+	if run == nil || run.GroupBound {
+		return false
+	}
+	if s.staffMod != nil && s.staffMod.Store() != nil {
+		if _, inGroup, err := s.staffMod.Store().GetGroupChild(ctx, run.ID); err == nil && inGroup {
+			return false
+		}
+	}
+	return true
+}
+
+func teamGroupMatchesView(view string, settled bool, updatedAt time.Time, completedAt *time.Time, cutoff time.Time) bool {
+	switch view {
+	case "active":
+		return !settled
+	case "recent":
+		if !settled {
+			return false
+		}
+		ts := updatedAt
+		if completedAt != nil && !completedAt.IsZero() {
+			ts = *completedAt
+		}
+		return !ts.Before(cutoff)
+	default:
+		return true
+	}
+}
+
+func (s *appTeamService) ListGroups(ctx context.Context, filter *appchannel.TeamGroupFilter) ([]appchannel.TeamGroup, error) {
+	if s == nil || s.childMod == nil || s.childMod.Store() == nil {
+		return nil, staff.Errorf(staff.ErrorCodeUnavailable, "team service is unavailable")
+	}
+	if filter == nil {
+		return []appchannel.TeamGroup{}, nil
+	}
+	ownerID := strings.TrimSpace(filter.OwnerID)
+	if ownerID == "" {
+		return []appchannel.TeamGroup{}, nil
+	}
+	view := strings.ToLower(strings.TrimSpace(filter.View))
+	if view == "" {
+		view = "active"
+	}
+	limit := filter.Limit
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	sessionFilter := strings.TrimSpace(filter.SessionID)
+	cutoff := s.clock().UTC().Add(-teamRecentWindow)
+	out := make([]appchannel.TeamGroup, 0)
+
+	if s.staffMod != nil && s.staffMod.Store() != nil {
+		var groups []staff.GroupRecord
+		var err error
+		if view == "active" && sessionFilter == "" {
+			groups, err = s.staffMod.Store().ListOpenGroups(ctx, 256)
+		} else {
+			groups, err = s.staffMod.Store().ListGroups(ctx, sessionFilter, "", 256)
+		}
+		if err != nil {
+			return nil, err
+		}
+		for i := range groups {
+			g := &groups[i]
+			if sessionFilter != "" && g.SessionID != sessionFilter {
+				continue
+			}
+			sessOwner, sessTitle := s.sessionMeta(ctx, g.SessionID)
+			if sessOwner != ownerID {
+				continue
+			}
+			var completedPtr *time.Time
+			if !g.CompletedAt.IsZero() {
+				ts := g.CompletedAt.UTC()
+				completedPtr = &ts
+			}
+			if !teamGroupMatchesView(view, staff.IsSettledGroupState(g.State), g.UpdatedAt, completedPtr, cutoff) {
+				continue
+			}
+			built, bErr := s.buildTeamGroup(ctx, g, sessTitle)
+			if bErr != nil {
+				return nil, bErr
+			}
+			out = append(out, built)
+		}
+	}
+
+	var runs []child.Run
+	var rErr error
+	if sessionFilter != "" {
+		runs, rErr = s.childMod.Store().ListByParentSession(ctx, sessionFilter, "", 256)
+	} else {
+		runs, rErr = s.childMod.Store().List(ctx, "", 256)
+	}
+	if rErr != nil {
+		return nil, rErr
+	}
+	for i := range runs {
+		run := &runs[i]
+		if !s.isUngroupedChild(ctx, run) {
+			continue
+		}
+		targetSession := strings.TrimSpace(run.ParentSessionID)
+		if targetSession == "" {
+			targetSession = strings.TrimSpace(run.ChildSessionID)
+		}
+		if sessionFilter != "" && run.ParentSessionID != sessionFilter && run.ChildSessionID != sessionFilter {
+			continue
+		}
+		sessOwner, sessTitle := s.sessionMeta(ctx, targetSession)
+		if sessOwner != ownerID {
+			continue
+		}
+		var completedPtr *time.Time
+		if !run.CompletedAt.IsZero() {
+			ts := run.CompletedAt.UTC()
+			completedPtr = &ts
+		}
+		if !teamGroupMatchesView(view, isTerminalChildRunState(run.State), run.UpdatedAt, completedPtr, cutoff) {
+			continue
+		}
+		out = append(out, s.buildTeamGroupFromUngroupedChild(ctx, run, targetSession, sessTitle))
+	}
+
+	slices.SortStableFunc(out, func(a, b appchannel.TeamGroup) int {
+		if a.UpdatedAt.After(b.UpdatedAt) {
+			return -1
+		}
+		if b.UpdatedAt.After(a.UpdatedAt) {
+			return 1
+		}
+		return strings.Compare(b.ID, a.ID)
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (s *appTeamService) GetGroup(ctx context.Context, ownerID, groupID string) (appchannel.TeamGroup, bool, error) {
+	if s == nil || s.childMod == nil || s.childMod.Store() == nil {
+		return appchannel.TeamGroup{}, false, staff.Errorf(staff.ErrorCodeUnavailable, "team service is unavailable")
+	}
+	trimmedOwner := strings.TrimSpace(ownerID)
+	trimmedID := strings.TrimSpace(groupID)
+	if trimmedOwner == "" || trimmedID == "" {
+		return appchannel.TeamGroup{}, false, nil
+	}
+	if childID, isChild := strings.CutPrefix(trimmedID, "child:"); isChild {
+		run, found, err := s.childMod.Store().GetRun(ctx, childID)
+		if err != nil || !found || !s.isUngroupedChild(ctx, &run) {
+			return appchannel.TeamGroup{}, false, err
+		}
+		targetSession := strings.TrimSpace(run.ParentSessionID)
+		if targetSession == "" {
+			targetSession = strings.TrimSpace(run.ChildSessionID)
+		}
+		sessOwner, sessTitle := s.sessionMeta(ctx, targetSession)
+		if sessOwner != trimmedOwner {
+			return appchannel.TeamGroup{}, false, nil
+		}
+		return s.buildTeamGroupFromUngroupedChild(ctx, &run, targetSession, sessTitle), true, nil
+	}
+	if s.staffMod == nil || s.staffMod.Store() == nil {
+		return appchannel.TeamGroup{}, false, nil
+	}
+	g, found, err := s.staffMod.Store().GetGroup(ctx, trimmedID)
+	if err != nil || !found {
+		return appchannel.TeamGroup{}, false, err
+	}
+	sessOwner, sessTitle := s.sessionMeta(ctx, g.SessionID)
+	if sessOwner != trimmedOwner {
+		return appchannel.TeamGroup{}, false, nil
+	}
+	built, err := s.buildTeamGroup(ctx, &g, sessTitle)
+	if err != nil {
+		return appchannel.TeamGroup{}, false, err
+	}
+	return built, true, nil
+}
+
+func (s *appTeamService) childTraceEvents(ctx context.Context, childSessionID string, limit int) []appchannel.ActivityTraceEvent {
+	traceEvents := []appchannel.ActivityTraceEvent{}
+	if s.sessions == nil || strings.TrimSpace(childSessionID) == "" {
+		return traceEvents
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	var afterSeq uint64
+	if s.turnStore != nil {
+		if latestSeq, seqErr := s.turnStore.LatestSessionSequence(ctx, childSessionID); seqErr == nil && latestSeq > uint64(limit) {
+			afterSeq = latestSeq - uint64(limit)
+		}
+	}
+	rawEvents, evErr := s.sessions.ListEvents(ctx, childSessionID, afterSeq, limit)
+	if evErr != nil {
+		return traceEvents
+	}
+	summarizer := &appActivityService{vault: s.vault}
+	traceEvents = make([]appchannel.ActivityTraceEvent, 0, len(rawEvents))
+	for i := range rawEvents {
+		traceEvents = append(traceEvents, summarizer.summarizeTraceEvent(&rawEvents[i]))
+	}
+	return traceEvents
+}
+
+func (s *appTeamService) GetTaskDetail(ctx context.Context, ownerID, childID string, limit int) (appchannel.TeamTaskDetailResponse, bool, error) {
+	if s == nil || s.childMod == nil || s.childMod.Store() == nil {
+		return appchannel.TeamTaskDetailResponse{}, false, staff.Errorf(staff.ErrorCodeUnavailable, "team service is unavailable")
+	}
+	trimmedOwner := strings.TrimSpace(ownerID)
+	trimmedChild := strings.TrimSpace(childID)
+	if trimmedOwner == "" || trimmedChild == "" {
+		return appchannel.TeamTaskDetailResponse{}, false, nil
+	}
+	run, found, err := s.childMod.Store().GetRun(ctx, trimmedChild)
+	if err != nil || !found {
+		return appchannel.TeamTaskDetailResponse{}, false, err
+	}
+	targetSession := strings.TrimSpace(run.ParentSessionID)
+	if targetSession == "" {
+		targetSession = strings.TrimSpace(run.ChildSessionID)
+	}
+	sessOwner, sessTitle := s.sessionMeta(ctx, targetSession)
+	if sessOwner != trimmedOwner {
+		return appchannel.TeamTaskDetailResponse{}, false, nil
+	}
+
+	if s.staffMod != nil && s.staffMod.Store() != nil {
+		if gc, inGroup, gcErr := s.staffMod.Store().GetGroupChild(ctx, trimmedChild); gcErr == nil && inGroup {
+			g, gFound, gErr := s.staffMod.Store().GetGroup(ctx, gc.GroupID)
+			if gErr == nil && gFound {
+				if gOwner, gTitle := s.sessionMeta(ctx, g.SessionID); gOwner != trimmedOwner {
+					return appchannel.TeamTaskDetailResponse{}, false, nil
+				} else {
+					sessTitle = gTitle
+				}
+				built, bErr := s.buildTeamGroup(ctx, &g, sessTitle)
+				if bErr != nil {
+					return appchannel.TeamTaskDetailResponse{}, false, bErr
+				}
+				var matchedTask appchannel.TeamTask
+				matched := false
+				for i := range built.Tasks {
+					if built.Tasks[i].ChildID == trimmedChild || (gc.HasPosition && built.Tasks[i].Position == gc.Position) {
+						matchedTask = built.Tasks[i]
+						matched = true
+						break
+					}
+				}
+				asked := s.redact(run.TaskSummary)
+				if gc.HasPosition {
+					if tasks, tErr := s.staffMod.Store().ListGroupTasks(ctx, g.ID); tErr == nil {
+						for i := range tasks {
+							if tasks[i].Position == gc.Position {
+								if storedReq, dErr := tasks[i].DecodeRequest(); dErr == nil && strings.TrimSpace(storedReq.Prompt) != "" {
+									asked = s.redact(storedReq.Prompt)
+								}
+								if !matched {
+									matchedTask = s.buildTeamTaskFromRecord(ctx, &tasks[i], &run, nil)
+									matched = true
+								}
+								break
+							}
+						}
+					}
+				}
+				if !matched {
+					synth := s.buildTeamGroupFromUngroupedChild(ctx, &run, g.SessionID, sessTitle)
+					matchedTask = synth.Tasks[0]
+				}
+				return appchannel.TeamTaskDetailResponse{
+					GroupID: g.ID,
+					Task:    matchedTask,
+					Asked:   asked,
+					Output:  s.redact(run.ResultOutput),
+					Events:  s.childTraceEvents(ctx, run.ChildSessionID, limit),
+				}, true, nil
+			}
+		}
+	}
+
+	if !s.isUngroupedChild(ctx, &run) {
+		return appchannel.TeamTaskDetailResponse{}, false, nil
+	}
+	grp := s.buildTeamGroupFromUngroupedChild(ctx, &run, targetSession, sessTitle)
+	return appchannel.TeamTaskDetailResponse{
+		GroupID: grp.ID,
+		Task:    grp.Tasks[0],
+		Asked:   s.redact(run.TaskSummary),
+		Output:  s.redact(run.ResultOutput),
+		Events:  s.childTraceEvents(ctx, run.ChildSessionID, limit),
+	}, true, nil
+}
+
+func (s *appTeamService) SessionCounts(ctx context.Context, ownerID string, sessionIDs []string) (map[string]appchannel.SessionTeamCounts, error) {
+	result := make(map[string]appchannel.SessionTeamCounts, len(sessionIDs))
+	if s == nil || len(sessionIDs) == 0 || strings.TrimSpace(ownerID) == "" {
+		return result, nil
+	}
+	wanted := make(map[string]struct{}, len(sessionIDs))
+	for _, sid := range sessionIDs {
+		if trimmed := strings.TrimSpace(sid); trimmed != "" {
+			wanted[trimmed] = struct{}{}
+		}
+	}
+	if len(wanted) == 0 {
+		return result, nil
+	}
+	active, err := s.ListGroups(ctx, &appchannel.TeamGroupFilter{
+		OwnerID: ownerID,
+		View:    "active",
+		Limit:   100,
+	})
+	if err != nil {
+		return nil, err
+	}
+	for i := range active {
+		g := &active[i]
+		if _, ok := wanted[g.SessionID]; !ok {
+			continue
+		}
+		cur := result[g.SessionID]
+		if g.State == staff.GroupStateWorking || g.State == staff.GroupStateChecking {
+			cur.Working++
+		}
+		if g.NeedsYou {
+			cur.NeedsYou++
+		}
+		result[g.SessionID] = cur
+	}
+	return result, nil
+}
+
+type httpTeamServiceAdapter struct {
+	teamSvc  *appTeamService
+	staffMod *staff.Module
+	childMod *child.Module
+}
+
+func newHTTPTeamServiceAdapter(teamSvc *appTeamService, staffMod *staff.Module, childMod *child.Module) *httpTeamServiceAdapter {
+	if teamSvc == nil {
+		return nil
+	}
+	return &httpTeamServiceAdapter{
+		teamSvc:  teamSvc,
+		staffMod: staffMod,
+		childMod: childMod,
+	}
+}
+
+func (a *httpTeamServiceAdapter) ListGroups(ctx context.Context, filter *httpchat.TeamGroupFilter) ([]json.RawMessage, error) {
+	if a == nil || a.teamSvc == nil {
+		return nil, staff.Errorf(staff.ErrorCodeUnavailable, "team service is unavailable")
+	}
+	var f *appchannel.TeamGroupFilter
+	if filter != nil {
+		f = &appchannel.TeamGroupFilter{
+			OwnerID:   filter.OwnerID,
+			SessionID: filter.SessionID,
+			View:      filter.View,
+			Limit:     filter.Limit,
+		}
+	}
+	groups, err := a.teamSvc.ListGroups(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]json.RawMessage, 0, len(groups))
+	for i := range groups {
+		raw, mErr := json.Marshal(groups[i])
+		if mErr != nil {
+			return nil, mErr
+		}
+		out = append(out, raw)
+	}
+	return out, nil
+}
+
+func (a *httpTeamServiceAdapter) GetGroup(ctx context.Context, ownerID, groupID string) (json.RawMessage, bool, error) {
+	if a == nil || a.teamSvc == nil {
+		return nil, false, staff.Errorf(staff.ErrorCodeUnavailable, "team service is unavailable")
+	}
+	group, found, err := a.teamSvc.GetGroup(ctx, ownerID, groupID)
+	if err != nil || !found {
+		return nil, false, err
+	}
+	raw, err := json.Marshal(group)
+	if err != nil {
+		return nil, false, err
+	}
+	return raw, true, nil
+}
+
+func (a *httpTeamServiceAdapter) SubscribeGroup(groupID string, fn func(payload json.RawMessage, settled bool)) (unsubscribe func()) {
+	if a == nil || a.teamSvc == nil || fn == nil || strings.TrimSpace(groupID) == "" {
+		return func() {}
+	}
+	targetID := strings.TrimSpace(groupID)
+	emit := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		group, found, err := a.teamSvc.GetGroup(ctx, principal.OwnerID, targetID)
+		if err != nil || !found {
+			return
+		}
+		raw, mErr := json.Marshal(group)
+		if mErr != nil {
+			return
+		}
+		fn(raw, staff.IsSettledGroupState(group.State))
+	}
+	var unsubs []func()
+	if childID, isChild := strings.CutPrefix(targetID, "child:"); isChild {
+		if a.childMod != nil && a.childMod.ActivityBus() != nil {
+			unsubs = append(unsubs, a.childMod.ActivityBus().Subscribe(func(ev child.ActivityEvent) {
+				if ev.ChildID == childID {
+					emit()
+				}
+			}))
+		}
+	} else {
+		if a.staffMod != nil && a.staffMod.GroupBus() != nil {
+			unsubs = append(unsubs, a.staffMod.GroupBus().Subscribe(func(id string) {
+				if id == targetID {
+					emit()
+				}
+			}))
+		}
+		if a.childMod != nil && a.childMod.ActivityBus() != nil {
+			unsubs = append(unsubs, a.childMod.ActivityBus().Subscribe(func(ev child.ActivityEvent) {
+				if a.staffMod == nil || a.staffMod.Store() == nil || strings.TrimSpace(ev.ChildID) == "" {
+					return
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				if gc, ok, err := a.staffMod.Store().GetGroupChild(ctx, ev.ChildID); err == nil && ok && gc.GroupID == targetID {
+					emit()
+				}
+			}))
+		}
+	}
+	if a.staffMod != nil && a.staffMod.Clarifications() != nil && a.staffMod.Clarifications().Bus() != nil {
+		unsubs = append(unsubs, a.staffMod.Clarifications().Bus().SubscribeLifecycle(func(rec *staff.ClarificationRecord) {
+			if rec == nil || strings.TrimSpace(rec.ChildID) == "" {
+				return
+			}
+			if childID, isChild := strings.CutPrefix(targetID, "child:"); isChild {
+				if rec.ChildID == childID {
+					emit()
+				}
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if gc, ok, err := a.staffMod.Store().GetGroupChild(ctx, rec.ChildID); err == nil && ok && gc.GroupID == targetID {
+				emit()
+			}
+		}))
+	}
+	return func() {
+		for _, u := range unsubs {
+			if u != nil {
+				u()
+			}
+		}
+	}
+}
+
+func (a *httpTeamServiceAdapter) MessageTask(ctx context.Context, req *httpchat.TeamMessageRequest) (httpchat.TeamMessageResult, error) {
+	if a == nil || a.teamSvc == nil || a.staffMod == nil || a.staffMod.Service() == nil {
+		return httpchat.TeamMessageResult{}, staff.Errorf(staff.ErrorCodeUnavailable, "team messaging is unavailable")
+	}
+	if req == nil {
+		return httpchat.TeamMessageResult{}, staff.Errorf(staff.ErrorCodeInvalidArgument, "message request is required")
+	}
+	group, found, err := a.teamSvc.GetGroup(ctx, req.OwnerID, req.GroupID)
+	if err != nil {
+		return httpchat.TeamMessageResult{}, err
+	}
+	if !found {
+		return httpchat.TeamMessageResult{}, staff.Errorf(staff.ErrorCodeGroupNotFound, "group %q not found", req.GroupID)
+	}
+	belongs := false
+	for i := range group.Tasks {
+		if group.Tasks[i].ChildID == req.ChildID {
+			belongs = true
+			break
+		}
+	}
+	if !belongs {
+		return httpchat.TeamMessageResult{}, staff.Errorf(staff.ErrorCodeNotFound, "child %q not found in group %q", req.ChildID, req.GroupID)
+	}
+	resp, err := a.staffMod.Service().Message(ctx, &staff.MessageRequest{
+		PrincipalClass:       principal.ClassOwner,
+		OwnerID:              req.OwnerID,
+		IsAgent:              false,
+		ParentSessionID:      group.SessionID,
+		RequireParentSession: true,
+		ChildID:              req.ChildID,
+		Message:              req.Message,
+		Interrupt:            req.Interrupt,
+		Background:           true,
+	})
+	if err != nil {
+		return httpchat.TeamMessageResult{}, err
+	}
+	return httpchat.TeamMessageResult{
+		GroupID:       cmp.Or(resp.GroupID, group.ID),
+		Round:         resp.Round,
+		ChildID:       resp.ChildID,
+		State:         resp.State,
+		DeliveredMode: resp.DeliveredMode,
+	}, nil
+}
+
+func (a *httpTeamServiceAdapter) CancelGroup(ctx context.Context, ownerID, groupID string) (httpchat.TeamCancelResult, error) {
+	if a == nil || a.teamSvc == nil {
+		return httpchat.TeamCancelResult{}, staff.Errorf(staff.ErrorCodeUnavailable, "team cancellation is unavailable")
+	}
+	group, found, err := a.teamSvc.GetGroup(ctx, ownerID, groupID)
+	if err != nil {
+		return httpchat.TeamCancelResult{}, err
+	}
+	if !found {
+		return httpchat.TeamCancelResult{}, staff.Errorf(staff.ErrorCodeGroupNotFound, "group %q not found", groupID)
+	}
+	if childID, isChild := strings.CutPrefix(group.ID, "child:"); isChild {
+		if a.staffMod == nil || a.staffMod.Service() == nil {
+			return httpchat.TeamCancelResult{}, staff.Errorf(staff.ErrorCodeUnavailable, "team cancellation is unavailable")
+		}
+		targets, cErr := a.staffMod.Service().PrepareCancel(ctx, &staff.CancelRequest{
+			ParentSessionID: group.SessionID,
+			ChildID:         childID,
+		})
+		if cErr != nil {
+			return httpchat.TeamCancelResult{}, cErr
+		}
+		_ = a.staffMod.Service().FinalizeCancel(ctx, targets)
+		ids := make([]string, 0, len(targets))
+		for i := range targets {
+			ids = append(ids, targets[i].ChildID)
+		}
+		return httpchat.TeamCancelResult{GroupID: group.ID, CancelledIDs: ids, State: "cancelled"}, nil
+	}
+	if a.staffMod == nil || a.staffMod.Service() == nil {
+		return httpchat.TeamCancelResult{}, staff.Errorf(staff.ErrorCodeUnavailable, "team cancellation is unavailable")
+	}
+	targets, err := a.staffMod.Service().PrepareCancel(ctx, &staff.CancelRequest{
+		ParentSessionID: group.SessionID,
+		GroupID:         group.ID,
+	})
+	if err != nil {
+		return httpchat.TeamCancelResult{}, err
+	}
+	_ = a.staffMod.Service().FinalizeCancel(ctx, targets)
+	ids := make([]string, 0, len(targets))
+	for i := range targets {
+		ids = append(ids, targets[i].ChildID)
+	}
+	return httpchat.TeamCancelResult{GroupID: group.ID, CancelledIDs: ids, State: "cancelled"}, nil
+}
+
+type appTeamBridge struct {
+	svc      *appTeamService
+	emitter  *appchannel.ActivityEmitter
+	notifier *ownerNotifier
+
+	mu         sync.Mutex
+	unsubs     []func()
+	sentPushes map[string]struct{}
+	closed     bool
+}
+
+func newAppTeamBridge(svc *appTeamService, emitter *appchannel.ActivityEmitter, notifier *ownerNotifier) *appTeamBridge {
+	b := &appTeamBridge{
+		svc:        svc,
+		emitter:    emitter,
+		notifier:   notifier,
+		sentPushes: make(map[string]struct{}),
+	}
+	if svc == nil {
+		return b
+	}
+	if svc.staffMod != nil && svc.staffMod.GroupBus() != nil {
+		b.unsubs = append(b.unsubs, svc.staffMod.GroupBus().Subscribe(func(groupID string) {
+			b.emitGroup(groupID, false)
+		}))
+	}
+	if svc.childMod != nil && svc.childMod.ActivityBus() != nil {
+		b.unsubs = append(b.unsubs, svc.childMod.ActivityBus().Subscribe(func(ev child.ActivityEvent) {
+			if strings.TrimSpace(ev.ChildID) == "" {
+				return
+			}
+			svc.setFocusTool(ev.ChildID, ev.FocusTool, !ev.Progress && isTerminalChildRunState(ev.State))
+			b.emitChildGroup(ev.ChildID, !ev.Progress)
+		}))
+	}
+	if svc.staffMod != nil && svc.staffMod.Clarifications() != nil && svc.staffMod.Clarifications().Bus() != nil {
+		b.unsubs = append(b.unsubs, svc.staffMod.Clarifications().Bus().SubscribeLifecycle(func(rec *staff.ClarificationRecord) {
+			if rec != nil && strings.TrimSpace(rec.ChildID) != "" {
+				b.emitChildGroup(rec.ChildID, true)
+			}
+		}))
+	}
+	return b
+}
+
+func (b *appTeamBridge) OnApprovalCardSession(ctx context.Context, sessionID string) {
+	if b == nil || b.svc == nil || b.svc.childMod == nil || b.svc.childMod.Store() == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	run, found, err := b.svc.childMod.Store().GetByChildSession(ctx, strings.TrimSpace(sessionID))
+	if err == nil && found && strings.TrimSpace(run.ID) != "" {
+		b.emitChildGroupWithCtx(ctx, run.ID, true)
+	}
+}
+
+func (b *appTeamBridge) Close() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	b.closed = true
+	unsubs := b.unsubs
+	b.unsubs = nil
+	b.mu.Unlock()
+	for _, u := range unsubs {
+		if u != nil {
+			u()
+		}
+	}
+}
+
+func (b *appTeamBridge) markPushOnce(key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return false
+	}
+	if b.sentPushes == nil {
+		b.sentPushes = make(map[string]struct{})
+	}
+	if _, seen := b.sentPushes[key]; seen {
+		return false
+	}
+	if len(b.sentPushes) >= maxTeamPushEntries {
+		clear(b.sentPushes)
+	}
+	b.sentPushes[key] = struct{}{}
+	return true
+}
+
+func (b *appTeamBridge) emitChildGroup(childID string, immediate bool) {
+	if b == nil || b.svc == nil || strings.TrimSpace(childID) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	b.emitChildGroupWithCtx(ctx, childID, immediate)
+}
+
+func (b *appTeamBridge) emitChildGroupWithCtx(ctx context.Context, childID string, immediate bool) {
+	if b == nil || b.svc == nil || strings.TrimSpace(childID) == "" {
+		return
+	}
+	if b.svc.staffMod != nil && b.svc.staffMod.Store() != nil {
+		if gc, ok, err := b.svc.staffMod.Store().GetGroupChild(ctx, childID); err == nil && ok {
+			b.emitGroupWithCtx(ctx, gc.GroupID, immediate)
+			return
+		}
+	}
+	if b.svc.childMod != nil && b.svc.childMod.Store() != nil {
+		if run, ok, err := b.svc.childMod.Store().GetRun(ctx, childID); err == nil && ok && b.svc.isUngroupedChild(ctx, &run) {
+			b.emitGroupWithCtx(ctx, "child:"+run.ID, immediate)
+		}
+	}
+}
+
+func (b *appTeamBridge) emitGroup(groupID string, immediate bool) {
+	if b == nil || b.svc == nil || strings.TrimSpace(groupID) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	b.emitGroupWithCtx(ctx, groupID, immediate)
+}
+
+func (b *appTeamBridge) emitGroupWithCtx(ctx context.Context, groupID string, immediate bool) {
+	if b == nil || b.svc == nil || strings.TrimSpace(groupID) == "" {
+		return
+	}
+	b.mu.Lock()
+	closed := b.closed
+	b.mu.Unlock()
+	if closed {
+		return
+	}
+	group, found, err := b.svc.GetGroup(ctx, principal.OwnerID, groupID)
+	if err != nil || !found {
+		return
+	}
+	if b.emitter != nil {
+		b.emitter.PublishTeamGroupUpdated(principal.OwnerID, &group, immediate || group.NeedsYou || staff.IsSettledGroupState(group.State))
+	}
+	if b.notifier == nil || strings.HasPrefix(group.ID, "child:") {
+		return
+	}
+	if group.State == staff.GroupStatePausedLimit {
+		pushKey := fmt.Sprintf("%s:%d:paused_limit", group.ID, max(group.Round, 1))
+		if b.markPushOnce(pushKey) {
+			_ = b.notifier.NotifyTeamGroupPausedAtLimit(ctx, principal.OwnerID, &group)
+		}
+	}
+	if staff.IsSettledGroupState(group.State) {
+		hasReadyChanges := false
+		for i := range group.Tasks {
+			if group.Tasks[i].Changes.State == "ready" {
+				hasReadyChanges = true
+				break
+			}
+		}
+		if hasReadyChanges {
+			pushKey := fmt.Sprintf("%s:%d:changes_ready", group.ID, max(group.Round, 1))
+			if b.markPushOnce(pushKey) {
+				_ = b.notifier.NotifyTeamGroupChangesReady(ctx, principal.OwnerID, &group)
+			}
+		}
+	}
+}
+
+type staffTerminalChecklistSubscriber struct {
+	staffMod *staff.Module
+	registry *auraagent.Registry
+	vault    *secret.Vault
+}
+
+func newStaffTerminalChecklistSubscriber(staffMod *staff.Module, registry *auraagent.Registry, vault *secret.Vault) *staffTerminalChecklistSubscriber {
+	if staffMod == nil || staffMod.GroupBus() == nil || staffMod.Store() == nil {
+		return nil
+	}
+	return &staffTerminalChecklistSubscriber{
+		staffMod: staffMod,
+		registry: registry,
+		vault:    vault,
+	}
+}
+
+func (s *staffTerminalChecklistSubscriber) SubscribeChecklist(sessionID string, fn func(terminal.TeamChecklistSnapshot)) (unsubscribe func()) {
+	if s == nil || s.staffMod == nil || s.staffMod.GroupBus() == nil || fn == nil || strings.TrimSpace(sessionID) == "" {
+		return func() {}
+	}
+	targetSession := strings.TrimSpace(sessionID)
+	emitGroup := func(groupID string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		g, found, err := s.staffMod.Store().GetGroup(ctx, groupID)
+		if err != nil || !found || g.SessionID != targetSession {
+			return
+		}
+		tasks, tErr := s.staffMod.Store().ListGroupTasks(ctx, g.ID)
+		if tErr != nil {
+			return
+		}
+		cu := checklistUpdateFromStaffGroup(ctx, &g, tasks, s.staffMod.Store(), s.registry, s.vault)
+		steps := make([]terminal.TeamChecklistStep, 0, len(cu.Steps))
+		for i := range cu.Steps {
+			steps = append(steps, terminal.TeamChecklistStep{
+				Title:       cu.Steps[i].Title,
+				Status:      cu.Steps[i].Status,
+				OwnerWorker: cu.Steps[i].OwnerWorker,
+			})
+		}
+		fn(terminal.TeamChecklistSnapshot{
+			SessionID: g.SessionID,
+			Title:     cu.Title,
+			Focus:     cu.Focus,
+			State:     cu.State,
+			Steps:     steps,
+		})
+	}
+	return s.staffMod.GroupBus().Subscribe(emitGroup)
+}
+
+type staffOwnerClarificationBridge struct {
+	staffMod *staff.Module
+	registry *auraagent.Registry
+	vault    *secret.Vault
+	telegram []*telegram.Adapter
+	discord  []*discord.Adapter
+	terminal *terminal.StaffClarificationBridge
+
+	mu     sync.Mutex
+	unsub  func()
+	closed bool
+}
+
+func newStaffOwnerClarificationBridge(
+	staffMod *staff.Module,
+	channels []runtimechannelhost.ChannelPort,
+	registry *auraagent.Registry,
+	vault *secret.Vault,
+	termBridge *terminal.StaffClarificationBridge,
+) *staffOwnerClarificationBridge {
+	b := &staffOwnerClarificationBridge{
+		staffMod: staffMod,
+		registry: registry,
+		vault:    vault,
+		terminal: termBridge,
+	}
+	for _, ch := range channels {
+		switch a := ch.(type) {
+		case *telegram.Adapter:
+			a.BindOwnerQuestions(b)
+			b.telegram = append(b.telegram, a)
+		case *discord.Adapter:
+			a.BindOwnerQuestions(b)
+			b.discord = append(b.discord, a)
+		case *bridgedPresenceChannel:
+			switch inner := a.ChannelPort.(type) {
+			case *telegram.Adapter:
+				inner.BindOwnerQuestions(b)
+				b.telegram = append(b.telegram, inner)
+			case *discord.Adapter:
+				inner.BindOwnerQuestions(b)
+				b.discord = append(b.discord, inner)
+			}
+		}
+	}
+	if staffMod != nil && staffMod.Clarifications() != nil && staffMod.Clarifications().Bus() != nil {
+		b.unsub = staffMod.Clarifications().Bus().SubscribeLifecycle(b.onLifecycle)
+	}
+	return b
+}
+
+func (b *staffOwnerClarificationBridge) Close() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	b.closed = true
+	unsub := b.unsub
+	b.unsub = nil
+	b.mu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
+}
+
+func (b *staffOwnerClarificationBridge) AnswerOwnerQuestion(ctx context.Context, tokenID, answer, answeredBy string) error {
+	if b == nil || b.staffMod == nil || b.staffMod.Clarifications() == nil {
+		return staff.Errorf(staff.ErrorCodeUnavailable, "staff clarification service is unavailable")
+	}
+	rec, payload, err := b.staffMod.Clarifications().PrepareAnswer(ctx, &staff.AnswerInput{
+		TokenID:    strings.TrimSpace(tokenID),
+		Answer:     answer,
+		AnsweredBy: strings.TrimSpace(answeredBy),
+		IsAgent:    false,
+	})
+	if err != nil {
+		return err
+	}
+	return b.staffMod.Clarifications().DeliverAnswerSignal(ctx, &rec, payload)
+}
+
+func (b *staffOwnerClarificationBridge) CancelOwnerQuestion(ctx context.Context, tokenID string) error {
+	if b == nil || b.staffMod == nil || b.staffMod.Clarifications() == nil {
+		return staff.Errorf(staff.ErrorCodeUnavailable, "staff clarification service is unavailable")
+	}
+	return b.staffMod.Clarifications().CancelAndSignal(ctx, strings.TrimSpace(tokenID), time.Now().UTC())
+}
+
+func (b *staffOwnerClarificationBridge) personaName(agentID string) string {
+	id := strings.TrimSpace(agentID)
+	if id == "" {
+		return "Worker"
+	}
+	if b != nil && b.registry != nil {
+		if def, ok := b.registry.Lookup(id); ok && strings.TrimSpace(def.Name) != "" {
+			return strings.TrimSpace(def.Name)
+		}
+	}
+	return id
+}
+
+func (b *staffOwnerClarificationBridge) redact(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return ""
+	}
+	var vault *secret.Vault
+	if b != nil {
+		vault = b.vault
+	}
+	out := secret.RedactSensitive(trimmed, vault)
+	var screen secret.Screen
+	if vault != nil {
+		screen = vault
+	}
+	if _, matched := secret.MatchSensitive(out, screen); matched {
+		return "[REDACTED]"
+	}
+	return out
+}
+
+func (b *staffOwnerClarificationBridge) onLifecycle(rec *staff.ClarificationRecord) {
+	if b == nil || rec == nil || !rec.OwnerOnly || strings.TrimSpace(rec.TokenID) == "" {
+		return
+	}
+	b.mu.Lock()
+	closed := b.closed
+	b.mu.Unlock()
+	if closed {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	prompt := kitclarify.OwnerQuestionPrompt{
+		TokenID:          rec.TokenID,
+		ChildID:          rec.ChildID,
+		ParentSessionID:  rec.ParentSessionID,
+		PersonaName:      b.personaName(rec.SpecialistAgentID),
+		Question:         b.redact(rec.Question),
+		ContextSummary:   b.redact(rec.ContextSummary),
+		ReplyContextJSON: rec.ParentReplyContextJSON,
+		State:            rec.State,
+	}
+
+	channelName, accountName, _ := strings.Cut(strings.TrimSpace(rec.ParentOrigin), ":")
+	if channelName == "" {
+		switch {
+		case strings.HasPrefix(rec.ParentSessionID, "telegram:"):
+			channelName = "telegram"
+		case strings.HasPrefix(rec.ParentSessionID, "discord:"):
+			channelName = "discord"
+		case strings.HasPrefix(rec.ParentSessionID, "sess_"):
+			channelName = "terminal"
+		}
+	}
+	if accountName == "" {
+		if parts := strings.Split(rec.ParentSessionID, ":"); len(parts) >= 2 && (parts[0] == "telegram" || parts[0] == "discord") {
+			accountName = parts[1]
+		}
+	}
+
+	switch channelName {
+	case "telegram":
+		var target *telegram.Adapter
+		for _, a := range b.telegram {
+			if accountName != "" && a.AccountName() == accountName {
+				target = a
+				break
+			}
+		}
+		if target == nil && len(b.telegram) > 0 {
+			target = b.telegram[0]
+		}
+		if target != nil {
+			if rec.State == staff.ClarificationStatePending {
+				_ = target.OpenOwnerQuestion(ctx, &prompt)
+			} else {
+				_ = target.CloseOwnerQuestion(ctx, &prompt)
+			}
+		}
+	case "discord":
+		var target *discord.Adapter
+		for _, a := range b.discord {
+			if accountName != "" && a.AccountName() == accountName {
+				target = a
+				break
+			}
+		}
+		if target == nil && len(b.discord) > 0 {
+			target = b.discord[0]
+		}
+		if target != nil {
+			if rec.State == staff.ClarificationStatePending {
+				_ = target.OpenOwnerQuestion(ctx, &prompt)
+			} else {
+				_ = target.CloseOwnerQuestion(ctx, &prompt)
+			}
+		}
+	case "terminal":
+		if b.terminal != nil {
+			if rec.State == staff.ClarificationStatePending {
+				b.terminal.Enqueue(&prompt)
+			} else {
+				b.terminal.Close(rec.TokenID)
+			}
+		}
+	}
 }

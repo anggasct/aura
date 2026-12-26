@@ -9,7 +9,6 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	cc "github.com/anggasct/aura/internal/platform/commandcenter"
-	"github.com/anggasct/aura/internal/platform/fault"
 )
 
 const (
@@ -84,20 +83,6 @@ type ActivityTraceResponse struct {
 	BoardMessages   []cc.BoardMessage        `json:"board_messages,omitempty"`
 }
 
-type StaffClarificationItem struct {
-	TokenID         string    `json:"token_id"`
-	ChildID         string    `json:"child_id"`
-	ParentSessionID string    `json:"parent_session_id,omitempty"`
-	SpecialistID    string    `json:"specialist_id"`
-	SpecialistName  string    `json:"specialist_name"`
-	OwnerID         string    `json:"-"`
-	Question        string    `json:"question"`
-	ContextSummary  string    `json:"context_summary,omitempty"`
-	State           string    `json:"state"`
-	CreatedAt       time.Time `json:"created_at"`
-	ExpiresAt       time.Time `json:"expires_at"`
-}
-
 type ActivityRunsResponse struct {
 	GeneratedAt                time.Time                `json:"generated_at"`
 	Runs                       []ActivityRunItem        `json:"runs"`
@@ -107,12 +92,6 @@ type ActivityRunsResponse struct {
 type ActivityService interface {
 	ListRuns(ctx context.Context, filter *ActivityRunFilter) ([]ActivityRunItem, error)
 	GetTrace(ctx context.Context, ownerID, kind, id string, limit int) (ActivityTraceResponse, bool, error)
-}
-
-type StaffClarificationService interface {
-	ListPendingForOwner(ctx context.Context, ownerID string, limit int) ([]StaffClarificationItem, error)
-	GetByTokenForOwner(ctx context.Context, ownerID, tokenID string) (StaffClarificationItem, bool, error)
-	AnswerForOwner(ctx context.Context, ownerID, tokenID, answer string) (StaffClarificationItem, error)
 }
 
 func (h *Handler) handleListActivityRuns(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
@@ -231,59 +210,4 @@ func (h *Handler) handleGetActivityTrace(w http.ResponseWriter, r *http.Request,
 		trace.Events = []ActivityTraceEvent{}
 	}
 	writeJSON(w, http.StatusOK, trace)
-}
-
-func extractStaffAnswerText(body *answerClarificationPayload) string {
-	if body == nil {
-		return ""
-	}
-	if text := strings.TrimSpace(body.FreeText); text != "" {
-		return text
-	}
-	for i := range body.Answers {
-		if text := strings.TrimSpace(body.Answers[i].OtherText); text != "" {
-			return text
-		}
-		if len(body.Answers[i].Selected) > 0 {
-			if text := strings.TrimSpace(strings.Join(body.Answers[i].Selected, ", ")); text != "" {
-				return text
-			}
-		}
-	}
-	return ""
-}
-
-func (h *Handler) tryAnswerStaffClarification(ctx context.Context, dev *appdevice.Device, tokenID string, body *answerClarificationPayload) (clarificationView, bool, error) {
-	if h.staffClarifications == nil {
-		return clarificationView{}, false, nil
-	}
-	_, found, err := h.staffClarifications.GetByTokenForOwner(ctx, dev.OwnerID, tokenID)
-	if err != nil {
-		return clarificationView{}, false, err
-	}
-	if !found {
-		return clarificationView{}, false, nil
-	}
-	answerText := extractStaffAnswerText(body)
-	if answerText == "" {
-		return clarificationView{}, true, fault.New(ErrorCodeInvalidArgument, "clarification answer text is required")
-	}
-	resolved, err := h.staffClarifications.AnswerForOwner(ctx, dev.OwnerID, tokenID, answerText)
-	if err != nil {
-		return clarificationView{}, true, err
-	}
-	if h.activityEmitter != nil {
-		h.activityEmitter.PublishStaffClarification(dev.OwnerID, &ActivityStaffClarificationPayload{
-			TokenID:         resolved.TokenID,
-			ChildID:         resolved.ChildID,
-			ParentSessionID: resolved.ParentSessionID,
-			SpecialistID:    resolved.SpecialistID,
-			SpecialistName:  resolved.SpecialistName,
-			Question:        resolved.Question,
-			ContextSummary:  resolved.ContextSummary,
-			ExpiresAt:       resolved.ExpiresAt,
-			State:           "answered",
-		})
-	}
-	return staffClarificationToView(&resolved), true, nil
 }

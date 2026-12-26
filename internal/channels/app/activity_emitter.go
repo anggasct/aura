@@ -16,6 +16,7 @@ const (
 	ActivityFrameCenterMessage      = "activity.center.message"
 	ActivityFrameStaffClarification = "activity.staff.clarification"
 	ActivityFrameBroadcastDelivered = "broadcast.delivered"
+	TeamFrameGroupUpdated           = "team.group.updated"
 
 	defaultActivityCoalesceWindow = 250 * time.Millisecond
 )
@@ -165,9 +166,28 @@ func (e *ActivityEmitter) PublishCenterSnapshot(ownerID string, payload *Activit
 	e.publishCoalesced(ownerID, key, ActivityFrameCenterSnapshot, cp.ParentSessionID, string(cp.State), &cp, urgent)
 }
 
+func isSettledTeamGroupState(state string) bool {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "done", "partial", "failed", "cancelled":
+		return true
+	default:
+		return false
+	}
+}
+
+func (e *ActivityEmitter) PublishTeamGroupUpdated(ownerID string, payload *TeamGroup, immediate bool) {
+	if e == nil || e.hub == nil || payload == nil || strings.TrimSpace(ownerID) == "" || strings.TrimSpace(payload.ID) == "" {
+		return
+	}
+	cp := *payload
+	key := "team:" + cp.ID
+	urgent := immediate || cp.NeedsYou || isSettledTeamGroupState(cp.State)
+	e.publishCoalesced(ownerID, key, TeamFrameGroupUpdated, cp.SessionID, cp.State, &cp, urgent)
+}
+
 func isTerminalActivityState(state string) bool {
 	switch strings.ToLower(strings.TrimSpace(state)) {
-	case "succeeded", "failed", "cancelled", "deadline_exceeded", "interrupted":
+	case "succeeded", "failed", "cancelled", "deadline_exceeded", "interrupted", "done", "partial":
 		return true
 	default:
 		return false

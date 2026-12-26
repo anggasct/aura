@@ -317,6 +317,7 @@ func commandResult(base *commandResponse, outcome *chatcommand.Outcome) commandR
 	resp.Diagnostic = receipt.Diagnostic
 	resp.OperationID = receipt.OperationID
 	resp.SwitchSessionID = receipt.SwitchSessionID
+	resp.Data = receipt.Data
 	return resp
 }
 

@@ -374,3 +374,134 @@ func TestSessionFullSentenceNamesNewOnlyWhereTheCommandExists(t *testing.T) {
 		})
 	}
 }
+
+type chatDataTakeoverProvider struct {
+	result json.RawMessage
+}
+
+func (p *chatDataTakeoverProvider) SupportsIdempotency() bool { return false }
+
+func (p *chatDataTakeoverProvider) SupportsTakeover() bool { return true }
+
+func (p *chatDataTakeoverProvider) Invoke(context.Context, *effect.Invocation) (effect.Outcome, error) {
+	return effect.Outcome{Succeeded: true, Result: p.result}, nil
+}
+
+func TestChatCarriesStructuredDataThroughInvokeAndResume(t *testing.T) {
+	cat := operation.Catalog{
+		Group: operation.Group{Name: "stafftest", Summary: "staff test"},
+		Descriptors: []operation.Descriptor{
+			{
+				ID:              "stafftest.delegate",
+				Summary:         "delegate work",
+				Exposure:        operation.ExposureAgent,
+				Risk:            operation.RiskChange,
+				Commit:          operation.CommitExternalIdempotent,
+				UntrustedOutput: true,
+				Surfaces:        []operation.Surface{operation.SurfaceAgent, operation.SurfaceChat},
+				SurfaceReason:   "needs active session",
+				Params: []operation.Param{
+					{Name: "task", Kind: operation.KindString, Summary: "task", Required: true, Position: 1, MinLength: 1, MaxLength: 100},
+				},
+				Output: operation.Output{
+					Kind:   operation.OutputRecord,
+					Fields: []operation.OutputField{{Name: "group_id"}, {Name: "note"}},
+				},
+			},
+		},
+	}
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		Catalogs: []operation.Catalog{cat},
+		Bindings: func(*operationtest.Stubs) []operation.Binding {
+			return []operation.Binding{{
+				ID: "stafftest.delegate",
+				Handle: func(_ context.Context, _ *operation.Call) (operation.Result, error) {
+					return operation.Result{Data: json.RawMessage(`{"group_id":"sg-99","note":"hello\u001bworld"}`)}, nil
+				},
+			}}
+		},
+	})
+	chat, err := operation.NewChat(&operation.ChatDeps{Registry: rig.Registry, Capabilities: capabilitytest.Host(t)})
+	if err != nil {
+		t.Fatalf("NewChat: %v", err)
+	}
+	plan := chat.Plan("stafftest", tokens(t, `delegate "check docs"`))
+	if plan.Refusal != nil || plan.Missing != nil {
+		t.Fatalf("Plan = %+v", plan)
+	}
+	reply := chat.Run(t.Context(), &command.OperationRun{
+		Caller:         ownerChat(),
+		Plan:           &plan,
+		IdempotencyKey: "k-data-1",
+	})
+	if reply.Code != command.ErrorCodeOK {
+		t.Fatalf("Run code = %q, lines = %v", reply.Code, reply.Lines)
+	}
+	var got struct {
+		GroupID string `json:"group_id"`
+		Note    string `json:"note"`
+	}
+	if err := json.Unmarshal(reply.Data, &got); err != nil || got.GroupID != "sg-99" {
+		t.Fatalf("reply.Data = %s (%v), want group_id=sg-99", reply.Data, err)
+	}
+	var rec struct {
+		Output struct {
+			Lines []string `json:"lines"`
+			Data  struct {
+				GroupID string `json:"group_id"`
+			} `json:"data"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal(reply.Record, &rec); err != nil || rec.Output.Data.GroupID != "sg-99" || len(rec.Output.Lines) == 0 {
+		t.Fatalf("reply.Record = %s (%v), want output.lines and output.data.group_id=sg-99", reply.Record, err)
+	}
+
+	resumeRig, resumeChat := chatRig(t)
+	resumedPlan := resumeChat.Plan(operationtest.Group, tokens(t, "change notes"))
+	first := resumeChat.Run(t.Context(), &command.OperationRun{
+		Caller:         ownerChat(),
+		Plan:           &resumedPlan,
+		IdempotencyKey: "k-chat-resume-data-1",
+	})
+	if first.Code != command.ErrorCodeOK {
+		t.Fatalf("seed invoke = %+v", first)
+	}
+	staleIntent, err := resumeRig.Executor.Journal().Prepare(t.Context(), &effect.PrepareRequest{
+		SessionID:      operationtest.SessionID,
+		IdempotencyKey: "k-chat-resume-data-2",
+		Provider:       "command",
+		Operation:      operationtest.Change,
+		Classification: effect.ClassificationEffectful,
+		Request:        json.RawMessage(`{"subject":"notes"}`),
+		EventKind:      effect.EventKindChannelRequested,
+	})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if _, err := resumeRig.Executor.Journal().Start(t.Context(), staleIntent.ID); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	expireLease(resumeRig)
+	if claimed, cErr := resumeRig.Executor.Journal().Claim(t.Context(), staleIntent.ID); cErr != nil || !claimed {
+		t.Fatalf("Claim = %v, %v", claimed, cErr)
+	}
+	if _, uErr := resumeRig.DB.ExecContext(t.Context(), `UPDATE effect_intent SET idempotency_key = ? WHERE id = ?`, "k-chat-resume-data-1", staleIntent.ID); uErr != nil {
+		t.Fatalf("update idempotency_key: %v", uErr)
+	}
+	staleIntent.IdempotencyKey = "k-chat-resume-data-1"
+	resumed := resumeChat.Run(t.Context(), &command.OperationRun{
+		Caller:         ownerChat(),
+		Plan:           &resumedPlan,
+		IdempotencyKey: staleIntent.IdempotencyKey,
+		Intent:         staleIntent,
+		Recovery: &command.OperationRecovery{
+			Provider: &chatDataTakeoverProvider{},
+			Settle: func(lines []string, record json.RawMessage) (effect.Outcome, error) {
+				return effect.Outcome{Succeeded: true, Receipt: record, Result: record}, nil
+			},
+		},
+	})
+	if len(resumed.Lines) == 0 || !strings.Contains(string(resumed.Data), operationtest.Change) {
+		t.Fatalf("resumed = %+v (data=%s), want lines and data containing %q", resumed, resumed.Data, operationtest.Change)
+	}
+}

@@ -2497,7 +2497,7 @@ func (b *build) buildTurnRuntime() error {
 			recorder.Turn(ctx, req.AgentID)
 		}
 		channels = b.server.channels
-		if b.commandCenterMod != nil {
+		if b.commandCenterMod != nil || b.staffMod != nil {
 			b.presenceBridge = newCommandCenterPresenceBridge()
 			channels = b.presenceBridge.WrapChannels(channels)
 		}
@@ -4112,6 +4112,14 @@ func (b *build) buildProbe() error {
 		Logger:          b.logger,
 		ShutdownTimeout: time.Duration(cfg.Runtime.ShutdownTimeout),
 	})
+	var approvalCardsForTeam durable.ApprovalCardStore
+	if s.durableApprovals != nil {
+		approvalCardsForTeam = s.durableApprovals.Store()
+	}
+	var teamSvc *appTeamService
+	if b.childMod != nil {
+		teamSvc = newAppTeamService(b.db, b.childMod, b.staffMod, b.registry, b.ledger, approvalCardsForTeam, b.sharedSecretVault(), b.clock.Now)
+	}
 	httpChat, httpChatChecks, err := buildHTTPChat(cfg, b.db, b.engine, b.registry, s.accessRecorder, s.ownerRoute, b.logger, func(deps *httpchat.Deps) {
 		if s.durableApprovals != nil {
 			deps.ApprovalCards = s.durableApprovals.Store()
@@ -4124,6 +4132,9 @@ func (b *build) buildProbe() error {
 		}
 		if b.commandCenterMod != nil {
 			deps.CommandCenter = b.commandCenterMod.Control()
+		}
+		if teamSvc != nil {
+			deps.Team = newHTTPTeamServiceAdapter(teamSvc, b.staffMod, b.childMod)
 		}
 		if cfg.MCPServer.Enabled && cfg.MCPServer.HTTPEnabled && s.operations != nil {
 			if transport, tErr := httpchat.NewMCPTransport(&httpchat.MCPTransportOptions{
@@ -4237,6 +4248,21 @@ func (b *build) buildProbe() error {
 		}); err != nil {
 			activityBridge.Close()
 			return err
+		}
+		var teamSvcPort appchannel.TeamService
+		if teamSvc != nil {
+			teamSvcPort = teamSvc
+			teamBridge := newAppTeamBridge(teamSvc, activityEmitter, s.appNotifier)
+			if s.durableApprovals != nil {
+				s.durableApprovals.onCardSessionChanged = teamBridge.OnApprovalCardSession
+			}
+			if err := b.group.Defer("app_team", func(context.Context) error {
+				teamBridge.Close()
+				return nil
+			}); err != nil {
+				teamBridge.Close()
+				return err
+			}
 		}
 		diagStore, diagErr := diagnostics.NewStore(b.db, &diagnostics.StoreOptions{
 			Config: &cfg.Diagnostics,
@@ -4354,7 +4380,7 @@ func (b *build) buildProbe() error {
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
 			b.artifacts, b.sharedVisionService(), b.speechIntake, b.speechService,
 			s.canvasMod.Service(), imagesSvc, s.talkMod.Manager(), s.telephonyMod.Service(), s.avatarMod.Service(), meetingsSvc, s.reviewerMod, nodesSvc, purchasesSvc, desktopSvc,
-			activitySvc, staffClarifications, activityEmitter, configCtrl, setupCtrl, onPairingOpened,
+			activitySvc, teamSvcPort, staffClarifications, activityEmitter, configCtrl, setupCtrl, onPairingOpened,
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
 			&appWorkspaceWiring{
 				checkpoints:         b.checkpoints,
@@ -4693,6 +4719,24 @@ func (b *build) wireStaffParts() error {
 	if b.staffMod == nil {
 		return nil
 	}
+	if b.presenceBridge != nil {
+		unsubPresence := b.presenceBridge.AttachStaff(b.staffMod, b.childMod, b.registry, b.sharedSecretVault())
+		if err := b.group.Defer("staff_presence_bridge", func(context.Context) error {
+			unsubPresence()
+			return nil
+		}); err != nil {
+			unsubPresence()
+			return err
+		}
+	}
+	ownerClarBridge := newStaffOwnerClarificationBridge(b.staffMod, b.server.channels, b.registry, b.sharedSecretVault(), nil)
+	if err := b.group.Defer("staff_owner_clarification_bridge", func(context.Context) error {
+		ownerClarBridge.Close()
+		return nil
+	}); err != nil {
+		ownerClarBridge.Close()
+		return err
+	}
 	if run := b.staffMod.DispatchRunner(); run != nil {
 		if err := b.group.Add(server.Background("staff_group_dispatcher", func(ctx context.Context) {
 			_ = run(ctx)
@@ -5002,7 +5046,23 @@ func (b *build) buildChatSurface(ctx context.Context) error {
 	if b.commandCenterMod != nil {
 		commandCenter = b.commandCenterMod.Control()
 	}
+	var teamChecklists terminal.TeamChecklistSubscriber
+	var staffClarBridge *terminal.StaffClarificationBridge
+	if b.staffMod != nil {
+		teamChecklists = newStaffTerminalChecklistSubscriber(b.staffMod, b.registry, b.sharedSecretVault())
+		staffClarBridge = terminal.NewStaffClarificationBridge(nil)
+		ownerBridge := newStaffOwnerClarificationBridge(b.staffMod, nil, b.registry, b.sharedSecretVault(), staffClarBridge)
+		staffClarBridge.BindResolver(ownerBridge)
+		if err := b.group.Defer("terminal_staff_clarification_bridge", func(context.Context) error {
+			ownerBridge.Close()
+			return nil
+		}); err != nil {
+			ownerBridge.Close()
+			return err
+		}
+	}
 	var chatOps command.Operations
+	var opGroups []command.Definition
 	if b.db != nil {
 		var hasActiveTurn func(ctx context.Context, sessionID string) (bool, error)
 		if b.engine != nil {
@@ -5019,7 +5079,13 @@ func (b *build) buildChatSurface(ctx context.Context) error {
 			Logger:              b.logger,
 			Clock:               b.clock,
 		})
-		if opReg, opErr := operation.NewRegistry([]operation.Catalog{turnops.Catalog()}, turnOperations.Bindings(), &operation.Deps{
+		catalogs := []operation.Catalog{turnops.Catalog()}
+		bindings := append([]operation.Binding(nil), turnOperations.Bindings()...)
+		if b.staffMod != nil {
+			catalogs = append(catalogs, staff.Catalog())
+			bindings = append(bindings, b.staffMod.Bindings()...)
+		}
+		if opReg, opErr := operation.NewRegistry(catalogs, bindings, &operation.Deps{
 			DB:     b.db,
 			Files:  b.operationFiles(),
 			Clock:  b.clock,
@@ -5030,28 +5096,32 @@ func (b *build) buildChatSurface(ctx context.Context) error {
 				Capabilities: b.result.CapabilityReport.Active(),
 			}); cErr == nil {
 				chatOps = opChat
+				opGroups = operation.ChatGroups(catalogs)
 			}
 		}
 	}
 	console, err := terminal.New(&terminal.Deps{
-		Runner:          runner,
-		Sessions:        sessions,
-		Renderer:        terminal.PlainRenderer{},
-		In:              opts.In,
-		Out:             opts.Out,
-		Diag:            opts.Diag,
-		Config:          cfg.Terminal,
-		Principal:       principal.OwnerID,
-		SessionID:       sessionID,
-		AgentID:         chat.agentID,
-		Skills:          skillList,
-		Operations:      chatOps,
-		CommandRecorder: commandRecorder,
-		CloseInput:      closeInput,
-		TTY:             tty,
-		Approvals:       approvals,
-		Clarifications:  clarifications,
-		CommandCenter:   commandCenter,
+		Runner:              runner,
+		Sessions:            sessions,
+		Renderer:            terminal.PlainRenderer{},
+		In:                  opts.In,
+		Out:                 opts.Out,
+		Diag:                opts.Diag,
+		Config:              cfg.Terminal,
+		Principal:           principal.OwnerID,
+		SessionID:           sessionID,
+		AgentID:             chat.agentID,
+		Skills:              skillList,
+		Operations:          chatOps,
+		OperationGroups:     opGroups,
+		CommandRecorder:     commandRecorder,
+		CloseInput:          closeInput,
+		TTY:                 tty,
+		Approvals:           approvals,
+		Clarifications:      clarifications,
+		StaffClarifications: staffClarBridge,
+		CommandCenter:       commandCenter,
+		TeamChecklists:      teamChecklists,
 	})
 	if err != nil {
 		return err

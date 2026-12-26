@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,7 +12,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	kitclarify "github.com/anggasct/aura/internal/channels/kit/clarify"
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/principal"
 )
 
 type clarificationAsk struct {
@@ -299,4 +302,128 @@ func serveClarificationPrompt(
 		Answers: answers,
 	})
 	return nil
+}
+
+const maxTerminalStaffQuestions = 128
+
+type StaffClarificationBridge struct {
+	mu       sync.Mutex
+	resolver kitclarify.OwnerQuestionResolver
+	open     map[string]kitclarify.OwnerQuestionPrompt
+	order    []string
+	notify   chan kitclarify.OwnerQuestionPrompt
+}
+
+func NewStaffClarificationBridge(resolver kitclarify.OwnerQuestionResolver) *StaffClarificationBridge {
+	return &StaffClarificationBridge{
+		resolver: resolver,
+		open:     make(map[string]kitclarify.OwnerQuestionPrompt),
+		notify:   make(chan kitclarify.OwnerQuestionPrompt, 32),
+	}
+}
+
+func (b *StaffClarificationBridge) BindResolver(resolver kitclarify.OwnerQuestionResolver) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.resolver = resolver
+	b.mu.Unlock()
+}
+
+func (b *StaffClarificationBridge) Enqueue(prompt *kitclarify.OwnerQuestionPrompt) {
+	if b == nil || prompt == nil || strings.TrimSpace(prompt.TokenID) == "" {
+		return
+	}
+	cp := *prompt
+	b.mu.Lock()
+	if b.open == nil {
+		b.open = make(map[string]kitclarify.OwnerQuestionPrompt)
+	}
+	_, exists := b.open[cp.TokenID]
+	if !exists && len(b.open) >= maxTerminalStaffQuestions && len(b.order) > 0 {
+		oldest := b.order[0]
+		b.order = b.order[1:]
+		delete(b.open, oldest)
+	}
+	b.open[cp.TokenID] = cp
+	if !exists {
+		b.order = append(b.order, cp.TokenID)
+	}
+	b.mu.Unlock()
+	if !exists {
+		select {
+		case b.notify <- cp:
+		default:
+		}
+	}
+}
+
+func (b *StaffClarificationBridge) Close(tokenID string) {
+	if b == nil || strings.TrimSpace(tokenID) == "" {
+		return
+	}
+	b.mu.Lock()
+	delete(b.open, tokenID)
+	b.order = slices.DeleteFunc(b.order, func(id string) bool { return id == tokenID })
+	b.mu.Unlock()
+}
+
+func (b *StaffClarificationBridge) notifyCh() <-chan kitclarify.OwnerQuestionPrompt {
+	if b == nil {
+		return nil
+	}
+	return b.notify
+}
+
+func (b *StaffClarificationBridge) PendingForSession(sessionID string) []kitclarify.OwnerQuestionPrompt {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]kitclarify.OwnerQuestionPrompt, 0, len(b.order))
+	for _, id := range b.order {
+		p, ok := b.open[id]
+		if !ok {
+			continue
+		}
+		if sessionID == "" || p.ParentSessionID == "" || p.ParentSessionID == sessionID {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (b *StaffClarificationBridge) Answer(ctx context.Context, tokenID, answer string) error {
+	if b == nil {
+		return errors.New("terminal: staff clarification resolver is unavailable")
+	}
+	b.mu.Lock()
+	resolver := b.resolver
+	b.mu.Unlock()
+	if resolver == nil {
+		return errors.New("terminal: staff clarification resolver is unavailable")
+	}
+	if err := resolver.AnswerOwnerQuestion(ctx, tokenID, answer, principal.OwnerID); err != nil {
+		return err
+	}
+	b.Close(tokenID)
+	return nil
+}
+
+func formatTerminalStaffPrompt(p *kitclarify.OwnerQuestionPrompt) string {
+	if p == nil {
+		return ""
+	}
+	persona := cmp.Or(strings.TrimSpace(p.PersonaName), "Worker")
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n[%s] (%s)\n", sanitizeText(persona), sanitizeText(p.TokenID))
+	b.WriteString(sanitizeText(strings.TrimSpace(p.Question)))
+	b.WriteByte('\n')
+	if ctxSummary := strings.TrimSpace(p.ContextSummary); ctxSummary != "" {
+		fmt.Fprintf(&b, "Context: %s\n", sanitizeText(ctxSummary))
+	}
+	fmt.Fprintf(&b, "Answer with /staff answer %s <answer> (or type your answer directly when one question is open).\n", sanitizeText(p.TokenID))
+	return b.String()
 }

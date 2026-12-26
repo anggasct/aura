@@ -146,6 +146,9 @@ func (a *Adapter) handleUpdate(ctx context.Context, item *update) error {
 	if a.clarificationHeld(ctx, msg, envelope.Parts[0].Text, envelope) {
 		return nil
 	}
+	if a.ownerQuestionHeld(ctx, msg, envelope.Parts[0].Text, envelope) {
+		return nil
+	}
 	a.rememberTarget(envelope.ConversationID, &approvalTarget{
 		binding: approval.Binding{
 			Principal: envelope.PrincipalID,

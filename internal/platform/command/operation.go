@@ -177,7 +177,7 @@ func (d *Dispatcher) Resume(ctx context.Context, req *ResumeRequest) (result Res
 }
 
 func (r *OperationReply) result() Result {
-	res := Result{Lines: r.Lines, Diagnostic: r.Code != ErrorCodeOK, Code: r.Code, Record: r.Record, Fate: r.Fate}
+	res := Result{Lines: r.Lines, Diagnostic: r.Code != ErrorCodeOK, Code: r.Code, Record: r.Record, Data: r.Data, Fate: r.Fate}
 	if r.SessionID != "" {
 		res.Session = &Session{ID: r.SessionID}
 	}

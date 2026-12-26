@@ -20935,6 +20935,52 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/v1/app/team/groups",
+      "auth": "owner_chat",
+      "response_fields": [
+        "generated_at",
+        "groups"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/team/groups/:group_id",
+      "auth": "owner_chat",
+      "response_fields": [
+        "check",
+        "completed_at",
+        "cost_known",
+        "counts",
+        "created_at",
+        "id",
+        "max_cost_micros",
+        "needs_you",
+        "queued",
+        "round",
+        "session_id",
+        "session_title",
+        "spent_micros",
+        "state",
+        "tainted",
+        "tasks",
+        "title",
+        "updated_at"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/team/tasks/:child_id",
+      "auth": "owner_chat",
+      "response_fields": [
+        "asked",
+        "events",
+        "group_id",
+        "output",
+        "task"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/v1/app/web/auth/login/begin",
       "auth": "public",
@@ -21315,6 +21361,7 @@
       "sync.required",
       "system.update.completed",
       "system.update.progress",
+      "team.group.updated",
       "web.browser_login.pending"
     ],
     "client_types": [
