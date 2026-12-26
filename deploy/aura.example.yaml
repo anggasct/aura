@@ -12,8 +12,8 @@
 # settings and env var overrides, which are always locked).
 # Validate any edits with: aura config check --config /path/to/config.yaml
 #
-# Secrets must always be referenced via vault://name, env://VAR, or
-# file:///abs/path; never embed raw API keys or channel tokens in YAML.
+# Secrets must always be referenced via vault://name, env://VAR,
+# or file:///abs/path; never embed raw API keys or channel tokens in YAML.
 version: 1
 # config_mode: gitops_locked    # Uncomment to lock YAML-defined settings and block UI overrides for them.
 
