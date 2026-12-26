@@ -1442,7 +1442,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			bypass:            true,
 			preGate:           preGate,
 			strict:            strict,
-			expiry:            b.absoluteApprovalExpiry(canonical.Deadline),
+			expiry:            b.absoluteApprovalExpiryWithTTL(canonical.Deadline, effectiveApprovalTTL(definition, &dynDecision)),
 		}
 		authOutcome, err = b.authorize(ctx, slot, call)
 		approvalState = authOutcome.State
@@ -1565,7 +1565,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				}
 			}
 		}
-		call.expiry = b.absoluteApprovalExpiry(canonical.Deadline)
+		call.expiry = b.absoluteApprovalExpiryWithTTL(canonical.Deadline, effectiveApprovalTTL(definition, &dynDecision))
 		authOutcome, err = b.authorize(ctx, slot, call)
 		approvalState = authOutcome.State
 		if err != nil {
@@ -2456,7 +2456,28 @@ func (b *Broker) now() time.Time {
 	return time.Now()
 }
 
+func effectiveApprovalTTL(definition *tools.Definition, dyn *DynamicPolicyDecision) time.Duration {
+	if dyn != nil && dyn.ApprovalTTL > 0 {
+		return dyn.ApprovalTTL
+	}
+	if definition != nil && definition.ApprovalTTL > 0 {
+		return definition.ApprovalTTL
+	}
+	return 0
+}
+
 func (b *Broker) absoluteApprovalExpiry(deadline time.Time) time.Time {
+	return b.absoluteApprovalExpiryWithTTL(deadline, 0)
+}
+
+func (b *Broker) absoluteApprovalExpiryWithTTL(deadline time.Time, ttl time.Duration) time.Time {
+	if ttl > 0 {
+		ttlExpiry := b.now().Add(ttl)
+		if !deadline.IsZero() && deadline.Before(ttlExpiry) {
+			return deadline
+		}
+		return ttlExpiry
+	}
 	if !deadline.IsZero() {
 		return deadline
 	}

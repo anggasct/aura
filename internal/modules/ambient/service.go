@@ -29,6 +29,7 @@ type ServiceDeps struct {
 	HaltGate              ConstitutionGate
 	HostVerifier          HostStateVerifier
 	Dispatcher            ActuatorDispatcher
+	UnifiedRules          UnifiedRulePort
 	LeaseKey              ed25519.PrivateKey
 	LeaseIssuer           *LeaseIssuer
 	ScriptSandboxOverride *bool
@@ -54,6 +55,7 @@ type Service struct {
 	scripts               ScriptEvaluator
 	triggerPin            TriggerPinResolver
 	dispatcher            ActuatorDispatcher
+	unifiedRules          UnifiedRulePort
 	scriptSandboxOverride *bool
 	now                   func() time.Time
 	logger                *slog.Logger
@@ -108,6 +110,7 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		scripts:               deps.Scripts,
 		triggerPin:            deps.TriggerPin,
 		dispatcher:            deps.Dispatcher,
+		unifiedRules:          deps.UnifiedRules,
 		scriptSandboxOverride: deps.ScriptSandboxOverride,
 		now:                   now,
 		logger:                logger,
@@ -164,6 +167,52 @@ func (s *Service) ListNodes(ctx context.Context, filter *NodeListFilter) ([]Node
 	return s.store.ListNodes(ctx, filter)
 }
 
+func (s *Service) BackfillMaxHazardClass(ctx context.Context) error {
+	return s.store.BackfillMaxHazardClass(ctx)
+}
+
+func (s *Service) ListHomeNodes(ctx context.Context, ownerID string) ([]NodeRecord, error) {
+	return s.store.ListHomeNodes(ctx, ownerID)
+}
+
+func (s *Service) UpdateNodeHomeChoice(ctx context.Context, ownerID, nodeID string, choice *AccessChoice, customName, areaID, areaName *string) (NodeRecord, error) {
+	return s.store.UpdateNodeHomeChoice(ctx, ownerID, nodeID, choice, customName, areaID, areaName, s.now().UTC())
+}
+
+func (s *Service) ForgetMissingNode(ctx context.Context, ownerID, nodeID string) error {
+	rec, err := s.store.GetNode(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+	if ownerID != "" && rec.OwnerID != ownerID {
+		return errorf(ErrorCodeOwnerOnly, "ambient node %q does not belong to owner", nodeID)
+	}
+	return s.store.DeleteNode(ctx, nodeID)
+}
+
+func (s *Service) ListLegacyRules(ctx context.Context) ([]RuleRecord, error) {
+	return s.store.ListLegacyRules(ctx)
+}
+
+func (s *Service) DeleteLegacyRule(ctx context.Context, ruleID string) error {
+	return s.store.DeleteLegacyRule(ctx, ruleID)
+}
+
+func (s *Service) DirectActuateFromHomeRule(ctx context.Context, ownerID, nodeID, actuatorID, action string, params map[string]any, idempotencyKey string) (ActuationResponse, error) {
+	return s.Actuate(ctx, &ActuationRequest{
+		OwnerID:        ownerID,
+		NodeID:         nodeID,
+		ActuatorID:     actuatorID,
+		Action:         action,
+		Params:         params,
+		Critical:       false,
+		DirectRule:     true,
+		Tainted:        true,
+		SessionID:      "ambient:" + ownerID,
+		IdempotencyKey: idempotencyKey,
+	})
+}
+
 func (s *Service) NodeOnline(ctx context.Context, node *NodeRecord) bool {
 	if node == nil || node.Status != NodeStatusActive {
 		return false
@@ -182,10 +231,16 @@ func (s *Service) UpsertRule(ctx context.Context, rule *RuleRecord) (RuleRecord,
 	if err := ValidateRule(ctx, rule, s.store); err != nil {
 		return RuleRecord{}, err
 	}
+	if s.unifiedRules != nil {
+		return s.unifiedRules.UpsertAmbientRule(ctx, rule)
+	}
 	return s.store.UpsertRule(ctx, rule, s.now().UTC())
 }
 
 func (s *Service) ListRules(ctx context.Context, ownerID, eventKind string, enabledOnly bool) ([]RuleRecord, error) {
+	if s.unifiedRules != nil {
+		return s.unifiedRules.ListAmbientRules(ctx, ownerID, eventKind, enabledOnly)
+	}
 	return s.store.ListRules(ctx, ownerID, eventKind, enabledOnly)
 }
 
@@ -316,6 +371,21 @@ func (s *Service) IngestEvent(ctx context.Context, env *EventEnvelope) (IngestRe
 	payloadMap := make(map[string]any)
 	if len(env.PayloadJSON) > 0 {
 		_ = json.Unmarshal(env.PayloadJSON, &payloadMap)
+	}
+
+	if s.unifiedRules != nil {
+		res, evalErr := s.unifiedRules.EvaluateAmbientEvent(ctx, &node, env, payloadMap, logRec.ID, now)
+		if evalErr != nil {
+			_ = s.store.UpdateEventOutcome(ctx, logRec.ID, EventOutcomeDropped)
+			return res, evalErr
+		}
+		if res.EventID == "" {
+			res.EventID = logRec.ID
+		}
+		if err := s.store.UpdateEventOutcome(ctx, logRec.ID, res.Outcome); err != nil {
+			return res, err
+		}
+		return res, nil
 	}
 
 	rules, err := s.store.ListRules(ctx, node.OwnerID, env.EventKind, true)

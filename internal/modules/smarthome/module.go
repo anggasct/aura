@@ -14,22 +14,31 @@ import (
 )
 
 type ModuleDeps struct {
-	Config     Config
-	DB         *sql.DB
-	Bridge     HomeBridge
-	Resolver   egress.Resolver
-	Vault      *secret.Vault
-	Effects    *effect.Executor
-	Sessions   SessionEnsurer
-	Notifier   Notifier
-	OwnerDest  OwnerDestination
-	Escalator  EscalationRunner
-	Scripts    ScriptEvaluator
-	TriggerPin TriggerPinResolver
-	Canvas     CanvasPresenter
-	HaltGate   HaltGate
-	Logger     *slog.Logger
-	Now        func() time.Time
+	Config          Config
+	DB              *sql.DB
+	Bridge          HomeBridge
+	Resolver        egress.Resolver
+	Vault           *secret.Vault
+	StateDir        string
+	Effects         *effect.Executor
+	Sessions        SessionEnsurer
+	Notifier        Notifier
+	OwnerDest       OwnerDestination
+	Escalator       EscalationRunner
+	Scripts         ScriptEvaluator
+	TriggerPin      TriggerPinResolver
+	Canvas          CanvasPresenter
+	HaltGate        HaltGate
+	AmbientActuator AmbientActuatorPort
+	SecretPersist   SecretPersistence
+	ConfigPersist   ConfigPersistence
+	RuleDrafter     RuleDrafter
+	EventSink       HomeEventSink
+	Telephony       TelephonyDialer
+	BridgeFactory   func(Config) (HomeBridge, error)
+	DiscoverFn      func(context.Context) ([]DiscoveryCandidate, error)
+	Logger          *slog.Logger
+	Now             func() time.Time
 }
 
 type Module struct {
@@ -68,30 +77,38 @@ func New(deps *ModuleDeps) (*Module, error) {
 		}
 	}
 	svc, err := NewService(&ServiceDeps{
-		Config:     deps.Config,
-		Store:      store,
-		Bridge:     bridge,
-		Effects:    deps.Effects,
-		Sessions:   deps.Sessions,
-		Notifier:   deps.Notifier,
-		OwnerDest:  deps.OwnerDest,
-		Escalator:  deps.Escalator,
-		Scripts:    deps.Scripts,
-		TriggerPin: deps.TriggerPin,
-		Canvas:     deps.Canvas,
-		HaltGate:   deps.HaltGate,
-		Logger:     deps.Logger,
-		Now:        deps.Now,
+		Config:          deps.Config,
+		Store:           store,
+		Bridge:          bridge,
+		Resolver:        deps.Resolver,
+		Vault:           deps.Vault,
+		StateDir:        deps.StateDir,
+		Effects:         deps.Effects,
+		Sessions:        deps.Sessions,
+		Notifier:        deps.Notifier,
+		OwnerDest:       deps.OwnerDest,
+		Escalator:       deps.Escalator,
+		Scripts:         deps.Scripts,
+		TriggerPin:      deps.TriggerPin,
+		Canvas:          deps.Canvas,
+		HaltGate:        deps.HaltGate,
+		AmbientActuator: deps.AmbientActuator,
+		SecretPersist:   deps.SecretPersist,
+		ConfigPersist:   deps.ConfigPersist,
+		RuleDrafter:     deps.RuleDrafter,
+		EventSink:       deps.EventSink,
+		Telephony:       deps.Telephony,
+		BridgeFactory:   deps.BridgeFactory,
+		DiscoverFn:      deps.DiscoverFn,
+		Logger:          deps.Logger,
+		Now:             deps.Now,
 	})
 	if err != nil {
 		return nil, err
 	}
-	var rec *Reconciler
-	if bridge != nil {
-		rec, err = NewReconciler(store, bridge)
-		if err != nil {
-			return nil, err
-		}
+	rec, err := NewDynamicReconciler(store, svc.Bridge)
+	if err != nil {
+		return nil, err
 	}
 	ops, err := NewOperations(svc)
 	if err != nil {
@@ -136,6 +153,13 @@ func (m *Module) Bindings() []operation.Binding {
 
 func (m *Module) Behaviors() []operation.Behavior {
 	return m.operations.Behaviors()
+}
+
+func (m *Module) ApplyConfig(ctx context.Context, cfg *Config) error {
+	if m == nil || m.service == nil {
+		return errorf(ErrorCodeInvalidArgument, "smarthome module is not initialized")
+	}
+	return m.service.ApplyConfig(ctx, cfg)
 }
 
 func (m *Module) Run(ctx context.Context) error {

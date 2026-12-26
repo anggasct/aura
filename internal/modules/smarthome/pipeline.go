@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/effect"
+	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/trigger"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/usage"
@@ -89,6 +91,9 @@ type ServiceDeps struct {
 	Config               Config
 	Store                *SQLiteStore
 	Bridge               HomeBridge
+	Resolver             egress.Resolver
+	Vault                *secret.Vault
+	StateDir             string
 	Effects              *effect.Executor
 	Sessions             SessionEnsurer
 	Notifier             Notifier
@@ -98,15 +103,28 @@ type ServiceDeps struct {
 	TriggerPin           TriggerPinResolver
 	Canvas               CanvasPresenter
 	HaltGate             HaltGate
+	AmbientActuator      AmbientActuatorPort
+	SecretPersist        SecretPersistence
+	ConfigPersist        ConfigPersistence
+	RuleDrafter          RuleDrafter
+	EventSink            HomeEventSink
+	Telephony            TelephonyDialer
+	BridgeFactory        func(Config) (HomeBridge, error)
+	DiscoverFn           func(context.Context) ([]DiscoveryCandidate, error)
 	Logger               *slog.Logger
 	Now                  func() time.Time
 	ScriptSandboxEnabled func() bool
 }
 
 type Service struct {
+	cfgMu                sync.RWMutex
 	cfg                  Config
 	store                *SQLiteStore
+	bridgeMu             sync.RWMutex
 	bridge               HomeBridge
+	resolver             egress.Resolver
+	vault                *secret.Vault
+	stateDir             string
 	effects              *effect.Executor
 	sessions             SessionEnsurer
 	notifier             Notifier
@@ -116,12 +134,21 @@ type Service struct {
 	triggerPin           TriggerPinResolver
 	canvas               CanvasPresenter
 	haltGate             HaltGate
+	ambientActuator      AmbientActuatorPort
+	secretPersist        SecretPersistence
+	configPersist        ConfigPersistence
+	ruleDrafter          RuleDrafter
+	eventSink            HomeEventSink
+	telephony            TelephonyDialer
+	bridgeFactory        func(Config) (HomeBridge, error)
+	discoverFn           func(context.Context) ([]DiscoveryCandidate, error)
 	presence             *PresenceTracker
 	bus                  *AmbientEventBus
 	metrics              *Metrics
 	logger               *slog.Logger
 	now                  func() time.Time
 	scriptSandboxEnabled func() bool
+	reloadCh             chan struct{}
 
 	stateMu      sync.RWMutex
 	bridgeStatus BridgeStatus
@@ -132,8 +159,22 @@ type Service struct {
 	debounceMu sync.Mutex
 	debounceAt map[string]time.Time
 
-	canvasMu       sync.Mutex
-	lastCanvasSync time.Time
+	ctxMu   sync.Mutex
+	ctxRing []trackedContextEntry
+
+	cmdMu       sync.Mutex
+	pendingCmds map[string]*pendingUICommand
+	cmdStopCh   chan struct{}
+	cmdWG       sync.WaitGroup
+
+	loopMu      sync.Mutex
+	loopFirings map[string][]time.Time
+
+	alertMu     sync.RWMutex
+	ackedAlerts map[string]time.Time
+
+	findMu     sync.Mutex
+	lastFindAt time.Time
 }
 
 type entityRateBucket struct {
@@ -165,6 +206,9 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		cfg:                  deps.Config,
 		store:                deps.Store,
 		bridge:               deps.Bridge,
+		resolver:             deps.Resolver,
+		vault:                deps.Vault,
+		stateDir:             deps.StateDir,
 		effects:              deps.Effects,
 		sessions:             deps.Sessions,
 		notifier:             deps.Notifier,
@@ -174,12 +218,21 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		triggerPin:           deps.TriggerPin,
 		canvas:               deps.Canvas,
 		haltGate:             deps.HaltGate,
+		ambientActuator:      deps.AmbientActuator,
+		secretPersist:        deps.SecretPersist,
+		configPersist:        deps.ConfigPersist,
+		ruleDrafter:          deps.RuleDrafter,
+		eventSink:            deps.EventSink,
+		telephony:            deps.Telephony,
+		bridgeFactory:        deps.BridgeFactory,
+		discoverFn:           deps.DiscoverFn,
 		presence:             NewPresenceTracker(deps.Store, deps.Bridge, deps.Config.SyncPresenceToHAEntity, nowFn),
 		bus:                  NewAmbientEventBus(),
 		metrics:              NewMetrics(),
 		logger:               logger,
 		now:                  nowFn,
 		scriptSandboxEnabled: sandboxCheck,
+		reloadCh:             make(chan struct{}, 1),
 		bridgeStatus: BridgeStatus{
 			Online:       false,
 			OfflineSince: nowFn().UTC(),
@@ -187,22 +240,42 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		},
 		rateBuckets: make(map[string]*entityRateBucket),
 		debounceAt:  make(map[string]time.Time),
+		pendingCmds: make(map[string]*pendingUICommand),
+		loopFirings: make(map[string][]time.Time),
+		ackedAlerts: make(map[string]time.Time),
 	}
 	return svc, nil
 }
 
-func (s *Service) Store() *SQLiteStore        { return s.store }
-func (s *Service) Bridge() HomeBridge         { return s.bridge }
+func (s *Service) Store() *SQLiteStore { return s.store }
+
+func (s *Service) Bridge() HomeBridge {
+	if s == nil {
+		return nil
+	}
+	s.bridgeMu.RLock()
+	defer s.bridgeMu.RUnlock()
+	return s.bridge
+}
+
 func (s *Service) Presence() *PresenceTracker { return s.presence }
 func (s *Service) Metrics() *Metrics          { return s.metrics }
-func (s *Service) Config() Config             { return s.cfg }
+
+func (s *Service) Config() Config {
+	if s == nil {
+		return Default()
+	}
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg
+}
 
 func (s *Service) SubscribeAmbientEvents(fn func(context.Context, *AmbientEventFrame)) func() {
 	return s.bus.Subscribe(fn)
 }
 
 func (s *Service) NodeContractSnapshot(ctx context.Context) (NodeContractSnapshot, error) {
-	entities, err := s.store.ListEntities(ctx, &EntityListFilter{Limit: 500})
+	entities, err := s.store.ListEntities(ctx, &EntityListFilter{Unlimited: true})
 	if err != nil {
 		return NodeContractSnapshot{}, err
 	}
@@ -231,10 +304,11 @@ func (s *Service) EnsureOnlineOrProbe(ctx context.Context) bool {
 	if status.Online {
 		return true
 	}
-	if status.Reason != "not_connected" || s.bridge == nil {
+	bridge := s.Bridge()
+	if status.Reason != "not_connected" || bridge == nil {
 		return false
 	}
-	info, err := s.bridge.Probe(ctx)
+	info, err := bridge.Probe(ctx)
 	if err != nil {
 		if fault.HasCode(err, ErrorCodeAuthFailed) {
 			s.SetBridgeOnline(false, "auth_failed")
@@ -268,60 +342,25 @@ func (s *Service) SetBridgeOnline(online bool, reason string) {
 			s.bridgeStatus.AuthFailed = true
 		}
 	}
+	offlineSince := formatTime(s.bridgeStatus.OfflineSince)
 	s.stateMu.Unlock()
 
 	s.metrics.SetWSOnline(online)
 	if !online && reason != "" && reason != "context_canceled" {
 		s.metrics.IncWSReconnect(reason)
 	}
+	s.emitHomeEvent(&HomeEvent{
+		Kind: "connection",
+		Connection: &HomeConnectionEvent{
+			Online:       online,
+			Reason:       reason,
+			OfflineSince: offlineSince,
+		},
+	})
 }
 
 func (s *Service) Run(ctx context.Context) error {
-	if s == nil || s.bridge == nil {
-		return errorf(ErrorCodeUnavailable, "smarthome service requires an initialized bridge")
-	}
-	pruneTicker := time.NewTicker(defaultPruneInterval)
-	defer pruneTicker.Stop()
-
-	doneCh := make(chan error, 1)
-	go func() {
-		doneCh <- s.bridge.Subscribe(ctx, func(evCtx context.Context, evt *StateChangeEvent) {
-			if _, err := s.HandleStateChange(evCtx, evt); err != nil {
-				s.logger.WarnContext(evCtx, "smarthome event handling failed", "component", "smarthome", "error", err.Error())
-			}
-		}, func(online bool, reason string) {
-			s.SetBridgeOnline(online, reason)
-			if online {
-				if info, err := s.bridge.Probe(ctx); err == nil {
-					s.stateMu.Lock()
-					s.bridgeStatus.HAVersion = info.Version
-					s.stateMu.Unlock()
-				}
-			}
-			_ = s.RefreshCanvas(ctx, true)
-		})
-	}()
-
-	for {
-		select {
-		case <-ctx.Done():
-			<-doneCh
-			return ctx.Err()
-		case err := <-doneCh:
-			if fault.HasCode(err, ErrorCodeAuthFailed) {
-				s.SetBridgeOnline(false, "auth_failed")
-				s.notifyAuthFailed(ctx)
-				<-ctx.Done()
-				return ctx.Err()
-			}
-			return err
-		case <-pruneTicker.C:
-			retention := time.Duration(s.cfg.EventLogRetention)
-			if retention > 0 {
-				_, _ = s.store.PruneExpired(ctx, retention, s.now().UTC())
-			}
-		}
-	}
+	return s.RunSupervisor(ctx)
 }
 
 func (s *Service) notifyAuthFailed(ctx context.Context) {
@@ -337,21 +376,24 @@ func (s *Service) notifyAuthFailed(ctx context.Context) {
 		Priority:         PriorityWarning,
 		DestinationAlias: dest,
 		Title:            "Home Assistant authentication failed",
-		Body:             "Home Assistant rejected the configured token. Update token_ref and restart Aura.",
+		Body:             "Home Assistant rejected your key. Paste a new key in Smart Home settings.",
 		Tainted:          false,
 	})
 }
 
 func (s *Service) SyncDevices(ctx context.Context) (added, updated, total int, err error) {
-	if s.bridge == nil {
+	bridge := s.Bridge()
+	if bridge == nil {
 		return 0, 0, 0, operation.NotPerformed(ErrorCodeBridgeOffline, errorf(ErrorCodeBridgeOffline, "smarthome bridge is unavailable"))
 	}
-	snaps, err := s.bridge.ListEntities(ctx)
+	snaps, err := bridge.ListEntities(ctx)
 	if err != nil {
 		return 0, 0, 0, err
 	}
 	now := s.now().UTC()
+	present := make(map[string]struct{}, len(snaps))
 	for i := range snaps {
+		present[snaps[i].EntityID] = struct{}{}
 		_, getErr := s.store.GetEntity(ctx, snaps[i].EntityID)
 		existed := getErr == nil
 		if _, upsertErr := s.store.UpsertSyncedEntity(ctx, &snaps[i], now); upsertErr != nil {
@@ -364,8 +406,10 @@ func (s *Service) SyncDevices(ctx context.Context) (added, updated, total int, e
 		}
 		total++
 	}
+	_, _ = s.store.MarkMissingEntities(ctx, present, now)
 	s.SetBridgeOnline(true, "synced")
-	_ = s.RefreshCanvas(ctx, false)
+	newCount := s.NewPendingCount(ctx)
+	s.emitHomeEvent(&HomeEvent{Kind: "inventory_changed", NewCount: &newCount})
 	return added, updated, total, nil
 }
 
@@ -393,8 +437,46 @@ func (s *Service) HandleStateChange(ctx context.Context, evt *StateChangeEvent) 
 		occurredAt = now
 	}
 	_ = s.store.UpdateEntityLiveState(ctx, evt.NewState, now)
+	s.notifyPendingCommandsOnStateChange(evt.NewState)
+
+	if updatedEnt, getErr := s.store.GetEntity(ctx, evt.EntityID); getErr == nil {
+		ent = updatedEnt
+		s.emitHomeEvent(&HomeEvent{
+			Kind:     "entity_state",
+			EntityID: updatedEnt.EntityID,
+			Entity:   &updatedEnt,
+		})
+		if alertKind, alertMsg, active := detectEntityAlert(&updatedEnt); active {
+			s.emitHomeEvent(&HomeEvent{
+				Kind:     "alert",
+				EntityID: updatedEnt.EntityID,
+				Alert: &HomeAlert{
+					ID:          "ha_" + updatedEnt.EntityID,
+					EntityID:    updatedEnt.EntityID,
+					DisplayName: updatedEnt.DisplayName(),
+					RoomID:      updatedEnt.AreaID,
+					RoomName:    updatedEnt.AreaName,
+					Kind:        alertKind,
+					Message:     alertMsg,
+					Since:       occurredAt,
+				},
+			})
+		}
+	}
+
 	if evt.InitialSync {
 		return OutcomeNoop, nil
+	}
+
+	hopDepth := 0
+	evCtx := evt.Context
+	if evCtx.ID == "" && evt.NewState != nil {
+		evCtx = evt.NewState.Context
+	}
+	if tracked, found := s.lookupAuraContext(&evCtx, now); found && tracked.origin == contextOriginAuraRule {
+		hopDepth = tracked.hopDepth
+	} else if evCtx.ID != "" || evCtx.UserID != "" || evCtx.ParentID != "" {
+		_ = s.recordManualOverrideIfTargeted(ctx, ent.EntityID, "manual_switch", "manual_switch", now)
 	}
 
 	frame := buildAmbientEventFrame(&ent, evt, occurredAt)
@@ -411,74 +493,14 @@ func (s *Service) HandleStateChange(ctx context.Context, evt *StateChangeEvent) 
 	}
 
 	presence := s.CurrentPresence(ctx).Status
-	rules, err := s.store.ListRules(ctx, true)
-	if err != nil {
-		return OutcomeDropped, err
+	evOutcome, firedRuleID, matchedAny, evalErr := s.evaluateHomeRulesForStateChange(ctx, &ent, &frame, presence, hopDepth, now)
+	if evalErr != nil {
+		_ = s.store.UpdateEventLogOutcome(ctx, eventLogID, OutcomeDropped, firedRuleID)
+		return evOutcome, evalErr
 	}
-
-	for i := range rules {
-		rule := &rules[i]
-		if !MatchRule(rule, &frame, presence, now) {
-			continue
-		}
-		if strings.TrimSpace(rule.ScriptSkillRef) != "" {
-			if !s.scriptSandboxEnabled() {
-				_ = s.store.UpdateEventLogOutcome(ctx, eventLogID, OutcomeDropped, rule.ID)
-				return OutcomeDropped, errorf(ErrorCodeCapabilityUnavailable, "sandboxed trigger scripts are unavailable on this platform")
-			}
-			if s.scripts == nil {
-				_ = s.store.UpdateEventLogOutcome(ctx, eventLogID, OutcomeDropped, rule.ID)
-				return OutcomeDropped, errorf(ErrorCodeCapabilityUnavailable, "trigger script runner is not configured")
-			}
-			scriptIn, marshalErr := json.Marshal(frame)
-			if marshalErr != nil {
-				return OutcomeDropped, marshalErr
-			}
-			outcome := s.scripts.Evaluate(ctx, &trigger.Spec{
-				SkillID:      rule.ScriptSkillRef,
-				Script:       rule.ScriptRelPath,
-				ScriptSHA256: rule.ScriptSHA256,
-				Mode:         trigger.ModeDirectBroadcast,
-			}, &trigger.Input{
-				Source:    "smart_home",
-				ID:        rule.ID,
-				EventID:   frame.DedupeKey,
-				EventType: frame.EventKind,
-				Timestamp: now,
-				Body:      scriptIn,
-			})
-			if outcome.Status == trigger.StatusScriptFailed {
-				_ = s.store.UpdateEventLogOutcome(ctx, eventLogID, OutcomeDropped, rule.ID)
-				return OutcomeDropped, errorf(ErrorCodeUnavailable, "trigger script failed: %s", outcome.ErrorCode)
-			}
-			if outcome.Status != trigger.StatusTriggered {
-				continue
-			}
-		}
-
-		if rule.DebounceSeconds > 0 && !s.passDebounce(rule.ID, time.Duration(rule.DebounceSeconds)*time.Second, now) {
-			_ = s.store.UpdateEventLogOutcome(ctx, eventLogID, OutcomeNoop, rule.ID)
-			return OutcomeNoop, nil
-		}
-
-		claimed, claimErr := s.store.ClaimRuleCooldown(ctx, rule.ID, time.Duration(rule.CooldownSeconds)*time.Second, now)
-		if claimErr != nil {
-			return OutcomeDropped, claimErr
-		}
-		if !claimed {
-			_ = s.store.UpdateEventLogOutcome(ctx, eventLogID, OutcomeNoop, rule.ID)
-			s.metrics.IncEvent(OutcomeNoop, frame.Domain, frame.HazardClass)
-			return OutcomeNoop, nil
-		}
-
-		evOutcome, execErr := s.executeRuleAction(ctx, rule, &frame, presence, now)
-		if execErr != nil {
-			_ = s.store.UpdateEventLogOutcome(ctx, eventLogID, OutcomeDropped, rule.ID)
-			return evOutcome, execErr
-		}
-		_ = s.store.UpdateEventLogOutcome(ctx, eventLogID, evOutcome, rule.ID)
+	if matchedAny {
+		_ = s.store.UpdateEventLogOutcome(ctx, eventLogID, evOutcome, firedRuleID)
 		s.metrics.IncEvent(evOutcome, frame.Domain, frame.HazardClass)
-		_ = s.RefreshCanvas(ctx, false)
 		return evOutcome, nil
 	}
 
@@ -488,176 +510,38 @@ func (s *Service) HandleStateChange(ctx context.Context, evt *StateChangeEvent) 
 			return OutcomeEscalated, err
 		}
 		s.metrics.IncEvent(OutcomeEscalated, frame.Domain, frame.HazardClass)
-		_ = s.RefreshCanvas(ctx, false)
 		return OutcomeEscalated, nil
 	}
 
 	s.metrics.IncEvent(OutcomeNoop, frame.Domain, frame.HazardClass)
-	_ = s.RefreshCanvas(ctx, false)
 	return OutcomeNoop, nil
 }
 
-func (s *Service) executeRuleAction(ctx context.Context, rule *RuleRecord, frame *AmbientEventFrame, presence PresenceKind, now time.Time) (EventOutcome, error) {
-	switch rule.ActionKind {
-	case ActionKindNoop:
-		return OutcomeNoop, nil
-	case ActionKindDirectNotify:
-		priority := strings.TrimSpace(rule.ActionConfig.Priority)
-		if priority == "" {
-			priority = PriorityInfo
-		}
-		if IsHighHazard(frame.HazardClass) && presence == PresenceAway {
-			priority = PriorityUrgent
-		}
-		title := SanitizeUntrustedText(rule.ActionConfig.Title, 128)
-		if title == "" {
-			title = "Home alert: " + frame.EntityID
-		}
-		body := SanitizeUntrustedText(rule.ActionConfig.Message, 512)
-		if body == "" {
-			body = fmt.Sprintf("%s changed from %s to %s", frame.EntityID, frame.OldState, frame.NewState)
-		}
-		if s.notifier != nil {
-			dest := s.resolveDestination(ctx, rule.ActionConfig.DestinationAlias)
-			if dest != "" {
-				_, err := s.notifier.Notify(ctx, &NotifyRequest{
-					IdempotencyKey:   "smarthome:rule:" + rule.ID + ":" + frame.DedupeKey,
-					Priority:         priority,
-					DestinationAlias: dest,
-					Title:            title,
-					Body:             body,
-					Tainted:          true,
-				})
-				if err != nil {
-					return OutcomeDropped, err
-				}
-			}
-		}
-		return OutcomeNotified, nil
-	case ActionKindDirectActuate:
-		return s.executeDirectActuate(ctx, rule, frame, now)
-	case ActionKindEscalateTurn:
-		isUrgent := IsHighHazard(frame.HazardClass) || rule.ActionConfig.Priority == PriorityUrgent
-		if err := s.runEscalation(ctx, rule, frame, presence, isUrgent, now); err != nil {
-			return OutcomeEscalated, err
-		}
-		return OutcomeEscalated, nil
-	default:
-		return OutcomeDropped, errorf(ErrorCodeInvalidArgument, "unsupported rule action %q", rule.ActionKind)
-	}
-}
-
-func (s *Service) executeDirectActuate(ctx context.Context, rule *RuleRecord, frame *AmbientEventFrame, now time.Time) (EventOutcome, error) {
-	if s.haltGate != nil {
-		halted, err := s.haltGate.IsHalted(ctx, principal.OwnerID)
-		if err != nil || halted {
-			return OutcomeDropped, errorf(ErrorCodeUnavailable, "smart home direct_actuate blocked: Aura is stopped")
-		}
-	}
-	targetID := rule.ActionConfig.TargetEntityID
-	target, err := s.store.GetEntity(ctx, targetID)
-	if err != nil {
-		return OutcomeDropped, err
-	}
-	if target.Status != EntityStatusAllowed || target.AccessMode != AccessModeControl {
-		return OutcomeDropped, errorf(ErrorCodeEntityNotAllowed, "target entity %q is not allowed for control", targetID)
-	}
-	dom := strings.ToLower(strings.TrimSpace(rule.ActionConfig.Domain))
-	if dom == "" {
-		dom = target.Domain
-	} else if dom != target.Domain {
-		return OutcomeDropped, errorf(ErrorCodeInvalidArgument, "domain %q does not match entity %q", dom, target.EntityID)
-	}
-	svc := strings.ToLower(strings.TrimSpace(rule.ActionConfig.Service))
-	effHazard := EffectiveActuationHazard(&target, svc, rule.ActionConfig.Data, s.cfg.ComfortTempMinC, s.cfg.ComfortTempMaxC)
-	if IsHighHazard(effHazard) {
-		return OutcomeDropped, errorf(ErrorCodeSecurityControlRequired, "direct_actuate cannot actuate %s entity %q", effHazard, targetID)
-	}
-	if effHazard != HazardReversibleEnv {
-		return OutcomeDropped, errorf(ErrorCodeReadOnlyEntity, "direct_actuate requires reversible_env entity %q", targetID)
-	}
-
-	if _, overridden, ovErr := s.store.GetActiveOverride(ctx, targetID, now); ovErr == nil && overridden {
-		return OutcomeNoop, nil
-	}
-
-	call := &ServiceCall{
-		Domain:   dom,
-		Service:  svc,
-		EntityID: targetID,
-		Data:     rule.ActionConfig.Data,
-	}
-	idemKey := fmt.Sprintf("smarthome:direct_actuate:%s:%s", rule.ID, frame.DedupeKey)
-
-	if s.effects != nil {
-		sessionID := "smarthome:direct_actuate"
-		if s.sessions != nil {
-			if err := s.sessions.EnsureSession(ctx, sessionID); err != nil {
-				return OutcomeDropped, err
-			}
-		}
-		reqRaw, marshalErr := json.Marshal(call)
-		if marshalErr != nil {
-			return OutcomeDropped, marshalErr
-		}
-		provider := &directActuateProvider{service: s, call: call}
-		intent, execErr := s.effects.Execute(ctx, &effect.PrepareRequest{
-			SessionID:      sessionID,
-			IdempotencyKey: idemKey,
-			Provider:       ProviderNameDirectActuate,
-			Operation:      OperationNameDirectActuate,
-			Classification: effect.ClassificationEffectful,
-			Request:        reqRaw,
-			EventKind:      effect.EventKindChannelRequested,
-		}, provider)
-		if execErr != nil {
-			s.metrics.IncActuation(OperationNameDirectActuate, effHazard, "error")
-			return OutcomeDropped, execErr
-		}
-		if intent.State == effect.StateFailed {
-			s.metrics.IncActuation(OperationNameDirectActuate, effHazard, "failed")
-			return OutcomeDropped, errorf(ErrorCodePreEffectRefused, "direct_actuate failed: %s", intent.SafeErrorCode)
-		}
-		if intent.State == effect.StateUnknown {
-			s.metrics.IncActuation(OperationNameDirectActuate, effHazard, "unknown")
-			return OutcomeActuated, nil
-		}
-		s.metrics.IncActuation(OperationNameDirectActuate, effHazard, "succeeded")
-		return OutcomeActuated, nil
-	}
-
-	if err := s.recordPreCallReceipt(ctx, idemKey, OperationNameDirectActuate, call, now); err != nil {
-		return OutcomeDropped, err
-	}
-	if _, err := s.bridge.CallService(ctx, call); err != nil {
-		s.metrics.IncActuation(OperationNameDirectActuate, effHazard, "error")
-		return OutcomeDropped, err
-	}
-	s.metrics.IncActuation(OperationNameDirectActuate, effHazard, "succeeded")
-	return OutcomeActuated, nil
-}
-
 type directActuateProvider struct {
-	service *Service
-	call    *ServiceCall
+	service  *Service
+	call     *ServiceCall
+	ruleID   string
+	hopDepth int
 }
 
 func (p *directActuateProvider) SupportsIdempotency() bool { return false }
 
 func (p *directActuateProvider) Invoke(ctx context.Context, inv *effect.Invocation) (effect.Outcome, error) {
-	if !p.service.BridgeStatus().Online || p.service.bridge == nil {
+	bridge := p.service.Bridge()
+	if !p.service.BridgeStatus().Online || bridge == nil {
 		return effect.Outcome{Succeeded: false, SafeErrorCode: string(ErrorCodeBridgeOffline)}, nil
 	}
 	now := p.service.now().UTC()
 	_ = p.service.recordPreCallReceipt(ctx, inv.IdempotencyKey, OperationNameDirectActuate, p.call, now)
 
-	states, err := p.service.bridge.CallService(ctx, p.call)
+	states, err := bridge.CallService(ctx, p.call)
 	if err != nil {
 		if isPreEffectError(err) {
 			return effect.Outcome{Succeeded: false, SafeErrorCode: string(ErrorCodePreEffectRefused)}, nil
 		}
 		return effect.Outcome{Ambiguous: true, SafeErrorCode: string(ErrorCodeAmbiguousEffect)}, nil
 	}
+	p.service.recordAuraContextFromStates(states, p.call.EntityID, contextOriginAuraRule, p.ruleID, p.hopDepth, now)
 	receiptBytes, marshalErr := json.Marshal(struct {
 		EntityID string `json:"entity_id"`
 		Domain   string `json:"domain"`
@@ -797,15 +681,19 @@ func (s *Service) actuateEntity(ctx context.Context, idempotencyKey, actorID str
 	if !s.EnsureOnlineOrProbe(ctx) {
 		return ActuateResult{}, operation.NotPerformed(ErrorCodeBridgeOffline, errorf(ErrorCodeBridgeOffline, "home assistant bridge is offline"))
 	}
-	if s.bridge == nil {
+	bridge := s.Bridge()
+	if bridge == nil {
 		return ActuateResult{}, operation.NotPerformed(ErrorCodeBridgeOffline, errorf(ErrorCodeBridgeOffline, "home assistant bridge is unavailable"))
 	}
 	ent, err := s.store.GetEntity(ctx, call.EntityID)
 	if err != nil {
-		return ActuateResult{}, operation.NotPerformed(ErrorCodeEntityNotAllowed, err)
+		return ActuateResult{}, operation.NotPerformed(ErrorCodeEntityNotAllowed, errorf(ErrorCodeEntityNotAllowed, "entity is not allowed for control"))
 	}
 	if ent.Status != EntityStatusAllowed || ent.AccessMode != AccessModeControl {
-		return ActuateResult{}, operation.NotPerformed(ErrorCodeEntityNotAllowed, errorf(ErrorCodeEntityNotAllowed, "entity %q is not allowed for control", call.EntityID))
+		return ActuateResult{}, operation.NotPerformed(ErrorCodeEntityNotAllowed, errorf(ErrorCodeEntityNotAllowed, "entity is not allowed for control"))
+	}
+	if IsCameraDomain(ent.Domain) {
+		return ActuateResult{}, operation.NotPerformed(ErrorCodeCameraLocked, errorf(ErrorCodeCameraLocked, "cameras are permanently locked"))
 	}
 
 	dom := strings.ToLower(strings.TrimSpace(call.Domain))
@@ -818,11 +706,16 @@ func (s *Service) actuateEntity(ctx context.Context, idempotencyKey, actorID str
 	if !IsValidDomain(dom) || !IsValidService(svc) {
 		return ActuateResult{}, operation.NotPerformed(ErrorCodeInvalidArgument, errorf(ErrorCodeInvalidArgument, "invalid domain or service"))
 	}
-	effHazard := EffectiveActuationHazard(&ent, svc, call.Data, s.cfg.ComfortTempMinC, s.cfg.ComfortTempMaxC)
+	cfg := s.Config()
+	effHazard := EffectiveActuationHazard(&ent, svc, call.Data, cfg.ComfortTempMinC, cfg.ComfortTempMaxC)
 	if effHazard == HazardInformational {
 		return ActuateResult{}, operation.NotPerformed(ErrorCodeReadOnlyEntity, errorf(ErrorCodeReadOnlyEntity, "entity %q is read-only", ent.EntityID))
 	}
 	if !securityOp && IsHighHazard(effHazard) {
+		if strings.EqualFold(ent.Domain, "climate") && climateExceedsComfortBounds(svc, call.Data, cfg.ComfortTempMinC, cfg.ComfortTempMaxC) {
+			lim := s.ComfortLimitDetails(ctx)
+			return ActuateResult{}, operation.NotPerformed(ErrorCodeSecurityControlRequired, errorf(ErrorCodeSecurityControlRequired, "entity %q exceeds comfort limits (%.1f-%.1f %s); requires home.security-actuate", ent.EntityID, lim.MinDisplay, lim.MaxDisplay, lim.Unit))
+		}
 		return ActuateResult{}, operation.NotPerformed(ErrorCodeSecurityControlRequired, errorf(ErrorCodeSecurityControlRequired, "entity %q requires home.security-actuate (%s)", ent.EntityID, effHazard))
 	}
 
@@ -844,15 +737,18 @@ func (s *Service) actuateEntity(ctx context.Context, idempotencyKey, actorID str
 		}
 	}
 
-	overridden, ovErr := s.recordConflictingRuleOverride(ctx, ent.EntityID, actorID, now)
-	if ovErr != nil {
-		return ActuateResult{}, operation.NotPerformed(ErrorCodeStorageFailed, ovErr)
-	}
-
-	states, err := s.bridge.CallService(ctx, normCall)
+	states, err := bridge.CallService(ctx, normCall)
 	if err != nil {
 		s.metrics.IncActuation(opID, effHazard, "error")
 		return ActuateResult{}, err
+	}
+	overridden, ovErr := s.recordConflictingRuleOverride(ctx, ent.EntityID, actorID, now)
+	if ovErr != nil {
+		s.logger.WarnContext(ctx, "failed to record rule override after actuation", "component", "smarthome", "error", ovErr.Error())
+	}
+	s.recordAuraContextFromStates(states, ent.EntityID, contextOriginAuraOwner, "", 0, now)
+	if strings.EqualFold(ent.Domain, "scene") {
+		_ = s.store.RecordSceneUsed(ctx, ent.EntityID, now)
 	}
 	newState := ent.LastState
 	if len(states) > 0 {
@@ -860,7 +756,6 @@ func (s *Service) actuateEntity(ctx context.Context, idempotencyKey, actorID str
 		_ = s.store.UpdateEntityLiveState(ctx, &states[0], now)
 	}
 	s.metrics.IncActuation(opID, effHazard, "succeeded")
-	_ = s.RefreshCanvas(ctx, false)
 
 	return ActuateResult{
 		EntityID:        ent.EntityID,
@@ -874,8 +769,8 @@ func (s *Service) actuateEntity(ctx context.Context, idempotencyKey, actorID str
 func (s *Service) recordPreCallReceipt(ctx context.Context, idempotencyKey, opID string, call *ServiceCall, now time.Time) error {
 	preState := ""
 	var preLastChanged time.Time
-	if s.bridge != nil {
-		if live, err := s.bridge.GetEntityState(ctx, call.EntityID); err == nil {
+	if bridge := s.Bridge(); bridge != nil {
+		if live, err := bridge.GetEntityState(ctx, call.EntityID); err == nil {
 			preState = live.State
 			preLastChanged = live.LastChangedAt
 		}
@@ -900,24 +795,36 @@ func (s *Service) recordPreCallReceipt(ctx context.Context, idempotencyKey, opID
 }
 
 func (s *Service) recordConflictingRuleOverride(ctx context.Context, entityID, actorID string, now time.Time) ([]OverriddenRuleSummary, error) {
-	rules, err := s.store.ListRules(ctx, true)
+	rules, err := s.store.ListHomeRules(ctx, true, "")
 	if err != nil {
 		return nil, err
 	}
-	cooldown := time.Duration(s.cfg.RuleOverrideCooldown)
+	cooldown := time.Duration(s.Config().RuleOverrideCooldown)
 	if cooldown <= 0 {
 		cooldown = 30 * time.Minute
 	}
-	until := now.Add(cooldown)
 	var overridden []OverriddenRuleSummary
+	maxUntil := time.Time{}
 	for i := range rules {
 		r := &rules[i]
-		if r.ActionKind == ActionKindDirectActuate && r.ActionConfig.TargetEntityID == entityID {
-			overridden = append(overridden, OverriddenRuleSummary{
-				ID:          r.ID,
-				Name:        r.Name,
-				PausedUntil: until,
-			})
+		for j := range r.Actions {
+			a := &r.Actions[j]
+			if a.ActionKind == ActionKindDirectActuate && a.ActionConfig.TargetEntityID == entityID {
+				cd := cooldown
+				if r.OverrideCooldownSeconds > 0 {
+					cd = time.Duration(r.OverrideCooldownSeconds) * time.Second
+				}
+				until := now.Add(cd)
+				if until.After(maxUntil) {
+					maxUntil = until
+				}
+				overridden = append(overridden, OverriddenRuleSummary{
+					ID:          r.ID,
+					Name:        r.Name,
+					PausedUntil: until,
+				})
+				break
+			}
 		}
 	}
 	if len(overridden) > 0 {
@@ -929,11 +836,21 @@ func (s *Service) recordConflictingRuleOverride(ctx context.Context, entityID, a
 			EntityID:      entityID,
 			Reason:        "explicit_owner_actuation",
 			OverriddenBy:  by,
-			OverrideUntil: until,
+			OverrideUntil: maxUntil,
 			CreatedAt:     now,
 		}); err != nil {
 			return nil, err
 		}
+		s.emitHomeEvent(&HomeEvent{
+			Kind:     "override_changed",
+			EntityID: entityID,
+			Override: &HomeOverrideEvent{
+				EntityID: entityID,
+				Active:   true,
+				Reason:   "explicit_owner_actuation",
+				Until:    maxUntil.UTC().Format(time.RFC3339),
+			},
+		})
 	}
 	return overridden, nil
 }
@@ -942,7 +859,7 @@ func (s *Service) resolveDestination(ctx context.Context, ruleAlias string) stri
 	if a := strings.TrimSpace(ruleAlias); a != "" {
 		return a
 	}
-	if a := strings.TrimSpace(s.cfg.DestinationAlias); a != "" {
+	if a := strings.TrimSpace(s.Config().DestinationAlias); a != "" {
 		return a
 	}
 	if s.ownerDest != nil {
@@ -954,11 +871,12 @@ func (s *Service) resolveDestination(ctx context.Context, ruleAlias string) stri
 }
 
 func (s *Service) allowRate(ctx context.Context, entityID string, now time.Time) bool {
-	limit := s.cfg.EventRateLimitPerEntity
+	cfg := s.Config()
+	limit := cfg.EventRateLimitPerEntity
 	if limit <= 0 {
 		limit = 10
 	}
-	burst := s.cfg.EventRateBurst
+	burst := cfg.EventRateBurst
 	if burst <= 0 {
 		burst = 5
 	}

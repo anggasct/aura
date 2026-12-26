@@ -84,6 +84,32 @@ func (h *Handler) routeOperations(w http.ResponseWriter, r *http.Request, dev *a
 		h.handleOperationChallenge(w, r, dev, opID)
 		return
 	}
+	switch tail {
+	case homeUIActuateOp + "/challenge":
+		if !requireOwnerSmartHome(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
+		h.handleOperationChallenge(w, r, dev, homeUIActuateOp)
+		return
+	case homeDevicesAllowOp + "/challenge":
+		if !requireOwnerSmartHome(w, dev, appdevice.CapabilityConfigAdmin) {
+			return
+		}
+		h.handleOperationChallenge(w, r, dev, homeDevicesAllowOp)
+		return
+	case homeConnectOp + "/challenge":
+		if !requireOwnerSmartHome(w, dev, appdevice.CapabilityConfigAdmin) {
+			return
+		}
+		h.handleOperationChallenge(w, r, dev, homeConnectOp)
+		return
+	case homeDisconnectOp + "/challenge":
+		if !requireOwnerSmartHome(w, dev, appdevice.CapabilityConfigAdmin) {
+			return
+		}
+		h.handleOperationChallenge(w, r, dev, homeDisconnectOp)
+		return
+	}
 	if h.operations == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "operations are unavailable")
 		return
@@ -223,6 +249,7 @@ func (h *Handler) handleOperationChallenge(w http.ResponseWriter, r *http.Reques
 		if !requireOwnerConfigAdmin(w, dev) || !requireCap(w, dev, appdevice.CapabilityApprovals) {
 			return
 		}
+	case operationID == homeUIActuateOp || operationID == homeDevicesAllowOp || operationID == homeConnectOp || operationID == homeDisconnectOp:
 	default:
 		descriptor, err := h.operations.Operation(operationID)
 		if err != nil {

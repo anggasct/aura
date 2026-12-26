@@ -132,10 +132,12 @@ func exactFieldMeta(p string) (FieldMeta, bool) {
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "privacy"}, true
 	case strings.HasPrefix(p, "canvas.mcp_apps_enabled"):
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "canvas"}, true
-	case strings.HasPrefix(p, "smarthome.base_url"),
+	case p == "smarthome.enabled",
+		strings.HasPrefix(p, "smarthome.base_url"),
+		strings.HasPrefix(p, "smarthome.token_ref"),
 		strings.HasPrefix(p, "smarthome.allow_private_endpoint"),
 		strings.HasPrefix(p, "smarthome.tls_ca_file"):
-		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "smarthome"}, true
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "smarthome"}, true
 	case isSensitiveModelBaseURL(p):
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricSensitive, MeshScope: MeshScopeGlobal, Group: "models"}, true
 	case isOnLowerAgentField(p):
@@ -204,6 +206,7 @@ func WiredHotReloadSections() []string {
 		"reviewer",
 		"security",
 		"self_improvement",
+		"smarthome",
 		"usage",
 	}
 }
@@ -251,7 +254,7 @@ func sectionMeta(section string) FieldMeta {
 	case "canvas":
 		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "canvas"}
 	case "smarthome":
-		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "smarthome"}
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "smarthome"}
 	case "privacy":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricOnLower, MeshScope: MeshScopeGlobal, Group: "privacy"}
 	case "archive":

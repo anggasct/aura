@@ -71,7 +71,7 @@ func Default() Config {
 		RuleOverrideCooldown:     configkit.Duration(30 * time.Minute),
 		ComfortTempMinC:          16.0,
 		ComfortTempMaxC:          28.0,
-		CanvasPanelEnabled:       true,
+		CanvasPanelEnabled:       false,
 		CanvasRefreshMinInterval: configkit.Duration(5 * time.Second),
 		DestinationAlias:         "",
 		SyncPresenceToHAEntity:   "",

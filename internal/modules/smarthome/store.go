@@ -14,8 +14,9 @@ import (
 
 const (
 	fixedTimeFormat = "2006-01-02T15:04:05.000000000Z"
-	entityColumns   = `entity_id, domain, device_class, area_id, area_name, friendly_name, status, access_mode, hazard_floor, hazard_class, last_state, last_attributes_json, last_changed_at, synced_at, approved_at, approved_by, updated_at`
+	entityColumns   = `entity_id, domain, device_class, area_id, area_name, friendly_name, custom_name, status, access_mode, hazard_floor, hazard_class, last_state, last_attributes_json, last_changed_at, missing_since, available, scene_last_used_at, scene_use_count, synced_at, approved_at, approved_by, updated_at`
 	ruleColumns     = `id, owner_id, name, priority, entity_filter_json, event_kind, predicate_json, script_skill_ref, script_rel_path, script_sha256, action_kind, action_config_json, cooldown_seconds, debounce_seconds, enabled, last_fired_at, fire_count, created_at, updated_at`
+	homeRuleColumns = `id, owner_id, name, source_origin, priority, stop_on_match, trigger_kind, trigger_config_json, conditions_json, script_skill_ref, script_rel_path, script_sha256, actions_json, cooldown_seconds, debounce_seconds, override_cooldown_seconds, urgent_night_ring, enabled, paused_reason, last_run_at, last_outcome, last_skip_reason, fire_count, created_at, updated_at`
 )
 
 type SQLiteStore struct {
@@ -89,14 +90,19 @@ func (s *SQLiteStore) UpsertSyncedEntity(ctx context.Context, snap *EntitySnapsh
 	nowStr := formatTime(now.UTC())
 	changedStr := formatTime(snap.LastChangedAt)
 
+	availInt := 1
+	if strings.EqualFold(state, "unavailable") {
+		availInt = 0
+	}
 	conn := sqlite.Conn(ctx, s.db)
 	_, err := conn.ExecContext(ctx, `
 INSERT INTO smarthome_entity (
-    entity_id, domain, device_class, area_id, area_name, friendly_name,
+    entity_id, domain, device_class, area_id, area_name, friendly_name, custom_name,
     status, access_mode, hazard_floor, hazard_class,
-    last_state, last_attributes_json, last_changed_at,
+    last_state, last_attributes_json, last_changed_at, missing_since, available,
+    scene_last_used_at, scene_use_count,
     synced_at, approved_at, approved_by, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, 'pending', 'none', ?, ?, ?, ?, ?, ?, '', '', ?)
+) VALUES (?, ?, ?, ?, ?, ?, '', 'pending', 'none', ?, ?, ?, ?, ?, '', ?, '', 0, ?, '', '', ?)
 ON CONFLICT(entity_id) DO UPDATE SET
     domain = excluded.domain,
     device_class = excluded.device_class,
@@ -113,11 +119,13 @@ ON CONFLICT(entity_id) DO UPDATE SET
     last_state = excluded.last_state,
     last_attributes_json = excluded.last_attributes_json,
     last_changed_at = CASE WHEN excluded.last_changed_at <> '' THEN excluded.last_changed_at ELSE smarthome_entity.last_changed_at END,
+    missing_since = '',
+    available = excluded.available,
     synced_at = excluded.synced_at,
     updated_at = excluded.updated_at`,
 		snap.EntityID, dom, dc, areaID, areaName, friendly,
 		string(floor), string(defClass),
-		state, attrJSON, changedStr,
+		state, attrJSON, changedStr, availInt,
 		nowStr, nowStr,
 	)
 	if err != nil {
@@ -137,15 +145,21 @@ func (s *SQLiteStore) UpdateEntityLiveState(ctx context.Context, snap *EntitySna
 	_, attrJSON := SanitizeAttributesJSON(snap.Attributes)
 	changedStr := formatTime(snap.LastChangedAt)
 	nowStr := formatTime(now.UTC())
+	availInt := 1
+	if strings.EqualFold(state, "unavailable") {
+		availInt = 0
+	}
 	conn := sqlite.Conn(ctx, s.db)
 	_, err := conn.ExecContext(ctx, `
 UPDATE smarthome_entity
 SET last_state = ?,
     last_attributes_json = ?,
     last_changed_at = CASE WHEN ? <> '' THEN ? ELSE last_changed_at END,
+    missing_since = '',
+    available = ?,
     updated_at = ?
 WHERE entity_id = ?`,
-		state, attrJSON, changedStr, changedStr, nowStr, snap.EntityID,
+		state, attrJSON, changedStr, changedStr, availInt, nowStr, snap.EntityID,
 	)
 	if err != nil {
 		return storageErr("update entity live state", err)
@@ -180,7 +194,7 @@ func (s *SQLiteStore) ListEntities(ctx context.Context, filter *EntityListFilter
 	if f.Limit < 0 {
 		return nil, errorf(ErrorCodeInvalidArgument, "limit must not be negative")
 	}
-	if f.Limit == 0 || f.Limit > 500 {
+	if !f.Unlimited && (f.Limit == 0 || f.Limit > 500) {
 		f.Limit = 200
 	}
 	var where []string
@@ -195,9 +209,16 @@ func (s *SQLiteStore) ListEntities(ctx context.Context, filter *EntityListFilter
 	default:
 		where = append(where, "status = 'allowed'")
 	}
+	if !f.IncludeMissing {
+		where = append(where, "missing_since = ''")
+	}
 	if strings.TrimSpace(f.AreaID) != "" {
-		where = append(where, "(area_id = ? OR lower(area_name) = lower(?))")
-		args = append(args, strings.TrimSpace(f.AreaID), strings.TrimSpace(f.AreaID))
+		if strings.TrimSpace(f.AreaID) == UnassignedRoomID {
+			where = append(where, "area_id = ''")
+		} else {
+			where = append(where, "(area_id = ? OR lower(area_name) = lower(?))")
+			args = append(args, strings.TrimSpace(f.AreaID), strings.TrimSpace(f.AreaID))
+		}
 	}
 	if strings.TrimSpace(f.Domain) != "" {
 		where = append(where, "domain = ?")
@@ -216,8 +237,11 @@ func (s *SQLiteStore) ListEntities(ctx context.Context, filter *EntityListFilter
 	if len(where) > 0 {
 		query += ` WHERE ` + strings.Join(where, " AND ")
 	}
-	query += ` ORDER BY area_id ASC, domain ASC, entity_id ASC LIMIT ?`
-	args = append(args, f.Limit)
+	query += ` ORDER BY area_id ASC, domain ASC, entity_id ASC`
+	if !f.Unlimited {
+		query += ` LIMIT ?`
+		args = append(args, f.Limit)
+	}
 
 	conn := sqlite.Conn(ctx, s.db)
 	rows, err := conn.QueryContext(ctx, query, args...)
@@ -253,6 +277,9 @@ func (s *SQLiteStore) AllowEntity(ctx context.Context, entityID string, mode Acc
 	rec, err := s.GetEntity(ctx, entityID)
 	if err != nil {
 		return EntityRecord{}, err
+	}
+	if IsCameraDomain(rec.Domain) {
+		return EntityRecord{}, errorf(ErrorCodeCameraLocked, "cameras are permanently locked to not_at_all")
 	}
 	targetHazard := rec.HazardClass
 	if hazardClass != "" {
@@ -342,166 +369,43 @@ WHERE area_id = ? OR lower(area_name) = lower(?)`,
 }
 
 func (s *SQLiteStore) UpsertRule(ctx context.Context, rule *RuleRecord, now time.Time) (RuleRecord, error) {
-	if s == nil || s.db == nil {
-		return RuleRecord{}, errorf(ErrorCodeUnavailable, "smarthome store is unavailable")
-	}
 	if rule == nil {
 		return RuleRecord{}, errorf(ErrorCodeInvalidArgument, "rule must not be nil")
 	}
-	filterJSON, err := json.Marshal(rule.EntityFilter)
+	hr := homeRuleFromLegacy(rule)
+	saved, err := s.UpsertHomeRule(ctx, &hr, now)
 	if err != nil {
-		return RuleRecord{}, wrapError(ErrorCodeInvalidArgument, "marshal entity filter", err)
+		return RuleRecord{}, err
 	}
-	predJSON, err := json.Marshal(rule.Predicate)
-	if err != nil {
-		return RuleRecord{}, wrapError(ErrorCodeInvalidArgument, "marshal rule predicate", err)
-	}
-	actionJSON, err := json.Marshal(rule.ActionConfig)
-	if err != nil {
-		return RuleRecord{}, wrapError(ErrorCodeInvalidArgument, "marshal action config", err)
-	}
-	nowStr := formatTime(now.UTC())
-	createdStr := formatTime(rule.CreatedAt)
-	if createdStr == "" {
-		createdStr = nowStr
-	}
-	enabledInt := 0
-	if rule.Enabled {
-		enabledInt = 1
-	}
-	eventKind := strings.TrimSpace(rule.EventKind)
-	if eventKind == "" {
-		eventKind = EventKindState
-	}
-
-	conn := sqlite.Conn(ctx, s.db)
-	_, err = conn.ExecContext(ctx, `
-INSERT INTO smarthome_rule (
-    id, owner_id, name, priority, entity_filter_json, event_kind,
-    predicate_json, script_skill_ref, script_rel_path, script_sha256,
-    action_kind, action_config_json, cooldown_seconds, debounce_seconds,
-    enabled, last_fired_at, fire_count, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET
-    name = excluded.name,
-    priority = excluded.priority,
-    entity_filter_json = excluded.entity_filter_json,
-    event_kind = excluded.event_kind,
-    predicate_json = excluded.predicate_json,
-    script_skill_ref = excluded.script_skill_ref,
-    script_rel_path = excluded.script_rel_path,
-    script_sha256 = excluded.script_sha256,
-    action_kind = excluded.action_kind,
-    action_config_json = excluded.action_config_json,
-    cooldown_seconds = excluded.cooldown_seconds,
-    debounce_seconds = excluded.debounce_seconds,
-    enabled = excluded.enabled,
-    updated_at = excluded.updated_at`,
-		rule.ID, rule.OwnerID, rule.Name, rule.Priority, string(filterJSON), eventKind,
-		string(predJSON), rule.ScriptSkillRef, rule.ScriptRelPath, rule.ScriptSHA256,
-		string(rule.ActionKind), string(actionJSON), rule.CooldownSeconds, rule.DebounceSeconds,
-		enabledInt, formatTime(rule.LastFiredAt), rule.FireCount, createdStr, nowStr,
-	)
-	if err != nil {
-		return RuleRecord{}, storageErr("upsert rule", err)
-	}
-	return s.GetRule(ctx, rule.ID)
+	return legacyFromHomeRule(&saved), nil
 }
 
 func (s *SQLiteStore) GetRule(ctx context.Context, id string) (RuleRecord, error) {
-	if s == nil || s.db == nil {
-		return RuleRecord{}, errorf(ErrorCodeUnavailable, "smarthome store is unavailable")
-	}
-	conn := sqlite.Conn(ctx, s.db)
-	row := conn.QueryRowContext(ctx, `SELECT `+ruleColumns+` FROM smarthome_rule WHERE id = ?`, id)
-	rec, err := scanRule(row)
+	hr, err := s.GetHomeRule(ctx, id)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return RuleRecord{}, errorf(ErrorCodeNotFound, "rule %q not found", id)
-		}
-		return RuleRecord{}, storageErr("get rule", err)
+		return RuleRecord{}, err
 	}
-	return rec, nil
+	return legacyFromHomeRule(&hr), nil
 }
 
 func (s *SQLiteStore) ListRules(ctx context.Context, enabledOnly bool) ([]RuleRecord, error) {
-	if s == nil || s.db == nil {
-		return nil, errorf(ErrorCodeUnavailable, "smarthome store is unavailable")
-	}
-	query := `SELECT ` + ruleColumns + ` FROM smarthome_rule`
-	if enabledOnly {
-		query += ` WHERE enabled = 1`
-	}
-	query += ` ORDER BY priority ASC, id ASC`
-
-	conn := sqlite.Conn(ctx, s.db)
-	rows, err := conn.QueryContext(ctx, query)
+	rules, err := s.ListHomeRules(ctx, enabledOnly, "")
 	if err != nil {
-		return nil, storageErr("list rules", err)
+		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-
-	out := make([]RuleRecord, 0)
-	for rows.Next() {
-		rec, scanErr := scanRule(rows)
-		if scanErr != nil {
-			return nil, storageErr("scan rule", scanErr)
-		}
-		out = append(out, rec)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, storageErr("iterate rules", err)
+	out := make([]RuleRecord, 0, len(rules))
+	for i := range rules {
+		out = append(out, legacyFromHomeRule(&rules[i]))
 	}
 	return out, nil
 }
 
 func (s *SQLiteStore) DeleteRule(ctx context.Context, id string) error {
-	if s == nil || s.db == nil {
-		return errorf(ErrorCodeUnavailable, "smarthome store is unavailable")
-	}
-	conn := sqlite.Conn(ctx, s.db)
-	res, err := conn.ExecContext(ctx, `DELETE FROM smarthome_rule WHERE id = ?`, id)
-	if err != nil {
-		return storageErr("delete rule", err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return storageErr("delete rule rows affected", err)
-	}
-	if affected == 0 {
-		return errorf(ErrorCodeNotFound, "rule %q not found", id)
-	}
-	return nil
+	return s.DeleteHomeRule(ctx, id)
 }
 
 func (s *SQLiteStore) ClaimRuleCooldown(ctx context.Context, ruleID string, cooldown time.Duration, now time.Time) (bool, error) {
-	if s == nil || s.db == nil {
-		return false, errorf(ErrorCodeUnavailable, "smarthome store is unavailable")
-	}
-	nowUTC := now.UTC()
-	nowStr := formatTime(nowUTC)
-	cutoffStr := formatTime(nowUTC.Add(-cooldown))
-
-	var claimed bool
-	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
-		conn := sqlite.Conn(txCtx, s.db)
-		res, execErr := conn.ExecContext(txCtx, `
-UPDATE smarthome_rule
-SET last_fired_at = ?, fire_count = fire_count + 1, updated_at = ?
-WHERE id = ? AND enabled = 1 AND (last_fired_at = '' OR last_fired_at <= ?)`,
-			nowStr, nowStr, ruleID, cutoffStr,
-		)
-		if execErr != nil {
-			return storageErr("claim rule cooldown", execErr)
-		}
-		affected, affErr := res.RowsAffected()
-		if affErr != nil {
-			return storageErr("claim rule cooldown rows affected", affErr)
-		}
-		claimed = affected == 1
-		return nil
-	})
-	return claimed, err
+	return s.ClaimHomeRuleCooldown(ctx, ruleID, cooldown, now)
 }
 
 func (s *SQLiteStore) InsertEventLog(ctx context.Context, rec *EventLogRecord) (bool, error) {
@@ -754,11 +658,13 @@ type rowScanner interface {
 func scanEntity(row rowScanner) (EntityRecord, error) {
 	var rec EntityRecord
 	var status, mode, floor, class string
-	var lastChangedRaw, syncedRaw, approvedRaw, updatedRaw string
+	var lastChangedRaw, missingRaw, sceneLastRaw, syncedRaw, approvedRaw, updatedRaw string
+	var availInt int
 	if err := row.Scan(
-		&rec.EntityID, &rec.Domain, &rec.DeviceClass, &rec.AreaID, &rec.AreaName, &rec.FriendlyName,
+		&rec.EntityID, &rec.Domain, &rec.DeviceClass, &rec.AreaID, &rec.AreaName, &rec.FriendlyName, &rec.CustomName,
 		&status, &mode, &floor, &class,
-		&rec.LastState, &rec.LastAttributesJSON, &lastChangedRaw,
+		&rec.LastState, &rec.LastAttributesJSON, &lastChangedRaw, &missingRaw, &availInt,
+		&sceneLastRaw, &rec.SceneUseCount,
 		&syncedRaw, &approvedRaw, &rec.ApprovedBy, &updatedRaw,
 	); err != nil {
 		return EntityRecord{}, err
@@ -767,7 +673,10 @@ func scanEntity(row rowScanner) (EntityRecord, error) {
 	rec.AccessMode = AccessMode(mode)
 	rec.HazardFloor = HazardClass(floor)
 	rec.HazardClass = HazardClass(class)
+	rec.Available = availInt == 1
 	rec.LastChangedAt, _ = parseTime(lastChangedRaw)
+	rec.MissingSince, _ = parseTime(missingRaw)
+	rec.SceneLastUsedAt, _ = parseTime(sceneLastRaw)
 	rec.SyncedAt, _ = parseTime(syncedRaw)
 	rec.ApprovedAt, _ = parseTime(approvedRaw)
 	rec.UpdatedAt, _ = parseTime(updatedRaw)
@@ -776,36 +685,6 @@ func scanEntity(row rowScanner) (EntityRecord, error) {
 		if json.Unmarshal([]byte(rec.LastAttributesJSON), &attrs) == nil {
 			rec.LastAttributes = attrs
 		}
-	}
-	return rec, nil
-}
-
-func scanRule(row rowScanner) (RuleRecord, error) {
-	var rec RuleRecord
-	var filterRaw, predRaw, actionKind, actionRaw string
-	var enabledInt int
-	var lastFiredRaw, createdRaw, updatedRaw string
-	if err := row.Scan(
-		&rec.ID, &rec.OwnerID, &rec.Name, &rec.Priority, &filterRaw, &rec.EventKind,
-		&predRaw, &rec.ScriptSkillRef, &rec.ScriptRelPath, &rec.ScriptSHA256,
-		&actionKind, &actionRaw, &rec.CooldownSeconds, &rec.DebounceSeconds,
-		&enabledInt, &lastFiredRaw, &rec.FireCount, &createdRaw, &updatedRaw,
-	); err != nil {
-		return RuleRecord{}, err
-	}
-	rec.ActionKind = RuleActionKind(actionKind)
-	rec.Enabled = enabledInt == 1
-	rec.LastFiredAt, _ = parseTime(lastFiredRaw)
-	rec.CreatedAt, _ = parseTime(createdRaw)
-	rec.UpdatedAt, _ = parseTime(updatedRaw)
-	if err := json.Unmarshal([]byte(filterRaw), &rec.EntityFilter); err != nil {
-		return RuleRecord{}, err
-	}
-	if err := json.Unmarshal([]byte(predRaw), &rec.Predicate); err != nil {
-		return RuleRecord{}, err
-	}
-	if err := json.Unmarshal([]byte(actionRaw), &rec.ActionConfig); err != nil {
-		return RuleRecord{}, err
 	}
 	return rec, nil
 }

@@ -29,7 +29,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - goals: Manage lasting owner goals, plans, approval envelopes, and execution status: create?, list, show, plan?, approve^, edit?, pause?, resume?, cancel^, check (owner)
 - grants: Inspect and revoke owner standing grants: list (owner), revoke (owner)
 - handoff: Inspect, reply to, and release handed-off sessions: list, release (owner), reply (owner)
-- home: Observe and control allowed Home Assistant devices: status, list, actuate^, security-actuate^, rules-list, devices-sync (owner), devices-allow (owner), devices-revoke (owner), rules-upsert (owner), rules-delete (owner)
+- home: Observe and control allowed Home Assistant devices: connect (owner), disconnect (owner), status, list, actuate^, security-actuate^, rules-list, devices-sync (owner), devices-allow (owner), devices-revoke (owner), rules-upsert (owner), rules-delete (owner)
 - hooks: Inspect and dry-run declarative lifecycle hooks: list (owner), test (owner)
 - images: Generate, edit, and inspect AI-generated image artifacts: generate?, edit?, list, show
 - improve: Inspect and control Aura's measured runtime self-improvement loop: status, list, show, runs, zone (owner), control (owner), run (owner), decide (owner), undo (owner)

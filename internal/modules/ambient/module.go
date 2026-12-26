@@ -26,6 +26,7 @@ type ModuleDeps struct {
 	HaltGate     ConstitutionGate
 	HostVerifier HostStateVerifier
 	Dispatcher   ActuatorDispatcher
+	UnifiedRules UnifiedRulePort
 	LeaseKey     ed25519.PrivateKey
 	Logger       *slog.Logger
 	Now          func() time.Time
@@ -65,6 +66,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		HaltGate:     deps.HaltGate,
 		HostVerifier: deps.HostVerifier,
 		Dispatcher:   deps.Dispatcher,
+		UnifiedRules: deps.UnifiedRules,
 		LeaseKey:     deps.LeaseKey,
 		Logger:       deps.Logger,
 		Now:          deps.Now,

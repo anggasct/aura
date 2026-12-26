@@ -2,6 +2,7 @@ package toolbroker
 
 import (
 	"context"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/tools"
@@ -20,6 +21,7 @@ type DynamicPolicyDecision struct {
 	ReasonCode          string
 	NoStandingGrant     bool
 	FreshApproval       bool
+	ApprovalTTL         time.Duration
 	PreviewLines        []string
 	PurchasePayloadJSON string
 	DenyErr             error

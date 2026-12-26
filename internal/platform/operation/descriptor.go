@@ -66,6 +66,7 @@ type Descriptor struct {
 	Commit               CommitClass
 	ExternalDispatch     bool
 	FreshApproval        bool
+	ApprovalTTL          time.Duration
 	Sink                 bool
 	UntrustedOutput      bool
 	ResultTaint          func(json.RawMessage) bool
@@ -245,6 +246,7 @@ type PolicyDecision struct {
 	ReasonCode          string
 	NoStandingGrant     bool
 	FreshApproval       bool
+	ApprovalTTL         time.Duration
 	PreviewLines        []string
 	PurchasePayloadJSON string
 	DenyErr             error

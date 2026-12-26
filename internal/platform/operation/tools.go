@@ -78,6 +78,7 @@ func (r *Registry) definition(descriptor *Descriptor) (tools.Definition, error) 
 		ActionCategory:       descriptor.ActionCategory,
 		Operation:            descriptor.ID,
 		FreshApproval:        descriptor.FreshApproval,
+		ApprovalTTL:          descriptor.ApprovalTTL,
 		PreviewUntilApply:    descriptor.Confirmation == ConfirmPreviewUntilApply,
 		TaintedGrant:         tools.TaintedGrant(descriptor.TaintedGrant),
 		OwnerNotice:          descriptor.OwnerNotice,
@@ -192,6 +193,7 @@ func (r *Registry) dynamicPolicy(found *entry) toolbroker.DynamicPolicy {
 			ReasonCode:          decision.ReasonCode,
 			NoStandingGrant:     decision.NoStandingGrant,
 			FreshApproval:       decision.FreshApproval,
+			ApprovalTTL:         decision.ApprovalTTL,
 			PreviewLines:        append([]string(nil), decision.PreviewLines...),
 			PurchasePayloadJSON: decision.PurchasePayloadJSON,
 		}

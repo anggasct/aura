@@ -172,6 +172,8 @@ type HandlerOptions struct {
 	WebAuthn              WebAuthnService
 	SetupControl          SetupControl
 	Purchases             PurchasesService
+	SmartHome             SmartHomeService
+	AmbientHome           AmbientHomeService
 	RuntimeMeta           RuntimeMetaProvider
 	SystemUpdate          SystemUpdateService
 	MinClientVersions     map[string]string
@@ -248,6 +250,8 @@ type Handler struct {
 	webauthn              WebAuthnService
 	setupControl          SetupControl
 	purchases             PurchasesService
+	smartHome             SmartHomeService
+	ambientHome           AmbientHomeService
 	runtimeMeta           RuntimeMetaProvider
 	systemUpdate          SystemUpdateService
 	minClientVers         map[string]string
@@ -376,6 +380,8 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		webauthn:                 opts.WebAuthn,
 		setupControl:             opts.SetupControl,
 		purchases:                opts.Purchases,
+		smartHome:                opts.SmartHome,
+		ambientHome:              opts.AmbientHome,
 		runtimeMeta:              opts.RuntimeMeta,
 		systemUpdate:             opts.SystemUpdate,
 		minClientVers:            maps.Clone(opts.MinClientVersions),
@@ -976,6 +982,33 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.HasPrefix(path, "/v1/app/node/"):
 		h.routeNodes(w, r, dev, strings.TrimPrefix(path, "/v1/app/node/"))
+		return
+	case path == "/v1/app/home-state" && r.Method == http.MethodGet:
+		h.handleHomeState(w, r, dev)
+		return
+	case path == "/v1/app/home-things" && r.Method == http.MethodGet:
+		h.handleHomeThingsList(w, r, dev)
+		return
+	case strings.HasPrefix(path, "/v1/app/home-things/"):
+		h.routeHomeThings(w, r, dev, strings.TrimPrefix(path, "/v1/app/home-things/"))
+		return
+	case strings.HasPrefix(path, "/v1/app/home-rooms/"):
+		h.routeHomeRooms(w, r, dev, strings.TrimPrefix(path, "/v1/app/home-rooms/"))
+		return
+	case path == "/v1/app/home-connection":
+		h.routeHomeConnection(w, r, dev, "")
+		return
+	case strings.HasPrefix(path, "/v1/app/home-connection/"):
+		h.routeHomeConnection(w, r, dev, strings.TrimPrefix(path, "/v1/app/home-connection"))
+		return
+	case path == "/v1/app/home-rules":
+		h.routeHomeRules(w, r, dev, "")
+		return
+	case strings.HasPrefix(path, "/v1/app/home-rules/"):
+		h.routeHomeRules(w, r, dev, strings.TrimPrefix(path, "/v1/app/home-rules"))
+		return
+	case strings.HasPrefix(path, "/v1/app/home-alerts/"):
+		h.routeHomeAlerts(w, r, dev, strings.TrimPrefix(path, "/v1/app/home-alerts/"))
 		return
 	case path == "/v1/app/meetings":
 		h.handleMeetingsRoot(w, r, dev)

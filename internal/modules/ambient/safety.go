@@ -54,11 +54,17 @@ func (s *SafetyInterlock) CheckActuation(ctx context.Context, node *NodeRecord, 
 	if node.Status != NodeStatusActive {
 		return errorf(ErrorCodeNodeInactive, "node %q is not active (status=%s)", node.ID, node.Status)
 	}
+	if node.AccessChoice == AccessChoiceMayLook {
+		return errorf(ErrorCodeHazardClassMismatch, "node %q is configured as read-only (may_look)", node.ID)
+	}
+	if node.AccessChoice == AccessChoiceNotAtAll && (node.NodeClass == NodeClassSmartHome || node.AreaID != "") {
+		return errorf(ErrorCodeNodeInactive, "node %q is disabled (not_at_all)", node.ID)
+	}
 	if !actuator.OSPermissionGranted {
 		return errorf(ErrorCodeOSPermissionDenied, "actuator %q on node %q lacks OS permission", actuator.ID, node.ID)
 	}
 
-	criticalHazard := IsCriticalHazard(actuator.HazardClass)
+	criticalHazard := IsCriticalHazard(actuator.HazardClass) || node.AccessChoice == AccessChoiceAsksMe
 
 	if req.DirectRule && criticalHazard {
 		return errorf(ErrorCodeHazardClassMismatch, "direct_actuate rule cannot target %s actuator %q", actuator.HazardClass, actuator.ID)

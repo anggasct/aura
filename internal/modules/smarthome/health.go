@@ -15,7 +15,7 @@ type healthChecker struct {
 }
 
 func (c healthChecker) Check(ctx context.Context) []health.Finding {
-	if c.service == nil {
+	if c.service == nil || !c.service.Config().Enabled {
 		return nil
 	}
 	now := c.service.now().UTC()

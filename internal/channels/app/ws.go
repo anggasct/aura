@@ -358,7 +358,7 @@ func allowedOutboundStream(dev *appdevice.Device, stream string) bool {
 	switch stream {
 	case turn.HubStreamSystem:
 		return true
-	case turn.HubStreamChat, turn.HubStreamActivity:
+	case turn.HubStreamChat, turn.HubStreamActivity, turn.HubStreamHome:
 		return dev.HasCapability(appdevice.CapabilityChat)
 	case turn.HubStreamApproval:
 		return dev.HasCapability(appdevice.CapabilityApprovals)

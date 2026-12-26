@@ -347,8 +347,9 @@ func (b *HomeAssistantBridge) wsWriteJSON(ctx context.Context, conn *websocket.C
 
 func (b *HomeAssistantBridge) decodeWSEvent(raw json.RawMessage) (*StateChangeEvent, bool) {
 	var evt struct {
-		EventType string `json:"event_type"`
-		TimeFired string `json:"time_fired"`
+		EventType string           `json:"event_type"`
+		TimeFired string           `json:"time_fired"`
+		Context   *haContextObject `json:"context,omitempty"`
 		Data      struct {
 			EntityID string         `json:"entity_id"`
 			OldState *haStateObject `json:"old_state"`
@@ -382,10 +383,23 @@ func (b *HomeAssistantBridge) decodeWSEvent(raw json.RawMessage) (*StateChangeEv
 	if newSnap == nil {
 		return nil, false
 	}
+	evCtx := newSnap.Context
+	if evt.Context != nil {
+		if id := SanitizeUntrustedText(evt.Context.ID, 128); id != "" {
+			evCtx.ID = id
+		}
+		if uid := SanitizeUntrustedText(evt.Context.UserID, 128); uid != "" {
+			evCtx.UserID = uid
+		}
+		if pid := SanitizeUntrustedText(evt.Context.ParentID, 128); pid != "" {
+			evCtx.ParentID = pid
+		}
+	}
 	return &StateChangeEvent{
 		EntityID:   evt.Data.EntityID,
 		OldState:   oldSnap,
 		NewState:   newSnap,
+		Context:    evCtx,
 		OccurredAt: occurredAt.UTC(),
 	}, true
 }

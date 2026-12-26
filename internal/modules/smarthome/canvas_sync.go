@@ -42,32 +42,8 @@ type CanvasPresenter interface {
 	PresentHomePanel(ctx context.Context, snapshot *CanvasPanelSnapshot) error
 }
 
-func (s *Service) RefreshCanvas(ctx context.Context, force bool) error {
-	if s == nil {
-		return errorf(ErrorCodeInvalidArgument, "smarthome service is not initialized")
-	}
-	if s.canvas == nil || !s.cfg.CanvasPanelEnabled {
-		return nil
-	}
-	now := s.now().UTC()
-	minInterval := time.Duration(s.cfg.CanvasRefreshMinInterval)
-	if minInterval <= 0 {
-		minInterval = 5 * time.Second
-	}
-
-	s.canvasMu.Lock()
-	if !force && !s.lastCanvasSync.IsZero() && now.Sub(s.lastCanvasSync) < minInterval {
-		s.canvasMu.Unlock()
-		return nil
-	}
-	s.lastCanvasSync = now
-	s.canvasMu.Unlock()
-
-	snap, err := s.BuildCanvasSnapshot(ctx)
-	if err != nil {
-		return err
-	}
-	return s.canvas.PresentHomePanel(ctx, &snap)
+func (s *Service) RefreshCanvas(_ context.Context, _ bool) error {
+	return nil
 }
 
 func (s *Service) BuildCanvasSnapshot(ctx context.Context) (CanvasPanelSnapshot, error) {

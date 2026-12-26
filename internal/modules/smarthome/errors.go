@@ -23,6 +23,17 @@ const (
 	ErrorCodeCapabilityUnavailable   ErrorCode = "capability_unavailable"
 	ErrorCodePreEffectRefused        ErrorCode = "smarthome_pre_effect_refused"
 	ErrorCodeAmbiguousEffect         ErrorCode = "smarthome_ambiguous_effect"
+	ErrorCodeCameraLocked            ErrorCode = "camera_locked"
+	ErrorCodeReviewRequired          ErrorCode = "review_confirmation_required"
+	ErrorCodeComfortLimitExceeded    ErrorCode = "comfort_limit_exceeded"
+	ErrorCodePrivateEndpointDisabled ErrorCode = "private_endpoint_disabled"
+	ErrorCodeInvalidEndpoint         ErrorCode = "invalid_endpoint"
+	ErrorCodeInvalidTLSCA            ErrorCode = "invalid_tls_ca"
+	ErrorCodeHAUnreachable           ErrorCode = "ha_unreachable"
+	ErrorCodeAIOffline               ErrorCode = "ai_offline"
+	ErrorCodeTelephonyUnconfigured   ErrorCode = "telephony_unconfigured"
+	ErrorCodeConstitutionHalted      ErrorCode = "constitution_halted"
+	ErrorCodeRateLimited             ErrorCode = "rate_limited"
 )
 
 func errorf(code ErrorCode, format string, args ...any) error {

@@ -253,8 +253,8 @@ func TestHomeAssistantOfflineNeverGuessesState(t *testing.T) {
 	if err := json.Unmarshal(listRes.Data, &listBody); err != nil {
 		t.Fatalf("unmarshal list: %v", err)
 	}
-	if len(listBody.Rows) != 1 || listBody.Rows[0]["online"] != false || listBody.Rows[0]["state"] != "offline" {
-		t.Fatalf("expected offline state without fabricating live state, got %+v", listBody.Rows)
+	if len(listBody.Rows) != 1 || listBody.Rows[0]["online"] != false || listBody.Rows[0]["available"] != false || listBody.Rows[0]["state"] != "on" {
+		t.Fatalf("expected honest last_state preserved alongside available=false when offline, got %+v", listBody.Rows)
 	}
 	offlineObs, err := svc.ProactiveObservations(t.Context(), now)
 	if err != nil || len(offlineObs) != 1 || offlineObs[0].ExternalID != "bridge:offline" {
@@ -869,23 +869,8 @@ func TestProactiveSourceCanvasHUDAndAmbientContract(t *testing.T) {
 	if err := svc.RefreshCanvas(t.Context(), false); err != nil {
 		t.Fatalf("RefreshCanvas 1: %v", err)
 	}
-	beforeThrottle := len(canvasStub.snapshots)
-	if err := svc.RefreshCanvas(t.Context(), false); err != nil {
-		t.Fatalf("RefreshCanvas 2: %v", err)
-	}
-	if len(canvasStub.snapshots) != beforeThrottle {
-		t.Fatalf("expected canvas refresh throttled within canvas_refresh_min_interval")
-	}
-	curNow = curNow.Add(15 * time.Second)
-	if err := svc.RefreshCanvas(t.Context(), false); err != nil {
-		t.Fatalf("RefreshCanvas 3: %v", err)
-	}
-	if len(canvasStub.snapshots) != beforeThrottle+1 {
-		t.Fatalf("expected canvas refresh after interval elapsed")
-	}
-	lastSnap := canvasStub.snapshots[len(canvasStub.snapshots)-1]
-	if lastSnap.PanelID != HomeCanvasPanelID || lastSnap.Scope != "global" || lastSnap.Kind != "dashboard" {
-		t.Fatalf("unexpected canvas snapshot metadata: %+v", lastSnap)
+	if len(canvasStub.snapshots) != 0 {
+		t.Fatalf("expected retired canvas panel sync to be a no-op, got %d snapshots", len(canvasStub.snapshots))
 	}
 
 	if err := svc.UpdatePresence(t.Context(), PresenceUpdate{Status: PresenceHome, Source: "device_nodes", UpdatedAt: curNow}); err != nil {
@@ -1088,10 +1073,17 @@ func TestTransactionalOperationsAndListEnvelopeViaRegistry(t *testing.T) {
 		t.Fatalf("home.list envelope = %s err=%v", string(listRes.Data), err)
 	}
 
-	upsertRes, err := reg.Invoke(t.Context(), operationHomeRulesUpsert, &operation.Call{
+	upsertCall := &operation.Call{
 		Caller: ownerCaller,
 		Input:  json.RawMessage(`{"id":"shr_reg_1","name":"Ignore study","action_kind":"noop"}`),
-	})
+	}
+	upsertPrev, err := reg.Preview(t.Context(), operationHomeRulesUpsert, upsertCall)
+	if err != nil || upsertPrev.Digest == "" {
+		t.Fatalf("Preview rules-upsert = %+v err=%v", upsertPrev, err)
+	}
+	upsertCall.PreviewDigest = upsertPrev.Digest
+	upsertCall.Confirmation = "apply"
+	upsertRes, err := reg.Invoke(t.Context(), operationHomeRulesUpsert, upsertCall)
 	if err != nil {
 		t.Fatalf("Invoke home.rules-upsert: %v", err)
 	}
