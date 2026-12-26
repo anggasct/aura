@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AuraWorkspaceClient } from '../../api/client';
 import type {
+  AskAboutContext,
   InboxDoneSummary,
   InboxItem,
   InboxStandingRule,
@@ -45,12 +46,25 @@ function formatReviewerVerdict(verdict?: string): string {
   }
 }
 
-interface BroadcastUpdateRow {
-  id: string;
-  title?: string;
-  body?: string;
-  summary?: string;
-  created_at: string;
+function formatUpdateTime(iso?: string): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return iso;
+  return new Date(ts).toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function updateFirstLine(raw?: string): string {
+  if (!raw) return '';
+  for (const line of raw.replace(/\r\n/g, '\n').split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed) return trimmed;
+  }
+  return '';
 }
 import {
   Button,
@@ -115,13 +129,14 @@ export interface InboxScreenProps {
   deviceId?: string;
   disconnected?: boolean;
   liveNeedsCount?: number;
+  liveUpdatesUnseen?: number;
   externalDecidedElsewhere?: Record<string, string>;
   fallbackItems?: InboxItem[];
   onCountsChanged?: (needs: number, updatesUnseen?: number) => void;
   onStartChat?: () => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenAutomation?: (jobId: string) => void;
-  onContinueInChat?: (prompt: string) => void;
+  onAskAbout?: (ctx: AskAboutContext) => void;
 }
 
 export function InboxScreen({
@@ -133,13 +148,14 @@ export function InboxScreen({
   deviceId,
   disconnected = false,
   liveNeedsCount,
+  liveUpdatesUnseen,
   externalDecidedElsewhere,
   fallbackItems,
   onCountsChanged,
   onStartChat,
   onOpenSession,
   onOpenAutomation,
-  onContinueInChat,
+  onAskAbout,
 }: InboxScreenProps) {
   const [needsItems, setNeedsItems] = useState<InboxItem[]>([]);
   const [usesFallback, setUsesFallback] = useState(false);
@@ -170,15 +186,29 @@ export function InboxScreen({
   const [singleLoading, setSingleLoading] = useState(false);
   const [singleError, setSingleError] = useState<string | null>(null);
 
-  const [broadcastItems, setBroadcastItems] = useState<BroadcastUpdateRow[]>([]);
-  const [broadcastLoading, setBroadcastLoading] = useState(false);
-  const [broadcastError, setBroadcastError] = useState<string | null>(null);
+  const [updatesItems, setUpdatesItems] = useState<InboxItem[]>([]);
+  const [updatesCursor, setUpdatesCursor] = useState<string | undefined>(undefined);
+  const [updatesUnseen, setUpdatesUnseen] = useState(liveUpdatesUnseen ?? 0);
+  const [updatesLoading, setUpdatesLoading] = useState(false);
+  const [updatesError, setUpdatesError] = useState<string | null>(null);
+  const [updatesActionError, setUpdatesActionError] = useState<string | null>(null);
+  const [expandedUpdateIds, setExpandedUpdateIds] = useState<Record<string, boolean>>({});
+  const [markingAllRead, setMarkingAllRead] = useState(false);
+  const [visibleUpdateIds, setVisibleUpdateIds] = useState<Record<string, boolean>>({});
 
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const itemHeadingRefs = useRef<Record<string, HTMLHeadingElement | null>>({});
+  const updateRowRefs = useRef<Record<string, HTMLElement | null>>({});
+  const seenSentRef = useRef<Set<string>>(new Set());
   const emptyHeadingRef = useRef<HTMLDivElement | null>(null);
   const pendingFocusIndexRef = useRef<number | null>(null);
   const prevNeedsRef = useRef<number | null>(null);
+  const prevUpdatesUnseenRef = useRef<number | null>(null);
+  const expectedLiveUnseenRef = useRef<number | null>(null);
+  const needsTotalRef = useRef(needsTotal);
+  needsTotalRef.current = needsTotal;
+  const onCountsChangedRef = useRef(onCountsChanged);
+  onCountsChangedRef.current = onCountsChanged;
 
   const mergedDecidedElsewhere = useMemo(
     () => ({ ...(externalDecidedElsewhere || {}), ...decidedElsewhere }),
@@ -204,6 +234,7 @@ export function InboxScreen({
         setUsesFallback(false);
         setNeedsItems((prev) => (cursor ? [...prev, ...(res.items || [])] : res.items || []));
         setNeedsTotal(res.needs ?? 0);
+        setUpdatesUnseen(res.updates_unseen ?? 0);
         setNeedsCursor(res.next_cursor || undefined);
         setUnavailableSources(res.unavailable || []);
         onCountsChanged?.(res.needs ?? 0, res.updates_unseen ?? 0);
@@ -236,6 +267,8 @@ export function InboxScreen({
         setDoneItems((prev) => (cursor ? [...prev, ...(res.items || [])] : res.items || []));
         setDoneCursor(res.next_cursor || undefined);
         if (res.done_summary) setDoneSummary(res.done_summary);
+        setNeedsTotal(res.needs ?? 0);
+        setUpdatesUnseen(res.updates_unseen ?? 0);
         setUnavailableSources(res.unavailable || []);
         onCountsChanged?.(res.needs ?? 0, res.updates_unseen ?? 0);
       } catch (err) {
@@ -258,56 +291,36 @@ export function InboxScreen({
     }
   }, [usesFallback, fallbackItems]);
 
-  const loadUpdates = useCallback(async () => {
-    setBroadcastLoading(true);
-    setBroadcastError(null);
-    try {
-      const res = await client.executeOperation('broadcast.status', {
-        input: { show_content: true },
-      });
-      const data = (res.data || {}) as {
-        items?: BroadcastUpdateRow[];
-        rows?: Array<{
-          id?: string;
-          producer?: string;
-          priority?: string;
-          state?: string;
-          content?: string;
-          age?: string;
-          created_at?: string;
-        }>;
-      };
-      if (Array.isArray(data.items)) {
-        setBroadcastItems(data.items);
-      } else if (Array.isArray(data.rows)) {
-        setBroadcastItems(
-          data.rows.map((r, idx) => {
-            let text = r.content || '';
-            if (text.trim().startsWith('{')) {
-              try {
-                const parsed = JSON.parse(text) as { text?: string; summary?: string };
-                text = parsed.text || parsed.summary || text;
-              } catch {
-              }
-            }
-            return {
-              id: r.id || `bc-${idx}`,
-              title: r.producer || 'Update',
-              body: text,
-              summary: text,
-              created_at: r.age || r.created_at || '',
-            };
-          }),
-        );
-      } else {
-        setBroadcastItems([]);
+  const loadUpdates = useCallback(
+    async (cursor?: string) => {
+      setUpdatesLoading(true);
+      setUpdatesActionError(null);
+      if (!cursor) {
+        setUpdatesError(null);
       }
-    } catch (err) {
-      setBroadcastError(err instanceof Error ? err.message : 'Could not load updates.');
-    } finally {
-      setBroadcastLoading(false);
-    }
-  }, [client]);
+      try {
+        const res = await client.getInbox({ view: 'updates', cursor, limit: 50 });
+        const nextNeeds = res.needs ?? 0;
+        const nextUnseen = res.updates_unseen ?? 0;
+        setUpdatesItems((prev) => (cursor ? [...prev, ...(res.items || [])] : res.items || []));
+        setUpdatesCursor(res.next_cursor || undefined);
+        setNeedsTotal(nextNeeds);
+        setUpdatesUnseen(nextUnseen);
+        setUnavailableSources(res.unavailable || []);
+        if (prevUpdatesUnseenRef.current !== null && prevUpdatesUnseenRef.current !== nextUnseen) {
+          expectedLiveUnseenRef.current = nextUnseen;
+        }
+        onCountsChangedRef.current?.(nextNeeds, nextUnseen);
+      } catch (err) {
+        setUpdatesError(
+          err instanceof Error ? err.message : "Couldn't load your Inbox. Nothing is lost.",
+        );
+      } finally {
+        setUpdatesLoading(false);
+      }
+    },
+    [client],
+  );
 
   const loadSingleItem = useCallback(
     async (kind: string, id: string) => {
@@ -316,6 +329,41 @@ export function InboxScreen({
       try {
         const res = await client.getInboxItem(kind, id);
         setSingleLoaded({ item: res.item, settled: res.settled });
+        if (
+          res.item.kind === 'update' &&
+          res.item.update?.unseen &&
+          !disconnected &&
+          !seenSentRef.current.has(res.item.id)
+        ) {
+          const itemId = res.item.id;
+          seenSentRef.current.add(itemId);
+          void client
+            .markInboxSeen({ ids: [itemId] })
+            .then(() => {
+              const seenAt = new Date().toISOString();
+              setSingleLoaded((prev) =>
+                prev && prev.item.id === itemId && prev.item.update
+                  ? {
+                      item: {
+                        ...prev.item,
+                        status: 'seen',
+                        update: { ...prev.item.update, unseen: false, seen_at: prev.item.update.seen_at || seenAt },
+                      },
+                      settled: true,
+                    }
+                  : prev,
+              );
+              setUpdatesUnseen((prev) => {
+                const next = Math.max(0, prev - 1);
+                expectedLiveUnseenRef.current = next;
+                onCountsChangedRef.current?.(needsTotalRef.current, next);
+                return next;
+              });
+            })
+            .catch(() => {
+              seenSentRef.current.delete(itemId);
+            });
+        }
       } catch (err) {
         if (err instanceof AuraApiError && err.status === 404) {
           setSingleError('This request is no longer in your inbox.');
@@ -326,7 +374,7 @@ export function InboxScreen({
         setSingleLoading(false);
       }
     },
-    [client],
+    [client, disconnected],
   );
 
   useEffect(() => {
@@ -351,6 +399,165 @@ export function InboxScreen({
       setNeedsTotal(liveNeedsCount);
     }
   }, [liveNeedsCount, activeTab, singleItem, loadNeeds]);
+
+  useEffect(() => {
+    if (typeof liveUpdatesUnseen !== 'number') return;
+    if (expectedLiveUnseenRef.current === liveUpdatesUnseen) {
+      expectedLiveUnseenRef.current = null;
+      prevUpdatesUnseenRef.current = liveUpdatesUnseen;
+      setUpdatesUnseen(liveUpdatesUnseen);
+      return;
+    }
+    const prev = prevUpdatesUnseenRef.current;
+    prevUpdatesUnseenRef.current = liveUpdatesUnseen;
+    setUpdatesUnseen(liveUpdatesUnseen);
+    if (prev !== null && prev !== liveUpdatesUnseen && !singleItem && activeTab === 'updates') {
+      if (liveUpdatesUnseen === 0) {
+        const seenAt = new Date().toISOString();
+        setUpdatesItems((items) =>
+          items.map((it) =>
+            it.kind === 'update' && it.update?.unseen
+              ? {
+                  ...it,
+                  status: 'seen',
+                  update: { ...it.update, unseen: false, seen_at: it.update.seen_at || seenAt },
+                }
+              : it,
+          ),
+        );
+      }
+      void loadUpdates();
+    }
+  }, [liveUpdatesUnseen, activeTab, singleItem, loadUpdates]);
+
+  useEffect(() => {
+    if (singleItem || activeTab !== 'updates') {
+      setVisibleUpdateIds({});
+      return;
+    }
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setVisibleUpdateIds((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const entry of entries) {
+            const id = (entry.target as HTMLElement).dataset.updateId;
+            if (!id) continue;
+            const visible = Boolean(entry.isIntersecting);
+            if (Boolean(next[id]) !== visible) {
+              if (visible) {
+                next[id] = true;
+              } else {
+                delete next[id];
+              }
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      },
+      { threshold: 0.1 },
+    );
+    for (const item of updatesItems) {
+      if (item.kind !== 'update' || !item.update?.unseen) continue;
+      const el = updateRowRefs.current[item.id];
+      if (el) observer.observe(el);
+    }
+    return () => observer.disconnect();
+  }, [activeTab, singleItem, updatesItems]);
+
+  useEffect(() => {
+    if (singleItem || activeTab !== 'updates' || disconnected || updatesLoading) return;
+    const hasObserver = typeof IntersectionObserver !== 'undefined';
+    const pendingIds: string[] = [];
+    for (const item of updatesItems) {
+      if (item.kind !== 'update' || !item.update?.unseen) continue;
+      if (seenSentRef.current.has(item.id)) continue;
+      if (hasObserver && !visibleUpdateIds[item.id]) {
+        continue;
+      }
+      pendingIds.push(item.id);
+      if (pendingIds.length >= 100) break;
+    }
+    if (pendingIds.length === 0) return;
+
+    const timer = window.setTimeout(() => {
+      for (const id of pendingIds) {
+        seenSentRef.current.add(id);
+      }
+      void client
+        .markInboxSeen({ ids: pendingIds })
+        .then(() => {
+          const seenAt = new Date().toISOString();
+          const idSet = new Set(pendingIds);
+          setUpdatesItems((prev) =>
+            prev.map((it) =>
+              idSet.has(it.id) && it.update
+                ? {
+                    ...it,
+                    status: 'seen',
+                    update: { ...it.update, unseen: false, seen_at: it.update.seen_at || seenAt },
+                  }
+                : it,
+            ),
+          );
+          setUpdatesUnseen((prev) => {
+            const next = Math.max(0, prev - pendingIds.length);
+            expectedLiveUnseenRef.current = next;
+            onCountsChangedRef.current?.(needsTotalRef.current, next);
+            return next;
+          });
+        })
+        .catch(() => {
+          for (const id of pendingIds) {
+            seenSentRef.current.delete(id);
+          }
+        });
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeTab,
+    singleItem,
+    disconnected,
+    updatesLoading,
+    updatesItems,
+    visibleUpdateIds,
+    client,
+  ]);
+
+  async function markAllUpdatesRead() {
+    if (markingAllRead) return;
+    const latestCreated = updatesItems.find((it) => it.kind === 'update')?.created_at;
+    const allBefore = latestCreated || new Date().toISOString();
+    setMarkingAllRead(true);
+    setUpdatesActionError(null);
+    try {
+      await client.markInboxSeen({ all_before: allBefore });
+      const seenAt = new Date().toISOString();
+      for (const it of updatesItems) {
+        if (it.kind === 'update') seenSentRef.current.add(it.id);
+      }
+      setUpdatesItems((prev) =>
+        prev.map((it) =>
+          it.kind === 'update' && it.update
+            ? {
+                ...it,
+                status: 'seen',
+                update: { ...it.update, unseen: false, seen_at: it.update.seen_at || seenAt },
+              }
+            : it,
+        ),
+      );
+      setUpdatesUnseen(0);
+      expectedLiveUnseenRef.current = 0;
+      onCountsChangedRef.current?.(needsTotalRef.current, 0);
+    } catch {
+      setUpdatesActionError("Couldn't mark updates as read. Try again in a moment.");
+    } finally {
+      setMarkingAllRead(false);
+    }
+  }
 
   useEffect(() => {
     const count = activeTab === 'needs_you' ? needsTotal : needsItems.length;
@@ -692,9 +899,11 @@ export function InboxScreen({
       INBOX_TABS.map((t) => ({
         id: t.id,
         label: t.label,
-        badge: t.id === 'needs_you' && needsTotal > 0 ? needsTotal : undefined,
+        count: t.id === 'needs_you' && needsTotal > 0 ? needsTotal : undefined,
+        dot: t.id === 'updates' && updatesUnseen > 0,
+        dotLabel: t.id === 'updates' ? 'Unread updates' : undefined,
       })),
-    [needsTotal],
+    [needsTotal, updatesUnseen],
   );
 
   return (
@@ -832,6 +1041,7 @@ export function InboxScreen({
               }}
               onOpenSession={onOpenSession}
               onOpenAutomation={onOpenAutomation}
+              onAskAbout={onAskAbout}
               onStartRewind={startRewind}
             />
           )}
@@ -891,6 +1101,7 @@ export function InboxScreen({
                         onResolved={(it, msg) => handleResolvedItem(it, idx, msg)}
                         onOpenSession={onOpenSession}
                         onOpenAutomation={onOpenAutomation}
+                        onAskAbout={onAskAbout}
                         headingRef={(el) => {
                           itemHeadingRefs.current[key] = el;
                         }}
@@ -916,44 +1127,257 @@ export function InboxScreen({
         </section>
       ) : activeTab === 'updates' ? (
         <section className="inbox-section" data-testid="inbox-updates-panel">
-          {broadcastLoading && broadcastItems.length === 0 ? (
+          {updatesActionError && (
+            <div
+              className="inbox-banner inbox-banner-danger"
+              role="alert"
+              data-testid="inbox-updates-action-error"
+            >
+              <span>{updatesActionError}</span>
+            </div>
+          )}
+          {updatesItems.length > 0 && updatesUnseen > 0 && (
+            <div className="inbox-updates-toolbar">
+              <span className="inbox-card-meta">New updates waiting</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                testId="inbox-mark-all-read"
+                disabled={markingAllRead || disconnected}
+                onClick={() => void markAllUpdatesRead()}
+              >
+                {markingAllRead ? 'Marking...' : 'Mark all read'}
+              </Button>
+            </div>
+          )}
+          {updatesLoading && updatesItems.length === 0 ? (
             <Skeleton rows={3} />
-          ) : broadcastError ? (
+          ) : updatesError ? (
             <LoadError
-              title="Could not load updates"
-              description={broadcastError}
-              onRetry={loadUpdates}
+              title="Couldn't load your Inbox. Nothing is lost."
+              description={updatesError}
+              onRetry={() => loadUpdates()}
             />
-          ) : broadcastItems.length === 0 ? (
+          ) : updatesItems.length === 0 ? (
             <EmptyState
-              title="No updates yet"
-              description="Updates from schedules, background goals, and routines appear here."
+              title="Nothing new"
+              description="Finished work, briefs, and notices will show up here."
             />
           ) : (
             <div className="inbox-list">
-              {broadcastItems.map((b) => (
-                <div key={b.id} className="inbox-card">
-                  <div className="inbox-card-header">
-                    <h3 className="inbox-card-title">{b.title || b.summary || 'Update'}</h3>
-                    <span className="inbox-chip">{b.created_at}</span>
-                  </div>
-                  {(b.body || b.summary) && (
-                    <p className="inbox-card-summary">{b.body || b.summary}</p>
-                  )}
-                  {onContinueInChat && (
-                    <div className="inbox-actions">
+              {updatesItems.map((item) => {
+                const updateKind = item.update?.kind || '';
+                const isBrief = item.kind === 'update' && updateKind === 'brief';
+                const isUnseen = Boolean(item.update?.unseen);
+                const fullText = (item.update?.text || item.summary || '').trim();
+                const firstLine = updateFirstLine(fullText);
+                const expanded = isBrief || Boolean(expandedUpdateIds[item.id]);
+                const hasChat = Boolean(item.session_id && !item.session_missing && onOpenSession);
+
+                const triggerAskAbout = () => {
+                  if (!onAskAbout || item.kind !== 'update') return;
+                  onAskAbout({
+                    about: { inbox_update: item.id },
+                    title: item.title,
+                    preview: fullText || item.title,
+                    outside: item.outside_content,
+                  });
+                };
+
+                const primaryAction = (() => {
+                  if (isBrief) {
+                    return onAskAbout ? (
                       <Button
                         variant="ghost"
                         size="sm"
-                        testId={`broadcast-continue-${b.id}`}
-                        onClick={() => onContinueInChat(b.body || b.summary || b.title || '')}
+                        testId={`update-ask-${item.id}`}
+                        onClick={triggerAskAbout}
                       >
-                        Continue in chat
+                        Ask about it
                       </Button>
+                    ) : null;
+                  }
+                  if (!expanded) {
+                    if (updateKind === 'long_job' && hasChat) {
+                      return (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          testId={`update-action-${item.id}`}
+                          onClick={() => onOpenSession?.(item.session_id!)}
+                        >
+                          See result
+                        </Button>
+                      );
+                    }
+                    if (updateKind === 'changes_ready' && hasChat) {
+                      return (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          testId={`update-action-${item.id}`}
+                          onClick={() => onOpenSession?.(item.session_id!)}
+                        >
+                          See the changes
+                        </Button>
+                      );
+                    }
+                    if (fullText) {
+                      return (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          testId={`update-action-${item.id}`}
+                          onClick={() =>
+                            setExpandedUpdateIds((prev) => ({ ...prev, [item.id]: true }))
+                          }
+                        >
+                          Read all
+                        </Button>
+                      );
+                    }
+                    if (onAskAbout && item.kind === 'update') {
+                      return (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          testId={`update-ask-${item.id}`}
+                          onClick={triggerAskAbout}
+                        >
+                          Ask about it
+                        </Button>
+                      );
+                    }
+                  }
+                  return null;
+                })();
+
+                return (
+                  <article
+                    key={`${item.kind}:${item.id}`}
+                    ref={(el) => {
+                      updateRowRefs.current[item.id] = el;
+                    }}
+                    data-update-id={item.id}
+                    data-testid={`inbox-update-${item.id}`}
+                    className="inbox-update-row"
+                  >
+                    <div className="inbox-update-line">
+                      <div className="inbox-update-line-main">
+                        {isUnseen && (
+                          <span
+                            className="inbox-unseen-dot"
+                            aria-label="Unread update"
+                            data-testid={`update-unseen-dot-${item.id}`}
+                          />
+                        )}
+                        <div className="inbox-update-line-text">
+                          <h3 className="inbox-card-title">{item.title}</h3>
+                          {!expanded && firstLine && firstLine !== item.title && (
+                            <span className="inbox-update-inline-preview">{firstLine}</span>
+                          )}
+                        </div>
+                      </div>
+                      <span className="inbox-update-time">{formatUpdateTime(item.created_at)}</span>
+                      {primaryAction}
                     </div>
-                  )}
+
+                    {item.outside_content && (
+                      <div className="inbox-card-meta">
+                        <span className="inbox-chip inbox-chip-warn" data-testid="inbox-outside-badge">
+                          This includes text from outside. Read it carefully.
+                        </span>
+                      </div>
+                    )}
+
+                    {expanded && fullText && (
+                      <p className="inbox-update-body" data-testid={`update-body-${item.id}`}>
+                        {fullText}
+                      </p>
+                    )}
+
+                    {expanded && !isBrief && (
+                      <div className="inbox-actions">
+                        {updateKind === 'changes_ready' && hasChat && (
+                          <Button
+                            variant="line"
+                            size="sm"
+                            onClick={() => onOpenSession?.(item.session_id!)}
+                          >
+                            See the changes
+                          </Button>
+                        )}
+                        {updateKind !== 'changes_ready' && hasChat && (
+                          <Button
+                            variant="line"
+                            size="sm"
+                            onClick={() => onOpenSession?.(item.session_id!)}
+                          >
+                            See result
+                          </Button>
+                        )}
+                        {onAskAbout && item.kind === 'update' && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            testId={`update-ask-${item.id}`}
+                            onClick={triggerAskAbout}
+                          >
+                            Ask about it
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() =>
+                            setExpandedUpdateIds((prev) => ({ ...prev, [item.id]: false }))
+                          }
+                        >
+                          Show less
+                        </Button>
+                      </div>
+                    )}
+
+                    {item.technical && (item.technical.session_id || item.technical.producer || item.technical.extra) && (
+                      <details className="inbox-technical">
+                        <summary className="inbox-technical-summary">Technical details</summary>
+                        <dl className="inbox-technical-grid">
+                          {item.technical.producer && (
+                            <>
+                              <dt>Source</dt>
+                              <dd>{item.technical.producer}</dd>
+                            </>
+                          )}
+                          {item.technical.session_id && (
+                            <>
+                              <dt>Session</dt>
+                              <dd>{item.technical.session_id}</dd>
+                            </>
+                          )}
+                          {item.technical.extra && (
+                            <>
+                              <dt>Reference</dt>
+                              <dd>{item.technical.extra}</dd>
+                            </>
+                          )}
+                        </dl>
+                      </details>
+                    )}
+                  </article>
+                );
+              })}
+              {updatesCursor && (
+                <div className="inbox-actions">
+                  <Button
+                    variant="line"
+                    size="sm"
+                    disabled={updatesLoading}
+                    onClick={() => loadUpdates(updatesCursor)}
+                  >
+                    {updatesLoading ? 'Loading...' : 'Load more'}
+                  </Button>
                 </div>
-              ))}
+              )}
             </div>
           )}
         </section>

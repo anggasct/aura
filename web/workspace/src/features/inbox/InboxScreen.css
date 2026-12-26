@@ -121,24 +121,6 @@
   color: var(--ink-secondary);
 }
 
-.inbox-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xs);
-  padding: var(--space-xs) var(--space-sm);
-  border-radius: var(--radius-pill);
-  background: var(--bg-subtle);
-  color: var(--ink-secondary);
-  font-size: var(--type-tiny-size);
-  line-height: var(--type-tiny-line);
-  font-weight: var(--type-control-weight);
-}
-
-.inbox-chip-warn {
-  background: var(--warn-bg);
-  color: var(--warn-ink);
-}
-
 .inbox-chip-danger {
   background: var(--danger-bg);
   color: var(--danger-ink);
@@ -334,4 +316,81 @@
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-line);
   color: var(--ink-primary);
+}
+
+.inbox-updates-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  flex-wrap: wrap;
+}
+
+.inbox-update-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-md) var(--space-lg);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.inbox-update-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+}
+
+.inbox-update-line-main {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  flex: 1;
+}
+
+.inbox-update-line-text {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-sm);
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.inbox-update-inline-preview {
+  color: var(--ink-secondary);
+  font-size: var(--type-control-size);
+  line-height: var(--type-control-line);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inbox-update-body {
+  margin: 0;
+  color: var(--ink-primary);
+  font-size: var(--type-body-size);
+  line-height: var(--type-body-line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.inbox-update-time {
+  flex: none;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+  color: var(--ink-secondary);
+}
+
+.inbox-unseen-dot {
+  display: inline-block;
+  width: var(--space-sm);
+  height: var(--space-sm);
+  border-radius: var(--radius-pill);
+  background: var(--accent-bg);
+  flex: none;
 }

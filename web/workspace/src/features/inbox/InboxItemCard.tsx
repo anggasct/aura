@@ -1,6 +1,11 @@
 import { useState, type Ref } from 'react';
 import type { AuraWorkspaceClient } from '../../api/client';
-import type { ApprovalResolveAction, InboxItem, UnlockProof } from '../../api/types';
+import type {
+  ApprovalResolveAction,
+  AskAboutContext,
+  InboxItem,
+  UnlockProof,
+} from '../../api/types';
 import { Button } from '../../components/ui';
 import { AuraApiError } from '../../platform/bridge';
 
@@ -15,6 +20,7 @@ export interface InboxItemCardProps {
   onResolved: (item: InboxItem, note?: string) => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenAutomation?: (jobId: string) => void;
+  onAskAbout?: (ctx: AskAboutContext) => void;
   onStartRewind?: (item: InboxItem) => void;
   headingRef?: Ref<HTMLHeadingElement>;
 }
@@ -39,6 +45,29 @@ function isExpiredError(err: unknown): boolean {
   );
 }
 
+function formatSettledStatus(status: string): string {
+  switch (status.trim().toLowerCase()) {
+    case 'seen':
+      return 'Read';
+    case 'approved':
+      return 'Allowed';
+    case 'denied':
+      return 'Denied';
+    case 'answered':
+      return 'Answered';
+    case 'resolved':
+      return 'Done';
+    case 'expired':
+      return 'Expired';
+    case 'cancelled':
+      return 'Cancelled';
+    default: {
+      const cleaned = status.trim().replace(/_/g, ' ');
+      return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : '';
+    }
+  }
+}
+
 export function InboxItemCard({
   item,
   client,
@@ -50,6 +79,7 @@ export function InboxItemCard({
   onResolved,
   onOpenSession,
   onOpenAutomation,
+  onAskAbout,
   onStartRewind,
   headingRef,
 }: InboxItemCardProps) {
@@ -255,12 +285,12 @@ export function InboxItemCard({
             {settled && (
               <span
                 className={
-                  item.status === 'approved' || item.status === 'answered' || item.status === 'resolved'
+                  item.status === 'approved' || item.status === 'answered' || item.status === 'resolved' || item.status === 'seen'
                     ? 'inbox-chip inbox-chip-ok'
                     : 'inbox-chip'
                 }
               >
-                {item.status}
+                {formatSettledStatus(item.status)}
               </span>
             )}
           </div>
@@ -299,8 +329,12 @@ export function InboxItemCard({
 
       {!compact && (
         <div className="inbox-card-body">
-          {item.summary && item.summary.trim() !== item.title.trim() && (
-            <p className="inbox-card-summary">{item.summary}</p>
+          {item.kind === 'update' && item.update?.text ? (
+            <div className="inbox-update-body">{item.update.text}</div>
+          ) : (
+            item.summary && item.summary.trim() !== item.title.trim() && (
+              <p className="inbox-card-summary">{item.summary}</p>
+            )
           )}
           {item.why && <p className="inbox-card-note">{item.why}</p>}
           {item.impact && <p className="inbox-card-note">{item.impact}</p>}
@@ -872,7 +906,24 @@ export function InboxItemCard({
 
           {item.kind === 'automation' && (
             <>
-              {onOpenAutomation && (
+              {onAskAbout ? (
+                <Button
+                  variant="solid"
+                  size="sm"
+                  disabled={busy}
+                  testId={`automation-fix-${item.automation?.job_id || item.id}`}
+                  onClick={() =>
+                    onAskAbout({
+                      about: { automation: item.automation?.job_id || item.id },
+                      title: item.title,
+                      preview: item.summary,
+                      outside: item.outside_content,
+                    })
+                  }
+                >
+                  Fix it with Aura
+                </Button>
+              ) : onOpenAutomation ? (
                 <Button
                   variant="solid"
                   size="sm"
@@ -881,7 +932,7 @@ export function InboxItemCard({
                 >
                   Open job
                 </Button>
-              )}
+              ) : null}
               <Button
                 variant="line"
                 size="sm"
@@ -894,26 +945,119 @@ export function InboxItemCard({
                   })
                 }
               >
-                Pause schedule
+                Pause it
               </Button>
             </>
           )}
 
-          {item.session_id && !item.session_missing && onOpenSession && (
-            <Button variant="ghost" size="sm" onClick={() => onOpenSession(item.session_id!)}>
-              Open chat
-            </Button>
+          {item.kind === 'update' && (
+            <>
+              {item.update?.kind === 'changes_ready' && item.session_id && !item.session_missing && onOpenSession && (
+                <Button variant="solid" size="sm" onClick={() => onOpenSession(item.session_id!)}>
+                  See the changes
+                </Button>
+              )}
+              {item.update?.kind === 'long_job' && item.session_id && !item.session_missing && onOpenSession && (
+                <Button variant="solid" size="sm" onClick={() => onOpenSession(item.session_id!)}>
+                  See result
+                </Button>
+              )}
+              {onAskAbout && (
+                <Button
+                  variant={
+                    (item.update?.kind === 'changes_ready' || item.update?.kind === 'long_job') &&
+                    item.session_id &&
+                    !item.session_missing &&
+                    onOpenSession
+                      ? 'line'
+                      : 'solid'
+                  }
+                  size="sm"
+                  testId={`update-ask-${item.id}`}
+                  onClick={() =>
+                    onAskAbout({
+                      about: { inbox_update: item.id },
+                      title: item.title,
+                      preview: (item.update?.text || item.summary || item.title).trim(),
+                      outside: item.outside_content,
+                    })
+                  }
+                >
+                  Ask about it
+                </Button>
+              )}
+            </>
           )}
+
+          {item.session_id &&
+            !item.session_missing &&
+            onOpenSession &&
+            !(
+              item.kind === 'update' &&
+              (item.update?.kind === 'changes_ready' || item.update?.kind === 'long_job')
+            ) && (
+              <Button variant="ghost" size="sm" onClick={() => onOpenSession(item.session_id!)}>
+                Open chat
+              </Button>
+            )}
         </div>
       )}
 
       {settled && (
         <div className="inbox-actions">
-          {item.session_id && !item.session_missing && onOpenSession && (
-            <Button variant="ghost" size="sm" onClick={() => onOpenSession(item.session_id!)}>
-              Open chat
+          {item.kind === 'update' &&
+            item.update?.kind === 'changes_ready' &&
+            item.session_id &&
+            !item.session_missing &&
+            onOpenSession && (
+              <Button variant="solid" size="sm" onClick={() => onOpenSession(item.session_id!)}>
+                See the changes
+              </Button>
+            )}
+          {item.kind === 'update' &&
+            item.update?.kind === 'long_job' &&
+            item.session_id &&
+            !item.session_missing &&
+            onOpenSession && (
+              <Button variant="solid" size="sm" onClick={() => onOpenSession(item.session_id!)}>
+                See result
+              </Button>
+            )}
+          {item.kind === 'update' && onAskAbout && (
+            <Button
+              variant={
+                (item.update?.kind === 'changes_ready' || item.update?.kind === 'long_job') &&
+                item.session_id &&
+                !item.session_missing &&
+                onOpenSession
+                  ? 'line'
+                  : 'solid'
+              }
+              size="sm"
+              testId={`update-ask-${item.id}`}
+              onClick={() =>
+                onAskAbout({
+                  about: { inbox_update: item.id },
+                  title: item.title,
+                  preview: (item.update?.text || item.summary || item.title).trim(),
+                  outside: item.outside_content,
+                })
+              }
+            >
+              Ask about it
             </Button>
           )}
+          {item.session_id &&
+            !item.session_missing &&
+            onOpenSession &&
+            !(
+              item.kind === 'update' &&
+              (item.update?.kind === 'changes_ready' || item.update?.kind === 'long_job')
+            ) && (
+              <Button variant="ghost" size="sm" onClick={() => onOpenSession(item.session_id!)}>
+                Open chat
+              </Button>
+            )}
           {item.rewind && onStartRewind && (
             <Button variant="line" size="sm" onClick={() => onStartRewind(item)}>
               Go back to before this

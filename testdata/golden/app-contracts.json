@@ -20972,7 +20972,7 @@
     {
       "method": "GET",
       "path": "/v1/app/inbox/:kind/:id",
-      "auth": "owner_approvals",
+      "auth": "owner_approvals_or_chat",
       "response_fields": [
         "item",
         "settled"
@@ -21013,6 +21013,15 @@
         "resolved",
         "state",
         "succeeded"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/inbox/seen",
+      "auth": "owner_chat",
+      "request_fields": [
+        "all_before",
+        "ids"
       ]
     },
     {
@@ -22495,6 +22504,7 @@
       "path": "/v1/app/sessions/:session_id/messages",
       "auth": "owner_chat",
       "request_fields": [
+        "about",
         "attachment_ids",
         "effort_hint",
         "project_id",

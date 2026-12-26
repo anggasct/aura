@@ -16,6 +16,17 @@ const (
 	KindUnsure          = "unsure"
 	KindAutomation      = "automation"
 	KindMeetingExpiring = "meeting_expiring"
+	KindUpdate          = "update"
+
+	UpdateKindBrief           = "brief"
+	UpdateKindLongJob         = "long_job"
+	UpdateKindChangesReady    = "changes_ready"
+	UpdateKindFailedWork      = "failed_work"
+	UpdateKindNotice          = "notice"
+	UpdateKindFailedUpdate    = "failed_update"
+	UpdateKindGoalDone        = "goal_done"
+	UpdateKindGoalFailed      = "goal_failed"
+	UpdateKindImprovementDone = "improvement_done"
 
 	GroupWaits   = "waits"
 	GroupDecide  = "decide"
@@ -27,6 +38,7 @@ const (
 	ViewUpdates = "updates"
 
 	StatusOpen     = "open"
+	StatusSeen     = "seen"
 	StatusApproved = "approved"
 	StatusDenied   = "denied"
 	StatusExpired  = "expired"
@@ -167,6 +179,15 @@ type MeetingExpiringDetail struct {
 	Confidential bool      `json:"confidential"`
 }
 
+type UpdateDetail struct {
+	Kind    string     `json:"kind"`
+	Ref     string     `json:"ref,omitempty"`
+	Text    string     `json:"text,omitempty"`
+	Private bool       `json:"private,omitempty"`
+	SeenAt  *time.Time `json:"seen_at,omitempty"`
+	Unseen  bool       `json:"unseen"`
+}
+
 type ReviewerSummary struct {
 	Signal         string   `json:"signal,omitempty"`
 	Summary        string   `json:"summary,omitempty"`
@@ -193,6 +214,7 @@ type TechnicalDetails struct {
 	SessionID     string `json:"session_id,omitempty"`
 	TurnID        string `json:"turn_id,omitempty"`
 	CheckpointID  string `json:"checkpoint_id,omitempty"`
+	Producer      string `json:"producer,omitempty"`
 	Extra         string `json:"extra,omitempty"`
 }
 
@@ -241,6 +263,7 @@ type Item struct {
 	Unsure           *UnsureDetail          `json:"unsure,omitempty"`
 	Automation       *AutomationDetail      `json:"automation,omitempty"`
 	MeetingExpiring  *MeetingExpiringDetail `json:"meeting_expiring,omitempty"`
+	Update           *UpdateDetail          `json:"update,omitempty"`
 	Reviewer         *ReviewerSummary       `json:"reviewer,omitempty"`
 	Rewind           *RewindInfo            `json:"rewind,omitempty"`
 	Technical        *TechnicalDetails      `json:"technical,omitempty"`
@@ -294,4 +317,16 @@ type Counts struct {
 	Needs         int      `json:"needs"`
 	UpdatesUnseen int      `json:"updates_unseen"`
 	Unavailable   []string `json:"unavailable,omitempty"`
+}
+
+type SeenRequest struct {
+	IDs       []string
+	AllBefore *time.Time
+}
+
+type AboutContext struct {
+	Text        string
+	Detail      string
+	Tainted     bool
+	TaintSource string
 }

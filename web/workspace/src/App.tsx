@@ -3,6 +3,7 @@ import { AuraApiError, AuraWorkspaceClient } from './api/client';
 import type {
   ApprovalCard,
   ApprovalResolveAction,
+  AskAboutContext,
   CanvasInteractResponse,
   CanvasPanel,
   ClarificationItem,
@@ -1193,6 +1194,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [inboxTab, setInboxTab] = useState<InboxTabId>(initialRoute.inboxTab || 'needs_you');
   const [inboxItem, setInboxItem] = useState<{ kind: string; id: string } | null>(initialRoute.inboxItem || null);
   const [inboxNeedsCount, setInboxNeedsCount] = useState<number | null>(null);
+  const [inboxUpdatesUnseen, setInboxUpdatesUnseen] = useState<number>(0);
+  const [pendingAskAbout, setPendingAskAbout] = useState<AskAboutContext | null>(null);
   const [sessionInboxItems, setSessionInboxItems] = useState<InboxItem[]>([]);
   const [decidedElsewhereMap, setDecidedElsewhereMap] = useState<Record<string, string>>({});
   const [themeMode, setThemeMode] = useState<AuraThemeMode>(readInitialThemeMode);
@@ -1705,8 +1708,16 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       .getInbox({ view: 'needs', limit: 1 })
       .then((res) => {
         if (typeof res?.needs === 'number') setInboxNeedsCount(res.needs);
+        if (typeof res?.updates_unseen === 'number') setInboxUpdatesUnseen(res.updates_unseen);
       })
-      .catch(() => undefined);
+      .catch(() =>
+        client
+          .getInbox({ view: 'updates', limit: 1 })
+          .then((res) => {
+            if (typeof res?.updates_unseen === 'number') setInboxUpdatesUnseen(res.updates_unseen);
+          })
+          .catch(() => undefined),
+      );
     void client
       .executeOperation('skills.list', { input: { state: 'active' } })
       .then((res) => {
@@ -1922,8 +1933,16 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           .getInbox({ view: 'needs', limit: 1 })
           .then((res) => {
             if (typeof res?.needs === 'number') setInboxNeedsCount(res.needs);
+            if (typeof res?.updates_unseen === 'number') setInboxUpdatesUnseen(res.updates_unseen);
           })
-          .catch(() => undefined);
+          .catch(() =>
+            client
+              .getInbox({ view: 'updates', limit: 1 })
+              .then((res) => {
+                if (typeof res?.updates_unseen === 'number') setInboxUpdatesUnseen(res.updates_unseen);
+              })
+              .catch(() => undefined),
+          );
         if (activeSessionRef.current) {
           void client
             .getInbox({ sessionId: activeSessionRef.current, limit: 50 })
@@ -2513,6 +2532,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           if (typeof changed.needs === 'number') {
             setInboxNeedsCount(changed.needs);
           }
+          if (typeof changed.updates_unseen === 'number') {
+            setInboxUpdatesUnseen(changed.updates_unseen);
+          }
           if (activeSessionRef.current) {
             void client
               .getInbox({ sessionId: activeSessionRef.current, limit: 50 })
@@ -2942,6 +2964,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
 
   const handleSelectSession = async (sid: string) => {
     clearPendingDeltas();
+    setPendingAskAbout(null);
     setActiveSessionId(sid);
     const chosen = sessions.find((s) => s.id === sid);
     setActiveProjectId(chosen?.project_id || null);
@@ -2953,7 +2976,10 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     await loadSessionEvents(sid);
   };
 
-  const handleNewChat = async (explicitProjectId?: string | null) => {
+  const handleNewChat = async (
+    explicitProjectId?: string | null,
+    initialAskAbout?: AskAboutContext | null,
+  ) => {
     const targetProjectId =
       explicitProjectId !== undefined
         ? explicitProjectId
@@ -2963,6 +2989,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     const targetProject = targetProjectId ? projects.find((p) => p.id === targetProjectId) || null : null;
     const agent = targetProject?.default_persona_id || effectivePersonaFilter || defaultAgentId || 'main';
     setProjectSwitcherOpen(false);
+    setPendingAskAbout(null);
 
     if (targetProjectId) {
       try {
@@ -2975,6 +3002,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         clearPendingDeltas();
         setActiveSessionId(created.id);
         setActiveProjectId(created.project_id || targetProjectId);
+        setPendingAskAbout(initialAskAbout ?? null);
         setTimeline([]);
         setLatestSeq(0);
         setNav('chat');
@@ -2995,6 +3023,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     clearPendingDeltas();
     setActiveSessionId(nextId);
     setActiveProjectId(null);
+    setPendingAskAbout(initialAskAbout ?? null);
     setTimeline([]);
     setLatestSeq(0);
     setNav('chat');
@@ -3190,7 +3219,11 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         effort_hint: payload.effortHint || undefined,
         skill: payload.skill || undefined,
         project_id: payload.projectId || undefined,
+        about: payload.about,
       });
+      if (payload.about) {
+        setPendingAskAbout(null);
+      }
       if (res.kind === 'command') {
         setActiveTurnSessionId((curr) => (curr === sid ? null : curr));
         const cmdId = res.command_id ? `cmd-${res.command_id}` : `cmd-res-${Date.now()}`;
@@ -3952,6 +3985,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 <span className="badge badge-warn mono" data-testid="inbox-badge" aria-live="polite">
                   {item.badge}
                 </span>
+              )}
+              {!railCollapsed && item.id === 'inbox' && inboxCount === 0 && inboxUpdatesUnseen > 0 && (
+                <span className="inbox-nav-dot" data-testid="inbox-updates-dot" aria-label="Unread updates" />
               )}
             </button>
           ))}
@@ -4855,6 +4891,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             onUploadAttachment={(file) => client.uploadAttachment(activeSessionId, file)}
             authMode={client.bridge.mode}
             onFetchAttachmentBytes={handleFetchAttachmentBytes}
+            askAbout={pendingAskAbout}
+            onClearAskAbout={() => setPendingAskAbout(null)}
             onSubmit={handleSendMessage}
             onCancelTurn={async () => {
               if (!activeSessionId) return;
@@ -4960,25 +4998,22 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     deviceId={me?.device_id}
                     disconnected={wsStatus !== 'connected'}
                     liveNeedsCount={inboxNeedsCount ?? undefined}
+                    liveUpdatesUnseen={inboxUpdatesUnseen}
                     externalDecidedElsewhere={decidedElsewhereMap}
                     fallbackItems={fallbackInboxItems}
-                    onCountsChanged={(needs) => setInboxNeedsCount(needs)}
+                    onCountsChanged={(needs, unseen) => {
+                      setInboxNeedsCount(needs);
+                      if (typeof unseen === 'number') setInboxUpdatesUnseen(unseen);
+                    }}
                     onStartChat={() => navigate('/chat')}
                     onOpenSession={(sid) => {
                       void handleSelectSession(sid);
                       navigate('/chat');
                     }}
                     onOpenAutomation={() => navigate('/operations')}
-                    onContinueInChat={(prompt) => {
-                      navigate('/chat');
-                      void handleSendMessage({
-                        text: prompt,
-                        tierHint: '',
-                        effortHint: '',
-                        skill: '',
-                        attachmentIds: [],
-                        projectId: activeProject?.id || null,
-                      });
+                    onAskAbout={(ctx) => {
+                      setInboxItem(null);
+                      void handleNewChat(undefined, ctx);
                     }}
                   />
                 )}

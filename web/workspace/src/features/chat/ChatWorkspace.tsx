@@ -3,6 +3,7 @@ import type { AuraWorkspaceClient } from '../../api/client';
 import type {
   ApprovalCard,
   ApprovalResolveAction,
+  AskAboutContext,
   AttachmentUploadResponse,
   ClarificationItem,
   CommandCatalogResponse,
@@ -866,6 +867,8 @@ interface ChatWorkspaceProps {
   deviceId?: string;
   sessionInboxItems?: InboxItem[];
   onInboxItemResolved?: (item: InboxItem, note?: string) => void;
+  askAbout?: AskAboutContext | null;
+  onClearAskAbout?: () => void;
 }
 
 const GENERAL_STARTERS = [
@@ -936,6 +939,8 @@ export function ChatWorkspace({
   deviceId,
   sessionInboxItems,
   onInboxItemResolved,
+  askAbout,
+  onClearAskAbout,
 }: ChatWorkspaceProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -1226,6 +1231,8 @@ export function ChatWorkspace({
             onOpenRewind={onOpenRewind}
             onToggleTalk={onToggleTalk}
             draftInjection={draftInjection}
+            askAbout={askAbout}
+            onClearAskAbout={onClearAskAbout}
           />
         )}
       </div>

@@ -4,6 +4,8 @@ export interface ViewTabItem<T extends string = string> {
   id: T;
   label: string;
   count?: number;
+  dot?: boolean;
+  dotLabel?: string;
   disabled?: boolean;
 }
 
@@ -102,6 +104,13 @@ export function ViewTabs<T extends string = string>({
           >
             <span>{tab.label}</span>
             {tab.count !== undefined ? <span className="ui-tabs-count">{tab.count}</span> : null}
+            {tab.count === undefined && tab.dot ? (
+              <span
+                className="ui-tabs-dot"
+                aria-label={tab.dotLabel || 'Unread updates'}
+                data-testid={`tab-dot-${tab.id}`}
+              />
+            ) : null}
           </button>
         );
       })}

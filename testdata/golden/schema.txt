@@ -313,6 +313,9 @@ CREATE TABLE home_rule (id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0), owner_
 table home_rule_pending_timer on home_rule_pending_timer
 CREATE TABLE home_rule_pending_timer (rule_id TEXT NOT NULL REFERENCES home_rule(id) ON DELETE CASCADE, entity_id TEXT NOT NULL CHECK (length(trim(entity_id)) > 0), condition_hash TEXT NOT NULL CHECK (length(condition_hash) = 64), started_at TEXT NOT NULL CHECK (length(trim(started_at)) > 0), due_at TEXT NOT NULL CHECK (length(trim(due_at)) > 0), PRIMARY KEY (rule_id, entity_id))
 
+table inbox_update on inbox_update
+CREATE TABLE inbox_update (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, dedupe_key TEXT NOT NULL, kind TEXT NOT NULL, producer TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', ref TEXT NOT NULL DEFAULT '', session_id TEXT REFERENCES session(id) ON DELETE SET NULL, outside INTEGER NOT NULL DEFAULT 0 CHECK (outside IN (0, 1)), private INTEGER NOT NULL DEFAULT 0 CHECK (private IN (0, 1)), created_at TEXT NOT NULL, seen_at TEXT, UNIQUE (owner_id, dedupe_key))
+
 table ingress_dedupe on ingress_dedupe
 CREATE TABLE ingress_dedupe (source TEXT NOT NULL, external_id TEXT NOT NULL, accepted_at TEXT NOT NULL, expires_at TEXT NOT NULL, turn_id TEXT NOT NULL, PRIMARY KEY (source, external_id))
 
@@ -1044,6 +1047,12 @@ CREATE INDEX idx_canvas_panel_owner_session_status ON canvas_panel(owner_id, ses
 
 index idx_config_revision_scope_created on config_revision
 CREATE INDEX idx_config_revision_scope_created ON config_revision(mesh_scope, created_at DESC)
+
+index idx_inbox_update_owner_created on inbox_update
+CREATE INDEX idx_inbox_update_owner_created ON inbox_update (owner_id, created_at DESC, id DESC)
+
+index idx_inbox_update_owner_unseen on inbox_update
+CREATE INDEX idx_inbox_update_owner_unseen ON inbox_update (owner_id, created_at) WHERE seen_at IS NULL
 
 index idx_session_owner_updated_id on session
 CREATE INDEX idx_session_owner_updated_id ON session(owner_id, updated_at DESC, id DESC)

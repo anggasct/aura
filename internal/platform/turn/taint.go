@@ -19,6 +19,7 @@ const (
 	PartSourceRelayed         = runtimeingress.PartSourceRelayed
 	PartSourceAttachment      = runtimeingress.PartSourceAttachment
 	PartSourceVoiceTranscript = runtimeingress.PartSourceVoiceTranscript
+	PartSourceInboxContext    = runtimeingress.PartSourceInboxContext
 )
 
 type TaintSource string
@@ -58,6 +59,7 @@ const (
 	TaintSourceMCPApp             TaintSource = "mcp_app"
 	TaintSourceTelephonyCallee    TaintSource = "telephony_callee"
 	TaintSourceDesktop            TaintSource = "desktop"
+	TaintSourceInboxUpdate        TaintSource = "inbox_update"
 )
 
 const MaxTaintDetailBytes = 120
@@ -159,6 +161,8 @@ func (m TaintMark) label() string {
 			return "desktop screen content from " + tools.EscapeDisplayText(m.Detail)
 		}
 		return "desktop screen or accessibility content"
+	case TaintSourceInboxUpdate:
+		return "an inbox update with content from outside your control"
 	default:
 		return "content from outside your control"
 	}
@@ -235,7 +239,8 @@ func IsValidTaintSource(source TaintSource) bool {
 		TaintSourceCanvasInteraction,
 		TaintSourceMCPApp,
 		TaintSourceTelephonyCallee,
-		TaintSourceDesktop:
+		TaintSourceDesktop,
+		TaintSourceInboxUpdate:
 		return true
 	default:
 		return false
@@ -268,7 +273,8 @@ func IsRequestTaintSource(source TaintSource) bool {
 		TaintSourceCanvasInteraction,
 		TaintSourceMCPApp,
 		TaintSourceTelephonyCallee,
-		TaintSourceDesktop:
+		TaintSourceDesktop,
+		TaintSourceInboxUpdate:
 		return true
 	default:
 		return false

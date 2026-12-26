@@ -55,7 +55,12 @@ func (m *Module) finalizeAfterReview(
 	if dec.RequiresApproval {
 		return m.openApprovalGate(ctx, p, dec, actor, surface)
 	}
-	return m.promoteProposal(ctx, p, StatusReviewing, actor, surface)
+	promoted, err := m.promoteProposal(ctx, p, StatusReviewing, actor, surface)
+	if err != nil {
+		return nil, err
+	}
+	m.notifyPromoted(ctx, promoted)
+	return promoted, nil
 }
 
 func (m *Module) openApprovalGate(
@@ -499,6 +504,7 @@ func (m *Module) DecideProposal(ctx context.Context, id, decision, note, actor, 
 	if err != nil {
 		return nil, err
 	}
+	m.notifyPromoted(ctx, result)
 	return result, nil
 }
 
@@ -511,8 +517,12 @@ func (m *Module) HandleApprovalResolved(ctx context.Context, tokenID, decision, 
 		return nil
 	}
 	if durable.IsApprovedDecision(decision) {
-		_, err = m.promoteProposal(ctx, p, StatusAwaitingApproval, actor, surface)
-		return err
+		promoted, pErr := m.promoteProposal(ctx, p, StatusAwaitingApproval, actor, surface)
+		if pErr != nil {
+			return pErr
+		}
+		m.notifyPromoted(ctx, promoted)
+		return nil
 	}
 	_, err = m.store.TransitionProposal(ctx, p.ID, StatusAwaitingApproval, func(cur *Proposal) error {
 		cur.Status = StatusRejected

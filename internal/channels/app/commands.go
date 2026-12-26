@@ -151,7 +151,7 @@ func (h *Handler) DrainCommands(ctx context.Context) {
 }
 
 func (h *Handler) slashInvocation(body *sendMessagePayload) (command.Invocation, bool) {
-	if h.commands == nil || body == nil || len(body.AttachmentIDs) > 0 || strings.TrimSpace(body.Skill) != "" {
+	if h.commands == nil || body == nil || body.About != nil || len(body.AttachmentIDs) > 0 || strings.TrimSpace(body.Skill) != "" {
 		return command.Invocation{}, false
 	}
 	inv, ok := command.Parse(strings.TrimSpace(body.Text))

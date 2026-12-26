@@ -1599,6 +1599,18 @@ export interface SessionEventsPage {
   latest_seq: number;
 }
 
+export interface SendMessageAbout {
+  inbox_update?: string;
+  automation?: string;
+}
+
+export interface AskAboutContext {
+  about: SendMessageAbout;
+  title: string;
+  preview?: string;
+  outside?: boolean;
+}
+
 export interface SendMessageRequest {
   text: string;
   attachment_ids?: string[];
@@ -1606,6 +1618,7 @@ export interface SendMessageRequest {
   effort_hint?: '' | 'off' | 'low' | 'medium' | 'high' | 'max';
   skill?: string;
   project_id?: string;
+  about?: SendMessageAbout;
 }
 
 export interface SendMessageResponse {
@@ -2377,9 +2390,11 @@ export type InboxKind =
   | 'goal'
   | 'improvement'
   | 'unsure'
-  | 'automation';
+  | 'automation'
+  | 'meeting_expiring'
+  | 'update';
 
-export type InboxGroup = 'waits' | 'decide' | 'problem';
+export type InboxGroup = 'waits' | 'decide' | 'problem' | 'update';
 export type InboxView = 'needs' | 'done' | 'updates';
 
 export interface InboxQuestionOption {
@@ -2501,6 +2516,38 @@ export interface InboxAutomationDetail {
   last_run_at?: string;
 }
 
+export interface InboxMeetingExpiringDetail {
+  meeting_id: string;
+  title: string;
+  expires_at: string;
+  confidential?: boolean;
+}
+
+export type InboxUpdateKind =
+  | 'brief'
+  | 'long_job'
+  | 'changes_ready'
+  | 'failed_work'
+  | 'notice'
+  | 'failed_update'
+  | 'goal_done'
+  | 'goal_failed'
+  | 'improvement_done';
+
+export interface InboxUpdateDetail {
+  kind: InboxUpdateKind | string;
+  ref?: string;
+  text?: string;
+  private?: boolean;
+  seen_at?: string;
+  unseen: boolean;
+}
+
+export interface InboxSeenRequest {
+  ids?: string[];
+  all_before?: string;
+}
+
 export interface InboxReviewerSummary {
   signal?: string;
   summary?: string;
@@ -2538,6 +2585,7 @@ export interface InboxTechnicalDetails {
   session_id?: string;
   turn_id?: string;
   checkpoint_id?: string;
+  producer?: string;
   extra?: string;
 }
 
@@ -2586,6 +2634,8 @@ export interface InboxItem {
   device?: InboxDeviceDetail;
   unsure?: InboxUnsureDetail;
   automation?: InboxAutomationDetail;
+  meeting_expiring?: InboxMeetingExpiringDetail;
+  update?: InboxUpdateDetail;
   reviewer?: InboxReviewerSummary;
   rewind?: InboxRewindInfo;
   technical?: InboxTechnicalDetails;

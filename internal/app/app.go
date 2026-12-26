@@ -54,6 +54,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	imagegenmod "github.com/anggasct/aura/internal/modules/imagegen"
+	"github.com/anggasct/aura/internal/modules/inbox"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
@@ -1114,6 +1115,8 @@ type serverBuild struct {
 	appPush                  *appdevice.PushDispatcher
 	pushQuietHours           *broadcastQuietHoursPolicy
 	appNotifier              *ownerNotifier
+	inboxUpdates             *inbox.UpdateStore
+	inboxHooks               *inbox.SourceHooks
 	appServer                *appchannel.Server
 	unclaimedSetupMode       bool
 	devicesMod               *devices.Module
@@ -2687,6 +2690,18 @@ func (b *build) buildTurnRuntime() error {
 	}
 	outcomeHooks := slices.Clone(b.outcomeHooks)
 	if b.onServer() && b.db != nil {
+		if updStore, uErr := inbox.NewUpdateStore(b.db, b.clock.Now); uErr == nil {
+			b.server.inboxUpdates = updStore
+		}
+		b.server.inboxHooks = inbox.NewSourceHooks()
+		var updSink appdevice.InboxUpdateSink
+		if b.server.inboxUpdates != nil {
+			updSink = &inboxUpdateSinkAdapter{
+				store: b.server.inboxUpdates,
+				hooks: b.server.inboxHooks,
+				vault: b.sharedSecretVault(),
+			}
+		}
 		b.server.appNotifier = &ownerNotifier{
 			db:            b.db,
 			cfg:           b.cfg,
@@ -2696,6 +2711,8 @@ func (b *build) buildTurnRuntime() error {
 			sessions:      b.sessions,
 			approvalCards: durablesqlite.NewApprovalCardStore(b.db),
 			clarStore:     durablesqlite.NewClarificationStore(b.db),
+			inboxSink:     updSink,
+			clock:         b.clock.Now,
 		}
 		outcomeHooks = append(outcomeHooks, longJobPushOutcomeHook{notifier: b.server.appNotifier})
 	}
@@ -3255,6 +3272,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		workflowPort:  s.goalWorkflows,
 		proactiveSvc:  s.proactiveMod.Service(),
 		broadcaster:   s.broadcastMod.Broadcaster(),
+		appNotifier:   s.appNotifier,
 		ledger:        b.ledger,
 		broker:        b.broker,
 		fallbackTools: goalFallbackDefs,
@@ -3289,6 +3307,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		db:             db,
 		registry:       b.registry,
 		broadcaster:    s.broadcastMod.Broadcaster(),
+		appNotifier:    s.appNotifier,
 		ledger:         b.ledger,
 		prices:         b.prices,
 		models:         modelSourceOrNil(b.models),
@@ -4527,6 +4546,14 @@ func (b *build) buildProbe() error {
 		}
 		var appRelayServerRef atomic.Pointer[appchannel.Server]
 		s.pushQuietHours = newBroadcastQuietHoursPolicy(&cfg.Broadcast)
+		var pushInboxSink appdevice.InboxUpdateSink
+		if s.inboxUpdates != nil {
+			pushInboxSink = &inboxUpdateSinkAdapter{
+				store: s.inboxUpdates,
+				hooks: s.inboxHooks,
+				vault: b.sharedSecretVault(),
+			}
+		}
 		s.appPush = appdevice.NewPushDispatcher(&appdevice.PushDispatcherOptions{
 			DB:            b.db,
 			Store:         s.appStore,
@@ -4536,6 +4563,7 @@ func (b *build) buildProbe() error {
 			FallbackGuard: &appPushFallbackGuard{db: b.db},
 			Foreground:    &appPushForegroundTracker{appServerRef: &appRelayServerRef},
 			Observer:      &appPushEventObserver{appServerRef: &appRelayServerRef},
+			InboxSink:     pushInboxSink,
 			Clock:         b.clock.Now,
 			Logger:        b.logger,
 		})
@@ -4755,7 +4783,9 @@ func (b *build) buildProbe() error {
 				onSelfUpdateJobManager: func(closeFn func(context.Context) error) {
 					closeSelfUpdateJobs = closeFn
 				},
-				staffMod: b.staffMod,
+				staffMod:     b.staffMod,
+				inboxUpdates: s.inboxUpdates,
+				inboxHooks:   s.inboxHooks,
 				onInboxCleanup: func(closeFn func(context.Context) error) {
 					closeInbox = closeFn
 				},

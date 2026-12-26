@@ -7174,6 +7174,8 @@ type appWorkspaceWiring struct {
 	onPairingCancelled     func(context.Context, *durable.ApprovalCard)
 	onSelfUpdateJobManager func(closeFn func(context.Context) error)
 	staffMod               *staff.Module
+	inboxUpdates           *inbox.UpdateStore
+	inboxHooks             *inbox.SourceHooks
 	onInboxCleanup         func(closeFn func(context.Context) error)
 	secretVault            *secret.Vault
 	liveCfg                *atomic.Pointer[appconfig.Config]
@@ -8753,6 +8755,12 @@ func buildAppChannel(
 	var inboxSvc appchannel.InboxService
 	var inboxEffects appchannel.InboxEffects
 	var inboxCleanup func()
+	var inboxUpdates *inbox.UpdateStore
+	var inboxHooks *inbox.SourceHooks
+	if wsWiring != nil {
+		inboxUpdates = wsWiring.inboxUpdates
+		inboxHooks = wsWiring.inboxHooks
+	}
 	if builtInbox, builtEffects, cleanupFn, inboxErr := buildAppInbox(&inboxWiringDeps{
 		db:            db,
 		hub:           hub,
@@ -8761,6 +8769,8 @@ func buildAppChannel(
 		checkpoints:   rawCheckpoints,
 		projects:      wsProjects,
 		staffMod:      staffMod,
+		updateStore:   inboxUpdates,
+		hooks:         inboxHooks,
 	}); inboxErr != nil {
 		return nil, nil, inboxErr
 	} else {
@@ -16423,6 +16433,7 @@ type goalsModuleWiring struct {
 	workflowPort  goals.WorkflowPort
 	proactiveSvc  *proactive.Service
 	broadcaster   *broadcast.Broadcaster
+	appNotifier   *ownerNotifier
 	ledger        *usage.Ledger
 	broker        *toolbroker.Broker
 	fallbackTools []tools.Definition
@@ -16464,9 +16475,10 @@ func buildGoalsModule(ctx context.Context, w *goalsModuleWiring) (*goals.Module,
 		riskInspector = &brokerToolRiskInspector{broker: w.broker, fallback: fallbackDefs}
 	}
 	var notifier goals.Notifier
-	if w.broadcaster != nil {
+	if w.broadcaster != nil || w.appNotifier != nil {
 		notifier = &broadcastGoalNotifier{
 			broadcaster: w.broadcaster,
+			appNotifier: w.appNotifier,
 			broadcast:   &w.cfg.Broadcast,
 			defaultDest: strings.TrimSpace(w.cfg.Goals.DestinationAlias),
 		}
@@ -17089,6 +17101,7 @@ func (a *appDependencyHealthAdapter) CheckDependency(ctx context.Context, key st
 
 type broadcastGoalNotifier struct {
 	broadcaster *broadcast.Broadcaster
+	appNotifier *ownerNotifier
 	broadcast   *broadcast.Config
 	defaultDest string
 }
@@ -17097,7 +17110,16 @@ func (n *broadcastGoalNotifier) Notify(ctx context.Context, req *goals.NotifyReq
 	if req == nil {
 		return "", errors.New("goal notify request must not be nil")
 	}
+	notifiedInbox := false
+	if n.appNotifier != nil && (req.Outcome == goals.StatusCompleted || req.Outcome == goals.StatusFailed) {
+		if err := n.appNotifier.NotifyGoalOutcome(ctx, req); err == nil {
+			notifiedInbox = true
+		}
+	}
 	if n.broadcaster == nil {
+		if notifiedInbox {
+			return cmp.Or(strings.TrimSpace(req.IdempotencyKey), "goal_inbox"), nil
+		}
 		return "", errors.New("broadcaster is not wired")
 	}
 	dest := strings.TrimSpace(req.DestinationAlias)
@@ -17112,7 +17134,20 @@ func (n *broadcastGoalNotifier) Notify(ctx context.Context, req *goals.NotifyReq
 		}
 	}
 	if dest == "" {
+		if pol := n.broadcaster.PolicySnapshot(); strings.TrimSpace(pol.OwnerDestination) != "" {
+			dest = strings.TrimSpace(pol.OwnerDestination)
+		}
+	}
+	if dest == "" {
+		if notifiedInbox {
+			return cmp.Or(strings.TrimSpace(req.IdempotencyKey), "goal_inbox"), nil
+		}
 		return "", errors.New("no broadcast destination configured for goals")
+	}
+	if notifiedInbox {
+		if route, resolveErr := n.broadcaster.Resolve(dest); resolveErr == nil && route.Source == appchannel.CommandChannel {
+			return cmp.Or(strings.TrimSpace(req.IdempotencyKey), "goal_inbox"), nil
+		}
 	}
 	text := strings.TrimSpace(req.Body)
 	if strings.TrimSpace(req.Title) != "" {
@@ -17935,6 +17970,7 @@ type selfImproveModuleWiring struct {
 	scheduleStore  *schedule.SQLiteStore
 	approvalStore  *durablesqlite.ApprovalCardStore
 	approvalBridge *durableApprovalBridge
+	appNotifier    *ownerNotifier
 	vault          *secret.Vault
 	haltGate       selfimprove.HaltGate
 	logger         *slog.Logger
@@ -18073,10 +18109,15 @@ func buildSelfImproveModule(w *selfImproveModuleWiring) (*selfimprove.Module, er
 			db:             w.db,
 			baseConfigPath: w.configPath,
 		},
-		Models:       modelsPort,
-		Approvals:    approvalsPort,
-		Budget:       budgetPort,
-		Notifier:     notifierPort,
+		Models:    modelsPort,
+		Approvals: approvalsPort,
+		Budget:    budgetPort,
+		Notifier:  notifierPort,
+		OnPromoted: func(ctx context.Context, p *selfimprove.Proposal) {
+			if w.appNotifier != nil {
+				_ = w.appNotifier.NotifyImprovementFinished(ctx, p)
+			}
+		},
 		Secrets:      selfImproveSecretAdapter{vault: w.vault},
 		SessionTaint: selfImproveSessionTaintAdapter{reader: turnstore.NewTaintReader(w.db)},
 	})
@@ -29498,7 +29539,82 @@ type ownerNotifier struct {
 	approvalCards durable.ApprovalCardStore
 	clarStore     durable.ClarificationStore
 	staffMod      *staff.Module
+	inboxSink     appdevice.InboxUpdateSink
+	clock         func() time.Time
 	pushRef       atomic.Pointer[appdevice.PushDispatcher]
+}
+
+func (n *ownerNotifier) redactForInbox(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var vaultRef *secret.Vault
+	if n != nil {
+		vaultRef = n.vault
+	}
+	return strings.TrimSpace(secret.RedactSensitive(trimmed, vaultRef))
+}
+
+func (n *ownerNotifier) isSessionTainted(ctx context.Context, sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if n == nil || n.db == nil || sid == "" {
+		return false
+	}
+	marks, err := turnstore.NewTaintReader(n.db).SessionMarks(ctx, []string{sid})
+	if err != nil {
+		return true
+	}
+	return marks[sid] > 0
+}
+
+func (n *ownerNotifier) notify(ctx context.Context, req *appdevice.NotifyRequest) error {
+	if req == nil {
+		return nil
+	}
+	if disp := n.dispatcher(); disp != nil {
+		return disp.Notify(ctx, req)
+	}
+	if n.inboxSink == nil || req.SkipInboxUpdate {
+		return nil
+	}
+	switch req.EventType {
+	case appdevice.PushEventApproval, appdevice.PushEventClarification, appdevice.PushEventIncomingCall, appdevice.PushEventTest, appdevice.PushEventResolved:
+		return nil
+	}
+	if strings.HasSuffix(strings.TrimSpace(req.CollapseKey), ":paused_limit") {
+		return nil
+	}
+	now := time.Now().UTC()
+	if n.clock != nil {
+		now = n.clock().UTC()
+	}
+	title := cmp.Or(strings.TrimSpace(req.FullTitle), strings.TrimSpace(req.Title))
+	if title == "" {
+		title = "Message from Aura"
+	}
+	text := req.FullText
+	if text == "" && !req.Private {
+		text = req.Text
+	}
+	kind := strings.TrimSpace(req.UpdateKind)
+	if kind == "" {
+		kind = inbox.UpdateKindNotice
+	}
+	dedupeKey := cmp.Or(strings.TrimSpace(req.DedupeKey), req.EventType+":"+strings.TrimSpace(req.RefID))
+	return n.inboxSink.RecordInboxUpdate(ctx, &appdevice.InboxUpdateInput{
+		OwnerID:   cmp.Or(strings.TrimSpace(req.OwnerID), principal.OwnerID),
+		DedupeKey: dedupeKey,
+		Kind:      kind,
+		Producer:  strings.TrimSpace(req.Producer),
+		Title:     title,
+		Text:      text,
+		Ref:       strings.TrimSpace(req.RefID),
+		SessionID: strings.TrimSpace(req.SessionID),
+		Outside:   req.Outside,
+		Private:   req.Private,
+		CreatedAt: now,
+	})
 }
 
 func (n *ownerNotifier) currentConfig() *appconfig.Config {
@@ -29925,8 +30041,7 @@ func (n *ownerNotifier) hasTeamPushSent(ctx context.Context, eventType, refID st
 }
 
 func (n *ownerNotifier) NotifyTeamGroupChangesReady(ctx context.Context, ownerID string, group *appchannel.TeamGroup) error {
-	disp := n.dispatcher()
-	if disp == nil || group == nil {
+	if group == nil {
 		return nil
 	}
 	refID := fmt.Sprintf("team_group:%s:%d", group.ID, max(group.Round, 1))
@@ -29934,20 +30049,33 @@ func (n *ownerNotifier) NotifyTeamGroupChangesReady(ctx context.Context, ownerID
 		return nil
 	}
 	privacyAgentID := ""
+	hasPrivateTask := false
 	for i := range group.Tasks {
 		if group.Tasks[i].Private {
+			hasPrivateTask = true
 			privacyAgentID = group.Tasks[i].Persona.ID
 			break
 		}
 	}
-	title, text := n.applyPrivacyAndRedaction(ctx, group.SessionID, privacyAgentID, appdevice.PushEventTurnCompleted, "", "Changes are ready", group.Title)
-	return disp.Notify(ctx, &appdevice.NotifyRequest{
+	isPrivate := hasPrivateTask || n.isPrivateWork(ctx, group.SessionID, privacyAgentID)
+	fullTitle := "Changes are ready"
+	fullText := n.redactForInbox(group.Title)
+	title, text := n.applyPrivacyAndRedaction(ctx, group.SessionID, privacyAgentID, appdevice.PushEventTurnCompleted, "", fullTitle, group.Title)
+	return n.notify(ctx, &appdevice.NotifyRequest{
 		OwnerID:          cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
 		EventType:        appdevice.PushEventTurnCompleted,
 		RefID:            refID,
 		CollapseKey:      refID + ":changes_ready",
 		Title:            title,
 		Text:             text,
+		FullTitle:        fullTitle,
+		FullText:         fullText,
+		UpdateKind:       inbox.UpdateKindChangesReady,
+		Producer:         "team",
+		SessionID:        group.SessionID,
+		Outside:          group.Tainted,
+		Private:          isPrivate,
+		DedupeKey:        "team_changes_ready:" + refID,
 		Priority:         appdevice.PushPriorityNormal,
 		TTL:              24 * time.Hour,
 		BypassQuietHours: false,
@@ -29978,6 +30106,7 @@ func (n *ownerNotifier) NotifyTeamGroupPausedAtLimit(ctx context.Context, ownerI
 		CollapseKey:      refID + ":paused_limit",
 		Title:            title,
 		Text:             text,
+		SkipInboxUpdate:  true,
 		Priority:         appdevice.PushPriorityTimeSensitive,
 		TTL:              24 * time.Hour,
 		BypassQuietHours: false,
@@ -30004,17 +30133,28 @@ func (n *ownerNotifier) NotifyIncomingCall(ctx context.Context, ownerID string, 
 }
 
 func (n *ownerNotifier) NotifyWorkChangesReady(ctx context.Context, ownerID string, run *child.Run, kind string) error {
-	disp := n.dispatcher()
-	if disp == nil || run == nil {
+	if run == nil {
 		return nil
 	}
-	title, text := n.applyPrivacyAndRedaction(ctx, run.ParentSessionID, run.AgentID, appdevice.PushEventTurnCompleted, "", "Changes are ready", run.TaskSummary)
-	return disp.Notify(ctx, &appdevice.NotifyRequest{
+	isPrivate := run.Private || n.isPrivateWork(ctx, run.ParentSessionID, run.AgentID)
+	outside := run.ParentTainted || strings.EqualFold(strings.TrimSpace(run.ResultTrust), "untrusted")
+	fullTitle := "Changes are ready"
+	fullText := n.redactForInbox(cmp.Or(strings.TrimSpace(run.TaskSummary), strings.TrimSpace(run.ResultOutput)))
+	title, text := n.applyPrivacyAndRedaction(ctx, run.ParentSessionID, run.AgentID, appdevice.PushEventTurnCompleted, "", fullTitle, run.TaskSummary)
+	return n.notify(ctx, &appdevice.NotifyRequest{
 		OwnerID:          cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
 		EventType:        appdevice.PushEventTurnCompleted,
 		RefID:            "live_agents:" + kind + ":" + run.ID,
 		Title:            title,
 		Text:             text,
+		FullTitle:        fullTitle,
+		FullText:         fullText,
+		UpdateKind:       inbox.UpdateKindChangesReady,
+		Producer:         "child",
+		SessionID:        run.ParentSessionID,
+		Outside:          outside,
+		Private:          isPrivate,
+		DedupeKey:        "work_changes_ready:" + kind + ":" + run.ID,
 		Priority:         appdevice.PushPriorityNormal,
 		TTL:              24 * time.Hour,
 		BypassQuietHours: false,
@@ -30022,17 +30162,28 @@ func (n *ownerNotifier) NotifyWorkChangesReady(ctx context.Context, ownerID stri
 }
 
 func (n *ownerNotifier) NotifyBackgroundWorkFailed(ctx context.Context, ownerID string, run *child.Run, kind string) error {
-	disp := n.dispatcher()
-	if disp == nil || run == nil {
+	if run == nil {
 		return nil
 	}
-	title, text := n.applyPrivacyAndRedaction(ctx, run.ParentSessionID, run.AgentID, appdevice.PushEventJobFailed, "", "Something didn't work", run.TaskSummary)
-	return disp.Notify(ctx, &appdevice.NotifyRequest{
+	isPrivate := run.Private || n.isPrivateWork(ctx, run.ParentSessionID, run.AgentID)
+	outside := run.ParentTainted || strings.EqualFold(strings.TrimSpace(run.ResultTrust), "untrusted")
+	fullTitle := "Something didn't work"
+	fullText := n.redactForInbox(cmp.Or(strings.TrimSpace(run.TaskSummary), strings.TrimSpace(run.ErrorMessage)))
+	title, text := n.applyPrivacyAndRedaction(ctx, run.ParentSessionID, run.AgentID, appdevice.PushEventJobFailed, "", fullTitle, run.TaskSummary)
+	return n.notify(ctx, &appdevice.NotifyRequest{
 		OwnerID:          cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
 		EventType:        appdevice.PushEventJobFailed,
 		RefID:            "live_agents:" + kind + ":" + run.ID,
 		Title:            title,
 		Text:             text,
+		FullTitle:        fullTitle,
+		FullText:         fullText,
+		UpdateKind:       inbox.UpdateKindFailedWork,
+		Producer:         "child",
+		SessionID:        run.ParentSessionID,
+		Outside:          outside,
+		Private:          isPrivate,
+		DedupeKey:        "work_failed:" + kind + ":" + run.ID,
 		Priority:         appdevice.PushPriorityNormal,
 		TTL:              24 * time.Hour,
 		BypassQuietHours: false,
@@ -30054,18 +30205,35 @@ func broadcastPushPriority(req *broadcast.SendRequest) string {
 }
 
 func (n *ownerNotifier) NotifyBroadcastNotice(ctx context.Context, req *broadcast.SendRequest, refID string) error {
-	disp := n.dispatcher()
-	if disp == nil || req == nil || strings.TrimSpace(refID) == "" {
+	if req == nil || strings.TrimSpace(refID) == "" {
 		return nil
 	}
 	rawTitle, rawText, bypassQuiet := formatBroadcastNoticeNotification(req)
+	updateKind := inbox.UpdateKindNotice
+	if rawTitle == "Your morning brief" || rawTitle == "Your evening brief" {
+		updateKind = inbox.UpdateKindBrief
+	}
+	isPrivate := n.isPrivateWork(ctx, "", "")
+	fullTitle := n.redactForInbox(rawTitle)
+	fullText := n.redactForInbox(req.Text)
 	title, text := n.applyPrivacyAndRedaction(ctx, "", "", appdevice.PushEventProactiveAlert, "", rawTitle, rawText)
-	return disp.Notify(ctx, &appdevice.NotifyRequest{
+	dedupeKey := "broadcast:" + refID
+	if strings.EqualFold(strings.TrimSpace(req.Producer), "goals") && strings.TrimSpace(req.IdempotencyKey) != "" {
+		dedupeKey = strings.TrimSpace(req.IdempotencyKey)
+	}
+	return n.notify(ctx, &appdevice.NotifyRequest{
 		OwnerID:          principal.OwnerID,
 		EventType:        appdevice.PushEventProactiveAlert,
 		RefID:            refID,
 		Title:            title,
 		Text:             text,
+		FullTitle:        fullTitle,
+		FullText:         fullText,
+		UpdateKind:       updateKind,
+		Producer:         strings.TrimSpace(req.Producer),
+		Outside:          req.Tainted,
+		Private:          isPrivate,
+		DedupeKey:        dedupeKey,
 		Priority:         broadcastPushPriority(req),
 		CollapseKey:      "broadcast:" + refID,
 		TTL:              24 * time.Hour,
@@ -30074,17 +30242,97 @@ func (n *ownerNotifier) NotifyBroadcastNotice(ctx context.Context, req *broadcas
 }
 
 func (n *ownerNotifier) NotifyFailedUpdate(ctx context.Context, jobID string) error {
-	disp := n.dispatcher()
-	if disp == nil || strings.TrimSpace(jobID) == "" {
+	if strings.TrimSpace(jobID) == "" {
 		return nil
 	}
-	title, text := n.applyPrivacyAndRedaction(ctx, "", "", appdevice.PushEventProactiveAlert, "", "The update didn't work", "Aura went back to the version before")
-	return disp.Notify(ctx, &appdevice.NotifyRequest{
+	fullTitle := "The update didn't work"
+	fullText := "Aura went back to the version before"
+	isPrivate := n.isPrivateWork(ctx, "", "")
+	title, text := n.applyPrivacyAndRedaction(ctx, "", "", appdevice.PushEventProactiveAlert, "", fullTitle, fullText)
+	return n.notify(ctx, &appdevice.NotifyRequest{
 		OwnerID:          principal.OwnerID,
 		EventType:        appdevice.PushEventProactiveAlert,
 		RefID:            "selfupdate:" + strings.TrimSpace(jobID),
 		Title:            title,
 		Text:             text,
+		FullTitle:        fullTitle,
+		FullText:         fullText,
+		UpdateKind:       inbox.UpdateKindFailedUpdate,
+		Producer:         "selfupdate",
+		Private:          isPrivate,
+		DedupeKey:        "selfupdate:" + strings.TrimSpace(jobID),
+		Priority:         appdevice.PushPriorityNormal,
+		TTL:              24 * time.Hour,
+		BypassQuietHours: false,
+	})
+}
+
+func (n *ownerNotifier) NotifyGoalOutcome(ctx context.Context, req *goals.NotifyRequest) error {
+	if req == nil {
+		return nil
+	}
+	eventType := appdevice.PushEventTurnCompleted
+	updateKind := inbox.UpdateKindGoalDone
+	priority := appdevice.PushPriorityNormal
+	defaultTitle := "Goal completed"
+	if req.Outcome == goals.StatusFailed {
+		eventType = appdevice.PushEventJobFailed
+		updateKind = inbox.UpdateKindGoalFailed
+		priority = appdevice.PushPriorityTimeSensitive
+		defaultTitle = "Goal failed"
+	}
+	rawTitle := cmp.Or(strings.TrimSpace(req.Title), defaultTitle)
+	isPrivate := n.isPrivateWork(ctx, req.SessionID, "")
+	fullTitle := n.redactForInbox(rawTitle)
+	fullText := n.redactForInbox(req.Body)
+	title, text := n.applyPrivacyAndRedaction(ctx, req.SessionID, "", eventType, "", rawTitle, firstLineOfText(req.Body))
+	refID := "goal:" + cmp.Or(strings.TrimSpace(req.GoalID), strings.TrimSpace(req.IdempotencyKey))
+	dedupeKey := cmp.Or(strings.TrimSpace(req.IdempotencyKey), refID+":"+strings.TrimSpace(req.Outcome))
+	return n.notify(ctx, &appdevice.NotifyRequest{
+		OwnerID:          principal.OwnerID,
+		EventType:        eventType,
+		RefID:            refID,
+		Title:            title,
+		Text:             text,
+		FullTitle:        fullTitle,
+		FullText:         fullText,
+		UpdateKind:       updateKind,
+		Producer:         "goals",
+		SessionID:        strings.TrimSpace(req.SessionID),
+		Outside:          req.Tainted,
+		Private:          isPrivate,
+		DedupeKey:        dedupeKey,
+		Priority:         priority,
+		TTL:              24 * time.Hour,
+		BypassQuietHours: false,
+	})
+}
+
+func (n *ownerNotifier) NotifyImprovementFinished(ctx context.Context, p *selfimprove.Proposal) error {
+	if p == nil || strings.TrimSpace(p.ID) == "" {
+		return nil
+	}
+	rawTitle := "Improvement finished"
+	if t := strings.TrimSpace(p.Title); t != "" {
+		rawTitle = "Improvement finished: " + t
+	}
+	rawBody := cmp.Or(strings.TrimSpace(p.Rationale), strings.TrimSpace(p.OutcomeNote), strings.TrimSpace(p.Title))
+	isPrivate := n.isPrivateWork(ctx, "", "")
+	fullTitle := n.redactForInbox(rawTitle)
+	fullText := n.redactForInbox(rawBody)
+	title, text := n.applyPrivacyAndRedaction(ctx, "", "", appdevice.PushEventTurnCompleted, "", rawTitle, firstLineOfText(rawBody))
+	return n.notify(ctx, &appdevice.NotifyRequest{
+		OwnerID:          principal.OwnerID,
+		EventType:        appdevice.PushEventTurnCompleted,
+		RefID:            "improve:" + p.ID,
+		Title:            title,
+		Text:             text,
+		FullTitle:        fullTitle,
+		FullText:         fullText,
+		UpdateKind:       inbox.UpdateKindImprovementDone,
+		Producer:         "self_improvement",
+		Private:          isPrivate,
+		DedupeKey:        "improve:" + p.ID + ":promoted",
 		Priority:         appdevice.PushPriorityNormal,
 		TTL:              24 * time.Hour,
 		BypassQuietHours: false,
@@ -30384,8 +30632,7 @@ func (n *ownerNotifier) hasOpenTurnQuestion(ctx context.Context, sessionID, turn
 }
 
 func (n *ownerNotifier) NotifyLongJobDone(ctx context.Context, req *turn.TurnRequest, outcome turn.Outcome, events []turn.Event) error {
-	disp := n.dispatcher()
-	if disp == nil || req == nil {
+	if req == nil {
 		return nil
 	}
 	if outcome.TerminalKind != turn.EventKindTurnCompleted {
@@ -30406,14 +30653,27 @@ func (n *ownerNotifier) NotifyLongJobDone(ctx context.Context, req *turn.TurnReq
 	if chatName != "" {
 		normalTitle = "Done: " + chatName
 	}
-	rawAnswer := firstSentenceOfText(extractFinalAssistantText(events))
+	fullAnswerRaw := extractFinalAssistantText(events)
+	rawAnswer := firstSentenceOfText(fullAnswerRaw)
+	isPrivate := n.isPrivateWork(ctx, req.SessionID, req.AgentID)
+	outside := req.Tainted() || n.isSessionTainted(ctx, req.SessionID)
+	fullTitle := n.redactForInbox(normalTitle)
+	fullText := n.redactForInbox(fullAnswerRaw)
 	title, text := n.applyPrivacyAndRedaction(ctx, req.SessionID, req.AgentID, appdevice.PushEventTurnCompleted, "", normalTitle, rawAnswer)
-	return disp.Notify(ctx, &appdevice.NotifyRequest{
+	return n.notify(ctx, &appdevice.NotifyRequest{
 		OwnerID:          cmp.Or(strings.TrimSpace(req.PrincipalID), principal.OwnerID),
 		EventType:        appdevice.PushEventTurnCompleted,
 		RefID:            "turn:" + req.TurnID,
 		Title:            title,
 		Text:             text,
+		FullTitle:        fullTitle,
+		FullText:         fullText,
+		UpdateKind:       inbox.UpdateKindLongJob,
+		Producer:         "turn",
+		SessionID:        req.SessionID,
+		Outside:          outside,
+		Private:          isPrivate,
+		DedupeKey:        "long_job:" + req.TurnID,
 		Priority:         appdevice.PushPriorityNormal,
 		TTL:              24 * time.Hour,
 		BypassQuietHours: false,
@@ -32048,7 +32308,80 @@ type inboxWiringDeps struct {
 	checkpoints   *workspace.CheckpointManager
 	projects      *workspace.ProjectStore
 	staffMod      *staff.Module
+	updateStore   *inbox.UpdateStore
+	hooks         *inbox.SourceHooks
 	clock         func() time.Time
+}
+
+type inboxUpdateSinkAdapter struct {
+	store *inbox.UpdateStore
+	hooks *inbox.SourceHooks
+	vault *secret.Vault
+}
+
+func (a inboxUpdateSinkAdapter) RecordInboxUpdate(ctx context.Context, in *appdevice.InboxUpdateInput) error {
+	if a.store == nil || in == nil {
+		return nil
+	}
+	title := strings.TrimSpace(secret.RedactSensitive(strings.TrimSpace(in.Title), a.vault))
+	text := strings.TrimSpace(secret.RedactSensitive(strings.TrimSpace(in.Text), a.vault))
+	saved, inserted, err := a.store.Record(ctx, &inbox.UpdateRecord{
+		OwnerID:   in.OwnerID,
+		DedupeKey: in.DedupeKey,
+		Kind:      in.Kind,
+		Producer:  in.Producer,
+		Title:     title,
+		Text:      text,
+		Ref:       in.Ref,
+		SessionID: in.SessionID,
+		Outside:   in.Outside,
+		Private:   in.Private,
+		CreatedAt: in.CreatedAt,
+	})
+	if err != nil {
+		return err
+	}
+	if inserted && a.hooks != nil {
+		a.hooks.Emit(saved.OwnerID)
+	}
+	return nil
+}
+
+type scheduleAboutAdapter struct {
+	store *schedule.SQLiteStore
+}
+
+func (a scheduleAboutAdapter) LookupAutomation(ctx context.Context, ownerID, jobID string) (inbox.AutomationAboutRecord, bool, error) {
+	if a.store == nil || strings.TrimSpace(ownerID) != principal.OwnerID {
+		return inbox.AutomationAboutRecord{}, false, nil
+	}
+	job, found, err := a.store.Job(ctx, strings.TrimSpace(jobID))
+	if err != nil || !found {
+		return inbox.AutomationAboutRecord{}, found, err
+	}
+	rec := inbox.AutomationAboutRecord{
+		ID:       job.ID,
+		Name:     job.Name,
+		Schedule: job.CronExpression,
+		Prompt:   job.Prompt,
+		State:    job.State,
+		Tainted:  job.Tainted,
+	}
+	if occs, oErr := a.store.Occurrences(ctx, job.ID, 5); oErr == nil {
+		for i := range occs {
+			if strings.TrimSpace(occs[i].SafeErrorCode) != "" {
+				rec.LastError = occs[i].SafeErrorCode
+				ts := occs[i].UpdatedAt.UTC()
+				rec.LastOccurredAt = &ts
+				break
+			}
+			if rec.LastOccurredAt == nil && !occs[i].UpdatedAt.IsZero() {
+				ts := occs[i].UpdatedAt.UTC()
+				rec.LastOccurredAt = &ts
+			}
+		}
+	}
+	return rec, true, nil
 }
 
 type inboxClockAdapter struct {
@@ -32131,7 +32464,17 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 	standingGrants := principal.NewStandingGrantStore(deps.db)
 	allowRules := shellexec.NewAllowStore(deps.db)
 
-	hooks := inbox.NewSourceHooks()
+	updateStore := deps.updateStore
+	if updateStore == nil {
+		updateStore, err = inbox.NewUpdateStore(deps.db, clock)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	hooks := deps.hooks
+	if hooks == nil {
+		hooks = inbox.NewSourceHooks()
+	}
 	var unsubs []func()
 	if deps.staffMod != nil {
 		if bus := deps.staffMod.ClarificationBus(); bus != nil {
@@ -32911,6 +33254,9 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 		Sources:       sources,
 		DoneSources:   doneSources,
 		UpdateSources: updateSources,
+		Hooks:         hooks,
+		Updates:       updateStore,
+		Automations:   scheduleAboutAdapter{store: schedStore},
 		StandingRules: standingRulesAdapter{grants: standingGrants, allows: allowRules},
 		ReviewerStats: reviewerStatsAdapter{store: reviewerStore},
 		Sessions:      sessionMetaAdapter{turns: turns, projects: deps.projects},
@@ -33449,6 +33795,26 @@ func (a appInboxServiceAdapter) Get(ctx context.Context, ownerID, kind, id strin
 	return appchannel.InboxItemResponse{
 		Item:    converted,
 		Settled: res.Settled,
+	}, nil
+}
+
+func (a appInboxServiceAdapter) MarkUpdatesSeen(ctx context.Context, ownerID string, ids []string, allBefore *time.Time) (int64, error) {
+	return a.svc.MarkUpdatesSeen(ctx, ownerID, &inbox.SeenRequest{
+		IDs:       ids,
+		AllBefore: allBefore,
+	})
+}
+
+func (a appInboxServiceAdapter) ResolveAbout(ctx context.Context, ownerID, inboxUpdateID, automationID string) (appchannel.InboxAboutContext, error) {
+	about, err := a.svc.ResolveAbout(ctx, ownerID, inboxUpdateID, automationID)
+	if err != nil {
+		return appchannel.InboxAboutContext{}, err
+	}
+	return appchannel.InboxAboutContext{
+		Text:        about.Text,
+		Detail:      about.Detail,
+		Tainted:     about.Tainted,
+		TaintSource: about.TaintSource,
 	}, nil
 }
 

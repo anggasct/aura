@@ -109,6 +109,9 @@ type NotifyRequest struct {
 	Title            string
 	Body             string
 	Tainted          bool
+	GoalID           string
+	SessionID        string
+	Outcome          string
 }
 
 type Notifier interface {

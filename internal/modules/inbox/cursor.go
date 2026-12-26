@@ -22,6 +22,11 @@ type doneCursorPayload struct {
 	I string `json:"i"`
 }
 
+type updateCursorPayload struct {
+	C int64  `json:"c"`
+	I string `json:"i"`
+}
+
 func groupRank(group string) int {
 	switch group {
 	case GroupWaits:
@@ -145,6 +150,47 @@ func decodeDoneCursor(cursor string) (doneCursorPayload, error) {
 	}
 	if key.K == "" || key.I == "" {
 		return doneCursorPayload{}, errorf(ErrorCodeInvalidCursor, "invalid cursor")
+	}
+	return key, nil
+}
+
+func updateKeyFor(item *Item) updateCursorPayload {
+	return updateCursorPayload{
+		C: item.CreatedAt.UTC().UnixNano(),
+		I: item.ID,
+	}
+}
+
+func compareUpdateKey(a, b updateCursorPayload) int {
+	if c := cmp.Compare(b.C, a.C); c != 0 {
+		return c
+	}
+	return cmp.Compare(b.I, a.I)
+}
+
+func compareUpdateItems(a, b *Item) int {
+	return compareUpdateKey(updateKeyFor(a), updateKeyFor(b))
+}
+
+func encodeUpdateCursor(item *Item) string {
+	raw, err := json.Marshal(updateKeyFor(item))
+	if err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func decodeUpdateCursor(cursor string) (updateCursorPayload, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(cursor))
+	if err != nil {
+		return updateCursorPayload{}, errorf(ErrorCodeInvalidCursor, "invalid cursor")
+	}
+	var key updateCursorPayload
+	if err := json.Unmarshal(raw, &key); err != nil {
+		return updateCursorPayload{}, errorf(ErrorCodeInvalidCursor, "invalid cursor")
+	}
+	if key.I == "" || key.C <= 0 {
+		return updateCursorPayload{}, errorf(ErrorCodeInvalidCursor, "invalid cursor")
 	}
 	return key, nil
 }
