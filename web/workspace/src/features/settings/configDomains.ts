@@ -53,10 +53,10 @@ export const SETTINGS_DOMAINS: SettingsDomainEntry[] = [
   },
   {
     id: 'remote_access',
-    label: 'Remote Access',
+    label: 'Phones and computers',
     group: 'This Device',
     scope: 'local',
-    description: 'Connect Aura Mobile from anywhere using an end-to-end encrypted relay without opening ports or a VPN.',
+    description: 'Connect your phone, manage connected devices, and control how Aura reaches your phone outside your home.',
     configSections: [],
   },
   {
@@ -274,6 +274,7 @@ const LEGACY_SECTION_ALIASES: Record<string, SettingsSection> = {
   broadcast: 'proactive_broadcast',
   security: 'security_reviewer',
   sessions: 'sessions_devices',
+  phones: 'remote_access',
   mesh: 'mesh_sync',
   operations: 'operations_runtime',
   advanced: 'all_settings',

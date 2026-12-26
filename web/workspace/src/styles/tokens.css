@@ -73,6 +73,9 @@
   --shimmer-from: rgba(17, 17, 19, 0.05);
   --shimmer-mid: rgba(17, 17, 19, 0.11);
 
+  --qr-bg: #ffffff;
+  --qr-fg: #111113;
+
   --z-agent-panel: 50;
   --z-workbench: 80;
   --z-popover: 500;

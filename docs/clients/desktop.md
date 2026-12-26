@@ -60,12 +60,13 @@ Before you can share a folder with your Aura server, the Desktop App checks it a
 - **Native Confirmation Dialogs:** Approving a sensitive action or unlocking protected settings triggers a native OS confirmation prompt before your computer signs the approval.
 - **Panic Kill-Switch:** Available in the system tray menu and in **Operations → Panic**. One click cancels active replies, disconnects live streams, immediately severs and pauses any active Encrypted Relay tunnel (zeroing Noise session keys in `<50ms`), notifies your server if paired, and optionally stops any local Aura server running on your computer.
 
-## Remote Mobile Access via Public Encrypted Relay
+## Connecting Your Phone (Phones and computers)
 
 On **Local Engine** and **Hybrid Standby** profiles, you can pair **Aura Mobile** without opening inbound ports, setting up a domain, or running a VPN:
 
-- Open **Settings → This Device → Remote Access** and turn on **Mobile Access via Encrypted Relay** (opt-in; off by default).
-- Choose an **Aura Public Relay** region or enter your own self-hosted `wss://` relay URL, then click **Pair Mobile (QR Code)**.
+- Open **Settings → This Device → Phones and computers** and click **Connect your phone** (opt-in; off by default).
+- Turn on Aura's encrypted connection service in one confirmation, use your own HTTPS address (verified automatically with `/v1/app/relay/check-address`), or enter a custom `wss://` relay, then scan the auto-renewing QR code (or copy the link) from your phone.
+- Compare the two-digit **match number** shown on both screens before confirming. You can pause, switch modes, rename/disconnect phones, or turn off the connection anytime (Aura names any affected phones first).
 - Your Local Engine stays strictly bound to `127.0.0.1` and maintains one outbound end-to-end encrypted (`Noise_NK`) tunnel. Your computer must stay awake and online while you use Aura on your phone. See the [Public Encrypted Relay guide](/guides/public-relay) for details and self-hosting instructions.
 
 ## Honest Sandbox Status Indicator

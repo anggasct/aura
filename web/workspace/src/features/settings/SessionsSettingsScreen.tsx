@@ -16,6 +16,7 @@ interface SessionsSettingsScreenProps {
   currentDeviceId?: string;
   nodeTargets?: NodeTarget[];
   onSignedOutCurrent?: () => void;
+  onOpenConnectPhone?: () => void;
   onNotice?: (notice: { kind: 'success' | 'danger'; text: string }) => void;
 }
 
@@ -96,6 +97,7 @@ export function SessionsSettingsScreen({
   currentDeviceId = '',
   nodeTargets = [],
   onSignedOutCurrent,
+  onOpenConnectPhone,
   onNotice,
 }: SessionsSettingsScreenProps) {
   const [webSessions, setWebSessions] = useState<ActiveWebSessionItem[]>([]);
@@ -385,7 +387,20 @@ export function SessionsSettingsScreen({
               Nodes.
             </p>
           </div>
-          <MonitorSmartphoneIcon size={18} />
+          <div className="row-actions">
+            {onOpenConnectPhone && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={onOpenConnectPhone}
+                data-testid="sessions-connect-phone-btn"
+              >
+                <SmartphoneIcon size={14} />
+                <span>Connect a phone</span>
+              </button>
+            )}
+            <MonitorSmartphoneIcon size={18} />
+          </div>
         </div>
 
         {appsError && (

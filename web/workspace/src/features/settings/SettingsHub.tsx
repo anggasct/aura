@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuraApiError, type AuraWorkspaceClient } from '../../api/client';
 import type {
+  ApprovalCard,
+  ApprovalResolveAction,
   ConfigDocumentResponse,
   ConfigRevision,
   DiscoverModelsRequest,
@@ -92,6 +94,8 @@ interface SettingsHubProps {
   personas?: PersonaSummary[];
   nodeTargets?: NodeTarget[];
   projects?: ProjectView[];
+  approvals?: ApprovalCard[];
+  onResolveApproval?: (card: ApprovalCard, action: ApprovalResolveAction) => Promise<void>;
   latestConfigFrame?: HubFrame | null;
   latestSecurityFrame?: HubFrame | null;
   latestSystemUpdateFrame?: HubFrame | null;
@@ -189,6 +193,8 @@ export function SettingsHub({
   personas = [],
   nodeTargets,
   projects = [],
+  approvals,
+  onResolveApproval,
   latestConfigFrame = null,
   latestSecurityFrame = null,
   latestSystemUpdateFrame = null,
@@ -1303,9 +1309,12 @@ export function SettingsHub({
         <RemoteAccessSettingsPanel
           client={client}
           doc={doc}
+          approvals={approvals}
+          onResolveApproval={onResolveApproval}
           onApplyPatch={(patch, reason, onCommitted) =>
             applyWithOptionalPasskey(patch, reason, 'node_local', onCommitted)
           }
+          onRefreshConfig={refreshAll}
           onNotice={setNotice}
         />
       ) : section === 'projects' ? (
@@ -1326,6 +1335,7 @@ export function SettingsHub({
           currentDeviceId={deviceId}
           nodeTargets={nodeTargets}
           onSignedOutCurrent={onSignedOutCurrent}
+          onOpenConnectPhone={() => selectSection('remote_access')}
           onNotice={setNotice}
         />
       ) : section === 'nodes' ? (

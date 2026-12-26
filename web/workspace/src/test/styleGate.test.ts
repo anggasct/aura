@@ -14,10 +14,11 @@ interface DesignTokensFile {
   type: Record<string, { size: number; line: number; weight: number }>;
 }
 
-const LEGACY_INLINE_STYLE_CEILING = 924;
+const LEGACY_INLINE_STYLE_CEILING = 915;
 
 let css = '';
 let uiFoundationCss = '';
+let phonesSettingsCss = '';
 let combinedTokensCss = '';
 let components: Array<{ path: string; source: string }> = [];
 let sourceFiles: Array<{ path: string; source: string }> = [];
@@ -42,6 +43,7 @@ beforeAll(async () => {
   const cssPaths = filesWithExtensions('src', ['.css']);
   css = cssPaths.map((filePath) => fs.readFileSync(filePath, 'utf8')).join('\n');
   uiFoundationCss = fs.readFileSync('src/styles/ui-foundation.css', 'utf8');
+  phonesSettingsCss = fs.readFileSync('src/styles/phones-settings.css', 'utf8');
   combinedTokensCss = [
     fs.readFileSync('src/styles/tokens.generated.css', 'utf8'),
     fs.readFileSync('src/styles/tokens.css', 'utf8'),
@@ -96,7 +98,9 @@ function isGuardedFoundationPath(relativePath: string): boolean {
   return (
     relativePath.startsWith('components/ui/') ||
     relativePath.startsWith('features/team/') ||
-    relativePath === 'styles/ui-foundation.css'
+    relativePath === 'features/settings/RemoteAccessSettingsPanel.tsx' ||
+    relativePath === 'styles/ui-foundation.css' ||
+    relativePath === 'styles/phones-settings.css'
   );
 }
 
@@ -237,15 +241,17 @@ describe('design foundation style guards', () => {
     expect(violations).toEqual([]);
   });
 
-  it('defines every CSS variable referenced by styles/ui-foundation.css in the token stylesheets', () => {
+  it('defines every CSS variable referenced by styles/ui-foundation.css and styles/phones-settings.css in the token stylesheets', () => {
     const definedVars = new Set<string>();
     for (const match of combinedTokensCss.matchAll(/(--[a-z0-9-]+)\s*:/gi)) {
       definedVars.add(match[1]);
     }
     const undefinedRefs: string[] = [];
-    for (const match of uiFoundationCss.matchAll(/var\(\s*(--[a-z0-9-]+)\s*\)/gi)) {
-      if (!definedVars.has(match[1])) {
-        undefinedRefs.push(match[1]);
+    for (const sheet of [uiFoundationCss, phonesSettingsCss]) {
+      for (const match of sheet.matchAll(/var\(\s*(--[a-z0-9-]+)\s*\)/gi)) {
+        if (!definedVars.has(match[1])) {
+          undefinedRefs.push(match[1]);
+        }
       }
     }
     expect([...new Set(undefinedRefs)]).toEqual([]);
@@ -255,8 +261,7 @@ describe('design foundation style guards', () => {
     const legacyFiles = sourceFiles.filter(
       ({ path }) =>
         (path.endsWith('.ts') || path.endsWith('.tsx')) &&
-        !path.startsWith('components/ui/') &&
-        !path.startsWith('features/team/'),
+        !isGuardedFoundationPath(path),
     );
     const totalInlineStyles = legacyFiles.reduce(
       (sum, { source }) => sum + [...source.matchAll(/\bstyle\s*=\s*\{\{/g)].length,

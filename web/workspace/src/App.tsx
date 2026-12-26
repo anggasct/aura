@@ -3565,7 +3565,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       setSetupInitialMode('auto');
       setSetupResumeProgress(null);
       if (target === 'devices') {
-        navigate('/settings/sessions_devices');
+        navigate('/settings/remote_access');
       } else if (target === 'plugins') {
         navigate('/plugins');
       } else if (target === 'projects') {
@@ -4837,6 +4837,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     personas={personas}
                     nodeTargets={nodeTargets}
                     projects={projects}
+                    approvals={approvals}
+                    onResolveApproval={handleResolveApproval}
                     latestConfigFrame={latestConfigFrame}
                     latestSecurityFrame={latestSecurityFrame}
                     latestSystemUpdateFrame={latestSystemUpdateFrame}

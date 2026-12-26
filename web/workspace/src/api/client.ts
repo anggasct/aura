@@ -57,7 +57,9 @@ import type {
   PluginsCatalogResponse,
   ProjectFolderView,
   ProjectView,
+  RelayCheckAddressResponse,
   RelayDisconnectResponse,
+  RelayEnableRequest,
   RelayReconnectResponse,
   RelayStatusResponse,
   RevokeAllWebSessionsResponse,
@@ -110,6 +112,11 @@ import {
   parseSetupFinishResponse,
   parseSetupProgressResponse,
 } from './setupParsers';
+import {
+  parsePairCodeResponse,
+  parseRelayCheckAddressResponse,
+  parseRelayStatusResponse,
+} from './relayParsers';
 import {
   AuraApiError,
   createRuntimeBridge,
@@ -272,16 +279,36 @@ export class AuraWorkspaceClient {
   }
 
   async issuePairCode(payload: PairCodeRequest): Promise<PairCodeResponse> {
-    return this.bridge.request<PairCodeResponse>('/v1/app/pair/code', {
+    const raw = await this.bridge.request<unknown>('/v1/app/pair/code', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+    return parsePairCodeResponse(raw);
   }
 
   async getRelayStatus(): Promise<RelayStatusResponse> {
-    return this.bridge.request<RelayStatusResponse>('/v1/app/relay/status', {
+    const raw = await this.bridge.request<unknown>('/v1/app/relay/status', {
       method: 'GET',
     });
+    return parseRelayStatusResponse(raw);
+  }
+
+  async checkRelayAddress(address: string, signal?: AbortSignal): Promise<RelayCheckAddressResponse> {
+    const raw = await this.bridge.request<unknown>('/v1/app/relay/check-address', {
+      method: 'POST',
+      body: JSON.stringify({ address }),
+      signal,
+    });
+    return parseRelayCheckAddressResponse(raw);
+  }
+
+  async enableRelay(payload: RelayEnableRequest, signal?: AbortSignal): Promise<RelayStatusResponse> {
+    const raw = await this.bridge.request<unknown>('/v1/app/relay/enable', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+    });
+    return parseRelayStatusResponse(raw);
   }
 
   async disconnectRelay(): Promise<RelayDisconnectResponse> {
