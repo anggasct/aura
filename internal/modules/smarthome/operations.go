@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/operation"
@@ -25,15 +26,17 @@ func NewOperations(service *Service) (*Operations, error) {
 
 func (o *Operations) Bindings() []operation.Binding {
 	return []operation.Binding{
+		{ID: operationHomeConnect, Handle: o.handleConnect, Preview: o.previewConnect},
+		{ID: operationHomeDisconnect, Handle: o.handleDisconnect, Preview: o.previewDisconnect},
 		{ID: operationHomeStatus, Handle: o.handleStatus},
 		{ID: operationHomeList, Handle: o.handleList},
-		{ID: operationHomeActuate, Handle: o.handleActuate},
+		{ID: operationHomeActuate, Handle: o.handleActuate, DynamicPolicy: o.dynamicPolicyActuate},
 		{ID: operationHomeSecurityActuate, Handle: o.handleSecurityActuate, Preview: o.previewSecurityActuate},
 		{ID: operationHomeRulesList, Handle: o.handleRulesList},
 		{ID: operationHomeDevicesSync, Handle: o.handleDevicesSync},
 		{ID: operationHomeDevicesAllow, Handle: o.handleDevicesAllow, Preview: o.previewDevicesAllow},
 		{ID: operationHomeDevicesRevoke, Handle: o.handleDevicesRevoke},
-		{ID: operationHomeRulesUpsert, Handle: o.handleRulesUpsert},
+		{ID: operationHomeRulesUpsert, Handle: o.handleRulesUpsert, Preview: o.previewRulesUpsert},
 		{ID: operationHomeRulesDelete, Handle: o.handleRulesDelete, Preview: o.previewRulesDelete},
 	}
 }
@@ -49,10 +52,95 @@ func Behaviors() []operation.Behavior {
 }
 
 func (o *Operations) Behaviors() []operation.Behavior {
-	if !o.service.cfg.Enabled {
+	if o.service == nil || !o.service.CanUseTools() {
 		return nil
 	}
 	return Behaviors()
+}
+
+func (o *Operations) previewConnect(_ context.Context, call *operation.Call) (operation.Preview, error) {
+	var in ConnectRequest
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return operation.Preview{}, wrapError(ErrorCodeInvalidArgument, "decode home.connect input", err)
+	}
+	baseURL := strings.TrimSpace(in.BaseURL)
+	if baseURL == "" {
+		return operation.Preview{}, errorf(ErrorCodeInvalidArgument, "base_url is required")
+	}
+	sum := sha256.Sum256([]byte("connect|" + baseURL + "|" + strconv.FormatBool(strings.TrimSpace(in.TLSCAPEM) != "")))
+	return operation.Preview{
+		Lines:  []string{"Connect Home Assistant at " + tools.EscapeDisplayText(baseURL)},
+		Digest: hex.EncodeToString(sum[:]),
+	}, nil
+}
+
+func (o *Operations) handleConnect(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in ConnectRequest
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return operation.Result{}, operation.NotPerformed(ErrorCodeInvalidArgument, wrapError(ErrorCodeInvalidArgument, "decode home.connect input", err))
+	}
+	res, err := o.service.Connect(ctx, &in)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	return marshalResult(res)
+}
+
+func (o *Operations) previewDisconnect(_ context.Context, _ *operation.Call) (operation.Preview, error) {
+	baseURL := o.service.Config().BaseURL
+	sum := sha256.Sum256([]byte("disconnect|" + baseURL))
+	return operation.Preview{
+		Lines:  []string{"Disconnect Home Assistant and delete the stored key (rules kept for 30 days)"},
+		Digest: hex.EncodeToString(sum[:]),
+	}, nil
+}
+
+func (o *Operations) handleDisconnect(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	return call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		res, err := o.service.Disconnect(txCtx)
+		if err != nil {
+			return operation.Result{}, err
+		}
+		return marshalResult(map[string]any{
+			"disconnected":    res.Disconnected,
+			"retention_until": formatTime(res.RetentionUntil),
+		})
+	})
+}
+
+func (o *Operations) dynamicPolicyActuate(ctx context.Context, call *operation.Call) (operation.PolicyDecision, error) {
+	var in actuateInput
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return operation.PolicyDecision{Outcome: operation.PolicyDeny, DenyErr: operation.NotPerformed(ErrorCodeInvalidArgument, wrapError(ErrorCodeInvalidArgument, "decode home.actuate input", err))}, nil
+	}
+	ent, getErr := o.service.store.GetEntity(ctx, strings.TrimSpace(in.EntityID))
+	allowed := getErr == nil && ent.Status == EntityStatusAllowed && ent.AccessMode == AccessModeControl
+	if !allowed {
+		return operation.PolicyDecision{
+			Outcome: operation.PolicyDeny,
+			DenyErr: operation.NotPerformed(ErrorCodeEntityNotAllowed, errorf(ErrorCodeEntityNotAllowed, "entity is not allowed for control")),
+		}, nil
+	}
+	cfg := o.service.Config()
+	eff := EffectiveActuationHazard(&ent, in.Service, in.Data, cfg.ComfortTempMinC, cfg.ComfortTempMaxC)
+	if call.Caller.Tainted || IsHighHazard(eff) {
+		reason := "tainted_smart_home_actuate"
+		if !call.Caller.Tainted {
+			reason = "smart_home_asks_me"
+		}
+		return operation.PolicyDecision{
+			Outcome:         operation.PolicyRequireApproval,
+			ReasonCode:      reason,
+			FreshApproval:   true,
+			NoStandingGrant: true,
+			ApprovalTTL:     smartHomeApprovalTTL,
+			PreviewLines: []string{
+				fmt.Sprintf("Control %s (%s): %s.%s", tools.EscapeDisplayText(ent.DisplayName()), ent.EntityID, ent.Domain, tools.EscapeDisplayText(in.Service)),
+				"Current state: " + tools.EscapeDisplayText(ent.LastState),
+			},
+		}, nil
+	}
+	return operation.PolicyDecision{Outcome: operation.PolicyAllow}, nil
 }
 
 func marshalResult(v any) (operation.Result, error) {
@@ -133,20 +221,20 @@ func (o *Operations) handleList(ctx context.Context, call *operation.Call) (oper
 	rows := make([]map[string]any, 0, len(entities))
 	for i := range entities {
 		ent := &entities[i]
-		stateVal := ent.LastState
-		if !online {
-			stateVal = "offline"
-		}
+		avail := online && ent.Available && ent.MissingSince.IsZero()
 		rows = append(rows, map[string]any{
-			"entity_id":     ent.EntityID,
-			"friendly_name": tools.EscapeDisplayText(ent.FriendlyName),
-			"area_name":     tools.EscapeDisplayText(ent.AreaName),
-			"state":         stateVal,
-			"hazard_class":  ent.HazardClass,
-			"hazard_floor":  ent.HazardFloor,
-			"access_mode":   ent.AccessMode,
-			"status":        ent.Status,
-			"online":        online,
+			"entity_id":       ent.EntityID,
+			"friendly_name":   tools.EscapeDisplayText(ent.DisplayName()),
+			"area_name":       tools.EscapeDisplayText(ent.AreaName),
+			"state":           ent.LastState,
+			"last_state":      ent.LastState,
+			"last_changed_at": formatTime(ent.LastChangedAt),
+			"available":       avail,
+			"hazard_class":    ent.HazardClass,
+			"hazard_floor":    ent.HazardFloor,
+			"access_mode":     ent.AccessMode,
+			"status":          ent.Status,
+			"online":          online,
 		})
 	}
 	return marshalResult(map[string]any{"rows": rows})
@@ -198,8 +286,8 @@ func (o *Operations) previewSecurityActuate(ctx context.Context, call *operation
 		return operation.Preview{}, errorf(ErrorCodeInvalidArgument, "domain %q does not match entity %q", dom, ent.EntityID)
 	}
 	liveState := ent.LastState
-	if o.service.bridge != nil {
-		if live, liveErr := o.service.bridge.GetEntityState(ctx, ent.EntityID); liveErr == nil {
+	if bridge := o.service.Bridge(); bridge != nil {
+		if live, liveErr := bridge.GetEntityState(ctx, ent.EntityID); liveErr == nil {
 			liveState = live.State
 		}
 	}
@@ -400,29 +488,51 @@ func (o *Operations) handleDevicesRevoke(ctx context.Context, call *operation.Ca
 	return res, nil
 }
 
+func (o *Operations) previewRulesUpsert(_ context.Context, call *operation.Call) (operation.Preview, error) {
+	var in struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return operation.Preview{}, wrapError(ErrorCodeInvalidArgument, "decode home.rules-upsert input", err)
+	}
+	sum := sha256.Sum256(call.Input)
+	return operation.Preview{
+		Lines:  []string{fmt.Sprintf("Save smart home rule %q", tools.EscapeDisplayText(in.Name))},
+		Digest: hex.EncodeToString(sum[:]),
+	}, nil
+}
+
 func (o *Operations) handleRulesUpsert(ctx context.Context, call *operation.Call) (operation.Result, error) {
 	var in struct {
-		ID              string           `json:"id"`
-		Name            string           `json:"name"`
-		Priority        int              `json:"priority"`
-		EntityFilter    RuleEntityFilter `json:"entity_filter"`
-		EventKind       string           `json:"event_kind"`
-		Predicate       RuleCondition    `json:"predicate"`
-		ScriptSkillRef  string           `json:"script_skill_ref"`
-		ScriptRelPath   string           `json:"script_rel_path"`
-		ScriptSHA256    string           `json:"script_sha256"`
-		ActionKind      string           `json:"action_kind"`
-		ActionConfig    RuleActionConfig `json:"action_config"`
-		CooldownSeconds int              `json:"cooldown_seconds"`
-		DebounceSeconds int              `json:"debounce_seconds"`
-		Enabled         *bool            `json:"enabled"`
+		ID                      string                 `json:"id"`
+		Name                    string                 `json:"name"`
+		Priority                int                    `json:"priority"`
+		StopOnMatch             *bool                  `json:"stop_on_match"`
+		TriggerKind             string                 `json:"trigger_kind"`
+		TriggerConfig           *HomeRuleTriggerConfig `json:"trigger_config"`
+		Conditions              *HomeRuleConditions    `json:"conditions"`
+		Actions                 []HomeRuleAction       `json:"actions"`
+		EntityFilter            RuleEntityFilter       `json:"entity_filter"`
+		EventKind               string                 `json:"event_kind"`
+		Predicate               RuleCondition          `json:"predicate"`
+		ScriptSkillRef          string                 `json:"script_skill_ref"`
+		ScriptRelPath           string                 `json:"script_rel_path"`
+		ScriptSHA256            string                 `json:"script_sha256"`
+		ActionKind              string                 `json:"action_kind"`
+		ActionConfig            RuleActionConfig       `json:"action_config"`
+		CooldownSeconds         int                    `json:"cooldown_seconds"`
+		DebounceSeconds         int                    `json:"debounce_seconds"`
+		OverrideCooldownSeconds *int                   `json:"override_cooldown_seconds"`
+		UrgentNightRing         bool                   `json:"urgent_night_ring"`
+		Enabled                 *bool                  `json:"enabled"`
 	}
 	if err := json.Unmarshal(call.Input, &in); err != nil {
 		return operation.Result{}, wrapError(ErrorCodeInvalidArgument, "decode home.rules-upsert input", err)
 	}
 	id := strings.TrimSpace(in.ID)
 	if id == "" {
-		id = randomID("shr_")
+		id = randomID("hr_")
 	}
 	ownerID := strings.TrimSpace(call.Caller.PrincipalID)
 	if ownerID == "" {
@@ -431,6 +541,16 @@ func (o *Operations) handleRulesUpsert(ctx context.Context, call *operation.Call
 	enabled := true
 	if in.Enabled != nil {
 		enabled = *in.Enabled
+	}
+	stopOnMatch := false
+	if in.StopOnMatch != nil {
+		stopOnMatch = *in.StopOnMatch
+	} else if len(in.Actions) == 0 && in.ActionKind != "" {
+		stopOnMatch = true
+	}
+	overrideCooldown := defaultOverrideCooldown
+	if in.OverrideCooldownSeconds != nil {
+		overrideCooldown = *in.OverrideCooldownSeconds
 	}
 	scriptSHA := strings.TrimSpace(in.ScriptSHA256)
 	if strings.TrimSpace(in.ScriptSkillRef) != "" && o.service.triggerPin != nil {
@@ -443,36 +563,80 @@ func (o *Operations) handleRulesUpsert(ctx context.Context, call *operation.Call
 		}
 		scriptSHA = pinned
 	}
-	rec := RuleRecord{
-		ID:              id,
-		OwnerID:         ownerID,
-		Name:            strings.TrimSpace(in.Name),
-		Priority:        in.Priority,
-		EntityFilter:    in.EntityFilter,
-		EventKind:       strings.TrimSpace(in.EventKind),
-		Predicate:       in.Predicate,
-		ScriptSkillRef:  strings.TrimSpace(in.ScriptSkillRef),
-		ScriptRelPath:   strings.TrimSpace(in.ScriptRelPath),
-		ScriptSHA256:    scriptSHA,
-		ActionKind:      RuleActionKind(in.ActionKind),
-		ActionConfig:    in.ActionConfig,
-		CooldownSeconds: in.CooldownSeconds,
-		DebounceSeconds: in.DebounceSeconds,
-		Enabled:         enabled,
+	trigKind := TriggerKind(strings.TrimSpace(in.TriggerKind))
+	if trigKind == "" {
+		trigKind = TriggerKindStateChanged
+	}
+	var trigCfg HomeRuleTriggerConfig
+	if in.TriggerConfig != nil {
+		trigCfg = *in.TriggerConfig
+	} else {
+		ek := strings.TrimSpace(in.EventKind)
+		if ek == "" {
+			ek = EventKindState
+		}
+		trigCfg = HomeRuleTriggerConfig{
+			EntityFilter: in.EntityFilter,
+			EventKind:    ek,
+		}
+	}
+	var conds HomeRuleConditions
+	if in.Conditions != nil {
+		conds = *in.Conditions
+	} else {
+		conds = HomeRuleConditions{
+			Match:            in.Predicate.Match,
+			Predicates:       in.Predicate.Predicates,
+			Presence:         in.Predicate.Presence,
+			LocalTimeBetween: in.Predicate.LocalTimeBetween,
+			Timezone:         in.Predicate.Timezone,
+		}
+	}
+	actions := in.Actions
+	if len(actions) == 0 && strings.TrimSpace(in.ActionKind) != "" {
+		actions = []HomeRuleAction{{
+			ActionKind:   RuleActionKind(in.ActionKind),
+			ActionConfig: in.ActionConfig,
+		}}
+	}
+	hr := HomeRule{
+		ID:                      id,
+		OwnerID:                 ownerID,
+		Name:                    strings.TrimSpace(in.Name),
+		SourceOrigin:            RuleSourceUnified,
+		Priority:                in.Priority,
+		StopOnMatch:             stopOnMatch,
+		TriggerKind:             trigKind,
+		TriggerConfig:           trigCfg,
+		Conditions:              conds,
+		ScriptSkillRef:          strings.TrimSpace(in.ScriptSkillRef),
+		ScriptRelPath:           strings.TrimSpace(in.ScriptRelPath),
+		ScriptSHA256:            scriptSHA,
+		Actions:                 actions,
+		CooldownSeconds:         in.CooldownSeconds,
+		DebounceSeconds:         in.DebounceSeconds,
+		OverrideCooldownSeconds: overrideCooldown,
+		UrgentNightRing:         in.UrgentNightRing,
+		Enabled:                 enabled,
 	}
 	now := o.service.now().UTC()
+	cfg := o.service.Config()
 	return call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
-		if err := ValidateRule(txCtx, &rec, o.service.store, o.service.cfg.ComfortTempMinC, o.service.cfg.ComfortTempMaxC); err != nil {
+		if err := ValidateHomeRule(txCtx, &hr, o.service.store, cfg.ComfortTempMinC, cfg.ComfortTempMaxC); err != nil {
 			return operation.Result{}, err
 		}
-		saved, err := o.service.store.UpsertRule(txCtx, &rec, now)
+		saved, err := o.service.store.UpsertHomeRule(txCtx, &hr, now)
 		if err != nil {
 			return operation.Result{}, err
+		}
+		firstActionKind := ""
+		if len(saved.Actions) > 0 {
+			firstActionKind = string(saved.Actions[0].ActionKind)
 		}
 		return marshalResult(map[string]any{
 			"id":          saved.ID,
 			"name":        saved.Name,
-			"action_kind": saved.ActionKind,
+			"action_kind": firstActionKind,
 			"enabled":     saved.Enabled,
 		})
 	})

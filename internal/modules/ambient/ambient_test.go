@@ -695,7 +695,7 @@ func TestAmbientSafetyInterlockAndSingleUseLease(t *testing.T) {
 		t.Fatalf("NewLeaseVerifier: %v", err)
 	}
 	disp := &fakeDispatcher{
-		reachable:  map[string]bool{"node-home": true, "node-offline": false},
+		reachable:  map[string]bool{"node-home": true, "home-light-1": true, "node-offline": false},
 		leaseCheck: verifier,
 		now:        func() time.Time { return now },
 	}
@@ -882,6 +882,29 @@ func TestAmbientSafetyInterlockAndSingleUseLease(t *testing.T) {
 		t.Fatalf("direct_actuate targeting security_critical must fail closed, got: %v", err)
 	}
 
+	lightNode, err := svc.RegisterNode(ctx, &NodeRecord{
+		ID:        "home-light-1",
+		OwnerID:   principal.OwnerID,
+		Name:      "Living Light Node",
+		NodeClass: NodeClassSmartHome,
+		PubKeyAlg: PubKeyAlgEd25519,
+		PubKeyB64: base64.StdEncoding.EncodeToString(nodePub),
+		Capabilities: NodeCapabilities{
+			Sensors: []SensorDescriptor{
+				{ID: "motion", EventKind: "motion.detected", OSPermissionGranted: true},
+			},
+			Actuators: []ActuatorDescriptor{
+				{ID: "living_light", HazardClass: HazardReversibleEnv, OSPermissionGranted: true},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RegisterNode lightNode: %v", err)
+	}
+	if _, err := svc.ApproveNode(ctx, principal.OwnerID, lightNode.ID, lightNode.CapabilitiesSHA256); err != nil {
+		t.Fatalf("ApproveNode lightNode: %v", err)
+	}
+
 	if _, err := svc.UpsertRule(ctx, &RuleRecord{
 		ID:         "rule-good-direct",
 		OwnerID:    principal.OwnerID,
@@ -889,7 +912,7 @@ func TestAmbientSafetyInterlockAndSingleUseLease(t *testing.T) {
 		EventKind:  "motion.detected",
 		ActionKind: ActionKindDirectActuate,
 		ActionConfig: RuleActionConfig{
-			TargetNodeID: homeNode.ID,
+			TargetNodeID: lightNode.ID,
 			ActuatorID:   "living_light",
 			Action:       "turn_on",
 		},
@@ -899,12 +922,12 @@ func TestAmbientSafetyInterlockAndSingleUseLease(t *testing.T) {
 		t.Fatalf("UpsertRule direct_actuate reversible: %v", err)
 	}
 	motionEnv := &EventEnvelope{
-		NodeID:             homeNode.ID,
+		NodeID:             lightNode.ID,
 		EventKind:          "motion.detected",
 		DedupeKey:          "motion-1",
 		OccurredAt:         now,
 		PayloadJSON:        json.RawMessage(`{"zone":"hall"}`),
-		CapabilitiesSHA256: homeNode.CapabilitiesSHA256,
+		CapabilitiesSHA256: lightNode.CapabilitiesSHA256,
 	}
 	if err := SignEventEnvelopeEd25519(nodePriv, motionEnv); err != nil {
 		t.Fatalf("SignEventEnvelopeEd25519: %v", err)
@@ -1247,7 +1270,7 @@ func TestAmbientOperationsThroughRegistry(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 
 	disp := &fakeDispatcher{
-		reachable: map[string]bool{"reg-node": true, "reg-phone": true},
+		reachable: map[string]bool{"reg-node": true, "reg-light": true, "reg-phone": true},
 		now:       func() time.Time { return now },
 	}
 	mod, err := New(&ModuleDeps{
@@ -1289,6 +1312,22 @@ func TestAmbientOperationsThroughRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterNode: %v", err)
 	}
+	lightRegNode, err := mod.Service().RegisterNode(ctx, &NodeRecord{
+		ID:        "reg-light",
+		OwnerID:   principal.OwnerID,
+		Name:      "Registry Light Node",
+		NodeClass: NodeClassSmartHome,
+		PubKeyAlg: PubKeyAlgEd25519,
+		PubKeyB64: base64.StdEncoding.EncodeToString(pub),
+		Capabilities: NodeCapabilities{
+			Actuators: []ActuatorDescriptor{
+				{ID: "light", HazardClass: HazardReversibleEnv, OSPermissionGranted: true},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RegisterNode light: %v", err)
+	}
 	phone, err := mod.Service().RegisterNode(ctx, &NodeRecord{
 		ID:        "reg-phone",
 		OwnerID:   principal.OwnerID,
@@ -1329,6 +1368,17 @@ func TestAmbientOperationsThroughRegistry(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Invoke ambient.nodes-approve: %v", err)
 	}
+	lightApproveInput := mustJSON(map[string]any{
+		"node_id":             lightRegNode.ID,
+		"capabilities_sha256": lightRegNode.CapabilitiesSHA256,
+	})
+	if _, err := reg.Invoke(ctx, operationAmbientNodesApprove, &operation.Call{
+		Caller:         ownerCaller,
+		Input:          lightApproveInput,
+		IdempotencyKey: "approve-reg-light",
+	}); err != nil {
+		t.Fatalf("Invoke ambient.nodes-approve light: %v", err)
+	}
 	phoneApproveInput := mustJSON(map[string]any{
 		"node_id":             phone.ID,
 		"capabilities_sha256": phone.CapabilitiesSHA256,
@@ -1351,8 +1401,8 @@ func TestAmbientOperationsThroughRegistry(t *testing.T) {
 	var listObj struct {
 		Rows []map[string]any `json:"rows"`
 	}
-	if err := json.Unmarshal(listRes.Data, &listObj); err != nil || len(listObj.Rows) != 2 {
-		t.Fatalf("expected OutputTable object with 2 rows, got %s (err=%v)", string(listRes.Data), err)
+	if err := json.Unmarshal(listRes.Data, &listObj); err != nil || len(listObj.Rows) != 3 {
+		t.Fatalf("expected OutputTable object with 3 rows, got %s (err=%v)", string(listRes.Data), err)
 	}
 
 	upsertInput := mustJSON(map[string]any{
@@ -1402,7 +1452,7 @@ func TestAmbientOperationsThroughRegistry(t *testing.T) {
 
 	if _, err := reg.Invoke(ctx, operationAmbientActuate, &operation.Call{
 		Caller:         ownerCaller,
-		Input:          json.RawMessage(`{"node_id":"reg-node","actuator_id":"light","action":"turn_on"}`),
+		Input:          json.RawMessage(`{"node_id":"reg-light","actuator_id":"light","action":"turn_on"}`),
 		EffectIntentID: "eff-reg-1",
 	}); err != nil {
 		t.Fatalf("Invoke ambient.actuate: %v", err)
@@ -1740,5 +1790,132 @@ func TestAmbientRulesUpsertAndListSchemaContract(t *testing.T) {
 		RequestDigest:  operation.Digest(critInput),
 	}); !fault.HasCode(err, ErrorCodeHazardClassMismatch) {
 		t.Fatalf("expected hazard_class_mismatch for critical direct_actuate rule, got %v", err)
+	}
+}
+
+func TestSafetyInterlockEnforcesNodeAccessChoice(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	db := openAmbientTestDB(t)
+	store, err := NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	disp := &fakeDispatcher{
+		reachable: map[string]bool{"choice-lamp": true},
+		now:       func() time.Time { return now },
+	}
+	svc, err := NewService(&ServiceDeps{
+		Config:     Default(),
+		Store:      store,
+		Dispatcher: disp,
+		Now:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+
+	revNode, err := svc.RegisterNode(ctx, &NodeRecord{
+		ID:        "choice-lamp",
+		OwnerID:   principal.OwnerID,
+		Name:      "Choice Lamp",
+		AreaID:    "living",
+		AreaName:  "Living Room",
+		NodeClass: NodeClassSmartHome,
+		PubKeyAlg: PubKeyAlgEd25519,
+		PubKeyB64: pubB64,
+		Capabilities: NodeCapabilities{
+			Actuators: []ActuatorDescriptor{
+				{ID: "lamp", HazardClass: HazardReversibleEnv, OSPermissionGranted: true},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+	if _, err := svc.ApproveNode(ctx, principal.OwnerID, revNode.ID, revNode.CapabilitiesSHA256); err != nil {
+		t.Fatalf("ApproveNode: %v", err)
+	}
+	phoneNode, err := svc.RegisterNode(ctx, &NodeRecord{
+		ID:        "choice-phone",
+		OwnerID:   principal.OwnerID,
+		Name:      "Owner Phone",
+		NodeClass: NodeClassMobile,
+		PubKeyAlg: PubKeyAlgEd25519,
+		PubKeyB64: pubB64,
+		Capabilities: NodeCapabilities{
+			Sensors: []SensorDescriptor{{ID: "geo", EventKind: "geo.home", OSPermissionGranted: true}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RegisterNode phone: %v", err)
+	}
+	if _, err := svc.ApproveNode(ctx, principal.OwnerID, phoneNode.ID, phoneNode.CapabilitiesSHA256); err != nil {
+		t.Fatalf("ApproveNode phone: %v", err)
+	}
+
+	mayLook := AccessChoiceMayLook
+	if _, err := svc.UpdateNodeHomeChoice(ctx, principal.OwnerID, revNode.ID, &mayLook, nil, nil, nil); err != nil {
+		t.Fatalf("UpdateNodeHomeChoice(may_look): %v", err)
+	}
+	if _, err := svc.Actuate(ctx, &ActuationRequest{
+		OwnerID:    principal.OwnerID,
+		NodeID:     revNode.ID,
+		ActuatorID: "lamp",
+		Action:     "turn_on",
+	}); !fault.HasCode(err, ErrorCodeHazardClassMismatch) {
+		t.Fatalf("may_look node must refuse actuation, got %v", err)
+	}
+	if _, err := svc.DirectActuateFromHomeRule(ctx, principal.OwnerID, revNode.ID, "lamp", "turn_on", nil, "idem_look"); !fault.HasCode(err, ErrorCodeHazardClassMismatch) {
+		t.Fatalf("may_look node must refuse DirectRule actuation, got %v", err)
+	}
+
+	asksMe := AccessChoiceAsksMe
+	if _, err := svc.UpdateNodeHomeChoice(ctx, principal.OwnerID, revNode.ID, &asksMe, nil, nil, nil); err != nil {
+		t.Fatalf("UpdateNodeHomeChoice(asks_me): %v", err)
+	}
+	if _, err := svc.DirectActuateFromHomeRule(ctx, principal.OwnerID, revNode.ID, "lamp", "turn_on", nil, "idem_asks_direct"); !fault.HasCode(err, ErrorCodeHazardClassMismatch) {
+		t.Fatalf("voluntary asks_me node must deny DirectRule actuation, got %v", err)
+	}
+	if _, err := svc.Actuate(ctx, &ActuationRequest{
+		OwnerID:    principal.OwnerID,
+		NodeID:     revNode.ID,
+		ActuatorID: "lamp",
+		Action:     "turn_on",
+		Critical:   false,
+	}); !fault.HasCode(err, ErrorCodeHazardClassMismatch) {
+		t.Fatalf("voluntary asks_me node must deny non-critical ambient.actuate, got %v", err)
+	}
+	if _, err := svc.Actuate(ctx, &ActuationRequest{
+		OwnerID:                principal.OwnerID,
+		NodeID:                 revNode.ID,
+		ActuatorID:             "lamp",
+		Action:                 "turn_on",
+		Critical:               true,
+		FreshBiometricApproved: true,
+		PreConditions:          []PreCondition{{Name: "owner_home", SourceNodeID: phoneNode.ID, ExpectedState: "home", ActualState: "home", Verified: true, VerifiedAt: now}},
+		SessionID:              "ambient:owner",
+		IdempotencyKey:         "idem_asks_crit",
+	}); err != nil {
+		t.Fatalf("voluntary asks_me node should allow verified critical actuation, got %v", err)
+	}
+
+	if _, err := db.ExecContext(ctx, `UPDATE ambient_node SET status = 'active', access_choice = 'not_at_all' WHERE id = ?`, revNode.ID); err != nil {
+		t.Fatalf("force active+not_at_all: %v", err)
+	}
+	if _, err := svc.Actuate(ctx, &ActuationRequest{
+		OwnerID:    principal.OwnerID,
+		NodeID:     revNode.ID,
+		ActuatorID: "lamp",
+		Action:     "turn_on",
+	}); !fault.HasCode(err, ErrorCodeNodeInactive) {
+		t.Fatalf("smart_home node with access_choice=not_at_all must be refused, got %v", err)
 	}
 }

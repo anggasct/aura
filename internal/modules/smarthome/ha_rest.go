@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/egress"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/secret"
 )
@@ -221,9 +222,12 @@ func (b *HomeAssistantBridge) Probe(ctx context.Context) (BridgeInfo, error) {
 		return BridgeInfo{}, classifyReadError(status, err)
 	}
 	var raw struct {
-		Version    string         `json:"version"`
-		Timezone   string         `json:"time_zone"`
-		UnitSystem map[string]any `json:"unit_system"`
+		Version      string         `json:"version"`
+		LocationName string         `json:"location_name"`
+		Timezone     string         `json:"time_zone"`
+		Latitude     *float64       `json:"latitude"`
+		Longitude    *float64       `json:"longitude"`
+		UnitSystem   map[string]any `json:"unit_system"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return BridgeInfo{}, wrapError(ErrorCodeUnavailable, "decode home assistant config response", err)
@@ -233,9 +237,12 @@ func (b *HomeAssistantBridge) Probe(ctx context.Context) (BridgeInfo, error) {
 		unitSys = SanitizeUntrustedText(tempUnit, 32)
 	}
 	return BridgeInfo{
-		Version:    SanitizeUntrustedText(raw.Version, 64),
-		UnitSystem: unitSys,
-		Timezone:   SanitizeUntrustedText(raw.Timezone, 64),
+		Version:      SanitizeUntrustedText(raw.Version, 64),
+		LocationName: SanitizeUntrustedText(raw.LocationName, 128),
+		UnitSystem:   unitSys,
+		Timezone:     SanitizeUntrustedText(raw.Timezone, 64),
+		Latitude:     raw.Latitude,
+		Longitude:    raw.Longitude,
 	}, nil
 }
 
@@ -358,7 +365,7 @@ func (b *HomeAssistantBridge) doJSON(ctx context.Context, method, path string, r
 
 	resp, err := b.httpClient.Do(req)
 	if err != nil {
-		return nil, 0, sanitizeTransportError(err)
+		return nil, 0, sanitizeTransportErrorWithTLS(err)
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyDrainCap))
@@ -426,12 +433,19 @@ func classifyServiceError(status int, err error) error {
 	}
 }
 
+type haContextObject struct {
+	ID       string `json:"id"`
+	UserID   string `json:"user_id"`
+	ParentID string `json:"parent_id"`
+}
+
 type haStateObject struct {
-	EntityID    string         `json:"entity_id"`
-	State       string         `json:"state"`
-	Attributes  map[string]any `json:"attributes"`
-	LastChanged string         `json:"last_changed"`
-	LastUpdated string         `json:"last_updated"`
+	EntityID    string           `json:"entity_id"`
+	State       string           `json:"state"`
+	Attributes  map[string]any   `json:"attributes"`
+	Context     *haContextObject `json:"context,omitempty"`
+	LastChanged string           `json:"last_changed"`
+	LastUpdated string           `json:"last_updated"`
 }
 
 func (b *HomeAssistantBridge) decodeStateObject(raw *haStateObject) (EntitySnapshot, bool) {
@@ -448,6 +462,14 @@ func (b *HomeAssistantBridge) decodeStateObject(raw *haStateObject) (EntitySnaps
 	lastChanged, _ := time.Parse(time.RFC3339Nano, raw.LastChanged)
 	lastUpdated, _ := time.Parse(time.RFC3339Nano, raw.LastUpdated)
 	areaID, areaName := b.lookupArea(raw.EntityID)
+	var evCtx EventContext
+	if raw.Context != nil {
+		evCtx = EventContext{
+			ID:       SanitizeUntrustedText(raw.Context.ID, 128),
+			UserID:   SanitizeUntrustedText(raw.Context.UserID, 128),
+			ParentID: SanitizeUntrustedText(raw.Context.ParentID, 128),
+		}
+	}
 
 	return EntitySnapshot{
 		EntityID:      raw.EntityID,
@@ -458,9 +480,164 @@ func (b *HomeAssistantBridge) decodeStateObject(raw *haStateObject) (EntitySnaps
 		FriendlyName:  SanitizeUntrustedText(friendlyName, maxFriendlyNameRunes),
 		State:         SanitizeUntrustedText(raw.State, maxStateRunes),
 		Attributes:    cleanedAttrs,
+		Context:       evCtx,
 		LastChangedAt: lastChanged.UTC(),
 		LastUpdatedAt: lastUpdated.UTC(),
 	}, true
+}
+
+func ParseTLSCAPEM(pemData string) (*x509.CertPool, error) {
+	trimmed := strings.TrimSpace(pemData)
+	if trimmed == "" {
+		return nil, errorf(ErrorCodeInvalidTLSCA, "tls_ca_pem is empty")
+	}
+	if len(trimmed) > maxTLSCAFileBytes {
+		return nil, errorf(ErrorCodeInvalidTLSCA, "tls_ca_pem exceeds maximum size")
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(trimmed)) {
+		return nil, errorf(ErrorCodeInvalidTLSCA, "tls_ca_pem contains no valid PEM certificates")
+	}
+	return pool, nil
+}
+
+func WritePinnedCAFile(stateDir, pemData string) (string, error) {
+	if strings.TrimSpace(stateDir) == "" {
+		return "", errorf(ErrorCodeInvalidArgument, "state_dir is required to persist tls_ca_pem")
+	}
+	if _, err := ParseTLSCAPEM(pemData); err != nil {
+		return "", err
+	}
+	certsDir := filepath.Join(filepath.Clean(stateDir), "certs")
+	if err := os.MkdirAll(certsDir, 0o700); err != nil {
+		return "", wrapError(ErrorCodeStorageFailed, "create certs directory", err)
+	}
+	root, err := os.OpenRoot(certsDir)
+	if err != nil {
+		return "", wrapError(ErrorCodeStorageFailed, "open certs directory", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	tmpName := "smarthome-ca.pem.tmp"
+	finalName := "smarthome-ca.pem"
+	f, err := root.OpenFile(tmpName, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", wrapError(ErrorCodeStorageFailed, "create temporary CA file", err)
+	}
+	if _, err := f.WriteString(strings.TrimSpace(pemData) + "\n"); err != nil {
+		_ = f.Close()
+		_ = root.Remove(tmpName)
+		return "", wrapError(ErrorCodeStorageFailed, "write CA file", err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = root.Remove(tmpName)
+		return "", wrapError(ErrorCodeStorageFailed, "sync CA file", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = root.Remove(tmpName)
+		return "", wrapError(ErrorCodeStorageFailed, "close CA file", err)
+	}
+	if err := root.Rename(tmpName, finalName); err != nil {
+		_ = root.Remove(tmpName)
+		return "", wrapError(ErrorCodeStorageFailed, "rename CA file", err)
+	}
+	if dirF, dErr := root.Open("."); dErr == nil {
+		_ = dirF.Sync()
+		_ = dirF.Close()
+	}
+	return filepath.Join(certsDir, finalName), nil
+}
+
+func ProbeCandidateConnection(ctx context.Context, baseURL, token, tlsCAPEM, tlsCAFile string, allowPrivate bool, resolver egress.Resolver, timeout time.Duration) (info BridgeInfo, entityCount int, cleartext bool, err error) {
+	ep, err := parseConfiguredEndpoint(baseURL, allowPrivate)
+	if err != nil {
+		return BridgeInfo{}, 0, false, wrapError(ErrorCodeInvalidEndpoint, "invalid Home Assistant endpoint", err)
+	}
+	cleartext = ep.Scheme == "http"
+	var rootCAs *x509.CertPool
+	if strings.TrimSpace(tlsCAPEM) != "" {
+		rootCAs, err = ParseTLSCAPEM(tlsCAPEM)
+		if err != nil {
+			return BridgeInfo{}, 0, cleartext, err
+		}
+	} else if strings.TrimSpace(tlsCAFile) != "" {
+		rootCAs, err = loadPinnedCertPool(tlsCAFile)
+		if err != nil {
+			return BridgeInfo{}, 0, cleartext, wrapError(ErrorCodeInvalidTLSCA, "invalid pinned TLS CA file", err)
+		}
+	}
+	tok := strings.TrimRight(token, "\r\n")
+	if tok == "" {
+		return BridgeInfo{}, 0, cleartext, errorf(ErrorCodeAuthFailed, "Home Assistant key is required")
+	}
+	for _, r := range tok {
+		if r < 0x20 || r == 0x7f {
+			return BridgeInfo{}, 0, cleartext, errorf(ErrorCodeAuthFailed, "Home Assistant key contains invalid characters")
+		}
+	}
+	client, err := buildBridgeHTTPClient(ep, allowPrivate, resolver, rootCAs)
+	if err != nil {
+		return BridgeInfo{}, 0, cleartext, wrapError(ErrorCodeInvalidEndpoint, "build Home Assistant client", err)
+	}
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	probeBridge := &HomeAssistantBridge{
+		endpoint:       ep,
+		httpClient:     client,
+		token:          tok,
+		requestTimeout: timeout,
+		wsPingInterval: 30 * time.Second,
+		wsReconnectMax: 60 * time.Second,
+		wsPongTimeout:  defaultWSPongTimeout,
+		logger:         slog.New(slog.DiscardHandler),
+		now:            time.Now,
+		areas:          make(map[string]string),
+		entAreas:       make(map[string]string),
+	}
+	info, err = probeBridge.Probe(ctx)
+	if err != nil {
+		return BridgeInfo{}, 0, cleartext, classifyProbeError(err)
+	}
+	entities, listErr := probeBridge.ListEntities(ctx)
+	count := 0
+	if listErr == nil {
+		count = len(entities)
+	}
+	return info, count, cleartext, nil
+}
+
+func classifyProbeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var certErr x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	var invalidCertErr x509.CertificateInvalidError
+	if errors.As(err, &certErr) || errors.As(err, &hostErr) || errors.As(err, &invalidCertErr) {
+		return wrapError(ErrorCodeInvalidTLSCA, "Home Assistant TLS certificate is not trusted", err)
+	}
+	if fault.HasCode(err, ErrorCodeAuthFailed) {
+		return err
+	}
+	if fault.HasCode(err, ErrorCodeBridgeOffline) {
+		return wrapError(ErrorCodeHAUnreachable, "Home Assistant could not be reached", err)
+	}
+	return err
+}
+
+func sanitizeTransportErrorWithTLS(err error) error {
+	if err == nil {
+		return nil
+	}
+	var certErr x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	var invalidCertErr x509.CertificateInvalidError
+	if errors.As(err, &certErr) || errors.As(err, &hostErr) || errors.As(err, &invalidCertErr) {
+		return errorf(ErrorCodeInvalidTLSCA, "Home Assistant TLS certificate is not trusted")
+	}
+	return sanitizeTransportError(err)
 }
 
 func (b *HomeAssistantBridge) updateAreaRegistry(areas, entAreas map[string]string) {

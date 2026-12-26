@@ -61,7 +61,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"goals":        {"approve", "cancel", "check", "create", "edit", "list", "pause", "plan", "resume", "show"},
 		"grants":       {"list", "revoke"},
 		"handoff":      {"list", "release", "reply"},
-		"home":         {"actuate", "devices-allow", "devices-revoke", "devices-sync", "list", "rules-delete", "rules-list", "rules-upsert", "security-actuate", "status"},
+		"home":         {"actuate", "connect", "devices-allow", "devices-revoke", "devices-sync", "disconnect", "list", "rules-delete", "rules-list", "rules-upsert", "security-actuate", "status"},
 		"hooks":        {"list", "test"},
 		"images":       {"edit", "generate", "list", "show"},
 		"improve":      {"control", "decide", "list", "run", "runs", "show", "status", "undo", "zone"},

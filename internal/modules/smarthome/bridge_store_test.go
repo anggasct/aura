@@ -207,17 +207,18 @@ func TestAllowlistDefaultDenyAndHazardFloor(t *testing.T) {
 	for _, tc := range []struct {
 		entityID string
 		target   HazardClass
+		wantCode ErrorCode
 	}{
-		{"lock.front_door", HazardReversibleEnv},
-		{"alarm_control_panel.home", HazardReversibleEnv},
-		{"cover.garage_door", HazardReversibleEnv},
-		{"camera.front_porch", HazardInformational},
-		{"valve.main_water", HazardSecurityCritical},
+		{"lock.front_door", HazardReversibleEnv, ErrorCodeHazardDowngradeDenied},
+		{"alarm_control_panel.home", HazardReversibleEnv, ErrorCodeHazardDowngradeDenied},
+		{"cover.garage_door", HazardReversibleEnv, ErrorCodeHazardDowngradeDenied},
+		{"camera.front_porch", HazardInformational, ErrorCodeCameraLocked},
+		{"valve.main_water", HazardSecurityCritical, ErrorCodeHazardDowngradeDenied},
 	} {
 		t.Run("reject_downgrade_"+tc.entityID, func(t *testing.T) {
 			_, allowErr := store.AllowEntity(ctx, tc.entityID, AccessModeControl, tc.target, "owner", now)
-			if !fault.HasCode(allowErr, ErrorCodeHazardDowngradeDenied) {
-				t.Fatalf("AllowEntity(%s -> %s) = %v, want smarthome_hazard_downgrade_denied", tc.entityID, tc.target, allowErr)
+			if !fault.HasCode(allowErr, tc.wantCode) {
+				t.Fatalf("AllowEntity(%s -> %s) = %v, want %s", tc.entityID, tc.target, allowErr, tc.wantCode)
 			}
 		})
 	}

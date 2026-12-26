@@ -194,9 +194,18 @@ func verbSuffix(approval Approval) string {
 }
 
 func (d *Discovery) behaviorLines(groups []renderedGroup) []string {
-	lines := make([]string, 0, len(d.behaviors))
-	for i := range d.behaviors {
-		behavior := &d.behaviors[i]
+	all := slices.Clone(d.behaviors)
+	if d.dynamicBehaviors != nil {
+		for _, dyn := range d.dynamicBehaviors() {
+			if !slices.ContainsFunc(all, func(b Behavior) bool { return b.ID == dyn.ID }) {
+				all = append(all, dyn)
+			}
+		}
+		slices.SortFunc(all, func(a, b Behavior) int { return compareStrings(a.ID, b.ID) })
+	}
+	lines := make([]string, 0, len(all))
+	for i := range all {
+		behavior := &all[i]
 		line := "- " + behavior.ID + ": " + behavior.Summary
 		if behavior.Group != "" && slices.ContainsFunc(groups, func(g renderedGroup) bool { return g.name == behavior.Group }) {
 			line += " (" + behavior.Group + " group)"

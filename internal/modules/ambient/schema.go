@@ -2,7 +2,21 @@ package ambient
 
 import "github.com/anggasct/aura/internal/platform/sqlite"
 
-const schemaStepVersion = 107
+const (
+	schemaStepVersion    = 107
+	schemaStep155Version = 155
+)
+
+const schemaStep155SQL = `
+ALTER TABLE ambient_node ADD COLUMN area_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE ambient_node ADD COLUMN area_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE ambient_node ADD COLUMN custom_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE ambient_node ADD COLUMN access_choice TEXT NOT NULL DEFAULT 'not_at_all'
+    CHECK (access_choice IN ('not_at_all', 'may_look', 'may_switch', 'asks_me'));
+ALTER TABLE ambient_node ADD COLUMN missing_since TEXT NOT NULL DEFAULT '';
+ALTER TABLE ambient_node ADD COLUMN max_hazard_class TEXT NOT NULL DEFAULT 'informational'
+    CHECK (max_hazard_class IN ('informational', 'reversible_env', 'security_critical', 'physical_irreversible'));
+`
 
 const schemaStep107SQL = `
 CREATE TABLE ambient_node (
@@ -66,6 +80,7 @@ func Schema() sqlite.SchemaOwner {
 		Name: "ambient",
 		Steps: []sqlite.Step{
 			{Version: schemaStepVersion, SQL: schemaStep107SQL},
+			{Version: schemaStep155Version, SQL: schemaStep155SQL},
 		},
 	}
 }

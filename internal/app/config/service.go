@@ -1120,6 +1120,56 @@ func (s *ControlService) CommitRelayPatch(
 	return res, nil
 }
 
+func (s *ControlService) PersistSmartHomeSection(ctx context.Context, enabled bool, baseURL, tokenRef, tlsCAFile string) error {
+	if s == nil || s.store == nil {
+		return fault.New(configcontrol.ErrorCodeUnavailable, "config control service is unavailable")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	eff, active, err := s.currentEffectiveLocked(ctx)
+	if err != nil {
+		return err
+	}
+	shPatch := map[string]any{
+		"enabled":     enabled,
+		"base_url":    baseURL,
+		"token_ref":   tokenRef,
+		"tls_ca_file": tlsCAFile,
+	}
+	patch := map[string]any{"smarthome": shPatch}
+	plan, err := ValidateAndClassifyPatch(eff, patch, nil)
+	if err != nil {
+		return err
+	}
+	if !plan.Valid {
+		msgs := make([]string, 0, len(plan.Errors))
+		for _, fe := range plan.Errors {
+			msgs = append(msgs, fe.Path+": "+fe.Message)
+		}
+		return fault.New(configcontrol.ErrorCodeInvalidArgument, strings.Join(msgs, "; "))
+	}
+	patchBytes, err := configcontrol.CanonicalJSON(patch)
+	if err != nil {
+		return err
+	}
+	snapBytes, err := configcontrol.CanonicalJSON(plan.MergedOverlayMap)
+	if err != nil {
+		return err
+	}
+	_, _, err = s.store.CommitRevision(ctx, &configcontrol.CommitRequest{
+		BaseRevision:     active.ActiveRevision,
+		MeshScope:        configcontrol.MeshScopeNodeLocal,
+		PatchJSON:        string(patchBytes),
+		SnapshotJSON:     string(snapBytes),
+		TierApplied:      TierHot,
+		RestartRequired:  false,
+		Reason:           "smarthome connection update",
+		ActorPrincipalID: "owner",
+	})
+	return err
+}
+
 func (s *ControlService) Store() *configcontrol.Store {
 	return s.store
 }

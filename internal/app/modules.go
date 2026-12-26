@@ -7070,6 +7070,9 @@ type appWorkspaceWiring struct {
 	mcpMod                 *mcp.Module
 	knowledgeSvc           *knowledge.Service
 	ownerHaltGate          appchannel.OwnerHaltGate
+	smarthomeMod           *smarthome.Module
+	ambientMod             *ambient.Module
+	homeCoalescer          *appchannel.HomeEventCoalescer
 }
 
 type appPersonaCapabilitiesCatalogProvider struct {
@@ -8629,6 +8632,8 @@ func buildAppChannel(
 			WebAuthn:             webAuthnSvc,
 			SetupControl:         setupControl,
 			Purchases:            newAppPurchasesServiceAdapter(purchasesSvc),
+			SmartHome:            newAppSmartHomeServiceAdapter(wsWiring.smarthomeMod),
+			AmbientHome:          newAppAmbientHomeServiceAdapter(wsWiring.ambientMod),
 			RuntimeMeta:          runtimeMeta,
 			SystemUpdate:         systemUpdateSvc,
 			Projects:             wsProjects,
@@ -8649,9 +8654,16 @@ func buildAppChannel(
 	if err != nil {
 		return nil, nil, err
 	}
-	if onInboxCleanup != nil && (inboxCleanup != nil || srv.Handler() != nil) {
+	if onInboxCleanup != nil && (inboxCleanup != nil || srv.Handler() != nil || (wsWiring != nil && wsWiring.homeCoalescer != nil)) {
 		handler := srv.Handler()
+		var homeCoalescer *appchannel.HomeEventCoalescer
+		if wsWiring != nil {
+			homeCoalescer = wsWiring.homeCoalescer
+		}
 		onInboxCleanup(func(context.Context) error {
+			if homeCoalescer != nil {
+				homeCoalescer.Close()
+			}
 			if handler != nil {
 				handler.Close()
 			}
@@ -20323,19 +20335,24 @@ func (a *reviewerDigestSenderAdapter) SendDigest(ctx context.Context, digest *re
 }
 
 type smarthomeModuleWiring struct {
-	cfg         *appconfig.Config
-	db          *sql.DB
-	broadcaster *broadcast.Broadcaster
-	effects     *effect.Executor
-	sessions    turnstore.SessionService
-	engine      *runtimeengine.Engine
-	scripts     smarthome.ScriptEvaluator
-	triggerPin  smarthome.TriggerPinResolver
-	canvasSvc   *canvas.Service
-	haltGate    smarthome.HaltGate
-	vault       *secret.Vault
-	now         func() time.Time
-	logger      *slog.Logger
+	cfg           *appconfig.Config
+	db            *sql.DB
+	broadcaster   *broadcast.Broadcaster
+	effects       *effect.Executor
+	sessions      turnstore.SessionService
+	engine        *runtimeengine.Engine
+	scripts       smarthome.ScriptEvaluator
+	triggerPin    smarthome.TriggerPinResolver
+	haltGate      smarthome.HaltGate
+	vault         *secret.Vault
+	stateDir      string
+	ambientRef    *atomic.Pointer[ambient.Service]
+	configCtrlRef *atomic.Pointer[appconfig.ControlService]
+	eventSink     smarthome.HomeEventSink
+	telephony     *telephony.Service
+	ruleDrafter   smarthome.RuleDrafter
+	now           func() time.Time
+	logger        *slog.Logger
 }
 
 func buildSmartHomeModule(w *smarthomeModuleWiring) (*smarthome.Module, error) {
@@ -20357,26 +20374,916 @@ func buildSmartHomeModule(w *smarthomeModuleWiring) (*smarthome.Module, error) {
 			sessions: w.sessions,
 		}
 	}
-	var canvasPresenter smarthome.CanvasPresenter
-	if w.canvasSvc != nil {
-		canvasPresenter = &smarthomeCanvasPresenter{svc: w.canvasSvc}
+	var ambientPort smarthome.AmbientActuatorPort
+	if w.ambientRef != nil {
+		ambientPort = &smarthomeAmbientActuatorAdapter{ref: w.ambientRef}
+	}
+	var secretPersist smarthome.SecretPersistence
+	var configPersist smarthome.ConfigPersistence
+	if w.configCtrlRef != nil {
+		secretPersist = &smarthomeSecretPersistence{ref: w.configCtrlRef, vault: w.vault}
+		configPersist = &smarthomeConfigPersistence{ref: w.configCtrlRef}
+	}
+	var telDialer smarthome.TelephonyDialer
+	if w.telephony != nil {
+		telDialer = &smarthomeTelephonyAdapter{svc: w.telephony, enabled: w.cfg.Telephony.Enabled}
 	}
 	return smarthome.New(&smarthome.ModuleDeps{
-		Config:     w.cfg.SmartHome,
-		DB:         w.db,
-		Vault:      w.vault,
-		Effects:    w.effects,
-		Sessions:   sessions,
-		Notifier:   notifier,
-		OwnerDest:  &proactiveOwnerDest{broadcaster: w.broadcaster, cfg: &w.cfg.Broadcast},
-		Escalator:  escalator,
-		Scripts:    w.scripts,
-		TriggerPin: w.triggerPin,
-		Canvas:     canvasPresenter,
-		HaltGate:   w.haltGate,
-		Now:        w.now,
-		Logger:     w.logger,
+		Config:          w.cfg.SmartHome,
+		DB:              w.db,
+		Vault:           w.vault,
+		StateDir:        w.stateDir,
+		Effects:         w.effects,
+		Sessions:        sessions,
+		Notifier:        notifier,
+		OwnerDest:       &proactiveOwnerDest{broadcaster: w.broadcaster, cfg: &w.cfg.Broadcast},
+		Escalator:       escalator,
+		Scripts:         w.scripts,
+		TriggerPin:      w.triggerPin,
+		HaltGate:        w.haltGate,
+		AmbientActuator: ambientPort,
+		SecretPersist:   secretPersist,
+		ConfigPersist:   configPersist,
+		RuleDrafter:     w.ruleDrafter,
+		EventSink:       w.eventSink,
+		Telephony:       telDialer,
+		Now:             w.now,
+		Logger:          w.logger,
 	})
+}
+
+type smarthomeAmbientActuatorAdapter struct {
+	ref *atomic.Pointer[ambient.Service]
+}
+
+func (a *smarthomeAmbientActuatorAdapter) DirectActuate(ctx context.Context, ownerID, nodeID, actuatorID, action string, params map[string]any, idempotencyKey string) (smarthome.AmbientActuationResult, error) {
+	if a == nil || a.ref == nil {
+		return smarthome.AmbientActuationResult{}, fault.New(smarthome.ErrorCodeUnavailable, "ambient service is not available")
+	}
+	svc := a.ref.Load()
+	if svc == nil {
+		return smarthome.AmbientActuationResult{}, fault.New(smarthome.ErrorCodeUnavailable, "ambient service is not initialized")
+	}
+	res, err := svc.DirectActuateFromHomeRule(ctx, ownerID, nodeID, actuatorID, action, params, idempotencyKey)
+	if err != nil {
+		return smarthome.AmbientActuationResult{}, err
+	}
+	return smarthome.AmbientActuationResult{
+		IntentID: res.IntentID,
+		LeaseID:  res.LeaseID,
+		Status:   res.Status,
+		State:    res.State,
+	}, nil
+}
+
+type smarthomeSecretPersistence struct {
+	ref   *atomic.Pointer[appconfig.ControlService]
+	vault *secret.Vault
+}
+
+func (p *smarthomeSecretPersistence) SetSecret(ctx context.Context, name, value string) error {
+	if p.vault != nil {
+		p.vault.Set(name, value)
+	}
+	if p.ref != nil {
+		if ctrl := p.ref.Load(); ctrl != nil && ctrl.SecretStore() != nil {
+			_, err := ctrl.SecretStore().Put(ctx, name, value, configcontrol.MeshScopeNodeLocal, "smarthome")
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *smarthomeSecretPersistence) DeleteSecret(ctx context.Context, name string) error {
+	if p.vault != nil {
+		p.vault.Delete(name)
+	}
+	if p.ref != nil {
+		if ctrl := p.ref.Load(); ctrl != nil && ctrl.SecretStore() != nil {
+			return ctrl.SecretStore().Delete(ctx, name)
+		}
+	}
+	return nil
+}
+
+type smarthomeConfigPersistence struct {
+	ref *atomic.Pointer[appconfig.ControlService]
+}
+
+func (p *smarthomeConfigPersistence) PersistSmartHomeConnection(ctx context.Context, enabled bool, baseURL, tokenRef, tlsCAFile string) error {
+	if p == nil || p.ref == nil {
+		return fault.New(smarthome.ErrorCodeUnavailable, "config persistence is unavailable")
+	}
+	ctrl := p.ref.Load()
+	if ctrl == nil {
+		return fault.New(smarthome.ErrorCodeUnavailable, "config control service is unavailable")
+	}
+	return ctrl.PersistSmartHomeSection(ctx, enabled, baseURL, tokenRef, tlsCAFile)
+}
+
+type smarthomeTelephonyAdapter struct {
+	svc     *telephony.Service
+	enabled bool
+}
+
+func (a *smarthomeTelephonyAdapter) IsConfigured() bool {
+	return a != nil && a.svc != nil && a.enabled
+}
+
+func (a *smarthomeTelephonyAdapter) CallOwnerForAlert(ctx context.Context, ownerID string, alert *smarthome.HomeAlert) (string, error) {
+	if !a.IsConfigured() {
+		return "", fault.New(smarthome.ErrorCodeTelephonyUnconfigured, "telephony is not configured")
+	}
+	reason := "Smart home alert"
+	if alert != nil && strings.TrimSpace(alert.Message) != "" {
+		reason = alert.Message
+	}
+	rec, err := a.svc.CallOwner(ctx, &telephony.OwnerCallRequest{
+		OwnerID: ownerID,
+		Reason:  reason,
+		Urgent:  true,
+	})
+	if err != nil {
+		return "", err
+	}
+	return rec.ID, nil
+}
+
+type smarthomeRuleDrafterAdapter struct {
+	llm aurallm.LLM
+}
+
+func (d *smarthomeRuleDrafterAdapter) DraftHomeRule(ctx context.Context, prompt string) (string, error) {
+	if d == nil || d.llm == nil {
+		return "", fault.New(smarthome.ErrorCodeAIOffline, "no chat model is available to draft a rule")
+	}
+	var out strings.Builder
+	for resp, err := range d.llm.GenerateContent(ctx, &aurallm.LLMRequest{
+		Contents: []*aurallm.Content{{
+			Role:  aurallm.RoleUser,
+			Parts: []*aurallm.Part{{Text: prompt}},
+		}},
+	}, false) {
+		if err != nil {
+			return "", fault.Wrap(smarthome.ErrorCodeAIOffline, "rule draft model call failed", err)
+		}
+		if resp != nil && resp.Content != nil {
+			for _, part := range resp.Content.Parts {
+				if part != nil && part.Text != "" {
+					out.WriteString(part.Text)
+				}
+			}
+		}
+	}
+	return out.String(), nil
+}
+
+type smarthomeHubEventSink struct {
+	coalescer *appchannel.HomeEventCoalescer
+	svcRef    *atomic.Pointer[smarthome.Service]
+}
+
+func (s *smarthomeHubEventSink) PublishHomeEvent(ownerID string, evt *smarthome.HomeEvent) {
+	if s == nil || s.coalescer == nil || evt == nil {
+		return
+	}
+	data := appchannel.HomeChangedData{
+		Kind:     evt.Kind,
+		EntityID: evt.EntityID,
+		RuleID:   evt.RuleID,
+		NewCount: evt.NewCount,
+	}
+	if evt.Entity != nil {
+		if raw, err := json.Marshal(map[string]any{
+			"id":         evt.Entity.EntityID,
+			"source":     "home_assistant",
+			"name":       evt.Entity.DisplayName(),
+			"room_id":    cmp.Or(evt.Entity.AreaID, smarthome.UnassignedRoomID),
+			"state":      evt.Entity.LastState,
+			"choice":     string(smarthome.ChoiceFromEntity(evt.Entity)),
+			"available":  evt.Entity.Available,
+			"changed_at": evt.Entity.LastChangedAt.UTC().Format(time.RFC3339Nano),
+		}); err == nil {
+			data.Tile = raw
+		}
+	}
+	if evt.Command != nil {
+		if raw, err := json.Marshal(evt.Command); err == nil {
+			data.Command = raw
+		}
+	}
+	if evt.Connection != nil {
+		if raw, err := json.Marshal(evt.Connection); err == nil {
+			data.Connection = raw
+		}
+	}
+	if evt.Override != nil {
+		if raw, err := json.Marshal(evt.Override); err == nil {
+			data.Override = raw
+		}
+	}
+	if evt.Alert != nil {
+		if raw, err := json.Marshal(evt.Alert); err == nil {
+			data.Alert = raw
+		}
+	}
+	s.coalescer.Publish(ownerID, &data)
+}
+
+type smarthomeReloadHook struct {
+	mod *smarthome.Module
+}
+
+func (h smarthomeReloadHook) Name() string { return "smarthome" }
+
+func (h smarthomeReloadHook) WatchedSections() []string {
+	return []string{"smarthome"}
+}
+
+func (h smarthomeReloadHook) ApplyConfig(ctx context.Context, cfg *appconfig.Config) error {
+	if h.mod == nil || cfg == nil {
+		return nil
+	}
+	return h.mod.ApplyConfig(ctx, &cfg.SmartHome)
+}
+
+func migrateLegacyAmbientRulesToHomeRules(ctx context.Context, db *sql.DB, ambMod *ambient.Module, shMod *smarthome.Module) error {
+	if db == nil || ambMod == nil || shMod == nil {
+		return nil
+	}
+	now := time.Now().UTC()
+	return sqlite.RunInTx(ctx, db, func(txCtx context.Context) error {
+		legacyRules, err := ambMod.Service().ListLegacyRules(txCtx)
+		if err != nil {
+			return err
+		}
+		for i := range legacyRules {
+			lr := &legacyRules[i]
+			hr := ambientRuleToHomeRule(lr)
+			if _, importErr := shMod.Store().ImportMigratedRuleIfAbsent(txCtx, &hr, now); importErr != nil {
+				return importErr
+			}
+			if delErr := ambMod.Service().DeleteLegacyRule(txCtx, lr.ID); delErr != nil {
+				return delErr
+			}
+		}
+		return nil
+	})
+}
+
+func ambientRuleToHomeRule(lr *ambient.RuleRecord) smarthome.HomeRule {
+	nfRaw, err := json.Marshal(lr.NodeFilter)
+	if err != nil {
+		nfRaw = json.RawMessage(`{}`)
+	}
+	preds := make([]smarthome.RulePredicate, 0, len(lr.Predicate.Predicates))
+	for _, p := range lr.Predicate.Predicates {
+		preds = append(preds, smarthome.RulePredicate{Field: p.Field, Op: p.Op, Value: p.Value})
+	}
+	act := smarthome.HomeRuleAction{
+		ActionKind: smarthome.RuleActionKind(lr.ActionKind),
+		ActionConfig: smarthome.RuleActionConfig{
+			Priority:         lr.ActionConfig.Priority,
+			Message:          lr.ActionConfig.Message,
+			DestinationAlias: lr.ActionConfig.DestinationAlias,
+			JudgePrompt:      lr.ActionConfig.Prompt,
+		},
+	}
+	if lr.ActionKind == ambient.ActionKindDirectActuate {
+		act.TargetSource = "ambient"
+		act.TargetNodeID = lr.ActionConfig.TargetNodeID
+		act.ActuatorID = lr.ActionConfig.ActuatorID
+		act.ActuatorAction = lr.ActionConfig.Action
+		act.ActuatorParams = lr.ActionConfig.Params
+	}
+	return smarthome.HomeRule{
+		ID:           lr.ID,
+		OwnerID:      lr.OwnerID,
+		Name:         lr.Name,
+		SourceOrigin: smarthome.RuleSourceAmbient,
+		Priority:     100,
+		StopOnMatch:  false,
+		TriggerKind:  smarthome.TriggerKindAmbientEvent,
+		TriggerConfig: smarthome.HomeRuleTriggerConfig{
+			EventKind:  lr.EventKind,
+			NodeFilter: nfRaw,
+		},
+		Conditions: smarthome.HomeRuleConditions{
+			Match:      lr.Predicate.Match,
+			Predicates: preds,
+		},
+		ScriptSkillRef:          lr.ScriptSkillRef,
+		ScriptRelPath:           lr.ActionConfig.ScriptRelPath,
+		ScriptSHA256:            lr.ActionConfig.ScriptSHA256,
+		Actions:                 []smarthome.HomeRuleAction{act},
+		CooldownSeconds:         lr.CooldownSeconds,
+		OverrideCooldownSeconds: 1800,
+		Enabled:                 lr.Enabled,
+		LastRunAt:               lr.LastFiredAt,
+		CreatedAt:               lr.CreatedAt,
+		UpdatedAt:               lr.UpdatedAt,
+	}
+}
+
+type ambientUnifiedRuleAdapter struct {
+	ref *atomic.Pointer[smarthome.Service]
+}
+
+func (a *ambientUnifiedRuleAdapter) UpsertAmbientRule(ctx context.Context, rule *ambient.RuleRecord) (ambient.RuleRecord, error) {
+	if a == nil || a.ref == nil || a.ref.Load() == nil {
+		return ambient.RuleRecord{}, fault.New(ambient.ErrorCodeUnavailable, "unified home rule engine is unavailable")
+	}
+	svc := a.ref.Load()
+	hr := ambientRuleToHomeRule(rule)
+	if hr.ID == "" {
+		hr.ID = "ambrule_" + hexRandomID()
+	}
+	saved, err := svc.UpsertHomeRule(ctx, &hr)
+	if err != nil {
+		return ambient.RuleRecord{}, err
+	}
+	out := *rule
+	out.ID = saved.ID
+	out.CreatedAt = saved.CreatedAt
+	out.UpdatedAt = saved.UpdatedAt
+	return out, nil
+}
+
+func (a *ambientUnifiedRuleAdapter) ListAmbientRules(ctx context.Context, ownerID, eventKind string, enabledOnly bool) ([]ambient.RuleRecord, error) {
+	if a == nil || a.ref == nil || a.ref.Load() == nil {
+		return nil, fault.New(ambient.ErrorCodeUnavailable, "unified home rule engine is unavailable")
+	}
+	rules, err := a.ref.Load().Store().ListHomeRules(ctx, enabledOnly, smarthome.TriggerKindAmbientEvent)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ambient.RuleRecord, 0, len(rules))
+	for i := range rules {
+		r := &rules[i]
+		if ownerID != "" && r.OwnerID != ownerID {
+			continue
+		}
+		if eventKind != "" && r.TriggerConfig.EventKind != "*" && r.TriggerConfig.EventKind != eventKind {
+			continue
+		}
+		var nf ambient.NodeFilter
+		if len(r.TriggerConfig.NodeFilter) > 0 {
+			_ = json.Unmarshal(r.TriggerConfig.NodeFilter, &nf)
+		}
+		var actKind ambient.ActionKind
+		var actCfg ambient.RuleActionConfig
+		if len(r.Actions) > 0 {
+			actKind = ambient.ActionKind(r.Actions[0].ActionKind)
+			actCfg = ambient.RuleActionConfig{
+				TargetNodeID:     r.Actions[0].TargetNodeID,
+				ActuatorID:       r.Actions[0].ActuatorID,
+				Action:           r.Actions[0].ActuatorAction,
+				Params:           r.Actions[0].ActuatorParams,
+				Message:          r.Actions[0].ActionConfig.Message,
+				Priority:         r.Actions[0].ActionConfig.Priority,
+				DestinationAlias: r.Actions[0].ActionConfig.DestinationAlias,
+				Prompt:           r.Actions[0].ActionConfig.JudgePrompt,
+			}
+		}
+		preds := make([]ambient.RulePredicate, 0, len(r.Conditions.Predicates))
+		for _, p := range r.Conditions.Predicates {
+			preds = append(preds, ambient.RulePredicate{Field: p.Field, Op: p.Op, Value: p.Value})
+		}
+		out = append(out, ambient.RuleRecord{
+			ID:              r.ID,
+			OwnerID:         r.OwnerID,
+			Name:            r.Name,
+			NodeFilter:      nf,
+			EventKind:       r.TriggerConfig.EventKind,
+			Predicate:       ambient.RuleCondition{Match: r.Conditions.Match, Predicates: preds},
+			ScriptSkillRef:  r.ScriptSkillRef,
+			ActionKind:      actKind,
+			ActionConfig:    actCfg,
+			CooldownSeconds: r.CooldownSeconds,
+			LastFiredAt:     r.LastRunAt,
+			Enabled:         r.Enabled,
+			CreatedAt:       r.CreatedAt,
+			UpdatedAt:       r.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (a *ambientUnifiedRuleAdapter) EvaluateAmbientEvent(ctx context.Context, node *ambient.NodeRecord, env *ambient.EventEnvelope, payload map[string]any, eventID string, now time.Time) (ambient.IngestResult, error) {
+	if a == nil || a.ref == nil || a.ref.Load() == nil {
+		return ambient.IngestResult{}, fault.New(ambient.ErrorCodeUnavailable, "unified home rule engine is unavailable")
+	}
+	matched, fired, best, err := a.ref.Load().EvaluateAmbientEventForUnifiedRules(ctx, node.OwnerID, node.ID, string(node.NodeClass), node.DeviceID, env.EventKind, payload, eventID, now)
+	return ambient.IngestResult{
+		EventID:    eventID,
+		Outcome:    ambient.EventOutcome(best),
+		Matched:    matched,
+		FiredRules: fired,
+	}, err
+}
+
+func hexRandomID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+type appSmartHomeAdapter struct {
+	mod *smarthome.Module
+}
+
+func newAppSmartHomeServiceAdapter(mod *smarthome.Module) appchannel.SmartHomeService {
+	if mod == nil || mod.Service() == nil {
+		return nil
+	}
+	return &appSmartHomeAdapter{mod: mod}
+}
+
+func (a *appSmartHomeAdapter) svc() *smarthome.Service { return a.mod.Service() }
+
+func (a *appSmartHomeAdapter) ConnectionInfo(ctx context.Context) (info appchannel.HomeConnectionInfo, unit string) {
+	cfg := a.svc().Config()
+	st := a.svc().BridgeStatus()
+	meta, _, _ := a.svc().Store().GetConnectionMeta(ctx)
+	info = appchannel.HomeConnectionInfo{
+		Enabled:      cfg.Enabled,
+		Online:       st.Online,
+		AuthFailed:   st.AuthFailed,
+		Reason:       st.Reason,
+		HAVersion:    cmp.Or(st.HAVersion, meta.HAVersion),
+		LocationName: meta.HALocationName,
+	}
+	if !st.OfflineSince.IsZero() {
+		info.OfflineSince = st.OfflineSince.UTC().Format(time.RFC3339Nano)
+	}
+	if !meta.LastSyncAt.IsZero() {
+		info.LastSyncAt = meta.LastSyncAt.UTC().Format(time.RFC3339Nano)
+	}
+	if !meta.DisconnectedAt.IsZero() {
+		info.DisconnectedAt = meta.DisconnectedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return info, meta.EffectiveUnit()
+}
+
+func (a *appSmartHomeAdapter) ComfortLimits(ctx context.Context) appchannel.HomeComfortLimits {
+	lim := a.svc().ComfortLimitDetails(ctx)
+	return appchannel.HomeComfortLimits{
+		MinC:       lim.MinC,
+		MaxC:       lim.MaxC,
+		Unit:       lim.Unit,
+		MinDisplay: lim.MinDisplay,
+		MaxDisplay: lim.MaxDisplay,
+	}
+}
+
+func (a *appSmartHomeAdapter) TelephonyAvailable() bool {
+	return a.svc().TelephonyAvailable()
+}
+
+func (a *appSmartHomeAdapter) toThingRecord(ctx context.Context, ent *smarthome.EntityRecord, online bool) appchannel.HomeThingRecord {
+	allowed := smarthome.AllowedChoicesForDomain(ent.Domain, ent.HazardFloor)
+	allowedStrs := make([]string, 0, len(allowed))
+	for _, c := range allowed {
+		allowedStrs = append(allowedStrs, string(c))
+	}
+	rec := appchannel.HomeThingRecord{
+		ID:             ent.EntityID,
+		Source:         "home_assistant",
+		DisplayName:    ent.DisplayName(),
+		FriendlyName:   ent.FriendlyName,
+		CustomName:     ent.CustomName,
+		Domain:         ent.Domain,
+		DeviceClass:    ent.DeviceClass,
+		RoomID:         ent.AreaID,
+		RoomName:       ent.AreaName,
+		Choice:         string(smarthome.ChoiceFromEntity(ent)),
+		Pending:        ent.Status == smarthome.EntityStatusPending,
+		AllowedChoices: allowedStrs,
+		HazardFloor:    string(ent.HazardFloor),
+		HazardClass:    string(ent.HazardClass),
+		RequiresReview: smarthome.RequiresIndividualReviewDomain(ent.Domain),
+		Available:      online && ent.Available && ent.MissingSince.IsZero(),
+		LastState:      ent.LastState,
+		Attributes:     ent.LastAttributes,
+		SceneUseCount:  ent.SceneUseCount,
+	}
+	if !ent.LastChangedAt.IsZero() {
+		rec.LastChangedAt = ent.LastChangedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if !ent.MissingSince.IsZero() {
+		rec.MissingSince = ent.MissingSince.UTC().Format(time.RFC3339Nano)
+	}
+	if !ent.SceneLastUsedAt.IsZero() {
+		rec.SceneLastUsedAt = ent.SceneLastUsedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if ov, active, err := a.svc().Store().GetActiveOverride(ctx, ent.EntityID, time.Now().UTC()); err == nil && active {
+		rec.Override = &appchannel.HomeOverrideInfo{
+			Active: true,
+			Reason: ov.Reason,
+			Until:  ov.OverrideUntil.UTC().Format(time.RFC3339Nano),
+		}
+	}
+	return rec
+}
+
+func (a *appSmartHomeAdapter) ListThings(ctx context.Context, includePending, includeRevoked, includeMissing bool) ([]appchannel.HomeThingRecord, error) {
+	entities, err := a.svc().Store().ListEntities(ctx, &smarthome.EntityListFilter{
+		IncludePending: includePending,
+		IncludeRevoked: includeRevoked,
+		IncludeMissing: includeMissing,
+		Unlimited:      true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	online := a.svc().BridgeStatus().Online
+	out := make([]appchannel.HomeThingRecord, 0, len(entities))
+	for i := range entities {
+		out = append(out, a.toThingRecord(ctx, &entities[i], online))
+	}
+	return out, nil
+}
+
+func (a *appSmartHomeAdapter) GetThing(ctx context.Context, id string) (appchannel.HomeThingRecord, error) {
+	ent, err := a.svc().Store().GetEntity(ctx, id)
+	if err != nil {
+		return appchannel.HomeThingRecord{}, err
+	}
+	return a.toThingRecord(ctx, &ent, a.svc().BridgeStatus().Online), nil
+}
+
+func (a *appSmartHomeAdapter) UpdateThing(ctx context.Context, id string, choice, customName, roomID *string, confirmReviewed bool, actor string) (appchannel.HomeThingRecord, error) {
+	var ch *smarthome.AccessChoice
+	if choice != nil {
+		c := smarthome.AccessChoice(*choice)
+		ch = &c
+	}
+	updated, err := a.svc().Store().UpdateEntityChoiceAndMeta(ctx, id, ch, customName, roomID, nil, confirmReviewed, actor, time.Now().UTC())
+	if err != nil {
+		return appchannel.HomeThingRecord{}, err
+	}
+	return a.toThingRecord(ctx, &updated, a.svc().BridgeStatus().Online), nil
+}
+
+func (a *appSmartHomeAdapter) BulkRoomChoice(ctx context.Context, roomID, choice, actor string) (appchannel.HomeBulkRoomResult, error) {
+	res, err := a.svc().BulkSetRoomChoice(ctx, roomID, smarthome.AccessChoice(choice), actor)
+	if err != nil {
+		return appchannel.HomeBulkRoomResult{}, err
+	}
+	skipped := make([]appchannel.HomeSkippedThing, 0, len(res.SkippedForReview))
+	for _, s := range res.SkippedForReview {
+		skipped = append(skipped, appchannel.HomeSkippedThing{
+			ID:          s.ID,
+			DisplayName: s.DisplayName,
+			Reason:      s.Reason,
+		})
+	}
+	return appchannel.HomeBulkRoomResult{
+		Updated:           res.Updated,
+		SkippedForReview:  skipped,
+		LockedCameraCount: res.LockedCameraCount,
+	}, nil
+}
+
+func (a *appSmartHomeAdapter) ForgetMissingThing(ctx context.Context, id string) error {
+	return a.svc().Store().ForgetMissingEntity(ctx, id)
+}
+
+func (a *appSmartHomeAdapter) CheckUIActuatePolicy(ctx context.Context, id, function string, value any) (appchannel.HomeUIActuatePolicy, error) {
+	ent, _, _, needsProof, err := a.svc().ValidateUICommandPolicy(ctx, id, function, value)
+	if err != nil {
+		return appchannel.HomeUIActuatePolicy{}, err
+	}
+	liveState, _ := a.svc().RefreshEntityLiveStateForActuate(ctx, id)
+	return appchannel.HomeUIActuatePolicy{
+		LiveState:     liveState,
+		HazardClass:   string(ent.HazardClass),
+		NeedsProof:    needsProof,
+		ComfortLimits: a.ComfortLimits(ctx),
+	}, nil
+}
+
+func (a *appSmartHomeAdapter) DispatchUICommand(ctx context.Context, id, function string, value any, idempotencyKey, actor string) (appchannel.HomeCommandAccepted, error) {
+	res, err := a.svc().DispatchUICommand(ctx, id, function, value, idempotencyKey, actor)
+	if err != nil {
+		return appchannel.HomeCommandAccepted{}, err
+	}
+	return appchannel.HomeCommandAccepted{
+		CommandID: res.CommandID,
+		IntentID:  res.IntentID,
+		EntityID:  res.EntityID,
+		Expected: appchannel.HomeCommandExpected{
+			State:      res.Expected.State,
+			Attributes: res.Expected.Attributes,
+		},
+		DeadlineAt: res.DeadlineAt.UTC().Format(time.RFC3339Nano),
+	}, nil
+}
+
+func (a *appSmartHomeAdapter) CheckThingNow(ctx context.Context, id string) (appchannel.HomeCheckResult, error) {
+	res, err := a.svc().CheckEntityNow(ctx, id)
+	if err != nil {
+		return appchannel.HomeCheckResult{}, err
+	}
+	out := appchannel.HomeCheckResult{
+		ID:        res.ID,
+		Available: res.Available,
+		LastState: res.LastState,
+		CheckedAt: res.CheckedAt.UTC().Format(time.RFC3339Nano),
+	}
+	if !res.LastChangedAt.IsZero() {
+		out.LastChangedAt = res.LastChangedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return out, nil
+}
+
+func (a *appSmartHomeAdapter) ClearOverride(ctx context.Context, id string) error {
+	return a.svc().ClearEntityOverride(ctx, id)
+}
+
+func (a *appSmartHomeAdapter) FindLocal(ctx context.Context) ([]appchannel.HomeDiscoveryCandidate, error) {
+	cands, err := a.svc().DiscoverLocal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]appchannel.HomeDiscoveryCandidate, 0, len(cands))
+	for _, c := range cands {
+		out = append(out, appchannel.HomeDiscoveryCandidate{
+			URL:              c.URL,
+			IP:               c.IP,
+			Port:             c.Port,
+			Scheme:           c.Scheme,
+			LocationName:     c.LocationName,
+			Version:          c.Version,
+			CleartextWarning: c.CleartextWarning,
+		})
+	}
+	return out, nil
+}
+
+func (a *appSmartHomeAdapter) TestConnection(ctx context.Context, baseURL, token, tlsCAPEM string) appchannel.HomeConnectionTestResult {
+	res := a.svc().TestConnection(ctx, baseURL, token, tlsCAPEM)
+	return appchannel.HomeConnectionTestResult{
+		OK:               res.OK,
+		HAVersion:        res.HAVersion,
+		LocationName:     res.LocationName,
+		UnitSystem:       res.UnitSystem,
+		Timezone:         res.Timezone,
+		EntityCount:      res.EntityCount,
+		CleartextWarning: res.CleartextWarning,
+		ErrorCode:        res.ErrorCode,
+		Message:          res.Message,
+	}
+}
+
+func (a *appSmartHomeAdapter) Connect(ctx context.Context, baseURL, token, tlsCAPEM, ownerUnitOverride string) (appchannel.HomeConnectResult, error) {
+	res, err := a.svc().Connect(ctx, &smarthome.ConnectRequest{
+		BaseURL:           baseURL,
+		Token:             token,
+		TLSCAPEM:          tlsCAPEM,
+		OwnerUnitOverride: ownerUnitOverride,
+	})
+	if err != nil {
+		return appchannel.HomeConnectResult{}, err
+	}
+	return appchannel.HomeConnectResult{
+		Connected:    res.Connected,
+		HAVersion:    res.HAVersion,
+		LocationName: res.LocationName,
+		UnitSystem:   res.UnitSystem,
+		SyncedCount:  res.SyncedCount,
+	}, nil
+}
+
+func (a *appSmartHomeAdapter) Disconnect(ctx context.Context) (appchannel.HomeDisconnectResult, error) {
+	res, err := a.svc().Disconnect(ctx)
+	if err != nil {
+		return appchannel.HomeDisconnectResult{}, err
+	}
+	return appchannel.HomeDisconnectResult{
+		Disconnected:   res.Disconnected,
+		RetentionUntil: res.RetentionUntil.UTC().Format(time.RFC3339Nano),
+	}, nil
+}
+
+func (a *appSmartHomeAdapter) ListRules(ctx context.Context) ([]json.RawMessage, error) {
+	rules, err := a.svc().Store().ListHomeRules(ctx, false, "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]json.RawMessage, 0, len(rules))
+	for i := range rules {
+		raw, err := json.Marshal(rules[i])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, raw)
+	}
+	return out, nil
+}
+
+func (a *appSmartHomeAdapter) UpsertRule(ctx context.Context, ownerID, ruleID string, raw json.RawMessage) (json.RawMessage, error) {
+	var hr smarthome.HomeRule
+	if err := json.Unmarshal(raw, &hr); err != nil {
+		return nil, fault.Wrap(smarthome.ErrorCodeInvalidArgument, "decode home rule", err)
+	}
+	if ruleID != "" {
+		hr.ID = ruleID
+	}
+	if hr.OwnerID == "" {
+		hr.OwnerID = ownerID
+	}
+	saved, err := a.svc().UpsertHomeRule(ctx, &hr)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(saved)
+}
+
+func (a *appSmartHomeAdapter) DeleteRule(ctx context.Context, id string) error {
+	return a.svc().Store().DeleteHomeRule(ctx, id)
+}
+
+func (a *appSmartHomeAdapter) TryRule(ctx context.Context, id, actor string) ([]appchannel.HomeRuleTryOutcomeView, error) {
+	outcomes, err := a.svc().TryHomeRule(ctx, id, actor)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]appchannel.HomeRuleTryOutcomeView, 0, len(outcomes))
+	for _, o := range outcomes {
+		out = append(out, appchannel.HomeRuleTryOutcomeView{
+			ActionIndex: o.ActionIndex,
+			ActionKind:  o.ActionKind,
+			Outcome:     o.Outcome,
+			Error:       o.Error,
+		})
+	}
+	return out, nil
+}
+
+func (a *appSmartHomeAdapter) ResumeRule(ctx context.Context, id string) (json.RawMessage, error) {
+	saved, err := a.svc().ResumeHomeRule(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(saved)
+}
+
+func (a *appSmartHomeAdapter) DraftRule(ctx context.Context, sentence string) (json.RawMessage, []string, error) {
+	res, err := a.svc().DraftHomeRule(ctx, sentence)
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, err := json.Marshal(res.Draft)
+	if err != nil {
+		return nil, nil, err
+	}
+	return raw, res.Warnings, nil
+}
+
+func (a *appSmartHomeAdapter) ListAlerts(ctx context.Context) ([]appchannel.HomeAlertView, error) {
+	alerts, err := a.svc().ListActiveAlerts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]appchannel.HomeAlertView, 0, len(alerts))
+	for i := range alerts {
+		al := &alerts[i]
+		v := appchannel.HomeAlertView{
+			ID:          al.ID,
+			EntityID:    al.EntityID,
+			DisplayName: al.DisplayName,
+			RoomID:      al.RoomID,
+			RoomName:    al.RoomName,
+			Kind:        al.Kind,
+			Message:     al.Message,
+			Since:       al.Since.UTC().Format(time.RFC3339Nano),
+		}
+		if !al.AcknowledgedAt.IsZero() {
+			v.AcknowledgedAt = al.AcknowledgedAt.UTC().Format(time.RFC3339Nano)
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func (a *appSmartHomeAdapter) AckAlert(ctx context.Context, id string) (string, error) {
+	at, err := a.svc().AcknowledgeAlert(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return at.UTC().Format(time.RFC3339Nano), nil
+}
+
+func (a *appSmartHomeAdapter) CallMeForAlert(ctx context.Context, ownerID, id string) (string, error) {
+	return a.svc().CallMeForAlert(ctx, ownerID, id)
+}
+
+type appAmbientHomeAdapter struct {
+	mod *ambient.Module
+}
+
+func newAppAmbientHomeServiceAdapter(mod *ambient.Module) appchannel.AmbientHomeService {
+	if mod == nil || mod.Service() == nil {
+		return nil
+	}
+	return &appAmbientHomeAdapter{mod: mod}
+}
+
+func (a *appAmbientHomeAdapter) toHomeThing(ctx context.Context, n *ambient.NodeRecord) appchannel.HomeThingRecord {
+	floor := n.MaxHazardClass
+	if !ambient.ValidHazardClass(floor) {
+		floor = ambient.ComputeMaxHazardClass(n.Capabilities)
+	}
+	choice := string(n.AccessChoice)
+	if n.Status != ambient.NodeStatusActive {
+		choice = "not_at_all"
+	}
+	effectiveHazard := string(floor)
+	if choice == "asks_me" && floor != ambient.HazardPhysicalIrreversible {
+		effectiveHazard = string(ambient.HazardSecurityCritical)
+	}
+	allowed := []string{"not_at_all", "may_look"}
+	if floor == ambient.HazardReversibleEnv {
+		allowed = []string{"not_at_all", "may_look", "may_switch", "asks_me"}
+	} else if ambient.IsCriticalHazard(floor) {
+		allowed = []string{"not_at_all", "may_look", "asks_me"}
+	}
+	disp := n.CustomName
+	if disp == "" {
+		disp = n.Name
+	}
+	rec := appchannel.HomeThingRecord{
+		ID:                 n.ID,
+		Source:             "ambient_node",
+		DisplayName:        disp,
+		FriendlyName:       n.Name,
+		CustomName:         n.CustomName,
+		Domain:             string(n.NodeClass),
+		RoomID:             n.AreaID,
+		RoomName:           n.AreaName,
+		Choice:             choice,
+		Pending:            n.Status == ambient.NodeStatusPending,
+		AllowedChoices:     allowed,
+		HazardFloor:        string(floor),
+		HazardClass:        effectiveHazard,
+		Available:          a.mod.Service().NodeOnline(ctx, n),
+		LastState:          string(n.Status),
+		CapabilitiesSHA256: n.CapabilitiesSHA256,
+	}
+	if !n.LastSeenAt.IsZero() {
+		rec.LastChangedAt = n.LastSeenAt.UTC().Format(time.RFC3339Nano)
+	}
+	if !n.MissingSince.IsZero() {
+		rec.MissingSince = n.MissingSince.UTC().Format(time.RFC3339Nano)
+	}
+	return rec
+}
+
+func (a *appAmbientHomeAdapter) ListHomeThings(ctx context.Context, ownerID string) ([]appchannel.HomeThingRecord, error) {
+	ambNodes, err := a.mod.Service().ListHomeNodes(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]appchannel.HomeThingRecord, 0, len(ambNodes))
+	for i := range ambNodes {
+		out = append(out, a.toHomeThing(ctx, &ambNodes[i]))
+	}
+	return out, nil
+}
+
+func (a *appAmbientHomeAdapter) GetHomeThing(ctx context.Context, ownerID, id string) (appchannel.HomeThingRecord, bool, error) {
+	n, err := a.mod.Service().GetNode(ctx, id)
+	if err != nil {
+		if fault.HasCode(err, ambient.ErrorCodeNotFound) {
+			return appchannel.HomeThingRecord{}, false, nil
+		}
+		return appchannel.HomeThingRecord{}, false, err
+	}
+	if ownerID != "" && n.OwnerID != ownerID {
+		return appchannel.HomeThingRecord{}, false, nil
+	}
+	if n.NodeClass != ambient.NodeClassSmartHome && n.AreaID == "" {
+		return appchannel.HomeThingRecord{}, false, nil
+	}
+	return a.toHomeThing(ctx, &n), true, nil
+}
+
+func (a *appAmbientHomeAdapter) UpdateHomeThing(ctx context.Context, ownerID, id string, choice, customName, roomID *string) (appchannel.HomeThingRecord, error) {
+	var ch *ambient.AccessChoice
+	if choice != nil {
+		c := ambient.AccessChoice(*choice)
+		ch = &c
+	}
+	updated, err := a.mod.Service().UpdateNodeHomeChoice(ctx, ownerID, id, ch, customName, roomID, nil)
+	if err != nil {
+		return appchannel.HomeThingRecord{}, err
+	}
+	return a.toHomeThing(ctx, &updated), nil
+}
+
+func (a *appAmbientHomeAdapter) ForgetMissingHomeThing(ctx context.Context, ownerID, id string) error {
+	return a.mod.Service().ForgetMissingNode(ctx, ownerID, id)
 }
 
 func registerSmartHomeReconcilers(reg *effect.ReconcilerRegistry, mod *smarthome.Module) error {
@@ -20516,63 +21423,6 @@ func (r *smarthomeEscalationRunner) RunEscalation(ctx context.Context, req *smar
 		Priority: smarthome.PriorityWarning,
 		Summary:  trimmed,
 	}, nil
-}
-
-type smarthomeCanvasPresenter struct {
-	svc *canvas.Service
-}
-
-func (p *smarthomeCanvasPresenter) PresentHomePanel(ctx context.Context, snap *smarthome.CanvasPanelSnapshot) error {
-	if p == nil || p.svc == nil {
-		return errors.New("smarthome canvas presenter is not initialized")
-	}
-	if snap == nil {
-		return nil
-	}
-	components := make([]canvas.Component, 0, 3)
-	if snap.CalloutText != "" {
-		components = append(components, canvas.Component{
-			Type: canvas.ComponentCallout,
-			Body: snap.CalloutText,
-			Tone: canvas.Tone(snap.CalloutTone),
-		})
-	}
-	if len(snap.Metrics) > 0 {
-		items := make([]canvas.MetricItem, 0, len(snap.Metrics))
-		for _, m := range snap.Metrics {
-			items = append(items, canvas.MetricItem{
-				Label: m.Label,
-				Value: m.Value,
-				Tone:  canvas.Tone(m.Tone),
-			})
-		}
-		components = append(components, canvas.Component{
-			Type:        canvas.ComponentMetricRow,
-			MetricItems: items,
-		})
-	}
-	if len(snap.Devices) > 0 {
-		rows := make([][]string, 0, len(snap.Devices))
-		for _, d := range snap.Devices {
-			rows = append(rows, []string{d.Name, d.Area, d.State})
-		}
-		components = append(components, canvas.Component{
-			Type:      canvas.ComponentTable,
-			Headers:   []string{"Device", "Area", "State"},
-			TableRows: rows,
-		})
-	}
-	_, err := p.svc.Present(ctx, &canvas.PresentInput{
-		PanelID:    snap.PanelID,
-		OwnerID:    principal.OwnerID,
-		Scope:      snap.Scope,
-		Kind:       canvas.PanelKind(snap.Kind),
-		Title:      snap.Title,
-		Subtitle:   snap.Subtitle,
-		Status:     canvas.PanelStatus(snap.Status),
-		Components: components,
-	})
-	return err
 }
 
 type lateReviewerUndo struct {
@@ -21083,16 +21933,17 @@ func (s *nodesProactiveSource) Observe(ctx context.Context, _ time.Time) ([]proa
 }
 
 type ambientModuleWiring struct {
-	cfg         *appconfig.Config
-	db          *sql.DB
-	broadcaster *broadcast.Broadcaster
-	effects     *effect.Executor
-	sessions    turnstore.SessionService
-	engine      *runtimeengine.Engine
-	scripts     ambient.ScriptEvaluator
-	triggerPin  ambient.TriggerPinResolver
-	now         func() time.Time
-	logger      *slog.Logger
+	cfg          *appconfig.Config
+	db           *sql.DB
+	broadcaster  *broadcast.Broadcaster
+	effects      *effect.Executor
+	sessions     turnstore.SessionService
+	engine       *runtimeengine.Engine
+	scripts      ambient.ScriptEvaluator
+	triggerPin   ambient.TriggerPinResolver
+	smarthomeRef *atomic.Pointer[smarthome.Service]
+	now          func() time.Time
+	logger       *slog.Logger
 }
 
 func buildAmbientModule(w *ambientModuleWiring) (*ambient.Module, error) {
@@ -21114,18 +21965,23 @@ func buildAmbientModule(w *ambientModuleWiring) (*ambient.Module, error) {
 			sessions: w.sessions,
 		}
 	}
+	var unifiedRules ambient.UnifiedRulePort
+	if w.smarthomeRef != nil {
+		unifiedRules = &ambientUnifiedRuleAdapter{ref: w.smarthomeRef}
+	}
 	return ambient.New(&ambient.ModuleDeps{
-		Config:     w.cfg.Ambient,
-		DB:         w.db,
-		Effects:    w.effects,
-		Sessions:   sessions,
-		Notifier:   notifier,
-		OwnerDest:  &proactiveOwnerDest{broadcaster: w.broadcaster, cfg: &w.cfg.Broadcast},
-		Escalator:  escalator,
-		Scripts:    w.scripts,
-		TriggerPin: w.triggerPin,
-		Now:        w.now,
-		Logger:     w.logger,
+		Config:       w.cfg.Ambient,
+		DB:           w.db,
+		Effects:      w.effects,
+		Sessions:     sessions,
+		Notifier:     notifier,
+		OwnerDest:    &proactiveOwnerDest{broadcaster: w.broadcaster, cfg: &w.cfg.Broadcast},
+		Escalator:    escalator,
+		Scripts:      w.scripts,
+		TriggerPin:   w.triggerPin,
+		UnifiedRules: unifiedRules,
+		Now:          w.now,
+		Logger:       w.logger,
 	})
 }
 
@@ -22566,6 +23422,7 @@ type configControlWiring struct {
 	reviewerMod      *reviewer.Module
 	proactiveMod     *proactive.Module
 	meetingsMod      *meetings.Module
+	smarthomeMod     *smarthome.Module
 	speechSvc        speech.SpeechToTextPort
 	broker           *toolbroker.Broker
 	resilienceAlerts *resilienceAlertBridge
@@ -22596,6 +23453,7 @@ func buildReloadCoordinator(w *configControlWiring, memVault *secret.Vault) *app
 		reviewerReloadHook{mod: w.reviewerMod, broker: w.broker},
 		proactiveReloadHook{mod: w.proactiveMod},
 		meetingsReloadHook{mod: w.meetingsMod, stt: w.speechSvc},
+		smarthomeReloadHook{mod: w.smarthomeMod},
 		resilienceReloadHook{broker: w.broker, alerts: w.resilienceAlerts},
 		privacyReloadHook{live: w.privacyLiveCfg},
 		diagnosticsReloadHook{store: w.diagStore, forwarder: w.diagForwarder},

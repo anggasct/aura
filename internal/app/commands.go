@@ -343,8 +343,6 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 		return cfg.CommandCenter != nil && cfg.CommandCenter.Enabled
 	case goals.GroupName:
 		return cfg.Goals.Enabled
-	case smarthome.GroupName:
-		return cfg.SmartHome.Enabled
 	case purchases.GroupName:
 		return cfg.Purchases.Enabled
 	case ambient.GroupName:

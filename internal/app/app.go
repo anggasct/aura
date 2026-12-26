@@ -1100,6 +1100,8 @@ type serverBuild struct {
 	scheduleMod              *schedule.Module
 	proactiveMod             *proactive.Module
 	smarthomeMod             *smarthome.Module
+	smarthomeConfigCtrlRef   atomic.Pointer[appconfig.ControlService]
+	homeCoalescer            *appchannel.HomeEventCoalescer
 	purchasesMod             *purchases.Module
 	ambientMod               *ambient.Module
 	meetingsMod              *meetings.Module
@@ -3316,34 +3318,47 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	} else if err := b.registerModule("imagegen", imagegenmod.UnavailableOperations()); err != nil {
 		return err
 	}
+	if cfg.SmartHome.CanvasPanelEnabled {
+		logger.WarnContext(ctx, "smarthome.canvas_panel_enabled is deprecated and ignored", "component", "smarthome")
+	}
+	var ambientSvcRef atomic.Pointer[ambient.Service]
+	var smarthomeSvcRef atomic.Pointer[smarthome.Service]
+	s.homeCoalescer = appchannel.NewHomeEventCoalescer(s.appHub, b.clock.Now)
+	var ruleDrafter smarthome.RuleDrafter
+	if budgeted := b.budgetedModels(); budgeted != nil {
+		if _, target, ok := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes); ok {
+			if resolved, mErr := budgeted.LLM(ctx, target); mErr == nil {
+				ruleDrafter = &smarthomeRuleDrafterAdapter{llm: resolved}
+			}
+		}
+	}
 	s.smarthomeMod, err = buildSmartHomeModule(&smarthomeModuleWiring{
-		cfg:         cfg,
-		db:          db,
-		broadcaster: s.broadcastMod.Broadcaster(),
-		effects:     b.broker.Effects(),
-		sessions:    b.sessions,
-		engine:      b.engine,
-		scripts:     triggerRunner,
-		triggerPin:  scriptSource,
-		canvasSvc:   s.canvasMod.Service(),
-		haltGate:    s.constitutionHaltGate,
-		vault:       b.sharedSecretVault(),
-		now:         b.clock.Now,
-		logger:      logger,
+		cfg:           cfg,
+		db:            db,
+		broadcaster:   s.broadcastMod.Broadcaster(),
+		effects:       b.broker.Effects(),
+		sessions:      b.sessions,
+		engine:        b.engine,
+		scripts:       triggerRunner,
+		triggerPin:    scriptSource,
+		haltGate:      s.constitutionHaltGate,
+		vault:         b.sharedSecretVault(),
+		stateDir:      filepath.Dir(cfg.Storage.Path),
+		ambientRef:    &ambientSvcRef,
+		configCtrlRef: &s.smarthomeConfigCtrlRef,
+		eventSink:     &smarthomeHubEventSink{coalescer: s.homeCoalescer, svcRef: &smarthomeSvcRef},
+		telephony:     s.telephonyMod.Service(),
+		ruleDrafter:   ruleDrafter,
+		now:           b.clock.Now,
+		logger:        logger,
 	})
 	if err != nil {
 		return err
 	}
-	if operationGroupEnabled(cfg, smarthome.GroupName) {
-		s.proactiveMod.RegisterSource(&smarthomeProactiveSource{service: s.smarthomeMod.Service()})
-		if err := b.registerModule("smarthome", s.smarthomeMod); err != nil {
-			return err
-		}
-		if err := b.group.Add(server.Background("smarthome_ws", func(ctx context.Context) {
-			_ = s.smarthomeMod.Run(ctx)
-		})); err != nil {
-			return err
-		}
+	smarthomeSvcRef.Store(s.smarthomeMod.Service())
+	s.proactiveMod.RegisterSource(&smarthomeProactiveSource{service: s.smarthomeMod.Service()})
+	if err := b.registerModule("smarthome", s.smarthomeMod); err != nil {
+		return err
 	}
 	s.purchasesMod, err = buildPurchasesModule(&purchasesModuleWiring{
 		cfg:             cfg,
@@ -3371,18 +3386,33 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		}
 	}
 	s.ambientMod, err = buildAmbientModule(&ambientModuleWiring{
-		cfg:         cfg,
-		db:          db,
-		broadcaster: s.broadcastMod.Broadcaster(),
-		effects:     b.broker.Effects(),
-		sessions:    b.sessions,
-		engine:      b.engine,
-		scripts:     triggerRunner,
-		triggerPin:  scriptSource,
-		now:         b.clock.Now,
-		logger:      logger,
+		cfg:          cfg,
+		db:           db,
+		broadcaster:  s.broadcastMod.Broadcaster(),
+		effects:      b.broker.Effects(),
+		sessions:     b.sessions,
+		engine:       b.engine,
+		scripts:      triggerRunner,
+		triggerPin:   scriptSource,
+		smarthomeRef: &smarthomeSvcRef,
+		now:          b.clock.Now,
+		logger:       logger,
 	})
 	if err != nil {
+		return err
+	}
+	ambientSvcRef.Store(s.ambientMod.Service())
+	if err := b.group.Add(&lifecycleStage{name: "smarthome_ambient_migration", start: func(startCtx context.Context) error {
+		if err := s.ambientMod.Service().BackfillMaxHazardClass(startCtx); err != nil {
+			return err
+		}
+		return migrateLegacyAmbientRulesToHomeRules(startCtx, db, s.ambientMod, s.smarthomeMod)
+	}}); err != nil {
+		return err
+	}
+	if err := b.group.Add(server.Background("smarthome_ws", func(runCtx context.Context) {
+		_ = s.smarthomeMod.Run(runCtx)
+	})); err != nil {
 		return err
 	}
 	if operationGroupEnabled(cfg, ambient.GroupName) {
@@ -4193,8 +4223,20 @@ func (b *build) buildOperations() error {
 		return err
 	}
 	discovery, err := operation.NewDiscovery(&operation.DiscoveryDeps{
-		Registry:     registry,
-		Behaviors:    b.behaviors,
+		Registry:  registry,
+		Behaviors: b.behaviors,
+		DynamicBehaviors: func() []operation.Behavior {
+			if b.server.smarthomeMod == nil {
+				return nil
+			}
+			return b.server.smarthomeMod.Behaviors()
+		},
+		Available: func(d *operation.Descriptor) bool {
+			if d != nil && strings.HasPrefix(d.ID, smarthome.GroupName+".") && b.server.smarthomeMod != nil {
+				return b.server.smarthomeMod.Service().CanUseTools()
+			}
+			return true
+		},
 		Capabilities: b.result.CapabilityReport.Active(),
 		Withholdable: b.executor.WithholdableTools(),
 		ChatCommands: ownerReachableInChat(b.cfg, owners),
@@ -4524,6 +4566,7 @@ func (b *build) buildProbe() error {
 				reviewerMod:      s.reviewerMod,
 				proactiveMod:     s.proactiveMod,
 				meetingsMod:      s.meetingsMod,
+				smarthomeMod:     s.smarthomeMod,
 				speechSvc:        b.speechService,
 				broker:           b.broker,
 				resilienceAlerts: s.resilienceAlerts,
@@ -4538,6 +4581,7 @@ func (b *build) buildProbe() error {
 		if cfgCtrlErr != nil {
 			return cfgCtrlErr
 		}
+		s.smarthomeConfigCtrlRef.Store(configCtrl)
 		if err := diagForwarder.UpdateConfig(cfg.Diagnostics); err != nil {
 			b.logger.WarnContext(context.Background(), "diagnostics sentry forwarder configuration skipped", "component", "diagnostics", "error", err.Error())
 		}
@@ -4644,6 +4688,9 @@ func (b *build) buildProbe() error {
 				mcpMod:             s.mcp,
 				knowledgeSvc:       b.knowledge,
 				ownerHaltGate:      s.constitutionHaltGate,
+				smarthomeMod:       s.smarthomeMod,
+				ambientMod:         s.ambientMod,
+				homeCoalescer:      s.homeCoalescer,
 			},
 			b.logger,
 		)

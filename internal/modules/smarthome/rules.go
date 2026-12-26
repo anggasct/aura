@@ -225,6 +225,10 @@ func evalPredicate(p *RulePredicate, frame *AmbientEventFrame, presence Presence
 		return !exists || val != p.Value
 	case "contains":
 		return exists && strings.Contains(strings.ToLower(val), strings.ToLower(p.Value))
+	case "prefix":
+		return exists && strings.HasPrefix(val, p.Value)
+	case "suffix":
+		return exists && strings.HasSuffix(val, p.Value)
 	case "regex":
 		if !exists {
 			return false
@@ -258,7 +262,12 @@ func evalPredicate(p *RulePredicate, frame *AmbientEventFrame, presence Presence
 }
 
 func resolveFrameField(field string, frame *AmbientEventFrame, presence PresenceKind) (string, bool) {
-	switch strings.TrimSpace(field) {
+	trimmed := strings.TrimSpace(field)
+	switch trimmed {
+	case "node_id":
+		return frame.NodeID, frame.NodeID != ""
+	case "dedupe_key":
+		return frame.DedupeKey, frame.DedupeKey != ""
 	case "entity_id":
 		return frame.EntityID, frame.EntityID != ""
 	case "area_id":
@@ -276,17 +285,31 @@ func resolveFrameField(field string, frame *AmbientEventFrame, presence Presence
 	case "presence":
 		return string(presence), presence != ""
 	default:
-		if key, ok := strings.CutPrefix(strings.TrimSpace(field), "attr."); ok && key != "" {
-			if frame.Attributes == nil {
-				return "", false
-			}
-			v, found := frame.Attributes[key]
-			if !found || v == nil {
-				return "", false
-			}
-			return fmt.Sprint(v), true
+		if frame.Attributes == nil || trimmed == "" {
+			return "", false
 		}
-		return "", false
+		path := trimmed
+		if stripped, ok := strings.CutPrefix(trimmed, "attr."); ok {
+			path = stripped
+		} else if stripped, ok := strings.CutPrefix(trimmed, "payload."); ok {
+			path = stripped
+		}
+		if path == "" {
+			return "", false
+		}
+		var cur any = frame.Attributes
+		for part := range strings.SplitSeq(path, ".") {
+			m, ok := cur.(map[string]any)
+			if !ok {
+				return "", false
+			}
+			next, found := m[part]
+			if !found || next == nil {
+				return "", false
+			}
+			cur = next
+		}
+		return fmt.Sprint(cur), true
 	}
 }
 

@@ -147,6 +147,7 @@ type Definition struct {
 	SafetyGroup             SafetyGroup
 	Operation               string
 	FreshApproval           bool
+	ApprovalTTL             time.Duration
 	PreviewUntilApply       bool
 	TaintedGrant            TaintedGrant
 	OwnerNotice             bool

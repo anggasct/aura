@@ -100,17 +100,32 @@ type NodeCapabilities struct {
 	Actuators []ActuatorDescriptor `json:"actuators"`
 }
 
+type AccessChoice string
+
+const (
+	AccessChoiceNotAtAll  AccessChoice = "not_at_all"
+	AccessChoiceMayLook   AccessChoice = "may_look"
+	AccessChoiceMaySwitch AccessChoice = "may_switch"
+	AccessChoiceAsksMe    AccessChoice = "asks_me"
+)
+
 type NodeRecord struct {
 	ID                 string           `json:"id"`
 	OwnerID            string           `json:"owner_id"`
 	DeviceID           string           `json:"device_id,omitempty"`
 	Name               string           `json:"name"`
+	CustomName         string           `json:"custom_name,omitempty"`
+	AreaID             string           `json:"area_id,omitempty"`
+	AreaName           string           `json:"area_name,omitempty"`
 	NodeClass          NodeClass        `json:"node_class"`
 	PubKeyAlg          PubKeyAlg        `json:"pubkey_alg"`
 	PubKeyB64          string           `json:"pubkey_b64"`
 	CapabilitiesSHA256 string           `json:"capabilities_sha256"`
 	Capabilities       NodeCapabilities `json:"capabilities"`
 	Status             NodeStatus       `json:"status"`
+	AccessChoice       AccessChoice     `json:"access_choice"`
+	MissingSince       time.Time        `json:"missing_since,omitempty"`
+	MaxHazardClass     HazardClass      `json:"max_hazard_class"`
 	LastSeenAt         time.Time        `json:"last_seen_at,omitempty"`
 	CreatedAt          time.Time        `json:"created_at"`
 	UpdatedAt          time.Time        `json:"updated_at"`
@@ -318,6 +333,55 @@ type ActuatorDispatcher interface {
 	IsReachable(ctx context.Context, nodeID string) bool
 	Dispatch(ctx context.Context, cmd *DispatchCommand) (*DispatchResult, error)
 	QueryActuatorState(ctx context.Context, nodeID, actuatorID string) (*DispatchResult, error)
+}
+
+type UnifiedRulePort interface {
+	UpsertAmbientRule(ctx context.Context, rule *RuleRecord) (RuleRecord, error)
+	ListAmbientRules(ctx context.Context, ownerID, eventKind string, enabledOnly bool) ([]RuleRecord, error)
+	EvaluateAmbientEvent(ctx context.Context, node *NodeRecord, env *EventEnvelope, payload map[string]any, eventID string, now time.Time) (IngestResult, error)
+}
+
+func ValidAccessChoice(c AccessChoice) bool {
+	switch c {
+	case AccessChoiceNotAtAll, AccessChoiceMayLook, AccessChoiceMaySwitch, AccessChoiceAsksMe:
+		return true
+	default:
+		return false
+	}
+}
+
+func hazardRank(h HazardClass) int {
+	switch h {
+	case HazardInformational:
+		return 0
+	case HazardReversibleEnv:
+		return 1
+	case HazardSecurityCritical:
+		return 2
+	case HazardPhysicalIrreversible:
+		return 3
+	default:
+		return 2
+	}
+}
+
+func ComputeMaxHazardClass(caps NodeCapabilities) HazardClass {
+	if len(caps.Actuators) == 0 {
+		return HazardInformational
+	}
+	highest := HazardInformational
+	highestRank := -1
+	for i := range caps.Actuators {
+		hc := caps.Actuators[i].HazardClass
+		if !ValidHazardClass(hc) {
+			hc = HazardSecurityCritical
+		}
+		if r := hazardRank(hc); r > highestRank {
+			highestRank = r
+			highest = hc
+		}
+	}
+	return highest
 }
 
 func ValidNodeClass(c NodeClass) bool {

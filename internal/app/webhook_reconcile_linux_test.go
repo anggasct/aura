@@ -35,7 +35,7 @@ func TestCompositionServerRegistersTheWebhookReconcile(t *testing.T) {
 	result := loadCompositionConfig(t, writeCompositionConfig(t, compositionModelsYAML, webhookServerYAML(t)))
 	app := buildApp(t, serverCompositionOptions(result, &syncBuffer{}))
 	requireNames(t, "entries", app.group.Names(), []string{
-		"sqlite", "telemetry", "legacy_taint", "resilience_dispatcher", "effect_started_sweep", "plugin_connector", "mcp", "memory_purge", "memory_summary", "knowledge_folder_sync", "knowledge", "session_titler", "broadcast_resume", "schedule_resume", "schedule_pass", "nodes_retention", "nodes_lease_sweeper", "proactive_pass", "meetings_rehydrate", "meetings_retention", "meetings_watchdog", "talk", "self_improvement", "reviewer", "turn_recovery", "channels",
+		"sqlite", "telemetry", "legacy_taint", "resilience_dispatcher", "effect_started_sweep", "plugin_connector", "mcp", "memory_purge", "memory_summary", "knowledge_folder_sync", "knowledge", "session_titler", "broadcast_resume", "schedule_resume", "schedule_pass", "nodes_retention", "nodes_lease_sweeper", "proactive_pass", "smarthome_ambient_migration", "smarthome_ws", "meetings_rehydrate", "meetings_retention", "meetings_watchdog", "talk", "self_improvement", "reviewer", "turn_recovery", "channels",
 		"approval_card_reconcile", "exec_jobs", "durable_host", "turn_engine", "turn_recovery_pass", "plugin_reconciler", "clarification_reconcile", "exec_completion_outbox", "selfupdate_boot_reconciler", "workflow_proposal_cards", "webhook_reconcile", "retention_sweeps", "storage_hygiene", "run_retention", "workflow_completion", "persona_eval_schedules",
 	})
 	if err := app.Close(t.Context()); err != nil {

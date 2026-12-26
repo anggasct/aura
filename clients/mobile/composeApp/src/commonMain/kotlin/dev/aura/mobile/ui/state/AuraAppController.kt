@@ -9261,8 +9261,14 @@ class AuraAppController(
             input = buildJsonObject {
                 put("name", name)
                 put("priority", 10)
-                put("event_kind", "state_changed")
-                put("entity_filter", buildJsonObject { put("entity_ids", buildJsonArray { add(JsonPrimitive(targetEntityId)) }) })
+                put("trigger_kind", "state_changed")
+                put(
+                    "trigger_config",
+                    buildJsonObject {
+                        put("event_kind", "state_changed")
+                        put("entity_filter", buildJsonObject { put("entity_ids", buildJsonArray { add(JsonPrimitive(targetEntityId)) }) })
+                    },
+                )
                 put("action_kind", safeActionKind)
                 put("action_config", actionConfig)
                 put("cooldown_seconds", 60)

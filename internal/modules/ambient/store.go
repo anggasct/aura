@@ -73,6 +73,7 @@ func (s *SQLiteStore) InsertPendingNode(ctx context.Context, rec *NodeRecord, no
 	if err != nil {
 		return NodeRecord{}, err
 	}
+	maxHazard := ComputeMaxHazardClass(canonicalCaps)
 	ts := formatTime(now)
 
 	var result NodeRecord
@@ -81,11 +82,13 @@ func (s *SQLiteStore) InsertPendingNode(ctx context.Context, rec *NodeRecord, no
 		_, execErr := q.ExecContext(txCtx, `
 INSERT INTO ambient_node (
     id, owner_id, device_id, name, node_class, pubkey_alg, pubkey_b64,
-    capabilities_sha256, capabilities_json, status, last_seen_at, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+    capabilities_sha256, capabilities_json, status, last_seen_at, created_at, updated_at,
+    area_id, area_name, custom_name, access_choice, missing_since, max_hazard_class
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, 'not_at_all', '', ?)
 `, id, ownerID, strings.TrimSpace(rec.DeviceID), name, string(rec.NodeClass),
 			string(rec.PubKeyAlg), normPub, capSHA, string(capJSON),
-			formatTime(rec.LastSeenAt), ts, ts)
+			formatTime(rec.LastSeenAt), ts, ts,
+			strings.TrimSpace(rec.AreaID), strings.TrimSpace(rec.AreaName), strings.TrimSpace(rec.CustomName), string(maxHazard))
 		if execErr != nil {
 			if isUniqueConstraintErr(execErr) {
 				return errorf(ErrorCodeConflict, "ambient node %q already exists", id)
@@ -108,7 +111,8 @@ INSERT INTO ambient_node (
 
 const nodeSelectColumns = `
     id, owner_id, device_id, name, node_class, pubkey_alg, pubkey_b64,
-    capabilities_sha256, capabilities_json, status, last_seen_at, created_at, updated_at
+    capabilities_sha256, capabilities_json, status, last_seen_at, created_at, updated_at,
+    area_id, area_name, custom_name, access_choice, missing_since, max_hazard_class
 `
 
 const nodeSelectByIDSQL = `SELECT ` + nodeSelectColumns + ` FROM ambient_node WHERE id = ?`
@@ -119,24 +123,37 @@ type rowScanner interface {
 
 func scanNodeRow(sc rowScanner) (NodeRecord, error) {
 	var (
-		rec         NodeRecord
-		nodeClass   string
-		pubKeyAlg   string
-		capsJSON    string
-		status      string
-		lastSeenRaw string
-		createdRaw  string
-		updatedRaw  string
+		rec             NodeRecord
+		nodeClass       string
+		pubKeyAlg       string
+		capsJSON        string
+		status          string
+		lastSeenRaw     string
+		createdRaw      string
+		updatedRaw      string
+		accessChoiceRaw string
+		missingSinceRaw string
+		maxHazardRaw    string
 	)
 	if err := sc.Scan(
 		&rec.ID, &rec.OwnerID, &rec.DeviceID, &rec.Name, &nodeClass, &pubKeyAlg, &rec.PubKeyB64,
 		&rec.CapabilitiesSHA256, &capsJSON, &status, &lastSeenRaw, &createdRaw, &updatedRaw,
+		&rec.AreaID, &rec.AreaName, &rec.CustomName, &accessChoiceRaw, &missingSinceRaw, &maxHazardRaw,
 	); err != nil {
 		return NodeRecord{}, err
 	}
 	rec.NodeClass = NodeClass(nodeClass)
 	rec.PubKeyAlg = PubKeyAlg(pubKeyAlg)
 	rec.Status = NodeStatus(status)
+	rec.AccessChoice = AccessChoice(accessChoiceRaw)
+	if !ValidAccessChoice(rec.AccessChoice) {
+		rec.AccessChoice = AccessChoiceNotAtAll
+	}
+	rec.MissingSince = parseTime(missingSinceRaw)
+	rec.MaxHazardClass = HazardClass(maxHazardRaw)
+	if !ValidHazardClass(rec.MaxHazardClass) {
+		rec.MaxHazardClass = HazardSecurityCritical
+	}
 	rec.LastSeenAt = parseTime(lastSeenRaw)
 	rec.CreatedAt = parseTime(createdRaw)
 	rec.UpdatedAt = parseTime(updatedRaw)
@@ -234,14 +251,26 @@ func (s *SQLiteStore) ApproveNode(ctx context.Context, ownerID, nodeID, expected
 		if rec.CapabilitiesSHA256 != expectedCapabilitiesSHA256 {
 			return errorf(ErrorCodeCapabilitiesMismatch, "capabilities_sha256 mismatch for node %q", nodeID)
 		}
+		nextChoice := rec.AccessChoice
+		if nextChoice == AccessChoiceNotAtAll || nextChoice == "" {
+			switch {
+			case len(rec.Capabilities.Actuators) == 0:
+				nextChoice = AccessChoiceMayLook
+			case IsCriticalHazard(rec.MaxHazardClass):
+				nextChoice = AccessChoiceAsksMe
+			default:
+				nextChoice = AccessChoiceMaySwitch
+			}
+		}
 		if _, err := q.ExecContext(txCtx, `
 UPDATE ambient_node
-SET status = 'active', updated_at = ?
+SET status = 'active', access_choice = ?, updated_at = ?
 WHERE id = ?
-`, ts, nodeID); err != nil {
+`, string(nextChoice), ts, nodeID); err != nil {
 			return wrapError(ErrorCodeStorageFailed, "approve ambient node", err)
 		}
 		rec.Status = NodeStatusActive
+		rec.AccessChoice = nextChoice
 		rec.UpdatedAt = now.UTC()
 		updated = rec
 		return nil
@@ -274,12 +303,13 @@ func (s *SQLiteStore) RevokeNode(ctx context.Context, ownerID, nodeID string, no
 		}
 		if _, err := q.ExecContext(txCtx, `
 UPDATE ambient_node
-SET status = 'revoked', updated_at = ?
+SET status = 'revoked', access_choice = 'not_at_all', updated_at = ?
 WHERE id = ?
 `, ts, nodeID); err != nil {
 			return wrapError(ErrorCodeStorageFailed, "revoke ambient node", err)
 		}
 		rec.Status = NodeStatusRevoked
+		rec.AccessChoice = AccessChoiceNotAtAll
 		rec.UpdatedAt = now.UTC()
 		updated = rec
 		return nil
@@ -335,21 +365,26 @@ func (s *SQLiteStore) UpdateNodeCapabilities(ctx context.Context, nodeID string,
 			return wrapError(ErrorCodeStorageFailed, "load ambient node", err)
 		}
 		nextStatus := rec.Status
+		nextChoice := rec.AccessChoice
+		maxHazard := ComputeMaxHazardClass(canonicalCaps)
 		if rec.CapabilitiesSHA256 != capSHA && rec.Status == NodeStatusActive {
 			if !preserveActive || !isMonotonicAttenuation(&rec.Capabilities, &canonicalCaps) {
 				nextStatus = NodeStatusPending
+				nextChoice = AccessChoiceNotAtAll
 			}
 		}
 		if _, err := q.ExecContext(txCtx, `
 UPDATE ambient_node
-SET capabilities_sha256 = ?, capabilities_json = ?, status = ?, updated_at = ?
+SET capabilities_sha256 = ?, capabilities_json = ?, status = ?, access_choice = ?, max_hazard_class = ?, updated_at = ?
 WHERE id = ?
-`, capSHA, string(capJSON), string(nextStatus), ts, rec.ID); err != nil {
+`, capSHA, string(capJSON), string(nextStatus), string(nextChoice), string(maxHazard), ts, rec.ID); err != nil {
 			return wrapError(ErrorCodeStorageFailed, "update node capabilities", err)
 		}
 		rec.Capabilities = canonicalCaps
 		rec.CapabilitiesSHA256 = capSHA
 		rec.Status = nextStatus
+		rec.AccessChoice = nextChoice
+		rec.MaxHazardClass = maxHazard
 		rec.UpdatedAt = now.UTC()
 		updated = rec
 		return nil
@@ -378,6 +413,173 @@ func (s *SQLiteStore) DeleteNode(ctx context.Context, nodeID string) error {
 	affected, _ := res.RowsAffected()
 	if affected == 0 {
 		return errorf(ErrorCodeNotFound, "ambient node %q not found", nodeID)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) BackfillMaxHazardClass(ctx context.Context) error {
+	nodes, err := s.ListNodes(ctx, &NodeListFilter{Limit: 1000})
+	if err != nil {
+		return err
+	}
+	return sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		q := sqlite.Conn(txCtx, s.db)
+		for i := range nodes {
+			computed := ComputeMaxHazardClass(nodes[i].Capabilities)
+			if computed == nodes[i].MaxHazardClass {
+				continue
+			}
+			if _, execErr := q.ExecContext(txCtx, `UPDATE ambient_node SET max_hazard_class = ? WHERE id = ?`, string(computed), nodes[i].ID); execErr != nil {
+				return wrapError(ErrorCodeStorageFailed, "backfill ambient node max_hazard_class", execErr)
+			}
+		}
+		return nil
+	})
+}
+
+func (s *SQLiteStore) ListHomeNodes(ctx context.Context, ownerID string) ([]NodeRecord, error) {
+	owner := strings.TrimSpace(ownerID)
+	q := sqlite.Conn(ctx, s.db)
+	rows, err := q.QueryContext(ctx, `
+SELECT `+nodeSelectColumns+`
+FROM ambient_node
+WHERE (? = '' OR owner_id = ?)
+  AND (node_class = 'smart_home' OR area_id <> '')
+ORDER BY area_id ASC, name ASC, id ASC
+`, owner, owner)
+	if err != nil {
+		return nil, wrapError(ErrorCodeStorageFailed, "list home ambient nodes", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]NodeRecord, 0)
+	for rows.Next() {
+		rec, scanErr := scanNodeRow(rows)
+		if scanErr != nil {
+			return nil, wrapError(ErrorCodeStorageFailed, "scan home ambient node", scanErr)
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, wrapError(ErrorCodeStorageFailed, "iterate home ambient nodes", err)
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) UpdateNodeHomeChoice(ctx context.Context, ownerID, nodeID string, choice *AccessChoice, customName, areaID, areaName *string, now time.Time) (NodeRecord, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" {
+		return NodeRecord{}, errorf(ErrorCodeInvalidArgument, "node_id is required")
+	}
+	ts := formatTime(now)
+	var updated NodeRecord
+	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		q := sqlite.Conn(txCtx, s.db)
+		rec, err := scanNodeRow(q.QueryRowContext(txCtx, nodeSelectByIDSQL, nodeID))
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return errorf(ErrorCodeNotFound, "ambient node %q not found", nodeID)
+			}
+			return wrapError(ErrorCodeStorageFailed, "load ambient node", err)
+		}
+		if ownerID != "" && rec.OwnerID != ownerID {
+			return errorf(ErrorCodeOwnerOnly, "ambient node %q does not belong to owner", nodeID)
+		}
+		nextStatus := rec.Status
+		nextChoice := rec.AccessChoice
+		if choice != nil {
+			if !ValidAccessChoice(*choice) {
+				return errorf(ErrorCodeInvalidArgument, "invalid access choice %q", *choice)
+			}
+			floor := rec.MaxHazardClass
+			if !ValidHazardClass(floor) {
+				floor = ComputeMaxHazardClass(rec.Capabilities)
+			}
+			switch *choice {
+			case AccessChoiceNotAtAll:
+				nextStatus = NodeStatusRevoked
+				nextChoice = AccessChoiceNotAtAll
+			case AccessChoiceMayLook:
+				nextStatus = NodeStatusActive
+				nextChoice = AccessChoiceMayLook
+			case AccessChoiceMaySwitch:
+				if floor == HazardInformational {
+					return errorf(ErrorCodeHazardClassMismatch, "informational ambient node %q cannot be granted may_switch", nodeID)
+				}
+				if IsCriticalHazard(floor) {
+					return errorf(ErrorCodeHazardClassMismatch, "cannot downgrade ambient node %q below hazard floor %q", nodeID, floor)
+				}
+				nextStatus = NodeStatusActive
+				nextChoice = AccessChoiceMaySwitch
+			case AccessChoiceAsksMe:
+				if floor == HazardInformational {
+					return errorf(ErrorCodeHazardClassMismatch, "informational ambient node %q cannot be granted asks_me", nodeID)
+				}
+				nextStatus = NodeStatusActive
+				nextChoice = AccessChoiceAsksMe
+			}
+		}
+		nextCustomName := rec.CustomName
+		if customName != nil {
+			nextCustomName = strings.TrimSpace(*customName)
+		}
+		nextAreaID := rec.AreaID
+		if areaID != nil {
+			nextAreaID = strings.TrimSpace(*areaID)
+		}
+		nextAreaName := rec.AreaName
+		if areaName != nil {
+			nextAreaName = strings.TrimSpace(*areaName)
+		}
+		if _, err := q.ExecContext(txCtx, `
+UPDATE ambient_node
+SET status = ?, access_choice = ?, custom_name = ?, area_id = ?, area_name = ?, updated_at = ?
+WHERE id = ?
+`, string(nextStatus), string(nextChoice), nextCustomName, nextAreaID, nextAreaName, ts, nodeID); err != nil {
+			return wrapError(ErrorCodeStorageFailed, "update ambient node home choice", err)
+		}
+		rec.Status = nextStatus
+		rec.AccessChoice = nextChoice
+		rec.CustomName = nextCustomName
+		rec.AreaID = nextAreaID
+		rec.AreaName = nextAreaName
+		rec.UpdatedAt = now.UTC()
+		updated = rec
+		return nil
+	})
+	if err != nil {
+		return NodeRecord{}, err
+	}
+	return updated, nil
+}
+
+func (s *SQLiteStore) ListLegacyRules(ctx context.Context) ([]RuleRecord, error) {
+	q := sqlite.Conn(ctx, s.db)
+	rows, err := q.QueryContext(ctx, `SELECT `+ruleSelectColumns+` FROM ambient_rule ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, wrapError(ErrorCodeStorageFailed, "list legacy ambient rules", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]RuleRecord, 0)
+	for rows.Next() {
+		rec, scanErr := scanRuleRow(rows)
+		if scanErr != nil {
+			return nil, wrapError(ErrorCodeStorageFailed, "scan legacy ambient rule", scanErr)
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, wrapError(ErrorCodeStorageFailed, "iterate legacy ambient rules", err)
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) DeleteLegacyRule(ctx context.Context, ruleID string) error {
+	q := sqlite.Conn(ctx, s.db)
+	if _, err := q.ExecContext(ctx, `DELETE FROM ambient_rule WHERE id = ?`, strings.TrimSpace(ruleID)); err != nil {
+		return wrapError(ErrorCodeStorageFailed, "delete migrated legacy ambient rule", err)
 	}
 	return nil
 }

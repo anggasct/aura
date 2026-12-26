@@ -8,8 +8,9 @@ import (
 )
 
 type Reconciler struct {
-	store  *SQLiteStore
-	bridge HomeBridge
+	store     *SQLiteStore
+	bridge    HomeBridge
+	getBridge func() HomeBridge
 }
 
 var _ effect.Reconciler = (*Reconciler)(nil)
@@ -24,8 +25,29 @@ func NewReconciler(store *SQLiteStore, bridge HomeBridge) (*Reconciler, error) {
 	return &Reconciler{store: store, bridge: bridge}, nil
 }
 
+func NewDynamicReconciler(store *SQLiteStore, getBridge func() HomeBridge) (*Reconciler, error) {
+	if store == nil {
+		return nil, errorf(ErrorCodeInvalidArgument, "smarthome reconciler requires store")
+	}
+	if getBridge == nil {
+		return nil, errorf(ErrorCodeInvalidArgument, "smarthome reconciler requires bridge getter")
+	}
+	return &Reconciler{store: store, getBridge: getBridge}, nil
+}
+
+func (r *Reconciler) activeBridge() HomeBridge {
+	if r == nil {
+		return nil
+	}
+	if r.getBridge != nil {
+		return r.getBridge()
+	}
+	return r.bridge
+}
+
 func (r *Reconciler) Reconcile(ctx context.Context, intent *effect.Intent) (effect.Evidence, error) {
-	if r == nil || r.store == nil || r.bridge == nil {
+	bridge := r.activeBridge()
+	if r == nil || r.store == nil || bridge == nil {
 		return effect.Evidence{Definitive: false}, errorf(ErrorCodeInvalidArgument, "smarthome reconciler is not initialized")
 	}
 	if intent == nil || intent.IdempotencyKey == "" {
@@ -42,7 +64,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, intent *effect.Intent) (effe
 		return effect.Evidence{Definitive: false}, nil
 	}
 
-	live, err := r.bridge.GetEntityState(ctx, receipt.EntityID)
+	live, err := bridge.GetEntityState(ctx, receipt.EntityID)
 	if err != nil {
 		return effect.Evidence{Definitive: false}, err
 	}

@@ -46,6 +46,22 @@ const (
 	ErrorCodeAuraStopped           ErrorCode = "aura_stopped"
 	ErrorCodeModelUnavailable      ErrorCode = "model_unavailable"
 	ErrorCodeSettingLocked         ErrorCode = "setting_locked"
+
+	ErrorCodeUnlockProofStale           ErrorCode = "unlock_proof_stale"
+	ErrorCodePrivateEndpointDisabled    ErrorCode = "private_endpoint_disabled"
+	ErrorCodeHazardFloorViolation       ErrorCode = "hazard_floor_violation"
+	ErrorCodeReviewConfirmationRequired ErrorCode = "review_confirmation_required"
+	ErrorCodeCameraLocked               ErrorCode = "camera_locked"
+	ErrorCodeReadOnlyEntity             ErrorCode = "read_only_entity"
+	ErrorCodeBridgeOffline              ErrorCode = "bridge_offline"
+	ErrorCodeComfortLimitExceeded       ErrorCode = "comfort_limit_exceeded"
+	ErrorCodeTelephonyUnconfigured      ErrorCode = "telephony_unconfigured"
+	ErrorCodeConstitutionHalted         ErrorCode = "constitution_halted"
+	ErrorCodeInvalidEndpoint            ErrorCode = "invalid_endpoint"
+	ErrorCodeInvalidTLSCA               ErrorCode = "invalid_tls_ca"
+	ErrorCodeHAAuthFailed               ErrorCode = "ha_auth_failed"
+	ErrorCodeHAUnreachable              ErrorCode = "ha_unreachable"
+	ErrorCodeAIOffline                  ErrorCode = "ai_offline"
 )
 
 func invalidArg(msg string) error {

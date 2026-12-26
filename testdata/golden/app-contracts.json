@@ -7474,6 +7474,59 @@
       }
     },
     {
+      "id": "home.connect",
+      "group": "home",
+      "exposure": "owner",
+      "risk": "trust_grant",
+      "preview": true,
+      "confirmation": "preview_until_apply",
+      "fresh_approval": true,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "base_url",
+          "kind": "string",
+          "required": true,
+          "min_length": 8,
+          "max_length": 512
+        },
+        {
+          "name": "owner_unit_override",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "C",
+            "F"
+          ]
+        },
+        {
+          "name": "tls_ca_pem",
+          "kind": "string",
+          "required": false,
+          "max_length": 262144
+        },
+        {
+          "name": "token",
+          "kind": "string",
+          "required": false,
+          "max_length": 2048
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "connected",
+          "ha_version",
+          "location_name",
+          "unit_system",
+          "synced_count"
+        ]
+      }
+    },
+    {
       "id": "home.devices-allow",
       "group": "home",
       "exposure": "owner",
@@ -7579,6 +7632,27 @@
           "added",
           "updated",
           "total"
+        ]
+      }
+    },
+    {
+      "id": "home.disconnect",
+      "group": "home",
+      "exposure": "owner",
+      "risk": "destructive",
+      "preview": true,
+      "confirmation": "preview_until_apply",
+      "fresh_approval": true,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "disconnected",
+          "retention_until"
         ]
       }
     },
@@ -7704,8 +7778,8 @@
       "group": "home",
       "exposure": "owner",
       "risk": "change",
-      "preview": false,
-      "confirmation": "",
+      "preview": true,
+      "confirmation": "preview_until_apply",
       "fresh_approval": false,
       "surfaces": [
         "chat",
@@ -7720,13 +7794,23 @@
         {
           "name": "action_kind",
           "kind": "enum",
-          "required": true,
+          "required": false,
           "enum": [
             "direct_actuate",
             "direct_notify",
             "escalate_turn",
             "noop"
           ]
+        },
+        {
+          "name": "actions",
+          "kind": "json",
+          "required": false
+        },
+        {
+          "name": "conditions",
+          "kind": "json",
+          "required": false
         },
         {
           "name": "cooldown_seconds",
@@ -7748,17 +7832,6 @@
           "required": false
         },
         {
-          "name": "entity_filter",
-          "kind": "json",
-          "required": false
-        },
-        {
-          "name": "event_kind",
-          "kind": "string",
-          "required": false,
-          "max_length": 64
-        },
-        {
           "name": "id",
           "kind": "string",
           "required": false,
@@ -7772,9 +7845,11 @@
           "max_length": 128
         },
         {
-          "name": "predicate",
-          "kind": "json",
-          "required": false
+          "name": "override_cooldown_seconds",
+          "kind": "integer",
+          "required": false,
+          "minimum": 0,
+          "maximum": 86400
         },
         {
           "name": "priority",
@@ -7784,22 +7859,37 @@
           "maximum": 10000
         },
         {
-          "name": "script_rel_path",
-          "kind": "string",
-          "required": false,
-          "max_length": 256
-        },
-        {
-          "name": "script_sha256",
-          "kind": "string",
-          "required": false,
-          "max_length": 64
-        },
-        {
           "name": "script_skill_ref",
           "kind": "string",
           "required": false,
           "max_length": 128
+        },
+        {
+          "name": "stop_on_match",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "trigger_config",
+          "kind": "json",
+          "required": false
+        },
+        {
+          "name": "trigger_kind",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "ambient_event",
+            "duration_hold",
+            "schedule",
+            "solar",
+            "state_changed"
+          ]
+        },
+        {
+          "name": "urgent_night_ring",
+          "kind": "boolean",
+          "required": false
         }
       ],
       "output": {
@@ -20308,6 +20398,309 @@
       ]
     },
     {
+      "method": "POST",
+      "path": "/v1/app/home-alerts/:id/ack",
+      "auth": "owner_approvals",
+      "response_fields": [
+        "acknowledged_at",
+        "id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/home-alerts/:id/call-me",
+      "auth": "owner_approvals",
+      "response_fields": [
+        "call_id"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/home-connection",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "disconnected",
+        "retention_until"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/app/home-connection",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "base_url",
+        "owner_unit_override",
+        "tls_ca_pem",
+        "token",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "connected",
+        "ha_version",
+        "location_name",
+        "synced_count",
+        "unit_system"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/home-connection/find",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "candidates"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/home-connection/test",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "base_url",
+        "tls_ca_pem",
+        "token"
+      ],
+      "response_fields": [
+        "cleartext_warning",
+        "entity_count",
+        "error_code",
+        "ha_version",
+        "location_name",
+        "message",
+        "ok",
+        "timezone",
+        "unit_system"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/home-rooms/:room_id/choice",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "choice",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "locked_camera_count",
+        "skipped_for_review",
+        "updated"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/home-rules",
+      "auth": "owner_chat",
+      "response_fields": [
+        "rules"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/home-rules",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "actions",
+        "conditions",
+        "cooldown_seconds",
+        "debounce_seconds",
+        "enabled",
+        "name",
+        "override_cooldown_seconds",
+        "priority",
+        "stop_on_match",
+        "trigger_config",
+        "trigger_kind",
+        "urgent_night_ring"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/home-rules/:id",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "deleted",
+        "id"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/app/home-rules/:id",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "actions",
+        "conditions",
+        "cooldown_seconds",
+        "debounce_seconds",
+        "enabled",
+        "name",
+        "override_cooldown_seconds",
+        "priority",
+        "stop_on_match",
+        "trigger_config",
+        "trigger_kind",
+        "urgent_night_ring"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/home-rules/:id/resume",
+      "auth": "owner_config_admin"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/home-rules/:id/try",
+      "auth": "owner_approvals",
+      "response_fields": [
+        "outcomes",
+        "rule_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/home-rules/draft",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "sentence"
+      ],
+      "response_fields": [
+        "draft",
+        "warnings"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/home-state",
+      "auth": "owner_chat",
+      "response_fields": [
+        "alerts",
+        "connection",
+        "cursor",
+        "new_count",
+        "rooms",
+        "scenes",
+        "summary",
+        "telephony_available",
+        "unit"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/home-things",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "rooms",
+        "things"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/home-things/:id",
+      "auth": "owner_chat",
+      "response_fields": [
+        "available",
+        "choice",
+        "comfort_limits",
+        "controls",
+        "display_name",
+        "id",
+        "last_changed_at",
+        "last_state",
+        "missing_since",
+        "override",
+        "room_id",
+        "room_name",
+        "source",
+        "technical"
+      ]
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/app/home-things/:id",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "choice",
+        "confirm_reviewed",
+        "custom_name",
+        "room_id",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "allowed_choices",
+        "attributes",
+        "available",
+        "capabilities_sha256",
+        "choice",
+        "custom_name",
+        "device_class",
+        "display_name",
+        "domain",
+        "friendly_name",
+        "hazard_class",
+        "hazard_floor",
+        "id",
+        "last_changed_at",
+        "last_state",
+        "missing_since",
+        "override",
+        "requires_review",
+        "room_id",
+        "room_name",
+        "scene_last_used_at",
+        "scene_use_count",
+        "source"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/home-things/:id/check",
+      "auth": "owner_chat",
+      "response_fields": [
+        "available",
+        "checked_at",
+        "id",
+        "last_changed_at",
+        "last_state"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/home-things/:id/do",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "function",
+        "idempotency_key",
+        "unlock_proof",
+        "value"
+      ],
+      "response_fields": [
+        "command_id",
+        "deadline_at",
+        "entity_id",
+        "expected",
+        "intent_id"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/home-things/:id/missing",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "forgotten",
+        "id"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/home-things/:id/override",
+      "auth": "owner_approvals",
+      "response_fields": [
+        "id",
+        "override_cleared"
+      ]
+    },
+    {
       "method": "GET",
       "path": "/v1/app/identity",
       "auth": "public",
@@ -22176,6 +22569,7 @@
       "canvas",
       "chat",
       "desktop",
+      "home",
       "meeting",
       "node",
       "system"
@@ -22186,6 +22580,7 @@
       "device.push.changed",
       "diagnostics.client_error",
       "error",
+      "home.changed",
       "inbox.changed",
       "meeting.budget.warning",
       "meeting.gap",
@@ -22232,15 +22627,19 @@
     "reject"
   ],
   "error_codes": [
+    "ai_offline",
     "app_unavailable",
     "aura_stopped",
+    "bridge_offline",
     "browser_login_forbidden",
+    "camera_locked",
     "capability_denied",
     "check_running",
     "cli_login_expired",
     "cli_login_invalid",
     "cli_login_locked",
     "client_upgrade_required",
+    "comfort_limit_exceeded",
     "config_envelope_invalid",
     "config_field_locked",
     "config_file_secret_ref_forbidden",
@@ -22255,12 +22654,18 @@
     "confirmation_required",
     "conflict",
     "connection_failed",
+    "constitution_halted",
     "csrf_or_origin_rejected",
     "device_limit",
     "diagnostics_disabled",
     "forbidden",
+    "ha_auth_failed",
+    "ha_unreachable",
+    "hazard_floor_violation",
     "invalid_argument",
     "invalid_cursor",
+    "invalid_endpoint",
+    "invalid_tls_ca",
     "legacy_secret_changed",
     "legacy_secret_not_found",
     "legacy_secret_still_referenced",
@@ -22305,6 +22710,7 @@
     "persona_tools_policy_required",
     "phone_unreachable",
     "preview_stale",
+    "private_endpoint_disabled",
     "project_archived",
     "project_folder_alias_conflict",
     "project_folder_duplicate",
@@ -22327,7 +22733,9 @@
     "qr_login_locked",
     "qr_login_not_pending",
     "rate_limited",
+    "read_only_entity",
     "relay_unreachable",
+    "review_confirmation_required",
     "rewind_conflict",
     "secret_in_use",
     "secret_not_found",
@@ -22348,11 +22756,13 @@
     "setup_token_invalid",
     "skill_unavailable",
     "storage_error",
+    "telephony_unconfigured",
     "tier3_bootstrap_only",
     "unauthorized",
     "unavailable",
     "unlock_proof_invalid",
     "unlock_proof_required",
+    "unlock_proof_stale",
     "unlock_required",
     "web_session_not_found",
     "webauthn_invalid",

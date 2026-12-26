@@ -89,7 +89,7 @@ These flags work with any `aura` command:
 | `aura mesh` | `status`, `sync-now`, `peers-list`, `peers-approve`, `peers-revoke`, `failover` — manage encrypted multi-device sync |
 | `aura node` | `pair` (prints the two-digit match number while waiting for owner approval), `run`, `status`, `actions validate` — run the headless desktop node companion on a secondary computer |
 | `aura nodes` | `list`, `audit`, `capability`, `capture`, `command`, `query`, `sense`, `calendar`, `message`, `delete`, `panic`, `resume`, `workspace` — operate paired computers and phones |
-| `aura ambient` | Manage ambient room/sensor nodes, local rules, and safe actuation |
+| `aura ambient` | `nodes-list`, `nodes-approve`, `nodes-revoke`, `rules-list`, `rules-upsert` (writes unified `home_rule` with `source_origin=ambient`), `actuate`, `actuate-critical` — manage ambient room/sensor nodes, local rules, and safe lease-bound actuation |
 
 ## Tools, Media, Memory & Plugins
 
@@ -113,7 +113,7 @@ These flags work with any `aura` command:
 | `aura talk` | Manage live Talk Mode preferences and active voice sessions |
 | `aura telephony` | Manage voice calls, disclosure settings, and live call controls |
 | `aura meetings` | `start`, `pause`, `resume`, `extend`, `stop`, `notes-edit`, `list`, `get`, `transcript`, `search`, `ask`, `followup-apply`, `followup-send`, `erase` — manage consent-first meeting listening, live notes, private Q&A, approved follow-ups, and complete erasure |
-| `aura home` | View and control allowlisted Home Assistant devices |
+| `aura home` | `connect`, `disconnect`, `status`, `list`, `actuate`, `security-actuate`, `devices-sync`, `devices-allow`, `devices-revoke`, `rules-list`, `rules-upsert`, `rules-delete` — hot-connect Home Assistant, manage device permissions, run unified local rules, and control allowlisted devices |
 | `aura purchases` | Prepare, approve, execute, and review approval-gated purchases |
 
 ## Schedules, Notifications, Usage & Self-Improvement

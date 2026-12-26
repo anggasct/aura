@@ -67,7 +67,7 @@ func TestAServerOffersAModuleGroupOnlyWhenTheModuleIsEnabled(t *testing.T) {
 		{name: "profile only", goals: true, smarthome: true, ambient: true, meetings: true, purchases: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, staff: enabledStaff, skills: &enabledSkills, absent: []string{memory.GroupName}},
 		{name: "a profile section that is switched off", goals: true, smarthome: true, ambient: true, meetings: true, purchases: true, profile: &profile.Config{}, children: child.Default(), commandCenter: enabledCommandCenter, staff: enabledStaff, skills: &enabledSkills, absent: []string{memory.GroupName, profile.GroupName}},
 		{name: "goals switched off", memory: true, goals: false, smarthome: true, ambient: true, meetings: true, purchases: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, staff: enabledStaff, skills: &enabledSkills, absent: []string{goals.GroupName}},
-		{name: "smarthome switched off", memory: true, goals: true, smarthome: false, ambient: true, meetings: true, purchases: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, staff: enabledStaff, skills: &enabledSkills, absent: []string{smarthome.GroupName}},
+		{name: "smarthome switched off", memory: true, goals: true, smarthome: false, ambient: true, meetings: true, purchases: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, staff: enabledStaff, skills: &enabledSkills},
 		{name: "ambient switched off", memory: true, goals: true, smarthome: true, ambient: false, meetings: true, purchases: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, staff: enabledStaff, skills: &enabledSkills, absent: []string{ambient.GroupName}},
 		{name: "meetings switched off", memory: true, goals: true, smarthome: true, ambient: true, meetings: false, purchases: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, staff: enabledStaff, skills: &enabledSkills},
 		{name: "purchases switched off", memory: true, goals: true, smarthome: true, ambient: true, meetings: true, purchases: false, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, staff: enabledStaff, skills: &enabledSkills, absent: []string{purchases.GroupName}},
@@ -217,5 +217,73 @@ func TestDefaultConfigEnablesStaffDelegationAndHidesDirectChildTools(t *testing.
 	}
 	if operationGroupEnabled(&cfg, staff.GroupName) || !operationGroupEnabled(&cfg, child.GroupName) {
 		t.Fatal("explicit staff.enabled=false with children.enabled=true must restore direct child tools fallback")
+	}
+}
+
+func TestSmartHomeToolsDynamicallyHiddenWhenDisconnectedAndExposedOnConnect(t *testing.T) {
+	t.Parallel()
+	db := operationtest.OpenDatabase(t, smarthome.Schema())
+	stubBridge := &rulesSmartHomeBridge{entities: map[string]smarthome.EntitySnapshot{}}
+	mod, err := smarthome.New(&smarthome.ModuleDeps{
+		Config: smarthome.Default(),
+		DB:     db,
+		BridgeFactory: func(smarthome.Config) (smarthome.HomeBridge, error) {
+			return stubBridge, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("smarthome.New: %v", err)
+	}
+	if len(mod.Behaviors()) != 0 {
+		t.Fatalf("expected 0 behaviors when smarthome is disabled, got %v", mod.Behaviors())
+	}
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{smarthome.Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return mod.Bindings() },
+	})
+	disc, err := operation.NewDiscovery(&operation.DiscoveryDeps{
+		Registry: rig.Registry,
+		DynamicBehaviors: func() []operation.Behavior {
+			return mod.Behaviors()
+		},
+		Available: func(d *operation.Descriptor) bool {
+			if d != nil && strings.HasPrefix(d.ID, smarthome.GroupName+".") {
+				return mod.Service().CanUseTools()
+			}
+			return true
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDiscovery: %v", err)
+	}
+
+	descOff, err := disc.Describe(&operation.DescriptionInput{
+		Turn: operation.Turn{Origin: turn.OriginTerminal, Kind: operation.TurnAttended}, Search: true,
+	})
+	if err != nil {
+		t.Fatalf("Describe(off): %v", err)
+	}
+	if strings.Contains(descOff, "- home: ") {
+		t.Fatalf("expected home group hidden while disconnected/disabled, got:\n%s", descOff)
+	}
+
+	connectedCfg := smarthome.Default()
+	connectedCfg.Enabled = true
+	connectedCfg.BaseURL = "http://127.0.0.1:8123"
+	if err := mod.ApplyConfig(t.Context(), &connectedCfg); err != nil {
+		t.Fatalf("ApplyConfig(connected): %v", err)
+	}
+	if len(mod.Behaviors()) != 1 {
+		t.Fatalf("expected 1 behavior after hot connect, got %v", mod.Behaviors())
+	}
+	descOn, err := disc.Describe(&operation.DescriptionInput{
+		Turn: operation.Turn{Origin: turn.OriginTerminal, Kind: operation.TurnAttended}, Search: true,
+	})
+	if err != nil {
+		t.Fatalf("Describe(on): %v", err)
+	}
+	if !strings.Contains(descOn, "- home: ") || !strings.Contains(descOn, "# Running on its own") {
+		t.Fatalf("expected home group and behavior immediately after hot connect, got:\n%s", descOn)
 	}
 }

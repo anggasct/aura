@@ -17,6 +17,7 @@ const (
 	HubStreamDesktop  = "desktop"
 	HubStreamAudio    = "audio"
 	HubStreamMeeting  = "meeting"
+	HubStreamHome     = "home"
 	HubStreamActivity = "activity"
 	HubStreamSystem   = "system"
 

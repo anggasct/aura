@@ -2,6 +2,7 @@ package smarthome
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/operation"
 )
@@ -9,6 +10,8 @@ import (
 const (
 	GroupName = "home"
 
+	operationHomeConnect         = "home.connect"
+	operationHomeDisconnect      = "home.disconnect"
 	operationHomeStatus          = "home.status"
 	operationHomeList            = "home.list"
 	operationHomeActuate         = "home.actuate"
@@ -19,6 +22,8 @@ const (
 	operationHomeDevicesRevoke   = "home.devices-revoke"
 	operationHomeRulesUpsert     = "home.rules-upsert"
 	operationHomeRulesDelete     = "home.rules-delete"
+
+	smartHomeApprovalTTL = 2 * time.Minute
 )
 
 func intPtr(v int64) *int64 { return &v }
@@ -30,6 +35,52 @@ func Catalog() operation.Catalog {
 			Summary: "Observe and control allowed Home Assistant devices",
 		},
 		Descriptors: []operation.Descriptor{
+			{
+				ID:             operationHomeConnect,
+				Summary:        "Connect Home Assistant and hot-start smart home supervision",
+				Exposure:       operation.ExposureOwner,
+				Risk:           operation.RiskTrustGrant,
+				Commit:         operation.CommitExternal,
+				FreshApproval:  true,
+				ApprovalTTL:    smartHomeApprovalTTL,
+				Preview:        true,
+				Confirmation:   operation.ConfirmPreviewUntilApply,
+				ReachesNetwork: true,
+				Params: []operation.Param{
+					{Name: "base_url", Kind: operation.KindString, Summary: "Home Assistant base URL", Required: true, Position: 1, MinLength: 8, MaxLength: 512},
+					{Name: "token", Kind: operation.KindString, Summary: "Home Assistant long-lived access token", MaxLength: 2048},
+					{Name: "tls_ca_pem", Kind: operation.KindString, Summary: "optional PEM-encoded CA certificate", MaxLength: 262144},
+					{Name: "owner_unit_override", Kind: operation.KindEnum, Summary: "optional display unit override", Enum: []operation.EnumValue{{Value: "C"}, {Value: "F"}}},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "connected"},
+						{Name: "ha_version"},
+						{Name: "location_name"},
+						{Name: "unit_system"},
+						{Name: "synced_count"},
+					},
+				},
+			},
+			{
+				ID:            operationHomeDisconnect,
+				Summary:       "Disconnect Home Assistant and wipe the stored key",
+				Exposure:      operation.ExposureOwner,
+				Risk:          operation.RiskDestructive,
+				Commit:        operation.CommitTransactional,
+				FreshApproval: true,
+				ApprovalTTL:   smartHomeApprovalTTL,
+				Preview:       true,
+				Confirmation:  operation.ConfirmPreviewUntilApply,
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "disconnected"},
+						{Name: "retention_until"},
+					},
+				},
+			},
 			{
 				ID:              operationHomeStatus,
 				Summary:         "Read live Home Assistant connection, presence, and home summary",
@@ -112,6 +163,7 @@ func Catalog() operation.Catalog {
 				Risk:            operation.RiskDestructive,
 				Commit:          operation.CommitExternal,
 				FreshApproval:   true,
+				ApprovalTTL:     smartHomeApprovalTTL,
 				Sink:            true,
 				Preview:         true,
 				Confirmation:    operation.ConfirmPreviewUntilApply,
@@ -207,30 +259,40 @@ func Catalog() operation.Catalog {
 				},
 			},
 			{
-				ID:       operationHomeRulesUpsert,
-				Summary:  "Create or update a deterministic smart home rule",
-				Exposure: operation.ExposureOwner,
-				Risk:     operation.RiskChange,
-				Commit:   operation.CommitTransactional,
+				ID:           operationHomeRulesUpsert,
+				Summary:      "Create or update a deterministic smart home rule",
+				Exposure:     operation.ExposureOwner,
+				Risk:         operation.RiskChange,
+				Commit:       operation.CommitTransactional,
+				Preview:      true,
+				Confirmation: operation.ConfirmPreviewUntilApply,
 				Params: []operation.Param{
 					{Name: "id", Kind: operation.KindString, Summary: "optional existing rule id", MaxLength: 128},
 					{Name: "name", Kind: operation.KindString, Summary: "rule name", Required: true, Position: 1, MinLength: 1, MaxLength: 128},
 					{Name: "priority", Kind: operation.KindInteger, Summary: "rule priority (lower runs first)", Default: json.RawMessage(`100`), Minimum: intPtr(0), Maximum: intPtr(10000)},
-					{Name: "entity_filter", Kind: operation.KindJSON, Summary: "entity filter JSON", Schema: json.RawMessage(`{"type":"object"}`)},
-					{Name: "event_kind", Kind: operation.KindString, Summary: "event kind filter", Default: json.RawMessage(`"state_changed"`), MaxLength: 64},
-					{Name: "predicate", Kind: operation.KindJSON, Summary: "predicate JSON", Schema: json.RawMessage(`{"type":"object"}`)},
-					{Name: "script_skill_ref", Kind: operation.KindString, Summary: "optional accepted skill id", MaxLength: 128},
-					{Name: "script_rel_path", Kind: operation.KindString, Summary: "optional relative script path", MaxLength: 256},
-					{Name: "script_sha256", Kind: operation.KindString, Summary: "optional pinned script sha256", MaxLength: 64},
-					{Name: "action_kind", Kind: operation.KindEnum, Summary: "rule action kind", Required: true, Enum: []operation.EnumValue{
+					{Name: "stop_on_match", Kind: operation.KindBoolean, Summary: "stop evaluating lower-priority rules after firing"},
+					{Name: "trigger_kind", Kind: operation.KindEnum, Summary: "trigger kind", Default: json.RawMessage(`"state_changed"`), Enum: []operation.EnumValue{
+						{Value: string(TriggerKindStateChanged)},
+						{Value: string(TriggerKindAmbientEvent)},
+						{Value: string(TriggerKindDurationHold)},
+						{Value: string(TriggerKindSolar)},
+						{Value: string(TriggerKindSchedule)},
+					}},
+					{Name: "trigger_config", Kind: operation.KindJSON, Summary: "trigger config JSON", Schema: json.RawMessage(`{"type":"object"}`)},
+					{Name: "conditions", Kind: operation.KindJSON, Summary: "conditions JSON", Schema: json.RawMessage(`{"type":"object"}`)},
+					{Name: "actions", Kind: operation.KindJSON, Summary: "ordered actions JSON array (1 to 5)", Schema: json.RawMessage(`{"type":"array"}`)},
+					{Name: "action_kind", Kind: operation.KindEnum, Summary: "single-action shorthand kind", Enum: []operation.EnumValue{
 						{Value: string(ActionKindNoop)},
 						{Value: string(ActionKindDirectNotify)},
 						{Value: string(ActionKindDirectActuate)},
 						{Value: string(ActionKindEscalateTurn)},
 					}},
-					{Name: "action_config", Kind: operation.KindJSON, Summary: "action config JSON", Schema: json.RawMessage(`{"type":"object"}`)},
+					{Name: "action_config", Kind: operation.KindJSON, Summary: "single-action shorthand config JSON", Schema: json.RawMessage(`{"type":"object"}`)},
+					{Name: "script_skill_ref", Kind: operation.KindString, Summary: "optional accepted skill id", MaxLength: 128},
 					{Name: "cooldown_seconds", Kind: operation.KindInteger, Summary: "cooldown seconds", Default: json.RawMessage(`60`), Minimum: intPtr(0), Maximum: intPtr(86400)},
 					{Name: "debounce_seconds", Kind: operation.KindInteger, Summary: "debounce seconds", Default: json.RawMessage(`0`), Minimum: intPtr(0), Maximum: intPtr(3600)},
+					{Name: "override_cooldown_seconds", Kind: operation.KindInteger, Summary: "manual override cooldown seconds", Default: json.RawMessage(`1800`), Minimum: intPtr(0), Maximum: intPtr(86400)},
+					{Name: "urgent_night_ring", Kind: operation.KindBoolean, Summary: "bypass quiet hours for safety alerts", Default: json.RawMessage(`false`)},
 					{Name: "enabled", Kind: operation.KindBoolean, Summary: "whether rule is enabled", Default: json.RawMessage(`true`)},
 				},
 				Output: operation.Output{

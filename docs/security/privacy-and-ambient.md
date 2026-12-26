@@ -52,11 +52,11 @@ When using **Aura Astral** live screen guidance or Co-Pilot, Aura applies two ad
 
 ## Home Assistant & Smart Home Control
 
-Connect Aura to your self-hosted **Home Assistant** server under **Settings → Devices & Nodes** (and control devices from chat, `aura home`, or the Mobile **Hub → Smart Home** screen):
+Connect Aura to your self-hosted **Home Assistant** server with zero restart ([Smart Home Guide](/guides/smart-home), `aura home`, or `/smart-home`):
 
-- **Explicit Device Allowlist:** Aura can only see and control the specific Home Assistant entities you allowlist.
-- **Monitor & Summarize:** Ask about room temperatures, sensors, or energy usage—or include `smart_home` in your morning and evening proactive briefs (**Settings → Broadcast & Proactive**).
-- **Safe Controls:** Everyday lights, switches, thermostats, and scenes can be controlled smoothly, while security-sensitive devices (locks, alarms, garage doors) always require your explicit approval.
+- **Four-Choice Permissions & Immutable Floors:** Every discovered device starts as **Not at all** (invisible to AI prompts, tools, and room tiles). Cameras stay permanently locked to **Not at all**. Locks, alarms, sirens, security covers, valves, water heaters, and unknown domains can never be downgraded to **May switch** or automated by rules.
+- **Prompt-Injection & 2-Minute L0 Approvals:** Security-critical actions (`home.security-actuate`, `ambient.actuate-critical`) are statically pinned owner-only with 2-minute approval expiry and fresh biometric/Passkey proof. Any conversation carrying untrusted content cannot actuate even **May switch** lights without fresh owner approval.
+- **Local Rules & Physical Overrides:** Unified rules run locally with offline NOAA sunrise/sunset calculations, durable restart-safe duration timers, automatic wall-switch override cooldowns via Home Assistant event context correlation, and a persistent loop circuit breaker.
 
 ## Ambient Sensors & Home Nodes
 

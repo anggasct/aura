@@ -138,7 +138,10 @@ func isStaticL0Target(target string) bool {
 	if trimmed == "" {
 		return true
 	}
-	if trimmed == "exec" || trimmed == "code_execute" {
+	switch trimmed {
+	case "exec", "code_execute",
+		"home.security-actuate", "aura_home_security_actuate",
+		"ambient.actuate-critical", "aura_ambient_actuate_critical":
 		return true
 	}
 	if strings.HasPrefix(trimmed, "reviewer.") || strings.HasPrefix(trimmed, "aura_reviewer_") {
