@@ -118,6 +118,9 @@ func (o *SafetyOperations) handleStop(ctx context.Context, call *operation.Call)
 	if o == nil || o.service == nil {
 		return operation.Result{}, Errorf(ErrorCodeUnavailable, "safety stop service is unavailable")
 	}
+	if call == nil {
+		return operation.Result{}, Errorf(ErrorCodeInvalidArgument, "operation call is required")
+	}
 	var in struct {
 		Scope  string `json:"scope,omitempty"`
 		Reason string `json:"reason,omitempty"`
@@ -129,38 +132,43 @@ func (o *SafetyOperations) handleStop(ctx context.Context, call *operation.Call)
 	}
 	ownerID := principal.OwnerID
 	source := "owner"
-	if call != nil {
-		if strings.TrimSpace(call.Caller.PrincipalID) != "" {
-			ownerID = call.Caller.PrincipalID
-		}
-		if strings.TrimSpace(call.Caller.Origin) != "" {
-			source = call.Caller.Origin
-		}
+	if strings.TrimSpace(call.Caller.PrincipalID) != "" {
+		ownerID = call.Caller.PrincipalID
+	}
+	if strings.TrimSpace(call.Caller.Origin) != "" {
+		source = call.Caller.Origin
 	}
 	reason := strings.TrimSpace(in.Reason)
 	if reason == "" {
 		reason = "owner_stop"
 	}
-	res, err := o.service.Stop(ctx, ownerID, source, reason)
-	if err != nil {
-		return operation.Result{}, err
-	}
-	return operation.JSONResult(res)
+	return call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		res, err := o.service.Stop(txCtx, ownerID, source, reason)
+		if err != nil {
+			return operation.Result{}, err
+		}
+		return operation.JSONResult(res)
+	})
 }
 
 func (o *SafetyOperations) handleResume(ctx context.Context, call *operation.Call) (operation.Result, error) {
 	if o == nil || o.service == nil {
 		return operation.Result{}, Errorf(ErrorCodeUnavailable, "safety resume service is unavailable")
 	}
+	if call == nil {
+		return operation.Result{}, Errorf(ErrorCodeInvalidArgument, "operation call is required")
+	}
 	ownerID := principal.OwnerID
-	if call != nil && strings.TrimSpace(call.Caller.PrincipalID) != "" {
+	if strings.TrimSpace(call.Caller.PrincipalID) != "" {
 		ownerID = call.Caller.PrincipalID
 	}
-	res, err := o.service.Resume(ctx, ownerID)
-	if err != nil {
-		return operation.Result{}, err
-	}
-	return operation.JSONResult(res)
+	return call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		res, err := o.service.Resume(txCtx, ownerID)
+		if err != nil {
+			return operation.Result{}, err
+		}
+		return operation.JSONResult(res)
+	})
 }
 
 func (o *SafetyOperations) handleExceptions(ctx context.Context, call *operation.Call) (operation.Result, error) {

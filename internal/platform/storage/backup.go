@@ -53,7 +53,10 @@ const (
 	backupAstralKeyName           = "astral-local-x25519.key"
 	backupCircleKeysName          = "circle-keys.json"
 	backupConstitutionAnchorName  = "constitution-anchor.json"
+	backupConstitutionKeysDirName = "constitution-keys"
+	backupConstitutionKeysFile    = "keys.json"
 	backupArchiveKeysName         = "archive-keys"
+	maxBackupKeyFileBytes         = 4 << 20
 )
 
 type BackupKind string
@@ -552,8 +555,7 @@ func copyBackupConfigFiles(destDir, dataRoot, configPath string, addDigest func(
 	return nil
 }
 
-type circleKeyFileRaw struct {
-	OwnerDEKs           map[string]map[string]string          `json:"owner_deks,omitempty"`
+type circlePreserveOnlyRaw struct {
 	WrappedPreserveDEKs map[string]map[string]json.RawMessage `json:"wrapped_preserve_deks,omitempty"`
 }
 
@@ -561,6 +563,15 @@ func copyBackupKeyFiles(destDir, dataRoot string, addDigest func(rel string) err
 	if strings.TrimSpace(dataRoot) == "" {
 		return nil
 	}
+	dataRootFS, err := os.OpenRoot(dataRoot)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return backupFail("open data root for key backup", err, dataRoot)
+	}
+	defer func() { _ = dataRootFS.Close() }()
+
 	keysDir := filepath.Join(destDir, backupKeysSubdir)
 	created := false
 	ensureKeysDir := func() error {
@@ -582,67 +593,86 @@ func copyBackupKeyFiles(destDir, dataRoot string, addDigest func(rel string) err
 		backupConstitutionAnchorName,
 	}
 	for _, keyName := range regularKeys {
-		src := filepath.Join(dataRoot, keyName)
-		info, err := os.Lstat(src)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return backupFail("stat key file", err, src)
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return Errorf(ErrorCodeBackupInvalid, "key file %s is not a regular file", keyName)
-		}
-		if err := ensureKeysDir(); err != nil {
-			return err
-		}
-		dst := filepath.Join(keysDir, keyName)
-		if err := copyRegularFileSynced(src, dst, 0o600); err != nil {
-			return backupFail("copy key file to backup", err, src, dst)
-		}
-		if err := addDigest(backupKeysSubdir + "/" + keyName); err != nil {
+		if err := copyRootRegularKeyFile(
+			dataRootFS,
+			dataRoot,
+			keyName,
+			filepath.Join(keysDir, keyName),
+			backupKeysSubdir+"/"+keyName,
+			ensureKeysDir,
+			addDigest,
+		); err != nil {
 			return err
 		}
 	}
 
-	circleSrc := filepath.Join(dataRoot, backupCircleKeysName)
-	if info, err := os.Lstat(circleSrc); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return Errorf(ErrorCodeBackupInvalid, "circle-keys.json is not a regular file")
+	if err := copyStrippedCircleKeysFile(
+		dataRootFS,
+		dataRoot,
+		backupCircleKeysName,
+		filepath.Join(keysDir, backupCircleKeysName),
+		backupKeysSubdir+"/"+backupCircleKeysName,
+		ensureKeysDir,
+		addDigest,
+	); err != nil {
+		return err
+	}
+
+	if dirInfo, err := dataRootFS.Lstat(backupConstitutionKeysDirName); err == nil {
+		if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+			return Errorf(ErrorCodeBackupInvalid, "constitution-keys must be a directory")
 		}
-		raw, readErr := os.ReadFile(circleSrc)
-		if readErr != nil {
-			return backupFail("read circle-keys.json", readErr, circleSrc)
+		constKeysFS, openErr := dataRootFS.OpenRoot(backupConstitutionKeysDirName)
+		if openErr != nil {
+			return backupFail("open constitution-keys directory", openErr, filepath.Join(dataRoot, backupConstitutionKeysDirName))
 		}
-		var parsed circleKeyFileRaw
-		if decErr := json.Unmarshal(raw, &parsed); decErr != nil {
-			return fault.Wrap(ErrorCodeBackupInvalid, "parse circle-keys.json", decErr)
+		constKeysSrcDir := filepath.Join(dataRoot, backupConstitutionKeysDirName)
+		constKeysDstDir := filepath.Join(keysDir, backupConstitutionKeysDirName)
+		constKeysCreated := false
+		ensureConstKeysDir := func() error {
+			if err := ensureKeysDir(); err != nil {
+				return err
+			}
+			if constKeysCreated {
+				return nil
+			}
+			if err := os.MkdirAll(constKeysDstDir, 0o700); err != nil {
+				return backupFail("create backup constitution-keys directory", err, constKeysDstDir)
+			}
+			constKeysCreated = true
+			return nil
 		}
-		stripped := circleKeyFileRaw{
-			WrappedPreserveDEKs: parsed.WrappedPreserveDEKs,
+		copyErr := copyRootRegularKeyFile(
+			constKeysFS,
+			constKeysSrcDir,
+			backupConstitutionKeysFile,
+			filepath.Join(constKeysDstDir, backupConstitutionKeysFile),
+			backupKeysSubdir+"/"+backupConstitutionKeysDirName+"/"+backupConstitutionKeysFile,
+			ensureConstKeysDir,
+			addDigest,
+		)
+		if copyErr == nil {
+			copyErr = copyStrippedCircleKeysFile(
+				constKeysFS,
+				constKeysSrcDir,
+				backupCircleKeysName,
+				filepath.Join(constKeysDstDir, backupCircleKeysName),
+				backupKeysSubdir+"/"+backupConstitutionKeysDirName+"/"+backupCircleKeysName,
+				ensureConstKeysDir,
+				addDigest,
+			)
 		}
-		if stripped.WrappedPreserveDEKs == nil {
-			stripped.WrappedPreserveDEKs = map[string]map[string]json.RawMessage{}
+		_ = constKeysFS.Close()
+		if copyErr != nil {
+			return copyErr
 		}
-		encoded, encErr := json.MarshalIndent(stripped, "", "  ")
-		if encErr != nil {
-			return fmt.Errorf("marshal stripped circle-keys.json: %w", encErr)
-		}
-		if err := ensureKeysDir(); err != nil {
-			return err
-		}
-		dst := filepath.Join(keysDir, backupCircleKeysName)
-		if err := writeSynced(dst+".tmp", dst, encoded); err != nil {
-			return backupFail("write stripped circle-keys.json", err, dst)
-		}
-		if err := os.Chmod(dst, 0o600); err != nil {
-			return backupFail("chmod circle-keys.json", err, dst)
-		}
-		if err := addDigest(backupKeysSubdir + "/" + backupCircleKeysName); err != nil {
-			return err
+		if constKeysCreated {
+			if err := syncPath(constKeysDstDir); err != nil {
+				return backupFail("fsync backup constitution-keys directory", err, constKeysDstDir)
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return backupFail("stat circle-keys.json", err, circleSrc)
+		return backupFail("stat constitution-keys directory", err, filepath.Join(dataRoot, backupConstitutionKeysDirName))
 	}
 
 	archiveKeysSrc := filepath.Join(dataRoot, backupArchiveKeysName)
@@ -676,6 +706,94 @@ func copyBackupKeyFiles(destDir, dataRoot string, addDigest func(rel string) err
 		}
 	}
 	return nil
+}
+
+func readBoundedRootRegularFile(root *os.Root, displayDir, fileName string) (data []byte, found bool, err error) {
+	if root == nil {
+		return nil, false, errNilArgument("root directory")
+	}
+	info, err := root.Lstat(fileName)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, backupFail("stat "+fileName, err, filepath.Join(displayDir, fileName))
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, false, Errorf(ErrorCodeBackupInvalid, "%s is not a regular file", fileName)
+	}
+	if info.Size() > maxBackupKeyFileBytes {
+		return nil, false, Errorf(ErrorCodeBackupInvalid, "%s exceeds maximum backup key size", fileName)
+	}
+	f, err := root.Open(fileName)
+	if err != nil {
+		return nil, false, backupFail("open "+fileName, err, filepath.Join(displayDir, fileName))
+	}
+	defer func() { _ = f.Close() }()
+	fInfo, statErr := f.Stat()
+	if statErr != nil {
+		return nil, false, backupFail("fstat "+fileName, statErr, filepath.Join(displayDir, fileName))
+	}
+	if !fInfo.Mode().IsRegular() || !os.SameFile(info, fInfo) {
+		return nil, false, Errorf(ErrorCodeBackupInvalid, "%s changed during backup read", fileName)
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(f, maxBackupKeyFileBytes+1))
+	if readErr != nil {
+		clear(raw)
+		return nil, false, backupFail("read "+fileName, readErr, filepath.Join(displayDir, fileName))
+	}
+	if len(raw) > maxBackupKeyFileBytes {
+		clear(raw)
+		return nil, false, Errorf(ErrorCodeBackupInvalid, "%s exceeds maximum backup key size", fileName)
+	}
+	return raw, true, nil
+}
+
+func copyRootRegularKeyFile(root *os.Root, displayDir, fileName, dst, relDigest string, ensureDir func() error, addDigest func(string) error) error {
+	raw, found, err := readBoundedRootRegularFile(root, displayDir, fileName)
+	if err != nil || !found {
+		return err
+	}
+	defer clear(raw)
+	if err := ensureDir(); err != nil {
+		return err
+	}
+	if err := writeSynced(dst+".tmp", dst, raw); err != nil {
+		return backupFail("write "+fileName, err, dst)
+	}
+	if err := os.Chmod(dst, 0o600); err != nil {
+		return backupFail("chmod "+fileName, err, dst)
+	}
+	return addDigest(relDigest)
+}
+
+func copyStrippedCircleKeysFile(root *os.Root, displayDir, fileName, dst, relDigest string, ensureDir func() error, addDigest func(string) error) error {
+	raw, found, err := readBoundedRootRegularFile(root, displayDir, fileName)
+	if err != nil || !found {
+		return err
+	}
+	defer clear(raw)
+	var stripped circlePreserveOnlyRaw
+	if decErr := json.Unmarshal(raw, &stripped); decErr != nil {
+		return fault.Wrap(ErrorCodeBackupInvalid, "parse circle-keys.json", decErr)
+	}
+	if stripped.WrappedPreserveDEKs == nil {
+		stripped.WrappedPreserveDEKs = map[string]map[string]json.RawMessage{}
+	}
+	encoded, encErr := json.MarshalIndent(stripped, "", "  ")
+	if encErr != nil {
+		return fmt.Errorf("marshal stripped circle-keys.json: %w", encErr)
+	}
+	if err := ensureDir(); err != nil {
+		return err
+	}
+	if err := writeSynced(dst+".tmp", dst, encoded); err != nil {
+		return backupFail("write stripped circle-keys.json", err, dst)
+	}
+	if err := os.Chmod(dst, 0o600); err != nil {
+		return backupFail("chmod circle-keys.json", err, dst)
+	}
+	return addDigest(relDigest)
 }
 
 func copyDirTreeStrict(srcDir, dstDir, relPrefix string, fileMode os.FileMode, addDigest func(rel string) error) error {

@@ -5373,7 +5373,7 @@ func buildSpeechAndVoice(cfg *appconfig.Config, db *sql.DB, artifactRoot string,
 	}
 	tmpDir := ""
 	if strings.TrimSpace(artifactRoot) != "" {
-		tmpDir = filepath.Join(filepath.Dir(artifactRoot), "tmp")
+		tmpDir = filepath.Join(artifactRoot, "tmp")
 	}
 	intake, err := speech.NewIntake(&speech.IntakeOptions{
 		Config:    cfg.Speech.VoiceNotes,
@@ -5888,7 +5888,7 @@ func buildMatrixAdapters(ctx context.Context, bc *channelBuildContext) ([]runtim
 	vault := appconfig.BuildSecretVault(bc.cfg)
 	adapter, err := matrix.New(ctx, &matrix.Deps{
 		Config:            &bc.cfg.Channels.Matrix,
-		DataDir:           filepath.Dir(bc.artifactRoot),
+		DataDir:           bc.artifactRoot,
 		Effects:           executor,
 		Sessions:          sessions,
 		SessionResolver:   resolver,
@@ -19616,7 +19616,7 @@ func buildArchiveModule(w *archiveModuleWiring) (*archive.Module, error) {
 	}
 	dataRoot := strings.TrimSpace(w.dataRoot)
 	if dataRoot == "" && strings.TrimSpace(w.artifactRoot) != "" {
-		dataRoot = filepath.Dir(w.artifactRoot)
+		dataRoot = strings.TrimSpace(w.artifactRoot)
 	}
 	memStore, err := memory.NewSQLiteStore(w.db, turnstore.NewSessionService(w.db))
 	if err != nil {
@@ -24262,7 +24262,7 @@ func buildConstitutionModule(w *constitutionModuleWiring) (*constitution.Module,
 	}
 	dataRoot := strings.TrimSpace(w.dataRoot)
 	if dataRoot == "" && strings.TrimSpace(w.artifactRoot) != "" {
-		dataRoot = filepath.Dir(w.artifactRoot)
+		dataRoot = strings.TrimSpace(w.artifactRoot)
 	}
 	var archivePort constitution.ArchiveEstatePort
 	if w.archiveSvc != nil {

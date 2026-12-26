@@ -566,7 +566,7 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 			if err != nil {
 				return err
 			}
-			archiveOps, err := archive.NewOfflineVerifyOperations(&result.Config.Archive, filepath.Dir(artifactRoot), logger)
+			archiveOps, err := archive.NewOfflineVerifyOperations(&result.Config.Archive, artifactRoot, logger)
 			if err != nil {
 				return err
 			}
@@ -1770,7 +1770,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	}
 	meshMod, err := mesh.New(&mesh.ModuleDeps{
 		Config:   cfg.Mesh,
-		DataRoot: filepath.Dir(artifactRoot),
+		DataRoot: artifactRoot,
 		DB:       a.db,
 		Logger:   a.logger,
 	})
@@ -1788,6 +1788,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	cliHaltSvc.AttachConstitution(&appConstitutionHaltBridge{svc: constitutionMod.Service()})
 	approvalSettlement.BindSelfImprove(&selfImproveApprovalHook{mod: selfImproveMod})
 	bindings := slices.Concat(
 		agentOperations.Bindings(),
@@ -3111,25 +3112,27 @@ func buildRestoreVaultVerifier(cfg *appconfig.Config, dbPath string, identity *a
 }
 
 func openCLIHaltService(cfg *appconfig.Config, db *sql.DB) (*halt.Service, error) {
-	var constBridge halt.ConstitutionBridge
-	if cfg != nil && (cfg.Constitution.Enabled || cfg.Constitution.Required) {
-		dataRoot, _ := storage.ResolveDataRoot(&cfg.Storage)
-		constMod, err := buildConstitutionModule(&constitutionModuleWiring{
-			cfg:      cfg.Constitution,
-			dataRoot: dataRoot,
-			db:       db,
-			loc:      ownerLocation(cfg),
-			now:      time.Now,
-			logger:   slog.New(slog.DiscardHandler),
-		})
-		if err != nil {
-			return nil, err
-		}
-		constBridge = &appConstitutionHaltBridge{svc: constMod.Service()}
+	if cfg == nil || db == nil {
+		return nil, invalidOptions("halt service requires a config and database")
+	}
+	dataRoot, err := storage.ResolveDataRoot(&cfg.Storage)
+	if err != nil {
+		return nil, err
+	}
+	constMod, err := buildConstitutionModule(&constitutionModuleWiring{
+		cfg:      cfg.Constitution,
+		dataRoot: dataRoot,
+		db:       db,
+		loc:      ownerLocation(cfg),
+		now:      time.Now,
+		logger:   slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		return nil, err
 	}
 	return halt.NewService(&halt.ServiceOptions{
 		Store:        halt.NewStore(db, time.Now),
-		Constitution: constBridge,
+		Constitution: &appConstitutionHaltBridge{svc: constMod.Service()},
 	})
 }
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AuraApiError, type AuraWorkspaceClient } from '../../api/client';
+import { AuraApiError, DEFAULT_WEB_CAPABILITIES, type AuraWorkspaceClient } from '../../api/client';
 import { AuraBrandMark, CheckCircleIcon, FingerprintIcon, QrCodeIcon, ShieldLockIcon } from '../../components/Icons';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import {
@@ -17,7 +17,6 @@ interface PairScreenProps {
   onNavigate: (path: string) => void;
 }
 
-const DEFAULT_WEB_CAPABILITIES = ['chat', 'approvals', 'canvas', 'voice', 'config_admin'];
 const DEFAULT_PAIR_APPROVAL_WAIT_MS = 180_000;
 const MAX_PAIR_APPROVAL_WAIT_MS = 600_000;
 const PAIR_POLL_INTERVAL_MS = 1_000;
@@ -208,7 +207,7 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
         platform: 'web',
         public_key_alg: key.alg,
         public_key_b64: key.publicKeyB64,
-        requested_capabilities: DEFAULT_WEB_CAPABILITIES,
+        requested_capabilities: [...DEFAULT_WEB_CAPABILITIES],
       };
       if ((proof.api_level ?? 0) >= PAIR_MATCH_MIN_API_LEVEL) {
         redeemPayload.match = 1;

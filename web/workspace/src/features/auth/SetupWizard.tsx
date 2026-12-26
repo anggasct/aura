@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AuraApiError, type AuraWorkspaceClient } from '../../api/client';
+import { AuraApiError, DEFAULT_WEB_CAPABILITIES, type AuraWorkspaceClient } from '../../api/client';
 import type {
   AICheckRequest,
   AICheckResponse,
@@ -529,6 +529,7 @@ export function SetupWizard({
             platform: 'web',
             public_key_alg: key.alg,
             public_key_b64: key.publicKeyB64,
+            requested_capabilities: [...DEFAULT_WEB_CAPABILITIES],
           });
           await client.exchangeWebSession(claimRes.credential);
           setSetupSecret('');

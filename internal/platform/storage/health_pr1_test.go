@@ -792,3 +792,103 @@ func TestRevertRestoreInProcessRevertsSidecarsFromBeforeGoingBack(t *testing.T) 
 		t.Fatalf("skill after revert = (%q, %v), want v2-live-before-going-back", afterRevert, err)
 	}
 }
+
+func TestBackupV2ConstitutionKeysAndStrippedNestedCircleKeys(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	srcRoot := filepath.Join(t.TempDir(), "src-data")
+	if err := os.MkdirAll(filepath.Join(srcRoot, backupConstitutionKeysDirName), 0o700); err != nil {
+		t.Fatalf("mkdir constitution-keys: %v", err)
+	}
+	dbPath := filepath.Join(srcRoot, "aura.db")
+	migrations, err := sqlite.History(turnstore.Schema(), Schema(), configcontrol.Schema())
+	if err != nil {
+		t.Fatalf("History: %v", err)
+	}
+	db, err := sqlite.OpenAndMigrate(ctx, dbPath, sqlite.Options{MaxOpenConnections: 1}, migrations)
+	if err != nil {
+		t.Fatalf("OpenAndMigrate: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	const signerKeysJSON = `[{"key_id":"owner-ed25519-1","sig_alg":"ed25519","public_key_b64":"AAAA","private_key_b64":"BBBB","created_at":"2026-12-27T00:00:00Z"}]`
+	if err := os.WriteFile(filepath.Join(srcRoot, backupConstitutionKeysDirName, backupConstitutionKeysFile), []byte(signerKeysJSON), 0o600); err != nil {
+		t.Fatalf("write constitution keys.json: %v", err)
+	}
+	nestedCircle := `{"owner_deks":{"owner":{"private_self":"RAW_NESTED_DEK_SECRET"}},"wrapped_preserve_deks":{"owner":{"family":{"ciphertext":"nested-wrapped-ok"}}}}`
+	if err := os.WriteFile(filepath.Join(srcRoot, backupConstitutionKeysDirName, backupCircleKeysName), []byte(nestedCircle), 0o600); err != nil {
+		t.Fatalf("write nested circle-keys.json: %v", err)
+	}
+
+	backupDir := filepath.Join(t.TempDir(), BackupSnapshotDirNameForKind(time.Now().UTC(), BackupKindManual))
+	manifest, err := BackupV2(ctx, db, backupDir, &BackupOptions{
+		Kind:              BackupKindManual,
+		DataRoot:          srcRoot,
+		KEKSource:         BackupKEKSourceIdentity,
+		SkipDiskPreflight: true,
+	})
+	if err != nil {
+		t.Fatalf("BackupV2: %v", err)
+	}
+	keysRel := backupKeysSubdir + "/" + backupConstitutionKeysDirName + "/" + backupConstitutionKeysFile
+	circleRel := backupKeysSubdir + "/" + backupConstitutionKeysDirName + "/" + backupCircleKeysName
+	if _, ok := manifest.Files[keysRel]; !ok {
+		t.Fatalf("manifest missing %s: %+v", keysRel, manifest.Files)
+	}
+	if _, ok := manifest.Files[circleRel]; !ok {
+		t.Fatalf("manifest missing %s: %+v", circleRel, manifest.Files)
+	}
+
+	backedCircle, err := os.ReadFile(filepath.Join(backupDir, backupKeysSubdir, backupConstitutionKeysDirName, backupCircleKeysName))
+	if err != nil {
+		t.Fatalf("read backed-up nested circle-keys.json: %v", err)
+	}
+	if strings.Contains(string(backedCircle), "RAW_NESTED_DEK_SECRET") || strings.Contains(string(backedCircle), "owner_deks") {
+		t.Fatalf("nested circle-keys.json leaked owner_deks: %s", backedCircle)
+	}
+	if !strings.Contains(string(backedCircle), "nested-wrapped-ok") {
+		t.Fatalf("nested circle-keys.json lost wrapped_preserve_deks: %s", backedCircle)
+	}
+
+	report, err := VerifyBackupSet(ctx, backupDir, srcRoot, VerifyBackupOptions{LiveDB: db, UpdateManifest: true})
+	if err != nil || report.Status != BackupVerificationOK {
+		t.Fatalf("VerifyBackupSet = (%+v, %v)", report, err)
+	}
+
+	dstRoot := filepath.Join(t.TempDir(), "restored-data")
+	if err := os.MkdirAll(dstRoot, 0o700); err != nil {
+		t.Fatalf("mkdir dstRoot: %v", err)
+	}
+	if _, err := Restore(ctx, backupDir, dstRoot, filepath.Join(dstRoot, "aura.db"), RestoreOptions{Exact: true}); err != nil {
+		t.Fatalf("Restore exact: %v", err)
+	}
+	restoredKeys, err := os.ReadFile(filepath.Join(dstRoot, backupConstitutionKeysDirName, backupConstitutionKeysFile))
+	if err != nil || string(restoredKeys) != signerKeysJSON {
+		t.Fatalf("restored keys.json = (%q, %v)", restoredKeys, err)
+	}
+	restoredCircle, err := os.ReadFile(filepath.Join(dstRoot, backupConstitutionKeysDirName, backupCircleKeysName))
+	if err != nil || strings.Contains(string(restoredCircle), "owner_deks") || !strings.Contains(string(restoredCircle), "nested-wrapped-ok") {
+		t.Fatalf("restored nested circle-keys.json = (%q, %v)", restoredCircle, err)
+	}
+
+	symlinkSrc := filepath.Join(t.TempDir(), "symlink-data")
+	if err := os.MkdirAll(filepath.Join(symlinkSrc, backupConstitutionKeysDirName), 0o700); err != nil {
+		t.Fatalf("mkdir symlink-data: %v", err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.json")
+	if err := os.WriteFile(outside, []byte(signerKeysJSON), 0o600); err != nil {
+		t.Fatalf("write outside: %v", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(symlinkSrc, backupConstitutionKeysDirName, backupConstitutionKeysFile)); err != nil {
+		t.Fatalf("symlink keys.json: %v", err)
+	}
+	if _, err := BackupV2(ctx, db, filepath.Join(t.TempDir(), "backup-symlink"), &BackupOptions{
+		Kind:              BackupKindManual,
+		DataRoot:          symlinkSrc,
+		KEKSource:         BackupKEKSourceIdentity,
+		SkipDiskPreflight: true,
+	}); !fault.HasCode(err, ErrorCodeBackupInvalid) {
+		t.Fatalf("BackupV2 with symlink constitution keys.json err = %v, want backup_invalid", err)
+	}
+}

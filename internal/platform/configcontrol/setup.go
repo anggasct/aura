@@ -160,13 +160,17 @@ func (s *Store) ClaimSetupOwner(ctx context.Context, devices *appdevice.Store, i
 		}
 		_, _ = conn.ExecContext(txCtx, `UPDATE app_setup_token SET consumed_at = ? WHERE consumed_at = ''`, nowStr)
 
+		requestedCaps := in.RequestedCapabilities
+		if len(requestedCaps) == 0 {
+			requestedCaps = appdevice.DefaultWebCapabilities()
+		}
 		dev, cred, err := devices.CreateBootstrapOwnerDevice(txCtx, &appdevice.BootstrapOwnerDeviceRequest{
 			OwnerID:      principal.OwnerID,
 			DeviceName:   in.DeviceName,
 			Platform:     in.Platform,
 			PublicKeyAlg: in.PublicKeyAlg,
 			PublicKeyB64: in.PublicKeyB64,
-			Capabilities: in.RequestedCapabilities,
+			Capabilities: requestedCaps,
 		})
 		if err != nil {
 			return err

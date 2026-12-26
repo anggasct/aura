@@ -135,6 +135,7 @@ import { generateIdempotencyKey, sha256Hex } from '../platform/crypto';
 import { attachTelemetryClient, reportApiFailure } from '../platform/telemetry';
 
 export { AuraApiError };
+export const DEFAULT_WEB_CAPABILITIES = ['chat', 'approvals', 'canvas', 'voice', 'config_admin'] as const;
 
 export class AuraWorkspaceClient {
   readonly bridge: RuntimeBridge;
@@ -375,6 +376,7 @@ export class AuraWorkspaceClient {
     platform: 'web';
     public_key_alg: string;
     public_key_b64: string;
+    requested_capabilities?: readonly string[];
   }): Promise<SetupClaimResponse> {
     return this.bridge.request<SetupClaimResponse>('/v1/app/setup/claim', {
       method: 'POST',

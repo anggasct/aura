@@ -12,23 +12,31 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"math"
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf16"
+
+	"github.com/anggasct/aura/internal/platform/storage"
 )
 
 const (
-	SigAlgEd25519   = "ed25519"
-	SigAlgECDSAP256 = "ecdsa_p256"
-	SigAlgMLDSA65   = "ml_dsa_65"
+	SigAlgEd25519               = "ed25519"
+	SigAlgECDSAP256             = "ecdsa_p256"
+	SigAlgMLDSA65               = "ml_dsa_65"
+	maxConstitutionKeyFileBytes = 4 << 20
+	constitutionKeysLockFile    = "keys.json.lock"
 )
 
 type SignatureProvider interface {
@@ -195,35 +203,82 @@ func NewKeyStore(dir string, now func() time.Time) (*KeyStore, error) {
 		keys: make(map[string]SignerKey),
 	}
 	if ks.dir != "" {
-		if err := ks.loadFromDisk(); err != nil {
+		if err := ks.loadFromDiskLocked(); err != nil {
 			return nil, err
 		}
 	}
 	return ks, nil
 }
 
-func (k *KeyStore) loadFromDisk() error {
+func (k *KeyStore) withFileLockLocked(fn func() error) error {
+	if k.dir == "" {
+		return fn()
+	}
+	lock, err := storage.AcquireFileLock(k.dir, constitutionKeysLockFile)
+	if err != nil {
+		return wrapError(ErrorCodeInternal, "acquire constitution key lock", err)
+	}
+	defer func() { _ = lock.Release() }()
+	return fn()
+}
+
+func (k *KeyStore) loadFromDiskLocked() error {
+	if k.dir == "" {
+		return nil
+	}
 	root, err := os.OpenRoot(k.dir)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return wrapError(ErrorCodeInternal, "open constitution key dir", err)
 	}
 	defer func() { _ = root.Close() }()
-	data, err := root.ReadFile("keys.json")
+	info, err := root.Lstat("keys.json")
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
+		return wrapError(ErrorCodeInternal, "stat constitution keys", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return errorf(ErrorCodeInternal, "constitution keys.json is not a regular file")
+	}
+	if info.Size() > maxConstitutionKeyFileBytes {
+		return errorf(ErrorCodeInternal, "constitution keys.json exceeds maximum size")
+	}
+	f, err := root.Open("keys.json")
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return wrapError(ErrorCodeInternal, "open constitution keys", err)
+	}
+	defer func() { _ = f.Close() }()
+	fInfo, statErr := f.Stat()
+	if statErr != nil {
+		return wrapError(ErrorCodeInternal, "fstat constitution keys", statErr)
+	}
+	if !fInfo.Mode().IsRegular() || !os.SameFile(info, fInfo) {
+		return errorf(ErrorCodeInternal, "constitution keys.json changed during read")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxConstitutionKeyFileBytes+1))
+	defer clear(data)
+	if err != nil {
 		return wrapError(ErrorCodeInternal, "read constitution keys", err)
+	}
+	if len(data) > maxConstitutionKeyFileBytes {
+		return errorf(ErrorCodeInternal, "constitution keys.json exceeds maximum size")
 	}
 	var loaded []SignerKey
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return wrapError(ErrorCodeInternal, "decode constitution keys", err)
 	}
 	for _, sk := range loaded {
-		k.keys[sk.KeyID] = sk
+		existing, exists := k.keys[sk.KeyID]
+		if !exists || (existing.PrivateKeyB64 == "" && sk.PrivateKeyB64 != "") {
+			k.keys[sk.KeyID] = sk
+		}
 	}
 	return nil
 }
@@ -244,10 +299,11 @@ func (k *KeyStore) saveToDiskLocked() error {
 	if err != nil {
 		return wrapError(ErrorCodeInternal, "encode constitution keys", err)
 	}
+	defer clear(raw)
 	return writeFileAtomic0600(filepath.Join(k.dir, "keys.json"), raw)
 }
 
-func (k *KeyStore) GenerateKey(keyID, sigAlg string) (SignerKey, error) {
+func generateSignerKey(keyID, sigAlg string, now time.Time) (SignerKey, error) {
 	if strings.TrimSpace(keyID) == "" {
 		keyID = "owner-" + randomHex(8)
 	}
@@ -278,24 +334,43 @@ func (k *KeyStore) GenerateKey(keyID, sigAlg string) (SignerKey, error) {
 	default:
 		return SignerKey{}, errorf(ErrorCodeInvalidArgument, "cannot generate key for algorithm %q", sigAlg)
 	}
+	defer clear(privRaw)
 
-	sk := SignerKey{
+	return SignerKey{
 		KeyID:         keyID,
 		SigAlg:        sigAlg,
 		PublicKeyB64:  base64.StdEncoding.EncodeToString(pubRaw),
 		PrivateKeyB64: base64.StdEncoding.EncodeToString(privRaw),
-		CreatedAt:     k.now().UTC().Format(time.RFC3339Nano),
+		CreatedAt:     now.UTC().Format(time.RFC3339Nano),
+	}, nil
+}
+
+func (k *KeyStore) GenerateKey(keyID, sigAlg string) (SignerKey, error) {
+	if k == nil {
+		return SignerKey{}, errorf(ErrorCodeInvalidArgument, "key store must not be nil")
+	}
+	sk, err := generateSignerKey(keyID, sigAlg, k.now())
+	if err != nil {
+		return SignerKey{}, err
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.keys[sk.KeyID] = sk
-	if err := k.saveToDiskLocked(); err != nil {
+	if err := k.withFileLockLocked(func() error {
+		if err := k.loadFromDiskLocked(); err != nil {
+			return err
+		}
+		k.keys[sk.KeyID] = sk
+		return k.saveToDiskLocked()
+	}); err != nil {
 		return SignerKey{}, err
 	}
 	return sk, nil
 }
 
 func (k *KeyStore) RegisterPublicKey(keyID, sigAlg string, publicKey []byte) error {
+	if k == nil {
+		return errorf(ErrorCodeInvalidArgument, "key store must not be nil")
+	}
 	if strings.TrimSpace(keyID) == "" {
 		return errorf(ErrorCodeInvalidArgument, "key_id must not be empty")
 	}
@@ -307,13 +382,18 @@ func (k *KeyStore) RegisterPublicKey(keyID, sigAlg string, publicKey []byte) err
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.keys[keyID] = SignerKey{
-		KeyID:        keyID,
-		SigAlg:       sigAlg,
-		PublicKeyB64: base64.StdEncoding.EncodeToString(publicKey),
-		CreatedAt:    k.now().UTC().Format(time.RFC3339Nano),
-	}
-	return k.saveToDiskLocked()
+	return k.withFileLockLocked(func() error {
+		if err := k.loadFromDiskLocked(); err != nil {
+			return err
+		}
+		k.keys[keyID] = SignerKey{
+			KeyID:        keyID,
+			SigAlg:       sigAlg,
+			PublicKeyB64: base64.StdEncoding.EncodeToString(publicKey),
+			CreatedAt:    k.now().UTC().Format(time.RFC3339Nano),
+		}
+		return k.saveToDiskLocked()
+	})
 }
 
 func (k *KeyStore) Lookup(keyID string) (SignerKey, bool) {
@@ -321,24 +401,78 @@ func (k *KeyStore) Lookup(keyID string) (SignerKey, bool) {
 		return SignerKey{}, false
 	}
 	k.mu.RLock()
-	defer k.mu.RUnlock()
 	sk, ok := k.keys[keyID]
+	dir := k.dir
+	k.mu.RUnlock()
+	if ok || dir == "" {
+		return sk, ok
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if sk, ok = k.keys[keyID]; ok {
+		return sk, true
+	}
+	if err := k.loadFromDiskLocked(); err != nil {
+		return SignerKey{}, false
+	}
+	sk, ok = k.keys[keyID]
 	return sk, ok
 }
 
+func (k *KeyStore) findDefaultKeyLocked(sigAlg string) (SignerKey, bool) {
+	canonicalID := "owner-" + sigAlg + "-1"
+	if sk, ok := k.keys[canonicalID]; ok && sk.SigAlg == sigAlg && sk.PrivateKeyB64 != "" {
+		return sk, true
+	}
+	for _, id := range slices.Sorted(maps.Keys(k.keys)) {
+		sk := k.keys[id]
+		if sk.SigAlg == sigAlg && sk.PrivateKeyB64 != "" {
+			return sk, true
+		}
+	}
+	return SignerKey{}, false
+}
+
 func (k *KeyStore) EnsureDefaultKey(sigAlg string) (SignerKey, error) {
+	if k == nil {
+		return SignerKey{}, errorf(ErrorCodeInvalidArgument, "key store must not be nil")
+	}
 	if sigAlg == "" {
 		sigAlg = SigAlgEd25519
 	}
 	k.mu.RLock()
-	for _, sk := range k.keys {
-		if sk.SigAlg == sigAlg && sk.PrivateKeyB64 != "" {
-			k.mu.RUnlock()
-			return sk, nil
-		}
+	if sk, ok := k.findDefaultKeyLocked(sigAlg); ok {
+		k.mu.RUnlock()
+		return sk, nil
 	}
 	k.mu.RUnlock()
-	return k.GenerateKey("owner-"+sigAlg+"-1", sigAlg)
+
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	var selected SignerKey
+	if err := k.withFileLockLocked(func() error {
+		if err := k.loadFromDiskLocked(); err != nil {
+			return err
+		}
+		if sk, ok := k.findDefaultKeyLocked(sigAlg); ok {
+			selected = sk
+			return nil
+		}
+		sk, genErr := generateSignerKey("owner-"+sigAlg+"-1", sigAlg, k.now())
+		if genErr != nil {
+			return genErr
+		}
+		k.keys[sk.KeyID] = sk
+		if err := k.saveToDiskLocked(); err != nil {
+			delete(k.keys, sk.KeyID)
+			return err
+		}
+		selected = sk
+		return nil
+	}); err != nil {
+		return SignerKey{}, err
+	}
+	return selected, nil
 }
 
 func (k *KeyStore) AllKeyIDs() []string {
