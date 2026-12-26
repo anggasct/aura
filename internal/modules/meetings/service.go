@@ -30,7 +30,6 @@ type activeSession struct {
 	lastRollingSeq   int64
 	rollingNotesMD   string
 	lastHeartbeat    time.Time
-	pauseReason      string
 	seenChunks       map[string]AudioChunkResult
 	seenOrder        []string
 	closed           bool
@@ -1237,7 +1236,6 @@ func (s *Service) PauseMeeting(ctx context.Context, ownerID, meetingID, reason s
 	sess.meeting.PausedAt = &now
 	sess.meeting.PauseReason = reason
 	sess.meeting.UpdatedAt = now
-	sess.pauseReason = reason
 	m := sess.meeting
 	sess.mu.Unlock()
 
@@ -1281,7 +1279,7 @@ func (s *Service) ResumeMeeting(ctx context.Context, ownerID, meetingID string, 
 		sess.mu.Unlock()
 		return nil, newErr(ErrorCodeConflict, "meeting is not paused")
 	}
-	pauseReason := sess.pauseReason
+	pauseReason := sess.meeting.PauseReason
 	pausedAt := sess.meeting.PausedAt
 	m := sess.meeting
 	sess.mu.Unlock()
@@ -1365,7 +1363,6 @@ func (s *Service) ResumeMeeting(ctx context.Context, ownerID, meetingID string, 
 	sess.meeting.UpdatedAt = now
 	sess.handle = newHandle
 	sess.provider = provider
-	sess.pauseReason = ""
 	sess.lastHeartbeat = now
 	updated := sess.meeting
 	sess.mu.Unlock()
@@ -1839,7 +1836,6 @@ func (s *Service) RehydrateOnStartup(ctx context.Context) (activeCount, synthCou
 			costMicros:       m.CostMicros,
 			lastRollingNotes: now,
 			lastHeartbeat:    lastHB,
-			pauseReason:      m.PauseReason,
 			seenChunks:       make(map[string]AudioChunkResult),
 		}
 		if m.ListenerKind == ListenerKindDeviceNode && s.localCapture != nil {

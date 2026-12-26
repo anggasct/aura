@@ -1371,6 +1371,36 @@ func TestLateJoinerPausePersistsAcrossRestart(t *testing.T) {
 	if !pub2.hasType(FrameTypeGap) {
 		t.Fatalf("expected meeting.gap frame published on resume after restart")
 	}
+
+	now = now.Add(1 * time.Minute)
+	pauseRes2, err := svc2.PauseMeeting(t.Context(), "owner-1", m.ID, PauseReasonLateJoiner)
+	if err != nil {
+		t.Fatalf("second PauseMeeting: %v", err)
+	}
+
+	svcLazy, err := NewService(&ServiceOptions{
+		Config:    cfg,
+		Store:     store,
+		STTRouter: testLocalSTTRouter(),
+		Clock:     clock,
+	})
+	if err != nil {
+		t.Fatalf("NewService svcLazy: %v", err)
+	}
+	if _, err := svcLazy.ResumeMeeting(t.Context(), "owner-1", m.ID, false, pauseRes2.Disclosure.DisclosureHash); !fault.HasCode(err, ErrorCodeConsentRequired) {
+		t.Fatalf("expected ErrorCodeConsentRequired on lazy-reload resume without RehydrateOnStartup, got %v", err)
+	}
+	if _, err := svcLazy.ResumeMeeting(t.Context(), "owner-1", m.ID, true, strings.Repeat("d", 64)); !fault.HasCode(err, ErrorCodeDisclosureStale) {
+		t.Fatalf("expected ErrorCodeDisclosureStale on lazy-reload resume with stale hash, got %v", err)
+	}
+	now = now.Add(20 * time.Second)
+	resumedLazy, err := svcLazy.ResumeMeeting(t.Context(), "owner-1", m.ID, true, pauseRes2.Disclosure.DisclosureHash)
+	if err != nil {
+		t.Fatalf("ResumeMeeting on lazy-reload service: %v", err)
+	}
+	if resumedLazy.Status != StatusCapturing || resumedLazy.PauseReason != "" || len(resumedLazy.Gaps) != 2 || resumedLazy.Gaps[1].Reason != GapReasonPausedLateJoiner || resumedLazy.Gaps[1].DurationMS != 20000 {
+		t.Fatalf("unexpected lazy-reload resumed state: %+v", resumedLazy)
+	}
 }
 
 func TestExtendMeetingConcurrentStatusReadNoRace(t *testing.T) {
