@@ -1637,6 +1637,7 @@ export interface SessionListItem {
   sandbox_expires_at?: string;
   tainted?: boolean;
   needs_you?: number;
+  team?: SessionTeamCounts;
 }
 
 export interface SessionPatchResponse {
@@ -1651,6 +1652,7 @@ export interface SessionPatchResponse {
   sandbox_expires_at?: string;
   tainted?: boolean;
   needs_you?: number;
+  team?: SessionTeamCounts;
 }
 
 export interface SessionEvent {
@@ -1723,6 +1725,7 @@ export interface SendMessageResponse {
   request_digest?: string;
   preview_digest?: string;
   operation_input?: unknown;
+  data?: Record<string, unknown>;
 }
 
 export interface CatalogCommand {
@@ -2437,7 +2440,7 @@ export interface DesktopSessionModeResponse {
   requested_mode?: 'guide' | 'copilot' | 'background';
 }
 
-export type WorkspaceNav = 'chat' | 'agents' | 'plugins' | 'canvas' | 'inbox' | 'ops' | 'settings';
+export type WorkspaceNav = 'chat' | 'team' | 'agents' | 'plugins' | 'canvas' | 'inbox' | 'ops' | 'settings';
 
 export type SettingsSection =
   | 'appearance'
@@ -2781,4 +2784,144 @@ export interface InboxEffectMarkResponse {
 export interface InboxChangedPayload {
   needs: number;
   updates_unseen: number;
+}
+
+export type TeamGroupState =
+  | 'working'
+  | 'checking'
+  | 'paused_limit'
+  | 'done'
+  | 'partial'
+  | 'failed'
+  | 'cancelled';
+
+export type TeamTaskState =
+  | 'waiting'
+  | 'starting'
+  | 'running'
+  | 'paused'
+  | 'done'
+  | 'failed'
+  | 'cancelled'
+  | 'skipped';
+
+export type TeamCheckState =
+  | 'none'
+  | 'running'
+  | 'approved'
+  | 'passed'
+  | 'changes_requested'
+  | 'unavailable'
+  | 'skipped';
+
+export type TeamChangesState = 'none' | 'ready' | 'merged' | 'discarded';
+
+export type TeamGroupsView = 'active' | 'recent' | 'all';
+
+export interface SessionTeamCounts {
+  working: number;
+  needs_you: number;
+}
+
+export interface TeamGroupCounts {
+  total: number;
+  done: number;
+  failed: number;
+}
+
+export interface TeamPersonaRef {
+  id: string;
+  name: string;
+  is_builtin: boolean;
+}
+
+export interface TeamTaskError {
+  code: string;
+  message: string;
+  retryable: boolean;
+}
+
+export interface TeamTaskChanges {
+  state: TeamChangesState | string;
+  branch: string;
+  files: number;
+}
+
+export interface TeamTaskQuestion {
+  token_id: string;
+  text: string;
+  expires_at: string;
+}
+
+export interface TeamTaskApproval {
+  token_id: string;
+  summary: string;
+}
+
+export interface TeamTask {
+  position: number;
+  title: string;
+  state: TeamTaskState | string;
+  attempt: number;
+  after: number[];
+  persona: TeamPersonaRef;
+  child_id: string;
+  focus_tool: string;
+  started_at: string | null;
+  completed_at: string | null;
+  cost_micros: number;
+  private: boolean;
+  stale_input: boolean;
+  preview: string;
+  error: TeamTaskError | null;
+  changes: TeamTaskChanges;
+  question: TeamTaskQuestion | null;
+  approval: TeamTaskApproval | null;
+}
+
+export interface TeamCheckFinding {
+  severity: 'P0' | 'P1' | 'P2' | string;
+  location: string;
+  issue: string;
+  suggestion: string;
+}
+
+export interface TeamCheck {
+  state: TeamCheckState | string;
+  summary: string;
+  findings: TeamCheckFinding[];
+}
+
+export interface TeamGroup {
+  id: string;
+  session_id: string;
+  session_title: string;
+  title: string;
+  state: TeamGroupState | string;
+  round: number;
+  queued: boolean;
+  needs_you: boolean;
+  tainted: boolean;
+  counts: TeamGroupCounts;
+  spent_micros: number;
+  max_cost_micros: number;
+  cost_known: boolean;
+  tasks: TeamTask[];
+  check: TeamCheck;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+}
+
+export interface TeamGroupsResponse {
+  generated_at: string;
+  groups: TeamGroup[];
+}
+
+export interface TeamTaskDetailResponse {
+  group_id: string;
+  task: TeamTask;
+  asked: string;
+  output: string;
+  events: ActivityTraceEvent[];
 }

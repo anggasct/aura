@@ -24,6 +24,7 @@ import type {
   SessionRevokedPayload,
   SettingsSection,
   SetupProgressResponse,
+  TeamGroup,
   UnlockProof,
   WebAuthnRequestOptions,
   WebBrowserLoginPendingPayload,
@@ -33,7 +34,6 @@ import type {
 } from './api/types';
 import { AddProjectModal } from './components/AddProjectModal';
 import {
-  ActivityIcon,
   ArrowRightLeftIcon,
   AuraBrandMark,
   ChevronDownIcon,
@@ -58,6 +58,7 @@ import {
   SidebarIcon,
   SunIcon,
   TrashIcon,
+  UsersIcon,
   XIcon,
 } from './components/Icons';
 import { PasskeyModal } from './components/PasskeyModal';
@@ -106,6 +107,13 @@ import {
 } from './features/projects/projectUtils';
 import { normalizeSettingsSection } from './features/settings/configDomains';
 import { filterVisibleChatPersonas } from './features/settings/personaUtils';
+import {
+  computeSessionTeamCounts,
+  extractDelegatedGroupId,
+  isActiveTeamGroup,
+  mergeTeamGroup,
+  mergeTeamGroups,
+} from './features/team/teamUtils';
 import type { WorkbenchTab } from './features/workbench/CodingWorkbench';
 import { generateNativeSessionId } from './platform/crypto';
 import type { ServerVersionDriftEvent } from './platform/bridge';
@@ -114,8 +122,8 @@ import { addTelemetryBreadcrumb, attachTelemetryClient, installGlobalTelemetry }
 import { createWebAuthnCredential, isWebAuthnSupported } from './platform/webauthn';
 import type { BinaryAudioFrame, RealtimeStatus, RealtimeTransport } from './platform/ws';
 
-const CommandCenterScreen = lazy(() =>
-  import('./features/agents/CommandCenterScreen').then((m) => ({ default: m.CommandCenterScreen })),
+const TeamScreen = lazy(() =>
+  import('./features/team/TeamScreen').then((m) => ({ default: m.TeamScreen })),
 );
 const CanvasSurface = lazy(() =>
   import('./features/canvas/CanvasSurface').then((m) => ({ default: m.CanvasSurface })),
@@ -188,6 +196,7 @@ function parsePath(pathname: string): {
   opsTab: OpsTab;
   inboxTab?: InboxTabId;
   inboxItem?: { kind: string; id: string } | null;
+  teamTask?: { groupId: string; position: number } | null;
 } {
   let clean = (pathname || '/').split(/[?#]/)[0] || '/';
   if (clean === '/admin' || clean.startsWith('/admin/')) {
@@ -208,8 +217,28 @@ function parsePath(pathname: string): {
   if (clean.startsWith('/login')) {
     return { authRoute: 'login', nav: 'chat', settingsSection: 'models', opsTab: 'schedules' };
   }
-  if (clean.startsWith('/agents')) {
-    return { authRoute: null, nav: 'agents', settingsSection: 'models', opsTab: 'schedules' };
+  if (clean === '/agents' || clean.startsWith('/agents/')) {
+    if (typeof window !== 'undefined') {
+      window.history.replaceState({}, '', '/team');
+    }
+    return { authRoute: null, nav: 'team', settingsSection: 'models', opsTab: 'schedules', teamTask: null };
+  }
+  if (clean === '/team' || clean.startsWith('/team/')) {
+    const rest = clean.replace(/^\/team\/?/, '').split('/').filter(Boolean);
+    if (rest.length >= 2) {
+      const parsedPos = Number.parseInt(decodeURIComponent(rest[1]), 10);
+      return {
+        authRoute: null,
+        nav: 'team',
+        settingsSection: 'models',
+        opsTab: 'schedules',
+        teamTask: {
+          groupId: decodeURIComponent(rest[0]),
+          position: Number.isFinite(parsedPos) && parsedPos >= 0 ? parsedPos : 1,
+        },
+      };
+    }
+    return { authRoute: null, nav: 'team', settingsSection: 'models', opsTab: 'schedules', teamTask: null };
   }
   if (clean.startsWith('/plugins')) {
     return { authRoute: null, nav: 'plugins', settingsSection: 'models', opsTab: 'schedules' };
@@ -705,6 +734,9 @@ interface WakeupPayloadMeta {
   token_id?: string;
   job_id?: string;
   job_state?: string;
+  group_id?: string;
+  group_title?: string;
+  group_state?: string;
 }
 
 function extractWakeupPayload(payload?: Record<string, unknown>): WakeupPayloadMeta | null {
@@ -723,10 +755,30 @@ function extractWakeupPayload(payload?: Record<string, unknown>): WakeupPayloadM
     token_id: typeof raw.token_id === 'string' && raw.token_id.trim() ? raw.token_id.trim() : undefined,
     job_id: typeof raw.job_id === 'string' && raw.job_id.trim() ? raw.job_id.trim() : undefined,
     job_state: typeof raw.job_state === 'string' && raw.job_state.trim() ? raw.job_state.trim() : undefined,
+    group_id: typeof raw.group_id === 'string' && raw.group_id.trim() ? raw.group_id.trim() : undefined,
+    group_title: typeof raw.group_title === 'string' && raw.group_title.trim() ? raw.group_title.trim() : undefined,
+    group_state: typeof raw.group_state === 'string' && raw.group_state.trim() ? raw.group_state.trim() : undefined,
   };
 }
 
 function formatWakeupNotice(wakeup: WakeupPayloadMeta): { label: string; text: string; isError: boolean } {
+  if (wakeup.source === 'group_result') {
+    const title = wakeup.group_title || 'Team work';
+    const state = (wakeup.group_state || '').toLowerCase();
+    if (!state || state === 'done') {
+      return { label: 'Team', text: `${title} finished`, isError: false };
+    }
+    if (state === 'partial') {
+      return { label: 'Team', text: `${title} finished with some issues`, isError: false };
+    }
+    if (state === 'failed') {
+      return { label: 'Team', text: `${title} didn't finish`, isError: true };
+    }
+    if (state === 'cancelled') {
+      return { label: 'Team', text: `${title} stopped`, isError: false };
+    }
+    return { label: 'Team', text: `${title} updated`, isError: false };
+  }
   const specialistLabel = wakeup.specialist_name || wakeup.specialist_id || 'Specialist';
   if (wakeup.source === 'staff_clarification') {
     return {
@@ -849,6 +901,20 @@ function extractTurnMessageItems(params: {
       const resp = fr.response || {};
       const errText = typeof resp.error === 'string' && resp.error.trim() ? resp.error : '';
       const isError = Boolean(errText || resp.is_error);
+      const delegatedGroupId =
+        toolName === 'aura_staff_delegate' && !isError ? extractDelegatedGroupId(resp) : undefined;
+      if (delegatedGroupId) {
+        items.push({
+          id: seq > 0 ? `ev-${seq}-team-${idx}` : `${fallbackId}-team-${idx}`,
+          role: 'team_work',
+          teamGroupId: delegatedGroupId,
+          content: '',
+          sequence,
+          turnId,
+          createdAt,
+        });
+        return;
+      }
       const respContent =
         errText ||
         (typeof resp.output === 'string'
@@ -975,15 +1041,22 @@ function upsertCommandTimelineItem(
   prev: ChatTimelineItem[],
   id: string,
   content: string,
-  opts?: { isError?: boolean; removeProgressId?: string },
+  opts?: { isError?: boolean; removeProgressId?: string; teamGroupId?: string },
 ): ChatTimelineItem[] {
   const base = opts?.removeProgressId ? prev.filter((i) => i.id !== opts.removeProgressId) : [...prev];
-  const item: ChatTimelineItem = {
-    id,
-    role: 'system',
-    content,
-    isError: opts?.isError,
-  };
+  const item: ChatTimelineItem = opts?.teamGroupId
+    ? {
+        id,
+        role: 'team_work',
+        teamGroupId: opts.teamGroupId,
+        content: '',
+      }
+    : {
+        id,
+        role: 'system',
+        content,
+        isError: opts?.isError,
+      };
   const idx = base.findIndex((i) => i.id === id);
   if (idx >= 0) {
     base[idx] = item;
@@ -1101,6 +1174,19 @@ function mapSessionEventsToTimeline(events: SessionEvent[]): ChatTimelineItem[] 
         turnId,
         createdAt,
       });
+    } else if (kind === 'command.result') {
+      const groupId = extractDelegatedGroupId(payload);
+      if (groupId) {
+        out.push({
+          id: `ev-${seq}`,
+          role: 'team_work',
+          teamGroupId: groupId,
+          content: '',
+          sequence: seq,
+          turnId,
+          createdAt,
+        });
+      }
     } else if (kind.startsWith('tool.') || ev.tool_name || typeof payload?.tool_name === 'string') {
       const toolKind: 'call' | 'response' =
         kind === 'tool.completed' || kind === 'tool.failed' ? 'response' : 'call';
@@ -1212,6 +1298,15 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [opsTab, setOpsTab] = useState<OpsTab>(initialRoute.opsTab);
   const [inboxTab, setInboxTab] = useState<InboxTabId>(initialRoute.inboxTab || 'needs_you');
   const [inboxItem, setInboxItem] = useState<{ kind: string; id: string } | null>(initialRoute.inboxItem || null);
+  const [teamTask, setTeamTask] = useState<{ groupId: string; position: number } | null>(initialRoute.teamTask || null);
+  const [teamGroups, setTeamGroups] = useState<TeamGroup[]>([]);
+  const [teamGroupsLoading, setTeamGroupsLoading] = useState(false);
+  const [teamGroupsError, setTeamGroupsError] = useState<string | null>(null);
+  const [teamLastUpdatedAt, setTeamLastUpdatedAt] = useState<string | null>(null);
+  const [highlightedTeamGroupId, setHighlightedTeamGroupId] = useState<string | null>(null);
+  const fetchedTeamGroupIdsRef = useRef<Set<string>>(new Set());
+  const teamGroupsRef = useRef<TeamGroup[]>(teamGroups);
+  teamGroupsRef.current = teamGroups;
   const [inboxNeedsCount, setInboxNeedsCount] = useState<number | null>(null);
   const [inboxUpdatesUnseen, setInboxUpdatesUnseen] = useState<number>(0);
   const [pendingAskAbout, setPendingAskAbout] = useState<AskAboutContext | null>(null);
@@ -1294,7 +1389,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [addProjectOpen, setAddProjectOpen] = useState(false);
   const [addProjectInitialNodeId, setAddProjectInitialNodeId] = useState<string | undefined>(undefined);
   const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false);
-  const [latestActivityFrame, setLatestActivityFrame] = useState<HubFrame | null>(null);
+  const [, setLatestActivityFrame] = useState<HubFrame | null>(null);
   const [latestDiagnosticsFrame, setLatestDiagnosticsFrame] = useState<HubFrame | null>(null);
   const [, setLatestBroadcastFrame] = useState<HubFrame | null>(null);
   const [latestSecurityFrame, setLatestSecurityFrame] = useState<HubFrame | null>(null);
@@ -1569,6 +1664,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     setOpsTab(parsed.opsTab);
     if (parsed.inboxTab) setInboxTab(parsed.inboxTab);
     setInboxItem(parsed.inboxItem ?? null);
+    setTeamTask(parsed.teamTask ?? null);
     if (parsed.sessionIdFromUrl) {
       setActiveSessionId(parsed.sessionIdFromUrl);
     }
@@ -1627,6 +1723,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       setOpsTab(parsed.opsTab);
       if (parsed.inboxTab) setInboxTab(parsed.inboxTab);
       setInboxItem(parsed.inboxItem ?? null);
+      setTeamTask(parsed.teamTask ?? null);
       if (parsed.sessionIdFromUrl && parsed.sessionIdFromUrl !== activeSessionRef.current) {
         clearPendingDeltas();
         setActiveSessionId(parsed.sessionIdFromUrl);
@@ -1641,6 +1738,50 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     const res = await client.listProjects(true).catch(() => ({ projects: [], general_session_count: 0 }));
     setProjects(res.projects || []);
   }, [client]);
+
+  const loadTeamGroups = useCallback(async () => {
+    setTeamGroupsLoading(true);
+    setTeamGroupsError(null);
+    try {
+      const res = await client.listTeamGroups({ view: 'all', limit: 100 });
+      setTeamGroups((prev) => mergeTeamGroups(prev, res.groups || []));
+      setTeamLastUpdatedAt(res.generated_at || new Date().toISOString());
+    } catch (err) {
+      if (err instanceof AuraApiError && err.status === 503) {
+        setTeamGroupsError(null);
+      } else {
+        setTeamGroupsError(err instanceof Error ? err.message : 'Failed to load team work');
+      }
+    } finally {
+      setTeamGroupsLoading(false);
+    }
+  }, [client]);
+
+  useEffect(() => {
+    const missingIds: string[] = [];
+    for (const item of timeline) {
+      if (item.role !== 'team_work' || !item.teamGroupId) continue;
+      const gid = item.teamGroupId;
+      if (teamGroupsRef.current.some((g) => g.id === gid)) continue;
+      if (fetchedTeamGroupIdsRef.current.has(gid)) continue;
+      fetchedTeamGroupIdsRef.current.add(gid);
+      missingIds.push(gid);
+    }
+    if (missingIds.length === 0) return;
+    for (const gid of missingIds) {
+      void client
+        .getTeamGroup(gid)
+        .then((group) => {
+          if (group && group.id) {
+            setTeamGroups((prev) => mergeTeamGroup(prev, group));
+            setTeamLastUpdatedAt(new Date().toISOString());
+          }
+        })
+        .catch(() => {
+          fetchedTeamGroupIdsRef.current.delete(gid);
+        });
+    }
+  }, [timeline, client]);
 
   useEffect(() => {
     if (!activeSessionId) {
@@ -1732,6 +1873,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     setCanvasPanels(panelList);
     setNodeTargets(targetList);
     setProjects(projRes.projects || []);
+    void loadTeamGroups();
     void client
       .getInbox({ view: 'needs', limit: 1 })
       .then((res) => {
@@ -2080,6 +2222,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         void client.listCanvasPanels().then(setCanvasPanels).catch(() => undefined);
         void client.listNodeTargets().then(setNodeTargets).catch(() => undefined);
         void refreshProjectsList();
+        void loadTeamGroups();
       },
       onAudio: (audioFrame) => {
         setInboundAudioFrame(audioFrame);
@@ -2374,12 +2517,17 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             const lines = Array.isArray(payload.lines)
               ? (payload.lines as string[]).join('\n')
               : String(payload.message || '');
+            const delegatedGroupId = extractDelegatedGroupId(payload);
             setTimeline((prev) =>
               upsertCommandTimelineItem(prev, cmdId, lines || frame.type, {
                 isError: Boolean(payload.diagnostic),
                 removeProgressId: commandId ? `cmd-progress-${commandId}` : undefined,
+                teamGroupId: delegatedGroupId,
               }),
             );
+            if (delegatedGroupId) {
+              void loadTeamGroups();
+            }
             if (payload.confirmation_required && typeof payload.operation_id === 'string') {
               const alreadyHandled = commandId && handledCommandModalsRef.current.has(commandId);
               if (!alreadyHandled) {
@@ -2571,7 +2719,14 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           }
         } else if (frame.stream === 'activity') {
           setLatestActivityFrame(frame);
-          if (frame.type === 'activity.staff.clarification') {
+          if (frame.type === 'team.group.updated') {
+            const incoming = payload as unknown as TeamGroup;
+            if (incoming && typeof incoming.id === 'string' && incoming.id) {
+              setTeamGroups((prev) => mergeTeamGroup(prev, incoming));
+              setTeamLastUpdatedAt(new Date().toISOString());
+              setTeamGroupsError(null);
+            }
+          } else if (frame.type === 'activity.staff.clarification') {
             const tokenId = String(payload.token_id || '');
             const state = String(payload.state || '').toLowerCase();
             if (tokenId) {
@@ -2961,6 +3116,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     me,
     client,
     loadSessionEvents,
+    loadTeamGroups,
     navigate,
     openCommandConfirmationModal,
     refreshProjectsList,
@@ -3117,9 +3273,12 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     setProjectSwitcherOpen(false);
   };
 
-  const handleSelectSession = async (sid: string) => {
+  const handleSelectSession = async (sid: string, keepTeamHighlight = false) => {
     clearPendingDeltas();
     setPendingAskAbout(null);
+    if (!keepTeamHighlight) {
+      setHighlightedTeamGroupId(null);
+    }
     setActiveSessionId(sid);
     const chosen = sessions.find((s) => s.id === sid);
     setActiveProjectId(chosen?.project_id || null);
@@ -3382,12 +3541,17 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       if (res.kind === 'command') {
         setActiveTurnSessionId((curr) => (curr === sid ? null : curr));
         const cmdId = res.command_id ? `cmd-${res.command_id}` : `cmd-res-${Date.now()}`;
+        const delegatedGroupId = extractDelegatedGroupId(res.data);
         setTimeline((prev) =>
           upsertCommandTimelineItem(prev, cmdId, (res.lines || []).join('\n'), {
             isError: Boolean(res.diagnostic),
             removeProgressId: res.command_id ? `cmd-progress-${res.command_id}` : undefined,
+            teamGroupId: delegatedGroupId,
           }),
         );
+        if (delegatedGroupId) {
+          void loadTeamGroups();
+        }
         if (res.confirmation_required && res.operation_id) {
           const alreadyHandled = res.command_id && handledCommandModalsRef.current.has(res.command_id);
           if (!alreadyHandled) {
@@ -3982,6 +4146,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   }
 
   const inboxCount = inboxNeedsCount ?? approvals.length + clarifications.length;
+  const activeTeamWorkingCount = teamGroups.filter((g) => isActiveTeamGroup(g)).length;
   const toolLogs = timeline.filter((i) => i.role === 'tool');
   const shellClasses = [
     'workspace-shell',
@@ -3997,6 +4162,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     const personaLabel = personaDisplayNameById.get(s.agent_id) || s.agent_id;
     const relTime = formatRelativeTimeShort(s.updated_at || s.created_at);
     const isRunning = activeTurnSessionId === s.id;
+    const teamCounts = computeSessionTeamCounts(teamGroups, s.id, s.team);
+    const hasNeedsYou = Boolean(s.needs_you) || teamCounts.needs_you > 0;
     return (
       <div
         key={s.id}
@@ -4028,9 +4195,23 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               </div>
               <span className="session-row-meta">
                 <span>{personaLabel}</span>
-                {Boolean(s.needs_you) && (
-                  <span className="badge badge-warn" data-testid={`session-needs-you-${s.id}`}>
+                {hasNeedsYou && (
+                  <span
+                    className="team-rail-mark team-rail-mark-needs"
+                    data-testid={
+                      teamCounts.needs_you > 0 ? `session-team-mark-${s.id}` : `session-needs-you-${s.id}`
+                    }
+                  >
                     Needs you
+                  </span>
+                )}
+                {!hasNeedsYou && teamCounts.working > 0 && (
+                  <span
+                    className="team-rail-mark team-rail-mark-working"
+                    data-testid={`session-team-mark-${s.id}`}
+                  >
+                    <span className="ui-status-dot" aria-hidden="true" />
+                    <span>{teamCounts.working === 1 ? 'Working' : `${teamCounts.working} working`}</span>
                   </span>
                 )}
                 {showProjectTag && (s.project_name || s.project_id) && (
@@ -4124,7 +4305,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             [
               { id: 'chat', label: 'Chat', path: '/chat', icon: <MessageSquareIcon size={16} /> },
               { id: 'inbox', label: 'Inbox', path: '/inbox', icon: <InboxIcon size={16} />, badge: inboxCount },
-              { id: 'agents', label: 'Live Agents', path: '/agents', icon: <ActivityIcon size={16} /> },
+              { id: 'team', label: 'Team', path: '/team', icon: <UsersIcon size={16} /> },
               { id: 'plugins', label: 'Plugins', path: '/plugins', icon: <PuzzleIcon size={16} /> },
               { id: 'canvas', label: 'Canvas', path: '/canvas', icon: <LayoutIcon size={16} /> },
               { id: 'ops', label: 'Operations', path: '/operations', icon: <ShieldAlertIcon size={16} /> },
@@ -4145,6 +4326,11 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               {!railCollapsed && 'badge' in item && item.badge > 0 && (
                 <span className="badge badge-warn mono" data-testid="inbox-badge" aria-live="polite">
                   {item.badge}
+                </span>
+              )}
+              {!railCollapsed && item.id === 'team' && activeTeamWorkingCount > 0 && (
+                <span className="team-nav-count" data-testid="team-nav-working-count">
+                  {activeTeamWorkingCount} working
                 </span>
               )}
               {!railCollapsed && item.id === 'inbox' && inboxCount === 0 && inboxUpdatesUnseen > 0 && (
@@ -4593,8 +4779,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               )
             ) : (
               <span className="topbar-title">
-                {nav === 'agents'
-                  ? 'Live Agents'
+                {nav === 'team'
+                  ? 'Team'
                   : nav === 'canvas'
                     ? 'Canvas'
                     : nav === 'inbox'
@@ -5080,17 +5266,50 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               );
               setInboxNeedsCount((prev) => (prev !== null ? Math.max(0, prev - 1) : prev));
             }}
+            teamGroups={teamGroups}
+            sessions={sessions}
+            highlightedTeamGroupId={highlightedTeamGroupId}
+            onOpenTeamTask={(gid, pos) => {
+              navigate(`/team/${encodeURIComponent(gid)}/${pos}`);
+            }}
+            onJumpToTeamChat={(sid, gid) => {
+              setHighlightedTeamGroupId(gid);
+              void handleSelectSession(sid, true);
+            }}
+            onInspectWorktreeDiff={(branch) => {
+              setWorkbenchWorktree(branch);
+              setWorkbenchTab('diff');
+              setDrawerTab('workbench');
+              setDrawerOpen(true);
+            }}
+            onTeamMutated={loadTeamGroups}
           />
         ) : (
           <main className="stage-scroll">
             <div className="content-body">
               <Suspense fallback={<CardSkeleton />}>
-                {nav === 'agents' && (
-                  <CommandCenterScreen
+                {nav === 'team' && (
+                  <TeamScreen
                     client={client}
-                    latestActivityFrame={latestActivityFrame}
-                    activeSessionId={activeSessionId}
+                    groups={teamGroups}
+                    loading={teamGroupsLoading}
+                    loadError={teamGroupsError}
+                    disconnected={wsStatus !== 'connected' && wsStatus !== 'connecting'}
+                    lastUpdatedAt={teamLastUpdatedAt}
                     deviceId={me.device_id}
+                    approvals={approvals}
+                    selectedTask={teamTask}
+                    onSelectTask={(gid, pos) => {
+                      navigate(`/team/${encodeURIComponent(gid)}/${pos}`);
+                    }}
+                    onClearSelectedTask={() => {
+                      navigate('/team');
+                    }}
+                    onOpenChat={(sessionId) => {
+                      void handleSelectSession(sessionId);
+                    }}
+                    onStartChat={() => navigate('/chat')}
+                    onOpenPersonas={() => navigate('/settings/personas')}
                     onInspectWorktreeDiff={(branch) => {
                       setWorkbenchWorktree(branch);
                       setWorkbenchTab('diff');
@@ -5098,29 +5317,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                       setDrawerOpen(true);
                       navigate('/chat');
                     }}
-                    onOpenParentSession={(sessionId) => {
-                      setActiveSessionId(sessionId);
-                      navigate(`/chat/${encodeURIComponent(sessionId)}`);
-                    }}
-                    onRetryRunInChat={(prompt, sessionId) => {
-                      if (sessionId) {
-                        setActiveSessionId(sessionId);
-                        navigate(`/chat/${encodeURIComponent(sessionId)}`);
-                      } else {
-                        navigate('/chat');
-                      }
-                      void handleSendMessage(
-                        {
-                          text: prompt,
-                          tierHint: '',
-                          effortHint: '',
-                          skill: '',
-                          attachmentIds: [],
-                          projectId: activeProject?.id || null,
-                        },
-                        sessionId,
-                      );
-                    }}
+                    onResolveApproval={handleResolveApproval}
+                    onReload={loadTeamGroups}
                   />
                 )}
                 {nav === 'plugins' && (
@@ -5287,7 +5485,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               [
                 { id: 'workbench', label: 'Coding Workbench' },
                 { id: 'canvas', label: `Canvas (${canvasPanels.length})` },
-                { id: 'trace', label: 'Live Agents' },
+                { id: 'trace', label: 'Team' },
               ] as const
             ).map((t) => (
               <button
@@ -5330,35 +5528,34 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 />
               )}
               {drawerTab === 'trace' && (
-                <CommandCenterScreen
+                <TeamScreen
                   client={client}
-                  latestActivityFrame={latestActivityFrame}
-                  activeSessionId={activeSessionId}
+                  groups={teamGroups}
+                  loading={teamGroupsLoading}
+                  loadError={teamGroupsError}
+                  disconnected={wsStatus !== 'connected' && wsStatus !== 'connecting'}
+                  lastUpdatedAt={teamLastUpdatedAt}
                   deviceId={me.device_id}
+                  approvals={approvals}
+                  sessionFilterId={activeSessionId}
+                  onSelectTask={(gid, pos) => {
+                    navigate(`/team/${encodeURIComponent(gid)}/${pos}`);
+                  }}
+                  onClearSelectedTask={() => {
+                    navigate('/team');
+                  }}
+                  onOpenChat={(sessionId) => {
+                    void handleSelectSession(sessionId);
+                  }}
+                  onStartChat={() => setDrawerOpen(false)}
+                  onOpenPersonas={() => navigate('/settings/personas')}
                   onInspectWorktreeDiff={(branch) => {
                     setWorkbenchWorktree(branch);
                     setWorkbenchTab('diff');
                     setDrawerTab('workbench');
                   }}
-                  onOpenParentSession={(sessionId) => {
-                    setActiveSessionId(sessionId);
-                  }}
-                  onRetryRunInChat={(prompt, sessionId) => {
-                    if (sessionId) {
-                      setActiveSessionId(sessionId);
-                    }
-                    void handleSendMessage(
-                      {
-                        text: prompt,
-                        tierHint: '',
-                        effortHint: '',
-                        skill: '',
-                        attachmentIds: [],
-                        projectId: activeProject?.id || null,
-                      },
-                      sessionId,
-                    );
-                  }}
+                  onResolveApproval={handleResolveApproval}
+                  onReload={loadTeamGroups}
                 />
               )}
             </Suspense>

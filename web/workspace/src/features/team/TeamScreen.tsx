@@ -1,0 +1,255 @@
+import { useState } from 'react';
+import type { AuraWorkspaceClient } from '../../api/client';
+import type { ApprovalCard, ApprovalResolveAction, TeamGroup } from '../../api/types';
+import { StopCircleIcon } from '../../components/Icons';
+import { Button, EmptyState, LoadError, Skeleton, ViewTabs } from '../../components/ui';
+import { TeamTaskDetail } from './TeamTaskDetail';
+import { WorkCard } from './WorkCard';
+import { stopAllTeamWork } from './teamActions';
+import {
+  formatTeamClockTime,
+  isActiveTeamGroup,
+  isSettledTeamGroup,
+} from './teamUtils';
+
+export interface TeamScreenProps {
+  client: AuraWorkspaceClient;
+  groups: readonly TeamGroup[];
+  loading: boolean;
+  loadError: string | null;
+  disconnected?: boolean;
+  lastUpdatedAt?: string | null;
+  deviceId?: string;
+  approvals?: readonly ApprovalCard[];
+  selectedTask?: { groupId: string; position: number } | null;
+  sessionFilterId?: string;
+  onSelectTask: (groupId: string, position: number) => void;
+  onClearSelectedTask: () => void;
+  onOpenChat: (sessionId: string) => void;
+  onStartChat: () => void;
+  onOpenPersonas: () => void;
+  onInspectWorktreeDiff?: (branch: string) => void;
+  onResolveApproval?: (card: ApprovalCard, action: ApprovalResolveAction) => Promise<void>;
+  onReload: () => Promise<void> | void;
+}
+
+type TeamTabId = 'working' | 'personas';
+
+export function TeamScreen({
+  client,
+  groups,
+  loading,
+  loadError,
+  disconnected = false,
+  lastUpdatedAt,
+  deviceId,
+  approvals = [],
+  selectedTask,
+  sessionFilterId,
+  onSelectTask,
+  onClearSelectedTask,
+  onOpenChat,
+  onStartChat,
+  onOpenPersonas,
+  onInspectWorktreeDiff,
+  onResolveApproval,
+  onReload,
+}: TeamScreenProps) {
+  const [stoppingAll, setStoppingAll] = useState(false);
+  const [stopAllError, setStopAllError] = useState<string | null>(null);
+
+  if (selectedTask) {
+    return (
+      <TeamTaskDetail
+        groupId={selectedTask.groupId}
+        position={selectedTask.position}
+        groups={groups}
+        client={client}
+        deviceId={deviceId}
+        approvals={approvals}
+        disconnected={disconnected}
+        lastUpdatedAt={lastUpdatedAt}
+        onBack={onClearSelectedTask}
+        onOpenChat={onOpenChat}
+        onInspectWorktreeDiff={onInspectWorktreeDiff}
+        onResolveApproval={onResolveApproval}
+        onGroupMutated={onReload}
+      />
+    );
+  }
+
+  const scopedGroups = sessionFilterId
+    ? groups.filter((g) => g.session_id === sessionFilterId)
+    : groups;
+  const activeGroups = scopedGroups.filter((g) => isActiveTeamGroup(g));
+  const needsYouGroups = scopedGroups.filter((g) => g.needs_you);
+  const workingGroups = scopedGroups.filter((g) => isActiveTeamGroup(g) && !g.needs_you);
+  const finishedGroups = scopedGroups.filter((g) => isSettledTeamGroup(g) && !g.needs_you);
+  const lastUpdatedLabel = formatTeamClockTime(lastUpdatedAt || scopedGroups[0]?.updated_at);
+
+  const handleStopEverything = async () => {
+    setStoppingAll(true);
+    setStopAllError(null);
+    try {
+      await stopAllTeamWork(client);
+      await onReload();
+    } catch (err) {
+      setStopAllError(err instanceof Error ? err.message : 'Something went wrong.');
+    } finally {
+      setStoppingAll(false);
+    }
+  };
+
+  const handleTabChange = (tab: TeamTabId) => {
+    if (tab === 'personas') {
+      onOpenPersonas();
+    }
+  };
+
+  return (
+    <section className="team-page" data-testid="team-screen">
+      <header className="team-page-header">
+        <h1 className="team-page-title">Team</h1>
+        {activeGroups.length > 0 ? (
+          <Button
+            variant="line"
+            size="sm"
+            icon={<StopCircleIcon size={15} />}
+            busy={stoppingAll}
+            testId="team-stop-everything"
+            onClick={handleStopEverything}
+          >
+            Stop everything
+          </Button>
+        ) : null}
+      </header>
+
+      <ViewTabs<TeamTabId>
+        ariaLabel="Team sections"
+        activeId="working"
+        tabs={[
+          {
+            id: 'working',
+            label: 'Working now',
+            count: activeGroups.length > 0 ? activeGroups.length : undefined,
+          },
+          { id: 'personas', label: 'Personas' },
+        ]}
+        onChange={handleTabChange}
+        testId="team-view-tabs"
+      />
+
+      {stopAllError ? (
+        <div className="team-action-error" role="alert">
+          {stopAllError}
+        </div>
+      ) : null}
+
+      {disconnected ? (
+        <LoadError
+          variant="offline"
+          title="Can't reach Aura"
+          description="Work on your Aura server continues."
+          lastUpdated={lastUpdatedLabel || undefined}
+          retryLabel="Try again"
+          onRetry={onReload}
+          testId="team-offline-banner"
+        />
+      ) : null}
+
+      {loading && scopedGroups.length === 0 ? (
+        <Skeleton rows={3} label="Loading" testId="team-loading-skeleton" />
+      ) : loadError && scopedGroups.length === 0 ? (
+        <LoadError
+          variant="failed"
+          title="Couldn't load the work"
+          description="The work itself is not affected. This is only the list."
+          retryLabel="Try again"
+          onRetry={onReload}
+          testId="team-load-error"
+        />
+      ) : scopedGroups.length === 0 ? (
+        <EmptyState
+          title="Nobody is working right now"
+          description="Give Aura a big job in any chat. It splits the work, and you can follow it here."
+          action={{
+            label: 'Start a chat',
+            onClick: onStartChat,
+          }}
+          testId="team-empty-state"
+        />
+      ) : (
+        <div className="team-sections">
+          {needsYouGroups.length > 0 ? (
+            <section className="team-section" aria-label="Needs you" data-testid="team-section-needs-you">
+              <h2 className="team-section-heading">Needs you</h2>
+              <div className="team-card-stack">
+                {needsYouGroups.map((group) => (
+                  <WorkCard
+                    key={group.id}
+                    group={group}
+                    client={client}
+                    deviceId={deviceId}
+                    approvals={approvals}
+                    showSessionName
+                    onOpenTask={onSelectTask}
+                    onOpenChat={onOpenChat}
+                    onInspectWorktreeDiff={onInspectWorktreeDiff}
+                    onResolveApproval={onResolveApproval}
+                    onGroupMutated={onReload}
+                  />
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          {workingGroups.length > 0 ? (
+            <section className="team-section" aria-label="Working" data-testid="team-section-working">
+              <h2 className="team-section-heading">Working</h2>
+              <div className="team-card-stack">
+                {workingGroups.map((group) => (
+                  <WorkCard
+                    key={group.id}
+                    group={group}
+                    client={client}
+                    deviceId={deviceId}
+                    approvals={approvals}
+                    showSessionName
+                    onOpenTask={onSelectTask}
+                    onOpenChat={onOpenChat}
+                    onInspectWorktreeDiff={onInspectWorktreeDiff}
+                    onResolveApproval={onResolveApproval}
+                    onGroupMutated={onReload}
+                  />
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          {finishedGroups.length > 0 ? (
+            <section className="team-section" aria-label="Finished" data-testid="team-section-finished">
+              <h2 className="team-section-heading">Finished</h2>
+              <div className="team-card-stack">
+                {finishedGroups.map((group) => (
+                  <WorkCard
+                    key={group.id}
+                    group={group}
+                    client={client}
+                    deviceId={deviceId}
+                    approvals={approvals}
+                    showSessionName
+                    onOpenTask={onSelectTask}
+                    onOpenChat={onOpenChat}
+                    onInspectWorktreeDiff={onInspectWorktreeDiff}
+                    onResolveApproval={onResolveApproval}
+                    onGroupMutated={onReload}
+                  />
+                ))}
+              </div>
+            </section>
+          ) : null}
+        </div>
+      )}
+    </section>
+  );
+}

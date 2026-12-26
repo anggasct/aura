@@ -96,6 +96,10 @@ import type {
   SystemUpdateJobAcceptedResponse,
   SystemUpdateRollbackRequest,
   SystemUpdateStatusResponse,
+  TeamGroup,
+  TeamGroupsResponse,
+  TeamGroupsView,
+  TeamTaskDetailResponse,
   TestConnectionResponse,
   UnlockProof,
   UpdateFolderInput,
@@ -951,6 +955,47 @@ export class AuraWorkspaceClient {
       `/v1/app/activity/runs/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/trace?limit=${limit}`,
       { method: 'GET' },
     );
+  }
+
+  async listTeamGroups(params?: {
+    view?: TeamGroupsView;
+    sessionId?: string;
+    limit?: number;
+  }): Promise<TeamGroupsResponse> {
+    const q = new URLSearchParams();
+    if (params?.view) q.set('view', params.view);
+    if (params?.sessionId) q.set('session_id', params.sessionId);
+    if (params?.limit) q.set('limit', String(params.limit));
+    const qs = q.toString();
+    const res = await this.bridge.request<TeamGroupsResponse>(
+      `/v1/app/team/groups${qs ? `?${qs}` : ''}`,
+      { method: 'GET' },
+    );
+    return {
+      generated_at: res?.generated_at || '',
+      groups: Array.isArray(res?.groups) ? res.groups : [],
+    };
+  }
+
+  async getTeamGroup(groupId: string): Promise<TeamGroup> {
+    return this.bridge.request<TeamGroup>(
+      `/v1/app/team/groups/${encodeURIComponent(groupId)}`,
+      { method: 'GET' },
+    );
+  }
+
+  async getTeamTaskDetail(childId: string, limit = 50): Promise<TeamTaskDetailResponse> {
+    const q = new URLSearchParams();
+    if (limit) q.set('limit', String(limit));
+    const qs = q.toString();
+    const res = await this.bridge.request<TeamTaskDetailResponse>(
+      `/v1/app/team/tasks/${encodeURIComponent(childId)}${qs ? `?${qs}` : ''}`,
+      { method: 'GET' },
+    );
+    return {
+      ...res,
+      events: Array.isArray(res?.events) ? res.events : [],
+    };
   }
 
   async listCanvasPanels(sessionId?: string): Promise<CanvasPanel[]> {
