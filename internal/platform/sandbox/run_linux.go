@@ -181,12 +181,23 @@ func run(ctx context.Context, spec *Spec, _ Primitives, command string, args ...
 }
 
 func runWithCgroups(ctx context.Context, cgroups *cgroupHost, spec *Spec, command string, args ...string) (Result, error) {
-	if spec.AllowNetwork {
-		return Result{}, Errorf(ErrorCodeSandboxUnavailable, "network access is not available in this sandbox")
-	}
 	resolved, err := resolveExecutable(command)
 	if err != nil {
 		return Result{}, err
+	}
+	return runChildSpecWithCgroups(ctx, cgroups, spec, resolved, args, nil)
+}
+
+func runCanaryWithCgroups(ctx context.Context, cgroups *cgroupHost, spec *Spec, target canaryTarget) (Result, error) {
+	if err := spec.validate(); err != nil {
+		return Result{}, err
+	}
+	return runChildSpecWithCgroups(ctx, cgroups, spec, "", nil, &target)
+}
+
+func runChildSpecWithCgroups(ctx context.Context, cgroups *cgroupHost, spec *Spec, command string, args []string, canary *canaryTarget) (Result, error) {
+	if spec.AllowNetwork {
+		return Result{}, Errorf(ErrorCodeSandboxUnavailable, "network access is not available in this sandbox")
 	}
 	if err := ctx.Err(); err != nil {
 		return Result{}, Errorf(ErrorCodeSandboxUnavailable, "start child: %v", err)
@@ -205,8 +216,9 @@ func runWithCgroups(ctx context.Context, cgroups *cgroupHost, spec *Spec, comman
 		ReadWritePaths:     spec.ReadWritePaths,
 		AllowEnv:           spec.AllowEnv,
 		Limits:             spec.Limits,
-		Command:            resolved,
+		Command:            command,
 		Args:               args,
+		Canary:             canary,
 	})
 	if err != nil {
 		return Result{}, Errorf(ErrorCodeSandboxInitFailed, "encode child config: %v", err)

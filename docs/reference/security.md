@@ -52,21 +52,33 @@ Manage API keys, bot tokens, and service credentials directly in **Settings → 
 
 ## Operating System Sandboxing (Linux vs. macOS & Windows)
 
-When Aura runs shell commands, code scripts, or a headless browser, it isolates them from the rest of your system whenever your operating system supports it:
+When Aura runs file tools, shell commands, code scripts, or a headless browser—either on the main server or on a connected device—what holds the action depends on the operating system and the tool:
 
-### Linux (Full OS Sandbox)
+| Operating System / State | File Tools (`read_file`, `write_file`, etc.) | Commands (`exec`, `code_execute`) | Status Reported |
+| --- | --- | --- | --- |
+| **Linux (with full OS sandbox)** | Confined to opened folders via `os.Root` | Held inside opened folders by Landlock, seccomp, namespaces, and cgroups v2 (no network) | `locked` (`linux_landlock`) |
+| **Linux (missing cgroups v2 / Landlock)** | Confined to opened folders via `os.Root` | Not OS-sandboxed; refuses `locked` commands and requires explicit approval for `open` commands | `open` (e.g. `cgroup_v2_missing`, `landlock_unavailable`) |
+| **macOS** | Confined to opened folders via `os.Root` | Not OS-sandboxed; can reach everything your account can reach and requires explicit approval | `open` (`macos_unconfined`) |
+| **Windows** | Confined to opened folders via `os.Root` | Not OS-sandboxed; can reach everything your account can reach and requires explicit approval | `open` (`windows_unconfined`) |
 
-On Linux servers running with sandboxing enabled (the default), Aura restricts tool processes using Linux kernel isolation:
+### Linux (Full OS Sandbox & Canary Verification)
+
+On Linux servers and Linux device nodes running with sandboxing enabled, Aura restricts tool processes using Linux kernel isolation:
 
 - **Filesystem Isolation (Landlock):** Tools can only access the specific project folders you attached and minimal read-only system files.
 - **System Call Filtering (seccomp):** Blocks dangerous system calls tailored to each tool type (shell, code runner, browser, or virtual desktop).
 - **Network Isolation:** Code scripts and isolated tools run with internet access turned off by default unless explicitly permitted.
 - **Resource Limits (cgroups v2):** Enforces strict memory, CPU, process count, and disk space caps so a runaway script cannot freeze your machine.
-- **Fail-Closed Safety:** If a required Linux sandbox feature is unavailable on your server while enforcement is on, Aura refuses to run the tool unconfined and tells you what is missing in `aura status`.
+- **Live Canary Verification:** Connected Linux devices run a real isolation canary in an isolated temporary directory on connect, after folder changes, and once a day—attempting both an outside read and an outside write and verifying both fail with `EACCES`/`EPERM`.
+- **Fail-Closed Safety:** If a required Linux sandbox feature is unavailable while enforcement is on, Aura refuses to run `locked` commands unconfined (`containment_unavailable`) and surfaces the exact missing requirement in `aura status`, `aura node status`, and device approval cards.
 
-### macOS & Windows (Honest Core Posture)
+### macOS & Windows (Honest `open` / Core Posture)
 
-macOS and Windows do not provide Linux's Landlock/seccomp kernel sandboxes. On those systems, Aura runs in its **Core** profile and clearly displays this status in `aura status` and in the Desktop App's status badge rather than pretending kernel isolation is active.
+macOS and Windows do not provide Linux's Landlock/seccomp kernel sandboxes. On those systems (and on Linux hosts without delegated cgroups v2 or Landlock):
+
+- File tools still check and enforce the opened folder boundary using kernel-enforced directory roots (`os.Root`).
+- Shell and code commands (`exec`, `code_execute`) run with `open` containment (`host_os_core`). Aura displays this status honestly in `aura status`, `aura node status`, and approval cards rather than pretending kernel isolation is active.
+- Every `open` command requires explicit owner confirmation (unless Full access / Bypass mode or whole-device access applies) and displays a clear warning: *"This command can reach everything of your account on &lt;device&gt;, not only your folders."*
 
 ## Additional Safeguards
 

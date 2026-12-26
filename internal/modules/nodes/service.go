@@ -235,14 +235,83 @@ func (s *Service) PushPolicyUpdated(ctx context.Context, deviceID, reason string
 	}
 }
 
-func sandboxPostureFromNode(node *NodeRecord) string {
-	if node != nil && len(node.ExecutionProfileJSON) > 0 {
-		var prof ExecutionProfile
-		if json.Unmarshal(node.ExecutionProfileJSON, &prof) == nil && ValidSandboxPosture(prof.SandboxPosture) {
-			return prof.SandboxPosture
+func containmentDisplay(containment, reason string) string {
+	if reason == "" {
+		return containment
+	}
+	return containment + " (" + reason + ")"
+}
+
+func containmentFromNode(node *NodeRecord) (containment, reason, checkedAt string) {
+	if node == nil {
+		return ContainmentOpen, "node_unavailable", ""
+	}
+	var prof ExecutionProfile
+	if len(node.ExecutionProfileJSON) > 0 && json.Unmarshal(node.ExecutionProfileJSON, &prof) == nil {
+		checkedAt = strings.TrimSpace(prof.ContainmentAt)
+		switch strings.TrimSpace(prof.Containment) {
+		case ContainmentLocked:
+			if node.OSPlatform == "linux" && checkedAt != "" {
+				return ContainmentLocked, "", checkedAt
+			}
+			return ContainmentOpen, "containment_unverified", checkedAt
+		case ContainmentOpen:
+			r := strings.TrimSpace(prof.ContainmentReason)
+			if r == "" {
+				switch node.OSPlatform {
+				case "macos":
+					r = "macos_unconfined"
+				case "windows":
+					r = "windows_unconfined"
+				default:
+					r = "sandbox_unavailable"
+				}
+			}
+			return ContainmentOpen, r, checkedAt
 		}
 	}
-	if node != nil && node.OSPlatform == "linux" {
+	switch node.OSPlatform {
+	case "macos":
+		return ContainmentOpen, "macos_unconfined", ""
+	case "windows":
+		return ContainmentOpen, "windows_unconfined", ""
+	default:
+		return ContainmentOpen, "legacy_v1_unverified", ""
+	}
+}
+
+func protocolMajorFromNode(node *NodeRecord) int {
+	if node == nil {
+		return ProtocolMajorV1
+	}
+	if len(node.CapabilitiesManifestJSON) > 0 {
+		var manifest NodeManifest
+		if json.Unmarshal(node.CapabilitiesManifestJSON, &manifest) == nil && manifest.ProtocolMajor >= ProtocolMajorV2 {
+			return manifest.ProtocolMajor
+		}
+	}
+	if len(node.ExecutionProfileJSON) > 0 {
+		var prof ExecutionProfile
+		if json.Unmarshal(node.ExecutionProfileJSON, &prof) == nil && strings.TrimSpace(prof.Containment) != "" {
+			return ProtocolMajorV2
+		}
+	}
+	return ProtocolMajorV1
+}
+
+func accessModeFromNode(node *NodeRecord) string {
+	if node != nil && len(node.ExecutionProfileJSON) > 0 {
+		var prof ExecutionProfile
+		if json.Unmarshal(node.ExecutionProfileJSON, &prof) == nil && strings.TrimSpace(prof.AccessMode) == AccessModeWhole {
+			return AccessModeWhole
+		}
+	}
+	return AccessModeFolders
+}
+
+func sandboxPostureFromNode(node *NodeRecord) string {
+	containment, _, _ := containmentFromNode(node)
+	if containment == ContainmentLocked {
 		return SandboxPostureLinuxLandlock
 	}
 	return SandboxPostureHostOSCore
@@ -258,6 +327,8 @@ func (s *Service) broadcastPresence(ctx context.Context, node *NodeRecord) {
 			name = dev.Name
 		}
 	}
+	containment, containmentReason, containmentAt := containmentFromNode(node)
+	posture := sandboxPostureFromNode(node)
 	wsList, _ := s.store.ListWorkspaces(ctx, node.DeviceID)
 	wsViews := make([]PresenceWorkspaceView, 0, len(wsList))
 	for i := range wsList {
@@ -267,7 +338,7 @@ func (s *Service) broadcastPresence(ctx context.Context, node *NodeRecord) {
 			Label:          ws.Label,
 			RootPath:       ws.RootPath,
 			ReadOnly:       ws.ReadOnly,
-			SandboxPosture: ws.SandboxPosture,
+			SandboxPosture: posture,
 			OwnerEnabled:   ws.OwnerEnabled,
 			ManifestDrift:  ws.ManifestDrift,
 		})
@@ -279,7 +350,11 @@ func (s *Service) broadcastPresence(ctx context.Context, node *NodeRecord) {
 		Online:            node.Online,
 		RemoteExecEnabled: node.RemoteExecEnabled,
 		PanicHalted:       node.PanicHalted,
-		SandboxPosture:    sandboxPostureFromNode(node),
+		SandboxPosture:    posture,
+		Containment:       containment,
+		ContainmentReason: containmentReason,
+		ContainmentAt:     containmentAt,
+		ProtocolMajor:     protocolMajorFromNode(node),
 		Workspaces:        wsViews,
 	})
 	if err != nil {
@@ -1465,6 +1540,7 @@ func (s *Service) ListTargets(ctx context.Context, ownerID string) ([]NodeTarget
 		if n.MeshNodeID != "" && s.meshStatusLookup != nil {
 			meshStatus = s.meshStatusLookup(ctx, ownerID, n.MeshNodeID)
 		}
+		containment, containmentReason, containmentAt := containmentFromNode(n)
 		out = append(out, NodeTargetView{
 			DeviceID:             n.DeviceID,
 			Name:                 name,
@@ -1474,6 +1550,10 @@ func (s *Service) ListTargets(ctx context.Context, ownerID string) ([]NodeTarget
 			RemoteExecEnabled:    n.RemoteExecEnabled,
 			PanicHalted:          n.PanicHalted,
 			SandboxPosture:       sandboxPostureFromNode(n),
+			Containment:          containment,
+			ContainmentReason:    containmentReason,
+			ContainmentAt:        containmentAt,
+			ProtocolMajor:        protocolMajorFromNode(n),
 			ManifestDrift:        manifestDrift,
 			LastHeartbeatAt:      n.LastHeartbeatAt,
 			MeshNodeID:           n.MeshNodeID,

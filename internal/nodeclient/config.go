@@ -2,6 +2,7 @@ package nodeclient
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,16 +10,30 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/sandbox"
 )
 
 const (
 	SandboxPostureLinuxLandlock = "linux_landlock"
 	SandboxPostureHostOSCore    = "host_os_core"
+	ContainmentLocked           = "locked"
+	ContainmentOpen             = "open"
+	AccessModeFolders           = "folders"
+	AccessModeWhole             = "whole"
+	ContainmentCheckInterval    = 24 * time.Hour
 	DefaultMaxConcurrentTasks   = 4
 	maxNodeConfigBytes          = 1 << 20
 )
+
+type ContainmentReport struct {
+	Containment    string `json:"containment"`
+	Reason         string `json:"reason,omitempty"`
+	CheckedAt      string `json:"checked_at"`
+	SandboxPosture string `json:"sandbox_posture"`
+}
 
 type WorkspaceConfig struct {
 	Alias    string `json:"alias"`
@@ -44,11 +59,34 @@ func DefaultRemoteExecCapabilities() []string {
 	}
 }
 
-func LocalSandboxPosture() string {
-	if runtime.GOOS == "linux" {
-		return SandboxPostureLinuxLandlock
+func AssessContainment(ctx context.Context, now time.Time) ContainmentReport {
+	checkedAt := now.UTC().Format(time.RFC3339Nano)
+	probe := sandbox.ProbeContainment(ctx)
+	if probe.Locked {
+		return ContainmentReport{
+			Containment:    ContainmentLocked,
+			CheckedAt:      checkedAt,
+			SandboxPosture: SandboxPostureLinuxLandlock,
+		}
 	}
-	return SandboxPostureHostOSCore
+	reason := strings.TrimSpace(probe.Reason)
+	if reason == "" {
+		reason = "sandbox_unavailable"
+	}
+	return ContainmentReport{
+		Containment:    ContainmentOpen,
+		Reason:         reason,
+		CheckedAt:      checkedAt,
+		SandboxPosture: SandboxPostureHostOSCore,
+	}
+}
+
+func RunContainmentCanary(ctx context.Context) ContainmentReport {
+	return AssessContainment(ctx, time.Now().UTC())
+}
+
+func LocalSandboxPosture() string {
+	return RunContainmentCanary(context.Background()).SandboxPosture
 }
 
 func DefaultNodeConfigPath() (string, error) {

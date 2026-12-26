@@ -87,7 +87,7 @@ func Catalog() operation.Catalog {
 					{Name: "config", Kind: operation.KindPath, Summary: "optional node.json file path"},
 					{Name: "credentials", Kind: operation.KindPath, Summary: "optional credentials file path"},
 				},
-				Output: fieldsOutput("paired", "role", "server_url", "device_id", "fingerprint", "sandbox_posture", "workspaces"),
+				Output: fieldsOutput("paired", "role", "server_url", "device_id", "fingerprint", "sandbox_posture", "containment", "containment_reason", "containment_at", "workspaces"),
 			},
 			{
 				ID:       opActionsValidate,
@@ -268,12 +268,15 @@ func handleNodeRun(ctx context.Context, call *operation.Call) (operation.Result,
 		return operation.Result{}, err
 	}
 	var nodeCfg *NodeConfig
+	var cfgPath string
 	if explicitPath := cmp.Or(strings.TrimSpace(in.Config), strings.TrimSpace(os.Getenv("AURA_NODE_CONFIG_PATH"))); explicitPath != "" {
+		cfgPath = explicitPath
 		nodeCfg, err = LoadNodeConfig(explicitPath)
 		if err != nil {
 			return operation.Result{}, err
 		}
 	} else if defaultCfgPath, pErr := DefaultNodeConfigPath(); pErr == nil {
+		cfgPath = defaultCfgPath
 		loaded, lErr := LoadNodeConfig(defaultCfgPath)
 		if lErr == nil {
 			nodeCfg = loaded
@@ -303,14 +306,14 @@ func handleNodeRun(ctx context.Context, call *operation.Call) (operation.Result,
 			return operation.Result{}, err
 		}
 	}
-	runner := &Runner{Creds: creds, Config: nodeCfg, Actions: actions}
+	runner := &Runner{Creds: creds, Config: nodeCfg, ConfigPath: cfgPath, Actions: actions}
 	if err := runner.Run(ctx); err != nil {
 		return operation.Result{}, err
 	}
 	return operation.Result{Data: json.RawMessage(`{"status":"stopped"}`)}, nil
 }
 
-func handleNodeStatus(_ context.Context, call *operation.Call) (operation.Result, error) {
+func handleNodeStatus(ctx context.Context, call *operation.Call) (operation.Result, error) {
 	var in struct {
 		Config      string `json:"config"`
 		Credentials string `json:"credentials"`
@@ -344,22 +347,29 @@ func handleNodeStatus(_ context.Context, call *operation.Call) (operation.Result
 			workspaces = nodeCfg.Workspaces
 		}
 	}
+	containment := RunContainmentCanary(ctx)
 	creds, err := LoadCredentials(credPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			raw, mErr := json.Marshal(struct {
-				Paired         bool              `json:"paired"`
-				Role           string            `json:"role"`
-				ServerURL      string            `json:"server_url"`
-				DeviceID       string            `json:"device_id"`
-				Fingerprint    string            `json:"fingerprint"`
-				SandboxPosture string            `json:"sandbox_posture"`
-				Workspaces     []WorkspaceConfig `json:"workspaces"`
+				Paired            bool              `json:"paired"`
+				Role              string            `json:"role"`
+				ServerURL         string            `json:"server_url"`
+				DeviceID          string            `json:"device_id"`
+				Fingerprint       string            `json:"fingerprint"`
+				SandboxPosture    string            `json:"sandbox_posture"`
+				Containment       string            `json:"containment"`
+				ContainmentReason string            `json:"containment_reason,omitempty"`
+				ContainmentAt     string            `json:"containment_at"`
+				Workspaces        []WorkspaceConfig `json:"workspaces"`
 			}{
-				Paired:         false,
-				Role:           role,
-				SandboxPosture: LocalSandboxPosture(),
-				Workspaces:     workspaces,
+				Paired:            false,
+				Role:              role,
+				SandboxPosture:    containment.SandboxPosture,
+				Containment:       containment.Containment,
+				ContainmentReason: containment.Reason,
+				ContainmentAt:     containment.CheckedAt,
+				Workspaces:        workspaces,
 			})
 			if mErr != nil {
 				return operation.Result{}, fmt.Errorf("encode node status: %w", mErr)
@@ -372,21 +382,27 @@ func handleNodeStatus(_ context.Context, call *operation.Call) (operation.Result
 		role = creds.Role
 	}
 	raw, err := json.Marshal(struct {
-		Paired         bool              `json:"paired"`
-		Role           string            `json:"role"`
-		ServerURL      string            `json:"server_url"`
-		DeviceID       string            `json:"device_id"`
-		Fingerprint    string            `json:"fingerprint"`
-		SandboxPosture string            `json:"sandbox_posture"`
-		Workspaces     []WorkspaceConfig `json:"workspaces"`
+		Paired            bool              `json:"paired"`
+		Role              string            `json:"role"`
+		ServerURL         string            `json:"server_url"`
+		DeviceID          string            `json:"device_id"`
+		Fingerprint       string            `json:"fingerprint"`
+		SandboxPosture    string            `json:"sandbox_posture"`
+		Containment       string            `json:"containment"`
+		ContainmentReason string            `json:"containment_reason,omitempty"`
+		ContainmentAt     string            `json:"containment_at"`
+		Workspaces        []WorkspaceConfig `json:"workspaces"`
 	}{
-		Paired:         creds.DeviceID != "" && creds.BearerToken != "",
-		Role:           role,
-		ServerURL:      creds.ServerURL,
-		DeviceID:       creds.DeviceID,
-		Fingerprint:    creds.Fingerprint,
-		SandboxPosture: LocalSandboxPosture(),
-		Workspaces:     workspaces,
+		Paired:            creds.DeviceID != "" && creds.BearerToken != "",
+		Role:              role,
+		ServerURL:         creds.ServerURL,
+		DeviceID:          creds.DeviceID,
+		Fingerprint:       creds.Fingerprint,
+		SandboxPosture:    containment.SandboxPosture,
+		Containment:       containment.Containment,
+		ContainmentReason: containment.Reason,
+		ContainmentAt:     containment.CheckedAt,
+		Workspaces:        workspaces,
 	})
 	if err != nil {
 		return operation.Result{}, fmt.Errorf("encode node status: %w", err)

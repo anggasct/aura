@@ -427,7 +427,7 @@ func TestRemoteExecCapabilitiesDefaultAndExplicitOverride(t *testing.T) {
 			Replay: NewReplayCache(),
 		}
 
-		helloRaw, err := runner.buildHelloPayload()
+		helloRaw, err := runner.buildHelloPayload(t.Context())
 		if err != nil {
 			t.Fatalf("buildHelloPayload: %v", err)
 		}
@@ -452,13 +452,15 @@ func TestRemoteExecCapabilitiesDefaultAndExplicitOverride(t *testing.T) {
 		now := time.Now().UTC()
 		args := json.RawMessage(`{"path":"hello.txt"}`)
 		frame := &ExecFrame{
-			ProtocolVersion: ProtocolVersionV1,
+			ProtocolVersion: ProtocolVersionV2,
 			IntentID:        "intent-default-cap-read",
 			CommandID:       "cmd-default-cap-read",
 			DeviceID:        "dev_exec_default_caps",
 			CapabilityID:    CapRemoteWorkspaceRead,
 			ToolName:        "read_file",
 			WorkspaceAlias:  "work",
+			Containment:     ContainmentOpen,
+			AccessMode:      AccessModeFolders,
 			Args:            args,
 			ArgsSHA256:      CanonicalArgsSHA256(args),
 			IssuedAt:        now.Add(-time.Second).Format(time.RFC3339Nano),
@@ -473,12 +475,14 @@ func TestRemoteExecCapabilitiesDefaultAndExplicitOverride(t *testing.T) {
 		}
 
 		browserFrame := &ExecFrame{
-			ProtocolVersion:  ProtocolVersionV1,
+			ProtocolVersion:  ProtocolVersionV2,
 			IntentID:         "intent-browser-optin",
 			CommandID:        "cmd-browser-optin",
 			DeviceID:         "dev_exec_default_caps",
 			CapabilityID:     CapRemoteBrowserDesktop,
 			ToolName:         "browser_open",
+			Containment:      ContainmentOpen,
+			AccessMode:       AccessModeFolders,
 			Args:             json.RawMessage(`{}`),
 			ArgsSHA256:       CanonicalArgsSHA256(json.RawMessage(`{}`)),
 			VisibleIndicator: true,

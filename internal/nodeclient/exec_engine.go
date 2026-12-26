@@ -21,7 +21,26 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/sandbox"
 )
+
+func (r *Runner) execPlatform(
+	ctx context.Context,
+	wsPath string,
+	readOnly bool,
+	containment string,
+	timeout time.Duration,
+	command string,
+	args []string,
+	registerKill func(func()),
+) (processExecResult, error) {
+	var runSandbox func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error)
+	if r != nil {
+		runSandbox = r.linuxSandboxRun
+	}
+	return runPlatformExec(ctx, wsPath, readOnly, containment, timeout, command, args, registerKill, runSandbox)
+}
 
 type execOutputBuffer struct {
 	buf       bytes.Buffer
@@ -134,13 +153,19 @@ func runHostProcessExec(
 }
 
 func (r *Runner) findWorkspace(alias string) (*WorkspaceConfig, bool) {
-	if r == nil || r.Config == nil {
+	if r == nil {
+		return nil, false
+	}
+	r.mu.Lock()
+	cfg := r.Config
+	r.mu.Unlock()
+	if cfg == nil {
 		return nil, false
 	}
 	trimmed := strings.TrimSpace(alias)
-	for i := range r.Config.Workspaces {
-		if r.Config.Workspaces[i].Alias == trimmed {
-			cp := r.Config.Workspaces[i]
+	for i := range cfg.Workspaces {
+		if cfg.Workspaces[i].Alias == trimmed {
+			cp := cfg.Workspaces[i]
 			return &cp, true
 		}
 	}
@@ -148,13 +173,19 @@ func (r *Runner) findWorkspace(alias string) (*WorkspaceConfig, bool) {
 }
 
 func (r *Runner) hasConfiguredCapability(capID string) bool {
-	if r == nil || r.Config == nil {
+	if r == nil {
 		return false
 	}
-	if len(r.Config.Capabilities) > 0 {
-		return slices.Contains(r.Config.Capabilities, capID)
+	r.mu.Lock()
+	cfg := r.Config
+	r.mu.Unlock()
+	if cfg == nil {
+		return false
 	}
-	if r.Config.RemoteExecEnabled || r.Config.Role == appdevice.RoleExecutor {
+	if len(cfg.Capabilities) > 0 {
+		return slices.Contains(cfg.Capabilities, capID)
+	}
+	if cfg.RemoteExecEnabled || cfg.Role == appdevice.RoleExecutor {
 		return slices.Contains(DefaultRemoteExecCapabilities(), capID)
 	}
 	return false
@@ -381,16 +412,19 @@ func (r *Runner) execRemoteProcess(ctx context.Context, frame *ExecFrame, emit f
 		return res
 	}
 	timeout := time.Duration(frame.TimeoutMS) * time.Millisecond
-	if timeout <= 0 || timeout > MaxRemoteExecLeaseTTL {
+	if timeout <= 0 {
 		timeout = 60 * time.Second
+	}
+	if timeout > MaxExecTimeout {
+		timeout = MaxExecTimeout
 	}
 	registerKill := func(fn func()) {
 		r.registerActiveKill(frame.CommandID, fn)
 	}
 	defer r.unregisterActiveKill(frame.CommandID)
 
-	procRes, runErr := runPlatformExec(
-		ctx, ws.Path, ws.ReadOnly, timeout, command, cmdArgs, registerKill,
+	procRes, runErr := r.execPlatform(
+		ctx, ws.Path, ws.ReadOnly, frame.Containment, timeout, command, cmdArgs, registerKill,
 	)
 	seq := 0
 	emitChunkedStream(emit, frame.CommandID, frame.IntentID, "stdout", procRes.stdout, &seq)
@@ -407,6 +441,11 @@ func (r *Runner) execRemoteProcess(ctx context.Context, frame *ExecFrame, emit f
 		return res
 	}
 	switch {
+	case fault.HasCode(runErr, ErrorCodeContainmentUnavailable):
+		res.Status = "denied"
+		res.ErrorCode = string(ErrorCodeContainmentUnavailable)
+		res.ErrorMessage = screenOutput(runErr.Error())
+		return res
 	case procRes.timedOut:
 		res.Status = "timed_out"
 		res.ErrorCode = "execution_timed_out"
@@ -932,13 +971,24 @@ func (r *Runner) toolGitRead(ctx context.Context, frame *ExecFrame, ws *Workspac
 	}
 	registerKill := func(fn func()) { r.registerActiveKill(frame.CommandID, fn) }
 	defer r.unregisterActiveKill(frame.CommandID)
-	procRes, err := runHostProcessExec(ctx, ws.Path, 30*time.Second, "git", gitArgs, registerKill)
+	var procRes processExecResult
+	var err error
+	if frame.Containment == ContainmentLocked {
+		procRes, err = r.execPlatform(ctx, ws.Path, true, frame.Containment, 30*time.Second, "git", gitArgs, registerKill)
+	} else {
+		procRes, err = runHostProcessExec(ctx, ws.Path, 30*time.Second, "git", gitArgs, registerKill)
+	}
 	seq := 0
 	emitChunkedStream(emit, frame.CommandID, frame.IntentID, "stdout", procRes.stdout, &seq)
 	screenedOut, outTrunc := boundAndScreenOutput(procRes.stdout)
 	screenedErr, errTrunc := boundAndScreenOutput(procRes.stderr)
 	res.Truncated = procRes.truncated || outTrunc || errTrunc
 	switch {
+	case fault.HasCode(err, ErrorCodeContainmentUnavailable):
+		res.Status = "denied"
+		res.ErrorCode = string(ErrorCodeContainmentUnavailable)
+		res.ErrorMessage = screenOutput(err.Error())
+		return res
 	case procRes.timedOut:
 		res.Status = "timed_out"
 		res.ErrorCode = "execution_timed_out"
@@ -1388,15 +1438,32 @@ func (r *Runner) toolGitWrite(ctx context.Context, frame *ExecFrame, ws *Workspa
 			gitArgs = append(gitArgs, branch)
 		}
 	}
+	if frame.Containment == ContainmentLocked && frame.ToolName == "git_push" {
+		res.Status = "denied"
+		res.ErrorCode = string(ErrorCodeContainmentUnavailable)
+		res.ErrorMessage = "git_push requires network access and cannot run under locked containment"
+		return res
+	}
 	registerKill := func(fn func()) { r.registerActiveKill(frame.CommandID, fn) }
 	defer r.unregisterActiveKill(frame.CommandID)
-	procRes, err := runHostProcessExec(ctx, ws.Path, 30*time.Second, "git", gitArgs, registerKill)
+	var procRes processExecResult
+	var err error
+	if frame.Containment == ContainmentLocked {
+		procRes, err = r.execPlatform(ctx, ws.Path, ws.ReadOnly, frame.Containment, 30*time.Second, "git", gitArgs, registerKill)
+	} else {
+		procRes, err = runHostProcessExec(ctx, ws.Path, 30*time.Second, "git", gitArgs, registerKill)
+	}
 	seq := 0
 	emitChunkedStream(emit, frame.CommandID, frame.IntentID, "stdout", procRes.stdout, &seq)
 	screenedOut, outTrunc := boundAndScreenOutput(procRes.stdout)
 	screenedErr, errTrunc := boundAndScreenOutput(procRes.stderr)
 	res.Truncated = procRes.truncated || outTrunc || errTrunc
 	switch {
+	case fault.HasCode(err, ErrorCodeContainmentUnavailable):
+		res.Status = "denied"
+		res.ErrorCode = string(ErrorCodeContainmentUnavailable)
+		res.ErrorMessage = screenOutput(err.Error())
+		return res
 	case procRes.timedOut:
 		res.Status = "timed_out"
 		res.ErrorCode = "execution_timed_out"

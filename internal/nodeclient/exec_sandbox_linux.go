@@ -26,11 +26,16 @@ func runPlatformExec(
 	ctx context.Context,
 	wsPath string,
 	readOnly bool,
+	containment string,
 	timeout time.Duration,
 	command string,
 	args []string,
 	registerKill func(func()),
+	runSandbox func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error),
 ) (processExecResult, error) {
+	if runSandbox == nil {
+		runSandbox = sandbox.Run
+	}
 	profile := sandbox.ProfileBase
 	var rwPaths []string
 	if readOnly {
@@ -55,7 +60,7 @@ func runPlatformExec(
 			RunDirBytes:    64 << 20,
 		},
 	}
-	res, sErr := sandbox.Run(ctx, spec, command, args...)
+	res, sErr := runSandbox(ctx, spec, command, args...)
 	if sErr == nil {
 		out := processExecResult{
 			stdout:    res.Stdout,
@@ -72,6 +77,19 @@ func runPlatformExec(
 	}
 	if ctx.Err() != nil {
 		return processExecResult{exitCode: -1, posture: SandboxPostureLinuxLandlock}, ctx.Err()
+	}
+	if containment == ContainmentLocked {
+		if fault.HasCode(sErr, sandbox.ErrorCodeSandboxUnavailable) || fault.HasCode(sErr, sandbox.ErrorCodeSandboxInitFailed) {
+			return processExecResult{exitCode: -1, posture: SandboxPostureHostOSCore}, wrapErr(ErrorCodeContainmentUnavailable, "locked containment is unavailable on this node", sErr)
+		}
+		return processExecResult{
+			stdout:    res.Stdout,
+			stderr:    res.Stderr,
+			exitCode:  res.ExitCode,
+			timedOut:  res.TimedOut,
+			truncated: res.Truncated,
+			posture:   SandboxPostureLinuxLandlock,
+		}, sErr
 	}
 	if fault.HasCode(sErr, sandbox.ErrorCodeSandboxUnavailable) {
 		if readOnly {

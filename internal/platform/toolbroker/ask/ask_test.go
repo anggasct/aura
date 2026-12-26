@@ -497,3 +497,62 @@ func mustMarshalJSON(t *testing.T, v any) json.RawMessage {
 	}
 	return b
 }
+
+func TestDeviceContainmentApprovalCardTexts(t *testing.T) {
+	openExec := ask.Format(&ask.Input{
+		ToolName:          "exec",
+		Arguments:         json.RawMessage(`{"command":"ls -la"}`),
+		TargetDeviceName:  "laptop",
+		Containment:       "open",
+		ContainmentReason: "macos_unconfined",
+		ExecutionTarget:   &turn.ExecutionTarget{Mode: turn.ExecutionTargetModeNode, DeviceID: "dev-mac"},
+	})
+	if !strings.Contains(openExec.Detail, "containment: open (macos_unconfined)") {
+		t.Errorf("open exec detail missing containment status:\n%s", openExec.Detail)
+	}
+	wantWarning := "This command can reach everything of your account on laptop, not only your folders."
+	if !strings.Contains(openExec.Detail, wantWarning) {
+		t.Errorf("open exec detail missing warning %q:\n%s", wantWarning, openExec.Detail)
+	}
+
+	openCode := ask.Format(&ask.Input{
+		ToolName:          "code_execute",
+		Arguments:         json.RawMessage(`{"runtime":"python","source":"print(1)"}`),
+		TargetDeviceName:  "laptop",
+		Containment:       "open",
+		ContainmentReason: "cgroup_v2_missing",
+		ExecutionTarget:   &turn.ExecutionTarget{Mode: turn.ExecutionTargetModeNode, DeviceID: "dev-linux"},
+	})
+	if !strings.Contains(openCode.Detail, "containment: open (cgroup_v2_missing)") {
+		t.Errorf("open code_execute detail missing containment status:\n%s", openCode.Detail)
+	}
+	if !strings.Contains(openCode.Detail, wantWarning) {
+		t.Errorf("open code_execute detail missing warning %q:\n%s", wantWarning, openCode.Detail)
+	}
+
+	lockedExec := ask.Format(&ask.Input{
+		ToolName:         "exec",
+		Arguments:        json.RawMessage(`{"command":"go test ./..."}`),
+		TargetDeviceName: "home-server",
+		Containment:      "locked",
+		ExecutionTarget:  &turn.ExecutionTarget{Mode: turn.ExecutionTargetModeNode, DeviceID: "dev-linux"},
+	})
+	if !strings.Contains(lockedExec.Detail, "containment: locked") {
+		t.Errorf("locked exec detail missing containment status:\n%s", lockedExec.Detail)
+	}
+	if strings.Contains(lockedExec.Detail, "can reach everything") {
+		t.Errorf("locked exec detail must not emit open warning:\n%s", lockedExec.Detail)
+	}
+
+	openWrite := ask.Format(&ask.Input{
+		ToolName:          "write_file",
+		Arguments:         json.RawMessage(`{"path":"notes.txt","content":"hi"}`),
+		TargetDeviceName:  "laptop",
+		Containment:       "open",
+		ContainmentReason: "macos_unconfined",
+		ExecutionTarget:   &turn.ExecutionTarget{Mode: turn.ExecutionTargetModeNode, DeviceID: "dev-mac"},
+	})
+	if !strings.Contains(openWrite.Detail, "containment: open (macos_unconfined)") {
+		t.Errorf("open write_file detail missing containment status:\n%s", openWrite.Detail)
+	}
+}

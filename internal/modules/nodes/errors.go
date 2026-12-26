@@ -37,6 +37,7 @@ const (
 	ErrorCodeRemoteNodeManifestDrift      ErrorCode = "remote_node_manifest_drift"
 	ErrorCodeRemoteWorkspaceUnapproved    ErrorCode = "remote_workspace_unapproved"
 	ErrorCodeRemoteWorkspaceAmbiguous     ErrorCode = "remote_workspace_ambiguous"
+	ErrorCodeContainmentUnavailable       ErrorCode = "containment_unavailable"
 )
 
 func newErr(code ErrorCode, detail string) error {

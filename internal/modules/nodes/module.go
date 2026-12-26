@@ -285,12 +285,13 @@ func (m *Module) previewWorkspaceApprove(ctx context.Context, call *operation.Ca
 	if err != nil {
 		return operation.Preview{}, err
 	}
+	containment, containmentReason, _ := containmentFromNode(&node)
 	return operation.Preview{
 		Digest: digest,
 		Lines: []string{
 			fmt.Sprintf("Device: %s (%s/%s)", in.DeviceID, node.DeviceRole, node.OSPlatform),
 			fmt.Sprintf("Workspace: %s (%s)", ws.WorkspaceAlias, ws.RootPath),
-			"Containment: " + ws.SandboxPosture,
+			"Containment: " + containmentDisplay(containment, containmentReason),
 			"Manifest digest: " + node.ExecutionManifestSHA256,
 		},
 	}, nil

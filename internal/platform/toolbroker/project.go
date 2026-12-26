@@ -237,6 +237,10 @@ func TargetBindingDigest(target *turn.ExecutionTarget, selectedFolderAlias strin
 }
 
 func ProjectApprovalPreviewLines(target *turn.ExecutionTarget, selected *turn.ResolvedProjectFolder, remoteDeviceName string) []string {
+	return ProjectApprovalPreviewLinesWithContainment(target, selected, remoteDeviceName, "")
+}
+
+func ProjectApprovalPreviewLinesWithContainment(target *turn.ExecutionTarget, selected *turn.ResolvedProjectFolder, remoteDeviceName, remoteContainment string) []string {
 	if target == nil || !target.HasProject() {
 		return nil
 	}
@@ -258,7 +262,11 @@ func ProjectApprovalPreviewLines(target *turn.ExecutionTarget, selected *turn.Re
 				devLabel = strings.TrimSpace(selected.DeviceID)
 			}
 			locDesc = fmt.Sprintf("%s·%s", devLabel, selected.WorkspaceAlias)
-			containment = workspace.SandboxPostureHostOSCore
+			if strings.TrimSpace(remoteContainment) != "" {
+				containment = strings.TrimSpace(remoteContainment)
+			} else {
+				containment = workspace.SandboxPostureHostOSCore
+			}
 		}
 		folderLine := fmt.Sprintf("Folder: %s (%s)", selected.Alias, locDesc)
 		if extraCount := len(target.Folders) - 1; extraCount > 0 {
