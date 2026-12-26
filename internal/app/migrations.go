@@ -22,6 +22,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
+	"github.com/anggasct/aura/internal/modules/inbox"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
@@ -126,6 +127,7 @@ func Schemas() []sqlite.SchemaOwner {
 		desktop.Schema(),
 		diagnostics.Schema(),
 		apps.Schema(),
+		inbox.Schema(),
 	}
 }
 

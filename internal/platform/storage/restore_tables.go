@@ -141,6 +141,7 @@ var restoreTableRegistry = []RestoreTableRule{
 	{Table: "meeting_ignore", Owner: "meetings", Group: GroupContent, OrphanPolicy: OrphanNone},
 	{Table: "meeting_memory_link", Owner: "meetings", Group: GroupContent, OrphanPolicy: OrphanNone},
 	{Table: "generated_image", Owner: "platformimagegen", Group: GroupContent, OrphanPolicy: OrphanReplayTombstones},
+	{Table: "inbox_update", Owner: "inbox", Group: GroupContent, OrphanPolicy: OrphanNullColumn},
 
 	{Table: "app_pairing_code", Owner: "appdevice", Group: GroupAccess, OrphanPolicy: OrphanNone},
 	{Table: "app_device", Owner: "appdevice", Group: GroupAccess, OrphanPolicy: OrphanNone},

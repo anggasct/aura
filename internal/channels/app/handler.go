@@ -3040,13 +3040,19 @@ func (h *Handler) publishSessionProjectUpdate(ctx context.Context, ownerID strin
 	}
 }
 
+type sendMessageAboutPayload struct {
+	InboxUpdate string `json:"inbox_update,omitempty"`
+	Automation  string `json:"automation,omitempty"`
+}
+
 type sendMessagePayload struct {
-	Text          string   `json:"text"`
-	AttachmentIDs []string `json:"attachment_ids,omitempty"`
-	TierHint      string   `json:"tier_hint,omitempty"`
-	EffortHint    string   `json:"effort_hint,omitempty"`
-	Skill         string   `json:"skill,omitempty"`
-	ProjectID     string   `json:"project_id,omitempty"`
+	Text          string                   `json:"text"`
+	AttachmentIDs []string                 `json:"attachment_ids,omitempty"`
+	TierHint      string                   `json:"tier_hint,omitempty"`
+	EffortHint    string                   `json:"effort_hint,omitempty"`
+	Skill         string                   `json:"skill,omitempty"`
+	ProjectID     string                   `json:"project_id,omitempty"`
+	About         *sendMessageAboutPayload `json:"about,omitempty"`
 }
 
 type remoteTargetPreflightError struct {
@@ -3138,9 +3144,47 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 		h.publishSessionProjectUpdate(ctx, dev.OwnerID, &sess)
 	}
 
-	parts := make([]runtimeingress.InputPart, 0, 1+len(body.AttachmentIDs))
+	var (
+		aboutPart        *runtimeingress.InputPart
+		inputTainted     bool
+		inputTaintSource turn.TaintSource
+	)
+	if body.About != nil {
+		updateID := strings.TrimSpace(body.About.InboxUpdate)
+		automationID := strings.TrimSpace(body.About.Automation)
+		if (updateID == "" && automationID == "") || (updateID != "" && automationID != "") {
+			return SubmitResult{}, "", invalidArg("about must specify exactly one of inbox_update or automation")
+		}
+		if strings.TrimSpace(body.Text) == "" {
+			return SubmitResult{}, "", invalidArg("text is required when asking about an item")
+		}
+		if h.inbox == nil {
+			return SubmitResult{}, "", fault.New(ErrorCodeUnavailable, "inbox is unavailable")
+		}
+		aboutCtx, aboutErr := h.inbox.ResolveAbout(ctx, dev.OwnerID, updateID, automationID)
+		if aboutErr != nil {
+			return SubmitResult{}, "", aboutErr
+		}
+		aboutPart = &runtimeingress.InputPart{
+			Text:   aboutCtx.Text,
+			Source: runtimeingress.PartSourceInboxContext,
+			Detail: aboutCtx.Detail,
+		}
+		if aboutCtx.Tainted {
+			inputTainted = true
+			inputTaintSource = turn.TaintSource(aboutCtx.TaintSource)
+			if !turn.IsValidTaintSource(inputTaintSource) {
+				inputTaintSource = turn.TaintSourceInboxUpdate
+			}
+		}
+	}
+
+	parts := make([]runtimeingress.InputPart, 0, 2+len(body.AttachmentIDs))
 	if trimmed := strings.TrimSpace(body.Text); trimmed != "" {
 		parts = append(parts, runtimeingress.InputPart{Text: trimmed})
+	}
+	if aboutPart != nil {
+		parts = append(parts, *aboutPart)
 	}
 	for _, attID := range body.AttachmentIDs {
 		attID = strings.TrimSpace(attID)
@@ -3205,21 +3249,23 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 		}
 	}
 	submitted, err := h.turns.Submit(ctx, &turn.TurnRequest{
-		TurnID:          reqTurnID,
-		SessionID:       sess.ID,
-		PrincipalID:     dev.OwnerID,
-		PrincipalClass:  principal.ClassOwner,
-		Origin:          turn.OriginApp,
-		ReplyContext:    replyCtx,
-		Parts:           parts,
-		IdempotencyKey:  strings.TrimSpace(idempotencyKey),
-		AgentID:         sess.AgentID,
-		TierHint:        effectiveTier,
-		EffortHint:      effectiveEffort,
-		ModelOverride:   pinnedModel,
-		Skill:           effectiveSkill,
-		ExecutionTarget: effectiveTarget,
-		StreamPartial:   true,
+		TurnID:           reqTurnID,
+		SessionID:        sess.ID,
+		PrincipalID:      dev.OwnerID,
+		PrincipalClass:   principal.ClassOwner,
+		Origin:           turn.OriginApp,
+		ReplyContext:     replyCtx,
+		Parts:            parts,
+		InputTainted:     inputTainted,
+		InputTaintSource: inputTaintSource,
+		IdempotencyKey:   strings.TrimSpace(idempotencyKey),
+		AgentID:          sess.AgentID,
+		TierHint:         effectiveTier,
+		EffortHint:       effectiveEffort,
+		ModelOverride:    pinnedModel,
+		Skill:            effectiveSkill,
+		ExecutionTarget:  effectiveTarget,
+		StreamPartial:    true,
 	})
 	if err != nil {
 		return SubmitResult{}, "", err

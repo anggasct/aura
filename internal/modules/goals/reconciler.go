@@ -295,6 +295,9 @@ func (r *Reconciler) OnWorkflowCompleted(ctx context.Context, workflowRunID, wfS
 					Title:          "Goal completed: " + goal.Title,
 					Body:           doneReason,
 					Tainted:        goal.TaintedExternal || tainted,
+					GoalID:         goal.ID,
+					SessionID:      goal.OriginSessionID,
+					Outcome:        StatusCompleted,
 				}
 			}
 		}
@@ -661,6 +664,9 @@ func (r *Reconciler) commitHandoffAndDecision(
 						Title:          "Goal completed: " + curGoal.Title,
 						Body:           summary,
 						Tainted:        curGoal.TaintedExternal || ev.Untrusted,
+						GoalID:         curGoal.ID,
+						SessionID:      curGoal.OriginSessionID,
+						Outcome:        StatusCompleted,
 					}
 				}
 			case PlanActionFail:
@@ -680,6 +686,9 @@ func (r *Reconciler) commitHandoffAndDecision(
 						Title:          "Goal failed: " + curGoal.Title,
 						Body:           reason,
 						Tainted:        curGoal.TaintedExternal || ev.Untrusted,
+						GoalID:         curGoal.ID,
+						SessionID:      curGoal.OriginSessionID,
+						Outcome:        StatusFailed,
 					}
 				}
 			}
@@ -977,6 +986,9 @@ func (r *Reconciler) maybeReplanAfterFailure(ctx context.Context, goal *Goal, no
 				Title:          "Goal completed: " + goal.Title,
 				Body:           summary,
 				Tainted:        goal.TaintedExternal,
+				GoalID:         goal.ID,
+				SessionID:      goal.OriginSessionID,
+				Outcome:        StatusCompleted,
 			})
 			return true, false
 		}
@@ -989,6 +1001,9 @@ func (r *Reconciler) maybeReplanAfterFailure(ctx context.Context, goal *Goal, no
 				Title:          "Goal failed: " + goal.Title,
 				Body:           reason,
 				Tainted:        goal.TaintedExternal,
+				GoalID:         goal.ID,
+				SessionID:      goal.OriginSessionID,
+				Outcome:        StatusFailed,
 			})
 			return true, false
 		}
@@ -1202,6 +1217,9 @@ func (r *Reconciler) maybeCompleteGoal(ctx context.Context, goal *Goal) bool {
 		Title:          "Goal completed: " + goal.Title,
 		Body:           "all planned workflows completed",
 		Tainted:        goal.TaintedExternal,
+		GoalID:         goal.ID,
+		SessionID:      goal.OriginSessionID,
+		Outcome:        StatusCompleted,
 	})
 	return true
 }

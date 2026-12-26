@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  AskAboutContext,
   AttachmentUploadResponse,
   CommandCatalogResponse,
   DeliveryMode,
   NodeTarget,
   ProjectView,
+  SendMessageAbout,
 } from '../../api/types';
 import {
   AlertTriangleIcon,
@@ -49,6 +51,7 @@ export interface ComposerSubmitPayload {
   attachmentIds: string[];
   attachments?: AttachmentUploadResponse[];
   projectId: string | null;
+  about?: SendMessageAbout;
 }
 
 interface ComposerProps {
@@ -83,6 +86,8 @@ interface ComposerProps {
   onOpenRewind: () => void;
   onToggleTalk: () => void;
   draftInjection?: { id: number; text: string } | null;
+  askAbout?: AskAboutContext | null;
+  onClearAskAbout?: () => void;
 }
 
 const DELIVERY_MODE_HELP: Record<DeliveryMode, string> = {
@@ -119,6 +124,8 @@ export function Composer({
   onOpenRewind,
   onToggleTalk,
   draftInjection,
+  askAbout,
+  onClearAskAbout,
 }: ComposerProps) {
   const [text, setText] = useState('');
   const [tierHint, setTierHint] = useState<'' | 'fast' | 'deep'>('');
@@ -165,7 +172,7 @@ export function Composer({
   const projectBlocked = projectAvailability.blocked;
 
   const slashSuggestions = useMemo(() => {
-    if (!text.startsWith('/') || text.includes('\n')) return [];
+    if (askAbout || !text.startsWith('/') || text.includes('\n')) return [];
     const query = text.slice(1).toLowerCase();
     const items: Array<{ command: string; usage?: string; summary: string }> = [];
     for (const c of catalog.commands || []) {
@@ -222,7 +229,11 @@ export function Composer({
 
   const handleSend = async () => {
     if (projectBlocked) return;
-    if ((!text.trim() && attachments.length === 0) || sending) return;
+    if (askAbout) {
+      if (!text.trim() || sending) return;
+    } else if ((!text.trim() && attachments.length === 0) || sending) {
+      return;
+    }
     setError(null);
     setSending(true);
     const payload: ComposerSubmitPayload = {
@@ -233,6 +244,7 @@ export function Composer({
       attachmentIds: attachments.map((a) => a.primary_artifact_id),
       attachments: attachments.length > 0 ? [...attachments] : undefined,
       projectId: activeProject?.id || null,
+      about: askAbout?.about,
     };
     try {
       await onSubmit(payload);
@@ -762,6 +774,33 @@ export function Composer({
         </div>
       )}
 
+      {askAbout && (
+        <div className="composer-about-quote" role="region" aria-label="Quoted update" data-testid="composer-about-quote">
+          <div className="composer-about-quote-body">
+            <span className="composer-about-quote-label">Asking about</span>
+            <span className="composer-about-quote-title">{askAbout.title}</span>
+            {askAbout.preview && askAbout.preview !== askAbout.title && (
+              <p className="composer-about-quote-preview">{askAbout.preview}</p>
+            )}
+            {askAbout.outside && (
+              <span className="inbox-chip inbox-chip-warn">
+                This includes text from outside. Read it carefully.
+              </span>
+            )}
+          </div>
+          {onClearAskAbout && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              aria-label="Remove quoted update"
+              onClick={onClearAskAbout}
+            >
+              <XIcon size={14} />
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="composer-capsule" data-testid="composer-capsule">
         <input
           ref={fileInputRef}
@@ -830,7 +869,11 @@ export function Composer({
               className="btn btn-primary btn-icon composer-send-btn"
               aria-label="Send message"
               title="Send message"
-              disabled={sending || projectBlocked || (!text.trim() && attachments.length === 0)}
+              disabled={
+                sending ||
+                projectBlocked ||
+                (askAbout ? !text.trim() : !text.trim() && attachments.length === 0)
+              }
               onClick={() => void handleSend()}
             >
               <SendIcon size={15} />

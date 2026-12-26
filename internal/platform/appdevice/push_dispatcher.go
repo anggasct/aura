@@ -1,6 +1,7 @@
 package appdevice
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/base64"
@@ -35,12 +36,39 @@ var pushRetryBackoffs = [...]time.Duration{
 	60 * time.Second,
 }
 
+type InboxUpdateInput struct {
+	OwnerID   string
+	DedupeKey string
+	Kind      string
+	Producer  string
+	Title     string
+	Text      string
+	Ref       string
+	SessionID string
+	Outside   bool
+	Private   bool
+	CreatedAt time.Time
+}
+
+type InboxUpdateSink interface {
+	RecordInboxUpdate(ctx context.Context, in *InboxUpdateInput) error
+}
+
 type NotifyRequest struct {
 	OwnerID          string
 	EventType        string
 	RefID            string
 	Title            string
 	Text             string
+	FullTitle        string
+	FullText         string
+	UpdateKind       string
+	Producer         string
+	SessionID        string
+	Outside          bool
+	Private          bool
+	DedupeKey        string
+	SkipInboxUpdate  bool
 	Priority         string
 	CollapseKey      string
 	TTL              time.Duration
@@ -59,6 +87,7 @@ type PushDispatcherOptions struct {
 	FallbackGuard FallbackGuard
 	Foreground    ForegroundTracker
 	Observer      PushEventObserver
+	InboxSink     InboxUpdateSink
 	Clock         func() time.Time
 	Logger        *slog.Logger
 }
@@ -72,6 +101,7 @@ type PushDispatcher struct {
 	fallbackGuard FallbackGuard
 	foreground    ForegroundTracker
 	observer      PushEventObserver
+	inboxSink     InboxUpdateSink
 	clock         func() time.Time
 	logger        *slog.Logger
 	wakeCh        chan struct{}
@@ -102,6 +132,7 @@ func NewPushDispatcher(opts *PushDispatcherOptions) *PushDispatcher {
 		fallbackGuard: opts.FallbackGuard,
 		foreground:    opts.Foreground,
 		observer:      opts.Observer,
+		inboxSink:     opts.InboxSink,
 		clock:         clock,
 		logger:        logger,
 		wakeCh:        make(chan struct{}, 1),
@@ -160,6 +191,60 @@ func (d *PushDispatcher) EnqueueForOwnerDirect(ctx context.Context, ownerID, eve
 	})
 }
 
+func isInboxUpdateEligible(req *NotifyRequest) bool {
+	if req == nil || req.SkipInboxUpdate {
+		return false
+	}
+	switch req.EventType {
+	case PushEventApproval, PushEventClarification, PushEventIncomingCall, PushEventTest, PushEventResolved:
+		return false
+	}
+	return !strings.HasSuffix(strings.TrimSpace(req.CollapseKey), ":paused_limit")
+}
+
+func inferInboxUpdateKind(req *NotifyRequest) string {
+	if req == nil {
+		return "notice"
+	}
+	if kind := strings.TrimSpace(req.UpdateKind); kind != "" {
+		return kind
+	}
+	switch req.EventType {
+	case PushEventJobFailed:
+		return "failed_work"
+	case PushEventTurnCompleted:
+		if strings.HasSuffix(strings.TrimSpace(req.CollapseKey), ":changes_ready") {
+			return "changes_ready"
+		}
+		return "long_job"
+	default:
+		return "notice"
+	}
+}
+
+func firstNonEmptyLine(raw string) string {
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func safePrivatePushTitle(eventType, updateKind string) string {
+	switch eventType {
+	case PushEventTurnCompleted:
+		if updateKind == "changes_ready" {
+			return "Changes are ready"
+		}
+		return "Aura is done"
+	case PushEventJobFailed:
+		return "Something didn't work"
+	default:
+		return "Message from Aura"
+	}
+}
+
 func (d *PushDispatcher) Notify(ctx context.Context, req *NotifyRequest) error {
 	if d == nil || d.db == nil || d.store == nil {
 		return invalidArg("push dispatcher requires a database and store")
@@ -173,6 +258,49 @@ func (d *PushDispatcher) Notify(ctx context.Context, req *NotifyRequest) error {
 	}
 	now := d.clock().UTC()
 	nowStr := formatUTCNano(now)
+
+	if d.inboxSink != nil && isInboxUpdateEligible(req) {
+		updateTitle := cmp.Or(strings.TrimSpace(req.FullTitle), strings.TrimSpace(req.Title))
+		if updateTitle == "" {
+			updateTitle = safePrivatePushTitle(req.EventType, req.UpdateKind)
+		}
+		updateText := req.FullText
+		if updateText == "" && !req.Private {
+			updateText = req.Text
+		}
+		dedupeKey := cmp.Or(strings.TrimSpace(req.DedupeKey), req.EventType+":"+strings.TrimSpace(req.RefID))
+		if sinkErr := d.inboxSink.RecordInboxUpdate(ctx, &InboxUpdateInput{
+			OwnerID:   strings.TrimSpace(req.OwnerID),
+			DedupeKey: dedupeKey,
+			Kind:      inferInboxUpdateKind(req),
+			Producer:  strings.TrimSpace(req.Producer),
+			Title:     updateTitle,
+			Text:      updateText,
+			Ref:       strings.TrimSpace(req.RefID),
+			SessionID: strings.TrimSpace(req.SessionID),
+			Outside:   req.Outside,
+			Private:   req.Private,
+			CreatedAt: now,
+		}); sinkErr != nil {
+			return sinkErr
+		}
+	}
+
+	pushTitle := strings.TrimSpace(req.Title)
+	pushText := strings.TrimSpace(req.Text)
+	if req.Private {
+		if pushTitle == "" {
+			pushTitle = safePrivatePushTitle(req.EventType, req.UpdateKind)
+		}
+		pushText = ""
+	} else {
+		if pushTitle == "" {
+			pushTitle = strings.TrimSpace(req.FullTitle)
+		}
+		if pushText == "" {
+			pushText = firstNonEmptyLine(req.FullText)
+		}
+	}
 
 	expiresAt := req.ExpiresAt.UTC()
 	if expiresAt.IsZero() && req.TTL > 0 {
@@ -221,8 +349,8 @@ func (d *PushDispatcher) Notify(ctx context.Context, req *NotifyRequest) error {
 				EventType: req.EventType,
 				RefID:     req.RefID,
 				Priority:  priority,
-				Title:     req.Title,
-				Text:      req.Text,
+				Title:     pushTitle,
+				Text:      pushText,
 			})
 		}
 		return nil
@@ -299,7 +427,7 @@ func (d *PushDispatcher) Notify(ctx context.Context, req *NotifyRequest) error {
 					created_at, updated_at
 				) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, '', ?, ?, ?, '', '', '', ?, ?)`,
 				"push_"+tok, dev.ID, req.EventType, req.RefID, priority, req.CollapseKey,
-				state, notBefore, req.Title, req.Text, expiresStr, nowStr, nowStr,
+				state, notBefore, pushTitle, pushText, expiresStr, nowStr, nowStr,
 			); execErr != nil {
 				return fmt.Errorf("enqueue push delivery: %w", execErr)
 			}

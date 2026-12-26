@@ -138,6 +138,7 @@ func (m *Module) retryDeferredPins(ctx context.Context) error {
 				continue
 			}
 			if updated != nil && updated.Status == StatusPromoted {
+				m.notifyPromoted(ctx, updated)
 				promoted++
 			}
 		case PinActionRollback:

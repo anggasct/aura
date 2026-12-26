@@ -1,6 +1,11 @@
 import { useState, type Ref } from 'react';
 import type { AuraWorkspaceClient } from '../../api/client';
-import type { ApprovalResolveAction, InboxItem, UnlockProof } from '../../api/types';
+import type {
+  ApprovalResolveAction,
+  AskAboutContext,
+  InboxItem,
+  UnlockProof,
+} from '../../api/types';
 import { Button } from '../../components/ui';
 import { AuraApiError } from '../../platform/bridge';
 
@@ -15,6 +20,7 @@ export interface InboxItemCardProps {
   onResolved: (item: InboxItem, note?: string) => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenAutomation?: (jobId: string) => void;
+  onAskAbout?: (ctx: AskAboutContext) => void;
   onStartRewind?: (item: InboxItem) => void;
   headingRef?: Ref<HTMLHeadingElement>;
 }
@@ -50,6 +56,7 @@ export function InboxItemCard({
   onResolved,
   onOpenSession,
   onOpenAutomation,
+  onAskAbout,
   onStartRewind,
   headingRef,
 }: InboxItemCardProps) {
@@ -872,7 +879,24 @@ export function InboxItemCard({
 
           {item.kind === 'automation' && (
             <>
-              {onOpenAutomation && (
+              {onAskAbout ? (
+                <Button
+                  variant="solid"
+                  size="sm"
+                  disabled={busy}
+                  testId={`automation-fix-${item.automation?.job_id || item.id}`}
+                  onClick={() =>
+                    onAskAbout({
+                      about: { automation: item.automation?.job_id || item.id },
+                      title: item.title,
+                      preview: item.summary,
+                      outside: item.outside_content,
+                    })
+                  }
+                >
+                  Fix it with Aura
+                </Button>
+              ) : onOpenAutomation ? (
                 <Button
                   variant="solid"
                   size="sm"
@@ -881,7 +905,7 @@ export function InboxItemCard({
                 >
                   Open job
                 </Button>
-              )}
+              ) : null}
               <Button
                 variant="line"
                 size="sm"
@@ -894,7 +918,7 @@ export function InboxItemCard({
                   })
                 }
               >
-                Pause schedule
+                Pause it
               </Button>
             </>
           )}

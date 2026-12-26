@@ -13,10 +13,35 @@ import { SessionsSettingsScreen } from '../features/settings/SessionsSettingsScr
 import { MockRuntimeBridge } from './mockBridge';
 
 describe('Wave 3 Standalone Inbox, 7-Tab Operations, Governance & Live Agents Parity', () => {
-  it('renders standalone Inbox with real Go ReviewerAssessment signal, Recommended option, Updates show_content=true, and Done', async () => {
-    const onContinue = vi.fn();
-    let broadcastReqBody: unknown = null;
-    const bridge = new MockRuntimeBridge((path, _method, body) => {
+  it('renders standalone Inbox with real Go ReviewerAssessment signal, Recommended option, Updates via view=updates, and Done', async () => {
+    const onAskAbout = vi.fn();
+    let updatesRequested = false;
+    const bridge = new MockRuntimeBridge((path) => {
+      if (path.startsWith('/v1/app/inbox?view=updates')) {
+        updatesRequested = true;
+        return {
+          view: 'updates',
+          needs: 2,
+          updates_unseen: 1,
+          items: [
+            {
+              id: 'upd_brief_1',
+              kind: 'update',
+              group: 'update',
+              status: 'open',
+              title: 'Your morning brief',
+              summary: 'Your calendar has 2 meetings today.',
+              created_at: '2026-12-22T09:05:00Z',
+              update: {
+                kind: 'brief',
+                text: 'Your calendar has 2 meetings today.',
+                unseen: true,
+              },
+              technical: { producer: 'proactive', extra: 'bc_1' },
+            },
+          ],
+        } satisfies InboxListResponse;
+      }
       if (path.startsWith('/v1/app/inbox?view=done')) {
         return {
           view: 'done',
@@ -85,23 +110,6 @@ describe('Wave 3 Standalone Inbox, 7-Tab Operations, Governance & Live Agents Pa
           ],
         } satisfies InboxListResponse;
       }
-      if (path === '/v1/app/operations/broadcast.status') {
-        broadcastReqBody = body;
-        return {
-          data: {
-            rows: [
-              {
-                id: 'bc_1',
-                producer: 'morning-brief',
-                priority: 'info',
-                state: 'succeeded',
-                content: '{"text":"Your calendar has 2 meetings today."}',
-                age: '5m ago',
-              },
-            ],
-          },
-        };
-      }
       return {};
     });
 
@@ -113,7 +121,7 @@ describe('Wave 3 Standalone Inbox, 7-Tab Operations, Governance & Live Agents Pa
           client={client}
           activeTab={tab}
           onSelectTab={setTab}
-          onContinueInChat={onContinue}
+          onAskAbout={onAskAbout}
         />
       );
     }
@@ -130,9 +138,14 @@ describe('Wave 3 Standalone Inbox, 7-Tab Operations, Governance & Live Agents Pa
 
     fireEvent.click(screen.getByRole('tab', { name: /Updates/i }));
     await waitFor(() => expect(screen.getByText('Your calendar has 2 meetings today.')).toBeInTheDocument());
-    expect(broadcastReqBody).toMatchObject({ input: { show_content: true } });
-    fireEvent.click(screen.getByTestId('broadcast-continue-bc_1'));
-    expect(onContinue).toHaveBeenCalledWith(expect.stringContaining('Your calendar has 2 meetings today.'));
+    expect(updatesRequested).toBe(true);
+    fireEvent.click(screen.getByTestId('update-ask-upd_brief_1'));
+    expect(onAskAbout).toHaveBeenCalledWith(
+      expect.objectContaining({
+        about: { inbox_update: 'upd_brief_1' },
+        title: 'Your morning brief',
+      }),
+    );
 
     fireEvent.click(screen.getByRole('tab', { name: /Done/i }));
     await waitFor(() => expect(screen.getByText('Updated README.md')).toBeInTheDocument());

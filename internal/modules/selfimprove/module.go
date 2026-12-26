@@ -40,6 +40,7 @@ type Deps struct {
 	Approvals       ApprovalPort
 	Budget          BudgetPort
 	Notifier        NotifierPort
+	OnPromoted      func(ctx context.Context, proposal *Proposal)
 	Secrets         SecretPort
 	SessionTaint    SessionTaintReader
 	HaltGate        HaltGate
@@ -65,6 +66,7 @@ type Module struct {
 	approvals       ApprovalPort
 	budget          BudgetPort
 	notifier        NotifierPort
+	onPromoted      func(ctx context.Context, proposal *Proposal)
 	secrets         SecretPort
 	sessionTaint    SessionTaintReader
 	haltGate        HaltGate
@@ -117,6 +119,7 @@ func New(deps *Deps) (*Module, error) {
 		approvals:       deps.Approvals,
 		budget:          deps.Budget,
 		notifier:        deps.Notifier,
+		onPromoted:      deps.OnPromoted,
 		secrets:         deps.Secrets,
 		sessionTaint:    deps.SessionTaint,
 		haltGate:        deps.HaltGate,
@@ -231,6 +234,15 @@ func (m *Module) notifyOwner(ctx context.Context, title, body string) {
 	}
 	if err := m.notifier.NotifyOwner(ctx, m.Config().DestinationAlias, title, body); err != nil {
 		m.logger.WarnContext(ctx, "selfimprove owner notification failed", "title", title, "error", err)
+	}
+}
+
+func (m *Module) notifyPromoted(ctx context.Context, p *Proposal) {
+	if m == nil || p == nil || p.Status != StatusPromoted {
+		return
+	}
+	if m.onPromoted != nil {
+		m.onPromoted(ctx, p)
 	}
 }
 

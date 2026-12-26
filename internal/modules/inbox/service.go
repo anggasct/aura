@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,8 @@ type Service struct {
 	sources       []InboxSource
 	doneSources   []DoneSource
 	updateSources []InboxSource
+	updates       *UpdateStore
+	automations   AutomationAboutLookup
 	standingRules StandingRulesReader
 	reviewerStats ReviewerStatsReader
 	sessions      SessionLookup
@@ -39,6 +42,8 @@ func NewService(deps *Deps) *Service {
 		sources:       slices.Clone(deps.Sources),
 		doneSources:   slices.Clone(deps.DoneSources),
 		updateSources: slices.Clone(deps.UpdateSources),
+		updates:       deps.Updates,
+		automations:   deps.Automations,
 		standingRules: deps.StandingRules,
 		reviewerStats: deps.ReviewerStats,
 		sessions:      deps.Sessions,
@@ -164,46 +169,11 @@ func (s *Service) Open(ctx context.Context, req *ListRequest) (ListResult, error
 
 	switch view {
 	case ViewUpdates:
-		if strings.TrimSpace(req.Cursor) != "" {
-			if _, err := decodeDoneCursor(req.Cursor); err != nil {
-				return ListResult{}, err
-			}
-		}
-		counts, _ := s.Count(ctx, ownerID)
-		items := make([]Item, 0)
-		for _, src := range s.updateSources {
-			if src == nil {
-				continue
-			}
-			got, sErr := src.Open(ctx, ownerID)
-			if sErr != nil {
-				continue
-			}
-			items = append(items, got...)
-		}
-		slices.SortFunc(items, func(a, b Item) int {
-			if b.CreatedAt.After(a.CreatedAt) {
-				return 1
-			}
-			if a.CreatedAt.After(b.CreatedAt) {
-				return -1
-			}
-			return strings.Compare(b.ID, a.ID)
-		})
-		if len(items) > limit {
-			items = items[:limit]
-		}
-		return ListResult{
-			View:          ViewUpdates,
-			Needs:         counts.Needs,
-			UpdatesUnseen: counts.UpdatesUnseen,
-			Items:         items,
-			Unavailable:   counts.Unavailable,
-		}, nil
+		return s.listUpdates(ctx, ownerID, strings.TrimSpace(req.Cursor), limit, now)
 	case ViewDone:
 		return s.listDone(ctx, ownerID, strings.TrimSpace(req.SessionID), strings.TrimSpace(req.Cursor), limit, now)
 	default:
-		return s.listNeeds(ctx, ownerID, strings.TrimSpace(req.SessionID), strings.TrimSpace(req.Cursor), limit)
+		return s.listNeeds(ctx, ownerID, strings.TrimSpace(req.SessionID), strings.TrimSpace(req.Cursor), limit, now)
 	}
 }
 
@@ -228,7 +198,21 @@ func (s *Service) Count(ctx context.Context, ownerID string) (Counts, error) {
 		}
 		total += n
 	}
+	updatesUnseen := s.countUnseenUpdates(ctx, ownerID, s.now(time.Time{}))
+	return Counts{
+		Needs:         total,
+		UpdatesUnseen: updatesUnseen,
+		Unavailable:   unavailable,
+	}, nil
+}
+
+func (s *Service) countUnseenUpdates(ctx context.Context, ownerID string, now time.Time) int {
 	updatesUnseen := 0
+	if s.updates != nil {
+		if n, err := s.updates.CountUnseen(ctx, ownerID, now.Add(-UpdateRetention)); err == nil {
+			updatesUnseen += n
+		}
+	}
 	for _, src := range s.updateSources {
 		if src == nil {
 			continue
@@ -239,11 +223,238 @@ func (s *Service) Count(ctx context.Context, ownerID string) (Counts, error) {
 		}
 		updatesUnseen += n
 	}
-	return Counts{
-		Needs:         total,
-		UpdatesUnseen: updatesUnseen,
-		Unavailable:   unavailable,
+	return updatesUnseen
+}
+
+func (s *Service) listUpdates(ctx context.Context, ownerID, cursor string, limit int, now time.Time) (ListResult, error) {
+	var afterKey *updateCursorPayload
+	if cursor != "" {
+		parsed, err := decodeUpdateCursor(cursor)
+		if err != nil {
+			return ListResult{}, err
+		}
+		afterKey = &parsed
+	}
+	since := now.Add(-UpdateRetention)
+	counts, _ := s.Count(ctx, ownerID)
+	unavailable := slices.Clone(counts.Unavailable)
+
+	items := make([]Item, 0, limit+1)
+	if s.updates != nil {
+		recs, err := s.updates.ListPage(ctx, ownerID, since, afterKey, limit+1)
+		if err != nil {
+			unavailable = append(unavailable, "updates")
+		} else {
+			for i := range recs {
+				items = append(items, mapUpdateRecordToItem(&recs[i]))
+			}
+		}
+	}
+	for _, src := range s.updateSources {
+		if src == nil {
+			continue
+		}
+		got, sErr := src.Open(ctx, ownerID)
+		if sErr != nil {
+			unavailable = append(unavailable, src.Name())
+			continue
+		}
+		for i := range got {
+			if afterKey != nil && compareUpdateKey(updateKeyFor(&got[i]), *afterKey) <= 0 {
+				continue
+			}
+			items = append(items, got[i])
+		}
+	}
+
+	slices.SortFunc(items, func(a, b Item) int {
+		return compareUpdateItems(&a, &b)
+	})
+
+	var nextCursor string
+	if len(items) > limit {
+		items = items[:limit]
+		last := items[len(items)-1]
+		nextCursor = encodeUpdateCursor(&last)
+	}
+	s.enrichSessions(ctx, ownerID, items)
+	return ListResult{
+		View:          ViewUpdates,
+		Needs:         counts.Needs,
+		UpdatesUnseen: counts.UpdatesUnseen,
+		Items:         items,
+		NextCursor:    nextCursor,
+		Unavailable:   dedupeStrings(unavailable),
 	}, nil
+}
+
+func (s *Service) RecordUpdate(ctx context.Context, rec *UpdateRecord) (UpdateRecord, bool, error) {
+	if s == nil || s.updates == nil {
+		return UpdateRecord{}, false, errorf(ErrorCodeUnavailable, "inbox update store is unavailable")
+	}
+	saved, inserted, err := s.updates.Record(ctx, rec)
+	if err != nil {
+		return UpdateRecord{}, false, err
+	}
+	if inserted {
+		s.Notify(saved.OwnerID)
+	}
+	return saved, inserted, nil
+}
+
+func (s *Service) MarkUpdatesSeen(ctx context.Context, ownerID string, req *SeenRequest) (int64, error) {
+	if s == nil || s.updates == nil {
+		return 0, errorf(ErrorCodeUnavailable, "inbox update store is unavailable")
+	}
+	if req == nil {
+		return 0, errorf(ErrorCodeInvalidArgument, "seen request is required")
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return 0, errorf(ErrorCodeInvalidArgument, "owner_id is required")
+	}
+	hasIDs := len(req.IDs) > 0
+	hasBefore := req.AllBefore != nil && !req.AllBefore.IsZero()
+	if hasIDs == hasBefore {
+		return 0, errorf(ErrorCodeInvalidArgument, "provide either ids or all_before")
+	}
+	now := s.now(time.Time{})
+	var (
+		changed int64
+		err     error
+	)
+	if hasIDs {
+		changed, err = s.updates.MarkSeenByIDs(ctx, ownerID, req.IDs, now)
+	} else {
+		changed, err = s.updates.MarkSeenBefore(ctx, ownerID, *req.AllBefore, now)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if changed > 0 {
+		s.Notify(ownerID)
+	}
+	return changed, nil
+}
+
+func (s *Service) ResolveAbout(ctx context.Context, ownerID, inboxUpdateID, automationID string) (AboutContext, error) {
+	if s == nil {
+		return AboutContext{}, errorf(ErrorCodeUnavailable, "inbox service is unavailable")
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	inboxUpdateID = strings.TrimSpace(inboxUpdateID)
+	automationID = strings.TrimSpace(automationID)
+	if ownerID == "" {
+		return AboutContext{}, errorf(ErrorCodeInvalidArgument, "owner_id is required")
+	}
+	if (inboxUpdateID == "" && automationID == "") || (inboxUpdateID != "" && automationID != "") {
+		return AboutContext{}, errorf(ErrorCodeInvalidArgument, "about must specify exactly one of inbox_update or automation")
+	}
+	if inboxUpdateID != "" {
+		if s.updates == nil {
+			return AboutContext{}, errorf(ErrorCodeNotFound, "inbox update not found")
+		}
+		rec, err := s.updates.Get(ctx, ownerID, inboxUpdateID, s.now(time.Time{}))
+		if err != nil {
+			return AboutContext{}, err
+		}
+		var b strings.Builder
+		b.WriteString("Referenced update\n")
+		fmt.Fprintf(&b, "Title: %s\n", rec.Title)
+		fmt.Fprintf(&b, "Time: %s\n", rec.CreatedAt.UTC().Format(time.RFC3339))
+		if strings.TrimSpace(rec.Text) != "" {
+			b.WriteString("Content:\n")
+			b.WriteString(rec.Text)
+		}
+		taintSource := ""
+		if rec.Outside {
+			taintSource = string(turn.TaintSourceInboxUpdate)
+		}
+		return AboutContext{
+			Text:        strings.TrimSpace(b.String()),
+			Detail:      "inbox_update:" + rec.ID,
+			Tainted:     rec.Outside,
+			TaintSource: taintSource,
+		}, nil
+	}
+	if s.automations == nil {
+		return AboutContext{}, errorf(ErrorCodeNotFound, "automation not found")
+	}
+	job, found, err := s.automations.LookupAutomation(ctx, ownerID, automationID)
+	if err != nil {
+		return AboutContext{}, err
+	}
+	if !found {
+		return AboutContext{}, errorf(ErrorCodeNotFound, "automation not found")
+	}
+	var b strings.Builder
+	b.WriteString("Referenced automation\n")
+	if strings.TrimSpace(job.Name) != "" {
+		fmt.Fprintf(&b, "Name: %s\n", job.Name)
+	}
+	if strings.TrimSpace(job.Schedule) != "" {
+		fmt.Fprintf(&b, "Schedule: %s\n", job.Schedule)
+	}
+	if strings.TrimSpace(job.State) != "" {
+		fmt.Fprintf(&b, "State: %s\n", job.State)
+	}
+	if strings.TrimSpace(job.LastError) != "" {
+		fmt.Fprintf(&b, "Last error: %s\n", job.LastError)
+	}
+	if job.LastOccurredAt != nil && !job.LastOccurredAt.IsZero() {
+		fmt.Fprintf(&b, "Last run: %s\n", job.LastOccurredAt.UTC().Format(time.RFC3339))
+	}
+	if strings.TrimSpace(job.Prompt) != "" {
+		b.WriteString("Instructions:\n")
+		b.WriteString(job.Prompt)
+	}
+	taintSource := ""
+	if job.Tainted {
+		taintSource = string(turn.TaintSourceScheduleOrigin)
+	}
+	return AboutContext{
+		Text:        strings.TrimSpace(b.String()),
+		Detail:      "automation:" + job.ID,
+		Tainted:     job.Tainted,
+		TaintSource: taintSource,
+	}, nil
+}
+
+func mapUpdateRecordToItem(rec *UpdateRecord) Item {
+	unseen := rec.SeenAt == nil
+	status := StatusOpen
+	if !unseen {
+		status = StatusSeen
+	}
+	var outsideLabel string
+	if rec.Outside {
+		outsideLabel = "From outside content"
+	}
+	return Item{
+		ID:             rec.ID,
+		Kind:           KindUpdate,
+		Group:          GroupUpdate,
+		Status:         status,
+		Title:          rec.Title,
+		Summary:        rec.Text,
+		OutsideContent: rec.Outside,
+		OutsideLabel:   outsideLabel,
+		SessionID:      rec.SessionID,
+		CreatedAt:      rec.CreatedAt,
+		Update: &UpdateDetail{
+			Kind:    rec.Kind,
+			Ref:     rec.Ref,
+			Text:    rec.Text,
+			Private: rec.Private,
+			SeenAt:  rec.SeenAt,
+			Unseen:  unseen,
+		},
+		Technical: &TechnicalDetails{
+			SessionID: rec.SessionID,
+			Producer:  rec.Producer,
+			Extra:     rec.Ref,
+		},
+	}
 }
 
 func (s *Service) SessionNeedsCounts(ctx context.Context, ownerID string) (map[string]int, error) {
@@ -266,7 +477,7 @@ func (s *Service) SessionNeedsCounts(ctx context.Context, ownerID string) (map[s
 	return counts, nil
 }
 
-func (s *Service) listNeeds(ctx context.Context, ownerID, sessionFilter, cursor string, limit int) (ListResult, error) {
+func (s *Service) listNeeds(ctx context.Context, ownerID, sessionFilter, cursor string, limit int, now time.Time) (ListResult, error) {
 	var afterKey *openCursorPayload
 	if cursor != "" {
 		parsed, err := decodeOpenCursor(cursor)
@@ -317,7 +528,7 @@ func (s *Service) listNeeds(ctx context.Context, ownerID, sessionFilter, cursor 
 	return ListResult{
 		View:          ViewNeeds,
 		Needs:         needsTotal,
-		UpdatesUnseen: 0,
+		UpdatesUnseen: s.countUnseenUpdates(ctx, ownerID, now),
 		Items:         collected,
 		NextCursor:    nextCursor,
 		Unavailable:   unavailable,
@@ -405,7 +616,7 @@ func (s *Service) listDone(ctx context.Context, ownerID, sessionFilter, cursor s
 	return ListResult{
 		View:          ViewDone,
 		Needs:         counts.Needs,
-		UpdatesUnseen: 0,
+		UpdatesUnseen: counts.UpdatesUnseen,
 		Items:         settled,
 		NextCursor:    nextCursor,
 		Unavailable:   dedupeStrings(unavailable),
@@ -424,6 +635,16 @@ func (s *Service) Get(ctx context.Context, ownerID, kind, id string) (GetResult,
 		return GetResult{}, errorf(ErrorCodeInvalidArgument, "owner_id, kind, and id are required")
 	}
 	now := s.now(time.Time{})
+
+	if kind == KindUpdate && s.updates != nil {
+		rec, err := s.updates.Get(ctx, ownerID, id, now)
+		if err != nil {
+			return GetResult{}, err
+		}
+		single := []Item{mapUpdateRecordToItem(&rec)}
+		s.enrichSessions(ctx, ownerID, single)
+		return GetResult{Item: &single[0], Settled: rec.SeenAt != nil}, nil
+	}
 
 	openItems, _ := s.collectOpenItems(ctx, ownerID)
 	for i := range openItems {

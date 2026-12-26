@@ -42,10 +42,27 @@ type RewindLookup interface {
 	LookupRewind(ctx context.Context, sessionID, turnID string) (*RewindInfo, error)
 }
 
+type AutomationAboutRecord struct {
+	ID             string
+	Name           string
+	Schedule       string
+	Prompt         string
+	State          string
+	LastError      string
+	LastOccurredAt *time.Time
+	Tainted        bool
+}
+
+type AutomationAboutLookup interface {
+	LookupAutomation(ctx context.Context, ownerID, jobID string) (AutomationAboutRecord, bool, error)
+}
+
 type Deps struct {
 	Sources       []InboxSource
 	DoneSources   []DoneSource
 	UpdateSources []InboxSource
+	Updates       *UpdateStore
+	Automations   AutomationAboutLookup
 	StandingRules StandingRulesReader
 	ReviewerStats ReviewerStatsReader
 	Sessions      SessionLookup

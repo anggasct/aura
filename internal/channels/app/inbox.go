@@ -146,6 +146,15 @@ type InboxMeetingExpiringDetail struct {
 	Confidential bool      `json:"confidential"`
 }
 
+type InboxUpdateDetail struct {
+	Kind    string     `json:"kind"`
+	Ref     string     `json:"ref,omitempty"`
+	Text    string     `json:"text,omitempty"`
+	Private bool       `json:"private,omitempty"`
+	SeenAt  *time.Time `json:"seen_at,omitempty"`
+	Unseen  bool       `json:"unseen"`
+}
+
 type InboxReviewerSummary struct {
 	Signal         string   `json:"signal,omitempty"`
 	Summary        string   `json:"summary,omitempty"`
@@ -172,6 +181,7 @@ type InboxTechnicalDetails struct {
 	SessionID     string `json:"session_id,omitempty"`
 	TurnID        string `json:"turn_id,omitempty"`
 	CheckpointID  string `json:"checkpoint_id,omitempty"`
+	Producer      string `json:"producer,omitempty"`
 	Extra         string `json:"extra,omitempty"`
 }
 
@@ -220,6 +230,7 @@ type InboxItem struct {
 	Unsure           *InboxUnsureDetail          `json:"unsure,omitempty"`
 	Automation       *InboxAutomationDetail      `json:"automation,omitempty"`
 	MeetingExpiring  *InboxMeetingExpiringDetail `json:"meeting_expiring,omitempty"`
+	Update           *InboxUpdateDetail          `json:"update,omitempty"`
 	Reviewer         *InboxReviewerSummary       `json:"reviewer,omitempty"`
 	Rewind           *InboxRewindInfo            `json:"rewind,omitempty"`
 	Technical        *InboxTechnicalDetails      `json:"technical,omitempty"`
@@ -274,12 +285,26 @@ type InboxCounts struct {
 	Unavailable   []string `json:"unavailable,omitempty"`
 }
 
+type InboxAboutContext struct {
+	Text        string
+	Detail      string
+	Tainted     bool
+	TaintSource string
+}
+
 type InboxService interface {
 	Open(ctx context.Context, req InboxListRequest) (InboxListResponse, error)
 	Count(ctx context.Context, ownerID string) (InboxCounts, error)
 	Get(ctx context.Context, ownerID, kind, id string) (InboxItemResponse, error)
+	MarkUpdatesSeen(ctx context.Context, ownerID string, ids []string, allBefore *time.Time) (int64, error)
+	ResolveAbout(ctx context.Context, ownerID, inboxUpdateID, automationID string) (InboxAboutContext, error)
 	SessionNeedsCounts(ctx context.Context, ownerID string) (map[string]int, error)
 	Subscribe(fn func(ownerID string)) func()
+}
+
+type inboxSeenRequest struct {
+	IDs       []string `json:"ids,omitempty"`
+	AllBefore string   `json:"all_before,omitempty"`
 }
 
 type InboxEffects interface {
@@ -367,6 +392,17 @@ func (h *Handler) handleGetInbox(w http.ResponseWriter, r *http.Request, dev *ap
 
 func (h *Handler) routeInbox(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, tail string) {
 	tail = strings.TrimPrefix(tail, "/")
+	if tail == "seen" {
+		if r.Method != http.MethodPost {
+			writeAppError(w, http.StatusMethodNotAllowed, ErrorCodeInvalidArgument, "method not allowed")
+			return
+		}
+		if !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.handleInboxSeen(w, r, dev)
+		return
+	}
 	if strings.HasPrefix(tail, "effects/") {
 		rest := strings.TrimPrefix(tail, "effects/")
 		switch {
@@ -402,16 +438,26 @@ func (h *Handler) routeInbox(w http.ResponseWriter, r *http.Request, dev *appdev
 		writeAppError(w, http.StatusMethodNotAllowed, ErrorCodeInvalidArgument, "method not allowed")
 		return
 	}
-	if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+	parts := strings.SplitN(tail, "/", 3)
+	if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
+		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "inbox item not found")
 		return
+	}
+	if parts[0] == "update" || parts[0] == "meeting_expiring" {
+		if !dev.HasCapability(appdevice.CapabilityChat) && !dev.HasCapability(appdevice.CapabilityApprovals) {
+			writeAppError(w, http.StatusForbidden, ErrorCodeCapabilityDenied, "device lacks required capability: "+appdevice.CapabilityChat)
+			return
+		}
+	} else {
+		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
 	}
 	if h.inbox == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "inbox is unavailable")
-		return
-	}
-	parts := strings.SplitN(tail, "/", 3)
-	if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
-		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "inbox item not found")
 		return
 	}
 	res, err := h.inbox.Get(r.Context(), dev.OwnerID, parts[0], parts[1])
@@ -420,6 +466,51 @@ func (h *Handler) routeInbox(w http.ResponseWriter, r *http.Request, dev *appdev
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleInboxSeen(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
+	if h.inbox == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "inbox is unavailable")
+		return
+	}
+	var body inboxSeenRequest
+	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+	allBeforeRaw := strings.TrimSpace(body.AllBefore)
+	hasIDs := len(body.IDs) > 0
+	hasBefore := allBeforeRaw != ""
+	if hasIDs == hasBefore {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "provide either ids or all_before")
+		return
+	}
+	if hasIDs {
+		if len(body.IDs) > 100 {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "ids must contain at most 100 items")
+			return
+		}
+		for _, id := range body.IDs {
+			if strings.TrimSpace(id) == "" {
+				writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "ids must not contain empty values")
+				return
+			}
+		}
+	}
+	var allBefore *time.Time
+	if hasBefore {
+		parsed, err := time.Parse(time.RFC3339Nano, allBeforeRaw)
+		if err != nil {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "all_before must be RFC3339Nano")
+			return
+		}
+		u := parsed.UTC()
+		allBefore = &u
+	}
+	if _, err := h.inbox.MarkUpdatesSeen(r.Context(), dev.OwnerID, body.IDs, allBefore); err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func parseEffectMarkOutcome(outcome string, succeededPtr *bool) (succeeded bool, label string, ok bool) {

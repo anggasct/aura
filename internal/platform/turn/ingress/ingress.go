@@ -67,6 +67,7 @@ const (
 	PartSourceRelayed         PartSource = "relayed"
 	PartSourceAttachment      PartSource = "attachment"
 	PartSourceVoiceTranscript PartSource = "voice_transcript"
+	PartSourceInboxContext    PartSource = "inbox_context"
 )
 
 type InputPart struct {

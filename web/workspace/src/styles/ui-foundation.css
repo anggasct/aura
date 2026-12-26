@@ -603,6 +603,15 @@
   color: var(--ink-muted);
 }
 
+.ui-tabs-dot {
+  display: inline-block;
+  width: var(--space-sm);
+  height: var(--space-sm);
+  border-radius: var(--radius-pill);
+  background: var(--accent-bg);
+  flex: none;
+}
+
 .ui-skeleton {
   display: flex;
   flex-direction: column;

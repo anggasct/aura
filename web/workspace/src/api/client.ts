@@ -1582,6 +1582,13 @@ export class AuraWorkspaceClient {
     );
   }
 
+  async markInboxSeen(payload: { ids?: string[]; all_before?: string }): Promise<void> {
+    await this.bridge.request<void>('/v1/app/inbox/seen', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
   async challengeInboxEffect(
     id: string,
     outcome: 'succeeded' | 'failed',

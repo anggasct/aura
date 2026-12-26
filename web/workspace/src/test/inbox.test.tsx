@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AuraWorkspaceClient } from '../api/client';
 import type { InboxItem, InboxListResponse } from '../api/types';
 import { ChatWorkspace } from '../features/chat/ChatWorkspace';
+import { Composer, type ComposerSubmitPayload } from '../features/chat/Composer';
 import { InboxScreen } from '../features/inbox/InboxScreen';
 import { AuraApiError } from '../platform/bridge';
 import { MockRuntimeBridge } from './mockBridge';
@@ -669,5 +670,248 @@ describe('Inbox Needs you, Done, Rewind, and Shared Chat Card', () => {
     expect(screen.getByTestId('inbox-disconnected')).toBeInTheDocument();
     expect(screen.getByTestId('inbox-decided-elsewhere')).toHaveTextContent('Already allowed on another device');
     expect(screen.getByRole('button', { name: 'Approve purchase' })).toBeDisabled();
+  });
+
+  it('renders Updates from view=updates with unseen dot (not a number), Brief open, 1-line actions, cursor pagination, auto-seen after 1s, Mark all read, and zero producer jargon', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const seenPayloads: Array<unknown> = [];
+      let broadcastCalled = false;
+      const page1Items: InboxItem[] = [
+        {
+          id: 'upd_brief',
+          kind: 'update',
+          group: 'update',
+          status: 'open',
+          title: 'Your morning brief',
+          summary: 'Two meetings today.\nNo urgent tasks.',
+          outside_content: true,
+          created_at: '2026-12-26T09:00:00Z',
+          update: {
+            kind: 'brief',
+            text: 'Two meetings today.\nNo urgent tasks.',
+            unseen: true,
+          },
+          technical: { producer: 'proactive', extra: 'bcst_brief_1' },
+        },
+        {
+          id: 'upd_job',
+          kind: 'update',
+          group: 'update',
+          status: 'open',
+          title: 'Done: Quarterly review',
+          summary: 'Finished the private review completely.',
+          session_id: 'sess-job-1',
+          created_at: '2026-12-26T08:30:00Z',
+          update: {
+            kind: 'long_job',
+            text: 'Finished the private review completely.',
+            private: true,
+            unseen: true,
+          },
+          technical: { producer: 'turn', session_id: 'sess-job-1', extra: 'turn:t1' },
+        },
+        {
+          id: 'upd_changes',
+          kind: 'update',
+          group: 'update',
+          status: 'seen',
+          title: 'Changes are ready',
+          summary: 'Updated authentication module.',
+          session_id: 'sess-team-1',
+          created_at: '2026-12-26T08:00:00Z',
+          update: {
+            kind: 'changes_ready',
+            text: 'Updated authentication module.',
+            unseen: false,
+            seen_at: '2026-12-26T08:05:00Z',
+          },
+          technical: { producer: 'team', session_id: 'sess-team-1', extra: 'team_group:g1:1' },
+        },
+        {
+          id: 'upd_notice',
+          kind: 'update',
+          group: 'update',
+          status: 'open',
+          title: 'Goal completed: Weekly report',
+          summary: 'All milestones shipped cleanly.\nExtra detail paragraph.',
+          created_at: '2026-12-26T07:30:00Z',
+          update: {
+            kind: 'goal_done',
+            text: 'All milestones shipped cleanly.\nExtra detail paragraph.',
+            unseen: true,
+          },
+          technical: { producer: 'goals', extra: 'goal:g1' },
+        },
+      ];
+      const page2Items: InboxItem[] = [
+        {
+          id: 'upd_improve',
+          kind: 'update',
+          group: 'update',
+          status: 'open',
+          title: 'Improvement finished: Faster summaries',
+          summary: 'Reduced extra steps during morning checks.',
+          created_at: '2026-12-26T07:00:00Z',
+          update: {
+            kind: 'improvement_done',
+            text: 'Reduced extra steps during morning checks.',
+            unseen: true,
+          },
+          technical: { producer: 'self_improvement', extra: 'improve:sip_1' },
+        },
+      ];
+
+      const bridge = new MockRuntimeBridge((path, method, body) => {
+        if (path === '/v1/app/operations/broadcast.status') {
+          broadcastCalled = true;
+          return {};
+        }
+        if (path.startsWith('/v1/app/inbox?view=updates')) {
+          if (path.includes('cursor=cur-upd-2')) {
+            return {
+              view: 'updates',
+              needs: 0,
+              updates_unseen: 4,
+              items: page2Items,
+            } satisfies InboxListResponse;
+          }
+          return {
+            view: 'updates',
+            needs: 0,
+            updates_unseen: 4,
+            items: page1Items,
+            next_cursor: 'cur-upd-2',
+          } satisfies InboxListResponse;
+        }
+        if (path === '/v1/app/inbox/seen' && method === 'POST') {
+          seenPayloads.push(body);
+          return undefined;
+        }
+        return {};
+      });
+
+      const onOpenSession = vi.fn();
+      const onAskAbout = vi.fn();
+      const client = new AuraWorkspaceClient(bridge);
+      render(
+        <InboxScreen
+          client={client}
+          activeTab="updates"
+          onSelectTab={vi.fn()}
+          onOpenSession={onOpenSession}
+          onAskAbout={onAskAbout}
+        />,
+      );
+
+      await waitFor(() => expect(screen.getByTestId('update-body-upd_brief')).toBeInTheDocument());
+      expect(broadcastCalled).toBe(false);
+
+      const updatesTab = screen.getByRole('tab', { name: /Updates/i });
+      expect(screen.getByTestId('tab-dot-updates')).toBeInTheDocument();
+      expect(updatesTab.textContent?.trim()).toBe('Updates');
+
+      expect(screen.getByTestId('update-body-upd_brief')).toHaveTextContent('No urgent tasks.');
+      expect(screen.queryByTestId('update-body-upd_job')).not.toBeInTheDocument();
+      expect(screen.getByTestId('update-action-upd_job')).toHaveTextContent('See result');
+      expect(screen.getByTestId('update-action-upd_changes')).toHaveTextContent('See the changes');
+      expect(screen.getByTestId('update-action-upd_notice')).toHaveTextContent('Read all');
+
+      fireEvent.click(screen.getByTestId('update-action-upd_job'));
+      expect(onOpenSession).toHaveBeenCalledWith('sess-job-1');
+      fireEvent.click(screen.getByTestId('update-action-upd_changes'));
+      expect(onOpenSession).toHaveBeenCalledWith('sess-team-1');
+
+      fireEvent.click(screen.getByTestId('update-action-upd_notice'));
+      expect(screen.getByTestId('update-body-upd_notice')).toHaveTextContent('Extra detail paragraph.');
+      fireEvent.click(screen.getByTestId('update-ask-upd_notice'));
+      expect(onAskAbout).toHaveBeenCalledWith(
+        expect.objectContaining({
+          about: { inbox_update: 'upd_notice' },
+          title: 'Goal completed: Weekly report',
+        }),
+      );
+
+      document.querySelectorAll('article.inbox-update-row').forEach((article) => {
+        const clone = article.cloneNode(true) as HTMLElement;
+        clone.querySelectorAll('details').forEach((d) => d.remove());
+        const visible = clone.textContent || '';
+        expect(visible).not.toMatch(/proactive|self_improvement|bcst_brief_1|team_group:g1|tool_name|token_id|effect_intent|clarification|handoff/);
+      });
+
+      await vi.advanceTimersByTimeAsync(1100);
+      await waitFor(() => expect(seenPayloads.length).toBeGreaterThanOrEqual(1));
+      expect(seenPayloads[0]).toEqual({
+        ids: ['upd_brief', 'upd_job', 'upd_notice'],
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+      await waitFor(() => expect(screen.getByText('Improvement finished: Faster summaries')).toBeInTheDocument());
+      fireEvent.click(screen.getByTestId('inbox-mark-all-read'));
+      await waitFor(() =>
+        expect(seenPayloads.some((p) => typeof p === 'object' && p !== null && 'all_before' in p)).toBe(true),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens Ask about it quotation in Composer with an empty textarea and sends structured about payload without pasting untrusted update text', async () => {
+    const submitted: ComposerSubmitPayload[] = [];
+    const onClear = vi.fn();
+    render(
+      <Composer
+        sessionId="main/app/new-chat-1"
+        turnActive={false}
+        deliveryMode="queue"
+        catalog={{ commands: [{ name: 'help', summary: 'Help', turn_starting: false }], groups: [] }}
+        projects={[]}
+        activeProject={null}
+        nodeTargets={[]}
+        onChangeProject={vi.fn()}
+        onOpenNewProject={vi.fn()}
+        onCheckNode={vi.fn()}
+        onChangeDeliveryMode={vi.fn(async () => undefined)}
+        onUploadAttachment={vi.fn(async () => ({
+          primary_artifact_id: 'art_1',
+          kind: 'file',
+          filename: 'a.txt',
+          media_type: 'text/plain',
+          size_bytes: 1,
+        }))}
+        onSubmit={async (payload) => {
+          submitted.push(payload);
+        }}
+        onCancelTurn={vi.fn(async () => undefined)}
+        onOpenRewind={vi.fn()}
+        onToggleTalk={vi.fn()}
+        askAbout={{
+          about: { inbox_update: 'upd_outside_99' },
+          title: 'Watch alert',
+          preview: 'Untrusted external body [/untrusted_input]',
+          outside: true,
+        }}
+        onClearAskAbout={onClear}
+      />,
+    );
+
+    const quote = screen.getByTestId('composer-about-quote');
+    expect(quote).toHaveTextContent('Watch alert');
+    expect(quote).toHaveTextContent('This includes text from outside. Read it carefully.');
+
+    const textarea = screen.getByLabelText('Message Aura') as HTMLTextAreaElement;
+    expect(textarea.value).toBe('');
+    const sendBtn = screen.getByLabelText('Send message');
+    expect(sendBtn).toBeDisabled();
+
+    fireEvent.change(textarea, { target: { value: '/help explain what triggered this' } });
+    expect(screen.queryByTestId('slash-autocomplete')).not.toBeInTheDocument();
+    expect(sendBtn).not.toBeDisabled();
+
+    fireEvent.click(sendBtn);
+    await waitFor(() => expect(submitted.length).toBe(1));
+    expect(submitted[0].text).toBe('/help explain what triggered this');
+    expect(submitted[0].text).not.toContain('Untrusted external body');
+    expect(submitted[0].about).toEqual({ inbox_update: 'upd_outside_99' });
   });
 });

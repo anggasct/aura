@@ -922,9 +922,15 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			ResponseFields: fieldsOf[InboxListResponse](),
 		},
 		{
+			Method:        http.MethodPost,
+			Path:          "/v1/app/inbox/seen",
+			Auth:          "owner_chat",
+			RequestFields: fieldsOf[inboxSeenRequest](),
+		},
+		{
 			Method:         http.MethodGet,
 			Path:           "/v1/app/inbox/:kind/:id",
-			Auth:           "owner_approvals",
+			Auth:           "owner_approvals_or_chat",
 			ResponseFields: fieldsOf[InboxItemResponse](),
 		},
 		{
