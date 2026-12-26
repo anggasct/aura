@@ -209,6 +209,12 @@ func (r *TTYRenderer) Observe(ev Event) {
 			return
 		}
 		r.applyCommandCenterSnapshot(&snap)
+	case "team.checklist":
+		var snap TeamChecklistSnapshot
+		if err := json.Unmarshal(ev.Payload, &snap); err != nil {
+			return
+		}
+		r.applyTeamChecklist(&snap)
 	case "turn.failed":
 		r.failureMessage = failedTurnMessage(ev.Payload)
 		r.terminalHit = true
@@ -259,6 +265,72 @@ func (r *TTYRenderer) applyCommandCenterSnapshot(snap *cc.CommandCenterSnapshot)
 	}
 	r.progress = lines
 	r.progressEmitted = 0
+}
+
+func (r *TTYRenderer) applyTeamChecklist(snap *TeamChecklistSnapshot) {
+	if snap == nil {
+		return
+	}
+	lines := make([]string, 0, maxProgressLines)
+	if focus := strings.Join(strings.Fields(sanitizeText(snap.Focus)), " "); focus != "" {
+		lines = append(lines, limitText("focus: "+focus))
+	}
+	stepCap := maxProgressLines - len(lines)
+	steps := selectTeamChecklistSteps(snap.Steps, stepCap)
+	for i := range steps {
+		if len(lines) >= maxProgressLines {
+			break
+		}
+		step := &steps[i]
+		glyph := "○"
+		switch strings.ToLower(strings.TrimSpace(step.Status)) {
+		case "in_progress":
+			glyph = "⏳"
+		case "done":
+			glyph = "✓"
+		case "failed":
+			glyph = "✗"
+		case "skipped":
+			glyph = "⊘"
+		}
+		entry := glyph + " " + strings.Join(strings.Fields(sanitizeText(step.Title)), " ")
+		if owner := strings.Join(strings.Fields(sanitizeText(step.OwnerWorker)), " "); owner != "" {
+			entry += " [" + owner + "]"
+		}
+		lines = append(lines, limitText(strings.TrimSpace(entry)))
+	}
+	if len(lines) == 0 {
+		return
+	}
+	r.progress = lines
+	r.progressEmitted = 0
+}
+
+func selectTeamChecklistSteps(steps []TeamChecklistStep, capLimit int) []TeamChecklistStep {
+	if capLimit <= 0 || len(steps) <= capLimit {
+		return steps
+	}
+	selected := make([]bool, len(steps))
+	chosen := 0
+	for i := range steps {
+		if strings.EqualFold(strings.TrimSpace(steps[i].Status), "in_progress") && chosen < capLimit {
+			selected[i] = true
+			chosen++
+		}
+	}
+	for i := len(steps) - 1; i >= 0 && chosen < capLimit; i-- {
+		if !selected[i] {
+			selected[i] = true
+			chosen++
+		}
+	}
+	out := make([]TeamChecklistStep, 0, chosen)
+	for i := range steps {
+		if selected[i] {
+			out = append(out, steps[i])
+		}
+	}
+	return out
 }
 
 func selectTerminalChecklistSteps(steps []cc.RunStep, capLimit int) []cc.RunStep {

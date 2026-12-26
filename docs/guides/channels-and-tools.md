@@ -18,7 +18,7 @@ This page gives a quick overview of every app, messaging channel, built-in tool,
 | **Slack** | **Settings → Channels → Slack** | Socket Mode (works behind firewalls) or Events API, thread replies, media support, and single-use approvals |
 | **Email (IMAP/SMTP)** | **Settings → Channels → Email** | Per-persona inbox with sender authentication checks, threaded conversations, attachments, and approval-gated sending |
 | **Matrix** | **Settings → Channels → Matrix** | End-to-end encrypted rooms and media support on Linux |
-| **HTTP API** | **Settings → Channels → HTTP** | OpenAI-compatible chat API for IDE plugins and scripts, guarded by scoped API keys (`aura apikey`) |
+| **HTTP API** | **Settings → Channels → HTTP** | OpenAI-compatible chat API for IDE plugins and scripts (`POST /v1/chat/completions`), plus owner-only team group routes (`GET /v1/team/groups`, `GET /v1/team/groups/{id}`, `GET /v1/team/groups/{id}/events` SSE, `POST /v1/team/groups/{id}/message`, `POST /v1/team/groups/{id}/cancel`), guarded by scoped API keys (`aura apikey`) |
 | **Incoming Webhooks** | **Settings → Runtime & Ops** | Signed triggers from CI, GitHub, or monitoring tools with duplicate protection and optional pre-check scripts |
 | **MCP Server** | **Settings → Tools & Extensions** · `aura mcp serve` | Share strictly allowlisted safe Aura capabilities (such as memory or knowledge search) with other MCP-compatible apps |
 
@@ -38,7 +38,7 @@ This page gives a quick overview of every app, messaging channel, built-in tool,
 - **Web Reading & Search:** Fetch public web pages and search with DuckDuckGo out of the box, or configure SearXNG, Brave Search, and Tavily fallback in **Settings → Tools & Extensions**.
 - **Memory & Profile:** Built-in local conversation search, optional semantic search, idle topic graph and draft playbooks, static and learned owner profiles, and signed encrypted archive exports.
 - **Personal Knowledge Base:** Index local Markdown, text, PDF, and office documents with automatic or on-demand retrieval and folder trust vouching.
-- **Planning, Workflows & Multi-Agent:** Plan Mode (`/plan`), Todo lists (`/todo`), Lasting Goals, Workflows & Routines, Reusable Skills, Persona Delegation (enabled by default with isolated Git worktrees and live steering), and Live Agents (Command Center).
+- **Planning, Workflows & Multi-Agent:** Plan Mode (`/plan`), Todo lists (`/todo`), Lasting Goals, Workflows & Routines, Reusable Skills, Persona Delegation (enabled by default with isolated Git worktrees, live team group checklists in Telegram, Discord, and Terminal, direct owner-only clarification cards/prompts for `local_only` workers, and live steering), and Live Agents (Command Center).
 
 ### Voice, Vision & Real-World Integrations
 

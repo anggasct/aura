@@ -21,7 +21,19 @@ func CommandBinding() command.Binding {
 }
 
 func (c *Console) buildCommands() error {
-	registry, err := command.New(CommandBinding())
+	var (
+		registry *command.Registry
+		err      error
+	)
+	if len(c.operationGroups) == 0 {
+		registry, err = command.New(CommandBinding())
+	} else {
+		binding := CommandBinding()
+		for i := range c.operationGroups {
+			binding.Names = append(binding.Names, c.operationGroups[i].Name)
+		}
+		registry, err = command.NewRegistry(append(command.Catalog(), c.operationGroups...), binding)
+	}
 	if err != nil {
 		return err
 	}

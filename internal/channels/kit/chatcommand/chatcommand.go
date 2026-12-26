@@ -49,6 +49,7 @@ type Receipt struct {
 	OperationID     string                     `json:"operation_id,omitempty"`
 	SwitchSessionID string                     `json:"switch_session_id,omitempty"`
 	TurnText        string                     `json:"turn_text,omitempty"`
+	Data            json.RawMessage            `json:"data,omitempty"`
 }
 
 type Run struct {
@@ -157,7 +158,7 @@ func resumeOperation(ctx context.Context, run *Run, resumed *resumption) (Outcom
 	recovery := &command.OperationRecovery{
 		Provider: resumed.provider,
 		Settle: func(lines []string, record json.RawMessage) (effect.Outcome, error) {
-			receipt, err := json.Marshal(Receipt{Lines: lines, OperationID: resumed.provider.operationID})
+			receipt, err := json.Marshal(Receipt{Lines: lines, OperationID: resumed.provider.operationID, Data: record})
 			if err != nil {
 				return effect.Outcome{}, fault.New(ErrorCodeReceiptInvalid, "command receipt is not serializable")
 			}
@@ -174,7 +175,7 @@ func resumeOperation(ctx context.Context, run *Run, resumed *resumption) (Outcom
 	if len(result.Lines) == 0 {
 		return Outcome{}, nil
 	}
-	return Outcome{IntentID: intent.ID, Receipt: &Receipt{Lines: result.Lines, Code: string(result.Code), Diagnostic: result.Diagnostic, OperationID: resumed.provider.operationID}}, nil
+	return Outcome{IntentID: intent.ID, Receipt: &Receipt{Lines: result.Lines, Code: string(result.Code), Diagnostic: result.Diagnostic, OperationID: resumed.provider.operationID, Data: result.Record}}, nil
 }
 
 func decodeReceipt(raw json.RawMessage) (Receipt, bool) {
@@ -228,7 +229,7 @@ func (p *commandProvider) Invoke(ctx context.Context, _ *effect.Invocation) (eff
 			return effect.Outcome{Ambiguous: true}, nil
 		}
 	}
-	receipt := Receipt{Lines: result.Lines, Code: p.code, Diagnostic: result.Diagnostic, OperationID: p.operationID}
+	receipt := Receipt{Lines: result.Lines, Code: p.code, Diagnostic: result.Diagnostic, OperationID: p.operationID, Data: result.Record}
 	if result.Turn != nil {
 		receipt.Turn = true
 		receipt.Skill = result.Turn.Skill

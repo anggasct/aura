@@ -607,6 +607,24 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 		},
 		{
 			Method:         http.MethodGet,
+			Path:           "/v1/app/team/groups",
+			Auth:           "owner_chat",
+			ResponseFields: fieldsOf[TeamGroupsResponse](),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/team/groups/:group_id",
+			Auth:           "owner_chat",
+			ResponseFields: fieldsOf[TeamGroup](),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/team/tasks/:child_id",
+			Auth:           "owner_chat",
+			ResponseFields: fieldsOf[TeamTaskDetailResponse](),
+		},
+		{
+			Method:         http.MethodGet,
 			Path:           "/v1/app/canvas/panels",
 			Auth:           "owner_canvas",
 			ResponseFields: sortedFields("panels"),
@@ -1221,6 +1239,7 @@ func ContractWSFrames() WSFramesContract {
 	serverTypes := []string{
 		turn.HubTypeResumed,
 		turn.HubTypeSyncRequired,
+		TeamFrameGroupUpdated,
 		wsTypeConfigRestartRequired,
 		wsTypeConfigUpdated,
 		wsTypeDevicePushChanged,

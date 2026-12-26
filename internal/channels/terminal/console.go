@@ -11,11 +11,33 @@ import (
 	"sync"
 	"time"
 
+	kitclarify "github.com/anggasct/aura/internal/channels/kit/clarify"
 	"github.com/anggasct/aura/internal/platform/command"
 	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 )
 
-const commandCenterSnapshotBuffer = 16
+const (
+	commandCenterSnapshotBuffer = 16
+	teamChecklistBuffer         = 16
+)
+
+type TeamChecklistStep struct {
+	Title       string `json:"title"`
+	Status      string `json:"status"`
+	OwnerWorker string `json:"owner_worker,omitempty"`
+}
+
+type TeamChecklistSnapshot struct {
+	SessionID string              `json:"session_id"`
+	Title     string              `json:"title,omitempty"`
+	Focus     string              `json:"focus,omitempty"`
+	State     string              `json:"state,omitempty"`
+	Steps     []TeamChecklistStep `json:"steps,omitempty"`
+}
+
+type TeamChecklistSubscriber interface {
+	SubscribeChecklist(sessionID string, fn func(TeamChecklistSnapshot)) (unsubscribe func())
+}
 
 type CommandCenterSubscriber interface {
 	Subscribe(runID string, observer cc.HubObserver) (unsubscribe func())
@@ -71,6 +93,7 @@ type Console struct {
 	agentID             string
 	skills              command.Skills
 	operations          command.Operations
+	operationGroups     []command.Definition
 	recorder            command.Recorder
 	commands            *command.Dispatcher
 	pending             *command.Invocation
@@ -79,7 +102,9 @@ type Console struct {
 	terminalSeen        bool
 	approvals           *ApprovalBridge
 	clarifications      *ClarificationBridge
+	staffClarifications *StaffClarificationBridge
 	commandCenter       CommandCenterSubscriber
+	teamChecklists      TeamChecklistSubscriber
 	lines               <-chan readLineResult
 	discardNextApproval bool
 
@@ -92,26 +117,29 @@ type Console struct {
 }
 
 type Deps struct {
-	Runner          Runner
-	Sessions        Sessions
-	Renderer        Renderer
-	In              io.Reader
-	Out             io.Writer
-	Diag            io.Writer
-	Config          Config
-	Principal       string
-	SessionID       string
-	AgentID         string
-	Skills          command.Skills
-	Operations      command.Operations
-	CommandRecorder command.Recorder
-	CloseInput      func()
-	TTY             *TTYRenderer
-	Approvals       *ApprovalBridge
-	Clarifications  *ClarificationBridge
-	CommandCenter   CommandCenterSubscriber
-	Clock           func() time.Time
-	Interrupts      <-chan struct{}
+	Runner              Runner
+	Sessions            Sessions
+	Renderer            Renderer
+	In                  io.Reader
+	Out                 io.Writer
+	Diag                io.Writer
+	Config              Config
+	Principal           string
+	SessionID           string
+	AgentID             string
+	Skills              command.Skills
+	Operations          command.Operations
+	OperationGroups     []command.Definition
+	CommandRecorder     command.Recorder
+	CloseInput          func()
+	TTY                 *TTYRenderer
+	Approvals           *ApprovalBridge
+	Clarifications      *ClarificationBridge
+	StaffClarifications *StaffClarificationBridge
+	CommandCenter       CommandCenterSubscriber
+	TeamChecklists      TeamChecklistSubscriber
+	Clock               func() time.Time
+	Interrupts          <-chan struct{}
 }
 
 func New(deps *Deps) (*Console, error) {
@@ -142,26 +170,29 @@ func New(deps *Deps) (*Console, error) {
 		now = time.Now
 	}
 	return &Console{
-		runner:         deps.Runner,
-		sessions:       deps.Sessions,
-		render:         render,
-		in:             deps.In,
-		out:            deps.Out,
-		diag:           deps.Diag,
-		config:         deps.Config,
-		principal:      deps.Principal,
-		sessionID:      deps.SessionID,
-		agentID:        deps.AgentID,
-		skills:         deps.Skills,
-		operations:     deps.Operations,
-		recorder:       deps.CommandRecorder,
-		closeInput:     deps.CloseInput,
-		tty:            deps.TTY,
-		approvals:      deps.Approvals,
-		clarifications: deps.Clarifications,
-		commandCenter:  deps.CommandCenter,
-		interrupts:     deps.Interrupts,
-		now:            now,
+		runner:              deps.Runner,
+		sessions:            deps.Sessions,
+		render:              render,
+		in:                  deps.In,
+		out:                 deps.Out,
+		diag:                deps.Diag,
+		config:              deps.Config,
+		principal:           deps.Principal,
+		sessionID:           deps.SessionID,
+		agentID:             deps.AgentID,
+		skills:              deps.Skills,
+		operations:          deps.Operations,
+		operationGroups:     deps.OperationGroups,
+		recorder:            deps.CommandRecorder,
+		closeInput:          deps.CloseInput,
+		tty:                 deps.TTY,
+		approvals:           deps.Approvals,
+		clarifications:      deps.Clarifications,
+		staffClarifications: deps.StaffClarifications,
+		commandCenter:       deps.CommandCenter,
+		teamChecklists:      deps.TeamChecklists,
+		interrupts:          deps.Interrupts,
+		now:                 now,
 	}, nil
 }
 
@@ -213,13 +244,29 @@ func (c *Console) run(ctx context.Context, interrupts <-chan struct{}) error {
 	lines, pauseReading, resumeReading, stopReading := readLines(ctx, c.in, c.config.MaxInputBytes, c.closeInput)
 	defer stopReading()
 	c.lines = lines
+	var staffNotify <-chan kitclarify.OwnerQuestionPrompt
+	if c.staffClarifications != nil {
+		staffNotify = c.staffClarifications.notifyCh()
+	}
 	for {
 		select {
 		case <-c.escalated:
 			return ErrInterrupted
+		case prompt := <-staffNotify:
+			if c.sessionID == "" || prompt.ParentSessionID == "" || prompt.ParentSessionID == c.sessionID {
+				if err := c.writeStaffPrompt(ctx, &prompt); err != nil {
+					return err
+				}
+			}
 		default:
 		}
 		select {
+		case prompt := <-staffNotify:
+			if c.sessionID == "" || prompt.ParentSessionID == "" || prompt.ParentSessionID == c.sessionID {
+				if err := c.writeStaffPrompt(ctx, &prompt); err != nil {
+					return err
+				}
+			}
 		case r, ok := <-lines:
 			if !ok {
 				return c.drain()
@@ -286,6 +333,25 @@ func (c *Console) run(ctx context.Context, interrupts <-chan struct{}) error {
 				continue
 			}
 			ack()
+			if c.staffClarifications != nil {
+				pending := c.staffClarifications.PendingForSession(c.sessionID)
+				if len(pending) == 1 {
+					if ansErr := c.staffClarifications.Answer(ctx, pending[0].TokenID, line); ansErr != nil {
+						if writeErr := writeLinef(c.diag, "aura: %v", ansErr); writeErr != nil {
+							return writeErr
+						}
+					} else if writeErr := writeLinef(c.out, "Answered %s.", pending[0].TokenID); writeErr != nil {
+						return writeErr
+					}
+					continue
+				}
+				if len(pending) > 1 {
+					if writeErr := writeLine(c.out, "Multiple worker questions are open; answer with /staff answer <token_id> <answer>."); writeErr != nil {
+						return writeErr
+					}
+					continue
+				}
+			}
 			if err := c.runTurn(ctx, line, nil, "", ""); err != nil {
 				return err
 			}
@@ -380,6 +446,36 @@ func (c *Console) streamTurn(turnCtx context.Context, req *Request, failed, canc
 			defer unsubCC()
 		}
 	}
+	var teamEvents chan Event
+	if c.teamChecklists != nil && strings.TrimSpace(req.SessionID) != "" {
+		teamEvents = make(chan Event, teamChecklistBuffer)
+		unsubTeam := c.teamChecklists.SubscribeChecklist(strings.TrimSpace(req.SessionID), func(snap TeamChecklistSnapshot) {
+			raw, err := json.Marshal(snap)
+			if err != nil {
+				return
+			}
+			ev := Event{Kind: "team.checklist", Payload: raw}
+			select {
+			case teamEvents <- ev:
+			default:
+				select {
+				case <-teamEvents:
+				default:
+				}
+				select {
+				case teamEvents <- ev:
+				default:
+				}
+			}
+		})
+		if unsubTeam != nil {
+			defer unsubTeam()
+		}
+	}
+	var staffNotify <-chan kitclarify.OwnerQuestionPrompt
+	if c.staffClarifications != nil {
+		staffNotify = c.staffClarifications.notifyCh()
+	}
 	var streamErr error
 	var serving *approvalAsk
 	var answers <-chan readLineResult
@@ -419,6 +515,8 @@ loop:
 					select {
 					case ev := <-ccEvents:
 						c.tty.Observe(ev)
+					case ev := <-teamEvents:
+						c.tty.Observe(ev)
 					default:
 						break loop
 					}
@@ -437,6 +535,19 @@ loop:
 			c.tty.Observe(ev)
 		case ev := <-ccEvents:
 			c.tty.Observe(ev)
+		case ev := <-teamEvents:
+			c.tty.Observe(ev)
+		case prompt := <-staffNotify:
+			if c.sessionID == "" || prompt.ParentSessionID == "" || prompt.ParentSessionID == c.sessionID {
+				writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(turnCtx), 5*time.Second)
+				err := c.tty.DirectWrite(writeCtx, formatTerminalStaffPrompt(&prompt))
+				cancelWrite()
+				if err != nil {
+					c.tty.setErr(err)
+					streamErr = err
+					break loop
+				}
+			}
 		case <-clarifyReady:
 			ask := c.clarifications.take()
 			if ask == nil {
@@ -644,6 +755,16 @@ func (c *Console) cancelTurn() {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+func (c *Console) writeStaffPrompt(ctx context.Context, prompt *kitclarify.OwnerQuestionPrompt) error {
+	text := formatTerminalStaffPrompt(prompt)
+	if c.tty != nil {
+		writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancelWrite()
+		return c.tty.DirectWrite(writeCtx, text)
+	}
+	return writeLine(c.out, strings.TrimSpace(text))
 }
 
 func (c *Console) drain() error {

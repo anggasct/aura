@@ -186,6 +186,13 @@ func (m *Module) Store() *SQLiteStore {
 	return m.store
 }
 
+func (m *Module) GroupBus() *GroupBus {
+	if m == nil {
+		return nil
+	}
+	return m.groupBus
+}
+
 func (m *Module) Tools() []toolbroker.ToolRegistration {
 	if m == nil || m.tools == nil {
 		return nil

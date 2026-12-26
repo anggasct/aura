@@ -19,6 +19,8 @@ type Deps struct {
 	Sessions              SessionStore
 	Replies               HandoffReplySource
 	CommandCenter         cc.ControlService
+	Team                  TeamService
+	TeamKeepalive         time.Duration
 	Personas              Personas
 	Runtime               turn.AgentRuntime
 	Access                access.Settings
@@ -92,6 +94,8 @@ func New(deps *Deps) (*Server, error) {
 		ClarificationStore:    deps.ClarificationStore,
 		ClarificationResolver: deps.ClarificationResolver,
 		CommandCenter:         deps.CommandCenter,
+		Team:                  deps.Team,
+		TeamKeepalive:         deps.TeamKeepalive,
 		MCP:                   deps.MCP,
 		A2A:                   deps.A2A,
 		MaxBodyBytes:          deps.Config.MaxBodyBytes,

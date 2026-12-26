@@ -151,8 +151,10 @@ type HandlerOptions struct {
 	Skills                command.Skills
 	Operations            OperationProjection
 	Activity              ActivityService
+	Team                  TeamService
 	StaffClarifications   StaffClarificationService
 	ActivityEmitter       *ActivityEmitter
+	OnInboxChanged        func(ctx context.Context, ownerID string)
 	ConfigControl         ConfigControl
 	Diagnostics           DiagnosticsService
 	WebAuthn              WebAuthnService
@@ -245,8 +247,10 @@ type Handler struct {
 	skills                command.Skills
 	operations            OperationProjection
 	activity              ActivityService
+	team                  TeamService
 	staffClarifications   StaffClarificationService
 	activityEmitter       *ActivityEmitter
+	onInboxChanged        func(ctx context.Context, ownerID string)
 	clock                 func() time.Time
 	logger                *slog.Logger
 	async                 *asyncCommands
@@ -360,8 +364,10 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		operations:               opts.Operations,
 		async:                    newAsyncCommands(),
 		activity:                 opts.Activity,
+		team:                     opts.Team,
 		staffClarifications:      opts.StaffClarifications,
 		activityEmitter:          opts.ActivityEmitter,
+		onInboxChanged:           opts.OnInboxChanged,
 		clock:                    clock,
 		logger:                   logger,
 		publicLimiter:            newFixedWindowLimiter(publicRatePerMin, clock),
@@ -826,6 +832,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.routeActivity(w, r, dev, strings.TrimPrefix(path, "/v1/app/activity/"))
+		return
+	case path == "/v1/app/team/groups" && r.Method == http.MethodGet:
+		if !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.handleListTeamGroups(w, r, dev)
+		return
+	case strings.HasPrefix(path, "/v1/app/team/"):
+		if !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.routeTeam(w, r, dev, strings.TrimPrefix(path, "/v1/app/team/"))
 		return
 	case path == "/v1/app/canvas/panels" && r.Method == http.MethodGet:
 		if !requireCap(w, dev, appdevice.CapabilityCanvas) {
@@ -1600,6 +1618,7 @@ type sessionListItem struct {
 	SandboxSource        string            `json:"sandbox_source,omitempty"`
 	SandboxModeOverride  string            `json:"sandbox_mode_override,omitempty"`
 	SandboxExpiresAt     string            `json:"sandbox_expires_at,omitempty"`
+	Team                 SessionTeamCounts `json:"team"`
 }
 
 type patchString struct {
@@ -1842,6 +1861,16 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request, dev
 		snap := h.securityPolicy.LoadBaseSnapshot(r.Context())
 		baseSecSnap = &snap
 	}
+	var teamBySession map[string]SessionTeamCounts
+	if h.team != nil && len(page.Sessions) > 0 {
+		sessionIDs := make([]string, len(page.Sessions))
+		for i := range page.Sessions {
+			sessionIDs[i] = page.Sessions[i].ID
+		}
+		if counts, tErr := h.team.SessionCounts(r.Context(), dev.OwnerID, sessionIDs); tErr == nil {
+			teamBySession = counts
+		}
+	}
 	items := make([]sessionListItem, len(page.Sessions))
 	for i := range page.Sessions {
 		override := page.Sessions[i].DeliveryMode
@@ -1849,6 +1878,7 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request, dev
 			SessionSummary:       page.Sessions[i],
 			DeliveryMode:         turn.ResolveDeliveryMode(override, h.defaultDeliveryMode),
 			DeliveryModeOverride: override,
+			Team:                 teamBySession[page.Sessions[i].ID],
 		}
 		var projPtr *workspace.Project
 		effectiveSnap := baseSecSnap

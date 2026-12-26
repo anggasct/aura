@@ -94,6 +94,8 @@ type Options struct {
 	ClarificationResolver  durable.ClarificationResolver
 	CommandCenter          cc.ControlService
 	CommandCenterKeepalive time.Duration
+	Team                   TeamService
+	TeamKeepalive          time.Duration
 	MCP                    MCPHandler
 	A2A                    A2AHandler
 	MaxBodyBytes           int64
@@ -119,6 +121,8 @@ type Handler struct {
 	clarificationResolver  durable.ClarificationResolver
 	commandCenter          cc.ControlService
 	commandCenterKeepalive time.Duration
+	team                   TeamService
+	teamKeepalive          time.Duration
 	sseSlots               *slotTable
 	maxBodyBytes           int64
 	limiter                *rateLimiter
@@ -145,6 +149,10 @@ func NewHandler(opts *Options) (*Handler, error) {
 	if ccKeepalive <= 0 {
 		ccKeepalive = defaultCommandCenterKeepalive
 	}
+	teamKeepalive := opts.TeamKeepalive
+	if teamKeepalive <= 0 {
+		teamKeepalive = defaultTeamKeepalive
+	}
 	h := &Handler{
 		keys:                   opts.Keys,
 		capabilities:           opts.Capabilities,
@@ -153,6 +161,8 @@ func NewHandler(opts *Options) (*Handler, error) {
 		clarificationResolver:  opts.ClarificationResolver,
 		commandCenter:          opts.CommandCenter,
 		commandCenterKeepalive: ccKeepalive,
+		team:                   opts.Team,
+		teamKeepalive:          teamKeepalive,
 		sseSlots:               newSlotTable(maxSSEStreamsPerKey),
 		maxBodyBytes:           opts.MaxBodyBytes,
 		limiter:                newRateLimiter(opts.RequestsPerMinute),
@@ -213,6 +223,11 @@ func (h *Handler) matchRoute(path string) (route, bool) {
 	}
 	if h.commandCenter != nil {
 		if target, ok := h.matchCommandCenterRoute(path); ok {
+			return target, true
+		}
+	}
+	if h.team != nil {
+		if target, ok := h.matchTeamRoute(path); ok {
 			return target, true
 		}
 	}

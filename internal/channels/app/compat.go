@@ -47,6 +47,7 @@ func DeclaredFeatures() []string {
 		"config_control.v1",
 		"projects.v1",
 		"selfupdate.v1",
+		"team.v1",
 		"web_signin.v2",
 	}
 }
