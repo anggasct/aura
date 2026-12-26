@@ -248,6 +248,7 @@ class AuraApplication : Application() {
         super.onCreate()
         AndroidCrashReporter.install(this)
         AndroidPushNotifications.ensureChannels(this)
+        AndroidPushNotifications.ensureFirebaseInitialized(this)
     }
 
     override fun onTerminate() {

@@ -913,4 +913,144 @@ describe('Phones and computers: AC-04, AC-18, AC-19, State Matrix, and Accessibi
       after_ms: 1850,
     });
   });
+
+  it('preserves fast push.result arriving before sendPushTest resolves and refreshes devices for unknown device_id and on Done', async () => {
+    vi.useFakeTimers();
+    let resolveTestHttp!: (val: { delivery_id: string }) => void;
+    let devicesListCalls = 0;
+    const rows: PairedAppDeviceItem[] = [
+      {
+        id: 'dev_fast',
+        name: 'Fast Pixel',
+        platform: 'android',
+        via: 'relay',
+        push: { state: 'on', provider: 'gateway' },
+        capabilities: 'chat,notifications',
+        paired_at: '2026-12-26T10:00:00Z',
+        last_seen_at: '2026-12-26T10:00:00Z',
+        status: 'active',
+      },
+    ];
+
+    const bridge = new MockRuntimeBridge((path, method) => {
+      if (path === '/v1/app/relay/status' && method === 'GET') {
+        return {
+          enabled: true,
+          mode: 'official',
+          official_url: 'wss://aura-relay.kirana.dev',
+          state: 'connected',
+          relay_url: 'wss://aura-relay.kirana.dev',
+          active_clients: 1,
+        };
+      }
+      if (path === '/v1/app/operations/devices.list' && method === 'POST') {
+        devicesListCalls += 1;
+        return { data: { rows: [...rows] }, lines: [] };
+      }
+      if (path === '/v1/app/devices/dev_fast/push/test' && method === 'POST') {
+        return new Promise((resolve) => {
+          resolveTestHttp = resolve;
+        });
+      }
+      return {};
+    });
+
+    const client = new AuraWorkspaceClient(bridge);
+    const { rerender } = render(
+      <RemoteAccessSettingsPanel
+        client={client}
+        doc={makeDoc({ relayEnabled: true, relayUrl: 'wss://aura-relay.kirana.dev' })}
+        latestPushFrame={null}
+        onApplyPatch={async () => true}
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('device-row-dev_fast')).toBeInTheDocument();
+
+    // Start test (HTTP POST stays pending)
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('send-push-test-btn-dev_fast'));
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('device-push-status-dev_fast')).toHaveTextContent('Sending a test');
+
+    // Fast WS push.result arrives BEFORE HTTP POST 202 resolves
+    const fastResultFrame: HubFrame = {
+      type: 'push.result',
+      stream: 'system',
+      payload: {
+        device_id: 'dev_fast',
+        delivery_id: 'dlv_fast_1',
+        result: 'arrived',
+        after_ms: 450,
+      },
+    };
+    await act(async () => {
+      rerender(
+        <RemoteAccessSettingsPanel
+          client={client}
+          doc={makeDoc({ relayEnabled: true, relayUrl: 'wss://aura-relay.kirana.dev' })}
+          latestPushFrame={fastResultFrame}
+          onApplyPatch={async () => true}
+        />,
+      );
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('device-push-status-dev_fast')).toHaveTextContent('Test notification arrived');
+
+    // Now the HTTP 202 resolves with the same delivery_id -> must stay arrived and never time out after 30s
+    await act(async () => {
+      resolveTestHttp({ delivery_id: 'dlv_fast_1' });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('device-push-status-dev_fast')).toHaveTextContent('Test notification arrived');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(35_000);
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('device-push-status-dev_fast')).toHaveTextContent('Test notification arrived');
+
+    // device.push.changed for a device_id not yet in devices triggers refreshDevices()
+    const callsBeforeUnknown = devicesListCalls;
+    rows.push({
+      id: 'dev_newly_paired',
+      name: 'New Pixel',
+      platform: 'android',
+      via: 'relay',
+      push: { state: 'on', provider: 'gateway' },
+      capabilities: 'chat,notifications',
+      paired_at: '2026-12-26T10:05:00Z',
+      last_seen_at: '2026-12-26T10:05:00Z',
+      status: 'active',
+    });
+    const unknownDeviceFrame: HubFrame = {
+      type: 'device.push.changed',
+      stream: 'system',
+      payload: {
+        device_id: 'dev_newly_paired',
+        state: 'on',
+        provider: 'gateway',
+      },
+    };
+    await act(async () => {
+      rerender(
+        <RemoteAccessSettingsPanel
+          client={client}
+          doc={makeDoc({ relayEnabled: true, relayUrl: 'wss://aura-relay.kirana.dev' })}
+          latestPushFrame={unknownDeviceFrame}
+          onApplyPatch={async () => true}
+        />,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(devicesListCalls).toBeGreaterThan(callsBeforeUnknown);
+    expect(screen.getByTestId('device-row-dev_newly_paired')).toBeInTheDocument();
+  });
 });

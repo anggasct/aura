@@ -408,7 +408,21 @@ class AuraApiClient(
         projectId: String,
         serverKeyB64Url: String,
     ): PushGatewayRegisterResponse {
-        val base = gatewayUrl.trim().trimEnd('/')
+        val base = CanonicalBaseUrl.normalize(gatewayUrl)
+        val isHttps = base.startsWith("https://")
+        val isLoopbackHttp = if (base.startsWith("http://")) {
+            val rest = base.removePrefix("http://")
+            val authority = rest.substringBefore('/')
+            val host = if (authority.startsWith('[')) {
+                authority.substringBefore(']') + "]"
+            } else {
+                authority.substringBefore(':')
+            }.lowercase()
+            host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host.startsWith("127.")
+        } else {
+            false
+        }
+        require(isHttps || isLoopbackHttp) { "Push gateway URL must use https://" }
         val url = "$base/v1/push/register"
         val response = httpClient.post(url) {
             contentType(ContentType.Application.Json)

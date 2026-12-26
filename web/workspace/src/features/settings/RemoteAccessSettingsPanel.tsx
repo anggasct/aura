@@ -456,8 +456,14 @@ export function RemoteAccessSettingsPanel({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const renewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pushTestTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const settledPushResultsRef = useRef<Map<string, { deliveryId: string; phase: 'arrived' | 'not_arrived'; afterMs?: number }>>(new Map());
+  const devicesRef = useRef<PairedAppDeviceItem[]>(devices);
   const lastHandledPushFrameRef = useRef<HubFrame | null>(null);
   const wizardAutoTestedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    devicesRef.current = devices;
+  }, [devices]);
 
   const clearPushTestTimer = useCallback((deviceId: string) => {
     const existing = pushTestTimersRef.current.get(deviceId);
@@ -784,6 +790,7 @@ export function RemoteAccessSettingsPanel({
     async (deviceId: string, deviceName: string, options?: { isWizard?: boolean }) => {
       if (!deviceId) return;
       clearPushTestTimer(deviceId);
+      const settledBeforeStart = settledPushResultsRef.current.get(deviceId);
       setDevicePushHints((prev) => {
         if (!(deviceId in prev)) return prev;
         const next = { ...prev };
@@ -800,10 +807,41 @@ export function RemoteAccessSettingsPanel({
         const res = await client.sendPushTest(deviceId);
         if (!mountedRef.current) return;
         const deliveryId = res.delivery_id;
-        setDevicePushTests((prev) => ({
-          ...prev,
-          [deviceId]: { phase: 'sending', deliveryId },
-        }));
+        const settledNow = settledPushResultsRef.current.get(deviceId);
+        const alreadySettledForDelivery =
+          Boolean(settledNow) &&
+          settledNow !== settledBeforeStart &&
+          (!deliveryId || !settledNow?.deliveryId || settledNow.deliveryId === deliveryId);
+        if (alreadySettledForDelivery && settledNow) {
+          setDevicePushTests((prev) => ({
+            ...prev,
+            [deviceId]: {
+              phase: settledNow.phase,
+              deliveryId: settledNow.deliveryId || deliveryId,
+              afterMs: settledNow.afterMs,
+            },
+          }));
+          if (options?.isWizard) {
+            setWizardPushDeliveryId(deliveryId);
+            setWizardPushPhase(settledNow.phase);
+            setWizardPushAfterMs(settledNow.afterMs);
+          }
+          return;
+        }
+        setDevicePushTests((prev) => {
+          const cur = prev[deviceId];
+          if (
+            cur &&
+            cur.phase !== 'sending' &&
+            (!deliveryId || !cur.deliveryId || cur.deliveryId === deliveryId)
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            [deviceId]: { phase: 'sending', deliveryId },
+          };
+        });
         if (options?.isWizard) {
           setWizardPushDeliveryId(deliveryId);
         }
@@ -854,22 +892,27 @@ export function RemoteAccessSettingsPanel({
     if (latestPushFrame.type === 'device.push.changed') {
       const payload = parseDevicePushChangedPayload(latestPushFrame.payload);
       if (!payload) return;
-      setDevices((prev) =>
-        prev.map((d) =>
-          d.id === payload.device_id
-            ? {
-                ...d,
-                push: {
-                  state: payload.state,
-                  ...(payload.provider ? { provider: payload.provider } : {}),
-                  ...(payload.state === 'on' && d.push?.check_result
-                    ? { checked_at: d.push.checked_at, check_result: d.push.check_result }
-                    : {}),
-                },
-              }
-            : d,
-        ),
-      );
+      const knownDevice = devicesRef.current.some((d) => d.id === payload.device_id);
+      if (knownDevice) {
+        setDevices((prev) =>
+          prev.map((d) =>
+            d.id === payload.device_id
+              ? {
+                  ...d,
+                  push: {
+                    state: payload.state,
+                    ...(payload.provider ? { provider: payload.provider } : {}),
+                    ...(payload.state === 'on' && d.push?.check_result
+                      ? { checked_at: d.push.checked_at, check_result: d.push.check_result }
+                      : {}),
+                  },
+                }
+              : d,
+          ),
+        );
+      } else {
+        void refreshDevices();
+      }
       if (payload.state !== 'on') {
         clearPushTestTimer(payload.device_id);
         setDevicePushTests((prev) => {
@@ -904,11 +947,17 @@ export function RemoteAccessSettingsPanel({
       if (!payload) return;
       clearPushTestTimer(payload.device_id);
       const arrived = payload.result === 'arrived';
+      const settledPhase: 'arrived' | 'not_arrived' = arrived ? 'arrived' : 'not_arrived';
+      settledPushResultsRef.current.set(payload.device_id, {
+        deliveryId: payload.delivery_id,
+        phase: settledPhase,
+        afterMs: payload.after_ms,
+      });
       const nowIso = new Date().toISOString();
       setDevicePushTests((prev) => ({
         ...prev,
         [payload.device_id]: {
-          phase: arrived ? 'arrived' : 'not_arrived',
+          phase: settledPhase,
           deliveryId: payload.delivery_id,
           afterMs: payload.after_ms,
         },
@@ -942,6 +991,7 @@ export function RemoteAccessSettingsPanel({
     clearPushTestTimer,
     connectedDevice,
     latestPushFrame,
+    refreshDevices,
     step,
     triggerPushTestForDevice,
     wizardPushDeliveryId,
@@ -2505,6 +2555,7 @@ export function RemoteAccessSettingsPanel({
                 onClick: () => {
                   resetWizardState();
                   setStep('overview');
+                  void refreshDevices();
                 },
               },
             ]}
@@ -2522,6 +2573,7 @@ export function RemoteAccessSettingsPanel({
                 onClick={() => {
                   resetWizardState();
                   setStep('overview');
+                  void refreshDevices();
                 }}
               >
                 Skip
@@ -2534,6 +2586,7 @@ export function RemoteAccessSettingsPanel({
                 onClick={() => {
                   resetWizardState();
                   setStep('overview');
+                  void refreshDevices();
                 }}
               >
                 Done

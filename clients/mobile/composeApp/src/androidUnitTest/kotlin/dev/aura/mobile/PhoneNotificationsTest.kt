@@ -775,6 +775,205 @@ class PhoneNotificationsTest {
     }
 
     @Test
+    fun reviewRegressionsCoveredAcrossCryptoGatewayUrlColdStartQuietHoursAndDedupe() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+
+        // 1. WebPushCrypto huge recordSize (Int.MAX_VALUE) does not signed-overflow when decrypting
+        val keys = WebPushCrypto.generateKeyMaterial()
+        val uaPub = PlatformCrypto.base64UrlDecode(keys.publicKeyB64Url)
+        val uaPriv = PlatformCrypto.base64UrlDecode(keys.privateKeyB64Url)
+        val auth = PlatformCrypto.base64UrlDecode(keys.authSecretB64Url)
+        val (_, asPriv) = PlatformCrypto.p256GenerateKeyPair()
+        val salt = PlatformCrypto.randomBytes(16)
+        val maxRsCt = WebPushCrypto.encryptDeterministicForTest(
+            uaPublicKey65 = uaPub,
+            authSecret16 = auth,
+            plaintext = "huge record size ok".encodeToByteArray(),
+            asPrivateKey32 = asPriv,
+            salt16 = salt,
+            recordSize = Int.MAX_VALUE.toLong(),
+        )
+        assertEquals("huge record size ok", WebPushCrypto.decrypt(uaPriv, auth, maxRsCt)?.decodeToString())
+
+        // 2. Empty ref on resolved skips cancelNotification; atomic deduper prevents concurrent duplicate display
+        val cancelled = mutableListOf<Pair<String?, Int>>()
+        var showCalls = 0
+        var failShow = true
+        val deduper = PushDeliveryDeduper()
+        val proc = PushMessageProcessor(
+            deduper = deduper,
+            hasNotificationPermission = { true },
+            showNotification = {
+                showCalls++
+                !failShow
+            },
+            cancelNotification = { tag, id -> cancelled.add(tag to id) },
+            sendAck = { _, _ -> true },
+            triggerReregister = {},
+        )
+        val emptyRefRes = proc.handleDecryptedPayload(
+            EncryptedPushPayload(v = 1, deliveryId = "d_res_empty", event = "resolved", ref = ""),
+        )
+        assertIs<PushHandleOutcome.ResolvedDismissed>(emptyRefRes)
+        assertEquals(0, cancelled.size)
+
+        // Failed showNotification removes dedupe claim so retry can still display
+        val retryPayload = EncryptedPushPayload(v = 1, deliveryId = "d_retry", event = "approval", ref = "apr_1", title = "OK", text = "Run")
+        assertEquals(PushHandleOutcome.PermissionMissingAckedNotShown, proc.handleDecryptedPayload(retryPayload))
+        assertFalse(deduper.contains("d_retry"))
+        failShow = false
+        assertIs<PushHandleOutcome.Shown>(proc.handleDecryptedPayload(retryPayload))
+        assertEquals(PushHandleOutcome.DuplicateIgnored, proc.handleDecryptedPayload(retryPayload))
+        assertEquals(2, showCalls)
+
+        // 3. AuraApiClient rejects non-HTTPS non-loopback push gateway URL and coordinator falls through
+        val rejectedEngine = MockEngine(
+            MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { req ->
+                    when {
+                        req.url.encodedPath == "/v1/app/device/push/options" -> respond(
+                            """{"providers":["gateway","unifiedpush"],"gateway_url":"http://insecure.example.com","fcm_project_id":"","vapid_public_key":"BVapid"}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders(),
+                        )
+                        req.url.encodedPath == "/v1/app/device/push" && req.method == HttpMethod.Put -> respond(
+                            """{"device_id":"dev1","push_provider":"unifiedpush","registered":true}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders(),
+                        )
+                        else -> error("unexpected request to ${req.url}")
+                    }
+                }
+            },
+        )
+        val rejectApi = AuraApiClient(rejectedEngine)
+        val rejectCreds = InMemoryCreds(samplePaired())
+        val rejectBridge = FakePlatformPushBridge(
+            permission = true,
+            firebaseConfigured = true,
+            projectId = "aura-proj",
+            fcmToken = "fcm_tok",
+            distributor = UnifiedPushDistributorInfo("io.heckel.ntfy", "ntfy"),
+            unifiedPushEndpoint = UnifiedPushEndpointResult("https://ntfy.sh/up1", "BPubUP", "AuthUP16bytes___"),
+        )
+        val rejectCoord = PushNotificationsCoordinator(rejectApi, rejectCreds, rejectBridge, nowMs = { 1000L })
+        val fallbackRes = assertIs<PushRegistrationResult.Registered>(rejectCoord.register(samplePaired()))
+        assertEquals("unifiedpush", fallbackRes.provider)
+
+        // 4. Cold start seeds ACTIVE status immediately; PairNotifyHp OFF toggle writes enabled=false; foreground return from App Settings refreshes PERMISSION_DENIED
+        val appliedQuietPatches = mutableListOf<JsonObject>()
+        var optionsCalls = 0
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { req ->
+                    when {
+                        req.url.encodedPath == "/v1/app/device/push/options" -> {
+                            optionsCalls++
+                            respond(
+                                """{"providers":["gateway","unifiedpush"],"gateway_url":"https://gw.example.com","fcm_project_id":"","vapid_public_key":"BVapid"}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+                        }
+                        req.url.host == "gw.example.com" && req.url.encodedPath == "/v1/push/register" -> respond(
+                            """{"handle":"gw_handle_quiet"}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders(),
+                        )
+                        req.url.encodedPath == "/v1/app/device/push" && req.method == HttpMethod.Put -> respond(
+                            """{"device_id":"dev1","push_provider":"gateway","registered":true}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders(),
+                        )
+                        req.url.encodedPath == "/v1/app/config" && req.method == HttpMethod.Get -> respond(
+                            """{
+                              "active_revision": 7,
+                              "config_mode": "ui",
+                              "config": {
+                                "owner": {"timezone": "Asia/Jakarta"},
+                                "broadcast": {"quiet_hours": {"enabled": true, "start": "23:00", "end": "07:00"}}
+                              },
+                              "provenance": {
+                                "/broadcast/quiet_hours/enabled": {"source": "default", "locked": false},
+                                "/broadcast/quiet_hours/start": {"source": "default", "locked": false},
+                                "/broadcast/quiet_hours/end": {"source": "default", "locked": false}
+                              }
+                            }""",
+                            HttpStatusCode.OK,
+                            jsonHeaders(),
+                        )
+                        req.url.encodedPath == "/v1/app/config/apply" && req.method == HttpMethod.Post -> {
+                            val obj = Json.parseToJsonElement((req.body as TextContent).text).jsonObject
+                            obj["patch"]?.jsonObject?.get("broadcast")?.jsonObject?.get("quiet_hours")?.jsonObject?.let {
+                                appliedQuietPatches.add(it)
+                            }
+                            respond("""{"revision":8,"restarting":false}""", HttpStatusCode.OK, jsonHeaders())
+                        }
+                        else -> respond("{}", HttpStatusCode.OK, jsonHeaders())
+                    }
+                }
+            },
+        )
+        val activePaired = samplePaired().copy(
+            pushProvider = "gateway",
+            pushTarget = "sealed_existing",
+            pushConsentGiven = true,
+            capabilities = listOf("chat", "notifications", "config_admin"),
+        )
+        val creds = InMemoryCreds(activePaired)
+        val bridge = FakePlatformPushBridge(permission = true, firebaseConfigured = true, projectId = "aura-proj", fcmToken = "tok_1")
+        val api = AuraApiClient(engine)
+        val rt = AuraRealtimeClient(api.httpClient)
+        val controller = AuraAppController(
+            scope = backgroundScope,
+            api = api,
+            realtime = rt,
+            localStore = EmptyLocalStore(),
+            credentialStore = creds,
+            pairingCoordinator = PairingCoordinator(api, DummyKeys(), creds),
+            outboxCoordinator = OutboxCoordinator(api, EmptyLocalStore(), creds) { 1000L },
+            approvalCoordinator = ApprovalCoordinator(api, DummyKeys(), creds, EmptyLocalStore()),
+            revocationCoordinator = RevocationCoordinator(rt, EmptyLocalStore(), creds, DummyKeys()),
+            platformPush = bridge,
+            nowMs = { 1000L },
+        )
+
+        // Cold start must immediately show ACTIVE without waiting for Settings sheet open
+        controller.start()
+        runCurrent()
+        assertEquals(PushUiStatus.ACTIVE, controller.state.value.pushNotifications.status)
+
+        // Returning from Android App Settings outside onboarding refreshes PERMISSION_DENIED
+        controller.onNotificationPermissionResult(false)
+        assertEquals(PushUiStatus.PERMISSION_DENIED, controller.state.value.pushNotifications.status)
+        val beforeOptions = optionsCalls
+        bridge.permission = true
+        controller.onAppForegrounded()
+        runCurrent()
+        assertTrue(optionsCalls > beforeOptions)
+        assertEquals(PushUiStatus.ACTIVE, controller.state.value.pushNotifications.status)
+
+        // Onboarding step 3 with default quiet hours toggled OFF explicitly patches enabled=false
+        controller.openOnboardingStep3ForTest()
+        controller.refreshPushNotificationState()
+        runCurrent()
+        controller.setPairNotifyQuietHoursChecked(false)
+        controller.onNotificationPermissionResult(true)
+        runCurrent()
+        assertEquals(1, appliedQuietPatches.size)
+        assertEquals(false, appliedQuietPatches[0]["enabled"]?.jsonPrimitive?.booleanOrNull)
+        assertNull(appliedQuietPatches[0]["start"])
+
+        // Disconnect calls clearDeduper
+        val beforeClear = bridge.clearedDeduperCount
+        controller.handleRevoked()
+        runCurrent()
+        assertTrue(bridge.clearedDeduperCount > beforeClear)
+    }
+
+    @Test
     fun defaultBuildCompilesWithoutFirebaseConfigAndFallsBackCleanly() {
         assertEquals("", BuildConfig.FIREBASE_APP_ID)
         assertEquals("", BuildConfig.FIREBASE_API_KEY)
@@ -827,6 +1026,7 @@ class PhoneNotificationsTest {
         var weeklyScheduled = 0
         var retryScheduled = 0
         var cancelledRefresh = 0
+        var clearedDeduperCount = 0
 
         override fun hasNotificationPermission(): Boolean = permission
         override fun isFirebaseConfigured(): Boolean = firebaseConfigured
@@ -854,6 +1054,9 @@ class PhoneNotificationsTest {
         }
         override fun cancelScheduledRefresh() {
             cancelledRefresh++
+        }
+        override fun clearDeduper() {
+            clearedDeduperCount++
         }
     }
 

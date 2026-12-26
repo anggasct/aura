@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.Log
 import dev.aura.mobile.crypto.HexCodec
 import dev.aura.mobile.crypto.PlatformCrypto
+import dev.aura.mobile.android.AndroidPushNotifications
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.TalkPreferences
 import kotlinx.coroutines.Dispatchers
@@ -141,6 +142,7 @@ class AndroidSecureCredentialStore(
             File(appContext.filesDir, CRED_FILE).delete()
             File(appContext.filesDir, DB_KEY_FILE).delete()
             File(appContext.filesDir, PUSH_DEDUPE_FILE).delete()
+            AndroidPushNotifications.resetDeduper()
             Unit
         }
     }

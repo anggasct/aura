@@ -54,6 +54,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import org.unifiedpush.android.connector.FailedReason
@@ -78,7 +79,38 @@ object AndroidPushNotifications {
     internal const val WORK_RETRY_REFRESH = "aura_push_retry_refresh"
 
     private const val LOG_TAG = "AuraPush"
+    internal const val FCM_WAKELOCK_TIMEOUT_MS = 15_000L
     private val deduperRef = AtomicReference<PushDeliveryDeduper?>(null)
+    private val firebaseInitLock = Any()
+
+    fun isFirebaseConfigured(): Boolean =
+        BuildConfig.FIREBASE_APP_ID.isNotBlank() &&
+            BuildConfig.FIREBASE_API_KEY.isNotBlank() &&
+            BuildConfig.FIREBASE_PROJECT_ID.isNotBlank() &&
+            BuildConfig.FIREBASE_GCM_SENDER_ID.isNotBlank()
+
+    fun ensureFirebaseInitialized(context: Context): Boolean {
+        if (!isFirebaseConfigured()) return false
+        val appContext = context.applicationContext
+        return synchronized(firebaseInitLock) {
+            val existing = runCatching { FirebaseApp.getApps(appContext) }.getOrDefault(emptyList())
+            if (existing.isNotEmpty()) return@synchronized true
+            val options = FirebaseOptions.Builder()
+                .setApplicationId(BuildConfig.FIREBASE_APP_ID.trim())
+                .setApiKey(BuildConfig.FIREBASE_API_KEY.trim())
+                .setProjectId(BuildConfig.FIREBASE_PROJECT_ID.trim())
+                .setGcmSenderId(BuildConfig.FIREBASE_GCM_SENDER_ID.trim())
+                .build()
+            runCatching {
+                FirebaseApp.initializeApp(appContext, options)
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    fun resetDeduper() {
+        deduperRef.set(null)
+    }
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -132,7 +164,7 @@ object AndroidPushNotifications {
             loadPersisted = { credStore.loadPushDedupeIds() },
             savePersisted = { ids -> credStore.savePushDedupeIds(ids) },
         )
-        return if (deduperRef.compareAndSet(null, created)) created else deduperRef.get()!!
+        return if (deduperRef.compareAndSet(null, created)) created else deduperRef.get() ?: created
     }
 
     fun showNotification(context: Context, spec: PushDisplaySpec): Boolean {
@@ -315,18 +347,11 @@ class AndroidPushBridge(
 ) : PlatformPushBridge {
     private val appContext = context.applicationContext
 
-    companion object {
-        private val firebaseInitLock = Any()
-    }
-
     override fun hasNotificationPermission(): Boolean =
         AndroidPushNotifications.hasNotificationPermission(appContext)
 
     override fun isFirebaseConfigured(): Boolean =
-        BuildConfig.FIREBASE_APP_ID.isNotBlank() &&
-            BuildConfig.FIREBASE_API_KEY.isNotBlank() &&
-            BuildConfig.FIREBASE_PROJECT_ID.isNotBlank() &&
-            BuildConfig.FIREBASE_GCM_SENDER_ID.isNotBlank()
+        AndroidPushNotifications.isFirebaseConfigured()
 
     override fun firebaseProjectId(): String = BuildConfig.FIREBASE_PROJECT_ID.trim()
 
@@ -340,7 +365,7 @@ class AndroidPushBridge(
     }
 
     override suspend fun getFirebaseToken(): String? {
-        if (!ensureFirebaseInitialized()) return null
+        if (!AndroidPushNotifications.ensureFirebaseInitialized(appContext)) return null
         return try {
             val messaging = FirebaseMessaging.getInstance()
             messaging.isAutoInitEnabled = true
@@ -353,8 +378,7 @@ class AndroidPushBridge(
     }
 
     override suspend fun deleteFirebaseToken() {
-        val apps = runCatching { FirebaseApp.getApps(appContext) }.getOrDefault(emptyList())
-        if (apps.isEmpty()) return
+        if (!AndroidPushNotifications.ensureFirebaseInitialized(appContext)) return
         try {
             val messaging = FirebaseMessaging.getInstance()
             messaging.isAutoInitEnabled = false
@@ -437,21 +461,8 @@ class AndroidPushBridge(
         }
     }
 
-    private fun ensureFirebaseInitialized(): Boolean {
-        if (!isFirebaseConfigured()) return false
-        return synchronized(firebaseInitLock) {
-            val existing = runCatching { FirebaseApp.getApps(appContext) }.getOrDefault(emptyList())
-            if (existing.isNotEmpty()) return@synchronized true
-            val options = FirebaseOptions.Builder()
-                .setApplicationId(BuildConfig.FIREBASE_APP_ID.trim())
-                .setApiKey(BuildConfig.FIREBASE_API_KEY.trim())
-                .setProjectId(BuildConfig.FIREBASE_PROJECT_ID.trim())
-                .setGcmSenderId(BuildConfig.FIREBASE_GCM_SENDER_ID.trim())
-                .build()
-            runCatching {
-                FirebaseApp.initializeApp(appContext, options) != null
-            }.getOrDefault(false)
-        }
+    override fun clearDeduper() {
+        AndroidPushNotifications.resetDeduper()
     }
 
     private fun resolveAppLabel(packageName: String): String = runCatching {
@@ -470,12 +481,14 @@ class AuraFirebaseMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
         super.onNewToken(token)
         val appContext = applicationContext
-        AndroidPushNotifications.resolveExecutionScope(appContext).launch(Dispatchers.IO) {
-            try {
-                AndroidPushNotifications.triggerBackgroundReregister(appContext)
-            } catch (c: CancellationException) {
-                throw c
-            } catch (_: Exception) {
+        runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(AndroidPushNotifications.FCM_WAKELOCK_TIMEOUT_MS) {
+                try {
+                    AndroidPushNotifications.triggerBackgroundReregister(appContext)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -485,18 +498,20 @@ class AuraFirebaseMessagingService : FirebaseMessagingService() {
         val encoded = message.data["e"]?.trim().orEmpty()
         if (encoded.isEmpty()) return
         val appContext = applicationContext
-        AndroidPushNotifications.resolveExecutionScope(appContext).launch(Dispatchers.IO) {
-            val credStore = AndroidPushNotifications.resolveCredentialStore(appContext)
-            val paired = credStore.load() ?: return@launch
-            val (processor, cleanup) = AndroidPushNotifications.createMessageProcessor(appContext, paired)
-            try {
-                val outcome = processor.handleGatewayMessage(paired, encoded)
-                AndroidPushNotifications.notifyLocalTestShown(appContext, outcome)
-            } catch (c: CancellationException) {
-                throw c
-            } catch (_: Exception) {
-            } finally {
-                cleanup()
+        runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(AndroidPushNotifications.FCM_WAKELOCK_TIMEOUT_MS) {
+                val credStore = AndroidPushNotifications.resolveCredentialStore(appContext)
+                val paired = credStore.load() ?: return@withTimeoutOrNull
+                val (processor, cleanup) = AndroidPushNotifications.createMessageProcessor(appContext, paired)
+                try {
+                    val outcome = processor.handleGatewayMessage(paired, encoded)
+                    AndroidPushNotifications.notifyLocalTestShown(appContext, outcome)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                } finally {
+                    cleanup()
+                }
             }
         }
     }
@@ -577,7 +592,12 @@ class AuraUnifiedPushService : PushService() {
             val (api, ownsClient) = AndroidPushNotifications.resolveApiClient(appContext, paired)
             try {
                 if (api != null) {
-                    runCatching { api.unregisterPush(paired.baseUrl, paired.credential) }
+                    try {
+                        api.unregisterPush(paired.baseUrl, paired.credential)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                    }
                 }
                 credStore.save(
                     paired.copy(

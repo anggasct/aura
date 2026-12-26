@@ -1069,8 +1069,26 @@ class AuraAppController(
 
             relayManager?.setPersistentRoute(paired.toRelayRouteConfig())
             val syncedPaired = pushCoordinator.syncPermissionOnStart(paired)
-            if (syncedPaired != paired) {
-                _state.update { it.copy(paired = syncedPaired) }
+            val initialPushStatus = when {
+                !syncedPaired.pushProvider.isNullOrBlank() &&
+                    !syncedPaired.pushTarget.isNullOrBlank() &&
+                    platformPush.hasNotificationPermission() -> PushUiStatus.ACTIVE
+                !platformPush.hasNotificationPermission() && syncedPaired.pushConsentGiven ->
+                    PushUiStatus.PERMISSION_DENIED
+                else -> PushUiStatus.OFF_BY_OWNER
+            }
+            val initialDisclosure = PushCopy.disclosureFor(
+                providerKind = syncedPaired.pushProvider ?: "gateway",
+                distributorName = syncedPaired.unifiedPushDistributorName,
+            )
+            _state.update {
+                it.copy(
+                    paired = syncedPaired,
+                    pushNotifications = it.pushNotifications.copy(
+                        status = initialPushStatus,
+                        disclosure = initialDisclosure,
+                    ),
+                )
             }
             connectAndSync(syncedPaired)
             checkSetupProgressIfNeeded(syncedPaired)
@@ -1123,12 +1141,14 @@ class AuraAppController(
                             ),
                         )
                     }
-                } else if (_state.value.route == AppRoute.ONBOARDING &&
-                    _state.value.onboardingStep == 3 &&
-                    _state.value.pushNotifications.status == PushUiStatus.PERMISSION_DENIED &&
+                } else if (_state.value.pushNotifications.status == PushUiStatus.PERMISSION_DENIED &&
                     platformPush.hasNotificationPermission()
                 ) {
-                    onNotificationPermissionResult(true)
+                    if (_state.value.route == AppRoute.ONBOARDING && _state.value.onboardingStep == 3) {
+                        onNotificationPermissionResult(true)
+                    } else {
+                        refreshPushNotificationState(paired)
+                    }
                 }
             }
         }
@@ -3506,6 +3526,10 @@ class AuraAppController(
         pushTestTimeoutMs = timeoutMs
     }
 
+    internal fun openOnboardingStep3ForTest() {
+        _state.update { it.copy(route = AppRoute.ONBOARDING, onboardingStep = 3) }
+    }
+
     fun refreshPushNotificationState(targetPaired: PairedDeviceState? = null) {
         scope.launch {
             val paired = targetPaired ?: _state.value.paired ?: return@launch
@@ -3575,10 +3599,9 @@ class AuraAppController(
             if (_state.value.route == AppRoute.ONBOARDING &&
                 _state.value.onboardingStep == 3 &&
                 pn.quietHours.canEdit &&
-                pn.quietHours.isFromDefault &&
-                pn.pairQuietHoursChecked
+                pn.quietHours.isFromDefault
             ) {
-                applyDefaultServerQuietHours(paired)
+                applyDefaultServerQuietHours(paired, enabled = pn.pairQuietHoursChecked)
             }
             when (val result = pushCoordinator.register(paired, markConsent = true)) {
                 is PushRegistrationResult.Registered -> {
@@ -3643,7 +3666,7 @@ class AuraAppController(
         }
     }
 
-    private suspend fun applyDefaultServerQuietHours(paired: PairedDeviceState) {
+    private suspend fun applyDefaultServerQuietHours(paired: PairedDeviceState, enabled: Boolean) {
         try {
             val doc = api.getConfig(paired.baseUrl, paired.credential)
             val snap = parseServerQuietHoursSnapshot(doc, hasConfigAdmin = "config_admin" in paired.capabilities)
@@ -3651,9 +3674,11 @@ class AuraAppController(
             val patch = buildJsonObject {
                 putJsonObject("broadcast") {
                     putJsonObject("quiet_hours") {
-                        put("enabled", true)
-                        put("start", "22:00")
-                        put("end", "07:00")
+                        put("enabled", enabled)
+                        if (enabled) {
+                            put("start", "22:00")
+                            put("end", "07:00")
+                        }
                     }
                 }
             }
@@ -3663,16 +3688,20 @@ class AuraAppController(
                 request = ConfigApplyRequest(
                     baseRevision = doc.activeRevision,
                     patch = patch,
-                    reason = "Enable default quiet hours from phone onboarding",
+                    reason = if (enabled) {
+                        "Enable default quiet hours from phone onboarding"
+                    } else {
+                        "Disable default quiet hours from phone onboarding"
+                    },
                 ),
             )
             _state.update {
                 it.copy(
                     pushNotifications = it.pushNotifications.copy(
                         quietHours = snap.copy(
-                            enabled = true,
-                            start = "22:00",
-                            end = "07:00",
+                            enabled = enabled,
+                            start = if (enabled) "22:00" else snap.start,
+                            end = if (enabled) "07:00" else snap.end,
                             isFromDefault = false,
                         ),
                     ),
@@ -3859,6 +3888,8 @@ class AuraAppController(
                         toastMessage = "Push notifications registered",
                     )
                 }
+            } catch (c: CancellationException) {
+                throw c
             } catch (e: Exception) {
                 showToast(e.message ?: "Push registration failed", isError = true)
             }

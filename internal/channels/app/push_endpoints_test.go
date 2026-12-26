@@ -300,6 +300,46 @@ func TestPushOptionsRegistrationAckTestAndRateLimit(t *testing.T) {
 		t.Fatalf("expected 403 when non-admin clears another device push, got %d", unauthClearRec.Code)
 	}
 
+	otherOwnerAdmin, otherOwnerAdminToken, err := store.CreateBootstrapOwnerDevice(ctx, &appdevice.BootstrapOwnerDeviceRequest{
+		OwnerID:      "other-owner",
+		DeviceName:   "Other Owner Admin",
+		Platform:     appdevice.PlatformWeb,
+		PublicKeyAlg: appdevice.KeyAlgEd25519,
+		PublicKeyB64: generateTestEd25519PubB64(t),
+		Capabilities: []string{appdevice.CapabilityChat, appdevice.CapabilityConfigAdmin},
+	})
+	if err != nil {
+		t.Fatalf("CreateBootstrapOwnerDevice other-owner admin: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE app_device SET capabilities_json = ? WHERE id = ?`, string(mustMarshalJSON(t, []string{appdevice.CapabilityChat, appdevice.CapabilityConfigAdmin})), otherOwnerAdmin.ID); err != nil {
+		t.Fatalf("update other-owner admin caps: %v", err)
+	}
+	crossOwnerClearReq := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/v1/app/devices/"+phoneNoAdmin.ID+"/push", http.NoBody)
+	crossOwnerClearReq.Header.Set("Authorization", "Bearer "+otherOwnerAdminToken)
+	crossOwnerClearRec := httptest.NewRecorder()
+	h.ServeHTTP(crossOwnerClearRec, crossOwnerClearReq)
+	if crossOwnerClearRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when cross-owner admin clears another owner's device push, got %d %s", crossOwnerClearRec.Code, crossOwnerClearRec.Body.String())
+	}
+
+	selfClearReq := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/v1/app/devices/"+phoneNoAdmin.ID+"/push", http.NoBody)
+	selfClearReq.Header.Set("Authorization", "Bearer "+phoneToken)
+	selfClearRec := httptest.NewRecorder()
+	h.ServeHTTP(selfClearRec, selfClearReq)
+	if selfClearRec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 when phone clears its own push via device route, got %d %s", selfClearRec.Code, selfClearRec.Body.String())
+	}
+	expectSystemFrame(t, sub, "device.push.changed")
+
+	reRegForAdminReq := httptest.NewRequestWithContext(ctx, http.MethodPut, "/v1/app/device/push", bytes.NewReader(gwDeniedBody))
+	reRegForAdminReq.Header.Set("Authorization", "Bearer "+phoneToken)
+	reRegForAdminRec := httptest.NewRecorder()
+	h.ServeHTTP(reRegForAdminRec, reRegForAdminReq)
+	if reRegForAdminRec.Code != http.StatusOK {
+		t.Fatalf("re-register push for admin clear status=%d", reRegForAdminRec.Code)
+	}
+	expectSystemFrame(t, sub, "device.push.changed")
+
 	adminClearReq := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/v1/app/devices/"+phoneNoAdmin.ID+"/push", http.NoBody)
 	adminClearReq.Header.Set("Authorization", "Bearer "+adminToken)
 	adminClearRec := httptest.NewRecorder()

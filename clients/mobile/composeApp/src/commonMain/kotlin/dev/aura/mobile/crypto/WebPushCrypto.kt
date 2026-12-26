@@ -117,7 +117,7 @@ object WebPushCrypto {
 
         while (offset < body.size) {
             if (sawFinal) return null
-            val end = minOf(offset + rs, body.size)
+            val end = offset + minOf(rs, body.size - offset)
             val isLastChunk = end == body.size
             val chunk = body.copyOfRange(offset, end)
             if (chunk.size < 1 + AEAD_TAG_BYTES) return null
@@ -232,7 +232,7 @@ object WebPushCrypto {
             var offset = 0
             var seq = 0uL
             while (offset < plaintext.size) {
-                val end = minOf(offset + maxChunk, plaintext.size)
+                val end = offset + minOf(maxChunk, plaintext.size - offset)
                 val isLast = end == plaintext.size
                 val recPlain = ByteArray((end - offset) + 1)
                 plaintext.copyInto(recPlain, 0, offset, end)
@@ -354,6 +354,16 @@ class PushDeliveryDeduper(
         if (clean.isEmpty()) return false
         ensureLoadedLocked()
         clean in index
+    }
+
+    suspend fun remove(deliveryId: String) = mutex.withLock {
+        val clean = deliveryId.trim()
+        if (clean.isEmpty()) return@withLock
+        ensureLoadedLocked()
+        if (index.remove(clean)) {
+            ring.remove(clean)
+            runCatching { savePersisted(ring.toList()) }
+        }
     }
 
     suspend fun clear() = mutex.withLock {

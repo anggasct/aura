@@ -44,6 +44,7 @@ interface PlatformPushBridge {
     fun scheduleWeeklyRefresh()
     fun scheduleRetryRefresh()
     fun cancelScheduledRefresh()
+    fun clearDeduper() = Unit
 }
 
 object NoOpPlatformPushBridge : PlatformPushBridge {
@@ -352,8 +353,8 @@ class PushNotificationsCoordinator(
 
     suspend fun turnOff(paired: PairedDeviceState): PairedDeviceState {
         api.unregisterPush(paired.baseUrl, paired.credential)
-        runCatching { platformPush.deleteFirebaseToken() }
-        runCatching { platformPush.unregisterUnifiedPush() }
+        ignoreNonCancellation { platformPush.deleteFirebaseToken() }
+        ignoreNonCancellation { platformPush.unregisterUnifiedPush() }
         platformPush.cancelScheduledRefresh()
         val updated = paired.copy(
             pushProvider = null,
@@ -370,14 +371,9 @@ class PushNotificationsCoordinator(
     suspend fun syncPermissionOnStart(paired: PairedDeviceState): PairedDeviceState {
         val hasPerm = platformPush.hasNotificationPermission()
         if (!hasPerm && (!paired.pushProvider.isNullOrBlank() || !paired.pushTarget.isNullOrBlank())) {
-            try {
-                api.unregisterPush(paired.baseUrl, paired.credential)
-            } catch (c: CancellationException) {
-                throw c
-            } catch (_: Exception) {
-            }
-            runCatching { platformPush.deleteFirebaseToken() }
-            runCatching { platformPush.unregisterUnifiedPush() }
+            ignoreNonCancellation { api.unregisterPush(paired.baseUrl, paired.credential) }
+            ignoreNonCancellation { platformPush.deleteFirebaseToken() }
+            ignoreNonCancellation { platformPush.unregisterUnifiedPush() }
             platformPush.cancelScheduledRefresh()
             val updated = paired.copy(
                 pushProvider = null,
@@ -391,9 +387,10 @@ class PushNotificationsCoordinator(
     }
 
     suspend fun cleanupOnDisconnect() {
-        runCatching { platformPush.deleteFirebaseToken() }
-        runCatching { platformPush.unregisterUnifiedPush() }
+        ignoreNonCancellation { platformPush.deleteFirebaseToken() }
+        ignoreNonCancellation { platformPush.unregisterUnifiedPush() }
         platformPush.cancelScheduledRefresh()
+        platformPush.clearDeduper()
     }
 
     suspend fun registerUnifiedPushEndpointDirect(
@@ -444,8 +441,9 @@ class PushNotificationsCoordinator(
         }
         if (fcmToken.isEmpty()) return AttemptResult.Refused
 
-        val serverKeyB64Url = resolveServerKeyB64Url(paired) ?: return AttemptResult.TransientFailure
-        val withKeys = ensureWebPushKeys(paired)
+        val (serverKeyB64Url, pairedWithServerKey) = resolveServerKeyB64Url(paired)
+            ?: return AttemptResult.TransientFailure
+        val withKeys = ensureWebPushKeys(pairedWithServerKey)
 
         val gwResp = try {
             api.registerWithPushGateway(
@@ -456,6 +454,8 @@ class PushNotificationsCoordinator(
             )
         } catch (c: CancellationException) {
             throw c
+        } catch (_: IllegalArgumentException) {
+            return AttemptResult.Refused
         } catch (err: AppApiException) {
             return if (err.statusCode in 400..499 && err.statusCode != 429) {
                 AttemptResult.Refused
@@ -623,12 +623,12 @@ class PushNotificationsCoordinator(
         return updated
     }
 
-    private suspend fun resolveServerKeyB64Url(paired: PairedDeviceState): String? {
+    private suspend fun resolveServerKeyB64Url(paired: PairedDeviceState): Pair<String, PairedDeviceState>? {
         val stored = paired.serverPublicKeyB64?.trim()
         if (!stored.isNullOrEmpty()) {
             val raw = runCatching { PlatformCrypto.base64Decode(stored) }.getOrNull()
             if (raw != null && raw.size == 32) {
-                return PlatformCrypto.base64UrlEncode(raw)
+                return PlatformCrypto.base64UrlEncode(raw) to paired
             }
         }
         val nonce = AuraCrypto.generateChallengeNonceHex()
@@ -651,8 +651,18 @@ class PushNotificationsCoordinator(
         val raw = runCatching { PlatformCrypto.base64Decode(proof.publicKeyEd25519) }.getOrNull()
             ?: return null
         if (raw.size != 32) return null
-        credentialStore.save(paired.copy(serverPublicKeyB64 = proof.publicKeyEd25519))
-        return PlatformCrypto.base64UrlEncode(raw)
+        val updated = paired.copy(serverPublicKeyB64 = proof.publicKeyEd25519)
+        credentialStore.save(updated)
+        return PlatformCrypto.base64UrlEncode(raw) to updated
+    }
+}
+
+private suspend inline fun ignoreNonCancellation(crossinline block: suspend () -> Unit) {
+    try {
+        block()
+    } catch (c: CancellationException) {
+        throw c
+    } catch (_: Exception) {
     }
 }
 
@@ -745,12 +755,12 @@ class PushMessageProcessor(
         val priv = paired.pushP256PrivKeyB64Url
         val auth = paired.pushAuthSecretB64Url
         if (priv.isNullOrBlank() || auth.isNullOrBlank()) {
-            runCatching { triggerReregister() }
+            ignoreNonCancellation { triggerReregister() }
             return PushHandleOutcome.DecryptFailedNeedsReregister
         }
         val payload = WebPushCrypto.decryptGatewayPayload(priv, auth, encodedBody)
         if (payload == null) {
-            runCatching { triggerReregister() }
+            ignoreNonCancellation { triggerReregister() }
             return PushHandleOutcome.DecryptFailedNeedsReregister
         }
         return handleDecryptedPayload(payload)
@@ -761,12 +771,12 @@ class PushMessageProcessor(
         decrypted: Boolean,
     ): PushHandleOutcome {
         if (!decrypted) {
-            runCatching { triggerReregister() }
+            ignoreNonCancellation { triggerReregister() }
             return PushHandleOutcome.DecryptFailedNeedsReregister
         }
         val payload = WebPushCrypto.parseDecryptedPayload(plaintext)
         if (payload == null) {
-            runCatching { triggerReregister() }
+            ignoreNonCancellation { triggerReregister() }
             return PushHandleOutcome.DecryptFailedNeedsReregister
         }
         return handleDecryptedPayload(payload)
@@ -776,33 +786,39 @@ class PushMessageProcessor(
         val event = payload.event.trim().lowercase()
         if (event == "resolved") {
             val ref = payload.ref.trim()
-            val tag = ref.ifEmpty { null }
+            if (ref.isEmpty()) {
+                return PushHandleOutcome.ResolvedDismissed(tag = null, notificationId = 0, ref = "")
+            }
             val id = notificationIdForRef(ref, payload.deliveryId)
-            cancelNotification(tag, id)
-            return PushHandleOutcome.ResolvedDismissed(tag = tag, notificationId = id, ref = ref)
+            cancelNotification(ref, id)
+            return PushHandleOutcome.ResolvedDismissed(tag = ref, notificationId = id, ref = ref)
         }
 
         val deliveryId = payload.deliveryId.trim()
         if (deliveryId.isEmpty()) {
             return PushHandleOutcome.DecryptFailedNeedsReregister
         }
-        if (deduper.contains(deliveryId)) {
-            return PushHandleOutcome.DuplicateIgnored
-        }
 
         if (!hasNotificationPermission()) {
-            runCatching { sendAck(deliveryId, false) }
+            if (deduper.contains(deliveryId)) {
+                return PushHandleOutcome.DuplicateIgnored
+            }
+            ignoreNonCancellation { sendAck(deliveryId, false) }
             return PushHandleOutcome.PermissionMissingAckedNotShown
+        }
+
+        if (!deduper.markIfNew(deliveryId)) {
+            return PushHandleOutcome.DuplicateIgnored
         }
 
         val spec = buildDisplaySpec(payload)
         val posted = showNotification(spec)
         if (!posted) {
-            runCatching { sendAck(deliveryId, false) }
+            deduper.remove(deliveryId)
+            ignoreNonCancellation { sendAck(deliveryId, false) }
             return PushHandleOutcome.PermissionMissingAckedNotShown
         }
 
-        deduper.markIfNew(deliveryId)
         val acked = try {
             sendAck(deliveryId, true)
         } catch (c: CancellationException) {
