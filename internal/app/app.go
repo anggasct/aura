@@ -2699,6 +2699,7 @@ func (b *build) buildTurnRuntime() error {
 			updSink = &inboxUpdateSinkAdapter{
 				store: b.server.inboxUpdates,
 				hooks: b.server.inboxHooks,
+				vault: b.sharedSecretVault(),
 			}
 		}
 		b.server.appNotifier = &ownerNotifier{
@@ -4550,6 +4551,7 @@ func (b *build) buildProbe() error {
 			pushInboxSink = &inboxUpdateSinkAdapter{
 				store: s.inboxUpdates,
 				hooks: s.inboxHooks,
+				vault: b.sharedSecretVault(),
 			}
 		}
 		s.appPush = appdevice.NewPushDispatcher(&appdevice.PushDispatcherOptions{

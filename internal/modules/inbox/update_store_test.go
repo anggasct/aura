@@ -402,3 +402,113 @@ func TestServiceUpdatesPaginationSeenAndResolveAbout(t *testing.T) {
 		t.Fatalf("ResolveAbout both keys err = %v, want invalid_argument", err)
 	}
 }
+
+func TestServiceDeduplicatesSharedSourceHooksAndResolvesUpdateSources(t *testing.T) {
+	ctx := t.Context()
+	hooks := inbox.NewSourceHooks()
+	sources := make([]inbox.InboxSource, 0, 12)
+	for i := range 12 {
+		sources = append(sources, &inbox.FuncSource{
+			SourceName: fmt.Sprintf("src_%d", i),
+			Hooks:      hooks,
+			OpenFn:     func(context.Context, string) ([]inbox.Item, error) { return nil, nil },
+		})
+	}
+	updateSources := []inbox.InboxSource{
+		&inbox.FuncSource{
+			SourceName: "meeting_expiring",
+			Hooks:      hooks,
+			OpenFn: func(_ context.Context, ownerID string) ([]inbox.Item, error) {
+				if ownerID != "owner-1" {
+					return nil, nil
+				}
+				return []inbox.Item{{
+					ID:      "meeting_expiring:m-1",
+					Kind:    inbox.KindMeetingExpiring,
+					Group:   inbox.GroupUpdate,
+					Status:  inbox.StatusOpen,
+					Title:   "Meeting notes expiring soon",
+					Summary: "Notes for Sprint Sync expire soon.",
+				}}, nil
+			},
+		},
+	}
+
+	svc := inbox.NewService(&inbox.Deps{
+		Sources:       sources,
+		UpdateSources: updateSources,
+		Hooks:         hooks,
+	})
+	defer svc.Close()
+
+	var notifyCount int
+	unsub := svc.Subscribe(func(string) { notifyCount++ })
+	defer unsub()
+
+	hooks.Emit("owner-1")
+	if notifyCount != 1 {
+		t.Fatalf("notify count for shared SourceHooks = %d, want 1", notifyCount)
+	}
+
+	got, err := svc.Get(ctx, "owner-1", inbox.KindMeetingExpiring, "meeting_expiring:m-1")
+	if err != nil {
+		t.Fatalf("Get meeting_expiring: %v", err)
+	}
+	if got.Item == nil || got.Item.ID != "meeting_expiring:m-1" || got.Settled {
+		t.Fatalf("unexpected meeting_expiring item: %+v", got)
+	}
+	if _, err := svc.Get(ctx, "owner-2", inbox.KindMeetingExpiring, "meeting_expiring:m-1"); !fault.HasCode(err, inbox.ErrorCodeNotFound) {
+		t.Fatalf("foreign Get meeting_expiring err = %v, want not_found", err)
+	}
+}
+
+func TestUpdateStoreIgnoresForeignOwnerSessionID(t *testing.T) {
+	ctx := t.Context()
+	store, ss, _ := openInboxUpdateDB(t)
+	if err := ss.Create(ctx, &turn.Session{
+		ID:      "main/app/foreign-sess",
+		OwnerID: "owner-2",
+		AgentID: "main",
+		Origin:  "app",
+		Title:   "Other Owner Chat",
+	}); err != nil {
+		t.Fatalf("create foreign session: %v", err)
+	}
+	if err := ss.Create(ctx, &turn.Session{
+		ID:      "main/app/own-sess",
+		OwnerID: "owner-1",
+		AgentID: "main",
+		Origin:  "app",
+		Title:   "Owner Chat",
+	}); err != nil {
+		t.Fatalf("create owner session: %v", err)
+	}
+
+	foreignLink, inserted, err := store.Record(ctx, &inbox.UpdateRecord{
+		OwnerID:   "owner-1",
+		DedupeKey: "k-foreign",
+		Kind:      inbox.UpdateKindLongJob,
+		Title:     "Done",
+		SessionID: "main/app/foreign-sess",
+	})
+	if err != nil || !inserted {
+		t.Fatalf("Record foreign session: inserted=%v err=%v", inserted, err)
+	}
+	if foreignLink.SessionID != "" {
+		t.Fatalf("foreign session_id leaked onto owner-1 update: %q", foreignLink.SessionID)
+	}
+
+	ownLink, inserted, err := store.Record(ctx, &inbox.UpdateRecord{
+		OwnerID:   "owner-1",
+		DedupeKey: "k-own",
+		Kind:      inbox.UpdateKindLongJob,
+		Title:     "Done",
+		SessionID: "main/app/own-sess",
+	})
+	if err != nil || !inserted {
+		t.Fatalf("Record own session: inserted=%v err=%v", inserted, err)
+	}
+	if ownLink.SessionID != "main/app/own-sess" {
+		t.Fatalf("own session_id = %q, want main/app/own-sess", ownLink.SessionID)
+	}
+}

@@ -3110,40 +3110,6 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 	if body == nil {
 		return SubmitResult{}, "", invalidArg("message body is required")
 	}
-	resolved, err := h.resolveTurnOverrides(ctx, body, overrides)
-	if err != nil {
-		return SubmitResult{}, "", err
-	}
-	requestedProjectID := strings.TrimSpace(body.ProjectID)
-	if requestedProjectID != "" {
-		if len(requestedProjectID) > workspace.MaxProjectIDLen {
-			return SubmitResult{}, "", invalidArg("project_id exceeds 64 characters")
-		}
-		if preErr := h.preflightProjectForTurn(ctx, dev, requestedProjectID); preErr != nil {
-			return SubmitResult{}, "", preErr
-		}
-	}
-	sess, boundProject, err := h.ensureOwnerAppSessionWithProject(ctx, sessionID, dev.OwnerID, requestedProjectID)
-	if err != nil {
-		return SubmitResult{}, "", err
-	}
-	effectiveProjectID := cmp.Or(requestedProjectID, strings.TrimSpace(sess.ProjectID))
-	var effectiveTarget *turn.ExecutionTarget
-	if effectiveProjectID != "" {
-		if requestedProjectID == "" {
-			if len(effectiveProjectID) > workspace.MaxProjectIDLen {
-				return SubmitResult{}, "", invalidArg("project_id exceeds 64 characters")
-			}
-			if preErr := h.preflightProjectForTurn(ctx, dev, effectiveProjectID); preErr != nil {
-				return SubmitResult{}, "", preErr
-			}
-		}
-		effectiveTarget = &turn.ExecutionTarget{ProjectID: effectiveProjectID}
-	}
-	if boundProject && h.hub != nil {
-		h.publishSessionProjectUpdate(ctx, dev.OwnerID, &sess)
-	}
-
 	var (
 		aboutPart        *runtimeingress.InputPart
 		inputTainted     bool
@@ -3177,6 +3143,40 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 				inputTaintSource = turn.TaintSourceInboxUpdate
 			}
 		}
+	}
+
+	resolved, err := h.resolveTurnOverrides(ctx, body, overrides)
+	if err != nil {
+		return SubmitResult{}, "", err
+	}
+	requestedProjectID := strings.TrimSpace(body.ProjectID)
+	if requestedProjectID != "" {
+		if len(requestedProjectID) > workspace.MaxProjectIDLen {
+			return SubmitResult{}, "", invalidArg("project_id exceeds 64 characters")
+		}
+		if preErr := h.preflightProjectForTurn(ctx, dev, requestedProjectID); preErr != nil {
+			return SubmitResult{}, "", preErr
+		}
+	}
+	sess, boundProject, err := h.ensureOwnerAppSessionWithProject(ctx, sessionID, dev.OwnerID, requestedProjectID)
+	if err != nil {
+		return SubmitResult{}, "", err
+	}
+	effectiveProjectID := cmp.Or(requestedProjectID, strings.TrimSpace(sess.ProjectID))
+	var effectiveTarget *turn.ExecutionTarget
+	if effectiveProjectID != "" {
+		if requestedProjectID == "" {
+			if len(effectiveProjectID) > workspace.MaxProjectIDLen {
+				return SubmitResult{}, "", invalidArg("project_id exceeds 64 characters")
+			}
+			if preErr := h.preflightProjectForTurn(ctx, dev, effectiveProjectID); preErr != nil {
+				return SubmitResult{}, "", preErr
+			}
+		}
+		effectiveTarget = &turn.ExecutionTarget{ProjectID: effectiveProjectID}
+	}
+	if boundProject && h.hub != nil {
+		h.publishSessionProjectUpdate(ctx, dev.OwnerID, &sess)
 	}
 
 	parts := make([]runtimeingress.InputPart, 0, 2+len(body.AttachmentIDs))

@@ -191,6 +191,7 @@ export function InboxScreen({
   const [updatesUnseen, setUpdatesUnseen] = useState(liveUpdatesUnseen ?? 0);
   const [updatesLoading, setUpdatesLoading] = useState(false);
   const [updatesError, setUpdatesError] = useState<string | null>(null);
+  const [updatesActionError, setUpdatesActionError] = useState<string | null>(null);
   const [expandedUpdateIds, setExpandedUpdateIds] = useState<Record<string, boolean>>({});
   const [markingAllRead, setMarkingAllRead] = useState(false);
   const [visibleUpdateIds, setVisibleUpdateIds] = useState<Record<string, boolean>>({});
@@ -203,6 +204,11 @@ export function InboxScreen({
   const pendingFocusIndexRef = useRef<number | null>(null);
   const prevNeedsRef = useRef<number | null>(null);
   const prevUpdatesUnseenRef = useRef<number | null>(null);
+  const expectedLiveUnseenRef = useRef<number | null>(null);
+  const needsTotalRef = useRef(needsTotal);
+  needsTotalRef.current = needsTotal;
+  const onCountsChangedRef = useRef(onCountsChanged);
+  onCountsChangedRef.current = onCountsChanged;
 
   const mergedDecidedElsewhere = useMemo(
     () => ({ ...(externalDecidedElsewhere || {}), ...decidedElsewhere }),
@@ -288,17 +294,23 @@ export function InboxScreen({
   const loadUpdates = useCallback(
     async (cursor?: string) => {
       setUpdatesLoading(true);
+      setUpdatesActionError(null);
       if (!cursor) {
         setUpdatesError(null);
       }
       try {
         const res = await client.getInbox({ view: 'updates', cursor, limit: 50 });
+        const nextNeeds = res.needs ?? 0;
+        const nextUnseen = res.updates_unseen ?? 0;
         setUpdatesItems((prev) => (cursor ? [...prev, ...(res.items || [])] : res.items || []));
         setUpdatesCursor(res.next_cursor || undefined);
-        setNeedsTotal(res.needs ?? 0);
-        setUpdatesUnseen(res.updates_unseen ?? 0);
+        setNeedsTotal(nextNeeds);
+        setUpdatesUnseen(nextUnseen);
         setUnavailableSources(res.unavailable || []);
-        onCountsChanged?.(res.needs ?? 0, res.updates_unseen ?? 0);
+        if (prevUpdatesUnseenRef.current !== null && prevUpdatesUnseenRef.current !== nextUnseen) {
+          expectedLiveUnseenRef.current = nextUnseen;
+        }
+        onCountsChangedRef.current?.(nextNeeds, nextUnseen);
       } catch (err) {
         setUpdatesError(
           err instanceof Error ? err.message : "Couldn't load your Inbox. Nothing is lost.",
@@ -307,7 +319,7 @@ export function InboxScreen({
         setUpdatesLoading(false);
       }
     },
-    [client, onCountsChanged],
+    [client],
   );
 
   const loadSingleItem = useCallback(
@@ -317,6 +329,41 @@ export function InboxScreen({
       try {
         const res = await client.getInboxItem(kind, id);
         setSingleLoaded({ item: res.item, settled: res.settled });
+        if (
+          res.item.kind === 'update' &&
+          res.item.update?.unseen &&
+          !disconnected &&
+          !seenSentRef.current.has(res.item.id)
+        ) {
+          const itemId = res.item.id;
+          seenSentRef.current.add(itemId);
+          void client
+            .markInboxSeen({ ids: [itemId] })
+            .then(() => {
+              const seenAt = new Date().toISOString();
+              setSingleLoaded((prev) =>
+                prev && prev.item.id === itemId && prev.item.update
+                  ? {
+                      item: {
+                        ...prev.item,
+                        status: 'seen',
+                        update: { ...prev.item.update, unseen: false, seen_at: prev.item.update.seen_at || seenAt },
+                      },
+                      settled: true,
+                    }
+                  : prev,
+              );
+              setUpdatesUnseen((prev) => {
+                const next = Math.max(0, prev - 1);
+                expectedLiveUnseenRef.current = next;
+                onCountsChangedRef.current?.(needsTotalRef.current, next);
+                return next;
+              });
+            })
+            .catch(() => {
+              seenSentRef.current.delete(itemId);
+            });
+        }
       } catch (err) {
         if (err instanceof AuraApiError && err.status === 404) {
           setSingleError('This request is no longer in your inbox.');
@@ -327,7 +374,7 @@ export function InboxScreen({
         setSingleLoading(false);
       }
     },
-    [client],
+    [client, disconnected],
   );
 
   useEffect(() => {
@@ -355,21 +402,39 @@ export function InboxScreen({
 
   useEffect(() => {
     if (typeof liveUpdatesUnseen !== 'number') return;
-    if (
-      prevUpdatesUnseenRef.current !== null &&
-      prevUpdatesUnseenRef.current !== liveUpdatesUnseen &&
-      !singleItem &&
-      activeTab === 'updates' &&
-      liveUpdatesUnseen > prevUpdatesUnseenRef.current
-    ) {
-      void loadUpdates();
+    if (expectedLiveUnseenRef.current === liveUpdatesUnseen) {
+      expectedLiveUnseenRef.current = null;
+      prevUpdatesUnseenRef.current = liveUpdatesUnseen;
+      setUpdatesUnseen(liveUpdatesUnseen);
+      return;
     }
+    const prev = prevUpdatesUnseenRef.current;
     prevUpdatesUnseenRef.current = liveUpdatesUnseen;
     setUpdatesUnseen(liveUpdatesUnseen);
+    if (prev !== null && prev !== liveUpdatesUnseen && !singleItem && activeTab === 'updates') {
+      if (liveUpdatesUnseen === 0) {
+        const seenAt = new Date().toISOString();
+        setUpdatesItems((items) =>
+          items.map((it) =>
+            it.kind === 'update' && it.update?.unseen
+              ? {
+                  ...it,
+                  status: 'seen',
+                  update: { ...it.update, unseen: false, seen_at: it.update.seen_at || seenAt },
+                }
+              : it,
+          ),
+        );
+      }
+      void loadUpdates();
+    }
   }, [liveUpdatesUnseen, activeTab, singleItem, loadUpdates]);
 
   useEffect(() => {
-    if (singleItem || activeTab !== 'updates') return;
+    if (singleItem || activeTab !== 'updates') {
+      setVisibleUpdateIds({});
+      return;
+    }
     if (typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver(
       (entries) => {
@@ -379,8 +444,13 @@ export function InboxScreen({
           for (const entry of entries) {
             const id = (entry.target as HTMLElement).dataset.updateId;
             if (!id) continue;
-            if (entry.isIntersecting && !next[id]) {
-              next[id] = true;
+            const visible = Boolean(entry.isIntersecting);
+            if (Boolean(next[id]) !== visible) {
+              if (visible) {
+                next[id] = true;
+              } else {
+                delete next[id];
+              }
               changed = true;
             }
           }
@@ -390,7 +460,7 @@ export function InboxScreen({
       { threshold: 0.1 },
     );
     for (const item of updatesItems) {
-      if (item.kind !== 'update') continue;
+      if (item.kind !== 'update' || !item.update?.unseen) continue;
       const el = updateRowRefs.current[item.id];
       if (el) observer.observe(el);
     }
@@ -398,13 +468,13 @@ export function InboxScreen({
   }, [activeTab, singleItem, updatesItems]);
 
   useEffect(() => {
-    if (singleItem || activeTab !== 'updates' || disconnected) return;
+    if (singleItem || activeTab !== 'updates' || disconnected || updatesLoading) return;
     const hasObserver = typeof IntersectionObserver !== 'undefined';
     const pendingIds: string[] = [];
     for (const item of updatesItems) {
       if (item.kind !== 'update' || !item.update?.unseen) continue;
       if (seenSentRef.current.has(item.id)) continue;
-      if (hasObserver && Object.keys(visibleUpdateIds).length > 0 && !visibleUpdateIds[item.id]) {
+      if (hasObserver && !visibleUpdateIds[item.id]) {
         continue;
       }
       pendingIds.push(item.id);
@@ -434,7 +504,8 @@ export function InboxScreen({
           );
           setUpdatesUnseen((prev) => {
             const next = Math.max(0, prev - pendingIds.length);
-            onCountsChanged?.(needsTotal, next);
+            expectedLiveUnseenRef.current = next;
+            onCountsChangedRef.current?.(needsTotalRef.current, next);
             return next;
           });
         })
@@ -449,11 +520,10 @@ export function InboxScreen({
     activeTab,
     singleItem,
     disconnected,
+    updatesLoading,
     updatesItems,
     visibleUpdateIds,
     client,
-    needsTotal,
-    onCountsChanged,
   ]);
 
   async function markAllUpdatesRead() {
@@ -461,6 +531,7 @@ export function InboxScreen({
     const latestCreated = updatesItems.find((it) => it.kind === 'update')?.created_at;
     const allBefore = latestCreated || new Date().toISOString();
     setMarkingAllRead(true);
+    setUpdatesActionError(null);
     try {
       await client.markInboxSeen({ all_before: allBefore });
       const seenAt = new Date().toISOString();
@@ -479,7 +550,10 @@ export function InboxScreen({
         ),
       );
       setUpdatesUnseen(0);
-      onCountsChanged?.(needsTotal, 0);
+      expectedLiveUnseenRef.current = 0;
+      onCountsChangedRef.current?.(needsTotalRef.current, 0);
+    } catch {
+      setUpdatesActionError("Couldn't mark updates as read. Try again in a moment.");
     } finally {
       setMarkingAllRead(false);
     }
@@ -1053,6 +1127,15 @@ export function InboxScreen({
         </section>
       ) : activeTab === 'updates' ? (
         <section className="inbox-section" data-testid="inbox-updates-panel">
+          {updatesActionError && (
+            <div
+              className="inbox-banner inbox-banner-danger"
+              role="alert"
+              data-testid="inbox-updates-action-error"
+            >
+              <span>{updatesActionError}</span>
+            </div>
+          )}
           {updatesItems.length > 0 && updatesUnseen > 0 && (
             <div className="inbox-updates-toolbar">
               <span className="inbox-card-meta">New updates waiting</span>

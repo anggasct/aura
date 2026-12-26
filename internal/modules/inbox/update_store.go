@@ -128,7 +128,7 @@ func (s *UpdateStore) Record(ctx context.Context, rec *UpdateRecord) (UpdateReco
 		var resolvedSession sql.NullString
 		if sessionID != "" {
 			var exists bool
-			if qErr := conn.QueryRowContext(txCtx, `SELECT EXISTS (SELECT 1 FROM session WHERE id = ?)`, sessionID).Scan(&exists); qErr != nil {
+			if qErr := conn.QueryRowContext(txCtx, `SELECT EXISTS (SELECT 1 FROM session WHERE id = ? AND owner_id = ?)`, sessionID, saved.OwnerID).Scan(&exists); qErr != nil {
 				return fmt.Errorf("check update session existence: %w", qErr)
 			}
 			if exists {

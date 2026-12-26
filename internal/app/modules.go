@@ -17134,10 +17134,20 @@ func (n *broadcastGoalNotifier) Notify(ctx context.Context, req *goals.NotifyReq
 		}
 	}
 	if dest == "" {
+		if pol := n.broadcaster.PolicySnapshot(); strings.TrimSpace(pol.OwnerDestination) != "" {
+			dest = strings.TrimSpace(pol.OwnerDestination)
+		}
+	}
+	if dest == "" {
 		if notifiedInbox {
 			return cmp.Or(strings.TrimSpace(req.IdempotencyKey), "goal_inbox"), nil
 		}
 		return "", errors.New("no broadcast destination configured for goals")
+	}
+	if notifiedInbox {
+		if route, resolveErr := n.broadcaster.Resolve(dest); resolveErr == nil && route.Source == appchannel.CommandChannel {
+			return cmp.Or(strings.TrimSpace(req.IdempotencyKey), "goal_inbox"), nil
+		}
 	}
 	text := strings.TrimSpace(req.Body)
 	if strings.TrimSpace(req.Title) != "" {
@@ -29552,7 +29562,10 @@ func (n *ownerNotifier) isSessionTainted(ctx context.Context, sessionID string) 
 		return false
 	}
 	marks, err := turnstore.NewTaintReader(n.db).SessionMarks(ctx, []string{sid})
-	return err == nil && marks[sid] > 0
+	if err != nil {
+		return true
+	}
+	return marks[sid] > 0
 }
 
 func (n *ownerNotifier) notify(ctx context.Context, req *appdevice.NotifyRequest) error {
@@ -32303,19 +32316,22 @@ type inboxWiringDeps struct {
 type inboxUpdateSinkAdapter struct {
 	store *inbox.UpdateStore
 	hooks *inbox.SourceHooks
+	vault *secret.Vault
 }
 
 func (a inboxUpdateSinkAdapter) RecordInboxUpdate(ctx context.Context, in *appdevice.InboxUpdateInput) error {
 	if a.store == nil || in == nil {
 		return nil
 	}
+	title := strings.TrimSpace(secret.RedactSensitive(strings.TrimSpace(in.Title), a.vault))
+	text := strings.TrimSpace(secret.RedactSensitive(strings.TrimSpace(in.Text), a.vault))
 	saved, inserted, err := a.store.Record(ctx, &inbox.UpdateRecord{
 		OwnerID:   in.OwnerID,
 		DedupeKey: in.DedupeKey,
 		Kind:      in.Kind,
 		Producer:  in.Producer,
-		Title:     in.Title,
-		Text:      in.Text,
+		Title:     title,
+		Text:      text,
 		Ref:       in.Ref,
 		SessionID: in.SessionID,
 		Outside:   in.Outside,
@@ -33238,6 +33254,7 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 		Sources:       sources,
 		DoneSources:   doneSources,
 		UpdateSources: updateSources,
+		Hooks:         hooks,
 		Updates:       updateStore,
 		Automations:   scheduleAboutAdapter{store: schedStore},
 		StandingRules: standingRulesAdapter{grants: standingGrants, allows: allowRules},

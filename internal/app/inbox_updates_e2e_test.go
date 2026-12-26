@@ -102,7 +102,7 @@ func TestAppInboxUpdatesNotifySeenAndAboutE2E(t *testing.T) {
 		t.Fatalf("NewUpdateStore: %v", err)
 	}
 	hooks := inbox.NewSourceHooks()
-	sink := &inboxUpdateSinkAdapter{store: updateStore, hooks: hooks}
+	sink := &inboxUpdateSinkAdapter{store: updateStore, hooks: hooks, vault: vault}
 
 	devStore := appdevice.NewStore(&appdevice.StoreOptions{DB: db})
 	disp := appdevice.NewPushDispatcher(&appdevice.PushDispatcherOptions{
@@ -442,5 +442,194 @@ func TestAppInboxUpdatesNotifySeenAndAboutE2E(t *testing.T) {
 	}
 	if !turns.reqs[3].InputTainted || turns.reqs[3].InputTaintSource != turn.TaintSourceScheduleOrigin {
 		t.Fatalf("tainted automation turn taint mismatch: %+v", turns.reqs[3])
+	}
+}
+
+func TestAppInboxUpdatesReviewHardening(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 26, 14, 0, 0, 0, time.UTC)
+	rig := setupUnifiedNotifyRig(t, now)
+
+	updateStore, err := inbox.NewUpdateStore(rig.db, rig.clk.Now)
+	if err != nil {
+		t.Fatalf("NewUpdateStore: %v", err)
+	}
+	hooks := inbox.NewSourceHooks()
+	sink := &inboxUpdateSinkAdapter{
+		store: updateStore,
+		hooks: hooks,
+		vault: rig.notifier.vault,
+	}
+	disp := appdevice.NewPushDispatcher(&appdevice.PushDispatcherOptions{
+		DB:         rig.db,
+		Store:      rig.store,
+		Sender:     rig.capSender,
+		QuietHours: rig.quiet,
+		Foreground: rig.fg,
+		InboxSink:  sink,
+		Clock:      rig.clk.Now,
+	})
+	rig.notifier.inboxSink = sink
+	rig.notifier.clock = rig.clk.Now
+	rig.notifier.pushRef.Store(disp)
+
+	hub := turn.NewSessionHub(turn.SessionHubOptions{})
+	appSender := &appBroadcastSender{
+		hub:      hub,
+		notifier: rig.notifier,
+		now:      rig.clk.Now,
+	}
+	bCfg := broadcast.Default()
+	bCfg.OwnerDestination = "app_owner"
+	bCfg.Destinations = map[string]string{
+		"app_owner": appchannel.CommandChannel + ":owner",
+	}
+	bStore, err := broadcast.NewSQLiteStore(rig.db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	var broadcastStarted []string
+	broadcaster, err := broadcast.NewBroadcaster(
+		broadcast.Policy{
+			Destinations:   bCfg.Destinations,
+			MaxDigestItems: 20,
+			MaxDigestBytes: 4096,
+		},
+		fixedBroadcastChannels{appchannel.CommandChannel: true},
+		bStore,
+		func(cbCtx context.Context, itemID string) error {
+			broadcastStarted = append(broadcastStarted, itemID)
+			_, sendErr := appSender.Send(cbCtx, &broadcast.SendRequest{
+				ItemID:           itemID,
+				Producer:         "goals",
+				DestinationAlias: "app_owner",
+				Text:             "duplicate broadcast delivery",
+			})
+			return sendErr
+		},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("NewBroadcaster: %v", err)
+	}
+	goalNotifier := &broadcastGoalNotifier{
+		broadcaster: broadcaster,
+		appNotifier: rig.notifier,
+		broadcast:   &bCfg,
+		defaultDest: "app_owner",
+	}
+
+	if _, err := goalNotifier.Notify(ctx, &goals.NotifyRequest{
+		GoalID:         "goal-done-1",
+		Outcome:        goals.StatusCompleted,
+		Title:          "Ship release notes",
+		Body:           "Release notes drafted.",
+		IdempotencyKey: "goal:goal-done-1:completed",
+	}); err != nil {
+		t.Fatalf("goal completed Notify: %v", err)
+	}
+	if err := disp.ProcessOnce(ctx); err != nil {
+		t.Fatalf("ProcessOnce completed goal: %v", err)
+	}
+	donePushes := rig.capSender.drain()
+	if len(donePushes) != 2 {
+		t.Fatalf("completed goal push count across 2 paired phones = %d, want 2 (1 per phone, no broadcast duplicate)", len(donePushes))
+	}
+	if _, err := goalNotifier.Notify(ctx, &goals.NotifyRequest{
+		GoalID:         "goal-fail-1",
+		Outcome:        goals.StatusFailed,
+		Title:          "Publish changelog",
+		Body:           "Could not reach target.",
+		IdempotencyKey: "goal:goal-fail-1:failed",
+	}); err != nil {
+		t.Fatalf("goal failed Notify: %v", err)
+	}
+	if err := disp.ProcessOnce(ctx); err != nil {
+		t.Fatalf("ProcessOnce failed goal: %v", err)
+	}
+	failPushes := rig.capSender.drain()
+	if len(failPushes) != 2 {
+		t.Fatalf("failed goal push count across 2 paired phones = %d, want 2 (1 per phone, no broadcast duplicate)", len(failPushes))
+	}
+	if len(broadcastStarted) != 0 {
+		t.Fatalf("goal outcomes to app destination must not submit duplicate broadcast items: %v", broadcastStarted)
+	}
+
+	inboxSvc, _, cleanup, err := buildAppInbox(&inboxWiringDeps{
+		db:          rig.db,
+		updateStore: updateStore,
+		hooks:       hooks,
+		clock:       rig.clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("buildAppInbox: %v", err)
+	}
+	t.Cleanup(cleanup)
+
+	goalList, err := inboxSvc.Open(ctx, appchannel.InboxListRequest{
+		OwnerID: principal.OwnerID,
+		View:    "updates",
+		Limit:   20,
+	})
+	if err != nil {
+		t.Fatalf("Open updates after goals: %v", err)
+	}
+	if len(goalList.Items) != 2 {
+		t.Fatalf("inbox_update count for 2 goal outcomes = %d, want 2", len(goalList.Items))
+	}
+
+	var changedEvents int
+	unsub := inboxSvc.Subscribe(func(string) { changedEvents++ })
+	t.Cleanup(unsub)
+
+	if err := sink.RecordInboxUpdate(ctx, &appdevice.InboxUpdateInput{
+		OwnerID:   principal.OwnerID,
+		DedupeKey: "direct:secret-check",
+		Kind:      inbox.UpdateKindNotice,
+		Producer:  "direct",
+		Title:     "Leak super-secret-token-xyz-987654321",
+		Text:      "Body has super-secret-token-xyz-987654321 inside",
+		CreatedAt: rig.clk.Now().Add(time.Minute),
+	}); err != nil {
+		t.Fatalf("RecordInboxUpdate: %v", err)
+	}
+	if changedEvents != 1 {
+		t.Fatalf("inbox.changed subscriber fires = %d, want 1", changedEvents)
+	}
+
+	if err := sink.RecordInboxUpdate(ctx, &appdevice.InboxUpdateInput{
+		OwnerID:   principal.OwnerID,
+		DedupeKey: "direct:secret-check",
+		Kind:      inbox.UpdateKindNotice,
+		Producer:  "direct",
+		Title:     "Duplicate",
+		Text:      "Duplicate",
+		CreatedAt: rig.clk.Now().Add(2 * time.Minute),
+	}); err != nil {
+		t.Fatalf("duplicate RecordInboxUpdate: %v", err)
+	}
+	if changedEvents != 1 {
+		t.Fatalf("duplicate RecordInboxUpdate fired extra notification: %d, want 1", changedEvents)
+	}
+
+	afterDirectList, err := inboxSvc.Open(ctx, appchannel.InboxListRequest{
+		OwnerID: principal.OwnerID,
+		View:    "updates",
+		Limit:   20,
+	})
+	if err != nil {
+		t.Fatalf("Open updates after direct record: %v", err)
+	}
+	if len(afterDirectList.Items) != 3 {
+		t.Fatalf("update count = %d, want 3", len(afterDirectList.Items))
+	}
+	if strings.Contains(afterDirectList.Items[0].Title, "super-secret-token-xyz-987654321") || strings.Contains(afterDirectList.Items[0].Update.Text, "super-secret-token-xyz-987654321") {
+		t.Fatalf("sink adapter failed to defensively redact vault secret: title=%q text=%q", afterDirectList.Items[0].Title, afterDirectList.Items[0].Update.Text)
+	}
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if !rig.notifier.isSessionTainted(canceledCtx, "main/app/any-session") {
+		t.Fatalf("isSessionTainted must fail closed (true) on DB error")
 	}
 }

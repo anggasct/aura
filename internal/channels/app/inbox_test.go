@@ -646,6 +646,17 @@ func TestInboxUpdatesSeenAndAboutMessages(t *testing.T) {
 	}
 
 	inboxSvc := &testInboxService{
+		open: []appchannel.InboxItem{
+			{
+				ID:        "meeting_expiring:m-1",
+				Kind:      "meeting_expiring",
+				Group:     "update",
+				Status:    "open",
+				Title:     "Meeting notes expiring soon",
+				Summary:   "Notes for Design Review expire soon.",
+				CreatedAt: now,
+			},
+		},
 		updates: []appchannel.InboxItem{
 			{
 				ID:        "upd_clean",
@@ -752,6 +763,24 @@ func TestInboxUpdatesSeenAndAboutMessages(t *testing.T) {
 		t.Fatalf("unexpected updates list: %+v", listResp)
 	}
 
+	for _, itemPath := range []string{"/v1/app/inbox/update/upd_clean", "/v1/app/inbox/meeting_expiring/meeting_expiring:m-1"} {
+		forbidReq := httptest.NewRequestWithContext(ctx, http.MethodGet, itemPath, http.NoBody)
+		forbidReq.Header.Set("Authorization", "Bearer "+approveOnlyTok)
+		forbidRec := httptest.NewRecorder()
+		h.ServeHTTP(forbidRec, forbidReq)
+		if forbidRec.Code != http.StatusForbidden {
+			t.Fatalf("GET %s without chat cap status = %d, want 403", itemPath, forbidRec.Code)
+		}
+
+		allowReq := httptest.NewRequestWithContext(ctx, http.MethodGet, itemPath, http.NoBody)
+		allowReq.Header.Set("Authorization", "Bearer "+chatTok)
+		allowRec := httptest.NewRecorder()
+		h.ServeHTTP(allowRec, allowReq)
+		if allowRec.Code != http.StatusOK {
+			t.Fatalf("GET %s with chat cap status = %d, want 200 body=%s", itemPath, allowRec.Code, allowRec.Body.String())
+		}
+	}
+
 	seenForbiddenReq := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/app/inbox/seen", bytes.NewReader(mustJSON(t, map[string]any{
 		"ids": []string{"upd_clean"},
 	})))
@@ -852,6 +881,26 @@ func TestInboxUpdatesSeenAndAboutMessages(t *testing.T) {
 	}
 	if rec := sendMsg(map[string]any{"text": "hi", "about": map[string]any{"inbox_update": "missing_id"}}); rec.Code != http.StatusNotFound {
 		t.Fatalf("missing about id status = %d, want 404", rec.Code)
+	}
+
+	orphanSessID := "main/app/orphan-about-check"
+	for _, tc := range []struct {
+		body map[string]any
+		want int
+	}{
+		{body: map[string]any{"text": "", "about": map[string]any{"inbox_update": "upd_clean"}}, want: http.StatusBadRequest},
+		{body: map[string]any{"text": "hi", "about": map[string]any{"inbox_update": "missing_id"}}, want: http.StatusNotFound},
+	} {
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/app/sessions/"+orphanSessID+"/messages", bytes.NewReader(mustJSON(t, tc.body)))
+		req.Header.Set("Authorization", "Bearer "+chatTok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("orphan check status = %d, want %d body=%s", rec.Code, tc.want, rec.Body.String())
+		}
+		if _, gErr := ss.Get(ctx, orphanSessID); gErr == nil {
+			t.Fatalf("invalid/missing about unexpectedly created orphan session %q", orphanSessID)
+		}
 	}
 
 	if rec := sendMsg(map[string]any{"text": "/help explain this brief", "about": map[string]any{"inbox_update": "upd_clean"}}); rec.Code != http.StatusAccepted {

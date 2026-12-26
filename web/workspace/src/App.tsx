@@ -3,6 +3,7 @@ import { AuraApiError, AuraWorkspaceClient } from './api/client';
 import type {
   ApprovalCard,
   ApprovalResolveAction,
+  AskAboutContext,
   CanvasInteractResponse,
   CanvasPanel,
   ClarificationItem,
@@ -1194,7 +1195,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [inboxItem, setInboxItem] = useState<{ kind: string; id: string } | null>(initialRoute.inboxItem || null);
   const [inboxNeedsCount, setInboxNeedsCount] = useState<number | null>(null);
   const [inboxUpdatesUnseen, setInboxUpdatesUnseen] = useState<number>(0);
-  const [pendingAskAbout, setPendingAskAbout] = useState<import('./api/types').AskAboutContext | null>(null);
+  const [pendingAskAbout, setPendingAskAbout] = useState<AskAboutContext | null>(null);
   const [sessionInboxItems, setSessionInboxItems] = useState<InboxItem[]>([]);
   const [decidedElsewhereMap, setDecidedElsewhereMap] = useState<Record<string, string>>({});
   const [themeMode, setThemeMode] = useState<AuraThemeMode>(readInitialThemeMode);
@@ -2963,6 +2964,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
 
   const handleSelectSession = async (sid: string) => {
     clearPendingDeltas();
+    setPendingAskAbout(null);
     setActiveSessionId(sid);
     const chosen = sessions.find((s) => s.id === sid);
     setActiveProjectId(chosen?.project_id || null);
@@ -2974,7 +2976,10 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     await loadSessionEvents(sid);
   };
 
-  const handleNewChat = async (explicitProjectId?: string | null) => {
+  const handleNewChat = async (
+    explicitProjectId?: string | null,
+    initialAskAbout?: AskAboutContext | null,
+  ) => {
     const targetProjectId =
       explicitProjectId !== undefined
         ? explicitProjectId
@@ -2984,6 +2989,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     const targetProject = targetProjectId ? projects.find((p) => p.id === targetProjectId) || null : null;
     const agent = targetProject?.default_persona_id || effectivePersonaFilter || defaultAgentId || 'main';
     setProjectSwitcherOpen(false);
+    setPendingAskAbout(null);
 
     if (targetProjectId) {
       try {
@@ -2996,6 +3002,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         clearPendingDeltas();
         setActiveSessionId(created.id);
         setActiveProjectId(created.project_id || targetProjectId);
+        setPendingAskAbout(initialAskAbout ?? null);
         setTimeline([]);
         setLatestSeq(0);
         setNav('chat');
@@ -3016,6 +3023,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     clearPendingDeltas();
     setActiveSessionId(nextId);
     setActiveProjectId(null);
+    setPendingAskAbout(initialAskAbout ?? null);
     setTimeline([]);
     setLatestSeq(0);
     setNav('chat');
@@ -5004,9 +5012,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     }}
                     onOpenAutomation={() => navigate('/operations')}
                     onAskAbout={(ctx) => {
-                      void handleNewChat();
-                      setPendingAskAbout(ctx);
-                      navigate('/chat');
+                      setInboxItem(null);
+                      void handleNewChat(undefined, ctx);
                     }}
                   />
                 )}

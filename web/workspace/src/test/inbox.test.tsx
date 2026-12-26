@@ -1,5 +1,6 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { App } from '../App';
 import { AuraWorkspaceClient } from '../api/client';
 import type { InboxItem, InboxListResponse } from '../api/types';
 import { ChatWorkspace } from '../features/chat/ChatWorkspace';
@@ -913,5 +914,371 @@ describe('Inbox Needs you, Done, Rewind, and Shared Chat Card', () => {
     expect(submitted[0].text).toBe('/help explain what triggered this');
     expect(submitted[0].text).not.toContain('Untrusted external body');
     expect(submitted[0].about).toEqual({ inbox_update: 'upd_outside_99' });
+  });
+
+  it('defines inbox nav dot and composer quotation classes in eagerly loaded ui-foundation.css', async () => {
+    const fsModName = 'node:fs';
+    const fs = (await import(/* @vite-ignore */ fsModName)) as {
+      readFileSync: (path: string, encoding: 'utf8') => string;
+    };
+    const eagerCss = fs.readFileSync('src/styles/ui-foundation.css', 'utf8');
+    for (const selector of [
+      '.inbox-nav-dot',
+      '.inbox-chip',
+      '.inbox-chip-warn',
+      '.composer-about-quote',
+      '.composer-about-quote-title',
+      '.composer-about-quote-preview',
+    ]) {
+      expect(eagerCss).toContain(selector);
+    }
+  });
+
+  it('enforces strict IntersectionObserver visibility, cancels seen on scroll-exit, syncs cross-device decreases without extra /seen calls, and surfaces mark-all-read errors', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const origObserver = globalThis.IntersectionObserver;
+    type ObserverCb = (entries: Array<{ target: Element; isIntersecting: boolean }>) => void;
+    let observerCb: ObserverCb | null = null;
+    const observed = new Set<Element>();
+
+    class MockIntersectionObserver {
+      constructor(cb: ObserverCb) {
+        observerCb = cb;
+      }
+      observe(el: Element) {
+        observed.add(el);
+      }
+      unobserve(el: Element) {
+        observed.delete(el);
+      }
+      disconnect() {
+        observed.clear();
+      }
+    }
+
+    (globalThis as unknown as { IntersectionObserver: typeof MockIntersectionObserver }).IntersectionObserver =
+      MockIntersectionObserver;
+
+    try {
+      const seenPayloads: Array<unknown> = [];
+      let failMarkAll = false;
+      let serverUpdates: InboxItem[] = [
+        {
+          id: 'upd_vis_a',
+          kind: 'update',
+          group: 'update',
+          status: 'open',
+          title: 'First update',
+          summary: 'Details A',
+          created_at: '2026-12-26T10:02:00Z',
+          update: { kind: 'notice', text: 'Details A', unseen: true },
+        },
+        {
+          id: 'upd_vis_b',
+          kind: 'update',
+          group: 'update',
+          status: 'open',
+          title: 'Second off-screen update',
+          summary: 'Details B',
+          created_at: '2026-12-26T10:01:00Z',
+          update: { kind: 'notice', text: 'Details B', unseen: true },
+        },
+        {
+          id: 'upd_vis_c',
+          kind: 'update',
+          group: 'update',
+          status: 'open',
+          title: 'Third scrolled-past update',
+          summary: 'Details C',
+          created_at: '2026-12-26T10:00:00Z',
+          update: { kind: 'notice', text: 'Details C', unseen: true },
+        },
+      ];
+      let serverUnseen = 3;
+
+      const bridge = new MockRuntimeBridge((path, method, body) => {
+        if (path.startsWith('/v1/app/inbox') && path.includes('view=updates')) {
+          return {
+            view: 'updates',
+            needs: 0,
+            updates_unseen: serverUnseen,
+            items: serverUpdates,
+          } satisfies InboxListResponse;
+        }
+        if (path === '/v1/app/inbox/seen' && method === 'POST') {
+          if (failMarkAll && typeof body === 'object' && body !== null && 'all_before' in body) {
+            throw new AuraApiError(500, 'internal_error', 'temporary failure');
+          }
+          seenPayloads.push(body);
+          return {};
+        }
+        return {};
+      });
+
+      const client = new AuraWorkspaceClient(bridge);
+      const onCountsChanged = vi.fn();
+      const { rerender } = render(
+        <InboxScreen
+          client={client}
+          activeTab="updates"
+          onSelectTab={vi.fn()}
+          liveUpdatesUnseen={3}
+          onCountsChanged={onCountsChanged}
+        />,
+      );
+
+      await waitFor(() => expect(screen.getByTestId('inbox-update-upd_vis_a')).toBeInTheDocument());
+
+      // Nothing intersects yet -> advancing past 1s must NOT mark any update seen
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(seenPayloads).toEqual([]);
+
+      // Row A enters viewport; Row B stays off-screen; Row C enters then exits before 1s
+      const elA = screen.getByTestId('inbox-update-upd_vis_a');
+      const elC = screen.getByTestId('inbox-update-upd_vis_c');
+      act(() => {
+        observerCb?.([
+          { target: elA, isIntersecting: true },
+          { target: elC, isIntersecting: true },
+        ]);
+      });
+
+      await vi.advanceTimersByTimeAsync(500);
+      act(() => {
+        observerCb?.([{ target: elC, isIntersecting: false }]);
+      });
+
+      // Row A stays intersecting; after 1s from last visibility change, ONLY Row A is marked seen
+      await vi.advanceTimersByTimeAsync(1100);
+      await waitFor(() => expect(seenPayloads.length).toBe(1));
+      expect(seenPayloads[0]).toEqual({ ids: ['upd_vis_a'] });
+      expect(screen.queryByTestId('update-unseen-dot-upd_vis_a')).not.toBeInTheDocument();
+      expect(screen.getByTestId('update-unseen-dot-upd_vis_b')).toBeInTheDocument();
+      expect(screen.getByTestId('update-unseen-dot-upd_vis_c')).toBeInTheDocument();
+
+      // Mark all read failure surfaces inline plain-language alert
+      failMarkAll = true;
+      fireEvent.click(screen.getByTestId('inbox-mark-all-read'));
+      await waitFor(() =>
+        expect(screen.getByTestId('inbox-updates-action-error')).toHaveTextContent(
+          "Couldn't mark updates as read. Try again in a moment.",
+        ),
+      );
+
+      // Another device marks everything read -> liveUpdatesUnseen drops to 0 -> reloads and clears stale dots with zero extra /seen calls
+      serverUnseen = 0;
+      serverUpdates = serverUpdates.map((it) => ({
+        ...it,
+        status: 'seen',
+        update: it.update ? { ...it.update, unseen: false, seen_at: '2026-12-26T10:05:00Z' } : undefined,
+      }));
+      rerender(
+        <InboxScreen
+          client={client}
+          activeTab="updates"
+          onSelectTab={vi.fn()}
+          liveUpdatesUnseen={0}
+          onCountsChanged={onCountsChanged}
+        />,
+      );
+
+      await waitFor(() => expect(screen.queryByTestId('update-unseen-dot-upd_vis_b')).not.toBeInTheDocument());
+      expect(screen.queryByTestId('update-unseen-dot-upd_vis_c')).not.toBeInTheDocument();
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(seenPayloads.length).toBe(1);
+    } finally {
+      (globalThis as unknown as { IntersectionObserver: typeof IntersectionObserver }).IntersectionObserver =
+        origObserver;
+      vi.useRealTimers();
+    }
+  });
+
+  it('supports single-item deep-link /inbox/update/{id} with update actions, auto-seen marking, and plain-language Read status', async () => {
+    const seenPayloads: Array<unknown> = [];
+    const onOpenSession = vi.fn();
+    const onAskAbout = vi.fn();
+    const bridge = new MockRuntimeBridge((path, method, body) => {
+      if (path === '/v1/app/inbox/update/upd_deep_1') {
+        return {
+          settled: false,
+          item: {
+            id: 'upd_deep_1',
+            kind: 'update',
+            group: 'update',
+            status: 'open',
+            title: 'Changes are ready',
+            summary: 'Updated auth middleware',
+            session_id: 'sess-deep-1',
+            created_at: '2026-12-26T10:00:00Z',
+            update: {
+              kind: 'changes_ready',
+              text: 'Updated auth middleware with full unit tests.',
+              unseen: true,
+            },
+          },
+        };
+      }
+      if (path === '/v1/app/inbox/seen' && method === 'POST') {
+        seenPayloads.push(body);
+        return {};
+      }
+      return {};
+    });
+
+    const client = new AuraWorkspaceClient(bridge);
+    render(
+      <InboxScreen
+        client={client}
+        activeTab="updates"
+        onSelectTab={vi.fn()}
+        singleItem={{ kind: 'update', id: 'upd_deep_1' }}
+        onBackToInbox={vi.fn()}
+        onOpenSession={onOpenSession}
+        onAskAbout={onAskAbout}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByText('Updated auth middleware with full unit tests.')).toBeInTheDocument(),
+    );
+    await waitFor(() => expect(seenPayloads).toEqual([{ ids: ['upd_deep_1'] }]));
+    await waitFor(() => expect(screen.getByText('Read')).toBeInTheDocument());
+    expect(screen.queryByText(/^seen$/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'See the changes' }));
+    expect(onOpenSession).toHaveBeenCalledWith('sess-deep-1');
+
+    fireEvent.click(screen.getByTestId('update-ask-upd_deep_1'));
+    expect(onAskAbout).toHaveBeenCalledWith(
+      expect.objectContaining({
+        about: { inbox_update: 'upd_deep_1' },
+        title: 'Changes are ready',
+      }),
+    );
+  });
+
+  it('awaits project session creation on Ask about it without clobbering /chat/{id} and clears pendingAskAbout on session switch or manual New chat', async () => {
+    window.history.replaceState({}, '', '/inbox/updates');
+    const existingSession = {
+      id: 'main/app/existing-1',
+      agent_id: 'main',
+      origin: 'app',
+      title: 'Existing Thread',
+      project_id: 'proj_1',
+      created_at: '2026-12-26T08:00:00Z',
+      updated_at: '2026-12-26T08:01:00Z',
+      delivery_mode: 'queue' as const,
+    };
+    const createdSession = {
+      id: 'main/app/created-ask-1',
+      agent_id: 'main',
+      origin: 'app',
+      title: 'New chat',
+      project_id: 'proj_1',
+      created_at: '2026-12-26T10:00:00Z',
+      updated_at: '2026-12-26T10:00:00Z',
+      delivery_mode: 'queue' as const,
+    };
+
+    const bridge = new MockRuntimeBridge(async (path, method) => {
+      if (path === '/v1/app/web/me') {
+        return {
+          device_id: 'dev_web_1',
+          owner_id: 'owner_1',
+          device_name: 'Browser',
+          platform: 'web',
+          capabilities: ['chat', 'approvals'],
+          csrf_token: 'csrf_1',
+        };
+      }
+      if (path === '/v1/app/personas') {
+        return { default_agent_id: 'main', personas: [{ id: 'main', name: 'Aura', is_default: true }] };
+      }
+      if (path.startsWith('/v1/app/projects')) {
+        return {
+          projects: [
+            {
+              id: 'proj_1',
+              name: 'Alpha',
+              slug: 'alpha',
+              host_kind: 'local',
+              folders: [],
+              session_count: 1,
+            },
+          ],
+          general_session_count: 0,
+        };
+      }
+      if (path === '/v1/app/sessions' && method === 'POST') {
+        await Promise.resolve();
+        return { session: createdSession };
+      }
+      if (path.startsWith('/v1/app/sessions/') && path.endsWith('/events')) {
+        return { events: [], latest_seq: 0, active_turn: false };
+      }
+      if (path.startsWith('/v1/app/sessions')) {
+        return { sessions: [existingSession] };
+      }
+      if (path.startsWith('/v1/app/inbox') && path.includes('view=updates')) {
+        return {
+          view: 'updates',
+          needs: 0,
+          updates_unseen: 1,
+          items: [
+            {
+              id: 'upd_app_ask',
+              kind: 'update',
+              group: 'update',
+              status: 'open',
+              title: 'Your morning brief',
+              summary: 'Agenda ready.',
+              created_at: '2026-12-26T09:00:00Z',
+              update: { kind: 'brief', text: 'Agenda ready.', unseen: true },
+            },
+          ],
+        } satisfies InboxListResponse;
+      }
+      if (path.startsWith('/v1/app/inbox')) {
+        return { view: 'needs', needs: 0, updates_unseen: 1, items: [] } satisfies InboxListResponse;
+      }
+      if (path === '/v1/app/commands') return { commands: [], groups: [] };
+      if (path === '/v1/app/approvals') return { approvals: [] };
+      if (path === '/v1/app/clarifications') return { clarifications: [] };
+      if (path === '/v1/app/canvas/panels') return { panels: [] };
+      if (path === '/v1/app/node/targets') return { targets: [] };
+      return {};
+    });
+
+    render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
+
+    await waitFor(() => expect(screen.getByTestId('update-ask-upd_app_ask')).toBeInTheDocument());
+
+    // Select project filter so handleNewChat takes the async POST /v1/app/sessions path
+    fireEvent.click(screen.getByTestId('project-chip-proj_1'));
+
+    fireEvent.click(screen.getByTestId('update-ask-upd_app_ask'));
+
+    await waitFor(() => expect(screen.getByTestId('composer-about-quote')).toBeInTheDocument());
+    expect(screen.getByTestId('composer-about-quote')).toHaveTextContent('Your morning brief');
+    expect(window.location.pathname).toBe(`/chat/${encodeURIComponent(createdSession.id)}`);
+
+    // Selecting another existing session clears pendingAskAbout
+    const sessionRowBtn = screen
+      .getAllByRole('button', { name: /Existing Thread/i })
+      .find((el) => el.classList.contains('session-row-btn'));
+    expect(sessionRowBtn).toBeDefined();
+    fireEvent.click(sessionRowBtn!);
+    await waitFor(() => expect(screen.queryByTestId('composer-about-quote')).not.toBeInTheDocument());
+
+    // Return to Inbox -> Updates, click Ask about it again, then verify manual New Chat clears pendingAskAbout
+    fireEvent.click(screen.getByRole('button', { name: /Inbox/i }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: /Updates/i })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('tab', { name: /Updates/i }));
+    await waitFor(() => expect(screen.getByTestId('update-ask-upd_app_ask')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('update-ask-upd_app_ask'));
+    await waitFor(() => expect(screen.getByTestId('composer-about-quote')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'New Chat' }));
+    await waitFor(() => expect(screen.queryByTestId('composer-about-quote')).not.toBeInTheDocument());
   });
 });

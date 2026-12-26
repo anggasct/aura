@@ -51,23 +51,36 @@ func NewService(deps *Deps) *Service {
 		clock:         clock,
 		subs:          make(map[uint64]func(ownerID string)),
 	}
-	for _, src := range s.sources {
+	seenHooks := make(map[*SourceHooks]struct{})
+	subscribeSource := func(src InboxSource) {
 		if src == nil {
-			continue
+			return
+		}
+		if fs, ok := src.(*FuncSource); ok && fs.Hooks != nil {
+			if _, dup := seenHooks[fs.Hooks]; dup {
+				return
+			}
+			seenHooks[fs.Hooks] = struct{}{}
 		}
 		unsub := src.Subscribe(func(ownerID string) {
 			s.Notify(ownerID)
 		})
 		s.sourceUns = append(s.sourceUns, unsub)
 	}
+	for _, src := range s.sources {
+		subscribeSource(src)
+	}
 	for _, src := range s.updateSources {
-		if src == nil {
-			continue
+		subscribeSource(src)
+	}
+	if deps.Hooks != nil {
+		if _, dup := seenHooks[deps.Hooks]; !dup {
+			seenHooks[deps.Hooks] = struct{}{}
+			unsub := deps.Hooks.Subscribe(func(ownerID string) {
+				s.Notify(ownerID)
+			})
+			s.sourceUns = append(s.sourceUns, unsub)
 		}
-		unsub := src.Subscribe(func(ownerID string) {
-			s.Notify(ownerID)
-		})
-		s.sourceUns = append(s.sourceUns, unsub)
 	}
 	return s
 }
@@ -652,6 +665,23 @@ func (s *Service) Get(ctx context.Context, ownerID, kind, id string) (GetResult,
 			single := []Item{openItems[i]}
 			s.enrichSessions(ctx, ownerID, single)
 			return GetResult{Item: &single[0], Settled: false}, nil
+		}
+	}
+
+	for _, src := range s.updateSources {
+		if src == nil {
+			continue
+		}
+		items, err := src.Open(ctx, ownerID)
+		if err != nil {
+			continue
+		}
+		for i := range items {
+			if items[i].Kind == kind && items[i].ID == id {
+				single := []Item{items[i]}
+				s.enrichSessions(ctx, ownerID, single)
+				return GetResult{Item: &single[0], Settled: false}, nil
+			}
 		}
 	}
 

@@ -61,6 +61,7 @@ type Deps struct {
 	Sources       []InboxSource
 	DoneSources   []DoneSource
 	UpdateSources []InboxSource
+	Hooks         *SourceHooks
 	Updates       *UpdateStore
 	Automations   AutomationAboutLookup
 	StandingRules StandingRulesReader

@@ -447,8 +447,7 @@ func (h *Handler) routeInbox(w http.ResponseWriter, r *http.Request, dev *appdev
 		return
 	}
 	if parts[0] == "update" || parts[0] == "meeting_expiring" {
-		if !dev.HasCapability(appdevice.CapabilityChat) && !dev.HasCapability(appdevice.CapabilityApprovals) {
-			writeAppError(w, http.StatusForbidden, ErrorCodeCapabilityDenied, "device lacks required capability: "+appdevice.CapabilityChat)
+		if !requireCap(w, dev, appdevice.CapabilityChat) {
 			return
 		}
 	} else {
