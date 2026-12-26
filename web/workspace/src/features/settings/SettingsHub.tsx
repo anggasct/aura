@@ -85,11 +85,14 @@ import { SecurityScreen } from './SecurityScreen';
 import { SelfImprovementScreen } from './SelfImprovementScreen';
 import { ServerUpdatePanel } from './ServerUpdatePanel';
 import { SessionsSettingsScreen } from './SessionsSettingsScreen';
+import { setPasskeyHint } from '../auth/returnUrl';
 
 interface SettingsHubProps {
   client: AuraWorkspaceClient;
   initialSection?: SettingsSection | string;
   deviceId?: string;
+  canLetBrowserIn?: boolean;
+  browserLoginPendingActive?: boolean;
   meshStatus?: MeshStatusSummary;
   personas?: PersonaSummary[];
   nodeTargets?: NodeTarget[];
@@ -108,6 +111,7 @@ interface SettingsHubProps {
   onOpenNewProject?: () => void;
   onTargetsUpdated?: (targets: NodeTarget[]) => void;
   onSectionChange?: (section: SettingsSection) => void;
+  onBeforeSignOutCurrent?: () => void;
   onSignedOutCurrent?: () => void;
 }
 
@@ -189,6 +193,8 @@ export function SettingsHub({
   client,
   initialSection = 'models',
   deviceId = '',
+  canLetBrowserIn,
+  browserLoginPendingActive = false,
   meshStatus,
   personas = [],
   nodeTargets,
@@ -207,6 +213,7 @@ export function SettingsHub({
   onOpenNewProject,
   onTargetsUpdated,
   onSectionChange,
+  onBeforeSignOutCurrent,
   onSignedOutCurrent,
 }: SettingsHubProps) {
   const [section, setSection] = useState<SettingsSection>(() => normalizeSettingsSection(initialSection));
@@ -1069,6 +1076,7 @@ export function SettingsHub({
       const creationOpts = await client.beginWebAuthnRegistration();
       const attestation = await createWebAuthnCredential(creationOpts);
       await client.finishWebAuthnRegistration(attestation);
+      setPasskeyHint();
       setNotice({ kind: 'success', text: 'WebAuthn Passkey registered for this browser.' });
       await refreshAll();
     } catch (err) {
@@ -1333,7 +1341,10 @@ export function SettingsHub({
         <SessionsSettingsScreen
           client={client}
           currentDeviceId={deviceId}
+          canLetBrowserIn={canLetBrowserIn}
+          browserLoginPendingActive={browserLoginPendingActive}
           nodeTargets={nodeTargets}
+          onBeforeSignOutCurrent={onBeforeSignOutCurrent}
           onSignedOutCurrent={onSignedOutCurrent}
           onOpenConnectPhone={() => selectSection('remote_access')}
           onNotice={setNotice}

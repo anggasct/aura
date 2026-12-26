@@ -22,7 +22,7 @@ Built-in updates are cryptographically signed over HTTPS and always ask for your
 On a clean start without any saved profiles, Aura Desktop asks **"Where should Aura live?"**:
 
 - **On this computer** *(Works while the Aura app is open)*: Automatically creates a local profile on a fixed loopback port with a private default workspace folder, starts the bundled local Aura engine, claims ownership silently using your OS keychain (no terminal link or passkey needed), and opens Step 2 of the 4-step setup wizard to connect and verify your AI. When you reopen Aura Desktop later, it starts your local Aura engine automatically—and if another program took the saved port, Aura Desktop picks a new free loopback port and updates the profile address while keeping your pinned server fingerprint intact.
-- **I already have Aura**: Opens the profile connect and remote pairing screen to connect to an existing Aura server.
+- **I already have Aura**: Opens the **Other Auras** connection screen to switch between saved Auras or connect a remote Aura with two-digit match-number confirmation. While an active Aura is unreachable, the screen retries automatically every 5 seconds (with **Try now**); if this computer is signed out from another device, it displays a **Signed out from elsewhere** notice with reconnect and switch-Aura actions while keeping all device credentials strictly in your OS keychain (never browser cookies or passkeys).
 
 When verifying a local or online AI during setup, Aura Desktop supports long-running local model checks (up to 200 seconds) and immediate request cancellation when you press **Cancel**. In chat, hitting a daily or monthly spending limit displays an inline card letting you double the limit and resend your kept message in one click.
 

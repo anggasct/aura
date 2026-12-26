@@ -259,16 +259,34 @@ describe('Web / Desktop API & Runtime Performance Hygiene', () => {
     let meCalls = 0;
     let sessionsCalls = 0;
     const bridge = new MockRuntimeBridge((path, method) => {
+      if (path === '/v1/app/web/login-options' && method === 'GET') {
+        return {
+          initialized: true,
+          fingerprint_possible: true,
+          stay_days: 30,
+          max_days: 180,
+          server_time: new Date().toISOString(),
+        };
+      }
       if (path === '/v1/app/web/qr-login/start' && method === 'POST') {
         return {
-          request_id: 'qr_1',
+          login_id: 'qr_1',
+          poll_token: 'poll_1',
           qr_uri: 'aura://web-login?id=qr_1',
-          verification_code: '123456',
+          verification_code: '47',
           expires_at: new Date(Date.now() + 180_000).toISOString(),
+          expires_in_seconds: 180,
+          server_time: new Date().toISOString(),
         };
       }
       if (path === '/v1/app/web/cli-login/redeem' && method === 'POST') {
-        return { ok: true, csrf_token: 'csrf_1', passkey_enrolled: true };
+        return {
+          kind: 'cli_session',
+          session: { ok: true, csrf_token: 'csrf_1', passkey_enrolled: true },
+        };
+      }
+      if (path === '/v1/app/web/draft-key' && method === 'GET') {
+        return { key_b64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', key_version: 1 };
       }
       if (path === '/v1/app/web/me' && method === 'GET') {
         meCalls += 1;
@@ -280,6 +298,7 @@ describe('Web / Desktop API & Runtime Performance Hygiene', () => {
           capabilities: ['chat', 'config_admin'],
           csrf_token: 'csrf_1',
           session_id: 'ws_1',
+          stay: true,
           passkey_enrolled: true,
         };
       }
@@ -298,13 +317,11 @@ describe('Web / Desktop API & Runtime Performance Hygiene', () => {
     });
 
     render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
-    await waitFor(() => expect(screen.getByText(/Use recovery code/i)).toBeInTheDocument());
-    if (!screen.queryByTestId('recovery-code-drawer')) {
-      fireEvent.click(screen.getByText(/Use recovery code/i));
-    }
-    const codeInput = screen.getByLabelText('Station CLI Recovery Code');
+    await waitFor(() => expect(screen.getByTestId('cant-sign-in-btn')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('cant-sign-in-btn'));
+    const codeInput = await screen.findByTestId('help-signin-code-input');
     fireEvent.change(codeInput, { target: { value: 'AAAA1111-BBBB2222' } });
-    fireEvent.click(screen.getByTestId('redeem-recovery-btn'));
+    fireEvent.click(screen.getByTestId('help-code-submit-btn'));
 
     await waitFor(() => expect(meCalls).toBe(1));
     await new Promise((r) => setTimeout(r, 40));

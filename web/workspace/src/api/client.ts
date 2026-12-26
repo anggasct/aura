@@ -104,6 +104,11 @@ import type {
   WebAuthnAssertion,
   WebAuthnCreationOptions,
   WebAuthnCredentialInfo,
+  WebBrowserLoginChallengeResponse,
+  WebBrowserLoginStartResponse,
+  WebCliLoginRedeemResponse,
+  WebDraftKeyResponse,
+  WebLoginOptionsResponse,
   WebMeResponse,
   WebQrLoginCancelResponse,
   WebQrLoginStartResponse,
@@ -163,10 +168,23 @@ export class AuraWorkspaceClient {
     return me;
   }
 
-  async exchangeWebSession(oneTimeBearer: string): Promise<WebSessionResponse> {
+  async getWebLoginOptions(): Promise<WebLoginOptionsResponse> {
+    return this.bridge.request<WebLoginOptionsResponse>('/v1/app/web/login-options', {
+      method: 'GET',
+    });
+  }
+
+  async getWebDraftKey(): Promise<WebDraftKeyResponse> {
+    return this.bridge.request<WebDraftKeyResponse>('/v1/app/web/draft-key', {
+      method: 'GET',
+    });
+  }
+
+  async exchangeWebSession(oneTimeBearer: string, stay?: boolean): Promise<WebSessionResponse> {
     const res = await this.bridge.request<WebSessionResponse>('/v1/app/web/session', {
       method: 'POST',
       oneTimeBearer,
+      ...(typeof stay === 'boolean' ? { body: JSON.stringify({ stay }) } : {}),
     });
     if (res.csrf_token) {
       this.bridge.setCsrfToken(res.csrf_token);
@@ -181,7 +199,11 @@ export class AuraWorkspaceClient {
     });
   }
 
-  async finishPasskeyLogin(assertion: WebAuthnAssertion, challenge?: string): Promise<WebSessionResponse> {
+  async finishPasskeyLogin(
+    assertion: WebAuthnAssertion,
+    challenge?: string,
+    stay?: boolean,
+  ): Promise<WebSessionResponse> {
     const res = await this.bridge.request<WebSessionResponse>('/v1/app/web/auth/login/finish', {
       method: 'POST',
       body: JSON.stringify({
@@ -191,6 +213,7 @@ export class AuraWorkspaceClient {
         authenticator_data: assertion.authenticator_data,
         signature: assertion.signature,
         ...(assertion.user_handle ? { user_handle: assertion.user_handle } : {}),
+        ...(typeof stay === 'boolean' ? { stay } : {}),
       }),
     });
     if (res.csrf_token) {
@@ -212,9 +235,10 @@ export class AuraWorkspaceClient {
     }
   }
 
-  async startWebQrLogin(): Promise<WebQrLoginStartResponse> {
+  async startWebQrLogin(stay?: boolean): Promise<WebQrLoginStartResponse> {
     return this.bridge.request<WebQrLoginStartResponse>('/v1/app/web/qr-login/start', {
       method: 'POST',
+      ...(typeof stay === 'boolean' ? { body: JSON.stringify({ stay }) } : {}),
     });
   }
 
@@ -247,15 +271,75 @@ export class AuraWorkspaceClient {
     );
   }
 
-  async redeemWebCliLogin(code: string): Promise<WebSessionResponse> {
-    const res = await this.bridge.request<WebSessionResponse>('/v1/app/web/cli-login/redeem', {
-      method: 'POST',
-      body: JSON.stringify({ code }),
-    });
-    if (res.csrf_token) {
-      this.bridge.setCsrfToken(res.csrf_token);
+  async redeemWebCliLogin(code: string, stay?: boolean): Promise<WebCliLoginRedeemResponse> {
+    const raw = await this.bridge.request<WebCliLoginRedeemResponse & Partial<WebSessionResponse>>(
+      '/v1/app/web/cli-login/redeem',
+      {
+        method: 'POST',
+        body: JSON.stringify(typeof stay === 'boolean' ? { code, stay } : { code }),
+      },
+    );
+    if (raw.kind === 'browser_pending') {
+      return raw;
     }
-    return res;
+    const session: WebSessionResponse | undefined =
+      raw.session ||
+      (raw.device_id && raw.csrf_token
+        ? {
+            session_id: raw.session_id,
+            device_id: raw.device_id,
+            owner_id: raw.owner_id || '',
+            device_name: raw.device_name || '',
+            platform: raw.platform || 'web',
+            capabilities: raw.capabilities || [],
+            csrf_token: raw.csrf_token,
+            stay: raw.stay,
+            expires_at: raw.expires_at || '',
+            passkey_enrolled: raw.passkey_enrolled,
+          }
+        : undefined);
+    if (session?.csrf_token) {
+      this.bridge.setCsrfToken(session.csrf_token);
+    }
+    return {
+      kind: raw.kind || 'cli_session',
+      session,
+    };
+  }
+
+  async challengeWebBrowserLogin(): Promise<WebBrowserLoginChallengeResponse> {
+    return this.bridge.request<WebBrowserLoginChallengeResponse>('/v1/app/web/browser-login/challenge', {
+      method: 'POST',
+    });
+  }
+
+  async startWebBrowserLogin(
+    challenge: string,
+    unlockProof: UnlockProof,
+  ): Promise<WebBrowserLoginStartResponse> {
+    return this.bridge.request<WebBrowserLoginStartResponse>('/v1/app/web/browser-login/start', {
+      method: 'POST',
+      body: JSON.stringify({ challenge, unlock_proof: unlockProof }),
+    });
+  }
+
+  async approveWebBrowserLogin(loginId: string, choice: string): Promise<WebQrLoginCancelResponse> {
+    return this.bridge.request<WebQrLoginCancelResponse>(
+      `/v1/app/web/browser-login/${encodeURIComponent(loginId)}/approve`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ choice }),
+      },
+    );
+  }
+
+  async rejectWebBrowserLogin(loginId: string): Promise<WebQrLoginCancelResponse> {
+    return this.bridge.request<WebQrLoginCancelResponse>(
+      `/v1/app/web/browser-login/${encodeURIComponent(loginId)}/reject`,
+      {
+        method: 'POST',
+      },
+    );
   }
 
   async listWebSessions(): Promise<ActiveWebSessionItem[]> {

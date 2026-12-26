@@ -26,6 +26,11 @@ import {
   getProjectAvailability,
   sortProjects,
 } from '../projects/projectUtils';
+import {
+  clearEncryptedDraft,
+  loadEncryptedDraft,
+  saveEncryptedDraft,
+} from '../auth/draftStorage';
 
 export type ReasoningEffortHint = '' | 'off' | 'low' | 'medium' | 'high' | 'max';
 
@@ -88,6 +93,9 @@ interface ComposerProps {
   draftInjection?: { id: number; text: string } | null;
   askAbout?: AskAboutContext | null;
   onClearAskAbout?: () => void;
+  draftOwnerId?: string;
+  draftStay?: boolean;
+  draftKeyReady?: boolean;
 }
 
 const DELIVERY_MODE_HELP: Record<DeliveryMode, string> = {
@@ -126,6 +134,9 @@ export function Composer({
   draftInjection,
   askAbout,
   onClearAskAbout,
+  draftOwnerId,
+  draftStay = false,
+  draftKeyReady = false,
 }: ComposerProps) {
   const [text, setText] = useState('');
   const [tierHint, setTierHint] = useState<'' | 'fast' | 'deep'>('');
@@ -140,15 +151,87 @@ export function Composer({
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const userTypedRef = useRef(false);
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     setAttachments([]);
     setError(null);
+    userTypedRef.current = false;
   }, [sessionId]);
 
   useEffect(() => {
+    if (!draftOwnerId || !draftKeyReady || !sessionId) {
+      return;
+    }
+    let cancelled = false;
+    void loadEncryptedDraft({ ownerId: draftOwnerId, chatSessionId: sessionId }).then((restored) => {
+      if (cancelled || restored === null || userTypedRef.current) {
+        return;
+      }
+      setText((prev) => (prev.trim() === '' ? restored : prev));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [draftKeyReady, draftOwnerId, sessionId]);
+
+  const persistDraftText = (nextText: string) => {
+    if (!sessionId) {
+      return;
+    }
+    const sid = sessionId;
+    if (!nextText.trim()) {
+      clearEncryptedDraft(sid);
+      saveChainRef.current = saveChainRef.current
+        .then(() => {
+          clearEncryptedDraft(sid);
+        })
+        .catch(() => undefined);
+      return;
+    }
+    if (!draftOwnerId || !draftKeyReady) {
+      return;
+    }
+    const ownerId = draftOwnerId;
+    const stay = draftStay;
+    saveChainRef.current = saveChainRef.current
+      .then(() =>
+        saveEncryptedDraft({
+          ownerId,
+          chatSessionId: sid,
+          text: nextText,
+          stay,
+        }).then(() => undefined),
+      )
+      .catch(() => undefined);
+  };
+
+  useEffect(() => {
+    if (!draftOwnerId || !draftKeyReady || !sessionId || !userTypedRef.current || !text.trim()) {
+      return;
+    }
+    const ownerId = draftOwnerId;
+    const stay = draftStay;
+    const sid = sessionId;
+    const currentText = text;
+    saveChainRef.current = saveChainRef.current
+      .then(() =>
+        saveEncryptedDraft({
+          ownerId,
+          chatSessionId: sid,
+          text: currentText,
+          stay,
+        }).then(() => undefined),
+      )
+      .catch(() => undefined);
+  }, [draftKeyReady, draftOwnerId, draftStay, sessionId]);
+
+  useEffect(() => {
     if (!draftInjection) return;
+    userTypedRef.current = true;
     setText(draftInjection.text);
+    persistDraftText(draftInjection.text);
     const el = textareaRef.current;
     if (el) {
       el.focus();
@@ -248,6 +331,14 @@ export function Composer({
     };
     try {
       await onSubmit(payload);
+      const sid = sessionId;
+      clearEncryptedDraft(sid);
+      saveChainRef.current = saveChainRef.current
+        .then(() => {
+          clearEncryptedDraft(sid);
+        })
+        .catch(() => undefined);
+      userTypedRef.current = false;
       setText('');
       setAttachments([]);
       setTuneOpen(false);
@@ -822,8 +913,11 @@ export function Composer({
           }
           value={text}
           onChange={(e) => {
-            setText(e.target.value);
+            const nextVal = e.target.value;
+            userTypedRef.current = true;
+            setText(nextVal);
             setSlashIndex(0);
+            persistDraftText(nextVal);
           }}
           onKeyDown={handleKeyDown}
         />

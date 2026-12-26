@@ -865,6 +865,9 @@ interface ChatWorkspaceProps {
   onCloseTalk: () => void;
   client?: AuraWorkspaceClient;
   deviceId?: string;
+  draftOwnerId?: string;
+  draftStay?: boolean;
+  draftKeyReady?: boolean;
   sessionInboxItems?: InboxItem[];
   onInboxItemResolved?: (item: InboxItem, note?: string) => void;
   askAbout?: AskAboutContext | null;
@@ -937,6 +940,9 @@ export function ChatWorkspace({
   onCloseTalk,
   client,
   deviceId,
+  draftOwnerId,
+  draftStay = false,
+  draftKeyReady = false,
   sessionInboxItems,
   onInboxItemResolved,
   askAbout,
@@ -1233,6 +1239,9 @@ export function ChatWorkspace({
             draftInjection={draftInjection}
             askAbout={askAbout}
             onClearAskAbout={onClearAskAbout}
+            draftOwnerId={draftOwnerId}
+            draftStay={draftStay}
+            draftKeyReady={draftKeyReady}
           />
         )}
       </div>

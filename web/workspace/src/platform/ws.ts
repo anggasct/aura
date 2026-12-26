@@ -56,7 +56,7 @@ export interface RealtimeListeners {
   onFrame: (frame: HubFrame) => void;
   onAudio?: (frame: BinaryAudioFrame) => void;
   onSyncRequired?: (frame: HubFrame) => void;
-  onStatusChange?: (status: RealtimeStatus) => void;
+  onStatusChange?: (status: RealtimeStatus, closeReason?: string) => void;
 }
 
 export interface RealtimeTransport {
@@ -152,7 +152,7 @@ export class WebSocketRealtimeClient implements RealtimeTransport {
       }
       if (event.code === WS_CLOSE_DEVICE_REVOKED) {
         this.closed = true;
-        this.listeners.onStatusChange?.('revoked');
+        this.listeners.onStatusChange?.('revoked', event.reason || undefined);
         return;
       }
       if (event.code === WS_CLOSE_TOO_MANY_SOCKETS) {

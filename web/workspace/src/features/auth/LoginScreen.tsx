@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { AuraApiError, type AuraWorkspaceClient } from '../../api/client';
-import type { WebAuthnRequestOptions, WebQrLoginStartResponse, WebSessionResponse } from '../../api/types';
+import type {
+  WebAuthnRequestOptions,
+  WebLoginOptionsResponse,
+  WebQrLoginStartResponse,
+  WebSessionResponse,
+} from '../../api/types';
 import {
   AuraBrandMark,
   CheckCircleIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
   CopyIcon,
   FingerprintIcon,
   QrCodeIcon,
   RefreshIcon,
-  ShieldLockIcon,
+  SmartphoneIcon,
   TerminalIcon,
 } from '../../components/Icons';
-import { PhaseProgress } from '../../components/PhaseProgress';
+import { Skeleton } from '../../components/ui';
 import { encodeQrMatrix } from '../../platform/qrcode';
 import {
   createWebAuthnCredential,
@@ -21,90 +24,216 @@ import {
   isConditionalMediationAvailable,
   isWebAuthnSupported,
 } from '../../platform/webauthn';
+import { hasStoredEncryptedDraft } from './draftStorage';
+import {
+  clearAuthNotice,
+  computeSkewSafeDurationSeconds,
+  consumeReturnUrl,
+  dismissPasskeyPrompt,
+  formatRetryDuration,
+  formatRevokedNotice,
+  hasPasskeyHint,
+  isPasskeyPromptDismissed,
+  readAuthNotice,
+  sanitizeAuthError,
+  setPasskeyHint,
+  type StoredAuthNotice,
+} from './returnUrl';
 
 interface LoginScreenProps {
   client: AuraWorkspaceClient;
-  onAuthenticated: () => Promise<void>;
+  onAuthenticated: (returnTo?: string) => Promise<void>;
   onNavigate: (path: string) => void;
+  mobileViewportOverride?: boolean;
 }
 
-type QrUiState = 'loading' | 'pending' | 'expired' | 'rejected' | 'cancelled' | 'error';
+type LoginSubView = 'main' | 'help' | 'key';
+type QrUiState = 'loading' | 'pending' | 'paused' | 'expired' | 'rejected' | 'cancelled' | 'locked' | 'error';
+
+interface ActiveQrAttempt {
+  loginId: string;
+  pollToken: string;
+  qrUri: string;
+  verificationCode: string;
+  stay: boolean;
+  deadlineMs: number;
+  renewAtMs: number;
+}
 
 const QR_QUIET_ZONE = 4;
-const DEFAULT_QR_TTL_MS = 180_000;
+const DEFAULT_QR_TTL_SECONDS = 180;
 const QR_POLL_INTERVAL_MS = 1_500;
+const QR_RENEW_LEAD_SECONDS = 15;
+const MAX_AUTO_RENEWALS = 10;
+const SERVER_AWAY_RETRY_MS = 5_000;
 
-function hasRecoveryQueryMode(): boolean {
+function readInitialSubView(): LoginSubView {
+  if (typeof window === 'undefined') {
+    return 'main';
+  }
+  const params = new URLSearchParams(window.location.search);
+  if (params.has('help') || params.get('mode') === 'recovery') {
+    return 'help';
+  }
+  return 'main';
+}
+
+function detectMobileBrowser(): boolean {
   if (typeof window === 'undefined') {
     return false;
   }
-  return new URLSearchParams(window.location.search).get('mode') === 'recovery';
+  if (typeof window.matchMedia === 'function') {
+    try {
+      if (window.matchMedia('(max-width: 640px) and (pointer: coarse)').matches) {
+        return true;
+      }
+    } catch {
+    }
+  }
+  if (typeof navigator !== 'undefined') {
+    return /Android|iPhone|iPod|Mobile/i.test(navigator.userAgent || '');
+  }
+  return false;
 }
 
-function resolveQrDeadline(expiresAt: string | undefined, nowMs: number): number {
-  const fallback = nowMs + DEFAULT_QR_TTL_MS;
-  if (!expiresAt) {
-    return fallback;
-  }
-  const parsed = Date.parse(expiresAt);
-  if (!Number.isFinite(parsed) || parsed <= nowMs) {
-    return fallback;
-  }
-  return parsed;
-}
-
-function formatCountdown(remainingMs: number): string {
-  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
+function formatCountdown(remainingSeconds: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(remainingSeconds));
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
-function formatRecoveryError(err: unknown): string {
-  if (err instanceof AuraApiError) {
-    if (err.status === 429 || err.code === 'cli_login_locked' || err.code === 'rate_limited') {
-      return 'Too many failed recovery attempts. Wait 10 minutes before trying another code.';
+function extractRetryAfterSeconds(err: unknown, fallback = 600): number {
+  if (err instanceof AuraApiError && err.details) {
+    const raw = err.details.retry_after_seconds;
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return Math.ceil(raw);
     }
-    if (err.code === 'cli_login_expired') {
-      return 'This recovery code has expired. Run aura web login on your Primary Station for a new code.';
-    }
-    if (err.code === 'cli_login_invalid') {
-      return 'Invalid recovery code. Check the code printed by aura web login and try again.';
-    }
-    return err.message;
   }
-  return err instanceof Error ? err.message : 'Recovery code sign-in failed';
+  return fallback;
 }
 
-export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreenProps) {
-  const [phase, setPhase] = useState<string | null>(null);
+function isNetworkFailure(err: unknown): boolean {
+  if (err instanceof AuraApiError) {
+    return err.status === 0 || err.status === 502 || err.status === 503 || err.status === 504;
+  }
+  return err instanceof TypeError || (err instanceof Error && /network|fetch|offline|timed out|refused/i.test(err.message));
+}
+
+function formatCodeRedeemError(err: unknown): string {
+  if (err instanceof AuraApiError) {
+    if (err.status === 429 || err.code === 'cli_login_locked' || err.code === 'rate_limited') {
+      const wait = formatRetryDuration(extractRetryAfterSeconds(err, 600));
+      return `Too many tries. Wait ${wait} before trying another code, or use your phone.`;
+    }
+    if (err.code === 'cli_login_expired') {
+      return 'This code expired. Create a fresh code and try again.';
+    }
+    if (err.code === 'cli_login_invalid') {
+      return 'That code did not match. Check the letters and numbers and try again.';
+    }
+    return sanitizeAuthError(err, 'Could not sign in with that code.');
+  }
+  return sanitizeAuthError(err, 'Could not sign in with that code.');
+}
+
+function buildQrAttempt(started: WebQrLoginStartResponse, stay: boolean, capturedAtMs: number): ActiveQrAttempt {
+  const ttlSeconds = computeSkewSafeDurationSeconds(
+    started.expires_in_seconds,
+    started.expires_at,
+    started.server_time,
+    DEFAULT_QR_TTL_SECONDS,
+    capturedAtMs,
+  );
+  const deadlineMs = capturedAtMs + ttlSeconds * 1000;
+  const renewLeadMs = Math.min(QR_RENEW_LEAD_SECONDS * 1000, Math.max(1000, Math.floor((ttlSeconds * 1000) / 3)));
+  return {
+    loginId: started.login_id,
+    pollToken: started.poll_token,
+    qrUri: started.qr_uri,
+    verificationCode: started.verification_code,
+    stay: typeof started.stay === 'boolean' ? started.stay : stay,
+    deadlineMs,
+    renewAtMs: Math.max(capturedAtMs + 1000, deadlineMs - renewLeadMs),
+  };
+}
+
+export function LoginScreen({
+  client,
+  onAuthenticated,
+  onNavigate,
+  mobileViewportOverride,
+}: LoginScreenProps) {
+  const [subView, setSubView] = useState<LoginSubView>(readInitialSubView);
+  const [optionsLoading, setOptionsLoading] = useState(true);
+  const [loginOptions, setLoginOptions] = useState<WebLoginOptionsResponse | null>(null);
+  const [serverAway, setServerAway] = useState(false);
+
+  const [stay, setStay] = useState<boolean>(() => hasPasskeyHint());
+  const [preferFingerprint] = useState<boolean>(() => hasPasskeyHint());
+  const [isMobileBrowser] = useState<boolean>(() =>
+    typeof mobileViewportOverride === 'boolean' ? mobileViewportOverride : detectMobileBrowser(),
+  );
+  const [mobileInlineOpen, setMobileInlineOpen] = useState(false);
+  const [showInsecureHelp, setShowInsecureHelp] = useState(false);
+
+  const [authNotice] = useState<StoredAuthNotice | null>(() => readAuthNotice());
+  const [hasDraft] = useState<boolean>(() => hasStoredEncryptedDraft());
+
+  const [fingerprintBusy, setFingerprintBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [qrState, setQrState] = useState<QrUiState>('loading');
-  const [qrSession, setQrSession] = useState<WebQrLoginStartResponse | null>(null);
-  const [qrDeadlineMs, setQrDeadlineMs] = useState<number>(0);
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [qrSession, setQrSession] = useState<ActiveQrAttempt | null>(null);
+  const [qrRemainingSeconds, setQrRemainingSeconds] = useState(0);
   const [qrError, setQrError] = useState<string | null>(null);
+  const [qrLockoutSeconds, setQrLockoutSeconds] = useState(0);
   const [qrUriCopied, setQrUriCopied] = useState(false);
   const [showQrUriFallback, setShowQrUriFallback] = useState(false);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [recoveryOpen, setRecoveryOpen] = useState<boolean>(hasRecoveryQueryMode);
-  const [recoveryCode, setRecoveryCode] = useState('');
-  const [recoveryBusy, setRecoveryBusy] = useState(false);
-  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  const [codeInput, setCodeInput] = useState('');
+  const [codeBusy, setCodeBusy] = useState(false);
+  const [codeError, setCodeError] = useState<string | null>(null);
+  const [commandCopied, setCommandCopied] = useState(false);
+  const [browserPending, setBrowserPending] = useState<{
+    loginId: string;
+    pollToken: string;
+    verificationCode: string;
+    deadlineMs: number;
+  } | null>(null);
+  const [browserPendingSeconds, setBrowserPendingSeconds] = useState(0);
+  const [browserPendingOutcome, setBrowserPendingOutcome] = useState<'pending' | 'rejected' | 'cancelled' | 'expired'>('pending');
 
-  const [pendingPasskeySession, setPendingPasskeySession] = useState<WebSessionResponse | null>(null);
-  const [enrollingPasskey, setEnrollingPasskey] = useState(false);
+  const [pendingKeySession, setPendingKeySession] = useState<WebSessionResponse | null>(null);
+  const [enrollingKey, setEnrollingKey] = useState(false);
 
   const onAuthenticatedRef = useRef(onAuthenticated);
   onAuthenticatedRef.current = onAuthenticated;
   const unmountedRef = useRef(false);
-  const qrAttemptRef = useRef(0);
-  const pendingQrRef = useRef<{ loginId: string; pollToken: string } | null>(null);
-  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pollResolveRef = useRef<(() => void) | null>(null);
+  const stayRef = useRef(stay);
+  stayRef.current = stay;
+  const qrStateRef = useRef<QrUiState>(qrState);
+  qrStateRef.current = qrState;
+
+  const activeQrRef = useRef<ActiveQrAttempt | null>(null);
+  const outgoingQrRef = useRef<ActiveQrAttempt | null>(null);
+  const autoRenewalsRef = useRef(0);
+  const qrStartingRef = useRef(false);
+  const qrGenRef = useRef(0);
   const conditionalAbortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const webAuthnSupported = isWebAuthnSupported();
+  const fingerprintPossible = Boolean(loginOptions?.fingerprint_possible && webAuthnSupported);
+  const stayDays = loginOptions?.stay_days || 30;
+
+  const updateSubView = useCallback((next: LoginSubView) => {
+    setSubView(next);
+    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/login')) {
+      const nextUrl = next === 'help' ? '/login?help' : next === 'key' ? '/login?key' : '/login';
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }, []);
 
   const clearCopyTimer = useCallback(() => {
     if (copyTimerRef.current !== null) {
@@ -113,215 +242,395 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
     }
   }, []);
 
-  const clearPollSleep = useCallback(() => {
-    if (pollTimerRef.current !== null) {
-      clearTimeout(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
-    if (pollResolveRef.current !== null) {
-      const resolve = pollResolveRef.current;
-      pollResolveRef.current = null;
-      resolve();
-    }
-  }, []);
-
-  const cancelPendingQr = useCallback(
-    (options?: { keepalive?: boolean }) => {
-      const pending = pendingQrRef.current;
-      if (!pending) {
-        return;
-      }
-      pendingQrRef.current = null;
-      void client.cancelWebQrLogin(pending.loginId, pending.pollToken, options).catch(() => undefined);
-    },
-    [client],
-  );
-
-  const abortConditionalPasskey = useCallback(() => {
+  const abortConditional = useCallback(() => {
     if (conditionalAbortRef.current) {
       conditionalAbortRef.current.abort();
       conditionalAbortRef.current = null;
     }
   }, []);
 
-  const waitForPollTick = useCallback(
-    (ms: number): Promise<void> =>
-      new Promise((resolve) => {
-        clearPollSleep();
-        pollResolveRef.current = resolve;
-        pollTimerRef.current = setTimeout(() => {
-          pollTimerRef.current = null;
-          pollResolveRef.current = null;
-          resolve();
-        }, ms);
-      }),
-    [clearPollSleep],
-  );
-
-  const handleSessionEstablished = useCallback(
-    async (session: WebSessionResponse) => {
-      abortConditionalPasskey();
-      qrAttemptRef.current += 1;
-      clearPollSleep();
-      cancelPendingQr({ keepalive: true });
-      if (!session.passkey_enrolled && isWebAuthnSupported()) {
-        setPendingPasskeySession(session);
-        setPhase(null);
-        return;
+  const cancelAllPendingQr = useCallback(
+    (options?: { keepalive?: boolean }) => {
+      const toCancel = [activeQrRef.current, outgoingQrRef.current].filter(
+        (item): item is ActiveQrAttempt => item !== null,
+      );
+      activeQrRef.current = null;
+      outgoingQrRef.current = null;
+      for (const item of toCancel) {
+        void client.cancelWebQrLogin(item.loginId, item.pollToken, options).catch(() => undefined);
       }
-      await onAuthenticatedRef.current();
     },
-    [abortConditionalPasskey, cancelPendingQr, clearPollSleep],
+    [client],
   );
 
-  const startQrSession = useCallback(async () => {
-    const attemptId = qrAttemptRef.current + 1;
-    qrAttemptRef.current = attemptId;
-    const isStale = () => unmountedRef.current || qrAttemptRef.current !== attemptId;
+  const finishAndReturn = useCallback(async () => {
+    clearAuthNotice();
+    const target = consumeReturnUrl();
+    await onAuthenticatedRef.current(target);
+  }, []);
 
-    clearPollSleep();
-    clearCopyTimer();
-    cancelPendingQr({ keepalive: true });
-    setQrError(null);
-    setQrUriCopied(false);
-    setShowQrUriFallback(false);
-    setQrState('loading');
+  const handleSignedIn = useCallback(
+    async (session: WebSessionResponse, method: 'fingerprint' | 'qr' | 'code') => {
+      abortConditional();
+      qrGenRef.current += 1;
+      cancelAllPendingQr({ keepalive: true });
+      setBrowserPending(null);
+      if (method === 'fingerprint' || session.passkey_enrolled) {
+        setPasskeyHint();
+      }
+      const effectiveStay = typeof session.stay === 'boolean' ? session.stay : stayRef.current;
+      const shouldOfferFingerprint =
+        effectiveStay &&
+        fingerprintPossible &&
+        !session.passkey_enrolled &&
+        !isPasskeyPromptDismissed();
+      if (shouldOfferFingerprint) {
+        setPendingKeySession(session);
+        updateSubView('key');
+        return;
+      }
+      await finishAndReturn();
+    },
+    [abortConditional, cancelAllPendingQr, fingerprintPossible, finishAndReturn, updateSubView],
+  );
 
+  const loadOptions = useCallback(async () => {
     try {
-      const started = await client.startWebQrLogin();
-      if (isStale()) {
-        void client
-          .cancelWebQrLogin(started.login_id, started.poll_token, { keepalive: true })
-          .catch(() => undefined);
+      const opts = await client.getWebLoginOptions();
+      if (unmountedRef.current) {
         return;
       }
-
-      const startedAtMs = Date.now();
-      const deadlineMs = resolveQrDeadline(started.expires_at, startedAtMs);
-      pendingQrRef.current = { loginId: started.login_id, pollToken: started.poll_token };
-      setQrSession(started);
-      setQrUriCopied(false);
-      setShowQrUriFallback(false);
-      setQrDeadlineMs(deadlineMs);
-      setNowMs(startedAtMs);
-      setQrState('pending');
-
-      while (!isStale()) {
-        const remainingBeforeSleep = deadlineMs - Date.now();
-        if (remainingBeforeSleep <= 0) {
-          break;
-        }
-        await waitForPollTick(Math.min(QR_POLL_INTERVAL_MS, remainingBeforeSleep));
-        if (isStale()) {
-          return;
-        }
-        if (Date.now() >= deadlineMs) {
-          break;
-        }
-
-        let status: Awaited<ReturnType<AuraWorkspaceClient['pollWebQrLoginStatus']>> | null = null;
-        try {
-          status = await client.pollWebQrLoginStatus(started.login_id, started.poll_token);
-        } catch (pollErr) {
-          if (isStale()) {
-            return;
-          }
-          if (pollErr instanceof AuraApiError && pollErr.status === 429) {
-            continue;
-          }
-          pendingQrRef.current = null;
-          if (pollErr instanceof AuraApiError && (pollErr.status === 404 || pollErr.status === 410)) {
-            setQrState('expired');
-          } else {
-            setQrState('error');
-          }
-          setQrError(pollErr instanceof Error ? pollErr.message : 'QR login session ended. Refresh to try again.');
-          return;
-        }
-
-        if (isStale()) {
-          return;
-        }
-
-        if (status.state === 'claimed' || (status.state === 'approved' && status.session)) {
-          pendingQrRef.current = null;
-          if (status.session) {
-            await handleSessionEstablished(status.session);
-          } else {
-            await onAuthenticatedRef.current();
-          }
-          return;
-        }
-
-        if (status.state === 'rejected' || status.state === 'cancelled' || status.state === 'expired') {
-          pendingQrRef.current = null;
-          setQrState(status.state);
-          return;
-        }
-      }
-
-      if (isStale()) {
-        return;
-      }
-      cancelPendingQr({ keepalive: true });
-      setQrState('expired');
+      setLoginOptions({
+        initialized: opts.initialized !== false,
+        fingerprint_possible: Boolean(opts.fingerprint_possible),
+        stay_days: typeof opts.stay_days === 'number' && opts.stay_days > 0 ? opts.stay_days : 30,
+        max_days: typeof opts.max_days === 'number' && opts.max_days > 0 ? opts.max_days : 180,
+        server_time: opts.server_time || new Date().toISOString(),
+      });
+      setServerAway(false);
     } catch (err) {
-      if (isStale()) {
+      if (unmountedRef.current) {
         return;
       }
-      pendingQrRef.current = null;
-      setQrState('error');
-      setQrError(err instanceof Error ? err.message : 'Unable to start QR sign-in');
+      if (isNetworkFailure(err)) {
+        setServerAway(true);
+      } else {
+        setLoginOptions({
+          initialized: true,
+          fingerprint_possible: webAuthnSupported,
+          stay_days: 30,
+          max_days: 180,
+          server_time: new Date().toISOString(),
+        });
+        setServerAway(false);
+      }
+    } finally {
+      if (!unmountedRef.current) {
+        setOptionsLoading(false);
+      }
     }
-  }, [cancelPendingQr, clearCopyTimer, clearPollSleep, client, handleSessionEstablished, waitForPollTick]);
+  }, [client, webAuthnSupported]);
 
   useEffect(() => {
     unmountedRef.current = false;
-    void startQrSession();
-
-    const handlePageHide = () => {
-      unmountedRef.current = true;
-      qrAttemptRef.current += 1;
-      clearPollSleep();
-      abortConditionalPasskey();
-      cancelPendingQr({ keepalive: true });
-    };
-    window.addEventListener('pagehide', handlePageHide);
-
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('mode') === 'recovery') {
+        window.history.replaceState({}, '', '/login?help');
+      } else if (params.has('key')) {
+        window.history.replaceState({}, '', '/login');
+      }
+    }
+    void loadOptions();
     return () => {
-      window.removeEventListener('pagehide', handlePageHide);
       unmountedRef.current = true;
-      qrAttemptRef.current += 1;
-      clearPollSleep();
-      clearCopyTimer();
-      abortConditionalPasskey();
-      cancelPendingQr({ keepalive: true });
     };
-  }, [abortConditionalPasskey, cancelPendingQr, clearCopyTimer, clearPollSleep, startQrSession]);
+  }, [loadOptions]);
 
   useEffect(() => {
-    if (pendingPasskeySession || qrState !== 'pending' || qrDeadlineMs <= 0) {
+    if (!serverAway) {
       return;
     }
     const timer = setInterval(() => {
-      const current = Date.now();
-      setNowMs(current);
-      if (current >= qrDeadlineMs && pendingQrRef.current) {
-        qrAttemptRef.current += 1;
-        clearPollSleep();
-        cancelPendingQr({ keepalive: true });
+      void loadOptions();
+    }, SERVER_AWAY_RETRY_MS);
+    return () => clearInterval(timer);
+  }, [loadOptions, serverAway]);
+
+  const startQrAttempt = useCallback(
+    async (opts?: { isAutoRenewal?: boolean; resetRenewals?: boolean }) => {
+      if (qrStartingRef.current) {
+        return;
+      }
+      if (opts?.resetRenewals) {
+        autoRenewalsRef.current = 0;
+      }
+      const isAutoRenewal = Boolean(opts?.isAutoRenewal);
+      if (isAutoRenewal) {
+        if (autoRenewalsRef.current >= MAX_AUTO_RENEWALS) {
+          cancelAllPendingQr({ keepalive: true });
+          setQrSession(null);
+          setQrState('paused');
+          return;
+        }
+        autoRenewalsRef.current += 1;
+      }
+
+      qrStartingRef.current = true;
+      const gen = isAutoRenewal ? qrGenRef.current : qrGenRef.current + 1;
+      if (!isAutoRenewal) {
+        qrGenRef.current = gen;
+        cancelAllPendingQr({ keepalive: true });
+        setQrState('loading');
+      }
+      setQrError(null);
+      setQrUriCopied(false);
+      setShowQrUriFallback(false);
+
+      try {
+        const started = await client.startWebQrLogin(stayRef.current);
+        if (unmountedRef.current || qrGenRef.current !== gen) {
+          void client
+            .cancelWebQrLogin(started.login_id, started.poll_token, { keepalive: true })
+            .catch(() => undefined);
+          return;
+        }
+        const now = Date.now();
+        const attempt = buildQrAttempt(started, stayRef.current, now);
+        if (isAutoRenewal && activeQrRef.current) {
+          if (outgoingQrRef.current) {
+            void client
+              .cancelWebQrLogin(outgoingQrRef.current.loginId, outgoingQrRef.current.pollToken, { keepalive: true })
+              .catch(() => undefined);
+          }
+          outgoingQrRef.current = activeQrRef.current;
+        }
+        activeQrRef.current = attempt;
+        setQrSession(attempt);
+        setQrRemainingSeconds(Math.max(0, Math.ceil((attempt.deadlineMs - now) / 1000)));
+        setQrState('pending');
+      } catch (err) {
+        if (unmountedRef.current || qrGenRef.current !== gen) {
+          return;
+        }
+        if (isNetworkFailure(err)) {
+          setServerAway(true);
+          return;
+        }
+        if (err instanceof AuraApiError && (err.status === 429 || err.code === 'qr_login_locked')) {
+          const waitSec = extractRetryAfterSeconds(err, 600);
+          setQrLockoutSeconds(waitSec);
+          setQrState('locked');
+          return;
+        }
+        setQrState('error');
+        setQrError(sanitizeAuthError(err, 'Could not prepare a sign-in code.'));
+      } finally {
+        qrStartingRef.current = false;
+      }
+    },
+    [cancelAllPendingQr, client],
+  );
+
+  const shouldRunQr =
+    !optionsLoading &&
+    !serverAway &&
+    Boolean(loginOptions?.initialized) &&
+    subView === 'main' &&
+    !pendingKeySession &&
+    !isMobileBrowser;
+
+  useEffect(() => {
+    if (!shouldRunQr) {
+      return;
+    }
+    void startQrAttempt({ resetRenewals: true });
+    return () => {
+      qrGenRef.current += 1;
+      cancelAllPendingQr({ keepalive: true });
+    };
+  }, [shouldRunQr, stay, startQrAttempt, cancelAllPendingQr]);
+
+  useEffect(() => {
+    const handlePageHide = () => {
+      unmountedRef.current = true;
+      qrGenRef.current += 1;
+      abortConditional();
+      cancelAllPendingQr({ keepalive: true });
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      clearCopyTimer();
+      abortConditional();
+      cancelAllPendingQr({ keepalive: true });
+    };
+  }, [abortConditional, cancelAllPendingQr, clearCopyTimer]);
+
+  useEffect(() => {
+    if (!shouldRunQr || qrState !== 'pending') {
+      return;
+    }
+    let stopped = false;
+    const pollOne = async (attempt: ActiveQrAttempt, isOutgoing: boolean) => {
+      try {
+        const status = await client.pollWebQrLoginStatus(attempt.loginId, attempt.pollToken);
+        if (stopped || unmountedRef.current) {
+          return;
+        }
+        if (status.state === 'claimed' || (status.state === 'approved' && status.session)) {
+          if (isOutgoing) {
+            outgoingQrRef.current = null;
+          } else {
+            activeQrRef.current = null;
+          }
+          if (status.session) {
+            await handleSignedIn(status.session, 'qr');
+          } else {
+            await finishAndReturn();
+          }
+          return;
+        }
+        if (status.state === 'rejected' || status.state === 'cancelled' || status.state === 'expired') {
+          if (isOutgoing) {
+            outgoingQrRef.current = null;
+            return;
+          }
+          activeQrRef.current = null;
+          if (status.state === 'expired' && document.visibilityState === 'visible') {
+            void startQrAttempt({ isAutoRenewal: true });
+            return;
+          }
+          setQrState(status.state);
+        }
+      } catch (err) {
+        if (stopped || unmountedRef.current) {
+          return;
+        }
+        if (isOutgoing) {
+          outgoingQrRef.current = null;
+          return;
+        }
+        if (err instanceof AuraApiError && err.status === 429) {
+          return;
+        }
+        if (isNetworkFailure(err)) {
+          setServerAway(true);
+          return;
+        }
+        activeQrRef.current = null;
+        if (err instanceof AuraApiError && (err.status === 404 || err.status === 410)) {
+          setQrState('expired');
+        } else {
+          setQrState('error');
+          setQrError(sanitizeAuthError(err, 'Sign-in code ended. Show a new code to try again.'));
+        }
+      }
+    };
+
+    const pollTimer = setInterval(() => {
+      if (stopped || unmountedRef.current || document.visibilityState !== 'visible') {
+        return;
+      }
+      const now = Date.now();
+      const outgoing = outgoingQrRef.current;
+      if (outgoing) {
+        if (now >= outgoing.deadlineMs) {
+          outgoingQrRef.current = null;
+        } else {
+          void pollOne(outgoing, true);
+        }
+      }
+      const current = activeQrRef.current;
+      if (current && now < current.deadlineMs) {
+        void pollOne(current, false);
+      }
+    }, QR_POLL_INTERVAL_MS);
+
+    const tickTimer = setInterval(() => {
+      if (stopped || unmountedRef.current) {
+        return;
+      }
+      const now = Date.now();
+      const current = activeQrRef.current;
+      if (!current) {
+        return;
+      }
+      const rem = Math.max(0, Math.ceil((current.deadlineMs - now) / 1000));
+      setQrRemainingSeconds(rem);
+
+      if (document.visibilityState === 'visible') {
+        if (now >= current.renewAtMs) {
+          if (autoRenewalsRef.current >= MAX_AUTO_RENEWALS) {
+            if (now >= current.deadlineMs) {
+              cancelAllPendingQr({ keepalive: true });
+              setQrSession(null);
+              setQrState('paused');
+            }
+          } else {
+            void startQrAttempt({ isAutoRenewal: true });
+          }
+        }
+      } else if (now >= current.deadlineMs) {
+        activeQrRef.current = null;
         setQrState('expired');
       }
     }, 1000);
-    return () => clearInterval(timer);
-  }, [cancelPendingQr, clearPollSleep, pendingPasskeySession, qrDeadlineMs, qrState]);
+
+    return () => {
+      stopped = true;
+      clearInterval(pollTimer);
+      clearInterval(tickTimer);
+    };
+  }, [cancelAllPendingQr, client, finishAndReturn, handleSignedIn, qrState, shouldRunQr, startQrAttempt]);
 
   useEffect(() => {
-    if (pendingPasskeySession || !isWebAuthnSupported()) {
+    if (!shouldRunQr) {
+      return;
+    }
+    const handleVisibility = () => {
+      if (document.visibilityState !== 'visible' || unmountedRef.current) {
+        return;
+      }
+      if (qrStateRef.current !== 'pending' && qrStateRef.current !== 'expired') {
+        return;
+      }
+      const now = Date.now();
+      const current = activeQrRef.current;
+      if (qrStateRef.current === 'expired' || !current || now >= current.renewAtMs || now >= current.deadlineMs) {
+        void startQrAttempt({ isAutoRenewal: true });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [shouldRunQr, startQrAttempt]);
+
+  useEffect(() => {
+    if (qrState !== 'locked' || qrLockoutSeconds <= 0) {
+      return;
+    }
+    const timer = setInterval(() => {
+      setQrLockoutSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [qrLockoutSeconds, qrState]);
+
+  useEffect(() => {
+    if (
+      optionsLoading ||
+      serverAway ||
+      !loginOptions?.initialized ||
+      subView !== 'main' ||
+      pendingKeySession ||
+      !fingerprintPossible ||
+      !preferFingerprint
+    ) {
       return;
     }
     let active = true;
-    const runConditionalUi = async () => {
+    const runConditional = async () => {
       const available = await isConditionalMediationAvailable();
       if (!active || !available) {
         return;
@@ -347,8 +656,8 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
         if (!active || controller.signal.aborted) {
           return;
         }
-        const session = await client.finishPasskeyLogin(assertion, begin.challenge);
-        await handleSessionEstablished(session);
+        const session = await client.finishPasskeyLogin(assertion, begin.challenge, stayRef.current);
+        await handleSignedIn(session, 'fingerprint');
       } catch {
         return;
       } finally {
@@ -357,32 +666,86 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
         }
       }
     };
-    void runConditionalUi();
+    void runConditional();
     return () => {
       active = false;
-      abortConditionalPasskey();
+      abortConditional();
     };
-  }, [abortConditionalPasskey, client, handleSessionEstablished, pendingPasskeySession]);
+  }, [
+    abortConditional,
+    client,
+    fingerprintPossible,
+    handleSignedIn,
+    loginOptions?.initialized,
+    optionsLoading,
+    pendingKeySession,
+    preferFingerprint,
+    serverAway,
+    subView,
+  ]);
+
+  useEffect(() => {
+    if (!browserPending || browserPendingOutcome !== 'pending') {
+      return;
+    }
+    let stopped = false;
+    const tickTimer = setInterval(() => {
+      const rem = Math.max(0, Math.ceil((browserPending.deadlineMs - Date.now()) / 1000));
+      setBrowserPendingSeconds(rem);
+      if (rem === 0) {
+        setBrowserPendingOutcome('expired');
+      }
+    }, 1000);
+    const pollTimer = setInterval(() => {
+      if (stopped || unmountedRef.current || Date.now() >= browserPending.deadlineMs) {
+        return;
+      }
+      void client
+        .pollWebQrLoginStatus(browserPending.loginId, browserPending.pollToken)
+        .then(async (status) => {
+          if (stopped || unmountedRef.current) {
+            return;
+          }
+          if (status.state === 'claimed' || (status.state === 'approved' && status.session)) {
+            if (status.session) {
+              await handleSignedIn(status.session, 'code');
+            } else {
+              await finishAndReturn();
+            }
+            return;
+          }
+          if (status.state === 'rejected' || status.state === 'cancelled' || status.state === 'expired') {
+            setBrowserPendingOutcome(status.state);
+          }
+        })
+        .catch(() => undefined);
+    }, QR_POLL_INTERVAL_MS);
+    return () => {
+      stopped = true;
+      clearInterval(tickTimer);
+      clearInterval(pollTimer);
+    };
+  }, [browserPending, browserPendingOutcome, client, finishAndReturn, handleSignedIn]);
 
   const qrMatrix = useMemo(() => {
-    if (!qrSession?.qr_uri) {
+    if (!qrSession?.qrUri) {
       return null;
     }
     try {
-      return encodeQrMatrix(qrSession.qr_uri);
+      return encodeQrMatrix(qrSession.qrUri);
     } catch {
       return null;
     }
   }, [qrSession]);
 
-  const handlePasskeyLogin = async () => {
+  const handleFingerprintLogin = async () => {
     setError(null);
-    if (!isWebAuthnSupported()) {
-      setError('WebAuthn Passkeys are unavailable in this browser context. Scan the QR code or use a recovery code.');
+    if (!fingerprintPossible) {
+      setError('Fingerprint sign-in is not available here. Use your phone instead.');
       return;
     }
-    abortConditionalPasskey();
-    setPhase('Requesting Passkey challenge — verify user presence');
+    abortConditional();
+    setFingerprintBusy(true);
     try {
       const begin = await client.beginPasskeyLogin();
       const opts: WebAuthnRequestOptions = {
@@ -393,124 +756,140 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
         allowCredentials: begin.allowCredentials,
       };
       const assertion = await getWebAuthnAssertion(opts);
-      setPhase('Verifying Passkey assertion and establishing HttpOnly session');
-      const session = await client.finishPasskeyLogin(assertion, begin.challenge);
-      await handleSessionEstablished(session);
+      const session = await client.finishPasskeyLogin(assertion, begin.challenge, stayRef.current);
+      await handleSignedIn(session, 'fingerprint');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Passkey sign-in failed');
+      if (isNetworkFailure(err)) {
+        setServerAway(true);
+        return;
+      }
+      setError('Fingerprint sign-in did not complete. Try again or use your phone.');
     } finally {
-      setPhase(null);
+      setFingerprintBusy(false);
     }
   };
 
-  const handleCancelQr = () => {
-    qrAttemptRef.current += 1;
-    clearPollSleep();
-    clearCopyTimer();
-    cancelPendingQr({ keepalive: true });
-    setQrState('cancelled');
-    setQrUriCopied(false);
-    setShowQrUriFallback(false);
-    setQrError(null);
-  };
-
-  const handleRedeemRecoveryCode = async (event: FormEvent) => {
+  const handleRedeemCode = async (event: FormEvent) => {
     event.preventDefault();
-    const trimmed = recoveryCode.trim();
+    const trimmed = codeInput.trim();
     if (!trimmed) {
       return;
     }
-    setRecoveryError(null);
-    setRecoveryBusy(true);
+    setCodeError(null);
+    setCodeBusy(true);
     try {
-      const session = await client.redeemWebCliLogin(trimmed);
-      setRecoveryCode('');
-      await handleSessionEstablished(session);
+      const res = await client.redeemWebCliLogin(trimmed, stayRef.current);
+      setCodeInput('');
+      if (res.kind === 'browser_pending' && res.login_id && res.poll_token && res.verification_code) {
+        const now = Date.now();
+        const dur = computeSkewSafeDurationSeconds(
+          res.expires_in_seconds,
+          res.expires_at,
+          res.server_time,
+          120,
+          now,
+        );
+        setBrowserPending({
+          loginId: res.login_id,
+          pollToken: res.poll_token,
+          verificationCode: res.verification_code,
+          deadlineMs: now + dur * 1000,
+        });
+        setBrowserPendingSeconds(dur);
+        setBrowserPendingOutcome('pending');
+        return;
+      }
+      if (res.session) {
+        await handleSignedIn(res.session, 'code');
+      } else {
+        await finishAndReturn();
+      }
     } catch (err) {
-      setRecoveryError(formatRecoveryError(err));
+      if (isNetworkFailure(err)) {
+        setServerAway(true);
+        return;
+      }
+      setCodeError(formatCodeRedeemError(err));
     } finally {
-      setRecoveryBusy(false);
+      setCodeBusy(false);
     }
   };
 
-  const handleEnrollPasskey = async () => {
+  const handleEnrollFingerprint = async () => {
     setError(null);
-    setEnrollingPasskey(true);
-    setPhase('Enrolling hardware Passkey on this browser');
+    setEnrollingKey(true);
     try {
       const creation = await client.beginWebAuthnRegistration();
       const attestation = await createWebAuthnCredential(creation);
       await client.finishWebAuthnRegistration(attestation);
-      await onAuthenticatedRef.current();
+      setPasskeyHint();
+      await finishAndReturn();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Passkey enrollment failed');
+      setError(sanitizeAuthError(err, 'Could not set up fingerprint sign-in.'));
     } finally {
-      setEnrollingPasskey(false);
-      setPhase(null);
+      setEnrollingKey(false);
     }
   };
 
-  const remainingMs = Math.max(0, qrDeadlineMs - nowMs);
-  const countdownText = formatCountdown(remainingMs);
+  const handleSkipFingerprintOffer = async () => {
+    dismissPasskeyPrompt();
+    await finishAndReturn();
+  };
 
-  if (pendingPasskeySession) {
+  const handleCopyCommand = async () => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText('aura web login');
+      setCommandCopied(true);
+      setTimeout(() => setCommandCopied(false), 1800);
+    } catch {
+    }
+  };
+
+  const revokedBannerText = formatRevokedNotice(authNotice);
+
+  if (optionsLoading) {
     return (
-      <div className="wizard-shell">
-        <div className="card wizard-card" style={{ maxWidth: 480 }} data-testid="post-login-passkey-prompt">
-          <div className="trusted-chrome-tag">
-            <ShieldLockIcon size={14} />
-            <span>HttpOnly Session Active · Passkey Recommended</span>
-          </div>
-
-          <div className="brand-mark">
-            <div className="brand-glyph">
-              <AuraBrandMark size={32} />
-            </div>
+      <div className="signin-shell">
+        <div className="signin-card" data-testid="login-loading-skeleton">
+          <div className="signin-header">
+            <AuraBrandMark size={32} />
             <div>
-              <div className="brand-title">Enable Passkey on this device</div>
-              <div className="brand-sub">1-tap future sign-ins and hardware approval unlocks</div>
+              <h1 className="signin-title">Aura</h1>
+              <p className="signin-subtitle">Preparing sign-in…</p>
             </div>
           </div>
+          <Skeleton rows={4} showAvatar={false} label="Preparing sign-in" />
+        </div>
+      </div>
+    );
+  }
 
-          <div className="banner banner-success" role="status">
-            <span className="row-actions">
-              <CheckCircleIcon size={16} />
-              <span>Signed in cleanly as {pendingPasskeySession.device_name || 'Web Browser'}.</span>
-            </span>
-          </div>
-
-          <p className="card-subtitle">
-            Register a platform Passkey (Touch ID, Face ID, Windows Hello, or security key) so you can sign back into
-            Aura Workspace in one tap without scanning a QR code again.
-          </p>
-
-          {phase && <PhaseProgress label={phase} />}
-          {error && (
-            <div className="banner banner-danger" role="alert">
-              <span>{error}</span>
+  if (serverAway) {
+    return (
+      <div className="signin-shell">
+        <div className="signin-card" data-testid="login-server-away">
+          <div className="signin-header">
+            <AuraBrandMark size={32} />
+            <div>
+              <h1 className="signin-title">Aura is away</h1>
+              <p className="signin-subtitle">Checking again every 5 seconds.</p>
             </div>
-          )}
-
-          <div className="row-actions" style={{ justifyContent: 'space-between', paddingTop: 4 }}>
-            <button
-              type="button"
-              className="btn"
-              style={{ minHeight: 44 }}
-              onClick={() => void onAuthenticatedRef.current()}
-              disabled={enrollingPasskey}
-            >
-              Skip &amp; Open Workspace
-            </button>
+          </div>
+          <div className="signin-banner" role="status">
+            <span>Cannot reach your Aura right now. Make sure the computer running Aura is on.</span>
+          </div>
+          <div className="signin-row-end">
             <button
               type="button"
               className="btn btn-primary"
-              style={{ minHeight: 44 }}
-              onClick={() => void handleEnrollPasskey()}
-              disabled={enrollingPasskey}
-              data-testid="enable-passkey-btn"
+              onClick={() => void loadOptions()}
+              data-testid="login-try-now-btn"
             >
-              <FingerprintIcon size={18} />
-              <span>Enable Passkey</span>
+              <RefreshIcon size={16} />
+              <span>Try now</span>
             </button>
           </div>
         </div>
@@ -518,30 +897,579 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
     );
   }
 
-  return (
-    <div className="wizard-shell">
-      <div className="card wizard-card" style={{ maxWidth: 540 }} data-testid="login-screen">
-        <div className="trusted-chrome-tag">
-          <ShieldLockIcon size={14} />
-          <span>Passwordless Operator Session · HttpOnly Cookie</span>
-        </div>
-
-        <div className="brand-mark">
-          <div className="brand-glyph">
+  if (loginOptions && !loginOptions.initialized) {
+    return (
+      <div className="signin-shell">
+        <div className="signin-card" data-testid="login-uninitialized">
+          <div className="signin-header">
             <AuraBrandMark size={32} />
+            <div>
+              <h1 className="signin-title">Nobody owns this Aura yet</h1>
+              <p className="signin-subtitle">Finish first-time setup before signing in.</p>
+            </div>
           </div>
-          <div>
-            <div className="brand-title">Aura Workspace</div>
-            <div className="brand-sub">Sign in with Passkey or scan QR with Aura Mobile</div>
+          <button
+            type="button"
+            className="btn btn-primary signin-primary-btn"
+            onClick={() => onNavigate('/setup')}
+            data-testid="login-open-setup-btn"
+          >
+            Show me where
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (subView === 'key' && pendingKeySession) {
+    return (
+      <div className="signin-shell">
+        <div className="signin-card" data-testid="post-login-fingerprint-prompt">
+          <div className="signin-header">
+            <AuraBrandMark size={32} />
+            <div>
+              <h1 className="signin-title">Next time with your fingerprint?</h1>
+              <p className="signin-subtitle">Sign back in on this browser with one tap, without reaching for your phone.</p>
+            </div>
+          </div>
+
+          <div className="signin-banner signin-banner-success" role="status">
+            <span className="signin-row-tight">
+              <CheckCircleIcon size={16} />
+              <span>You&apos;re signed in.</span>
+            </span>
+          </div>
+
+          {error && (
+            <div className="signin-banner signin-banner-danger" role="alert">
+              <span>{error}</span>
+            </div>
+          )}
+
+          <div className="signin-row">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={enrollingKey}
+              onClick={() => void handleSkipFingerprintOffer()}
+              data-testid="skip-fingerprint-btn"
+            >
+              Not now
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={enrollingKey}
+              onClick={() => void handleEnrollFingerprint()}
+              data-testid="enable-fingerprint-btn"
+            >
+              <FingerprintIcon size={18} />
+              <span>{enrollingKey ? 'Setting up…' : 'Use fingerprint'}</span>
+            </button>
           </div>
         </div>
+      </div>
+    );
+  }
 
-        {phase && <PhaseProgress label={phase} />}
-        {error && (
-          <div className="banner banner-danger" role="alert">
-            <span>{error}</span>
+  const stayToggle = (
+    <label className="signin-stay-toggle" data-testid="stay-signed-in-toggle">
+      <input
+        type="checkbox"
+        className="signin-stay-checkbox"
+        checked={stay}
+        onChange={(e) => setStay(e.target.checked)}
+        data-testid="stay-signed-in-checkbox"
+      />
+      <span className="signin-stay-copy">
+        <span className="signin-stay-label">This is my own computer</span>
+        <span className="signin-stay-hint">
+          {stay
+            ? `Stays signed in for up to ${stayDays} days when you use Aura.`
+            : 'Signs you out when you close this browser.'}
+        </span>
+      </span>
+    </label>
+  );
+
+  if (subView === 'help') {
+    return (
+      <div className="signin-shell">
+        <div className="signin-card signin-card-wide" data-testid="login-help-screen">
+          <div className="signin-header">
+            <AuraBrandMark size={32} />
+            <div>
+              <h1 className="signin-title">Other ways to sign in</h1>
+              <p className="signin-subtitle">Choose whichever device you have with you right now.</p>
+            </div>
           </div>
+
+          {stayToggle}
+
+          <section className="signin-help-option" aria-label="Sign in with a code">
+            <strong className="signin-stay-label">Use another browser</strong>
+            <span className="signin-stay-hint">
+              On a browser where you&apos;re already signed in, open Settings and choose &ldquo;Let another browser
+              in&rdquo; to get an 8-character code.
+            </span>
+
+            {browserPending ? (
+              <div className="signin-stack" data-testid="browser-login-pending-panel">
+                {browserPendingOutcome === 'pending' ? (
+                  <>
+                    <div className="signin-row">
+                      <span className="signin-stay-label">Tap this number on your other browser:</span>
+                      <span className="badge mono" data-testid="browser-pending-countdown">
+                        {formatCountdown(browserPendingSeconds)}
+                      </span>
+                    </div>
+                    <div className="signin-number-badge" data-testid="browser-pending-number">
+                      {browserPending.verificationCode.split('').map((digit, idx) => (
+                        <span key={`${idx}-${digit}`} className="signin-number-digit">
+                          {digit}
+                        </span>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <div className="signin-banner signin-banner-danger" role="alert">
+                    <span>
+                      {browserPendingOutcome === 'rejected'
+                        ? 'Not signed in. The other browser refused this request.'
+                        : browserPendingOutcome === 'cancelled'
+                          ? 'Wrong number. Nobody was let in.'
+                          : 'That code expired. Try again with a fresh code.'}
+                    </span>
+                  </div>
+                )}
+                <div className="signin-row-end">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setBrowserPending(null);
+                      setBrowserPendingOutcome('pending');
+                    }}
+                  >
+                    Enter another code
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form className="signin-stack" onSubmit={(e) => void handleRedeemCode(e)} data-testid="help-code-form">
+                <label className="field-label" htmlFor="help-signin-code-input">
+                  Code from another browser or from your computer
+                </label>
+                <input
+                  id="help-signin-code-input"
+                  className="input mono"
+                  value={codeInput}
+                  onChange={(e) => setCodeInput(e.target.value)}
+                  placeholder="XXXX-XXXX"
+                  autoComplete="one-time-code"
+                  aria-invalid={Boolean(codeError)}
+                  disabled={codeBusy}
+                  data-testid="help-signin-code-input"
+                />
+                {codeError && (
+                  <div className="signin-banner signin-banner-danger" role="alert" data-testid="help-code-error">
+                    <span>{codeError}</span>
+                  </div>
+                )}
+                <div className="signin-row-end">
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={!codeInput.trim() || codeBusy}
+                    data-testid="help-code-submit-btn"
+                  >
+                    {codeBusy ? 'Checking…' : 'Continue'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </section>
+
+          <section className="signin-help-option" aria-label="Use the computer where Aura runs">
+            <span className="signin-row-tight">
+              <TerminalIcon size={16} />
+              <strong className="signin-stay-label">Use the computer where Aura runs</strong>
+            </span>
+            <span className="signin-stay-hint">
+              Run this command on that computer, then paste the 16-character code above.
+            </span>
+            <div className="signin-command-box">
+              <code>aura web login</code>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => void handleCopyCommand()}
+                data-testid="copy-host-login-cmd-btn"
+              >
+                <CopyIcon size={14} />
+                <span>{commandCopied ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+          </section>
+
+          <div className="signin-footer">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => {
+                setBrowserPending(null);
+                setCodeError(null);
+                updateSubView('main');
+              }}
+              data-testid="help-back-to-phone-btn"
+            >
+              Use my phone
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (isMobileBrowser) {
+    return (
+      <div className="signin-shell">
+        <div className="signin-card" data-testid="login-mobile-browser-screen">
+          <div className="signin-header">
+            <AuraBrandMark size={32} />
+            <div>
+              <h1 className="signin-title">Sign in to Aura</h1>
+              <p className="signin-subtitle">Use the Aura app on this phone for the smoothest experience.</p>
+            </div>
+          </div>
+
+          {revokedBannerText && (
+            <div className="signin-banner signin-banner-warn" role="status" data-testid="login-auth-notice">
+              <span>{revokedBannerText}</span>
+            </div>
+          )}
+
+          {hasDraft && (
+            <div className="signin-banner" role="status" data-testid="login-draft-kept-notice">
+              <span>Your unsent message is kept and will return once you sign in.</span>
+            </div>
+          )}
+
+          <div className="signin-stack">
+            <a href="aura://web-login" className="btn btn-primary signin-primary-btn" data-testid="open-aura-app-btn">
+              <SmartphoneIcon size={18} />
+              <span>Open in the Aura app</span>
+            </a>
+            <button
+              type="button"
+              className="btn signin-primary-btn"
+              onClick={() => setMobileInlineOpen((v) => !v)}
+              data-testid="mobile-signin-here-btn"
+            >
+              Sign in here instead
+            </button>
+            <span className="signin-stay-hint">
+              Don&apos;t have the app yet?{' '}
+              <a
+                href="https://github.com/anggasct/aura/releases/latest"
+                target="_blank"
+                rel="noreferrer"
+                data-testid="get-aura-app-link"
+              >
+                Get the Aura app
+              </a>
+            </span>
+          </div>
+
+          {mobileInlineOpen && (
+            <div className="signin-stack" data-testid="mobile-inline-signin">
+              {stayToggle}
+              {fingerprintPossible ? (
+                <button
+                  type="button"
+                  className="btn btn-primary signin-primary-btn"
+                  disabled={fingerprintBusy}
+                  onClick={() => void handleFingerprintLogin()}
+                  data-testid="fingerprint-login-btn"
+                >
+                  <FingerprintIcon size={18} />
+                  <span>{fingerprintBusy ? 'Checking fingerprint…' : 'Sign in with fingerprint'}</span>
+                </button>
+              ) : (
+                <div className="signin-banner" role="status" data-testid="insecure-origin-notice">
+                  <div className="signin-stack">
+                    <span>
+                      Fingerprint sign-in isn&apos;t available on this address. Use the Aura app or another way to sign
+                      in.
+                    </span>
+                    {showInsecureHelp && (
+                      <span className="signin-stay-hint">
+                        Browsers only allow fingerprint sign-in over HTTPS or directly on this computer (localhost).
+                      </span>
+                    )}
+                    <div className="signin-row-tight">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setShowInsecureHelp((v) => !v)}
+                        data-testid="insecure-show-me-how-btn"
+                      >
+                        {showInsecureHelp ? 'Hide details' : 'Show me how'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+              {error && (
+                <div className="signin-banner signin-banner-danger" role="alert">
+                  <span>{error}</span>
+                </div>
+              )}
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => updateSubView('help')}
+                data-testid="cant-sign-in-btn"
+              >
+                I can&apos;t sign in
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const fingerprintBlock = fingerprintPossible ? (
+    <div className="signin-stack" data-testid="fingerprint-login-block">
+      <button
+        type="button"
+        className={`btn ${preferFingerprint ? 'btn-primary' : ''} signin-primary-btn`}
+        disabled={fingerprintBusy}
+        onClick={() => void handleFingerprintLogin()}
+        data-testid="fingerprint-login-btn"
+      >
+        <FingerprintIcon size={18} />
+        <span>{fingerprintBusy ? 'Checking fingerprint…' : 'Sign in with fingerprint'}</span>
+      </button>
+    </div>
+  ) : !loginOptions?.fingerprint_possible ? (
+    <div className="signin-banner" role="status" data-testid="insecure-origin-notice">
+      <div className="signin-stack">
+        <span>Fingerprint sign-in isn&apos;t available on this address. Use your phone instead.</span>
+        {showInsecureHelp && (
+          <span className="signin-stay-hint">
+            Browsers only allow fingerprint sign-in over HTTPS or directly on this computer (localhost).
+          </span>
         )}
+        <div className="signin-row-tight">
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setShowInsecureHelp((v) => !v)}
+            data-testid="insecure-show-me-how-btn"
+          >
+            {showInsecureHelp ? 'Hide details' : 'Show me how'}
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
+  const qrBlock = (
+    <section className="signin-qr-panel" aria-label="Sign in with your phone" data-testid="login-qr-panel">
+      <div className="signin-row">
+        <span className="signin-row-tight">
+          <QrCodeIcon size={16} />
+          <strong className="signin-stay-label">Use your phone</strong>
+        </span>
+        {qrState === 'pending' && (
+          <span className="badge mono" data-testid="qr-login-countdown">
+            {formatCountdown(qrRemainingSeconds)}
+          </span>
+        )}
+      </div>
+
+      {qrState === 'loading' && <Skeleton rows={3} showAvatar={false} label="Preparing sign-in code" />}
+
+      {qrState === 'pending' && qrSession && qrMatrix && (
+        <div className="signin-qr-body">
+          <div className="signin-qr-frame">
+            <svg
+              viewBox={`0 0 ${qrMatrix.size + QR_QUIET_ZONE * 2} ${qrMatrix.size + QR_QUIET_ZONE * 2}`}
+              width={148}
+              height={148}
+              shapeRendering="crispEdges"
+              role="img"
+              aria-label="QR code to sign in with your phone"
+              data-testid="login-qr-svg"
+              data-qr-version={qrMatrix.version}
+              data-qr-size={qrMatrix.size}
+            >
+              <rect
+                width={qrMatrix.size + QR_QUIET_ZONE * 2}
+                height={qrMatrix.size + QR_QUIET_ZONE * 2}
+                fill="var(--qr-bg)"
+              />
+              {qrMatrix.modules.map((row, r) =>
+                row.map((cell, c) =>
+                  cell ? (
+                    <rect
+                      key={`${r}-${c}`}
+                      x={c + QR_QUIET_ZONE}
+                      y={r + QR_QUIET_ZONE}
+                      width={1}
+                      height={1}
+                      fill="var(--qr-fg)"
+                    />
+                  ) : null,
+                ),
+              )}
+            </svg>
+          </div>
+
+          <div className="signin-qr-info">
+            <span className="signin-stay-hint">Tap this number on your phone:</span>
+            <div
+              className="signin-number-badge"
+              data-testid="qr-verification-code"
+              aria-label={`Verification number ${qrSession.verificationCode}`}
+            >
+              {qrSession.verificationCode.split('').map((digit, idx) => (
+                <span key={`${idx}-${digit}`} className="signin-number-digit">
+                  {digit}
+                </span>
+              ))}
+            </div>
+            <span className="signin-stay-hint">Scan the code with the Aura app on your phone.</span>
+
+            <details className="signin-details">
+              <summary className="signin-details-summary">Technical details</summary>
+              <div className="signin-details-body">
+                <div className="signin-row-tight">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-testid="copy-qr-uri-btn"
+                    onClick={() => {
+                      const uri = qrSession.qrUri;
+                      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                        void navigator.clipboard
+                          .writeText(uri)
+                          .then(() => {
+                            setShowQrUriFallback(false);
+                            setQrUriCopied(true);
+                            clearCopyTimer();
+                            copyTimerRef.current = setTimeout(() => {
+                              copyTimerRef.current = null;
+                              setQrUriCopied(false);
+                            }, 1800);
+                          })
+                          .catch(() => setShowQrUriFallback(true));
+                      } else {
+                        setShowQrUriFallback(true);
+                      }
+                    }}
+                  >
+                    <CopyIcon size={14} />
+                    <span>{qrUriCopied ? 'Copied' : 'Copy sign-in link'}</span>
+                  </button>
+                </div>
+                {showQrUriFallback && (
+                  <input
+                    type="text"
+                    readOnly
+                    className="input input-sm mono"
+                    aria-label="Sign-in link"
+                    data-testid="qr-uri-fallback-input"
+                    value={qrSession.qrUri}
+                    onFocus={(e) => e.currentTarget.select()}
+                  />
+                )}
+              </div>
+            </details>
+          </div>
+        </div>
+      )}
+
+      {qrState === 'paused' && (
+        <div className="signin-row" data-testid="qr-paused-state">
+          <span className="signin-stay-hint" role="status">
+            Auto-refresh paused to keep things quiet.
+          </span>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => void startQrAttempt({ resetRenewals: true })}
+            data-testid="show-new-code-btn"
+          >
+            <RefreshIcon size={14} />
+            <span>Show a new code</span>
+          </button>
+        </div>
+      )}
+
+      {qrState === 'locked' && (
+        <div className="signin-row" data-testid="qr-locked-state">
+          <span className="signin-stay-hint" role="alert">
+            {qrLockoutSeconds > 0
+              ? `Too many tries. Wait ${formatRetryDuration(qrLockoutSeconds)} before trying again.`
+              : 'You can try again now.'}
+          </span>
+          {qrLockoutSeconds === 0 && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => void startQrAttempt({ resetRenewals: true })}
+              data-testid="qr-lockout-retry-btn"
+            >
+              Try again
+            </button>
+          )}
+        </div>
+      )}
+
+      {(qrState === 'rejected' || qrState === 'cancelled' || qrState === 'expired' || qrState === 'error') && (
+        <div className="signin-row" data-testid={`qr-${qrState}-state`}>
+          <span
+            className="signin-stay-hint"
+            role={qrState === 'rejected' || qrState === 'cancelled' || qrState === 'error' ? 'alert' : 'status'}
+          >
+            {qrError ||
+              (qrState === 'rejected'
+                ? 'Not signed in. Refused on your phone.'
+                : qrState === 'cancelled'
+                  ? 'Wrong number. Nobody was let in.'
+                  : 'That code expired.')}
+          </span>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => void startQrAttempt({ resetRenewals: true })}
+            data-testid="refresh-qr-btn"
+          >
+            <RefreshIcon size={14} />
+            <span>{qrState === 'cancelled' ? 'Scan again' : qrState === 'rejected' ? 'Try again' : 'Show a new code'}</span>
+          </button>
+        </div>
+      )}
+    </section>
+  );
+
+  return (
+    <div className="signin-shell">
+      <div className="signin-card signin-card-wide" data-testid="login-screen">
+        <div className="signin-header">
+          <AuraBrandMark size={32} />
+          <div>
+            <h1 className="signin-title">Sign in to Aura</h1>
+            <p className="signin-subtitle">
+              {preferFingerprint && fingerprintPossible
+                ? 'Use your fingerprint or scan with your phone.'
+                : 'Scan with your phone to sign in.'}
+            </p>
+          </div>
+        </div>
 
         <input
           type="text"
@@ -549,254 +1477,59 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
           autoComplete="username webauthn"
           aria-hidden="true"
           tabIndex={-1}
-          style={{ position: 'absolute', opacity: 0, width: 1, height: 1, pointerEvents: 'none' }}
+          className="signin-sr-input"
           readOnly
           value=""
         />
 
-        <button
-          type="button"
-          className="btn btn-primary"
-          style={{ minHeight: 44, width: '100%' }}
-          onClick={() => void handlePasskeyLogin()}
-          disabled={phase !== null || recoveryBusy}
-        >
-          <FingerprintIcon size={18} />
-          <span>Sign In with Passkey</span>
-        </button>
-
-        <div className="login-divider">
-          <span>or sign in with Aura Mobile</span>
-        </div>
-
-        <section className="login-qr-panel" aria-label="QR code sign-in" data-testid="login-qr-panel">
-          <div className="row-actions" style={{ justifyContent: 'space-between' }}>
-            <span className="row-actions" style={{ gap: 6 }}>
-              <QrCodeIcon size={16} />
-              <strong>Sign in with Aura Mobile</strong>
-            </span>
-            {qrState === 'pending' && (
-              <span className="badge badge-accent mono" data-testid="qr-login-countdown">
-                {countdownText}
-              </span>
-            )}
-            {qrState === 'expired' && <span className="badge badge-warn">Expired</span>}
-            {qrState === 'error' && <span className="badge badge-danger">Error</span>}
-            {qrState === 'rejected' && <span className="badge badge-danger">Rejected</span>}
-            {qrState === 'cancelled' && <span className="badge">Cancelled</span>}
+        {revokedBannerText && (
+          <div className="signin-banner signin-banner-warn" role="status" data-testid="login-auth-notice">
+            <span>{revokedBannerText}</span>
           </div>
+        )}
 
-          {qrState === 'loading' ? (
-            <PhaseProgress label="Preparing QR sign-in challenge..." />
-          ) : qrState === 'pending' && qrSession && qrMatrix ? (
-            <div className="login-qr-layout">
-              <div className="login-qr-box">
-                <svg
-                  viewBox={`0 0 ${qrMatrix.size + QR_QUIET_ZONE * 2} ${qrMatrix.size + QR_QUIET_ZONE * 2}`}
-                  width={148}
-                  height={148}
-                  shapeRendering="crispEdges"
-                  role="img"
-                  aria-label="QR code to sign in with Aura Mobile"
-                  data-testid="login-qr-svg"
-                  data-qr-version={qrMatrix.version}
-                  data-qr-size={qrMatrix.size}
-                >
-                  <rect
-                    width={qrMatrix.size + QR_QUIET_ZONE * 2}
-                    height={qrMatrix.size + QR_QUIET_ZONE * 2}
-                    fill="#ffffff"
-                  />
-                  {qrMatrix.modules.map((row, r) =>
-                    row.map((cell, c) =>
-                      cell ? (
-                        <rect
-                          key={`${r}-${c}`}
-                          x={c + QR_QUIET_ZONE}
-                          y={r + QR_QUIET_ZONE}
-                          width={1}
-                          height={1}
-                          fill="#111113"
-                        />
-                      ) : null,
-                    ),
-                  )}
-                </svg>
-              </div>
+        {hasDraft && (
+          <div className="signin-banner" role="status" data-testid="login-draft-kept-notice">
+            <span>Your unsent message is kept and will return once you sign in.</span>
+          </div>
+        )}
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
-                <div>
-                  <div className="field-label">Verification Code</div>
-                  <div
-                    className="qr-verification-digits"
-                    data-testid="qr-verification-code"
-                    aria-label={`Verification code ${qrSession.verification_code}`}
-                  >
-                    {qrSession.verification_code.split('').map((digit, idx) => (
-                      <span key={`${idx}-${digit}`} className="qr-digit-box">
-                        {digit}
-                      </span>
-                    ))}
-                  </div>
-                </div>
+        {error && (
+          <div className="signin-banner signin-banner-danger" role="alert" data-testid="login-error-banner">
+            <span>{error}</span>
+          </div>
+        )}
 
-                <p className="field-hint" style={{ margin: 0 }}>
-                  Open <strong>Aura Mobile → Link Web Session</strong>, scan the QR code, and confirm this code
-                  matches on Aura Mobile.
-                </p>
+        {stayToggle}
 
-                <div className="row-actions" style={{ gap: 8 }}>
-                  {qrSession.qr_uri && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      data-testid="copy-qr-uri-btn"
-                      aria-label="Copy QR login URI"
-                      onClick={() => {
-                        const uri = qrSession.qr_uri;
-                        const attemptId = qrAttemptRef.current;
-                        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-                          void navigator.clipboard
-                            .writeText(uri)
-                            .then(() => {
-                              if (unmountedRef.current || qrAttemptRef.current !== attemptId) return;
-                              setShowQrUriFallback(false);
-                              setQrUriCopied(true);
-                              clearCopyTimer();
-                              copyTimerRef.current = setTimeout(() => {
-                                copyTimerRef.current = null;
-                                if (unmountedRef.current || qrAttemptRef.current !== attemptId) return;
-                                setQrUriCopied(false);
-                              }, 1800);
-                            })
-                            .catch(() => {
-                              if (unmountedRef.current || qrAttemptRef.current !== attemptId) return;
-                              setShowQrUriFallback(true);
-                            });
-                        } else {
-                          setShowQrUriFallback(true);
-                        }
-                      }}
-                    >
-                      <CopyIcon size={14} />
-                      <span>{qrUriCopied ? 'Copied URI' : 'Copy QR URI'}</span>
-                    </button>
-                  )}
-                  <button type="button" className="btn btn-sm" onClick={() => void startQrSession()}>
-                    <RefreshIcon size={14} />
-                    <span>Refresh QR</span>
-                  </button>
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={handleCancelQr}>
-                    Cancel
-                  </button>
-                </div>
+        {preferFingerprint && fingerprintPossible ? (
+          <>
+            {fingerprintBlock}
+            {qrBlock}
+          </>
+        ) : (
+          <>
+            {qrBlock}
+            {fingerprintBlock}
+          </>
+        )}
 
-                {showQrUriFallback && qrSession.qr_uri && (
-                  <input
-                    type="text"
-                    readOnly
-                    className="input input-sm mono"
-                    aria-label="Web login QR URI"
-                    data-testid="qr-uri-fallback-input"
-                    value={qrSession.qr_uri}
-                    onFocus={(e) => e.currentTarget.select()}
-                  />
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="row-actions" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-              <span className="field-hint" role={qrState === 'error' || qrState === 'rejected' ? 'alert' : 'status'}>
-                {qrError ||
-                  (qrState === 'rejected'
-                    ? 'Sign-in request was rejected on Aura Mobile.'
-                    : qrState === 'cancelled'
-                      ? 'QR sign-in cancelled.'
-                      : 'QR code expired. Generate a fresh code to sign in.')}
-              </span>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => void startQrSession()}
-                data-testid="refresh-qr-btn"
-              >
-                <RefreshIcon size={14} />
-                <span>Refresh QR</span>
-              </button>
-            </div>
-          )}
-        </section>
-
-        <div>
+        <div className="signin-footer">
           <button
             type="button"
             className="btn btn-ghost btn-sm"
-            aria-expanded={recoveryOpen}
-            aria-controls="recovery-code-drawer"
-            data-testid="toggle-recovery-drawer-btn"
-            onClick={() => setRecoveryOpen((prev) => !prev)}
+            onClick={() => updateSubView('help')}
+            data-testid="cant-sign-in-btn"
           >
-            {recoveryOpen ? <ChevronDownIcon size={15} /> : <ChevronRightIcon size={15} />}
-            <TerminalIcon size={15} />
-            <span>Use recovery code from Station CLI</span>
+            I can&apos;t sign in
           </button>
-
-          {recoveryOpen && (
-            <form
-              id="recovery-code-drawer"
-              className="recovery-drawer"
-              style={{ marginTop: 8 }}
-              onSubmit={(e) => void handleRedeemRecoveryCode(e)}
-              data-testid="recovery-code-drawer"
-            >
-              <div className="field">
-                <label className="field-label" htmlFor="recovery-code-input">
-                  Station CLI Recovery Code
-                </label>
-                <input
-                  id="recovery-code-input"
-                  className="input mono"
-                  value={recoveryCode}
-                  onChange={(e) => setRecoveryCode(e.target.value)}
-                  placeholder="XXXXXXXX-XXXXXXXX"
-                  autoComplete="one-time-code"
-                  aria-invalid={Boolean(recoveryError)}
-                  aria-describedby={recoveryError ? 'recovery-code-error' : 'recovery-code-hint'}
-                  disabled={recoveryBusy}
-                />
-                <span id="recovery-code-hint" className="field-hint">
-                  Run <code className="mono">aura web login</code> on your Primary Station to mint a 2-minute
-                  single-use recovery code.
-                </span>
-              </div>
-
-              {recoveryError && (
-                <div id="recovery-code-error" className="banner banner-danger" role="alert">
-                  <span>{recoveryError}</span>
-                </div>
-              )}
-
-              <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
-                <button
-                  type="submit"
-                  className="btn btn-primary btn-sm"
-                  style={{ minHeight: 38 }}
-                  disabled={!recoveryCode.trim() || recoveryBusy}
-                  data-testid="redeem-recovery-btn"
-                >
-                  <span>{recoveryBusy ? 'Verifying...' : 'Sign In with Recovery Code'}</span>
-                </button>
-              </div>
-            </form>
-          )}
-        </div>
-
-        <div className="row-actions" style={{ justifyContent: 'space-between', paddingTop: 4 }}>
-          <span className="field-hint">
-            Sessions use <code className="mono">HttpOnly; SameSite=Strict</code> cookies only.
-          </span>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('/setup')}>
-            First-Run Setup
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => onNavigate('/setup')}
+            data-testid="first-setup-link-btn"
+          >
+            First-time setup
           </button>
         </div>
       </div>

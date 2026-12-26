@@ -107,8 +107,8 @@ describe('DesktopProfileConnectScreen split remote pairing shows match number', 
     });
 
     fireEvent.click(screen.getByTestId('toggle-desktop-pair-btn'));
-    fireEvent.change(screen.getByLabelText('Station URL'), { target: { value: 'https://aura.example.com' } });
-    fireEvent.change(screen.getByLabelText('Pairing Setup Code'), { target: { value: 'abcd1234-efgh5678ijkl9012' } });
+    fireEvent.change(screen.getByLabelText('Aura address'), { target: { value: 'https://aura.example.com' } });
+    fireEvent.change(screen.getByLabelText('Connection code'), { target: { value: 'abcd1234-efgh5678ijkl9012' } });
 
     await act(async () => {
       fireEvent.submit(screen.getByTestId('desktop-pair-form'));
@@ -172,8 +172,8 @@ describe('DesktopProfileConnectScreen split remote pairing shows match number', 
     });
 
     fireEvent.click(screen.getByTestId('toggle-desktop-pair-btn'));
-    fireEvent.change(screen.getByLabelText('Station URL'), { target: { value: 'https://aura.example.com' } });
-    fireEvent.change(screen.getByLabelText('Pairing Setup Code'), { target: { value: 'abcd1234-efgh5678ijkl9012' } });
+    fireEvent.change(screen.getByLabelText('Aura address'), { target: { value: 'https://aura.example.com' } });
+    fireEvent.change(screen.getByLabelText('Connection code'), { target: { value: 'abcd1234-efgh5678ijkl9012' } });
     await act(async () => {
       fireEvent.submit(screen.getByTestId('desktop-pair-form'));
       await Promise.resolve();

@@ -21,10 +21,12 @@ import type {
   ProjectView,
   SessionEvent,
   SessionListItem,
+  SessionRevokedPayload,
   SettingsSection,
   SetupProgressResponse,
   UnlockProof,
   WebAuthnRequestOptions,
+  WebBrowserLoginPendingPayload,
   WebMeResponse,
   WorkspaceCheckpoint,
   WorkspaceNav,
@@ -64,9 +66,26 @@ import { CardSkeleton } from './components/PhaseProgress';
 import { SplitPaneHandle } from './components/SplitPaneHandle';
 import type { TalkSpeakTextEvent, TalkStartedEvent, TalkTranscriptEntry } from './components/TalkDrawer';
 import { CLARIFICATION_MULTI_DONE_SENTINEL } from './components/TrustedApprovalOverlay';
+import { BrowserLoginApprovalModal } from './features/auth/BrowserLoginModal';
 import { DesktopProfileConnectScreen } from './features/auth/DesktopProfileConnectScreen';
 import { LoginScreen } from './features/auth/LoginScreen';
 import { SetupWizard, type SetupInitialMode, type SetupReadyTarget } from './features/auth/SetupWizard';
+import {
+  clearAllEncryptedDrafts,
+  clearInMemoryDraftKey,
+  setInMemoryDraftKey,
+} from './features/auth/draftStorage';
+import {
+  captureReturnUrlFromWindow,
+  clearAuthNotice,
+  dismissPasskeyPrompt,
+  isPasskeyPromptDismissed,
+  readAuthNotice,
+  sanitizeAuthError,
+  sanitizeReturnUrl,
+  saveAuthNotice,
+  setPasskeyHint,
+} from './features/auth/returnUrl';
 import type { BudgetFailureInfo } from './features/chat/BudgetLimitCard';
 import {
   ChatWorkspace,
@@ -170,7 +189,7 @@ function parsePath(pathname: string): {
   inboxTab?: InboxTabId;
   inboxItem?: { kind: string; id: string } | null;
 } {
-  let clean = pathname || '/';
+  let clean = (pathname || '/').split(/[?#]/)[0] || '/';
   if (clean === '/admin' || clean.startsWith('/admin/')) {
     clean = clean.replace(/^\/admin/, '/settings');
     if (typeof window !== 'undefined') {
@@ -1226,6 +1245,11 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [setupResumeProgress, setSetupResumeProgress] = useState<SetupProgressResponse | null>(null);
   const [me, setMe] = useState<WebMeResponse | null>(null);
   const [desktopDisconnectNotice, setDesktopDisconnectNotice] = useState<string | null>(null);
+  const [desktopRevoked, setDesktopRevoked] = useState(false);
+  const [desktopAutoRetry, setDesktopAutoRetry] = useState(false);
+  const [pendingBrowserLogin, setPendingBrowserLogin] = useState<WebBrowserLoginPendingPayload | null>(null);
+  const [draftKeyReady, setDraftKeyReady] = useState(false);
+  const authSessionGenRef = useRef(0);
   const [wsStatus, setWsStatus] = useState<RealtimeStatus>('closed');
   const [personas, setPersonas] = useState<PersonaSummary[]>([]);
   const [defaultAgentId, setDefaultAgentId] = useState('main');
@@ -1295,7 +1319,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [inboundAudioFrame, setInboundAudioFrame] = useState<BinaryAudioFrame | null>(null);
   const [trustedModal, setTrustedModal] = useState<TrustedUnlockModalState | null>(null);
   const [globalNotice, setGlobalNotice] = useState<{ kind: 'success' | 'danger'; text: string } | null>(null);
-  const [passkeyBannerDismissed, setPasskeyBannerDismissed] = useState(false);
+  const [passkeyBannerDismissed, setPasskeyBannerDismissed] = useState(() => isPasskeyPromptDismissed());
   const [enrollingWorkspacePasskey, setEnrollingWorkspacePasskey] = useState(false);
 
   const transportRef = useRef<RealtimeTransport | null>(null);
@@ -1530,8 +1554,11 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   }, [me, client]);
 
   const navigate = useCallback((path: string) => {
-    if (typeof window !== 'undefined' && window.location.pathname !== path) {
-      window.history.pushState({}, '', path);
+    if (typeof window !== 'undefined') {
+      const currentFull = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (currentFull !== path) {
+        window.history.pushState({}, '', path);
+      }
     }
     addTelemetryBreadcrumb('navigation', path);
     const parsed = parsePath(path);
@@ -1822,8 +1849,38 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           }
         }
         const profile = await client.getMe();
+        const sessionGen = ++authSessionGenRef.current;
         setMe(profile);
         setDesktopDisconnectNotice(null);
+        setDesktopRevoked(false);
+        setDesktopAutoRetry(false);
+        setPasskeyBannerDismissed(isPasskeyPromptDismissed());
+        clearAuthNotice();
+        if (profile.platform === 'web' && profile.passkey_enrolled) {
+          setPasskeyHint();
+        }
+        if (client.bridge.mode === 'web' && profile.owner_id) {
+          void client
+            .getWebDraftKey()
+            .then(async (dk) => {
+              if (authSessionGenRef.current !== sessionGen) {
+                return false;
+              }
+              return setInMemoryDraftKey(profile.owner_id, dk.key_b64, dk.key_version);
+            })
+            .then((ready) => {
+              if (authSessionGenRef.current === sessionGen) {
+                setDraftKeyReady(ready);
+              }
+            })
+            .catch(() => {
+              if (authSessionGenRef.current === sessionGen) {
+                setDraftKeyReady(false);
+              }
+            });
+        } else {
+          setDraftKeyReady(false);
+        }
         const hasConfigAdmin =
           Array.isArray(profile.capabilities) && profile.capabilities.includes('config_admin');
         if (hasConfigAdmin) {
@@ -1840,23 +1897,44 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         setAuthRoute(null);
         await loadWorkspaceData();
       } catch (err) {
+        authSessionGenRef.current += 1;
         setMe(null);
+        clearInMemoryDraftKey();
+        setDraftKeyReady(false);
         if (client.bridge.mode === 'tauri') {
           if (err instanceof AuraApiError && err.status === 401) {
+            if (err.code === 'device_revoked') {
+              saveAuthNotice({ kind: 'revoked' });
+              setDesktopRevoked(true);
+              setDesktopAutoRetry(false);
+              setDesktopDisconnectNotice(null);
+              setAuthRoute('login');
+              return;
+            }
             const setup = await client.getSetupStatus().catch(() => ({ unclaimed: false }));
             if (setup.unclaimed) {
               navigate('/setup');
               return;
             }
           }
+          setDesktopRevoked(false);
+          setDesktopAutoRetry(true);
           setDesktopDisconnectNotice(
-            err instanceof Error
-              ? err.message
-              : 'Unable to reach your active Aura Station profile. Switch profiles or reconnect.',
+            sanitizeAuthError(err, 'Could not reach your Aura. Try again or pick another Aura.'),
           );
           setAuthRoute('login');
         } else if (authRoute === null) {
+          captureReturnUrlFromWindow();
           if (err instanceof AuraApiError && err.status === 401) {
+            if (err.code === 'device_revoked') {
+              saveAuthNotice({ kind: 'revoked' });
+            } else if (
+              err.code === 'device_idle_expired' ||
+              err.code === 'session_expired' ||
+              err.code === 'session_idle_expired'
+            ) {
+              saveAuthNotice({ kind: 'expired' });
+            }
             const setup = await client.getSetupStatus().catch(() => ({ unclaimed: false }));
             navigate(setup.unclaimed ? '/setup' : '/login');
           } else {
@@ -1874,21 +1952,52 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   }, [client, authRoute, loadWorkspaceData, navigate]);
 
   const handleDesktopDisconnect = useCallback(async () => {
+    authSessionGenRef.current += 1;
     transportRef.current?.close();
-    let disconnectMessage = 'Disconnected from Aura Station. Switch profiles or reconnect.';
+    transportRef.current = null;
+    let disconnectMessage = 'Disconnected from Aura. Pick an Aura below or reconnect.';
     try {
       await client.bridge.disconnectProfile?.({ clearCredentials: false });
     } catch (err) {
-      disconnectMessage =
-        err instanceof Error ? err.message : 'Disconnected from Aura Station. Switch profiles or reconnect.';
+      disconnectMessage = sanitizeAuthError(
+        err,
+        'Disconnected from Aura. Pick an Aura below or reconnect.',
+      );
     } finally {
       client.bridge.setCsrfToken(null);
       attachTelemetryClient(null);
+      clearAuthNotice();
+      setDesktopRevoked(false);
+      setDesktopAutoRetry(false);
       setMe(null);
       setDesktopDisconnectNotice(disconnectMessage);
       setAuthRoute('login');
     }
   }, [client]);
+
+  const prepareExplicitWebSignOut = useCallback(() => {
+    authSessionGenRef.current += 1;
+    transportRef.current?.close();
+    transportRef.current = null;
+    attachTelemetryClient(null);
+    clearAllEncryptedDrafts();
+    clearAuthNotice();
+    setDraftKeyReady(false);
+    setPendingBrowserLogin(null);
+  }, []);
+
+  const handleExplicitWebSignOut = useCallback(async () => {
+    prepareExplicitWebSignOut();
+    try {
+      await client.logout();
+    } catch {
+    } finally {
+      clearAllEncryptedDrafts();
+      clearAuthNotice();
+      setMe(null);
+      navigate('/login');
+    }
+  }, [client, navigate, prepareExplicitWebSignOut]);
 
   useEffect(() => {
     if (authRoute === 'setup' || authRoute === 'login') {
@@ -1900,17 +2009,35 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
 
   useEffect(() => {
     if (!me) return;
+    const wsGen = authSessionGenRef.current;
     const transport = client.bridge.connectRealtime({
-      onStatusChange: (st) => {
+      onStatusChange: (st, closeReason) => {
+        if (authSessionGenRef.current !== wsGen) return;
         setWsStatus(st);
         if (st === 'revoked') {
+          authSessionGenRef.current += 1;
+          const isIdleOrMaxEnded =
+            closeReason === 'web_session_ended' || closeReason === 'device_session_ended';
+          if (!readAuthNotice()) {
+            saveAuthNotice({ kind: isIdleOrMaxEnded ? 'expired' : 'revoked' });
+          }
+          clearInMemoryDraftKey();
+          setDraftKeyReady(false);
+          setPendingBrowserLogin(null);
           setMe(null);
           if (client.bridge.mode === 'tauri') {
-            setDesktopDisconnectNotice(
-              'This desktop device credential was revoked. Switch profiles or pair again with your Aura Station.',
-            );
+            if (isIdleOrMaxEnded) {
+              setDesktopRevoked(false);
+              setDesktopAutoRetry(false);
+              setDesktopDisconnectNotice('Your connection ended. Try again or pick another Aura.');
+            } else {
+              setDesktopRevoked(true);
+              setDesktopAutoRetry(false);
+              setDesktopDisconnectNotice(null);
+            }
             setAuthRoute('login');
           } else {
+            captureReturnUrlFromWindow();
             navigate('/login');
           }
         }
@@ -1957,6 +2084,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         setInboundAudioFrame(audioFrame);
       },
       onFrame: (frame) => {
+        if (authSessionGenRef.current !== wsGen) return;
         const payload = (frame.payload || {}) as Record<string, unknown>;
         if (frame.stream === 'chat') {
           const sid = frame.session_id || String(payload.session_id || '');
@@ -2526,6 +2654,27 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 })();
               }
             }
+          }
+        } else if (frame.stream === 'system' && frame.type === 'session.revoked') {
+          const revokedPayload = payload as unknown as SessionRevokedPayload;
+          saveAuthNotice({
+            kind: 'revoked',
+            by_device_label:
+              typeof revokedPayload.by_device_label === 'string'
+                ? revokedPayload.by_device_label
+                : undefined,
+            revoked_at:
+              typeof revokedPayload.revoked_at === 'string'
+                ? revokedPayload.revoked_at
+                : undefined,
+          });
+          if (client.bridge.mode === 'tauri') {
+            setDesktopRevoked(true);
+          }
+        } else if (frame.stream === 'system' && frame.type === 'web.browser_login.pending') {
+          const pending = payload as unknown as WebBrowserLoginPendingPayload;
+          if (pending.login_id && Array.isArray(pending.choices)) {
+            setPendingBrowserLogin(pending);
           }
         } else if (frame.stream === 'system' && frame.type === 'inbox.changed') {
           const changed = payload as unknown as InboxChangedPayload;
@@ -3534,10 +3683,11 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       const creation = await client.beginWebAuthnRegistration();
       const attestation = await createWebAuthnCredential(creation);
       await client.finishWebAuthnRegistration(attestation);
+      setPasskeyHint();
       setMe((prev) => (prev ? { ...prev, passkey_enrolled: true } : prev));
       setGlobalNotice({
         kind: 'success',
-        text: 'Passkey enabled on this browser for 1-tap future sign-ins.',
+        text: 'Fingerprint sign-in is ready on this browser.',
       });
     } catch (err) {
       setGlobalNotice({
@@ -3790,8 +3940,12 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         <DesktopProfileConnectScreen
           client={client}
           reason={desktopDisconnectNotice}
+          revoked={desktopRevoked}
+          autoRetry={desktopAutoRetry}
           onConnected={async () => {
             setDesktopDisconnectNotice(null);
+            setDesktopRevoked(false);
+            setDesktopAutoRetry(false);
             navigate('/');
           }}
         />
@@ -3800,8 +3954,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     return (
       <LoginScreen
         client={client}
-        onAuthenticated={async () => {
-          navigate('/');
+        onAuthenticated={async (returnTo) => {
+          setPasskeyBannerDismissed(isPasskeyPromptDismissed());
+          navigate(sanitizeReturnUrl(returnTo));
         }}
         onNavigate={navigate}
       />
@@ -4316,14 +4471,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     aria-label="Sign out"
                     title="Sign out"
                     onClick={() => {
-                      void client
-                        .logout()
-                        .catch(() => undefined)
-                        .finally(() => {
-                          attachTelemetryClient(null);
-                          setMe(null);
-                          navigate('/login');
-                        });
+                      void handleExplicitWebSignOut();
                     }}
                   >
                     <LogOutIcon size={15} />
@@ -4698,15 +4846,17 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
 
         {me.platform === 'web' &&
           me.passkey_enrolled === false &&
+          me.stay === true &&
           isWebAuthnSupported() &&
-          !passkeyBannerDismissed && (
+          (typeof window === 'undefined' || window.isSecureContext !== false) &&
+          !passkeyBannerDismissed &&
+          !isPasskeyPromptDismissed() && (
             <div style={{ padding: '10px 24px 0' }}>
-              <div className="passkey-prompt-banner" role="region" aria-label="Passkey enrollment" data-testid="workspace-passkey-prompt-banner">
+              <div className="passkey-prompt-banner" role="region" aria-label="Fingerprint sign-in" data-testid="workspace-passkey-prompt-banner">
                 <span className="row-actions" style={{ gap: 8 }}>
                   <FingerprintIcon size={16} />
                   <span>
-                    <strong>Enable 1-Tap Passkey on This Browser</strong> for instant future sign-ins and hardware
-                    approval unlocks.
+                    <strong>Next time with your fingerprint?</strong> Sign in with one tap on this browser next time.
                   </span>
                 </span>
                 <div className="row-actions" style={{ gap: 8 }}>
@@ -4718,14 +4868,17 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     data-testid="workspace-enable-passkey-btn"
                   >
                     <FingerprintIcon size={14} />
-                    <span>{enrollingWorkspacePasskey ? 'Enrolling...' : 'Enable Passkey'}</span>
+                    <span>{enrollingWorkspacePasskey ? 'Setting up…' : 'Use my fingerprint'}</span>
                   </button>
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
-                    onClick={() => setPasskeyBannerDismissed(true)}
+                    onClick={() => {
+                      dismissPasskeyPrompt();
+                      setPasskeyBannerDismissed(true);
+                    }}
                   >
-                    Dismiss
+                    Not now
                   </button>
                 </div>
               </div>
@@ -4911,6 +5064,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             onCloseTalk={() => setTalkOpen(false)}
             client={client}
             deviceId={me?.device_id}
+            draftOwnerId={client.bridge.mode === 'web' ? me?.owner_id : undefined}
+            draftStay={Boolean(me?.stay)}
+            draftKeyReady={draftKeyReady}
             sessionInboxItems={sessionInboxItems}
             onInboxItemResolved={(it) => {
               setSessionInboxItems((prev) =>
@@ -5048,6 +5204,12 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     client={client}
                     initialSection={settingsSection}
                     deviceId={me.device_id}
+                    canLetBrowserIn={Boolean(
+                      client.bridge.mode === 'web' &&
+                        Array.isArray(me.capabilities) &&
+                        me.capabilities.includes('config_admin'),
+                    )}
+                    browserLoginPendingActive={pendingBrowserLogin !== null}
                     meshStatus={me.mesh_status}
                     personas={personas}
                     nodeTargets={nodeTargets}
@@ -5071,13 +5233,17 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                         window.history.replaceState({}, '', `/settings/${sec}`);
                       }
                     }}
+                    onBeforeSignOutCurrent={() => {
+                      if (client.bridge.mode !== 'tauri') {
+                        prepareExplicitWebSignOut();
+                      }
+                    }}
                     onSignedOutCurrent={() => {
                       if (client.bridge.mode === 'tauri') {
                         void handleDesktopDisconnect();
                         return;
                       }
-                      transportRef.current?.close();
-                      attachTelemetryClient(null);
+                      prepareExplicitWebSignOut();
                       setMe(null);
                       navigate('/login');
                     }}
@@ -5307,6 +5473,14 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         }}
         onCancel={() => setTrustedModal(null)}
       />
+      {pendingBrowserLogin && (
+        <BrowserLoginApprovalModal
+          key={pendingBrowserLogin.login_id}
+          client={client}
+          pending={pendingBrowserLogin}
+          onClose={() => setPendingBrowserLogin(null)}
+        />
+      )}
     </div>
   );
 }

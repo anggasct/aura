@@ -214,16 +214,16 @@ describe('Tauri Desktop profile switch and disconnect flow', () => {
     order.length = 0;
 
     fireEvent.click(screen.getByTestId('toggle-desktop-pair-btn'));
-    fireEvent.change(screen.getByLabelText('Station URL'), {
+    fireEvent.change(screen.getByLabelText('Aura address'), {
       target: { value: 'https://remote.aura.example/' },
     });
-    fireEvent.change(screen.getByLabelText('Pairing Setup Code'), {
+    fireEvent.change(screen.getByLabelText('Connection code'), {
       target: { value: 'PAIR-9999' },
     });
-    fireEvent.change(screen.getByLabelText('Desktop Device Name'), {
+    fireEvent.change(screen.getByLabelText('Computer name'), {
       target: { value: 'Work Laptop' },
     });
-    fireEvent.click(screen.getByRole('button', { name: /Pair & Connect/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }));
 
     await waitFor(() => {
       expect(screen.getByTestId('workspace-shell')).toBeInTheDocument();
