@@ -352,6 +352,11 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			ResponseFields: fieldsOf[pushTestResponse](),
 		},
 		{
+			Method: http.MethodDelete,
+			Path:   "/v1/app/devices/:id/push",
+			Auth:   "owner",
+		},
+		{
 			Method:         http.MethodGet,
 			Path:           "/v1/app/home-state",
 			Auth:           "owner_chat",

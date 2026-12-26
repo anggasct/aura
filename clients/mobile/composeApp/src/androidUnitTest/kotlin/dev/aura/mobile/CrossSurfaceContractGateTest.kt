@@ -2,6 +2,7 @@ package dev.aura.mobile
 
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.AuraWireJson
+import dev.aura.mobile.protocol.GovernanceParsers
 import dev.aura.mobile.protocol.IdentityProof
 import dev.aura.mobile.protocol.IssuePairCodeResponse
 import dev.aura.mobile.protocol.OperationDataParser
@@ -9,6 +10,11 @@ import dev.aura.mobile.protocol.PairRedeemRequest
 import dev.aura.mobile.protocol.PairRedeemResponse
 import dev.aura.mobile.protocol.PairStatusResponse
 import dev.aura.mobile.protocol.PairedDeviceItem
+import dev.aura.mobile.protocol.PushAckRequest
+import dev.aura.mobile.protocol.PushOptionsResponse
+import dev.aura.mobile.protocol.PushRegistrationRequest
+import dev.aura.mobile.protocol.PushRegistrationResponse
+import dev.aura.mobile.protocol.PushTestResponse
 import dev.aura.mobile.protocol.RelayStatusResponse
 import dev.aura.mobile.protocol.UnlockProof
 import dev.aura.mobile.protocol.WebQrLoginApproveRequest
@@ -687,5 +693,79 @@ class CrossSurfaceContractGateTest {
             """{"login_id":"wqr_12345678","state":"rejected"}""",
         )
         assertTrue(decodedReject.isRejected)
+    }
+
+    @Test
+    fun phoneNotificationContractsMatchGoldenManifestAndDecodeRealServerFixtures() {
+        val repoRoot = locateRepoRoot()
+        val manifest = loadManifest(repoRoot)
+        assertTrue("push_not_available" in manifest.errorCodes)
+
+        val rawRoot = Json.parseToJsonElement(File(repoRoot, "testdata/golden/app-contracts.json").readText()).jsonObject
+        val endpoints = (rawRoot["rest_endpoints"] as JsonArray).map { it.jsonObject }
+        fun endpointObj(method: String, path: String): JsonObject =
+            endpoints.firstOrNull {
+                it["method"]?.jsonPrimitive?.content == method && it["path"]?.jsonPrimitive?.content == path
+            } ?: error("Missing endpoint $method $path in app-contracts.json")
+
+        val optionsEp = endpointObj("GET", "/v1/app/device/push/options")
+        val optionsFields = (optionsEp["response_fields"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertEquals(setOf("providers", "gateway_url", "fcm_project_id", "vapid_public_key"), optionsFields)
+        val decodedOptions = AuraWireJson.decodeFromString(
+            PushOptionsResponse.serializer(),
+            """{"providers":["gateway","unifiedpush"],"gateway_url":"https://aura-relay.kirana.dev","fcm_project_id":"","vapid_public_key":"BPubVapidKey"}""",
+        )
+        assertEquals(listOf("gateway", "unifiedpush"), decodedOptions.providers)
+        assertEquals("https://aura-relay.kirana.dev", decodedOptions.gatewayUrl)
+        assertEquals("BPubVapidKey", decodedOptions.vapidPublicKey)
+
+        val putEp = endpointObj("PUT", "/v1/app/device/push")
+        val putReqFields = (putEp["request_fields"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertTrue(setOf("push_provider", "push_target", "p256dh", "auth", "project_id").all { it in putReqFields })
+        val putRespFields = (putEp["response_fields"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertTrue(setOf("device_id", "push_provider", "registered").all { it in putRespFields })
+        val decodedPutResp = AuraWireJson.decodeFromString(
+            PushRegistrationResponse.serializer(),
+            """{"device_id":"dev123456789","push_provider":"gateway","registered":true}""",
+        )
+        assertEquals("gateway", decodedPutResp.pushProvider)
+        assertTrue(decodedPutResp.registered)
+
+        val ackEp = endpointObj("POST", "/v1/app/device/push/ack")
+        val ackReqFields = (ackEp["request_fields"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertEquals(setOf("delivery_id", "shown"), ackReqFields)
+        val encodedAck = AuraWireJson.encodeToString(
+            PushAckRequest.serializer(),
+            PushAckRequest(deliveryId = "push_01", shown = true),
+        )
+        assertEquals(ackReqFields, Json.parseToJsonElement(encodedAck).jsonObject.keys)
+
+        val testEp = endpointObj("POST", "/v1/app/devices/:id/push/test")
+        val testRespFields = (testEp["response_fields"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertEquals(setOf("delivery_id"), testRespFields)
+        val decodedTest = AuraWireJson.decodeFromString(
+            PushTestResponse.serializer(),
+            """{"delivery_id":"push_test_1"}""",
+        )
+        assertEquals("push_test_1", decodedTest.deliveryId)
+
+        endpointObj("DELETE", "/v1/app/devices/:id/push")
+
+        val wsObj = rawRoot["ws_frames"]?.jsonObject ?: error("ws_frames missing")
+        val serverTypes = (wsObj["server_types"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertTrue("device.push.changed" in serverTypes)
+        assertTrue("push.result" in serverTypes)
+
+        val devicesListOp = requireNotNull(manifest.operations["devices.list"])
+        assertTrue("push" in devicesListOp.outputFields)
+        val parsedDevices = GovernanceParsers.parsePairedDevices(
+            Json.parseToJsonElement(
+                """{"rows":[{"id":"dev_1","name":"Pixel 9","platform":"android","via":"relay","push":{"state":"on","provider":"gateway","checked_at":"2026-12-26T12:00:00Z","check_result":"arrived"},"capabilities":"chat,notifications","paired_at":"2026-12-26T10:00:00Z","last_seen_at":"2026-12-26T12:01:00Z","status":"active"}]}""",
+            ),
+        )
+        assertEquals(1, parsedDevices.size)
+        assertEquals("on", parsedDevices[0].push?.state)
+        assertEquals("gateway", parsedDevices[0].push?.provider)
+        assertEquals("arrived", parsedDevices[0].push?.checkResult)
     }
 }

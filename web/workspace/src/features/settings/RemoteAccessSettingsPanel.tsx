@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AuraApiError, type AuraWorkspaceClient } from '../../api/client';
-import { parseApprovalCardResponse, parsePairedDeviceRows } from '../../api/relayParsers';
+import {
+  parseApprovalCardResponse,
+  parseDevicePushChangedPayload,
+  parsePairedDeviceRows,
+  parsePushResultPayload,
+} from '../../api/relayParsers';
 import type {
   ApprovalCard,
   ApprovalResolveAction,
   ConfigDocumentResponse,
+  HubFrame,
   PairCodeResponse,
   PairedAppDeviceItem,
   RelayCheckAddressResult,
@@ -31,6 +37,7 @@ interface RemoteAccessSettingsPanelProps {
   client: AuraWorkspaceClient;
   doc: ConfigDocumentResponse | null;
   approvals?: ApprovalCard[];
+  latestPushFrame?: HubFrame | null;
   onResolveApproval?: (card: ApprovalCard, action: ApprovalResolveAction) => Promise<void>;
   onApplyPatch: (
     patch: Record<string, unknown>,
@@ -39,6 +46,14 @@ interface RemoteAccessSettingsPanelProps {
   ) => Promise<boolean>;
   onRefreshConfig?: () => Promise<void>;
   onNotice?: (notice: { kind: 'success' | 'danger'; text: string } | null) => void;
+}
+
+type PushTestPhase = 'waiting_phone' | 'sending' | 'arrived' | 'not_arrived' | 'off';
+
+interface DevicePushTestState {
+  phase: 'sending' | 'arrived' | 'not_arrived';
+  deliveryId?: string;
+  afterMs?: number;
 }
 
 type WizardStep =
@@ -72,12 +87,14 @@ const QR_QUIET_ZONE = 4;
 const RECONNECT_POLL_INTERVAL_MS = 2500;
 const APPROVAL_POLL_INTERVAL_MS = 2000;
 const ENABLE_PROOF_FALLBACK_TTL_MS = 55_000;
+const PUSH_TEST_TIMEOUT_MS = 30_000;
 
 function readAppConfig(doc: ConfigDocumentResponse | null): {
   relayEnabled: boolean;
   relayUrl: string;
   publicBaseUrl: string;
   phoneAddress: string;
+  gatewayAllowed: boolean;
   configMode: string;
 } {
   const root = doc?.config;
@@ -93,14 +110,27 @@ function readAppConfig(doc: ConfigDocumentResponse | null): {
     app && typeof app === 'object' && !Array.isArray(app)
       ? (app.relay as Record<string, unknown> | undefined)
       : undefined;
+  const push =
+    app && typeof app === 'object' && !Array.isArray(app)
+      ? (app.push as Record<string, unknown> | undefined)
+      : undefined;
 
   return {
     relayEnabled: relay?.enabled === true,
     relayUrl: typeof relay?.url === 'string' ? relay.url.trim() : '',
     publicBaseUrl: typeof app?.public_base_url === 'string' ? app.public_base_url.trim() : '',
     phoneAddress: typeof app?.phone_address === 'string' ? app.phone_address.trim() : '',
+    gatewayAllowed: push?.gateway_allowed !== false,
     configMode: typeof doc?.config_mode === 'string' ? doc.config_mode : 'ui',
   };
+}
+
+function formatAfterMsCopy(afterMs?: number): string {
+  if (typeof afterMs !== 'number' || !Number.isFinite(afterMs) || afterMs <= 0) {
+    return 'Arrived just now';
+  }
+  const secs = Math.max(1, Math.round(afterMs / 1000));
+  return secs === 1 ? '1 second after I sent it' : `${secs} seconds after I sent it`;
 }
 
 function isLoopbackHost(host: string): boolean {
@@ -357,6 +387,7 @@ export function RemoteAccessSettingsPanel({
   client,
   doc,
   approvals,
+  latestPushFrame = null,
   onResolveApproval,
   onApplyPatch,
   onRefreshConfig,
@@ -404,7 +435,14 @@ export function RemoteAccessSettingsPanel({
   const [activeApproval, setActiveApproval] = useState<ApprovalCard | null>(null);
   const [resolvingApproval, setResolvingApproval] = useState(false);
   const [approvalError, setApprovalError] = useState<string | null>(null);
-  const [connectedDevice, setConnectedDevice] = useState<{ name: string; via: string } | null>(null);
+  const [connectedDevice, setConnectedDevice] = useState<{ id: string; name: string; via: string } | null>(null);
+
+  const [wizardPushPhase, setWizardPushPhase] = useState<PushTestPhase>('waiting_phone');
+  const [wizardPushDeliveryId, setWizardPushDeliveryId] = useState<string | null>(null);
+  const [wizardPushAfterMs, setWizardPushAfterMs] = useState<number | undefined>(undefined);
+  const [devicePushTests, setDevicePushTests] = useState<Record<string, DevicePushTestState>>({});
+  const [devicePushHints, setDevicePushHints] = useState<Record<string, string>>({});
+  const [savingGatewayAllowed, setSavingGatewayAllowed] = useState(false);
 
   const [serverFingerprint, setServerFingerprint] = useState<string>('');
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -417,6 +455,24 @@ export function RemoteAccessSettingsPanel({
   const enableAbortRef = useRef<AbortController | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const renewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pushTestTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const lastHandledPushFrameRef = useRef<HubFrame | null>(null);
+  const wizardAutoTestedRef = useRef<boolean>(false);
+
+  const clearPushTestTimer = useCallback((deviceId: string) => {
+    const existing = pushTestTimersRef.current.get(deviceId);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      pushTestTimersRef.current.delete(deviceId);
+    }
+  }, []);
+
+  const clearAllPushTestTimers = useCallback(() => {
+    for (const timer of pushTestTimersRef.current.values()) {
+      clearTimeout(timer);
+    }
+    pushTestTimersRef.current.clear();
+  }, []);
 
   const clearCopyTimer = useCallback(() => {
     if (copyTimerRef.current !== null) {
@@ -438,9 +494,10 @@ export function RemoteAccessSettingsPanel({
       mountedRef.current = false;
       clearCopyTimer();
       clearRenewTimer();
+      clearAllPushTestTimers();
       enableAbortRef.current?.abort();
     };
-  }, [clearCopyTimer, clearRenewTimer]);
+  }, [clearAllPushTestTimers, clearCopyTimer, clearRenewTimer]);
 
   const refreshStatus = useCallback(async () => {
     const gen = ++statusGenRef.current;
@@ -723,6 +780,173 @@ export function RemoteAccessSettingsPanel({
     };
   }, [clearRenewTimer, client, findMatchingApproval, step]);
 
+  const triggerPushTestForDevice = useCallback(
+    async (deviceId: string, deviceName: string, options?: { isWizard?: boolean }) => {
+      if (!deviceId) return;
+      clearPushTestTimer(deviceId);
+      setDevicePushHints((prev) => {
+        if (!(deviceId in prev)) return prev;
+        const next = { ...prev };
+        delete next[deviceId];
+        return next;
+      });
+      setDevicePushTests((prev) => ({ ...prev, [deviceId]: { phase: 'sending' } }));
+      if (options?.isWizard) {
+        setWizardPushPhase('sending');
+        setWizardPushDeliveryId(null);
+        setWizardPushAfterMs(undefined);
+      }
+      try {
+        const res = await client.sendPushTest(deviceId);
+        if (!mountedRef.current) return;
+        const deliveryId = res.delivery_id;
+        setDevicePushTests((prev) => ({
+          ...prev,
+          [deviceId]: { phase: 'sending', deliveryId },
+        }));
+        if (options?.isWizard) {
+          setWizardPushDeliveryId(deliveryId);
+        }
+        const timer = setTimeout(() => {
+          pushTestTimersRef.current.delete(deviceId);
+          if (!mountedRef.current) return;
+          setDevicePushTests((prev) => {
+            const cur = prev[deviceId];
+            if (!cur || cur.phase !== 'sending') return prev;
+            if (deliveryId && cur.deliveryId && cur.deliveryId !== deliveryId) return prev;
+            return { ...prev, [deviceId]: { phase: 'not_arrived', deliveryId } };
+          });
+          if (options?.isWizard) {
+            setWizardPushPhase((cur) => (cur === 'sending' ? 'not_arrived' : cur));
+          }
+        }, PUSH_TEST_TIMEOUT_MS);
+        pushTestTimersRef.current.set(deviceId, timer);
+      } catch (err) {
+        if (!mountedRef.current) return;
+        setDevicePushTests((prev) => ({
+          ...prev,
+          [deviceId]: { phase: 'not_arrived' },
+        }));
+        if (options?.isWizard) {
+          setWizardPushPhase('not_arrived');
+        }
+        if (err instanceof AuraApiError && (err.status === 409 || err.code === 'push_not_available')) {
+          setDevicePushHints((prev) => ({
+            ...prev,
+            [deviceId]: `Open Aura on ${deviceName || 'this phone'} and open Settings, Notifications to turn them back on.`,
+          }));
+        } else {
+          onNotice?.({
+            kind: 'danger',
+            text: err instanceof Error ? err.message : 'Unable to send a test notification.',
+          });
+        }
+      }
+    },
+    [clearPushTestTimer, client, onNotice],
+  );
+
+  useEffect(() => {
+    if (!latestPushFrame || latestPushFrame === lastHandledPushFrameRef.current) return;
+    lastHandledPushFrameRef.current = latestPushFrame;
+    if (latestPushFrame.stream !== 'system') return;
+
+    if (latestPushFrame.type === 'device.push.changed') {
+      const payload = parseDevicePushChangedPayload(latestPushFrame.payload);
+      if (!payload) return;
+      setDevices((prev) =>
+        prev.map((d) =>
+          d.id === payload.device_id
+            ? {
+                ...d,
+                push: {
+                  state: payload.state,
+                  ...(payload.provider ? { provider: payload.provider } : {}),
+                  ...(payload.state === 'on' && d.push?.check_result
+                    ? { checked_at: d.push.checked_at, check_result: d.push.check_result }
+                    : {}),
+                },
+              }
+            : d,
+        ),
+      );
+      if (payload.state !== 'on') {
+        clearPushTestTimer(payload.device_id);
+        setDevicePushTests((prev) => {
+          if (!(payload.device_id in prev)) return prev;
+          const next = { ...prev };
+          delete next[payload.device_id];
+          return next;
+        });
+      }
+      if (step === 'step4_done' && connectedDevice) {
+        const matchesWizard =
+          !connectedDevice.id || connectedDevice.id === payload.device_id;
+        if (matchesWizard) {
+          if (!connectedDevice.id) {
+            setConnectedDevice((prev) => (prev ? { ...prev, id: payload.device_id } : prev));
+          }
+          if (payload.state === 'on' && !wizardAutoTestedRef.current) {
+            wizardAutoTestedRef.current = true;
+            void triggerPushTestForDevice(payload.device_id, connectedDevice.name, { isWizard: true });
+          } else if (payload.state === 'off') {
+            setWizardPushPhase('off');
+          } else if (payload.state === 'unreachable') {
+            setWizardPushPhase('not_arrived');
+          }
+        }
+      }
+      return;
+    }
+
+    if (latestPushFrame.type === 'push.result') {
+      const payload = parsePushResultPayload(latestPushFrame.payload);
+      if (!payload) return;
+      clearPushTestTimer(payload.device_id);
+      const arrived = payload.result === 'arrived';
+      const nowIso = new Date().toISOString();
+      setDevicePushTests((prev) => ({
+        ...prev,
+        [payload.device_id]: {
+          phase: arrived ? 'arrived' : 'not_arrived',
+          deliveryId: payload.delivery_id,
+          afterMs: payload.after_ms,
+        },
+      }));
+      setDevices((prev) =>
+        prev.map((d) =>
+          d.id === payload.device_id
+            ? {
+                ...d,
+                push: {
+                  state: d.push?.state || 'on',
+                  ...(d.push?.provider ? { provider: d.push.provider } : {}),
+                  checked_at: nowIso,
+                  check_result: payload.result,
+                },
+              }
+            : d,
+        ),
+      );
+      if (
+        step === 'step4_done' &&
+        connectedDevice &&
+        (!connectedDevice.id || connectedDevice.id === payload.device_id) &&
+        (!wizardPushDeliveryId || !payload.delivery_id || wizardPushDeliveryId === payload.delivery_id)
+      ) {
+        setWizardPushPhase(arrived ? 'arrived' : 'not_arrived');
+        setWizardPushAfterMs(payload.after_ms);
+      }
+    }
+  }, [
+    clearPushTestTimer,
+    connectedDevice,
+    latestPushFrame,
+    step,
+    triggerPushTestForDevice,
+    wizardPushDeliveryId,
+  ]);
+
   const resetWizardState = useCallback(() => {
     clearRenewTimer();
     clearCopyTimer();
@@ -730,11 +954,15 @@ export function RemoteAccessSettingsPanel({
     enableAbortRef.current = null;
     shownCodeIdsRef.current.clear();
     observedPropApprovalIdsRef.current.clear();
+    wizardAutoTestedRef.current = false;
     setPairResult(null);
     setPairError(null);
     setActiveApproval(null);
     setApprovalError(null);
     setConnectedDevice(null);
+    setWizardPushPhase('waiting_phone');
+    setWizardPushDeliveryId(null);
+    setWizardPushAfterMs(undefined);
     setTurnOnFailure(null);
     setConfigLockedFile(null);
     setShowYamlHelp(false);
@@ -961,14 +1189,34 @@ export function RemoteAccessSettingsPanel({
 
       if (!mountedRef.current) return;
       if (action === 'approve') {
+        const beforeIds = new Set(devices.map((d) => d.id));
         const pairing = card.pairing;
-        setConnectedDevice({
-          name: pairing?.device_name || 'Phone',
-          via: pairing?.via || (effectiveMode === 'address' ? 'address' : effectiveMode === 'off' ? 'local' : 'relay'),
-        });
+        const deviceName = pairing?.device_name || 'Phone';
         shownCodeIdsRef.current.clear();
         setActiveApproval(null);
-        await refreshDevices();
+        const refreshed = await refreshDevices();
+        if (!mountedRef.current) return;
+        const newlyAdded =
+          refreshed.find((d) => !beforeIds.has(d.id) && isPhoneDevice(d)) ||
+          refreshed.find((d) => !beforeIds.has(d.id)) ||
+          refreshed.find((d) => isPhoneDevice(d) && d.name === deviceName);
+        const targetId = newlyAdded?.id || '';
+        wizardAutoTestedRef.current = false;
+        setConnectedDevice({
+          id: targetId,
+          name: deviceName,
+          via: pairing?.via || (effectiveMode === 'address' ? 'address' : effectiveMode === 'off' ? 'local' : 'relay'),
+        });
+        if (newlyAdded?.push?.state === 'on' && newlyAdded.push.check_result === 'arrived') {
+          wizardAutoTestedRef.current = true;
+          setWizardPushPhase('arrived');
+        } else if (newlyAdded?.push?.state === 'on' && targetId) {
+          wizardAutoTestedRef.current = true;
+          setWizardPushPhase('sending');
+          void triggerPushTestForDevice(targetId, deviceName, { isWizard: true });
+        } else {
+          setWizardPushPhase('waiting_phone');
+        }
         setStep('step4_done');
       } else {
         if (card.pairing?.code_id) {
@@ -1143,6 +1391,61 @@ export function RemoteAccessSettingsPanel({
     }
   };
 
+  const handleTurnOffDeviceNotifications = async (dev: PairedAppDeviceItem) => {
+    setBusyDeviceKey(`push_off:${dev.id}`);
+    try {
+      await client.clearDevicePush(dev.id);
+      if (!mountedRef.current) return;
+      clearPushTestTimer(dev.id);
+      setDevicePushTests((prev) => {
+        if (!(dev.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[dev.id];
+        return next;
+      });
+      setDevices((prev) =>
+        prev.map((d) => (d.id === dev.id ? { ...d, push: { state: 'off' } } : d)),
+      );
+      onNotice?.({ kind: 'success', text: `Notifications turned off for ${dev.name || 'this phone'}.` });
+    } catch (err) {
+      onNotice?.({
+        kind: 'danger',
+        text: err instanceof Error ? err.message : 'Unable to turn off notifications for this phone.',
+      });
+    } finally {
+      if (mountedRef.current) {
+        setBusyDeviceKey(null);
+      }
+    }
+  };
+
+  const handleToggleGatewayAllowed = async (nextAllowed: boolean) => {
+    setSavingGatewayAllowed(true);
+    try {
+      const ok = await onApplyPatch(
+        {
+          channels: {
+            app: {
+              push: {
+                gateway_allowed: nextAllowed,
+              },
+            },
+          },
+        },
+        nextAllowed
+          ? "Allow Aura's service for phone notifications"
+          : "Turn off Aura's service for phone notifications",
+      );
+      if (ok && mountedRef.current) {
+        await onRefreshConfig?.();
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSavingGatewayAllowed(false);
+      }
+    }
+  };
+
   const handleDisconnectDevice = async (dev: PairedAppDeviceItem) => {
     setBusyDeviceKey(`revoke:${dev.id}`);
     try {
@@ -1209,7 +1512,42 @@ export function RemoteAccessSettingsPanel({
   const renderDeviceRow = (dev: PairedAppDeviceItem) => {
     const isPhone = isPhoneDevice(dev);
     const isRenaming = renamingId === dev.id;
-    const isBusy = busyDeviceKey === `rename:${dev.id}` || busyDeviceKey === `revoke:${dev.id}`;
+    const isBusy =
+      busyDeviceKey === `rename:${dev.id}` ||
+      busyDeviceKey === `revoke:${dev.id}` ||
+      busyDeviceKey === `push_off:${dev.id}`;
+    const liveTest = devicePushTests[dev.id];
+    const pushState = (dev.push?.state || 'off').trim().toLowerCase();
+    const persistedCheck = (dev.push?.check_result || '').trim().toLowerCase();
+    const pushHint = devicePushHints[dev.id];
+
+    let pushStatusLabel = 'Off. Questions wait in Inbox.';
+    let pushStatusTone: 'ok' | 'warn' | 'muted' = 'muted';
+    if (liveTest?.phase === 'sending') {
+      pushStatusLabel = 'Sending a test';
+      pushStatusTone = 'muted';
+    } else if (liveTest?.phase === 'arrived') {
+      pushStatusLabel = 'Test notification arrived';
+      pushStatusTone = 'ok';
+    } else if (liveTest?.phase === 'not_arrived') {
+      pushStatusLabel = "The test hasn't arrived yet";
+      pushStatusTone = 'warn';
+    } else if (pushState === 'unreachable') {
+      pushStatusLabel = "Notifications don't reach this phone";
+      pushStatusTone = 'warn';
+    } else if (pushState === 'on') {
+      if (persistedCheck === 'arrived') {
+        pushStatusLabel = 'Test notification arrived';
+        pushStatusTone = 'ok';
+      } else if (persistedCheck === 'not_shown') {
+        pushStatusLabel = "The test hasn't arrived yet";
+        pushStatusTone = 'warn';
+      } else {
+        pushStatusLabel = 'Notifications on';
+        pushStatusTone = 'ok';
+      }
+    }
+
     return (
       <div key={dev.id} data-testid={`device-row-${dev.id}`}>
         <ListRow
@@ -1246,6 +1584,78 @@ export function RemoteAccessSettingsPanel({
             </div>
           }
         />
+        {isPhone && (
+          <div className="phones-push-row" data-testid={`device-push-row-${dev.id}`}>
+            <span
+              className={`phones-push-status ${
+                pushStatusTone === 'ok'
+                  ? 'phones-push-status-ok'
+                  : pushStatusTone === 'warn'
+                    ? 'phones-push-status-warn'
+                    : ''
+              }`}
+              data-testid={`device-push-status-${dev.id}`}
+            >
+              {pushStatusTone === 'ok' ? (
+                <CheckCircleIcon size={14} />
+              ) : pushStatusTone === 'warn' ? (
+                <AlertTriangleIcon size={14} />
+              ) : (
+                <ClockBellIcon size={14} />
+              )}
+              <span>{pushStatusLabel}</span>
+            </span>
+            <div className="phones-row-actions">
+              {(pushState === 'on' || pushState === 'unreachable') && (
+                <Button
+                  variant="line"
+                  size="sm"
+                  busy={liveTest?.phase === 'sending'}
+                  busyLabel="Sending a test"
+                  disabled={isBusy}
+                  testId={`send-push-test-btn-${dev.id}`}
+                  onClick={() => void triggerPushTestForDevice(dev.id, dev.name || 'Phone')}
+                >
+                  {liveTest?.phase === 'not_arrived' ? 'Send another test' : 'Send a test'}
+                </Button>
+              )}
+              {pushState === 'on' && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  busy={busyDeviceKey === `push_off:${dev.id}`}
+                  busyLabel="Turning off"
+                  disabled={isBusy}
+                  testId={`turn-off-push-btn-${dev.id}`}
+                  onClick={() => void handleTurnOffDeviceNotifications(dev)}
+                >
+                  Turn off
+                </Button>
+              )}
+              {pushState === 'off' && (
+                <Button
+                  variant="line"
+                  size="sm"
+                  disabled={isBusy}
+                  testId={`turn-on-push-btn-${dev.id}`}
+                  onClick={() =>
+                    setDevicePushHints((prev) => ({
+                      ...prev,
+                      [dev.id]: `Open Aura on ${dev.name || 'this phone'} and open Settings, Notifications to turn them on.`,
+                    }))
+                  }
+                >
+                  Turn on
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+        {isPhone && pushHint && (
+          <p className="phones-push-hint" data-testid={`device-push-hint-${dev.id}`}>
+            {pushHint}
+          </p>
+        )}
         {isRenaming && (
           <div className="phones-inline-form" data-testid={`rename-form-${dev.id}`}>
             <input
@@ -1998,9 +2408,9 @@ export function RemoteAccessSettingsPanel({
           <p className="phones-subtitle">You can put your phone away. Aura will find you there.</p>
         </div>
 
-        {worksOutside && (
-          <div className="phones-done-checks" data-testid="pair-done-outside-check">
-            <div className="phones-done-item">
+        <div className="phones-done-checks" data-testid="pair-done-checks">
+          {worksOutside && (
+            <div className="phones-done-item" data-testid="pair-done-outside-check">
               <span className="phones-check-icon" aria-hidden="true">
                 <CheckCircleIcon size={20} />
               </span>
@@ -2013,22 +2423,124 @@ export function RemoteAccessSettingsPanel({
                 </span>
               </div>
             </div>
-          </div>
+          )}
+
+          {wizardPushPhase === 'waiting_phone' && (
+            <div className="phones-done-item" data-testid="pair-done-waiting-phone">
+              <span className="phones-info-icon" aria-hidden="true">
+                <ClockBellIcon size={20} />
+              </span>
+              <div className="phones-done-item-copy">
+                <span className="phones-done-item-title">
+                  {connectedDevice.name} is asking you about notifications
+                </span>
+                <span className="phones-done-item-meta">
+                  Allow them on your phone so Aura can run a quick test.
+                </span>
+              </div>
+            </div>
+          )}
+
+          {wizardPushPhase === 'sending' && (
+            <div className="phones-done-item" data-testid="pair-done-sending-test">
+              <span className="phones-info-icon" aria-hidden="true">
+                <ClockBellIcon size={20} />
+              </span>
+              <div className="phones-done-item-copy">
+                <span className="phones-done-item-title">Sending a test</span>
+                <span className="phones-done-item-meta">
+                  Checking that notifications reach {connectedDevice.name}.
+                </span>
+              </div>
+            </div>
+          )}
+
+          {wizardPushPhase === 'arrived' && (
+            <div className="phones-done-item" data-testid="pair-done-test-arrived">
+              <span className="phones-check-icon" aria-hidden="true">
+                <CheckCircleIcon size={20} />
+              </span>
+              <div className="phones-done-item-copy">
+                <span className="phones-done-item-title">Test notification arrived</span>
+                <span className="phones-done-item-meta">{formatAfterMsCopy(wizardPushAfterMs)}</span>
+              </div>
+            </div>
+          )}
+
+          {wizardPushPhase === 'off' && (
+            <div className="phones-done-item" data-testid="pair-done-notifications-off">
+              <span className="phones-warn-icon" aria-hidden="true">
+                <ClockBellIcon size={20} />
+              </span>
+              <div className="phones-done-item-copy">
+                <span className="phones-done-item-title">Off. Questions wait in Inbox.</span>
+                <span className="phones-done-item-meta">
+                  You can turn notifications on later in Aura on {connectedDevice.name}.
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {wizardPushPhase === 'not_arrived' && (
+          <AttentionCard
+            kind="question"
+            badgeLabel="Notifications"
+            title="The test hasn't arrived yet"
+            body={`${connectedDevice.name} is connected and works. Only notifications are missing. Is it online, and are notifications allowed?`}
+            primaryAction={{
+              label: 'Send another test',
+              testId: 'pair-done-retry-test-btn',
+              onClick: () => {
+                if (connectedDevice.id) {
+                  void triggerPushTestForDevice(connectedDevice.id, connectedDevice.name, { isWizard: true });
+                }
+              },
+            }}
+            secondaryActions={[
+              {
+                label: 'Skip',
+                variant: 'line',
+                testId: 'pair-done-skip-btn',
+                onClick: () => {
+                  resetWizardState();
+                  setStep('overview');
+                },
+              },
+            ]}
+            testId="pair-done-test-not-arrived"
+          />
         )}
 
-        <div className="phones-actions">
-          <Button
-            variant="solid"
-            size="md"
-            testId="pair-done-btn"
-            onClick={() => {
-              resetWizardState();
-              setStep('overview');
-            }}
-          >
-            Done
-          </Button>
-        </div>
+        {wizardPushPhase !== 'not_arrived' && (
+          <div className="phones-actions">
+            {wizardPushPhase === 'waiting_phone' || wizardPushPhase === 'sending' ? (
+              <Button
+                variant="line"
+                size="md"
+                testId="pair-done-skip-btn"
+                onClick={() => {
+                  resetWizardState();
+                  setStep('overview');
+                }}
+              >
+                Skip
+              </Button>
+            ) : (
+              <Button
+                variant="solid"
+                size="md"
+                testId="pair-done-btn"
+                onClick={() => {
+                  resetWizardState();
+                  setStep('overview');
+                }}
+              >
+                Done
+              </Button>
+            )}
+          </div>
+        )}
 
         {activeDevices.length > 0 && (
           <section className="phones-section">
@@ -2088,6 +2600,40 @@ export function RemoteAccessSettingsPanel({
           <div className="phones-list">{otherDevices.map(renderDeviceRow)}</div>
         </section>
       )}
+
+      <section className="phones-section" aria-label="Notifications" data-testid="phones-notifications-section">
+        <h2 className="phones-section-title">Notifications</h2>
+        <label className="phones-toggle-row" htmlFor="phones-gateway-allowed-toggle">
+          <span className="phones-toggle-copy">
+            <span className="phones-toggle-title">Use Aura&apos;s service for notifications</span>
+            <span className="phones-note-meta">
+              Messages pass through Aura&apos;s service and Google. Only your phone can read them.
+            </span>
+          </span>
+          <input
+            id="phones-gateway-allowed-toggle"
+            type="checkbox"
+            className="phones-toggle-input"
+            checked={savedConfig.gatewayAllowed}
+            disabled={savingGatewayAllowed || savedConfig.configMode === 'gitops_locked'}
+            data-testid="gateway-allowed-toggle"
+            onChange={(e) => void handleToggleGatewayAllowed(e.target.checked)}
+          />
+        </label>
+        <details className="phones-details" data-testid="notifications-learn-more">
+          <summary className="phones-details-summary">Learn more</summary>
+          <div className="phones-details-body">
+            <p className="phones-note-meta">
+              Aura&apos;s service sees the server key, a phone&apos;s Google token, the address of your server, and the
+              time, size, and priority of each message.
+            </p>
+            <p className="phones-note-meta">
+              Google sees the token, and the time, size, and priority. Neither sees title, text, event type, or
+              reference.
+            </p>
+          </div>
+        </details>
+      </section>
 
       <section className="phones-section" aria-label="From outside your home">
         <h2 className="phones-section-title">From outside your home</h2>

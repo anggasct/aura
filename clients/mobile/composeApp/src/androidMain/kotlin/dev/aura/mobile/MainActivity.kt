@@ -125,9 +125,7 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (!granted) {
-                container.controller.showToast("Notifications disabled — Aura cannot alert proactively")
-            }
+            container.controller.onNotificationPermissionResult(granted)
         }
 
     private val nodePermissionLauncher =
@@ -439,9 +437,15 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED
-            if (!granted) {
+            if (granted) {
+                container.controller.onNotificationPermissionResult(true)
+            } else {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+        } else {
+            container.controller.onNotificationPermissionResult(
+                AndroidPushNotifications.hasNotificationPermission(this),
+            )
         }
     }
 

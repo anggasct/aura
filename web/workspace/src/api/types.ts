@@ -790,8 +790,26 @@ export interface RevokeAllWebSessionsResponse {
 
 export interface PairedAppDevicePushStatus {
   state: string;
+  provider?: string;
   checked_at?: string;
   check_result?: string;
+}
+
+export interface PushTestResponse {
+  delivery_id: string;
+}
+
+export interface DevicePushChangedPayload {
+  device_id: string;
+  state: string;
+  provider?: string;
+}
+
+export interface PushResultPayload {
+  device_id: string;
+  delivery_id: string;
+  result: string;
+  after_ms: number;
 }
 
 export type PairingVia = 'relay' | 'address' | 'local';

@@ -106,10 +106,22 @@ data class RotateResponse(
 )
 
 @Serializable
+data class PushOptionsResponse(
+    val providers: List<String> = emptyList(),
+    @SerialName("gateway_url") val gatewayUrl: String = "",
+    @SerialName("fcm_project_id") val fcmProjectId: String = "",
+    @SerialName("vapid_public_key") val vapidPublicKey: String = "",
+)
+
+@Serializable
 data class PushRegistrationRequest(
     @SerialName("push_provider") val pushProvider: String,
     @SerialName("push_target") val pushTarget: String,
     @SerialName("push_environment") val pushEnvironment: String? = null,
+    val environment: String? = null,
+    val p256dh: String? = null,
+    val auth: String? = null,
+    @SerialName("project_id") val projectId: String? = null,
 )
 
 @Serializable
@@ -117,6 +129,61 @@ data class PushRegistrationResponse(
     @SerialName("device_id") val deviceId: String,
     @SerialName("push_provider") val pushProvider: String,
     @SerialName("push_environment") val pushEnvironment: String? = null,
+    val registered: Boolean = true,
+)
+
+@Serializable
+data class PushAckRequest(
+    @SerialName("delivery_id") val deliveryId: String,
+    val shown: Boolean,
+)
+
+@Serializable
+data class PushTestResponse(
+    @SerialName("delivery_id") val deliveryId: String = "",
+)
+
+@Serializable
+data class PushGatewayRegisterRequest(
+    val token: String,
+    @SerialName("project_id") val projectId: String,
+    @SerialName("server_key") val serverKey: String,
+)
+
+@Serializable
+data class PushGatewayRegisterResponse(
+    val handle: String = "",
+)
+
+@Serializable
+data class EncryptedPushPayload(
+    val v: Int = 1,
+    @SerialName("delivery_id") val deliveryId: String = "",
+    val event: String = "",
+    val ref: String = "",
+    val title: String = "",
+    val text: String = "",
+    @SerialName("sent_at") val sentAt: String = "",
+)
+
+@Serializable
+data class AppForegroundPayload(
+    val active: Boolean,
+)
+
+@Serializable
+data class DevicePushChangedPayload(
+    @SerialName("device_id") val deviceId: String = "",
+    val state: String = "",
+    val provider: String = "",
+)
+
+@Serializable
+data class PushResultPayload(
+    @SerialName("device_id") val deviceId: String = "",
+    @SerialName("delivery_id") val deliveryId: String = "",
+    val result: String = "",
+    @SerialName("after_ms") val afterMs: Long = 0L,
 )
 
 @Serializable

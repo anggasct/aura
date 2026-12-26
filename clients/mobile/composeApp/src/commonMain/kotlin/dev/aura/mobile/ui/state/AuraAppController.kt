@@ -16,16 +16,25 @@ import dev.aura.mobile.edge.UnavailableEdgeSlmEngine
 import dev.aura.mobile.domain.ApprovalCoordinator
 import dev.aura.mobile.domain.ConfigControlCoordinator
 import dev.aura.mobile.domain.LlmProviderPreset
+import dev.aura.mobile.domain.NoOpPlatformPushBridge
 import dev.aura.mobile.domain.OperationCoordinator
 import dev.aura.mobile.domain.OutboxCoordinator
 import dev.aura.mobile.domain.PairPollOutcome
 import dev.aura.mobile.domain.PairingCoordinator
 import dev.aura.mobile.domain.PendingPairingRequest
+import dev.aura.mobile.domain.PlatformPushBridge
+import dev.aura.mobile.domain.PushConsentDisclosure
+import dev.aura.mobile.domain.PushCopy
+import dev.aura.mobile.domain.PushNotificationsCoordinator
+import dev.aura.mobile.domain.PushRegistrationResult
+import dev.aura.mobile.domain.PushUiStatus
 import dev.aura.mobile.domain.RESTART_LATE_MESSAGE
 import dev.aura.mobile.domain.ReviewerCoordinator
 import dev.aura.mobile.domain.RevocationCoordinator
+import dev.aura.mobile.domain.ServerQuietHoursSnapshot
 import dev.aura.mobile.domain.ServerRestartOutcome
 import dev.aura.mobile.domain.VerifiedPairingServer
+import dev.aura.mobile.domain.parseServerQuietHoursSnapshot
 import dev.aura.mobile.domain.probeServerBootId
 import dev.aura.mobile.domain.waitForServerRestart
 import dev.aura.mobile.network.AuraApiClient
@@ -51,8 +60,13 @@ import dev.aura.mobile.protocol.ActivityStaffClarificationPayload
 import dev.aura.mobile.protocol.ActivityWorktreeSummary
 import dev.aura.mobile.protocol.AnswerClarificationRequest
 import dev.aura.mobile.protocol.AppApiException
+import dev.aura.mobile.protocol.AppForegroundPayload
 import dev.aura.mobile.protocol.ClientUpgradeRequiredException
+import dev.aura.mobile.protocol.ConfigApplyRequest
+import dev.aura.mobile.protocol.DevicePushChangedPayload
+import dev.aura.mobile.protocol.PushResultPayload
 import dev.aura.mobile.protocol.SystemCapabilitiesResponse
+import kotlinx.serialization.json.putJsonObject
 import dev.aura.mobile.protocol.SystemUpdateStatusResponse
 import dev.aura.mobile.protocol.WsSystemUpdateCompletedPayload
 import dev.aura.mobile.protocol.WsSystemUpdateProgressPayload
@@ -281,6 +295,25 @@ data class SharedFileInput(
     val bytes: ByteArray,
 )
 
+enum class PushTestPhase {
+    IDLE,
+    SENDING,
+    ARRIVED,
+    NOT_ARRIVED,
+}
+
+data class PushNotificationsUiState(
+    val status: PushUiStatus = PushUiStatus.READY_TO_ASK,
+    val busy: Boolean = false,
+    val disclosure: PushConsentDisclosure = PushCopy.disclosureFor("gateway"),
+    val quietHours: ServerQuietHoursSnapshot = ServerQuietHoursSnapshot(),
+    val pairQuietHoursChecked: Boolean = true,
+    val testPhase: PushTestPhase = PushTestPhase.IDLE,
+    val testDeliveryId: String? = null,
+    val testAfterMs: Long? = null,
+    val showLearnMore: Boolean = false,
+)
+
 data class AuraUiState(
     val route: AppRoute = AppRoute.LOADING,
     val routeBackParents: Map<AppRoute, AppRoute> = emptyMap(),
@@ -390,6 +423,7 @@ data class AuraUiState(
     val pairingShowPasteLink: Boolean = false,
     val pairingLastUri: String = "",
     val disconnectedServerName: String = "",
+    val pushNotifications: PushNotificationsUiState = PushNotificationsUiState(),
 
     val voiceMuted: Boolean = false,
     val voiceTranscriptUser: String = "",
@@ -521,7 +555,16 @@ class AuraAppController(
     private val pendingCrashStore: PendingCrashStore? = null,
     private val appUpdateManager: AppUpdateManager = UnsupportedAppUpdateManager,
     private val relayManager: RelayTransportManager? = null,
+    private val platformPush: PlatformPushBridge = NoOpPlatformPushBridge,
 ) {
+    private val pushCoordinator = PushNotificationsCoordinator(
+        api = api,
+        credentialStore = credentialStore,
+        platformPush = platformPush,
+        nowMs = nowMs,
+    )
+    private var pushTestTimeoutJob: Job? = null
+    private var pushTestTimeoutMs: Long = 30_000L
     private val pinnedReceiptSigners = mutableMapOf<String, Pair<String, ByteArray>>()
     private val edgeSlmCoordinator = EdgeSlmCoordinator(
         store = localStore,
@@ -1025,10 +1068,14 @@ class AuraAppController(
             }
 
             relayManager?.setPersistentRoute(paired.toRelayRouteConfig())
-            connectAndSync(paired)
-            checkSetupProgressIfNeeded(paired)
-            flushPendingCrashReport(paired)
-            if (!paired.appLockEnabled) {
+            val syncedPaired = pushCoordinator.syncPermissionOnStart(paired)
+            if (syncedPaired != paired) {
+                _state.update { it.copy(paired = syncedPaired) }
+            }
+            connectAndSync(syncedPaired)
+            checkSetupProgressIfNeeded(syncedPaired)
+            flushPendingCrashReport(syncedPaired)
+            if (!syncedPaired.appLockEnabled) {
                 flushPendingDeepLink()
                 flushPendingShare()
             }
@@ -1038,6 +1085,7 @@ class AuraAppController(
     fun onAppBackgrounded() {
         appInForeground = false
         lastBackgroundedAtMs = nowMs()
+        sendAppForegroundFrame(false)
         if (_state.value.talk.active) {
             realtime.flushCursorAsync(scope)
         } else {
@@ -1059,6 +1107,31 @@ class AuraAppController(
         }
         lastBackgroundedAtMs = null
         realtime.resumeFromBackground()
+        if (paired != null) {
+            scope.launch {
+                val synced = pushCoordinator.syncPermissionOnStart(paired)
+                if (synced != paired) {
+                    _state.update {
+                        it.copy(
+                            paired = synced,
+                            pushNotifications = it.pushNotifications.copy(
+                                status = if (!platformPush.hasNotificationPermission()) {
+                                    PushUiStatus.PERMISSION_DENIED
+                                } else {
+                                    PushUiStatus.OFF_BY_OWNER
+                                },
+                            ),
+                        )
+                    }
+                } else if (_state.value.route == AppRoute.ONBOARDING &&
+                    _state.value.onboardingStep == 3 &&
+                    _state.value.pushNotifications.status == PushUiStatus.PERMISSION_DENIED &&
+                    platformPush.hasNotificationPermission()
+                ) {
+                    onNotificationPermissionResult(true)
+                }
+            }
+        }
         if (paired != null && !_state.value.appLocked) {
             checkSetupProgressIfNeeded(paired)
         }
@@ -1551,6 +1624,7 @@ class AuraAppController(
                             onboardingError = null,
                         )
                     }
+                    refreshPushNotificationState(outcome.state)
                 }
                 PairPollOutcome.Rejected -> {
                     pairingCoordinator.clearTransientPairingRoute()
@@ -2874,17 +2948,7 @@ class AuraAppController(
     }
 
     fun unregisterPush() {
-        scope.launch {
-            val paired = _state.value.paired ?: return@launch
-            try {
-                api.unregisterPush(paired.baseUrl, paired.credential)
-                val updated = paired.copy(pushProvider = null, pushTarget = null)
-                credentialStore.save(updated)
-                _state.update { it.copy(paired = updated, toastMessage = "Push notifications disabled") }
-            } catch (e: Exception) {
-                showToast(e.message ?: "Failed to unregister push", isError = true)
-            }
-        }
+        turnOffNotifications()
     }
 
     fun enterTalkMode(startInStandby: Boolean = false) {
@@ -3422,25 +3486,344 @@ class AuraAppController(
         }
     }
 
-    fun setQuietHoursEnabled(enabled: Boolean) {
-        scope.launch {
-            credentialStore.updatePreferences(quietHoursEnabled = enabled)
-            _state.update { it.copy(paired = it.paired?.copy(quietHoursEnabled = enabled)) }
+    fun setPairNotifyQuietHoursChecked(checked: Boolean) {
+        _state.update {
+            it.copy(pushNotifications = it.pushNotifications.copy(pairQuietHoursChecked = checked))
         }
     }
 
-    fun updateQuietHoursSchedule(startMinutes: Int, endMinutes: Int) {
-        val normStart = dev.aura.mobile.security.QuietHoursPolicy.normalizeMinutes(startMinutes)
-        val normEnd = dev.aura.mobile.security.QuietHoursPolicy.normalizeMinutes(endMinutes)
+    fun togglePushLearnMore() {
+        _state.update {
+            it.copy(
+                pushNotifications = it.pushNotifications.copy(
+                    showLearnMore = !it.pushNotifications.showLearnMore,
+                ),
+            )
+        }
+    }
+
+    internal fun setPushTestTimeoutForTest(timeoutMs: Long) {
+        pushTestTimeoutMs = timeoutMs
+    }
+
+    fun refreshPushNotificationState(targetPaired: PairedDeviceState? = null) {
         scope.launch {
-            credentialStore.updateQuietHoursSchedule(normStart, normEnd)
-            _state.update {
-                it.copy(
-                    paired = it.paired?.copy(
-                        quietHoursStartMinutes = normStart,
-                        quietHoursEndMinutes = normEnd,
+            val paired = targetPaired ?: _state.value.paired ?: return@launch
+            val synced = pushCoordinator.syncPermissionOnStart(paired)
+            if (synced != paired) {
+                _state.update { it.copy(paired = synced) }
+            }
+            val avail = pushCoordinator.inspectAvailability(synced)
+            val hasConfigAdmin = "config_admin" in synced.capabilities
+            val quietSnapshot = if (hasConfigAdmin) {
+                val doc = try {
+                    api.getConfig(synced.baseUrl, synced.credential)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                    _state.value.configControl.document
+                }
+                parseServerQuietHoursSnapshot(doc, hasConfigAdmin = true)
+            } else {
+                ServerQuietHoursSnapshot(loaded = false, canEdit = false)
+            }
+            val resolvedStatus = when {
+                !platformPush.hasNotificationPermission() && synced.pushConsentGiven -> PushUiStatus.PERMISSION_DENIED
+                !synced.pushProvider.isNullOrBlank() && !synced.pushTarget.isNullOrBlank() -> PushUiStatus.ACTIVE
+                _state.value.pushNotifications.status == PushUiStatus.REGISTRATION_LOST -> PushUiStatus.REGISTRATION_LOST
+                !synced.pushConsentGiven && _state.value.route != AppRoute.ONBOARDING &&
+                    avail.status == PushUiStatus.READY_TO_ASK -> PushUiStatus.OFF_BY_OWNER
+                else -> avail.status
+            }
+            val resolvedDisclosure = when {
+                !synced.pushProvider.isNullOrBlank() -> PushCopy.disclosureFor(
+                    synced.pushProvider,
+                    synced.unifiedPushDistributorName ?: avail.distributor?.displayName,
+                )
+                else -> avail.disclosure
+            }
+            _state.update { st ->
+                st.copy(
+                    pushNotifications = st.pushNotifications.copy(
+                        status = resolvedStatus,
+                        disclosure = resolvedDisclosure,
+                        quietHours = quietSnapshot,
                     ),
                 )
+            }
+        }
+    }
+
+    fun onNotificationPermissionResult(granted: Boolean) {
+        val paired = _state.value.paired ?: return
+        if (!granted) {
+            _state.update {
+                it.copy(
+                    pushNotifications = it.pushNotifications.copy(
+                        status = PushUiStatus.PERMISSION_DENIED,
+                        busy = false,
+                    ),
+                )
+            }
+            return
+        }
+        scope.launch {
+            _state.update {
+                it.copy(pushNotifications = it.pushNotifications.copy(busy = true))
+            }
+            val pn = _state.value.pushNotifications
+            if (_state.value.route == AppRoute.ONBOARDING &&
+                _state.value.onboardingStep == 3 &&
+                pn.quietHours.canEdit &&
+                pn.quietHours.isFromDefault &&
+                pn.pairQuietHoursChecked
+            ) {
+                applyDefaultServerQuietHours(paired)
+            }
+            when (val result = pushCoordinator.register(paired, markConsent = true)) {
+                is PushRegistrationResult.Registered -> {
+                    val disclosure = PushCopy.disclosureFor(result.provider, result.distributorName)
+                    _state.update {
+                        it.copy(
+                            paired = result.updatedState,
+                            pushNotifications = it.pushNotifications.copy(
+                                status = PushUiStatus.ACTIVE,
+                                busy = false,
+                                disclosure = disclosure,
+                            ),
+                        )
+                    }
+                    if (_state.value.route == AppRoute.ONBOARDING && _state.value.onboardingStep == 3) {
+                        completeOnboarding()
+                    } else {
+                        showToast("Notifications turned on")
+                    }
+                }
+                PushRegistrationResult.PermissionDenied -> {
+                    _state.update {
+                        it.copy(
+                            pushNotifications = it.pushNotifications.copy(
+                                status = PushUiStatus.PERMISSION_DENIED,
+                                busy = false,
+                            ),
+                        )
+                    }
+                }
+                PushRegistrationResult.ServiceUnreachable -> {
+                    _state.update {
+                        it.copy(
+                            pushNotifications = it.pushNotifications.copy(
+                                status = PushUiStatus.SERVICE_UNREACHABLE,
+                                busy = false,
+                            ),
+                        )
+                    }
+                }
+                PushRegistrationResult.GatewayForbidden -> {
+                    _state.update {
+                        it.copy(
+                            pushNotifications = it.pushNotifications.copy(
+                                status = PushUiStatus.GATEWAY_FORBIDDEN,
+                                busy = false,
+                            ),
+                        )
+                    }
+                }
+                PushRegistrationResult.Unavailable -> {
+                    _state.update {
+                        it.copy(
+                            pushNotifications = it.pushNotifications.copy(
+                                status = PushUiStatus.UNAVAILABLE,
+                                busy = false,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun applyDefaultServerQuietHours(paired: PairedDeviceState) {
+        try {
+            val doc = api.getConfig(paired.baseUrl, paired.credential)
+            val snap = parseServerQuietHoursSnapshot(doc, hasConfigAdmin = "config_admin" in paired.capabilities)
+            if (!snap.canEdit || !snap.isFromDefault) return
+            val patch = buildJsonObject {
+                putJsonObject("broadcast") {
+                    putJsonObject("quiet_hours") {
+                        put("enabled", true)
+                        put("start", "22:00")
+                        put("end", "07:00")
+                    }
+                }
+            }
+            api.applyConfig(
+                baseUrl = paired.baseUrl,
+                credential = paired.credential,
+                request = ConfigApplyRequest(
+                    baseRevision = doc.activeRevision,
+                    patch = patch,
+                    reason = "Enable default quiet hours from phone onboarding",
+                ),
+            )
+            _state.update {
+                it.copy(
+                    pushNotifications = it.pushNotifications.copy(
+                        quietHours = snap.copy(
+                            enabled = true,
+                            start = "22:00",
+                            end = "07:00",
+                            isFromDefault = false,
+                        ),
+                    ),
+                )
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+        }
+    }
+
+    fun toggleServerQuietHours(enabled: Boolean) {
+        val paired = _state.value.paired ?: return
+        if ("config_admin" !in paired.capabilities) return
+        scope.launch {
+            try {
+                val doc = api.getConfig(paired.baseUrl, paired.credential)
+                val snap = parseServerQuietHoursSnapshot(doc, hasConfigAdmin = true)
+                if (!snap.canEdit) return@launch
+                val patch = buildJsonObject {
+                    putJsonObject("broadcast") {
+                        putJsonObject("quiet_hours") {
+                            put("enabled", enabled)
+                        }
+                    }
+                }
+                api.applyConfig(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    request = ConfigApplyRequest(
+                        baseRevision = doc.activeRevision,
+                        patch = patch,
+                        reason = if (enabled) "Enable quiet hours" else "Disable quiet hours",
+                    ),
+                )
+                _state.update {
+                    it.copy(
+                        pushNotifications = it.pushNotifications.copy(
+                            quietHours = snap.copy(enabled = enabled, isFromDefault = false),
+                        ),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                showToast(e.message ?: "Couldn't update quiet hours", isError = true)
+            }
+        }
+    }
+
+    fun turnOffNotifications() {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(pushNotifications = it.pushNotifications.copy(busy = true)) }
+            try {
+                val updated = pushCoordinator.turnOff(paired)
+                pushTestTimeoutJob?.cancel()
+                pushTestTimeoutJob = null
+                _state.update {
+                    it.copy(
+                        paired = updated,
+                        pushNotifications = it.pushNotifications.copy(
+                            status = PushUiStatus.OFF_BY_OWNER,
+                            busy = false,
+                            testPhase = PushTestPhase.IDLE,
+                            testDeliveryId = null,
+                            testAfterMs = null,
+                        ),
+                        toastMessage = "Notifications turned off",
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                _state.update { it.copy(pushNotifications = it.pushNotifications.copy(busy = false)) }
+                showToast(e.message ?: "Failed to turn off notifications", isError = true)
+            }
+        }
+    }
+
+    fun sendSelfPushTest() {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            pushTestTimeoutJob?.cancel()
+            _state.update {
+                it.copy(
+                    pushNotifications = it.pushNotifications.copy(
+                        testPhase = PushTestPhase.SENDING,
+                        testDeliveryId = null,
+                        testAfterMs = null,
+                    ),
+                )
+            }
+            try {
+                val res = api.sendPushTest(paired.baseUrl, paired.credential, paired.deviceId)
+                val deliveryId = res.deliveryId.trim()
+                _state.update {
+                    it.copy(
+                        pushNotifications = it.pushNotifications.copy(
+                            testPhase = PushTestPhase.SENDING,
+                            testDeliveryId = deliveryId,
+                        ),
+                    )
+                }
+                pushTestTimeoutJob = scope.launch {
+                    delay(pushTestTimeoutMs)
+                    _state.update { st ->
+                        if (st.pushNotifications.testPhase == PushTestPhase.SENDING &&
+                            st.pushNotifications.testDeliveryId == deliveryId
+                        ) {
+                            st.copy(
+                                pushNotifications = st.pushNotifications.copy(
+                                    testPhase = PushTestPhase.NOT_ARRIVED,
+                                ),
+                            )
+                        } else {
+                            st
+                        }
+                    }
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        pushNotifications = it.pushNotifications.copy(
+                            testPhase = PushTestPhase.NOT_ARRIVED,
+                        ),
+                    )
+                }
+                showToast(e.message ?: "Couldn't send test notification", isError = true)
+            }
+        }
+    }
+
+    fun onLocalPushTestShown(deliveryId: String) {
+        val clean = deliveryId.trim()
+        if (clean.isEmpty()) return
+        _state.update { st ->
+            val currentId = st.pushNotifications.testDeliveryId
+            if (currentId == null || currentId == clean) {
+                pushTestTimeoutJob?.cancel()
+                pushTestTimeoutJob = null
+                st.copy(
+                    pushNotifications = st.pushNotifications.copy(
+                        testPhase = PushTestPhase.ARRIVED,
+                        testDeliveryId = clean,
+                    ),
+                )
+            } else {
+                st
             }
         }
     }
@@ -3449,14 +3832,33 @@ class AuraAppController(
         scope.launch {
             val paired = _state.value.paired ?: return@launch
             try {
+                val keys = dev.aura.mobile.crypto.WebPushCrypto.generateKeyMaterial()
                 api.registerPush(
                     baseUrl = paired.baseUrl,
                     credential = paired.credential,
-                    request = PushRegistrationRequest(pushProvider = provider, pushTarget = target),
+                    request = PushRegistrationRequest(
+                        pushProvider = provider,
+                        pushTarget = target,
+                        p256dh = keys.publicKeyB64Url,
+                        auth = keys.authSecretB64Url,
+                    ),
                 )
-                val updated = paired.copy(pushProvider = provider, pushTarget = target)
+                val updated = paired.copy(
+                    pushProvider = provider,
+                    pushTarget = target,
+                    pushP256PubKeyB64Url = keys.publicKeyB64Url,
+                    pushP256PrivKeyB64Url = keys.privateKeyB64Url,
+                    pushAuthSecretB64Url = keys.authSecretB64Url,
+                    pushConsentGiven = true,
+                )
                 credentialStore.save(updated)
-                _state.update { it.copy(paired = updated, toastMessage = "Push notifications registered") }
+                _state.update {
+                    it.copy(
+                        paired = updated,
+                        pushNotifications = it.pushNotifications.copy(status = PushUiStatus.ACTIVE),
+                        toastMessage = "Push notifications registered",
+                    )
+                }
             } catch (e: Exception) {
                 showToast(e.message ?: "Push registration failed", isError = true)
             }
@@ -3512,7 +3914,10 @@ class AuraAppController(
             configRestartWaitJob = null
             setupRestartWaitJob?.cancel()
             setupRestartWaitJob = null
+            pushTestTimeoutJob?.cancel()
+            pushTestTimeoutJob = null
             stopSetupBackgroundJobs()
+            pushCoordinator.cleanupOnDisconnect()
             resentBudgetCardKeys.clear()
             webQrInspectGen++
             webSessionsGen++
@@ -4583,6 +4988,7 @@ class AuraAppController(
             }
             is RealtimeEvent.Resumed -> {
                 scope.launch {
+                    sendAppForegroundFrame(appInForeground)
                     if (paired != null) {
                         flushOutboxSafe()
                     }
@@ -4591,6 +4997,7 @@ class AuraAppController(
             }
             is RealtimeEvent.SyncRequired -> {
                 scope.launch {
+                    sendAppForegroundFrame(appInForeground)
                     if (paired != null) {
                         refreshSessionsAndApprovals(paired)
                         val sid = _state.value.activeSessionId
@@ -4629,6 +5036,80 @@ class AuraAppController(
                                 )
                             }
                             refreshPersonasAsync()
+                            if (_state.value.route == AppRoute.SETTINGS) {
+                                refreshPushNotificationState()
+                            }
+                        }
+                    }
+                    "device.push.changed" -> {
+                        val payload = frame.payload?.let {
+                            runCatching { AuraWireJson.decodeFromJsonElement(DevicePushChangedPayload.serializer(), it) }.getOrNull()
+                        }
+                        if (payload != null && payload.deviceId == paired.deviceId) {
+                            when (payload.state.trim().lowercase()) {
+                                "unreachable" -> {
+                                    val cleared = paired.copy(pushProvider = null, pushTarget = null)
+                                    credentialStore.save(cleared)
+                                    _state.update {
+                                        it.copy(
+                                            paired = cleared,
+                                            pushNotifications = it.pushNotifications.copy(
+                                                status = PushUiStatus.REGISTRATION_LOST,
+                                            ),
+                                        )
+                                    }
+                                }
+                                "off" -> {
+                                    val cleared = paired.copy(pushProvider = null, pushTarget = null, pushConsentGiven = false)
+                                    credentialStore.save(cleared)
+                                    _state.update {
+                                        it.copy(
+                                            paired = cleared,
+                                            pushNotifications = it.pushNotifications.copy(
+                                                status = PushUiStatus.OFF_BY_OWNER,
+                                                testPhase = PushTestPhase.IDLE,
+                                            ),
+                                        )
+                                    }
+                                }
+                                "on" -> {
+                                    _state.update {
+                                        it.copy(
+                                            pushNotifications = it.pushNotifications.copy(
+                                                status = PushUiStatus.ACTIVE,
+                                                disclosure = if (payload.provider.isNotBlank()) {
+                                                    PushCopy.disclosureFor(payload.provider, paired.unifiedPushDistributorName)
+                                                } else {
+                                                    it.pushNotifications.disclosure
+                                                },
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "push.result" -> {
+                        val payload = frame.payload?.let {
+                            runCatching { AuraWireJson.decodeFromJsonElement(PushResultPayload.serializer(), it) }.getOrNull()
+                        }
+                        if (payload != null && payload.deviceId == paired.deviceId) {
+                            pushTestTimeoutJob?.cancel()
+                            pushTestTimeoutJob = null
+                            val nextPhase = if (payload.result.equals("arrived", ignoreCase = true)) {
+                                PushTestPhase.ARRIVED
+                            } else {
+                                PushTestPhase.NOT_ARRIVED
+                            }
+                            _state.update {
+                                it.copy(
+                                    pushNotifications = it.pushNotifications.copy(
+                                        testPhase = nextPhase,
+                                        testDeliveryId = payload.deliveryId.ifBlank { it.pushNotifications.testDeliveryId },
+                                        testAfterMs = payload.afterMs,
+                                    ),
+                                )
+                            }
                         }
                     }
                     "system.update.progress" -> {
@@ -9473,9 +9954,24 @@ class AuraAppController(
         runCatching { runtime.flushOfflineEvents() }
     }
 
+    private fun sendAppForegroundFrame(active: Boolean) {
+        if (_state.value.paired == null) return
+        scope.launch {
+            realtime.sendJsonFrame(
+                stream = "system",
+                type = "app.foreground",
+                payload = AuraWireJson.encodeToJsonElement(
+                    AppForegroundPayload.serializer(),
+                    AppForegroundPayload(active = active),
+                ),
+            )
+        }
+    }
+
     fun onAppForegroundChanged(foreground: Boolean) {
         appInForeground = foreground
         val paired = _state.value.paired ?: return
+        sendAppForegroundFrame(foreground)
         if (nodeCapabilityGranted != true && "nodes" !in paired.capabilities) return
         scope.launch {
             realtime.sendNodeFrame(

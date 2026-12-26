@@ -3,7 +3,6 @@ package appdevice
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/egress"
@@ -54,29 +53,14 @@ func (s *FCMSender) Send(ctx context.Context, dev *Device, payload *PushWakeupPa
 	if ttl <= 0 {
 		ttl = 24 * time.Hour
 	}
-	var err error
-	if len(payload.Ciphertext) > 0 {
-		encodedBody, encErr := relayproto.EncodeWebPushGatewayBody(payload.Ciphertext)
-		if encErr != nil {
-			return &PushSendError{Kind: PushErrorPermanent, Code: string(ErrorCodePushInvalid), Message: "invalid encrypted fcm body", Err: encErr}
-		}
-		err = s.sender.SendEncrypted(ctx, dev.PushTarget, encodedBody, priority, ttl)
-	} else {
-		err = s.sender.Send(ctx, &pushfcm.Message{
-			Token: dev.PushTarget,
-			Data: map[string]string{
-				"v":            strconv.Itoa(payload.V),
-				"event_type":   payload.EventType,
-				"ref_id":       payload.RefID,
-				"priority":     payload.Priority,
-				"collapse_key": payload.CollapseKey,
-				"sent_at":      payload.SentAt,
-			},
-			Priority:    priority,
-			TTL:         ttl,
-			CollapseKey: payload.CollapseKey,
-		})
+	if len(payload.Ciphertext) == 0 {
+		return &PushSendError{Kind: PushErrorPermanent, Code: string(ErrorCodePushInvalid), Message: "fcm push requires encrypted payload"}
 	}
+	encodedBody, encErr := relayproto.EncodeWebPushGatewayBody(payload.Ciphertext)
+	if encErr != nil {
+		return &PushSendError{Kind: PushErrorPermanent, Code: string(ErrorCodePushInvalid), Message: "invalid encrypted fcm body", Err: encErr}
+	}
+	err := s.sender.SendEncrypted(ctx, dev.PushTarget, encodedBody, priority, ttl)
 	if err == nil {
 		return nil
 	}

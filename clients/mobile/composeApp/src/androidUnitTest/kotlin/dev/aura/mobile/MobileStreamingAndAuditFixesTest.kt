@@ -597,14 +597,12 @@ class MobileStreamingAndAuditFixesTest {
             appLockEnabled: Boolean?,
             palette: AuraPalette?,
             themeMode: AuraThemeMode?,
-            quietHoursEnabled: Boolean?,
         ) {
             val cur = state ?: return
             state = cur.copy(
                 appLockEnabled = appLockEnabled ?: cur.appLockEnabled,
                 palette = palette ?: cur.palette,
                 themeMode = themeMode ?: cur.themeMode,
-                quietHoursEnabled = quietHoursEnabled ?: cur.quietHoursEnabled,
             )
         }
         override suspend fun wipeAll() { state = null }

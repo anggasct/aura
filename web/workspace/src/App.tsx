@@ -1300,6 +1300,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [latestSecurityFrame, setLatestSecurityFrame] = useState<HubFrame | null>(null);
   const [latestConfigFrame, setLatestConfigFrame] = useState<HubFrame | null>(null);
   const [latestSystemUpdateFrame, setLatestSystemUpdateFrame] = useState<HubFrame | null>(null);
+  const [latestPushFrame, setLatestPushFrame] = useState<HubFrame | null>(null);
   const [serverDriftEvent, setServerDriftEvent] = useState<ServerVersionDriftEvent | null>(null);
   const [securityNowMs, setSecurityNowMs] = useState(() => Date.now());
 
@@ -2723,6 +2724,11 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               });
             }
           }
+        } else if (
+          frame.stream === 'system' &&
+          (frame.type === 'device.push.changed' || frame.type === 'push.result')
+        ) {
+          setLatestPushFrame(frame);
         } else if (frame.stream === 'system' && frame.type === 'project.changed') {
           const changed = payload as unknown as ProjectChangedPayload;
           if (changed.project_id) {
@@ -5219,6 +5225,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     latestConfigFrame={latestConfigFrame}
                     latestSecurityFrame={latestSecurityFrame}
                     latestSystemUpdateFrame={latestSystemUpdateFrame}
+                    latestPushFrame={latestPushFrame}
                     themeMode={themeMode}
                     palette={palette}
                     onChangeThemeMode={handleChangeThemeMode}

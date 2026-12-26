@@ -916,13 +916,11 @@ class RemoteNodeExecutionAndMeshUxTest {
             appLockEnabled: Boolean?,
             palette: dev.aura.mobile.security.AuraPalette?,
             themeMode: dev.aura.mobile.security.AuraThemeMode?,
-            quietHoursEnabled: Boolean?,
         ) {
             state = state?.copy(
                 appLockEnabled = appLockEnabled ?: state!!.appLockEnabled,
                 palette = palette ?: state!!.palette,
                 themeMode = themeMode ?: state!!.themeMode,
-                quietHoursEnabled = quietHoursEnabled ?: state!!.quietHoursEnabled,
             )
         }
         override suspend fun wipeAll() { state = null }

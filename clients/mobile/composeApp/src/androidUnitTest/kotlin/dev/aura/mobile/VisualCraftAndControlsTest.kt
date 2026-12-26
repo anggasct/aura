@@ -1,18 +1,18 @@
 package dev.aura.mobile
 
-import androidx.core.app.NotificationCompat
-import dev.aura.mobile.android.AndroidPushNotifications
 import dev.aura.mobile.domain.ApprovalCoordinator
 import dev.aura.mobile.domain.OutboxCoordinator
 import dev.aura.mobile.domain.PairingCoordinator
+import dev.aura.mobile.domain.PushMessageProcessor
+import dev.aura.mobile.domain.PushNotificationChannel
 import dev.aura.mobile.domain.RevocationCoordinator
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.network.AuraRealtimeClient
 import dev.aura.mobile.protocol.ActivityRunItem
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ClarificationView
+import dev.aura.mobile.protocol.EncryptedPushPayload
 import dev.aura.mobile.protocol.HubFrame
-import dev.aura.mobile.protocol.PushWakeupPayload
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.TalkPhase
 import dev.aura.mobile.protocol.TalkPreferences
@@ -23,7 +23,6 @@ import dev.aura.mobile.security.AuraThemeMode
 import dev.aura.mobile.security.DevicePublicKey
 import dev.aura.mobile.security.HardwareKeyStore
 import dev.aura.mobile.security.PairedDeviceState
-import dev.aura.mobile.security.QuietHoursPolicy
 import dev.aura.mobile.security.SecureCredentialStore
 import dev.aura.mobile.security.UnlockSignature
 import dev.aura.mobile.storage.AuraLocalStore
@@ -72,72 +71,38 @@ import org.junit.Test
 class VisualCraftAndControlsTest {
 
     @Test
-    fun quietHoursPolicyHandlesNormalAndMidnightWrapRanges() {
-        assertTrue(QuietHoursPolicy.isQuietNow(nowMinutes = 10 * 60, startMinutes = 9 * 60, endMinutes = 17 * 60, enabled = true))
-        assertTrue(QuietHoursPolicy.isQuietNow(nowMinutes = 9 * 60, startMinutes = 9 * 60, endMinutes = 17 * 60, enabled = true))
-        assertFalse(QuietHoursPolicy.isQuietNow(nowMinutes = 17 * 60, startMinutes = 9 * 60, endMinutes = 17 * 60, enabled = true))
-        assertFalse(QuietHoursPolicy.isQuietNow(nowMinutes = 8 * 60, startMinutes = 9 * 60, endMinutes = 17 * 60, enabled = true))
-
-        assertTrue(QuietHoursPolicy.isQuietNow(nowMinutes = 22 * 60, startMinutes = 22 * 60, endMinutes = 7 * 60, enabled = true))
-        assertTrue(QuietHoursPolicy.isQuietNow(nowMinutes = 23 * 60 + 59, startMinutes = 22 * 60, endMinutes = 7 * 60, enabled = true))
-        assertTrue(QuietHoursPolicy.isQuietNow(nowMinutes = 0, startMinutes = 22 * 60, endMinutes = 7 * 60, enabled = true))
-        assertTrue(QuietHoursPolicy.isQuietNow(nowMinutes = 6 * 60 + 59, startMinutes = 22 * 60, endMinutes = 7 * 60, enabled = true))
-        assertFalse(QuietHoursPolicy.isQuietNow(nowMinutes = 7 * 60, startMinutes = 22 * 60, endMinutes = 7 * 60, enabled = true))
-        assertFalse(QuietHoursPolicy.isQuietNow(nowMinutes = 14 * 60, startMinutes = 22 * 60, endMinutes = 7 * 60, enabled = true))
-        assertFalse(QuietHoursPolicy.isQuietNow(nowMinutes = 21 * 60 + 59, startMinutes = 22 * 60, endMinutes = 7 * 60, enabled = true))
-
-        assertFalse(QuietHoursPolicy.isQuietNow(nowMinutes = 23 * 60, startMinutes = 22 * 60, endMinutes = 7 * 60, enabled = false))
-        assertFalse(QuietHoursPolicy.isQuietNow(nowMinutes = 22 * 60, startMinutes = 22 * 60, endMinutes = 22 * 60, enabled = true))
-        assertEquals("22:00", QuietHoursPolicy.formatMinutes(22 * 60))
-        assertEquals("07:05", QuietHoursPolicy.formatMinutes(7 * 60 + 5))
-    }
-
-    @Test
-    fun pushNotificationsRespectQuietHoursPolicy() {
-        val pairedQuiet = samplePairedState().copy(
-            quietHoursEnabled = true,
-            quietHoursStartMinutes = 22 * 60,
-            quietHoursEndMinutes = 7 * 60,
+    fun encryptedPushDisplayNeverSilencesQuestionsLocally() {
+        val approvalSpec = PushMessageProcessor.buildDisplaySpec(
+            EncryptedPushPayload(
+                v = 1,
+                deliveryId = "del_1",
+                event = "approval",
+                ref = "tok-1",
+                title = "Aura needs your OK",
+                text = "Run a command, in Move nightly backups",
+                sentAt = "2026-12-26T23:30:00Z",
+            ),
         )
-        val approvalPayload = PushWakeupPayload(
-            v = 1,
-            eventType = "approval",
-            refId = "tok-1",
-            priority = "high",
-            sentAt = "2026-12-19T05:00:00Z",
-        )
+        assertEquals(PushNotificationChannel.APPROVALS, approvalSpec.channel)
+        assertTrue(approvalSpec.highPriority)
+        assertTrue(approvalSpec.visibilityPrivate)
+        assertEquals("Aura needs your OK", approvalSpec.title)
+        assertEquals("Run a command, in Move nightly backups", approvalSpec.text)
 
-        val duringQuietLate = AndroidPushNotifications.resolveNotificationDelivery(
-            payload = approvalPayload,
-            paired = pairedQuiet,
-            nowMinutes = 23 * 60 + 30,
+        val doneSpec = PushMessageProcessor.buildDisplaySpec(
+            EncryptedPushPayload(
+                v = 1,
+                deliveryId = "del_2",
+                event = "turn_completed",
+                ref = "sess-1",
+                title = "Done: Backups",
+                text = "All files verified.",
+                sentAt = "2026-12-26T07:05:00Z",
+            ),
         )
-        assertTrue(duringQuietLate.silent)
-        assertEquals(NotificationCompat.PRIORITY_LOW, duringQuietLate.priority)
-
-        val duringQuietEarly = AndroidPushNotifications.resolveNotificationDelivery(
-            payload = approvalPayload,
-            paired = pairedQuiet,
-            nowMinutes = 2 * 60 + 15,
-        )
-        assertTrue(duringQuietEarly.silent)
-        assertEquals(NotificationCompat.PRIORITY_LOW, duringQuietEarly.priority)
-
-        val outsideQuiet = AndroidPushNotifications.resolveNotificationDelivery(
-            payload = approvalPayload,
-            paired = pairedQuiet,
-            nowMinutes = 12 * 60,
-        )
-        assertFalse(outsideQuiet.silent)
-        assertEquals(NotificationCompat.PRIORITY_HIGH, outsideQuiet.priority)
-
-        val quietDisabled = AndroidPushNotifications.resolveNotificationDelivery(
-            payload = approvalPayload,
-            paired = pairedQuiet.copy(quietHoursEnabled = false),
-            nowMinutes = 23 * 60 + 30,
-        )
-        assertFalse(quietDisabled.silent)
-        assertEquals(NotificationCompat.PRIORITY_HIGH, quietDisabled.priority)
+        assertEquals(PushNotificationChannel.TASKS, doneSpec.channel)
+        assertFalse(doneSpec.highPriority)
+        assertTrue(doneSpec.visibilityPrivate)
     }
 
     @Test
@@ -694,13 +659,11 @@ class VisualCraftAndControlsTest {
             appLockEnabled: Boolean?,
             palette: AuraPalette?,
             themeMode: AuraThemeMode?,
-            quietHoursEnabled: Boolean?,
         ) {
             state = state?.copy(
                 appLockEnabled = appLockEnabled ?: state?.appLockEnabled ?: false,
                 palette = palette ?: state?.palette ?: AuraPalette.MONOCHROME,
                 themeMode = themeMode ?: state?.themeMode ?: AuraThemeMode.SYSTEM,
-                quietHoursEnabled = quietHoursEnabled ?: state?.quietHoursEnabled ?: true,
             )
         }
         override suspend fun wipeAll() {

@@ -97,8 +97,13 @@ import dev.aura.mobile.protocol.PersonasResponse
 import dev.aura.mobile.protocol.PreviewStaleEnvelope
 import dev.aura.mobile.protocol.ProjectEnvelopeResponse
 import dev.aura.mobile.protocol.ProjectFolderEnvelopeResponse
+import dev.aura.mobile.protocol.PushAckRequest
+import dev.aura.mobile.protocol.PushGatewayRegisterRequest
+import dev.aura.mobile.protocol.PushGatewayRegisterResponse
+import dev.aura.mobile.protocol.PushOptionsResponse
 import dev.aura.mobile.protocol.PushRegistrationRequest
 import dev.aura.mobile.protocol.PushRegistrationResponse
+import dev.aura.mobile.protocol.PushTestResponse
 import dev.aura.mobile.protocol.ResolveApprovalRequest
 import dev.aura.mobile.protocol.ResolveApprovalResponse
 import dev.aura.mobile.protocol.ReviewerPauseResult
@@ -317,6 +322,17 @@ class AuraApiClient(
         return decodeOrThrow(response)
     }
 
+    suspend fun getPushOptions(
+        baseUrl: String,
+        credential: String,
+    ): PushOptionsResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/device/push/options"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
     suspend fun registerPush(
         baseUrl: String,
         credential: String,
@@ -339,6 +355,75 @@ class AuraApiClient(
         if (!response.status.isSuccess()) {
             throwParsedError(response)
         }
+    }
+
+    suspend fun clearDevicePush(
+        baseUrl: String,
+        credential: String,
+        deviceId: String,
+    ) {
+        val cleanId = deviceId.trim()
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/devices/$cleanId/push"
+        val response = httpClient.delete(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        if (!response.status.isSuccess()) {
+            throwParsedError(response)
+        }
+    }
+
+    suspend fun ackPushDelivery(
+        baseUrl: String,
+        credential: String,
+        deliveryId: String,
+        shown: Boolean,
+    ) {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/device/push/ack"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(PushAckRequest.serializer(), PushAckRequest(deliveryId, shown)))
+        }
+        if (!response.status.isSuccess()) {
+            throwParsedError(response)
+        }
+    }
+
+    suspend fun sendPushTest(
+        baseUrl: String,
+        credential: String,
+        deviceId: String,
+    ): PushTestResponse {
+        val cleanId = deviceId.trim()
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/devices/$cleanId/push/test"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun registerWithPushGateway(
+        gatewayUrl: String,
+        token: String,
+        projectId: String,
+        serverKeyB64Url: String,
+    ): PushGatewayRegisterResponse {
+        val base = gatewayUrl.trim().trimEnd('/')
+        val url = "$base/v1/push/register"
+        val response = httpClient.post(url) {
+            contentType(ContentType.Application.Json)
+            setBody(
+                AuraWireJson.encodeToString(
+                    PushGatewayRegisterRequest.serializer(),
+                    PushGatewayRegisterRequest(
+                        token = token,
+                        projectId = projectId,
+                        serverKey = serverKeyB64Url,
+                    ),
+                ),
+            )
+        }
+        return decodeOrThrow(response)
     }
 
     suspend fun listPersonas(baseUrl: String, credential: String): PersonasResponse {

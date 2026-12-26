@@ -96,6 +96,34 @@ actual object PlatformCrypto {
         throw UnsupportedOperationException("X25519 agreement unavailable on iOS target")
     }
 
+    actual fun p256GenerateKeyPair(): Pair<ByteArray, ByteArray> {
+        throw UnsupportedOperationException("P-256 key generation unavailable on iOS target")
+    }
+
+    actual fun p256PublicKeyFromPrivate(privateKey32: ByteArray): ByteArray {
+        throw UnsupportedOperationException("P-256 public key derivation unavailable on iOS target")
+    }
+
+    actual fun p256KeyAgreement(privateKey32: ByteArray, peerPublicKey65: ByteArray): ByteArray {
+        throw UnsupportedOperationException("P-256 agreement unavailable on iOS target")
+    }
+
+    actual fun aes128GcmSeal(
+        key16: ByteArray,
+        nonce12: ByteArray,
+        plaintext: ByteArray,
+        aad: ByteArray,
+    ): ByteArray {
+        throw UnsupportedOperationException("AES-128-GCM seal unavailable on iOS target")
+    }
+
+    actual fun aes128GcmOpen(
+        key16: ByteArray,
+        nonce12: ByteArray,
+        ciphertextWithTag: ByteArray,
+        aad: ByteArray,
+    ): ByteArray? = null
+
     actual fun aes256GcmSeal(
         key32: ByteArray,
         nonce12: ByteArray,

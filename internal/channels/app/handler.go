@@ -842,6 +842,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.handlePushTest(w, r, dev, targetID)
 			return
 		}
+	case strings.HasPrefix(path, "/v1/app/devices/") && strings.HasSuffix(path, "/push") && r.Method == http.MethodDelete:
+		targetID := strings.TrimSuffix(strings.TrimPrefix(path, "/v1/app/devices/"), "/push")
+		if targetID != "" && !strings.Contains(targetID, "/") {
+			h.handleDeleteDevicePush(w, r, dev, targetID)
+			return
+		}
 	case path == "/v1/app/personas" && r.Method == http.MethodGet:
 		if !requireCap(w, dev, appdevice.CapabilityChat) {
 			return

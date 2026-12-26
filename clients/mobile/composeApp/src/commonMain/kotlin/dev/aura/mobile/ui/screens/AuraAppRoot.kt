@@ -1115,9 +1115,10 @@ private fun AuraCoreRouteScreen(
                     onOpenUpdateUrl = callbacks.onOpenExternalUrl,
                     onRequestNotificationsAndFinish = {
                         callbacks.onRequestPushPermission()
-                        controller.completeOnboarding()
                     },
                     onSkipNotificationsAndFinish = { controller.completeOnboarding() },
+                    onTogglePairQuietHours = { controller.setPairNotifyQuietHoursChecked(it) },
+                    onTogglePushLearnMore = { controller.togglePushLearnMore() },
                 ),
             )
         }
@@ -1541,13 +1542,16 @@ private fun AuraSettingsAndConfigRouteScreen(
                     onSelectPalette = { controller.updatePalette(it) },
                     onSelectThemeMode = { controller.updateThemeMode(it) },
                     onToggleAppLock = { controller.setAppLockEnabled(it) },
-                    onToggleQuietHours = { controller.setQuietHoursEnabled(it) },
-                    onUpdateQuietHoursSchedule = { start, end -> controller.updateQuietHoursSchedule(start, end) },
                     onSelectDefaultDeliveryMode = { controller.setDefaultDeliveryMode(it) },
                     onUpdateTalkPreferences = { transform -> controller.updateTalkPreferences(transform) },
                     onReconnect = { controller.reconnectNow() },
-                    onRegisterUnifiedPush = { url -> controller.registerPushTarget("unifiedpush", url) },
-                    onUnregisterPush = { controller.unregisterPush() },
+                    onRefreshNotifications = { controller.refreshPushNotificationState() },
+                    onEnableNotifications = { callbacks.onRequestPushPermission() },
+                    onTurnOffNotifications = { controller.turnOffNotifications() },
+                    onSendPushTest = { controller.sendSelfPushTest() },
+                    onToggleServerQuietHours = { controller.toggleServerQuietHours(it) },
+                    onTogglePushLearnMore = { controller.togglePushLearnMore() },
+                    onOpenAppSettings = callbacks.onOpenAppSettings,
                     onRotateCredential = { controller.rotateCredentialNow() },
                     onRequestSignOut = onRequestSignOut,
                     onOpenDevicesAndNodes = { controller.openDevicesAndNodes(returnTo = AppRoute.SETTINGS) },

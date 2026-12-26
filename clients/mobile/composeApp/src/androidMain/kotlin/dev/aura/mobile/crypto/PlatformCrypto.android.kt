@@ -1,13 +1,20 @@
 package dev.aura.mobile.crypto
 
+import org.bouncycastle.asn1.sec.SECNamedCurves
+import org.bouncycastle.crypto.agreement.ECDHBasicAgreement
 import org.bouncycastle.crypto.agreement.X25519Agreement
 import org.bouncycastle.crypto.digests.SHA256Digest
 import org.bouncycastle.crypto.generators.HKDFBytesGenerator
+import org.bouncycastle.crypto.params.ECDomainParameters
+import org.bouncycastle.crypto.params.ECPrivateKeyParameters
+import org.bouncycastle.crypto.params.ECPublicKeyParameters
 import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
 import org.bouncycastle.crypto.params.HKDFParameters
 import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 import org.bouncycastle.crypto.signers.Ed25519Signer
+import org.bouncycastle.util.BigIntegers
+import java.math.BigInteger
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -21,6 +28,10 @@ import javax.crypto.spec.SecretKeySpec
 
 actual object PlatformCrypto {
     private val secureRandom = SecureRandom()
+    private val p256Domain: ECDomainParameters by lazy {
+        val curve = SECNamedCurves.getByName("secp256r1")
+        ECDomainParameters(curve.curve, curve.g, curve.n, curve.h)
+    }
 
     actual fun sha256(data: ByteArray): ByteArray =
         MessageDigest.getInstance("SHA-256").digest(data)
@@ -96,6 +107,70 @@ actual object PlatformCrypto {
         }
         require(allZero != 0) { "X25519 low-order shared secret rejected" }
         return shared
+    }
+
+    actual fun p256GenerateKeyPair(): Pair<ByteArray, ByteArray> {
+        var scalar: BigInteger
+        do {
+            scalar = BigInteger(1, randomBytes(32))
+        } while (scalar < BigInteger.ONE || scalar >= p256Domain.n)
+        val privBytes = BigIntegers.asUnsignedByteArray(32, scalar)
+        val pubBytes = p256Domain.g.multiply(scalar).normalize().getEncoded(false)
+        return pubBytes to privBytes
+    }
+
+    actual fun p256PublicKeyFromPrivate(privateKey32: ByteArray): ByteArray {
+        require(privateKey32.size == 32) { "P-256 private key must be 32 bytes" }
+        val scalar = BigInteger(1, privateKey32)
+        require(scalar >= BigInteger.ONE && scalar < p256Domain.n) { "P-256 private scalar out of range" }
+        return p256Domain.g.multiply(scalar).normalize().getEncoded(false)
+    }
+
+    actual fun p256KeyAgreement(privateKey32: ByteArray, peerPublicKey65: ByteArray): ByteArray {
+        require(privateKey32.size == 32) { "P-256 private key must be 32 bytes" }
+        require(peerPublicKey65.size == 65 && peerPublicKey65[0] == 0x04.toByte()) {
+            "P-256 public key must be 65 uncompressed bytes"
+        }
+        val scalar = BigInteger(1, privateKey32)
+        require(scalar >= BigInteger.ONE && scalar < p256Domain.n) { "P-256 private scalar out of range" }
+        val point = p256Domain.curve.decodePoint(peerPublicKey65).normalize()
+        require(!point.isInfinity && point.isValid) { "invalid P-256 public key point" }
+        val agreement = ECDHBasicAgreement()
+        agreement.init(ECPrivateKeyParameters(scalar, p256Domain))
+        val secret = agreement.calculateAgreement(ECPublicKeyParameters(point, p256Domain))
+        return BigIntegers.asUnsignedByteArray(32, secret)
+    }
+
+    actual fun aes128GcmSeal(
+        key16: ByteArray,
+        nonce12: ByteArray,
+        plaintext: ByteArray,
+        aad: ByteArray,
+    ): ByteArray {
+        require(key16.size == 16 && nonce12.size == 12) { "AES-128-GCM requires 16-byte key and 12-byte nonce" }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key16, "AES"), GCMParameterSpec(128, nonce12))
+        if (aad.isNotEmpty()) {
+            cipher.updateAAD(aad)
+        }
+        return cipher.doFinal(plaintext)
+    }
+
+    actual fun aes128GcmOpen(
+        key16: ByteArray,
+        nonce12: ByteArray,
+        ciphertextWithTag: ByteArray,
+        aad: ByteArray,
+    ): ByteArray? {
+        if (key16.size != 16 || nonce12.size != 12 || ciphertextWithTag.size < 16) return null
+        return runCatching {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key16, "AES"), GCMParameterSpec(128, nonce12))
+            if (aad.isNotEmpty()) {
+                cipher.updateAAD(aad)
+            }
+            cipher.doFinal(ciphertextWithTag)
+        }.getOrNull()
     }
 
     actual fun aes256GcmSeal(

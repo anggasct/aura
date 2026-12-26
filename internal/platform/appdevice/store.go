@@ -1677,10 +1677,16 @@ func (s *Store) UpsertDevicePush(ctx context.Context, req *UpsertDevicePushReque
 		if target == "" || len(target) > 4096 {
 			return nil, fault.New(ErrorCodePushInvalid, "fcm registration token is invalid")
 		}
+		if p256dh == "" || authRaw == "" {
+			return nil, fault.New(ErrorCodePushInvalid, "fcm push requires p256dh and auth encryption keys")
+		}
 		env = ""
 	case PushProviderUnifiedPush:
 		if target == "" || len(target) > 2048 {
 			return nil, fault.New(ErrorCodePushInvalid, "unifiedpush endpoint is required")
+		}
+		if p256dh == "" || authRaw == "" {
+			return nil, fault.New(ErrorCodePushInvalid, "unifiedpush requires p256dh and auth encryption keys")
 		}
 		if _, err := egress.Validate(ctx, target, resolver); err != nil {
 			return nil, fault.Wrap(ErrorCodePushInvalid, "unifiedpush endpoint rejected by egress policy", err)

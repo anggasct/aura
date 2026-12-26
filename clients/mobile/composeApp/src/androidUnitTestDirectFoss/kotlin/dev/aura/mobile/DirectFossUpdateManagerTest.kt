@@ -643,14 +643,12 @@ class DirectFossUpdateManagerTest {
             appLockEnabled: Boolean?,
             palette: AuraPalette?,
             themeMode: AuraThemeMode?,
-            quietHoursEnabled: Boolean?,
         ) {
             val st = current ?: return
             current = st.copy(
                 appLockEnabled = appLockEnabled ?: st.appLockEnabled,
                 palette = palette ?: st.palette,
                 themeMode = themeMode ?: st.themeMode,
-                quietHoursEnabled = quietHoursEnabled ?: st.quietHoursEnabled,
             )
         }
         override suspend fun wipeAll() {

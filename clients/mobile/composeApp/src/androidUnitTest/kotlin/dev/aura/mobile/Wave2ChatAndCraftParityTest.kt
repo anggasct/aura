@@ -166,13 +166,11 @@ class Wave2ChatAndCraftParityTest {
             appLockEnabled: Boolean?,
             palette: AuraPalette?,
             themeMode: AuraThemeMode?,
-            quietHoursEnabled: Boolean?,
         ) {
             state = state?.copy(
                 appLockEnabled = appLockEnabled ?: state!!.appLockEnabled,
                 palette = palette ?: state!!.palette,
                 themeMode = themeMode ?: state!!.themeMode,
-                quietHoursEnabled = quietHoursEnabled ?: state!!.quietHoursEnabled,
             )
         }
         override suspend fun wipeAll() { state = null }

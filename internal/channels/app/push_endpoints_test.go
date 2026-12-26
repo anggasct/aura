@@ -282,6 +282,36 @@ func TestPushOptionsRegistrationAckTestAndRateLimit(t *testing.T) {
 		t.Fatalf("DELETE push status=%d", delRec.Code)
 	}
 	expectSystemFrame(t, sub, "device.push.changed")
+
+	reRegReq := httptest.NewRequestWithContext(ctx, http.MethodPut, "/v1/app/device/push", bytes.NewReader(gwDeniedBody))
+	reRegReq.Header.Set("Authorization", "Bearer "+phoneToken)
+	reRegRec := httptest.NewRecorder()
+	h.ServeHTTP(reRegRec, reRegReq)
+	if reRegRec.Code != http.StatusOK {
+		t.Fatalf("re-register push status=%d", reRegRec.Code)
+	}
+	expectSystemFrame(t, sub, "device.push.changed")
+
+	unauthClearReq := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/v1/app/devices/"+phoneNoAdmin.ID+"/push", http.NoBody)
+	unauthClearReq.Header.Set("Authorization", "Bearer "+otherToken)
+	unauthClearRec := httptest.NewRecorder()
+	h.ServeHTTP(unauthClearRec, unauthClearReq)
+	if unauthClearRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when non-admin clears another device push, got %d", unauthClearRec.Code)
+	}
+
+	adminClearReq := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/v1/app/devices/"+phoneNoAdmin.ID+"/push", http.NoBody)
+	adminClearReq.Header.Set("Authorization", "Bearer "+adminToken)
+	adminClearRec := httptest.NewRecorder()
+	h.ServeHTTP(adminClearRec, adminClearReq)
+	if adminClearRec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 when admin clears phone push, got %d %s", adminClearRec.Code, adminClearRec.Body.String())
+	}
+	expectSystemFrame(t, sub, "device.push.changed")
+	stillActive, found, gErr := store.GetDevice(ctx, phoneNoAdmin.ID)
+	if gErr != nil || !found || !stillActive.Active() || stillActive.PushProvider != "" {
+		t.Fatalf("expected phone still connected with cleared push, got found=%v dev=%+v err=%v", found, stillActive, gErr)
+	}
 }
 
 func TestWSForegroundTracksMobileOnlyAndTriggersBackgroundCallback(t *testing.T) {

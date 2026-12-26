@@ -870,8 +870,11 @@ func (d *PushDispatcher) buildPayload(dev *Device, item *PushDelivery, now time.
 		SentAt:      now.Format(time.RFC3339),
 	}
 
-	if dev.PushP256DH == "" || len(dev.PushAuthEnc) == 0 {
+	if dev.PushProvider == PushProviderAPNs {
 		return payload, false, nil
+	}
+	if dev.PushP256DH == "" || len(dev.PushAuthEnc) == 0 {
+		return nil, false, &PushSendError{Kind: PushErrorUnregistered, Code: string(ErrorCodePushInvalid), Message: "push registration is missing encryption keys"}
 	}
 	uaPub, err := base64.RawURLEncoding.DecodeString(dev.PushP256DH)
 	if err != nil {
@@ -921,7 +924,13 @@ func (d *PushDispatcher) dispatchOne(ctx context.Context, item *PushDelivery) {
 	}
 	payload, encrypted, buildErr := d.buildPayload(dev, item, now)
 	if buildErr != nil {
-		_, code := ClassifyPushError(buildErr)
+		kind, code := ClassifyPushError(buildErr)
+		if kind == PushErrorUnregistered {
+			removed, casErr := d.store.ClearDevicePushIfMatches(ctx, dev.ID, dev.PushRegisteredAt, dev.PushTarget)
+			if casErr == nil && removed && d.observer != nil {
+				d.observer.OnPushStateChanged(dev.OwnerID, dev.ID, PushStatusStateUnreachable, "")
+			}
+		}
 		d.markFailedAndMaybeFallback(ctx, dev.OwnerID, item, code, nowStr)
 		return
 	}

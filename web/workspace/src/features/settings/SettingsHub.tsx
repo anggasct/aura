@@ -102,6 +102,7 @@ interface SettingsHubProps {
   latestConfigFrame?: HubFrame | null;
   latestSecurityFrame?: HubFrame | null;
   latestSystemUpdateFrame?: HubFrame | null;
+  latestPushFrame?: HubFrame | null;
   themeMode?: 'system' | 'dark' | 'light';
   palette?: 'graphite' | 'stone' | 'pine';
   onChangeThemeMode?: (mode: 'system' | 'dark' | 'light') => void;
@@ -204,6 +205,7 @@ export function SettingsHub({
   latestConfigFrame = null,
   latestSecurityFrame = null,
   latestSystemUpdateFrame = null,
+  latestPushFrame = null,
   themeMode = 'system',
   palette = 'graphite',
   onChangeThemeMode,
@@ -1318,10 +1320,13 @@ export function SettingsHub({
           client={client}
           doc={doc}
           approvals={approvals}
+          latestPushFrame={latestPushFrame}
           onResolveApproval={onResolveApproval}
-          onApplyPatch={(patch, reason, onCommitted) =>
-            applyWithOptionalPasskey(patch, reason, 'node_local', onCommitted)
-          }
+          onApplyPatch={(patch, reason, onCommitted) => {
+            const channels = patch.channels as Record<string, Record<string, unknown>> | undefined;
+            const isPushGlobal = Boolean(channels?.app?.push) && !channels?.app?.relay && channels?.app?.phone_address === undefined;
+            return applyWithOptionalPasskey(patch, reason, isPushGlobal ? 'global' : 'node_local', onCommitted);
+          }}
           onRefreshConfig={refreshAll}
           onNotice={setNotice}
         />

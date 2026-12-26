@@ -3,7 +3,6 @@ package appdevice
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"net/http"
 	"strconv"
 	"time"
@@ -56,21 +55,12 @@ func (s *UnifiedPushSender) Send(ctx context.Context, dev *Device, payload *Push
 		return &PushSendError{Kind: PushErrorPermanent, Code: string(ErrorCodePushInvalid), Message: "unifiedpush endpoint denied by egress policy", Err: err}
 	}
 
-	var body []byte
-	var contentType string
-	var contentEncoding string
-	if len(payload.Ciphertext) > 0 {
-		body = payload.Ciphertext
-		contentType = "application/octet-stream"
-		contentEncoding = "aes128gcm"
-	} else {
-		var err error
-		body, err = json.Marshal(payload)
-		if err != nil {
-			return err
-		}
-		contentType = "application/json"
+	if len(payload.Ciphertext) == 0 {
+		return &PushSendError{Kind: PushErrorPermanent, Code: string(ErrorCodePushInvalid), Message: "unifiedpush requires encrypted payload"}
 	}
+	body := payload.Ciphertext
+	contentType := "application/octet-stream"
+	contentEncoding := "aes128gcm"
 
 	ttl := payload.TTLSeconds
 	if ttl <= 0 {

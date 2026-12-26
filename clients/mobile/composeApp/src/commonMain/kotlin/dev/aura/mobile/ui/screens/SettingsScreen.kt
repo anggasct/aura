@@ -52,17 +52,15 @@ import dev.aura.mobile.protocol.TalkPreferences
 import dev.aura.mobile.protocol.TalkTtsMode
 import dev.aura.mobile.relay.ActiveTransportMode
 import dev.aura.mobile.relay.RelayProtocol
+import dev.aura.mobile.domain.PushUiStatus
 import dev.aura.mobile.security.AuraPalette
 import dev.aura.mobile.security.AuraThemeMode
 import dev.aura.mobile.security.PairedDeviceState
-import dev.aura.mobile.security.QuietHoursPolicy
 import dev.aura.mobile.ui.components.AuraActionButton
 import dev.aura.mobile.ui.components.AuraButtonVariant
 import dev.aura.mobile.ui.components.AuraModalBottomSheet
-import dev.aura.mobile.ui.components.AuraPillChip
 import dev.aura.mobile.ui.components.AuraSegmentOption
 import dev.aura.mobile.ui.components.AuraSegmentedControl
-import dev.aura.mobile.ui.components.AuraTextField
 import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.components.DeliveryModeSelector
 import dev.aura.mobile.ui.icons.AuraIcons
@@ -78,9 +76,6 @@ import dev.aura.mobile.ui.theme.auraColorsFor
 import dev.aura.mobile.update.AppUpdatePhase
 import dev.aura.mobile.update.AppUpdateUiState
 
-private val QuietHoursStartChoices = listOf(21 * 60, 22 * 60, 23 * 60, 0)
-private val QuietHoursEndChoices = listOf(6 * 60, 7 * 60, 8 * 60, 9 * 60)
-
 @Immutable
 data class SettingsScreenCallbacks(
     val onBack: () -> Unit,
@@ -88,13 +83,16 @@ data class SettingsScreenCallbacks(
     val onSelectPalette: (AuraPalette) -> Unit,
     val onSelectThemeMode: (AuraThemeMode) -> Unit,
     val onToggleAppLock: (Boolean) -> Unit,
-    val onToggleQuietHours: (Boolean) -> Unit,
-    val onUpdateQuietHoursSchedule: (Int, Int) -> Unit = { _, _ -> },
     val onSelectDefaultDeliveryMode: (String) -> Unit = {},
     val onUpdateTalkPreferences: ((TalkPreferences) -> TalkPreferences) -> Unit = {},
     val onReconnect: () -> Unit = {},
-    val onRegisterUnifiedPush: (String) -> Unit,
-    val onUnregisterPush: () -> Unit,
+    val onRefreshNotifications: () -> Unit = {},
+    val onEnableNotifications: () -> Unit = {},
+    val onTurnOffNotifications: () -> Unit = {},
+    val onSendPushTest: () -> Unit = {},
+    val onToggleServerQuietHours: (Boolean) -> Unit = {},
+    val onTogglePushLearnMore: () -> Unit = {},
+    val onOpenAppSettings: () -> Unit = {},
     val onRotateCredential: () -> Unit,
     val onRequestSignOut: () -> Unit,
     val onOpenDevicesAndNodes: () -> Unit = {},
@@ -119,7 +117,6 @@ fun SettingsScreen(
 ) {
     val c = LocalAuraColors.current
     val paired = state.paired
-    var pushUrl by remember(paired?.pushTarget) { mutableStateOf(paired?.pushTarget.orEmpty()) }
     var showSecurityDetails by remember { mutableStateOf(false) }
     var showDeliverySheet by remember { mutableStateOf(false) }
     var showTalkSheet by remember { mutableStateOf(false) }
@@ -239,58 +236,18 @@ fun SettingsScreen(
                     },
                 )
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                val quietEnabled = paired?.quietHoursEnabled ?: true
-                val startMin = paired?.quietHoursStartMinutes ?: QuietHoursPolicy.DEFAULT_START_MINUTES
-                val endMin = paired?.quietHoursEndMinutes ?: QuietHoursPolicy.DEFAULT_END_MINUTES
-                SettingsRow(
-                    title = "Quiet Hours",
-                    subtitle = if (quietEnabled) {
-                        "Silence alerts from ${QuietHoursPolicy.formatMinutes(startMin)} to ${QuietHoursPolicy.formatMinutes(endMin)}"
-                    } else {
-                        "Alerts play sound and heads-up normally"
-                    },
-                    trailing = {
-                        Switch(
-                            checked = quietEnabled,
-                            onCheckedChange = callbacks.onToggleQuietHours,
-                        )
-                    },
-                )
-                if (quietEnabled) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        AuraPillChip(
-                            label = "Start · ${QuietHoursPolicy.formatMinutes(startMin)}",
-                            onClick = {
-                                val idx = QuietHoursStartChoices.indexOf(startMin)
-                                val next = QuietHoursStartChoices[(idx + 1) % QuietHoursStartChoices.size]
-                                callbacks.onUpdateQuietHoursSchedule(next, endMin)
-                            },
-                        )
-                        AuraPillChip(
-                            label = "End · ${QuietHoursPolicy.formatMinutes(endMin)}",
-                            onClick = {
-                                val idx = QuietHoursEndChoices.indexOf(endMin)
-                                val next = QuietHoursEndChoices[(idx + 1) % QuietHoursEndChoices.size]
-                                callbacks.onUpdateQuietHoursSchedule(startMin, next)
-                            },
-                        )
-                    }
-                }
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
                 SettingsDrillRow(
-                    title = "Private Push Notifications",
-                    value = if (!paired?.pushTarget.isNullOrBlank()) {
-                        "Active · ${paired?.pushProvider ?: "UnifiedPush"}"
-                    } else {
-                        "Not configured"
+                    title = "Notifications",
+                    value = notificationsRowSummary(state.pushNotifications),
+                    valueColor = when (state.pushNotifications.status) {
+                        PushUiStatus.ACTIVE -> c.ok
+                        PushUiStatus.REGISTRATION_LOST, PushUiStatus.PERMISSION_DENIED -> c.warn
+                        else -> c.ink3
                     },
-                    valueColor = if (!paired?.pushTarget.isNullOrBlank()) c.ok else c.ink3,
-                    onClick = { showPushSheet = true },
+                    onClick = {
+                        callbacks.onRefreshNotifications()
+                        showPushSheet = true
+                    },
                 )
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
                 SettingsRow(
@@ -541,58 +498,21 @@ fun SettingsScreen(
         visible = showPushSheet,
         onDismiss = { showPushSheet = false },
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = AuraSpacing.Xl)
-                .padding(bottom = AuraSpacing.Xl)
-                .imePadding()
-                .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
-        ) {
-            Text("Private Push Notifications", style = MaterialTheme.typography.titleMedium, color = c.ink)
-            Text(
-                text = "No message content leaves Aura. Paste your UnifiedPush HTTPS endpoint URL to receive silent wakeups.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = c.ink2,
-            )
-            AuraTextField(
-                value = pushUrl,
-                onValueChange = { pushUrl = it },
-                label = "UNIFIEDPUSH HTTPS URL",
-                placeholder = "https://ntfy.example.com/aura-wakeup",
-                monospace = true,
-                singleLine = true,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
-            ) {
-                if (!paired?.pushTarget.isNullOrBlank()) {
-                    AuraActionButton(
-                        label = "Disable",
-                        variant = AuraButtonVariant.Destructive,
-                        fullWidth = true,
-                        onClick = {
-                            callbacks.onUnregisterPush()
-                            showPushSheet = false
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                AuraActionButton(
-                    label = "Save",
-                    variant = AuraButtonVariant.Primary,
-                    fullWidth = true,
-                    enabled = pushUrl.trim().startsWith("https://"),
-                    onClick = {
-                        callbacks.onRegisterUnifiedPush(pushUrl.trim())
-                        showPushSheet = false
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
+        NotificationsSheetContent(
+            state = state.pushNotifications,
+            callbacks = NotificationsSheetCallbacks(
+                onEnable = callbacks.onEnableNotifications,
+                onTurnOff = callbacks.onTurnOffNotifications,
+                onSendTest = callbacks.onSendPushTest,
+                onToggleServerQuietHours = callbacks.onToggleServerQuietHours,
+                onOpenBroadcastSettings = {
+                    showPushSheet = false
+                    callbacks.onOpenConfigControl(ConfigSectionTab.BROADCAST_QUIET_HOURS)
+                },
+                onOpenAppSettings = callbacks.onOpenAppSettings,
+                onToggleLearnMore = callbacks.onTogglePushLearnMore,
+            ),
+        )
     }
 }
 

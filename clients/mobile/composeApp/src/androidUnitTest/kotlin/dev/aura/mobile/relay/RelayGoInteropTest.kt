@@ -505,7 +505,6 @@ class RelayGoInteropTest {
             appLockEnabled: Boolean?,
             palette: AuraPalette?,
             themeMode: AuraThemeMode?,
-            quietHoursEnabled: Boolean?,
         ) {}
         override suspend fun wipeAll() {
             state = null

@@ -9,6 +9,7 @@ import dev.aura.mobile.android.AndroidCrashReporter
 import dev.aura.mobile.android.AndroidDeviceSpeechSynthesizer
 import dev.aura.mobile.android.AndroidNetworkMonitor
 import dev.aura.mobile.android.AndroidOnDeviceSpeechRecognizer
+import dev.aura.mobile.android.AndroidPushBridge
 import dev.aura.mobile.android.AndroidPushNotifications
 import dev.aura.mobile.android.AndroidTalkAudioCoordinator
 import dev.aura.mobile.android.AndroidVoicePlayer
@@ -129,6 +130,7 @@ class AuraAppContainer(
             )
 
             val appUpdateManager = createPlatformAppUpdateManager(appContext)
+            val platformPushBridge = AndroidPushBridge(appContext)
 
             appController = AuraAppController(
                 scope = appScope,
@@ -152,6 +154,7 @@ class AuraAppContainer(
                 pendingCrashStore = AndroidCrashReporter.pendingCrashStore(appContext),
                 appUpdateManager = appUpdateManager,
                 relayManager = relayManager,
+                platformPush = platformPushBridge,
                 nowMs = { System.currentTimeMillis() },
             )
 
