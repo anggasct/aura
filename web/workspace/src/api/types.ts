@@ -722,10 +722,20 @@ export interface RevokeAllWebSessionsResponse {
   revoked_session_ids: string[];
 }
 
+export interface PairedAppDevicePushStatus {
+  state: string;
+  checked_at?: string;
+  check_result?: string;
+}
+
+export type PairingVia = 'relay' | 'address' | 'local';
+
 export interface PairedAppDeviceItem {
   id: string;
   name: string;
   platform: string;
+  via?: PairingVia | string;
+  push?: PairedAppDevicePushStatus;
   capabilities: string;
   paired_at: string;
   last_seen_at: string;
@@ -1326,6 +1336,7 @@ export interface NodeTarget {
 }
 
 export interface PairCodeRequest {
+  for?: 'phone' | '';
   requested_role: DeviceRole;
   include_mesh?: boolean;
   suggested_name?: string;
@@ -1334,8 +1345,11 @@ export interface PairCodeRequest {
 export type PairTransportMode = 'direct' | 'relay' | 'hybrid';
 
 export interface PairCodeResponse {
+  code_id?: string;
   code: string;
+  link?: string;
   uri: string;
+  phone_ready?: boolean;
   cli_command: string;
   requested_role: DeviceRole;
   include_mesh: boolean;
@@ -1348,14 +1362,32 @@ export interface PairCodeResponse {
 
 export type RelayConnectionState = 'connected' | 'reconnecting' | 'paused' | 'disabled';
 
+export type RelayMode = 'off' | 'official' | 'custom' | 'address';
+
 export interface RelayStatusResponse {
   enabled: boolean;
+  mode?: RelayMode | string;
+  official_url?: string;
   state: RelayConnectionState;
   relay_url?: string;
   route_id?: string;
   active_clients: number;
   last_connected_at?: string;
   last_error?: string;
+}
+
+export type RelayCheckAddressResult = 'ok' | 'no_answer' | 'other_server' | 'private';
+
+export interface RelayCheckAddressResponse {
+  result: RelayCheckAddressResult | string;
+}
+
+export interface RelayEnableRequest {
+  mode: 'official' | 'custom' | 'address';
+  url?: string;
+  address?: string;
+  base_revision: number;
+  unlock_proof?: UnlockProof;
 }
 
 export interface RelayDisconnectResponse {
