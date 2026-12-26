@@ -13840,7 +13840,7 @@ class AuraAppController(
                 val validChoices = resp.choices.map { it.trim() }.filter { c ->
                     c.length == 2 && c.toIntOrNull()?.let { it in 10..99 } == true
                 }
-                if (validChoices.size != 3 || validChoices.toSet().size != 3) {
+                if (resp.choices.size != 3 || validChoices.size != 3 || validChoices.toSet().size != 3) {
                     _state.update { st ->
                         st.copy(
                             linkWebSessionSheet = st.linkWebSessionSheet.copy(
@@ -13940,14 +13940,66 @@ class AuraAppController(
         }
         webQrLoginJob?.cancel()
         webQrLoginJob = scope.launch {
-            try {
-                val proof = approvalCoordinator.signWebQrLoginApproval(
+            val proof = try {
+                approvalCoordinator.signWebQrLoginApproval(
                     loginId = loginId,
                     choice = cleanChoice,
                     stay = inspected.stay,
                     browserLabel = inspected.displayBrowserLabel,
                 )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: dev.aura.mobile.security.BiometricCancelledException) {
                 if (gen != webQrInspectGen) return@launch
+                _state.update { cur ->
+                    cur.copy(
+                        linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                            busy = false,
+                            selectedChoice = null,
+                            error = "Confirmation was cancelled. Tap the matching number to try again.",
+                        ),
+                    )
+                }
+                return@launch
+            } catch (_: dev.aura.mobile.security.SecureStorageUnavailableException) {
+                if (gen != webQrInspectGen) return@launch
+                _state.update { cur ->
+                    cur.copy(
+                        linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                            busy = false,
+                            selectedChoice = null,
+                            error = "Turn on screen lock or fingerprint on this phone to approve browser sign-in.",
+                        ),
+                    )
+                }
+                return@launch
+            } catch (_: UnsupportedOperationException) {
+                if (gen != webQrInspectGen) return@launch
+                _state.update { cur ->
+                    cur.copy(
+                        linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                            busy = false,
+                            selectedChoice = null,
+                            error = "Turn on screen lock or fingerprint on this phone to approve browser sign-in.",
+                        ),
+                    )
+                }
+                return@launch
+            } catch (_: Exception) {
+                if (gen != webQrInspectGen) return@launch
+                _state.update { cur ->
+                    cur.copy(
+                        linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                            busy = false,
+                            selectedChoice = null,
+                            error = "Couldn't confirm with this phone's security key. Try again or reconnect this phone.",
+                        ),
+                    )
+                }
+                return@launch
+            }
+            if (gen != webQrInspectGen) return@launch
+            try {
                 val resp = api.approveWebQrLogin(
                     baseUrl = paired.baseUrl,
                     credential = paired.credential,
@@ -13973,39 +14025,6 @@ class AuraAppController(
                 refreshWebSessions()
             } catch (c: CancellationException) {
                 throw c
-            } catch (_: dev.aura.mobile.security.BiometricCancelledException) {
-                if (gen != webQrInspectGen) return@launch
-                _state.update { cur ->
-                    cur.copy(
-                        linkWebSessionSheet = cur.linkWebSessionSheet.copy(
-                            busy = false,
-                            selectedChoice = null,
-                            error = "Confirmation was cancelled. Tap the matching number to try again.",
-                        ),
-                    )
-                }
-            } catch (_: dev.aura.mobile.security.SecureStorageUnavailableException) {
-                if (gen != webQrInspectGen) return@launch
-                _state.update { cur ->
-                    cur.copy(
-                        linkWebSessionSheet = cur.linkWebSessionSheet.copy(
-                            busy = false,
-                            selectedChoice = null,
-                            error = "Turn on screen lock or fingerprint on this phone to approve browser sign-in.",
-                        ),
-                    )
-                }
-            } catch (_: UnsupportedOperationException) {
-                if (gen != webQrInspectGen) return@launch
-                _state.update { cur ->
-                    cur.copy(
-                        linkWebSessionSheet = cur.linkWebSessionSheet.copy(
-                            busy = false,
-                            selectedChoice = null,
-                            error = "Turn on screen lock or fingerprint on this phone to approve browser sign-in.",
-                        ),
-                    )
-                }
             } catch (e: AppApiException) {
                 if (gen != webQrInspectGen) return@launch
                 if (e.isRevokedOrExpired) {

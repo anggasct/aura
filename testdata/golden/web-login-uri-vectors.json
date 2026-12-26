@@ -43,6 +43,11 @@
       "want_err": true
     },
     {
+      "name": "app_link_empty_query_before_fragment_rejected",
+      "uri": "https://aura-relay.kirana.dev/p?#mode=web-login&id=wqr_abcdefgh1234&fp=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "want_err": true
+    },
+    {
       "name": "app_link_wrong_path_rejected",
       "uri": "https://aura-relay.kirana.dev/other#mode=web-login&id=wqr_abcdefgh1234&fp=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
       "want_err": true

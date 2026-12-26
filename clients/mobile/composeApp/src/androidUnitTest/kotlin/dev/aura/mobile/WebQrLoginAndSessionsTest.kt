@@ -456,6 +456,7 @@ class WebQrLoginAndSessionsTest {
                 when (biometricMode) {
                     "cancelled" -> throw BiometricCancelledException("user cancelled")
                     "unavailable" -> throw SecureStorageUnavailableException("no screen lock")
+                    "key_error" -> throw IllegalStateException("hardware unlock key missing")
                     else -> signedMessages += msg
                 }
             },
@@ -502,6 +503,15 @@ class WebQrLoginAndSessionsTest {
         assertEquals(0, approveCalls)
         assertEquals(LinkWebSessionStep.VERIFY, controller.state.value.linkWebSessionSheet.step)
         assertTrue(controller.state.value.linkWebSessionSheet.error.orEmpty().contains("screen lock", ignoreCase = true))
+
+        biometricMode = "key_error"
+        controller.approveWebQrLogin("12")
+        runCurrent()
+        assertEquals(0, approveCalls)
+        assertEquals(LinkWebSessionStep.VERIFY, controller.state.value.linkWebSessionSheet.step)
+        val keyErr = controller.state.value.linkWebSessionSheet.error.orEmpty()
+        assertTrue(keyErr.contains("security key", ignoreCase = true))
+        assertFalse(keyErr.contains("reach your Aura", ignoreCase = true))
 
         biometricMode = "ok"
         controller.approveWebQrLogin("12")
@@ -560,6 +570,21 @@ class WebQrLoginAndSessionsTest {
         controller.openLinkWebSessionSheet("aura://web-login?fp=$PAIRED_FP&id=$LOGIN_ID")
         runCurrent()
         assertEquals(LinkWebSessionStep.EXPIRED_OR_CANCELLED, controller.state.value.linkWebSessionSheet.step)
+
+        val (badChoicesController, badChoicesRealtime) = createController(backgroundScope, dispatcher) { req ->
+            when {
+                req.method == HttpMethod.Get && req.url.encodedPath == "/v1/app/web/qr-login/$LOGIN_ID/inspect" -> {
+                    respondJson(sampleInspectJson(choices = listOf("12", "47", "85", "bad")))
+                }
+                else -> defaultMockResponse(req)
+            }
+        }
+        badChoicesController.start()
+        runCurrent()
+        badChoicesController.openLinkWebSessionSheet("aura://web-login?fp=$PAIRED_FP&id=$LOGIN_ID")
+        runCurrent()
+        assertEquals(LinkWebSessionStep.EXPIRED_OR_CANCELLED, badChoicesController.state.value.linkWebSessionSheet.step)
+        badChoicesRealtime.disconnect()
 
         expiredMode = false
         controller.resetLinkWebSessionToScan()

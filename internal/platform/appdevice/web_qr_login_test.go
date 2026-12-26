@@ -652,7 +652,7 @@ func TestWebLoginQRChoiceGenerationAndSharedURIVectors(t *testing.T) {
 			isLogin := appdevice.IsWebLoginQRURI(tc.URI)
 			parsed, err := appdevice.ParseWebLoginQRURI(tc.URI)
 			if tc.WantErr {
-				if isLogin && err == nil {
+				if err == nil {
 					t.Fatalf("expected invalid URI %q to fail", tc.URI)
 				}
 				return

@@ -588,6 +588,20 @@ func TestQRLoginMandatoryV2ProofV1CompatLockoutAndInboxSpy(t *testing.T) {
 	assertStructuredError(t, &manifest, wrongStayResp.StatusCode, wrongStayResp.Header, wrongStayRaw, http.StatusForbidden)
 
 	v2Msg := []byte("aura-web-qr-approve-v2\x00" + started.LoginID + "\x00" + mobileDev.ID + "\x00" + started.VerificationCode + "\x001")
+	legacyAliasResp, legacyAliasRaw := doHTTPJSON(t, http.MethodPost, srv1.server.URL+"/v1/app/web/qr-login/"+started.LoginID+"/approve", map[string]string{
+		"Authorization":          "Bearer " + mobileBearer,
+		"X-Aura-Client-Platform": "android",
+		"X-Aura-Client-Version":  "0.2.0",
+	}, nil, map[string]any{
+		"verification_code": started.VerificationCode,
+		"unlock_proof": map[string]any{
+			"nonce":         started.LoginID,
+			"sig_format":    appdevice.SigFormatEd25519,
+			"signature_b64": base64.StdEncoding.EncodeToString(ed25519.Sign(mobilePriv, v2Msg)),
+		},
+	})
+	assertStructuredError(t, &manifest, legacyAliasResp.StatusCode, legacyAliasResp.Header, legacyAliasRaw, http.StatusBadRequest)
+
 	v2Resp, v2Raw := doHTTPJSON(t, http.MethodPost, srv1.server.URL+"/v1/app/web/qr-login/"+started.LoginID+"/approve", map[string]string{
 		"Authorization":          "Bearer " + mobileBearer,
 		"X-Aura-Client-Platform": "android",
