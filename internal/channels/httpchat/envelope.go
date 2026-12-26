@@ -48,6 +48,10 @@ var (
 		status: http.StatusForbidden, kind: errorTypePermission, code: "delegation_halted",
 		message: "Delegated capability execution is halted by owner constitution.",
 	}
+	errAuraStopped = errorSpec{
+		status: http.StatusLocked, kind: errorTypePermission, code: "aura_stopped",
+		message: "Aura is stopped. Resume it in Settings, Safety",
+	}
 	errRuntimeOverloaded = errorSpec{
 		status: http.StatusServiceUnavailable, kind: errorTypeServer, code: "runtime_overloaded",
 		message: "Too many requests are in flight for this API key.",

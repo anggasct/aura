@@ -39,6 +39,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/delegation"
 	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	principalops "github.com/anggasct/aura/internal/platform/principal/ops"
@@ -91,6 +92,7 @@ func OperationDescriptors() map[string]operation.Descriptor {
 		privacy.Catalog(),
 		proactive.Catalog(),
 		profile.Catalog(),
+		halt.SafetyCatalog(),
 		securityops.Catalog(),
 		selfimprove.Catalog(),
 		turnops.Catalog(),

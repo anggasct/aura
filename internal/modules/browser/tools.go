@@ -126,6 +126,8 @@ func ToolDefinitions() []tools.Definition {
 			Schema:               navigateSchema,
 			RequiredCapabilities: caps,
 			ExternalSink:         true,
+			ExactDisplay:         true,
+			Display:              []string{"url"},
 			ReachesNetwork:       true,
 			UntrustedOutput:      true,
 			SafetyGroup:          tools.SafetyGroupCommands,

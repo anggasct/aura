@@ -17,6 +17,10 @@ import (
 	"github.com/anggasct/aura/internal/platform/usage"
 )
 
+type HaltGate interface {
+	IsHalted(ctx context.Context, ownerID string) (bool, error)
+}
+
 type Deps struct {
 	DB              *sql.DB
 	Config          *Config
@@ -38,6 +42,7 @@ type Deps struct {
 	Notifier        NotifierPort
 	Secrets         SecretPort
 	SessionTaint    SessionTaintReader
+	HaltGate        HaltGate
 }
 
 type Module struct {
@@ -62,6 +67,7 @@ type Module struct {
 	notifier        NotifierPort
 	secrets         SecretPort
 	sessionTaint    SessionTaintReader
+	haltGate        HaltGate
 	cycleMu         sync.Mutex
 }
 
@@ -113,6 +119,7 @@ func New(deps *Deps) (*Module, error) {
 		notifier:        deps.Notifier,
 		secrets:         deps.Secrets,
 		sessionTaint:    deps.SessionTaint,
+		haltGate:        deps.HaltGate,
 	}
 	cfgCopy := cfg
 	mod.cfg.Store(&cfgCopy)

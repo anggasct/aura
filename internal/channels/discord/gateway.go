@@ -20,6 +20,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/kit/media"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
@@ -851,6 +852,23 @@ func (a *Adapter) acceptEnvelope(ctx context.Context, msg *messagePayload, envel
 	a.rememberTarget(envelope.ConversationID, &approvalBinding{principal: envelope.PrincipalID, class: principal.ParseClass(envelope.PrincipalClass), persona: envelope.AgentID, actor: msg.Author.ID, guildID: msg.GuildID, channelID: bindingChannel})
 	if err := a.sessions.EnsureSession(ctx, envelope.ConversationID, envelope.PrincipalID, envelope.AgentID); err != nil {
 		return false, fmt.Errorf("ensure session: %w", err)
+	}
+	if a.haltGate != nil {
+		if halted, hErr := a.haltGate.IsHalted(ctx, principal.OwnerID); hErr != nil || halted {
+			reply := halt.OwnerStoppedReply
+			if principal.ParseClass(envelope.PrincipalClass) != principal.ClassOwner {
+				reply = auraagent.DefaultMessage(auraagent.MessageUnavailable)
+				if a.router != nil {
+					if def, ok := a.router.Persona(envelope.AgentID); ok {
+						if custom := def.Message(auraagent.MessageUnavailable); custom != "" {
+							reply = custom
+						}
+					}
+				}
+			}
+			_ = a.replyCommand(ctx, envelope.ReplyContext, "halt:"+envelope.ExternalID, envelope.ConversationID, []string{reply})
+			return true, nil
+		}
 	}
 	attachments := msg.allAttachments()
 	if len(attachments) > 0 && !a.intakeAttachments(ctx, msg, attachments, envelope) {

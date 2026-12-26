@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/halt"
+	"github.com/anggasct/aura/internal/platform/principal"
 	platformwebhook "github.com/anggasct/aura/internal/platform/webhook"
 )
 
@@ -21,6 +23,7 @@ const eventPath = "/webhook/event"
 type Settings struct {
 	MaxBodySize        int64
 	TimestampTolerance time.Duration
+	HaltGate           halt.Gate
 }
 
 type Handler struct {
@@ -66,6 +69,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, platformwebhook.ErrorCodeInvalidRequest, "event endpoint accepts POST only")
 		return
+	}
+	if h.settings.HaltGate != nil {
+		if halted, hErr := h.settings.HaltGate.IsHalted(r.Context(), principal.OwnerID); hErr != nil || halted {
+			writeError(w, http.StatusLocked, platformwebhook.ErrorCode(halt.ErrorCodeAuraStopped), halt.OwnerStoppedReply)
+			return
+		}
 	}
 	if !isJSONContentType(r.Header.Get("Content-Type")) {
 		writeError(w, http.StatusUnsupportedMediaType, platformwebhook.ErrorCodeMediaUnsupported, "content type must be JSON")

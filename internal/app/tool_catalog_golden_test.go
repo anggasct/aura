@@ -76,6 +76,7 @@ import (
 	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
+	"github.com/anggasct/aura/internal/platform/halt"
 	hooksops "github.com/anggasct/aura/internal/platform/hooks/ops"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
@@ -372,6 +373,11 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		t.Fatalf("security.NewPolicy: %v", err)
 	}
 	securityOperations := securityops.NewOperations(secPolicy)
+	haltSvc, err := halt.NewService(halt.ServiceOptions{Store: halt.NewStore(db, nil)})
+	if err != nil {
+		t.Fatalf("halt.NewService: %v", err)
+	}
+	safetyOperations := halt.NewSafetyOperations(haltSvc, nil)
 	hooksOperations := hooksops.NewOperations(nil)
 	planMod, err := plan.New(&plan.ServiceOptions{Config: plan.Default()})
 	if err != nil {
@@ -558,6 +564,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		proactiveMod.Bindings(),
 		profile.UnavailableOperations().Bindings(),
 		reviewerMod.Bindings(),
+		safetyOperations.Bindings(),
 		securityOperations.Bindings(),
 		hooksOperations.Bindings(),
 		selfImproveMod.Bindings(),

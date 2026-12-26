@@ -27,6 +27,7 @@ type ModuleDeps struct {
 	Hub               HubSubscriber
 	ActivityPublisher ActivityPublisher
 	OnBargeIn         func(talkID, sessionID string)
+	HaltGate          HaltGate
 	Now               func() time.Time
 	Logger            *slog.Logger
 }
@@ -63,6 +64,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		Hub:               deps.Hub,
 		ActivityPublisher: deps.ActivityPublisher,
 		OnBargeIn:         deps.OnBargeIn,
+		HaltGate:          deps.HaltGate,
 		Now:               deps.Now,
 		Logger:            deps.Logger,
 	})

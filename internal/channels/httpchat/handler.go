@@ -16,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/delegation"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/principal"
 )
 
@@ -98,6 +99,7 @@ type Options struct {
 	TeamKeepalive          time.Duration
 	MCP                    MCPHandler
 	A2A                    A2AHandler
+	HaltGate               halt.Gate
 	MaxBodyBytes           int64
 	RequestsPerMinute      int
 	MaxConcurrentPerKey    int
@@ -123,6 +125,7 @@ type Handler struct {
 	commandCenterKeepalive time.Duration
 	team                   TeamService
 	teamKeepalive          time.Duration
+	haltGate               halt.Gate
 	sseSlots               *slotTable
 	maxBodyBytes           int64
 	limiter                *rateLimiter
@@ -163,6 +166,7 @@ func NewHandler(opts *Options) (*Handler, error) {
 		commandCenterKeepalive: ccKeepalive,
 		team:                   opts.Team,
 		teamKeepalive:          teamKeepalive,
+		haltGate:               opts.HaltGate,
 		sseSlots:               newSlotTable(maxSSEStreamsPerKey),
 		maxBodyBytes:           opts.MaxBodyBytes,
 		limiter:                newRateLimiter(opts.RequestsPerMinute),
@@ -413,6 +417,12 @@ func (rt route) allowHeader() string {
 
 func (h *Handler) serveChat(chat ChatHandler, w http.ResponseWriter, r *http.Request, caller *Principal) {
 	ctx := r.Context()
+	if h.haltGate != nil {
+		if halted, err := h.haltGate.IsHalted(ctx, principal.OwnerID); err != nil || halted {
+			h.reject(ctx, w, &errAuraStopped, "aura_stopped")
+			return
+		}
+	}
 	if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != contentTypeJSON {
 		h.reject(ctx, w, &errUnsupportedMediaType, "content_type")
 		return

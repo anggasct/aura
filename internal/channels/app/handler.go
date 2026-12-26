@@ -31,6 +31,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/imagegen"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/security"
@@ -175,6 +176,8 @@ type HandlerOptions struct {
 	MinClientVersions     map[string]string
 	Projects              *workspace.ProjectStore
 	SecurityPolicy        *security.Policy
+	HaltGate              halt.Gate
+	Safety                SafetyService
 	RemoteWorkspace       RemoteWorkspaceReader
 	WorkspaceRoot         string
 	WorkspaceCheckpoints  WorkspaceCheckpointReader
@@ -247,6 +250,8 @@ type Handler struct {
 	minClientVers         map[string]string
 	projects              *workspace.ProjectStore
 	securityPolicy        *security.Policy
+	haltGate              halt.Gate
+	safety                SafetyService
 	remoteWorkspace       RemoteWorkspaceReader
 	workspaceRoot         string
 	workspaceCheckpoints  WorkspaceCheckpointReader
@@ -371,6 +376,8 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		minClientVers:            maps.Clone(opts.MinClientVersions),
 		projects:                 opts.Projects,
 		securityPolicy:           opts.SecurityPolicy,
+		haltGate:                 opts.HaltGate,
+		safety:                   opts.Safety,
 		remoteWorkspace:          opts.RemoteWorkspace,
 		workspaceRoot:            opts.WorkspaceRoot,
 		workspaceCheckpoints:     opts.WorkspaceCheckpoints,
@@ -704,8 +711,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "device rate limit exceeded")
 		return
 	}
+	if h.checkHaltedMutation(w, r, dev, path) {
+		return
+	}
 
 	switch {
+	case path == "/v1/app/safety":
+		h.routeSafety(w, r, dev, "")
+		return
+	case strings.HasPrefix(path, "/v1/app/safety/"):
+		h.routeSafety(w, r, dev, strings.TrimPrefix(path, "/v1/app/safety/"))
+		return
 	case path == "/v1/app/realtime" && r.Method == http.MethodGet:
 		h.handleRealtimeWS(w, r, dev, authCtx)
 		return
@@ -2989,8 +3005,21 @@ func (h *Handler) handleSendMessage(w http.ResponseWriter, r *http.Request, dev 
 		return
 	}
 	if inv, isCommand := h.slashInvocation(&body); isCommand {
+		if h.haltGate != nil && !strings.EqualFold(inv.Name, "stop") {
+			if halted, hErr := h.haltGate.IsHalted(r.Context(), dev.OwnerID); hErr != nil || halted {
+				writeAppError(w, http.StatusLocked, ErrorCodeAuraStopped, halt.OwnerStoppedReply)
+				return
+			}
+		}
 		h.handleSlashCommand(w, r, dev, sessionID, &inv, &body)
 		return
+	}
+	if h.haltGate != nil {
+		if halted, hErr := h.haltGate.IsHalted(r.Context(), dev.OwnerID); hErr != nil || halted {
+			h.recordHaltedOwnerMessage(r.Context(), dev, sessionID, body.Text)
+			writeAppError(w, http.StatusLocked, ErrorCodeAuraStopped, halt.OwnerStoppedReply)
+			return
+		}
 	}
 	resolved, err := h.resolveTurnOverrides(r.Context(), &body, nil)
 	if err != nil {

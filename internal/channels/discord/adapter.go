@@ -25,6 +25,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
@@ -129,6 +130,7 @@ type Deps struct {
 	ClarificationStore    durable.ClarificationStore
 	ClarificationResolver durable.ClarificationResolver
 	ReviewerUndo          approval.ReviewerUndoHandler
+	HaltGate              halt.Gate
 }
 
 type Adapters []*Adapter
@@ -181,6 +183,7 @@ type Adapter struct {
 	commands              *command.Dispatcher
 	owners                *principal.Resolver
 	reviewerUndo          approval.ReviewerUndoHandler
+	haltGate              halt.Gate
 	admitted              func(ctx context.Context, class principal.Class)
 	dropped               func(ctx context.Context, reason string)
 	images                atomic.Pointer[vision.Service]
@@ -333,6 +336,7 @@ func New(deps *Deps) (*Adapter, error) {
 		sessions:              deps.Sessions,
 		logger:                logger,
 		resolver:              deps.SessionResolver,
+		haltGate:              deps.HaltGate,
 		router:                deps.PersonaRouter,
 		owners:                deps.PrincipalResolver,
 		commands:              deps.Commands,

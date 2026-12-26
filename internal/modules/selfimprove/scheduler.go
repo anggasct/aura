@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
 
@@ -53,6 +54,11 @@ func (m *Module) Run(ctx context.Context) error {
 }
 
 func (m *Module) Tick(ctx context.Context) error {
+	if m.haltGate != nil {
+		if halted, err := m.haltGate.IsHalted(ctx, principal.OwnerID); err != nil || halted {
+			return nil
+		}
+	}
 	if err := m.expireOverdueApprovals(ctx); err != nil {
 		m.logger.WarnContext(ctx, "selfimprove approval expiry sweep failed", "error", err)
 	}
