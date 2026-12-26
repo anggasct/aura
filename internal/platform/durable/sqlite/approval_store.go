@@ -603,6 +603,22 @@ func (s *ApprovalCardStore) ListOpenCards(ctx context.Context, sessionID string,
 	return s.queryCards(ctx, query, args...)
 }
 
+func (s *ApprovalCardStore) ListAllOpenCards(ctx context.Context) ([]durable.ApprovalCard, error) {
+	if s == nil || s.db == nil {
+		return nil, invalidArgument("approval card store requires a database")
+	}
+	query := `SELECT ` + approvalCardColumns + ` FROM durable_approval_card WHERE state IN ('opening', 'pending') ORDER BY created_at ASC, token_id ASC`
+	return s.queryCards(ctx, query)
+}
+
+func (s *ApprovalCardStore) ListSettledCardsSince(ctx context.Context, since time.Time) ([]durable.ApprovalCard, error) {
+	if s == nil || s.db == nil {
+		return nil, invalidArgument("approval card store requires a database")
+	}
+	query := `SELECT ` + approvalCardColumns + ` FROM durable_approval_card WHERE state IN ('resolved', 'expired', 'cancelled') AND COALESCE(resolved_at, created_at) >= ? ORDER BY COALESCE(resolved_at, created_at) DESC, token_id ASC`
+	return s.queryCards(ctx, query, since.UTC().Format(time.RFC3339Nano))
+}
+
 func (s *ApprovalCardStore) ListUnclosedTerminalCards(ctx context.Context, limit int) ([]durable.ApprovalCard, error) {
 	if s == nil || s.db == nil {
 		return nil, invalidArgument("approval card store requires a database")

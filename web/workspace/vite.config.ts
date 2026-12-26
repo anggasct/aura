@@ -29,10 +29,12 @@ function stripLegacyKatexFonts(): Plugin {
       if (!id.replace(/\\/g, '/').endsWith('katex/dist/katex.min.css')) {
         return null;
       }
-      const next = code.replace(
-        /,url\(fonts\/KaTeX_[^)]+\.(?:woff|ttf)\)\s*format\("[^"]+"\)/g,
-        '',
-      );
+      const next = code
+        .replace(/@font-face\{[^}]*KaTeX_Fraktur[^}]*\}/g, '')
+        .replace(
+          /,url\(fonts\/KaTeX_[^)]+\.(?:woff|ttf)\)\s*format\("[^"]+"\)/g,
+          '',
+        );
       return { code: next, map: null };
     },
   };

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -883,6 +884,149 @@ func (j *Journal) ListByState(ctx context.Context, state State, limit int) ([]In
 		return nil, fmt.Errorf("effect: list intents in state %s: %w", state, err)
 	}
 	return intents, nil
+}
+
+type OwnerResolvedIntent struct {
+	Intent          Intent
+	Reason          string
+	OwnerID         string
+	ResolvedAt      time.Time
+	SessionOwnerID  string
+	ResolvedSurface string
+}
+
+func (j *Journal) ListUnknownBefore(ctx context.Context, ownerID string, before time.Time) ([]Intent, error) {
+	if j == nil || j.db == nil {
+		return nil, codedError(ErrorCodeInvalidArgument, "effect: journal database must not be nil", nil)
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return nil, codedError(ErrorCodeInvalidArgument, "effect: owner_id must not be empty", nil)
+	}
+	rows, err := sqlite.Conn(ctx, j.db).QueryContext(ctx, `
+	SELECT i.id, i.session_id, i.turn_id, i.tool_call_id, i.idempotency_key, i.provider, i.operation,
+	       i.classification, i.state, i.request_digest, i.request_json, i.request_redacted, i.provider_receipt_json,
+	       i.safe_error_code, i.retry_of, i.prepared_at, i.started_at, i.finished_at, i.reconciled_at, i.updated_at,
+	       i.reviewer_decision_id, i.reviewer_rule_id, i.fencing_epoch
+	FROM effect_intent i
+	JOIN session s ON s.id = i.session_id
+	WHERE i.state = ? AND COALESCE(i.finished_at, i.updated_at) <= ? AND s.owner_id = ?
+	ORDER BY COALESCE(i.finished_at, i.updated_at) ASC, i.id ASC`,
+		string(StateUnknown), fmtTime(before.UTC()), ownerID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("effect: list unknown intents before cutoff: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var intents []Intent
+	for rows.Next() {
+		intent, err := scanIntent(rows)
+		if err != nil {
+			return nil, fmt.Errorf("effect: scan unknown intent: %w", err)
+		}
+		intents = append(intents, *intent)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("effect: iterate unknown intents: %w", err)
+	}
+	return intents, nil
+}
+
+func (j *Journal) ListOwnerResolvedSince(ctx context.Context, ownerID string, since time.Time) ([]OwnerResolvedIntent, error) {
+	if j == nil || j.db == nil {
+		return nil, codedError(ErrorCodeInvalidArgument, "effect: journal database must not be nil", nil)
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return nil, codedError(ErrorCodeInvalidArgument, "effect: owner_id must not be empty", nil)
+	}
+	rows, err := sqlite.Conn(ctx, j.db).QueryContext(ctx, `
+	SELECT i.id, i.session_id, i.turn_id, i.tool_call_id, i.idempotency_key, i.provider, i.operation,
+	       i.classification, i.state, i.request_digest, i.request_json, i.request_redacted, i.provider_receipt_json,
+	       i.safe_error_code, i.retry_of, i.prepared_at, i.started_at, i.finished_at, i.reconciled_at, i.updated_at,
+	       i.reviewer_decision_id, i.reviewer_rule_id, i.fencing_epoch,
+	       a.reason, a.owner_id, a.consumed_at
+	FROM effect_intent i
+	JOIN session s ON s.id = i.session_id
+	JOIN effect_approval a ON a.intent_id = i.id
+	WHERE i.state IN (?, ?)
+	  AND s.owner_id = ?
+	  AND a.action IN (?, ?)
+	  AND a.consumed_at IS NOT NULL
+	  AND a.consumed_at >= ?
+	  AND a.rowid = (
+	      SELECT a2.rowid FROM effect_approval a2
+	      WHERE a2.intent_id = i.id AND a2.consumed_at IS NOT NULL
+	      ORDER BY a2.consumed_at DESC, a2.rowid DESC
+	      LIMIT 1
+	  )
+	ORDER BY a.consumed_at DESC, i.id ASC`,
+		string(StateSucceeded), string(StateFailed), ownerID,
+		string(ApprovalActionMarkSucceeded), string(ApprovalActionMarkFailed),
+		fmtTime(since.UTC()),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("effect: list owner resolved intents: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []OwnerResolvedIntent
+	for rows.Next() {
+		var item OwnerResolvedIntent
+		var intent Intent
+		var classText, stateText, reqJSON string
+		var receiptJSON, safeErrCode, retryOf, startedAt, finishedAt, reconciledAt sql.NullString
+		var revDecisionID, revRuleID sql.NullString
+		var reqRedacted int
+		var preparedAt, updatedAt, consumedAt string
+		if err := rows.Scan(
+			&intent.ID, &intent.SessionID, &intent.TurnID, &intent.ToolCallID, &intent.IdempotencyKey,
+			&intent.Provider, &intent.Operation, &classText, &stateText,
+			&intent.RequestDigest, &reqJSON, &reqRedacted, &receiptJSON,
+			&safeErrCode, &retryOf, &preparedAt, &startedAt, &finishedAt, &reconciledAt, &updatedAt,
+			&revDecisionID, &revRuleID, &intent.FencingEpoch,
+			&item.Reason, &item.OwnerID, &consumedAt,
+		); err != nil {
+			return nil, fmt.Errorf("effect: scan owner resolved intent: %w", err)
+		}
+		intent.Classification = Classification(classText)
+		intent.State = State(stateText)
+		intent.RequestJSON = json.RawMessage(reqJSON)
+		intent.RequestRedacted = reqRedacted != 0
+		if receiptJSON.Valid {
+			intent.ProviderReceipt = json.RawMessage(receiptJSON.String)
+		}
+		intent.SafeErrorCode = safeErrCode.String
+		intent.RetryOf = retryOf.String
+		intent.ReviewerDecisionID = revDecisionID.String
+		intent.ReviewerRuleID = revRuleID.String
+		var pErr error
+		if intent.PreparedAt, pErr = parseTime(preparedAt, "prepared_at"); pErr != nil {
+			return nil, pErr
+		}
+		if intent.UpdatedAt, pErr = parseTime(updatedAt, "updated_at"); pErr != nil {
+			return nil, pErr
+		}
+		if err := assignNullableTime(&intent.StartedAt, startedAt, "started_at"); err != nil {
+			return nil, err
+		}
+		if err := assignNullableTime(&intent.FinishedAt, finishedAt, "finished_at"); err != nil {
+			return nil, err
+		}
+		if err := assignNullableTime(&intent.ReconciledAt, reconciledAt, "reconciled_at"); err != nil {
+			return nil, err
+		}
+		if item.ResolvedAt, pErr = parseTime(consumedAt, "consumed_at"); pErr != nil {
+			return nil, pErr
+		}
+		item.Intent = intent
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("effect: iterate owner resolved intents: %w", err)
+	}
+	return out, nil
 }
 
 type scanner interface {

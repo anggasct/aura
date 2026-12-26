@@ -510,6 +510,22 @@ func (s *ClarificationStore) ListOpen(ctx context.Context, sessionID string, lim
 	return s.queryRows(ctx, query, args...)
 }
 
+func (s *ClarificationStore) ListAllOpen(ctx context.Context) ([]durable.PendingClarification, error) {
+	if s == nil || s.db == nil {
+		return nil, invalidArgument("clarification store requires a database")
+	}
+	query := `SELECT ` + clarificationColumns + ` FROM pending_clarification WHERE state IN ('opening', 'pending') ORDER BY created_at ASC, token_id ASC`
+	return s.queryRows(ctx, query)
+}
+
+func (s *ClarificationStore) ListSettledSince(ctx context.Context, since time.Time) ([]durable.PendingClarification, error) {
+	if s == nil || s.db == nil {
+		return nil, invalidArgument("clarification store requires a database")
+	}
+	query := `SELECT ` + clarificationColumns + ` FROM pending_clarification WHERE state IN ('answered', 'free_text', 'cancelled', 'expired') AND COALESCE(resolved_at, created_at) >= ? ORDER BY COALESCE(resolved_at, created_at) DESC, token_id ASC`
+	return s.queryRows(ctx, query, since.UTC().Format(time.RFC3339Nano))
+}
+
 func (s *ClarificationStore) ListUnclosedTerminal(ctx context.Context, limit int) ([]durable.PendingClarification, error) {
 	if s == nil || s.db == nil {
 		return nil, invalidArgument("clarification store requires a database")

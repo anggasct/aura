@@ -43,6 +43,7 @@ type Store interface {
 	Release(ctx context.Context, sessionID string, now time.Time) (Handoff, bool, error)
 	Get(ctx context.Context, sessionID string) (Handoff, bool, error)
 	ListOpen(ctx context.Context) ([]Handoff, error)
+	ListReleasedSince(ctx context.Context, since time.Time) ([]Handoff, error)
 }
 
 type rowScanner interface {
@@ -147,6 +148,32 @@ func (s *SQLiteStore) ListOpen(ctx context.Context) ([]Handoff, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list handoffs: %w", sqlite.Classify(err))
+	}
+	return handoffs, nil
+}
+
+func (s *SQLiteStore) ListReleasedSince(ctx context.Context, since time.Time) ([]Handoff, error) {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "handoff database must not be nil")
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		`SELECT `+handoffColumns+` FROM session_handoff WHERE released_at IS NOT NULL AND released_at >= ? ORDER BY released_at DESC, session_id ASC`,
+		sqlite.FormatTime(since.UTC()),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list released handoffs: %w", sqlite.Classify(err))
+	}
+	defer func() { _ = rows.Close() }()
+	var handoffs []Handoff
+	for rows.Next() {
+		handoff, err := scanHandoff(rows)
+		if err != nil {
+			return nil, err
+		}
+		handoffs = append(handoffs, handoff)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list released handoffs: %w", sqlite.Classify(err))
 	}
 	return handoffs, nil
 }

@@ -138,6 +138,7 @@ internal/modules/
   internal/modules/goals
   internal/modules/handoff
   internal/modules/imagegen
+  internal/modules/inbox
   internal/modules/knowledge
   internal/modules/knowledge/knowledgetest
   internal/modules/limitation

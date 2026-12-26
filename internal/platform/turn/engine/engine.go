@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -1065,6 +1067,91 @@ func (e *Engine) HasActiveTurn(ctx context.Context, sessionID string) (bool, err
 		return false, err
 	}
 	return status.ActiveTurnID != "" || status.QueueDepth > 0, nil
+}
+
+func sameWorkspaceRoot(a, b string) bool {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	ca := filepath.Clean(a)
+	cb := filepath.Clean(b)
+	if ca == cb {
+		return true
+	}
+	if ra, err := filepath.EvalSymlinks(ca); err == nil {
+		ca = ra
+	}
+	if rb, err := filepath.EvalSymlinks(cb); err == nil {
+		cb = rb
+	}
+	return ca == cb
+}
+
+func executionTargetMatchesWorkspace(target *turn.ExecutionTarget, workspaceRoot, projectID string) bool {
+	if target == nil {
+		return false
+	}
+	if projectID != "" && strings.TrimSpace(target.ProjectID) == projectID {
+		return true
+	}
+	for i := range target.Folders {
+		if sameWorkspaceRoot(target.Folders[i].RootPath, workspaceRoot) {
+			return true
+		}
+	}
+	return false
+}
+
+func turnMatchesWorkspace(req *turn.TurnRequest, workspaceRoot, projectID string) bool {
+	if req == nil {
+		return false
+	}
+	if executionTargetMatchesWorkspace(req.ExecutionTarget, workspaceRoot, projectID) {
+		return true
+	}
+	if req.Delegation != nil {
+		if sameWorkspaceRoot(req.Delegation.WorkspaceRoot, workspaceRoot) {
+			return true
+		}
+		if executionTargetMatchesWorkspace(req.Delegation.ExecutionTarget, workspaceRoot, projectID) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) HasActiveWorkspaceTurn(_ context.Context, workspaceRoot, projectID string) (bool, error) {
+	workspaceRoot = strings.TrimSpace(workspaceRoot)
+	projectID = strings.TrimSpace(projectID)
+	if workspaceRoot == "" && projectID == "" {
+		return false, nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, t := range e.turns {
+		if t == nil {
+			continue
+		}
+		if turnMatchesWorkspace(&t.req, workspaceRoot, projectID) {
+			return true, nil
+		}
+	}
+	for _, sq := range e.sessions {
+		if sq == nil {
+			continue
+		}
+		for _, item := range sq.queue {
+			if item == nil {
+				continue
+			}
+			if turnMatchesWorkspace(&item.req, workspaceRoot, projectID) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func (e *Engine) CancelActive(ctx context.Context, sessionID string) (turnID string, cancelled bool, err error) {

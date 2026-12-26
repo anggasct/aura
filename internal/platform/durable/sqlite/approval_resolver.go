@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/approval"
@@ -310,12 +311,17 @@ func (r *ApprovalResolver) Resolve(ctx context.Context, req *durable.ResolveAppr
 		}
 
 		if isTurnBound {
+			note := strings.TrimSpace(req.Note)
+			if len(note) > 1000 {
+				note = note[:1000]
+			}
 			decisionPayload := durable.ApprovalDecisionPayload{
 				Decision:        decision,
 				ArgumentsDigest: card.ArgumentsDigest,
 				PreviewDigest:   card.PreviewDigest,
 				ResolvedBy:      resolvedBy,
 				ResolvedAt:      now,
+				Note:            note,
 			}
 			payload, err := decisionPayload.Encode()
 			if err != nil {

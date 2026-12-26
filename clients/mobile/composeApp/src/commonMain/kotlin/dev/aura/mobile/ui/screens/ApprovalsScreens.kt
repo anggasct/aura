@@ -77,7 +77,7 @@ fun ApprovalsInboxScreen(
     onOpenClarificationSession: (String) -> Unit = {},
     showReviewerAction: Boolean = false,
     onOpenReviewerSafety: () -> Unit = {},
-    activeTab: InboxTab = InboxTab.PENDING,
+    activeTab: InboxTab = InboxTab.NEEDS_YOU,
     broadcastItems: List<BroadcastInboxItem> = emptyList(),
     broadcastLoading: Boolean = false,
     onSelectTab: (InboxTab) -> Unit = {},
@@ -124,12 +124,12 @@ fun ApprovalsInboxScreen(
         AuraTabStrip(
             tabs = listOf(
                 AuraTabItem(
-                    id = InboxTab.PENDING,
-                    label = InboxTab.PENDING.label,
+                    id = InboxTab.NEEDS_YOU,
+                    label = InboxTab.NEEDS_YOU.label,
                     badgeCount = pending.size + openClarifications.size,
                 ),
                 AuraTabItem(id = InboxTab.UPDATES, label = InboxTab.UPDATES.label, badgeCount = unreadBroadcasts),
-                AuraTabItem(id = InboxTab.HISTORY, label = InboxTab.HISTORY.label, badgeCount = settled.size),
+                AuraTabItem(id = InboxTab.DONE, label = InboxTab.DONE.label, badgeCount = settled.size),
             ),
             selected = activeTab,
             onSelect = onSelectTab,
@@ -146,7 +146,7 @@ fun ApprovalsInboxScreen(
         }
 
         when (activeTab) {
-            InboxTab.PENDING -> {
+            InboxTab.NEEDS_YOU -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
@@ -197,7 +197,7 @@ fun ApprovalsInboxScreen(
                 }
             }
 
-            InboxTab.HISTORY -> {
+            InboxTab.DONE -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),

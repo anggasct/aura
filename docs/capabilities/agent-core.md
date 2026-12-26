@@ -75,7 +75,7 @@ Workflows let Aura run dependable multi-step processes that survive restarts, wa
 Run recurring prompts, routines, or quick check scripts on any schedule in your local timezone:
 
 - Configure schedules under **Settings → Broadcast & Proactive** (or `aura cron`) and watch past and upcoming runs in **Operations → Schedules**.
-- **Notifications:** Completed scheduled runs can send updates straight to your **Inbox** (including Mobile push notifications) or to a connected chat app like Telegram or Discord, respecting your quiet hours.
+- **Notifications & Inbox:** Completed scheduled runs can send updates straight to your **Inbox** (including Mobile push notifications) or to a connected chat app like Telegram or Discord, respecting your quiet hours. Repeatedly failing schedules and uncertain external actions also surface in **Inbox → Needs you** so you can inspect, resolve, or rewind recent turns safely under **Inbox → Done**.
 - **Safer Web Checks:** Scheduled web checks run in isolated sessions so unattended web lookups cannot access your private memory or profile.
 - **Lightweight Pre-Check Scripts:** For recurring checks (like polling a feed or alert), you can attach an approved script that runs locally first; if nothing changed, it finishes without calling an AI model at all.
 

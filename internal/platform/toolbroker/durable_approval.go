@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -295,12 +296,16 @@ func (b *Broker) waitDurableApproval(ctx context.Context, scope *durable.TurnSco
 		ctrl.ResumeAfterApproval(openRec.OpenedAt, waitEnd)
 	}
 	if !durable.IsApprovedDecision(decision.Decision) {
+		detail := "tool " + `"` + key + `"` + " approval was rejected"
+		if note := strings.TrimSpace(decision.Note); note != "" {
+			detail += "; owner instruction: " + note
+		}
 		return durableWaitOutcome{
 			Approved: false,
 			Decision: decision.Decision,
 			Failure: &recordedFailure{
 				Class:  ResultApprovalRequired,
-				Detail: "tool " + `"` + key + `"` + " approval was rejected",
+				Detail: detail,
 			},
 			WaitOpenedAt: openRec.OpenedAt,
 			WaitEndedAt:  waitEnd,

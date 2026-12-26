@@ -595,7 +595,11 @@ func (h *Handler) serveRealtimeConn(ctx context.Context, r *http.Request, conn r
 					if !allowedOutboundStream(dev, frame.Stream) {
 						continue
 					}
-					if err := client.writeJSON(wsCtx, &frame); err != nil {
+					filtered, send := filterInboxChangedFrame(dev, &frame)
+					if !send {
+						continue
+					}
+					if err := client.writeJSON(wsCtx, &filtered); err != nil {
 						cancel()
 						return
 					}

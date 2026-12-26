@@ -611,8 +611,22 @@ func (o *Operations) pairingClear(ctx context.Context, call *operation.Call) (op
 	if o.pairings == nil {
 		return operation.Result{}, moduleFailure(fault.New(principal.ErrorCodeInvalidArgument, "pairing store must not be nil"))
 	}
+	var in struct {
+		Principal string `json:"principal"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
 	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
-		cleared, err := o.pairings.ClearPending(ctx)
+		var (
+			cleared int64
+			err     error
+		)
+		if trimmed := strings.TrimSpace(in.Principal); trimmed != "" {
+			cleared, err = o.pairings.ClearPendingForPrincipal(ctx, trimmed)
+		} else {
+			cleared, err = o.pairings.ClearPending(ctx)
+		}
 		if err != nil {
 			return operation.Result{}, err
 		}

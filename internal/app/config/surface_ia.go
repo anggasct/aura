@@ -61,9 +61,9 @@ func SurfaceIAContract() SurfaceIA {
 			{ID: "settings", Label: "Settings"},
 		},
 		InboxTabs: []SurfaceNamedItem{
-			{ID: "pending", Label: "Pending"},
+			{ID: "needs_you", Label: "Needs you"},
 			{ID: "updates", Label: "Updates"},
-			{ID: "history", Label: "History"},
+			{ID: "done", Label: "Done"},
 		},
 		OperationsTabs: []SurfaceNamedItem{
 			{ID: "schedules", Label: "Schedules"},

@@ -256,6 +256,7 @@ type Binding struct {
 	ID            string
 	Handle        Handler
 	Preview       Previewer
+	LivePreview   Previewer
 	RateLimit     RateLimit
 	DynamicPolicy DynamicPolicy
 }

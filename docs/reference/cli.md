@@ -62,7 +62,7 @@ These flags work with any `aura` command:
 
 | Command | Subcommands / Purpose |
 | --- | --- |
-| `aura sessions` | `fork`, `replay`, `compact`, `transcript`, `export`, `mode` (`queue`/`steer`/`interrupt`), `rewind` (list or restore checkpoints) |
+| `aura sessions` | `fork`, `replay`, `compact`, `transcript`, `export`, `mode` (`queue`/`steer`/`interrupt`), `rewind` (list, dry-run diff, or atomically restore chat + workspace checkpoints with live conflict/stale checks and a safety undo checkpoint) |
 | `aura agents` | List configured assistant personas |
 | `aura persona` | Inspect personas and run persona behavior evaluations |
 | `aura bindings` | Inspect which channels and accounts route to each persona |

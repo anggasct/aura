@@ -154,6 +154,7 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(ctx), cancelGrace)
 	defer cancelDrain()
 	s.handler.DrainCommands(drainCtx)
+	s.handler.Close()
 	switch {
 	case shutdownErr != nil:
 		return fault.Wrap(ErrorCodeConnectionFailed, "app listener did not drain in time", shutdownErr)

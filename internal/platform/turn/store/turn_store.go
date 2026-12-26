@@ -138,6 +138,9 @@ func (s *TurnStore) TurnUsed(ctx context.Context, turnID string) (bool, error) {
 }
 
 func (s *TurnStore) SessionOwner(ctx context.Context, sessionID string) (string, error) {
+	if s == nil || s.db == nil {
+		return "", fault.New(ErrorCodeInvalidArgument, "turn store requires a database")
+	}
 	var ownerID string
 	if err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
 		`SELECT owner_id FROM session WHERE id = ?`, sessionID,
@@ -145,6 +148,50 @@ func (s *TurnStore) SessionOwner(ctx context.Context, sessionID string) (string,
 		return "", classify(fmt.Errorf("read session %s owner: %w", sessionID, err))
 	}
 	return ownerID, nil
+}
+
+type SessionMeta struct {
+	ID        string
+	OwnerID   string
+	AgentID   string
+	Title     string
+	ProjectID string
+	Origin    string
+}
+
+func (s *TurnStore) SessionMetaByIDs(ctx context.Context, ownerID string, ids []string) (map[string]SessionMeta, error) {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "turn store requires a database")
+	}
+	if len(ids) == 0 {
+		return map[string]SessionMeta{}, nil
+	}
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return nil, fmt.Errorf("encode session ids: %w", err)
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		`SELECT id, owner_id, agent_id, COALESCE(title, ''), COALESCE(project_id, ''), origin
+		 FROM session
+		 WHERE owner_id = ? AND id IN (SELECT value FROM json_each(?))`,
+		ownerID, string(encoded),
+	)
+	if err != nil {
+		return nil, classify(fmt.Errorf("read session meta: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]SessionMeta, len(ids))
+	for rows.Next() {
+		var m SessionMeta
+		if err := rows.Scan(&m.ID, &m.OwnerID, &m.AgentID, &m.Title, &m.ProjectID, &m.Origin); err != nil {
+			return nil, classify(fmt.Errorf("scan session meta: %w", err))
+		}
+		out[m.ID] = m
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classify(fmt.Errorf("iterate session meta: %w", err))
+	}
+	return out, nil
 }
 
 func (s *TurnStore) SessionIDs(ctx context.Context, ownerID string, runSessions bool) ([]string, error) {

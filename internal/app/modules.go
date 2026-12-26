@@ -87,6 +87,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	imagegenmod "github.com/anggasct/aura/internal/modules/imagegen"
+	"github.com/anggasct/aura/internal/modules/inbox"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/lsptools"
@@ -7031,6 +7032,8 @@ type appWorkspaceWiring struct {
 	onPhoneBackgrounded    func(context.Context, string, string)
 	onPairingCancelled     func(context.Context, *durable.ApprovalCard)
 	onSelfUpdateJobManager func(closeFn func(context.Context) error)
+	staffMod               *staff.Module
+	onInboxCleanup         func(closeFn func(context.Context) error)
 	secretVault            *secret.Vault
 	liveCfg                *atomic.Pointer[appconfig.Config]
 	activeCapabilities     []string
@@ -8472,8 +8475,11 @@ func buildAppChannel(
 		RegisterCanvasSessionDeleteHook(appTurns, canvasSvc.Store())
 	}
 	var wsCheckpoints appchannel.WorkspaceCheckpointReader
+	var rawCheckpoints *workspace.CheckpointManager
 	var wsProjects *workspace.ProjectStore
 	var wsSecurity *security.Policy
+	var staffMod *staff.Module
+	var onInboxCleanup func(func(context.Context) error)
 	var runtimeMeta appchannel.RuntimeMetaProvider
 	var diagnosticsSvc appchannel.DiagnosticsService
 	var vapidKey *appdevice.VAPIDKey
@@ -8489,9 +8495,12 @@ func buildAppChannel(
 	if wsWiring != nil {
 		if wsWiring.checkpoints != nil {
 			wsCheckpoints = wsWiring.checkpoints
+			rawCheckpoints = wsWiring.checkpoints
 		}
 		wsProjects = wsWiring.projects
 		wsSecurity = wsWiring.securityPolicy
+		staffMod = wsWiring.staffMod
+		onInboxCleanup = wsWiring.onInboxCleanup
 		buildProfile = wsWiring.profile
 		configPath = wsWiring.configPath
 		runtimeMeta = &appRuntimeMetaProvider{
@@ -8535,6 +8544,24 @@ func buildAppChannel(
 		if wsWiring != nil && wsWiring.onSelfUpdateJobManager != nil {
 			wsWiring.onSelfUpdateJobManager(systemUpdateAdapter.Close)
 		}
+	}
+	var inboxSvc appchannel.InboxService
+	var inboxEffects appchannel.InboxEffects
+	var inboxCleanup func()
+	if builtInbox, builtEffects, cleanupFn, inboxErr := buildAppInbox(&inboxWiringDeps{
+		db:            db,
+		hub:           hub,
+		approvalCards: approvalCards,
+		clarifyStore:  clarificationStore,
+		checkpoints:   rawCheckpoints,
+		projects:      wsProjects,
+		staffMod:      staffMod,
+	}); inboxErr != nil {
+		return nil, nil, inboxErr
+	} else {
+		inboxSvc = builtInbox
+		inboxEffects = builtEffects
+		inboxCleanup = cleanupFn
 	}
 	srv, err := appchannel.New(&appchannel.Deps{
 		Handler: appchannel.HandlerOptions{
@@ -8599,6 +8626,8 @@ func buildAppChannel(
 			Activity:             activitySvc,
 			Team:                 teamSvc,
 			StaffClarifications:  staffClarifications,
+			Inbox:                inboxSvc,
+			InboxEffects:         inboxEffects,
 			ActivityEmitter:      activityEmitter,
 			ConfigControl:        configControl,
 			Diagnostics:          diagnosticsSvc,
@@ -8620,6 +8649,18 @@ func buildAppChannel(
 	})
 	if err != nil {
 		return nil, nil, err
+	}
+	if onInboxCleanup != nil && (inboxCleanup != nil || srv.Handler() != nil) {
+		handler := srv.Handler()
+		onInboxCleanup(func(context.Context) error {
+			if handler != nil {
+				handler.Close()
+			}
+			if inboxCleanup != nil {
+				inboxCleanup()
+			}
+			return nil
+		})
 	}
 	checks := srv.HealthChecks()
 	for i := range checks {
@@ -29129,4 +29170,1417 @@ func (b *staffOwnerClarificationBridge) onLifecycle(rec *staff.ClarificationReco
 			}
 		}
 	}
+}
+
+type inboxWiringDeps struct {
+	db            *sql.DB
+	hub           *turn.SessionHub
+	approvalCards durable.ApprovalCardStore
+	clarifyStore  durable.ClarificationStore
+	checkpoints   *workspace.CheckpointManager
+	projects      *workspace.ProjectStore
+	staffMod      *staff.Module
+	clock         func() time.Time
+}
+
+type inboxClockAdapter struct {
+	fn func() time.Time
+}
+
+func (c inboxClockAdapter) Now() time.Time {
+	return c.fn().UTC()
+}
+
+func (c inboxClockAdapter) Timer(d time.Duration) <-chan time.Time {
+	if d <= 0 {
+		ch := make(chan time.Time, 1)
+		ch <- c.Now()
+		return ch
+	}
+	return time.NewTimer(d).C
+}
+
+func groupPausedTime(g *staff.GroupRecord) time.Time {
+	if g != nil && !g.PausedAt.IsZero() {
+		return g.PausedAt
+	}
+	if g != nil {
+		return g.UpdatedAt
+	}
+	return time.Time{}
+}
+
+func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.InboxEffects, func(), error) {
+	if deps == nil || deps.db == nil {
+		return nil, nil, nil, nil
+	}
+	clock := deps.clock
+	if clock == nil {
+		clock = func() time.Time { return time.Now().UTC() }
+	}
+	approvalCards := durablesqlite.NewApprovalCardStore(deps.db)
+	clarifyStore := durablesqlite.NewClarificationStore(deps.db)
+	turns := turnstore.NewTurnStore(deps.db)
+	pairings, err := principal.NewPairingStore(deps.db, turns)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	handoffs, err := handoff.NewSQLiteStore(deps.db)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	staffStore, err := staff.NewSQLiteStore(deps.db)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	wfStore, err := workflow.NewStore(deps.db, turns)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	goalsStore, err := goals.NewSQLiteStore(deps.db)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	improveStore, err := selfimprove.NewSQLiteStore(deps.db, nil, clock)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	schedStore, err := schedule.NewSQLiteStore(deps.db)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	reviewerStore, err := reviewer.NewStore(deps.db)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	effectJournal, err := effect.NewJournal(deps.db, effect.Options{
+		Turns: turns,
+		Clock: inboxClockAdapter{fn: clock},
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	standingGrants := principal.NewStandingGrantStore(deps.db)
+	allowRules := shellexec.NewAllowStore(deps.db)
+
+	hooks := inbox.NewSourceHooks()
+	var unsubs []func()
+	if deps.staffMod != nil {
+		if bus := deps.staffMod.ClarificationBus(); bus != nil {
+			unsubs = append(unsubs, bus.SubscribeLifecycle(func(*staff.ClarificationRecord) {
+				hooks.Emit(principal.OwnerID)
+			}))
+		}
+		if gbus := deps.staffMod.GroupBus(); gbus != nil {
+			unsubs = append(unsubs, gbus.Subscribe(func(string) {
+				hooks.Emit(principal.OwnerID)
+			}))
+		}
+	}
+	if deps.hub != nil {
+		hubCtx, hubCancel := context.WithCancel(context.Background())
+		sub := deps.hub.Subscribe(hubCtx, principal.OwnerID, "", 0)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				select {
+				case <-hubCtx.Done():
+					return
+				case frame, ok := <-sub.Frames():
+					if !ok {
+						return
+					}
+					if frame.Stream == turn.HubStreamApproval {
+						hooks.Emit(principal.OwnerID)
+					}
+				}
+			}
+		}()
+		unsubs = append(unsubs, func() {
+			hubCancel()
+			sub.Close()
+			<-done
+		})
+	}
+
+	sources := []inbox.InboxSource{
+		&inbox.FuncSource{
+			SourceName: "permission",
+			Hooks:      hooks,
+			OpenFn: func(ctx context.Context, ownerID string) ([]inbox.Item, error) {
+				cards, err := approvalCards.ListAllOpenCards(ctx)
+				if err != nil {
+					return nil, err
+				}
+				var out []inbox.Item
+				for i := range cards {
+					c := &cards[i]
+					kind := c.EffectiveKind()
+					if kind != durable.ApprovalKindTurn && kind != "" {
+						continue
+					}
+					if c.OwnerActor != "" && c.OwnerActor != ownerID {
+						continue
+					}
+					out = append(out, mapApprovalCardToInboxItem(c, inbox.KindPermission, inbox.GroupWaits, false))
+				}
+				return out, nil
+			},
+		},
+		&inbox.FuncSource{
+			SourceName: "device",
+			Hooks:      hooks,
+			OpenFn: func(ctx context.Context, ownerID string) ([]inbox.Item, error) {
+				cards, err := approvalCards.ListAllOpenCards(ctx)
+				if err != nil {
+					return nil, err
+				}
+				var out []inbox.Item
+				for i := range cards {
+					c := &cards[i]
+					kind := c.EffectiveKind()
+					if kind != durable.ApprovalKindPairing && kind != durable.ApprovalKindDeviceGrant {
+						continue
+					}
+					if c.OwnerActor != "" && c.OwnerActor != ownerID {
+						continue
+					}
+					out = append(out, mapApprovalCardToInboxItem(c, inbox.KindDevice, inbox.GroupWaits, false))
+				}
+				return out, nil
+			},
+		},
+		&inbox.FuncSource{
+			SourceName: "guest_pairing",
+			Hooks:      hooks,
+			OpenFn: func(ctx context.Context, ownerID string) ([]inbox.Item, error) {
+				reqs, err := pairings.Pending(ctx, clock())
+				if err != nil {
+					return nil, err
+				}
+				out := make([]inbox.Item, 0, len(reqs))
+				for i := range reqs {
+					r := &reqs[i]
+					exp := r.ExpiresAt
+					channel, sender, hasColon := strings.Cut(r.Account, ":")
+					if !hasColon {
+						channel = r.Account
+						sender = r.PrincipalID
+					}
+					label := fallbackString(sender, r.PrincipalID)
+					out = append(out, inbox.Item{
+						ID:        r.PrincipalID,
+						Kind:      inbox.KindGuestPairing,
+						Group:     inbox.GroupWaits,
+						Status:    inbox.StatusOpen,
+						Title:     "Guest pairing request from " + label,
+						Subtitle:  channel,
+						Summary:   fmt.Sprintf("Somebody asked to pair on %s. Enter the code they shared to allow access.", fallbackString(channel, "this channel")),
+						ActorName: label,
+						CreatedAt: r.CreatedAt,
+						ExpiresAt: &exp,
+						Device: &inbox.DeviceDetail{
+							DeviceName:   label,
+							DeviceClass:  "guest",
+							Channel:      channel,
+							PrincipalID:  r.PrincipalID,
+							CodeRequired: true,
+						},
+						Technical: &inbox.TechnicalDetails{
+							Extra: r.PrincipalID,
+						},
+					})
+				}
+				return out, nil
+			},
+		},
+		&inbox.FuncSource{
+			SourceName: "purchase",
+			Hooks:      hooks,
+			OpenFn: func(ctx context.Context, ownerID string) ([]inbox.Item, error) {
+				cards, err := approvalCards.ListAllOpenCards(ctx)
+				if err != nil {
+					return nil, err
+				}
+				var out []inbox.Item
+				for i := range cards {
+					c := &cards[i]
+					if c.EffectiveKind() != durable.ApprovalKindPurchase {
+						continue
+					}
+					if c.OwnerActor != "" && c.OwnerActor != ownerID {
+						continue
+					}
+					out = append(out, mapApprovalCardToInboxItem(c, inbox.KindPurchase, inbox.GroupWaits, false))
+				}
+				return out, nil
+			},
+		},
+		&inbox.FuncSource{
+			SourceName: "question",
+			Hooks:      hooks,
+			OpenFn: func(ctx context.Context, ownerID string) ([]inbox.Item, error) {
+				turnQs, err := clarifyStore.ListAllOpen(ctx)
+				if err != nil {
+					return nil, err
+				}
+				staffQs, err := staffStore.ListAllPendingClarifications(ctx)
+				if err != nil {
+					return nil, err
+				}
+				out := make([]inbox.Item, 0, len(turnQs)+len(staffQs))
+				for i := range turnQs {
+					out = append(out, mapTurnClarificationToInboxItem(&turnQs[i], false))
+				}
+				for i := range staffQs {
+					out = append(out, mapStaffClarificationToInboxItem(&staffQs[i], false))
+				}
+				return out, nil
+			},
+		},
+		&inbox.FuncSource{
+			SourceName: "visitor",
+			Hooks:      hooks,
+			OpenFn: func(ctx context.Context, ownerID string) ([]inbox.Item, error) {
+				list, err := handoffs.ListOpen(ctx)
+				if err != nil {
+					return nil, err
+				}
+				out := make([]inbox.Item, 0, len(list))
+				for i := range list {
+					out = append(out, mapHandoffToInboxItem(&list[i], false))
+				}
+				return out, nil
+			},
+		},
+		&inbox.FuncSource{
+			SourceName: "team_limit",
+			Hooks:      hooks,
+			OpenFn: func(ctx context.Context, ownerID string) ([]inbox.Item, error) {
+				groups, err := staffStore.ListPausedLimitGroups(ctx)
+				if err != nil {
+					return nil, err
+				}
+				out := make([]inbox.Item, 0, len(groups))
+				for i := range groups {
+					g := &groups[i]
+					title := fallbackString(g.Title, "Team run paused at spending limit")
+					out = append(out, inbox.Item{
+						ID:        g.ID,
+						Kind:      inbox.KindTeamLimit,
+						Group:     inbox.GroupWaits,
+						Status:    inbox.StatusOpen,
+						Title:     title,
+						Summary:   fmt.Sprintf("Your team paused after reaching its limit of $%.2f.", float64(g.MaxCostMicros)/1_000_000),
+						SessionID: g.SessionID,
+						CreatedAt: groupPausedTime(g),
+						TeamLimit: &inbox.TeamLimitDetail{
+							GroupID:      g.ID,
+							Title:        title,
+							BudgetMicros: g.MaxCostMicros,
+							CapUSD:       float64(g.MaxCostMicros) / 1_000_000,
+						},
+						Technical: &inbox.TechnicalDetails{
+							SessionID: g.SessionID,
+							Extra:     g.ID,
+						},
+					})
+				}
+				return out, nil
+			},
+		},
+		&inbox.FuncSource{
+			SourceName: "workflow",
+			Hooks:      hooks,
+			OpenFn: func(ctx context.Context, ownerID string) ([]inbox.Item, error) {
+				now := clock()
+				props, err := wfStore.Proposals(ctx, workflow.ProposalProposed, now)
+				if err != nil {
+					return nil, err
+				}
+				runs, err := wfStore.Runs(ctx, workflow.RunSuspended)
+				if err != nil {
+					return nil, err
+				}
+				var out []inbox.Item
+				for _, p := range props {
+					if p.PrincipalID != "" && p.PrincipalID != ownerID {
+						continue
+					}
+					exp := p.CreatedAt.Add(workflow.ProposalTTL)
+					name := ""
+					goal := ""
+					if p.Spec != nil {
+						name = p.Spec.Name
+						goal = p.Spec.Goal
+					}
+					out = append(out, inbox.Item{
+						ID:             p.ID,
+						Kind:           inbox.KindWorkflow,
+						Group:          inbox.GroupDecide,
+						Status:         inbox.StatusOpen,
+						Title:          fallbackString(name, "New routine proposal"),
+						Summary:        fallbackString(p.PlanText, goal),
+						OutsideContent: p.Tainted,
+						OutsideLabel:   outsideLabel(p.Tainted, ""),
+						SessionID:      p.SessionID,
+						CreatedAt:      p.CreatedAt,
+						ExpiresAt:      &exp,
+						Workflow: &inbox.WorkflowDetail{
+							ProposalID: p.ID,
+							Name:       name,
+							PlanText:   p.PlanText,
+							Goal:       goal,
+						},
+						Technical: &inbox.TechnicalDetails{
+							Digest:    p.Digest,
+							SessionID: p.SessionID,
+							Extra:     p.ID,
+						},
+					})
+				}
+				for _, run := range runs {
+					if run.Origin.PrincipalID != "" && run.Origin.PrincipalID != ownerID {
+						continue
+					}
+					steps, sErr := wfStore.Steps(ctx, run.ID)
+					if sErr != nil {
+						continue
+					}
+					def, _ := wfStore.Definition(ctx, run.DefinitionID, run.DefinitionVersion)
+					for _, st := range steps {
+						if st.Status != workflow.StepRunning {
+							continue
+						}
+						isApproval := false
+						if def != nil {
+							for i := range def.Steps {
+								specStep := &def.Steps[i]
+								if specStep.ID == st.StepID && specStep.Executor.Kind == workflow.KindApproval {
+									isApproval = true
+									break
+								}
+							}
+						}
+						if !isApproval {
+							continue
+						}
+						name := run.DefinitionID
+						if def != nil && def.Name != "" {
+							name = def.Name
+						}
+						out = append(out, inbox.Item{
+							ID:             run.ID + ":" + st.StepID,
+							Kind:           inbox.KindWorkflow,
+							Group:          inbox.GroupDecide,
+							Status:         inbox.StatusOpen,
+							Title:          name + " needs approval to continue",
+							Summary:        fallbackString(run.Goal, "Waiting for your decision on this step."),
+							OutsideContent: run.Origin.Tainted || st.Tainted,
+							OutsideLabel:   outsideLabel(run.Origin.Tainted || st.Tainted, ""),
+							SessionID:      run.Origin.SessionID,
+							CreatedAt:      st.UpdatedAt,
+							Workflow: &inbox.WorkflowDetail{
+								RunID:        run.ID,
+								StepID:       st.StepID,
+								DefinitionID: run.DefinitionID,
+								Version:      run.DefinitionVersion,
+								Name:         name,
+								Goal:         run.Goal,
+							},
+							Technical: &inbox.TechnicalDetails{
+								SessionID: run.Origin.SessionID,
+								Extra:     run.ID + "/" + st.StepID,
+							},
+						})
+					}
+				}
+				return out, nil
+			},
+		},
+		&inbox.FuncSource{
+			SourceName: "goal",
+			Hooks:      hooks,
+			OpenFn: func(ctx context.Context, ownerID string) ([]inbox.Item, error) {
+				list, err := goalsStore.ListNonTerminalGoals(ctx, ownerID)
+				if err != nil {
+					return nil, err
+				}
+				var out []inbox.Item
+				for i := range list {
+					g := &list[i]
+					switch g.Status {
+					case goals.StatusPendingApproval:
+						summary := g.Summary
+						planRev := g.ActivePlanRevision
+						planDigest := ""
+						if plan, found, pErr := goalsStore.PendingApprovalPlan(ctx, g.ID); pErr == nil && found {
+							if plan.Summary != "" {
+								summary = plan.Summary
+							}
+							planRev = plan.Revision
+							planDigest = plan.PlanDigest
+						}
+						out = append(out, inbox.Item{
+							ID:             g.ID,
+							Kind:           inbox.KindGoal,
+							Group:          inbox.GroupDecide,
+							Status:         inbox.StatusOpen,
+							Title:          fallbackString(g.Title, "Goal plan ready for review"),
+							Summary:        fallbackString(summary, g.Intent),
+							OutsideContent: g.TaintedExternal,
+							OutsideLabel:   outsideLabel(g.TaintedExternal, ""),
+							SessionID:      g.OriginSessionID,
+							CreatedAt:      g.UpdatedAt,
+							Goal: &inbox.GoalDetail{
+								GoalID:       g.ID,
+								PlanRevision: planRev,
+								PlanDigest:   planDigest,
+								Status:       g.Status,
+								Summary:      summary,
+								BudgetMicros: g.BudgetMicros,
+							},
+							Technical: &inbox.TechnicalDetails{
+								SessionID: g.OriginSessionID,
+								Extra:     g.ID,
+							},
+						})
+					case goals.StatusPausedBudget:
+						out = append(out, inbox.Item{
+							ID:             g.ID,
+							Kind:           inbox.KindGoal,
+							Group:          inbox.GroupDecide,
+							Status:         inbox.StatusOpen,
+							Title:          fallbackString(g.Title, "Goal paused on budget"),
+							Summary:        fallbackString(g.PauseReason, "This goal paused after reaching its budget limit."),
+							OutsideContent: g.TaintedExternal,
+							OutsideLabel:   outsideLabel(g.TaintedExternal, ""),
+							SessionID:      g.OriginSessionID,
+							CreatedAt:      g.UpdatedAt,
+							Goal: &inbox.GoalDetail{
+								GoalID:       g.ID,
+								PlanRevision: g.ActivePlanRevision,
+								Status:       g.Status,
+								Summary:      g.Summary,
+								PauseReason:  g.PauseReason,
+								BudgetMicros: g.BudgetMicros,
+							},
+							Technical: &inbox.TechnicalDetails{
+								SessionID: g.OriginSessionID,
+								Extra:     g.ID,
+							},
+						})
+					}
+				}
+				return out, nil
+			},
+		},
+		&inbox.FuncSource{
+			SourceName: "improvement",
+			Hooks:      hooks,
+			OpenFn: func(ctx context.Context, ownerID string) ([]inbox.Item, error) {
+				props, err := improveStore.ListAwaitingApprovalProposals(ctx)
+				if err != nil {
+					return nil, err
+				}
+				cards, err := approvalCards.ListAllOpenCards(ctx)
+				if err != nil {
+					return nil, err
+				}
+				cardsByToken := make(map[string]*durable.ApprovalCard)
+				for i := range cards {
+					c := &cards[i]
+					if c.EffectiveKind() == durable.ApprovalKindSelfImprove {
+						cardsByToken[c.TokenID] = c
+					}
+				}
+				usedTokens := make(map[string]struct{})
+				var out []inbox.Item
+				for i := range props {
+					p := props[i]
+					item := inbox.Item{
+						ID:        p.ID,
+						Kind:      inbox.KindImprovement,
+						Group:     inbox.GroupDecide,
+						Status:    inbox.StatusOpen,
+						Title:     fallbackString(p.Title, "Suggested improvement"),
+						Summary:   fallbackString(p.ApprovalReason, p.Rationale),
+						TokenID:   p.ApprovalTokenID,
+						CreatedAt: p.CreatedAt,
+						Improvement: &inbox.ImprovementDetail{
+							ProposalID:    p.ID,
+							Kind:          p.Kind,
+							Zone:          p.Zone,
+							TargetKey:     p.TargetKey,
+							Rationale:     p.Rationale,
+							ApprovalToken: p.ApprovalTokenID,
+						},
+						Technical: &inbox.TechnicalDetails{
+							TokenID: p.ApprovalTokenID,
+							Digest:  p.ArtifactDigest,
+							Extra:   p.ID,
+						},
+					}
+					if p.ReviewerVerdict != "" {
+						item.Reviewer = &inbox.ReviewerSummary{
+							Signal:  p.ReviewerVerdict,
+							Summary: p.ReviewerRationale,
+							Flagged: p.ReviewerVerdict != "approve",
+						}
+					}
+					if card, ok := cardsByToken[p.ApprovalTokenID]; ok {
+						usedTokens[card.TokenID] = struct{}{}
+						item.PreviewDigest = card.PreviewDigest
+						item.RequestDigest = card.ArgumentsDigest
+						item.UnlockRequired = card.RequiresAppUnlock()
+						var askCard ask.Card
+						if card.AskJSON != "" {
+							_ = json.Unmarshal([]byte(card.AskJSON), &askCard)
+						}
+						item.FullViewRequired = card.FullArgumentsText != nil || askCard.DetailTruncated
+						if card.ExpiresAt.After(time.Time{}) {
+							exp := card.ExpiresAt
+							item.ExpiresAt = &exp
+						}
+					}
+					out = append(out, item)
+				}
+				for tokenID, card := range cardsByToken {
+					if _, dup := usedTokens[tokenID]; dup {
+						continue
+					}
+					if card.OwnerActor != "" && card.OwnerActor != ownerID {
+						continue
+					}
+					item := mapApprovalCardToInboxItem(card, inbox.KindImprovement, inbox.GroupDecide, false)
+					item.Improvement = &inbox.ImprovementDetail{
+						ProposalID:    card.ApprovalID,
+						ApprovalToken: card.TokenID,
+					}
+					out = append(out, item)
+				}
+				return out, nil
+			},
+		},
+		&inbox.FuncSource{
+			SourceName: "unsure",
+			Hooks:      hooks,
+			OpenFn: func(ctx context.Context, ownerID string) ([]inbox.Item, error) {
+				cutoff := clock().Add(-inbox.UnsureStuckAfter)
+				intents, err := effectJournal.ListUnknownBefore(ctx, ownerID, cutoff)
+				if err != nil {
+					return nil, err
+				}
+				var out []inbox.Item
+				for i := range intents {
+					in := &intents[i]
+					if strings.TrimSpace(in.SessionID) == "" {
+						continue
+					}
+					stuck := in.UpdatedAt
+					if in.FinishedAt != nil && !in.FinishedAt.IsZero() {
+						stuck = *in.FinishedAt
+					}
+					actionName := humanizeActionName(strings.TrimSpace(in.Provider + "." + in.Operation))
+					out = append(out, inbox.Item{
+						ID:        in.ID,
+						Kind:      inbox.KindUnsure,
+						Group:     inbox.GroupDecide,
+						Status:    inbox.StatusOpen,
+						Title:     "Could not tell if " + actionName + " finished",
+						Summary:   "Aura lost touch before confirming whether it went through.",
+						SessionID: in.SessionID,
+						TurnID:    in.TurnID,
+						CreatedAt: in.PreparedAt,
+						Unsure: &inbox.UnsureDetail{
+							IntentID:   in.ID,
+							ToolName:   strings.TrimSpace(in.Provider + "." + in.Operation),
+							Target:     actionName,
+							State:      string(in.State),
+							StuckSince: &stuck,
+						},
+						Technical: &inbox.TechnicalDetails{
+							EffectID:  in.ID,
+							ToolName:  in.Provider + "." + in.Operation,
+							Digest:    in.RequestDigest,
+							SessionID: in.SessionID,
+							TurnID:    in.TurnID,
+						},
+					})
+				}
+				return out, nil
+			},
+		},
+		&inbox.FuncSource{
+			SourceName: "automation",
+			Hooks:      hooks,
+			OpenFn: func(ctx context.Context, ownerID string) ([]inbox.Item, error) {
+				jobs, err := schedStore.ListFailingActiveJobs(ctx)
+				if err != nil {
+					return nil, err
+				}
+				out := make([]inbox.Item, 0, len(jobs))
+				for i := range jobs {
+					fj := &jobs[i]
+					lastAt := fj.LastFailureAt
+					if lastAt.IsZero() {
+						lastAt = fj.Job.UpdatedAt
+					}
+					out = append(out, inbox.Item{
+						ID:             fj.Job.ID,
+						Kind:           inbox.KindAutomation,
+						Group:          inbox.GroupProblem,
+						Status:         inbox.StatusOpen,
+						Title:          fallbackString(fj.Job.Name, "Scheduled job") + " failed 3 times in a row",
+						Summary:        "Recent runs failed before completing. You can open it or pause the schedule.",
+						OutsideContent: fj.Job.Tainted,
+						OutsideLabel:   outsideLabel(fj.Job.Tainted, fj.Job.TaintSource),
+						CreatedAt:      lastAt,
+						Automation: &inbox.AutomationDetail{
+							JobID:               fj.Job.ID,
+							Name:                fj.Job.Name,
+							Prompt:              fj.Job.Prompt,
+							WorkflowID:          fj.Job.WorkflowID,
+							ConsecutiveFailures: 3,
+							LastError:           fj.LastErrorCode,
+							LastRunAt:           &lastAt,
+						},
+						Technical: &inbox.TechnicalDetails{
+							Extra: fj.Job.ID,
+						},
+					})
+				}
+				return out, nil
+			},
+		},
+	}
+
+	doneSources := []inbox.DoneSource{
+		&inbox.FuncDoneSource{
+			SourceName: "done_cards",
+			SettledFn: func(ctx context.Context, ownerID string, since time.Time) ([]inbox.Item, error) {
+				cards, err := approvalCards.ListSettledCardsSince(ctx, since)
+				if err != nil {
+					return nil, err
+				}
+				var out []inbox.Item
+				for i := range cards {
+					c := &cards[i]
+					if c.OwnerActor != "" && c.OwnerActor != ownerID {
+						continue
+					}
+					kind := inbox.KindPermission
+					group := inbox.GroupWaits
+					switch c.EffectiveKind() {
+					case durable.ApprovalKindPairing, durable.ApprovalKindDeviceGrant:
+						kind = inbox.KindDevice
+						group = inbox.GroupWaits
+					case durable.ApprovalKindPurchase:
+						kind = inbox.KindPurchase
+						group = inbox.GroupWaits
+					case durable.ApprovalKindSelfImprove:
+						kind = inbox.KindImprovement
+						group = inbox.GroupDecide
+					}
+					out = append(out, mapApprovalCardToInboxItem(c, kind, group, true))
+				}
+				return out, nil
+			},
+		},
+		&inbox.FuncDoneSource{
+			SourceName: "done_questions",
+			SettledFn: func(ctx context.Context, ownerID string, since time.Time) ([]inbox.Item, error) {
+				turnQs, err := clarifyStore.ListSettledSince(ctx, since)
+				if err != nil {
+					return nil, err
+				}
+				staffQs, err := staffStore.ListSettledClarificationsSince(ctx, since)
+				if err != nil {
+					return nil, err
+				}
+				out := make([]inbox.Item, 0, len(turnQs)+len(staffQs))
+				for i := range turnQs {
+					out = append(out, mapTurnClarificationToInboxItem(&turnQs[i], true))
+				}
+				for i := range staffQs {
+					out = append(out, mapStaffClarificationToInboxItem(&staffQs[i], true))
+				}
+				return out, nil
+			},
+		},
+		&inbox.FuncDoneSource{
+			SourceName: "done_visitors",
+			SettledFn: func(ctx context.Context, ownerID string, since time.Time) ([]inbox.Item, error) {
+				list, err := handoffs.ListReleasedSince(ctx, since)
+				if err != nil {
+					return nil, err
+				}
+				out := make([]inbox.Item, 0, len(list))
+				for i := range list {
+					out = append(out, mapHandoffToInboxItem(&list[i], true))
+				}
+				return out, nil
+			},
+		},
+		&inbox.FuncDoneSource{
+			SourceName: "done_unsure",
+			SettledFn: func(ctx context.Context, ownerID string, since time.Time) ([]inbox.Item, error) {
+				list, err := effectJournal.ListOwnerResolvedSince(ctx, ownerID, since)
+				if err != nil {
+					return nil, err
+				}
+				var out []inbox.Item
+				for i := range list {
+					in := &list[i]
+					if strings.TrimSpace(in.Intent.SessionID) == "" {
+						continue
+					}
+					if in.OwnerID != "" && in.OwnerID != ownerID {
+						continue
+					}
+					decidedAt := in.Intent.UpdatedAt
+					if in.Intent.ReconciledAt != nil && !in.Intent.ReconciledAt.IsZero() {
+						decidedAt = *in.Intent.ReconciledAt
+					}
+					status := inbox.StatusResolved
+					summary := "Marked as succeeded after owner check."
+					if in.Intent.State == effect.StateFailed {
+						status = inbox.StatusFailed
+						summary = "Marked as did not happen after owner check."
+					}
+					actionName := humanizeActionName(strings.TrimSpace(in.Intent.Provider + "." + in.Intent.Operation))
+					out = append(out, inbox.Item{
+						ID:        in.Intent.ID,
+						Kind:      inbox.KindUnsure,
+						Group:     inbox.GroupDecide,
+						Status:    status,
+						Title:     "Checked " + actionName,
+						Summary:   summary,
+						SessionID: in.Intent.SessionID,
+						TurnID:    in.Intent.TurnID,
+						CreatedAt: in.Intent.PreparedAt,
+						DecidedAt: &decidedAt,
+						Unsure: &inbox.UnsureDetail{
+							IntentID:   in.Intent.ID,
+							ToolName:   strings.TrimSpace(in.Intent.Provider + "." + in.Intent.Operation),
+							Target:     actionName,
+							State:      string(in.Intent.State),
+							Resolution: status,
+							Reason:     "owner checked",
+						},
+						Technical: &inbox.TechnicalDetails{
+							EffectID:  in.Intent.ID,
+							ToolName:  in.Intent.Provider + "." + in.Intent.Operation,
+							Digest:    in.Intent.RequestDigest,
+							SessionID: in.Intent.SessionID,
+							TurnID:    in.Intent.TurnID,
+						},
+					})
+				}
+				return out, nil
+			},
+		},
+	}
+
+	svc := inbox.NewService(&inbox.Deps{
+		Sources:       sources,
+		DoneSources:   doneSources,
+		StandingRules: standingRulesAdapter{grants: standingGrants, allows: allowRules},
+		ReviewerStats: reviewerStatsAdapter{store: reviewerStore},
+		Sessions:      sessionMetaAdapter{turns: turns, projects: deps.projects},
+		Rewinds:       rewindEligibilityAdapter{checkpoints: deps.checkpoints},
+		Clock:         clock,
+	})
+
+	cleanup := func() {
+		for _, fn := range unsubs {
+			if fn != nil {
+				fn()
+			}
+		}
+		svc.Close()
+	}
+
+	return appInboxServiceAdapter{svc: svc}, effectJournal, cleanup, nil
+}
+
+type standingRulesAdapter struct {
+	grants principal.StandingGrantStore
+	allows *shellexec.AllowStore
+}
+
+func (a standingRulesAdapter) ListStandingRules(ctx context.Context, _ string, now time.Time) ([]inbox.StandingRule, error) {
+	var out []inbox.StandingRule
+	if a.grants != nil {
+		list, err := a.grants.List(ctx, "", now)
+		if err != nil {
+			return nil, err
+		}
+		for i := range list {
+			g := &list[i]
+			exp := g.ExpiresAt
+			out = append(out, inbox.StandingRule{
+				ID:        g.ID,
+				Kind:      "standing_grant",
+				Rule:      g.ToolName,
+				Scope:     g.AgentID,
+				Label:     "Allow " + humanizeActionName(g.ToolName) + " for 7 days",
+				CreatedAt: g.GrantedAt,
+				ExpiresAt: &exp,
+				Revocable: true,
+				ToolName:  g.ToolName,
+			})
+		}
+	}
+	if a.allows != nil {
+		rules, err := a.allows.ListActive(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for i := range rules {
+			r := &rules[i]
+			out = append(out, inbox.StandingRule{
+				ID:        r.ID,
+				Kind:      "exec_allow_rule",
+				Rule:      r.Pattern,
+				Label:     fallbackString(r.Label, "Allow command "+r.Pattern),
+				CreatedAt: r.CreatedAt,
+				Revocable: true,
+				Pattern:   r.Pattern,
+			})
+		}
+	}
+	return out, nil
+}
+
+type reviewerStatsAdapter struct {
+	store *reviewer.Store
+}
+
+func (a reviewerStatsAdapter) CountApprovedSince(ctx context.Context, _ string, since time.Time) (int, error) {
+	if a.store == nil {
+		return 0, nil
+	}
+	return a.store.CountAllowedDecisionsSince(ctx, since)
+}
+
+type sessionMetaAdapter struct {
+	turns    *turnstore.TurnStore
+	projects *workspace.ProjectStore
+}
+
+func (a sessionMetaAdapter) LookupSessions(ctx context.Context, ownerID string, sessionIDs []string) (map[string]inbox.SessionMeta, error) {
+	out := make(map[string]inbox.SessionMeta, len(sessionIDs))
+	if a.turns == nil {
+		return out, nil
+	}
+	meta, err := a.turns.SessionMetaByIDs(ctx, ownerID, sessionIDs)
+	if err != nil {
+		return nil, err
+	}
+	projNames := make(map[string]string)
+	for id, m := range meta {
+		projName := ""
+		if m.ProjectID != "" && a.projects != nil {
+			if cached, ok := projNames[m.ProjectID]; ok {
+				projName = cached
+			} else if proj, pErr := a.projects.GetProject(ctx, ownerID, m.ProjectID); pErr == nil {
+				projName = proj.Name
+				projNames[m.ProjectID] = projName
+			}
+		}
+		out[id] = inbox.SessionMeta{
+			ID:          m.ID,
+			Title:       m.Title,
+			ProjectID:   m.ProjectID,
+			ProjectName: projName,
+			Exists:      true,
+		}
+	}
+	return out, nil
+}
+
+type rewindEligibilityAdapter struct {
+	checkpoints *workspace.CheckpointManager
+}
+
+func (a rewindEligibilityAdapter) LookupRewind(ctx context.Context, sessionID, turnID string) (*inbox.RewindInfo, error) {
+	if a.checkpoints == nil || !a.checkpoints.Enabled() || turn.IsReservedSessionID(sessionID) {
+		return nil, fault.New(inbox.ErrorCodeNotFound, "rewind unavailable")
+	}
+	chk, found, err := a.checkpoints.GetForSessionTurn(ctx, sessionID, turnID)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fault.New(inbox.ErrorCodeNotFound, "rewind unavailable")
+	}
+	if chk.FolderID == "worktree" || strings.TrimSpace(chk.WorkspaceRoot) == "" {
+		return nil, fault.New(inbox.ErrorCodeNotFound, "rewind unavailable")
+	}
+	if info, statErr := os.Stat(chk.WorkspaceRoot); statErr != nil || !info.IsDir() {
+		return nil, fault.New(inbox.ErrorCodeNotFound, "rewind directory unavailable")
+	}
+	return &inbox.RewindInfo{
+		SessionID:     chk.SessionID,
+		TurnID:        chk.TurnID,
+		CheckpointID:  chk.ID,
+		EventSequence: chk.EventSequence,
+		WorkspaceRoot: chk.WorkspaceRoot,
+		Label:         chk.Label,
+		CreatedAt:     chk.CreatedAt,
+	}, nil
+}
+
+func mapApprovalCardToInboxItem(c *durable.ApprovalCard, kind, group string, settled bool) inbox.Item {
+	status := inbox.StatusOpen
+	if settled {
+		switch c.State {
+		case durable.ApprovalCardStateExpired:
+			status = inbox.StatusExpired
+		default:
+			if durable.IsApprovedDecision(c.Decision) {
+				status = inbox.StatusApproved
+			} else {
+				status = inbox.StatusDenied
+			}
+		}
+	}
+	var askCard ask.Card
+	if c.AskJSON != "" {
+		_ = json.Unmarshal([]byte(c.AskJSON), &askCard)
+	}
+	title := fallbackString(askCard.Title, c.CardText)
+	if title == "" {
+		title = "Allow " + humanizeActionName(c.ToolName) + "?"
+	}
+	summary := fallbackString(askCard.Detail, c.CardText)
+	if askCard.More != "" && summary == "" {
+		summary = askCard.More
+	}
+	var previewLines []string
+	if askCard.More != "" {
+		previewLines = append(previewLines, askCard.More)
+	}
+	canAllowStanding := (c.StandingAllowed && c.StandingTTL > 0 && c.RequesterClass == string(principal.ClassTrusted)) || c.ScopedGrantKey != ""
+	item := inbox.Item{
+		ID:               c.TokenID,
+		Kind:             kind,
+		Group:            group,
+		Status:           status,
+		Title:            title,
+		Subtitle:         askCard.From,
+		Summary:          summary,
+		Why:              askCard.Says,
+		Risk:             c.RiskClass,
+		PreviewLines:     previewLines,
+		OutsideContent:   c.TaintSource != "" || askCard.Outside,
+		OutsideLabel:     outsideLabel(c.TaintSource != "" || askCard.Outside, c.TaintSource),
+		FullViewRequired: c.FullArgumentsText != nil || askCard.DetailTruncated,
+		UnlockRequired:   c.RequiresAppUnlock(),
+		CanAllowStanding: canAllowStanding,
+		RuleLabel:        fallbackString(c.ScopedGrantLabel, askCard.Every),
+		ActorName:        c.PersonaID,
+		SessionID:        c.SessionID,
+		TurnID:           c.TurnID,
+		CreatedAt:        c.CreatedAt,
+		TokenID:          c.TokenID,
+		PreviewDigest:    c.PreviewDigest,
+		RequestDigest:    c.ArgumentsDigest,
+		DecidedByDevice:  c.ResolvedDeviceLabel,
+		Technical: &inbox.TechnicalDetails{
+			TokenID:       c.TokenID,
+			ToolName:      c.ToolName,
+			Digest:        c.ArgumentsDigest,
+			PreviewDigest: c.PreviewDigest,
+			SessionID:     c.SessionID,
+			TurnID:        c.TurnID,
+		},
+	}
+	if c.ScopedGrantKey != "" {
+		item.StandingRuleKind = "exec_allow_rule"
+	} else if c.StandingAllowed {
+		item.StandingRuleKind = "standing_grant"
+	}
+	if !c.ExpiresAt.IsZero() {
+		exp := c.ExpiresAt
+		item.ExpiresAt = &exp
+	}
+	if !c.ResolvedAt.IsZero() {
+		dec := c.ResolvedAt
+		item.DecidedAt = &dec
+	}
+	if c.ReviewerAssessmentJSON != "" {
+		var raw struct {
+			Signal         string   `json:"signal"`
+			Summary        string   `json:"summary"`
+			MatchedRuleIDs []string `json:"matched_rule_ids"`
+		}
+		if json.Unmarshal([]byte(c.ReviewerAssessmentJSON), &raw) == nil && (raw.Signal != "" || raw.Summary != "") {
+			sig := strings.ToLower(strings.TrimSpace(raw.Signal))
+			flagged := sig != "" && sig != "routine" && sig != "safe" && sig != "approve"
+			item.Reviewer = &inbox.ReviewerSummary{
+				Signal:         raw.Signal,
+				Summary:        raw.Summary,
+				MatchedRuleIDs: raw.MatchedRuleIDs,
+				Flagged:        flagged,
+			}
+		}
+	}
+	if c.PurchasePayloadJSON != "" {
+		var p struct {
+			Merchant    string `json:"merchant"`
+			Amount      string `json:"amount"`
+			Currency    string `json:"currency"`
+			Summary     string `json:"summary"`
+			Destination string `json:"destination"`
+		}
+		if json.Unmarshal([]byte(c.PurchasePayloadJSON), &p) == nil {
+			item.Purchase = &inbox.PurchaseDetail{
+				Merchant:    p.Merchant,
+				Amount:      p.Amount,
+				Currency:    p.Currency,
+				Summary:     p.Summary,
+				Destination: p.Destination,
+			}
+			if title == "" && p.Summary != "" {
+				item.Title = p.Summary
+			}
+		}
+	}
+	if c.PairingPayloadJSON != "" {
+		var d struct {
+			DeviceID    string   `json:"device_id"`
+			DeviceName  string   `json:"device_name"`
+			DeviceClass string   `json:"device_class"`
+			MatchNumber string   `json:"match_number"`
+			Abilities   []string `json:"abilities"`
+		}
+		if json.Unmarshal([]byte(c.PairingPayloadJSON), &d) == nil {
+			item.Device = &inbox.DeviceDetail{
+				DeviceID:    d.DeviceID,
+				DeviceName:  d.DeviceName,
+				DeviceClass: d.DeviceClass,
+				MatchNumber: d.MatchNumber,
+				Abilities:   d.Abilities,
+			}
+			if d.DeviceName != "" {
+				item.Title = fmt.Sprintf("New device %s wants to connect", d.DeviceName)
+			}
+		}
+	}
+	return item
+}
+
+func mapTurnClarificationToInboxItem(rec *durable.PendingClarification, settled bool) inbox.Item {
+	var rawQs []durable.ClarificationQuestion
+	_ = json.Unmarshal([]byte(rec.QuestionsJSON), &rawQs)
+	steps := make([]inbox.QuestionStep, 0, len(rawQs))
+	prompt := ""
+	for i := range rawQs {
+		q := &rawQs[i]
+		if i == 0 {
+			prompt = q.Prompt
+		}
+		opts := make([]inbox.QuestionOption, 0, len(q.Options))
+		for j := range q.Options {
+			opts = append(opts, inbox.QuestionOption{
+				Label:       q.Options[j].Label,
+				Description: q.Options[j].Description,
+			})
+		}
+		steps = append(steps, inbox.QuestionStep{
+			ID:          q.ID,
+			Prompt:      q.Prompt,
+			Options:     opts,
+			MultiSelect: q.MultiSelect,
+		})
+	}
+	status := inbox.StatusOpen
+	if settled {
+		if rec.State == durable.ClarificationStateExpired {
+			status = inbox.StatusExpired
+		} else {
+			status = inbox.StatusAnswered
+		}
+	}
+	item := inbox.Item{
+		ID:              rec.TokenID,
+		Kind:            inbox.KindQuestion,
+		Group:           inbox.GroupWaits,
+		Status:          status,
+		Title:           fallbackString(prompt, "Aura has a question"),
+		Summary:         prompt,
+		ActorName:       rec.PersonaID,
+		SessionID:       rec.SessionID,
+		TurnID:          rec.TurnID,
+		CreatedAt:       rec.CreatedAt,
+		TokenID:         rec.TokenID,
+		DecidedByDevice: rec.ResolvedDeviceLabel,
+		Question: &inbox.QuestionDetail{
+			Kind:      "turn",
+			TokenID:   rec.TokenID,
+			Prompt:    prompt,
+			Questions: steps,
+			TimedOut:  rec.State == durable.ClarificationStateExpired,
+		},
+		Technical: &inbox.TechnicalDetails{
+			TokenID:   rec.TokenID,
+			SessionID: rec.SessionID,
+			TurnID:    rec.TurnID,
+		},
+	}
+	if !rec.ExpiresAt.IsZero() {
+		exp := rec.ExpiresAt
+		item.ExpiresAt = &exp
+	}
+	if !rec.ResolvedAt.IsZero() {
+		dec := rec.ResolvedAt
+		item.DecidedAt = &dec
+	}
+	return item
+}
+
+func mapStaffClarificationToInboxItem(rec *staff.ClarificationRecord, settled bool) inbox.Item {
+	status := inbox.StatusOpen
+	if settled {
+		if rec.State == staff.ClarificationStateExpired {
+			status = inbox.StatusExpired
+		} else {
+			status = inbox.StatusAnswered
+		}
+	}
+	item := inbox.Item{
+		ID:             rec.TokenID,
+		Kind:           inbox.KindQuestion,
+		Group:          inbox.GroupWaits,
+		Status:         status,
+		Title:          fallbackString(rec.Question, "Team member has a question"),
+		Summary:        fallbackString(rec.ContextSummary, rec.Question),
+		OutsideContent: rec.Tainted,
+		OutsideLabel:   outsideLabel(rec.Tainted, ""),
+		ActorName:      rec.SpecialistAgentID,
+		SessionID:      rec.ParentSessionID,
+		TurnID:         rec.ParentTurnID,
+		CreatedAt:      rec.CreatedAt,
+		TokenID:        rec.TokenID,
+		Question: &inbox.QuestionDetail{
+			Kind:         "staff",
+			TokenID:      rec.TokenID,
+			Prompt:       rec.Question,
+			Role:         rec.SpecialistAgentID,
+			DelegationID: rec.ChildID,
+			Answer:       rec.Answer,
+			TimedOut:     rec.State == staff.ClarificationStateExpired,
+		},
+		Technical: &inbox.TechnicalDetails{
+			TokenID:   rec.TokenID,
+			SessionID: rec.ParentSessionID,
+			TurnID:    rec.ParentTurnID,
+			Extra:     rec.ChildID,
+		},
+	}
+	if !rec.ExpiresAt.IsZero() {
+		exp := rec.ExpiresAt
+		item.ExpiresAt = &exp
+	}
+	if !rec.ResolvedAt.IsZero() {
+		dec := rec.ResolvedAt
+		item.DecidedAt = &dec
+	}
+	return item
+}
+
+func mapHandoffToInboxItem(h *handoff.Handoff, settled bool) inbox.Item {
+	status := inbox.StatusOpen
+	if settled {
+		status = inbox.StatusReturned
+	}
+	item := inbox.Item{
+		ID:        h.SessionID,
+		Kind:      inbox.KindVisitor,
+		Group:     inbox.GroupWaits,
+		Status:    status,
+		Title:     "Reply waiting for " + fallbackString(h.PrincipalID, fallbackString(h.Channel, "visitor")),
+		Subtitle:  h.Channel,
+		Summary:   fallbackString(h.Reason, "This conversation was handed to you to answer."),
+		ActorName: h.PrincipalID,
+		SessionID: h.SessionID,
+		CreatedAt: h.OpenedAt,
+		Visitor: &inbox.VisitorDetail{
+			SessionID:      h.SessionID,
+			Channel:        h.Channel,
+			Account:        h.Account,
+			PrincipalID:    h.PrincipalID,
+			Reason:         h.Reason,
+			ReplyChannelID: h.ReplyChannelID,
+			ReplyThreadID:  h.ReplyThreadID,
+		},
+		Technical: &inbox.TechnicalDetails{
+			SessionID: h.SessionID,
+		},
+	}
+	if !h.ReleasedAt.IsZero() {
+		dec := h.ReleasedAt
+		item.DecidedAt = &dec
+	}
+	return item
+}
+
+func humanizeActionName(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "this action"
+	}
+	known := map[string]string{
+		"email.send":           "sending an email",
+		"email.reply":          "sending an email reply",
+		"github.issue.create":  "creating a GitHub issue",
+		"github.issue.comment": "commenting on a GitHub issue",
+		"files.read":           "reading files",
+		"files.write":          "editing files",
+		"files.edit":           "editing files",
+		"multi_edit":           "editing multiple files",
+		"exec":                 "running commands",
+		"shell_exec":           "running commands",
+		"code_execute":         "running code",
+		"browser_navigate":     "opening a webpage",
+		"web_fetch":            "fetching a webpage",
+	}
+	lower := strings.ToLower(trimmed)
+	if label, ok := known[lower]; ok {
+		return label
+	}
+	cleaned := strings.NewReplacer(".", " ", "_", " ", "-", " ", "/", " ").Replace(lower)
+	fields := strings.Fields(cleaned)
+	if len(fields) == 0 {
+		return "this action"
+	}
+	return strings.Join(fields, " ")
+}
+
+func outsideLabel(tainted bool, source string) string {
+	if !tainted {
+		return ""
+	}
+	switch {
+	case strings.Contains(source, "mail") || strings.Contains(source, "message") || strings.Contains(source, "discord") || strings.Contains(source, "telegram"):
+		return "From a message"
+	case strings.Contains(source, "web") || strings.Contains(source, "fetch") || strings.Contains(source, "browser"):
+		return "From a page"
+	default:
+		return "From outside content"
+	}
+}
+
+func fallbackString(primary, fallback string) string {
+	if strings.TrimSpace(primary) != "" {
+		return primary
+	}
+	return fallback
+}
+
+type appInboxServiceAdapter struct {
+	svc *inbox.Service
+}
+
+func (a appInboxServiceAdapter) Open(ctx context.Context, req appchannel.InboxListRequest) (appchannel.InboxListResponse, error) {
+	res, err := a.svc.Open(ctx, &inbox.ListRequest{
+		OwnerID:   req.OwnerID,
+		View:      req.View,
+		SessionID: req.SessionID,
+		Cursor:    req.Cursor,
+		Limit:     req.Limit,
+	})
+	if err != nil {
+		return appchannel.InboxListResponse{}, err
+	}
+	return convertInboxListResult(&res), nil
+}
+
+func (a appInboxServiceAdapter) Count(ctx context.Context, ownerID string) (appchannel.InboxCounts, error) {
+	c, err := a.svc.Count(ctx, ownerID)
+	if err != nil {
+		return appchannel.InboxCounts{}, err
+	}
+	return appchannel.InboxCounts{
+		Needs:         c.Needs,
+		UpdatesUnseen: c.UpdatesUnseen,
+		Unavailable:   c.Unavailable,
+	}, nil
+}
+
+func (a appInboxServiceAdapter) Get(ctx context.Context, ownerID, kind, id string) (appchannel.InboxItemResponse, error) {
+	res, err := a.svc.Get(ctx, ownerID, kind, id)
+	if err != nil {
+		return appchannel.InboxItemResponse{}, err
+	}
+	var converted *appchannel.InboxItem
+	if res.Item != nil {
+		c := convertInboxItem(res.Item)
+		converted = &c
+	}
+	return appchannel.InboxItemResponse{
+		Item:    converted,
+		Settled: res.Settled,
+	}, nil
+}
+
+func (a appInboxServiceAdapter) SessionNeedsCounts(ctx context.Context, ownerID string) (map[string]int, error) {
+	return a.svc.SessionNeedsCounts(ctx, ownerID)
+}
+
+func (a appInboxServiceAdapter) Subscribe(fn func(ownerID string)) func() {
+	return a.svc.Subscribe(fn)
+}
+
+func convertInboxListResult(res *inbox.ListResult) appchannel.InboxListResponse {
+	items := make([]appchannel.InboxItem, len(res.Items))
+	for i := range res.Items {
+		items[i] = convertInboxItem(&res.Items[i])
+	}
+	var summary *appchannel.InboxDoneSummary
+	if res.DoneSummary != nil {
+		rules := make([]appchannel.InboxStandingRule, len(res.DoneSummary.StandingRules))
+		for i := range res.DoneSummary.StandingRules {
+			r := res.DoneSummary.StandingRules[i]
+			rules[i] = appchannel.InboxStandingRule{
+				ID:         r.ID,
+				Kind:       r.Kind,
+				Rule:       r.Rule,
+				Scope:      r.Scope,
+				Label:      r.Label,
+				ProjectID:  r.ProjectID,
+				CreatedAt:  r.CreatedAt,
+				ExpiresAt:  r.ExpiresAt,
+				Revocable:  r.Revocable,
+				ToolName:   r.ToolName,
+				Pattern:    r.Pattern,
+				GrantKeyID: r.GrantKeyID,
+			}
+		}
+		summary = &appchannel.InboxDoneSummary{
+			StandingRules:        rules,
+			ReviewerDecisions30d: res.DoneSummary.ReviewerDecisions30d,
+		}
+	}
+	return appchannel.InboxListResponse{
+		View:          res.View,
+		Needs:         res.Needs,
+		UpdatesUnseen: res.UpdatesUnseen,
+		Items:         items,
+		NextCursor:    res.NextCursor,
+		Unavailable:   res.Unavailable,
+		DoneSummary:   summary,
+	}
+}
+
+func convertInboxItem(src *inbox.Item) appchannel.InboxItem {
+	var out appchannel.InboxItem
+	raw, err := json.Marshal(src)
+	if err == nil {
+		_ = json.Unmarshal(raw, &out)
+	}
+	return out
 }

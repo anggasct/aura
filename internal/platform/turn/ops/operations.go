@@ -24,29 +24,31 @@ const (
 )
 
 type OperationDeps struct {
-	DB                  *sql.DB
-	Config              *Config
-	DefaultDeliveryMode turn.DeliveryMode
-	Vault               *secret.Vault
-	Effects             EffectStateReader
-	Compactor           SessionCompactor
-	Checkpoints         *workspace.CheckpointManager
-	HasActiveTurn       func(ctx context.Context, sessionID string) (bool, error)
-	Logger              *slog.Logger
-	Clock               durable.Clock
+	DB                     *sql.DB
+	Config                 *Config
+	DefaultDeliveryMode    turn.DeliveryMode
+	Vault                  *secret.Vault
+	Effects                EffectStateReader
+	Compactor              SessionCompactor
+	Checkpoints            *workspace.CheckpointManager
+	HasActiveTurn          func(ctx context.Context, sessionID string) (bool, error)
+	HasActiveWorkspaceTurn func(ctx context.Context, workspaceRoot, projectID string) (bool, error)
+	Logger                 *slog.Logger
+	Clock                  durable.Clock
 }
 
 type Operations struct {
-	db                  *sql.DB
-	cfg                 Config
-	defaultDeliveryMode turn.DeliveryMode
-	vault               *secret.Vault
-	effects             EffectStateReader
-	compactor           SessionCompactor
-	checkpoints         *workspace.CheckpointManager
-	hasActiveTurn       func(ctx context.Context, sessionID string) (bool, error)
-	logger              *slog.Logger
-	clock               durable.Clock
+	db                     *sql.DB
+	cfg                    Config
+	defaultDeliveryMode    turn.DeliveryMode
+	vault                  *secret.Vault
+	effects                EffectStateReader
+	compactor              SessionCompactor
+	checkpoints            *workspace.CheckpointManager
+	hasActiveTurn          func(ctx context.Context, sessionID string) (bool, error)
+	hasActiveWorkspaceTurn func(ctx context.Context, workspaceRoot, projectID string) (bool, error)
+	logger                 *slog.Logger
+	clock                  durable.Clock
 }
 
 func NewOperations(deps *OperationDeps) *Operations {
@@ -58,6 +60,7 @@ func NewOperations(deps *OperationDeps) *Operations {
 	var compactor SessionCompactor
 	var checkpoints *workspace.CheckpointManager
 	var hasActiveTurn func(ctx context.Context, sessionID string) (bool, error)
+	var hasActiveWorkspaceTurn func(ctx context.Context, workspaceRoot, projectID string) (bool, error)
 	var logger *slog.Logger
 	var clock durable.Clock
 	if deps != nil {
@@ -73,6 +76,7 @@ func NewOperations(deps *OperationDeps) *Operations {
 		compactor = deps.Compactor
 		checkpoints = deps.Checkpoints
 		hasActiveTurn = deps.HasActiveTurn
+		hasActiveWorkspaceTurn = deps.HasActiveWorkspaceTurn
 		logger = deps.Logger
 		clock = deps.Clock
 	}
@@ -86,16 +90,17 @@ func NewOperations(deps *OperationDeps) *Operations {
 		clock = durable.RealClock()
 	}
 	return &Operations{
-		db:                  db,
-		cfg:                 cfg,
-		defaultDeliveryMode: defaultMode,
-		vault:               vault,
-		effects:             effects,
-		compactor:           compactor,
-		checkpoints:         checkpoints,
-		hasActiveTurn:       hasActiveTurn,
-		logger:              logger,
-		clock:               clock,
+		db:                     db,
+		cfg:                    cfg,
+		defaultDeliveryMode:    defaultMode,
+		vault:                  vault,
+		effects:                effects,
+		compactor:              compactor,
+		checkpoints:            checkpoints,
+		hasActiveTurn:          hasActiveTurn,
+		hasActiveWorkspaceTurn: hasActiveWorkspaceTurn,
+		logger:                 logger,
+		clock:                  clock,
 	}
 }
 
@@ -107,7 +112,7 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: OperationExport, Handle: o.handleExport},
 		{ID: OperationCompact, Handle: o.handleCompact},
 		{ID: OperationMode, Handle: o.handleMode},
-		{ID: OperationRewind, Handle: o.handleRewind},
+		{ID: OperationRewind, Handle: o.handleRewind, LivePreview: o.previewRewind},
 	}
 }
 

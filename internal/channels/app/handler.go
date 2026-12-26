@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/durable"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
+	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/imagegen"
@@ -153,6 +155,8 @@ type HandlerOptions struct {
 	Activity              ActivityService
 	Team                  TeamService
 	StaffClarifications   StaffClarificationService
+	Inbox                 InboxService
+	InboxEffects          InboxEffects
 	ActivityEmitter       *ActivityEmitter
 	OnInboxChanged        func(ctx context.Context, ownerID string)
 	ConfigControl         ConfigControl
@@ -249,6 +253,10 @@ type Handler struct {
 	activity              ActivityService
 	team                  TeamService
 	staffClarifications   StaffClarificationService
+	inbox                 InboxService
+	inboxEffects          InboxEffects
+	inboxUnsub            func()
+	closeOnce             sync.Once
 	activityEmitter       *ActivityEmitter
 	onInboxChanged        func(ctx context.Context, ownerID string)
 	clock                 func() time.Time
@@ -366,6 +374,8 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		activity:                 opts.Activity,
 		team:                     opts.Team,
 		staffClarifications:      opts.StaffClarifications,
+		inbox:                    opts.Inbox,
+		inboxEffects:             opts.InboxEffects,
 		activityEmitter:          opts.ActivityEmitter,
 		onInboxChanged:           opts.OnInboxChanged,
 		clock:                    clock,
@@ -390,7 +400,26 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 	_ = h.ApplyWebConfig(opts.Config)
 	_ = h.ApplyPhoneAddress(opts.Config.PhoneAddress)
 	h.relay = newRelayManager(h, opts.Identity, opts.Config.Relay, clock, logger)
+	if h.inbox != nil {
+		h.inboxUnsub = h.inbox.Subscribe(func(ownerID string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			h.broadcastInboxChanged(ctx, ownerID)
+		})
+	}
 	return h, nil
+}
+
+func (h *Handler) Close() {
+	if h == nil {
+		return
+	}
+	h.closeOnce.Do(func() {
+		if h.inboxUnsub != nil {
+			h.inboxUnsub()
+			h.inboxUnsub = nil
+		}
+	})
 }
 
 func (h *Handler) ApplyPhoneAddress(raw string) error {
@@ -814,6 +843,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.routeApprovals(w, r, dev, strings.TrimPrefix(path, "/v1/app/approvals/"))
+		return
+	case path == "/v1/app/inbox" && r.Method == http.MethodGet:
+		h.handleGetInbox(w, r, dev)
+		return
+	case strings.HasPrefix(path, "/v1/app/inbox/"):
+		h.routeInbox(w, r, dev, strings.TrimPrefix(path, "/v1/app/inbox/"))
 		return
 	case path == "/v1/app/clarifications" && r.Method == http.MethodGet:
 		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
@@ -1619,6 +1654,7 @@ type sessionListItem struct {
 	SandboxModeOverride  string            `json:"sandbox_mode_override,omitempty"`
 	SandboxExpiresAt     string            `json:"sandbox_expires_at,omitempty"`
 	Team                 SessionTeamCounts `json:"team"`
+	NeedsYou             int               `json:"needs_you"`
 }
 
 type patchString struct {
@@ -1856,6 +1892,12 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request, dev
 		return
 	}
 	projByID, projErr := h.projectMetadataByID(r.Context(), dev.OwnerID)
+	var sessionNeeds map[string]int
+	if h.inbox != nil && dev.HasCapability(appdevice.CapabilityApprovals) {
+		if counts, countErr := h.inbox.SessionNeedsCounts(r.Context(), dev.OwnerID); countErr == nil {
+			sessionNeeds = counts
+		}
+	}
 	var baseSecSnap *security.BaseSnapshot
 	if h.securityPolicy != nil {
 		snap := h.securityPolicy.LoadBaseSnapshot(r.Context())
@@ -1879,6 +1921,7 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request, dev
 			DeliveryMode:         turn.ResolveDeliveryMode(override, h.defaultDeliveryMode),
 			DeliveryModeOverride: override,
 			Team:                 teamBySession[page.Sessions[i].ID],
+			NeedsYou:             sessionNeeds[page.Sessions[i].ID],
 		}
 		var projPtr *workspace.Project
 		effectiveSnap := baseSecSnap
@@ -3103,6 +3146,7 @@ type resolveApprovalPayload struct {
 	ArgumentsDigest string                       `json:"arguments_digest"`
 	PreviewDigest   string                       `json:"preview_digest,omitempty"`
 	UnlockProof     *durable.ApprovalUnlockProof `json:"unlock_proof,omitempty"`
+	Note            string                       `json:"note,omitempty"`
 }
 
 func (h *Handler) resolveApprovalAction(ctx context.Context, dev *appdevice.Device, tokenID string, body *resolveApprovalPayload) (durable.ResolveApprovalCardResult, error) {
@@ -3112,7 +3156,7 @@ func (h *Handler) resolveApprovalAction(ctx context.Context, dev *appdevice.Devi
 	if body == nil {
 		return durable.ResolveApprovalCardResult{}, invalidArg("resolve payload is required")
 	}
-	return h.approvalResolver.Resolve(ctx, &durable.ResolveApprovalCardRequest{
+	res, err := h.approvalResolver.Resolve(ctx, &durable.ResolveApprovalCardRequest{
 		TokenID:         tokenID,
 		Action:          strings.TrimSpace(body.Action),
 		Channel:         durable.ApprovalChannelApp,
@@ -3123,8 +3167,13 @@ func (h *Handler) resolveApprovalAction(ctx context.Context, dev *appdevice.Devi
 		ArgumentsDigest: strings.TrimSpace(body.ArgumentsDigest),
 		PreviewDigest:   strings.TrimSpace(body.PreviewDigest),
 		UnlockProof:     body.UnlockProof,
+		Note:            strings.TrimSpace(body.Note),
 		CheckDigest:     true,
 	})
+	if err == nil {
+		h.broadcastInboxChanged(ctx, dev.OwnerID)
+	}
+	return res, err
 }
 
 func (h *Handler) handleApprovalResolve(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, tokenID string) {
@@ -3315,7 +3364,7 @@ func (h *Handler) answerClarificationAction(ctx context.Context, dev *appdevice.
 		return durable.ClarificationActionResult{}, invalidArg("clarification answer payload is required")
 	}
 	if body.Op != "" {
-		return h.clarificationResolver.HandleCallback(ctx, &durable.HandleClarificationCallbackRequest{
+		res, err := h.clarificationResolver.HandleCallback(ctx, &durable.HandleClarificationCallbackRequest{
 			TokenID:       tokenID,
 			Op:            body.Op,
 			QuestionIndex: body.QuestionIndex,
@@ -3325,8 +3374,12 @@ func (h *Handler) answerClarificationAction(ctx context.Context, dev *appdevice.
 			ResolvedBy:    dev.OwnerID,
 			DeviceLabel:   dev.Name,
 		})
+		if err == nil && res.Terminal {
+			h.broadcastInboxChanged(ctx, dev.OwnerID)
+		}
+		return res, err
 	}
-	return h.clarificationResolver.ResolveComplete(ctx, &durable.ResolveClarificationRequest{
+	res, err := h.clarificationResolver.ResolveComplete(ctx, &durable.ResolveClarificationRequest{
 		TokenID:     tokenID,
 		Status:      body.Status,
 		Answers:     body.Answers,
@@ -3335,6 +3388,10 @@ func (h *Handler) answerClarificationAction(ctx context.Context, dev *appdevice.
 		Surface:     durable.ClarificationChannelApp,
 		DeviceLabel: dev.Name,
 	})
+	if err == nil && res.Terminal {
+		h.broadcastInboxChanged(ctx, dev.OwnerID)
+	}
+	return res, err
 }
 
 func (h *Handler) handleAnswerClarification(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, tokenID string) {
@@ -3347,6 +3404,7 @@ func (h *Handler) handleAnswerClarification(w http.ResponseWriter, r *http.Reque
 			writeFaultError(w, err)
 			return
 		}
+		h.broadcastInboxChanged(r.Context(), dev.OwnerID)
 		writeJSON(w, http.StatusOK, struct {
 			Clarification clarificationView `json:"clarification"`
 			Terminal      bool              `json:"terminal"`
@@ -3440,7 +3498,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(appdevice.ErrorCodePairingLocked), string(appdevice.ErrorCodeCLILoginLocked), string(appdevice.ErrorCodeQRLoginLocked), string(ErrorCodeRateLimited):
 			status = http.StatusTooManyRequests
-		case string(ErrorCodeConflict), string(ErrorCodeConfigLocked), string(ErrorCodePhoneUnreachable), string(ErrorCodePushNotAvailable), string(appdevice.ErrorCodePairingUsed), string(appdevice.ErrorCodeDeviceLimit), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(appdevice.ErrorCodeWrongChoice), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
+		case string(ErrorCodeConflict), string(ErrorCodeConfigLocked), string(ErrorCodePhoneUnreachable), string(ErrorCodePushNotAvailable), string(appdevice.ErrorCodePairingUsed), string(appdevice.ErrorCodeDeviceLimit), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(appdevice.ErrorCodeWrongChoice), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), string(effect.ErrorCodeTransitionInvalid), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
 			status = http.StatusConflict
 		case string(ErrorCodePayloadTooLarge):
 			status = http.StatusRequestEntityTooLarge

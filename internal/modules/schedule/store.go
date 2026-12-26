@@ -759,6 +759,89 @@ func (s *SQLiteStore) ListJobs(ctx context.Context, limit int) ([]Job, error) {
 	return jobs, nil
 }
 
+type FailingJob struct {
+	Job           Job
+	LastFailureAt time.Time
+	LastErrorCode string
+}
+
+func (s *SQLiteStore) ListFailingActiveJobs(ctx context.Context) ([]FailingJob, error) {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "schedule store must not be nil")
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		WITH ranked AS (
+			SELECT
+				o.job_id,
+				o.state,
+				COALESCE(o.safe_error_code, '') AS safe_error_code,
+				o.updated_at,
+				ROW_NUMBER() OVER (PARTITION BY o.job_id ORDER BY o.scheduled_for_utc DESC, o.id DESC) AS rn
+			FROM scheduled_occurrence o
+			WHERE o.state IN ('completed', 'noop', 'failed', 'script_failed', 'expired')
+		),
+		failing AS (
+			SELECT
+				job_id,
+				COUNT(*) AS total_top3,
+				SUM(CASE WHEN state IN ('failed', 'script_failed') THEN 1 ELSE 0 END) AS failed_top3,
+				MAX(CASE WHEN rn = 1 THEN updated_at ELSE '' END) AS latest_updated_at,
+				MAX(CASE WHEN rn = 1 THEN safe_error_code ELSE '' END) AS latest_error_code
+			FROM ranked
+			WHERE rn <= 3
+			GROUP BY job_id
+			HAVING total_top3 = 3 AND failed_top3 = 3
+		)
+		SELECT `+jobColumns+`, f.latest_updated_at, f.latest_error_code
+		FROM scheduled_job j
+		JOIN failing f ON f.job_id = j.id
+		WHERE j.state = 'active'
+		ORDER BY f.latest_updated_at ASC, j.id ASC`,
+	)
+	if err != nil {
+		return nil, fault.Wrap(ErrorCodeUnavailable, "list failing active jobs", sqlite.Classify(err))
+	}
+	defer func() { _ = rows.Close() }()
+	var out []FailingJob
+	for rows.Next() {
+		var job Job
+		var createdAtRaw, updatedAtRaw, latestAtRaw, latestErr string
+		var alertOnFailure int
+		if err := rows.Scan(
+			&job.ID, &job.Name, &job.CronExpression, &job.Timezone, &job.Prompt,
+			&job.OriginChannel, &job.OriginDestination, &job.OverlapPolicy, &job.CatchUpGraceSeconds,
+			&job.State, &job.Version, &createdAtRaw, &updatedAtRaw, &job.WorkflowID, &job.WorkflowInput,
+			&job.Context, &job.Tainted, &job.TaintSource,
+			&job.TriggerSkillID, &job.TriggerScript, &job.TriggerScriptSHA256, &job.TriggerMode,
+			&job.TriggerTimeoutSeconds, &alertOnFailure,
+			&latestAtRaw, &latestErr,
+		); err != nil {
+			return nil, fault.Wrap(ErrorCodeUnavailable, "scan failing active job", sqlite.Classify(err))
+		}
+		job.TriggerAlertOnFailure = alertOnFailure != 0
+		var pErr error
+		if job.CreatedAt, pErr = sqlite.ParseTime(createdAtRaw); pErr != nil {
+			return nil, fault.New(ErrorCodeUnavailable, "job created_at is not a valid timestamp")
+		}
+		if job.UpdatedAt, pErr = sqlite.ParseTime(updatedAtRaw); pErr != nil {
+			return nil, fault.New(ErrorCodeUnavailable, "job updated_at is not a valid timestamp")
+		}
+		latestAt, pErr := sqlite.ParseTime(latestAtRaw)
+		if pErr != nil {
+			latestAt = job.UpdatedAt
+		}
+		out = append(out, FailingJob{
+			Job:           job,
+			LastFailureAt: latestAt.UTC(),
+			LastErrorCode: latestErr,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fault.Wrap(ErrorCodeUnavailable, "iterate failing active jobs", sqlite.Classify(err))
+	}
+	return out, nil
+}
+
 func nullableText(value string) any {
 	if value == "" {
 		return nil

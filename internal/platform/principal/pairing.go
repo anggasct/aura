@@ -52,6 +52,7 @@ type PairingStore interface {
 	Approve(ctx context.Context, channel, codeSHA256, grantedBy string, now time.Time) (PairingRequest, bool, error)
 	Pending(ctx context.Context, now time.Time) ([]PairingRequest, error)
 	ClearPending(ctx context.Context) (int64, error)
+	ClearPendingForPrincipal(ctx context.Context, principalID string) (int64, error)
 	FailedApprovals(ctx context.Context, channel string, since time.Time) ([]time.Time, error)
 }
 
@@ -208,6 +209,18 @@ func (s *sqlitePairingStore) ClearPending(ctx context.Context) (int64, error) {
 	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `DELETE FROM pairing_request`)
 	if err != nil {
 		return 0, classify(fmt.Errorf("clear pairing requests: %w", err))
+	}
+	return result.RowsAffected()
+}
+
+func (s *sqlitePairingStore) ClearPendingForPrincipal(ctx context.Context, principalID string) (int64, error) {
+	trimmed := strings.TrimSpace(principalID)
+	if trimmed == "" {
+		return 0, fault.New(ErrorCodeInvalidArgument, "principal id must not be empty")
+	}
+	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `DELETE FROM pairing_request WHERE principal_id = ?`, trimmed)
+	if err != nil {
+		return 0, classify(fmt.Errorf("clear pairing requests for principal: %w", err))
 	}
 	return result.RowsAffected()
 }
