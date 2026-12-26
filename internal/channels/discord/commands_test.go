@@ -426,7 +426,7 @@ func TestDiscordHelpGoldensPerClass(t *testing.T) {
 		"  /new                                               Start a new conversation\n" +
 		"  /cancel                                            Stop the current request\n" +
 		"  /rewind [target]                                   Rewind chat and workspace to a checkpoint\n" +
-		"  /stop all                                          stop everything Aura is doing\n" +
+		"  /stop all                                          Stop everything Aura is doing\n" +
 		"  /skill <name> [request…]                           Activate a skill\n" +
 		"  /fast <message…>                                   Force the fast model tier for this turn\n" +
 		"  /deep <message…>                                   Force the deep model tier for this turn\n" +
