@@ -3009,12 +3009,12 @@
         "additionalProperties": false
       },
       "required_capabilities": null,
-      "requires_approval": false,
+      "requires_approval": true,
       "effectful": true,
       "opt_in": true,
       "owner_opt_in": true,
       "external_sink": true,
-      "no_standing_grant": false,
+      "no_standing_grant": true,
       "exact_display": true,
       "orchestration": false,
       "display": [
@@ -3026,7 +3026,7 @@
       "has_validator": false,
       "risk": "change",
       "operation": "desktop.act-batch",
-      "fresh_approval": false,
+      "fresh_approval": true,
       "owner_notice": false,
       "untrusted_output": true
     },
@@ -3211,12 +3211,12 @@
         "additionalProperties": false
       },
       "required_capabilities": null,
-      "requires_approval": false,
+      "requires_approval": true,
       "effectful": true,
       "opt_in": true,
       "owner_opt_in": true,
       "external_sink": false,
-      "no_standing_grant": false,
+      "no_standing_grant": true,
       "exact_display": true,
       "orchestration": false,
       "display": [
@@ -3232,7 +3232,7 @@
       "has_validator": false,
       "risk": "change",
       "operation": "desktop.navigate",
-      "fresh_approval": false,
+      "fresh_approval": true,
       "owner_notice": false,
       "untrusted_output": true
     },
@@ -3426,12 +3426,12 @@
         "additionalProperties": false
       },
       "required_capabilities": null,
-      "requires_approval": false,
+      "requires_approval": true,
       "effectful": true,
       "opt_in": true,
       "owner_opt_in": true,
       "external_sink": true,
-      "no_standing_grant": false,
+      "no_standing_grant": true,
       "exact_display": true,
       "orchestration": false,
       "display": [
@@ -3442,7 +3442,7 @@
       "has_validator": false,
       "risk": "change",
       "operation": "desktop.type",
-      "fresh_approval": false,
+      "fresh_approval": true,
       "owner_notice": false,
       "untrusted_output": true
     },
@@ -7671,12 +7671,12 @@
         "additionalProperties": false
       },
       "required_capabilities": null,
-      "requires_approval": false,
+      "requires_approval": true,
       "effectful": true,
       "opt_in": true,
       "owner_opt_in": true,
       "external_sink": false,
-      "no_standing_grant": false,
+      "no_standing_grant": true,
       "exact_display": true,
       "orchestration": false,
       "display": [
@@ -7688,7 +7688,7 @@
       "has_validator": false,
       "risk": "change",
       "operation": "nodes.command",
-      "fresh_approval": false,
+      "fresh_approval": true,
       "owner_notice": false,
       "untrusted_output": false
     },
@@ -16742,7 +16742,7 @@
     {
       "tool_name": "aura_desktop_act_batch",
       "tool_version": "v1",
-      "requires_approval": false,
+      "requires_approval": true,
       "required_capabilities": null,
       "allowed_trust": [
         "owner_input",
@@ -16790,7 +16790,7 @@
     {
       "tool_name": "aura_desktop_navigate",
       "tool_version": "v1",
-      "requires_approval": false,
+      "requires_approval": true,
       "required_capabilities": null,
       "allowed_trust": [
         "owner_input",
@@ -16854,7 +16854,7 @@
     {
       "tool_name": "aura_desktop_type",
       "tool_version": "v1",
-      "requires_approval": false,
+      "requires_approval": true,
       "required_capabilities": null,
       "allowed_trust": [
         "owner_input",
@@ -18040,7 +18040,7 @@
     {
       "tool_name": "aura_nodes_command",
       "tool_version": "v1",
-      "requires_approval": false,
+      "requires_approval": true,
       "required_capabilities": null,
       "allowed_trust": [
         "owner_input",

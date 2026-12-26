@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
@@ -17,6 +18,8 @@ import (
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/hooks"
 	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -551,6 +554,11 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 					return
 				}
 			}
+			errCode := turn.ErrorCodeModelUnavailable
+			if req.Origin.Unattended() {
+				errCode = turn.ErrorCodeModelDown
+			}
+			resolvedModel = &pinnedModelErrorAdapter{inner: resolvedModel, code: errCode}
 		} else {
 			modelName, resolvedModel, resolveErr = x.resolveModelWithName(runCtx, &definition)
 			if resolveErr != nil {
@@ -1863,4 +1871,40 @@ func (x *Executor) isMutatingTool(toolName string) bool {
 		return def.StateChanging || def.Risk == auratools.RiskChange || def.Risk == auratools.RiskDestructive
 	}
 	return isKnownMutatingToolName(toolName)
+}
+
+type pinnedModelErrorAdapter struct {
+	inner llm.LLM
+	code  turn.ErrorCode
+}
+
+func (a *pinnedModelErrorAdapter) Name() string {
+	return a.inner.Name()
+}
+
+func (a *pinnedModelErrorAdapter) Capabilities() (auramodel.Capabilities, bool) {
+	if provider, ok := a.inner.(interface {
+		Capabilities() (auramodel.Capabilities, bool)
+	}); ok {
+		return provider.Capabilities()
+	}
+	return auramodel.Capabilities{}, false
+}
+
+func (a *pinnedModelErrorAdapter) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		for resp, err := range a.inner.GenerateContent(ctx, req, stream) {
+			if err != nil {
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || fault.HasCode(err, halt.ErrorCodeAuraStopped) {
+					yield(nil, err)
+					return
+				}
+				yield(nil, codedError(a.code, "selected model is unavailable", err))
+				return
+			}
+			if !yield(resp, nil) {
+				return
+			}
+		}
+	}
 }

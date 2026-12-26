@@ -58,8 +58,8 @@ func TestAppChatOptionsPersistenceHonestPacesLocalOnlyAndPerMessagePrecedence(t 
 		localOnly: false,
 		paces:     []string{"balanced"},
 		models: []appchannel.ChatModelOption{
-			{ID: "local-qwen", Label: "Qwen Local", EgressZone: "local", Reasoning: false, Available: true},
-			{ID: "cloud-pro", Label: "Cloud Pro", EgressZone: "cloud", Reasoning: true, Available: true},
+			{ID: "local-qwen", Label: "Qwen Local", EgressZone: "local", Reasoning: false, Vision: false, Tools: true, Available: true},
+			{ID: "cloud-pro", Label: "Cloud Pro", EgressZone: "cloud", Reasoning: true, Vision: true, Tools: true, Available: true},
 		},
 	}
 
@@ -76,11 +76,19 @@ func TestAppChatOptionsPersistenceHonestPacesLocalOnlyAndPerMessagePrecedence(t 
 	}
 	var created struct {
 		Session struct {
-			ID string `json:"id"`
+			ID              string                       `json:"id"`
+			PacesAvailable  []string                     `json:"paces_available"`
+			ModelsAvailable []appchannel.ChatModelOption `json:"models_available"`
 		} `json:"session"`
 	}
 	if err := json.Unmarshal(createRaw, &created); err != nil {
 		t.Fatalf("decode created session: %v", err)
+	}
+	if !slices.Equal(created.Session.PacesAvailable, []string{"balanced"}) || len(created.Session.ModelsAvailable) != 2 {
+		t.Fatalf("POST /v1/app/sessions missing chat options metadata: paces=%v models=%+v", created.Session.PacesAvailable, created.Session.ModelsAvailable)
+	}
+	if !created.Session.ModelsAvailable[1].Vision || !created.Session.ModelsAvailable[1].Tools {
+		t.Fatalf("POST /v1/app/sessions model metadata missing vision/tools: %+v", created.Session.ModelsAvailable[1])
 	}
 	sessID := created.Session.ID
 

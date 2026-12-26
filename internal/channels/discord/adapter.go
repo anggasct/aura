@@ -31,6 +31,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/storage"
+	"github.com/anggasct/aura/internal/platform/turn"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	"github.com/anggasct/aura/internal/platform/vision"
@@ -105,6 +106,10 @@ type LiveVoiceDeps struct {
 	DialUDP      func(ctx context.Context, addr string) (net.Conn, error)
 }
 
+type HaltedMessageRecorder interface {
+	AppendSequenced(ctx context.Context, sessionID string, e *turn.Event) (uint64, error)
+}
+
 type Deps struct {
 	Config                *Config
 	Account               *Account
@@ -131,6 +136,7 @@ type Deps struct {
 	ClarificationResolver durable.ClarificationResolver
 	ReviewerUndo          approval.ReviewerUndoHandler
 	HaltGate              halt.Gate
+	HaltedRecorder        HaltedMessageRecorder
 }
 
 type Adapters []*Adapter
@@ -184,6 +190,7 @@ type Adapter struct {
 	owners                *principal.Resolver
 	reviewerUndo          approval.ReviewerUndoHandler
 	haltGate              halt.Gate
+	haltedRecorder        HaltedMessageRecorder
 	admitted              func(ctx context.Context, class principal.Class)
 	dropped               func(ctx context.Context, reason string)
 	images                atomic.Pointer[vision.Service]
@@ -337,6 +344,7 @@ func New(deps *Deps) (*Adapter, error) {
 		logger:                logger,
 		resolver:              deps.SessionResolver,
 		haltGate:              deps.HaltGate,
+		haltedRecorder:        deps.HaltedRecorder,
 		router:                deps.PersonaRouter,
 		owners:                deps.PrincipalResolver,
 		commands:              deps.Commands,

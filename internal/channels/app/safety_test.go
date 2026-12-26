@@ -50,9 +50,10 @@ func (s *testSafetyService) Overview(ctx context.Context, ownerID string) (appch
 			return appchannel.SafetyOverviewResponse{}, err
 		}
 		out.Stopped = appchannel.SafetyStoppedView{
-			On:    hst.Halted,
-			At:    hst.HaltedAt,
-			Ended: hst.Ended,
+			On:             hst.Halted,
+			ConstitutionOn: hst.ConstitutionHalted,
+			At:             hst.HaltedAt,
+			Ended:          hst.Ended,
 		}
 	}
 	return out, nil
@@ -249,5 +250,50 @@ func TestAppSafetyStopBlocksMutationsStoresHaltedOwnerMessageAndRequiresProofToR
 	}, nil)
 	if afterStatus != http.StatusCreated {
 		t.Fatalf("POST /v1/app/sessions after resume status = %d, want 201 (body=%s)", afterStatus, afterRaw)
+	}
+}
+
+type stubConstitutionHaltedBridge struct {
+	halted bool
+}
+
+func (b *stubConstitutionHaltedBridge) IsHalted(_ context.Context, _ string) (bool, error) {
+	return b.halted, nil
+}
+
+func (b *stubConstitutionHaltedBridge) Halt(_ context.Context, _, _ string) error {
+	b.halted = true
+	return nil
+}
+
+func (b *stubConstitutionHaltedBridge) Resume(_ context.Context, _ string) (bool, error) {
+	b.halted = false
+	return false, nil
+}
+
+func TestSafetyResumeRequiresConfigAdminWhenConstitutionHalted(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	haltDB := openTestHaltDB(t)
+	haltStore := halt.NewStore(haltDB, func() time.Time { return now })
+	bridge := &stubConstitutionHaltedBridge{halted: true}
+	haltGate := halt.NewCompositeGate(haltStore, bridge)
+	haltSvc, err := halt.NewService(&halt.ServiceOptions{
+		Store:        haltStore,
+		Gate:         haltGate,
+		Constitution: bridge,
+	})
+	if err != nil {
+		t.Fatalf("halt.NewService: %v", err)
+	}
+	rig := newTestRigWithOptions(t, nil, func(opts *appchannel.HandlerOptions) {
+		opts.Clock = func() time.Time { return now }
+		opts.HaltGate = haltGate
+		opts.Safety = &testSafetyService{halt: haltSvc}
+	})
+	_, approvalsOnlyTok, _ := rig.pairDevice(t, []string{"chat", "approvals"})
+	st, _, raw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/safety/resume", approvalsOnlyTok, map[string]any{}, nil)
+	if st != http.StatusForbidden {
+		t.Fatalf("POST /v1/app/safety/resume without config_admin while constitution halted = %d %s, want 403", st, raw)
 	}
 }

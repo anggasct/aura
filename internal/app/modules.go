@@ -5713,6 +5713,7 @@ func buildDiscordAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channel
 			LiveVoice:         liveVoiceDeps,
 			ReviewerUndo:      bc.reviewerUndo,
 			HaltGate:          bc.haltGate,
+			HaltedRecorder:    turnstore.NewEventStore(bc.db),
 			OnAdmitted: func(ctx context.Context, class principal.Class) {
 				bc.principalRec.Admitted(ctx, string(class), principal.ChannelDiscord)
 			},
@@ -5876,6 +5877,7 @@ func buildTelegramAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channe
 			OwnerLocation:     ownerLoc,
 			ReviewerUndo:      bc.reviewerUndo,
 			HaltGate:          bc.haltGate,
+			HaltedRecorder:    turnstore.NewEventStore(bc.db),
 			OnAdmitted: func(ctx context.Context, class principal.Class) {
 				bc.principalRec.Admitted(ctx, string(class), principal.ChannelTelegram)
 			},
@@ -7044,6 +7046,7 @@ type appWorkspaceWiring struct {
 	haltGate               halt.Gate
 	safetyService          appchannel.SafetyService
 	chatOptions            appchannel.ChatOptionsCatalog
+	ownerLoc               func() *time.Location
 	profile                string
 	configPath             string
 	safeMode               bool
@@ -8430,6 +8433,7 @@ func buildAppChannel(
 	var wsHaltGate halt.Gate
 	var wsSafety appchannel.SafetyService
 	var wsChatOptions appchannel.ChatOptionsCatalog
+	var wsOwnerLoc func() *time.Location
 	var staffMod *staff.Module
 	var onInboxCleanup func(func(context.Context) error)
 	var runtimeMeta appchannel.RuntimeMetaProvider
@@ -8455,6 +8459,7 @@ func buildAppChannel(
 		wsHaltGate = wsWiring.haltGate
 		wsSafety = wsWiring.safetyService
 		wsChatOptions = wsWiring.chatOptions
+		wsOwnerLoc = wsWiring.ownerLoc
 		staffMod = wsWiring.staffMod
 		onInboxCleanup = wsWiring.onInboxCleanup
 		buildProfile = wsWiring.profile
@@ -8631,6 +8636,7 @@ func buildAppChannel(
 			HaltGate:             wsHaltGate,
 			Safety:               wsSafety,
 			ChatOptions:          wsChatOptions,
+			OwnerLocation:        wsOwnerLoc,
 			RemoteWorkspace:      newAppRemoteWorkspaceReader(nodesSvc, secretVault),
 			WorkspaceCheckpoints: wsCheckpoints,
 			SecretRedactor:       secretVault,
@@ -33589,9 +33595,10 @@ func (s *appSafetyService) Overview(ctx context.Context, ownerID string) (appcha
 			return appchannel.SafetyOverviewResponse{}, err
 		}
 		out.Stopped = appchannel.SafetyStoppedView{
-			On:    hst.Halted,
-			At:    hst.HaltedAt,
-			Ended: hst.Ended,
+			On:             hst.Halted,
+			ConstitutionOn: hst.ConstitutionHalted,
+			At:             hst.HaltedAt,
+			Ended:          hst.Ended,
 		}
 		if out.Stopped.Ended == nil {
 			out.Stopped.Ended = []halt.StopItem{}
@@ -33766,6 +33773,10 @@ func (c *appChatOptionsCatalog) ModelsAvailable(_ context.Context, _ string, loc
 		}
 		zone := def.Capabilities.EffectiveEgressZone()
 		avail := !localOnly || zone == model.EgressZoneLocal
+		reason := ""
+		if !avail {
+			reason = "Local-only mode requires a local model"
+		}
 		label := cmp.Or(strings.TrimSpace(def.Model), id)
 		out = append(out, appchannel.ChatModelOption{
 			ID:         id,
@@ -33773,7 +33784,10 @@ func (c *appChatOptionsCatalog) ModelsAvailable(_ context.Context, _ string, loc
 			Provider:   strings.TrimSpace(def.Provider),
 			EgressZone: zone,
 			Reasoning:  def.Capabilities.Reasoning,
+			Vision:     def.Capabilities.Vision,
+			Tools:      def.Capabilities.Tools,
 			Available:  avail,
+			Reason:     reason,
 		})
 	}
 	return out

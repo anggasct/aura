@@ -53,6 +53,7 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 		Skill:            &turn.SkillPin{SkillID: "skill-1", Digest: "digest", InvocationID: "invocation", PolicyVersion: "policy"},
 		TierHint:         runtimeingress.TierHintFast,
 		EffortHint:       runtimeingress.EffortHigh,
+		ModelOverride:    "cloud-pro",
 		StreamPartial:    true,
 		Knowledge:        []string{"support", "hr-docs"},
 		InputTainted:     true,

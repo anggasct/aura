@@ -12,17 +12,41 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
+type Options struct {
+	OnChange      func(ctx context.Context, st security.Status)
+	OwnerLocation func() *time.Location
+}
+
 type Operations struct {
-	policy   *security.Policy
-	onChange func(ctx context.Context, st security.Status)
+	policy        *security.Policy
+	onChange      func(ctx context.Context, st security.Status)
+	ownerLocation func() *time.Location
 }
 
 func NewOperations(policy *security.Policy) *Operations {
-	return NewOperationsWithOnChange(policy, nil)
+	return NewOperationsWithOptions(policy, nil)
 }
 
 func NewOperationsWithOnChange(policy *security.Policy, onChange func(ctx context.Context, st security.Status)) *Operations {
-	return &Operations{policy: policy, onChange: onChange}
+	return NewOperationsWithOptions(policy, &Options{OnChange: onChange})
+}
+
+func NewOperationsWithOptions(policy *security.Policy, opts *Options) *Operations {
+	out := &Operations{policy: policy}
+	if opts != nil {
+		out.onChange = opts.OnChange
+		out.ownerLocation = opts.OwnerLocation
+	}
+	return out
+}
+
+func (o *Operations) effectiveLocation() *time.Location {
+	if o != nil && o.ownerLocation != nil {
+		if loc := o.ownerLocation(); loc != nil {
+			return loc
+		}
+	}
+	return time.UTC
 }
 
 func (o *Operations) Bindings() []operation.Binding {
@@ -120,7 +144,7 @@ func (o *Operations) setApproval(ctx context.Context, call *operation.Call) (ope
 	if mode == security.ApprovalModeBypass {
 		rawTTL := strings.TrimSpace(in.TTL)
 		if rawTTL != "" {
-			parsedExp, _, err := security.ParseApprovalExpiry(rawTTL, time.Now().UTC(), time.UTC)
+			parsedExp, _, err := security.ParseApprovalExpiry(rawTTL, time.Now().UTC(), o.effectiveLocation())
 			if err != nil {
 				return operation.Result{}, notPerformed(err)
 			}

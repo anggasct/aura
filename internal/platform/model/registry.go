@@ -160,7 +160,7 @@ func buildRegistrySnapshot(ctx context.Context, opts *RegistryOptions) (*registr
 				return adapter, err
 			},
 			capabilities:    caps,
-			hasCapabilities: caps.ContextTokens > 0,
+			hasCapabilities: caps.ContextTokens > 0 || caps.EgressZone != "",
 			visionSupported: caps.Vision,
 		}
 		defEntries[definitionID] = entry

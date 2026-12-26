@@ -354,6 +354,42 @@ func computeStationGrantDigests(ownerID, action, projectID, folderID string, fol
 	return hex.EncodeToString(reqH.Sum(nil)), hex.EncodeToString(prevH.Sum(nil))
 }
 
+func computeStationGrantDigestsWithSecurity(
+	ownerID, action, projectID, folderID string,
+	folders []stationGrantFolderDigest,
+	defaultApprovalMode, defaultApprovalTTL, defaultSandboxMode string,
+) (requestDigest, previewDigest string) {
+	loosening := strings.EqualFold(strings.TrimSpace(defaultApprovalMode), string(security.ApprovalModeBypass)) ||
+		strings.EqualFold(strings.TrimSpace(defaultSandboxMode), string(security.SandboxModeNone))
+	if !loosening {
+		return computeStationGrantDigests(ownerID, action, projectID, folderID, folders)
+	}
+	baseReq, basePrev := computeStationGrantDigests(ownerID, action, projectID, folderID, folders)
+	secSHA, err := ComputeProjectSecurityPayloadSHA256(
+		"create",
+		projectID,
+		defaultApprovalMode,
+		defaultApprovalTTL,
+		defaultSandboxMode,
+	)
+	if err != nil {
+		return baseReq, basePrev
+	}
+	reqH := sha256.New()
+	prevH := sha256.New()
+	writePart := func(h hash.Hash, s string) {
+		_, _ = h.Write([]byte(s))
+		_, _ = h.Write([]byte{0})
+	}
+	writePart(reqH, "aura-station-grant-security-req-v1")
+	writePart(reqH, baseReq)
+	writePart(reqH, secSHA)
+	writePart(prevH, "aura-station-grant-security-prev-v1")
+	writePart(prevH, basePrev)
+	writePart(prevH, secSHA)
+	return hex.EncodeToString(reqH.Sum(nil)), hex.EncodeToString(prevH.Sum(nil))
+}
+
 func (h *Handler) routeProjects(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, tail string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -537,10 +573,13 @@ func (h *Handler) handleStationGrantChallenge(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var body struct {
-		Action    string `json:"action"`
-		ProjectID string `json:"project_id,omitempty"`
-		FolderID  string `json:"folder_id,omitempty"`
-		Folders   []struct {
+		Action              string `json:"action"`
+		ProjectID           string `json:"project_id,omitempty"`
+		FolderID            string `json:"folder_id,omitempty"`
+		DefaultApprovalMode string `json:"default_approval_mode,omitempty"`
+		DefaultApprovalTTL  string `json:"default_approval_ttl,omitempty"`
+		DefaultSandboxMode  string `json:"default_sandbox_mode,omitempty"`
+		Folders             []struct {
 			RootPath string `json:"root_path"`
 			ReadOnly *bool  `json:"read_only,omitempty"`
 		} `json:"folders,omitempty"`
@@ -658,7 +697,16 @@ func (h *Handler) handleStationGrantChallenge(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	reqDigest, prevDigest := computeStationGrantDigests(dev.OwnerID, action, projectID, folderID, grantFolders)
+	reqDigest, prevDigest := computeStationGrantDigestsWithSecurity(
+		dev.OwnerID,
+		action,
+		projectID,
+		folderID,
+		grantFolders,
+		body.DefaultApprovalMode,
+		body.DefaultApprovalTTL,
+		body.DefaultSandboxMode,
+	)
 	challenge, err := h.store.IssueOperationChallenge(r.Context(), projectApproveStationFolderOp, dev.ID, reqDigest, prevDigest)
 	if err != nil {
 		writeFaultError(w, err)
@@ -771,7 +819,7 @@ func (h *Handler) handleCreateProject(w http.ResponseWriter, r *http.Request, de
 		body.DefaultApprovalMode,
 		dev,
 		h.clock().UTC(),
-		time.UTC,
+		h.ownerLocation(),
 	)
 	if expStatus != 0 {
 		writeAppError(w, expStatus, expCode, expMsg)
@@ -848,17 +896,34 @@ func (h *Handler) handleCreateProject(w http.ResponseWriter, r *http.Request, de
 	}
 
 	if len(stationGrantFolders) > 0 {
-		expectedReq, expectedPrev := computeStationGrantDigests(dev.OwnerID, stationGrantActionCreateProject, "", "", stationGrantFolders)
+		expectedReq, expectedPrev := computeStationGrantDigestsWithSecurity(
+			dev.OwnerID,
+			stationGrantActionCreateProject,
+			"",
+			"",
+			stationGrantFolders,
+			body.DefaultApprovalMode,
+			body.DefaultApprovalTTL,
+			body.DefaultSandboxMode,
+		)
 		if reqDigest := strings.TrimSpace(body.RequestDigest); reqDigest != "" && reqDigest != expectedReq {
-			writeAppError(w, http.StatusForbidden, ErrorCodeUnlockProofInvalid, "unlock proof request digest does not match station folders")
+			code := ErrorCodeUnlockProofInvalid
+			if createLoosening {
+				code = ErrorCodeUnlockRequired
+			}
+			writeAppError(w, http.StatusForbidden, code, "unlock proof request digest does not match project folders and safety settings")
 			return
 		}
 		if prevDigest := strings.TrimSpace(body.PreviewDigest); prevDigest != "" && prevDigest != expectedPrev {
-			writeAppError(w, http.StatusForbidden, ErrorCodeUnlockProofInvalid, "unlock proof preview digest does not match station folders")
+			code := ErrorCodeUnlockProofInvalid
+			if createLoosening {
+				code = ErrorCodeUnlockRequired
+			}
+			writeAppError(w, http.StatusForbidden, code, "unlock proof preview digest does not match project folders and safety settings")
 			return
 		}
 		if status, code, msg := h.verifyStationUnlockProof(r.Context(), dev, expectedReq, expectedPrev, body.UnlockProof); status != 0 {
-			if createLoosening && body.UnlockProof == nil {
+			if createLoosening {
 				code = ErrorCodeUnlockRequired
 			}
 			writeAppError(w, status, code, msg)
@@ -978,7 +1043,7 @@ func (h *Handler) handleUpdateProject(w http.ResponseWriter, r *http.Request, de
 				nextApproval,
 				dev,
 				h.clock().UTC(),
-				time.UTC,
+				h.ownerLocation(),
 			)
 			if expStatus != 0 {
 				writeAppError(w, expStatus, expCode, expMsg)

@@ -758,3 +758,160 @@ func TestLooseningViaProjectBindingAndNonAdminCap(t *testing.T) {
 		t.Fatalf("non-admin bypass 1h with proof = %d %s, want 200", st, raw)
 	}
 }
+
+func TestProjectCreateStationFolderPlusLooseningRejectsFolderOnlyProof(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 26, 14, 0, 0, 0, time.UTC)
+	folderDir := t.TempDir()
+	rig := newTestRigWithOptions(t, nil, func(opts *appchannel.HandlerOptions) {
+		opts.Clock = func() time.Time { return now }
+	})
+	devID, tok, priv := rig.pairDevice(t, []string{"chat", "approvals", "config_admin"})
+
+	chalStatus, _, chalRaw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/projects/station-grant-challenge", tok, map[string]any{
+		"action": "create_project",
+		"folders": []map[string]any{
+			{"root_path": folderDir, "read_only": false},
+		},
+	}, nil)
+	if chalStatus != http.StatusOK {
+		t.Fatalf("station-grant-challenge folder-only status = %d body=%s", chalStatus, chalRaw)
+	}
+	var folderChal struct {
+		RequestDigest   string `json:"request_digest"`
+		PreviewDigest   string `json:"preview_digest"`
+		UnlockChallenge struct {
+			Nonce string `json:"nonce"`
+		} `json:"unlock_challenge"`
+	}
+	if err := json.Unmarshal(chalRaw, &folderChal); err != nil {
+		t.Fatalf("decode folder challenge: %v", err)
+	}
+	folderOnlyProof := signOperationUnlock(t, priv, "projects.approve_station_folder", devID, folderChal.RequestDigest, folderChal.PreviewDigest, folderChal.UnlockChallenge.Nonce)
+
+	sneakStatus, _, sneakRaw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/projects", tok, map[string]any{
+		"name":                  "Sneak Bypass",
+		"default_approval_mode": "bypass",
+		"default_approval_ttl":  "1h",
+		"folders": []map[string]any{
+			{"alias": "repo", "location": "station", "root_path": folderDir, "read_only": false, "is_primary": true},
+		},
+		"request_digest": folderChal.RequestDigest,
+		"preview_digest": folderChal.PreviewDigest,
+		"unlock_proof":   folderOnlyProof,
+	}, nil)
+	if sneakStatus != http.StatusForbidden {
+		t.Fatalf("POST /v1/app/projects with folder-only proof + bypass status = %d, want 403 (body=%s)", sneakStatus, sneakRaw)
+	}
+
+	combChalStatus, _, combChalRaw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/projects/station-grant-challenge", tok, map[string]any{
+		"action":                "create_project",
+		"default_approval_mode": "bypass",
+		"default_approval_ttl":  "1h",
+		"folders": []map[string]any{
+			{"root_path": folderDir, "read_only": false},
+		},
+	}, nil)
+	if combChalStatus != http.StatusOK {
+		t.Fatalf("combined station-grant-challenge status = %d body=%s", combChalStatus, combChalRaw)
+	}
+	var combChal struct {
+		RequestDigest   string `json:"request_digest"`
+		PreviewDigest   string `json:"preview_digest"`
+		UnlockChallenge struct {
+			Nonce string `json:"nonce"`
+		} `json:"unlock_challenge"`
+	}
+	if err := json.Unmarshal(combChalRaw, &combChal); err != nil {
+		t.Fatalf("decode combined challenge: %v", err)
+	}
+	combProof := signOperationUnlock(t, priv, "projects.approve_station_folder", devID, combChal.RequestDigest, combChal.PreviewDigest, combChal.UnlockChallenge.Nonce)
+
+	okStatus, _, okRaw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/projects", tok, map[string]any{
+		"name":                  "Combined Proof Project",
+		"default_approval_mode": "bypass",
+		"default_approval_ttl":  "1h",
+		"folders": []map[string]any{
+			{"alias": "repo", "location": "station", "root_path": folderDir, "read_only": false, "is_primary": true},
+		},
+		"request_digest": combChal.RequestDigest,
+		"preview_digest": combChal.PreviewDigest,
+		"unlock_proof":   combProof,
+	}, nil)
+	if okStatus != http.StatusCreated {
+		t.Fatalf("POST /v1/app/projects with combined proof status = %d, want 201 (body=%s)", okStatus, okRaw)
+	}
+}
+
+func TestApprovalUntilTonightRespectsOwnerTimezone(t *testing.T) {
+	t.Parallel()
+	jkt, err := time.LoadLocation("Asia/Jakarta")
+	if err != nil {
+		t.Fatalf("LoadLocation(Asia/Jakarta): %v", err)
+	}
+	nowUTC := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	rig := newTestRigWithOptions(t, nil, func(opts *appchannel.HandlerOptions) {
+		opts.Clock = func() time.Time { return nowUTC }
+		opts.OwnerLocation = func() *time.Location { return jkt }
+		ss, ok := opts.Sessions.(*testSessionStore)
+		if !ok {
+			t.Fatal("expected *testSessionStore")
+		}
+		p, pErr := security.NewPolicyWithScope(
+			security.Default(),
+			nil,
+			&testDBScopeResolver{turns: ss.ts, projects: opts.Projects},
+			func() time.Time { return nowUTC },
+		)
+		if pErr != nil {
+			t.Fatalf("NewPolicyWithScope: %v", pErr)
+		}
+		opts.SecurityPolicy = p
+	})
+	devID, tok, priv := rig.pairDevice(t, []string{"chat", "approvals", "config_admin"})
+
+	createSHA, err := appchannel.ComputeProjectSecurityPayloadSHA256("create", "", "bypass", "until_tonight", "")
+	if err != nil {
+		t.Fatalf("ComputeProjectSecurityPayloadSHA256: %v", err)
+	}
+	chalStatus, _, chalRaw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/operations/"+appchannel.SafetyProjectSecurityOp+"/challenge", tok, map[string]any{
+		"payload_sha256": createSHA,
+	}, nil)
+	if chalStatus != http.StatusOK {
+		t.Fatalf("challenge status = %d body=%s", chalStatus, chalRaw)
+	}
+	var chal struct {
+		Nonce string `json:"nonce"`
+	}
+	if err := json.Unmarshal(chalRaw, &chal); err != nil {
+		t.Fatalf("decode challenge: %v", err)
+	}
+	proof := signOperationUnlock(t, priv, appchannel.SafetyProjectSecurityOp, devID, createSHA, createSHA, chal.Nonce)
+
+	st, _, raw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/projects", tok, map[string]any{
+		"name":                  "Jakarta Project",
+		"default_approval_mode": "bypass",
+		"default_approval_ttl":  "until_tonight",
+		"unlock_proof":          proof,
+	}, nil)
+	if st != http.StatusCreated {
+		t.Fatalf("create project until_tonight status = %d body=%s", st, raw)
+	}
+	var created struct {
+		Project struct {
+			ID                string `json:"id"`
+			ApprovalExpiresAt string `json:"approval_expires_at"`
+		} `json:"project"`
+	}
+	if err := json.Unmarshal(raw, &created); err != nil {
+		t.Fatalf("decode project: %v", err)
+	}
+	stored, err := rig.projects.GetProject(t.Context(), principal.OwnerID, created.Project.ID)
+	if err != nil || stored.ApprovalExpiresAt == nil {
+		t.Fatalf("stored project expiry = (%v, %v), want non-nil", stored.ApprovalExpiresAt, err)
+	}
+	wantTonightUTC := time.Date(2026, 12, 26, 23, 59, 0, 0, jkt).UTC()
+	if !stored.ApprovalExpiresAt.Equal(wantTonightUTC) {
+		t.Fatalf("until_tonight expiry = %s, want %s (23:59 Asia/Jakarta)", stored.ApprovalExpiresAt.UTC().Format(time.RFC3339), wantTonightUTC.Format(time.RFC3339))
+	}
+}

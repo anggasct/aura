@@ -3057,6 +3057,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		DB:               db,
 		NodeBackend:      desktopNodeBackend,
 		NodeInspector:    desktopNodeInspector,
+		HaltGate:         s.constitutionHaltGate,
 		NodeDirectory:    &appDesktopNodeDirectory{devices: s.appStore, nodesSvc: s.nodesMod.Service(), localInspector: localInspector},
 		RemoteAbort:      &appRemoteAbortBroadcaster{nodesSvc: s.nodesMod.Service()},
 		Artifacts:        b.artifacts,
@@ -4118,19 +4119,29 @@ func (b *build) buildOperations() error {
 		nodeclient.Bindings(),
 		principalOperations.Bindings(),
 		halt.NewSafetyOperations(b.server.haltSvc, b.server.safetySvc).Bindings(),
-		securityops.NewOperationsWithOnChange(b.securityPolicy, func(_ context.Context, st security.Status) {
-			if b.server == nil || b.server.appHub == nil {
-				return
-			}
-			raw, mErr := json.Marshal(st)
-			if mErr != nil {
-				return
-			}
-			b.server.appHub.Publish(principal.OwnerID, &turn.HubFrame{
-				Stream:  turn.HubStreamSystem,
-				Type:    "security.changed",
-				Payload: raw,
-			})
+		securityops.NewOperationsWithOptions(b.securityPolicy, &securityops.Options{
+			OwnerLocation: func() *time.Location {
+				if b.liveCfg != nil {
+					if loaded := b.liveCfg.Load(); loaded != nil {
+						return ownerLocation(loaded)
+					}
+				}
+				return ownerLocation(b.cfg)
+			},
+			OnChange: func(_ context.Context, st security.Status) {
+				if b.server == nil || b.server.appHub == nil {
+					return
+				}
+				raw, mErr := json.Marshal(st)
+				if mErr != nil {
+					return
+				}
+				b.server.appHub.Publish(principal.OwnerID, &turn.HubFrame{
+					Stream:  turn.HubStreamSystem,
+					Type:    "security.changed",
+					Payload: raw,
+				})
+			},
 		}).Bindings(),
 		hooksops.NewOperations(b.hooksEngine).Bindings(),
 		turnOperations.Bindings(),
@@ -4592,12 +4603,20 @@ func (b *build) buildProbe() error {
 			activitySvc, teamSvcPort, staffClarifications, activityEmitter, configCtrl, setupCtrl, onPairingOpened,
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
 			&appWorkspaceWiring{
-				checkpoints:         b.checkpoints,
-				projects:            b.projectStore,
-				securityPolicy:      b.securityPolicy,
-				haltGate:            s.constitutionHaltGate,
-				safetyService:       s.safetySvc,
-				chatOptions:         newAppChatOptionsCatalog(cfg, b.liveCfg, b.registry),
+				checkpoints:    b.checkpoints,
+				projects:       b.projectStore,
+				securityPolicy: b.securityPolicy,
+				haltGate:       s.constitutionHaltGate,
+				safetyService:  s.safetySvc,
+				chatOptions:    newAppChatOptionsCatalog(cfg, b.liveCfg, b.registry),
+				ownerLoc: func() *time.Location {
+					if b.liveCfg != nil {
+						if loaded := b.liveCfg.Load(); loaded != nil {
+							return ownerLocation(loaded)
+						}
+					}
+					return ownerLocation(cfg)
+				},
 				profile:             string(b.result.CapabilityReport.Profile()),
 				configPath:          b.result.Path,
 				safeMode:            safeMode,

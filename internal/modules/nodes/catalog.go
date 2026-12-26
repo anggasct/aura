@@ -440,12 +440,13 @@ func Catalog() operation.Catalog {
 				Output: fieldsOutput(operation.OutputRecord, "device_id", "recipient", "status"),
 			},
 			{
-				ID:          opCommand,
-				Summary:     "Run a device command or owner-defined desktop named action",
-				Exposure:    operation.ExposureAgent,
-				Risk:        operation.RiskChange,
-				Commit:      operation.CommitExternal,
-				ResultTaint: commandResultTaint,
+				ID:            opCommand,
+				Summary:       "Run a device command or owner-defined desktop named action",
+				Exposure:      operation.ExposureAgent,
+				Risk:          operation.RiskChange,
+				Commit:        operation.CommitExternal,
+				FreshApproval: true,
+				ResultTaint:   commandResultTaint,
 				Params: []operation.Param{
 					{Name: "action", Kind: operation.KindEnum, Summary: "device command action", Required: true, Position: 1, Enum: []operation.EnumValue{
 						{Value: "alarm_set"},

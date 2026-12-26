@@ -187,6 +187,7 @@ type HandlerOptions struct {
 	DraftKeys             DraftKeyStore
 	InboxNotifier         InboxNotifier
 	Clock                 func() time.Time
+	OwnerLocation         func() *time.Location
 	Logger                *slog.Logger
 }
 
@@ -277,6 +278,7 @@ type Handler struct {
 	activityEmitter       *ActivityEmitter
 	onInboxChanged        func(ctx context.Context, ownerID string)
 	clock                 func() time.Time
+	ownerLoc              func() *time.Location
 	logger                *slog.Logger
 	async                 *asyncCommands
 
@@ -402,6 +404,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		activityEmitter:          opts.ActivityEmitter,
 		onInboxChanged:           opts.OnInboxChanged,
 		clock:                    clock,
+		ownerLoc:                 opts.OwnerLocation,
 		logger:                   logger,
 		publicLimiter:            newFixedWindowLimiter(publicRatePerMin, clock),
 		pairStatusLimiter:        newFixedWindowLimiter(pairStatusRatePerMin, clock),
@@ -1939,6 +1942,7 @@ func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request, de
 		item.ProjectFolderCount = len(projMeta.Folders)
 	}
 	h.populateSessionSecurity(r.Context(), dev.OwnerID, &item, "", nil, "", nil)
+	h.populateSessionChatOptions(r.Context(), &item, sess.AgentID, sess.Options)
 	writeJSON(w, http.StatusCreated, struct {
 		Session sessionListItem `json:"session"`
 	}{Session: item})
@@ -2608,7 +2612,7 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 				nextApproval,
 				dev,
 				h.clock().UTC(),
-				time.UTC,
+				h.ownerLocation(),
 			)
 			if expStatus != 0 {
 				writeAppError(w, expStatus, expCode, expMsg)

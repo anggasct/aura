@@ -1305,7 +1305,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			limit:  b.outputLimit(decision.Constraints),
 		})
 	}
-	tainted := canonical.Tainted && !relief.relieved && (definition.RequiresTaintedApproval() || (definition.Operation == "" && (definition.RequiresApproval || definition.Effectful || definition.ReachesNetwork)))
+	tainted := canonical.Tainted && !relief.relieved && (definition.RequiresTaintedApproval() || (!definition.OwnerNotice && (definition.RequiresApproval || definition.Effectful || definition.ReachesNetwork)))
 	interactiveOwnerChild := isInteractiveOwnerChild(&canonical, class)
 	nonAttendedStateChange := definition.Effectful && definition.StateChanging && (unattendedRequest(&canonical, definition) || (canonical.Origin == turn.OriginChild && (!interactiveOwnerChild || canonical.Tainted)) || canonical.Origin == turn.OriginWorkflow)
 	strictRequiresApproval := strict && (definition.RequiresApproval || definition.Effectful || definition.ExternalSink)

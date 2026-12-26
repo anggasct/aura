@@ -42,9 +42,10 @@ type SafetyFullAccessView struct {
 }
 
 type SafetyStoppedView struct {
-	On    bool            `json:"on"`
-	At    string          `json:"at,omitempty"`
-	Ended []halt.StopItem `json:"ended"`
+	On             bool            `json:"on"`
+	ConstitutionOn bool            `json:"constitution_on,omitempty"`
+	At             string          `json:"at,omitempty"`
+	Ended          []halt.StopItem `json:"ended"`
 }
 
 type SafetyOverviewResponse struct {
@@ -280,10 +281,24 @@ func (h *Handler) handleSafetyStop(w http.ResponseWriter, r *http.Request, dev *
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (h *Handler) ownerLocation() *time.Location {
+	if h != nil && h.ownerLoc != nil {
+		if loc := h.ownerLoc(); loc != nil {
+			return loc
+		}
+	}
+	return time.UTC
+}
+
 func (h *Handler) handleSafetyResume(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
 	if h.safety == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "safety service is unavailable")
 		return
+	}
+	if ov, ovErr := h.safety.Overview(r.Context(), dev.OwnerID); ovErr == nil && ov.Stopped.ConstitutionOn {
+		if !requireCap(w, dev, appdevice.CapabilityConfigAdmin) {
+			return
+		}
 	}
 	var body struct {
 		RequestDigest string                       `json:"request_digest,omitempty"`

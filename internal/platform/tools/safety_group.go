@@ -78,13 +78,25 @@ func SafetyGroupFor(def *Definition) SafetyGroup {
 	op := strings.ToLower(strings.TrimSpace(def.Operation))
 	name := strings.ToLower(strings.TrimSpace(def.Name))
 
+	if name == "a2a_delegate" ||
+		strings.HasPrefix(op, "mcp.") ||
+		strings.HasPrefix(op, "plugin.") ||
+		strings.HasPrefix(op, "federation.") {
+		return SafetyGroupAppTool
+	}
+
 	if def.Risk == RiskDestructive ||
 		name == "delete_file" ||
 		strings.Contains(op, ".delete") ||
 		strings.Contains(op, ".remove") ||
 		strings.Contains(op, ".erase") ||
 		strings.Contains(op, ".purge") ||
-		strings.Contains(op, ".forget") {
+		strings.Contains(op, ".forget") ||
+		strings.Contains(op, ".revoke") ||
+		strings.Contains(op, ".discard") ||
+		strings.Contains(op, ".clear") ||
+		strings.Contains(op, ".prune") ||
+		strings.Contains(op, ".shred") {
 		return SafetyGroupDeletion
 	}
 	if def.Channel != "" ||
@@ -94,7 +106,10 @@ func SafetyGroupFor(def *Definition) SafetyGroup {
 		strings.HasPrefix(op, "broadcast.") ||
 		strings.HasPrefix(op, "telephony.") ||
 		strings.HasPrefix(op, "handoff.") ||
-		strings.HasSuffix(op, ".message.send") {
+		strings.HasPrefix(op, "pairing.") ||
+		strings.HasPrefix(op, "principal.") ||
+		strings.HasSuffix(op, ".message.send") ||
+		op == "nodes.message" {
 		return SafetyGroupMessaging
 	}
 	if strings.HasPrefix(op, "home.") ||
@@ -103,7 +118,9 @@ func SafetyGroupFor(def *Definition) SafetyGroup {
 		strings.HasPrefix(op, "ambient.") ||
 		strings.HasPrefix(op, "talk.") ||
 		strings.HasPrefix(op, "voice.") ||
-		strings.HasPrefix(op, "avatar.") {
+		strings.HasPrefix(op, "avatar.") ||
+		strings.HasPrefix(op, "devices.") ||
+		strings.HasPrefix(op, "node.") {
 		return SafetyGroupHomeDevices
 	}
 	if name == "exec" ||
@@ -123,12 +140,40 @@ func SafetyGroupFor(def *Definition) SafetyGroup {
 		strings.HasPrefix(op, "goals.") ||
 		strings.HasPrefix(op, "children.") ||
 		strings.HasPrefix(op, "center.") ||
+		strings.HasPrefix(op, "staff.") ||
 		strings.HasPrefix(op, "skills.") ||
 		strings.HasPrefix(op, "improve.") ||
 		strings.HasPrefix(op, "sync.") ||
 		strings.HasPrefix(op, "benchmarks.") ||
 		strings.HasPrefix(op, "evals.") ||
-		strings.HasPrefix(op, "persona.") {
+		strings.HasPrefix(op, "persona.") ||
+		strings.HasPrefix(op, "agents.") ||
+		strings.HasPrefix(op, "plan.") ||
+		strings.HasPrefix(op, "todo.") ||
+		strings.HasPrefix(op, "proactive.") ||
+		strings.HasPrefix(op, "config.") ||
+		strings.HasPrefix(op, "secrets.") ||
+		strings.HasPrefix(op, "security.") ||
+		strings.HasPrefix(op, "safety.") ||
+		strings.HasPrefix(op, "constitution.") ||
+		strings.HasPrefix(op, "hooks.") ||
+		strings.HasPrefix(op, "reviewer.") ||
+		strings.HasPrefix(op, "delegation.") ||
+		strings.HasPrefix(op, "apikey.") ||
+		strings.HasPrefix(op, "grants.") ||
+		strings.HasPrefix(op, "owner.") ||
+		strings.HasPrefix(op, "mesh.") ||
+		strings.HasPrefix(op, "effects.") ||
+		strings.HasPrefix(op, "approvals.") ||
+		strings.HasPrefix(op, "aura.") ||
+		strings.HasPrefix(op, "web.") ||
+		strings.HasPrefix(op, "setup.") ||
+		strings.HasPrefix(op, "limitations.") ||
+		strings.HasPrefix(op, "diagnostics.") ||
+		strings.HasPrefix(op, "purchases.") ||
+		strings.HasPrefix(op, "privacy.") ||
+		strings.HasPrefix(op, "usage.") ||
+		strings.HasPrefix(op, "models.") {
 		return SafetyGroupCommands
 	}
 	if name == "write_file" ||
@@ -148,9 +193,6 @@ func SafetyGroupFor(def *Definition) SafetyGroup {
 		strings.HasPrefix(op, "meetings.") ||
 		strings.HasPrefix(op, "sessions.") {
 		return SafetyGroupExternalFiles
-	}
-	if IsChangingTool(def) {
-		return SafetyGroupAppTool
 	}
 	return SafetyGroupNone
 }

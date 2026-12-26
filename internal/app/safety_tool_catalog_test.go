@@ -9,24 +9,29 @@ import (
 
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/modules/artifacts"
+	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
+	"github.com/anggasct/aura/internal/modules/desktop"
 	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
 	"github.com/anggasct/aura/internal/modules/gittools"
 	"github.com/anggasct/aura/internal/modules/handoff"
+	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/search"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/smarthome"
+	"github.com/anggasct/aura/internal/modules/telephony"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/platform/approval"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
@@ -36,6 +41,14 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
+
+type singleToolProvider struct {
+	reg toolbroker.ToolRegistration
+}
+
+func (p singleToolProvider) Tools() []toolbroker.ToolRegistration {
+	return []toolbroker.ToolRegistration{p.reg}
+}
 
 func allBuiltinToolDefinitions() []tools.Definition {
 	var all []tools.Definition
@@ -53,6 +66,32 @@ func allBuiltinToolDefinitions() []tools.Definition {
 	return all
 }
 
+func definitionForOperationDescriptor(t *testing.T, desc *operation.Descriptor) tools.Definition {
+	t.Helper()
+	def := tools.Definition{
+		Name:              operation.ToolName(desc.ID),
+		Version:           tools.Version,
+		Operation:         desc.ID,
+		Risk:              tools.Risk(desc.Risk),
+		ActionCategory:    desc.ActionCategory,
+		FreshApproval:     desc.FreshApproval,
+		PreviewUntilApply: desc.Confirmation == operation.ConfirmPreviewUntilApply,
+		TaintedGrant:      tools.TaintedGrant(desc.TaintedGrant),
+		OwnerNotice:       desc.OwnerNotice,
+		ExternalSink:      desc.Sink,
+		ExternalDispatch:  desc.ExternalDispatch,
+		ReachesNetwork:    desc.ReachesNetwork,
+		UntrustedOutput:   desc.UntrustedOutput,
+		Validator: func(raw json.RawMessage) (json.RawMessage, error) {
+			return raw, nil
+		},
+	}
+	if err := def.ApplyOperationFlags(); err != nil {
+		t.Fatalf("ApplyOperationFlags(%s): %v", desc.ID, err)
+	}
+	return def
+}
+
 func TestAllChangingToolsHaveValidSafetyGroup(t *testing.T) {
 	t.Parallel()
 	for _, def := range allBuiltinToolDefinitions() {
@@ -63,30 +102,21 @@ func TestAllChangingToolsHaveValidSafetyGroup(t *testing.T) {
 		if !d.SafetyGroup.Valid() {
 			t.Errorf("built-in changing tool %q has invalid or missing SafetyGroup %q", d.Name, d.SafetyGroup)
 		}
+		if d.SafetyGroup == tools.SafetyGroupAppTool && d.Name != "a2a_delegate" {
+			t.Errorf("built-in changing tool %q must not use app_tool SafetyGroup", d.Name)
+		}
 	}
 
-	homeCat := smarthome.Catalog()
-	for i := range homeCat.Descriptors {
-		desc := &homeCat.Descriptors[i]
-		if !desc.GeneratesTool() {
-			continue
-		}
-		def := tools.Definition{
-			Name:           "aura_" + desc.ID,
-			Version:        tools.Version,
-			Operation:      desc.ID,
-			Risk:           tools.Risk(desc.Risk),
-			FreshApproval:  desc.FreshApproval,
-			ExternalSink:   desc.Sink,
-			ReachesNetwork: desc.ReachesNetwork,
-		}
-		if err := def.ApplyOperationFlags(); err != nil {
-			t.Fatalf("ApplyOperationFlags(%s): %v", desc.ID, err)
-		}
-		if tools.IsChangingTool(&def) {
+	for _, cat := range operationCatalogs() {
+		for i := range cat.Descriptors {
+			desc := &cat.Descriptors[i]
+			def := definitionForOperationDescriptor(t, desc)
+			if !tools.IsChangingTool(&def) {
+				continue
+			}
 			g := tools.SafetyGroupFor(&def)
 			if !g.Valid() {
-				t.Errorf("operation tool %q has no valid SafetyGroup", desc.ID)
+				t.Errorf("operation %q (group %s) has no explicit SafetyGroup mapping", desc.ID, cat.Group.Name)
 			}
 		}
 	}
@@ -111,11 +141,21 @@ func TestBuiltinToolCatalogueApprovalLevelsMatchContract(t *testing.T) {
 		{name: "git_status", args: `{}`, strict: false, autoSafe: false, bypass: false, taintedBP: false},
 		{name: "git_diff", args: `{}`, strict: false, autoSafe: false, bypass: false, taintedBP: false},
 		{name: "git_log", args: `{}`, strict: false, autoSafe: false, bypass: false, taintedBP: false},
+		{name: "web_fetch", args: `{"url":"https://example.com"}`, strict: true, autoSafe: false, bypass: false, taintedBP: true},
+		{name: "web_search", args: `{"query":"golang"}`, strict: true, autoSafe: false, bypass: false, taintedBP: true},
+		{name: "workflow_list", args: `{}`, strict: false, autoSafe: false, bypass: false, taintedBP: false},
+		{name: "workflow_status", args: `{"run_id":"r1"}`, strict: false, autoSafe: false, bypass: false, taintedBP: false},
+		{name: "artifact_read", args: `{"artifact_id":"a1"}`, strict: false, autoSafe: false, bypass: false, taintedBP: false},
 
 		{name: "write_file", args: `{"path":"a.txt","content":"hi"}`, strict: true, autoSafe: false, bypass: false, taintedBP: true},
 		{name: "edit_file", args: `{"path":"a.txt","target":"hi","replacement":"yo"}`, strict: true, autoSafe: false, bypass: false, taintedBP: true},
 		{name: "multi_edit", args: `{"edits":[{"path":"a.txt","target":"hi","replacement":"yo"}]}`, strict: true, autoSafe: false, bypass: false, taintedBP: true},
 		{name: "move_file", args: `{"source":"a.txt","destination":"b.txt"}`, strict: true, autoSafe: false, bypass: false, taintedBP: true},
+		{name: "workflow_start", args: `{"id":"wf1","objective":"run"}`, strict: true, autoSafe: false, bypass: false, taintedBP: true},
+		{name: "workflow_cancel", args: `{"run_id":"r1"}`, strict: false, autoSafe: false, bypass: false, taintedBP: true},
+		{name: "spawn_child", args: `{"agent_id":"writer","task":"draft","idempotency_key":"k1"}`, strict: true, autoSafe: false, bypass: false, taintedBP: true},
+		{name: "cc_spawn_worker", args: `{"run_id":"r1","worker_name":"w1","task":"do"}`, strict: true, autoSafe: false, bypass: false, taintedBP: true},
+		{name: "handoff_to_owner", args: `{"reason":"help"}`, strict: false, autoSafe: false, bypass: false, taintedBP: true},
 
 		{name: "delete_file", args: `{"path":"a.txt"}`, strict: true, autoSafe: true, bypass: false, taintedBP: true},
 		{name: "exec", args: `{"command":["echo","hi"]}`, strict: true, autoSafe: true, bypass: false, taintedBP: true},
@@ -128,11 +168,28 @@ func TestBuiltinToolCatalogueApprovalLevelsMatchContract(t *testing.T) {
 		{name: "git_commit", args: `{"message":"msg","staged_only":true}`, strict: true, autoSafe: true, bypass: false, taintedBP: true},
 		{name: "git_push", args: `{"remote":"origin","branch":"main"}`, strict: true, autoSafe: true, bypass: true, taintedBP: true},
 		{name: "a2a_delegate", args: `{"peer":"partner","input":{}}`, strict: true, autoSafe: true, bypass: false, taintedBP: true},
+
+		{name: operation.ToolName("home.actuate"), args: `{}`, strict: true, autoSafe: true, bypass: true, taintedBP: true},
+		{name: operation.ToolName("nodes.command"), args: `{}`, strict: true, autoSafe: true, bypass: true, taintedBP: true},
+		{name: operation.ToolName("nodes.message.send"), args: `{}`, strict: true, autoSafe: true, bypass: true, taintedBP: true},
+		{name: operation.ToolName("nodes.delete"), args: `{}`, strict: true, autoSafe: true, bypass: true, taintedBP: true},
+		{name: operation.ToolName("desktop.navigate"), args: `{}`, strict: true, autoSafe: true, bypass: true, taintedBP: true},
+		{name: operation.ToolName("desktop.act-batch"), args: `{}`, strict: true, autoSafe: true, bypass: true, taintedBP: true},
+		{name: operation.ToolName("desktop.type"), args: `{}`, strict: true, autoSafe: true, bypass: true, taintedBP: true},
+		{name: operation.ToolName("desktop.commit"), args: `{}`, strict: true, autoSafe: true, bypass: true, taintedBP: true},
+		{name: operation.ToolName("broadcast.notify"), args: `{}`, strict: true, autoSafe: false, bypass: false, taintedBP: false},
+		{name: operation.ToolName("telephony.call-outbound"), args: `{}`, strict: true, autoSafe: true, bypass: true, taintedBP: true},
 	}
 
 	byName := make(map[string]tools.Definition)
 	for _, d := range allBuiltinToolDefinitions() {
 		byName[d.Name] = d
+	}
+	for _, cat := range []operation.Catalog{smarthome.Catalog(), nodes.Catalog(), desktop.Catalog(), broadcast.Catalog(), telephony.Catalog()} {
+		for i := range cat.Descriptors {
+			def := definitionForOperationDescriptor(t, &cat.Descriptors[i])
+			byName[def.Name] = def
+		}
 	}
 
 	effectDB := sqlitetest.OpenMigrated(t, turnstore.Schema(), durablesqlite.Schema(), effect.Schema(), principal.Schema(), storage.Schema())
@@ -163,6 +220,19 @@ func TestBuiltinToolCatalogueApprovalLevelsMatchContract(t *testing.T) {
 			t.Fatalf("missing tool definition %q", name)
 		}
 		def.RequiredCapabilities = nil
+		rule := toolbroker.DefaultRule(&def)
+		reg := toolbroker.ToolRegistration{
+			Definition: def,
+			Adapter: func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+				return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
+			},
+			Rule: rule,
+		}
+		if def.Risk == tools.RiskDestructive || def.FreshApproval {
+			reg.Preview = func(_ context.Context, _ *toolbroker.ToolRequest) (toolbroker.Preview, error) {
+				return toolbroker.Preview{Lines: []string{"preview"}, Digest: "sha256:test"}, nil
+			}
+		}
 		var asked bool
 		broker, err := toolbroker.New(&toolbroker.Options{
 			Effects:           effectExec,
@@ -179,13 +249,10 @@ func TestBuiltinToolCatalogueApprovalLevelsMatchContract(t *testing.T) {
 			},
 		})
 		if err != nil {
-			t.Fatalf("toolbroker.New: %v", err)
+			t.Fatalf("toolbroker.New(%s): %v", name, err)
 		}
-		rule := toolbroker.DefaultRule(&def)
-		if err := broker.RegisterTool(&def, func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
-			return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
-		}, &rule); err != nil {
-			t.Fatalf("RegisterTool(%s): %v", name, err)
+		if err := broker.RegisterProvider(singleToolProvider{reg: reg}); err != nil {
+			t.Fatalf("RegisterProvider(%s): %v", name, err)
 		}
 		keySuffix := string(mode)
 		if tainted {

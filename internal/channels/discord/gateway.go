@@ -23,7 +23,9 @@ import (
 	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
+	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
 const (
@@ -856,7 +858,8 @@ func (a *Adapter) acceptEnvelope(ctx context.Context, msg *messagePayload, envel
 	if a.haltGate != nil {
 		if halted, hErr := a.haltGate.IsHalted(ctx, principal.OwnerID); hErr != nil || halted {
 			reply := halt.OwnerStoppedReply
-			if principal.ParseClass(envelope.PrincipalClass) != principal.ClassOwner {
+			isOwner := principal.ParseClass(envelope.PrincipalClass) == principal.ClassOwner
+			if !isOwner {
 				reply = auraagent.DefaultMessage(auraagent.MessageUnavailable)
 				if a.router != nil {
 					if def, ok := a.router.Persona(envelope.AgentID); ok {
@@ -864,6 +867,43 @@ func (a *Adapter) acceptEnvelope(ctx context.Context, msg *messagePayload, envel
 							reply = custom
 						}
 					}
+				}
+			} else if a.haltedRecorder != nil {
+				now := time.Now().UTC()
+				turnID := "halt-" + envelope.ExternalID
+				var textParts []string
+				for i := range envelope.Parts {
+					if t := strings.TrimSpace(envelope.Parts[i].Text); t != "" {
+						textParts = append(textParts, t)
+					}
+				}
+				if userPayload, mErr := json.Marshal(struct {
+					Text string `json:"text"`
+				}{Text: strings.Join(textParts, "\n")}); mErr == nil {
+					_, _ = a.haltedRecorder.AppendSequenced(ctx, envelope.ConversationID, &turn.Event{
+						ID:            "ev-u-" + envelope.ExternalID,
+						SessionID:     envelope.ConversationID,
+						TurnID:        turnID,
+						Author:        envelope.PrincipalID,
+						Kind:          turnstore.EventKindMessage,
+						SchemaVersion: 1,
+						Payload:       userPayload,
+						CreatedAt:     now,
+					})
+				}
+				if replyPayload, mErr := json.Marshal(struct {
+					Text string `json:"text"`
+				}{Text: reply}); mErr == nil {
+					_, _ = a.haltedRecorder.AppendSequenced(ctx, envelope.ConversationID, &turn.Event{
+						ID:            "ev-a-" + envelope.ExternalID,
+						SessionID:     envelope.ConversationID,
+						TurnID:        turnID,
+						Author:        turn.AuthorSystem,
+						Kind:          turn.EventKindMessageCompleted,
+						SchemaVersion: 1,
+						Payload:       replyPayload,
+						CreatedAt:     now.Add(time.Millisecond),
+					})
 				}
 			}
 			_ = a.replyCommand(ctx, envelope.ReplyContext, "halt:"+envelope.ExternalID, envelope.ConversationID, []string{reply})

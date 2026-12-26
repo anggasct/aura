@@ -486,7 +486,7 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			Method:         http.MethodPost,
 			Path:           "/v1/app/projects",
 			Auth:           "owner_approvals",
-			RequestFields:  sortedFields("color", "default_model_route", "default_persona_id", "folders", "icon", "instructions", "name", "pinned", "preview_digest", "request_digest", "slug", "unlock_proof"),
+			RequestFields:  sortedFields("color", "default_approval_mode", "default_approval_ttl", "default_model_route", "default_persona_id", "default_sandbox_mode", "folders", "icon", "instructions", "name", "pinned", "preview_digest", "request_digest", "slug", "unlock_proof"),
 			ResponseFields: sortedFields("project"),
 		},
 		{
@@ -500,14 +500,14 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			Method:         http.MethodPost,
 			Path:           "/v1/app/projects/station-grant-challenge",
 			Auth:           "owner_approvals",
-			RequestFields:  sortedFields("action", "folder_id", "folders", "project_id"),
+			RequestFields:  sortedFields("action", "default_approval_mode", "default_approval_ttl", "default_sandbox_mode", "folder_id", "folders", "project_id"),
 			ResponseFields: sortedFields("preview_digest", "request_digest", "unlock_challenge"),
 		},
 		{
 			Method:         http.MethodPatch,
 			Path:           "/v1/app/projects/:project_id",
 			Auth:           "owner_approvals",
-			RequestFields:  sortedFields("color", "default_model_route", "default_persona_id", "icon", "instructions", "name", "pinned", "slug"),
+			RequestFields:  sortedFields("color", "default_approval_mode", "default_approval_ttl", "default_model_route", "default_persona_id", "default_sandbox_mode", "icon", "instructions", "name", "pinned", "preview_digest", "request_digest", "slug", "unlock_proof"),
 			ResponseFields: sortedFields("project"),
 		},
 		{

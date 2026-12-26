@@ -1414,7 +1414,11 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
-	securityOperations := securityops.NewOperations(securityPolicy)
+	securityOperations := securityops.NewOperationsWithOptions(securityPolicy, &securityops.Options{
+		OwnerLocation: func() *time.Location {
+			return ownerLocation(cfg)
+		},
+	})
 	cliHaltStore := halt.NewStore(a.db, time.Now)
 	cliHaltSvc, haltErr := halt.NewService(&halt.ServiceOptions{
 		Store: cliHaltStore,
@@ -3084,6 +3088,29 @@ func buildRestoreVaultVerifier(cfg *appconfig.Config, dbPath string, identity *a
 	}
 }
 
+func openCLIHaltService(cfg *appconfig.Config, db *sql.DB) (*halt.Service, error) {
+	var constBridge halt.ConstitutionBridge
+	if cfg != nil && (cfg.Constitution.Enabled || cfg.Constitution.Required) {
+		dataRoot, _ := storage.ResolveDataRoot(&cfg.Storage)
+		constMod, err := buildConstitutionModule(&constitutionModuleWiring{
+			cfg:      cfg.Constitution,
+			dataRoot: dataRoot,
+			db:       db,
+			loc:      ownerLocation(cfg),
+			now:      time.Now,
+			logger:   slog.New(slog.DiscardHandler),
+		})
+		if err != nil {
+			return nil, err
+		}
+		constBridge = &appConstitutionHaltBridge{svc: constMod.Service()}
+	}
+	return halt.NewService(&halt.ServiceOptions{
+		Store:        halt.NewStore(db, time.Now),
+		Constitution: constBridge,
+	})
+}
+
 func runAuraStopCommand(cmd *cobra.Command, gf *GlobalFlags, reason string) error {
 	ctx := cmd.Context()
 	if ctx == nil {
@@ -3102,9 +3129,7 @@ func runAuraStopCommand(cmd *cobra.Command, gf *GlobalFlags, reason string) erro
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	svc, err := halt.NewService(&halt.ServiceOptions{
-		Store: halt.NewStore(db, time.Now),
-	})
+	svc, err := openCLIHaltService(loaded.Config, db)
 	if err != nil {
 		return err
 	}
@@ -3134,9 +3159,7 @@ func runAuraResumeCommand(cmd *cobra.Command, gf *GlobalFlags) error {
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	svc, err := halt.NewService(&halt.ServiceOptions{
-		Store: halt.NewStore(db, time.Now),
-	})
+	svc, err := openCLIHaltService(loaded.Config, db)
 	if err != nil {
 		return err
 	}

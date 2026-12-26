@@ -280,7 +280,7 @@ func isReadOnlyRewindInvocation(operationID string, rawInput json.RawMessage) bo
 	return strings.TrimSpace(in.Target) == "" || in.DryRun
 }
 
-func validateSecurityOperationPolicy(w http.ResponseWriter, dev *appdevice.Device, operationID string, rawInput json.RawMessage) bool {
+func validateSecurityOperationPolicy(w http.ResponseWriter, dev *appdevice.Device, operationID string, rawInput json.RawMessage, now time.Time, loc *time.Location) bool {
 	if operationID == "security.approval" {
 		var in struct {
 			Mode string `json:"mode"`
@@ -295,12 +295,12 @@ func validateSecurityOperationPolicy(w http.ResponseWriter, dev *appdevice.Devic
 		if dev == nil || !dev.HasCapability(appdevice.CapabilityConfigAdmin) {
 			rawTTL := strings.TrimSpace(in.TTL)
 			if rawTTL != "" {
-				parsed, permanent, err := security.ParseApprovalExpiry(rawTTL, time.Now().UTC(), time.UTC)
+				parsed, permanent, err := security.ParseApprovalExpiry(rawTTL, now, loc)
 				if err != nil {
 					writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, err.Error())
 					return false
 				}
-				if permanent || parsed == nil || parsed.UTC().Sub(time.Now().UTC()) > security.MaxNonAdminTTL {
+				if permanent || parsed == nil || parsed.UTC().Sub(now.UTC()) > security.MaxNonAdminTTL {
 					writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "devices without settings permission can set Don't ask for at most 1 hour")
 					return false
 				}
@@ -390,7 +390,7 @@ func (h *Handler) handleOperationExecute(w http.ResponseWriter, r *http.Request,
 		writeOperationError(w, err)
 		return
 	}
-	if !validateSecurityOperationPolicy(w, dev, operationID, confirmed.Input) {
+	if !validateSecurityOperationPolicy(w, dev, operationID, confirmed.Input, h.clock().UTC(), h.ownerLocation()) {
 		return
 	}
 	exec := &operation.ChatExecution{

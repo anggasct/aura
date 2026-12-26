@@ -8,7 +8,10 @@ type ChatModelOption struct {
 	Provider   string `json:"provider,omitempty"`
 	EgressZone string `json:"egress_zone"`
 	Reasoning  bool   `json:"reasoning"`
+	Vision     bool   `json:"vision"`
+	Tools      bool   `json:"tools"`
 	Available  bool   `json:"available"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 type ChatOptionsCatalog interface {

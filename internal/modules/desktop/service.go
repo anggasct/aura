@@ -19,6 +19,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/storage"
@@ -47,6 +48,10 @@ type activeSession struct {
 	batchMu                sync.Mutex
 }
 
+type HaltGate interface {
+	IsHalted(ctx context.Context, ownerID string) (bool, error)
+}
+
 type ApprovalCardCreator interface {
 	CreateCard(ctx context.Context, card *durable.ApprovalCard) error
 }
@@ -69,6 +74,7 @@ type ServiceDeps struct {
 	EgressChecker    LocalOnlyEgressChecker
 	Grounder         UIGrounder
 	SkillStager      SkillDraftStager
+	HaltGate         HaltGate
 	Classifier       CommitClassifier
 	DoomDetector     DoomLoopDetector
 	Hub              *turn.SessionHub
@@ -113,6 +119,7 @@ type Service struct {
 	egressChecker    LocalOnlyEgressChecker
 	grounder         UIGrounder
 	skillStager      SkillDraftStager
+	haltGate         HaltGate
 	astral           *AstralCoordinator
 	classifier       CommitClassifier
 	doomDetector     DoomLoopDetector
@@ -177,6 +184,7 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		egressChecker:    deps.EgressChecker,
 		grounder:         deps.Grounder,
 		skillStager:      deps.SkillStager,
+		haltGate:         deps.HaltGate,
 		astral: NewAstralCoordinator(&AstralCoordinatorDeps{
 			FPS: AdaptiveFPSConfig{
 				ActiveFPS:           deps.Config.Astral.AdaptiveFPSActive,
@@ -339,6 +347,11 @@ func isUnattendedOrigin(origin string) bool {
 func (s *Service) StartSession(ctx context.Context, in *StartSessionInput) (SessionRecord, error) {
 	if in == nil {
 		return SessionRecord{}, Errorf(ErrorCodeInvalidArgument, "start session input must not be nil")
+	}
+	if s.haltGate != nil {
+		if err := halt.Check(ctx, s.haltGate, in.OwnerID); err != nil {
+			return SessionRecord{}, err
+		}
 	}
 	if !s.cfg.Enabled {
 		return SessionRecord{}, Errorf(ErrorCodeCapabilityUnavailable, "desktop computer use is disabled")
@@ -810,6 +823,19 @@ func (s *Service) requireSessionChecked(ctx context.Context, sessionID, targetAp
 	mode := sess.rec.Mode
 	ownerID := sess.rec.OwnerID
 	deviceID := sess.rec.DeviceID
+	if s.haltGate != nil {
+		s.mu.Unlock()
+		if err := halt.Check(ctx, s.haltGate, ownerID); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		sess = s.sessions[sessionID]
+		if sess == nil {
+			s.mu.Unlock()
+			return nil, Errorf(ErrorCodeSessionNotFound, "desktop session not found")
+		}
+		state = sess.rec.State
+	}
 	stepCount := sess.rec.StepCount
 	maxSteps := sess.rec.MaxSteps
 	s.mu.Unlock()

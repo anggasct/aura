@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"errors"
 	"iter"
 	"sync/atomic"
 	"testing"
@@ -36,6 +37,24 @@ func (c *countedPinnedLLM) GenerateContent(_ context.Context, _ *llm.LLMRequest,
 	}
 }
 
+type failingPinnedLLM struct {
+	name  string
+	calls atomic.Int32
+	caps  auramodel.Capabilities
+	err   error
+}
+
+func (f *failingPinnedLLM) Name() string { return f.name }
+
+func (f *failingPinnedLLM) Capabilities() (auramodel.Capabilities, bool) { return f.caps, true }
+
+func (f *failingPinnedLLM) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		f.calls.Add(1)
+		yield(nil, f.err)
+	}
+}
+
 func TestPinnedModelOverrideHasZeroSilentFallbackAndEnforcesLocalOnlyEgress(t *testing.T) {
 	defaultLLM := &countedPinnedLLM{
 		name: "default-cloud",
@@ -49,10 +68,16 @@ func TestPinnedModelOverrideHasZeroSilentFallbackAndEnforcesLocalOnlyEgress(t *t
 		name: "local-qwen",
 		caps: auramodel.Capabilities{EgressZone: auramodel.EgressZoneLocal},
 	}
+	runtimeFailing := &failingPinnedLLM{
+		name: "provider-outage",
+		caps: auramodel.Capabilities{EgressZone: auramodel.EgressZoneCloud},
+		err:  errors.New("503 upstream provider down"),
+	}
 	models := auramodel.Set{
-		"default-cloud": defaultLLM,
-		"cloud-pro":     cloudPicked,
-		"local-qwen":    localPicked,
+		"default-cloud":   defaultLLM,
+		"cloud-pro":       cloudPicked,
+		"local-qwen":      localPicked,
+		"provider-outage": runtimeFailing,
 	}
 
 	db, sessions, _ := newSessionTestDB(t)
@@ -141,6 +166,27 @@ func TestPinnedModelOverrideHasZeroSilentFallbackAndEnforcesLocalOnlyEgress(t *t
 	}
 	if cloudPicked.calls.Load() != 0 {
 		t.Fatalf("cloud model called %d times under local-only persona, want 0", cloudPicked.calls.Load())
+	}
+
+	reqRuntimeFailInteractive := classTurn(principal.ClassOwner)
+	reqRuntimeFailInteractive.TurnID = "turn-runtime-fail-interactive"
+	reqRuntimeFailInteractive.Origin = turn.OriginApp
+	reqRuntimeFailInteractive.ModelOverride = "provider-outage"
+	reqRuntimeFailInteractive.Parts = []runtimeingress.InputPart{{Text: "hello outage"}}
+	if err := runTurn(t.Context(), exec, reqRuntimeFailInteractive); !fault.HasCode(err, turn.ErrorCodeModelUnavailable) {
+		t.Fatalf("runtime provider failure on interactive pinned model err = %v, want %q", err, turn.ErrorCodeModelUnavailable)
+	}
+
+	reqRuntimeFailUnattended := classTurn(principal.ClassOwner)
+	reqRuntimeFailUnattended.TurnID = "turn-runtime-fail-unattended"
+	reqRuntimeFailUnattended.Origin = turn.OriginSchedule
+	reqRuntimeFailUnattended.ModelOverride = "provider-outage"
+	reqRuntimeFailUnattended.Parts = []runtimeingress.InputPart{{Text: "nightly outage"}}
+	if err := runTurn(t.Context(), exec, reqRuntimeFailUnattended); !fault.HasCode(err, turn.ErrorCodeModelDown) {
+		t.Fatalf("runtime provider failure on unattended pinned model err = %v, want %q", err, turn.ErrorCodeModelDown)
+	}
+	if defaultLLM.calls.Load() != 0 {
+		t.Fatalf("default model called %d times on runtime pinned-model outage; silent fallback forbidden", defaultLLM.calls.Load())
 	}
 	_ = auraagent.DefaultID
 }

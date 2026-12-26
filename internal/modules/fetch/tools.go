@@ -21,7 +21,7 @@ func ToolDefinition() tools.Definition {
 		ExternalSink:         true,
 		UntrustedOutput:      true,
 		ExactDisplay:         true,
-		SafetyGroup:          tools.SafetyGroupAppTool,
+		SafetyGroup:          tools.SafetyGroupCommands,
 		Display:              []string{"url"},
 		SinkRelief:           &tools.SinkRelief{Kind: tools.SinkReliefLinkProvenance, Argument: "url"},
 		ReadCache:            &tools.ReadCachePolicy{Cacheable: true, Domain: "web", DefaultTTL: 45 * time.Second},
