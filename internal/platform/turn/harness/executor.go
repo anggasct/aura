@@ -507,6 +507,9 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 		}
 		runCtx = withTurnRestriction(runCtx, extra.restriction)
 		extra.plan = x.planOperations(runCtx, &planInput{definition: &definition, req: req, extra: &extra})
+		if auraCoreApplies(&definition, req) {
+			extra.auraCore = renderAuraCore(x.agentName(&definition), planExposesTool(extra.plan, auraStaffDelegateToolName))
+		}
 		extra.askQuestionAvailable = askQuestionAvailableForTurn(req, extra.plan)
 		runCtx = withOperationPlan(runCtx, extra.plan)
 		personaEffort, _ := auramodel.ParseEffortLevel(definition.ReasoningEffort)
@@ -824,6 +827,7 @@ type turnContext struct {
 	history              historyReader
 	catalog              *toolCatalogSnapshot
 	plan                 *operationPlan
+	auraCore             string
 	webOnly              string
 	compactionEnabled    bool
 	askQuestionAvailable bool
@@ -1549,8 +1553,11 @@ func assembleSystemInstruction(definition *auraagent.Definition, ownerContext st
 	instruction := definition.Instructions
 	if extra.webOnly != "" {
 		instruction = extra.webOnly
-	} else if ownerContext != "" || extra.projectContext != "" {
+	} else if extra.auraCore != "" || ownerContext != "" || extra.projectContext != "" {
 		var parts []string
+		if extra.auraCore != "" {
+			parts = append(parts, extra.auraCore)
+		}
 		if ownerContext != "" {
 			parts = append(parts, ownerContext)
 		}
@@ -1607,8 +1614,10 @@ func planExposesTool(plan *operationPlan, name string) bool {
 			return true
 		}
 	}
-	_, deferred := plan.authorizedDeferred[name]
-	return deferred
+	if _, deferred := plan.authorizedDeferred[name]; deferred {
+		return true
+	}
+	return plan.searchToolName == auratools.OperationSearchToolName && plan.visible != nil && plan.visible(name)
 }
 
 func buildAgent(name string, definition *auraagent.Definition, model llm.LLM, tools []Tool, gate BeforeToolCallback, ownerContext string, extra *turnContext) (*turnLoop, error) {
@@ -1670,17 +1679,18 @@ func buildAgent(name string, definition *auraagent.Definition, model llm.LLM, to
 		beforeModel = append(beforeModel, withReasoningEffort(extra.directEffort, effortState))
 	}
 	return &turnLoop{
-		agentName:            name,
-		description:          definition.Description,
-		instruction:          instruction,
-		model:                model,
-		tools:                tools,
-		toolsets:             toolsets,
-		beforeModel:          beforeModel,
-		beforeTool:           gate,
-		isAuthorizedDeferred: isAuthorizedDeferred,
-		searchToolName:       searchToolName,
-		effortState:          effortState,
+		agentName:               name,
+		description:             definition.Description,
+		instruction:             instruction,
+		suppressDefaultIdentity: extra.auraCore != "",
+		model:                   model,
+		tools:                   tools,
+		toolsets:                toolsets,
+		beforeModel:             beforeModel,
+		beforeTool:              gate,
+		isAuthorizedDeferred:    isAuthorizedDeferred,
+		searchToolName:          searchToolName,
+		effortState:             effortState,
 	}, nil
 }
 

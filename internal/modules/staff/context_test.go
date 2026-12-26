@@ -73,8 +73,8 @@ func TestContextProviderBoundedAndGated(t *testing.T) {
 
 	var many []SpecialistInfo
 	byID := map[string]SpecialistInfo{}
-	for i := range 20 {
-		id := "spec-" + string(rune('a'+i))
+	for i := range 30 {
+		id := "spec-" + strconv.Itoa(i)
 		sp := SpecialistInfo{
 			ID:          id,
 			Name:        "Domain Research Specialist " + strings.ToUpper(id),
@@ -125,7 +125,7 @@ func TestContextProviderBoundedAndGated(t *testing.T) {
 	}
 	omitted := len(many) - included
 	if omitted <= 0 {
-		t.Fatalf("expected 20 long-named specialists to truncate within %d bytes, included=%d", maxContextBlockBytes, included)
+		t.Fatalf("expected 30 long-named specialists to truncate within %d bytes, included=%d", maxContextBlockBytes, included)
 	}
 	wantOverflow := "+" + strconv.Itoa(omitted) + " more, see aura_staff_specialists"
 	if !strings.Contains(blocks[0].Content, wantOverflow) {
@@ -145,6 +145,9 @@ func TestContextProviderBoundedAndGated(t *testing.T) {
 	}{
 		{name: "child_origin", req: &turn.TurnRequest{PrincipalClass: principal.ClassOwner, Origin: turn.OriginChild, AgentID: "main"}},
 		{name: "workflow_origin", req: &turn.TurnRequest{PrincipalClass: principal.ClassOwner, Origin: turn.OriginWorkflow, AgentID: "main"}},
+		{name: "proactive_origin", req: &turn.TurnRequest{PrincipalClass: principal.ClassOwner, Origin: turn.OriginProactive, AgentID: "main"}},
+		{name: "self_improve_origin", req: &turn.TurnRequest{PrincipalClass: principal.ClassOwner, Origin: turn.OriginSelfImprove, AgentID: "main"}},
+		{name: "empty_tool_restriction", req: &turn.TurnRequest{PrincipalClass: principal.ClassOwner, Origin: turn.OriginTerminal, AgentID: "main", ToolRestriction: &turn.ToolRestriction{}}},
 		{name: "non_owner", req: &turn.TurnRequest{PrincipalClass: principal.ClassTrusted, Origin: turn.OriginTerminal, AgentID: "main"}},
 		{name: "no_specialists", req: &turn.TurnRequest{PrincipalClass: principal.ClassOwner, Origin: turn.OriginTerminal, AgentID: "other"}},
 	} {
@@ -218,5 +221,86 @@ func TestContextProviderEightSpecialistsIncludesAllIDs(t *testing.T) {
 	}
 	if logBuf.Len() != 0 {
 		t.Fatalf("did not expect warning log when all 8 specialists fit, got: %s", logBuf.String())
+	}
+}
+
+func TestContextProviderMainOmitsRulesSentenceAndPreservesClosingTag(t *testing.T) {
+	t.Parallel()
+
+	cfg := Default()
+	cfg.Enabled = true
+	cfg.IncludeRosterInContext = true
+
+	specialists := []SpecialistInfo{
+		{ID: "engineer", Name: "Engineer", Description: "Builds, refactors, debugs, and tests code changes across repositories reliably.", RoutingTags: []string{"code", "debug"}, MemoryScope: "persona"},
+		{ID: "researcher", Name: "Researcher", Description: "Gathers evidence, compares sources, and synthesizes structured findings fast.", RoutingTags: []string{"research", "web"}, MemoryScope: "persona"},
+		{ID: "reviewer", Name: "Reviewer", Description: "Audits diffs, security boundaries, edge cases, and test completeness thoroughly.", RoutingTags: []string{"review", "audit"}, MemoryScope: "persona"},
+		{ID: "writer", Name: "Writer", Description: "Drafts, edits, and polishes clear articles, memos, and user messages cleanly.", RoutingTags: []string{"writing", "docs"}, MemoryScope: "persona"},
+		{ID: "planner", Name: "Planner", Description: "Breaks down multi-step projects into milestones, dependencies, and clear checks.", RoutingTags: []string{"plan", "ops"}, MemoryScope: "persona"},
+		{ID: "analyst", Name: "Analyst", Description: "Inspects metrics, logs, and cost reports to surface anomalies and root causes.", RoutingTags: []string{"data", "metrics"}, MemoryScope: "persona"},
+	}
+	byID := make(map[string]SpecialistInfo, len(specialists))
+	for _, sp := range specialists {
+		byID[sp.ID] = sp
+	}
+	cat := &stubCatalog{
+		specialists: map[string][]SpecialistInfo{
+			"main": specialists,
+			"lead": specialists,
+		},
+		byID: byID,
+	}
+	prov := NewContextProvider(cfg, cat, slog.New(slog.DiscardHandler))
+
+	mainBlocks, err := prov.TurnContext(t.Context(), &turn.TurnRequest{
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginApp,
+		AgentID:        "main",
+	})
+	if err != nil || len(mainBlocks) != 1 {
+		t.Fatalf("main TurnContext = (%+v, %v), want 1 block", mainBlocks, err)
+	}
+	mainContent := mainBlocks[0].Content
+	if strings.Contains(mainContent, "Rules:") {
+		t.Fatalf("main roster must omit Rules sentence:\n%s", mainContent)
+	}
+	if !strings.HasSuffix(mainContent, "\n[/trusted_specialist_roster]") {
+		t.Fatalf("main roster must preserve closing tag:\n%s", mainContent)
+	}
+	if len(mainContent) > maxContextBlockBytes {
+		t.Fatalf("main roster length = %d exceeds %d", len(mainContent), maxContextBlockBytes)
+	}
+
+	defaultMainBlocks, err := prov.TurnContext(t.Context(), &turn.TurnRequest{
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginApp,
+	})
+	if err != nil || len(defaultMainBlocks) != 1 || defaultMainBlocks[0].Content != mainContent {
+		t.Fatalf("empty AgentID should match main roster")
+	}
+
+	leadBlocks, err := prov.TurnContext(t.Context(), &turn.TurnRequest{
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginApp,
+		AgentID:        "lead",
+	})
+	if err != nil || len(leadBlocks) != 1 {
+		t.Fatalf("lead TurnContext = (%+v, %v), want 1 block", leadBlocks, err)
+	}
+	leadContent := leadBlocks[0].Content
+	if !strings.Contains(leadContent, "Rules:") {
+		t.Fatalf("non-main coordinator roster must keep Rules sentence:\n%s", leadContent)
+	}
+	if !strings.HasSuffix(leadContent, "\n[/trusted_specialist_roster]") {
+		t.Fatalf("non-main coordinator roster must preserve closing tag:\n%s", leadContent)
+	}
+	if len(leadContent) > maxContextBlockBytes {
+		t.Fatalf("lead roster length = %d exceeds %d", len(leadContent), maxContextBlockBytes)
+	}
+	if !strings.Contains(mainContent, "Builds, refactors, debugs, and tests code changes across repositories reliably.") {
+		t.Fatalf("freed bytes on main should preserve full descriptions:\n%s", mainContent)
+	}
+	if strings.Contains(leadContent, "Builds, refactors, debugs, and tests code changes across repositories reliably.") {
+		t.Fatalf("expected non-main coordinator with Rules sentence to degrade descriptions:\n%s", leadContent)
 	}
 }

@@ -41,28 +41,29 @@ type StopVerifierOutcome struct {
 type StopVerifierFunc func(ctx context.Context, meta *CallMeta, step, attempt, maxRetries int, finalText string) (StopVerifierOutcome, error)
 
 type turnLoop struct {
-	agentName            string
-	description          string
-	instruction          string
-	model                llm.LLM
-	tools                []Tool
-	toolsets             []Toolset
-	beforeModel          []BeforeModelCallback
-	beforeTool           BeforeToolCallback
-	afterTool            AfterToolCallback
-	stopVerifier         StopVerifierFunc
-	maxStopRetries       int
-	isAuthorizedDeferred func(name string) bool
-	searchToolName       string
-	sessions             *SessionService
-	callRunner           *toolCallRunner
-	stream               bool
-	steerSource          turn.SteerSource
-	steerLimit           int
-	buildSteerContent    func(*turn.SteerInput) (*llm.Content, error)
-	onSteer              func(*turn.SteerInput)
-	effortState          *directEffortState
-	wakeup               *turn.WakeupMeta
+	agentName               string
+	description             string
+	instruction             string
+	suppressDefaultIdentity bool
+	model                   llm.LLM
+	tools                   []Tool
+	toolsets                []Toolset
+	beforeModel             []BeforeModelCallback
+	beforeTool              BeforeToolCallback
+	afterTool               AfterToolCallback
+	stopVerifier            StopVerifierFunc
+	maxStopRetries          int
+	isAuthorizedDeferred    func(name string) bool
+	searchToolName          string
+	sessions                *SessionService
+	callRunner              *toolCallRunner
+	stream                  bool
+	steerSource             turn.SteerSource
+	steerLimit              int
+	buildSteerContent       func(*turn.SteerInput) (*llm.Content, error)
+	onSteer                 func(*turn.SteerInput)
+	effortState             *directEffortState
+	wakeup                  *turn.WakeupMeta
 }
 
 func resolveLoopInvocationID(ctx context.Context) string {
@@ -434,14 +435,24 @@ func buildPromptCacheKey(sessionID, agentName string) string {
 
 func (l *turnLoop) buildRequest(sessionID string, events []*llm.Event, activeTools []Tool, toolMap map[string]Tool) *llm.LLMRequest {
 	sysText := l.instruction
-	identity := fmt.Sprintf("You are an agent. Your internal name is %q.", l.agentName)
-	if l.description != "" {
-		identity += fmt.Sprintf(" The description about you is %q.", l.description)
+	var identity string
+	if !l.suppressDefaultIdentity {
+		identity = fmt.Sprintf("You are an agent. Your internal name is %q.", l.agentName)
 	}
-	if sysText != "" {
-		sysText += "\n\n" + identity
-	} else {
-		sysText = identity
+	if l.description != "" {
+		desc := fmt.Sprintf("The description about you is %q.", l.description)
+		if identity != "" {
+			identity += " " + desc
+		} else {
+			identity = desc
+		}
+	}
+	if identity != "" {
+		if sysText != "" {
+			sysText += "\n\n" + identity
+		} else {
+			sysText = identity
+		}
 	}
 
 	cfg := &llm.GenerateContentConfig{
