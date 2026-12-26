@@ -305,6 +305,10 @@ func mergeAgentToolRestriction(stepTools []string, constraints *turn.ToolRestric
 func agentTurnRequest(ctx context.Context, attempt *agentAttempt, text string) *turn.TurnRequest {
 	call := attempt.call
 	deadline, _ := ctx.Deadline()
+	scopeKey := call.Origin.BudgetScopeKey
+	if scopeKey == "" && strings.TrimSpace(call.DefinitionID) != "" {
+		scopeKey = "wf:" + strings.TrimSpace(call.DefinitionID)
+	}
 	return &turn.TurnRequest{
 		TurnID:          attempt.sessionID,
 		SessionID:       attempt.sessionID,
@@ -316,7 +320,7 @@ func agentTurnRequest(ctx context.Context, attempt *agentAttempt, text string) *
 		Deadline:        deadline,
 		Budget:          turn.Budget{MaxTokens: attempt.maxTokens},
 		BudgetPool:      call.Origin.BudgetPool,
-		BudgetScopeKey:  call.Origin.BudgetScopeKey,
+		BudgetScopeKey:  scopeKey,
 		AgentID:         attempt.persona,
 		Persona:         attempt.pin,
 		InputTainted:    attempt.tainted,

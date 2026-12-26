@@ -7,6 +7,7 @@ const (
 	schemaStepVer    = 106
 	schemaStep138Ver = 138
 	schemaStep162Ver = 162
+	schemaStep165Ver = 165
 	schemaStep106SQL = `
 CREATE TABLE config_revision (
     revision INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -136,6 +137,39 @@ ALTER TABLE app_config_challenge_v162 RENAME TO app_config_challenge;
 CREATE INDEX idx_app_config_challenge_device_expires
     ON app_config_challenge(device_id, expires_at);
 `
+	schemaStep165SQL = `
+ALTER TABLE secret_vault ADD COLUMN last_used_day TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE app_config_challenge_v165 (
+    nonce TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    action_kind TEXT NOT NULL CHECK (action_kind IN (
+        'config_apply', 'config_rollback', 'config_import',
+        'secret_write', 'secret_delete', 'system_restart',
+        'backup_go_back', 'backup_place', 'backup_save',
+        'update_auto', 'improve_level',
+        'config_undo', 'api_key_manage', 'data_copy',
+        'data_import', 'data_erase', 'webauthn_delete'
+    )),
+    base_revision INTEGER NOT NULL CHECK (base_revision >= 0),
+    payload_sha256 TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    consumed_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+INSERT INTO app_config_challenge_v165 (nonce, device_id, owner_id, action_kind, base_revision, payload_sha256, expires_at, consumed_at, created_at)
+SELECT nonce, device_id, owner_id, action_kind, base_revision, payload_sha256, expires_at, consumed_at, created_at
+FROM app_config_challenge;
+
+DROP TABLE app_config_challenge;
+
+ALTER TABLE app_config_challenge_v165 RENAME TO app_config_challenge;
+
+CREATE INDEX idx_app_config_challenge_device_expires
+    ON app_config_challenge(device_id, expires_at);
+`
 )
 
 func Schema() sqlite.SchemaOwner {
@@ -145,6 +179,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: schemaStepVer, SQL: schemaStep106SQL},
 			{Version: schemaStep138Ver, SQL: schemaStep138SQL},
 			{Version: schemaStep162Ver, SQL: schemaStep162SQL, DisableForeignKeys: true},
+			{Version: schemaStep165Ver, SQL: schemaStep165SQL, DisableForeignKeys: true},
 		},
 	}
 }

@@ -474,6 +474,151 @@ func (s *Store) ListWebAuthnCredentials(ctx context.Context, deviceID string) ([
 	return out, nil
 }
 
+func (s *Store) CountOwnerWebAuthnCredentials(ctx context.Context, ownerID string) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, errorf(ErrorCodeUnavailable, "config store is unavailable")
+	}
+	trimmed := strings.TrimSpace(ownerID)
+	if trimmed == "" {
+		return 0, errorf(ErrorCodeInvalidArgument, "owner_id is required")
+	}
+	var count int
+	if err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM app_webauthn_credential
+		WHERE owner_id = ?`, trimmed,
+	).Scan(&count); err != nil {
+		return 0, wrapError(ErrorCodeUnavailable, "count owner webauthn credentials", err)
+	}
+	return count, nil
+}
+
+func (s *Store) ListOwnerWebAuthnCredentials(ctx context.Context, ownerID string) ([]WebAuthnCredential, error) {
+	if s == nil || s.db == nil {
+		return nil, errorf(ErrorCodeUnavailable, "config store is unavailable")
+	}
+	trimmed := strings.TrimSpace(ownerID)
+	if trimmed == "" {
+		return nil, errorf(ErrorCodeInvalidArgument, "owner_id is required")
+	}
+	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT credential_id_b64, device_id, owner_id, public_key_cose, aaguid, sign_count, transports_json, created_at, last_used_at
+		FROM app_webauthn_credential
+		WHERE owner_id = ?
+		ORDER BY created_at ASC`, trimmed)
+	if err != nil {
+		return nil, wrapError(ErrorCodeUnavailable, "list owner webauthn credentials", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]WebAuthnCredential, 0)
+	for rows.Next() {
+		var cred WebAuthnCredential
+		var coseBytes []byte
+		var transportsRaw, createdRaw, lastUsedRaw string
+		var signCount int64
+		if scanErr := rows.Scan(&cred.CredentialIDB64, &cred.DeviceID, &cred.OwnerID, &coseBytes, &cred.AAGUID, &signCount, &transportsRaw, &createdRaw, &lastUsedRaw); scanErr != nil {
+			return nil, wrapError(ErrorCodeUnavailable, "scan owner webauthn credential", scanErr)
+		}
+		if parsedKey, keyErr := parseCOSEPublicKey(coseBytes); keyErr == nil {
+			cred.Alg = parsedKey.alg
+		}
+		if signCount >= 0 {
+			cred.SignCount = uint32(signCount)
+		}
+		_ = json.Unmarshal([]byte(transportsRaw), &cred.Transports)
+		if cred.Transports == nil {
+			cred.Transports = []string{}
+		}
+		if parsed, pErr := time.Parse(utcNanoLayout, createdRaw); pErr == nil {
+			cred.CreatedAt = parsed
+		}
+		if lastUsedRaw != "" {
+			if parsed, pErr := time.Parse(utcNanoLayout, lastUsedRaw); pErr == nil {
+				cred.LastUsedAt = parsed
+			}
+		}
+		out = append(out, cred)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, wrapError(ErrorCodeUnavailable, "iterate owner webauthn credentials", err)
+	}
+	return out, nil
+}
+
+func (s *Store) DeleteWebAuthnCredential(ctx context.Context, dev *appdevice.Device, credentialID string, proof *UnlockProof) error {
+	if s == nil || s.db == nil {
+		return errorf(ErrorCodeUnavailable, "config store is unavailable")
+	}
+	if dev == nil || strings.TrimSpace(dev.ID) == "" || strings.TrimSpace(dev.OwnerID) == "" {
+		return errorf(ErrorCodeUnlockInvalid, "authenticated owner device is required")
+	}
+	if !dev.HasCapability(appdevice.CapabilityConfigAdmin) {
+		return errorf(ErrorCodeUnlockInvalid, "webauthn credential deletion requires config_admin capability")
+	}
+	credID := strings.TrimSpace(credentialID)
+	if credID == "" {
+		return errorf(ErrorCodeInvalidArgument, "credential_id is required")
+	}
+	payloadSHA, err := BuildWebAuthnDeletePayloadSHA256(credID)
+	if err != nil {
+		return err
+	}
+	return dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := dbsqlite.Conn(txCtx, s.db)
+		if err := s.verifyAndConsumeChallengeConn(txCtx, conn, dev, ActionWebAuthnDelete, 0, payloadSHA, proof); err != nil {
+			return err
+		}
+		var exists int
+		if qErr := conn.QueryRowContext(txCtx, `
+			SELECT COUNT(*)
+			FROM app_webauthn_credential
+			WHERE credential_id_b64 = ? AND owner_id = ?`,
+			credID, dev.OwnerID,
+		).Scan(&exists); qErr != nil {
+			return wrapError(ErrorCodeUnavailable, "check webauthn credential existence", qErr)
+		}
+		if exists == 0 {
+			return errorf(ErrorCodeWebAuthnNotFound, "webauthn credential not found")
+		}
+		var totalPasskeys int
+		if qErr := conn.QueryRowContext(txCtx, `
+			SELECT COUNT(*)
+			FROM app_webauthn_credential
+			WHERE owner_id = ?`,
+			dev.OwnerID,
+		).Scan(&totalPasskeys); qErr != nil {
+			return wrapError(ErrorCodeUnavailable, "count owner webauthn credentials", qErr)
+		}
+		remainingPasskeys := totalPasskeys - 1
+		if remainingPasskeys < 1 {
+			if s.countActiveMobileDevices == nil {
+				return errorf(ErrorCodeLastSignInMethod, "cannot remove the last sign-in method")
+			}
+			mobileCount, mErr := s.countActiveMobileDevices(txCtx, dev.OwnerID)
+			if mErr != nil {
+				return wrapError(ErrorCodeUnavailable, "count active mobile devices", mErr)
+			}
+			if mobileCount < 1 {
+				return errorf(ErrorCodeLastSignInMethod, "cannot remove the last sign-in method")
+			}
+		}
+		res, delErr := conn.ExecContext(txCtx, `
+			DELETE FROM app_webauthn_credential
+			WHERE credential_id_b64 = ? AND owner_id = ?`,
+			credID, dev.OwnerID,
+		)
+		if delErr != nil {
+			return wrapError(ErrorCodeUnavailable, "delete webauthn credential", delErr)
+		}
+		affected, affErr := res.RowsAffected()
+		if affErr != nil || affected == 0 {
+			return errorf(ErrorCodeWebAuthnNotFound, "webauthn credential not found")
+		}
+		return nil
+	})
+}
+
 func (s *Store) BuildWebAuthnAssertionOptions(ctx context.Context, deviceID, challengeB64 string) (*WebAuthnRequestOptions, error) {
 	if s == nil || s.db == nil {
 		return nil, errorf(ErrorCodeUnavailable, "config store is unavailable")

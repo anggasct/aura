@@ -63,18 +63,20 @@ type CommitRequest struct {
 
 	UnlockDevice        *appdevice.Device
 	UnlockActionKind    string
+	UnlockBaseRevision  *int64
 	UnlockPayloadSHA256 string
 	UnlockProof         *UnlockProof
 }
 
 type Store struct {
-	db              *sql.DB
-	clock           func() time.Time
-	webauthnRPID    string
-	webauthnOrigins []string
-	webauthnRegs    *webAuthnRegStore
-	hlc             *HLCGenerator
-	envelopeSigner  EnvelopeSigner
+	db                       *sql.DB
+	clock                    func() time.Time
+	webauthnRPID             string
+	webauthnOrigins          []string
+	webauthnRegs             *webAuthnRegStore
+	hlc                      *HLCGenerator
+	envelopeSigner           EnvelopeSigner
+	countActiveMobileDevices func(ctx context.Context, ownerID string) (int, error)
 }
 
 type WebAuthnOptions struct {
@@ -83,10 +85,11 @@ type WebAuthnOptions struct {
 }
 
 type StoreOptions struct {
-	Clock          func() time.Time
-	WebAuthn       *WebAuthnOptions
-	NodeID         string
-	EnvelopeSigner EnvelopeSigner
+	Clock                    func() time.Time
+	WebAuthn                 *WebAuthnOptions
+	NodeID                   string
+	EnvelopeSigner           EnvelopeSigner
+	CountActiveMobileDevices func(ctx context.Context, ownerID string) (int, error)
 }
 
 func NewStore(db *sql.DB, opts StoreOptions) (*Store, error) {
@@ -104,13 +107,14 @@ func NewStore(db *sql.DB, opts StoreOptions) (*Store, error) {
 		origins = append([]string(nil), opts.WebAuthn.Origins...)
 	}
 	return &Store{
-		db:              db,
-		clock:           clock,
-		webauthnRPID:    rpID,
-		webauthnOrigins: origins,
-		webauthnRegs:    newWebAuthnRegStore(),
-		hlc:             NewHLCGenerator(opts.NodeID),
-		envelopeSigner:  opts.EnvelopeSigner,
+		db:                       db,
+		clock:                    clock,
+		webauthnRPID:             rpID,
+		webauthnOrigins:          origins,
+		webauthnRegs:             newWebAuthnRegStore(),
+		hlc:                      NewHLCGenerator(opts.NodeID),
+		envelopeSigner:           opts.EnvelopeSigner,
+		countActiveMobileDevices: opts.CountActiveMobileDevices,
 	}, nil
 }
 
@@ -243,7 +247,11 @@ func (s *Store) CommitRevision(ctx context.Context, req *CommitRequest) (*Revisi
 		}
 
 		if req.UnlockProof != nil {
-			if err := s.verifyAndConsumeChallengeConn(txCtx, conn, req.UnlockDevice, req.UnlockActionKind, req.BaseRevision, req.UnlockPayloadSHA256, req.UnlockProof); err != nil {
+			unlockBaseRev := req.BaseRevision
+			if req.UnlockBaseRevision != nil {
+				unlockBaseRev = *req.UnlockBaseRevision
+			}
+			if err := s.verifyAndConsumeChallengeConn(txCtx, conn, req.UnlockDevice, req.UnlockActionKind, unlockBaseRev, req.UnlockPayloadSHA256, req.UnlockProof); err != nil {
 				return err
 			}
 			req.BiometricVerified = true

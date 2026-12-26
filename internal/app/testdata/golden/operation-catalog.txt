@@ -422,6 +422,7 @@ usage.entries exposure=agent risk=read commit=none fresh=false notice=false sink
 usage.prices exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_usage_prices
 usage.reconcile exposure=agent risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_usage_reconcile
 usage.status exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_usage_status
+usage.summary exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 voice.configure exposure=agent risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_voice_configure
 voice.join exposure=owner risk=change commit=external fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=true grant=- surfaces=cli,chat secret=- caps=voice-native tool=-
 voice.leave exposure=owner risk=change commit=external_idempotent fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=voice-native tool=-

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,11 +24,22 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/secret"
+	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 )
 
-const testConnectionTimeout = 10 * time.Second
+const (
+	testConnectionTimeout = 10 * time.Second
+	budgetBaselineWindow  = 24 * time.Hour
+	undoResultYes         = "yes"
+	undoResultLaterChange = "later_change"
+	undoResultNo          = "no"
+)
 
 type DomainOverridesProvider func(ctx context.Context) map[string]any
+
+type SecretUsageProvider func(ctx context.Context) (map[string][]configcontrol.SecretUsage, error)
+
+type RuntimeStatusProvider func(ctx context.Context, cfg *Config) []appchannel.SettingsRuntimeBadge
 
 type ControlServiceOptions struct {
 	BaseYAMLPath        string
@@ -38,6 +50,8 @@ type ControlServiceOptions struct {
 	Vault               *secret.Vault
 	Reload              *ReloadCoordinator
 	DomainOverrides     DomainOverridesProvider
+	SecretUsage         SecretUsageProvider
+	RuntimeStatus       RuntimeStatusProvider
 	EgressResolver      egress.Resolver
 	AICheckTLSRootCAs   *x509.CertPool
 	AICheckClient       func(ep egress.AICheckEndpoint, allowPrivate bool) (*http.Client, error)
@@ -58,6 +72,8 @@ type ControlService struct {
 	vault             *secret.Vault
 	reload            *ReloadCoordinator
 	domainOverrides   DomainOverridesProvider
+	secretUsage       SecretUsageProvider
+	runtimeStatus     RuntimeStatusProvider
 	egressResolver    egress.Resolver
 	aiCheckTLSRootCAs *x509.CertPool
 	aiCheckClient     func(ep egress.AICheckEndpoint, allowPrivate bool) (*http.Client, error)
@@ -94,6 +110,8 @@ func NewControlService(opts *ControlServiceOptions) (*ControlService, error) {
 		vault:             opts.Vault,
 		reload:            opts.Reload,
 		domainOverrides:   opts.DomainOverrides,
+		secretUsage:       opts.SecretUsage,
+		runtimeStatus:     opts.RuntimeStatus,
 		egressResolver:    opts.EgressResolver,
 		aiCheckTLSRootCAs: opts.AICheckTLSRootCAs,
 		aiCheckClient:     opts.AICheckClient,
@@ -205,6 +223,124 @@ func (s *ControlService) GetConfig(ctx context.Context, section string) (*appcha
 	}, nil
 }
 
+func (s *ControlService) GetSettings(ctx context.Context, canEdit bool) (*appchannel.SettingsReadModelResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	eff, active, err := s.currentEffectiveLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	provPayload := make(map[string]any, len(eff.Provenance))
+	for ptr, meta := range eff.Provenance {
+		provPayload[ptr] = meta
+	}
+	canonical, err := configcontrol.CanonicalJSON(map[string]any{
+		"rev":      active.ActiveRevision,
+		"can_edit": canEdit,
+		"config":   eff.EffectiveMap,
+	})
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(canonical)
+	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+
+	badges := []appchannel.SettingsRuntimeBadge{}
+	if s.runtimeStatus != nil {
+		if provided := s.runtimeStatus(ctx, eff.Config); len(provided) > 0 {
+			badges = provided
+		}
+	}
+
+	return &appchannel.SettingsReadModelResponse{
+		ActiveRevision:       active.ActiveRevision,
+		GlobalRevision:       active.GlobalRevision,
+		NodeLocalRevision:    active.NodeLocalRevision,
+		ConfigMode:           eff.ConfigMode,
+		SafeMode:             eff.SafeMode,
+		CanEdit:              canEdit,
+		PendingRestart:       active.PendingRestart,
+		PendingRestartFields: active.PendingRestartFields,
+		ETag:                 etag,
+		Config:               eff.EffectiveMap,
+		Provenance:           provPayload,
+		SettingsPages:        SettingsPagesCatalog(),
+		StatusBadges:         badges,
+		HostCapabilities:     buildHostCapabilityStatuses(eff.Config, s.runningCaps, active.PendingRestartFields),
+	}, nil
+}
+
+func (s *ControlService) SurfaceIA(_ context.Context) (any, error) {
+	return SurfaceIAContract(), nil
+}
+
+func (s *ControlService) computeBudgetBaselinesLocked(ctx context.Context, currentEff *EffectiveConfig, activeRev int64, domainOverrides map[string]any) map[string]int64 {
+	now := s.clock().UTC()
+	cutoff := now.Add(-budgetBaselineWindow)
+
+	currentCaps := extractBudgetCapsMicros(currentEff.Config)
+	minNonZero := map[string]int64{}
+	observeCaps := func(caps map[string]int64) {
+		for field, val := range caps {
+			if val <= 0 {
+				continue
+			}
+			prev, exists := minNonZero[field]
+			if !exists || val < prev {
+				minNonZero[field] = val
+			}
+		}
+	}
+
+	observeCaps(currentCaps)
+	if activeRev <= 0 {
+		out := make(map[string]int64, len(currentCaps))
+		for field := range currentCaps {
+			out[field] = minNonZero[field]
+		}
+		return out
+	}
+
+	revs, err := s.store.ListRevisionsUpTo(ctx, activeRev)
+	if err != nil || len(revs) == 0 {
+		out := make(map[string]int64, len(currentCaps))
+		for field := range currentCaps {
+			out[field] = minNonZero[field]
+		}
+		return out
+	}
+
+	defaultCfg := Default()
+	defaultCaps := extractBudgetCapsMicros(&defaultCfg)
+
+	lastBeforeCutoffIdx := -1
+	for i := range revs {
+		if !revs[i].CreatedAt.After(cutoff) {
+			lastBeforeCutoffIdx = i
+		}
+	}
+
+	if lastBeforeCutoffIdx < 0 {
+		observeCaps(extractBudgetCapsForOverlay(currentEff, defaultCaps, currentCaps, map[string]any{}, domainOverrides))
+	} else {
+		if snap, decErr := unmarshalJSONMapPreserveInts([]byte(revs[lastBeforeCutoffIdx].SnapshotJSON)); decErr == nil {
+			observeCaps(extractBudgetCapsForOverlay(currentEff, defaultCaps, currentCaps, snap, domainOverrides))
+		}
+	}
+	for i := lastBeforeCutoffIdx + 1; i < len(revs); i++ {
+		if snap, decErr := unmarshalJSONMapPreserveInts([]byte(revs[i].SnapshotJSON)); decErr == nil {
+			observeCaps(extractBudgetCapsForOverlay(currentEff, defaultCaps, currentCaps, snap, domainOverrides))
+		}
+	}
+
+	out := make(map[string]int64, len(currentCaps))
+	for field := range currentCaps {
+		out[field] = minNonZero[field]
+	}
+	return out
+}
+
 func (s *ControlService) Validate(ctx context.Context, req appchannel.ConfigValidateRequest) (any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -220,7 +356,8 @@ func (s *ControlService) Validate(ctx context.Context, req appchannel.ConfigVali
 	if s.domainOverrides != nil {
 		domainOverrides = s.domainOverrides(ctx)
 	}
-	plan, err := ValidateAndClassifyPatch(eff, req.Patch, domainOverrides)
+	baselines := s.computeBudgetBaselinesLocked(ctx, eff, active.ActiveRevision, domainOverrides)
+	plan, err := ValidateAndClassifyPatchWithBaselines(eff, req.Patch, domainOverrides, baselines)
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +411,7 @@ func (s *ControlService) Apply(ctx context.Context, dev *appdevice.Device, req a
 	defer s.mu.Unlock()
 
 	if req.RestartAfterApply && req.UnlockProof == nil {
-		return nil, fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric unlock_proof is required when restart_after_apply is set")
+		return nil, appchannel.NewConfigUnlockRequiredError("biometric unlock_proof is required when restart_after_apply is set", []string{"restart_after_apply"})
 	}
 	res, err := s.applyPatchLocked(ctx, dev, req.BaseRevision, req.Patch, req.MeshScope, req.Reason, configcontrol.ActionConfigApply, 0, "", req.UnlockProof)
 	if err != nil {
@@ -282,7 +419,7 @@ func (s *ControlService) Apply(ctx context.Context, dev *appdevice.Device, req a
 	}
 	if req.RestartAfterApply && (res.RestartRequired || res.PendingRestart) {
 		if !res.BiometricVerified {
-			return nil, fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric verification is required to restart after apply")
+			return nil, appchannel.NewConfigUnlockRequiredError("biometric verification is required to restart after apply", []string{"restart_after_apply"})
 		}
 		if s.restartFunc != nil {
 			if restartErr := s.restartFunc(ctx); restartErr != nil {
@@ -306,135 +443,179 @@ func (s *ControlService) applyPatchLocked(
 	challengePayloadSHA string,
 	unlockProof *configcontrol.UnlockProof,
 ) (*appchannel.ConfigApplyResponse, error) {
-	eff, active, err := s.currentEffectiveLocked(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if baseRevision != active.ActiveRevision {
-		return nil, fault.New(configcontrol.ErrorCodeRevisionConflict, fmt.Sprintf("base_revision %d does not match active revision %d", baseRevision, active.ActiveRevision))
-	}
+	var (
+		beforeEff   *EffectiveConfig
+		afterEff    *EffectiveConfig
+		prevActive  configcontrol.ActiveState
+		committed   *configcontrol.Revision
+		nextActive  configcontrol.ActiveState
+		autoRebased bool
+	)
 
-	var domainOverrides map[string]any
-	if s.domainOverrides != nil {
-		domainOverrides = s.domainOverrides(ctx)
-	}
-	plan, err := ValidateAndClassifyPatch(eff, patch, domainOverrides)
-	if err != nil {
-		return nil, err
-	}
-	if len(plan.Tier3Fields) > 0 {
-		return nil, fault.New(configcontrol.ErrorCodeTier3Bootstrap, "cannot modify Tier 3 bootstrap fields: "+strings.Join(plan.Tier3Fields, ", "))
-	}
-	if len(plan.LockedFields) > 0 {
-		return nil, fault.New(configcontrol.ErrorCodeFieldLocked, "cannot modify locked fields: "+strings.Join(plan.LockedFields, ", "))
-	}
-	if fileRefErr := forbiddenFileSecretRefError(plan); fileRefErr != nil {
-		return nil, fileRefErr
-	}
-	if meshScope != "" && meshScope != configcontrol.MeshScopeGlobal && meshScope != configcontrol.MeshScopeNodeLocal {
-		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("invalid mesh_scope %q", meshScope))
-	}
-	secretLookup, sErr := s.secretScopeLookup(ctx)
-	if sErr != nil {
-		return nil, sErr
-	}
-	if meshScope == configcontrol.MeshScopeGlobal {
-		if scopeErrs := ValidateMeshScopePartition(meshScope, patch, plan.Diff, secretLookup); len(scopeErrs) > 0 {
-			msgs := make([]string, 0, len(scopeErrs))
-			for _, se := range scopeErrs {
-				msgs = append(msgs, se.Path+": "+se.Message)
+	txErr := dbsqlite.RunInTx(ctx, s.store.DB(), func(txCtx context.Context) error {
+		eff, active, err := s.currentEffectiveLocked(txCtx)
+		if err != nil {
+			return err
+		}
+		beforeEff = eff
+		prevActive = active
+
+		var domainOverrides map[string]any
+		if s.domainOverrides != nil {
+			domainOverrides = s.domainOverrides(txCtx)
+		}
+		baselines := s.computeBudgetBaselinesLocked(txCtx, eff, active.ActiveRevision, domainOverrides)
+
+		effectivePatch := patch
+		commitBaseRev := active.ActiveRevision
+		var unlockBaseRev *int64
+		effectivePayloadSHA := challengePayloadSHA
+
+		if baseRevision != active.ActiveRevision {
+			if actionKind != configcontrol.ActionConfigApply || baseRevision < 0 || baseRevision > active.ActiveRevision {
+				return fault.New(configcontrol.ErrorCodeRevisionConflict, fmt.Sprintf("base_revision %d does not match active revision %d", baseRevision, active.ActiveRevision))
 			}
-			return nil, fault.New(configcontrol.ErrorCodeMeshScopeViolation, strings.Join(msgs, "; "))
-		}
-	}
-
-	if !plan.Valid {
-		msgs := make([]string, 0, len(plan.Errors))
-		errCode := configcontrol.ErrorCodeInvalidArgument
-		for _, fe := range plan.Errors {
-			if fe.Code == string(configcontrol.ErrorCodePersonaToolsPolicyRequired) {
-				errCode = configcontrol.ErrorCodePersonaToolsPolicyRequired
+			rebasedPatch, basePlan, rebaseErr := s.attemptAutoRebaseLocked(txCtx, eff, active.ActiveRevision, baseRevision, patch, domainOverrides, baselines)
+			if rebaseErr != nil {
+				return rebaseErr
 			}
-			msgs = append(msgs, fe.Path+": "+fe.Message)
+			effectivePatch = rebasedPatch
+			origBase := baseRevision
+			unlockBaseRev = &origBase
+			if effectivePayloadSHA == "" {
+				effectivePayloadSHA = basePlan.CanonicalPatchSHA256
+			}
+			autoRebased = true
 		}
-		return nil, fault.New(errCode, strings.Join(msgs, "; "))
-	}
 
-	if plan.BiometricRequired && unlockProof == nil {
-		return nil, fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric unlock_proof is required: "+strings.Join(plan.BiometricReasons, ", "))
-	}
-
-	if meshScope == "" {
-		meshScope = configcontrol.MeshScopeGlobal
-		for _, d := range plan.Diff {
-			if FieldMetaForPath(d.Path).MeshScope == MeshScopeNodeLocal {
-				meshScope = configcontrol.MeshScopeNodeLocal
-				break
+		plan, err := ValidateAndClassifyPatchWithBaselines(eff, effectivePatch, domainOverrides, baselines)
+		if err != nil {
+			return err
+		}
+		if len(plan.Tier3Fields) > 0 {
+			return fault.New(configcontrol.ErrorCodeTier3Bootstrap, "cannot modify Tier 3 bootstrap fields: "+strings.Join(plan.Tier3Fields, ", "))
+		}
+		if len(plan.LockedFields) > 0 {
+			return fault.New(configcontrol.ErrorCodeFieldLocked, "cannot modify locked fields: "+strings.Join(plan.LockedFields, ", "))
+		}
+		if fileRefErr := forbiddenFileSecretRefError(plan); fileRefErr != nil {
+			return fileRefErr
+		}
+		if meshScope != "" && meshScope != configcontrol.MeshScopeGlobal && meshScope != configcontrol.MeshScopeNodeLocal {
+			return fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("invalid mesh_scope %q", meshScope))
+		}
+		secretLookup, sErr := s.secretScopeLookup(txCtx)
+		if sErr != nil {
+			return sErr
+		}
+		if meshScope == configcontrol.MeshScopeGlobal {
+			if scopeErrs := ValidateMeshScopePartition(meshScope, effectivePatch, plan.Diff, secretLookup); len(scopeErrs) > 0 {
+				msgs := make([]string, 0, len(scopeErrs))
+				for _, se := range scopeErrs {
+					msgs = append(msgs, se.Path+": "+se.Message)
+				}
+				return fault.New(configcontrol.ErrorCodeMeshScopeViolation, strings.Join(msgs, "; "))
 			}
 		}
-		if meshScope == configcontrol.MeshScopeGlobal && PatchContainsNodeLocalRefs(patch, secretLookup) {
-			meshScope = configcontrol.MeshScopeNodeLocal
+
+		if !plan.Valid {
+			msgs := make([]string, 0, len(plan.Errors))
+			errCode := configcontrol.ErrorCodeInvalidArgument
+			for _, fe := range plan.Errors {
+				if fe.Code == string(configcontrol.ErrorCodePersonaToolsPolicyRequired) {
+					errCode = configcontrol.ErrorCodePersonaToolsPolicyRequired
+				}
+				msgs = append(msgs, fe.Path+": "+fe.Message)
+			}
+			return fault.New(errCode, strings.Join(msgs, "; "))
 		}
-	}
 
-	sanitizedPatch := cloneAnyMap(patch)
-	configcontrol.StripDeprecatedConfigFields(sanitizedPatch)
-
-	patchBytes, err := configcontrol.CanonicalJSON(sanitizedPatch)
-	if err != nil {
-		return nil, err
-	}
-	snapBytes, err := configcontrol.CanonicalJSON(plan.MergedOverlayMap)
-	if err != nil {
-		return nil, err
-	}
-
-	actorPrincipal := "owner"
-	actorDevice := ""
-	if dev != nil {
-		if dev.PrincipalID != "" {
-			actorPrincipal = dev.PrincipalID
-		} else if dev.OwnerID != "" {
-			actorPrincipal = dev.OwnerID
+		if plan.BiometricRequired && unlockProof == nil {
+			return appchannel.NewConfigUnlockRequiredError("biometric unlock_proof is required: "+strings.Join(plan.BiometricReasons, ", "), plan.BiometricReasons)
 		}
-		actorDevice = dev.ID
-	}
 
-	commitReq := configcontrol.CommitRequest{
-		BaseRevision:         baseRevision,
-		MeshScope:            meshScope,
-		PatchJSON:            string(patchBytes),
-		SnapshotJSON:         string(snapBytes),
-		TierApplied:          plan.TierRequired,
-		RestartRequired:      plan.RestartRequired,
-		RestartFields:        plan.RestartFields,
-		Reason:               reason,
-		ActorPrincipalID:     actorPrincipal,
-		ActorDeviceID:        actorDevice,
-		RollbackFromRevision: rollbackFrom,
-	}
-	if plan.BiometricRequired || unlockProof != nil {
-		payloadSHA := challengePayloadSHA
-		if payloadSHA == "" {
-			payloadSHA = plan.CanonicalPatchSHA256
+		resolvedMeshScope := meshScope
+		if resolvedMeshScope == "" {
+			resolvedMeshScope = configcontrol.MeshScopeGlobal
+			for _, d := range plan.Diff {
+				if FieldMetaForPath(d.Path).MeshScope == MeshScopeNodeLocal {
+					resolvedMeshScope = configcontrol.MeshScopeNodeLocal
+					break
+				}
+			}
+			if resolvedMeshScope == configcontrol.MeshScopeGlobal && PatchContainsNodeLocalRefs(effectivePatch, secretLookup) {
+				resolvedMeshScope = configcontrol.MeshScopeNodeLocal
+			}
 		}
-		commitReq.UnlockDevice = dev
-		commitReq.UnlockActionKind = actionKind
-		commitReq.UnlockPayloadSHA256 = payloadSHA
-		commitReq.UnlockProof = unlockProof
-	}
 
-	committed, nextActive, err := s.store.CommitRevision(ctx, &commitReq)
-	if err != nil {
-		return nil, err
+		sanitizedPatch := cloneAnyMap(effectivePatch)
+		configcontrol.StripDeprecatedConfigFields(sanitizedPatch)
+
+		patchBytes, err := configcontrol.CanonicalJSON(sanitizedPatch)
+		if err != nil {
+			return err
+		}
+		snapBytes, err := configcontrol.CanonicalJSON(plan.MergedOverlayMap)
+		if err != nil {
+			return err
+		}
+
+		actorPrincipal := "owner"
+		actorDevice := ""
+		if dev != nil {
+			if dev.PrincipalID != "" {
+				actorPrincipal = dev.PrincipalID
+			} else if dev.OwnerID != "" {
+				actorPrincipal = dev.OwnerID
+			}
+			actorDevice = dev.ID
+		}
+
+		commitReq := configcontrol.CommitRequest{
+			BaseRevision:         commitBaseRev,
+			MeshScope:            resolvedMeshScope,
+			PatchJSON:            string(patchBytes),
+			SnapshotJSON:         string(snapBytes),
+			TierApplied:          plan.TierRequired,
+			RestartRequired:      plan.RestartRequired,
+			RestartFields:        plan.RestartFields,
+			Reason:               reason,
+			ActorPrincipalID:     actorPrincipal,
+			ActorDeviceID:        actorDevice,
+			RollbackFromRevision: rollbackFrom,
+		}
+		if plan.BiometricRequired || unlockProof != nil {
+			payloadSHA := effectivePayloadSHA
+			if payloadSHA == "" {
+				payloadSHA = plan.CanonicalPatchSHA256
+			}
+			commitReq.UnlockDevice = dev
+			commitReq.UnlockActionKind = actionKind
+			commitReq.UnlockBaseRevision = unlockBaseRev
+			commitReq.UnlockPayloadSHA256 = payloadSHA
+			commitReq.UnlockProof = unlockProof
+		}
+
+		cRev, nState, cErr := s.store.CommitRevision(txCtx, &commitReq)
+		if cErr != nil {
+			return cErr
+		}
+		committed = cRev
+		nextActive = nState
+		afterEff = plan.ResultEffective
+		return nil
+	})
+	if txErr != nil {
+		return nil, txErr
 	}
 
 	var reloaded []string
-	if s.reload != nil && plan.ResultEffective != nil && !s.safeMode {
-		reloaded, err = s.reload.Apply(ctx, eff.Config, plan.ResultEffective.Config)
-		if err != nil {
-			_ = s.store.RevertActive(ctx, &active)
-			return nil, fmt.Errorf("hot reload after revision %d (reverted active revision): %w", committed.Revision, err)
+	if s.reload != nil && afterEff != nil && !s.safeMode {
+		var reloadErr error
+		reloaded, reloadErr = s.reload.Apply(ctx, beforeEff.Config, afterEff.Config)
+		if reloadErr != nil {
+			_ = s.store.RevertActive(ctx, &prevActive)
+			return nil, fmt.Errorf("hot reload after revision %d (reverted active revision): %w", committed.Revision, reloadErr)
 		}
 	}
 
@@ -448,8 +629,165 @@ func (s *ControlService) applyPatchLocked(
 		PendingRestart:       nextActive.PendingRestart,
 		PendingRestartFields: nextActive.PendingRestartFields,
 		BiometricVerified:    committed.BiometricVerified,
+		AutoRebased:          autoRebased,
 		ReloadedSubsystems:   reloaded,
 	}, nil
+}
+
+func (s *ControlService) baseEffectiveCapsLocked(domainOverrides map[string]any) []string {
+	eff, err := LoadEffective(&EffectiveOptions{
+		BaseYAMLPath:         s.baseYAMLPath,
+		BaseYAMLBytes:        s.baseYAMLBytes,
+		OverlayMap:           map[string]any{},
+		DomainTableOverrides: domainOverrides,
+		SafeMode:             false,
+	})
+	if err != nil || eff == nil || eff.Config == nil {
+		return nil
+	}
+	return slices.Clone(eff.Config.Capabilities.Enabled)
+}
+
+func (s *ControlService) attemptAutoRebaseLocked(
+	ctx context.Context,
+	activeEff *EffectiveConfig,
+	activeRev int64,
+	baseRev int64,
+	patch map[string]any,
+	domainOverrides map[string]any,
+	baselines map[string]int64,
+) (map[string]any, *PatchPlan, error) {
+	revs, err := s.store.ListRevisionsUpTo(ctx, activeRev)
+	if err != nil {
+		return nil, nil, err
+	}
+	baseOverlay := map[string]any{}
+	baseIdx := -1
+	if baseRev > 0 {
+		for i := range revs {
+			if revs[i].Revision != baseRev {
+				continue
+			}
+			baseIdx = i
+			decoded, decErr := unmarshalJSONMapPreserveInts([]byte(revs[i].SnapshotJSON))
+			if decErr != nil {
+				return nil, nil, fmt.Errorf("decode base revision %d snapshot: %w", baseRev, decErr)
+			}
+			baseOverlay = decoded
+			break
+		}
+		if baseIdx < 0 {
+			return nil, nil, fault.New(configcontrol.ErrorCodeRevisionConflict, fmt.Sprintf("base_revision %d is not in active lineage", baseRev))
+		}
+	}
+
+	baseEff, err := LoadEffective(&EffectiveOptions{
+		BaseYAMLPath:         s.baseYAMLPath,
+		BaseYAMLBytes:        s.baseYAMLBytes,
+		OverlayMap:           baseOverlay,
+		DomainTableOverrides: domainOverrides,
+		SafeMode:             false,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	basePlan, err := ValidateAndClassifyPatchWithBaselines(baseEff, patch, domainOverrides, baselines)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(basePlan.Tier3Fields) > 0 {
+		return nil, nil, fault.New(configcontrol.ErrorCodeTier3Bootstrap, "cannot modify Tier 3 bootstrap fields: "+strings.Join(basePlan.Tier3Fields, ", "))
+	}
+	if len(basePlan.LockedFields) > 0 {
+		return nil, nil, fault.New(configcontrol.ErrorCodeFieldLocked, "cannot modify locked fields: "+strings.Join(basePlan.LockedFields, ", "))
+	}
+	if !basePlan.Valid {
+		msgs := make([]string, 0, len(basePlan.Errors))
+		for _, fe := range basePlan.Errors {
+			msgs = append(msgs, fe.Path+": "+fe.Message)
+		}
+		return nil, nil, fault.New(configcontrol.ErrorCodeInvalidArgument, strings.Join(msgs, "; "))
+	}
+
+	defaultCaps := s.baseEffectiveCapsLocked(domainOverrides)
+	incomingUnits := diffSnapshots(baseOverlay, basePlan.MergedOverlayMap, defaultCaps)
+
+	var conflicts []appchannel.ConfigFieldConflict
+	conflictByKey := map[string]int{}
+	prevOverlay := baseOverlay
+	for i := baseIdx + 1; i < len(revs); i++ {
+		rev := &revs[i]
+		revOverlay, decErr := unmarshalJSONMapPreserveInts([]byte(rev.SnapshotJSON))
+		if decErr != nil {
+			return nil, nil, fmt.Errorf("decode intervening revision %d snapshot: %w", rev.Revision, decErr)
+		}
+		interUnits := diffSnapshots(prevOverlay, revOverlay, defaultCaps)
+		for inIdx := range incomingUnits {
+			inU := &incomingUnits[inIdx]
+			for intIdx := range interUnits {
+				intU := &interUnits[intIdx]
+				if !changeUnitsConflict(inU, intU) {
+					continue
+				}
+				curVal, _ := getNestedMapPath(activeEff.EffectiveMap, inU.BasePath)
+				yourVal := inU.AfterValue
+				if inU.Kind == changeUnitKindKeyedArray {
+					curVal = intU.AfterValue
+				}
+				sensitive := isSensitiveConflictField(inU.BasePath, s.vaultScreen(), curVal, yourVal)
+				entry := appchannel.ConfigFieldConflict{
+					Path:            inU.Key,
+					ChangedByDevice: rev.ActorDeviceID,
+					ChangedAt:       rev.CreatedAt,
+					Sensitive:       sensitive,
+				}
+				if !sensitive {
+					entry.CurrentValue = curVal
+					entry.YourValue = yourVal
+				}
+				if idx, exists := conflictByKey[inU.Key]; exists {
+					conflicts[idx] = entry
+				} else {
+					conflictByKey[inU.Key] = len(conflicts)
+					conflicts = append(conflicts, entry)
+				}
+			}
+		}
+		prevOverlay = revOverlay
+	}
+	if len(conflicts) > 0 {
+		return nil, nil, appchannel.NewConfigFieldChangedError(activeRev, conflicts, "settings changed on another device")
+	}
+
+	rebasedOverlay := applyChangeUnitsToOverlay(activeEff.OverlayMap, incomingUnits, false, defaultCaps)
+	rebasedPatch := buildMergePatchDiff(activeEff.OverlayMap, rebasedOverlay)
+
+	latestPlan, err := ValidateAndClassifyPatchWithBaselines(activeEff, rebasedPatch, domainOverrides, baselines)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !latestPlan.Valid || hasNewBiometricEscalation(basePlan, latestPlan) {
+		var escConflicts []appchannel.ConfigFieldConflict
+		lastRev := &revs[len(revs)-1]
+		for inIdx := range incomingUnits {
+			inU := &incomingUnits[inIdx]
+			curVal, _ := getNestedMapPath(activeEff.EffectiveMap, inU.BasePath)
+			sensitive := isSensitiveConflictField(inU.BasePath, s.vaultScreen(), curVal, inU.AfterValue)
+			entry := appchannel.ConfigFieldConflict{
+				Path:            inU.Key,
+				ChangedByDevice: lastRev.ActorDeviceID,
+				ChangedAt:       lastRev.CreatedAt,
+				Sensitive:       sensitive,
+			}
+			if !sensitive {
+				entry.CurrentValue = curVal
+				entry.YourValue = inU.AfterValue
+			}
+			escConflicts = append(escConflicts, entry)
+		}
+		return nil, nil, appchannel.NewConfigFieldChangedError(activeRev, escConflicts, "settings changed on another device and require fresh confirmation")
+	}
+	return rebasedPatch, basePlan, nil
 }
 
 func (s *ControlService) ListRevisions(ctx context.Context, limit int, beforeRevision int64) ([]configcontrol.Revision, error) {
@@ -464,6 +802,320 @@ func (s *ControlService) ListRevisions(ctx context.Context, limit int, beforeRev
 		}
 	}
 	return revs, nil
+}
+
+type undoAnalysis struct {
+	entry        appchannel.ConfigChangeEntry
+	inversePatch map[string]any
+	plan         *PatchPlan
+}
+
+func (s *ControlService) vaultScreen() secret.Screen {
+	if s == nil || s.vault == nil {
+		return nil
+	}
+	return s.vault
+}
+
+func (s *ControlService) existingVaultNames(ctx context.Context) map[string]bool {
+	if s.secrets == nil {
+		return nil
+	}
+	items, err := s.secrets.List(ctx)
+	if err != nil {
+		return nil
+	}
+	out := make(map[string]bool, len(items))
+	for i := range items {
+		out[items[i].Name] = true
+	}
+	return out
+}
+
+func (s *ControlService) analyzeLineageChangesLocked(
+	ctx context.Context,
+	eff *EffectiveConfig,
+	activeRev int64,
+	domainOverrides map[string]any,
+	baselines map[string]int64,
+	targetRevision int64,
+	limit int,
+	beforeRevision int64,
+) ([]undoAnalysis, error) {
+	if activeRev <= 0 {
+		return []undoAnalysis{}, nil
+	}
+	lineage, err := s.store.ListRevisionsUpTo(ctx, activeRev)
+	if err != nil {
+		return nil, err
+	}
+	defaultCaps := s.baseEffectiveCapsLocked(domainOverrides)
+	vaultNames := s.existingVaultNames(ctx)
+
+	overlays := make([]map[string]any, len(lineage))
+	unitsByIdx := make([][]changeUnit, len(lineage))
+	summaries := make([]string, len(lineage))
+	detailsList := make([][]string, len(lineage))
+
+	prevOverlay := map[string]any{}
+	for i := range lineage {
+		decoded, decErr := unmarshalJSONMapPreserveInts([]byte(lineage[i].SnapshotJSON))
+		if decErr != nil {
+			return nil, fmt.Errorf("decode revision %d snapshot: %w", lineage[i].Revision, decErr)
+		}
+		overlays[i] = decoded
+		units := diffSnapshots(prevOverlay, decoded, defaultCaps)
+		unitsByIdx[i] = units
+		summaries[i], detailsList[i] = formatRevisionSummaryAndDetails(&lineage[i], units, s.vaultScreen())
+		prevOverlay = decoded
+	}
+
+	selectedIdx := make(map[int]bool, len(lineage))
+	if targetRevision > 0 {
+		for i := range lineage {
+			if lineage[i].Revision == targetRevision {
+				selectedIdx[i] = true
+				break
+			}
+		}
+	} else {
+		count := 0
+		for i := len(lineage) - 1; i >= 0; i-- {
+			if beforeRevision > 0 && lineage[i].Revision >= beforeRevision {
+				continue
+			}
+			selectedIdx[i] = true
+			count++
+			if limit > 0 && count >= limit {
+				break
+			}
+		}
+	}
+
+	results := make([]undoAnalysis, len(lineage))
+	for i := range lineage {
+		if !selectedIdx[i] {
+			continue
+		}
+		rev := &lineage[i]
+		units := unitsByIdx[i]
+		touched := make([]string, 0, len(units))
+		for uIdx := range units {
+			touched = append(touched, units[uIdx].Key)
+		}
+		entry := appchannel.ConfigChangeEntry{
+			Revision:          rev.Revision,
+			ParentRevision:    rev.ParentRevision,
+			Summary:           summaries[i],
+			Details:           detailsList[i],
+			TouchedPaths:      touched,
+			Reason:            rev.Reason,
+			ActorPrincipalID:  rev.ActorPrincipalID,
+			ActorDeviceID:     rev.ActorDeviceID,
+			BiometricVerified: rev.BiometricVerified,
+			RestartRequired:   rev.RestartRequired,
+			CreatedAt:         rev.CreatedAt,
+			Undo:              undoResultNo,
+		}
+
+		if irrev, irrevReason := isIrreversibleRevision(rev); irrev {
+			entry.UndoReason = irrevReason
+			results[i] = undoAnalysis{entry: entry}
+			continue
+		}
+		if len(units) == 0 {
+			entry.UndoReason = "This revision did not change any settings."
+			results[i] = undoAnalysis{entry: entry}
+			continue
+		}
+		if missing := missingVaultRefsForUndo(units, vaultNames); len(missing) > 0 {
+			entry.UndoReason = fmt.Sprintf("Referenced saved key %q was deleted and cannot be restored.", missing[0])
+			results[i] = undoAnalysis{entry: entry}
+			continue
+		}
+
+		var conflictRef *appchannel.ConflictingRevisionRef
+		for j := len(lineage) - 1; j > i; j-- {
+			laterUnits := unitsByIdx[j]
+			matched := false
+			for uIdx := range units {
+				for luIdx := range laterUnits {
+					if changeUnitsConflict(&units[uIdx], &laterUnits[luIdx]) {
+						matched = true
+						break
+					}
+				}
+				if matched {
+					break
+				}
+			}
+			if matched {
+				conflictRef = &appchannel.ConflictingRevisionRef{
+					Revision:      lineage[j].Revision,
+					Summary:       summaries[j],
+					ActorDeviceID: lineage[j].ActorDeviceID,
+					CreatedAt:     lineage[j].CreatedAt,
+				}
+				break
+			}
+		}
+		if conflictRef != nil {
+			entry.Undo = undoResultLaterChange
+			entry.UndoReason = "A later change modified the same setting."
+			entry.ConflictingRevision = conflictRef
+			results[i] = undoAnalysis{entry: entry}
+			continue
+		}
+
+		targetOverlay := applyChangeUnitsToOverlay(eff.OverlayMap, units, true, defaultCaps)
+		inversePatch := buildMergePatchDiff(eff.OverlayMap, targetOverlay)
+		plan, planErr := ValidateAndClassifyPatchWithBaselines(eff, inversePatch, domainOverrides, baselines)
+		if planErr != nil {
+			entry.UndoReason = planErr.Error()
+			results[i] = undoAnalysis{entry: entry}
+			continue
+		}
+		if !plan.Valid || len(plan.Tier3Fields) > 0 || len(plan.LockedFields) > 0 {
+			switch {
+			case len(plan.LockedFields) > 0:
+				entry.UndoReason = "Locked fields cannot be undone: " + strings.Join(plan.LockedFields, ", ")
+			case len(plan.Tier3Fields) > 0:
+				entry.UndoReason = "Bootstrap settings cannot be undone."
+			case len(plan.Errors) > 0:
+				entry.UndoReason = plan.Errors[0].Path + ": " + plan.Errors[0].Message
+			default:
+				entry.UndoReason = "Undoing this change would leave an invalid configuration."
+			}
+			results[i] = undoAnalysis{entry: entry}
+			continue
+		}
+
+		entry.Undo = undoResultYes
+		entry.UndoRequiresProof = plan.BiometricRequired
+		entry.UndoRestartRequired = plan.RestartRequired
+		results[i] = undoAnalysis{
+			entry:        entry,
+			inversePatch: inversePatch,
+			plan:         plan,
+		}
+	}
+	return results, nil
+}
+
+func (s *ControlService) ListChanges(ctx context.Context, limit int, beforeRevision int64) (*appchannel.ConfigChangesResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	eff, active, err := s.currentEffectiveLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var domainOverrides map[string]any
+	if s.domainOverrides != nil {
+		domainOverrides = s.domainOverrides(ctx)
+	}
+	baselines := s.computeBudgetBaselinesLocked(ctx, eff, active.ActiveRevision, domainOverrides)
+	analyses, err := s.analyzeLineageChangesLocked(ctx, eff, active.ActiveRevision, domainOverrides, baselines, 0, limit, beforeRevision)
+	if err != nil {
+		return nil, err
+	}
+
+	changes := make([]appchannel.ConfigChangeEntry, 0, min(limit, len(analyses)))
+	for i := len(analyses) - 1; i >= 0; i-- {
+		e := analyses[i].entry
+		if e.Revision == 0 {
+			continue
+		}
+		if beforeRevision > 0 && e.Revision >= beforeRevision {
+			continue
+		}
+		changes = append(changes, e)
+		if len(changes) >= limit {
+			break
+		}
+	}
+	return &appchannel.ConfigChangesResponse{
+		ActiveRevision: active.ActiveRevision,
+		Changes:        changes,
+	}, nil
+}
+
+func (s *ControlService) UndoChange(ctx context.Context, dev *appdevice.Device, targetRevision int64, req appchannel.ConfigUndoRequest) (*appchannel.ConfigApplyResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if targetRevision <= 0 {
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "target revision must be positive")
+	}
+	eff, active, err := s.currentEffectiveLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	baseRev := req.BaseRevision
+	if baseRev == 0 {
+		baseRev = active.ActiveRevision
+	} else if baseRev != active.ActiveRevision {
+		return nil, fault.New(configcontrol.ErrorCodeRevisionConflict, fmt.Sprintf("base_revision %d does not match active revision %d", req.BaseRevision, active.ActiveRevision))
+	}
+	var domainOverrides map[string]any
+	if s.domainOverrides != nil {
+		domainOverrides = s.domainOverrides(ctx)
+	}
+	baselines := s.computeBudgetBaselinesLocked(ctx, eff, active.ActiveRevision, domainOverrides)
+	analyses, err := s.analyzeLineageChangesLocked(ctx, eff, active.ActiveRevision, domainOverrides, baselines, targetRevision, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	var matched *undoAnalysis
+	for i := range analyses {
+		if analyses[i].entry.Revision == targetRevision {
+			matched = &analyses[i]
+			break
+		}
+	}
+	if matched == nil {
+		return nil, fault.New(configcontrol.ErrorCodeRevisionNotFound, fmt.Sprintf("revision %d not found in active lineage", targetRevision))
+	}
+	switch matched.entry.Undo {
+	case undoResultLaterChange:
+		return nil, appchannel.NewConfigUndoConflictError(matched.entry.ConflictingRevision, matched.entry.UndoReason)
+	case undoResultNo:
+		return nil, fault.New(configcontrol.ErrorCodeUndoNotAllowed, matched.entry.UndoReason)
+	}
+
+	if (matched.plan.BiometricRequired || req.RestartAfterApply) && req.UnlockProof == nil {
+		reasons := matched.plan.BiometricReasons
+		if req.RestartAfterApply && !slices.Contains(reasons, "restart_after_apply") {
+			reasons = append(slices.Clone(reasons), "restart_after_apply")
+		}
+		return nil, appchannel.NewConfigUnlockRequiredError("biometric unlock_proof is required to undo this change", reasons)
+	}
+
+	challengeSHA, err := configcontrol.BuildConfigUndoPayloadSHA256(targetRevision, req.RestartAfterApply)
+	if err != nil {
+		return nil, err
+	}
+	reason := fmt.Sprintf("undo_revision:%d", targetRevision)
+	res, err := s.applyPatchLocked(ctx, dev, baseRev, matched.inversePatch, "", reason, configcontrol.ActionConfigUndo, 0, challengeSHA, req.UnlockProof)
+	if err != nil {
+		return nil, err
+	}
+	if req.RestartAfterApply && (res.RestartRequired || res.PendingRestart) {
+		if !res.BiometricVerified {
+			return nil, appchannel.NewConfigUnlockRequiredError("biometric verification is required to restart after undo", []string{"restart_after_apply"})
+		}
+		if s.restartFunc != nil {
+			if restartErr := s.restartFunc(ctx); restartErr != nil {
+				return nil, fault.Wrap(configcontrol.ErrorCodeUnavailable, "restart failed after undo", restartErr)
+			}
+		}
+		res.Restarting = true
+	}
+	return res, nil
 }
 
 func (s *ControlService) Rollback(ctx context.Context, dev *appdevice.Device, req appchannel.ConfigRollbackRequest) (*appchannel.ConfigApplyResponse, error) {
@@ -557,11 +1209,36 @@ func (s *ControlService) ImportYAML(ctx context.Context, dev *appdevice.Device, 
 	return s.applyPatchLocked(ctx, dev, req.BaseRevision, patch, req.MeshScope, reason, configcontrol.ActionConfigImport, 0, challengeSHA, req.UnlockProof)
 }
 
+func (s *ControlService) collectAllSecretUsages(ctx context.Context, cfg *Config) map[string][]configcontrol.SecretUsage {
+	usages := CollectConfigVaultUsages(cfg)
+	if s.secretUsage != nil {
+		if extra, err := s.secretUsage(ctx); err == nil && len(extra) > 0 {
+			usages = MergeSecretUsages(usages, extra)
+		}
+	}
+	return usages
+}
+
 func (s *ControlService) ListSecrets(ctx context.Context) ([]configcontrol.SecretMeta, error) {
 	if s.secrets == nil {
 		return nil, fault.New(configcontrol.ErrorCodeUnavailable, "secret vault is unavailable")
 	}
-	return s.secrets.List(ctx)
+	items, err := s.secrets.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	eff, _, effErr := s.currentEffectiveLocked(ctx)
+	s.mu.Unlock()
+	if effErr == nil && eff != nil {
+		usages := s.collectAllSecretUsages(ctx, eff.Config)
+		for i := range items {
+			if used := usages[items[i].Name]; len(used) > 0 {
+				items[i].UsedBy = used
+			}
+		}
+	}
+	return items, nil
 }
 
 func (s *ControlService) PutSecret(ctx context.Context, dev *appdevice.Device, req appchannel.SecretWriteRequest) (configcontrol.SecretMeta, error) {
@@ -645,8 +1322,11 @@ func (s *ControlService) DeleteSecret(ctx context.Context, dev *appdevice.Device
 	if err != nil {
 		return err
 	}
-	if !req.Force && ConfigReferencesVaultSecret(eff.Config, name) {
-		return fault.New(configcontrol.ErrorCodeSecretInUse, fmt.Sprintf("vault secret %q is referenced by active configuration", name))
+	if !req.Force {
+		usages := s.collectAllSecretUsages(ctx, eff.Config)
+		if ConfigReferencesVaultSecret(eff.Config, name) || len(usages[name]) > 0 {
+			return fault.New(configcontrol.ErrorCodeSecretInUse, fmt.Sprintf("vault secret %q is referenced by active configuration or integrations", name))
+		}
 	}
 
 	payloadSHA, err := configcontrol.CanonicalSHA256(map[string]any{

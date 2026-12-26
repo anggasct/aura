@@ -890,6 +890,10 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 			return nil, err
 		}
 	}
+	cfgControlStore, err := configcontrol.NewStore(a.db, configcontrol.StoreOptions{})
+	if err != nil {
+		return nil, err
+	}
 	appStore := appdevice.NewStore(&appdevice.StoreOptions{
 		DB:                 a.db,
 		Identity:           appIdentity,
@@ -899,6 +903,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		PairingRequestTTL:  time.Duration(cfg.Channels.App.PairingRequestTTL),
 		DeviceIdleExpiry:   time.Duration(cfg.Channels.App.DeviceIdleExpiry),
 		TokenRotationGrace: time.Duration(cfg.Channels.App.TokenRotationGrace),
+		CountOwnerPasskeys: cfgControlStore.CountOwnerWebAuthnCredentials,
 	})
 	approvalSettlement := &compositeApprovalSettlementHook{
 		appDevice: appStore,
@@ -916,10 +921,6 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		Store:    approvalCardsStore,
 		Resolver: approvalResolver,
 	})
-	if err != nil {
-		return nil, err
-	}
-	cfgControlStore, err := configcontrol.NewStore(a.db, configcontrol.StoreOptions{})
 	if err != nil {
 		return nil, err
 	}

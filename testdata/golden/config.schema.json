@@ -8928,7 +8928,7 @@
           "type": "array",
           "items": {
             "type": "string",
-            "x-aura-biometric": "never",
+            "x-aura-biometric": "always",
             "x-aura-group": "cognition",
             "x-aura-label": "Identities",
             "x-aura-mesh-scope": "global",
@@ -8937,7 +8937,7 @@
             "x-aura-tier": 1,
             "x-aura-widget": "text"
           },
-          "x-aura-biometric": "never",
+          "x-aura-biometric": "always",
           "x-aura-group": "cognition",
           "x-aura-label": "Identities",
           "x-aura-mesh-scope": "global",

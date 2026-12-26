@@ -62,6 +62,7 @@ type StoreOptions struct {
 	OnDeviceRevokedNotice func(deviceID, byLabel string, revokedAt time.Time)
 	WebAuthnVerifier      WebAuthnAssertionVerifier
 	HasPasskeyEnrolled    func(ctx context.Context, deviceID string) (bool, error)
+	CountOwnerPasskeys    func(ctx context.Context, ownerID string) (int, error)
 	MeshEnabled           func() bool
 	MeshEnrollValidator   func(ctx context.Context, req *MeshEnrollRequest) error
 	OnPairingSettled      func(ctx context.Context, ev *PairingSettledEvent) (*MeshBootstrapBundle, error)
@@ -83,6 +84,7 @@ type Store struct {
 	onDeviceRevokedNotice func(deviceID, byLabel string, revokedAt time.Time)
 	webauthnVerifier      WebAuthnAssertionVerifier
 	hasPasskeyEnrolled    func(ctx context.Context, deviceID string) (bool, error)
+	countOwnerPasskeys    func(ctx context.Context, ownerID string) (int, error)
 	meshEnabled           func() bool
 	meshEnrollValidator   func(ctx context.Context, req *MeshEnrollRequest) error
 	onPairingSettled      func(ctx context.Context, ev *PairingSettledEvent) (*MeshBootstrapBundle, error)
@@ -151,6 +153,7 @@ func NewStore(opts *StoreOptions) *Store {
 		onDeviceRevokedNotice: opts.OnDeviceRevokedNotice,
 		webauthnVerifier:      opts.WebAuthnVerifier,
 		hasPasskeyEnrolled:    opts.HasPasskeyEnrolled,
+		countOwnerPasskeys:    opts.CountOwnerPasskeys,
 		meshEnabled:           opts.MeshEnabled,
 		meshEnrollValidator:   opts.MeshEnrollValidator,
 		onPairingSettled:      opts.OnPairingSettled,
@@ -1428,6 +1431,10 @@ func (s *Store) RevokeDevice(ctx context.Context, deviceID string) (*Device, err
 }
 
 func (s *Store) RevokeDeviceWithActor(ctx context.Context, deviceID, actorLabel string) (*Device, error) {
+	return s.RevokeDeviceWithOptions(ctx, deviceID, actorLabel, false)
+}
+
+func (s *Store) RevokeDeviceWithOptions(ctx context.Context, deviceID, actorLabel string, force bool) (*Device, error) {
 	if s == nil || s.db == nil {
 		return nil, invalidArg("app device store requires a database")
 	}
@@ -1443,6 +1450,26 @@ func (s *Store) RevokeDeviceWithActor(ctx context.Context, deviceID, actorLabel 
 		if !found {
 			return fault.New(ErrorCodeNotFound, "device not found")
 		}
+		if !force && dev.Active() && (dev.Platform == PlatformAndroid || dev.Platform == PlatformIOS) && s.countOwnerPasskeys != nil {
+			var remainingMobile int
+			if qErr := dbsqlite.Conn(txCtx, s.db).QueryRowContext(txCtx, `
+				SELECT COUNT(*)
+				FROM app_device
+				WHERE owner_id = ? AND revoked_at = '' AND platform IN ('android', 'ios') AND id <> ?`,
+				dev.OwnerID, dev.ID,
+			).Scan(&remainingMobile); qErr != nil {
+				return fmt.Errorf("count remaining mobile devices: %w", qErr)
+			}
+			if remainingMobile < 1 {
+				passkeyCount, pErr := s.countOwnerPasskeys(txCtx, dev.OwnerID)
+				if pErr != nil {
+					return fmt.Errorf("count owner passkeys: %w", pErr)
+				}
+				if passkeyCount < 1 {
+					return fault.New(ErrorCodeLastSignInMethod, "cannot revoke the last sign-in method")
+				}
+			}
+		}
 		if revErr := s.revokeDeviceRecordsWithActorTx(txCtx, dev.ID, now, nowStr, actorLabel); revErr != nil {
 			return revErr
 		}
@@ -1457,6 +1484,22 @@ func (s *Store) RevokeDeviceWithActor(ctx context.Context, deviceID, actorLabel 
 		return nil, err
 	}
 	return updated, nil
+}
+
+func (s *Store) CountActiveMobileDevices(ctx context.Context, ownerID string) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, invalidArg("app device store requires a database")
+	}
+	var count int
+	if err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM app_device
+		WHERE owner_id = ? AND revoked_at = '' AND platform IN ('android', 'ios')`,
+		strings.TrimSpace(ownerID),
+	).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count active mobile devices: %w", err)
+	}
+	return count, nil
 }
 
 func (s *Store) HasActiveOwnerDevice(ctx context.Context) (bool, error) {
@@ -1664,6 +1707,16 @@ func (s *Store) UpsertDevicePush(ctx context.Context, req *UpsertDevicePushReque
 	}
 
 	nowStr := formatUTCNano(s.nowUTC())
+	tierRaw := strings.TrimSpace(req.NotificationTier)
+	tierSpecified := tierRaw != ""
+	tier := NotificationTierNeedsMe
+	if tierSpecified {
+		validatedTier, tierErr := ValidateNotificationTier(tierRaw)
+		if tierErr != nil {
+			return nil, tierErr
+		}
+		tier = validatedTier
+	}
 	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
 		conn := dbsqlite.Conn(txCtx, s.db)
 		var active int
@@ -1673,11 +1726,15 @@ func (s *Store) UpsertDevicePush(ctx context.Context, req *UpsertDevicePushReque
 		if active == 0 {
 			return fault.New(ErrorCodeNotFound, "active device not found")
 		}
+		updateTierExpr := "app_device_push.notification_tier"
+		if tierSpecified {
+			updateTierExpr = "excluded.notification_tier"
+		}
 		if _, execErr := conn.ExecContext(txCtx, `
 			INSERT INTO app_device_push (
 				device_id, provider, environment, target, p256dh, auth_enc,
-				registered_at, checked_at, check_result
-			) VALUES (?, ?, ?, ?, ?, ?, ?, '', '')
+				registered_at, checked_at, check_result, notification_tier
+			) VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?)
 			ON CONFLICT(device_id) DO UPDATE SET
 				provider = excluded.provider,
 				environment = excluded.environment,
@@ -1686,10 +1743,55 @@ func (s *Store) UpsertDevicePush(ctx context.Context, req *UpsertDevicePushReque
 				auth_enc = excluded.auth_enc,
 				registered_at = excluded.registered_at,
 				checked_at = '',
-				check_result = ''`,
-			deviceID, provider, env, target, canonicalP256DH, authEnc, nowStr,
+				check_result = '',
+				notification_tier = `+updateTierExpr,
+			deviceID, provider, env, target, canonicalP256DH, authEnc, nowStr, tier,
 		); execErr != nil {
 			return fmt.Errorf("upsert device push: %w", execErr)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	dev, _, err := s.GetDevice(ctx, deviceID)
+	return dev, err
+}
+
+func (s *Store) UpdateDeviceNotificationTier(ctx context.Context, deviceID, rawTier string) (*Device, error) {
+	if s == nil || s.db == nil {
+		return nil, invalidArg("app device store requires a database")
+	}
+	deviceID = strings.ToLower(strings.TrimSpace(deviceID))
+	if deviceID == "" {
+		return nil, invalidArg("device_id is required")
+	}
+	tier, err := ValidateNotificationTier(rawTier)
+	if err != nil {
+		return nil, err
+	}
+	err = dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := dbsqlite.Conn(txCtx, s.db)
+		var active int
+		if qErr := conn.QueryRowContext(txCtx, `SELECT COUNT(*) FROM app_device WHERE id = ? AND revoked_at = ''`, deviceID).Scan(&active); qErr != nil {
+			return fmt.Errorf("check active device for notification tier: %w", qErr)
+		}
+		if active == 0 {
+			return fault.New(ErrorCodeNotFound, "active device not found")
+		}
+		res, execErr := conn.ExecContext(txCtx, `
+			UPDATE app_device_push
+			SET notification_tier = ?
+			WHERE device_id = ?`, tier, deviceID)
+		if execErr != nil {
+			return fmt.Errorf("update notification tier: %w", execErr)
+		}
+		affected, affErr := res.RowsAffected()
+		if affErr != nil {
+			return fmt.Errorf("notification tier rows affected: %w", affErr)
+		}
+		if affected == 0 {
+			return fault.New(ErrorCodePushNotConfigured, "device has no active push registration")
 		}
 		return nil
 	})
@@ -1795,6 +1897,7 @@ func (s *Store) GetDevicePushStatuses(ctx context.Context, ownerID string) (map[
 		       COALESCE(p.provider, ''),
 		       COALESCE(p.checked_at, ''),
 		       COALESCE(p.check_result, ''),
+		       COALESCE(p.notification_tier, 'needs_me'),
 		       EXISTS (
 		           SELECT 1 FROM app_push_delivery dl
 		           WHERE dl.device_id = d.id
@@ -1809,9 +1912,9 @@ func (s *Store) GetDevicePushStatuses(ctx context.Context, ownerID string) (map[
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var devID, provider, checkedRaw, checkResult string
+		var devID, provider, checkedRaw, checkResult, tier string
 		var hasUnregistered bool
-		if scanErr := rows.Scan(&devID, &provider, &checkedRaw, &checkResult, &hasUnregistered); scanErr != nil {
+		if scanErr := rows.Scan(&devID, &provider, &checkedRaw, &checkResult, &tier, &hasUnregistered); scanErr != nil {
 			return nil, fmt.Errorf("scan device push status: %w", scanErr)
 		}
 		if provider != "" {
@@ -1822,18 +1925,19 @@ func (s *Store) GetDevicePushStatuses(ctx context.Context, ownerID string) (map[
 				}
 			}
 			out[devID] = DevicePushStatus{
-				State:       PushStatusStateOn,
-				Provider:    provider,
-				CheckedAt:   checkedFmt,
-				CheckResult: checkResult,
+				State:            PushStatusStateOn,
+				Provider:         provider,
+				CheckedAt:        checkedFmt,
+				CheckResult:      checkResult,
+				NotificationTier: tier,
 			}
 			continue
 		}
 		if hasUnregistered {
-			out[devID] = DevicePushStatus{State: PushStatusStateUnreachable}
+			out[devID] = DevicePushStatus{State: PushStatusStateUnreachable, NotificationTier: tier}
 			continue
 		}
-		out[devID] = DevicePushStatus{State: PushStatusStateOff}
+		out[devID] = DevicePushStatus{State: PushStatusStateOff, NotificationTier: tier}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate device push statuses: %w", err)
@@ -1868,7 +1972,7 @@ const deviceColumns = `
 	d.credential_version,
 	COALESCE(p.provider, ''), COALESCE(p.target, ''), COALESCE(p.environment, ''),
 	COALESCE(p.p256dh, ''), p.auth_enc, COALESCE(p.registered_at, ''),
-	COALESCE(p.checked_at, ''), COALESCE(p.check_result, ''),
+	COALESCE(p.checked_at, ''), COALESCE(p.check_result, ''), COALESCE(p.notification_tier, 'needs_me'),
 	d.paired_at, d.last_seen_at, d.idle_expires_at, d.revoked_at`
 
 func scanDevice(scanner interface{ Scan(dest ...any) error }) (*Device, error) {
@@ -1883,7 +1987,7 @@ func scanDevice(scanner interface{ Scan(dest ...any) error }) (*Device, error) {
 		&d.CredentialVersion,
 		&d.PushProvider, &d.PushTarget, &d.PushEnvironment,
 		&d.PushP256DH, &pushAuthEnc, &pushRegRaw,
-		&pushCheckedRaw, &d.PushCheckResult,
+		&pushCheckedRaw, &d.PushCheckResult, &d.NotificationTier,
 		&pairedRaw, &lastSeenRaw, &idleExpRaw, &revokedRaw,
 	); err != nil {
 		return nil, err

@@ -54,6 +54,32 @@ func (c *testConfigControl) GetConfig(context.Context, string) (*appchannel.Conf
 	}, nil
 }
 
+func (c *testConfigControl) GetSettings(_ context.Context, canEdit bool) (*appchannel.SettingsReadModelResponse, error) {
+	return &appchannel.SettingsReadModelResponse{
+		ActiveRevision:       1,
+		ConfigMode:           "ui",
+		CanEdit:              canEdit,
+		PendingRestartFields: []string{},
+		ETag:                 `"rev1"`,
+		Config:               map[string]any{"version": 1},
+		Provenance:           map[string]any{},
+		SettingsPages:        []appchannel.SettingsPage{},
+		StatusBadges:         []appchannel.SettingsRuntimeBadge{},
+	}, nil
+}
+
+func (c *testConfigControl) SurfaceIA(context.Context) (any, error) {
+	return map[string]any{"version": 1}, nil
+}
+
+func (c *testConfigControl) ListChanges(context.Context, int, int64) (*appchannel.ConfigChangesResponse, error) {
+	return &appchannel.ConfigChangesResponse{ActiveRevision: 1, Changes: []appchannel.ConfigChangeEntry{}}, nil
+}
+
+func (c *testConfigControl) UndoChange(context.Context, *appdevice.Device, int64, appchannel.ConfigUndoRequest) (*appchannel.ConfigApplyResponse, error) {
+	return &appchannel.ConfigApplyResponse{Revision: 3, ActiveRevision: 3, PendingRestartFields: []string{}}, nil
+}
+
 func (c *testConfigControl) Validate(context.Context, appchannel.ConfigValidateRequest) (any, error) {
 	return map[string]any{"valid": true}, nil
 }

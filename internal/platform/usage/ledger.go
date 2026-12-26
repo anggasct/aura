@@ -26,6 +26,7 @@ const (
 	PoolConsolidation   = "consolidation"
 	PoolTelephony       = "telephony"
 	PoolImageGen        = "image_gen"
+	PoolTalk            = "talk"
 
 	stateActive     = "active"
 	stateSettled    = "settled"
@@ -56,6 +57,8 @@ type capSnapshot struct {
 	imageGenDailyCount        int
 	imageGenMaxMicrosPerImage int64
 	imageGenMaxPerRequest     int
+	talkDailyCap              int64
+	talkMonthCap              int64
 	reservationTTL            time.Duration
 	principalCaps             map[string]int64
 }
@@ -85,6 +88,8 @@ type PoolCaps struct {
 	ImageGenDailyCount           int
 	ImageGenMaxMicrosPerImage    int64
 	ImageGenMaxPerRequest        int
+	TalkDailyMicros              int64
+	TalkMonthlyMicros            int64
 }
 
 type LedgerOptions struct {
@@ -104,7 +109,7 @@ func buildCapSnapshot(opts *LedgerOptions) (*capSnapshot, error) {
 	if opts == nil {
 		opts = &LedgerOptions{}
 	}
-	var proactiveDaily, proactiveMonth, selfImprovementDaily, selfImprovementMonth, reviewerDaily, reviewerMonth, consolidationDaily, consolidationMonth, telephonyDaily, telephonyMonth, imageGenDaily, imageGenMonth, imageGenMaxPerImage int64
+	var proactiveDaily, proactiveMonth, selfImprovementDaily, selfImprovementMonth, reviewerDaily, reviewerMonth, consolidationDaily, consolidationMonth, telephonyDaily, telephonyMonth, imageGenDaily, imageGenMonth, imageGenMaxPerImage, talkDaily, talkMonth int64
 	var imageGenDailyCount, imageGenMaxPerRequest int
 	if opts.Pools != nil {
 		if opts.Pools.ProactiveDailyMicros < 0 || opts.Pools.ProactiveMonthlyMicros < 0 {
@@ -125,6 +130,9 @@ func buildCapSnapshot(opts *LedgerOptions) (*capSnapshot, error) {
 		if opts.Pools.ImageGenDailyMicros < 0 || opts.Pools.ImageGenMonthlyMicros < 0 || opts.Pools.ImageGenMaxMicrosPerImage < 0 || opts.Pools.ImageGenDailyCount < 0 || opts.Pools.ImageGenMaxPerRequest < 0 {
 			return nil, codedError(ErrorCodeInvalidArgument, "usage: image_gen budget caps must not be negative", nil)
 		}
+		if opts.Pools.TalkDailyMicros < 0 || opts.Pools.TalkMonthlyMicros < 0 {
+			return nil, codedError(ErrorCodeInvalidArgument, "usage: talk budget caps must not be negative", nil)
+		}
 		proactiveDaily = opts.Pools.ProactiveDailyMicros
 		proactiveMonth = opts.Pools.ProactiveMonthlyMicros
 		selfImprovementDaily = opts.Pools.SelfImprovementDailyMicros
@@ -140,6 +148,8 @@ func buildCapSnapshot(opts *LedgerOptions) (*capSnapshot, error) {
 		imageGenDailyCount = opts.Pools.ImageGenDailyCount
 		imageGenMaxPerImage = opts.Pools.ImageGenMaxMicrosPerImage
 		imageGenMaxPerRequest = opts.Pools.ImageGenMaxPerRequest
+		talkDaily = opts.Pools.TalkDailyMicros
+		talkMonth = opts.Pools.TalkMonthlyMicros
 	}
 	currency := opts.Currency
 	if currency == "" {
@@ -172,6 +182,8 @@ func buildCapSnapshot(opts *LedgerOptions) (*capSnapshot, error) {
 		imageGenDailyCount:        imageGenDailyCount,
 		imageGenMaxMicrosPerImage: imageGenMaxPerImage,
 		imageGenMaxPerRequest:     imageGenMaxPerRequest,
+		talkDailyCap:              talkDaily,
+		talkMonthCap:              talkMonth,
 		reservationTTL:            ttl,
 		principalCaps:             principalCaps,
 	}, nil
@@ -252,6 +264,7 @@ type ReserveRequest struct {
 	BudgetPool                  string
 	ScopeKey                    string
 	GroupKey                    string
+	SessionID                   string
 	KnownInputTokens            int64
 	RequestedMaxOutputTokens    int64
 	EstimatedAudioSeconds       int64
@@ -273,6 +286,7 @@ type Reservation struct {
 	BudgetPool         string
 	ScopeKey           string
 	GroupKey           string
+	SessionID          string
 	WindowDay          string
 	WindowMonth        string
 	ReservedCostMicros int64
@@ -490,12 +504,13 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 	}
 	invocationID := req.InvocationID
 	attempt := req.Attempt
+	sessionID := strings.TrimSpace(req.SessionID)
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO usage_reservation
-			(id, invocation_id, attempt, model_definition_id, agent_id, principal_id, principal_class, budget_pool, scope_key, group_key, window_day, window_month,
+			(id, invocation_id, attempt, model_definition_id, agent_id, principal_id, principal_class, budget_pool, scope_key, group_key, session_id, window_day, window_month,
 			 reserved_cost_micros, reserved_tokens, reserved_images, state, expires_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, invocationID, attempt, req.ModelDefinitionID, nullableAgent(req.AgentID), nullable(req.PrincipalID), nullable(req.PrincipalClass), pool, scopeKey, groupKey, day, month,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, invocationID, attempt, req.ModelDefinitionID, nullableAgent(req.AgentID), nullable(req.PrincipalID), nullable(req.PrincipalClass), pool, scopeKey, groupKey, sessionID, day, month,
 		reserved, reservedTokens, req.EstimatedImages, stateActive, fmtTime(expiresAt), fmtTime(now), fmtTime(now),
 	)
 	if err != nil {
@@ -536,6 +551,7 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		BudgetPool:         pool,
 		ScopeKey:           scopeKey,
 		GroupKey:           groupKey,
+		SessionID:          sessionID,
 		WindowDay:          day,
 		WindowMonth:        month,
 		ReservedCostMicros: reserved,
@@ -588,10 +604,10 @@ func (l *Ledger) reservationByKey(ctx context.Context, q queryer, invocationID s
 		createdAt string
 	)
 	err = q.QueryRowContext(ctx, `
-		SELECT id, invocation_id, attempt, model_definition_id, COALESCE(agent_id, ''), budget_pool, scope_key, group_key, window_day, window_month,
+		SELECT id, invocation_id, attempt, model_definition_id, COALESCE(agent_id, ''), budget_pool, scope_key, group_key, session_id, window_day, window_month,
 			reserved_cost_micros, reserved_images, state, expires_at, created_at
 		FROM usage_reservation WHERE invocation_id = ? AND attempt = ?`, invocationID, attempt).
-		Scan(&row.ID, &row.InvocationID, &row.Attempt, &row.ModelDefinitionID, &row.AgentID, &row.BudgetPool, &row.ScopeKey, &row.GroupKey, &row.WindowDay, &row.WindowMonth,
+		Scan(&row.ID, &row.InvocationID, &row.Attempt, &row.ModelDefinitionID, &row.AgentID, &row.BudgetPool, &row.ScopeKey, &row.GroupKey, &row.SessionID, &row.WindowDay, &row.WindowMonth,
 			&row.ReservedCostMicros, &row.ReservedImages, &row.State, &expiresAt, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -932,13 +948,15 @@ func normalizePool(pool string) (string, error) {
 		return PoolTelephony, nil
 	case PoolImageGen:
 		return PoolImageGen, nil
+	case PoolTalk:
+		return PoolTalk, nil
 	default:
 		return "", codedError(ErrorCodeInvalidArgument, fmt.Sprintf("usage: unknown budget pool %q", pool), nil)
 	}
 }
 
 func isCappedPool(pool string) bool {
-	return pool == PoolProactive || pool == PoolSelfImprovement || pool == PoolReviewer || pool == PoolConsolidation || pool == PoolTelephony || pool == PoolImageGen
+	return pool == PoolProactive || pool == PoolSelfImprovement || pool == PoolReviewer || pool == PoolConsolidation || pool == PoolTelephony || pool == PoolImageGen || pool == PoolTalk
 }
 
 func (l *Ledger) EstimateImageCostMicros(modelDefinitionID, quality, size string, count int) int64 {
@@ -1001,6 +1019,8 @@ func (l *Ledger) defaultPoolCaps(pool string) (dailyCap, monthlyCap int64) {
 		return caps.telephonyDailyCap, caps.telephonyMonthCap
 	case PoolImageGen:
 		return caps.imageGenDailyCap, caps.imageGenMonthCap
+	case PoolTalk:
+		return caps.talkDailyCap, caps.talkMonthCap
 	default:
 		return 0, 0
 	}

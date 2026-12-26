@@ -14,6 +14,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/selfupdate"
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/turn"
+	"github.com/anggasct/aura/internal/platform/usage"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
@@ -319,6 +320,12 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			Path:           "/v1/app/device/push/options",
 			Auth:           "owner",
 			ResponseFields: fieldsOf[pushOptionsResponse](),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/device/push",
+			Auth:           "owner",
+			ResponseFields: fieldsOf[setDevicePushResponse](),
 		},
 		{
 			Method:         http.MethodPut,
@@ -1472,6 +1479,49 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 		},
 		{
 			Method:         http.MethodGet,
+			Path:           "/v1/app/settings",
+			Auth:           "owner_chat",
+			ResponseFields: fieldsOf[SettingsReadModelResponse](),
+		},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1/app/surface-ia",
+			Auth:   "owner_chat",
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/usage/summary",
+			Auth:           "owner_chat",
+			ResponseFields: fieldsOf[usage.CostSummary](),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/usage/summary/:group/top",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("group", "items", "month"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/api-keys",
+			Auth:           "owner_config_admin",
+			ResponseFields: sortedFields("api_keys"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/api-keys",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[APIKeyCreateRequest](),
+			ResponseFields: fieldsOf[APIKeyCreateResponse](),
+		},
+		{
+			Method:         http.MethodDelete,
+			Path:           "/v1/app/api-keys/:id",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[APIKeyDeleteRequest](),
+			ResponseFields: sortedFields("deleted", "id"),
+		},
+		{
+			Method:         http.MethodGet,
 			Path:           "/v1/app/config",
 			Auth:           "owner_config_admin",
 			ResponseFields: fieldsOf[ConfigDocumentResponse](),
@@ -1505,6 +1555,19 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			Path:           "/v1/app/config/revisions",
 			Auth:           "owner_config_admin",
 			ResponseFields: sortedFields("revisions"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/config/changes",
+			Auth:           "owner_config_admin",
+			ResponseFields: fieldsOf[ConfigChangesResponse](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/config/changes/:id/undo",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[ConfigUndoRequest](),
+			ResponseFields: fieldsOf[ConfigApplyResponse](),
 		},
 		{
 			Method:         http.MethodPost,
@@ -1785,6 +1848,26 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			Auth:           "owner_config_admin",
 			ResponseFields: sortedFields("credentials"),
 		},
+		{
+			Method:         http.MethodDelete,
+			Path:           "/v1/app/webauthn/credentials/:id",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[WebAuthnDeleteRequest](),
+			ResponseFields: sortedFields("credential_id", "deleted"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/web/webauthn/credentials",
+			Auth:           "owner_config_admin",
+			ResponseFields: sortedFields("credentials"),
+		},
+		{
+			Method:         http.MethodDelete,
+			Path:           "/v1/app/web/webauthn/credentials/:id",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[WebAuthnDeleteRequest](),
+			ResponseFields: sortedFields("credential_id", "deleted"),
+		},
 	}
 
 	slices.SortFunc(endpoints, func(a, b RESTEndpointContract) int {
@@ -1817,6 +1900,8 @@ func ContractWSFrames() WSFramesContract {
 		TeamFrameGroupUpdated,
 		wsTypeConfigRestartRequired,
 		wsTypeConfigUpdated,
+		wsTypeSettingsChanged,
+		wsTypeSystemRestarting,
 		wsTypeDevicePushChanged,
 		wsTypeDiagnosticsClientError,
 		wsTypeHomeChanged,
@@ -1942,6 +2027,10 @@ func ContractErrorCodes() []string {
 		string(ErrorCodeBackupDamaged),
 		string(ErrorCodeSchemaNewer),
 		string(ErrorCodeInsufficientSpace),
+		string(ErrorCodeFieldChanged),
+		string(ErrorCodeLastSignInMethod),
+		string(ErrorCodeUndoConflict),
+		string(ErrorCodeUndoNotAllowed),
 		string(appdevice.ErrorCodePairingInvalid),
 		string(appdevice.ErrorCodePairingUsed),
 		string(appdevice.ErrorCodePairingExpired),
@@ -1986,6 +2075,10 @@ func ContractErrorCodes() []string {
 		string(configcontrol.ErrorCodeSetupTokenExpired),
 		string(configcontrol.ErrorCodeUnavailable),
 		string(configcontrol.ErrorCodePersonaToolsPolicyRequired),
+		string(configcontrol.ErrorCodeLastSignInMethod),
+		string(configcontrol.ErrorCodeWebAuthnNotFound),
+		string(configcontrol.ErrorCodeUndoConflict),
+		string(configcontrol.ErrorCodeUndoNotAllowed),
 		string(diagnostics.ErrorCodeDisabled),
 		string(diagnostics.ErrorCodeDSNInvalid),
 		string(diagnostics.ErrorCodeStorage),

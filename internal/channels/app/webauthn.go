@@ -2,7 +2,11 @@ package appchannel
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"strings"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/configcontrol"
@@ -10,10 +14,16 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 )
 
+type WebAuthnDeleteRequest struct {
+	UnlockProof *configcontrol.UnlockProof `json:"unlock_proof,omitempty"`
+}
+
 type WebAuthnService interface {
 	BeginWebAuthnRegistration(ctx context.Context, dev *appdevice.Device) (*configcontrol.WebAuthnCreationOptions, error)
 	FinishWebAuthnRegistration(ctx context.Context, dev *appdevice.Device, req *configcontrol.WebAuthnRegistrationFinishRequest) (*configcontrol.WebAuthnCredential, error)
 	ListWebAuthnCredentials(ctx context.Context, deviceID string) ([]configcontrol.WebAuthnCredential, error)
+	ListOwnerWebAuthnCredentials(ctx context.Context, ownerID string) ([]configcontrol.WebAuthnCredential, error)
+	DeleteWebAuthnCredential(ctx context.Context, dev *appdevice.Device, credentialID string, proof *configcontrol.UnlockProof) error
 	BuildWebAuthnAssertionOptions(ctx context.Context, deviceID, challengeB64 string) (*configcontrol.WebAuthnRequestOptions, error)
 	VerifyWebAuthnLoginAssertion(ctx context.Context, expectedChallengeB64, expectedDeviceID string, assertion *configcontrol.WebAuthnAssertion) (string, error)
 	VerifyApprovalWebAuthn(ctx context.Context, dev *appdevice.Device, expectedChallengeDigest []byte, assertion *durable.ApprovalWebAuthnAssertion) error
@@ -71,7 +81,64 @@ func (h *Handler) routeWebAuthn(w http.ResponseWriter, r *http.Request, dev *app
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"credentials": creds})
 
+	case strings.HasPrefix(rest, "credentials/") && r.Method == http.MethodDelete:
+		credID := strings.TrimPrefix(rest, "credentials/")
+		if credID == "" || strings.Contains(credID, "/") {
+			writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "unknown webauthn credential")
+			return
+		}
+		h.handleDeleteWebAuthnCredential(w, r, dev, credID)
+
 	default:
 		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "unknown webauthn endpoint")
 	}
+}
+
+func (h *Handler) routeWebWebAuthn(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, rest string) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if h.webauthn == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "webauthn passkey service is unavailable")
+		return
+	}
+	switch {
+	case rest == "credentials" && r.Method == http.MethodGet:
+		creds, err := h.webauthn.ListOwnerWebAuthnCredentials(r.Context(), dev.OwnerID)
+		if err != nil {
+			writeConfigControlError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"credentials": creds})
+
+	case strings.HasPrefix(rest, "credentials/") && r.Method == http.MethodDelete:
+		credID := strings.TrimPrefix(rest, "credentials/")
+		if credID == "" || strings.Contains(credID, "/") {
+			writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "unknown webauthn credential")
+			return
+		}
+		h.handleDeleteWebAuthnCredential(w, r, dev, credID)
+
+	default:
+		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "unknown webauthn endpoint")
+	}
+}
+
+func (h *Handler) handleDeleteWebAuthnCredential(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, credID string) {
+	var req WebAuthnDeleteRequest
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(io.LimitReader(r.Body, maxJSONBodyBytes)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "invalid json body")
+			return
+		}
+	}
+	if req.UnlockProof == nil {
+		writeConfigControlError(w, NewConfigUnlockRequiredError("biometric unlock_proof is required to delete a passkey", []string{"webauthn_delete"}))
+		return
+	}
+	if err := h.webauthn.DeleteWebAuthnCredential(r.Context(), dev, credID, req.UnlockProof); err != nil {
+		writeConfigControlError(w, err)
+		return
+	}
+	h.broadcastSettingsChanged(dev.OwnerID, "webauthn", 0)
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "credential_id": credID})
 }

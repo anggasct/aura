@@ -2346,6 +2346,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 			}
 			return len(creds) > 0, nil
 		},
+		CountOwnerPasskeys: ccStore.CountOwnerWebAuthnCredentials,
 		OnDeviceRevoked: func(deviceID string) {
 			if s.appServer != nil && s.appServer.Handler() != nil {
 				s.appServer.Handler().CloseDeviceConnectionsWithNotice(context.WithoutCancel(ctx), deviceID, "", time.Time{})
@@ -4659,6 +4660,7 @@ func (b *build) buildProbe() error {
 				safeMode:         safeMode,
 				db:               b.db,
 				identity:         s.appIdentity,
+				appStore:         s.appStore,
 				logCtrl:          b.logCtrl,
 				ledger:           b.ledger,
 				broadcastMod:     s.broadcastMod,
@@ -4791,6 +4793,7 @@ func (b *build) buildProbe() error {
 				},
 				secretVault:        b.sharedSecretVault(),
 				liveCfg:            b.liveCfg,
+				ledger:             b.ledger,
 				activeCapabilities: b.result.CapabilityReport.Active(),
 				plugins:            b.plugins,
 				pluginMod:          b.pluginMod,

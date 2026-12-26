@@ -11,6 +11,7 @@ const (
 	pairingViaStepVersion         = 140
 	pushEncryptedV2StepVersion    = 143
 	webSignInV2StepVersion        = 147
+	notificationTierStepVersion   = 166
 )
 
 const schemaStepSQL = `
@@ -417,6 +418,12 @@ CREATE TABLE app_web_login_lockout (
 CREATE INDEX app_web_login_lockout_locked_idx ON app_web_login_lockout(locked_until);
 `
 
+const notificationTierStepSQL = `
+ALTER TABLE app_device_push
+    ADD COLUMN notification_tier TEXT NOT NULL DEFAULT 'needs_me'
+    CHECK (notification_tier IN ('needs_me', 'all_finished'));
+`
+
 func Schema() dbsqlite.SchemaOwner {
 	return dbsqlite.StaticSchema{
 		Name: "appdevice",
@@ -453,6 +460,10 @@ func Schema() dbsqlite.SchemaOwner {
 			{
 				Version: webSignInV2StepVersion,
 				SQL:     webSignInV2StepSQL,
+			},
+			{
+				Version: notificationTierStepVersion,
+				SQL:     notificationTierStepSQL,
 			},
 		},
 	}

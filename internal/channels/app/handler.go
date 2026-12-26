@@ -169,6 +169,8 @@ type HandlerOptions struct {
 	ActivityEmitter       *ActivityEmitter
 	OnInboxChanged        func(ctx context.Context, ownerID string)
 	ConfigControl         ConfigControl
+	UsageSummary          UsageSummaryService
+	APIKeys               APIKeyManager
 	Diagnostics           DiagnosticsService
 	WebAuthn              WebAuthnService
 	SetupControl          SetupControl
@@ -248,6 +250,8 @@ type Handler struct {
 	desktop               DesktopService
 	reviewer              ReviewerControl
 	configControl         ConfigControl
+	usageSummary          UsageSummaryService
+	apiKeys               APIKeyManager
 	diagnostics           DiagnosticsService
 	webauthn              WebAuthnService
 	setupControl          SetupControl
@@ -380,6 +384,8 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		desktop:                  opts.Desktop,
 		reviewer:                 opts.Reviewer,
 		configControl:            opts.ConfigControl,
+		usageSummary:             opts.UsageSummary,
+		apiKeys:                  opts.APIKeys,
 		diagnostics:              opts.Diagnostics,
 		webauthn:                 opts.WebAuthn,
 		setupControl:             opts.SetupControl,
@@ -803,6 +809,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/v1/app/device/push/options" && r.Method == http.MethodGet:
 		h.handleGetPushOptions(w, r)
 		return
+	case path == "/v1/app/device/push" && r.Method == http.MethodGet:
+		if !requireOwnerDevice(w, dev) {
+			return
+		}
+		h.handleGetPush(w, r, dev)
+		return
 	case path == "/v1/app/device/push" && r.Method == http.MethodPut:
 		if !requireCap(w, dev, appdevice.CapabilityNotifications) {
 			return
@@ -1065,6 +1077,42 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case path == "/v1/app/ai/check" && r.Method == http.MethodPost:
 		h.handleAICheck(w, r, dev)
+		return
+	case path == "/v1/app/settings" && r.Method == http.MethodGet:
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.handleGetSettings(w, r, dev)
+		return
+	case path == "/v1/app/surface-ia" && r.Method == http.MethodGet:
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.handleGetSurfaceIA(w, r)
+		return
+	case strings.HasPrefix(path, "/v1/app/usage/"):
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.routeUsage(w, r, strings.TrimPrefix(path, "/v1/app/usage/"))
+		return
+	case path == "/v1/app/api-keys":
+		if !requireOwnerConfigAdmin(w, dev) {
+			return
+		}
+		h.routeAPIKeys(w, r, dev, "")
+		return
+	case strings.HasPrefix(path, "/v1/app/api-keys/"):
+		if !requireOwnerConfigAdmin(w, dev) {
+			return
+		}
+		h.routeAPIKeys(w, r, dev, strings.TrimPrefix(path, "/v1/app/api-keys/"))
+		return
+	case strings.HasPrefix(path, "/v1/app/web/webauthn/"):
+		if !requireOwnerConfigAdmin(w, dev) {
+			return
+		}
+		h.routeWebWebAuthn(w, r, dev, strings.TrimPrefix(path, "/v1/app/web/webauthn/"))
 		return
 	case path == "/v1/app/config":
 		if !requireOwnerConfigAdmin(w, dev) {
@@ -4055,7 +4103,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(appdevice.ErrorCodePairingLocked), string(appdevice.ErrorCodeCLILoginLocked), string(appdevice.ErrorCodeQRLoginLocked), string(ErrorCodeRateLimited):
 			status = http.StatusTooManyRequests
-		case string(ErrorCodeConflict), string(ErrorCodeConfigLocked), string(ErrorCodeModelUnavailable), string(ErrorCodeSettingLocked), string(ErrorCodePhoneUnreachable), string(ErrorCodePushNotAvailable), string(appdevice.ErrorCodePairingUsed), string(appdevice.ErrorCodeDeviceLimit), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(appdevice.ErrorCodeWrongChoice), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), string(effect.ErrorCodeTransitionInvalid), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
+		case string(ErrorCodeConflict), string(ErrorCodeConfigLocked), string(ErrorCodeFieldChanged), string(ErrorCodeLastSignInMethod), string(ErrorCodeUndoConflict), string(ErrorCodeUndoNotAllowed), string(ErrorCodeModelUnavailable), string(ErrorCodeSettingLocked), string(ErrorCodePhoneUnreachable), string(ErrorCodePushNotAvailable), string(appdevice.ErrorCodePushNotConfigured), string(appdevice.ErrorCodePairingUsed), string(appdevice.ErrorCodeDeviceLimit), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(appdevice.ErrorCodeWrongChoice), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), string(effect.ErrorCodeTransitionInvalid), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
 			status = http.StatusConflict
 		case string(ErrorCodeAuraStopped):
 			status = http.StatusLocked

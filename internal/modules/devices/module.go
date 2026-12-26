@@ -489,7 +489,8 @@ waitLoop:
 
 func (m *Module) runRevoke(ctx context.Context, call *operation.Call) (operation.Result, error) {
 	var in struct {
-		ID string `json:"id"`
+		ID    string `json:"id"`
+		Force bool   `json:"force"`
 	}
 	if err := call.Decode(&in); err != nil {
 		return operation.Result{}, err
@@ -499,7 +500,8 @@ func (m *Module) runRevoke(ctx context.Context, call *operation.Call) (operation
 		if actorLabel == "" {
 			actorLabel = strings.TrimSpace(call.Caller.Channel)
 		}
-		dev, err := m.store.RevokeDeviceWithActor(txCtx, in.ID, actorLabel)
+		force := in.Force && call.Caller.Surface == operation.SurfaceCLI
+		dev, err := m.store.RevokeDeviceWithOptions(txCtx, in.ID, actorLabel, force)
 		if err != nil {
 			return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](err)
 		}

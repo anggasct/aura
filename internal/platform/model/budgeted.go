@@ -79,6 +79,12 @@ func (s *BudgetedSource) WithAttribution(attr *usage.Attribution) *BudgetedSourc
 		if attr.ScopeKey != "" {
 			merged.ScopeKey = attr.ScopeKey
 		}
+		if attr.GroupKey != "" {
+			merged.GroupKey = attr.GroupKey
+		}
+		if attr.SessionID != "" {
+			merged.SessionID = attr.SessionID
+		}
 	}
 	return &BudgetedSource{
 		source:      s.source,
@@ -128,6 +134,12 @@ func (s *BudgetedSource) LLMWithAttribution(ctx context.Context, name string, at
 		}
 		if attr.ScopeKey != "" {
 			merged.ScopeKey = attr.ScopeKey
+		}
+		if attr.GroupKey != "" {
+			merged.GroupKey = attr.GroupKey
+		}
+		if attr.SessionID != "" {
+			merged.SessionID = attr.SessionID
 		}
 	}
 	if merged.BudgetPool == "" {

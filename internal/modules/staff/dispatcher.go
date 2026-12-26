@@ -822,6 +822,7 @@ func (d *Dispatcher) launchClaimedTask(ctx context.Context, group *GroupRecord, 
 		BudgetPool:     storedReq.BudgetPool,
 		ScopeKey:       storedReq.BudgetScopeKey,
 		GroupKey:       GroupUsageKey(group.ID),
+		SessionID:      group.SessionID,
 	})
 	if storedReq.ToolRestriction != nil {
 		launchCtx = turn.WithToolRestriction(launchCtx, storedReq.ToolRestriction)

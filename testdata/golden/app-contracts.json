@@ -5532,6 +5532,14 @@
       ],
       "params": [
         {
+          "name": "force",
+          "kind": "boolean",
+          "required": false,
+          "surfaces": [
+            "cli"
+          ]
+        },
+        {
           "name": "id",
           "kind": "string",
           "required": true,
@@ -18837,6 +18845,49 @@
       }
     },
     {
+      "id": "usage.summary",
+      "group": "usage",
+      "exposure": "owner",
+      "risk": "read",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "month",
+          "kind": "string",
+          "required": false,
+          "min_length": 7,
+          "max_length": 7
+        }
+      ],
+      "output": {
+        "kind": "table",
+        "fields": [
+          "group",
+          "label",
+          "settled_micros",
+          "call_count"
+        ],
+        "header": [
+          "day",
+          "month",
+          "currency",
+          "day_settled_micros",
+          "day_reserved_micros",
+          "month_settled_micros",
+          "month_reserved_micros",
+          "daily_budget_micros",
+          "monthly_budget_micros",
+          "has_unpriced_external_calls"
+        ]
+      }
+    },
+    {
       "id": "voice.configure",
       "group": "voice",
       "exposure": "agent",
@@ -19693,6 +19744,43 @@
     },
     {
       "method": "GET",
+      "path": "/v1/app/api-keys",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "api_keys"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/api-keys",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "agent_id",
+        "expires_at",
+        "name",
+        "principal_class",
+        "scopes",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "key",
+        "token"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/api-keys/:id",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "deleted",
+        "id"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/v1/app/approvals",
       "auth": "owner_approvals",
       "response_fields": [
@@ -20179,6 +20267,7 @@
       ],
       "response_fields": [
         "active_revision",
+        "auto_rebased",
         "biometric_verified",
         "global_revision",
         "node_local_revision",
@@ -20199,6 +20288,39 @@
         "action_kind",
         "base_revision",
         "payload_sha256"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/config/changes",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "active_revision",
+        "changes"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/config/changes/:id/undo",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "base_revision",
+        "restart_after_apply",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "active_revision",
+        "auto_rebased",
+        "biometric_verified",
+        "global_revision",
+        "node_local_revision",
+        "pending_restart",
+        "pending_restart_fields",
+        "reloaded_subsystems",
+        "restart_required",
+        "restarting",
+        "revision",
+        "tier_applied"
       ]
     },
     {
@@ -20242,6 +20364,7 @@
       ],
       "response_fields": [
         "active_revision",
+        "auto_rebased",
         "biometric_verified",
         "global_revision",
         "node_local_revision",
@@ -20275,6 +20398,7 @@
       ],
       "response_fields": [
         "active_revision",
+        "auto_rebased",
         "biometric_verified",
         "global_revision",
         "node_local_revision",
@@ -20490,12 +20614,25 @@
       "auth": "owner_notifications"
     },
     {
+      "method": "GET",
+      "path": "/v1/app/device/push",
+      "auth": "owner",
+      "response_fields": [
+        "device_id",
+        "notification_tier",
+        "push_environment",
+        "push_provider",
+        "registered"
+      ]
+    },
+    {
       "method": "PUT",
       "path": "/v1/app/device/push",
       "auth": "owner_notifications",
       "request_fields": [
         "auth",
         "environment",
+        "notification_tier",
         "p256dh",
         "project_id",
         "push_environment",
@@ -20504,6 +20641,7 @@
       ],
       "response_fields": [
         "device_id",
+        "notification_tier",
         "push_environment",
         "push_provider",
         "registered"
@@ -22346,10 +22484,12 @@
         "configured",
         "fingerprint",
         "key_version",
+        "last_used_day",
         "mesh_scope",
         "name",
         "updated_at",
-        "updated_by"
+        "updated_by",
+        "used_by"
       ]
     },
     {
@@ -22563,6 +22703,29 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/v1/app/settings",
+      "auth": "owner_chat",
+      "response_fields": [
+        "active_erase",
+        "active_revision",
+        "can_edit",
+        "config",
+        "config_mode",
+        "device",
+        "etag",
+        "global_revision",
+        "host_capabilities",
+        "node_local_revision",
+        "pending_restart",
+        "pending_restart_fields",
+        "provenance",
+        "safe_mode",
+        "settings_pages",
+        "status_badges"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/v1/app/setup/claim",
       "auth": "setup_token",
@@ -22626,6 +22789,11 @@
         "claimed",
         "setup_required"
       ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/surface-ia",
+      "auth": "owner_chat"
     },
     {
       "method": "GET",
@@ -22813,6 +22981,36 @@
         "group_id",
         "output",
         "task"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/usage/summary",
+      "auth": "owner_chat",
+      "response_fields": [
+        "currency",
+        "daily_budget_micros",
+        "day",
+        "day_reserved_micros",
+        "day_settled_micros",
+        "groups",
+        "has_unpriced_external_calls",
+        "month",
+        "month_reserved_micros",
+        "month_settled_micros",
+        "monthly_budget_micros",
+        "pool_caps",
+        "unpriced_external_models"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/usage/summary/:group/top",
+      "auth": "owner_chat",
+      "response_fields": [
+        "group",
+        "items",
+        "month"
       ]
     },
     {
@@ -23113,10 +23311,42 @@
     },
     {
       "method": "GET",
+      "path": "/v1/app/web/webauthn/credentials",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "credentials"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/web/webauthn/credentials/:id",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "credential_id",
+        "deleted"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/v1/app/webauthn/credentials",
       "auth": "owner_config_admin",
       "response_fields": [
         "credentials"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/webauthn/credentials/:id",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "credential_id",
+        "deleted"
       ]
     },
     {
@@ -23205,7 +23435,9 @@
       "session.deleted",
       "session.revoked",
       "session.updated",
+      "settings.changed",
       "sync.required",
+      "system.restarting",
       "system.update.completed",
       "system.update.progress",
       "team.group.updated",
@@ -23265,6 +23497,7 @@
     "csrf_or_origin_rejected",
     "device_limit",
     "diagnostics_disabled",
+    "field_changed",
     "forbidden",
     "gitops_locked",
     "going_back",
@@ -23276,6 +23509,7 @@
     "invalid_cursor",
     "invalid_endpoint",
     "invalid_tls_ca",
+    "last_signin_method",
     "legacy_secret_changed",
     "legacy_secret_not_found",
     "legacy_secret_still_referenced",
@@ -23372,11 +23606,14 @@
     "tier3_bootstrap_only",
     "unauthorized",
     "unavailable",
+    "undo_conflict",
+    "undo_not_allowed",
     "unlock_proof_invalid",
     "unlock_proof_required",
     "unlock_proof_stale",
     "unlock_required",
     "web_session_not_found",
+    "webauthn_credential_not_found",
     "webauthn_invalid",
     "workspace_path_denied",
     "wrong_choice"
@@ -23673,6 +23910,1252 @@
         "group": "system",
         "label": "Revisions",
         "config_sections": []
+      }
+    ],
+    "settings_pages": [
+      {
+        "id": "general",
+        "title": "General",
+        "description": "Look, language, time zone, notifications, and this device.",
+        "route": "/settings/general",
+        "order": 1,
+        "groups": [
+          {
+            "id": "look",
+            "title": "Look",
+            "rows": [
+              {
+                "id": "general.look",
+                "title": "Look",
+                "help": "Theme and color palette for this device.",
+                "kind": "choice",
+                "search_terms": [
+                  "look",
+                  "theme",
+                  "dark",
+                  "light",
+                  "palette",
+                  "color",
+                  "appearance",
+                  "tampilan",
+                  "tema",
+                  "gelap",
+                  "terang",
+                  "warna"
+                ],
+                "local_only_device": true
+              }
+            ]
+          },
+          {
+            "id": "about_you",
+            "title": "About you",
+            "rows": [
+              {
+                "id": "general.name",
+                "title": "Your name",
+                "help": "How Aura addresses you.",
+                "kind": "text",
+                "fields": [
+                  "/owner/name"
+                ],
+                "search_terms": [
+                  "name",
+                  "owner",
+                  "profile",
+                  "nama",
+                  "pemilik"
+                ]
+              },
+              {
+                "id": "general.language",
+                "title": "Language",
+                "help": "Leave empty to reply in the language you write in.",
+                "kind": "choice",
+                "fields": [
+                  "/owner/language"
+                ],
+                "search_terms": [
+                  "language",
+                  "locale",
+                  "bahasa"
+                ]
+              },
+              {
+                "id": "general.timezone",
+                "title": "Time zone",
+                "help": "Used for schedules, daily spending resets, and quiet hours.",
+                "kind": "choice",
+                "fields": [
+                  "/owner/timezone"
+                ],
+                "search_terms": [
+                  "timezone",
+                  "time zone",
+                  "clock",
+                  "zona waktu",
+                  "waktu"
+                ]
+              },
+              {
+                "id": "general.preferences",
+                "title": "Preferences \u0026 suggestions",
+                "help": "Personal defaults and daily persona or project suggestions.",
+                "kind": "text",
+                "fields": [
+                  "/owner/preferences/*"
+                ],
+                "search_terms": [
+                  "preferences",
+                  "suggestions",
+                  "suggest personas",
+                  "suggest projects",
+                  "preferensi",
+                  "saran"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "notifications",
+            "title": "Notifications",
+            "rows": [
+              {
+                "id": "general.notification_tier",
+                "title": "What may ring",
+                "help": "Choose whether this device rings only when Aura needs you or also when tasks finish.",
+                "kind": "choice",
+                "search_terms": [
+                  "ring",
+                  "notifications",
+                  "alerts",
+                  "needs me",
+                  "all finished",
+                  "dering",
+                  "notifikasi",
+                  "pemberitahuan"
+                ],
+                "local_only_device": true
+              },
+              {
+                "id": "general.quiet_hours",
+                "title": "Quiet hours",
+                "help": "Hold non-urgent alerts overnight in your time zone.",
+                "kind": "switch",
+                "fields": [
+                  "/broadcast/quiet_hours/enabled",
+                  "/broadcast/quiet_hours/start",
+                  "/broadcast/quiet_hours/end",
+                  "/broadcast/timezone"
+                ],
+                "search_terms": [
+                  "quiet hours",
+                  "do not disturb",
+                  "night",
+                  "sleep",
+                  "jam tenang",
+                  "jangan ganggu",
+                  "malam"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "this_device",
+            "title": "This device",
+            "rows": [
+              {
+                "id": "general.device_lock",
+                "title": "Lock Aura",
+                "help": "Require biometrics or passcode before opening Aura on this phone.",
+                "kind": "switch",
+                "search_terms": [
+                  "lock",
+                  "biometric",
+                  "fingerprint",
+                  "face id",
+                  "pin",
+                  "kunci",
+                  "sidik jari"
+                ],
+                "local_only_device": true
+              },
+              {
+                "id": "general.autostart",
+                "title": "Start with this computer",
+                "help": "Open Aura automatically when you sign in on desktop.",
+                "kind": "switch",
+                "search_terms": [
+                  "start with computer",
+                  "autostart",
+                  "startup",
+                  "login",
+                  "mulai otomatis"
+                ],
+                "local_only_device": true
+              },
+              {
+                "id": "general.shortcut",
+                "title": "Call Aura from anywhere",
+                "help": "Global desktop keyboard shortcut to open Aura.",
+                "kind": "action",
+                "search_terms": [
+                  "shortcut",
+                  "hotkey",
+                  "keyboard",
+                  "wayland",
+                  "pintasan",
+                  "pintas"
+                ],
+                "local_only_device": true
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "safety",
+        "title": "Safety",
+        "description": "What Aura can do, privacy, automatic checker, and fixed limits.",
+        "route": "/settings/safety",
+        "order": 2,
+        "groups": [
+          {
+            "id": "freedom",
+            "title": "Freedom \u0026 protection",
+            "rows": [
+              {
+                "id": "safety.approval_mode",
+                "title": "When Aura asks first",
+                "help": "Control whether Aura asks before taking actions.",
+                "kind": "choice",
+                "fields": [
+                  "/security/approval_mode"
+                ],
+                "search_terms": [
+                  "approval",
+                  "permission",
+                  "ask first",
+                  "freedom",
+                  "safety",
+                  "persetujuan",
+                  "izin",
+                  "keamanan"
+                ]
+              },
+              {
+                "id": "safety.sandbox_mode",
+                "title": "Sandbox protection",
+                "help": "Keep shell and file actions contained inside isolated sandboxes.",
+                "kind": "choice",
+                "fields": [
+                  "/security/sandbox_mode"
+                ],
+                "search_terms": [
+                  "sandbox",
+                  "isolation",
+                  "containment",
+                  "keamanan"
+                ],
+                "restart_hint": "restart"
+              }
+            ]
+          },
+          {
+            "id": "abilities",
+            "title": "What Aura can do",
+            "rows": [
+              {
+                "id": "safety.ability_web",
+                "title": "Search and read the web",
+                "help": "Search online and read public web pages.",
+                "kind": "switch",
+                "fields": [
+                  "/capabilities/enabled"
+                ],
+                "search_terms": [
+                  "web",
+                  "search",
+                  "internet",
+                  "read web",
+                  "cari",
+                  "penelusuran",
+                  "web"
+                ],
+                "restart_hint": "restart_on_enable",
+                "route": "/settings/safety/abilities"
+              },
+              {
+                "id": "safety.ability_files_commands",
+                "title": "Files and commands",
+                "help": "Read and edit project files, run terminal commands, and use the sandboxed code interpreter.",
+                "kind": "switch",
+                "fields": [
+                  "/capabilities/enabled"
+                ],
+                "search_terms": [
+                  "files",
+                  "commands",
+                  "terminal",
+                  "shell",
+                  "code interpreter",
+                  "berkas",
+                  "perintah"
+                ],
+                "restart_hint": "restart_on_enable",
+                "route": "/settings/safety/abilities"
+              },
+              {
+                "id": "safety.ability_browser",
+                "title": "Use a web browser",
+                "help": "Navigate interactive websites inside a sandboxed browser.",
+                "kind": "switch",
+                "fields": [
+                  "/capabilities/enabled"
+                ],
+                "search_terms": [
+                  "browser",
+                  "website",
+                  "headless",
+                  "peramban"
+                ],
+                "restart_hint": "restart_on_enable",
+                "route": "/settings/safety/abilities"
+              },
+              {
+                "id": "safety.ability_screen",
+                "title": "Control a screen",
+                "help": "View and operate a desktop screen with live pause and takeover.",
+                "kind": "switch",
+                "fields": [
+                  "/capabilities/enabled",
+                  "/desktop/enabled"
+                ],
+                "search_terms": [
+                  "screen",
+                  "desktop",
+                  "astral",
+                  "control screen",
+                  "layar",
+                  "kontrol layar"
+                ],
+                "restart_hint": "restart_on_enable",
+                "route": "/settings/safety/abilities"
+              },
+              {
+                "id": "safety.ability_smarthome",
+                "title": "Smart home",
+                "help": "Connect to Home Assistant to check and control home devices.",
+                "kind": "switch",
+                "fields": [
+                  "/smarthome/enabled"
+                ],
+                "search_terms": [
+                  "smart home",
+                  "home assistant",
+                  "lights",
+                  "thermostat",
+                  "rumah pintar",
+                  "lampu"
+                ],
+                "restart_hint": "restart_on_enable",
+                "route": "/settings/safety/abilities"
+              },
+              {
+                "id": "safety.ability_meetings",
+                "title": "Meetings",
+                "help": "Join or record meetings and take notes.",
+                "kind": "switch",
+                "fields": [
+                  "/meetings/enabled"
+                ],
+                "search_terms": [
+                  "meetings",
+                  "meeting",
+                  "notes",
+                  "transcript",
+                  "rapat",
+                  "transkrip"
+                ],
+                "route": "/settings/safety/abilities"
+              },
+              {
+                "id": "safety.ability_calls",
+                "title": "Phone calls \u0026 Discord live voice",
+                "help": "Place or answer phone calls and join allowlisted Discord voice channels.",
+                "kind": "switch",
+                "fields": [
+                  "/telephony/enabled",
+                  "/capabilities/enabled"
+                ],
+                "search_terms": [
+                  "phone",
+                  "calls",
+                  "telephony",
+                  "discord voice",
+                  "telepon",
+                  "panggilan"
+                ],
+                "restart_hint": "restart_on_enable",
+                "route": "/settings/safety/abilities"
+              },
+              {
+                "id": "safety.ability_buying",
+                "title": "Buying things",
+                "help": "Allow owner-approved purchases using a capped spending card.",
+                "kind": "switch",
+                "fields": [
+                  "/purchases/enabled"
+                ],
+                "search_terms": [
+                  "buying",
+                  "purchases",
+                  "card",
+                  "payment",
+                  "shopping",
+                  "belanja",
+                  "pembelian",
+                  "bayar"
+                ],
+                "restart_hint": "restart_on_enable",
+                "route": "/settings/safety/abilities"
+              }
+            ]
+          },
+          {
+            "id": "privacy",
+            "title": "Privacy",
+            "rows": [
+              {
+                "id": "safety.privacy_mode",
+                "title": "Where your data goes",
+                "help": "Choose between cloud AI, scrubbing sensitive details first, or keeping AI strictly on this computer.",
+                "kind": "choice",
+                "fields": [
+                  "/privacy/mode",
+                  "/privacy/egress_scrub",
+                  "/privacy/local_ner_enabled",
+                  "/privacy/classes",
+                  "/privacy/custom_terms"
+                ],
+                "search_terms": [
+                  "privacy",
+                  "local only",
+                  "scrub",
+                  "private",
+                  "never leave",
+                  "privasi",
+                  "lokal",
+                  "rahasia"
+                ],
+                "route": "/settings/safety/privacy"
+              }
+            ]
+          },
+          {
+            "id": "more",
+            "title": "More",
+            "rows": [
+              {
+                "id": "safety.checker",
+                "title": "Automatic checker",
+                "help": "Second-opinion safety review on sensitive actions.",
+                "kind": "link",
+                "fields": [
+                  "/reviewer/enabled",
+                  "/reviewer/advisory_on_escalated",
+                  "/reviewer/model_route",
+                  "/reviewer/budget/daily_cap_micros",
+                  "/reviewer/budget/monthly_cap_micros"
+                ],
+                "search_terms": [
+                  "checker",
+                  "reviewer",
+                  "second opinion",
+                  "audit",
+                  "pemeriksa"
+                ],
+                "route": "/settings/safety/checker"
+              },
+              {
+                "id": "safety.limits",
+                "title": "Limits nobody can change",
+                "help": "Hard constitution boundaries that neither Aura nor prompts can override.",
+                "kind": "link",
+                "fields": [
+                  "/constitution/enabled",
+                  "/constitution/required",
+                  "/constitution/anchor_path"
+                ],
+                "search_terms": [
+                  "limits",
+                  "constitution",
+                  "hard rules",
+                  "boundaries",
+                  "aturan tetap",
+                  "batasan"
+                ],
+                "route": "/settings/safety/limits"
+              },
+              {
+                "id": "safety.heir",
+                "title": "If something happens to you",
+                "help": "Grace window and handoff settings if you cannot reach Aura.",
+                "kind": "link",
+                "fields": [
+                  "/constitution/dead_man_grace_hours"
+                ],
+                "search_terms": [
+                  "heir",
+                  "legacy",
+                  "dead man",
+                  "emergency",
+                  "ahli waris",
+                  "darurat"
+                ],
+                "route": "/settings/safety/heir"
+              },
+              {
+                "id": "safety.buying",
+                "title": "Buying things",
+                "help": "Spending card issuer, approval rules, and allowed payment hosts.",
+                "kind": "link",
+                "fields": [
+                  "/purchases/require_biometric_app_approval",
+                  "/purchases/issuer/provider",
+                  "/purchases/issuer/api_key_ref",
+                  "/purchases/allowed_psp_hosts"
+                ],
+                "search_terms": [
+                  "buying",
+                  "purchases",
+                  "spending card",
+                  "issuer",
+                  "belanja",
+                  "pembelian"
+                ],
+                "route": "/settings/safety/buying"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "ai",
+        "title": "AI model and spending",
+        "description": "Monthly cost breakdown, daily and monthly spending limits, and connected AIs.",
+        "route": "/settings/ai",
+        "order": 3,
+        "groups": [
+          {
+            "id": "spending",
+            "title": "Cost \u0026 spending limits",
+            "rows": [
+              {
+                "id": "ai.cost_summary",
+                "title": "Spent this month",
+                "help": "See what each part of Aura spent and drill into top items.",
+                "kind": "state",
+                "search_terms": [
+                  "cost",
+                  "spent",
+                  "spending",
+                  "bill",
+                  "money",
+                  "usage",
+                  "biaya",
+                  "pengeluaran",
+                  "uang"
+                ]
+              },
+              {
+                "id": "ai.daily_limit",
+                "title": "Daily limit",
+                "help": "Maximum AI spend per day across Aura.",
+                "kind": "number",
+                "fields": [
+                  "/usage/daily_budget_micros",
+                  "/usage/currency"
+                ],
+                "search_terms": [
+                  "daily limit",
+                  "daily budget",
+                  "spending cap",
+                  "limit",
+                  "batas harian",
+                  "anggaran harian"
+                ]
+              },
+              {
+                "id": "ai.monthly_limit",
+                "title": "Monthly limit",
+                "help": "Maximum AI spend per calendar month.",
+                "kind": "number",
+                "fields": [
+                  "/usage/monthly_budget_micros"
+                ],
+                "search_terms": [
+                  "monthly limit",
+                  "monthly budget",
+                  "batas bulanan",
+                  "anggaran bulanan"
+                ]
+              },
+              {
+                "id": "ai.pool_limits",
+                "title": "Background \u0026 automation limits",
+                "help": "Separate daily and monthly caps for automations, memory upkeep, and self-improvement.",
+                "kind": "number",
+                "fields": [
+                  "/usage/proactive_daily_budget_micros",
+                  "/usage/proactive_monthly_budget_micros",
+                  "/usage/self_improvement_daily_budget_micros",
+                  "/usage/self_improvement_monthly_budget_micros",
+                  "/usage/consolidation_daily_budget_micros",
+                  "/usage/consolidation_monthly_budget_micros"
+                ],
+                "search_terms": [
+                  "automation budget",
+                  "upkeep budget",
+                  "proactive limit",
+                  "batas otomatisasi"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "which_ai",
+            "title": "Which AI does what",
+            "rows": [
+              {
+                "id": "ai.routes",
+                "title": "Which AI does what",
+                "help": "Choose your everyday AI, deep thinking AI, quick AI, and fallbacks.",
+                "kind": "choice",
+                "fields": [
+                  "/model_routes/*/candidates",
+                  "/models/routing/*",
+                  "/models/adaptive/enabled",
+                  "/models/adaptive/fast_route",
+                  "/models/adaptive/deep_route",
+                  "/models/adaptive/edge_route"
+                ],
+                "search_terms": [
+                  "model",
+                  "ai",
+                  "everyday",
+                  "deep",
+                  "fast",
+                  "fallback",
+                  "route",
+                  "model ai",
+                  "pilihan ai"
+                ]
+              },
+              {
+                "id": "ai.pictures",
+                "title": "Pictures",
+                "help": "Model and spending limits for creating and editing images.",
+                "kind": "choice",
+                "fields": [
+                  "/image_generation/enabled",
+                  "/image_generation/route/primary",
+                  "/image_generation/route/fallbacks",
+                  "/image_generation/daily_budget_micros",
+                  "/image_generation/monthly_budget_micros"
+                ],
+                "search_terms": [
+                  "pictures",
+                  "images",
+                  "image generation",
+                  "draw",
+                  "gambar",
+                  "buat gambar"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "providers",
+            "title": "Your AIs",
+            "rows": [
+              {
+                "id": "ai.providers",
+                "title": "Your AIs",
+                "help": "Connect cloud providers or local Ollama models and manage keys.",
+                "kind": "action",
+                "fields": [
+                  "/models/providers/*/api_key_ref",
+                  "/models/providers/*/base_url",
+                  "/models/providers/*/protocol",
+                  "/models/definitions/*/model",
+                  "/models/definitions/*/provider",
+                  "/models/definitions/*/api_key_ref",
+                  "/models/definitions/*/base_url",
+                  "/models/definitions/*/protocol"
+                ],
+                "search_terms": [
+                  "provider",
+                  "openai",
+                  "anthropic",
+                  "claude",
+                  "gemini",
+                  "ollama",
+                  "openrouter",
+                  "key",
+                  "penyedia ai",
+                  "kunci ai"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "channels",
+        "title": "Channels",
+        "description": "Messengers, email, who may write to Aura, and where Aura sends alerts.",
+        "route": "/settings/channels",
+        "order": 4,
+        "groups": [
+          {
+            "id": "messengers",
+            "title": "Connected channels",
+            "rows": [
+              {
+                "id": "channels.telegram",
+                "title": "Telegram",
+                "help": "Chat with Aura on Telegram.",
+                "kind": "link",
+                "fields": [
+                  "/channels/telegram/enabled",
+                  "/channels/telegram/accounts[]/name",
+                  "/channels/telegram/accounts[]/bot_token_ref",
+                  "/channels/telegram/accounts[]/allowed_user_ids",
+                  "/channels/telegram/accounts[]/allowed_chat_ids",
+                  "/channels/telegram/accounts[]/accept_private_chats"
+                ],
+                "search_terms": [
+                  "telegram",
+                  "messenger",
+                  "chat",
+                  "pesan"
+                ],
+                "route": "/settings/channels/telegram"
+              },
+              {
+                "id": "channels.discord",
+                "title": "Discord",
+                "help": "Chat with Aura in Discord DMs or allowlisted servers.",
+                "kind": "link",
+                "fields": [
+                  "/channels/discord/enabled",
+                  "/channels/discord/accounts[]/name",
+                  "/channels/discord/accounts[]/bot_token_ref",
+                  "/channels/discord/accounts[]/allowed_user_ids",
+                  "/channels/discord/accounts[]/allowed_channel_ids",
+                  "/channels/discord/accounts[]/allowed_guild_ids",
+                  "/channels/discord/accounts[]/accept_dms"
+                ],
+                "search_terms": [
+                  "discord",
+                  "messenger",
+                  "server"
+                ],
+                "route": "/settings/channels/discord"
+              },
+              {
+                "id": "channels.email",
+                "title": "Email",
+                "help": "Connect IMAP and SMTP accounts.",
+                "kind": "link",
+                "fields": [
+                  "/channels/email/enabled",
+                  "/channels/email/accounts[]/name",
+                  "/channels/email/accounts[]/address",
+                  "/channels/email/accounts[]/allowed_senders"
+                ],
+                "search_terms": [
+                  "email",
+                  "mail",
+                  "imap",
+                  "smtp",
+                  "surel"
+                ],
+                "route": "/settings/channels/email"
+              },
+              {
+                "id": "channels.slack",
+                "title": "Slack",
+                "help": "Connect a Slack workspace.",
+                "kind": "link",
+                "fields": [
+                  "/channels/slack/enabled",
+                  "/channels/slack/bot_token_ref",
+                  "/channels/slack/app_token_ref",
+                  "/channels/slack/allowed_user_ids",
+                  "/channels/slack/allowed_conversation_ids"
+                ],
+                "search_terms": [
+                  "slack",
+                  "workspace"
+                ],
+                "restart_hint": "restart",
+                "route": "/settings/channels/slack"
+              },
+              {
+                "id": "channels.matrix",
+                "title": "Matrix",
+                "help": "Connect an end-to-end encrypted Matrix account.",
+                "kind": "link",
+                "fields": [
+                  "/channels/matrix/enabled",
+                  "/channels/matrix/homeserver",
+                  "/channels/matrix/user_id",
+                  "/channels/matrix/access_token_ref",
+                  "/channels/matrix/allowed_user_ids",
+                  "/channels/matrix/allowed_room_ids"
+                ],
+                "search_terms": [
+                  "matrix",
+                  "element",
+                  "e2ee"
+                ],
+                "restart_hint": "restart",
+                "route": "/settings/channels/matrix"
+              }
+            ]
+          },
+          {
+            "id": "who_and_where",
+            "title": "Who may write \u0026 where Aura sends",
+            "rows": [
+              {
+                "id": "channels.owner_identities",
+                "title": "Who counts as you",
+                "help": "Messenger and email accounts recognized as the owner. Changing this requires proof.",
+                "kind": "action",
+                "fields": [
+                  "/owner/identities"
+                ],
+                "search_terms": [
+                  "who may write",
+                  "owner identity",
+                  "identities",
+                  "guest",
+                  "siapa boleh menulis",
+                  "identitas pemilik"
+                ]
+              },
+              {
+                "id": "channels.broadcast_destinations",
+                "title": "Where Aura sends alerts",
+                "help": "Choose which channels receive questions that need you and automation results.",
+                "kind": "choice",
+                "fields": [
+                  "/broadcast/owner_destination",
+                  "/broadcast/destinations/*",
+                  "/broadcast/fallback/*"
+                ],
+                "search_terms": [
+                  "destinations",
+                  "broadcast",
+                  "alerts",
+                  "questions",
+                  "tujuan pesan",
+                  "saluran"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "sign_in",
+        "title": "Phones and computers",
+        "description": "Paired phones, active browser sessions, passkeys, and remote connection.",
+        "route": "/settings/sign-in",
+        "order": 5,
+        "groups": [
+          {
+            "id": "devices",
+            "title": "Connected devices \u0026 sign-in",
+            "rows": [
+              {
+                "id": "sign_in.connect_phone",
+                "title": "Connect a phone",
+                "help": "Show a pairing code or QR code for a new phone.",
+                "kind": "action",
+                "search_terms": [
+                  "connect phone",
+                  "pair",
+                  "qr",
+                  "phone",
+                  "mobile",
+                  "hubungkan ponsel",
+                  "hp",
+                  "kode qr"
+                ]
+              },
+              {
+                "id": "sign_in.sessions",
+                "title": "Active devices \u0026 sessions",
+                "help": "Review paired devices, sign out browsers, and set how long sign-ins stay active.",
+                "kind": "state",
+                "fields": [
+                  "/channels/app/web/stay_days",
+                  "/channels/app/web/max_days",
+                  "/channels/app/max_devices",
+                  "/channels/app/device_idle_expiry"
+                ],
+                "search_terms": [
+                  "sessions",
+                  "devices",
+                  "sign out",
+                  "browsers",
+                  "active",
+                  "sesi",
+                  "perangkat",
+                  "keluar"
+                ]
+              },
+              {
+                "id": "sign_in.passkeys",
+                "title": "Passkeys",
+                "help": "Add or remove passkeys used to sign in and confirm sensitive changes.",
+                "kind": "action",
+                "search_terms": [
+                  "passkey",
+                  "passkeys",
+                  "webauthn",
+                  "fingerprint",
+                  "face id",
+                  "kunci sandi",
+                  "masuk"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "connection",
+            "title": "Connection",
+            "rows": [
+              {
+                "id": "sign_in.remote_connection",
+                "title": "Reach Aura away from home",
+                "help": "Encrypted relay connection or your own HTTPS phone address.",
+                "kind": "state",
+                "fields": [
+                  "/channels/app/relay/enabled",
+                  "/channels/app/relay/url",
+                  "/channels/app/phone_address",
+                  "/channels/app/public_base_url"
+                ],
+                "search_terms": [
+                  "remote",
+                  "relay",
+                  "phone address",
+                  "outside home",
+                  "koneksi jarak jauh",
+                  "alamat"
+                ]
+              },
+              {
+                "id": "sign_in.push_service",
+                "title": "Use Aura's service for notifications",
+                "help": "Deliver encrypted text-free push notifications to your phones.",
+                "kind": "switch",
+                "fields": [
+                  "/channels/app/push/gateway_allowed"
+                ],
+                "search_terms": [
+                  "push",
+                  "push service",
+                  "notification service",
+                  "gateway",
+                  "layanan notifikasi"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "voice",
+        "title": "Voice",
+        "description": "How Aura sounds, when it speaks, voice notes, and Talk limits.",
+        "route": "/settings/voice",
+        "order": 6,
+        "groups": [
+          {
+            "id": "speaking",
+            "title": "Voice \u0026 speaking",
+            "rows": [
+              {
+                "id": "voice.reply_mode",
+                "title": "When Aura speaks",
+                "help": "Off, only when you send voice, or always reply aloud.",
+                "kind": "choice",
+                "fields": [
+                  "/speech/tts/enabled",
+                  "/speech/tts/reply_mode",
+                  "/speech/tts/fallback_to_text"
+                ],
+                "search_terms": [
+                  "when it speaks",
+                  "voice replies",
+                  "tts",
+                  "speak",
+                  "suara",
+                  "bicara",
+                  "kapan bicara"
+                ]
+              },
+              {
+                "id": "voice.voice_picker",
+                "title": "Voice \u0026 speed",
+                "help": "Choose Aura's speaking voice, provider, and playback speed.",
+                "kind": "choice",
+                "fields": [
+                  "/speech/tts_provider",
+                  "/speech/tts/voice",
+                  "/speech/tts/speed",
+                  "/speech/tts/format"
+                ],
+                "search_terms": [
+                  "voice",
+                  "speed",
+                  "accent",
+                  "hear",
+                  "pilih suara",
+                  "kecepatan"
+                ]
+              },
+              {
+                "id": "voice.listening",
+                "title": "Voice notes",
+                "help": "Transcribe spoken messages sent to Aura.",
+                "kind": "choice",
+                "fields": [
+                  "/speech/voice_notes/enabled",
+                  "/speech/stt_provider",
+                  "/speech/voice_notes/default_language"
+                ],
+                "search_terms": [
+                  "voice notes",
+                  "transcription",
+                  "microphone",
+                  "stt",
+                  "pesan suara",
+                  "transkripsi"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "talk_and_calls",
+            "title": "Talk \u0026 calls",
+            "rows": [
+              {
+                "id": "voice.talk",
+                "title": "Live Talk",
+                "help": "Live conversation mode, camera vision during Talk, and per-session spending limit.",
+                "kind": "choice",
+                "fields": [
+                  "/talk/realtime/adapter",
+                  "/talk/realtime/full_duplex",
+                  "/talk/realtime/max_session_usd",
+                  "/talk/realtime/max_session_duration",
+                  "/talk/realtime/vision_enabled"
+                ],
+                "search_terms": [
+                  "talk",
+                  "live voice",
+                  "talk limit",
+                  "percakapan suara",
+                  "batas bicara"
+                ]
+              },
+              {
+                "id": "voice.telephony",
+                "title": "Phone call limits",
+                "help": "Per-call and monthly spending limits for phone calls.",
+                "kind": "number",
+                "fields": [
+                  "/telephony/max_call_usd",
+                  "/telephony/monthly_budget_usd",
+                  "/telephony/max_call_duration"
+                ],
+                "search_terms": [
+                  "phone calls",
+                  "call budget",
+                  "telephony",
+                  "panggilan telepon"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "advanced",
+        "title": "Advanced",
+        "description": "Saved keys, portable data copies, change history, developers, and all settings.",
+        "route": "/settings/advanced",
+        "order": 7,
+        "groups": [
+          {
+            "id": "tools",
+            "title": "Keys, data \u0026 history",
+            "rows": [
+              {
+                "id": "advanced.keys",
+                "title": "Saved keys",
+                "help": "See encrypted secrets stored in Aura's vault, what uses them, and when they were last used.",
+                "kind": "link",
+                "search_terms": [
+                  "saved keys",
+                  "secrets",
+                  "vault",
+                  "credentials",
+                  "kunci tersimpan",
+                  "rahasia"
+                ],
+                "advanced_subpage": "keys",
+                "route": "/settings/advanced/keys"
+              },
+              {
+                "id": "advanced.data",
+                "title": "Your data",
+                "help": "Save an encrypted copy, open a copy on a new computer, or delete everything.",
+                "kind": "link",
+                "fields": [
+                  "/archive/directory",
+                  "/archive/default_encrypted"
+                ],
+                "search_terms": [
+                  "data",
+                  "copy",
+                  "export",
+                  "import",
+                  "move",
+                  "delete everything",
+                  "erase",
+                  "salinan",
+                  "ekspor",
+                  "impor",
+                  "pindah",
+                  "hapus semua"
+                ],
+                "advanced_subpage": "data",
+                "route": "/settings/advanced/data"
+              },
+              {
+                "id": "advanced.changes",
+                "title": "What was changed",
+                "help": "Review every settings change and undo individual changes.",
+                "kind": "link",
+                "search_terms": [
+                  "changes",
+                  "history",
+                  "undo",
+                  "revisions",
+                  "rollback",
+                  "riwayat",
+                  "perubahan",
+                  "urungkan"
+                ],
+                "advanced_subpage": "changes",
+                "route": "/settings/advanced/changes"
+              },
+              {
+                "id": "advanced.all",
+                "title": "All settings",
+                "help": "Full searchable settings tree with YAML export and import.",
+                "kind": "link",
+                "search_terms": [
+                  "all settings",
+                  "raw",
+                  "yaml",
+                  "advanced",
+                  "semua pengaturan"
+                ],
+                "advanced_subpage": "all",
+                "route": "/settings/advanced/all"
+              },
+              {
+                "id": "advanced.developers",
+                "title": "For developers",
+                "help": "API keys, HTTP chat, MCP server, agent federation, telemetry, and server address.",
+                "kind": "link",
+                "fields": [
+                  "/server/host",
+                  "/server/port",
+                  "/channels/http/enabled",
+                  "/channels/http/listen_address",
+                  "/mcp_server/enabled",
+                  "/mcp_server/http_enabled",
+                  "/federation/a2a_server_enabled",
+                  "/federation/a2a_client_enabled",
+                  "/delegation/enabled",
+                  "/telemetry/exporter",
+                  "/telemetry/endpoint",
+                  "/diagnostics/enabled",
+                  "/logging/level"
+                ],
+                "search_terms": [
+                  "developers",
+                  "api keys",
+                  "http",
+                  "mcp server",
+                  "federation",
+                  "telemetry",
+                  "webhooks",
+                  "pengembang",
+                  "kunci api"
+                ],
+                "advanced_subpage": "developers",
+                "route": "/settings/advanced/developers"
+              },
+              {
+                "id": "advanced.sync",
+                "title": "Sync with Git",
+                "help": "Keep skills and templates synced with a Git repository.",
+                "kind": "action",
+                "fields": [
+                  "/sync/enabled",
+                  "/sync/remote",
+                  "/sync/branch",
+                  "/sync/interval"
+                ],
+                "search_terms": [
+                  "git sync",
+                  "sync",
+                  "repository",
+                  "git",
+                  "sinkronisasi"
+                ]
+              },
+              {
+                "id": "advanced.health_link",
+                "title": "Health and updates",
+                "help": "Backups, software updates, runtimes, self-improvement, and diagnostics.",
+                "kind": "link",
+                "search_terms": [
+                  "health",
+                  "backups",
+                  "updates",
+                  "self improvement",
+                  "incidents",
+                  "kesehatan",
+                  "cadangan",
+                  "pembaruan"
+                ],
+                "route": "/health"
+              }
+            ]
+          }
+        ]
       }
     ],
     "palettes": [

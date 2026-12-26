@@ -186,7 +186,7 @@ func TestHotReloadModelRegistryAgentRegistryBroadcastUsageAndLogging(t *testing.
 			"format": "json",
 		},
 		"usage": map[string]any{
-			"daily_budget_micros": 25_000_000,
+			"daily_budget_micros": 18_000_000,
 		},
 		"broadcast": map[string]any{
 			"quiet_hours": map[string]any{
@@ -225,7 +225,7 @@ func TestHotReloadModelRegistryAgentRegistryBroadcastUsageAndLogging(t *testing.
 	if logCtrl.Level() != slog.LevelDebug || logCtrl.Format() != "json" {
 		t.Fatalf("logging not hot-reloaded: level=%v format=%q", logCtrl.Level(), logCtrl.Format())
 	}
-	if st, err := ledger.Status(ctx); err != nil || st.DailyCapMicros != 25_000_000 {
+	if st, err := ledger.Status(ctx); err != nil || st.DailyCapMicros != 18_000_000 {
 		t.Fatalf("usage ledger not hot-reloaded: st=%+v err=%v", st, err)
 	}
 	if pol := bcaster.PolicySnapshot(); !pol.Quiet.Enabled {

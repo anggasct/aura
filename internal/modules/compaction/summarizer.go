@@ -10,6 +10,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"github.com/anggasct/aura/internal/platform/model"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 const maxSummarizerOutputTokens = 1 << 20
@@ -226,6 +227,10 @@ func (s *LLMSummarizer) Summarize(ctx context.Context, req *SummarizeRequest) (*
 		}
 	}
 	ctx = model.EnsureSessionID(ctx, cmp.Or(req.SessionID, "bg:compaction"))
+	ctx = usage.WithAttribution(ctx, &usage.Attribution{
+		SessionID: req.SessionID,
+		ScopeKey:  "summary:" + cmp.Or(req.SessionID, "compaction"),
+	})
 	var collected strings.Builder
 	oversized := false
 	for response, err := range s.llm.GenerateContent(ctx, &aurallm.LLMRequest{

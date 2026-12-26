@@ -33,6 +33,12 @@ const (
 	ActionBackupSave     = "backup_save"
 	ActionUpdateAuto     = "update_auto"
 	ActionImproveLevel   = "improve_level"
+	ActionConfigUndo     = "config_undo"
+	ActionAPIKeyManage   = "api_key_manage"
+	ActionDataCopy       = "data_copy"
+	ActionDataImport     = "data_import"
+	ActionDataErase      = "data_erase"
+	ActionWebAuthnDelete = "webauthn_delete"
 )
 
 func ValidActionKind(kind string) bool {
@@ -40,7 +46,9 @@ func ValidActionKind(kind string) bool {
 	case ActionConfigApply, ActionConfigRollback, ActionConfigImport,
 		ActionSecretWrite, ActionSecretDelete, ActionSystemRestart,
 		ActionBackupGoBack, ActionBackupPlace, ActionBackupSave,
-		ActionUpdateAuto, ActionImproveLevel:
+		ActionUpdateAuto, ActionImproveLevel,
+		ActionConfigUndo, ActionAPIKeyManage, ActionDataCopy,
+		ActionDataImport, ActionDataErase, ActionWebAuthnDelete:
 		return true
 	default:
 		return false
@@ -77,6 +85,43 @@ func BuildUpdateAutoPayloadSHA256(look, auto string) string {
 
 func BuildImproveLevelPayloadSHA256(level string) string {
 	return hashNULFields(ActionImproveLevel, strings.TrimSpace(level))
+}
+
+func BuildConfigUndoPayloadSHA256(targetRevision int64, restartAfterApply bool) (string, error) {
+	return CanonicalSHA256(map[string]any{
+		"action":              ActionConfigUndo,
+		"target_revision":     targetRevision,
+		"restart_after_apply": restartAfterApply,
+	})
+}
+
+func BuildAPIKeyCreatePayloadSHA256(name string, scopes []string, expiresAt string) (string, error) {
+	normScopes := make([]string, 0, len(scopes))
+	for _, sc := range scopes {
+		if trimmed := strings.TrimSpace(sc); trimmed != "" {
+			normScopes = append(normScopes, trimmed)
+		}
+	}
+	return CanonicalSHA256(map[string]any{
+		"action":     "create",
+		"name":       strings.TrimSpace(name),
+		"scopes":     normScopes,
+		"expires_at": strings.TrimSpace(expiresAt),
+	})
+}
+
+func BuildAPIKeyDeletePayloadSHA256(id string) (string, error) {
+	return CanonicalSHA256(map[string]any{
+		"action": "delete",
+		"id":     strings.TrimSpace(id),
+	})
+}
+
+func BuildWebAuthnDeletePayloadSHA256(credentialID string) (string, error) {
+	return CanonicalSHA256(map[string]any{
+		"action":        ActionWebAuthnDelete,
+		"credential_id": strings.TrimSpace(credentialID),
+	})
 }
 
 type Challenge struct {

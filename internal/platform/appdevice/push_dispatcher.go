@@ -162,6 +162,18 @@ func isFallbackEligibleEvent(eventType string) bool {
 	}
 }
 
+func isNeedsMeTierEvent(eventType, priority string, bypassQuietHours bool) bool {
+	if bypassQuietHours || priority == PushPriorityUrgent || priority == PushPriorityTimeSensitive {
+		return true
+	}
+	switch eventType {
+	case PushEventApproval, PushEventClarification, PushEventIncomingCall, PushEventResolved, PushEventTest:
+		return true
+	default:
+		return false
+	}
+}
+
 func fallbackDelayForEvent(eventType string) time.Duration {
 	if eventType == PushEventIncomingCall {
 		return incomingCallFallback
@@ -335,6 +347,9 @@ func (d *PushDispatcher) Notify(ctx context.Context, req *NotifyRequest) error {
 			continue
 		}
 		if d.foreground != nil && d.foreground.IsDeviceForeground(dev.ID) {
+			continue
+		}
+		if dev.NotificationTier != NotificationTierAllFinished && !isNeedsMeTierEvent(req.EventType, priority, req.BypassQuietHours) {
 			continue
 		}
 		targets = append(targets, dev)

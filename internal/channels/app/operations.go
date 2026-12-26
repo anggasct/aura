@@ -579,6 +579,10 @@ func writeOperationError(w http.ResponseWriter, err error) {
 			writeAppError(w, http.StatusConflict, ErrorCodeRewindConflict, text)
 			return
 		}
+		if fault.HasCode(err, appdevice.ErrorCodeLastSignInMethod) {
+			writeAppError(w, http.StatusConflict, ErrorCodeLastSignInMethod, text)
+			return
+		}
 		writeAppError(w, http.StatusUnprocessableEntity, ErrorCodeOperationFailed, text)
 	default:
 		writeAppError(w, http.StatusUnprocessableEntity, ErrorCodeOperationFailed, text)

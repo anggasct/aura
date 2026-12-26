@@ -30,6 +30,7 @@ type Attribution struct {
 	BudgetPool     string
 	ScopeKey       string
 	GroupKey       string
+	SessionID      string
 }
 
 type attributionContextKey struct{}
@@ -78,6 +79,9 @@ func mergeAttribution(ctx context.Context, base *Attribution) Attribution {
 	}
 	if override.GroupKey != "" {
 		out.GroupKey = override.GroupKey
+	}
+	if override.SessionID != "" {
+		out.SessionID = override.SessionID
 	}
 	return out
 }
@@ -137,6 +141,7 @@ func (b *Budgeted) GenerateContent(ctx context.Context, req *llm.LLMRequest, str
 			BudgetPool:               attr.BudgetPool,
 			ScopeKey:                 attr.ScopeKey,
 			GroupKey:                 attr.GroupKey,
+			SessionID:                attr.SessionID,
 			KnownInputTokens:         inputTokens,
 			RequestedMaxOutputTokens: requestedMaxOutput(req),
 		})

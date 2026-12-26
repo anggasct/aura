@@ -160,7 +160,7 @@ func (s *DefaultService) Generate(ctx context.Context, req *GenerateRequest) ([]
 	cand := cands[0]
 
 	invocationID := cmp.Or(strings.TrimSpace(req.InvocationID), newRandomID("imggen-"))
-	res, err := s.reserveBudget(ctx, invocationID, cands, req.AgentID, req.OwnerID, req.PrincipalClass, count, string(quality), size)
+	res, err := s.reserveBudget(ctx, invocationID, cands, req.AgentID, req.OwnerID, req.PrincipalClass, req.SessionID, count, string(quality), size)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +285,7 @@ func (s *DefaultService) Edit(ctx context.Context, req *EditRequest) ([]Generate
 	cand := cands[0]
 
 	invocationID := cmp.Or(strings.TrimSpace(req.InvocationID), newRandomID("imgedit-"))
-	res, err := s.reserveBudget(ctx, invocationID, cands, req.AgentID, req.OwnerID, req.PrincipalClass, count, string(quality), size)
+	res, err := s.reserveBudget(ctx, invocationID, cands, req.AgentID, req.OwnerID, req.PrincipalClass, req.SessionID, count, string(quality), size)
 	if err != nil {
 		return nil, err
 	}
@@ -408,10 +408,18 @@ func (s *DefaultService) selectPreFlightCandidates(op OperationKind, routeOverri
 	return nil, errorf(ErrorCodeCapabilityUnsupported, "no eligible image generation provider is available")
 }
 
-func (s *DefaultService) reserveBudget(ctx context.Context, invocationID string, cands []Candidate, agentID, ownerID, principalClass string, count int, quality, size string) (*usage.Reservation, error) {
+func (s *DefaultService) reserveBudget(ctx context.Context, invocationID string, cands []Candidate, agentID, ownerID, principalClass, sessionID string, count int, quality, size string) (*usage.Reservation, error) {
 	candIDs := make([]string, 0, len(cands))
 	for i := range cands {
 		candIDs = append(candIDs, cands[i].DefinitionID)
+	}
+	var scopeKey, groupKey string
+	if attr, ok := usage.AttributionFromContext(ctx); ok {
+		scopeKey = attr.ScopeKey
+		groupKey = attr.GroupKey
+		if sessionID == "" {
+			sessionID = attr.SessionID
+		}
 	}
 	res, err := s.ledger.Reserve(ctx, &usage.ReserveRequest{
 		InvocationID:                invocationID,
@@ -422,6 +430,9 @@ func (s *DefaultService) reserveBudget(ctx context.Context, invocationID string,
 		PrincipalID:                 ownerID,
 		PrincipalClass:              principalClass,
 		BudgetPool:                  usage.PoolImageGen,
+		ScopeKey:                    scopeKey,
+		GroupKey:                    groupKey,
+		SessionID:                   sessionID,
 		EstimatedImages:             count,
 		ImageQuality:                quality,
 		ImageSize:                   size,

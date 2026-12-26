@@ -26,20 +26,22 @@ type pushOptionsResponse struct {
 }
 
 type setDevicePushRequest struct {
-	PushProvider    string `json:"push_provider"`
-	PushTarget      string `json:"push_target"`
-	PushEnvironment string `json:"push_environment,omitempty"`
-	Environment     string `json:"environment,omitempty"`
-	P256DH          string `json:"p256dh,omitempty"`
-	Auth            string `json:"auth,omitempty"`
-	ProjectID       string `json:"project_id,omitempty"`
+	PushProvider     string `json:"push_provider,omitempty"`
+	PushTarget       string `json:"push_target,omitempty"`
+	PushEnvironment  string `json:"push_environment,omitempty"`
+	Environment      string `json:"environment,omitempty"`
+	P256DH           string `json:"p256dh,omitempty"`
+	Auth             string `json:"auth,omitempty"`
+	ProjectID        string `json:"project_id,omitempty"`
+	NotificationTier string `json:"notification_tier,omitempty"`
 }
 
 type setDevicePushResponse struct {
-	DeviceID        string `json:"device_id"`
-	PushProvider    string `json:"push_provider"`
-	PushEnvironment string `json:"push_environment,omitempty"`
-	Registered      bool   `json:"registered"`
+	DeviceID         string `json:"device_id"`
+	PushProvider     string `json:"push_provider,omitempty"`
+	PushEnvironment  string `json:"push_environment,omitempty"`
+	Registered       bool   `json:"registered"`
+	NotificationTier string `json:"notification_tier"`
 }
 
 type pushAckRequest struct {
@@ -205,12 +207,56 @@ func (h *Handler) validatePushProviderAvailability(provider, projectID, p256dh s
 	}
 }
 
+func (h *Handler) handleGetPush(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
+	fresh, found, err := h.store.GetDevice(r.Context(), dev.ID)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	if !found {
+		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "device not found")
+		return
+	}
+	tier := strings.TrimSpace(fresh.NotificationTier)
+	if tier == "" {
+		tier = appdevice.NotificationTierNeedsMe
+	}
+	writeJSON(w, http.StatusOK, setDevicePushResponse{
+		DeviceID:         fresh.ID,
+		PushProvider:     fresh.PushProvider,
+		PushEnvironment:  fresh.PushEnvironment,
+		Registered:       fresh.PushProvider != "" && fresh.PushTarget != "",
+		NotificationTier: tier,
+	})
+}
+
 func (h *Handler) handleSetPush(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
 	var body setDevicePushRequest
 	if !decodeJSONBody(w, r, &body) {
 		return
 	}
 	provider := strings.ToLower(strings.TrimSpace(body.PushProvider))
+	tierRaw := strings.TrimSpace(body.NotificationTier)
+	if provider == "" && strings.TrimSpace(body.PushTarget) == "" && tierRaw != "" {
+		updated, err := h.store.UpdateDeviceNotificationTier(r.Context(), dev.ID, tierRaw)
+		if err != nil {
+			writeFaultError(w, err)
+			return
+		}
+		tier := strings.TrimSpace(updated.NotificationTier)
+		if tier == "" {
+			tier = appdevice.NotificationTierNeedsMe
+		}
+		h.broadcastSettingsChanged(dev.OwnerID, "device_push", 0)
+		writeJSON(w, http.StatusOK, setDevicePushResponse{
+			DeviceID:         updated.ID,
+			PushProvider:     updated.PushProvider,
+			PushEnvironment:  updated.PushEnvironment,
+			Registered:       updated.PushProvider != "" && updated.PushTarget != "",
+			NotificationTier: tier,
+		})
+		return
+	}
 	if err := h.validatePushProviderAvailability(provider, body.ProjectID, body.P256DH); err != nil {
 		writeFaultError(w, err)
 		return
@@ -220,23 +266,30 @@ func (h *Handler) handleSetPush(w http.ResponseWriter, r *http.Request, dev *app
 		env = strings.TrimSpace(body.PushEnvironment)
 	}
 	updated, err := h.store.UpsertDevicePush(r.Context(), &appdevice.UpsertDevicePushRequest{
-		DeviceID:    dev.ID,
-		Provider:    provider,
-		Target:      body.PushTarget,
-		Environment: env,
-		P256DH:      body.P256DH,
-		Auth:        body.Auth,
+		DeviceID:         dev.ID,
+		Provider:         provider,
+		Target:           body.PushTarget,
+		Environment:      env,
+		P256DH:           body.P256DH,
+		Auth:             body.Auth,
+		NotificationTier: tierRaw,
 	}, h.egressResolver)
 	if err != nil {
 		writeFaultError(w, err)
 		return
 	}
+	tier := strings.TrimSpace(updated.NotificationTier)
+	if tier == "" {
+		tier = appdevice.NotificationTierNeedsMe
+	}
 	h.PublishDevicePushChanged(dev.OwnerID, updated.ID, appdevice.PushStatusStateOn, updated.PushProvider)
+	h.broadcastSettingsChanged(dev.OwnerID, "device_push", 0)
 	writeJSON(w, http.StatusOK, setDevicePushResponse{
-		DeviceID:        updated.ID,
-		PushProvider:    updated.PushProvider,
-		PushEnvironment: updated.PushEnvironment,
-		Registered:      true,
+		DeviceID:         updated.ID,
+		PushProvider:     updated.PushProvider,
+		PushEnvironment:  updated.PushEnvironment,
+		Registered:       true,
+		NotificationTier: tier,
 	})
 }
 

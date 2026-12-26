@@ -512,6 +512,12 @@ func (s *Service) reserveBudget(ctx context.Context, budget *BudgetContext, invI
 	if budget != nil {
 		b = *budget
 	}
+	sessionID := b.SessionID
+	if sessionID == "" {
+		if attr, ok := usage.AttributionFromContext(ctx); ok {
+			sessionID = attr.SessionID
+		}
+	}
 	res, err := s.ledger.Reserve(ctx, &usage.ReserveRequest{
 		InvocationID:          invID,
 		Attempt:               attempt,
@@ -521,6 +527,7 @@ func (s *Service) reserveBudget(ctx context.Context, budget *BudgetContext, invI
 		PrincipalClass:        cmp.Or(b.PrincipalClass, "owner"),
 		BudgetPool:            b.BudgetPool,
 		ScopeKey:              b.ScopeKey,
+		SessionID:             sessionID,
 		EstimatedAudioSeconds: estAudioSec,
 		EstimatedTTSChars:     estTTSChars,
 	})

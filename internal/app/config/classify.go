@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -82,6 +83,10 @@ func ApplyMergePatch(target, patch map[string]any) map[string]any {
 }
 
 func ValidateAndClassifyPatch(current *EffectiveConfig, patch, domainOverrides map[string]any) (*PatchPlan, error) {
+	return ValidateAndClassifyPatchWithBaselines(current, patch, domainOverrides, nil)
+}
+
+func ValidateAndClassifyPatchWithBaselines(current *EffectiveConfig, patch, domainOverrides map[string]any, budgetBaselines map[string]int64) (*PatchPlan, error) {
 	if current == nil {
 		return nil, errors.New("current effective config is required")
 	}
@@ -238,6 +243,13 @@ func ValidateAndClassifyPatch(current *EffectiveConfig, patch, domainOverrides m
 		}
 	}
 
+	if budgetReasons := detectBudgetLimitIncreases(current.Config, proposed.Config, budgetBaselines); len(budgetReasons) > 0 {
+		plan.BiometricRequired = true
+		for _, r := range budgetReasons {
+			reasons["budget_limit_increase:"+r] = true
+		}
+	}
+
 	if sensitiveAgentReasons := detectSensitiveAgentChanges(current.Config, proposed.Config); len(sensitiveAgentReasons) > 0 {
 		plan.BiometricRequired = true
 		for _, r := range sensitiveAgentReasons {
@@ -377,6 +389,144 @@ func detectGuardrailLowering(before, after *Config) []string {
 	}
 	if afterWebMax > beforeWebMax {
 		reasons = append(reasons, "channels.app.web.max_days")
+	}
+	return reasons
+}
+
+func extractBudgetCapsMicros(cfg *Config) map[string]int64 {
+	if cfg == nil {
+		return nil
+	}
+	si := selfimprove.Default()
+	if cfg.SelfImprovement != nil {
+		si = *cfg.SelfImprovement
+	}
+	usdToMicros := func(usd float64) int64 {
+		if usd <= 0 || math.IsNaN(usd) || math.IsInf(usd, 0) {
+			return 0
+		}
+		return int64(math.Round(usd * 1_000_000))
+	}
+	return map[string]int64{
+		"usage.daily_budget_micros":                    cfg.Usage.DailyBudgetMicros,
+		"usage.monthly_budget_micros":                  cfg.Usage.MonthlyBudgetMicros,
+		"usage.proactive_daily_budget_micros":          cfg.Usage.ProactiveDailyBudgetMicros,
+		"usage.proactive_monthly_budget_micros":        cfg.Usage.ProactiveMonthlyBudgetMicros,
+		"usage.self_improvement_daily_budget_micros":   cfg.Usage.SelfImprovementDailyBudgetMicros,
+		"usage.self_improvement_monthly_budget_micros": cfg.Usage.SelfImprovementMonthlyBudgetMicros,
+		"usage.consolidation_daily_budget_micros":      cfg.Usage.ConsolidationDailyBudgetMicros,
+		"usage.consolidation_monthly_budget_micros":    cfg.Usage.ConsolidationMonthlyBudgetMicros,
+		"image_generation.daily_budget_micros":         cfg.ImageGeneration.DailyBudgetMicros,
+		"image_generation.monthly_budget_micros":       cfg.ImageGeneration.MonthlyBudgetMicros,
+		"reviewer.budget.daily_cap_micros":             cfg.Reviewer.Budget.DailyCapMicros,
+		"reviewer.budget.monthly_cap_micros":           cfg.Reviewer.Budget.MonthlyCapMicros,
+		"self_improvement.per_proposal_budget_micros":  si.PerProposalBudgetMicros,
+		"talk.realtime.max_session_usd":                usdToMicros(cfg.Talk.Realtime.MaxSessionUSD),
+		"telephony.max_call_usd":                       usdToMicros(cfg.Telephony.MaxCallUSD),
+		"telephony.monthly_budget_usd":                 usdToMicros(cfg.Telephony.MonthlyBudgetUSD),
+	}
+}
+
+func extractBudgetCapValueFromMap(m map[string]any, field string) (int64, bool) {
+	if len(m) == 0 {
+		return 0, false
+	}
+	raw, ok := getNestedMapPath(m, field)
+	if !ok || raw == nil {
+		return 0, false
+	}
+	if strings.HasSuffix(field, "_usd") {
+		var usd float64
+		switch v := raw.(type) {
+		case float64:
+			usd = v
+		case int64:
+			usd = float64(v)
+		case int:
+			usd = float64(v)
+		default:
+			return 0, false
+		}
+		if usd <= 0 || math.IsNaN(usd) || math.IsInf(usd, 0) {
+			return 0, true
+		}
+		return int64(math.Round(usd * 1_000_000)), true
+	}
+	v, ok := asInt64(raw)
+	if !ok {
+		return 0, false
+	}
+	if v < 0 {
+		return 0, true
+	}
+	return v, true
+}
+
+func extractBudgetCapsForOverlay(currentEff *EffectiveConfig, defaultCaps, currentCaps map[string]int64, overlay, domainOverrides map[string]any) map[string]int64 {
+	out := make(map[string]int64, len(currentCaps))
+	for field := range currentCaps {
+		if currentEff != nil {
+			if hasOverlappingPath(currentEff.EnvPaths, field) {
+				out[field] = currentCaps[field]
+				continue
+			}
+			if currentEff.ConfigMode == ConfigModeGitOpsLocked && hasOverlappingPath(currentEff.YAMLPaths, field) {
+				out[field] = currentCaps[field]
+				continue
+			}
+		}
+		if v, ok := extractBudgetCapValueFromMap(domainOverrides, field); ok {
+			out[field] = v
+			continue
+		}
+		if v, ok := extractBudgetCapValueFromMap(overlay, field); ok {
+			out[field] = v
+			continue
+		}
+		if currentEff != nil {
+			if v, ok := extractBudgetCapValueFromMap(currentEff.YAMLMap, field); ok {
+				out[field] = v
+				continue
+			}
+		}
+		out[field] = defaultCaps[field]
+	}
+	return out
+}
+
+func detectBudgetLimitIncreases(before, after *Config, baselines map[string]int64) []string {
+	if before == nil || after == nil {
+		return nil
+	}
+	beforeCaps := extractBudgetCapsMicros(before)
+	afterCaps := extractBudgetCapsMicros(after)
+	fields := make([]string, 0, len(afterCaps))
+	for field := range afterCaps {
+		fields = append(fields, field)
+	}
+	slices.Sort(fields)
+
+	var reasons []string
+	for _, field := range fields {
+		cur := beforeCaps[field]
+		prop := afterCaps[field]
+		if cur == prop {
+			continue
+		}
+		if cur > 0 && prop == 0 {
+			reasons = append(reasons, field)
+			continue
+		}
+		if prop <= cur {
+			continue
+		}
+		base := cur
+		if baselines != nil {
+			base = baselines[field]
+		}
+		if base > 0 && base <= math.MaxInt64/2 && prop > base*2 {
+			reasons = append(reasons, field)
+		}
 	}
 	return reasons
 }
