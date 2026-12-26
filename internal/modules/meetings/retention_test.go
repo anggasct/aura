@@ -72,6 +72,7 @@ func TestLimitsRetentionReaperAndCascadeErase(t *testing.T) {
 		Config:        cfg,
 		Store:         store,
 		LocalCapture:  capture,
+		STTRouter:     testLocalSTTRouter(),
 		Publisher:     pub,
 		MemoryCleaner: cleaners,
 		AudioCleaner:  cleaners,
@@ -86,18 +87,13 @@ func TestLimitsRetentionReaperAndCascadeErase(t *testing.T) {
 		Title:       "Budget Limited Call",
 		CaptureMode: CaptureModeLocalDevice,
 		DeviceID:    "dev-1",
-		Consent: ConsentAttestation{
-			JurisdictionMode:     JurisdictionAllParty,
-			ParticipantsNotified: true,
-			AllPartyConfirmed:    true,
-			DisclosureMethod:     DisclosureVerbalRoom,
-		},
+		Consent:     testValidConsent(t, svc, false, DisclosureVerbalRoom),
 	})
 	if err != nil {
 		t.Fatalf("StartMeeting: %v", err)
 	}
-	if m.RetainAudio || m.AudioArtifactID != "" {
-		t.Fatalf("expected default retain_audio=false with zero audio artifacts")
+	if m.RetainAudio {
+		t.Fatalf("expected retain_audio=false unconditionally")
 	}
 
 	if _, err := svc.IngestSegment(t.Context(), "owner-1", m.ID, "Owner", true, 0, 2000, "First segment", 0.9, "local", EgressZoneLocal, 850); err != nil {

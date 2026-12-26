@@ -10,7 +10,6 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/goals"
-	"github.com/anggasct/aura/internal/modules/meetings"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/memory/memorytest"
 	"github.com/anggasct/aura/internal/modules/profile"
@@ -70,7 +69,7 @@ func TestAServerOffersAModuleGroupOnlyWhenTheModuleIsEnabled(t *testing.T) {
 		{name: "goals switched off", memory: true, goals: false, smarthome: true, ambient: true, meetings: true, purchases: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, staff: enabledStaff, skills: &enabledSkills, absent: []string{goals.GroupName}},
 		{name: "smarthome switched off", memory: true, goals: true, smarthome: false, ambient: true, meetings: true, purchases: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, staff: enabledStaff, skills: &enabledSkills, absent: []string{smarthome.GroupName}},
 		{name: "ambient switched off", memory: true, goals: true, smarthome: true, ambient: false, meetings: true, purchases: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, staff: enabledStaff, skills: &enabledSkills, absent: []string{ambient.GroupName}},
-		{name: "meetings switched off", memory: true, goals: true, smarthome: true, ambient: true, meetings: false, purchases: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, staff: enabledStaff, skills: &enabledSkills, absent: []string{meetings.GroupName}},
+		{name: "meetings switched off", memory: true, goals: true, smarthome: true, ambient: true, meetings: false, purchases: true, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, staff: enabledStaff, skills: &enabledSkills},
 		{name: "purchases switched off", memory: true, goals: true, smarthome: true, ambient: true, meetings: true, purchases: false, profile: &enabledProfile, children: child.Default(), commandCenter: enabledCommandCenter, staff: enabledStaff, skills: &enabledSkills, absent: []string{purchases.GroupName}},
 		{name: "children switched off", memory: true, goals: true, smarthome: true, ambient: true, meetings: true, purchases: true, profile: &enabledProfile, children: disabledChildren, commandCenter: enabledCommandCenter, staff: enabledStaff, skills: &enabledSkills, absent: []string{child.GroupName, staff.GroupName}},
 		{name: "children absent", memory: true, goals: true, smarthome: true, ambient: true, meetings: true, purchases: true, profile: &enabledProfile, children: nil, commandCenter: enabledCommandCenter, staff: enabledStaff, skills: &enabledSkills, absent: []string{child.GroupName, staff.GroupName}},

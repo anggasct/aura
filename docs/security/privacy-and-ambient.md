@@ -73,3 +73,12 @@ If you enable shopping or booking assistance under **Settings → Security & Gov
 - **Fresh Approval Every Time:** Every single purchase requires your fresh Passkey or biometric approval—never standing grants and never automatic Action Reviewer approvals.
 - **Single-Use Virtual Cards:** Uses exact-amount, merchant-locked single-use virtual cards on the host side so your real card number never enters chat history or AI prompts.
 - **Spend Limits & Receipts:** Enforces strict spending caps and stores a verifiable receipt for every purchase.
+
+## Consent-First Meetings & Zero-Disk Audio
+
+Aura's Meetings feature ([Meetings Guide](/guides/meetings)) applies strict local-first and isolation guarantees:
+
+- **Zero-Disk Audio:** Retaining raw meeting audio is unconditionally forbidden across configuration, API, and database schema. In-memory audio buffers are zeroed immediately after transcription and swept within 60 seconds.
+- **Fail-Closed Private Mode:** Private meetings verify that both a local speech provider and a local AI model are ready *before* listening begins—never silently falling back to cloud services.
+- **Total Taint Isolation:** Every transcript segment and calendar field is fenced inside nonced data blocks with zero tools enabled. Nothing spoken in a meeting can trigger tools or auto-write into clean Memory.
+- **Exact Follow-Up Approval & Honest Erasure:** External follow-up drafts require fresh biometric approval bound to the exact payload digest, and deleting a meeting cascades across transcripts, notes, linked memory, and device usage logs.

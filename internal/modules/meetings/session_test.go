@@ -41,6 +41,27 @@ func (p *recordingCaptureProvider) Stop(_ context.Context, _ *CaptureHandle, rea
 	return nil
 }
 
+func testLocalSTTRouter() *STTRouter {
+	return NewSTTRouter(&STTRouterOptions{
+		LocalSTT:             &stubSTTPort{providerID: "whisper-local", text: "ok", confidence: 0.95},
+		LocalProviderID:      "whisper-local",
+		MinSegmentConfidence: 0.45,
+	})
+}
+
+func testValidConsent(t *testing.T, svc *Service, confidential bool, method string) ConsentAttestation {
+	t.Helper()
+	disc := svc.GetDisclosure(t.Context(), confidential, "en")
+	return ConsentAttestation{
+		JurisdictionMode:     JurisdictionAllParty,
+		ParticipantsNotified: true,
+		AllPartyConfirmed:    true,
+		DisclosureMethod:     method,
+		DisclosureHash:       disc.DisclosureHash,
+		DisclosureLocale:     disc.DisclosureLocale,
+	}
+}
+
 func TestConsentGateAndMidMeetingObjection(t *testing.T) {
 	db := sqlitetest.OpenMigrated(t, Schema())
 	store, err := NewStore(db)
@@ -54,6 +75,7 @@ func TestConsentGateAndMidMeetingObjection(t *testing.T) {
 		Config:       cfg,
 		Store:        store,
 		LocalCapture: capture,
+		STTRouter:    testLocalSTTRouter(),
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -96,12 +118,7 @@ func TestConsentGateAndMidMeetingObjection(t *testing.T) {
 		Title:       "Design Review",
 		CaptureMode: CaptureModeLocalDevice,
 		DeviceID:    "dev-1",
-		Consent: ConsentAttestation{
-			JurisdictionMode:     JurisdictionAllParty,
-			ParticipantsNotified: true,
-			AllPartyConfirmed:    true,
-			DisclosureMethod:     DisclosureVerbalRoom,
-		},
+		Consent:     testValidConsent(t, svc, false, DisclosureVerbalRoom),
 	})
 	if err != nil {
 		t.Fatalf("StartMeeting with valid consent: %v", err)
@@ -131,7 +148,7 @@ func TestConsentGateAndMidMeetingObjection(t *testing.T) {
 		t.Fatalf("expected CaptureProvider.Stop once with participant_objection, got count=%d reason=%q", stoppedCount, stopReason)
 	}
 
-	if err := svc.ResolveObjectionDisposition(t.Context(), "owner-1", m.ID, DispositionPurgeAll); err != nil {
+	if _, err := svc.ResolveObjectionDisposition(t.Context(), "owner-1", m.ID, DispositionPurgeAll); err != nil {
 		t.Fatalf("ResolveObjectionDisposition purge_all: %v", err)
 	}
 	if _, err := svc.GetMeetingDetail(t.Context(), "owner-1", m.ID); !fault.HasCode(err, ErrorCodeNotFound) {

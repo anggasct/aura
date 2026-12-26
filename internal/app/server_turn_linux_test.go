@@ -19,6 +19,7 @@ import (
 
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/child"
+	"github.com/anggasct/aura/internal/modules/meetings"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -368,7 +369,7 @@ func TestServerTurnRunsAsADurableRun(t *testing.T) {
 	chatAddr := awaitBoundAddr(t, srv.app.httpChat)
 	awaitChatListener(t, chatAddr)
 	requireNames(t, "hosted handlers", srv.hostedHandlers(t),
-		[]string{runtimeengine.HandlerName, broadcast.HandlerName, schedule.HandlerName, child.HandlerName, workflow.HandlerName})
+		[]string{runtimeengine.HandlerName, broadcast.HandlerName, schedule.HandlerName, meetings.SynthesisHandlerName, meetings.FollowUpDispatchHandlerName, child.HandlerName, workflow.HandlerName})
 	turnID := postChatTurn(t, chatAddr, key)
 	db := compositionDatabase(t, cfg.path)
 	if got, want := awaitRunEnded(t, db, turnID), (storedRun{handler: runtimeengine.HandlerName, state: "succeeded"}); got != want {

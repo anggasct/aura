@@ -34,7 +34,6 @@ type Config struct {
 	MaxSessionCostMicros    int64              `json:"max_session_cost_micros"`
 	DefaultRetention        configkit.Duration `json:"default_retention"`
 	ConfidentialRetention   configkit.Duration `json:"confidential_retention"`
-	RetainAudioAllowed      bool               `json:"retain_audio_allowed"`
 }
 
 func Default() Config {
@@ -51,7 +50,6 @@ func Default() Config {
 		MaxSessionCostMicros:    500000,
 		DefaultRetention:        configkit.Duration(90 * 24 * time.Hour),
 		ConfidentialRetention:   configkit.Duration(7 * 24 * time.Hour),
-		RetainAudioAllowed:      false,
 	}
 }
 

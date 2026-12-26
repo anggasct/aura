@@ -13,6 +13,7 @@ import (
 type Service struct {
 	sources       []InboxSource
 	doneSources   []DoneSource
+	updateSources []InboxSource
 	standingRules StandingRulesReader
 	reviewerStats ReviewerStatsReader
 	sessions      SessionLookup
@@ -37,6 +38,7 @@ func NewService(deps *Deps) *Service {
 	s := &Service{
 		sources:       slices.Clone(deps.Sources),
 		doneSources:   slices.Clone(deps.DoneSources),
+		updateSources: slices.Clone(deps.UpdateSources),
 		standingRules: deps.StandingRules,
 		reviewerStats: deps.ReviewerStats,
 		sessions:      deps.Sessions,
@@ -45,6 +47,15 @@ func NewService(deps *Deps) *Service {
 		subs:          make(map[uint64]func(ownerID string)),
 	}
 	for _, src := range s.sources {
+		if src == nil {
+			continue
+		}
+		unsub := src.Subscribe(func(ownerID string) {
+			s.Notify(ownerID)
+		})
+		s.sourceUns = append(s.sourceUns, unsub)
+	}
+	for _, src := range s.updateSources {
 		if src == nil {
 			continue
 		}
@@ -159,11 +170,34 @@ func (s *Service) Open(ctx context.Context, req *ListRequest) (ListResult, error
 			}
 		}
 		counts, _ := s.Count(ctx, ownerID)
+		items := make([]Item, 0)
+		for _, src := range s.updateSources {
+			if src == nil {
+				continue
+			}
+			got, sErr := src.Open(ctx, ownerID)
+			if sErr != nil {
+				continue
+			}
+			items = append(items, got...)
+		}
+		slices.SortFunc(items, func(a, b Item) int {
+			if b.CreatedAt.After(a.CreatedAt) {
+				return 1
+			}
+			if a.CreatedAt.After(b.CreatedAt) {
+				return -1
+			}
+			return strings.Compare(b.ID, a.ID)
+		})
+		if len(items) > limit {
+			items = items[:limit]
+		}
 		return ListResult{
 			View:          ViewUpdates,
 			Needs:         counts.Needs,
-			UpdatesUnseen: 0,
-			Items:         []Item{},
+			UpdatesUnseen: counts.UpdatesUnseen,
+			Items:         items,
 			Unavailable:   counts.Unavailable,
 		}, nil
 	case ViewDone:
@@ -194,9 +228,20 @@ func (s *Service) Count(ctx context.Context, ownerID string) (Counts, error) {
 		}
 		total += n
 	}
+	updatesUnseen := 0
+	for _, src := range s.updateSources {
+		if src == nil {
+			continue
+		}
+		n, err := src.Count(ctx, ownerID)
+		if err != nil {
+			continue
+		}
+		updatesUnseen += n
+	}
 	return Counts{
 		Needs:         total,
-		UpdatesUnseen: 0,
+		UpdatesUnseen: updatesUnseen,
 		Unavailable:   unavailable,
 	}, nil
 }

@@ -108,7 +108,7 @@ These flags work with any `aura` command:
 | `aura voice` | Check voice settings, transcribe audio, synthesize speech, and manage spoken replies |
 | `aura talk` | Manage live Talk Mode preferences and active voice sessions |
 | `aura telephony` | Manage voice calls, disclosure settings, and live call controls |
-| `aura meetings` | Manage consent-first meeting capture, notes, Q&A, and follow-ups |
+| `aura meetings` | `start`, `pause`, `resume`, `extend`, `stop`, `notes-edit`, `list`, `get`, `transcript`, `search`, `ask`, `followup-apply`, `followup-send`, `erase` — manage consent-first meeting listening, live notes, private Q&A, approved follow-ups, and complete erasure |
 | `aura home` | View and control allowlisted Home Assistant devices |
 | `aura purchases` | Prepare, approve, execute, and review approval-gated purchases |
 

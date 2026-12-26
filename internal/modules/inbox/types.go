@@ -3,22 +3,24 @@ package inbox
 import "time"
 
 const (
-	KindPermission   = "permission"
-	KindDevice       = "device"
-	KindGuestPairing = "guest_pairing"
-	KindPurchase     = "purchase"
-	KindQuestion     = "question"
-	KindVisitor      = "visitor"
-	KindTeamLimit    = "team_limit"
-	KindWorkflow     = "workflow"
-	KindGoal         = "goal"
-	KindImprovement  = "improvement"
-	KindUnsure       = "unsure"
-	KindAutomation   = "automation"
+	KindPermission      = "permission"
+	KindDevice          = "device"
+	KindGuestPairing    = "guest_pairing"
+	KindPurchase        = "purchase"
+	KindQuestion        = "question"
+	KindVisitor         = "visitor"
+	KindTeamLimit       = "team_limit"
+	KindWorkflow        = "workflow"
+	KindGoal            = "goal"
+	KindImprovement     = "improvement"
+	KindUnsure          = "unsure"
+	KindAutomation      = "automation"
+	KindMeetingExpiring = "meeting_expiring"
 
 	GroupWaits   = "waits"
 	GroupDecide  = "decide"
 	GroupProblem = "problem"
+	GroupUpdate  = "update"
 
 	ViewNeeds   = "needs"
 	ViewDone    = "done"
@@ -158,6 +160,13 @@ type AutomationDetail struct {
 	LastRunAt           *time.Time `json:"last_run_at,omitempty"`
 }
 
+type MeetingExpiringDetail struct {
+	MeetingID    string    `json:"meeting_id"`
+	Title        string    `json:"title"`
+	ExpiresAt    time.Time `json:"expires_at"`
+	Confidential bool      `json:"confidential"`
+}
+
 type ReviewerSummary struct {
 	Signal         string   `json:"signal,omitempty"`
 	Summary        string   `json:"summary,omitempty"`
@@ -188,52 +197,53 @@ type TechnicalDetails struct {
 }
 
 type Item struct {
-	ID               string             `json:"id"`
-	Kind             string             `json:"kind"`
-	Group            string             `json:"group"`
-	Status           string             `json:"status"`
-	Title            string             `json:"title"`
-	Subtitle         string             `json:"subtitle,omitempty"`
-	Summary          string             `json:"summary,omitempty"`
-	Why              string             `json:"why,omitempty"`
-	Risk             string             `json:"risk,omitempty"`
-	Impact           string             `json:"impact,omitempty"`
-	Note             string             `json:"note,omitempty"`
-	PreviewLines     []string           `json:"preview_lines,omitempty"`
-	OutsideContent   bool               `json:"outside_content,omitempty"`
-	OutsideLabel     string             `json:"outside_label,omitempty"`
-	FullViewRequired bool               `json:"full_view_required,omitempty"`
-	UnlockRequired   bool               `json:"unlock_required,omitempty"`
-	CanAllowStanding bool               `json:"can_allow_standing,omitempty"`
-	RuleLabel        string             `json:"rule_label,omitempty"`
-	StandingRuleKind string             `json:"standing_rule_kind,omitempty"`
-	ActorName        string             `json:"actor_name,omitempty"`
-	ProjectID        string             `json:"project_id,omitempty"`
-	ProjectName      string             `json:"project_name,omitempty"`
-	SessionID        string             `json:"session_id,omitempty"`
-	SessionTitle     string             `json:"session_title,omitempty"`
-	SessionMissing   bool               `json:"session_missing,omitempty"`
-	TurnID           string             `json:"turn_id,omitempty"`
-	CreatedAt        time.Time          `json:"created_at"`
-	ExpiresAt        *time.Time         `json:"expires_at,omitempty"`
-	DecidedAt        *time.Time         `json:"decided_at,omitempty"`
-	DecidedByDevice  string             `json:"decided_by_device,omitempty"`
-	TokenID          string             `json:"token_id,omitempty"`
-	PreviewDigest    string             `json:"preview_digest,omitempty"`
-	RequestDigest    string             `json:"request_digest,omitempty"`
-	Question         *QuestionDetail    `json:"question,omitempty"`
-	Visitor          *VisitorDetail     `json:"visitor,omitempty"`
-	TeamLimit        *TeamLimitDetail   `json:"team_limit,omitempty"`
-	Workflow         *WorkflowDetail    `json:"workflow,omitempty"`
-	Goal             *GoalDetail        `json:"goal,omitempty"`
-	Improvement      *ImprovementDetail `json:"improvement,omitempty"`
-	Purchase         *PurchaseDetail    `json:"purchase,omitempty"`
-	Device           *DeviceDetail      `json:"device,omitempty"`
-	Unsure           *UnsureDetail      `json:"unsure,omitempty"`
-	Automation       *AutomationDetail  `json:"automation,omitempty"`
-	Reviewer         *ReviewerSummary   `json:"reviewer,omitempty"`
-	Rewind           *RewindInfo        `json:"rewind,omitempty"`
-	Technical        *TechnicalDetails  `json:"technical,omitempty"`
+	ID               string                 `json:"id"`
+	Kind             string                 `json:"kind"`
+	Group            string                 `json:"group"`
+	Status           string                 `json:"status"`
+	Title            string                 `json:"title"`
+	Subtitle         string                 `json:"subtitle,omitempty"`
+	Summary          string                 `json:"summary,omitempty"`
+	Why              string                 `json:"why,omitempty"`
+	Risk             string                 `json:"risk,omitempty"`
+	Impact           string                 `json:"impact,omitempty"`
+	Note             string                 `json:"note,omitempty"`
+	PreviewLines     []string               `json:"preview_lines,omitempty"`
+	OutsideContent   bool                   `json:"outside_content,omitempty"`
+	OutsideLabel     string                 `json:"outside_label,omitempty"`
+	FullViewRequired bool                   `json:"full_view_required,omitempty"`
+	UnlockRequired   bool                   `json:"unlock_required,omitempty"`
+	CanAllowStanding bool                   `json:"can_allow_standing,omitempty"`
+	RuleLabel        string                 `json:"rule_label,omitempty"`
+	StandingRuleKind string                 `json:"standing_rule_kind,omitempty"`
+	ActorName        string                 `json:"actor_name,omitempty"`
+	ProjectID        string                 `json:"project_id,omitempty"`
+	ProjectName      string                 `json:"project_name,omitempty"`
+	SessionID        string                 `json:"session_id,omitempty"`
+	SessionTitle     string                 `json:"session_title,omitempty"`
+	SessionMissing   bool                   `json:"session_missing,omitempty"`
+	TurnID           string                 `json:"turn_id,omitempty"`
+	CreatedAt        time.Time              `json:"created_at"`
+	ExpiresAt        *time.Time             `json:"expires_at,omitempty"`
+	DecidedAt        *time.Time             `json:"decided_at,omitempty"`
+	DecidedByDevice  string                 `json:"decided_by_device,omitempty"`
+	TokenID          string                 `json:"token_id,omitempty"`
+	PreviewDigest    string                 `json:"preview_digest,omitempty"`
+	RequestDigest    string                 `json:"request_digest,omitempty"`
+	Question         *QuestionDetail        `json:"question,omitempty"`
+	Visitor          *VisitorDetail         `json:"visitor,omitempty"`
+	TeamLimit        *TeamLimitDetail       `json:"team_limit,omitempty"`
+	Workflow         *WorkflowDetail        `json:"workflow,omitempty"`
+	Goal             *GoalDetail            `json:"goal,omitempty"`
+	Improvement      *ImprovementDetail     `json:"improvement,omitempty"`
+	Purchase         *PurchaseDetail        `json:"purchase,omitempty"`
+	Device           *DeviceDetail          `json:"device,omitempty"`
+	Unsure           *UnsureDetail          `json:"unsure,omitempty"`
+	Automation       *AutomationDetail      `json:"automation,omitempty"`
+	MeetingExpiring  *MeetingExpiringDetail `json:"meeting_expiring,omitempty"`
+	Reviewer         *ReviewerSummary       `json:"reviewer,omitempty"`
+	Rewind           *RewindInfo            `json:"rewind,omitempty"`
+	Technical        *TechnicalDetails      `json:"technical,omitempty"`
 }
 
 type StandingRule struct {

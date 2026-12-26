@@ -17507,6 +17507,7 @@ type compositeApprovalSettlementHook struct {
 	selfImprove durable.ApprovalSettlementHook
 	nodes       durable.ApprovalSettlementHook
 	desktop     durable.ApprovalSettlementHook
+	meetings    durable.ApprovalSettlementHook
 }
 
 func (c *compositeApprovalSettlementHook) BindSelfImprove(hook durable.ApprovalSettlementHook) {
@@ -17527,12 +17528,21 @@ func (c *compositeApprovalSettlementHook) BindDesktop(hook durable.ApprovalSettl
 	c.desktop = hook
 }
 
+func (c *compositeApprovalSettlementHook) BindMeetings(hook durable.ApprovalSettlementHook) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.meetings = hook
+}
+
 func (c *compositeApprovalSettlementHook) targetFor(card *durable.ApprovalCard) durable.ApprovalSettlementHook {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if card != nil {
 		if card.EffectiveKind() == durable.ApprovalKindSelfImprove {
 			return c.selfImprove
+		}
+		if card.ToolName == "meetings.followup-send" && strings.HasPrefix(card.SessionID, "meeting:") {
+			return c.meetings
 		}
 		if card.EffectiveKind() == durable.ApprovalKindDeviceGrant &&
 			(strings.HasPrefix(card.ApprovalID, "node_cap:") ||
@@ -22501,6 +22511,8 @@ type configControlWiring struct {
 	selfImproveMod   *selfimprove.Module
 	reviewerMod      *reviewer.Module
 	proactiveMod     *proactive.Module
+	meetingsMod      *meetings.Module
+	speechSvc        speech.SpeechToTextPort
 	broker           *toolbroker.Broker
 	resilienceAlerts *resilienceAlertBridge
 	privacyLiveCfg   *privacy.LiveConfig
@@ -22529,6 +22541,7 @@ func buildReloadCoordinator(w *configControlWiring, memVault *secret.Vault) *app
 		selfImprovementReloadHook{mod: w.selfImproveMod},
 		reviewerReloadHook{mod: w.reviewerMod, broker: w.broker},
 		proactiveReloadHook{mod: w.proactiveMod},
+		meetingsReloadHook{mod: w.meetingsMod, stt: w.speechSvc},
 		resilienceReloadHook{broker: w.broker, alerts: w.resilienceAlerts},
 		privacyReloadHook{live: w.privacyLiveCfg},
 		diagnosticsReloadHook{store: w.diagStore, forwarder: w.diagForwarder},
@@ -23430,21 +23443,64 @@ func querySingleStringColumn(ctx context.Context, conn interface {
 }
 
 type meetingsModuleWiring struct {
-	cfg      *appconfig.Config
-	db       *sql.DB
-	stt      speech.SpeechToTextPort
-	localLLM aurallm.LLM
-	cloudLLM aurallm.LLM
-	hub      *turn.SessionHub
-	nodesSvc *nodes.Service
-	now      func() time.Time
-	logger   *slog.Logger
+	cfg            *appconfig.Config
+	liveCfg        *atomic.Pointer[appconfig.Config]
+	db             *sql.DB
+	stt            speech.SpeechToTextPort
+	localLLM       aurallm.LLM
+	cloudLLM       aurallm.LLM
+	hub            *turn.SessionHub
+	nodesSvc       *nodes.Service
+	appStore       *appdevice.Store
+	broker         *toolbroker.Broker
+	approvalCards  *durablesqlite.ApprovalCardStore
+	approvalBridge *durableApprovalBridge
+	goalsMod       *goals.Module
+	broadcaster    *broadcast.Broadcaster
+	memorySvc      *memory.Service
+	profileSvc     *profile.Service
+	durableRuntime durable.Runtime
+	now            func() time.Time
+	logger         *slog.Logger
+}
+
+func resolveMeetingsCloudSTTProviderID(cfg *speech.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	primary := strings.TrimSpace(cfg.STTProvider)
+	if primary != "" && !isLocalSpeechProvider(cfg, primary) {
+		if _, ok := cfg.Providers[primary]; ok {
+			return primary
+		}
+	}
+	for _, fb := range cfg.STTFallback {
+		id := strings.TrimSpace(fb)
+		if id != "" && !isLocalSpeechProvider(cfg, id) {
+			if _, ok := cfg.Providers[id]; ok {
+				return id
+			}
+		}
+	}
+	return ""
 }
 
 func buildMeetingsModule(w *meetingsModuleWiring) (*meetings.Module, error) {
 	if w == nil || w.cfg == nil || w.db == nil {
 		return nil, errors.New("meetings wiring requires config and database")
 	}
+	currentCfg := func() *appconfig.Config {
+		if w.liveCfg != nil {
+			if loaded := w.liveCfg.Load(); loaded != nil {
+				return loaded
+			}
+		}
+		return w.cfg
+	}
+	cfgGetter := func() meetings.Config {
+		return currentCfg().Meetings
+	}
+
 	var localCapture meetings.CaptureProvider
 	if w.nodesSvc != nil {
 		p, err := meetings.NewLocalDeviceCaptureProvider(&meetingsNodeAuthorizer{nodesSvc: w.nodesSvc})
@@ -23453,6 +23509,7 @@ func buildMeetingsModule(w *meetingsModuleWiring) (*meetings.Module, error) {
 		}
 		localCapture = p
 	}
+
 	var sttRouter *meetings.STTRouter
 	if w.stt != nil {
 		var localSTT speech.SpeechToTextPort
@@ -23462,42 +23519,1047 @@ func buildMeetingsModule(w *meetingsModuleWiring) (*meetings.Module, error) {
 		} else {
 			localProviderID = ""
 		}
+		cloudProviderID := resolveMeetingsCloudSTTProviderID(&w.cfg.Speech)
+		var cloudSTT speech.SpeechToTextPort
+		if cloudProviderID != "" {
+			cloudSTT = w.stt
+		}
 		sttRouter = meetings.NewSTTRouter(&meetings.STTRouterOptions{
 			LocalSTT:             localSTT,
 			LocalProviderID:      localProviderID,
-			CloudSTT:             w.stt,
+			CloudSTT:             cloudSTT,
+			CloudProviderID:      cloudProviderID,
 			AllowCloudFallback:   w.cfg.Meetings.AllowCloudSTTFallback,
 			MinSegmentConfidence: w.cfg.Meetings.MinSegmentConfidence,
+			DefaultPrivacyMode:   string(w.cfg.Privacy.Mode),
 		})
 	}
+
 	var synth meetings.Synthesizer
 	if w.localLLM != nil || w.cloudLLM != nil {
 		s, err := meetings.NewLLMSynthesizer(&meetings.LLMSynthesizerOptions{
-			LocalLLM:      w.localLLM,
-			CloudLLM:      w.cloudLLM,
-			PrivacyConfig: w.cfg.Privacy,
-			SecretSource:  &strictSecretSource{cfg: w.cfg},
-			Clock:         w.now,
+			LocalLLM:           w.localLLM,
+			CloudLLM:           w.cloudLLM,
+			PrivacyConfig:      w.cfg.Privacy,
+			DefaultPrivacyMode: string(w.cfg.Privacy.Mode),
+			SecretSource:       &strictSecretSource{cfg: w.cfg},
+			Clock:              w.now,
 		})
 		if err != nil {
 			return nil, err
 		}
 		synth = s
 	}
+
 	var pub meetings.EventPublisher
 	if w.hub != nil {
 		pub = &meetingsHubPublisher{hub: w.hub}
 	}
+
+	var cal meetings.CalendarCorrelator
+	if w.broker != nil {
+		cal = &meetingsCalendarCorrelator{broker: w.broker, now: w.now, logger: w.logger}
+	}
+
+	var approvalGate meetings.ApprovalGate
+	if w.approvalCards != nil {
+		approvalGate = &meetingsApprovalGate{
+			store:  w.approvalCards,
+			bridge: w.approvalBridge,
+			now:    w.now,
+		}
+	}
+
+	var dispatcher meetings.FollowUpDispatcher
+	if w.broker != nil || w.goalsMod != nil || w.broadcaster != nil {
+		dispatcher = &meetingsFollowUpDispatcher{
+			broker:      w.broker,
+			sessions:    turnstore.NewSessionService(w.db),
+			goalsMod:    w.goalsMod,
+			broadcaster: w.broadcaster,
+			now:         w.now,
+		}
+	}
+
+	var memoryCleaner meetings.MemoryCleaner
+	if w.memorySvc != nil || w.profileSvc != nil {
+		memoryCleaner = &meetingsMemoryCleaner{
+			memorySvc:  w.memorySvc,
+			profileSvc: w.profileSvc,
+			now:        w.now,
+		}
+	}
+
+	var usageAnon meetings.UsageLogAnonymizer
+	if w.nodesSvc != nil {
+		usageAnon = &meetingsUsageLogAnonymizer{nodesSvc: w.nodesSvc}
+	}
+
+	var expiryNotifier meetings.ExpiryNotifier
+	if w.hub != nil {
+		expiryNotifier = &meetingsExpiryNotifier{hub: w.hub}
+	}
+
+	var listeners meetings.ListenerLister
+	if w.appStore != nil || w.nodesSvc != nil {
+		listeners = &meetingsListenerLister{appStore: w.appStore, nodesSvc: w.nodesSvc}
+	}
+
+	providerMeta := &meetingsProviderMetaReader{
+		currentCfg: currentCfg,
+		hasSTT:     w.stt != nil,
+		localLLM:   w.localLLM,
+		cloudLLM:   w.cloudLLM,
+	}
+
 	return meetings.New(&meetings.ModuleDeps{
-		Config:       w.cfg.Meetings,
-		DB:           w.db,
-		LocalCapture: localCapture,
-		STTRouter:    sttRouter,
-		Synthesizer:  synth,
-		Publisher:    pub,
-		Clock:        w.now,
-		Logger:       w.logger,
+		Config:             w.cfg.Meetings,
+		ConfigGetter:       cfgGetter,
+		DB:                 w.db,
+		LocalCapture:       localCapture,
+		STTRouter:          sttRouter,
+		Synthesizer:        synth,
+		Calendar:           cal,
+		Publisher:          pub,
+		ApprovalGate:       approvalGate,
+		Dispatcher:         dispatcher,
+		MemoryCleaner:      memoryCleaner,
+		UsageLogAnonymizer: usageAnon,
+		ExpiryNotifier:     expiryNotifier,
+		Listeners:          listeners,
+		ProviderMeta:       providerMeta,
+		DurableStarter:     w.durableRuntime,
+		Clock:              w.now,
+		Logger:             w.logger,
 	})
+}
+
+type meetingsReloadHook struct {
+	mod *meetings.Module
+	stt speech.SpeechToTextPort
+}
+
+func (h meetingsReloadHook) Name() string { return "meetings" }
+
+func (h meetingsReloadHook) WatchedSections() []string {
+	return []string{"meetings", "speech", "privacy", "models"}
+}
+
+func (h meetingsReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
+	if h.mod == nil || cfg == nil {
+		return nil
+	}
+	h.mod.ApplyConfig(&cfg.Meetings)
+	h.mod.ApplyPrivacyMode(string(cfg.Privacy.Mode))
+	if router := h.mod.STTRouter(); router != nil && h.stt != nil {
+		var localSTT speech.SpeechToTextPort
+		localProviderID := strings.TrimSpace(cfg.Meetings.LocalSTTProvider)
+		if localProviderID != "" && isLocalSpeechProvider(&cfg.Speech, localProviderID) {
+			localSTT = h.stt
+		} else {
+			localProviderID = ""
+		}
+		cloudProviderID := resolveMeetingsCloudSTTProviderID(&cfg.Speech)
+		var cloudSTT speech.SpeechToTextPort
+		if cloudProviderID != "" {
+			cloudSTT = h.stt
+		}
+		router.ApplyRouting(
+			localSTT,
+			localProviderID,
+			cloudSTT,
+			cloudProviderID,
+			cfg.Meetings.AllowCloudSTTFallback,
+			cfg.Meetings.MinSegmentConfidence,
+			string(cfg.Privacy.Mode),
+		)
+	}
+	return nil
+}
+
+type meetingsProviderMetaReader struct {
+	currentCfg func() *appconfig.Config
+	hasSTT     bool
+	localLLM   aurallm.LLM
+	cloudLLM   aurallm.LLM
+}
+
+func (r *meetingsProviderMetaReader) ReadProviderMetadata(_ context.Context) meetings.ProviderMetadata {
+	if r == nil || r.currentCfg == nil {
+		return meetings.ProviderMetadata{}
+	}
+	cfg := r.currentCfg()
+	if cfg == nil {
+		return meetings.ProviderMetadata{}
+	}
+	meta := meetings.ProviderMetadata{
+		DefaultPrivacyMode: string(cfg.Privacy.Mode),
+	}
+	localID := strings.TrimSpace(cfg.Meetings.LocalSTTProvider)
+	if r.hasSTT && localID != "" && isLocalSpeechProvider(&cfg.Speech, localID) {
+		meta.LocalSTTReady = true
+		meta.LocalSTTProvider = localID
+	}
+	cloudID := resolveMeetingsCloudSTTProviderID(&cfg.Speech)
+	if r.hasSTT && cfg.Meetings.AllowCloudSTTFallback && cloudID != "" {
+		meta.CloudSTTReady = true
+		meta.CloudSTTProviderID = cloudID
+		meta.CloudSTTProviderName = cloudID
+		if prov, ok := cfg.Speech.Providers[cloudID]; ok {
+			meta.CloudSTTPolicy = strings.TrimSpace(prov.RetentionPolicy)
+			meta.CloudSTTRegion = strings.TrimSpace(prov.DataRegion)
+			meta.CloudSTTRetentionDays = parseRetentionDaysHint(prov.RetentionPolicy)
+		}
+	}
+	if r.localLLM != nil {
+		meta.LocalLLMReady = true
+		meta.LocalLLMModel = r.localLLM.Name()
+	}
+	if r.cloudLLM != nil {
+		meta.CloudLLMReady = true
+		meta.CloudLLMProviderID = r.cloudLLM.Name()
+		meta.CloudLLMProviderName = r.cloudLLM.Name()
+		meta.CloudLLMRetentionDays = 30
+	}
+	return meta
+}
+
+func parseRetentionDaysHint(policy string) int {
+	p := strings.ToLower(strings.TrimSpace(policy))
+	if p == "" {
+		return 0
+	}
+	if strings.Contains(p, "zero") || strings.Contains(p, "0 day") {
+		return 0
+	}
+	for _, field := range strings.Fields(p) {
+		cleaned := strings.TrimRight(field, "d,.;)")
+		if n, err := strconv.Atoi(cleaned); err == nil && n > 0 && n <= 365 {
+			return n
+		}
+	}
+	return 30
+}
+
+type meetingsCalendarCorrelator struct {
+	broker *toolbroker.Broker
+	now    func() time.Time
+	logger *slog.Logger
+}
+
+func (c *meetingsCalendarCorrelator) callReadTool(ctx context.Context, def *tools.Definition, args any) (json.RawMessage, error) {
+	rawArgs, err := json.Marshal(args)
+	if err != nil {
+		return nil, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	deadline, _ := callCtx.Deadline()
+	res, err := c.broker.Execute(callCtx, &toolbroker.ToolRequest{
+		RequestID:      "mtg_cal_" + rand.Text(),
+		TurnID:         "meetings-calendar",
+		SessionID:      "meetings-calendar",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        "main",
+		ToolName:       def.Name,
+		ToolVersion:    cmp.Or(def.Version, tools.Version),
+		Arguments:      rawArgs,
+		Capabilities:   slices.Clone(def.RequiredCapabilities),
+		Trust:          policyapproval.TrustTrustedConfiguration,
+		Deadline:       deadline,
+		Origin:         turn.OriginProactive,
+		Unattended:     true,
+		Tainted:        false,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if res.Class != "" && res.Class != toolbroker.ResultOK {
+		return nil, fault.New(cmp.Or(res.ErrorCode, string(res.Class)), "calendar read failed")
+	}
+	return res.Output, nil
+}
+
+func (c *meetingsCalendarCorrelator) ListUpcoming(ctx context.Context, _ string, from, to time.Time) ([]meetings.UpcomingEvent, error) {
+	if c == nil || c.broker == nil {
+		return nil, errors.New("meetings calendar correlator is not initialized")
+	}
+	defs := indexBrokerDefinitions(c.broker.Definitions())
+	out := make([]meetings.UpcomingEvent, 0)
+
+	if def, ok := lookupPersonalReadTool(defs, "google-calendar", "list_events"); ok {
+		raw, err := c.callReadTool(ctx, def, map[string]any{
+			"calendar_id": "primary",
+			"time_min":    from.UTC().Format(time.RFC3339),
+			"time_max":    to.UTC().Format(time.RFC3339),
+			"max_results": 25,
+		})
+		if err == nil {
+			var parsed struct {
+				Events []struct {
+					ID               string `json:"id"`
+					RecurringEventID string `json:"recurring_event_id"`
+					Summary          string `json:"summary"`
+					Description      string `json:"description"`
+					Start            string `json:"start"`
+					End              string `json:"end"`
+					Attendees        []struct {
+						DisplayName string `json:"display_name"`
+						Email       string `json:"email"`
+						Self        bool   `json:"self"`
+					} `json:"attendees"`
+				} `json:"events"`
+			}
+			if json.Unmarshal(raw, &parsed) == nil {
+				for _, ev := range parsed.Events {
+					startT, sErr := time.Parse(time.RFC3339, ev.Start)
+					endT, eErr := time.Parse(time.RFC3339, ev.End)
+					if sErr != nil {
+						continue
+					}
+					if eErr != nil {
+						endT = startT.Add(time.Hour)
+					}
+					atts := make([]meetings.Attendee, 0, len(ev.Attendees))
+					for _, a := range ev.Attendees {
+						name := strings.TrimSpace(a.DisplayName)
+						if name == "" {
+							name = strings.TrimSpace(a.Email)
+						}
+						atts = append(atts, meetings.Attendee{Name: name, Email: a.Email, IsSelf: a.Self})
+					}
+					out = append(out, meetings.UpcomingEvent{
+						Provider:  "google-calendar",
+						EventRef:  ev.ID,
+						SeriesKey: ev.RecurringEventID,
+						Title:     strings.TrimSpace(ev.Summary),
+						Agenda:    strings.TrimSpace(ev.Description),
+						Attendees: atts,
+						StartsAt:  startT,
+						EndsAt:    endT,
+					})
+				}
+			}
+		}
+	}
+
+	if calDef, ok := lookupPersonalReadTool(defs, "caldav", "list_calendars"); ok {
+		if eventsDef, hasEvents := lookupPersonalReadTool(defs, "caldav", "list_events"); hasEvents {
+			calsRaw, err := c.callReadTool(ctx, calDef, map[string]any{})
+			if err == nil {
+				var cals struct {
+					Calendars []struct {
+						Href string `json:"href"`
+					} `json:"calendars"`
+				}
+				if json.Unmarshal(calsRaw, &cals) == nil {
+					for _, cal := range cals.Calendars {
+						if strings.TrimSpace(cal.Href) == "" {
+							continue
+						}
+						evRaw, evErr := c.callReadTool(ctx, eventsDef, map[string]any{
+							"calendar_href": cal.Href,
+							"start":         from.UTC().Format(time.RFC3339),
+							"end":           to.UTC().Format(time.RFC3339),
+						})
+						if evErr != nil {
+							continue
+						}
+						var parsed struct {
+							Events []struct {
+								Href        string   `json:"href"`
+								UID         string   `json:"uid"`
+								Summary     string   `json:"summary"`
+								Description string   `json:"description"`
+								Start       string   `json:"start"`
+								End         string   `json:"end"`
+								Attendees   []string `json:"attendees"`
+							} `json:"events"`
+						}
+						if json.Unmarshal(evRaw, &parsed) == nil {
+							for _, ev := range parsed.Events {
+								startT, sErr := time.Parse(time.RFC3339, ev.Start)
+								endT, eErr := time.Parse(time.RFC3339, ev.End)
+								if sErr != nil {
+									continue
+								}
+								if eErr != nil {
+									endT = startT.Add(time.Hour)
+								}
+								atts := make([]meetings.Attendee, 0, len(ev.Attendees))
+								for _, a := range ev.Attendees {
+									atts = append(atts, meetings.Attendee{Name: a, Email: a})
+								}
+								out = append(out, meetings.UpcomingEvent{
+									Provider:  "caldav",
+									EventRef:  cmp.Or(ev.Href, ev.UID),
+									SeriesKey: ev.UID,
+									Title:     strings.TrimSpace(ev.Summary),
+									Agenda:    strings.TrimSpace(ev.Description),
+									Attendees: atts,
+									StartsAt:  startT,
+									EndsAt:    endT,
+								})
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	slices.SortFunc(out, func(a, b meetings.UpcomingEvent) int {
+		if a.StartsAt.Before(b.StartsAt) {
+			return -1
+		}
+		if a.StartsAt.After(b.StartsAt) {
+			return 1
+		}
+		return strings.Compare(a.EventRef, b.EventRef)
+	})
+	return out, nil
+}
+
+func (c *meetingsCalendarCorrelator) MatchEvent(ctx context.Context, ownerID, eventRef string, at time.Time) (*meetings.CalendarContext, error) {
+	events, err := c.ListUpcoming(ctx, ownerID, at.Add(-time.Hour), at.Add(4*time.Hour))
+	if err != nil || len(events) == 0 {
+		return nil, err
+	}
+	ref := strings.TrimSpace(eventRef)
+	for i := range events {
+		ev := &events[i]
+		if ref != "" && ev.EventRef == ref {
+			st, en := ev.StartsAt, ev.EndsAt
+			return &meetings.CalendarContext{
+				Provider:  ev.Provider,
+				EventRef:  ev.EventRef,
+				SeriesKey: ev.SeriesKey,
+				Title:     ev.Title,
+				Agenda:    ev.Agenda,
+				Attendees: ev.Attendees,
+				StartsAt:  &st,
+				EndsAt:    &en,
+				Untrusted: true,
+			}, nil
+		}
+	}
+	if ref == "" {
+		for i := range events {
+			ev := &events[i]
+			if !ev.StartsAt.After(at.Add(15*time.Minute)) && ev.EndsAt.After(at) {
+				st, en := ev.StartsAt, ev.EndsAt
+				return &meetings.CalendarContext{
+					Provider:  ev.Provider,
+					EventRef:  ev.EventRef,
+					SeriesKey: ev.SeriesKey,
+					Title:     ev.Title,
+					Agenda:    ev.Agenda,
+					Attendees: ev.Attendees,
+					StartsAt:  &st,
+					EndsAt:    &en,
+					Untrusted: true,
+				}, nil
+			}
+		}
+	}
+	return nil, fault.New(meetings.ErrorCodeNotFound, "no matching calendar event")
+}
+
+type meetingsApprovalGate struct {
+	store  *durablesqlite.ApprovalCardStore
+	bridge *durableApprovalBridge
+	now    func() time.Time
+}
+
+func (g *meetingsApprovalGate) RequestExternalFollowUpApproval(ctx context.Context, req *meetings.ApprovalRequest) (*meetings.ApprovalReceipt, error) {
+	if g == nil || g.store == nil || req == nil {
+		return nil, errors.New("meetings approval gate is not initialized")
+	}
+	now := time.Now().UTC()
+	if g.now != nil {
+		now = g.now().UTC()
+	}
+	tokenID := "mtg_apv_" + rand.Text()
+	approvalID := "meeting_followup:" + req.MeetingID + ":" + req.DraftID + ":" + tokenID
+	payloadDigest := strings.TrimSpace(req.PayloadSHA256)
+	if len(payloadDigest) != 64 {
+		sum := sha256.Sum256([]byte(req.Title + "|" + strings.Join(req.Recipients, ",") + "|" + req.Subject + "|" + req.Body))
+		payloadDigest = hex.EncodeToString(sum[:])
+	}
+	fullText := fmt.Sprintf("Kind: %s\nRecipients: %s\nSubject: %s\n\n%s", req.Kind, strings.Join(req.Recipients, ", "), req.Subject, req.Body)
+	card := &durable.ApprovalCard{
+		TokenID:           tokenID,
+		ApprovalID:        approvalID,
+		Kind:              durable.ApprovalKindDeviceGrant,
+		RiskClass:         durable.ApprovalRiskChange,
+		FreshApproval:     true,
+		SignalName:        "meeting_followup_send",
+		SessionID:         "meeting:" + req.MeetingID,
+		TurnID:            req.DraftID,
+		ToolName:          "meetings.followup-send",
+		ToolVersion:       tools.Version,
+		ArgumentsDigest:   payloadDigest,
+		PreviewDigest:     payloadDigest,
+		Requester:         cmp.Or(strings.TrimSpace(req.OwnerID), principal.OwnerID),
+		RequesterClass:    string(principal.ClassOwner),
+		PersonaID:         "main",
+		Channel:           durable.ApprovalChannelApp,
+		OwnerActor:        cmp.Or(strings.TrimSpace(req.OwnerID), principal.OwnerID),
+		CardText:          fullText,
+		FullArgumentsText: &fullText,
+		ReasonCode:        "meeting_followup_external_send",
+		StandingAllowed:   false,
+		State:             durable.ApprovalCardStatePending,
+		CreatedAt:         now,
+		ExpiresAt:         now.Add(24 * time.Hour),
+	}
+	if err := g.store.CreateCard(ctx, card); err != nil {
+		return nil, err
+	}
+	if g.bridge != nil {
+		g.bridge.NotifyExternalCardOpened(ctx, card)
+	}
+	return &meetings.ApprovalReceipt{
+		TokenID:       tokenID,
+		Approved:      false,
+		PayloadSHA256: payloadDigest,
+	}, nil
+}
+
+func (g *meetingsApprovalGate) VerifyApproval(ctx context.Context, ownerID, tokenID string) (bool, error) {
+	approved, _, err := g.VerifyApprovalForPayload(ctx, ownerID, tokenID, "")
+	return approved, err
+}
+
+func (g *meetingsApprovalGate) VerifyApprovalForPayload(ctx context.Context, ownerID, tokenID, expectedPayloadSHA256 string) (approved, payloadMatches bool, err error) {
+	if g == nil || g.store == nil {
+		return false, false, errors.New("meetings approval gate is not initialized")
+	}
+	card, ok, err := g.store.GetCardByToken(ctx, strings.TrimSpace(tokenID))
+	if err != nil {
+		return false, false, err
+	}
+	if !ok || card == nil {
+		return false, true, nil
+	}
+	if ownerID != "" && card.OwnerActor != "" && card.OwnerActor != ownerID {
+		return false, true, nil
+	}
+	if expectedPayloadSHA256 != "" && card.ArgumentsDigest != expectedPayloadSHA256 {
+		return false, false, nil
+	}
+	approved = card.State == durable.ApprovalCardStateResolved && durable.IsApprovedDecision(card.Decision)
+	return approved, true, nil
+}
+
+func (g *meetingsApprovalGate) CancelApproval(ctx context.Context, _, tokenID string) error {
+	if g == nil || g.store == nil {
+		return errors.New("meetings approval gate is not initialized")
+	}
+	if strings.TrimSpace(tokenID) == "" {
+		return nil
+	}
+	now := time.Now().UTC()
+	if g.now != nil {
+		now = g.now().UTC()
+	}
+	_, card, err := g.store.TransitionCardTerminal(ctx, strings.TrimSpace(tokenID), durable.ApprovalCardStateCancelled, now)
+	if err != nil {
+		return err
+	}
+	if g.bridge != nil && card != nil {
+		if cerr := g.bridge.CloseCard(ctx, card); cerr == nil {
+			_ = g.store.MarkDeliveryClosed(ctx, card.TokenID)
+		}
+	}
+	return nil
+}
+
+type meetingsApprovalHook struct {
+	mod *meetings.Module
+}
+
+func (h *meetingsApprovalHook) OnResolved(ctx context.Context, card *durable.ApprovalCard, decision string) error {
+	if h == nil || h.mod == nil || h.mod.Service() == nil {
+		return errors.New("meetings approval hook is not initialized")
+	}
+	if card == nil {
+		return nil
+	}
+	if !durable.IsApprovedDecision(decision) {
+		return nil
+	}
+	meetingID := strings.TrimPrefix(card.SessionID, "meeting:")
+	draftID := strings.TrimSpace(card.TurnID)
+	ownerID := cmp.Or(strings.TrimSpace(card.OwnerActor), principal.OwnerID)
+	if meetingID == "" || draftID == "" {
+		return nil
+	}
+	return h.mod.Service().MarkFollowUpApprovedAndEnqueue(ctx, ownerID, meetingID, draftID, card.TokenID)
+}
+
+func (*meetingsApprovalHook) OnTerminal(context.Context, *durable.ApprovalCard, string) error {
+	return nil
+}
+
+type meetingsFollowUpDispatcher struct {
+	broker      *toolbroker.Broker
+	sessions    turnstore.SessionService
+	goalsMod    *goals.Module
+	broadcaster *broadcast.Broadcaster
+	now         func() time.Time
+}
+
+func (d *meetingsFollowUpDispatcher) ensureMeetingSession(ctx context.Context, ownerID, sessionID string) error {
+	if d.sessions == nil {
+		return nil
+	}
+	if _, err := d.sessions.Get(ctx, sessionID); err == nil {
+		return nil
+	}
+	now := time.Now().UTC()
+	if d.now != nil {
+		now = d.now().UTC()
+	}
+	err := d.sessions.Create(ctx, &turn.Session{
+		ID:        sessionID,
+		OwnerID:   cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
+		AgentID:   "main",
+		Origin:    string(turn.OriginApp),
+		Title:     "Meeting follow-up",
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err != nil && !fault.HasCode(err, turnstore.ErrorCodeSessionIDConflict) {
+		return err
+	}
+	return nil
+}
+
+func (d *meetingsFollowUpDispatcher) executeBrokerTool(ctx context.Context, ownerID string, draft *meetings.FollowUpDraft, toolName string, args map[string]any) (string, error) {
+	if d == nil || d.broker == nil || draft == nil {
+		return "", errors.New("tool broker unavailable")
+	}
+	def, ok := d.broker.Definition(toolName, tools.Version)
+	if !ok {
+		return "", fmt.Errorf("tool %s is not available", toolName)
+	}
+	rawArgs, err := json.Marshal(args)
+	if err != nil {
+		return "", err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	deadline, _ := callCtx.Deadline()
+	sessionID := "meeting:" + draft.MeetingID
+	if err := d.ensureMeetingSession(callCtx, ownerID, sessionID); err != nil {
+		return "", err
+	}
+	reqID := "mtg_fu_" + rand.Text()
+	idemKey := "meeting_followup:" + draft.ID + ":" + cmp.Or(draft.PayloadSHA256, reqID)
+	req := &toolbroker.ToolRequest{
+		RequestID:             reqID,
+		TurnID:                "meeting-followup:" + draft.ID,
+		SessionID:             sessionID,
+		PrincipalID:           cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
+		PrincipalClass:        principal.ClassOwner,
+		AgentID:               "main",
+		ToolName:              def.Name,
+		ToolVersion:           cmp.Or(def.Version, tools.Version),
+		Arguments:             rawArgs,
+		Capabilities:          slices.Clone(def.RequiredCapabilities),
+		Trust:                 policyapproval.TrustOwnerInput,
+		Deadline:              deadline,
+		IdempotencyKey:        idemKey,
+		AllocateEventSequence: true,
+		EventInvocation:       "meeting-followup:" + draft.ID,
+		EventBranch:           "main",
+		EventAuthor:           "meetings",
+		Origin:                turn.OriginApp,
+		Tainted:               false,
+	}
+	if def.RequiresApproval || def.Effectful {
+		grant, gErr := d.broker.Grant(callCtx, req, 2*time.Minute)
+		if gErr != nil {
+			return "", gErr
+		}
+		req.Approval = &grant
+	}
+	res, err := d.broker.Execute(callCtx, req)
+	if err != nil {
+		return "", err
+	}
+	if res.Class != "" && res.Class != toolbroker.ResultOK {
+		return "", fault.New(cmp.Or(res.ErrorCode, string(res.Class)), "follow-up tool execution failed")
+	}
+	return reqID, nil
+}
+
+func (d *meetingsFollowUpDispatcher) SendExternal(ctx context.Context, ownerID string, draft *meetings.FollowUpDraft) (string, error) {
+	if d == nil || draft == nil {
+		return "", errors.New("follow-up dispatcher or draft is nil")
+	}
+	payloadMap := make(map[string]any)
+	_ = json.Unmarshal(draft.Payload, &payloadMap)
+	subject, _ := payloadMap["subject"].(string)
+	if strings.TrimSpace(subject) == "" {
+		subject = draft.Title
+	}
+	body, _ := payloadMap["body"].(string)
+	if strings.TrimSpace(body) == "" {
+		body, _ = payloadMap["text"].(string)
+	}
+
+	switch draft.Kind {
+	case meetings.FollowUpEmail:
+		if d.broker != nil {
+			if _, ok := d.broker.Definition(tools.PluginToolWireName("gmail", "send"), tools.Version); ok {
+				return d.executeBrokerTool(ctx, ownerID, draft, tools.PluginToolWireName("gmail", "send"), map[string]any{
+					"to":      draft.Recipients,
+					"subject": subject,
+					"body":    body,
+				})
+			}
+			if _, ok := d.broker.Definition("email_send", tools.Version); ok {
+				toAddr := ""
+				if len(draft.Recipients) > 0 {
+					toAddr = draft.Recipients[0]
+				}
+				return d.executeBrokerTool(ctx, ownerID, draft, "email_send", map[string]any{
+					"to":      toAddr,
+					"subject": subject,
+					"body":    body,
+				})
+			}
+		}
+		return "", errors.New("no connected email sender available")
+	case meetings.FollowUpCalendarInvite:
+		if d.broker != nil {
+			if _, ok := d.broker.Definition(tools.PluginToolWireName("google-calendar", "create_event"), tools.Version); ok {
+				args := map[string]any{
+					"calendar_id":  "primary",
+					"summary":      subject,
+					"description":  body,
+					"attendees":    draft.Recipients,
+					"send_updates": "all",
+				}
+				if s, ok := payloadMap["start"].(string); ok && s != "" {
+					args["start"] = s
+				}
+				if e, ok := payloadMap["end"].(string); ok && e != "" {
+					args["end"] = e
+				}
+				return d.executeBrokerTool(ctx, ownerID, draft, tools.PluginToolWireName("google-calendar", "create_event"), args)
+			}
+		}
+		return "", errors.New("no connected calendar invite sender available")
+	case meetings.FollowUpMessage:
+		if d.broadcaster != nil && len(draft.Recipients) > 0 {
+			contentRaw, err := json.Marshal(map[string]any{"title": subject, "body": body})
+			if err != nil {
+				return "", err
+			}
+			rec, _, err := d.broadcaster.Submit(ctx, &broadcast.Notification{
+				Producer:         "meetings",
+				IdempotencyKey:   "meeting_followup:" + draft.ID,
+				Priority:         "normal",
+				DestinationAlias: draft.Recipients[0],
+				ContentJSON:      string(contentRaw),
+				CreatedAt:        time.Now().UTC(),
+				Tainted:          true,
+			})
+			if err != nil {
+				return "", err
+			}
+			return rec.ID, nil
+		}
+		return "", errors.New("no connected message sender available")
+	default:
+		return "", fmt.Errorf("unsupported external follow-up kind %q", draft.Kind)
+	}
+}
+
+func (d *meetingsFollowUpDispatcher) ApplyOwnerItem(ctx context.Context, ownerID string, draft *meetings.FollowUpDraft) (string, error) {
+	if d == nil || draft == nil {
+		return "", errors.New("follow-up dispatcher or draft is nil")
+	}
+	payloadMap := make(map[string]any)
+	_ = json.Unmarshal(draft.Payload, &payloadMap)
+	notes, _ := payloadMap["notes"].(string)
+	if notes == "" {
+		notes, _ = payloadMap["body"].(string)
+	}
+	due, _ := payloadMap["due"].(string)
+	if due == "" {
+		due, _ = payloadMap["due_date"].(string)
+	}
+
+	switch draft.Kind {
+	case meetings.FollowUpTask:
+		if d.broker != nil {
+			if _, ok := d.broker.Definition(tools.PluginToolWireName("google-tasks", "create_task"), tools.Version); ok {
+				args := map[string]any{
+					"task_list_id": "@default",
+					"title":        draft.Title,
+					"notes":        notes,
+				}
+				if due != "" {
+					args["due"] = due
+				}
+				return d.executeBrokerTool(ctx, ownerID, draft, tools.PluginToolWireName("google-tasks", "create_task"), args)
+			}
+		}
+		if d.goalsMod != nil && d.goalsMod.Service() != nil {
+			goal, err := d.goalsMod.Service().CreateGoal(ctx, &goals.Caller{
+				PrincipalID:    cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
+				PrincipalClass: principal.ClassOwner,
+				AgentID:        "main",
+			}, &goals.CreateGoalInput{
+				Title:    draft.Title,
+				Intent:   cmp.Or(notes, draft.Title),
+				Deadline: due,
+			})
+			if err != nil {
+				return "", err
+			}
+			return "goal:" + goal.ID, nil
+		}
+		return "", errors.New("no connected task or goal provider available")
+	case meetings.FollowUpCalendarHold:
+		if d.broker != nil {
+			if _, ok := d.broker.Definition(tools.PluginToolWireName("google-calendar", "create_event"), tools.Version); ok {
+				args := map[string]any{
+					"calendar_id":  "primary",
+					"summary":      draft.Title,
+					"description":  notes,
+					"send_updates": "none",
+				}
+				if s, ok := payloadMap["start"].(string); ok && s != "" {
+					args["start"] = s
+				}
+				if e, ok := payloadMap["end"].(string); ok && e != "" {
+					args["end"] = e
+				}
+				return d.executeBrokerTool(ctx, ownerID, draft, tools.PluginToolWireName("google-calendar", "create_event"), args)
+			}
+		}
+		return "", errors.New("no connected calendar provider available")
+	case meetings.FollowUpGoalItem:
+		if d.goalsMod != nil && d.goalsMod.Service() != nil {
+			goal, err := d.goalsMod.Service().CreateGoal(ctx, &goals.Caller{
+				PrincipalID:    cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
+				PrincipalClass: principal.ClassOwner,
+				AgentID:        "main",
+			}, &goals.CreateGoalInput{
+				Title:    draft.Title,
+				Intent:   cmp.Or(notes, draft.Title),
+				Deadline: due,
+			})
+			if err != nil {
+				return "", err
+			}
+			return "goal:" + goal.ID, nil
+		}
+		return "", errors.New("goals module unavailable")
+	default:
+		return "", fmt.Errorf("unsupported owner follow-up kind %q", draft.Kind)
+	}
+}
+
+type meetingsMemoryCleaner struct {
+	memorySvc  *memory.Service
+	profileSvc *profile.Service
+	now        func() time.Time
+}
+
+func (c *meetingsMemoryCleaner) ListLinkedMemory(ctx context.Context, ownerID, meetingID string, links []meetings.MeetingMemoryLink) ([]meetings.LinkedMemoryItem, error) {
+	out := make([]meetings.LinkedMemoryItem, 0, len(links))
+	seen := make(map[string]struct{})
+	if c != nil && c.memorySvc != nil {
+		docs, err := c.memorySvc.PreviewForgetBySession(ctx, &memory.DocumentQuery{
+			OwnerID:   ownerID,
+			SessionID: "meeting:" + meetingID,
+			Limit:     200,
+		})
+		if err == nil {
+			for i := range docs {
+				key := meetings.MemoryLinkKindDoc + ":" + docs[i].ID
+				seen[key] = struct{}{}
+				out = append(out, meetings.LinkedMemoryItem{
+					Kind:    meetings.MemoryLinkKindDoc,
+					ID:      docs[i].ID,
+					Summary: "Meeting recall note",
+				})
+			}
+		}
+	}
+	for _, l := range links {
+		key := l.TargetKind + ":" + l.TargetID
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		item := meetings.LinkedMemoryItem{
+			Kind: l.TargetKind,
+			ID:   l.TargetID,
+		}
+		if l.TargetKind == meetings.MemoryLinkKindFact && c != nil && c.profileSvc != nil {
+			if fact, err := c.profileSvc.GetFact(ctx, ownerID, l.TargetID); err == nil && fact.ID != "" {
+				item.Summary = fact.Category + ": " + fact.Key
+			}
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func (c *meetingsMemoryCleaner) EraseMeetingMemory(ctx context.Context, ownerID, meetingID string) error {
+	return c.EraseLinkedMemory(ctx, ownerID, meetingID, nil)
+}
+
+func (c *meetingsMemoryCleaner) EraseLinkedMemory(ctx context.Context, ownerID, meetingID string, links []meetings.MeetingMemoryLink) error {
+	if c == nil {
+		return errors.New("meetings memory cleaner is not initialized")
+	}
+	now := time.Now().UTC()
+	if c.now != nil {
+		now = c.now().UTC()
+	}
+	var errs []error
+	if c.memorySvc != nil {
+		docs, err := c.memorySvc.PreviewForgetBySession(ctx, &memory.DocumentQuery{
+			OwnerID:   ownerID,
+			SessionID: "meeting:" + meetingID,
+			Limit:     200,
+		})
+		if err != nil {
+			errs = append(errs, err)
+		} else if len(docs) > 0 {
+			if _, fErr := c.memorySvc.Forget(ctx, ownerID, docs); fErr != nil {
+				errs = append(errs, fErr)
+			}
+		}
+		for _, l := range links {
+			if l.TargetKind != meetings.MemoryLinkKindDoc {
+				continue
+			}
+			byID, err := c.memorySvc.PreviewForgetByID(ctx, &memory.DocumentQuery{
+				OwnerID:    ownerID,
+				DocumentID: l.TargetID,
+				Limit:      10,
+			})
+			if err == nil && len(byID) > 0 {
+				if _, fErr := c.memorySvc.Forget(ctx, ownerID, byID); fErr != nil {
+					errs = append(errs, fErr)
+				}
+			}
+		}
+	}
+	if c.profileSvc != nil {
+		for _, l := range links {
+			if l.TargetKind != meetings.MemoryLinkKindFact {
+				continue
+			}
+			if err := c.profileSvc.DeleteFact(ctx, ownerID, l.TargetID, now); err != nil {
+				if !fault.HasCode(err, profile.ErrorCodeProfileNotFound) {
+					errs = append(errs, err)
+				}
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+type meetingsUsageLogAnonymizer struct {
+	nodesSvc *nodes.Service
+}
+
+func (a *meetingsUsageLogAnonymizer) AnonymizeMeetingUsageLogs(ctx context.Context, ownerID, meetingID string) error {
+	if a == nil || a.nodesSvc == nil {
+		return errors.New("meetings usage log anonymizer is not initialized")
+	}
+	return a.nodesSvc.AnonymizeMeetingUsageLogs(ctx, ownerID, meetingID)
+}
+
+type meetingsExpiryNotifier struct {
+	hub *turn.SessionHub
+}
+
+func (n *meetingsExpiryNotifier) NotifyMeetingExpiring(_ context.Context, m *meetings.Meeting) error {
+	if n == nil || n.hub == nil {
+		return errors.New("meetings expiry notifier is not initialized")
+	}
+	if m == nil {
+		return nil
+	}
+	raw, err := json.Marshal(map[string]any{
+		"kind":       "meeting_expiring",
+		"meeting_id": m.ID,
+		"expires_at": m.ExpiresAt.UTC().Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		return err
+	}
+	n.hub.Publish(m.OwnerID, &turn.HubFrame{
+		Stream:  turn.HubStreamSystem,
+		Type:    "inbox.changed",
+		Payload: raw,
+	})
+	return nil
+}
+
+type meetingsListenerLister struct {
+	appStore *appdevice.Store
+	nodesSvc *nodes.Service
+}
+
+func (l *meetingsListenerLister) ListMeetingListeners(ctx context.Context, ownerID string) ([]meetings.ListenerDeviceInfo, error) {
+	out := make([]meetings.ListenerDeviceInfo, 0)
+	seen := make(map[string]struct{})
+	if l != nil && l.nodesSvc != nil {
+		if targets, err := l.nodesSvc.ListTargets(ctx, ownerID); err == nil {
+			for i := range targets {
+				t := &targets[i]
+				if slices.Contains(t.ApprovedCapabilities, nodes.CapAudioMeetingCapture) {
+					seen[t.DeviceID] = struct{}{}
+					out = append(out, meetings.ListenerDeviceInfo{
+						DeviceID:     t.DeviceID,
+						Kind:         meetings.ListenerKindDeviceNode,
+						Label:        cmp.Or(t.Name, t.DeviceID),
+						Platform:     t.OSPlatform,
+						Online:       t.Online,
+						SupportsDual: t.OSPlatform == "macos" || t.OSPlatform == "windows" || t.OSPlatform == "linux",
+					})
+				}
+			}
+		}
+	}
+	if l != nil && l.appStore != nil {
+		if devs, err := l.appStore.ListDevices(ctx, ownerID); err == nil {
+			for i := range devs {
+				d := &devs[i]
+				if !d.RevokedAt.IsZero() || d.PrincipalClass != string(principal.ClassOwner) {
+					continue
+				}
+				if !d.HasCapability(appdevice.CapabilityVoice) {
+					continue
+				}
+				if _, dup := seen[d.ID]; dup {
+					continue
+				}
+				out = append(out, meetings.ListenerDeviceInfo{
+					DeviceID:     d.ID,
+					Kind:         meetings.ListenerKindBrowser,
+					Label:        cmp.Or(d.Name, d.ID),
+					Platform:     d.Platform,
+					Online:       true,
+					SupportsDual: false,
+				})
+			}
+		}
+	}
+	return out, nil
 }
 
 type meetingsNodeAuthorizer struct {
@@ -23528,6 +24590,7 @@ func (a *meetingsNodeAuthorizer) StartMeetingCapture(ctx context.Context, ownerI
 		DeviceID:     deviceID,
 		CapabilityID: nodes.CapAudioMeetingCapture,
 		Action:       "start",
+		SessionID:    "meeting:" + meetingID,
 		Params:       payload,
 	})
 	return err
@@ -23552,6 +24615,7 @@ func (a *meetingsNodeAuthorizer) StopMeetingCapture(ctx context.Context, ownerID
 		DeviceID:     deviceID,
 		CapabilityID: nodes.CapAudioMeetingCapture,
 		Action:       "stop",
+		SessionID:    "meeting:" + meetingID,
 		Params:       payload,
 	})
 	return err
@@ -23591,6 +24655,26 @@ func newAppMeetingsServiceAdapter(svc *meetings.Service) appchannel.MeetingServi
 	return &appMeetingsServiceAdapter{svc: svc}
 }
 
+func (a *appMeetingsServiceAdapter) GetCapabilities(ctx context.Context, ownerID string) (any, error) {
+	return a.svc.GetCapabilities(ctx, ownerID)
+}
+
+func (a *appMeetingsServiceAdapter) GetDisclosure(ctx context.Context, private bool, locale string) (any, error) {
+	return a.svc.GetDisclosure(ctx, private, locale), nil
+}
+
+func (a *appMeetingsServiceAdapter) ListUpcoming(ctx context.Context, ownerID string, hours int) (any, error) {
+	return a.svc.ListUpcomingMeetings(ctx, ownerID, hours)
+}
+
+func (a *appMeetingsServiceAdapter) IgnoreUpcoming(ctx context.Context, ownerID string, body json.RawMessage) error {
+	var req meetings.IgnoreMeetingRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return err
+	}
+	return a.svc.IgnoreUpcomingMeeting(ctx, ownerID, &req)
+}
+
 func (a *appMeetingsServiceAdapter) StartMeeting(ctx context.Context, ownerID string, body json.RawMessage) (any, error) {
 	var req meetings.StartMeetingRequest
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -23600,40 +24684,108 @@ func (a *appMeetingsServiceAdapter) StartMeeting(ctx context.Context, ownerID st
 	return a.svc.StartMeeting(ctx, &req)
 }
 
-func (a *appMeetingsServiceAdapter) StopMeeting(ctx context.Context, ownerID, meetingID, reason string) (any, error) {
-	return a.svc.StopMeeting(ctx, ownerID, meetingID, reason)
-}
-
-func (a *appMeetingsServiceAdapter) ResolveObjectionDisposition(ctx context.Context, ownerID, meetingID, disposition string) error {
-	return a.svc.ResolveObjectionDisposition(ctx, ownerID, meetingID, disposition)
-}
-
-func (a *appMeetingsServiceAdapter) ListMeetings(ctx context.Context, ownerID string, limit int) (any, error) {
-	return a.svc.ListMeetings(ctx, ownerID, limit)
+func (a *appMeetingsServiceAdapter) ListMeetings(ctx context.Context, ownerID string, limit int, projectID, query string) (any, error) {
+	return a.svc.ListMeetingsFiltered(ctx, ownerID, limit, projectID, query)
 }
 
 func (a *appMeetingsServiceAdapter) GetMeeting(ctx context.Context, ownerID, meetingID string) (any, error) {
 	return a.svc.GetMeetingDetail(ctx, ownerID, meetingID)
 }
 
+func (a *appMeetingsServiceAdapter) UpdateMeeting(ctx context.Context, ownerID, meetingID string, body json.RawMessage) (any, error) {
+	var req meetings.UpdateMeetingRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	return a.svc.UpdateMeeting(ctx, ownerID, meetingID, &req)
+}
+
+func (a *appMeetingsServiceAdapter) GetDeletePreview(ctx context.Context, ownerID, meetingID string) (any, error) {
+	return a.svc.GetDeletePreview(ctx, ownerID, meetingID)
+}
+
+func (a *appMeetingsServiceAdapter) EraseMeeting(ctx context.Context, ownerID, meetingID string) (any, error) {
+	return a.svc.EraseMeetingWithResult(ctx, ownerID, meetingID)
+}
+
+func (a *appMeetingsServiceAdapter) IngestAudioChunk(ctx context.Context, ownerID, deviceID, meetingID string, metaRaw json.RawMessage, audio []byte) (any, error) {
+	var meta meetings.AudioChunkMeta
+	if err := json.Unmarshal(metaRaw, &meta); err != nil {
+		return nil, err
+	}
+	return a.svc.IngestAudioChunk(ctx, ownerID, deviceID, meetingID, &meta, audio)
+}
+
+func (a *appMeetingsServiceAdapter) Heartbeat(ctx context.Context, ownerID, deviceID, meetingID string) error {
+	return a.svc.Heartbeat(ctx, ownerID, deviceID, meetingID)
+}
+
+func (a *appMeetingsServiceAdapter) PauseMeeting(ctx context.Context, ownerID, meetingID, reason string) (any, error) {
+	return a.svc.PauseMeeting(ctx, ownerID, meetingID, reason)
+}
+
+func (a *appMeetingsServiceAdapter) ResumeMeeting(ctx context.Context, ownerID, meetingID string, reconfirmed bool, disclosureHash string) (any, error) {
+	return a.svc.ResumeMeeting(ctx, ownerID, meetingID, reconfirmed, disclosureHash)
+}
+
+func (a *appMeetingsServiceAdapter) ExtendMeeting(ctx context.Context, ownerID, meetingID string) (any, error) {
+	return a.svc.ExtendMeeting(ctx, ownerID, meetingID)
+}
+
+func (a *appMeetingsServiceAdapter) StopMeeting(ctx context.Context, ownerID, meetingID, reason string) (any, error) {
+	return a.svc.StopMeeting(ctx, ownerID, meetingID, reason)
+}
+
+func (a *appMeetingsServiceAdapter) ResolveObjectionDisposition(ctx context.Context, ownerID, meetingID, disposition string) (any, error) {
+	return a.svc.ResolveObjectionDisposition(ctx, ownerID, meetingID, disposition)
+}
+
 func (a *appMeetingsServiceAdapter) GetTranscript(ctx context.Context, ownerID, meetingID string, fromSeq int64, limit int) (any, error) {
 	return a.svc.GetTranscript(ctx, ownerID, meetingID, fromSeq, limit)
 }
 
-func (a *appMeetingsServiceAdapter) RenameSpeaker(ctx context.Context, ownerID, meetingID, speakerLabel, displayName string) (any, error) {
-	return a.svc.RenameSpeaker(ctx, ownerID, meetingID, speakerLabel, displayName)
+func (a *appMeetingsServiceAdapter) CreateNoteItem(ctx context.Context, ownerID, meetingID string, body json.RawMessage) (any, error) {
+	var req meetings.CreateNoteItemRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	return a.svc.CreateNoteItem(ctx, ownerID, meetingID, &req)
+}
+
+func (a *appMeetingsServiceAdapter) UpdateNoteItem(ctx context.Context, ownerID, meetingID, itemID string, body json.RawMessage) (any, error) {
+	var req meetings.UpdateNoteItemRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	return a.svc.UpdateNoteItem(ctx, ownerID, meetingID, itemID, &req)
+}
+
+func (a *appMeetingsServiceAdapter) DeleteNoteItem(ctx context.Context, ownerID, meetingID, itemID string) error {
+	return a.svc.DeleteNoteItem(ctx, ownerID, meetingID, itemID)
+}
+
+func (a *appMeetingsServiceAdapter) RenameSpeaker(ctx context.Context, ownerID, meetingID, speakerLabel, displayName string, isOwner *bool) (any, error) {
+	return a.svc.RenameSpeakerWithOwnerFlag(ctx, ownerID, meetingID, speakerLabel, displayName, isOwner)
 }
 
 func (a *appMeetingsServiceAdapter) AskPrivateQuestion(ctx context.Context, ownerID, meetingID, question string) (any, error) {
 	return a.svc.AskPrivateQuestion(ctx, ownerID, meetingID, question)
 }
 
+func (a *appMeetingsServiceAdapter) UpdateFollowUpDraft(ctx context.Context, ownerID, meetingID, draftID string, body json.RawMessage) (any, error) {
+	var req meetings.UpdateFollowUpDraftRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	return a.svc.UpdateFollowUpDraft(ctx, ownerID, meetingID, draftID, &req)
+}
+
 func (a *appMeetingsServiceAdapter) RequestFollowUpSend(ctx context.Context, ownerID, meetingID, draftID string) (any, error) {
 	return a.svc.RequestFollowUpSendApproval(ctx, ownerID, meetingID, draftID)
 }
 
-func (a *appMeetingsServiceAdapter) EraseMeeting(ctx context.Context, ownerID, meetingID string) error {
-	return a.svc.EraseMeeting(ctx, ownerID, meetingID)
+func (a *appMeetingsServiceAdapter) ApplyOwnerFollowUp(ctx context.Context, ownerID, meetingID, draftID string) (any, error) {
+	return a.svc.ApplyOwnerFollowUp(ctx, ownerID, meetingID, draftID)
 }
 
 func isLocalSpeechProvider(cfg *speech.Config, providerID string) bool {
@@ -29291,7 +30443,8 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 				for i := range cards {
 					c := &cards[i]
 					kind := c.EffectiveKind()
-					if kind != durable.ApprovalKindTurn && kind != "" {
+					isMeetingFollowUp := kind == durable.ApprovalKindDeviceGrant && c.ToolName == "meetings.followup-send"
+					if kind != durable.ApprovalKindTurn && kind != "" && !isMeetingFollowUp {
 						continue
 					}
 					if c.OwnerActor != "" && c.OwnerActor != ownerID {
@@ -29314,6 +30467,9 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 				for i := range cards {
 					c := &cards[i]
 					kind := c.EffectiveKind()
+					if kind == durable.ApprovalKindDeviceGrant && c.ToolName == "meetings.followup-send" {
+						continue
+					}
 					if kind != durable.ApprovalKindPairing && kind != durable.ApprovalKindDeviceGrant {
 						continue
 					}
@@ -29848,8 +31004,13 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 					group := inbox.GroupWaits
 					switch c.EffectiveKind() {
 					case durable.ApprovalKindPairing, durable.ApprovalKindDeviceGrant:
-						kind = inbox.KindDevice
-						group = inbox.GroupWaits
+						if c.EffectiveKind() == durable.ApprovalKindDeviceGrant && c.ToolName == "meetings.followup-send" {
+							kind = inbox.KindPermission
+							group = inbox.GroupWaits
+						} else {
+							kind = inbox.KindDevice
+							group = inbox.GroupWaits
+						}
 					case durable.ApprovalKindPurchase:
 						kind = inbox.KindPurchase
 						group = inbox.GroupWaits
@@ -29957,9 +31118,57 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 		},
 	}
 
+	meetingsStore, _ := meetings.NewStore(deps.db)
+	updateSources := []inbox.InboxSource{
+		&inbox.FuncSource{
+			SourceName: "meeting_expiring",
+			Hooks:      hooks,
+			OpenFn: func(ctx context.Context, ownerID string) ([]inbox.Item, error) {
+				if meetingsStore == nil {
+					return nil, nil
+				}
+				now := clock()
+				expiring, err := meetingsStore.ListNotifiedExpiringMeetings(ctx, ownerID, now, 50)
+				if err != nil {
+					return nil, err
+				}
+				out := make([]inbox.Item, 0, len(expiring))
+				for i := range expiring {
+					m := &expiring[i]
+					created := now
+					if m.ExpiryNotifiedAt != nil && !m.ExpiryNotifiedAt.IsZero() {
+						created = *m.ExpiryNotifiedAt
+					}
+					exp := m.ExpiresAt
+					out = append(out, inbox.Item{
+						ID:        "meeting_expiring:" + m.ID,
+						Kind:      inbox.KindMeetingExpiring,
+						Group:     inbox.GroupUpdate,
+						Status:    inbox.StatusOpen,
+						Title:     "Meeting notes expiring soon",
+						Summary:   fmt.Sprintf("Notes for %q will be deleted on %s unless you keep them longer.", m.Title, exp.UTC().Format("2006-01-02")),
+						CreatedAt: created,
+						ExpiresAt: &exp,
+						MeetingExpiring: &inbox.MeetingExpiringDetail{
+							MeetingID:    m.ID,
+							Title:        m.Title,
+							ExpiresAt:    exp,
+							Confidential: m.Confidential,
+						},
+						Technical: &inbox.TechnicalDetails{
+							Extra: m.ID,
+						},
+					})
+				}
+				return out, nil
+			},
+		},
+	}
+
 	svc := inbox.NewService(&inbox.Deps{
 		Sources:       sources,
 		DoneSources:   doneSources,
+		UpdateSources: updateSources,
 		StandingRules: standingRulesAdapter{grants: standingGrants, allows: allowRules},
 		ReviewerStats: reviewerStatsAdapter{store: reviewerStore},
 		Sessions:      sessionMetaAdapter{turns: turns, projects: deps.projects},

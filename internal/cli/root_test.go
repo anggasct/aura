@@ -69,7 +69,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"kb":           {"add", "check", "embed", "folder", "list", "rebuild", "refresh", "remove", "show", "trust", "unembed", "untrust"},
 		"limitations":  {"add", "list", "promote-eval", "show", "summary", "triage"},
 		"mcp":          {"list", "serve", "trust"},
-		"meetings":     {"ask", "erase", "followup-apply", "followup-send", "get", "list", "search", "start", "stop", "transcript"},
+		"meetings":     {"ask", "erase", "extend", "followup-apply", "followup-send", "get", "list", "notes-edit", "pause", "resume", "search", "start", "stop", "transcript"},
 		"memory":       {"consolidate", "forget", "graph-rebuild", "graph-search", "inspect", "playbooks-approve", "playbooks-list", "playbooks-retire", "purge", "search"},
 		"models":       {"circuit-reset", "circuits", "routes"},
 		"owner":        {"rekey", "whoami"},

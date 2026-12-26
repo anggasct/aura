@@ -3347,29 +3347,71 @@ func (b *build) buildSchedule(ctx context.Context) error {
 			}
 		}
 	}
+	var meetingApprovalCards *durablesqlite.ApprovalCardStore
+	if db != nil {
+		meetingApprovalCards = durablesqlite.NewApprovalCardStore(db)
+	}
+	var meetingsBroadcaster *broadcast.Broadcaster
+	if s.broadcastMod != nil {
+		meetingsBroadcaster = s.broadcastMod.Broadcaster()
+	}
 	s.meetingsMod, err = buildMeetingsModule(&meetingsModuleWiring{
-		cfg:      cfg,
-		db:       db,
-		stt:      b.speechService,
-		localLLM: meetingLocalLLM,
-		cloudLLM: meetingCloudLLM,
-		hub:      s.appHub,
-		nodesSvc: s.nodesMod.Service(),
-		now:      b.clock.Now,
-		logger:   logger,
+		cfg:            cfg,
+		liveCfg:        b.liveCfg,
+		db:             db,
+		stt:            b.speechService,
+		localLLM:       meetingLocalLLM,
+		cloudLLM:       meetingCloudLLM,
+		hub:            s.appHub,
+		nodesSvc:       s.nodesMod.Service(),
+		appStore:       s.appStore,
+		broker:         b.broker,
+		approvalCards:  meetingApprovalCards,
+		approvalBridge: s.durableApprovals,
+		goalsMod:       s.goalsMod,
+		broadcaster:    meetingsBroadcaster,
+		memorySvc:      b.memory,
+		profileSvc:     b.profile,
+		durableRuntime: s.broadcastRuntime,
+		now:            b.clock.Now,
+		logger:         logger,
 	})
 	if err != nil {
 		return err
 	}
-	if operationGroupEnabled(cfg, meetings.GroupName) {
-		if err := b.registerModule("meetings", s.meetingsMod); err != nil {
-			return err
+	if s.approvalSettlement != nil {
+		s.approvalSettlement.BindMeetings(&meetingsApprovalHook{mod: s.meetingsMod})
+	}
+	if registrar, ok := s.broadcastRuntime.(durable.HandlerRegistrar); ok && registrar != nil {
+		registrar.RegisterHandler(meetings.SynthesisHandlerName, s.meetingsMod.HandleSynthesis)
+		registrar.RegisterHandler(meetings.FollowUpDispatchHandlerName, s.meetingsMod.HandleFollowUpDispatch)
+		s.hostedHandlers = append(s.hostedHandlers, meetings.SynthesisHandlerName, meetings.FollowUpDispatchHandlerName)
+	}
+	if err := b.registerModule("meetings", s.meetingsMod); err != nil {
+		return err
+	}
+	meetingsMod := s.meetingsMod
+	if err := b.group.Add(&lifecycleStage{name: "meetings_rehydrate", start: func(ctx context.Context) error {
+		activeCount, synthCount, rErr := meetingsMod.RehydrateOnStartup(ctx)
+		if rErr != nil {
+			return rErr
 		}
-		if err := b.group.Add(server.Background("meetings_retention", func(ctx context.Context) {
-			_ = s.meetingsMod.RunRetentionReaper(ctx)
-		})); err != nil {
-			return err
+		if activeCount > 0 || synthCount > 0 {
+			logger.InfoContext(ctx, "rehydrated meetings state on startup", "component", "meetings", "active_count", activeCount, "synthesizing_count", synthCount)
 		}
+		return nil
+	}}); err != nil {
+		return err
+	}
+	if err := b.group.Add(server.Background("meetings_retention", func(ctx context.Context) {
+		_ = meetingsMod.RunRetentionReaper(ctx)
+	})); err != nil {
+		return err
+	}
+	if err := b.group.Add(server.Background("meetings_watchdog", func(ctx context.Context) {
+		_ = meetingsMod.RunWatchdog(ctx)
+	})); err != nil {
+		return err
 	}
 	var talkModel llm.LLM
 	talkDefID, talkTarget, hasTalkModel := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes)
@@ -4312,6 +4354,8 @@ func (b *build) buildProbe() error {
 				selfImproveMod:   s.selfImproveMod,
 				reviewerMod:      s.reviewerMod,
 				proactiveMod:     s.proactiveMod,
+				meetingsMod:      s.meetingsMod,
+				speechSvc:        b.speechService,
 				broker:           b.broker,
 				resilienceAlerts: s.resilienceAlerts,
 				privacyLiveCfg:   b.privacyLiveCfg,
@@ -4369,7 +4413,7 @@ func (b *build) buildProbe() error {
 			}
 		}
 		var meetingsSvc *meetings.Service
-		if s.meetingsMod != nil && operationGroupEnabled(cfg, meetings.GroupName) {
+		if s.meetingsMod != nil {
 			meetingsSvc = s.meetingsMod.Service()
 		}
 		var imagesSvc platformimagegen.Service

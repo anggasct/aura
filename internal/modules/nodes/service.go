@@ -1395,6 +1395,13 @@ func (s *Service) ListAuditAppAPI(ctx context.Context, dev *appdevice.Device, de
 	})
 }
 
+func (s *Service) AnonymizeMeetingUsageLogs(ctx context.Context, ownerID, meetingID string) error {
+	if s == nil || s.store == nil {
+		return newErr(ErrorCodeInvalidArgument, "nodes service is not initialized")
+	}
+	return s.store.AnonymizeMeetingUsageLogs(ctx, ownerID, meetingID)
+}
+
 func (s *Service) SweepExpiredLeases(ctx context.Context) int {
 	if s == nil || s.store == nil {
 		return 0

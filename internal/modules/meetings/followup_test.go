@@ -54,6 +54,7 @@ func TestFollowUpDraftsRequireFreshApprovalCard(t *testing.T) {
 		Config:       cfg,
 		Store:        store,
 		LocalCapture: capture,
+		STTRouter:    testLocalSTTRouter(),
 		ApprovalGate: gate,
 		Dispatcher:   disp,
 	})
@@ -66,12 +67,7 @@ func TestFollowUpDraftsRequireFreshApprovalCard(t *testing.T) {
 		Title:       "Partner Sync",
 		CaptureMode: CaptureModeLocalDevice,
 		DeviceID:    "dev-1",
-		Consent: ConsentAttestation{
-			JurisdictionMode:     JurisdictionAllParty,
-			ParticipantsNotified: true,
-			AllPartyConfirmed:    true,
-			DisclosureMethod:     DisclosureVerbalRoom,
-		},
+		Consent:     testValidConsent(t, svc, false, DisclosureVerbalRoom),
 	})
 	if err != nil {
 		t.Fatalf("StartMeeting: %v", err)

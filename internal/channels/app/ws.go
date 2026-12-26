@@ -365,7 +365,7 @@ func allowedOutboundStream(dev *appdevice.Device, stream string) bool {
 	case turn.HubStreamAudio:
 		return dev.HasCapability(appdevice.CapabilityVoice)
 	case turn.HubStreamMeeting:
-		return dev.PrincipalClass == string(principal.ClassOwner) && dev.HasCapability(appdevice.CapabilityVoice)
+		return dev.PrincipalClass == string(principal.ClassOwner) && (dev.HasCapability(appdevice.CapabilityChat) || dev.HasCapability(appdevice.CapabilityVoice))
 	case turn.HubStreamCanvas:
 		return dev.HasCapability(appdevice.CapabilityCanvas)
 	case turn.HubStreamNode:
@@ -913,8 +913,8 @@ func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev
 			}
 		}
 	case turn.HubStreamMeeting:
-		if !dev.HasCapability(appdevice.CapabilityVoice) {
-			h.writeWSError(ctx, client, turn.HubStreamMeeting, "capability_denied", "missing voice capability")
+		if !dev.HasCapability(appdevice.CapabilityChat) && !dev.HasCapability(appdevice.CapabilityVoice) {
+			h.writeWSError(ctx, client, turn.HubStreamMeeting, "capability_denied", "missing chat or voice capability")
 			return
 		}
 		h.handleInboundWSMeeting(ctx, client, dev, &frame)
