@@ -5,5 +5,6 @@
 version: 1
 storage:
   path: /var/lib/aura/data
+tools: {}
 workflows:
   definitions_dir: /etc/aura/workflows
