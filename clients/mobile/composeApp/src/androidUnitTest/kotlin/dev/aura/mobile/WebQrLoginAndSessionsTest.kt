@@ -1,6 +1,7 @@
 package dev.aura.mobile
 
 import dev.aura.mobile.crypto.AuraCrypto
+import dev.aura.mobile.crypto.AuraLink
 import dev.aura.mobile.crypto.isSupportedAuraQrUri
 import dev.aura.mobile.crypto.isWebLoginQrUri
 import dev.aura.mobile.crypto.parseWebLoginQrUri
@@ -17,6 +18,7 @@ import dev.aura.mobile.protocol.NodeTargetItem
 import dev.aura.mobile.protocol.PairedDeviceItem
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.TurnEvent
+import dev.aura.mobile.protocol.WebQrLoginInspectResponse
 import dev.aura.mobile.protocol.filterComputeNodeTargets
 import dev.aura.mobile.security.AuraPalette
 import dev.aura.mobile.security.AuraThemeMode
@@ -25,6 +27,7 @@ import dev.aura.mobile.security.DevicePublicKey
 import dev.aura.mobile.security.HardwareKeyStore
 import dev.aura.mobile.security.PairedDeviceState
 import dev.aura.mobile.security.SecureCredentialStore
+import dev.aura.mobile.security.SecureStorageUnavailableException
 import dev.aura.mobile.security.UnlockSignature
 import dev.aura.mobile.storage.AuraLocalStore
 import dev.aura.mobile.storage.OutboxMessage
@@ -36,6 +39,14 @@ import dev.aura.mobile.ui.screens.partitionSessionsAndComputeNodes
 import dev.aura.mobile.ui.state.AuraAppController
 import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.state.LinkWebSessionStep
+import dev.aura.mobile.ui.state.formatWebQrCountdown
+import dev.aura.mobile.ui.state.formatWebQrRelativeWhen
+import dev.aura.mobile.ui.state.formatWebQrWhenAndWhere
+import dev.aura.mobile.ui.state.resolveSignApproveHeaderCopy
+import dev.aura.mobile.ui.state.resolveSignApproveOutcomeCopy
+import dev.aura.mobile.ui.state.resolveSignApproveStayCopy
+import dev.aura.mobile.ui.state.resolveSignApproveTechnicalCopy
+import dev.aura.mobile.ui.state.resolveWebQrRemainingSeconds
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.MockRequestHandleScope
@@ -54,8 +65,12 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -69,36 +84,89 @@ import kotlin.test.assertTrue
 class WebQrLoginAndSessionsTest {
 
     private companion object {
+        const val SERVICES_HOST = "aura-relay.kirana.dev"
         const val PAIRED_FP = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         const val OTHER_FP = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
         const val LOGIN_ID = "wqr_abcdefghijklmnopqrstuvwx26"
     }
 
+    private fun locateRepoRoot(): File {
+        var cur = File(System.getProperty("user.dir") ?: ".").canonicalFile
+        repeat(8) {
+            if (File(cur, "testdata/golden/web-login-uri-vectors.json").isFile) {
+                return cur
+            }
+            cur = cur.parentFile ?: return@repeat
+        }
+        error("Unable to locate testdata/golden/web-login-uri-vectors.json from ${System.getProperty("user.dir")}")
+    }
+
+    private fun sampleInspectJson(
+        whereKind: String = "home",
+        stay: Boolean = true,
+        choices: List<String> = listOf("19", "47", "83"),
+        browserLabel: String = "Chrome on macOS",
+        clientIpPrefix: String = "192.168.1.0/24",
+        createdAt: String = "2026-12-26T10:00:00Z",
+        serverTime: String = "2026-12-26T10:00:05Z",
+        expiresAt: String = "2026-12-26T10:03:00Z",
+        expiresInSeconds: Long = 175L,
+    ): String {
+        val choicesJson = choices.joinToString(",") { "\"$it\"" }
+        return """{"login_id":"$LOGIN_ID","state":"pending","browser_label":"$browserLabel","where_kind":"$whereKind","client_ip_prefix":"$clientIpPrefix","stay":$stay,"choices":[$choicesJson],"created_at":"$createdAt","expires_at":"$expiresAt","expires_in_seconds":$expiresInSeconds,"server_time":"$serverTime"}"""
+    }
+
     @Test
-    fun parseWebLoginQrUriParsesQueryEncodedAndRejectsMalformed() {
-        val encoded = "aura://web-login?fp=sha256%3A0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=$LOGIN_ID"
-        assertTrue(isWebLoginQrUri(encoded))
-        val parsed = parseWebLoginQrUri(encoded)
-        assertEquals(LOGIN_ID, parsed.loginId)
-        assertEquals(PAIRED_FP, parsed.serverFingerprint)
+    fun parseWebLoginQrUriMatchesSharedGoKotlinGoldenVectorsAndRefusesForeignHosts() {
+        val repoRoot = locateRepoRoot()
+        val raw = File(repoRoot, "testdata/golden/web-login-uri-vectors.json").readText()
+        val root = Json.parseToJsonElement(raw).jsonObject
+        assertEquals(1, root["version"]?.jsonPrimitive?.int)
+        val allowedHost = root["allowed_services_host"]?.jsonPrimitive?.content.orEmpty()
+        val validFp = root["valid_fingerprint"]?.jsonPrimitive?.content.orEmpty()
+        val otherFp = root["other_fingerprint"]?.jsonPrimitive?.content.orEmpty()
+        val vectors = root["vectors"]?.jsonArray ?: error("missing vectors array")
+        assertTrue(vectors.size >= 10)
 
-        val reversed = "aura://web-login?id=$LOGIN_ID&fp=${PAIRED_FP.uppercase()}"
-        val parsedRev = parseWebLoginQrUri(reversed)
-        assertEquals(LOGIN_ID, parsedRev.loginId)
-        assertEquals(PAIRED_FP, parsedRev.serverFingerprint)
+        for (el in vectors) {
+            val obj = el.jsonObject
+            val name = obj["name"]?.jsonPrimitive?.content.orEmpty()
+            val uri = obj["uri"]?.jsonPrimitive?.content.orEmpty()
+            val wantErr = obj["want_err"]?.jsonPrimitive?.boolean ?: false
+            if (wantErr) {
+                val isLogin = isWebLoginQrUri(uri, allowedServicesHost = allowedHost)
+                val parsedOk = runCatching { parseWebLoginQrUri(uri, allowedServicesHost = allowedHost) }.isSuccess
+                assertFalse(isLogin && parsedOk, "vector '$name' should fail for URI: $uri")
+                assertFailsWith<IllegalArgumentException>("vector '$name' must throw in parseWebLoginQrUri") {
+                    parseWebLoginQrUri(uri, allowedServicesHost = allowedHost)
+                }
+            } else {
+                val wantId = obj["want_login_id"]?.jsonPrimitive?.content.orEmpty()
+                val wantFp = obj["want_fingerprint"]?.jsonPrimitive?.content.orEmpty()
+                assertTrue(isWebLoginQrUri(uri, allowedServicesHost = allowedHost), "vector '$name' should match isWebLoginQrUri")
+                assertTrue(isSupportedAuraQrUri(uri, allowedServicesHost = allowedHost), "vector '$name' should match isSupportedAuraQrUri")
+                val parsed = parseWebLoginQrUri(uri, allowedServicesHost = allowedHost)
+                assertEquals(wantId, parsed.loginId, "vector '$name' loginId")
+                assertEquals(wantFp, parsed.serverFingerprint, "vector '$name' serverFingerprint")
+                val link = AuraLink.parse(uri, allowedServicesHost = allowedHost)
+                assertTrue(link is AuraLink.WebLogin, "vector '$name' should route to AuraLink.WebLogin")
+                assertEquals(parsed, link.uri)
+                assertTrue(verifyWebLoginServerFingerprint(parsed.serverFingerprint, validFp))
+                assertFalse(verifyWebLoginServerFingerprint(parsed.serverFingerprint, otherFp))
+            }
+        }
 
-        assertFalse(isWebLoginQrUri("aura://pair?v=1&code=abcd"))
-        assertTrue(isSupportedAuraQrUri("aura://pair?v=1&code=abcd"))
-        assertTrue(isSupportedAuraQrUri("aura://setup?url=http%3A%2F%2F127.0.0.1%3A8285&fp=$PAIRED_FP&token=tok"))
-        assertTrue(isSupportedAuraQrUri(encoded))
-        assertFalse(isSupportedAuraQrUri("https://example.com/web-login?id=$LOGIN_ID&fp=$PAIRED_FP"))
-        assertFalse(isSupportedAuraQrUri("aura://unknown?id=$LOGIN_ID"))
-        assertFailsWith<IllegalArgumentException> { parseWebLoginQrUri("https://example.com/web-login?id=$LOGIN_ID&fp=$PAIRED_FP") }
-        assertFailsWith<IllegalArgumentException> { parseWebLoginQrUri("aura://web-login?fp=$PAIRED_FP") }
-        assertFailsWith<IllegalArgumentException> { parseWebLoginQrUri("aura://web-login?id=$LOGIN_ID") }
-        assertFailsWith<IllegalArgumentException> { parseWebLoginQrUri("aura://web-login?id=$LOGIN_ID&fp=sha256:short") }
-        assertFailsWith<IllegalArgumentException> { parseWebLoginQrUri("aura://web-login?id=$LOGIN_ID&fp=$PAIRED_FP#frag") }
-        assertFailsWith<IllegalArgumentException> { parseWebLoginQrUri("aura://web-login?id=bad/path&fp=$PAIRED_FP") }
+        val foreignHost = "https://evil.example/p#mode=web-login&id=$LOGIN_ID&fp=$PAIRED_FP"
+        val suffixAttack = "https://$SERVICES_HOST.evil.example/p#mode=web-login&id=$LOGIN_ID&fp=$PAIRED_FP"
+        val validAppLink = "https://$SERVICES_HOST/p#mode=web-login&id=$LOGIN_ID&fp=$PAIRED_FP"
+        for (bad in listOf(foreignHost, suffixAttack)) {
+            assertFalse(isWebLoginQrUri(bad, allowedServicesHost = SERVICES_HOST))
+            assertFalse(isSupportedAuraQrUri(bad, allowedServicesHost = SERVICES_HOST))
+            assertFailsWith<IllegalArgumentException> { parseWebLoginQrUri(bad, allowedServicesHost = SERVICES_HOST) }
+            assertFailsWith<IllegalArgumentException> { AuraLink.parse(bad, allowedServicesHost = SERVICES_HOST) }
+        }
+        assertFalse(isWebLoginQrUri(validAppLink, allowedServicesHost = ""))
+        assertFailsWith<IllegalArgumentException> { parseWebLoginQrUri(validAppLink, allowedServicesHost = "") }
     }
 
     @Test
@@ -112,35 +180,39 @@ class WebQrLoginAndSessionsTest {
     }
 
     @Test
-    fun coldAndWarmWebLoginDeepLinksRouteToLinkWebSessionSheet() = runTest(UnconfinedTestDispatcher()) {
+    fun coldAndWarmAppLinkAndCustomSchemeDeepLinksRouteToSignApprove() = runTest(UnconfinedTestDispatcher()) {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val webLoginUri = "aura://web-login?fp=sha256%3A0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=$LOGIN_ID"
+        val appLinkUri = "https://$SERVICES_HOST/p#mode=web-login&id=$LOGIN_ID&fp=$PAIRED_FP"
+        val customSchemeUri = "aura://web-login?fp=sha256%3A0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=$LOGIN_ID"
         val (controller, realtime) = createController(
             scope = backgroundScope,
             dispatcher = dispatcher,
         ) { req ->
             when {
                 req.method == HttpMethod.Get && req.url.encodedPath == "/v1/app/web/qr-login/$LOGIN_ID/inspect" -> {
-                    respondJson(
-                        """{"login_id":"$LOGIN_ID","state":"pending","browser_label":"Brave on macOS","client_ip_prefix":"203.0.113.0/24","expires_at":"2099-01-01T00:03:00Z"}""",
-                    )
+                    respondJson(sampleInspectJson(browserLabel = "Brave on macOS", whereKind = "home", stay = true))
                 }
                 else -> defaultMockResponse(req)
             }
         }
 
-        // Cold start with aura://web-login? deep link opens LinkWebSessionSheet and inspects session
-        controller.ensureStarted(deepLinkPairUri = webLoginUri)
+        controller.ensureStarted(deepLinkPairUri = appLinkUri)
         runCurrent()
         assertTrue(controller.state.value.linkWebSessionSheet.visible)
         assertEquals(LinkWebSessionStep.VERIFY, controller.state.value.linkWebSessionSheet.step)
         assertEquals("Brave on macOS", controller.state.value.linkWebSessionSheet.inspected?.browserLabel)
+        assertEquals(listOf("19", "47", "83"), controller.state.value.linkWebSessionSheet.inspected?.choices)
 
-        // Dismiss then trigger warm onNewIntent via handleAuraUri
         controller.dismissLinkWebSessionSheet()
         assertFalse(controller.state.value.linkWebSessionSheet.visible)
 
-        controller.handleAuraUri(webLoginUri)
+        controller.handleAuraUri(customSchemeUri)
+        runCurrent()
+        assertTrue(controller.state.value.linkWebSessionSheet.visible)
+        assertEquals(LinkWebSessionStep.VERIFY, controller.state.value.linkWebSessionSheet.step)
+
+        controller.dismissLinkWebSessionSheet()
+        controller.handleAuraUri(appLinkUri)
         runCurrent()
         assertTrue(controller.state.value.linkWebSessionSheet.visible)
         assertEquals(LinkWebSessionStep.VERIFY, controller.state.value.linkWebSessionSheet.step)
@@ -149,9 +221,9 @@ class WebQrLoginAndSessionsTest {
     }
 
     @Test
-    fun webLoginDeepLinkRespectsAppLockClearsOnRevocationAndRejectsUnpaired() = runTest(UnconfinedTestDispatcher()) {
+    fun webLoginAppLinkRespectsAppLockClearsOnRevocationAndRejectsUnpaired() = runTest(UnconfinedTestDispatcher()) {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val webLoginUri = "aura://web-login?fp=sha256%3A0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=$LOGIN_ID"
+        val appLinkUri = "https://$SERVICES_HOST/p#mode=web-login&id=$LOGIN_ID&fp=$PAIRED_FP"
         var inspectCalls = 0
         val (lockedController, lockedRealtime) = createController(
             scope = backgroundScope,
@@ -161,22 +233,18 @@ class WebQrLoginAndSessionsTest {
             when {
                 req.method == HttpMethod.Get && req.url.encodedPath == "/v1/app/web/qr-login/$LOGIN_ID/inspect" -> {
                     inspectCalls++
-                    respondJson(
-                        """{"login_id":"$LOGIN_ID","state":"pending","browser_label":"Brave on macOS","client_ip_prefix":"203.0.113.0/24","expires_at":"2099-01-01T00:03:00Z"}""",
-                    )
+                    respondJson(sampleInspectJson(browserLabel = "Brave on macOS"))
                 }
                 else -> defaultMockResponse(req)
             }
         }
 
-        // Cold start while AppLock is enabled must NOT open LinkWebSessionSheet or call /inspect
-        lockedController.ensureStarted(deepLinkPairUri = webLoginUri)
+        lockedController.ensureStarted(deepLinkPairUri = appLinkUri)
         runCurrent()
         assertTrue(lockedController.state.value.appLocked)
         assertFalse(lockedController.state.value.linkWebSessionSheet.visible)
         assertEquals(0, inspectCalls)
 
-        // Unlocking flushes the queued web-login URI
         lockedController.unlockAppLock()
         runCurrent()
         assertFalse(lockedController.state.value.appLocked)
@@ -184,7 +252,6 @@ class WebQrLoginAndSessionsTest {
         assertEquals(LinkWebSessionStep.VERIFY, lockedController.state.value.linkWebSessionSheet.step)
         assertEquals(1, inspectCalls)
 
-        // Warm deep link while locked queues without inspecting, and handleRevoked clears it cleanly
         lockedController.dismissLinkWebSessionSheet()
         lockedRealtime.disconnect()
 
@@ -197,9 +264,7 @@ class WebQrLoginAndSessionsTest {
             when {
                 req.method == HttpMethod.Get && req.url.encodedPath == "/v1/app/web/qr-login/$LOGIN_ID/inspect" -> {
                     lockedWarmInspects++
-                    respondJson(
-                        """{"login_id":"$LOGIN_ID","state":"pending","browser_label":"Brave on macOS","client_ip_prefix":"203.0.113.0/24","expires_at":"2099-01-01T00:03:00Z"}""",
-                    )
+                    respondJson(sampleInspectJson(browserLabel = "Brave on macOS"))
                 }
                 else -> defaultMockResponse(req)
             }
@@ -207,7 +272,7 @@ class WebQrLoginAndSessionsTest {
         lockedWarmController.ensureStarted()
         runCurrent()
         assertTrue(lockedWarmController.state.value.appLocked)
-        lockedWarmController.handleAuraUri(webLoginUri)
+        lockedWarmController.handleAuraUri(appLinkUri)
         runCurrent()
         assertFalse(lockedWarmController.state.value.linkWebSessionSheet.visible)
         assertEquals(0, lockedWarmInspects)
@@ -219,7 +284,6 @@ class WebQrLoginAndSessionsTest {
         assertEquals(0, lockedWarmInspects)
         lockedWarmRealtime.disconnect()
 
-        // Unpaired device receiving aura://web-login? shows error toast and does not open sheet
         val (unpairedController, unpairedRealtime) = createController(
             scope = backgroundScope,
             dispatcher = dispatcher,
@@ -227,7 +291,7 @@ class WebQrLoginAndSessionsTest {
         ) { req -> defaultMockResponse(req) }
         unpairedController.ensureStarted()
         runCurrent()
-        unpairedController.handleAuraUri(webLoginUri)
+        unpairedController.handleAuraUri(appLinkUri)
         runCurrent()
         assertFalse(unpairedController.state.value.linkWebSessionSheet.visible)
         assertTrue(unpairedController.state.value.toastIsError)
@@ -236,26 +300,42 @@ class WebQrLoginAndSessionsTest {
     }
 
     @Test
-    fun buildWebQrApproveMessageMatchesCanonicalFormat() {
-        val msg = AuraCrypto.buildWebQrApproveMessage(
+    fun buildWebQrApproveMessageMatchesCanonicalV2FormatAndRejectsInvalidChoices() {
+        val stayTrueMsg = AuraCrypto.buildWebQrApproveMessage(
             loginId = LOGIN_ID,
             deviceId = "dev_mobile01",
-            verificationCode = "4829",
+            choice = "47",
+            stay = true,
         )
         assertContentEquals(
-            "aura-web-qr-approve-v1\u0000$LOGIN_ID\u0000dev_mobile01\u00004829".encodeToByteArray(),
-            msg,
+            "aura-web-qr-approve-v2\u0000$LOGIN_ID\u0000dev_mobile01\u000047\u00001".encodeToByteArray(),
+            stayTrueMsg,
         )
+
+        val stayFalseMsg = AuraCrypto.buildWebQrApproveMessage(
+            loginId = LOGIN_ID,
+            deviceId = "dev_mobile01",
+            choice = "19",
+            stay = false,
+        )
+        assertContentEquals(
+            "aura-web-qr-approve-v2\u0000$LOGIN_ID\u0000dev_mobile01\u000019\u00000".encodeToByteArray(),
+            stayFalseMsg,
+        )
+
         assertFailsWith<IllegalArgumentException> {
-            AuraCrypto.buildWebQrApproveMessage(LOGIN_ID, "dev_mobile01", "123")
+            AuraCrypto.buildWebQrApproveMessage(LOGIN_ID, "dev_mobile01", "09", true)
         }
         assertFailsWith<IllegalArgumentException> {
-            AuraCrypto.buildWebQrApproveMessage(LOGIN_ID, "dev_mobile01", "12ab")
+            AuraCrypto.buildWebQrApproveMessage(LOGIN_ID, "dev_mobile01", "4829", true)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            AuraCrypto.buildWebQrApproveMessage(LOGIN_ID, "dev_mobile01", "4a", false)
         }
     }
 
     @Test
-    fun failClosedFingerprintMismatchBlocksBeforeAnyNetworkCall() = runTest(UnconfinedTestDispatcher()) {
+    fun failClosedFingerprintMismatchBlocksBothAppLinkAndCustomSchemeBeforeNetwork() = runTest(UnconfinedTestDispatcher()) {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         var networkCalls = 0
         val (controller, realtime) = createController(backgroundScope, dispatcher) { req ->
@@ -267,22 +347,26 @@ class WebQrLoginAndSessionsTest {
         controller.start()
         runCurrent()
 
-        controller.openLinkWebSessionSheet()
-        controller.handleWebLoginQrInput(
+        val mismatchedUris = listOf(
+            "https://$SERVICES_HOST/p#mode=web-login&id=$LOGIN_ID&fp=$OTHER_FP",
             "aura://web-login?fp=sha256%3Afedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210&id=$LOGIN_ID",
         )
-        runCurrent()
+        for (badUri in mismatchedUris) {
+            controller.openLinkWebSessionSheet()
+            controller.handleWebLoginQrInput(badUri)
+            runCurrent()
 
-        assertEquals(0, networkCalls)
-        val sheet = controller.state.value.linkWebSessionSheet
-        assertTrue(sheet.fingerprintMismatch)
-        assertEquals(LinkWebSessionStep.SCAN, sheet.step)
-        assertTrue(sheet.error.orEmpty().contains("fingerprint mismatch", ignoreCase = true))
+            assertEquals(0, networkCalls)
+            val sheet = controller.state.value.linkWebSessionSheet
+            assertTrue(sheet.fingerprintMismatch)
+            assertEquals(LinkWebSessionStep.SCAN, sheet.step)
+            assertTrue(sheet.error.orEmpty().contains("different Aura", ignoreCase = true))
+        }
         realtime.disconnect()
     }
 
     @Test
-    fun inspectApproveFlowSignsBiometricProofAndRefreshesWebSessions() = runTest(UnconfinedTestDispatcher()) {
+    fun inspectApproveFlowSignsMandatoryV2BiometricProofAndRefreshesWebSessions() = runTest(UnconfinedTestDispatcher()) {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val signedMessages = mutableListOf<ByteArray>()
         var capturedApproveBody: String? = null
@@ -296,19 +380,24 @@ class WebQrLoginAndSessionsTest {
             when {
                 req.method == HttpMethod.Get && req.url.encodedPath == "/v1/app/web/qr-login/$LOGIN_ID/inspect" -> {
                     respondJson(
-                        """{"login_id":"$LOGIN_ID","state":"pending","browser_label":"Chrome on macOS","client_ip_prefix":"192.168.1.0/24","expires_at":"2099-01-01T00:03:00Z"}""",
+                        sampleInspectJson(
+                            browserLabel = "Chrome on macOS",
+                            whereKind = "home",
+                            stay = true,
+                            choices = listOf("19", "47", "83"),
+                        ),
                     )
                 }
                 req.method == HttpMethod.Post && req.url.encodedPath == "/v1/app/web/qr-login/$LOGIN_ID/approve" -> {
                     capturedApproveBody = (req.body as? TextContent)?.text
                     respondJson(
-                        """{"login_id":"$LOGIN_ID","state":"approved","browser_label":"Chrome on macOS","client_ip_prefix":"192.168.1.0/24","expires_at":"2099-01-01T00:03:00Z"}""",
+                        """{"login_id":"$LOGIN_ID","state":"approved","browser_label":"Chrome on macOS","where_kind":"home","client_ip_prefix":"192.168.1.0/24","stay":true,"choices":["19","47","83"],"created_at":"2026-12-26T10:00:00Z","expires_at":"2026-12-26T10:03:00Z","expires_in_seconds":175,"server_time":"2026-12-26T10:00:05Z"}""",
                     )
                 }
                 req.method == HttpMethod.Get && req.url.encodedPath == "/v1/app/web/sessions" -> {
                     webSessionsFetched++
                     respondJson(
-                        """{"sessions":[{"session_id":"ws_01","device_id":"dev_web_01","browser_label":"Chrome on macOS","client_ip_prefix":"192.168.1.0/24","login_method":"qr","passkey_enrolled":false,"created_at":"2026-12-21T16:00:00Z","last_seen_at":"2026-12-21T16:01:00Z","expires_at":"2026-12-28T16:00:00Z","is_current":false}]}""",
+                        """{"sessions":[{"session_id":"ws_01","device_id":"dev_web_01","browser_label":"Chrome on macOS","client_ip_prefix":"192.168.1.0/24","login_method":"qr","stay":true,"passkey_enrolled":false,"created_at":"2026-12-26T10:00:00Z","last_seen_at":"2026-12-26T10:01:00Z","expires_at":"2027-06-24T10:00:00Z","is_current":false}]}""",
                     )
                 }
                 else -> defaultMockResponse(req)
@@ -317,31 +406,30 @@ class WebQrLoginAndSessionsTest {
         controller.start()
         runCurrent()
 
-        controller.openLinkWebSessionSheet(
-            "aura://web-login?fp=sha256%3A0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&id=$LOGIN_ID",
-        )
+        controller.openLinkWebSessionSheet("https://$SERVICES_HOST/p#mode=web-login&id=$LOGIN_ID&fp=$PAIRED_FP")
         runCurrent()
 
         val verifySheet = controller.state.value.linkWebSessionSheet
         assertEquals(LinkWebSessionStep.VERIFY, verifySheet.step)
         assertEquals("Chrome on macOS", verifySheet.inspected?.browserLabel)
-        assertEquals("192.168.1.0/24", verifySheet.inspected?.clientIpPrefix)
+        assertEquals("home", verifySheet.inspected?.whereKind)
+        assertEquals("from your home network", verifySheet.inspected?.plainWhereLabel)
+        assertTrue(verifySheet.inspected?.stay == true)
+        assertEquals(listOf("19", "47", "83"), verifySheet.inspected?.choices)
 
-        controller.updateLinkWebSessionCode("48a29x")
-        assertEquals("4829", controller.state.value.linkWebSessionSheet.verificationCode)
-
-        controller.approveWebQrLogin()
+        controller.approveWebQrLogin("47")
         runCurrent()
 
         assertEquals(LinkWebSessionStep.APPROVED, controller.state.value.linkWebSessionSheet.step)
         assertEquals(1, signedMessages.size)
         assertContentEquals(
-            "aura-web-qr-approve-v1\u0000$LOGIN_ID\u0000dev_mobile01\u00004829".encodeToByteArray(),
+            "aura-web-qr-approve-v2\u0000$LOGIN_ID\u0000dev_mobile01\u000047\u00001".encodeToByteArray(),
             signedMessages.first(),
         )
 
         val bodyJson = Json.parseToJsonElement(assertNotNull(capturedApproveBody)).jsonObject
-        assertEquals("4829", bodyJson["verification_code"]?.jsonPrimitive?.content)
+        assertEquals("47", bodyJson["choice"]?.jsonPrimitive?.content)
+        assertNull(bodyJson["verification_code"])
         val proof = assertNotNull(bodyJson["unlock_proof"]?.jsonObject)
         assertEquals(LOGIN_ID, proof["nonce"]?.jsonPrimitive?.content)
         assertEquals("ecdsa_p256_der", proof["sig_format"]?.jsonPrimitive?.content)
@@ -350,43 +438,45 @@ class WebQrLoginAndSessionsTest {
         assertTrue(webSessionsFetched >= 1)
         assertEquals(1, controller.state.value.webSessions.sessions.size)
         assertEquals("ws_01", controller.state.value.webSessions.sessions.first().sessionId)
+        assertTrue(controller.state.value.webSessions.sessions.first().stay)
         realtime.disconnect()
     }
 
     @Test
-    fun approveHandlesBiometricCancel403CodeMismatchAnd409Cancelled() = runTest(UnconfinedTestDispatcher()) {
+    fun approveEnforcesMandatoryBiometricAndHandles1stWrongChoiceFailClosed() = runTest(UnconfinedTestDispatcher()) {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        var cancelBiometric = true
-        var approveAttempt = 0
+        var biometricMode = "cancelled"
+        var approveCalls = 0
+        val signedMessages = mutableListOf<ByteArray>()
 
         val (controller, realtime) = createController(
             scope = backgroundScope,
             dispatcher = dispatcher,
-            onSign = {
-                if (cancelBiometric) {
-                    throw BiometricCancelledException("user cancelled")
+            onSign = { msg ->
+                when (biometricMode) {
+                    "cancelled" -> throw BiometricCancelledException("user cancelled")
+                    "unavailable" -> throw SecureStorageUnavailableException("no screen lock")
+                    else -> signedMessages += msg
                 }
             },
         ) { req ->
             when {
                 req.method == HttpMethod.Get && req.url.encodedPath == "/v1/app/web/qr-login/$LOGIN_ID/inspect" -> {
                     respondJson(
-                        """{"login_id":"$LOGIN_ID","state":"pending","browser_label":"Firefox on Linux","client_ip_prefix":"10.0.0.0/24","expires_at":"2099-01-01T00:03:00Z"}""",
+                        sampleInspectJson(
+                            browserLabel = "Firefox on Linux",
+                            whereKind = "unknown",
+                            stay = false,
+                            choices = listOf("12", "47", "85"),
+                        ),
                     )
                 }
                 req.method == HttpMethod.Post && req.url.encodedPath == "/v1/app/web/qr-login/$LOGIN_ID/approve" -> {
-                    approveAttempt++
-                    if (approveAttempt < 3) {
-                        respondJson(
-                            """{"error":{"code":"qr_login_code_mismatch","message":"verification code does not match"}}""",
-                            status = HttpStatusCode.Forbidden,
-                        )
-                    } else {
-                        respondJson(
-                            """{"error":{"code":"qr_login_not_pending","message":"qr login cancelled"}}""",
-                            status = HttpStatusCode.Conflict,
-                        )
-                    }
+                    approveCalls++
+                    respondJson(
+                        """{"error":{"code":"wrong_choice","message":"wrong verification choice"}}""",
+                        status = HttpStatusCode.Conflict,
+                    )
                 }
                 else -> defaultMockResponse(req)
             }
@@ -396,37 +486,47 @@ class WebQrLoginAndSessionsTest {
 
         controller.openLinkWebSessionSheet("aura://web-login?fp=$PAIRED_FP&id=$LOGIN_ID")
         runCurrent()
-        controller.updateLinkWebSessionCode("1111")
-
-        controller.approveWebQrLogin()
-        runCurrent()
-        assertEquals(0, approveAttempt)
         assertEquals(LinkWebSessionStep.VERIFY, controller.state.value.linkWebSessionSheet.step)
+        assertEquals("from outside your home", controller.state.value.linkWebSessionSheet.inspected?.plainWhereLabel)
+
+        controller.approveWebQrLogin("12")
+        runCurrent()
+        assertEquals(0, approveCalls)
+        assertEquals(LinkWebSessionStep.VERIFY, controller.state.value.linkWebSessionSheet.step)
+        assertNull(controller.state.value.linkWebSessionSheet.selectedChoice)
         assertTrue(controller.state.value.linkWebSessionSheet.error.orEmpty().contains("cancelled", ignoreCase = true))
 
-        cancelBiometric = false
-        controller.approveWebQrLogin()
+        biometricMode = "unavailable"
+        controller.approveWebQrLogin("12")
         runCurrent()
-        assertEquals(1, approveAttempt)
+        assertEquals(0, approveCalls)
         assertEquals(LinkWebSessionStep.VERIFY, controller.state.value.linkWebSessionSheet.step)
-        assertEquals(2, controller.state.value.linkWebSessionSheet.remainingAttempts)
-        assertEquals("1111", controller.state.value.linkWebSessionSheet.verificationCode)
+        assertTrue(controller.state.value.linkWebSessionSheet.error.orEmpty().contains("screen lock", ignoreCase = true))
 
-        controller.approveWebQrLogin()
+        biometricMode = "ok"
+        controller.approveWebQrLogin("12")
         runCurrent()
-        assertEquals(2, approveAttempt)
-        assertEquals(1, controller.state.value.linkWebSessionSheet.remainingAttempts)
-
-        controller.approveWebQrLogin()
-        runCurrent()
-        assertEquals(3, approveAttempt)
-        assertEquals(LinkWebSessionStep.EXPIRED_OR_CANCELLED, controller.state.value.linkWebSessionSheet.step)
-        assertEquals(0, controller.state.value.linkWebSessionSheet.remainingAttempts)
+        assertEquals(1, approveCalls)
+        assertEquals(1, signedMessages.size)
+        assertContentEquals(
+            "aura-web-qr-approve-v2\u0000$LOGIN_ID\u0000dev_mobile01\u000012\u00000".encodeToByteArray(),
+            signedMessages.first(),
+        )
+        assertEquals(LinkWebSessionStep.WRONG_CHOICE, controller.state.value.linkWebSessionSheet.step)
+        val outcome = resolveSignApproveOutcomeCopy(
+            step = controller.state.value.linkWebSessionSheet.step,
+            inspected = controller.state.value.linkWebSessionSheet.inspected,
+            error = controller.state.value.linkWebSessionSheet.error,
+        )
+        assertEquals("Wrong number", outcome.title)
+        assertTrue(outcome.detail.contains("Nobody was let in"))
+        assertEquals("Scan again", outcome.primaryLabel)
+        assertTrue(outcome.showsScanAgainAction)
         realtime.disconnect()
     }
 
     @Test
-    fun inspect409AndRejectFlowTransitionCleanly() = runTest(UnconfinedTestDispatcher()) {
+    fun inspect409AndItsNotMeRejectFlowTransitionCleanly() = runTest(UnconfinedTestDispatcher()) {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         var expiredMode = true
         val (controller, realtime) = createController(backgroundScope, dispatcher) { req ->
@@ -439,7 +539,12 @@ class WebQrLoginAndSessionsTest {
                         )
                     } else {
                         respondJson(
-                            """{"login_id":"$LOGIN_ID","state":"pending","browser_label":"Safari on macOS","client_ip_prefix":"loopback","expires_at":"2099-01-01T00:03:00Z"}""",
+                            sampleInspectJson(
+                                browserLabel = "Safari on macOS",
+                                whereKind = "outside",
+                                stay = false,
+                                clientIpPrefix = "203.0.113.0/24",
+                            ),
                         )
                     }
                 }
@@ -458,13 +563,21 @@ class WebQrLoginAndSessionsTest {
 
         expiredMode = false
         controller.resetLinkWebSessionToScan()
-        controller.handleWebLoginQrInput("aura://web-login?fp=$PAIRED_FP&id=$LOGIN_ID")
+        controller.handleWebLoginQrInput("https://$SERVICES_HOST/p#mode=web-login&id=$LOGIN_ID&fp=$PAIRED_FP")
         runCurrent()
         assertEquals(LinkWebSessionStep.VERIFY, controller.state.value.linkWebSessionSheet.step)
 
         controller.rejectWebQrLogin()
         runCurrent()
         assertEquals(LinkWebSessionStep.REJECTED, controller.state.value.linkWebSessionSheet.step)
+        val outcome = resolveSignApproveOutcomeCopy(
+            step = LinkWebSessionStep.REJECTED,
+            inspected = controller.state.value.linkWebSessionSheet.inspected,
+            error = null,
+        )
+        assertEquals("Nobody was let in", outcome.title)
+        assertEquals("Show me who is signed in", outcome.primaryLabel)
+        assertTrue(outcome.showsSignedInDevicesAction)
         realtime.disconnect()
     }
 
@@ -485,15 +598,11 @@ class WebQrLoginAndSessionsTest {
         ) { req ->
             when {
                 req.method == HttpMethod.Get && req.url.encodedPath == "/v1/app/web/qr-login/$LOGIN_ID/inspect" -> {
-                    respondJson(
-                        """{"login_id":"$LOGIN_ID","state":"pending","browser_label":"Chrome on macOS","client_ip_prefix":"192.168.1.0/24","expires_at":"2099-01-01T00:03:00Z"}""",
-                    )
+                    respondJson(sampleInspectJson(choices = listOf("19", "47", "83")))
                 }
                 req.method == HttpMethod.Post && req.url.encodedPath == "/v1/app/web/qr-login/$LOGIN_ID/approve" -> {
                     approveApiCalls++
-                    respondJson(
-                        """{"login_id":"$LOGIN_ID","state":"approved","browser_label":"Chrome on macOS","client_ip_prefix":"192.168.1.0/24","expires_at":"2099-01-01T00:03:00Z"}""",
-                    )
+                    respondJson(sampleInspectJson(choices = listOf("19", "47", "83")))
                 }
                 else -> defaultMockResponse(req)
             }
@@ -505,8 +614,7 @@ class WebQrLoginAndSessionsTest {
         runCurrent()
         assertEquals(LinkWebSessionStep.VERIFY, controller.state.value.linkWebSessionSheet.step)
 
-        controller.updateLinkWebSessionCode("4829")
-        controller.approveWebQrLogin()
+        controller.approveWebQrLogin("47")
         runCurrent()
         assertTrue(biometricStarted.isCompleted)
 
@@ -520,11 +628,138 @@ class WebQrLoginAndSessionsTest {
     }
 
     @Test
+    fun whereKindFailClosedClockSkewImmunityAndTechnicalDetails() {
+        val homeInspect = WebQrLoginInspectResponse(
+            loginId = LOGIN_ID,
+            browserLabel = "Chrome on Windows",
+            whereKind = "home",
+            clientIpPrefix = "192.168.1.0/24",
+            stay = true,
+            choices = listOf("12", "47", "85"),
+            createdAt = "2026-12-26T10:00:00Z",
+            serverTime = "2026-12-26T10:00:10Z",
+            expiresAt = "2026-12-26T10:03:00Z",
+            expiresInSeconds = 170L,
+        )
+        assertEquals("from your home network", homeInspect.plainWhereLabel)
+        assertTrue(homeInspect.isHomeNetwork)
+
+        val outsideInspect = homeInspect.copy(whereKind = "outside", clientIpPrefix = "203.0.113.0/24")
+        assertEquals("from outside your home", outsideInspect.plainWhereLabel)
+        assertFalse(outsideInspect.isHomeNetwork)
+
+        val unknownInspect = homeInspect.copy(whereKind = "unknown", clientIpPrefix = "198.51.100.0/24")
+        assertEquals("from outside your home", unknownInspect.plainWhereLabel)
+        assertFalse(unknownInspect.isHomeNetwork)
+        val unknownTech = resolveSignApproveTechnicalCopy(unknownInspect, PAIRED_FP)
+        assertTrue(unknownTech.networkCheck.contains("proxy", ignoreCase = true))
+        assertEquals("198.51.100.0/24", unknownTech.networkAddress)
+        assertEquals(LOGIN_ID, unknownTech.requestId)
+        assertTrue(unknownTech.serverIdentityStatus.startsWith("Verified"))
+
+        val skewedReceivedMs = 9_000_000_000_000L
+        assertEquals(170L, resolveWebQrRemainingSeconds(homeInspect, skewedReceivedMs, skewedReceivedMs))
+        assertEquals(140L, resolveWebQrRemainingSeconds(homeInspect, skewedReceivedMs, skewedReceivedMs + 30_000L))
+        assertEquals("2:20 left", formatWebQrCountdown(140L))
+        assertEquals("Expired", formatWebQrCountdown(0L))
+        assertEquals("Now", formatWebQrRelativeWhen(homeInspect, skewedReceivedMs, skewedReceivedMs + 20_000L))
+        assertEquals("1 minute ago", formatWebQrRelativeWhen(homeInspect, skewedReceivedMs, skewedReceivedMs + 50_000L))
+        assertEquals(
+            "Now, from your home network",
+            formatWebQrWhenAndWhere(homeInspect, skewedReceivedMs, skewedReceivedMs + 10_000L),
+        )
+        assertEquals(
+            "Now, from outside your home",
+            formatWebQrWhenAndWhere(unknownInspect, skewedReceivedMs, skewedReceivedMs + 10_000L),
+        )
+    }
+
+    @Test
+    fun signApproveSurfaceContainsZeroBannedJargonOutsideTechnicalDetails() {
+        val repoRoot = locateRepoRoot()
+        val sheetSrc = File(
+            repoRoot,
+            "clients/mobile/composeApp/src/commonMain/kotlin/dev/aura/mobile/ui/screens/LinkWebSessionSheet.kt",
+        ).readText()
+        val sheetOutsideTechnical = sheetSrc.substringBefore("private fun SignApproveTechnicalDetails")
+        val stateSrc = File(
+            repoRoot,
+            "clients/mobile/composeApp/src/commonMain/kotlin/dev/aura/mobile/ui/state/WebSessionState.kt",
+        ).readText()
+        val stateOutsideTechnical = stateSrc.substringBefore("fun resolveSignApproveTechnicalCopy")
+        val controllerSrc = File(
+            repoRoot,
+            "clients/mobile/composeApp/src/commonMain/kotlin/dev/aura/mobile/ui/state/AuraAppController.kt",
+        ).readText()
+        val controllerWebQrSection = controllerSrc
+            .substringAfter("fun openLinkWebSessionSheet")
+            .substringBefore("fun refreshWebSessions")
+
+        val bannedRegexes = listOf(
+            Regex("""\bsession\b""", RegexOption.IGNORE_CASE),
+            Regex("""\bcookie\b""", RegexOption.IGNORE_CASE),
+            Regex("""\btoken\b""", RegexOption.IGNORE_CASE),
+            Regex("""\bpasskey\b""", RegexOption.IGNORE_CASE),
+            Regex("""\bcli\b""", RegexOption.IGNORE_CASE),
+            Regex("""\bstation\b""", RegexOption.IGNORE_CASE),
+            Regex("""\bhttponly\b""", RegexOption.IGNORE_CASE),
+        )
+
+        val stringLiteralRegex = Regex(""""([^"\\]*(?:\\.[^"\\]*)*)"""")
+        val auditedTexts = buildList {
+            for (src in listOf(sheetOutsideTechnical, stateOutsideTechnical, controllerWebQrSection)) {
+                for (m in stringLiteralRegex.findAll(src)) {
+                    add(m.groupValues[1])
+                }
+            }
+            for (step in LinkWebSessionStep.entries) {
+                val hdr = resolveSignApproveHeaderCopy(step)
+                add(hdr.title)
+                hdr.subtitle?.let { add(it) }
+                val out = resolveSignApproveOutcomeCopy(
+                    step = step,
+                    inspected = WebQrLoginInspectResponse(
+                        loginId = LOGIN_ID,
+                        browserLabel = "Chrome on Linux",
+                        whereKind = "outside",
+                    ),
+                    error = null,
+                )
+                add(out.title)
+                add(out.detail)
+                add(out.primaryLabel)
+                out.secondaryLabel?.let { add(it) }
+            }
+            for (stay in listOf(true, false)) {
+                val sc = resolveSignApproveStayCopy(stay)
+                add(sc.title)
+                add(sc.subtitle)
+            }
+            for (where in listOf("home", "outside", "unknown")) {
+                val resp = WebQrLoginInspectResponse(loginId = LOGIN_ID, whereKind = where)
+                add(resp.displayBrowserLabel)
+                add(resp.plainWhereLabel)
+                add(formatWebQrWhenAndWhere(resp, 1000L, 1000L))
+            }
+        }
+
+        val violations = mutableListOf<String>()
+        for (text in auditedTexts) {
+            for (re in bannedRegexes) {
+                if (re.containsMatchIn(text)) {
+                    violations += "Forbidden term (${re.pattern}) in SignApprove copy: \"$text\""
+                }
+            }
+        }
+        assertEquals(emptyList(), violations, violations.joinToString("\n"))
+    }
+
+    @Test
     fun webSessionsListSurgicalSignOutAndSignOutAll() = runTest(UnconfinedTestDispatcher()) {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val liveSessions = mutableListOf(
-            """{"session_id":"ws_chrome","device_id":"dev_web_1","browser_label":"Chrome on macOS","client_ip_prefix":"192.168.1.0/24","login_method":"passkey","passkey_enrolled":true,"created_at":"2026-12-21T10:00:00Z","last_seen_at":"2026-12-21T16:00:00Z","expires_at":"2026-12-28T10:00:00Z","is_current":false}""",
-            """{"session_id":"ws_firefox","device_id":"dev_web_2","browser_label":"Firefox on Linux","client_ip_prefix":"10.0.0.0/24","login_method":"qr","passkey_enrolled":false,"created_at":"2026-12-21T11:00:00Z","last_seen_at":"2026-12-21T15:00:00Z","expires_at":"2026-12-28T11:00:00Z","is_current":false}""",
+            """{"session_id":"ws_chrome","device_id":"dev_web_1","browser_label":"Chrome on macOS","client_ip_prefix":"192.168.1.0/24","login_method":"passkey","stay":true,"passkey_enrolled":true,"created_at":"2026-12-21T10:00:00Z","last_seen_at":"2026-12-21T16:00:00Z","expires_at":"2026-12-28T10:00:00Z","is_current":false}""",
+            """{"session_id":"ws_firefox","device_id":"dev_web_2","browser_label":"Firefox on Linux","client_ip_prefix":"10.0.0.0/24","login_method":"browser","stay":false,"passkey_enrolled":false,"created_at":"2026-12-21T11:00:00Z","last_seen_at":"2026-12-21T15:00:00Z","expires_at":"2026-12-28T11:00:00Z","is_current":false}""",
         )
         val deletedPaths = mutableListOf<String>()
 
@@ -555,7 +790,7 @@ class WebQrLoginAndSessionsTest {
         assertEquals(2, controller.state.value.webSessions.sessions.size)
         assertEquals("Passkey", controller.state.value.webSessions.sessions[0].loginMethodLabel)
         assertTrue(controller.state.value.webSessions.sessions[0].passkeyEnrolled)
-        assertEquals("QR Sign-In", controller.state.value.webSessions.sessions[1].loginMethodLabel)
+        assertEquals("Browser Sign-In", controller.state.value.webSessions.sessions[1].loginMethodLabel)
         assertFalse(controller.state.value.webSessions.sessions[1].passkeyEnrolled)
 
         controller.revokeWebSession("ws_chrome")

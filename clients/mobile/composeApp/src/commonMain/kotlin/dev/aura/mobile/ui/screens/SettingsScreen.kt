@@ -115,7 +115,7 @@ data class SettingsScreenCallbacks(
 fun SettingsScreen(
     state: AuraUiState,
     callbacks: SettingsScreenCallbacks,
-    appVersion: String = "0.1.0",
+    appVersion: String = "0.2.0",
 ) {
     val c = LocalAuraColors.current
     val paired = state.paired

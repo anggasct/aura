@@ -13,9 +13,8 @@ import (
 )
 
 const (
-	CurrentAPILevel             = 3
-	PairMatchAPILevel           = 2
-	MinWebSignInV2MobileVersion = "0.2.0"
+	CurrentAPILevel   = 3
+	PairMatchAPILevel = 2
 
 	HeaderServerVersion  = "X-Aura-Server-Version"
 	HeaderServerAPILevel = "X-Aura-Api-Level"
@@ -34,8 +33,8 @@ const (
 
 func DefaultMinClientVersions() map[string]string {
 	return map[string]string{
-		"android": "0.1.0",
-		"ios":     "0.1.0",
+		"android": "0.2.0",
+		"ios":     "0.2.0",
 		"desktop": "0.1.0",
 		"web":     "1.0.0",
 	}
@@ -286,22 +285,6 @@ func isClientCompatExemptRoute(method, path string) bool {
 	default:
 		return false
 	}
-}
-
-func isLegacyWebSignInV1Client(r *http.Request) bool {
-	if r == nil {
-		return false
-	}
-	rawVer := strings.TrimSpace(r.Header.Get(HeaderClientVersion))
-	if rawVer == "" {
-		return false
-	}
-	curSem, curOK := parseCompatSemver(rawVer)
-	minSem, minOK := parseCompatSemver(MinWebSignInV2MobileVersion)
-	if !curOK || !minOK {
-		return false
-	}
-	return compareCompatSemver(curSem, minSem) < 0
 }
 
 func (h *Handler) minClientVersions() map[string]string {

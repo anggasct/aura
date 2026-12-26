@@ -188,7 +188,7 @@ data class AuraAppRootCallbacks(
 fun AuraAppRoot(
     controller: AuraAppController,
     callbacks: AuraAppRootCallbacks,
-    appVersion: String = "0.1.0",
+    appVersion: String = "0.2.0",
     initialCrashReport: String? = null,
 ) {
     val state by controller.state.collectAsState()
@@ -536,10 +536,16 @@ fun AuraAppRoot(
                         qrScannerSlot = callbacks.qrScannerSlot,
                         onUpdateUriInput = { controller.updateLinkWebSessionUriInput(it) },
                         onSubmitQrUri = { controller.handleWebLoginQrInput(it) },
-                        onUpdateCode = { controller.updateLinkWebSessionCode(it) },
-                        onApprove = { controller.approveWebQrLogin() },
+                        onSelectChoice = { controller.approveWebQrLogin(it) },
                         onReject = { controller.rejectWebQrLogin() },
                         onScanAgain = { controller.resetLinkWebSessionToScan() },
+                        onShowSignedInDevices = {
+                            controller.dismissLinkWebSessionSheet()
+                            controller.openDevicesAndNodes(
+                                tab = DevicesAndNodesTab.ALL_NODES,
+                                returnTo = if (state.route == AppRoute.DEVICES_AND_NODES) AppRoute.SETTINGS else state.route,
+                            )
+                        },
                         onDismiss = { controller.dismissLinkWebSessionSheet() },
                     ),
                 )

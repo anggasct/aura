@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "allowed_services_host": "aura-relay.kirana.dev",
+  "valid_fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "other_fingerprint": "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+  "vectors": [
+    {
+      "name": "official_app_link_fragment",
+      "uri": "https://aura-relay.kirana.dev/p#mode=web-login&id=wqr_abcdefgh1234&fp=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "want_login_id": "wqr_abcdefgh1234",
+      "want_fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "want_err": false
+    },
+    {
+      "name": "official_app_link_fragment_encoded_uppercase_fp",
+      "uri": "https://aura-relay.kirana.dev/p#fp=SHA256%3A0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF&id=wqr_abcdefgh1234&mode=web-login",
+      "want_login_id": "wqr_abcdefgh1234",
+      "want_fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "want_err": false
+    },
+    {
+      "name": "custom_scheme_query",
+      "uri": "aura://web-login?id=wqr_abcdefgh1234&fp=sha256%3A0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "want_login_id": "wqr_abcdefgh1234",
+      "want_fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "want_err": false
+    },
+    {
+      "name": "custom_scheme_reversed_uppercase_fp",
+      "uri": "aura://web-login?fp=SHA256:0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF&id=wqr_abcdefgh1234",
+      "want_login_id": "wqr_abcdefgh1234",
+      "want_fingerprint": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "want_err": false
+    },
+    {
+      "name": "app_link_pair_mode_rejected",
+      "uri": "https://aura-relay.kirana.dev/p#mode=pair&id=wqr_abcdefgh1234&fp=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "want_err": true
+    },
+    {
+      "name": "app_link_query_before_fragment_rejected",
+      "uri": "https://aura-relay.kirana.dev/p?leak=1#mode=web-login&id=wqr_abcdefgh1234&fp=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "want_err": true
+    },
+    {
+      "name": "app_link_wrong_path_rejected",
+      "uri": "https://aura-relay.kirana.dev/other#mode=web-login&id=wqr_abcdefgh1234&fp=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "want_err": true
+    },
+    {
+      "name": "app_link_insecure_http_rejected",
+      "uri": "http://aura-relay.kirana.dev/p#mode=web-login&id=wqr_abcdefgh1234&fp=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "want_err": true
+    },
+    {
+      "name": "invalid_fingerprint_rejected",
+      "uri": "https://aura-relay.kirana.dev/p#mode=web-login&id=wqr_abcdefgh1234&fp=sha256:short",
+      "want_err": true
+    },
+    {
+      "name": "missing_id_rejected",
+      "uri": "aura://web-login?fp=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "want_err": true
+    },
+    {
+      "name": "custom_scheme_fragment_rejected",
+      "uri": "aura://web-login?id=wqr_abcdefgh1234&fp=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef#frag",
+      "want_err": true
+    },
+    {
+      "name": "invalid_login_id_chars_rejected",
+      "uri": "aura://web-login?id=bad/path&fp=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "want_err": true
+    }
+  ]
+}

@@ -20,7 +20,7 @@ object IosCrashReporter : PendingCrashStore {
     private const val PENDING_CRASH_JSON_FILE = "pending-crash.json"
     private const val MAX_BYTES = 16 * 1024
 
-    fun install(appVersion: String = "0.1.0") {
+    fun install(appVersion: String = "0.2.0") {
         setUnhandledExceptionHook { throwable ->
             runCatching {
                 writePendingCrash(throwable, appVersion)

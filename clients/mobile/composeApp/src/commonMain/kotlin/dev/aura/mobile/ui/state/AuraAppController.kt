@@ -13750,18 +13750,6 @@ class AuraAppController(
         }
     }
 
-    fun updateLinkWebSessionCode(raw: String) {
-        val digitsOnly = raw.filter { it.isDigit() }.take(4)
-        _state.update { st ->
-            st.copy(
-                linkWebSessionSheet = st.linkWebSessionSheet.copy(
-                    verificationCode = digitsOnly,
-                    error = null,
-                ),
-            )
-        }
-    }
-
     fun handleWebLoginQrInput(rawUri: String) {
         val trimmed = rawUri.trim()
         val paired = _state.value.paired
@@ -13772,7 +13760,7 @@ class AuraAppController(
                         visible = true,
                         step = LinkWebSessionStep.SCAN,
                         rawUriInput = trimmed,
-                        error = "Pair this phone with an Aura Station first.",
+                        error = "Connect this phone to your Aura first.",
                         fingerprintMismatch = false,
                     ),
                 )
@@ -13781,14 +13769,14 @@ class AuraAppController(
         }
         val parsed = try {
             parseWebLoginQrUri(trimmed)
-        } catch (e: IllegalArgumentException) {
+        } catch (_: IllegalArgumentException) {
             _state.update { st ->
                 st.copy(
                     linkWebSessionSheet = st.linkWebSessionSheet.copy(
                         visible = true,
                         step = LinkWebSessionStep.SCAN,
                         rawUriInput = trimmed,
-                        error = e.message ?: "Invalid web login QR code",
+                        error = "This isn't a browser sign-in code from Aura.",
                         fingerprintMismatch = false,
                     ),
                 )
@@ -13806,7 +13794,7 @@ class AuraAppController(
                         scannedServerFingerprint = parsed.serverFingerprint,
                         busy = false,
                         fingerprintMismatch = true,
-                        error = "Station fingerprint mismatch. This QR code is for a different Aura Station and was blocked.",
+                        error = "This code belongs to a different Aura. Nothing was sent.",
                     ),
                 )
             }
@@ -13823,8 +13811,8 @@ class AuraAppController(
                     scannedLoginId = parsed.loginId,
                     scannedServerFingerprint = parsed.serverFingerprint,
                     inspected = null,
-                    verificationCode = "",
-                    remainingAttempts = 3,
+                    inspectedReceivedAtMs = 0L,
+                    selectedChoice = null,
                     busy = true,
                     error = null,
                     fingerprintMismatch = false,
@@ -13841,8 +13829,26 @@ class AuraAppController(
                             linkWebSessionSheet = st.linkWebSessionSheet.copy(
                                 step = LinkWebSessionStep.EXPIRED_OR_CANCELLED,
                                 inspected = resp,
+                                inspectedReceivedAtMs = nowMs(),
                                 busy = false,
-                                error = "This web login request is no longer pending (${resp.state}).",
+                                error = "This code has already ended. Show a new code on your browser and scan again.",
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+                val validChoices = resp.choices.map { it.trim() }.filter { c ->
+                    c.length == 2 && c.toIntOrNull()?.let { it in 10..99 } == true
+                }
+                if (validChoices.size != 3 || validChoices.toSet().size != 3) {
+                    _state.update { st ->
+                        st.copy(
+                            linkWebSessionSheet = st.linkWebSessionSheet.copy(
+                                step = LinkWebSessionStep.EXPIRED_OR_CANCELLED,
+                                inspected = resp,
+                                inspectedReceivedAtMs = nowMs(),
+                                busy = false,
+                                error = "Update Aura on your computer before signing in a browser from this phone.",
                             ),
                         )
                     }
@@ -13852,9 +13858,9 @@ class AuraAppController(
                     st.copy(
                         linkWebSessionSheet = st.linkWebSessionSheet.copy(
                             step = LinkWebSessionStep.VERIFY,
-                            inspected = resp,
-                            verificationCode = "",
-                            remainingAttempts = 3,
+                            inspected = resp.copy(choices = validChoices),
+                            inspectedReceivedAtMs = nowMs(),
+                            selectedChoice = null,
                             busy = false,
                             error = null,
                         ),
@@ -13874,7 +13880,7 @@ class AuraAppController(
                             linkWebSessionSheet = st.linkWebSessionSheet.copy(
                                 step = LinkWebSessionStep.EXPIRED_OR_CANCELLED,
                                 busy = false,
-                                error = "This QR code expired or was cancelled. Refresh it on your browser and scan again.",
+                                error = "This code has ended. Show a new code on your browser and scan again.",
                             ),
                         )
                     }
@@ -13884,19 +13890,19 @@ class AuraAppController(
                             linkWebSessionSheet = st.linkWebSessionSheet.copy(
                                 step = LinkWebSessionStep.SCAN,
                                 busy = false,
-                                error = e.message.ifBlank { "Failed to inspect web sign-in request" },
+                                error = "Couldn't check this sign-in request. Try scanning again.",
                             ),
                         )
                     }
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 if (gen != webQrInspectGen) return@launch
                 _state.update { st ->
                     st.copy(
                         linkWebSessionSheet = st.linkWebSessionSheet.copy(
                             step = LinkWebSessionStep.SCAN,
                             busy = false,
-                            error = e.message ?: "Failed to inspect web sign-in request",
+                            error = "Couldn't reach your Aura. Check your connection and try again.",
                         ),
                     )
                 }
@@ -13904,18 +13910,19 @@ class AuraAppController(
         }
     }
 
-    fun approveWebQrLogin() {
+    fun approveWebQrLogin(choice: String) {
         val st = _state.value
         val paired = st.paired ?: return
         val sheet = st.linkWebSessionSheet
+        val inspected = sheet.inspected ?: return
         val loginId = sheet.scannedLoginId.trim()
-        val code = sheet.verificationCode.trim()
+        val cleanChoice = choice.trim()
         if (loginId.isEmpty() || sheet.busy) return
-        if (code.length != 4 || !code.all { it.isDigit() }) {
+        if (cleanChoice !in inspected.choices) {
             _state.update { cur ->
                 cur.copy(
                     linkWebSessionSheet = cur.linkWebSessionSheet.copy(
-                        error = "Enter the 4-digit verification code displayed on your browser.",
+                        error = "Tap one of the three numbers shown on screen.",
                     ),
                 )
             }
@@ -13926,6 +13933,7 @@ class AuraAppController(
             cur.copy(
                 linkWebSessionSheet = cur.linkWebSessionSheet.copy(
                     busy = true,
+                    selectedChoice = cleanChoice,
                     error = null,
                 ),
             )
@@ -13935,8 +13943,9 @@ class AuraAppController(
             try {
                 val proof = approvalCoordinator.signWebQrLoginApproval(
                     loginId = loginId,
-                    verificationCode = code,
-                    browserLabel = sheet.inspected?.displayBrowserLabel.orEmpty(),
+                    choice = cleanChoice,
+                    stay = inspected.stay,
+                    browserLabel = inspected.displayBrowserLabel,
                 )
                 if (gen != webQrInspectGen) return@launch
                 val resp = api.approveWebQrLogin(
@@ -13944,7 +13953,7 @@ class AuraAppController(
                     credential = paired.credential,
                     loginId = loginId,
                     request = WebQrLoginApproveRequest(
-                        verificationCode = code,
+                        choice = cleanChoice,
                         unlockProof = proof,
                     ),
                 )
@@ -13954,12 +13963,13 @@ class AuraAppController(
                         linkWebSessionSheet = cur.linkWebSessionSheet.copy(
                             step = LinkWebSessionStep.APPROVED,
                             inspected = resp,
+                            selectedChoice = cleanChoice,
                             busy = false,
                             error = null,
                         ),
                     )
                 }
-                showToast("Web session approved")
+                showToast("Browser signed in")
                 refreshWebSessions()
             } catch (c: CancellationException) {
                 throw c
@@ -13969,7 +13979,30 @@ class AuraAppController(
                     cur.copy(
                         linkWebSessionSheet = cur.linkWebSessionSheet.copy(
                             busy = false,
-                            error = "Biometric verification cancelled. Try again to approve.",
+                            selectedChoice = null,
+                            error = "Confirmation was cancelled. Tap the matching number to try again.",
+                        ),
+                    )
+                }
+            } catch (_: dev.aura.mobile.security.SecureStorageUnavailableException) {
+                if (gen != webQrInspectGen) return@launch
+                _state.update { cur ->
+                    cur.copy(
+                        linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                            busy = false,
+                            selectedChoice = null,
+                            error = "Turn on screen lock or fingerprint on this phone to approve browser sign-in.",
+                        ),
+                    )
+                }
+            } catch (_: UnsupportedOperationException) {
+                if (gen != webQrInspectGen) return@launch
+                _state.update { cur ->
+                    cur.copy(
+                        linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                            busy = false,
+                            selectedChoice = null,
+                            error = "Turn on screen lock or fingerprint on this phone to approve browser sign-in.",
                         ),
                     )
                 }
@@ -13980,26 +14013,48 @@ class AuraAppController(
                     return@launch
                 }
                 when {
-                    e.statusCode == 403 && e.errorCode == "qr_login_code_mismatch" -> {
+                    e.errorCode == "wrong_choice" -> {
                         _state.update { cur ->
-                            val nextRemaining = (cur.linkWebSessionSheet.remainingAttempts - 1).coerceAtLeast(1)
                             cur.copy(
                                 linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                                    step = LinkWebSessionStep.WRONG_CHOICE,
                                     busy = false,
-                                    remainingAttempts = nextRemaining,
-                                    error = "Verification code did not match ($nextRemaining attempt${if (nextRemaining == 1) "" else "s"} left).",
+                                    selectedChoice = null,
+                                    error = "Nobody was let in, and this code has ended.",
                                 ),
                             )
                         }
                     }
-                    e.statusCode == 409 || e.errorCode == "qr_login_not_pending" -> {
+                    e.statusCode == 409 || e.errorCode == "qr_login_not_pending" || e.statusCode == 404 -> {
                         _state.update { cur ->
                             cur.copy(
                                 linkWebSessionSheet = cur.linkWebSessionSheet.copy(
                                     step = LinkWebSessionStep.EXPIRED_OR_CANCELLED,
                                     busy = false,
-                                    remainingAttempts = 0,
-                                    error = "This QR login expired or was cancelled. Refresh the QR code on your browser and scan again.",
+                                    selectedChoice = null,
+                                    error = "This code has ended. Show a new code on your browser and scan again.",
+                                ),
+                            )
+                        }
+                    }
+                    e.statusCode == 403 && (e.errorCode == "unlock_proof_required" || e.errorCode == "unlock_proof_invalid") -> {
+                        _state.update { cur ->
+                            cur.copy(
+                                linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                                    busy = false,
+                                    selectedChoice = null,
+                                    error = "Your phone couldn't confirm it was you. Tap the matching number to try again.",
+                                ),
+                            )
+                        }
+                    }
+                    e.statusCode == 429 -> {
+                        _state.update { cur ->
+                            cur.copy(
+                                linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                                    busy = false,
+                                    selectedChoice = null,
+                                    error = "Too many tries right now. Wait a few minutes before trying again.",
                                 ),
                             )
                         }
@@ -14009,19 +14064,21 @@ class AuraAppController(
                             cur.copy(
                                 linkWebSessionSheet = cur.linkWebSessionSheet.copy(
                                     busy = false,
-                                    error = e.message.ifBlank { "Approval failed" },
+                                    selectedChoice = null,
+                                    error = "Couldn't complete sign-in. Try tapping the matching number again.",
                                 ),
                             )
                         }
                     }
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 if (gen != webQrInspectGen) return@launch
                 _state.update { cur ->
                     cur.copy(
                         linkWebSessionSheet = cur.linkWebSessionSheet.copy(
                             busy = false,
-                            error = e.message ?: "Approval failed",
+                            selectedChoice = null,
+                            error = "Couldn't reach your Aura. Try tapping the matching number again.",
                         ),
                     )
                 }
@@ -14036,7 +14093,13 @@ class AuraAppController(
         if (loginId.isEmpty() || st.linkWebSessionSheet.busy) return
         val gen = webQrInspectGen
         _state.update { cur ->
-            cur.copy(linkWebSessionSheet = cur.linkWebSessionSheet.copy(busy = true, error = null))
+            cur.copy(
+                linkWebSessionSheet = cur.linkWebSessionSheet.copy(
+                    busy = true,
+                    selectedChoice = null,
+                    error = null,
+                ),
+            )
         }
         webQrLoginJob?.cancel()
         webQrLoginJob = scope.launch {
@@ -14052,7 +14115,7 @@ class AuraAppController(
                         ),
                     )
                 }
-                showToast("Web sign-in rejected")
+                showToast("Nobody was let in")
             } catch (c: CancellationException) {
                 throw c
             } catch (e: AppApiException) {
@@ -14061,13 +14124,13 @@ class AuraAppController(
                     handleRevoked()
                     return@launch
                 }
-                if (e.statusCode == 409 || e.errorCode == "qr_login_not_pending") {
+                if (e.statusCode == 409 || e.errorCode == "qr_login_not_pending" || e.statusCode == 404) {
                     _state.update { cur ->
                         cur.copy(
                             linkWebSessionSheet = cur.linkWebSessionSheet.copy(
                                 step = LinkWebSessionStep.EXPIRED_OR_CANCELLED,
                                 busy = false,
-                                error = "This sign-in request is no longer pending.",
+                                error = "This code has already ended.",
                             ),
                         )
                     }
@@ -14076,18 +14139,18 @@ class AuraAppController(
                         cur.copy(
                             linkWebSessionSheet = cur.linkWebSessionSheet.copy(
                                 busy = false,
-                                error = e.message.ifBlank { "Failed to reject sign-in" },
+                                error = "Couldn't block the request right now. Try again.",
                             ),
                         )
                     }
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 if (gen != webQrInspectGen) return@launch
                 _state.update { cur ->
                     cur.copy(
                         linkWebSessionSheet = cur.linkWebSessionSheet.copy(
                             busy = false,
-                            error = e.message ?: "Failed to reject sign-in",
+                            error = "Couldn't reach your Aura. Try again.",
                         ),
                     )
                 }

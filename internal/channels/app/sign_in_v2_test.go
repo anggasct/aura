@@ -553,16 +553,56 @@ func TestQRLoginMandatoryV2ProofV1CompatLockoutAndInboxSpy(t *testing.T) {
 	})
 	assertStructuredError(t, &manifest, v1BlockedResp.StatusCode, v1BlockedResp.Header, v1BlockedRaw, http.StatusForbidden)
 
-	v1CompatResp, v1CompatRaw := doHTTPJSON(t, http.MethodPost, srv1.server.URL+"/v1/app/web/qr-login/"+started.LoginID+"/approve", map[string]string{
+	v1LegacyHeaderResp, v1LegacyHeaderRaw := doHTTPJSON(t, http.MethodPost, srv1.server.URL+"/v1/app/web/qr-login/"+started.LoginID+"/approve", map[string]string{
 		"Authorization":         "Bearer " + mobileBearer,
 		"X-Aura-Client-Version": "0.1.0",
 	}, nil, map[string]any{
-		"verification_code": started.VerificationCode,
-		"unlock_proof":      v1Proof,
+		"choice":       started.VerificationCode,
+		"unlock_proof": v1Proof,
 	})
-	if v1CompatResp.StatusCode != http.StatusOK {
+	assertStructuredError(t, &manifest, v1LegacyHeaderResp.StatusCode, v1LegacyHeaderResp.Header, v1LegacyHeaderRaw, http.StatusForbidden)
+
+	oldMobileUpgradeResp, oldMobileUpgradeRaw := doHTTPJSON(t, http.MethodPost, srv1.server.URL+"/v1/app/web/qr-login/"+started.LoginID+"/approve", map[string]string{
+		"Authorization":          "Bearer " + mobileBearer,
+		"X-Aura-Client-Platform": "android",
+		"X-Aura-Client-Version":  "0.1.0",
+	}, nil, map[string]any{
+		"choice":       started.VerificationCode,
+		"unlock_proof": v1Proof,
+	})
+	assertStructuredError(t, &manifest, oldMobileUpgradeResp.StatusCode, oldMobileUpgradeResp.Header, oldMobileUpgradeRaw, http.StatusUpgradeRequired)
+
+	wrongStayV2Msg := []byte("aura-web-qr-approve-v2\x00" + started.LoginID + "\x00" + mobileDev.ID + "\x00" + started.VerificationCode + "\x000")
+	wrongStayResp, wrongStayRaw := doHTTPJSON(t, http.MethodPost, srv1.server.URL+"/v1/app/web/qr-login/"+started.LoginID+"/approve", map[string]string{
+		"Authorization":          "Bearer " + mobileBearer,
+		"X-Aura-Client-Platform": "android",
+		"X-Aura-Client-Version":  "0.2.0",
+	}, nil, map[string]any{
+		"choice": started.VerificationCode,
+		"unlock_proof": map[string]any{
+			"nonce":         started.LoginID,
+			"sig_format":    appdevice.SigFormatEd25519,
+			"signature_b64": base64.StdEncoding.EncodeToString(ed25519.Sign(mobilePriv, wrongStayV2Msg)),
+		},
+	})
+	assertStructuredError(t, &manifest, wrongStayResp.StatusCode, wrongStayResp.Header, wrongStayRaw, http.StatusForbidden)
+
+	v2Msg := []byte("aura-web-qr-approve-v2\x00" + started.LoginID + "\x00" + mobileDev.ID + "\x00" + started.VerificationCode + "\x001")
+	v2Resp, v2Raw := doHTTPJSON(t, http.MethodPost, srv1.server.URL+"/v1/app/web/qr-login/"+started.LoginID+"/approve", map[string]string{
+		"Authorization":          "Bearer " + mobileBearer,
+		"X-Aura-Client-Platform": "android",
+		"X-Aura-Client-Version":  "0.2.0",
+	}, nil, map[string]any{
+		"choice": started.VerificationCode,
+		"unlock_proof": map[string]any{
+			"nonce":         started.LoginID,
+			"sig_format":    appdevice.SigFormatEd25519,
+			"signature_b64": base64.StdEncoding.EncodeToString(ed25519.Sign(mobilePriv, v2Msg)),
+		},
+	})
+	if v2Resp.StatusCode != http.StatusOK {
 		srv1.close()
-		t.Fatalf("legacy 0.1.0 client compat approve status=%d body=%s", v1CompatResp.StatusCode, string(v1CompatRaw))
+		t.Fatalf("v2 mobile approve status=%d body=%s", v2Resp.StatusCode, string(v2Raw))
 	}
 
 	s2Resp, s2Raw := doHTTPJSON(t, http.MethodPost, srv1.server.URL+"/v1/app/web/qr-login/start", map[string]string{

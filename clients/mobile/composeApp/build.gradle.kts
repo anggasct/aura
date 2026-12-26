@@ -86,7 +86,7 @@ android {
     compileSdk = 35
 
     val auraVersionCode = providers.gradleProperty("auraVersionCode").orNull?.toIntOrNull() ?: 1
-    val auraVersionName = providers.gradleProperty("auraVersionName").orNull?.takeIf { it.isNotBlank() } ?: "0.1.0"
+    val auraVersionName = providers.gradleProperty("auraVersionName").orNull?.takeIf { it.isNotBlank() } ?: "0.2.0"
     val debugKeystorePath = providers.environmentVariable("AURA_DEBUG_KEYSTORE_PATH").orNull?.takeIf { it.isNotBlank() }
     val auraServicesHostProp = providers.gradleProperty("auraServicesHost").orNull
     val auraServicesHostEnv = providers.environmentVariable("AURA_SERVICES_HOST").orNull

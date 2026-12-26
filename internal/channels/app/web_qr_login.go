@@ -21,7 +21,6 @@ import (
 
 const (
 	qrPollRatePerMin            = 120
-	webQRApproveDomainV1        = "aura-web-qr-approve-v1"
 	webQRApproveDomainV2        = "aura-web-qr-approve-v2"
 	webBrowserLoginSigningDomV1 = "aura-web-browser-login-v1"
 )
@@ -56,9 +55,8 @@ type webQRLoginInspectResponse struct {
 }
 
 type webQRLoginApproveRequest struct {
-	Choice           string                       `json:"choice,omitempty"`
-	VerificationCode string                       `json:"verification_code,omitempty"`
-	UnlockProof      *durable.ApprovalUnlockProof `json:"unlock_proof,omitempty"`
+	Choice      string                       `json:"choice"`
+	UnlockProof *durable.ApprovalUnlockProof `json:"unlock_proof"`
 }
 
 type webQRLoginStateResponse struct {
@@ -395,7 +393,7 @@ func (h *Handler) handleAuthWebQRLogin(w http.ResponseWriter, r *http.Request, d
 			writeAppError(w, http.StatusForbidden, ErrorCodeUnlockProofRequired, "biometric unlock proof is required")
 			return
 		}
-		choice := cmp.Or(strings.TrimSpace(body.Choice), strings.TrimSpace(body.VerificationCode))
+		choice := strings.TrimSpace(body.Choice)
 		if choice == "" {
 			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "verification choice is required")
 			return
@@ -431,11 +429,6 @@ func (h *Handler) handleAuthWebQRLogin(w http.ResponseWriter, r *http.Request, d
 		} else {
 			if err := appdevice.VerifyDeviceUnlockSignature(dev.PublicKeyAlg, dev.PublicKeyB64, v2Msg, body.UnlockProof.SigFormat, body.UnlockProof.SignatureB64); err == nil {
 				verified = true
-			} else if isLegacyWebSignInV1Client(r) {
-				v1Msg := []byte(webQRApproveDomainV1 + "\x00" + loginID + "\x00" + dev.ID + "\x00" + choice)
-				if v1Err := appdevice.VerifyDeviceUnlockSignature(dev.PublicKeyAlg, dev.PublicKeyB64, v1Msg, body.UnlockProof.SigFormat, body.UnlockProof.SignatureB64); v1Err == nil {
-					verified = true
-				}
 			}
 		}
 		if !verified {

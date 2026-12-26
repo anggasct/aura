@@ -42,6 +42,9 @@ data class PairingUri(
             }
 
             val params = parseQueryParams(query)
+            require(!params["mode"].equals("web-login", ignoreCase = true)) {
+                "not a pairing link"
+            }
 
             val version = params["v"]?.toIntOrNull()
                 ?: throw IllegalArgumentException("pairing link missing version")
@@ -122,7 +125,7 @@ data class PairingUri(
             false
         }
 
-        private fun extractAppLinkFragment(
+        internal fun extractAppLinkFragment(
             trimmed: String,
             allowedServicesHost: String,
         ): String {
@@ -250,14 +253,19 @@ sealed interface AuraLink {
             val trimmed = raw.trim()
             return when {
                 trimmed.startsWith("https://", ignoreCase = true) ||
-                    trimmed.startsWith("http://", ignoreCase = true) ->
-                    Pair(PairingUri.parse(trimmed, allowedServicesHost))
+                    trimmed.startsWith("http://", ignoreCase = true) -> {
+                    if (isWebLoginQrUri(trimmed, allowedServicesHost)) {
+                        WebLogin(parseWebLoginQrUri(trimmed, allowedServicesHost))
+                    } else {
+                        Pair(PairingUri.parse(trimmed, allowedServicesHost))
+                    }
+                }
                 trimmed.startsWith("aura://pair?") ->
                     Pair(PairingUri.parse(trimmed, allowedServicesHost))
                 trimmed.startsWith("aura://setup?") ->
                     Setup(SetupUri.parse(trimmed))
                 trimmed.startsWith("aura://web-login?") ->
-                    WebLogin(parseWebLoginQrUri(trimmed))
+                    WebLogin(parseWebLoginQrUri(trimmed, allowedServicesHost))
                 else -> throw IllegalArgumentException("unsupported Aura link")
             }
         }
@@ -276,7 +284,29 @@ sealed interface AuraLink {
 private val WEB_LOGIN_ID_REGEX = Regex("^[A-Za-z0-9_-]{8,128}$")
 private val WEB_LOGIN_FINGERPRINT_REGEX = Regex("^sha256:[0-9a-f]{64}$")
 
-fun isWebLoginQrUri(raw: String): Boolean = raw.trim().startsWith("aura://web-login?")
+fun isWebLoginQrUri(
+    raw: String,
+    allowedServicesHost: String = ClientRuntimeInfo.officialServicesHost,
+): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.startsWith("aura://web-login?")) {
+        return true
+    }
+    if (!trimmed.startsWith("https://", ignoreCase = true)) {
+        return false
+    }
+    val fragment = try {
+        PairingUri.extractAppLinkFragment(trimmed, allowedServicesHost)
+    } catch (_: Exception) {
+        return false
+    }
+    val params = try {
+        parseQueryParams(fragment)
+    } catch (_: Exception) {
+        return false
+    }
+    return params["mode"] == "web-login"
+}
 
 fun isSupportedAuraQrUri(
     raw: String,
@@ -285,25 +315,37 @@ fun isSupportedAuraQrUri(
     val trimmed = raw.trim()
     return trimmed.startsWith("aura://pair?") ||
         trimmed.startsWith("aura://setup?") ||
-        isWebLoginQrUri(trimmed) ||
+        isWebLoginQrUri(trimmed, allowedServicesHost) ||
         PairingUri.isMatchingAppLink(trimmed, allowedServicesHost)
 }
 
-fun parseWebLoginQrUri(raw: String): WebLoginQrUri {
+fun parseWebLoginQrUri(
+    raw: String,
+    allowedServicesHost: String = ClientRuntimeInfo.officialServicesHost,
+): WebLoginQrUri {
     val trimmed = raw.trim()
-    require(trimmed.startsWith("aura://web-login?")) { "web login QR URI must start with aura://web-login?" }
-    val query = trimmed.substringAfter("aura://web-login?")
-    require(query.isNotEmpty()) { "web login QR URI missing query parameters" }
-    require(!query.contains('#')) { "web login QR URI must not contain a fragment" }
-
-    val params = parseQueryParams(query)
+    val params = when {
+        trimmed.startsWith("aura://web-login?") -> {
+            val query = trimmed.substringAfter("aura://web-login?")
+            require(query.isNotEmpty()) { "web login link missing parameters" }
+            require(!query.contains('#')) { "web login link must not contain a fragment" }
+            parseQueryParams(query)
+        }
+        trimmed.startsWith("https://", ignoreCase = true) -> {
+            val fragment = PairingUri.extractAppLinkFragment(trimmed, allowedServicesHost)
+            val parsed = parseQueryParams(fragment)
+            require(parsed["mode"] == "web-login") { "unsupported app link mode" }
+            parsed
+        }
+        else -> throw IllegalArgumentException("unsupported web login link")
+    }
 
     val loginId = params["id"]?.trim()
-        ?: throw IllegalArgumentException("web login QR URI missing login id")
+        ?: throw IllegalArgumentException("web login link missing login id")
     require(WEB_LOGIN_ID_REGEX.matches(loginId)) { "invalid web login id format" }
 
     val fp = params["fp"]?.trim()?.lowercase()
-        ?: throw IllegalArgumentException("web login QR URI missing server fingerprint")
+        ?: throw IllegalArgumentException("web login link missing server fingerprint")
     require(WEB_LOGIN_FINGERPRINT_REGEX.matches(fp)) { "invalid server fingerprint format" }
 
     return WebLoginQrUri(

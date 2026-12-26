@@ -833,6 +833,25 @@ object AuraIcons {
         }
     }
 
+    val Monitor: ImageVector by lazy {
+        strokeIcon("Monitor") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.65f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(5f, 5f)
+                lineTo(19f, 5f)
+                lineTo(19f, 15f)
+                lineTo(5f, 15f)
+                close()
+                moveTo(3f, 19f)
+                lineTo(21f, 19f)
+            }
+        }
+    }
+
     val CameraFlip: ImageVector by lazy {
         strokeIcon("CameraFlip") {
             path(

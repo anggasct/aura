@@ -6,8 +6,10 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -623,62 +625,48 @@ func TestWebLoginQRChoiceGenerationAndSharedURIVectors(t *testing.T) {
 		}
 	}
 
-	validFP := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	vectors := []struct {
-		name    string
-		uri     string
-		wantID  string
-		wantFP  string
-		wantErr bool
-	}{
-		{
-			name:   "official_app_link_fragment",
-			uri:    "https://aura-relay.kirana.dev/p#mode=web-login&id=wqr_abcdefgh1234&fp=" + validFP,
-			wantID: "wqr_abcdefgh1234",
-			wantFP: validFP,
-		},
-		{
-			name:   "custom_scheme_query",
-			uri:    "aura://web-login?id=wqr_abcdefgh1234&fp=sha256%3A0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-			wantID: "wqr_abcdefgh1234",
-			wantFP: validFP,
-		},
-		{
-			name:    "app_link_pair_mode_rejected",
-			uri:     "https://aura-relay.kirana.dev/p#mode=pair&id=wqr_abcdefgh1234&fp=" + validFP,
-			wantErr: true,
-		},
-		{
-			name:    "invalid_fingerprint_rejected",
-			uri:     "https://aura-relay.kirana.dev/p#mode=web-login&id=wqr_abcdefgh1234&fp=sha256:short",
-			wantErr: true,
-		},
-		{
-			name:    "missing_id_rejected",
-			uri:     "aura://web-login?fp=" + validFP,
-			wantErr: true,
-		},
+	rawVectors, readErr := os.ReadFile(filepath.Join("..", "..", "..", "testdata", "golden", "web-login-uri-vectors.json"))
+	if readErr != nil {
+		t.Fatalf("read shared web-login-uri-vectors.json: %v", readErr)
 	}
-	for _, tc := range vectors {
-		t.Run(tc.name, func(t *testing.T) {
-			isLogin := appdevice.IsWebLoginQRURI(tc.uri)
-			parsed, err := appdevice.ParseWebLoginQRURI(tc.uri)
-			if tc.wantErr {
+	var golden struct {
+		Version          int    `json:"version"`
+		ValidFingerprint string `json:"valid_fingerprint"`
+		OtherFingerprint string `json:"other_fingerprint"`
+		Vectors          []struct {
+			Name            string `json:"name"`
+			URI             string `json:"uri"`
+			WantLoginID     string `json:"want_login_id"`
+			WantFingerprint string `json:"want_fingerprint"`
+			WantErr         bool   `json:"want_err"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(rawVectors, &golden); err != nil {
+		t.Fatalf("decode shared web-login-uri-vectors.json: %v", err)
+	}
+	if golden.Version != 1 || len(golden.Vectors) < 10 {
+		t.Fatalf("unexpected golden vector manifest: version=%d count=%d", golden.Version, len(golden.Vectors))
+	}
+	for _, tc := range golden.Vectors {
+		t.Run(tc.Name, func(t *testing.T) {
+			isLogin := appdevice.IsWebLoginQRURI(tc.URI)
+			parsed, err := appdevice.ParseWebLoginQRURI(tc.URI)
+			if tc.WantErr {
 				if isLogin && err == nil {
-					t.Fatalf("expected invalid URI %q to fail", tc.uri)
+					t.Fatalf("expected invalid URI %q to fail", tc.URI)
 				}
 				return
 			}
 			if !isLogin || err != nil {
-				t.Fatalf("ParseWebLoginQRURI(%q) = (%+v, %v)", tc.uri, parsed, err)
+				t.Fatalf("ParseWebLoginQRURI(%q) = (%+v, %v)", tc.URI, parsed, err)
 			}
-			if parsed.LoginID != tc.wantID || parsed.ServerFingerprint != tc.wantFP {
-				t.Fatalf("parsed = %+v, want id=%q fp=%q", parsed, tc.wantID, tc.wantFP)
+			if parsed.LoginID != tc.WantLoginID || parsed.ServerFingerprint != tc.WantFingerprint {
+				t.Fatalf("parsed = %+v, want id=%q fp=%q", parsed, tc.WantLoginID, tc.WantFingerprint)
 			}
-			if !appdevice.VerifyWebLoginServerFingerprint(parsed.ServerFingerprint, validFP) {
+			if !appdevice.VerifyWebLoginServerFingerprint(parsed.ServerFingerprint, golden.ValidFingerprint) {
 				t.Fatalf("expected matching fingerprint to verify")
 			}
-			if appdevice.VerifyWebLoginServerFingerprint(parsed.ServerFingerprint, "sha256:"+strings.Repeat("f", 64)) {
+			if appdevice.VerifyWebLoginServerFingerprint(parsed.ServerFingerprint, golden.OtherFingerprint) {
 				t.Fatalf("expected mismatched fingerprint to fail")
 			}
 		})
