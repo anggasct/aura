@@ -5,6 +5,7 @@ package storage
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -14,24 +15,30 @@ import (
 )
 
 func acquireDBLock(dataRoot string, blocking bool) (*DBLock, error) {
-	return acquireDBLockMode(dataRoot, unix.LOCK_EX, blocking)
+	return acquireFileLockMode(dataRoot, DatabaseLockFilename, unix.LOCK_EX, blocking)
+}
+
+func acquireFileLock(dir, filename string, blocking bool) (*DBLock, error) {
+	return acquireFileLockMode(dir, filename, unix.LOCK_EX, blocking)
 }
 
 func tryAcquireSharedDBLock(dataRoot string) (*DBLock, error) {
-	return acquireDBLockMode(dataRoot, unix.LOCK_SH, false)
+	return acquireFileLockMode(dataRoot, DatabaseLockFilename, unix.LOCK_SH, false)
 }
 
-func acquireDBLockMode(dataRoot string, mode int, blocking bool) (*DBLock, error) {
-	if strings.TrimSpace(dataRoot) == "" {
-		return nil, fault.New(ErrorCodeInvalidArgument, "data root is required for database lock")
+func acquireFileLockMode(dir, filename string, mode int, blocking bool) (*DBLock, error) {
+	dir = strings.TrimSpace(dir)
+	filename = strings.TrimSpace(filename)
+	if dir == "" || filename == "" {
+		return nil, fault.New(ErrorCodeInvalidArgument, "directory and filename are required for file lock")
 	}
-	if err := os.MkdirAll(dataRoot, 0o700); err != nil {
-		return nil, backupFail("create data root for database lock", err, dataRoot)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, backupFail("create directory for file lock", err, dir)
 	}
-	lockPath := DatabaseLockPath(dataRoot)
+	lockPath := filepath.Join(dir, filename)
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, backupFail("open database lock", err, lockPath)
+		return nil, backupFail("open file lock", err, lockPath)
 	}
 	how := mode
 	if !blocking {

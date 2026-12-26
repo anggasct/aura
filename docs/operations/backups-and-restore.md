@@ -10,7 +10,7 @@ Each backup is stored in a timestamped folder under `storage.backup_directory` (
 - **`matrix_e2ee.db`** — online snapshot of Matrix end-to-end encryption state (when enabled).
 - **`files.json`** — SHA-256 digests, sizes, and media types for every referenced attachment blob in `blobs/`.
 - **`config/`** — `config.yaml`, `prices.yaml`, skills, persona files, and plugin registry metadata.
-- **`keys/`** — restricted (`0700` / `0600`) key files needed for recovery: `app-identity.key`, `operation-confirm.key`, `app-vapid.key`, `astral-local-x25519.key`, `constitution-anchor.json`, `archive-keys` (when present), and `circle-keys.json` (strictly limited to `wrapped_preserve_deks` with no unwrapped circle DEKs or raw Shamir shares).
+- **`keys/`** — restricted (`0700` / `0600`) key files needed for recovery: `app-identity.key`, `operation-confirm.key`, `app-vapid.key`, `astral-local-x25519.key`, `constitution-anchor.json`, `constitution-keys/keys.json` (when present, constitution/halt signing and verification keys so signed halt history stays verifiable and resumable after `--exact` restore), `archive-keys` (when present), and `constitution-keys/circle-keys.json` (and legacy root `circle-keys.json` when present, strictly limited to `wrapped_preserve_deks` with no unwrapped circle DEKs or raw Shamir shares).
 - **`manifest.json` (v2)** — SHA-256 digests and sizes for every file in the set, schema version, `data_epoch`, `kek_source` (`identity` or `external`), `kek_fingerprint`, item counts, and full verification results.
 
 ::: info What is not copied into a backup set

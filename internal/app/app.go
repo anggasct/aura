@@ -1388,10 +1388,7 @@ func (b *build) meshModule() (*mesh.Module, error) {
 	if b.meshMod != nil {
 		return b.meshMod, nil
 	}
-	dataRoot := ""
-	if b.artifactRoot != "" {
-		dataRoot = filepath.Dir(b.artifactRoot)
-	}
+	dataRoot := strings.TrimSpace(b.artifactRoot)
 	mod, err := mesh.New(&mesh.ModuleDeps{
 		Config:   b.cfg.Mesh,
 		DataRoot: dataRoot,
@@ -2466,6 +2463,7 @@ func (b *build) buildServerTools(ctx context.Context) error {
 		return err
 	}
 	b.pluginMod = pluginMod
+	b.plugins = pluginMod.Service()
 	if err := b.registerModule("plugin", pluginMod); err != nil {
 		return err
 	}
@@ -3425,7 +3423,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		triggerPin:    scriptSource,
 		haltGate:      s.constitutionHaltGate,
 		vault:         b.sharedSecretVault(),
-		stateDir:      filepath.Dir(cfg.Storage.Path),
+		stateDir:      b.artifactRoot,
 		ambientRef:    &ambientSvcRef,
 		configCtrlRef: &s.smarthomeConfigCtrlRef,
 		eventSink:     &smarthomeHubEventSink{coalescer: s.homeCoalescer, svcRef: &smarthomeSvcRef},

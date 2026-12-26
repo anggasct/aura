@@ -304,6 +304,12 @@ describe('First Setup Wizard (web and desktop)', () => {
       expect(unlockSpy).toHaveBeenCalledTimes(1);
       expect(waitSpy).toHaveBeenCalled();
 
+      const claimCall = bridge.calls.find((c) => c.path === '/v1/app/setup/claim' && c.method === 'POST');
+      expect(claimCall?.body).toMatchObject({
+        platform: 'web',
+        requested_capabilities: ['chat', 'approvals', 'canvas', 'voice', 'config_admin'],
+      });
+
       const checkCall = bridge.calls.find((c) => c.path === '/v1/app/ai/check');
       expect(checkCall?.timeoutMs).toBe(200_000);
 

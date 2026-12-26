@@ -2320,6 +2320,9 @@ func (s *Store) CreateBootstrapOwnerDevice(ctx context.Context, req *BootstrapOw
 	if err != nil {
 		return nil, "", err
 	}
+	if platform == PlatformWeb && slices.Contains(caps, CapabilityNodes) {
+		return nil, "", fault.New(ErrorCodeRoleEscalationDenied, "web platform devices cannot hold nodes capability")
+	}
 	capsJSON, err := json.Marshal(caps)
 	if err != nil {
 		return nil, "", fmt.Errorf("encode bootstrap owner capabilities: %w", err)

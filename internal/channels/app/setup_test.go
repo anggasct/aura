@@ -155,6 +155,17 @@ func TestUnclaimedSetupModeQRTokenSingleUseAndPermanentLockout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IssueSetupToken (valid): %v", err)
 	}
+	webNodesRec := postClaim(h, appchannel.SetupClaimRequest{
+		SetupToken:            validToken,
+		DeviceName:            "Web With Nodes",
+		Platform:              appdevice.PlatformWeb,
+		PublicKeyAlg:          appdevice.KeyAlgEd25519,
+		PublicKeyB64:          pubB64,
+		RequestedCapabilities: []string{appdevice.CapabilityChat, appdevice.CapabilityNodes},
+	})
+	if webNodesRec.Code != http.StatusForbidden || !strings.Contains(webNodesRec.Body.String(), string(appdevice.ErrorCodeRoleEscalationDenied)) {
+		t.Fatalf("web setup claim with nodes = %d %s, want 403 %s", webNodesRec.Code, webNodesRec.Body.String(), appdevice.ErrorCodeRoleEscalationDenied)
+	}
 	results := make([]*httptest.ResponseRecorder, 2)
 	var wg sync.WaitGroup
 	for i := range 2 {
@@ -199,8 +210,13 @@ func TestUnclaimedSetupModeQRTokenSingleUseAndPermanentLockout(t *testing.T) {
 	if claimBody.DeviceID == "" || !strings.HasPrefix(claimBody.Credential, appdevice.DeviceCredentialPrefix) {
 		t.Fatalf("unexpected claim credentials: %+v", claimBody)
 	}
-	if !slices.Contains(claimBody.Capabilities, appdevice.CapabilityConfigAdmin) {
-		t.Fatalf("claimed owner device missing %s capability: %v", appdevice.CapabilityConfigAdmin, claimBody.Capabilities)
+	for _, wantCap := range []string{appdevice.CapabilityConfigAdmin, appdevice.CapabilityVoice, appdevice.CapabilityCanvas} {
+		if !slices.Contains(claimBody.Capabilities, wantCap) {
+			t.Fatalf("claimed owner device missing %s capability: %v", wantCap, claimBody.Capabilities)
+		}
+	}
+	if slices.Contains(claimBody.Capabilities, appdevice.CapabilityNodes) {
+		t.Fatalf("default claimed owner device must not include %s: %v", appdevice.CapabilityNodes, claimBody.Capabilities)
 	}
 
 	cfgReq := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/app/config", http.NoBody)

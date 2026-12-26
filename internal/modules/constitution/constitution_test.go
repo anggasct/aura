@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -1324,5 +1325,92 @@ func TestConstitutionSetAndShowRoundTripSpendLimitsAndQuietWindows(t *testing.T)
 		shown.Document.QuietWindows[0].EndHHMM != "07:00" ||
 		shown.Document.QuietWindows[0].Timezone != "UTC" {
 		t.Fatalf("quiet_windows = %+v, want 22:00-07:00 UTC", shown.Document.QuietWindows)
+	}
+}
+
+func TestKeyStoreReloadsPeerProcessKeysWithoutClobbering(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "constitution-keys")
+	serverKS, err := constitution.NewKeyStore(dir, nil)
+	if err != nil {
+		t.Fatalf("NewKeyStore(server): %v", err)
+	}
+	cliKS, err := constitution.NewKeyStore(dir, nil)
+	if err != nil {
+		t.Fatalf("NewKeyStore(cli): %v", err)
+	}
+	cliKey, err := cliKS.EnsureDefaultKey(constitution.SigAlgEd25519)
+	if err != nil {
+		t.Fatalf("cli EnsureDefaultKey: %v", err)
+	}
+	lookedUp, ok := serverKS.Lookup(cliKey.KeyID)
+	if !ok || lookedUp.PublicKeyB64 != cliKey.PublicKeyB64 {
+		t.Fatalf("server Lookup after peer write = (%+v, %v), want pub %q", lookedUp, ok, cliKey.PublicKeyB64)
+	}
+	serverKey, err := serverKS.EnsureDefaultKey(constitution.SigAlgEd25519)
+	if err != nil {
+		t.Fatalf("server EnsureDefaultKey: %v", err)
+	}
+	if serverKey.KeyID != cliKey.KeyID || serverKey.PublicKeyB64 != cliKey.PublicKeyB64 {
+		t.Fatalf("server EnsureDefaultKey overwrote peer key: got %+v, want %+v", serverKey, cliKey)
+	}
+
+	if err := serverKS.RegisterPublicKey("external-key-1", constitution.SigAlgEd25519, make([]byte, 32)); err != nil {
+		t.Fatalf("RegisterPublicKey: %v", err)
+	}
+	reloadedKS, err := constitution.NewKeyStore(dir, nil)
+	if err != nil {
+		t.Fatalf("NewKeyStore(reloaded): %v", err)
+	}
+	if got, ok := reloadedKS.Lookup(cliKey.KeyID); !ok || got.PublicKeyB64 != cliKey.PublicKeyB64 {
+		t.Fatalf("RegisterPublicKey clobbered peer key: (%+v, %v)", got, ok)
+	}
+	if _, ok := reloadedKS.Lookup("external-key-1"); !ok {
+		t.Fatal("RegisterPublicKey did not persist external-key-1")
+	}
+
+	concurrentDir := filepath.Join(t.TempDir(), "concurrent-keys")
+	ksA, err := constitution.NewKeyStore(concurrentDir, nil)
+	if err != nil {
+		t.Fatalf("NewKeyStore(A): %v", err)
+	}
+	ksB, err := constitution.NewKeyStore(concurrentDir, nil)
+	if err != nil {
+		t.Fatalf("NewKeyStore(B): %v", err)
+	}
+	const workers = 8
+	gotKeys := make([]constitution.SignerKey, workers)
+	gotErrs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			target := ksA
+			if idx%2 == 1 {
+				target = ksB
+			}
+			gotKeys[idx], gotErrs[idx] = target.EnsureDefaultKey(constitution.SigAlgEd25519)
+		}(i)
+	}
+	wg.Wait()
+	for i := range workers {
+		if gotErrs[i] != nil {
+			t.Fatalf("worker %d EnsureDefaultKey: %v", i, gotErrs[i])
+		}
+		if gotKeys[i].PublicKeyB64 != gotKeys[0].PublicKeyB64 || gotKeys[i].KeyID != gotKeys[0].KeyID {
+			t.Fatalf("worker %d got divergent key %+v, want %+v", i, gotKeys[i], gotKeys[0])
+		}
+	}
+
+	var nilKS *constitution.KeyStore
+	if _, err := nilKS.EnsureDefaultKey(constitution.SigAlgEd25519); err == nil {
+		t.Fatal("nil KeyStore.EnsureDefaultKey must fail closed")
+	}
+	if _, err := nilKS.GenerateKey("k", constitution.SigAlgEd25519); err == nil {
+		t.Fatal("nil KeyStore.GenerateKey must fail closed")
+	}
+	if err := nilKS.RegisterPublicKey("k", constitution.SigAlgEd25519, make([]byte, 32)); err == nil {
+		t.Fatal("nil KeyStore.RegisterPublicKey must fail closed")
 	}
 }
