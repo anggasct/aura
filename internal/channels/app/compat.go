@@ -271,6 +271,8 @@ func isClientCompatExemptRoute(method, path string) bool {
 	switch {
 	case path == "/v1/app/identity" && method == http.MethodGet:
 		return true
+	case path == "/v1/app/oauth/client-metadata.json" && method == http.MethodGet:
+		return true
 	case path == "/v1/app/system/capabilities" && method == http.MethodGet:
 		return true
 	case path == "/v1/app/setup/status" && method == http.MethodGet:

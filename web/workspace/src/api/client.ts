@@ -60,6 +60,7 @@ import type {
   PluginOAuthCompleteResponse,
   PluginOAuthStartResponse,
   PluginsCatalogResponse,
+  AppsListResponse,
   ProjectFolderView,
   ProjectView,
   RelayCheckAddressResponse,
@@ -434,6 +435,12 @@ export class AuraWorkspaceClient {
 
   async getPluginsCatalog(): Promise<PluginsCatalogResponse> {
     return this.bridge.request<PluginsCatalogResponse>('/v1/app/plugins/catalog', {
+      method: 'GET',
+    });
+  }
+
+  async listApps(): Promise<AppsListResponse> {
+    return this.bridge.request<AppsListResponse>('/v1/app/apps', {
       method: 'GET',
     });
   }

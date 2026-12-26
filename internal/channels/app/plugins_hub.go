@@ -39,20 +39,26 @@ type PluginToolSummary struct {
 }
 
 type InstalledPluginItem struct {
-	ID              string                    `json:"id"`
-	Name            string                    `json:"name"`
-	Version         string                    `json:"version"`
-	Description     string                    `json:"description"`
-	State           string                    `json:"state"`
-	Enabled         bool                      `json:"enabled"`
-	PendingApproval bool                      `json:"pending_approval"`
-	Digest          string                    `json:"digest"`
-	AuthKind        string                    `json:"auth_kind"`
-	AuthStatus      string                    `json:"auth_status"`
-	RequiredSecrets []PluginSecretRequirement `json:"required_secrets"`
-	Egress          []string                  `json:"egress"`
-	Tools           []PluginToolSummary       `json:"tools"`
-	EnabledPersonas []string                  `json:"enabled_personas"`
+	ID                string                    `json:"id"`
+	Name              string                    `json:"name"`
+	Version           string                    `json:"version"`
+	Description       string                    `json:"description"`
+	State             string                    `json:"state"`
+	Enabled           bool                      `json:"enabled"`
+	PendingApproval   bool                      `json:"pending_approval"`
+	Digest            string                    `json:"digest"`
+	AuthKind          string                    `json:"auth_kind"`
+	AuthStatus        string                    `json:"auth_status"`
+	BuiltIn           bool                      `json:"built_in,omitempty"`
+	ManualOverride    bool                      `json:"manual_override,omitempty"`
+	AccountLabel      string                    `json:"account_label,omitempty"`
+	GrantStatus       string                    `json:"grant_status,omitempty"`
+	MissingScopes     []string                  `json:"missing_scopes,omitempty"`
+	DisabledFunctions []string                  `json:"disabled_functions,omitempty"`
+	RequiredSecrets   []PluginSecretRequirement `json:"required_secrets"`
+	Egress            []string                  `json:"egress"`
+	Tools             []PluginToolSummary       `json:"tools"`
+	EnabledPersonas   []string                  `json:"enabled_personas"`
 }
 
 type InstalledMCPServerItem struct {
@@ -101,22 +107,29 @@ type MCPPresetTemplate struct {
 }
 
 type DiscoverPluginItem struct {
-	ID              string                    `json:"id"`
-	Kind            string                    `json:"kind"`
-	Category        string                    `json:"category"`
-	CategoryLabel   string                    `json:"category_label"`
-	Name            string                    `json:"name"`
-	Description     string                    `json:"description"`
-	IconKey         string                    `json:"icon_key"`
-	AuthKind        string                    `json:"auth_kind"`
-	InstallSource   string                    `json:"install_source"`
-	RegistryRef     string                    `json:"registry_ref,omitempty"`
-	Version         string                    `json:"version,omitempty"`
-	Installed       bool                      `json:"installed"`
-	MCPPreset       *MCPPresetTemplate        `json:"mcp_preset,omitempty"`
-	RequiredSecrets []PluginSecretRequirement `json:"required_secrets"`
-	Egress          []string                  `json:"egress"`
-	ToolsPreview    []string                  `json:"tools_preview"`
+	ID                string                    `json:"id"`
+	Kind              string                    `json:"kind"`
+	Category          string                    `json:"category"`
+	CategoryLabel     string                    `json:"category_label"`
+	Name              string                    `json:"name"`
+	Description       string                    `json:"description"`
+	IconKey           string                    `json:"icon_key"`
+	AuthKind          string                    `json:"auth_kind"`
+	InstallSource     string                    `json:"install_source"`
+	RegistryRef       string                    `json:"registry_ref,omitempty"`
+	Version           string                    `json:"version,omitempty"`
+	Installed         bool                      `json:"installed"`
+	Available         *bool                     `json:"available,omitempty"`
+	UnavailableReason string                    `json:"unavailable_reason,omitempty"`
+	BuiltIn           bool                      `json:"built_in,omitempty"`
+	ManualOverride    bool                      `json:"manual_override,omitempty"`
+	Unconfined        bool                      `json:"unconfined,omitempty"`
+	UnconfinedWarning string                    `json:"unconfined_warning,omitempty"`
+	HelperRuntimeMB   int                       `json:"helper_runtime_mb,omitempty"`
+	MCPPreset         *MCPPresetTemplate        `json:"mcp_preset,omitempty"`
+	RequiredSecrets   []PluginSecretRequirement `json:"required_secrets"`
+	Egress            []string                  `json:"egress"`
+	ToolsPreview      []string                  `json:"tools_preview"`
 }
 
 type PluginRegistryStatus struct {
@@ -302,6 +315,20 @@ func writePluginsHubError(w http.ResponseWriter, err error) {
 	switch {
 	case fault.HasCode(err, ErrorCodeNotFound):
 		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, err.Error())
+	case fault.HasCode(err, ErrorCodeOAuthStateInvalid):
+		writeAppError(w, http.StatusBadRequest, ErrorCodeOAuthStateInvalid, err.Error())
+	case fault.HasCode(err, ErrorCodeOAuthStateExpired):
+		writeAppError(w, http.StatusGone, ErrorCodeOAuthStateExpired, err.Error())
+	case fault.HasCode(err, ErrorCodeOAuthAccountChanged):
+		writeAppError(w, http.StatusForbidden, ErrorCodeOAuthAccountChanged, err.Error())
+	case fault.HasCode(err, ErrorCodeOAuthIssuerChanged):
+		writeAppError(w, http.StatusConflict, ErrorCodeOAuthIssuerChanged, err.Error())
+	case fault.HasCode(err, ErrorCodeAppUnavailable):
+		writeAppError(w, http.StatusUnprocessableEntity, ErrorCodeAppUnavailable, err.Error())
+	case fault.HasCode(err, ErrorCodeAuraStopped):
+		writeAppError(w, http.StatusLocked, ErrorCodeAuraStopped, err.Error())
+	case fault.HasCode(err, ErrorCodeConnectionFailed):
+		writeAppError(w, http.StatusBadGateway, ErrorCodeConnectionFailed, err.Error())
 	case fault.HasCode(err, ErrorCodeInvalidArgument):
 		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, err.Error())
 	case fault.HasCode(err, ErrorCodeConflict):

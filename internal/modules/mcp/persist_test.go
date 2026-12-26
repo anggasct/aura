@@ -24,14 +24,14 @@ func TestFileTokenStoreRoundTrip(t *testing.T) {
 		AccessToken: "access-1", RefreshToken: "refresh-1",
 		TokenType: "Bearer", Expiry: time.Now().Add(time.Hour).UTC().Truncate(time.Second),
 	}
-	if err := store.Store(record); err != nil {
+	if err := store.Store(&record); err != nil {
 		t.Fatalf("Store(): %v", err)
 	}
 	loaded, found, err := store.Load()
 	if err != nil || !found {
 		t.Fatalf("Load() = %+v, %v, %v", loaded, found, err)
 	}
-	if loaded != record {
+	if !tokenRecordsEqual(&loaded, &record) {
 		t.Errorf("loaded = %+v, want %+v", loaded, record)
 	}
 	info, err := os.Stat(path)

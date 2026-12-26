@@ -47,11 +47,16 @@ This page gives a quick overview of every app, messaging channel, built-in tool,
 - **Interactive Canvas:** Rich tables, cards, and forms inline, plus isolated external tool views.
 - **Smart Home, Sensors, Device Nodes & Purchases:** Home Assistant control, ambient sensor rules, paired phone/computer capabilities, and biometric-approved single-use virtual card purchases.
 
-## Official Connector Plugins & Plugins Hub
+## Built-In Official Apps & Curated MCP Presets
 
-Open **Plugins** (`/plugins` on Web/Desktop, **Hub → Plugins** on Mobile) to browse official connectors, curated MCP presets (**Context7**, **Playwright**, **Notion**, **Supabase**, **Linear**, **Figma**, **Brave Search**, **PostgreSQL**), and skills. Aura includes nine separate connector plugins. Each installs quarantined until you review and approve it (in-app with **Enable for Aura** or via `aura plugin review` / `aura plugin approve`), authorizes cleanly in-app (shared 1-time Google OAuth Vault setup + PKCE browser flow, or Vault token/Basic Auth modal; CLI `aura plugin login <name>` remains available), and reloads without restarting Aura:
+Open **Plugins** (`/plugins` on Web/Desktop, **Hub → Plugins** on Mobile) to connect Aura's nine built-in official apps, curated MCP presets (**Context7**, **Playwright**, **Notion**, **Supabase**, **Linear**, **Brave Search**, **PostgreSQL**), custom remote or local MCP servers, and skills.
 
-| Plugin | What It Connects To |
+- **Single-binary built-in apps (Linux):** All nine official apps ship embedded directly inside the `aura` binary — no separate connector binaries or external registry downloads are required, and you can connect them in one hardware-confirmed step. On non-Linux hosts they appear as **Needs Linux**. Any manually installed connector override is preserved and badged **Your own version** until you choose to switch back to Aura's built-in version.
+- **Encrypted Secret Vault OAuth & remote MCP OAuth:** Both built-in OAuth apps and remote OAuth MCP presets (such as **Notion** and **Linear**) store tokens encrypted inside Aura's Secret Vault. Remote MCP servers support static client IDs, OAuth Client ID Metadata Documents (`GET /v1/app/oauth/client-metadata.json`), RFC 7591 dynamic client registration, and RFC 8707 resource indicators.
+- **Pinned managed Node presets (zero runtime `npx`):** Local JavaScript MCP presets (**Context7**, **Playwright**, **Supabase**, **Brave Search**, **PostgreSQL**) never run `npx` at runtime. Aura downloads pinned tarballs verified by SHA-512 SRI integrity hashes (with lifecycle scripts disabled) into read-only directories and runs them with Aura's managed Node runtime on Linux (`x86_64` and `arm64`). **Playwright** requires the `browser-linux` capability; **PostgreSQL** stores its connection string in Aura's Secret Vault and requires an explicit unconfined warning confirmation.
+- See [Connecting Google Workspace Apps](/guides/connect-google) for the 4-step Google Cloud OAuth setup guide.
+
+| Built-In App | What It Connects To |
 | --- | --- |
 | **Gmail** | Search, read, draft, and reply to Gmail threads |
 | **GitHub** | Inspect issues, pull requests, and CI checks, plus approved write actions |
@@ -60,5 +65,5 @@ Open **Plugins** (`/plugins` on Web/Desktop, **Hub → Plugins** on Mobile) to b
 | **Google Sheets** | Read and update spreadsheet ranges |
 | **Google Contacts** | Look up and manage contacts |
 | **Google Tasks** | List and manage to-do lists and tasks |
-| **CalDAV** | Standard CalDAV calendars |
-| **CardDAV** | Standard CardDAV address books |
+| **CalDAV** | Standard CalDAV calendars (iCloud, Fastmail, Nextcloud, or custom HTTPS URL) |
+| **CardDAV** | Standard CardDAV address books (iCloud, Fastmail, Nextcloud, or custom HTTPS URL) |

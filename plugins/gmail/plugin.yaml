@@ -26,9 +26,9 @@ egress:
   - oauth2.googleapis.com
 secrets:
   - name: client_id
-    ref: env://AURA_GMAIL_CLIENT_ID
+    ref: env://AURA_GOOGLE_CLIENT_ID
   - name: client_secret
-    ref: env://AURA_GMAIL_CLIENT_SECRET
+    ref: env://AURA_GOOGLE_CLIENT_SECRET
 auth:
   kind: oauth2
   authorize_url: https://accounts.google.com/o/oauth2/v2/auth
@@ -37,7 +37,7 @@ auth:
   scopes:
     - https://www.googleapis.com/auth/gmail.readonly
     - https://www.googleapis.com/auth/gmail.compose
-  redirect_uri: http://127.0.0.1:53682/callback
+  redirect_uri: http://127.0.0.1/callback
   client_id_secret: client_id
   client_secret_secret: client_secret
   authorize_params:

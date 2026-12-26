@@ -50,6 +50,8 @@ type ToolSurface struct {
 	Display         []string
 	ExactDisplay    bool
 	NoStandingGrant bool
+	Needs           []string
+	Scopes          []string
 	Fingerprint     string
 }
 
@@ -57,6 +59,7 @@ type Surface struct {
 	Backend string
 	Auth    string
 	Bundle  string
+	BuiltIn bool
 	Tools   map[string]ToolSurface
 	Values  map[GrantKey]string
 }
@@ -98,6 +101,12 @@ func ToolFingerprint(tool *Tool) string {
 	if tool.NoStandingGrant {
 		parts = append(parts, "no_standing_grant", "true")
 	}
+	if len(tool.Needs) > 0 {
+		parts = append(parts, "needs", strings.Join(sortedCopy(tool.Needs), ","))
+	}
+	if len(tool.Scopes) > 0 {
+		parts = append(parts, "scopes", strings.Join(sortedCopy(tool.Scopes), ","))
+	}
 	return fingerprint(parts...)
 }
 
@@ -118,6 +127,14 @@ func jsonFingerprint(kind string, value any) (string, error) {
 }
 
 func SurfaceOf(manifest *Manifest, bundleSHA256 string) (Surface, error) {
+	return surfaceOfWithMode(manifest, bundleSHA256, false)
+}
+
+func SurfaceOfBuiltIn(manifest *Manifest, bundleSHA256 string) (Surface, error) {
+	return surfaceOfWithMode(manifest, bundleSHA256, true)
+}
+
+func surfaceOfWithMode(manifest *Manifest, bundleSHA256 string, builtIn bool) (Surface, error) {
 	normalized := manifest.normalized()
 	backend, err := jsonFingerprint(SurfaceBackend, normalized.Backend)
 	if err != nil {
@@ -131,6 +148,7 @@ func SurfaceOf(manifest *Manifest, bundleSHA256 string) (Surface, error) {
 		Backend: backend,
 		Auth:    auth,
 		Bundle:  bundleSHA256,
+		BuiltIn: builtIn,
 		Tools:   make(map[string]ToolSurface, len(normalized.Tools)),
 		Values:  map[GrantKey]string{},
 	}
@@ -142,6 +160,8 @@ func SurfaceOf(manifest *Manifest, bundleSHA256 string) (Surface, error) {
 			Display:         slices.Clone(tool.Display),
 			ExactDisplay:    tool.ExactDisplay,
 			NoStandingGrant: tool.NoStandingGrant,
+			Needs:           slices.Clone(tool.Needs),
+			Scopes:          slices.Clone(tool.Scopes),
 			Fingerprint:     ToolFingerprint(tool),
 		}
 	}
@@ -159,8 +179,8 @@ func SurfaceOf(manifest *Manifest, bundleSHA256 string) (Surface, error) {
 
 func (s *Surface) Grants() []Grant {
 	grants := make([]Grant, 0, len(s.Tools)+len(s.Values))
-	for name, tool := range s.Tools {
-		grants = append(grants, Grant{GrantKey: GrantKey{SurfaceTool, name}, Fingerprint: tool.Fingerprint})
+	for name := range s.Tools {
+		grants = append(grants, Grant{GrantKey: GrantKey{SurfaceTool, name}, Fingerprint: s.Tools[name].Fingerprint})
 	}
 	for key, fingerprint := range s.Values {
 		grants = append(grants, Grant{GrantKey: key, Fingerprint: fingerprint})
@@ -191,7 +211,7 @@ func Compare(approved, candidate *Surface) Diff {
 	if approved.Auth != candidate.Auth {
 		diff.Restart = append(diff.Restart, Change{Surface: SurfaceAuth, Kind: ChangeChanged})
 	}
-	if approved.Bundle != candidate.Bundle {
+	if approved.Bundle != candidate.Bundle && (!approved.BuiltIn || !candidate.BuiltIn) {
 		diff.Restart = append(diff.Restart, Change{Surface: SurfaceBundle, Kind: ChangeChanged})
 	}
 	for _, name := range sortedKeys(candidate.Tools) {

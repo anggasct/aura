@@ -124,7 +124,7 @@ func TestGmailBundleInstallsReviewsAndApprovesShowingScopesHostsAndTools(t *test
 		"gmail.draft [effect]",
 		"gmail.send [effect]",
 		"approval shows: to, cc, subject, reply_to_id, body; no_standing_grant",
-		"client_id -> env://AURA_GMAIL_CLIENT_ID",
+		"client_id -> env://AURA_GOOGLE_CLIENT_ID",
 		"backend: connector ./bin/aura-connector-gmail",
 	} {
 		if !strings.Contains(review, want) {

@@ -41,6 +41,41 @@ const GOOGLE_SHARED_SECRETS: PluginSecretRequirement[] = [
   },
 ];
 
+const GOOGLE_SETUP_STEPS = [
+  {
+    number: 1,
+    title: 'Create a Google Cloud project',
+    body: 'Open Google Cloud Console, create a personal project (for example "My Aura"), and open APIs & Services.',
+  },
+  {
+    number: 2,
+    title: 'Enable the Google APIs you want',
+    body: 'In Library, enable only the apps you plan to connect: Gmail, Google Calendar, Google Drive, Google Sheets, People (Contacts), or Google Tasks.',
+  },
+  {
+    number: 3,
+    title: 'Create an OAuth 2.0 Client ID',
+    body: 'Open Credentials → Create Credentials → OAuth client ID. Choose Desktop app (recommended for copy-and-paste sign-in) or Web application with redirect URI http://127.0.0.1/callback.',
+  },
+  {
+    number: 4,
+    title: 'Publish your consent screen to "In production"',
+    body: 'Under OAuth consent screen → Audience, click Publish app so Google does not disconnect you every 7 days. On your personal project, Google will show a one-time "Google hasn\'t verified this app" screen — choose Advanced → Continue.',
+  },
+];
+
+function validateGoogleClientSyntax(vaultName: string, value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (vaultName === 'aura_google_client_id' && !trimmed.endsWith('.apps.googleusercontent.com')) {
+    return 'Google Client ID should end with .apps.googleusercontent.com (check Credentials in Google Cloud Console).';
+  }
+  if (vaultName === 'aura_google_client_secret' && trimmed.length < 10) {
+    return 'Google Client Secret looks too short. Copy the full secret value from Google Cloud Console.';
+  }
+  return null;
+}
+
 export function PluginConnectModal({
   client,
   plugin,
@@ -53,8 +88,15 @@ export function PluginConnectModal({
   const [oauthState, setOAuthState] = useState<PluginOAuthStartResponse | null>(null);
   const [pasteUrl, setPasteUrl] = useState('');
   const [showPasteFallback, setShowPasteFallback] = useState(false);
+  const [guideStep, setGuideStep] = useState(1);
+  const [copiedRedirect, setCopiedRedirect] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const isGoogleApp =
+    googleSetupOnly ||
+    plugin?.id === 'gmail' ||
+    Boolean(plugin?.id?.startsWith('google-'));
 
   const isOAuth = !googleSetupOnly && plugin?.auth_kind === 'oauth2';
   const requirements: PluginSecretRequirement[] = googleSetupOnly
@@ -125,6 +167,13 @@ export function PluginConnectModal({
       setError('Enter at least one credential value to save.');
       return;
     }
+    for (const req of toStore) {
+      const syntaxErr = validateGoogleClientSyntax(req.vault_name, secretValues[req.vault_name] || '');
+      if (syntaxErr) {
+        setError(syntaxErr);
+        return;
+      }
+    }
     setBusy(true);
     try {
       for (const req of toStore) {
@@ -192,15 +241,28 @@ export function PluginConnectModal({
     setError(null);
     setBusy(true);
     try {
-      await client.completePluginOAuth(plugin.id, {
+      const completed = await client.completePluginOAuth(plugin.id, {
         state: oauthState.state,
         callback_url: trimmed,
       });
       setPasteUrl('');
-      await onConnected(`Connected ${plugin.name}.`);
+      if (completed.grant_status === 'partial') {
+        await onConnected(
+          `Connected ${plugin.name} (Rights not all given — some actions are disabled until you allow the remaining permissions).`,
+        );
+      } else {
+        await onConnected(`Connected ${plugin.name}.`);
+      }
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not complete authorization from callback URL.');
+      const msg = err instanceof Error ? err.message : 'Could not complete sign-in from the pasted address.';
+      if (msg.includes('expired')) {
+        setError('That sign-in link expired after 10 minutes. Start sign-in again to get a fresh link.');
+      } else if (msg.includes('account_changed') || msg.includes('different account')) {
+        setError('That sign-in belongs to a different account than the one already connected. Confirm switching accounts first.');
+      } else {
+        setError(msg);
+      }
     } finally {
       setBusy(false);
     }
@@ -240,6 +302,57 @@ export function PluginConnectModal({
 
         {needsSecretSetup ? (
           <form onSubmit={(e) => void handleSaveSecrets(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {isGoogleApp && (
+              <div
+                className="card card-compact"
+                data-testid="google-guided-setup"
+                style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+              >
+                <div className="row-actions" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <strong>4-Step Google Setup ({guideStep} of 4)</strong>
+                  <div className="row-actions" style={{ gap: 4 }}>
+                    {GOOGLE_SETUP_STEPS.map((s) => (
+                      <button
+                        key={s.number}
+                        type="button"
+                        className={`btn btn-sm ${guideStep === s.number ? 'btn-primary' : 'btn-ghost'}`}
+                        data-testid={`google-setup-step-${s.number}`}
+                        onClick={() => setGuideStep(s.number)}
+                      >
+                        {s.number}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {GOOGLE_SETUP_STEPS.filter((s) => s.number === guideStep).map((step) => (
+                  <div key={step.number} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <div style={{ fontWeight: 600, fontSize: 13 }}>
+                      Step {step.number}: {step.title}
+                    </div>
+                    <p className="field-hint" style={{ margin: 0 }}>
+                      {step.body}
+                    </p>
+                    {step.number === 3 && (
+                      <div className="row-actions" style={{ gap: 8, marginTop: 4, flexWrap: 'wrap' }}>
+                        <code style={{ fontSize: 11.5 }}>http://127.0.0.1/callback</code>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          data-testid="google-copy-redirect-btn"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText('http://127.0.0.1/callback');
+                            setCopiedRedirect(true);
+                          }}
+                        >
+                          {copiedRedirect ? 'Copied' : 'Copy Redirect URI'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
             <p className="field-hint" style={{ margin: 0 }}>
               {googleSetupOnly
                 ? 'Enter your self-hosted Google Cloud OAuth Client ID and Secret once. Aura encrypts them in your local Secret Vault and shares them across Gmail, Drive, Calendar, Sheets, Contacts, and Tasks.'
@@ -354,7 +467,7 @@ export function PluginConnectModal({
                         onChange={(e) => setPasteUrl(e.target.value)}
                       />
                       <span className="field-hint">
-                        After approving in the browser, copy the full URL from the address bar and paste it here.
+                        After approving in the browser, it may show a page that cannot load — that is normal. Copy the full address from your browser bar and paste it here.
                       </span>
                     </label>
                     <div className="row-actions" style={{ justifyContent: 'flex-end' }}>

@@ -110,8 +110,8 @@ federation:
   max_payload_bytes: 131072
   default_task_timeout: 5m0s
 registry:
-  enabled: true
-  index_url: https://raw.githubusercontent.com/anggasct/aura-registry/main/index.json
+  enabled: false
+  index_url: ""
   allowed_download_hosts:
     - raw.githubusercontent.com
     - github.com

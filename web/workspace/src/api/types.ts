@@ -1036,6 +1036,12 @@ export interface InstalledPluginItem {
   digest: string;
   auth_kind: string;
   auth_status: 'connected' | 'needs_login' | 'needs_credentials' | 'none' | 'error' | string;
+  built_in?: boolean;
+  manual_override?: boolean;
+  account_label?: string;
+  grant_status?: 'full' | 'partial' | string;
+  missing_scopes?: string[];
+  test_mode_suspected?: boolean;
   required_secrets: PluginSecretRequirement[];
   egress: string[];
   tools: PluginToolSummary[];
@@ -1094,6 +1100,13 @@ export interface DiscoverPluginItem {
   registry_ref?: string;
   version?: string;
   installed: boolean;
+  built_in?: boolean;
+  available?: boolean;
+  unavailable_reason?: string;
+  requires_managed_node?: boolean;
+  helper_runtime_mb?: number;
+  unconfined?: boolean;
+  unconfined_warning?: string;
   mcp_preset?: MCPPresetTemplate;
   required_secrets: PluginSecretRequirement[];
   egress: string[];
@@ -1131,6 +1144,61 @@ export interface PluginOAuthCompleteResponse {
   plugin_id: string;
   connected: boolean;
   reloaded: boolean;
+  grant_status?: 'full' | 'partial' | string;
+  missing_scopes?: string[];
+  account_label?: string;
+}
+
+export interface AppsListResponse {
+  apps: Array<{
+    id: string;
+    kind: string;
+    name: string;
+    description: string;
+    category: string;
+    category_label: string;
+    icon_key: string;
+    auth_kind: string;
+    installed: boolean;
+    built_in: boolean;
+    manual_override: boolean;
+    available: boolean;
+    unavailable_reason?: string;
+    state: string;
+    account_label?: string;
+    egress_hosts: string[];
+    required_secrets: PluginSecretRequirement[];
+    enabled_personas: string[];
+    tools_preview: string[];
+  }>;
+  presets: Array<{
+    id: string;
+    name: string;
+    description: string;
+    category: string;
+    category_label: string;
+    icon_key: string;
+    transport: string;
+    auth_kind: string;
+    url?: string;
+    installed: boolean;
+    available: boolean;
+    unavailable_reason?: string;
+    requires_managed_node: boolean;
+    helper_runtime_mb?: number;
+    unconfined: boolean;
+    unconfined_warning?: string;
+    egress_hosts: string[];
+    secrets: MCPPresetEnvPlaceholder[];
+    tools_preview: string[];
+  }>;
+  host: {
+    os: string;
+    arch: string;
+    linux_sandbox: boolean;
+    browser_linux: boolean;
+    managed_node_supported: boolean;
+  };
 }
 
 export type DeliveryMode = 'queue' | 'steer' | 'interrupt';

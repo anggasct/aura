@@ -7,6 +7,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/channels/telegram"
 	"github.com/anggasct/aura/internal/modules/ambient"
+	"github.com/anggasct/aura/internal/modules/apps"
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/avatar"
 	"github.com/anggasct/aura/internal/modules/broadcast"
@@ -122,6 +123,7 @@ func Schemas() []sqlite.SchemaOwner {
 		purchases.Schema(),
 		desktop.Schema(),
 		diagnostics.Schema(),
+		apps.Schema(),
 	}
 }
 

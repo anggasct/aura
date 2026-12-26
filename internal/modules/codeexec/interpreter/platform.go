@@ -16,6 +16,14 @@ func Supported(goos, goarch string) bool {
 	return goos == SupportedOS && goarch == SupportedArch
 }
 
+func SupportedManagedNode(goos, goarch string) bool {
+	return goos == SupportedOS && (goarch == "amd64" || goarch == "arm64")
+}
+
+func HostSupportedManagedNode() bool {
+	return SupportedManagedNode(runtime.GOOS, runtime.GOARCH)
+}
+
 func HostSupported() bool {
 	return Supported(runtime.GOOS, runtime.GOARCH)
 }

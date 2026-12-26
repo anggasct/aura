@@ -22,15 +22,17 @@ type ApprovedTool struct {
 }
 
 type Active struct {
-	ID       string
-	Version  string
-	Kind     string
-	AuthKind string
-	Root     string
-	Server   BackendServer
-	Auth     auth.Strategy
-	Tools    []ApprovedTool
-	Egress   []string
+	ID            string
+	Version       string
+	Kind          string
+	AuthKind      string
+	Root          string
+	BuiltIn       bool
+	ReadOnlyPaths []string
+	Server        BackendServer
+	Auth          auth.Strategy
+	Tools         []ApprovedTool
+	Egress        []string
 
 	AuthHosts []string
 }
@@ -149,6 +151,7 @@ type verifiedPlugin struct {
 	manifest *Manifest
 	current  Surface
 	granted  map[GrantKey]string
+	builtIn  bool
 }
 
 func (s *Service) verifyActiveRecord(ctx context.Context, plugins *os.Root, record *Record) (*verifiedPlugin, error) {
@@ -159,7 +162,7 @@ func (s *Service) verifyActiveRecord(ctx context.Context, plugins *os.Root, reco
 	if err != nil {
 		return nil, Errorf(ErrSurfacePending, "the installed version is not recorded")
 	}
-	manifest, bundleSHA256, err := decodeStored(row.ManifestJSON)
+	manifest, bundleSHA256, builtIn, err := decodeStoredMeta(row.ManifestJSON)
 	if err != nil {
 		return nil, Errorf(ErrSurfacePending, "the installed version is unreadable")
 	}
@@ -170,7 +173,7 @@ func (s *Service) verifyActiveRecord(ctx context.Context, plugins *os.Root, reco
 	if err != nil {
 		return nil, Errorf(ErrSurfacePending, "the approved version is unreadable")
 	}
-	current, err := SurfaceOf(manifest, bundleSHA256)
+	current, err := surfaceOfWithMode(manifest, bundleSHA256, builtIn)
 	if err != nil {
 		return nil, err
 	}
@@ -188,15 +191,35 @@ func (s *Service) verifyActiveRecord(ctx context.Context, plugins *os.Root, reco
 	if missing := requiredPending(manifest, granted); missing != "" {
 		return nil, Errorf(ErrSurfacePending, "%s is waiting for review", missing)
 	}
-	return &verifiedPlugin{manifest: manifest, current: current, granted: granted}, nil
+	return &verifiedPlugin{manifest: manifest, current: current, granted: granted, builtIn: builtIn}, nil
 }
 
-func approvedToolsFrom(manifest *Manifest, granted map[GrantKey]string) []ApprovedTool {
+func toolNeedsSatisfied(tool *Tool, granted map[GrantKey]string, grantedScopes []string) bool {
+	for _, need := range tool.Needs {
+		capKey := GrantKey{SurfaceCapability, need}
+		egressKey := GrantKey{SurfaceEgress, need}
+		hasCap := granted[capKey] == ValueFingerprint(SurfaceCapability, need)
+		hasEgress := granted[egressKey] == ValueFingerprint(SurfaceEgress, need)
+		if !hasCap && !hasEgress {
+			return false
+		}
+	}
+	if len(grantedScopes) > 0 && len(tool.Scopes) > 0 {
+		for _, scope := range tool.Scopes {
+			if !slices.Contains(grantedScopes, scope) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func approvedToolsFrom(manifest *Manifest, granted map[GrantKey]string, grantedScopes []string) []ApprovedTool {
 	normalized := manifest.normalized()
 	out := make([]ApprovedTool, 0, len(normalized.Tools))
 	for i := range normalized.Tools {
 		tool := &normalized.Tools[i]
-		if granted[GrantKey{SurfaceTool, tool.Name}] == ToolFingerprint(tool) {
+		if granted[GrantKey{SurfaceTool, tool.Name}] == ToolFingerprint(tool) && toolNeedsSatisfied(tool, granted, grantedScopes) {
 			out = append(out, ApprovedTool{
 				Name:            tool.Name,
 				Description:     tool.Description,
@@ -236,7 +259,11 @@ func (s *Service) ApprovedTools(ctx context.Context) (map[string][]ApprovedTool,
 		if err != nil {
 			continue
 		}
-		out[record.ID] = approvedToolsFrom(verified.manifest, verified.granted)
+		var grantedScopes []string
+		if s.grantedScopesLookup != nil {
+			grantedScopes = s.grantedScopesLookup(ctx, record.ID)
+		}
+		out[record.ID] = approvedToolsFrom(verified.manifest, verified.granted, grantedScopes)
 	}
 	return out, nil
 }
@@ -302,7 +329,7 @@ func (s *Service) ActiveSecretValues(ctx context.Context) []string {
 			}
 		}
 		if verified.manifest.Auth.Kind == AuthBrowserSession {
-			spec := verified.manifest.AuthSpec(verified.current.Auth)
+			spec := verified.manifest.AuthSpec(verified.manifest.AuthFingerprint())
 			if strategy, stratErr := s.auth.Strategy(&spec); stratErr == nil {
 				if provider, ok := strategy.(auth.BrowserCookieProvider); ok {
 					for _, val := range provider.SecretValues(ctx) {
@@ -326,20 +353,38 @@ func (s *Service) activate(ctx context.Context, plugins *os.Root, record *Record
 	if err != nil {
 		return nil, err
 	}
-	spec := verified.manifest.AuthSpec(verified.current.Auth)
+	spec := verified.manifest.AuthSpec(verified.manifest.AuthFingerprint())
 	strategy, err := s.auth.Strategy(&spec)
 	if err != nil {
 		return nil, Errorf(ErrSurfacePending, "the auth strategy cannot be built")
 	}
 	root := filepath.Join(s.dir, record.ID, record.Version)
+	serverCfg := verified.manifest.ServerConfig(root)
+	var readOnlyPaths []string
+	if verified.builtIn {
+		exe, exeErr := s.builtInExecutable()
+		if exeErr != nil {
+			return nil, Errorf(ErrSurfacePending, "the built-in connector executable is unavailable")
+		}
+		emptyDir, dirErr := s.ensureEmptyConnectorWorkDir()
+		if dirErr != nil {
+			return nil, Errorf(ErrSurfacePending, "the built-in connector working directory is unavailable")
+		}
+		root = emptyDir
+		serverCfg.Command = exe
+		serverCfg.Args = append([]string{"connector", record.ID}, verified.manifest.Backend.Args...)
+		readOnlyPaths = []string{exe}
+	}
 	active := &Active{
-		ID:       record.ID,
-		Version:  record.Version,
-		Kind:     verified.manifest.Backend.Kind,
-		AuthKind: verified.manifest.Auth.Kind,
-		Root:     root,
-		Server:   verified.manifest.ServerConfig(root),
-		Auth:     strategy,
+		ID:            record.ID,
+		Version:       record.Version,
+		Kind:          verified.manifest.Backend.Kind,
+		AuthKind:      verified.manifest.Auth.Kind,
+		Root:          root,
+		BuiltIn:       verified.builtIn,
+		ReadOnlyPaths: readOnlyPaths,
+		Server:        serverCfg,
+		Auth:          strategy,
 	}
 	for _, host := range sortedCopy(verified.manifest.Egress) {
 		if verified.granted[GrantKey{SurfaceEgress, host}] == ValueFingerprint(SurfaceEgress, host) {
@@ -348,7 +393,11 @@ func (s *Service) activate(ctx context.Context, plugins *os.Root, record *Record
 	}
 	normalized := verified.manifest.normalized()
 	active.AuthHosts = slices.Clone(normalized.Auth.Hosts)
-	active.Tools = approvedToolsFrom(verified.manifest, verified.granted)
+	var grantedScopes []string
+	if s.grantedScopesLookup != nil {
+		grantedScopes = s.grantedScopesLookup(ctx, record.ID)
+	}
+	active.Tools = approvedToolsFrom(verified.manifest, verified.granted, grantedScopes)
 	return active, nil
 }
 

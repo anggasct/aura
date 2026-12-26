@@ -32,6 +32,7 @@ type ContainedSessionRequest struct {
 	Executable     string
 	Arguments      []string
 	WorkingDir     string
+	ReadOnlyPaths  []string
 	Environment    map[string]string
 	Timeout        time.Duration
 	SetupTimeout   time.Duration
@@ -58,6 +59,11 @@ func (c *Client) closeContainedLocked(ctx context.Context) {
 		cancel := c.unconfinedCancel
 		c.unconfinedCancel = nil
 		cancel()
+	}
+	if c.egressProxy != nil {
+		proxy := c.egressProxy
+		c.egressProxy = nil
+		_ = proxy.Close()
 	}
 	if c.containedSession == nil {
 		return
@@ -90,12 +96,23 @@ func (c *Client) containedTransport(ctx context.Context) (sdk.Transport, error) 
 		environment = make(map[string]string)
 	}
 	c.closeContainedLocked(ctx)
+	if len(c.cfg.EgressHosts) > 0 {
+		proxy, pErr := startEgressProxy(ctx, c.cfg.EgressHosts, nil)
+		if pErr != nil {
+			return nil, pErr
+		}
+		c.egressProxy = proxy
+		environment["HTTP_PROXY"] = proxy.URL()
+		environment["HTTPS_PROXY"] = proxy.URL()
+		environment["NO_PROXY"] = ""
+	}
 	session, err := c.sessionStarter.StartSession(ctx, &ContainedSessionRequest{
 		RequestID:      containedRequestID(c.cfg.Name),
 		ServerName:     c.cfg.Name,
 		Executable:     c.cfg.Command,
 		Arguments:      append([]string(nil), c.cfg.Args...),
 		WorkingDir:     workingDir,
+		ReadOnlyPaths:  append([]string(nil), c.cfg.ReadOnlyPaths...),
 		Environment:    environment,
 		Timeout:        time.Duration(c.cfg.RequestTimeout),
 		SetupTimeout:   time.Duration(c.cfg.StartupTimeout),

@@ -35,6 +35,9 @@ function statusPillForPlugin(plugin: InstalledPluginItem): { label: string; tone
   if (!plugin.enabled) {
     return { label: 'Disabled', tone: '' };
   }
+  if (plugin.grant_status === 'partial') {
+    return { label: 'Rights not all given', tone: 'badge-warn' };
+  }
   switch (plugin.auth_status) {
     case 'connected':
       return { label: 'Connected', tone: 'badge-success' };
@@ -46,6 +49,19 @@ function statusPillForPlugin(plugin: InstalledPluginItem): { label: string; tone
       return { label: 'Auth Error', tone: 'badge-danger' };
     default:
       return { label: 'Active', tone: 'badge-success' };
+  }
+}
+
+function unavailableLabelForReason(reason?: string): string {
+  switch (reason) {
+    case 'needs_linux':
+      return 'Needs Linux';
+    case 'needs_browser_capability':
+      return 'Browser not enabled';
+    case 'unsupported_platform':
+      return 'Not available here';
+    default:
+      return 'Unavailable';
   }
 }
 
@@ -68,6 +84,7 @@ export function PluginsHubScreen({
   const [googleSetupOpen, setGoogleSetupOpen] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: 'success' | 'danger'; text: string } | null>(null);
+  const [showHowId, setShowHowId] = useState<string | null>(null);
 
   const loadCatalog = useCallback(async () => {
     setLoading(true);
@@ -430,6 +447,11 @@ export function PluginsHubScreen({
                             <div className="row-actions" style={{ gap: 8, flexWrap: 'wrap' }}>
                               <strong>{plugin.name}</strong>
                               <span className={`badge ${pill.tone}`}>{pill.label}</span>
+                              {plugin.manual_override && (
+                                <span className="badge" data-testid={`installed-plugin-override-${plugin.id}`}>
+                                  Your own version
+                                </span>
+                              )}
                               {plugin.version && <span className="field-hint">v{plugin.version}</span>}
                             </div>
                             <div className="field-hint" style={{ marginTop: 2 }}>
@@ -594,17 +616,41 @@ export function PluginsHubScreen({
                             <div className="row-actions" style={{ gap: 6, flexWrap: 'wrap' }}>
                               <strong>{item.name}</strong>
                               <span className="badge">
-                                {item.kind === 'mcp_preset' ? 'MCP' : item.kind === 'skill' ? 'Skill' : 'Connector'}
+                                {item.kind === 'mcp_preset' ? 'MCP' : item.kind === 'skill' ? 'Skill' : item.built_in ? 'Built-in' : 'Connector'}
                               </span>
+                              {item.requires_managed_node && (
+                                <span className="badge" data-testid={`discover-helper-runtime-${item.id}`}>
+                                  Helper runtime needed ({item.helper_runtime_mb || 35} MB)
+                                </span>
+                              )}
                             </div>
                             <p className="field-hint" style={{ margin: '4px 0 0' }}>
                               {item.description}
                             </p>
+                            {item.unconfined && item.unconfined_warning && (
+                              <p className="field-hint" style={{ margin: '4px 0 0', color: 'var(--color-warn, #b45309)' }}>
+                                {item.unconfined_warning}
+                              </p>
+                            )}
                           </div>
                           {item.installed ? (
                             <span className="badge badge-success" data-testid={`discover-installed-${item.id}`}>
                               Added
                             </span>
+                          ) : item.available === false ? (
+                            <div className="row-actions" style={{ gap: 6 }}>
+                              <span className="badge badge-warn" data-testid={`discover-unavailable-${item.id}`}>
+                                {unavailableLabelForReason(item.unavailable_reason)}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                data-testid={`discover-show-how-${item.id}`}
+                                onClick={() => setShowHowId((prev) => (prev === item.id ? null : item.id))}
+                              >
+                                Show me how
+                              </button>
+                            </div>
                           ) : (
                             <button
                               type="button"
@@ -618,6 +664,15 @@ export function PluginsHubScreen({
                             </button>
                           )}
                         </div>
+                        {showHowId === item.id && item.available === false && (
+                          <div className="field-hint" data-testid={`discover-how-panel-${item.id}`} style={{ marginTop: 2 }}>
+                            {item.unavailable_reason === 'needs_linux'
+                              ? 'Built-in apps run inside Aura’s Linux sandbox. Run Aura on Linux (or inside a Linux VM/WSL2 with Landlock enabled) to connect this app.'
+                              : item.unavailable_reason === 'needs_browser_capability'
+                                ? 'Enable the browser-linux capability in Settings → Capabilities and restart Aura to use Playwright.'
+                                : 'This app’s helper runtime is currently available on Linux x86_64 and ARM64.'}
+                          </div>
+                        )}
                         {item.tools_preview.length > 0 && (
                           <div className="row-actions" style={{ flexWrap: 'wrap', gap: 4 }}>
                             {item.tools_preview.slice(0, 4).map((t) => (

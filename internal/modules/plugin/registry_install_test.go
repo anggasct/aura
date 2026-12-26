@@ -269,6 +269,7 @@ func TestPluginRegistrySearchInstallUpgradeQuarantineAndAirGap(t *testing.T) {
 		Transport: hostRewriteTransport{base: srv.Client().Transport, targetHost: parsedURL.Host},
 	}
 	cfg := registry.Default()
+	cfg.Enabled = true
 	cfg.IndexURL = baseURL + "/index.json"
 	cfg.SignatureURL = baseURL + "/index.json.sig"
 	cfg.AllowedDownloadHosts = []string{registryHost}

@@ -79,6 +79,12 @@ func TestDefaultManifestEnvironmentEntriesAreEffective(t *testing.T) {
 	if utf8Index < 0 || utf8Index+1 >= len(python.Argv) || python.Argv[utf8Index+1] != "utf8" {
 		t.Errorf("python argv %v does not enable UTF-8 mode with -X utf8", python.Argv)
 	}
+	if _, ok := manifest.LookupForPlatform("javascript", "linux", "amd64"); !ok {
+		t.Fatal("javascript runtime missing linux/amd64 platform")
+	}
+	if _, ok := manifest.LookupForPlatform("javascript", "linux", "arm64"); !ok {
+		t.Fatal("javascript runtime missing linux/arm64 platform")
+	}
 }
 
 func validRuntime() Runtime {

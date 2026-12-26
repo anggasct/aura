@@ -171,9 +171,17 @@ func TestMCPConfigValidateOAuthAndLegacySSE(t *testing.T) {
 				},
 			},
 		}
-		err := cfg.Validate()
-		if err == nil || !strings.Contains(err.Error(), "client_id_ref") || !strings.Contains(err.Error(), "client_secret_ref") {
-			t.Fatalf("Validate() = %v, want both client_id_ref and client_secret_ref", err)
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("Validate() with automatic oauth discovery (CIMD/DCR) = %v, want nil", err)
+		}
+
+		cfg.Servers[0].Auth.OAuth.ClientMetadataURL = "ftp://invalid.example/meta.json"
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "client_metadata_url") {
+			t.Fatalf("Validate() with bad client_metadata_url = %v, want error", err)
+		}
+		cfg.Servers[0].Auth.OAuth.ClientMetadataURL = "https://aura.example.com/v1/app/oauth/client-metadata.json"
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("Validate() with valid client_metadata_url = %v", err)
 		}
 
 		cfg.Servers[0].Auth.OAuth.ClientIDRef = mustSecretRef(t, "env://MCP_CLIENT_ID")

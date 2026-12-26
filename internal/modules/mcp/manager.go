@@ -32,6 +32,7 @@ type ManagerOptions struct {
 	HTTPClient        *http.Client
 	EndpointPolicy    EndpointPolicy
 	SecretResolver    SecretResolver
+	Vault             VaultStore
 	SessionStarter    SessionStarter
 	Observer          Observer
 	Logger            *slog.Logger
@@ -49,6 +50,7 @@ type Manager struct {
 	httpClient        *http.Client
 	endpointPolicy    EndpointPolicy
 	secretResolver    SecretResolver
+	vault             VaultStore
 	sessionStarter    SessionStarter
 	observer          Observer
 	logger            *slog.Logger
@@ -114,6 +116,7 @@ func NewManager(opts *ManagerOptions) (*Manager, error) {
 		httpClient:        opts.HTTPClient,
 		endpointPolicy:    opts.EndpointPolicy,
 		secretResolver:    opts.SecretResolver,
+		vault:             opts.Vault,
 		sessionStarter:    opts.SessionStarter,
 		observer:          opts.Observer,
 		logger:            opts.Logger,
@@ -286,6 +289,7 @@ func (m *Manager) startServer(ctx context.Context, target *startTarget, transpor
 		WithHTTPClient(m.httpClient),
 		WithEndpointPolicy(m.endpointPolicy),
 		WithSecretResolver(m.secretResolver),
+		WithVaultStore(m.vault),
 		WithSessionStarter(m.sessionStarter),
 		WithObserver(m.observer),
 	}

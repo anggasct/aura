@@ -2322,7 +2322,7 @@ func (b *build) buildServerTools(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	pluginMod, err := buildPluginModule(ctx, cfg, db, b.broker, b.result.CapabilityReport, b.workspaceTracker, regClient, newBrowserOpenerAdapter(b.browserMod), s.resilienceOnTransition, b.logger)
+	pluginMod, err := buildPluginModule(ctx, cfg, db, b.broker, b.result.CapabilityReport, b.workspaceTracker, regClient, newBrowserOpenerAdapter(b.browserMod), s.resilienceOnTransition, b.sharedSecretVault(), s.appIdentity, b.logger)
 	if err != nil {
 		return err
 	}
@@ -2385,11 +2385,13 @@ func (b *build) startMCPServers(ctx context.Context, plugins *plugin.Module) err
 		c := cfg.Resilience.DependencyCircuit
 		circuitCfg = &c
 	}
+	vaultStore := openVaultStoreAdapter(ctx, cfg, b.db, b.server.appIdentity, b.sharedSecretVault())
 	mod, err := mcp.New(ctx, &mcp.ModuleDeps{
 		Config:       cfg.MCP,
 		Plugins:      mcpPlugins,
 		Broker:       b.broker,
 		DB:           b.db,
+		Vault:        vaultStore,
 		Meters:       b.meters(),
 		Capabilities: b.result.CapabilityReport,
 		Personas:     b.registry.Definitions(),

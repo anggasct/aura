@@ -81,3 +81,9 @@ func WithSupervisor(supervisor *resilience.Supervisor) ClientOption {
 		c.customSupervisor = supervisor != nil
 	}
 }
+
+func WithVaultStore(vault VaultStore) ClientOption {
+	return func(c *Client) {
+		c.vault = vault
+	}
+}

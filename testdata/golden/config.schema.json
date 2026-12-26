@@ -3007,6 +3007,50 @@
                 "x-aura-tier": 2,
                 "x-aura-widget": "text"
               },
+              "read_only_paths": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "x-aura-biometric": "always",
+                  "x-aura-group": "extensions",
+                  "x-aura-label": "Read Only Paths",
+                  "x-aura-mesh-scope": "global",
+                  "x-aura-reload": "restart",
+                  "x-aura-reload-tier": "restart",
+                  "x-aura-tier": 2,
+                  "x-aura-widget": "text"
+                },
+                "x-aura-biometric": "always",
+                "x-aura-group": "extensions",
+                "x-aura-label": "Read Only Paths",
+                "x-aura-mesh-scope": "global",
+                "x-aura-reload": "restart",
+                "x-aura-reload-tier": "restart",
+                "x-aura-tier": 2,
+                "x-aura-widget": "string_list"
+              },
+              "egress_hosts": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "x-aura-biometric": "always",
+                  "x-aura-group": "extensions",
+                  "x-aura-label": "Egress Hosts",
+                  "x-aura-mesh-scope": "global",
+                  "x-aura-reload": "restart",
+                  "x-aura-reload-tier": "restart",
+                  "x-aura-tier": 2,
+                  "x-aura-widget": "text"
+                },
+                "x-aura-biometric": "always",
+                "x-aura-group": "extensions",
+                "x-aura-label": "Egress Hosts",
+                "x-aura-mesh-scope": "global",
+                "x-aura-reload": "restart",
+                "x-aura-reload-tier": "restart",
+                "x-aura-tier": 2,
+                "x-aura-widget": "string_list"
+              },
               "unconfined": {
                 "type": "boolean",
                 "x-aura-biometric": "always",
@@ -3285,6 +3329,17 @@
                         "x-aura-secret-ref": true,
                         "x-aura-tier": 2,
                         "x-aura-widget": "secret_ref"
+                      },
+                      "client_metadata_url": {
+                        "type": "string",
+                        "x-aura-biometric": "always",
+                        "x-aura-group": "extensions",
+                        "x-aura-label": "Client Metadata URL",
+                        "x-aura-mesh-scope": "global",
+                        "x-aura-reload": "restart",
+                        "x-aura-reload-tier": "restart",
+                        "x-aura-tier": 2,
+                        "x-aura-widget": "text"
                       },
                       "token_store": {
                         "type": "string",

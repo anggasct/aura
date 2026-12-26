@@ -31,6 +31,7 @@ type ModuleDeps struct {
 	DB             *sql.DB
 	Resolver       egress.Resolver
 	HTTPClient     *http.Client
+	Vault          VaultStore
 	SessionStarter SessionStarter
 	Meters         metric.MeterProvider
 	Capabilities   capability.Report
@@ -104,6 +105,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		HTTPClient:        httpClient,
 		EndpointPolicy:    NewEndpointPolicy(deps.Resolver),
 		SecretResolver:    NewSecretResolver(),
+		Vault:             deps.Vault,
 		SessionStarter:    starter,
 		Observer:          observer,
 		Logger:            logger,

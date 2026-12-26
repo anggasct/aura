@@ -39,6 +39,7 @@ export default withMermaid({
           { text: 'Mobile App', link: '/clients/mobile' },
           { text: 'Messaging Channels & Notifications', link: '/clients/channels' },
           { text: 'Supported Channels & Tools', link: '/guides/channels-and-tools' },
+          { text: 'Connecting Google Workspace Apps', link: '/guides/connect-google' },
         ],
       },
       {
@@ -95,6 +96,7 @@ export default withMermaid({
           { text: 'Mobile App', link: '/clients/mobile' },
           { text: 'Messaging Channels & Notifications', link: '/clients/channels' },
           { text: 'Supported Channels & Tools', link: '/guides/channels-and-tools' },
+          { text: 'Connecting Google Workspace Apps', link: '/guides/connect-google' },
         ],
       },
       {

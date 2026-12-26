@@ -106,14 +106,15 @@ func NewSandboxSessionStarter(start SandboxSessionStart) SessionStarter {
 		environment := make(map[string]string, len(req.Environment))
 		maps.Copy(environment, req.Environment)
 		session, err := start(ctx, &sandbox.SessionRequest{
-			RequestID:   req.RequestID,
-			SessionID:   "mcp-stdio-" + req.ServerName,
-			PrincipalID: "mcp-stdio-" + req.ServerName,
-			ToolName:    "mcp-stdio-server",
-			Executable:  req.Executable,
-			Arguments:   slices.Clone(req.Arguments),
-			WorkingDir:  req.WorkingDir,
-			Environment: environment,
+			RequestID:     req.RequestID,
+			SessionID:     "mcp-stdio-" + req.ServerName,
+			PrincipalID:   "mcp-stdio-" + req.ServerName,
+			ToolName:      "mcp-stdio-server",
+			Executable:    req.Executable,
+			Arguments:     slices.Clone(req.Arguments),
+			WorkingDir:    req.WorkingDir,
+			ReadOnlyPaths: slices.Clone(req.ReadOnlyPaths),
+			Environment:   environment,
 			Limits: sandbox.Limits{
 				Timeout:        req.Timeout,
 				MaxOutputBytes: req.MaxOutputBytes,

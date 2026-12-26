@@ -36,11 +36,13 @@ type Client struct {
 	apiClient        *http.Client
 	endpointPolicy   EndpointPolicy
 	secretResolver   SecretResolver
+	vault            VaultStore
 	authorizer       RequestAuthorizer
 	oauthFetch       sdkauth.AuthorizationCodeFetcher
 	observer         Observer
 	sessionStarter   SessionStarter
 	containedSession ContainedSession
+	egressProxy      *egressProxy
 	unconfinedCancel context.CancelFunc
 	streamCancel     context.CancelFunc
 	protocolVersion  string
@@ -542,32 +544,54 @@ func (c *Client) streamableTransport(ctx context.Context) (sdk.Transport, error)
 
 func (c *Client) oauthProvider(ctx context.Context, oauthClient *http.Client) (*OAuthProvider, error) {
 	oauth := c.cfg.Auth.OAuth
-	if c.secretResolver == nil {
-		return nil, Errorf(ErrAuthRequired, "server %q has no credential resolver", c.cfg.Name)
-	}
-	if oauth.ClientIDRef.IsZero() || oauth.ClientSecretRef.IsZero() {
-		return nil, Errorf(ErrAuthRequired, "server %q oauth client credentials are not configured", c.cfg.Name)
-	}
-	clientID, err := c.secretResolver.ResolveSecret(ctx, oauth.ClientIDRef.String())
-	if err != nil {
-		return nil, Errorf(ErrAuthRequired, "server %q oauth client credentials are not configured", c.cfg.Name)
-	}
-	clientSecret, err := c.secretResolver.ResolveSecret(ctx, oauth.ClientSecretRef.String())
-	if err != nil {
-		return nil, Errorf(ErrAuthRequired, "server %q oauth client credentials are not configured", c.cfg.Name)
-	}
-	clientID = strings.TrimSpace(clientID)
-	clientSecret = strings.TrimSpace(clientSecret)
-	if clientID == "" || clientSecret == "" {
-		return nil, Errorf(ErrAuthRequired, "server %q oauth client credentials are not configured", c.cfg.Name)
-	}
 	var tokens OAuthTokenStore = NewMemoryTokenStore()
-	if strings.TrimSpace(oauth.TokenStore) != "" {
+	var vaultStore *VaultTokenStore
+	if c.vault != nil {
+		vs, err := NewVaultTokenStore(c.cfg.Name, c.vault, oauth.TokenStore)
+		if err != nil {
+			return nil, err
+		}
+		tokens = vs
+		vaultStore = vs
+	} else if strings.TrimSpace(oauth.TokenStore) != "" {
 		fileStore, err := NewFileTokenStore(oauth.TokenStore)
 		if err != nil {
 			return nil, err
 		}
 		tokens = fileStore
+	}
+
+	var clientID, clientSecret string
+	switch {
+	case !oauth.ClientIDRef.IsZero():
+		if c.secretResolver == nil {
+			return nil, Errorf(ErrAuthRequired, "server %q has no credential resolver", c.cfg.Name)
+		}
+		resolvedID, err := c.secretResolver.ResolveSecret(ctx, oauth.ClientIDRef.String())
+		if err != nil || strings.TrimSpace(resolvedID) == "" {
+			return nil, Errorf(ErrAuthRequired, "server %q oauth client credentials are not configured", c.cfg.Name)
+		}
+		clientID = strings.TrimSpace(resolvedID)
+		if !oauth.ClientSecretRef.IsZero() {
+			resolvedSec, err := c.secretResolver.ResolveSecret(ctx, oauth.ClientSecretRef.String())
+			if err != nil || strings.TrimSpace(resolvedSec) == "" {
+				return nil, Errorf(ErrAuthRequired, "server %q oauth client credentials are not configured", c.cfg.Name)
+			}
+			clientSecret = strings.TrimSpace(resolvedSec)
+		}
+	case strings.TrimSpace(oauth.ClientMetadataURL) != "":
+		clientID = strings.TrimSpace(oauth.ClientMetadataURL)
+	case vaultStore != nil:
+		if rec, found, loadErr := vaultStore.LoadClient(ctx); loadErr == nil && found && rec.ClientID != "" {
+			clientID = rec.ClientID
+			clientSecret = rec.ClientSecret
+		}
+	}
+	if clientID == "" {
+		return nil, Errorf(ErrAuthRequired, "server %q oauth client credentials are not configured", c.cfg.Name)
+	}
+	if clientSecret == "" {
+		return newPublicOAuthProvider(c.cfg.Name, c.cfg.URL, clientID, oauthClient, tokens, c.oauthFetch)
 	}
 	return NewOAuthProvider(c.cfg.Name, c.cfg.URL, clientID, clientSecret, oauthClient, tokens, c.oauthFetch)
 }

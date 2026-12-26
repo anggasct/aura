@@ -92,7 +92,7 @@ func TestOAuthExchangePersistsTokensWithPKCE(t *testing.T) {
 func TestOAuthRefreshRotatesAndPersists(t *testing.T) {
 	fake := newFakeAuthorizationServer(t)
 	tokens := NewMemoryTokenStore()
-	if err := tokens.Store(TokenRecord{
+	if err := tokens.Store(&TokenRecord{
 		AccessToken: "stale-access", RefreshToken: "fake-refresh-1",
 		TokenType: "Bearer", Expiry: time.Now().Add(-time.Hour),
 	}); err != nil {
@@ -128,7 +128,7 @@ func TestOAuthRefreshFailureDisablesServer(t *testing.T) {
 	fake := newFakeAuthorizationServer(t)
 	fake.failRefresh = true
 	tokens := NewMemoryTokenStore()
-	if err := tokens.Store(TokenRecord{
+	if err := tokens.Store(&TokenRecord{
 		AccessToken: "stale-access", RefreshToken: "fake-refresh-1",
 		TokenType: "Bearer", Expiry: time.Now().Add(-time.Hour),
 	}); err != nil {
@@ -239,7 +239,7 @@ func TestOAuthAutoFlowOnChallenge(t *testing.T) {
 
 	tokenFile := t.TempDir() + "/tokens.json"
 	seed := mustFileStore(t, tokenFile)
-	if err := seed.Store(TokenRecord{AccessToken: "wrong-access", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}); err != nil {
+	if err := seed.Store(&TokenRecord{AccessToken: "wrong-access", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatalf("Store(): %v", err)
 	}
 	serverCfg := oauthStreamableConfig(t, "oauth-auto", fake.server.URL+"/mcp", tokenFile)
@@ -369,7 +369,7 @@ func TestAuthErrorsCarryNoSecrets(t *testing.T) {
 	canaries := []string{"fake-access-1", "fake-refresh-1", "test-client-secret", "fake-access-rotated"}
 
 	tokens := NewMemoryTokenStore()
-	if err := tokens.Store(TokenRecord{
+	if err := tokens.Store(&TokenRecord{
 		AccessToken: "stale-access", RefreshToken: "fake-refresh-1",
 		TokenType: "Bearer", Expiry: time.Now().Add(-time.Hour),
 	}); err != nil {

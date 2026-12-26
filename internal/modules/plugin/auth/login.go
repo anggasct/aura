@@ -99,13 +99,16 @@ func (s *oauth2Strategy) Login(ctx context.Context, opts *LoginOptions) error {
 	if err != nil {
 		return Errorf(ErrLogin, "the token endpoint returned an unusable token")
 	}
-	if err := s.checkGrant(fetched); err != nil {
+	grant, err := s.evaluateGrant(s.spec.Scopes, fetched)
+	if err != nil {
 		return err
 	}
 	if next.RefreshToken == "" && !s.spec.AccessOnly {
 		return Errorf(ErrLogin, "the token endpoint returned no refresh token")
 	}
-	if err := s.store.save(&next); err != nil {
+	next.GrantedScopes = grant.GrantedScopes
+	next.CreatedAt = s.registry.now().UTC()
+	if err := s.store.saveContext(ctx, &next); err != nil {
 		return err
 	}
 	s.registry.register(next.AccessToken, next.RefreshToken)
@@ -136,22 +139,43 @@ func (s *oauth2Strategy) authorizeOptions(verifier string) []oauth2.AuthCodeOpti
 	return options
 }
 
-func (s *oauth2Strategy) checkGrant(fetched *oauth2.Token) error {
+func (s *oauth2Strategy) evaluateGrant(requested []string, fetched *oauth2.Token) (WebLoginResult, error) {
+	if len(requested) == 0 {
+		requested = s.spec.Scopes
+	}
 	raw := fetched.Extra("scope")
 	if raw == nil {
-		return nil
+		return WebLoginResult{
+			GrantStatus:   GrantStatusFull,
+			GrantedScopes: slices.Clone(requested),
+		}, nil
 	}
 	scope, isText := raw.(string)
 	if !isText {
-		return Errorf(ErrLogin, "the token endpoint reported a scope that cannot be read")
+		return WebLoginResult{}, Errorf(ErrLogin, "the token endpoint reported a scope that cannot be read")
 	}
-	granted := strings.Fields(scope)
-	for _, requested := range s.spec.Scopes {
-		if !slices.Contains(granted, requested) {
-			return Errorf(ErrLogin, "the authorization server did not grant every requested scope")
+	grantedRaw := strings.Fields(scope)
+	var granted []string
+	var missing []string
+	for _, req := range requested {
+		if slices.Contains(grantedRaw, req) {
+			granted = append(granted, req)
+		} else {
+			missing = append(missing, req)
 		}
 	}
-	return nil
+	if len(granted) == 0 {
+		return WebLoginResult{}, Errorf(ErrLogin, "the authorization server did not grant any usable scope")
+	}
+	status := GrantStatusFull
+	if len(missing) > 0 {
+		status = GrantStatusPartial
+	}
+	return WebLoginResult{
+		GrantStatus:   status,
+		GrantedScopes: granted,
+		MissingScopes: missing,
+	}, nil
 }
 
 func (s *oauth2Strategy) openRedirect(ctx context.Context, opts *LoginOptions) (*redirectTarget, error) {

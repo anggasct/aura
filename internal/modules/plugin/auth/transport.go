@@ -106,6 +106,10 @@ func sharedGoogleFallbackEnv(envName string) (string, bool) {
 		return "AURA_GOOGLE_CLIENT_ID", true
 	case "AURA_GMAIL_CLIENT_SECRET":
 		return "AURA_GOOGLE_CLIENT_SECRET", true
+	case "AURA_GOOGLE_CLIENT_ID":
+		return "AURA_GMAIL_CLIENT_ID", true
+	case "AURA_GOOGLE_CLIENT_SECRET":
+		return "AURA_GMAIL_CLIENT_SECRET", true
 	default:
 		return "", false
 	}

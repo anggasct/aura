@@ -44,7 +44,7 @@ func buildGitHubBundle(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, plugin.ManifestFile), manifest, 0o600); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	linkCachedConnector(t, "aura-connector-github", "github.com/anggasct/aura/cmd/aura-connector-github", filepath.Join(dir, "bin", "aura-connector-github"))
+	linkCachedConnector(t, "aura", "github.com/anggasct/aura/cmd/aura", filepath.Join(dir, "bin", "aura-connector-github"))
 	return dir
 }
 
@@ -176,7 +176,7 @@ type githubPluginFixture struct {
 	h       *mcpHarness
 	api     *githubPluginAPI
 	starter connector.Starter
-	process *processStarter
+	process *countingSandboxStarter
 	manager *connector.Manager
 	bundle  string
 }
@@ -216,6 +216,7 @@ func githubConnectorConfig(t *testing.T, bundle string) connector.Config {
 			NoStandingGrant: tool.NoStandingGrant,
 		})
 	}
+	configureBuiltInConnectorLaunch(t, &cfg)
 	return cfg
 }
 
@@ -229,7 +230,7 @@ func registerGitHubPluginOnBroker(t *testing.T, broker *toolbroker.Broker, api *
 	manager, err := connector.NewManager(&connector.ManagerOptions{
 		Broker:     broker,
 		Logger:     slog.New(slog.DiscardHandler),
-		Starter:    &processStarter{},
+		Starter:    newCountingSandboxStarter(),
 		HTTPClient: api.client(),
 		Validator:  mcp.MakeValidator,
 		Plugins:    []connector.Config{githubConnectorConfig(t, bundle)},
@@ -247,7 +248,7 @@ func registerGitHubPluginOnBroker(t *testing.T, broker *toolbroker.Broker, api *
 
 func newGitHubPluginFixture(t *testing.T, starter connector.Starter) *githubPluginFixture {
 	t.Helper()
-	f := &githubPluginFixture{h: newMCPHarness(t, nil), api: newGitHubPluginAPI(t), process: &processStarter{}}
+	f := &githubPluginFixture{h: newMCPHarness(t, nil), api: newGitHubPluginAPI(t), process: newCountingSandboxStarter()}
 	f.starter = starter
 	if f.starter == nil {
 		f.starter = f.process

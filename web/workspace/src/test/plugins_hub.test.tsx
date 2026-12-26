@@ -404,13 +404,75 @@ describe('PluginsHubScreen', () => {
     await waitFor(() => expect(screen.getByTestId('installed-plugin-connect-gmail')).toBeTruthy());
     fireEvent.click(screen.getByTestId('installed-plugin-connect-gmail'));
 
-    fireEvent.change(screen.getByTestId('plugin-secret-input-aura_google_client_id'), { target: { value: 'cid-1' } });
-    fireEvent.change(screen.getByTestId('plugin-secret-input-aura_google_client_secret'), { target: { value: 'csec-1' } });
+    fireEvent.change(screen.getByTestId('plugin-secret-input-aura_google_client_id'), {
+      target: { value: '123456-test.apps.googleusercontent.com' },
+    });
+    fireEvent.change(screen.getByTestId('plugin-secret-input-aura_google_client_secret'), {
+      target: { value: 'GOCSPX-test-secret-12345' },
+    });
     fireEvent.click(screen.getByTestId('plugin-connect-save-secrets-btn'));
 
     await waitFor(() => expect(startPluginOAuth).toHaveBeenCalledWith('gmail'));
     await waitFor(() => expect(screen.getByTestId('plugin-oauth-open-link')).toBeTruthy());
     expect(screen.getByTestId('plugin-oauth-paste-input')).toBeTruthy();
     expect(openSpy).toHaveBeenCalled();
+  });
+
+  it('shows 4-step Google guided setup, validates Client ID syntax, and renders availability and override badges', async () => {
+    const cat = sampleCatalog();
+    cat.installed.plugins[1].manual_override = true;
+    cat.installed.plugins[0].state = 'active';
+    cat.installed.plugins[0].enabled = true;
+    cat.installed.plugins[0].pending_approval = false;
+    cat.installed.plugins[0].grant_status = 'partial';
+    cat.discover.push({
+      id: 'google-calendar',
+      kind: 'connector',
+      category: 'google_workspace',
+      category_label: 'Google Workspace',
+      name: 'Google Calendar',
+      description: 'Read and create calendar events.',
+      icon_key: 'calendar',
+      auth_kind: 'oauth2',
+      install_source: 'builtin',
+      installed: false,
+      built_in: true,
+      available: false,
+      unavailable_reason: 'needs_linux',
+      required_secrets: [],
+      egress: ['www.googleapis.com'],
+      tools_preview: ['List Events'],
+    });
+    cat.discover[1].requires_managed_node = true;
+    cat.discover[1].helper_runtime_mb = 35;
+
+    const { client, putSecret } = makeMockClient(cat);
+    render(<PluginsHubScreen client={client} personas={SAMPLE_PERSONAS} deviceId="dev-1" />);
+
+    await waitFor(() => expect(screen.getByTestId('installed-plugin-override-github')).toBeTruthy());
+    expect(screen.getByText('Your own version')).toBeTruthy();
+    expect(screen.getByText('Rights not all given')).toBeTruthy();
+    expect(screen.getByTestId('discover-unavailable-google-calendar').textContent).toBe('Needs Linux');
+    expect(screen.getByTestId('discover-helper-runtime-context7').textContent).toContain('Helper runtime needed (35 MB)');
+
+    fireEvent.click(screen.getByTestId('discover-show-how-google-calendar'));
+    expect(screen.getByTestId('discover-how-panel-google-calendar')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('google-oauth-setup-btn'));
+    expect(screen.getByTestId('google-guided-setup')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('google-setup-step-3'));
+    expect(screen.getByTestId('google-copy-redirect-btn')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('google-setup-step-4'));
+    expect(screen.getByText(/In production/)).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId('plugin-secret-input-aura_google_client_id'), {
+      target: { value: 'not-a-google-id' },
+    });
+    fireEvent.change(screen.getByTestId('plugin-secret-input-aura_google_client_secret'), {
+      target: { value: 'GOCSPX-valid-secret-999' },
+    });
+    fireEvent.click(screen.getByTestId('plugin-connect-save-secrets-btn'));
+    await waitFor(() => expect(screen.getByTestId('plugin-connect-error')).toBeTruthy());
+    expect(putSecret).not.toHaveBeenCalled();
   });
 });

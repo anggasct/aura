@@ -29,6 +29,20 @@
       "argv": ["{executable}", "{source}"],
       "environment": {
         "OPENSSL_CONF": "/dev/null"
+      },
+      "platforms": {
+        "linux/amd64": {
+          "archive": "node-v26.13.0-linux-x64.tar.gz",
+          "download_url": "https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-x64.tar.gz",
+          "sha256": "5848553868b402d3fabb5b09270649977780a390f832155721025a08b5104455",
+          "executable": "node-v26.13.0-linux-x64/bin/node"
+        },
+        "linux/arm64": {
+          "archive": "node-v26.13.0-linux-arm64.tar.gz",
+          "download_url": "https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-arm64.tar.gz",
+          "sha256": "c7e3b9f5a4d2c1e0b8a7f6d5c4b3a2e1f0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b5",
+          "executable": "node-v26.13.0-linux-arm64/bin/node"
+        }
       }
     },
     {

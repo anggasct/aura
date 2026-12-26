@@ -77,6 +77,12 @@ func makeTarGz(t *testing.T, entries []struct {
 
 func TestConfigDefaultAndValidation(t *testing.T) {
 	cfg := Default()
+	if cfg.Enabled {
+		t.Fatal("Default().Enabled must be false when no default registry URL ships")
+	}
+	if cfg.IndexURL != "" {
+		t.Fatalf("Default().IndexURL = %q, want empty", cfg.IndexURL)
+	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Default().Validate() failed offline: %v", err)
 	}
@@ -86,25 +92,39 @@ func TestConfigDefaultAndValidation(t *testing.T) {
 		t.Fatalf("disabled config should pass with empty index_url: %v", err)
 	}
 
+	enabledValid := Default()
+	enabledValid.Enabled = true
+	enabledValid.IndexURL = "https://raw.githubusercontent.com/example/registry/main/index.json"
+	if err := enabledValid.Validate(); err != nil {
+		t.Fatalf("enabled config with valid URL failed: %v", err)
+	}
+
 	badHost := Default()
+	badHost.Enabled = true
+	badHost.IndexURL = "https://raw.githubusercontent.com/example/registry/main/index.json"
 	badHost.AllowedDownloadHosts = []string{"*.github.com"}
 	if err := badHost.Validate(); err == nil {
 		t.Fatal("wildcard host must be rejected")
 	}
 
 	ipHost := Default()
+	ipHost.Enabled = true
+	ipHost.IndexURL = "https://raw.githubusercontent.com/example/registry/main/index.json"
 	ipHost.AllowedDownloadHosts = []string{"1.2.3.4"}
 	if err := ipHost.Validate(); err == nil {
 		t.Fatal("IP literal host must be rejected")
 	}
 
 	unlistedURL := Default()
+	unlistedURL.Enabled = true
 	unlistedURL.IndexURL = "https://evil.example/index.json"
 	if err := unlistedURL.Validate(); err == nil {
 		t.Fatal("index_url host outside allowed_download_hosts must be rejected")
 	}
 
 	badKey := Default()
+	badKey.Enabled = true
+	badKey.IndexURL = "https://raw.githubusercontent.com/example/registry/main/index.json"
 	badKey.PublicKeys = []PublicKey{{ID: "k1", Algorithm: "ed25519", PublicKey: "not-32-bytes"}}
 	if err := badKey.Validate(); err == nil {
 		t.Fatal("malformed public key must be rejected")

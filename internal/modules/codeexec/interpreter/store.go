@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"time"
 
@@ -114,11 +115,16 @@ func (s *Store) runtimesPath() string {
 }
 
 func (s *Store) lookup(id string) (Runtime, error) {
-	runtime, ok := s.manifest.Lookup(id)
+	rt, ok := s.manifest.Lookup(id)
 	if !ok {
 		return Runtime{}, Errorf(ErrorCodeRuntimeUnknown, "no runtime named %q is pinned in this build", truncate(id))
 	}
-	return runtime, nil
+	if len(rt.Platforms) > 0 {
+		if resolved, supported := rt.ForPlatform(goruntime.GOOS, goruntime.GOARCH); supported {
+			return resolved, nil
+		}
+	}
+	return rt, nil
 }
 
 func truncate(text string) string {

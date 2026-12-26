@@ -73,6 +73,13 @@ func (h *Handler) routeOperations(w http.ResponseWriter, r *http.Request, dev *a
 		h.handleOperationChallenge(w, r, dev, projectApproveStationFolderOp)
 		return
 	}
+	if opID, ok := strings.CutSuffix(tail, "/challenge"); ok && isAppsDirectChallengeOp(opID) {
+		if !requireOwnerConfigAdmin(w, dev) || !requireCap(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
+		h.handleOperationChallenge(w, r, dev, opID)
+		return
+	}
 	if h.operations == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "operations are unavailable")
 		return
@@ -203,11 +210,16 @@ func (h *Handler) handleOperationChallenge(w http.ResponseWriter, r *http.Reques
 	if !decodeJSONBody(w, r, &body) {
 		return
 	}
-	if operationID == projectApproveStationFolderOp {
+	switch {
+	case operationID == projectApproveStationFolderOp:
 		if !requireOwnerProjectAccess(w, dev, appdevice.CapabilityApprovals) {
 			return
 		}
-	} else {
+	case isAppsDirectChallengeOp(operationID):
+		if !requireOwnerConfigAdmin(w, dev) || !requireCap(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
+	default:
 		descriptor, err := h.operations.Operation(operationID)
 		if err != nil {
 			writeOperationError(w, err)

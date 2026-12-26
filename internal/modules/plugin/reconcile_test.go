@@ -748,10 +748,6 @@ func TestPluginReconcilerOAuthTokenDeltaAndRunLoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseManifest: %v", err)
 	}
-	surface, err := SurfaceOf(manifest, srcDir)
-	if err != nil {
-		t.Fatalf("SurfaceOf: %v", err)
-	}
 	tokenDir := filepath.Join(dataRoot, secretsDirName, installed.ID)
 	if err := os.MkdirAll(tokenDir, 0o700); err != nil {
 		t.Fatalf("MkdirAll tokenDir: %v", err)
@@ -760,7 +756,7 @@ func TestPluginReconcilerOAuthTokenDeltaAndRunLoop(t *testing.T) {
 	tokenBytes, err := json.Marshal(map[string]any{
 		"version":       1,
 		"state":         "ok",
-		"fingerprint":   surface.Auth,
+		"fingerprint":   manifest.AuthFingerprint(),
 		"access_token":  "tok-1",
 		"refresh_token": "ref-1",
 		"expiry":        "2099-01-01T00:00:00Z",

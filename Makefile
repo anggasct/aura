@@ -26,7 +26,7 @@ PROFILES  := core exec-linux browser-linux native-linux
 # paths, or process vocabulary in shipped code.
 INTERNAL_REFS := (AC|IMP|CAP|ADR)-[0-9]+|feat-[a-z0-9-]+|specs?/|project-docs|development-plan|delivery queue|delivery os|hermes|kanban
 
-.PHONY: web-build web-test build build-all build-profiles build-voice-native test-voice-native plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets plugin-google-drive plugin-google-contacts plugin-google-tasks plugins-google plugin-caldav plugin-carddav plugins-dav test test-shard e2e vet fmt-check lint refs-check model-registry-check arch-check contract-check update-contracts tokens-check update-tokens web-bundle-check static-check static-check-darwin verify security eval load soak integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check catalog-freshness-check install deploy-station rollback-station clean
+.PHONY: web-build web-test build build-all build-profiles build-voice-native test-voice-native test test-shard e2e vet fmt-check lint refs-check model-registry-check arch-check contract-check update-contracts tokens-check update-tokens web-bundle-check static-check static-check-darwin verify security eval load soak integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check catalog-freshness-check install deploy-station rollback-station clean
 
 web-build:
 	@if [ "$(SKIP_WEB_BUILD)" = "1" ]; then \
@@ -64,64 +64,6 @@ build-voice-native: web-build
 
 test-voice-native:
 	CGO_ENABLED=1 $(GO) test -race -tags voice_native -count=1 ./internal/platform/speech/... ./internal/channels/discord/voice/... ./internal/modules/voice/...
-
-plugin-gmail:
-	rm -rf dist/plugins/gmail
-	mkdir -p dist/plugins/gmail/bin
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/gmail/bin/aura-connector-gmail ./cmd/aura-connector-gmail
-	cp plugins/gmail/plugin.yaml dist/plugins/gmail/plugin.yaml
-
-plugin-github:
-	rm -rf dist/plugins/github
-	mkdir -p dist/plugins/github/bin
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/github/bin/aura-connector-github ./cmd/aura-connector-github
-	cp plugins/github/plugin.yaml dist/plugins/github/plugin.yaml
-
-plugin-google-calendar:
-	rm -rf dist/plugins/google-calendar
-	mkdir -p dist/plugins/google-calendar/bin
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/google-calendar/bin/aura-connector-google-calendar ./cmd/aura-connector-google-calendar
-	cp plugins/google-calendar/plugin.yaml dist/plugins/google-calendar/plugin.yaml
-
-plugin-google-sheets:
-	rm -rf dist/plugins/google-sheets
-	mkdir -p dist/plugins/google-sheets/bin
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/google-sheets/bin/aura-connector-google-sheets ./cmd/aura-connector-google-sheets
-	cp plugins/google-sheets/plugin.yaml dist/plugins/google-sheets/plugin.yaml
-
-plugin-google-drive:
-	rm -rf dist/plugins/google-drive
-	mkdir -p dist/plugins/google-drive/bin
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/google-drive/bin/aura-connector-google-drive ./cmd/aura-connector-google-drive
-	cp plugins/google-drive/plugin.yaml dist/plugins/google-drive/plugin.yaml
-
-plugin-google-contacts:
-	rm -rf dist/plugins/google-contacts
-	mkdir -p dist/plugins/google-contacts/bin
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/google-contacts/bin/aura-connector-google-contacts ./cmd/aura-connector-google-contacts
-	cp plugins/google-contacts/plugin.yaml dist/plugins/google-contacts/plugin.yaml
-
-plugin-google-tasks:
-	rm -rf dist/plugins/google-tasks
-	mkdir -p dist/plugins/google-tasks/bin
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/google-tasks/bin/aura-connector-google-tasks ./cmd/aura-connector-google-tasks
-	cp plugins/google-tasks/plugin.yaml dist/plugins/google-tasks/plugin.yaml
-
-plugins-google: plugin-google-calendar plugin-google-sheets plugin-google-drive plugin-google-contacts plugin-google-tasks
-
-plugin-caldav:
-	rm -rf dist/plugins/caldav
-	mkdir -p dist/plugins/caldav/bin
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/caldav/bin/aura-connector-caldav ./cmd/aura-connector-caldav
-	cp plugins/caldav/plugin.yaml dist/plugins/caldav/plugin.yaml
-
-plugin-carddav:
-	rm -rf dist/plugins/carddav
-	mkdir -p dist/plugins/carddav/bin
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o dist/plugins/carddav/bin/aura-connector-carddav ./cmd/aura-connector-carddav
-	cp plugins/carddav/plugin.yaml dist/plugins/carddav/plugin.yaml
-
-plugins-dav: plugin-caldav plugin-carddav
 
 # internal/app aggregates the composition-root integration suites and approaches
 # 15m on a loaded runner; keep explicit headroom under the 35m CI job limit

@@ -116,7 +116,7 @@ func TestWebLoginCallbackHappyPathAndSingleUseReplayRejection(t *testing.T) {
 	if !ok {
 		t.Fatal("expected WebInteractive strategy")
 	}
-	err = web2.CompleteWebLoginCallback(t.Context(), WebLoginCallbackInput{
+	err = web2.CompleteWebLoginCallback(t.Context(), &WebLoginCallbackInput{
 		State:   started.State,
 		Code:    "auth-code-xyz",
 		Issuers: []string{"https://accounts.google.com"},
@@ -131,13 +131,13 @@ func TestWebLoginCallbackHappyPathAndSingleUseReplayRejection(t *testing.T) {
 		t.Fatalf("expected strategy ready after login, got: %v", err)
 	}
 
-	replayErr := web2.CompleteWebLoginCallback(t.Context(), WebLoginCallbackInput{
+	replayErr := web2.CompleteWebLoginCallback(t.Context(), &WebLoginCallbackInput{
 		State:   started.State,
 		Code:    "auth-code-xyz",
 		Issuers: []string{"https://accounts.google.com"},
 	})
-	if !fault.HasCode(replayErr, ErrLogin) {
-		t.Fatalf("replay error = %v, want %s", replayErr, ErrLogin)
+	if !fault.HasCode(replayErr, ErrStateInvalid) {
+		t.Fatalf("replay error = %v, want %s", replayErr, ErrStateInvalid)
 	}
 }
 
@@ -166,8 +166,8 @@ func TestWebLoginPasteHappyPathAndMismatch(t *testing.T) {
 		State:       started.State,
 		CallbackURL: "https://evil.example.com/callback?code=abc&state=" + started.State,
 	})
-	if !fault.HasCode(badErr, ErrLogin) {
-		t.Fatalf("wrong redirect uri error = %v, want %s", badErr, ErrLogin)
+	if !fault.HasCode(badErr, ErrStateInvalid) {
+		t.Fatalf("wrong redirect uri error = %v, want %s", badErr, ErrStateInvalid)
 	}
 
 	pasted := started.RedirectURI + "?code=ok-code&state=" + url.QueryEscape(started.State) + "&iss=" + url.QueryEscape("https://accounts.google.com")
@@ -197,13 +197,13 @@ func TestWebLoginTTLExpiryAndBoundedCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	now = now.Add(webLoginTTL + time.Second)
-	expErr := web.CompleteWebLoginCallback(t.Context(), WebLoginCallbackInput{
+	expErr := web.CompleteWebLoginCallback(t.Context(), &WebLoginCallbackInput{
 		State:   first.State,
 		Code:    "code-1",
 		Issuers: []string{"https://accounts.google.com"},
 	})
-	if !fault.HasCode(expErr, ErrLogin) {
-		t.Fatalf("expired login error = %v, want %s", expErr, ErrLogin)
+	if !fault.HasCode(expErr, ErrStateExpired) {
+		t.Fatalf("expired login error = %v, want %s", expErr, ErrStateExpired)
 	}
 
 	for i := range maxPendingWebLogins {
@@ -211,8 +211,8 @@ func TestWebLoginTTLExpiryAndBoundedCap(t *testing.T) {
 			t.Fatalf("BeginWebLogin #%d failed: %v", i, err)
 		}
 	}
-	if _, capErr := web.BeginWebLogin(t.Context(), &WebLoginStartOptions{}); !fault.HasCode(capErr, ErrUnavailable) {
-		t.Fatalf("over-cap error = %v, want %s", capErr, ErrUnavailable)
+	if _, capErr := web.BeginWebLogin(t.Context(), &WebLoginStartOptions{}); !fault.HasCode(capErr, ErrRateLimited) {
+		t.Fatalf("over-cap error = %v, want %s", capErr, ErrRateLimited)
 	}
 }
 

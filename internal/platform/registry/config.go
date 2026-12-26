@@ -14,7 +14,6 @@ import (
 )
 
 const (
-	DefaultIndexURL        = "https://raw.githubusercontent.com/anggasct/aura-registry/main/index.json"
 	DefaultCacheTTL        = configkit.Duration(15 * time.Minute)
 	MaxCacheTTL            = configkit.Duration(24 * time.Hour)
 	DefaultRequestTimeout  = configkit.Duration(30 * time.Second)
@@ -44,8 +43,8 @@ type Config struct {
 
 func Default() *Config {
 	return &Config{
-		Enabled:  true,
-		IndexURL: DefaultIndexURL,
+		Enabled:  false,
+		IndexURL: "",
 		AllowedDownloadHosts: []string{
 			"raw.githubusercontent.com",
 			"github.com",
