@@ -118,7 +118,7 @@ func OwnerEligible(class principal.Class, origin turn.Origin) bool {
 		turn.OriginWorkflow, turn.OriginSelfImprove, turn.OriginChild:
 		return false
 	default:
-		return !origin.Unattended()
+		return true
 	}
 }
 

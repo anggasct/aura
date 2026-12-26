@@ -314,7 +314,6 @@ func TestOwnerEligibleExcludesUnattendedWorkflowSelfImproveAndChildOrigins(t *te
 		turn.OriginWorkflow,
 		turn.OriginSelfImprove,
 		turn.OriginChild,
-		turn.OriginHTTP,
 	}
 	for _, origin := range disallowed {
 		if OwnerEligible(principal.ClassOwner, origin) {
@@ -324,6 +323,7 @@ func TestOwnerEligibleExcludesUnattendedWorkflowSelfImproveAndChildOrigins(t *te
 	allowed := []turn.Origin{
 		turn.OriginTerminal,
 		turn.OriginApp,
+		turn.OriginHTTP,
 		turn.Origin("telegram:main"),
 		turn.Origin("discord:main"),
 	}

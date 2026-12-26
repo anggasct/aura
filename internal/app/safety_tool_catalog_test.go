@@ -160,7 +160,7 @@ func TestBuiltinToolCatalogueApprovalLevelsMatchContract(t *testing.T) {
 		{name: "delete_file", args: `{"path":"a.txt"}`, strict: true, autoSafe: true, bypass: false, taintedBP: true},
 		{name: "exec", args: `{"command":["echo","hi"]}`, strict: true, autoSafe: true, bypass: false, taintedBP: true},
 		{name: "code_execute", args: `{"runtime":"python","source":"print(1)"}`, strict: true, autoSafe: true, bypass: false, taintedBP: true},
-		{name: "email_send", args: `{"to":"alice@example.com","subject":"Hi","body":"Hello"}`, strict: true, autoSafe: true, bypass: false, taintedBP: true},
+		{name: "email_send", args: `{"to":"alice@example.com","subject":"Hi","body":"Hello"}`, strict: true, autoSafe: true, bypass: true, taintedBP: true},
 		{name: "browser_navigate", args: `{"url":"https://example.com"}`, strict: true, autoSafe: false, bypass: false, taintedBP: true},
 		{name: "browser_click", args: `{"selector":"#btn","expected_url":"https://example.com"}`, strict: true, autoSafe: true, bypass: true, taintedBP: true},
 		{name: "browser_fill", args: `{"selector":"#in","expected_url":"https://example.com","value":"x"}`, strict: true, autoSafe: true, bypass: true, taintedBP: true},
@@ -227,6 +227,11 @@ func TestBuiltinToolCatalogueApprovalLevelsMatchContract(t *testing.T) {
 				return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
 			},
 			Rule: rule,
+		}
+		if name == email.SendToolName {
+			if regs := email.NewToolProvider().Tools(); len(regs) > 0 {
+				reg.ApprovalGuard = regs[0].ApprovalGuard
+			}
 		}
 		if def.Risk == tools.RiskDestructive || def.FreshApproval {
 			reg.Preview = func(_ context.Context, _ *toolbroker.ToolRequest) (toolbroker.Preview, error) {

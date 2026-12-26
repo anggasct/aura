@@ -91,6 +91,7 @@ const (
 	MessageCommandSummaryNew           = "command_summary_new"
 	MessageCommandSummaryCancel        = "command_summary_cancel"
 	MessageCommandSummaryRewind        = "command_summary_rewind"
+	MessageCommandSummaryStop          = "command_summary_stop"
 	MessageCommandSummarySkill         = "command_summary_skill"
 	MessageCommandSummaryFast          = "command_summary_fast"
 	MessageCommandSummaryDeep          = "command_summary_deep"
@@ -141,6 +142,7 @@ const (
 	MessageCommandSummaryStorage       = "command_summary_storage"
 	MessageCommandSummaryExec          = "command_summary_exec"
 	MessageCommandSummarySecurity      = "command_summary_security"
+	MessageCommandSummarySafety        = "command_summary_safety"
 	MessageCommandSummaryHooks         = "command_summary_hooks"
 	MessageCommandSummaryPlan          = "command_summary_plan"
 	MessageCommandSummaryTodo          = "command_summary_todo"
@@ -301,6 +303,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryNew:           "Start a new conversation",
 		MessageCommandSummaryCancel:        "Stop the current request",
 		MessageCommandSummaryRewind:        "Rewind chat and workspace to a checkpoint",
+		MessageCommandSummaryStop:          "Stop everything Aura is doing",
 		MessageCommandSummarySkill:         "Activate a skill",
 		MessageCommandSummaryFast:          "Force the fast model tier for this turn",
 		MessageCommandSummaryDeep:          "Force the deep model tier for this turn",
@@ -351,6 +354,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryStorage:       "Inspect and reconcile local storage",
 		MessageCommandSummaryExec:          "Manage auto-approved exec command prefixes",
 		MessageCommandSummarySecurity:      "Manage owner approval and sandbox modes",
+		MessageCommandSummarySafety:        "Stop or resume Aura across all channels",
 		MessageCommandSummaryHooks:         "Inspect and test declarative lifecycle hooks",
 		MessageCommandSummaryPlan:          "Plan-then-approve-then-execute mode",
 		MessageCommandSummaryTodo:          "Inspect or clear the session todo checklist",
@@ -454,6 +458,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryNew:           "Mulai percakapan baru",
 		MessageCommandSummaryCancel:        "Hentikan permintaan yang berjalan",
 		MessageCommandSummaryRewind:        "Kembalikan percakapan dan workspace ke checkpoint",
+		MessageCommandSummaryStop:          "Hentikan semua yang sedang dikerjakan Aura",
 		MessageCommandSummarySkill:         "Aktifkan skill",
 		MessageCommandSummaryFast:          "Gunakan tier model cepat untuk giliran ini",
 		MessageCommandSummaryDeep:          "Gunakan tier model mendalam untuk giliran ini",
@@ -503,6 +508,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryStorage:       "Periksa dan rekonsiliasi penyimpanan lokal",
 		MessageCommandSummaryExec:          "Kelola awalan perintah exec yang disetujui otomatis",
 		MessageCommandSummarySecurity:      "Kelola mode persetujuan dan sandbox pemilik",
+		MessageCommandSummarySafety:        "Hentikan atau lanjutkan Aura di semua kanal",
 		MessageCommandSummaryHooks:         "Periksa dan uji hook siklus hidup deklaratif",
 		MessageCommandSummaryPlan:          "Mode rencana, persetujuan, lalu eksekusi bertahap",
 		MessageCommandSummaryTodo:          "Lihat atau bersihkan daftar todo sesi aktif",

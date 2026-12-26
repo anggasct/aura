@@ -13882,7 +13882,7 @@
         "additionalProperties": false
       },
       "required_capabilities": null,
-      "requires_approval": true,
+      "requires_approval": false,
       "effectful": true,
       "opt_in": true,
       "owner_opt_in": false,
@@ -19672,7 +19672,7 @@
     {
       "tool_name": "email_send",
       "tool_version": "v1",
-      "requires_approval": true,
+      "requires_approval": false,
       "required_capabilities": null,
       "allowed_trust": [
         "owner_input",

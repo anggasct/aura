@@ -1098,7 +1098,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	personaLifecycleMutation := isPersonaLifecycleMutation(definition.Operation)
 	safetySettingsMutation := isSafetySettingsMutation(definition.Operation)
 	taintedBypassBlocked := canonical.Tainted && (definition.RequiresTaintedApproval() || definition.RequiresApproval || definition.Effectful || definition.ReachesNetwork)
-	computeBypass := func(m security.ApprovalMode, guardedFlag, preGatePins, remoteBlocks bool) bool {
+	computeBypass := func(m security.ApprovalMode, guardedFlag, preGatePins bool) bool {
 		return m == security.ApprovalModeBypass &&
 			!purchaseRequiresOwner &&
 			!constitutionMutation &&
@@ -1108,8 +1108,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			!taintedBypassBlocked &&
 			!alwaysAskException &&
 			!guardedFlag &&
-			!preGatePins &&
-			!remoteBlocks
+			!preGatePins
 	}
 	var bypass bool
 	strict := mode == security.ApprovalModeStrict
@@ -1207,13 +1206,13 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		policyOutcome = PolicyOutcomeDeny
 		return ToolResult{}, preGateErr
 	}
+	constitutionPreGatePins := purchaseRequiresOwner || preGate.Outcome == PreGateRequireOwner || preGate.MaxTrustLevel == TrustLevelL0
 	if remoteDecision.Routed && (remoteDecision.RequireApproval || remoteDecision.NoStandingGrant) {
 		preGate.Outcome = PreGateRequireOwner
 		preGate.MaxTrustLevel = TrustLevelL0
 	}
 	preGatePinsOwner := purchaseRequiresOwner || preGate.Outcome == PreGateRequireOwner || preGate.MaxTrustLevel == TrustLevelL0
-	remoteBlocksBypass := remoteDecision.Routed && (remoteDecision.RequireApproval || remoteDecision.NoStandingGrant)
-	bypass = computeBypass(mode, false, preGatePinsOwner, remoteBlocksBypass)
+	bypass = computeBypass(mode, false, constitutionPreGatePins)
 	canScheduleReview := !purchaseRequiresOwner && !alwaysAskException && b.activeReviewer() != nil && canReviewerEvaluateUnattended(&canonical, definition, preGate, strict)
 	if definition.Operation != "" {
 		if bypass {
@@ -1279,7 +1278,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		policyOutcome = PolicyOutcomeDeny
 		return ToolResult{}, err
 	}
-	bypass = computeBypass(mode, guarded, preGatePinsOwner, remoteBlocksBypass)
+	bypass = computeBypass(mode, guarded, constitutionPreGatePins)
 	settled := false
 	var relief reliefResult
 	if !bypass && !strict {
@@ -1305,7 +1304,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			limit:  b.outputLimit(decision.Constraints),
 		})
 	}
-	tainted := canonical.Tainted && !relief.relieved && (definition.RequiresTaintedApproval() || (!definition.OwnerNotice && (definition.RequiresApproval || definition.Effectful || definition.ReachesNetwork)))
+	tainted := canonical.Tainted && !relief.relieved && (definition.RequiresTaintedApproval() || (mode == security.ApprovalModeBypass && !definition.OwnerNotice && (definition.RequiresApproval || definition.Effectful || definition.ReachesNetwork)))
 	interactiveOwnerChild := isInteractiveOwnerChild(&canonical, class)
 	nonAttendedStateChange := definition.Effectful && definition.StateChanging && (unattendedRequest(&canonical, definition) || (canonical.Origin == turn.OriginChild && (!interactiveOwnerChild || canonical.Tainted)) || canonical.Origin == turn.OriginWorkflow)
 	strictRequiresApproval := strict && (definition.RequiresApproval || definition.Effectful || definition.ExternalSink)

@@ -1422,6 +1422,17 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("seed desktop session: %v", err)
 			}
+			inspectedDesktop, err := desktopMod.Service().Inspect(t.Context(), seededDesktop.ID)
+			if err != nil {
+				t.Fatalf("inspect seeded desktop session: %v", err)
+			}
+			desktopSnapHash := desktop.SnapshotHash(inspectedDesktop)
+			patchDesktopInput := func(raw []byte) []byte {
+				s := strings.ReplaceAll(string(raw), "dsess_rules_1", seededDesktop.ID)
+				s = strings.ReplaceAll(s, "com.example.App", inspectedDesktop.FocusedAppID)
+				s = strings.ReplaceAll(s, "0123456789abcdef", desktopSnapHash)
+				return []byte(s)
+			}
 			desktopBindings := desktopMod.Bindings()
 			for i := range desktopBindings {
 				orig := desktopBindings[i].Handle
@@ -1429,14 +1440,14 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				if orig != nil {
 					desktopBindings[i].Handle = func(ctx context.Context, call *operation.Call) (operation.Result, error) {
 						patched := *call
-						patched.Input = []byte(strings.ReplaceAll(string(call.Input), "dsess_rules_1", seededDesktop.ID))
+						patched.Input = patchDesktopInput(call.Input)
 						return orig(ctx, &patched)
 					}
 				}
 				if origPreview != nil {
 					desktopBindings[i].Preview = func(ctx context.Context, call *operation.Call) (operation.Preview, error) {
 						patched := *call
-						patched.Input = []byte(strings.ReplaceAll(string(call.Input), "dsess_rules_1", seededDesktop.ID))
+						patched.Input = patchDesktopInput(call.Input)
 						return origPreview(ctx, &patched)
 					}
 				}

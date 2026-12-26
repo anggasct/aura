@@ -33818,7 +33818,7 @@ func (c *appChatOptionsCatalog) PacesAvailable(_ context.Context, agentID, selec
 			hasFast = true
 			hasThorough = true
 		}
-		if cfg.Models.Adaptive.Enabled {
+		if cfg.Models.Adaptive != nil && cfg.Models.Adaptive.Enabled {
 			fastTarget := strings.TrimSpace(cfg.Models.Adaptive.FastRoute)
 			if fastTarget != "" && fastTarget != defaultDefID {
 				hasFast = true

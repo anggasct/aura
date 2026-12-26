@@ -215,12 +215,12 @@ func (r *Runner) Handle(ctx context.Context, inv durable.Invocation) error {
 	if inv == nil {
 		return Errorf(ErrorCodeInvalidArgument, "invocation must not be nil")
 	}
+	if err := r.checkHaltGate(ctx); err != nil {
+		return err
+	}
 	fire, err := decodeFire(inv.Payload())
 	if err != nil {
 		return err
-	}
-	if halted, hErr := r.isHalted(ctx); hErr == nil && halted && !r.now().Before(fire.Instant) {
-		return r.settleStoppedFire(ctx, inv, &fire)
 	}
 	if err := inv.Sleep(max(fire.Instant.Sub(r.now()), 0)); err != nil {
 		return err
