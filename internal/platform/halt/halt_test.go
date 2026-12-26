@@ -100,7 +100,7 @@ type fakeRealtime struct {
 
 func (f *fakeRealtime) OpenStream(_ context.Context, _ *speech.StreamOptions) (speech.SpeechStream, error) {
 	f.calls.Add(1)
-	return nil, nil
+	return nil, errors.New("fake stream")
 }
 
 type recordingCanceller struct {
@@ -116,11 +116,11 @@ func (c *recordingCanceller) CancelAll(ctx context.Context, ownerID, _ string) h
 }
 
 type fakeConstitutionBridge struct {
-	halted       bool
-	haltCalls    int
-	resumeCalls  int
-	resumeErr    error
-	stillHalted  bool
+	halted      bool
+	haltCalls   int
+	resumeCalls int
+	resumeErr   error
+	stillHalted bool
 }
 
 func (b *fakeConstitutionBridge) IsHalted(_ context.Context, _ string) (bool, error) {
@@ -198,7 +198,7 @@ func TestStopPersistsBeforeCancellingAndSurvivesRestart(t *testing.T) {
 			Ended: []halt.StopItem{{Kind: "turn", Label: "Active chat turns", Count: 2}},
 		},
 	}
-	svc, err := halt.NewService(halt.ServiceOptions{
+	svc, err := halt.NewService(&halt.ServiceOptions{
 		Store:     store,
 		Canceller: canceller,
 	})
@@ -218,7 +218,7 @@ func TestStopPersistsBeforeCancellingAndSurvivesRestart(t *testing.T) {
 	}
 
 	restartedStore := halt.NewStore(db, func() time.Time { return now.Add(time.Minute) })
-	restartedSvc, err := halt.NewService(halt.ServiceOptions{Store: restartedStore})
+	restartedSvc, err := halt.NewService(&halt.ServiceOptions{Store: restartedStore})
 	if err != nil {
 		t.Fatalf("restarted NewService: %v", err)
 	}
@@ -305,7 +305,7 @@ func TestConstitutionBridgeSyncsStopAndResumeAndReportsResidualHalt(t *testing.T
 	db := openHaltTestDB(t)
 	store := halt.NewStore(db, time.Now)
 	bridge := &fakeConstitutionBridge{}
-	svc, err := halt.NewService(halt.ServiceOptions{
+	svc, err := halt.NewService(&halt.ServiceOptions{
 		Store:        store,
 		Constitution: bridge,
 	})

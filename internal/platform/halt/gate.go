@@ -82,13 +82,13 @@ type ConstitutionBridge interface {
 }
 
 type Status struct {
-	Halted                  bool       `json:"halted"`
-	OwnerHalted             bool       `json:"owner_halted"`
-	ConstitutionHalted      bool       `json:"constitution_halted"`
-	HaltedAt                string     `json:"at,omitempty"`
-	HaltedOn                string     `json:"on,omitempty"`
-	Reason                  string     `json:"reason,omitempty"`
-	Ended                   []StopItem `json:"ended"`
+	Halted             bool       `json:"halted"`
+	OwnerHalted        bool       `json:"owner_halted"`
+	ConstitutionHalted bool       `json:"constitution_halted"`
+	HaltedAt           string     `json:"at,omitempty"`
+	HaltedOn           string     `json:"on,omitempty"`
+	Reason             string     `json:"reason,omitempty"`
+	Ended              []StopItem `json:"ended"`
 }
 
 type ServiceOptions struct {
@@ -113,8 +113,8 @@ type Service struct {
 	constitution ConstitutionBridge
 }
 
-func NewService(opts ServiceOptions) (*Service, error) {
-	if opts.Store == nil {
+func NewService(opts *ServiceOptions) (*Service, error) {
+	if opts == nil || opts.Store == nil {
 		return nil, Errorf(ErrorCodeInvalidArgument, "halt service requires a store")
 	}
 	gate := opts.Gate

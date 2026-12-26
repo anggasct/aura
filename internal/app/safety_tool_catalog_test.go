@@ -40,14 +40,10 @@ import (
 func allBuiltinToolDefinitions() []tools.Definition {
 	var all []tools.Definition
 	all = append(all, filesystem.ToolDefinitions()...)
-	all = append(all, shellexec.ToolDefinition())
-	all = append(all, codeexec.ToolDefinition())
-	all = append(all, email.SendToolDefinition())
+	all = append(all, shellexec.ToolDefinition(), codeexec.ToolDefinition(), email.SendToolDefinition())
 	all = append(all, browser.ToolDefinitions()...)
 	all = append(all, gittools.ToolDefinitions()...)
-	all = append(all, fetch.ToolDefinition())
-	all = append(all, search.ToolDefinition())
-	all = append(all, federation.ToolDefinition())
+	all = append(all, fetch.ToolDefinition(), search.ToolDefinition(), federation.ToolDefinition())
 	all = append(all, workflow.ToolDefinitions()...)
 	all = append(all, child.ToolDefinitions()...)
 	all = append(all, commandcenter.ToolDefinitions()...)

@@ -894,7 +894,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				t.Fatalf("security.NewPolicy: %v", err)
 			}
 			securityOperations := securityops.NewOperations(secPolicy)
-			haltSvc, err := halt.NewService(halt.ServiceOptions{Store: halt.NewStore(db, clock.Now)})
+			haltSvc, err := halt.NewService(&halt.ServiceOptions{Store: halt.NewStore(db, clock.Now)})
 			if err != nil {
 				t.Fatalf("halt.NewService: %v", err)
 			}

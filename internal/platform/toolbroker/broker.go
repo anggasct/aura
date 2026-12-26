@@ -1083,6 +1083,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				return ToolResult{}, errorf(ResultPolicyDenied, "You told Aura never to do this. Change it in Settings, Safety.")
 			case ExceptionEffectAlwaysAsk:
 				alwaysAskException = true
+			case ExceptionEffectNone:
 			}
 		}
 	}
@@ -1110,7 +1111,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			!preGatePins &&
 			!remoteBlocks
 	}
-	bypass := computeBypass(mode, false, false, false)
+	var bypass bool
 	strict := mode == security.ApprovalModeStrict
 	var previewLines []string
 	var dynDecision DynamicPolicyDecision
@@ -1146,7 +1147,6 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 					mode = security.ApprovalModeAutoSafe
 				}
 			}
-			bypass = computeBypass(mode, false, false, false)
 			strict = mode == security.ApprovalModeStrict
 		}
 	}

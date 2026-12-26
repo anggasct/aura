@@ -89,6 +89,10 @@ func (s *testSessionStore) SetSessionSecurityModes(ctx context.Context, req *tur
 	return s.ts.SetSessionSecurityModes(ctx, req)
 }
 
+func (s *testSessionStore) SetSessionOptions(ctx context.Context, req *turnstore.SetSessionOptionsRequest) (turn.SessionOptions, error) {
+	return s.ts.SetSessionOptions(ctx, req)
+}
+
 func (s *testSessionStore) DeleteOwnerSession(ctx context.Context, req *turnstore.DeleteSessionRequest) (turnstore.DeleteSessionResult, error) {
 	return s.ts.DeleteOwnerSession(ctx, req)
 }

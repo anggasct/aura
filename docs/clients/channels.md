@@ -18,7 +18,10 @@ You can create multiple personas and map specific bot accounts, servers, or chat
 
 These commands work consistently across supported chat channels:
 
-`/help` · `/status` · `/session` · `/new` · `/cancel` · `/skill` · `/skill-create` · `/plan` · `/todo` · `/rewind` · `/security`
+`/help` · `/status` · `/session` · `/new` · `/cancel` · `/skill` · `/skill-create` · `/plan` · `/todo` · `/rewind` · `/security` · `/stop all`
+
+- **Tightening Only on Messengers:** `/security` in Telegram or Discord chats can inspect your safety level or tighten it (for example switching to **Ask about everything**). Loosening safety (such as switching to **Don't ask** or disabling the protected area) is refused in messenger chats—use **Settings → Safety** in the Aura app or the host terminal instead.
+- **Emergency Stop in Chat:** Sending `/stop all` from your own direct chat stops Aura immediately. While stopped, messages you send are stored and answered with `"Aura is stopped. Resume it in Settings, Safety"` (no AI calls), while non-owner bot chats reply with the bot's away text.
 
 ## Interactive Terminal (`aura chat`)
 

@@ -521,10 +521,42 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			PrivacyMode:   effectivePrivacyMode,
 		})
 		ownerCtx := x.ownerContextFor(req)
-		modelName, resolvedModel, err := x.resolveModelWithName(runCtx, &definition)
-		if err != nil {
-			yield(turn.Event{}, err)
-			return
+		pinnedModel := strings.TrimSpace(req.ModelOverride)
+		var modelName string
+		var resolvedModel llm.LLM
+		var resolveErr error
+		if pinnedModel != "" {
+			if x.models == nil {
+				code := turn.ErrorCodeModelUnavailable
+				if req.Origin.Unattended() {
+					code = turn.ErrorCodeModelDown
+				}
+				yield(turn.Event{}, codedError(code, "selected model is unavailable", nil))
+				return
+			}
+			resolvedModel, resolveErr = x.models.LLM(runCtx, pinnedModel)
+			if resolveErr != nil || resolvedModel == nil {
+				code := turn.ErrorCodeModelUnavailable
+				if req.Origin.Unattended() {
+					code = turn.ErrorCodeModelDown
+				}
+				yield(turn.Event{}, codedError(code, "selected model is unavailable", resolveErr))
+				return
+			}
+			modelName = pinnedModel
+			if strings.EqualFold(effectivePrivacyMode, string(privacy.ModeLocalOnly)) {
+				caps := x.lookupCapabilities(modelName, resolvedModel)
+				if caps.EgressZone != auramodel.EgressZoneLocal {
+					yield(turn.Event{}, codedError(turn.ErrorCodeModelUnavailable, "selected model is not allowed in local-only mode", nil))
+					return
+				}
+			}
+		} else {
+			modelName, resolvedModel, resolveErr = x.resolveModelWithName(runCtx, &definition)
+			if resolveErr != nil {
+				yield(turn.Event{}, resolveErr)
+				return
+			}
 		}
 		existingAttr, hasExistingAttr := usage.AttributionFromContext(runCtx)
 		var existingPtr *usage.Attribution
@@ -579,7 +611,9 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 		extra.microCompactObserver = x.microCompactObserver
 		extra.effectiveBudget = capability.ContextTokens
 		resolvedDefID := cmp.Or(x.modelDefinitionID, modelName)
-		if x.modelDefForRoute != nil {
+		if pinnedModel != "" {
+			resolvedDefID = pinnedModel
+		} else if x.modelDefForRoute != nil {
 			if definition.ModelRoute != "" {
 				routedDefID, derr := x.modelDefForRoute(definition.ModelRoute)
 				if derr != nil {

@@ -6,6 +6,7 @@ const (
 	schemaStepVersion    = 57
 	schemaStep129Version = 129
 	schemaStep148Version = 148
+	schemaStep152Version = 152
 )
 
 const schemaStep57SQL = `
@@ -33,6 +34,20 @@ SET approval_expires_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+24 hours')
 WHERE approval_mode = 'bypass' AND approval_expires_at IS NULL;
 `
 
+const schemaStep152SQL = `
+CREATE TABLE security_exception (
+	id TEXT PRIMARY KEY,
+	owner_id TEXT NOT NULL,
+	action TEXT NOT NULL CHECK (action IN ('messaging','deletion','commands','external_files','home_devices','app_tool')),
+	app_id TEXT NOT NULL DEFAULT '' CHECK ((action = 'app_tool') = (app_id != '')),
+	effect TEXT NOT NULL CHECK (effect IN ('always_ask','never')),
+	created_at TEXT NOT NULL,
+	created_on TEXT NOT NULL,
+	UNIQUE (owner_id, action, app_id)
+);
+CREATE INDEX security_exception_owner_idx ON security_exception(owner_id);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "security",
@@ -48,6 +63,10 @@ func Schema() sqlite.SchemaOwner {
 			{
 				Version: schemaStep148Version,
 				SQL:     schemaStep148SQL,
+			},
+			{
+				Version: schemaStep152Version,
+				SQL:     schemaStep152SQL,
 			},
 		},
 	}

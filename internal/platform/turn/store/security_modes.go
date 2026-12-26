@@ -34,12 +34,12 @@ type SetSessionSecurityModesRequest struct {
 }
 
 type SetSessionOptionsRequest struct {
-	OwnerID   string
-	SessionID string
-	Pace      *turn.SessionPace
-	Model     *string
-	Skill     *string
-	Learn     *bool
+	OwnerID    string
+	SessionID  string
+	Pace       *turn.SessionPace
+	Model      *string
+	Skill      *string
+	Learn      *bool
 	ClearLearn bool
 }
 

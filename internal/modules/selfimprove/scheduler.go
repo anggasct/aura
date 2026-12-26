@@ -55,7 +55,11 @@ func (m *Module) Run(ctx context.Context) error {
 
 func (m *Module) Tick(ctx context.Context) error {
 	if m.haltGate != nil {
-		if halted, err := m.haltGate.IsHalted(ctx, principal.OwnerID); err != nil || halted {
+		halted, err := m.haltGate.IsHalted(ctx, principal.OwnerID)
+		if err != nil {
+			return err
+		}
+		if halted {
 			return nil
 		}
 	}

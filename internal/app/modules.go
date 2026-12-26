@@ -6487,6 +6487,10 @@ func (a *appSessionStoreAdapter) SetSessionSecurityModes(ctx context.Context, re
 	return a.ts.SetSessionSecurityModes(ctx, req)
 }
 
+func (a *appSessionStoreAdapter) SetSessionOptions(ctx context.Context, req *turnstore.SetSessionOptionsRequest) (turn.SessionOptions, error) {
+	return a.ts.SetSessionOptions(ctx, req)
+}
+
 func listSessionMemoryDocIDs(ctx context.Context, conn sqlite.Querier, ownerID, sessionID string) ([]string, error) {
 	rows, err := conn.QueryContext(ctx,
 		`SELECT id FROM memory_document WHERE owner_id = ? AND session_id = ?`,
@@ -7039,6 +7043,7 @@ type appWorkspaceWiring struct {
 	securityPolicy         *security.Policy
 	haltGate               halt.Gate
 	safetyService          appchannel.SafetyService
+	chatOptions            appchannel.ChatOptionsCatalog
 	profile                string
 	configPath             string
 	safeMode               bool
@@ -8424,6 +8429,7 @@ func buildAppChannel(
 	var wsSecurity *security.Policy
 	var wsHaltGate halt.Gate
 	var wsSafety appchannel.SafetyService
+	var wsChatOptions appchannel.ChatOptionsCatalog
 	var staffMod *staff.Module
 	var onInboxCleanup func(func(context.Context) error)
 	var runtimeMeta appchannel.RuntimeMetaProvider
@@ -8448,6 +8454,7 @@ func buildAppChannel(
 		wsSecurity = wsWiring.securityPolicy
 		wsHaltGate = wsWiring.haltGate
 		wsSafety = wsWiring.safetyService
+		wsChatOptions = wsWiring.chatOptions
 		staffMod = wsWiring.staffMod
 		onInboxCleanup = wsWiring.onInboxCleanup
 		buildProfile = wsWiring.profile
@@ -8623,6 +8630,7 @@ func buildAppChannel(
 			SecurityPolicy:       wsSecurity,
 			HaltGate:             wsHaltGate,
 			Safety:               wsSafety,
+			ChatOptions:          wsChatOptions,
 			RemoteWorkspace:      newAppRemoteWorkspaceReader(nodesSvc, secretVault),
 			WorkspaceCheckpoints: wsCheckpoints,
 			SecretRedactor:       secretVault,
@@ -23136,7 +23144,16 @@ func (l *lateConstitutionPreGate) EvaluatePreGate(ctx context.Context, req *tool
 	reqd := l.required
 	l.mu.RUnlock()
 	if ownerGate != nil {
-		if halted, err := ownerGate.IsHalted(ctx, principal.OwnerID); err != nil || halted {
+		halted, err := ownerGate.IsHalted(ctx, principal.OwnerID)
+		if err != nil {
+			return toolbroker.PreGateDecision{
+				Outcome:       toolbroker.PreGateDeny,
+				MaxTrustLevel: toolbroker.TrustLevelL0,
+				ReasonCode:    string(halt.ErrorCodeAuraStopped),
+				Reason:        halt.OwnerStoppedReply,
+			}, err
+		}
+		if halted {
 			return toolbroker.PreGateDecision{
 				Outcome:       toolbroker.PreGateDeny,
 				MaxTrustLevel: toolbroker.TrustLevelL0,
@@ -33155,14 +33172,14 @@ type appConstitutionHaltBridge struct {
 
 func (b *appConstitutionHaltBridge) IsHalted(ctx context.Context, ownerID string) (bool, error) {
 	if b == nil || b.svc == nil {
-		return false, nil
+		return true, fault.New(halt.ErrorCodeUnavailable, "constitution halt bridge is unavailable")
 	}
 	return b.svc.IsHalted(ctx, ownerID)
 }
 
 func (b *appConstitutionHaltBridge) Halt(ctx context.Context, ownerID, reason string) error {
 	if b == nil || b.svc == nil {
-		return nil
+		return fault.New(halt.ErrorCodeUnavailable, "constitution halt bridge is unavailable")
 	}
 	_, err := b.svc.Halt(ctx, ownerID, &constitution.HaltRequest{Reason: reason})
 	if constitution.IsCode(err, constitution.ErrorCodeNotFound) {
@@ -33173,7 +33190,7 @@ func (b *appConstitutionHaltBridge) Halt(ctx context.Context, ownerID, reason st
 
 func (b *appConstitutionHaltBridge) Resume(ctx context.Context, ownerID string) (bool, error) {
 	if b == nil || b.svc == nil {
-		return false, nil
+		return true, fault.New(halt.ErrorCodeUnavailable, "constitution halt bridge is unavailable")
 	}
 	_, resumed, err := b.svc.ResumeWithVerifiedOwnerProof(ctx, ownerID)
 	if err != nil {
@@ -33403,20 +33420,149 @@ func (l *appHaltWaitingLister) ListWaiting(ctx context.Context, ownerID string) 
 			})
 		}
 	}
+	if rows.Err() != nil {
+		return out
+	}
 	return out
+}
+
+type securityExceptionBrokerAdapter struct {
+	store *security.ExceptionStore
+}
+
+func (a *securityExceptionBrokerAdapter) EvaluateException(ctx context.Context, ownerID string, group tools.SafetyGroup, appID string) (toolbroker.ExceptionDecision, error) {
+	if a == nil || a.store == nil {
+		return toolbroker.ExceptionDecision{}, fault.New(security.ErrorCodeStorageFailed, "security exception evaluator is unavailable")
+	}
+	eff, _, err := a.store.Evaluate(ctx, ownerID, group, appID)
+	if err != nil {
+		return toolbroker.ExceptionDecision{}, err
+	}
+	switch eff {
+	case security.ExceptionEffectNever:
+		return toolbroker.ExceptionDecision{Effect: toolbroker.ExceptionEffectNever, Group: group, AppID: appID}, nil
+	case security.ExceptionEffectAlwaysAsk:
+		return toolbroker.ExceptionDecision{Effect: toolbroker.ExceptionEffectAlwaysAsk, Group: group, AppID: appID}, nil
+	default:
+		return toolbroker.ExceptionDecision{}, nil
+	}
 }
 
 type appSafetyService struct {
 	securityPolicy *security.Policy
 	haltSvc        *halt.Service
+	exceptions     *security.ExceptionStore
+	execAllow      *shellexec.AllowStore
+	reviewerMod    *reviewer.Module
+	grants         principal.StandingGrantStore
+	now            func() time.Time
+}
+
+func (s *appSafetyService) clockNow() time.Time {
+	if s != nil && s.now != nil {
+		return s.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *appSafetyService) listAllExceptions(ctx context.Context, ownerID string) ([]appchannel.SafetyExceptionView, error) {
+	out := []appchannel.SafetyExceptionView{}
+	if s == nil {
+		return out, nil
+	}
+	owner := cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID)
+	if s.exceptions != nil {
+		items, err := s.exceptions.List(ctx, owner)
+		if err != nil {
+			return nil, err
+		}
+		for i := range items {
+			rec := items[i]
+			detail := "Ask before doing this"
+			if rec.Effect == security.ExceptionEffectNever {
+				detail = "Never allow this"
+			}
+			out = append(out, appchannel.SafetyExceptionView{
+				ID:         "sec:" + rec.ID,
+				Source:     "security_exception",
+				Effect:     string(rec.Effect),
+				Group:      string(rec.Action),
+				Target:     rec.AppID,
+				Title:      security.SafetyGroupLabel(rec.Action, rec.AppID),
+				Detail:     detail,
+				NeedsProof: true,
+			})
+		}
+	}
+	if s.execAllow != nil {
+		if rules, err := s.execAllow.ListActive(ctx); err == nil {
+			for i := range rules {
+				r := rules[i]
+				out = append(out, appchannel.SafetyExceptionView{
+					ID:         "exec:" + r.ID,
+					Source:     "exec_allow_rule",
+					Effect:     "always_allow",
+					Group:      string(tools.SafetyGroupCommands),
+					Target:     r.Pattern,
+					Title:      cmp.Or(strings.TrimSpace(r.Label), r.Pattern),
+					Detail:     "Always allowed command pattern: " + r.Pattern,
+					NeedsProof: true,
+				})
+			}
+		}
+	}
+	if s.reviewerMod != nil && s.reviewerMod.Store() != nil {
+		enabled := true
+		if rules, err := s.reviewerMod.Store().ListRules(ctx, "", &enabled); err == nil {
+			for i := range rules {
+				r := rules[i]
+				out = append(out, appchannel.SafetyExceptionView{
+					ID:         "rev:" + r.ID,
+					Source:     "reviewer_rule",
+					Effect:     string(r.Effect),
+					Target:     strings.Join(r.Scope.Targets, ", "),
+					Title:      cmp.Or(strings.TrimSpace(r.Name), "Action Reviewer rule"),
+					Detail:     cmp.Or(strings.TrimSpace(r.Description), string(r.Effect)),
+					ExpiresAt:  r.ExpiresAt,
+					NeedsProof: true,
+				})
+			}
+		}
+	}
+	if s.grants != nil {
+		if grants, err := s.grants.List(ctx, "", s.clockNow()); err == nil {
+			for i := range grants {
+				g := grants[i]
+				out = append(out, appchannel.SafetyExceptionView{
+					ID:         "grant:" + g.ID,
+					Source:     "standing_grant",
+					Effect:     "standing_grant",
+					Target:     g.ToolName,
+					Title:      g.ToolName + " for " + g.PrincipalID,
+					Detail:     "Standing permission for " + g.PrincipalID,
+					ExpiresAt:  g.ExpiresAt.UTC().Format(time.RFC3339Nano),
+					NeedsProof: true,
+				})
+			}
+		}
+	}
+	return out, nil
+}
+
+func (s *appSafetyService) ListExceptions(ctx context.Context, ownerID string) (any, error) {
+	return s.listAllExceptions(ctx, ownerID)
 }
 
 func (s *appSafetyService) Overview(ctx context.Context, ownerID string) (appchannel.SafetyOverviewResponse, error) {
 	if s == nil {
 		return appchannel.SafetyOverviewResponse{}, fault.New(halt.ErrorCodeUnavailable, "safety service is unavailable")
 	}
+	exceptions, err := s.listAllExceptions(ctx, ownerID)
+	if err != nil {
+		return appchannel.SafetyOverviewResponse{}, err
+	}
 	out := appchannel.SafetyOverviewResponse{
-		Exceptions: []appchannel.SafetyExceptionView{},
+		Exceptions: exceptions,
 		Stopped: appchannel.SafetyStoppedView{
 			Ended: []halt.StopItem{},
 		},
@@ -33468,10 +33614,238 @@ func (s *appSafetyService) Resume(ctx context.Context, ownerID string) (halt.Res
 	return s.haltSvc.Resume(ctx, ownerID)
 }
 
-func (s *appSafetyService) AddException(_ context.Context, _, _ string, _ *appchannel.AddSafetyExceptionRequest) (appchannel.SafetyExceptionView, error) {
-	return appchannel.SafetyExceptionView{}, fault.New(halt.ErrorCodeUnavailable, "safety exceptions are not configured")
+func (s *appSafetyService) AddException(ctx context.Context, ownerID, createdOn string, req *appchannel.AddSafetyExceptionRequest) (appchannel.SafetyExceptionView, error) {
+	if s == nil || s.exceptions == nil {
+		return appchannel.SafetyExceptionView{}, fault.New(halt.ErrorCodeUnavailable, "safety exceptions store is unavailable")
+	}
+	if req == nil {
+		return appchannel.SafetyExceptionView{}, fault.New(security.ErrorCodeInvalidArgument, "exception request is required")
+	}
+	rec, err := s.exceptions.Add(ctx, &security.AddExceptionRequest{
+		OwnerID:   ownerID,
+		Action:    tools.SafetyGroup(req.Group),
+		AppID:     req.Target,
+		Effect:    security.ExceptionEffect(req.Effect),
+		CreatedOn: createdOn,
+	})
+	if err != nil {
+		return appchannel.SafetyExceptionView{}, err
+	}
+	detail := "Ask before doing this"
+	if rec.Effect == security.ExceptionEffectNever {
+		detail = "Never allow this"
+	}
+	return appchannel.SafetyExceptionView{
+		ID:         "sec:" + rec.ID,
+		Source:     "security_exception",
+		Effect:     string(rec.Effect),
+		Group:      string(rec.Action),
+		Target:     rec.AppID,
+		Title:      security.SafetyGroupLabel(rec.Action, rec.AppID),
+		Detail:     detail,
+		NeedsProof: true,
+	}, nil
 }
 
-func (s *appSafetyService) RemoveException(_ context.Context, _, _ string) error {
-	return fault.New(halt.ErrorCodeUnavailable, "safety exceptions are not configured")
+func (s *appSafetyService) RemoveException(ctx context.Context, ownerID, exceptionID string) error {
+	if s == nil {
+		return fault.New(halt.ErrorCodeUnavailable, "safety service is unavailable")
+	}
+	trimmed := strings.TrimSpace(exceptionID)
+	switch {
+	case strings.HasPrefix(trimmed, "sec:"):
+		if s.exceptions == nil {
+			return fault.New(halt.ErrorCodeUnavailable, "safety exceptions store is unavailable")
+		}
+		removed, err := s.exceptions.Remove(ctx, ownerID, strings.TrimPrefix(trimmed, "sec:"))
+		if err != nil {
+			return err
+		}
+		if !removed {
+			return fault.New(security.ErrorCodeNotFound, "safety exception not found")
+		}
+		return nil
+	case strings.HasPrefix(trimmed, "exec:"):
+		if s.execAllow == nil {
+			return fault.New(halt.ErrorCodeUnavailable, "exec allow store is unavailable")
+		}
+		_, removed, err := s.execAllow.Revoke(ctx, strings.TrimPrefix(trimmed, "exec:"), s.clockNow())
+		if err != nil {
+			return err
+		}
+		if !removed {
+			return fault.New(security.ErrorCodeNotFound, "exec allow rule not found")
+		}
+		return nil
+	case strings.HasPrefix(trimmed, "rev:"):
+		if s.reviewerMod == nil {
+			return fault.New(halt.ErrorCodeUnavailable, "reviewer module is unavailable")
+		}
+		if _, err := s.reviewerMod.DeleteRule(ctx, strings.TrimPrefix(trimmed, "rev:"), cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID), ""); err != nil {
+			return err
+		}
+		return nil
+	case strings.HasPrefix(trimmed, "grant:"):
+		if s.grants == nil {
+			return fault.New(halt.ErrorCodeUnavailable, "standing grant store is unavailable")
+		}
+		revoked, err := s.grants.Revoke(ctx, strings.TrimPrefix(trimmed, "grant:"), s.clockNow())
+		if err != nil {
+			return err
+		}
+		if !revoked {
+			return fault.New(security.ErrorCodeNotFound, "standing grant not found")
+		}
+		return nil
+	default:
+		if s.exceptions != nil {
+			if removed, err := s.exceptions.Remove(ctx, ownerID, trimmed); err == nil && removed {
+				return nil
+			}
+		}
+		return fault.New(security.ErrorCodeNotFound, "safety exception not found")
+	}
+}
+
+type appChatOptionsCatalog struct {
+	cfg      *appconfig.Config
+	liveCfg  *atomic.Pointer[appconfig.Config]
+	registry *auraagent.Registry
+}
+
+func newAppChatOptionsCatalog(cfg *appconfig.Config, liveCfg *atomic.Pointer[appconfig.Config], registry *auraagent.Registry) *appChatOptionsCatalog {
+	return &appChatOptionsCatalog{
+		cfg:      cfg,
+		liveCfg:  liveCfg,
+		registry: registry,
+	}
+}
+
+func (c *appChatOptionsCatalog) currentConfig() *appconfig.Config {
+	if c != nil && c.liveCfg != nil {
+		if loaded := c.liveCfg.Load(); loaded != nil {
+			return loaded
+		}
+	}
+	if c == nil {
+		return nil
+	}
+	return c.cfg
+}
+
+func (c *appChatOptionsCatalog) IsLocalOnly(_ context.Context, agentID string) bool {
+	cfg := c.currentConfig()
+	if cfg != nil && strings.EqualFold(strings.TrimSpace(string(cfg.Privacy.Mode)), string(privacy.ModeLocalOnly)) {
+		return true
+	}
+	if c != nil && c.registry != nil && strings.TrimSpace(agentID) != "" {
+		if def, ok := c.registry.Lookup(agentID); ok {
+			if strings.EqualFold(strings.TrimSpace(def.PrivacyMode), string(privacy.ModeLocalOnly)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c *appChatOptionsCatalog) ModelsAvailable(_ context.Context, _ string, localOnly bool) []appchannel.ChatModelOption {
+	cfg := c.currentConfig()
+	if cfg == nil {
+		return nil
+	}
+	names := slices.Sorted(maps.Keys(cfg.Models.Definitions))
+	out := make([]appchannel.ChatModelOption, 0, len(names))
+	for _, id := range names {
+		def := cfg.Models.Definitions[id]
+		if strings.TrimSpace(def.Model) == "" {
+			continue
+		}
+		resolved, err := cfg.Models.ResolveDefinition(&def)
+		if err == nil && model.IsImageProtocol(resolved.Protocol) {
+			continue
+		}
+		zone := def.Capabilities.EffectiveEgressZone()
+		avail := !localOnly || zone == model.EgressZoneLocal
+		label := cmp.Or(strings.TrimSpace(def.Model), id)
+		out = append(out, appchannel.ChatModelOption{
+			ID:         id,
+			Label:      label,
+			Provider:   strings.TrimSpace(def.Provider),
+			EgressZone: zone,
+			Reasoning:  def.Capabilities.Reasoning,
+			Available:  avail,
+		})
+	}
+	return out
+}
+
+func (c *appChatOptionsCatalog) PacesAvailable(_ context.Context, agentID, selectedModel string) []string {
+	cfg := c.currentConfig()
+	if cfg == nil {
+		return []string{string(turn.SessionPaceBalanced)}
+	}
+	hasFast := false
+	hasThorough := false
+	pinned := strings.TrimSpace(selectedModel)
+	if pinned != "" {
+		if def, ok := cfg.Models.Definitions[pinned]; ok && def.Capabilities.Reasoning {
+			hasFast = true
+			hasThorough = true
+		}
+	} else {
+		routeName := ""
+		if c.registry != nil && strings.TrimSpace(agentID) != "" {
+			if def, ok := c.registry.Lookup(agentID); ok {
+				routeName = strings.TrimSpace(def.ModelRoute)
+			}
+		}
+		defaultDefID, _, _ := model.ResolveRouteTarget(cfg.Models, cfg.ModelRoutes, routeName)
+		if def, ok := cfg.Models.Definitions[defaultDefID]; ok && def.Capabilities.Reasoning {
+			hasFast = true
+			hasThorough = true
+		}
+		if cfg.Models.Adaptive.Enabled {
+			fastTarget := strings.TrimSpace(cfg.Models.Adaptive.FastRoute)
+			if fastTarget != "" && fastTarget != defaultDefID {
+				hasFast = true
+			}
+			deepTarget := strings.TrimSpace(cfg.Models.Adaptive.DeepRoute)
+			if deepTarget != "" && deepTarget != defaultDefID {
+				hasThorough = true
+			}
+		}
+	}
+	paces := make([]string, 0, 3)
+	if hasFast {
+		paces = append(paces, string(turn.SessionPaceFast))
+	}
+	paces = append(paces, string(turn.SessionPaceBalanced))
+	if hasThorough {
+		paces = append(paces, string(turn.SessionPaceThorough))
+	}
+	return paces
+}
+
+func (c *appChatOptionsCatalog) ValidateModel(_ context.Context, _, modelID string, localOnly bool) (appchannel.ChatModelOption, error) {
+	cfg := c.currentConfig()
+	if cfg == nil {
+		return appchannel.ChatModelOption{}, fault.New(appchannel.ErrorCodeModelUnavailable, "model catalog is unavailable")
+	}
+	id := strings.TrimSpace(modelID)
+	def, ok := cfg.Models.Definitions[id]
+	if !ok || strings.TrimSpace(def.Model) == "" {
+		return appchannel.ChatModelOption{}, fault.New(appchannel.ErrorCodeModelUnavailable, "selected model is not configured")
+	}
+	zone := def.Capabilities.EffectiveEgressZone()
+	if localOnly && zone != model.EgressZoneLocal {
+		return appchannel.ChatModelOption{}, fault.New(appchannel.ErrorCodeForbidden, "this chat is local-only and cannot use a cloud model")
+	}
+	return appchannel.ChatModelOption{
+		ID:         id,
+		Label:      cmp.Or(strings.TrimSpace(def.Model), id),
+		Provider:   strings.TrimSpace(def.Provider),
+		EgressZone: zone,
+		Reasoning:  def.Capabilities.Reasoning,
+		Available:  true,
+	}, nil
 }

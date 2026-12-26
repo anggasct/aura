@@ -1058,7 +1058,7 @@ func (h *Handler) handleUpdateProject(w http.ResponseWriter, r *http.Request, de
 func (h *Handler) resolveProjectEffective(ctx context.Context, projApproval string, projApprovalExp *time.Time, projSandbox string) security.EffectiveModes {
 	if h != nil && h.securityPolicy != nil {
 		snap := h.securityPolicy.LoadBaseSnapshot(ctx)
-		return h.securityPolicy.ResolveEffective(&snap, principal.ClassOwner, turn.OriginApp, security.ScopedOverrides{
+		return h.securityPolicy.ResolveEffective(&snap, principal.ClassOwner, turn.OriginApp, &security.ScopedOverrides{
 			ProjectApprovalMode:      security.ApprovalMode(strings.TrimSpace(projApproval)),
 			ProjectApprovalExpiresAt: projApprovalExp,
 			ProjectSandboxMode:       security.SandboxMode(strings.TrimSpace(projSandbox)),

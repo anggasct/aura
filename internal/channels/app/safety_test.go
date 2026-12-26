@@ -99,7 +99,7 @@ func TestAppSafetyStopBlocksMutationsStoresHaltedOwnerMessageAndRequiresProofToR
 	haltDB := openTestHaltDB(t)
 	haltStore := halt.NewStore(haltDB, func() time.Time { return now })
 	haltGate := halt.NewCompositeGate(haltStore, nil)
-	haltSvc, err := halt.NewService(halt.ServiceOptions{
+	haltSvc, err := halt.NewService(&halt.ServiceOptions{
 		Store: haltStore,
 		Gate:  haltGate,
 	})

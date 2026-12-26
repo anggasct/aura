@@ -29,6 +29,8 @@ const (
 	ErrorCodeSkillUnavailable           ErrorCode = "skill_unavailable"
 	ErrorCodeWebOnlyUnavailable         ErrorCode = "web_only_unavailable"
 	ErrorCodeContextBudgetExceeded      ErrorCode = "context_budget_exceeded"
+	ErrorCodeModelUnavailable           ErrorCode = "model_unavailable"
+	ErrorCodeModelDown                  ErrorCode = "model_down"
 )
 
 func (c ErrorCode) Retryable() bool {

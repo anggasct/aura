@@ -40,7 +40,11 @@ Connect a provider once, save its API key into Aura's encrypted **Secrets Vault*
 
 - **Primary & Fallback Routes:** Pick a main model and one or more backup models. If your primary provider has an outage or rate limit, Aura automatically fails over to your fallback and pauses requests to the failing provider briefly until it recovers.
 - **Adaptive Routing (Local / Fast / Deep):** Optionally let Aura start quick, everyday questions on a fast or local model and automatically switch to a stronger model when a task needs deeper reasoning, multiple tool steps, or coding edits.
-- **Per-Message Overrides:** Right inside the chat box, you can choose **Fast** or **Deep** speed and **Low / Medium / High** reasoning effort for an individual message. Chats set to **Local Only** privacy mode always stay on your local model.
+- **Per-Chat Options & Per-Message Overrides:** Every chat stores its own optional **Pace** (`fast`, `balanced`, `thorough`), pinned **Model**, active **Skill**, and **Learn** preference (`PATCH /v1/app/sessions/{id}`, synced live across your devices via `session.updated` without requiring unlock proof for non-security fields). New chats always start at **Balanced** and **Automatic**—options never leak from your previous chat.
+  - **Honest Pace Availability:** Aura only offers **Fast** or **Thorough** when your active model supports distinct reasoning effort levels or adaptive routing has separate fast/deep models configured; otherwise only **Balanced** is offered.
+  - **Pinned Model (Zero Silent Fallback):** When you pick a specific model for a chat, Aura uses that exact model and never silently switches providers if it is unavailable—interactive chats return `model_unavailable` and unattended jobs pause with `model_down`.
+  - **Local Only Enforcement:** Chats or servers set to **Local Only** privacy mode enforce `egress_zone == "local"` both when picking a model and at turn execution time, refusing cloud models even if configuration changed mid-session.
+  - **Per-Message Precedence:** Choosing **Fast** or **Deep** speed, reasoning effort, or a skill on an individual message still overrides the chat's saved pace or skill for that single turn.
 - **Spend Caps:** Set daily and monthly dollar limits under **Settings → Models & Budget** so unexpected loops or background automations never run up a surprise bill.
 
 ## Keeping Long Chats Fast and Affordable

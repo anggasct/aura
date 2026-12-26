@@ -373,7 +373,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		t.Fatalf("security.NewPolicy: %v", err)
 	}
 	securityOperations := securityops.NewOperations(secPolicy)
-	haltSvc, err := halt.NewService(halt.ServiceOptions{Store: halt.NewStore(db, nil)})
+	haltSvc, err := halt.NewService(&halt.ServiceOptions{Store: halt.NewStore(db, nil)})
 	if err != nil {
 		t.Fatalf("halt.NewService: %v", err)
 	}

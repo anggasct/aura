@@ -46,8 +46,8 @@ func (o *Operations) Bindings() []operation.Binding {
 	}
 }
 
-func isMessengerCaller(caller operation.Caller) bool {
-	if caller.Surface == operation.SurfaceCLI {
+func isMessengerCaller(caller *operation.Caller) bool {
+	if caller == nil || caller.Surface == operation.SurfaceCLI {
 		return false
 	}
 	ch := strings.ToLower(strings.TrimSpace(caller.Channel))
@@ -107,7 +107,7 @@ func (o *Operations) setApproval(ctx context.Context, call *operation.Call) (ope
 	if !mode.Valid() {
 		return operation.Result{}, notPerformed(fault.New(security.ErrorCodeInvalidArgument, "approval mode must be strict, auto_safe, or bypass"))
 	}
-	if isMessengerCaller(call.Caller) {
+	if isMessengerCaller(&call.Caller) {
 		cur, err := o.policy.Status(ctx)
 		if err != nil {
 			return operation.Result{}, operation.ModuleFailure[security.ErrorCode](err)
@@ -173,7 +173,7 @@ func (o *Operations) setSandbox(ctx context.Context, call *operation.Call) (oper
 	if !mode.Valid() {
 		return operation.Result{}, notPerformed(fault.New(security.ErrorCodeInvalidArgument, "sandbox mode must be enforce or none"))
 	}
-	if isMessengerCaller(call.Caller) && mode == security.SandboxModeNone {
+	if isMessengerCaller(&call.Caller) && mode == security.SandboxModeNone {
 		return operation.Result{}, refuseMessengerLoosening("turning on full access is not allowed from Telegram or Discord; use the Aura app or the server terminal")
 	}
 	var ttl time.Duration
@@ -219,7 +219,7 @@ func (o *Operations) reset(ctx context.Context, call *operation.Call) (operation
 	if o == nil || o.policy == nil {
 		return operation.Result{}, notPerformed(fault.New(security.ErrorCodeStorageFailed, "security policy is unavailable"))
 	}
-	if isMessengerCaller(call.Caller) {
+	if isMessengerCaller(&call.Caller) {
 		cur, err := o.policy.Status(ctx)
 		if err != nil {
 			return operation.Result{}, operation.ModuleFailure[security.ErrorCode](err)

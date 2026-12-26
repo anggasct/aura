@@ -1416,7 +1416,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	}
 	securityOperations := securityops.NewOperations(securityPolicy)
 	cliHaltStore := halt.NewStore(a.db, time.Now)
-	cliHaltSvc, haltErr := halt.NewService(halt.ServiceOptions{
+	cliHaltSvc, haltErr := halt.NewService(&halt.ServiceOptions{
 		Store: cliHaltStore,
 	})
 	if haltErr != nil {
@@ -3102,7 +3102,7 @@ func runAuraStopCommand(cmd *cobra.Command, gf *GlobalFlags, reason string) erro
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	svc, err := halt.NewService(halt.ServiceOptions{
+	svc, err := halt.NewService(&halt.ServiceOptions{
 		Store: halt.NewStore(db, time.Now),
 	})
 	if err != nil {
@@ -3134,7 +3134,7 @@ func runAuraResumeCommand(cmd *cobra.Command, gf *GlobalFlags) error {
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	svc, err := halt.NewService(halt.ServiceOptions{
+	svc, err := halt.NewService(&halt.ServiceOptions{
 		Store: halt.NewStore(db, time.Now),
 	})
 	if err != nil {

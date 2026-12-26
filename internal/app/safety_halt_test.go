@@ -158,7 +158,7 @@ func TestOwnerHaltWorksWithoutConstitutionBlocksSmarthomeAndClosesOpenItems(t *t
 		clarificationStore: func() durable.ClarificationStore { return clarifications },
 		now:                func() time.Time { return now },
 	}
-	haltSvc, err := halt.NewService(halt.ServiceOptions{
+	haltSvc, err := halt.NewService(&halt.ServiceOptions{
 		Store:     haltStore,
 		Gate:      haltGate,
 		Canceller: canceller,
@@ -241,7 +241,7 @@ func TestOwnerHaltWorksWithoutConstitutionBlocksSmarthomeAndClosesOpenItems(t *t
 	if err != nil {
 		t.Fatalf("httpchat.NewHandler: %v", err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", http.NoBody)
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", http.NoBody)
 	req.Header.Set("Authorization", "Bearer "+issued.Plaintext)
 	rec := httptest.NewRecorder()
 	httpHandler.ServeHTTP(rec, req)
@@ -278,7 +278,7 @@ func TestOwnerHaltWorksWithoutConstitutionBlocksSmarthomeAndClosesOpenItems(t *t
 	if err != nil {
 		t.Fatalf("webhook.NewHandler: %v", err)
 	}
-	whReq := httptest.NewRequest(http.MethodPost, "/webhook/event", http.NoBody)
+	whReq := httptest.NewRequestWithContext(ctx, http.MethodPost, "/webhook/event", http.NoBody)
 	whRec := httptest.NewRecorder()
 	whHandler.ServeHTTP(whRec, whReq)
 	if whRec.Code != http.StatusLocked {

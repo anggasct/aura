@@ -64,6 +64,7 @@ type SessionStore interface {
 	SetSessionTitle(ctx context.Context, sessionID, title string, manual bool) (updated bool, saved string, err error)
 	SetSessionProject(ctx context.Context, ownerID, sessionID, projectID string) error
 	SetSessionSecurityModes(ctx context.Context, req *turnstore.SetSessionSecurityModesRequest) (turnstore.SessionSecurityModes, error)
+	SetSessionOptions(ctx context.Context, req *turnstore.SetSessionOptionsRequest) (turn.SessionOptions, error)
 	DeleteOwnerSession(ctx context.Context, req *turnstore.DeleteSessionRequest) (turnstore.DeleteSessionResult, error)
 }
 
@@ -178,6 +179,7 @@ type HandlerOptions struct {
 	SecurityPolicy        *security.Policy
 	HaltGate              halt.Gate
 	Safety                SafetyService
+	ChatOptions           ChatOptionsCatalog
 	RemoteWorkspace       RemoteWorkspaceReader
 	WorkspaceRoot         string
 	WorkspaceCheckpoints  WorkspaceCheckpointReader
@@ -252,6 +254,7 @@ type Handler struct {
 	securityPolicy        *security.Policy
 	haltGate              halt.Gate
 	safety                SafetyService
+	chatOptions           ChatOptionsCatalog
 	remoteWorkspace       RemoteWorkspaceReader
 	workspaceRoot         string
 	workspaceCheckpoints  WorkspaceCheckpointReader
@@ -378,6 +381,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		securityPolicy:           opts.SecurityPolicy,
 		haltGate:                 opts.HaltGate,
 		safety:                   opts.Safety,
+		chatOptions:              opts.ChatOptions,
 		remoteWorkspace:          opts.RemoteWorkspace,
 		workspaceRoot:            opts.WorkspaceRoot,
 		workspaceCheckpoints:     opts.WorkspaceCheckpoints,
@@ -1699,6 +1703,12 @@ type sessionListItem struct {
 	SandboxSource        string            `json:"sandbox_source,omitempty"`
 	SandboxModeOverride  string            `json:"sandbox_mode_override,omitempty"`
 	SandboxExpiresAt     string            `json:"sandbox_expires_at,omitempty"`
+	Pace                 string            `json:"pace,omitempty"`
+	Model                string            `json:"model,omitempty"`
+	Skill                string            `json:"skill,omitempty"`
+	Learn                *bool             `json:"learn,omitempty"`
+	PacesAvailable       []string          `json:"paces_available,omitempty"`
+	ModelsAvailable      []ChatModelOption `json:"models_available,omitempty"`
 	Team                 SessionTeamCounts `json:"team"`
 	NeedsYou             int               `json:"needs_you"`
 }
@@ -1741,7 +1751,7 @@ func (h *Handler) populateSessionSecurityFromSnapshot(item *sessionListItem, ove
 		scoped.SessionApprovalExpiresAt = overrideApprovalExpires
 		scoped.SessionSandboxMode = security.SandboxMode(strings.TrimSpace(overrideSandbox))
 		scoped.SessionSandboxExpiresAt = overrideExpires
-		eff := h.securityPolicy.ResolveEffective(snap, principal.ClassOwner, origin, scoped)
+		eff := h.securityPolicy.ResolveEffective(snap, principal.ClassOwner, origin, &scoped)
 		item.ApprovalMode = string(eff.ApprovalMode)
 		item.ApprovalSource = eff.ApprovalSource
 		if eff.ApprovalExpiresAt != nil && !eff.ApprovalExpiresAt.IsZero() {
@@ -2008,6 +2018,7 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request, dev
 			}
 		}
 		h.populateSessionSecurityFromSnapshot(&item, page.Sessions[i].ApprovalMode, page.Sessions[i].ApprovalExpiresAt, page.Sessions[i].SandboxMode, page.Sessions[i].SandboxExpiresAt, projPtr, effectiveSnap)
+		h.populateSessionChatOptions(r.Context(), &item, page.Sessions[i].AgentID, page.Sessions[i].Options)
 		items[i] = item
 	}
 	writeJSON(w, http.StatusOK, struct {
@@ -2402,7 +2413,7 @@ func (h *Handler) resolveSessionEffectivePosture(
 		scoped.SessionApprovalExpiresAt = overrideApprovalExpires
 		scoped.SessionSandboxMode = security.SandboxMode(strings.TrimSpace(overrideSandbox))
 		scoped.SessionSandboxExpiresAt = overrideSandboxExpires
-		return h.securityPolicy.ResolveEffective(&snap, principal.ClassOwner, origin, scoped)
+		return h.securityPolicy.ResolveEffective(&snap, principal.ClassOwner, origin, &scoped)
 	}
 	now := h.clock().UTC()
 	appMode := security.ApprovalModeAutoSafe
@@ -2467,6 +2478,10 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 		ApprovalTTL   string                       `json:"approval_ttl,omitempty"`
 		SandboxMode   patchString                  `json:"sandbox_mode"`
 		SandboxTTL    string                       `json:"sandbox_ttl,omitempty"`
+		Pace          patchString                  `json:"pace"`
+		Model         patchString                  `json:"model"`
+		Skill         patchString                  `json:"skill"`
+		Learn         *bool                        `json:"learn,omitempty"`
 		RequestDigest string                       `json:"request_digest,omitempty"`
 		PreviewDigest string                       `json:"preview_digest,omitempty"`
 		UnlockProof   *durable.ApprovalUnlockProof `json:"unlock_proof,omitempty"`
@@ -2501,8 +2516,16 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 	hasSandboxTTL := strings.TrimSpace(body.SandboxTTL) != ""
 	hasApprovalTTL := strings.TrimSpace(body.ApprovalTTL) != ""
 	modifiesSecurity := body.ApprovalMode.Present || hasApprovalTTL || body.SandboxMode.Present || hasSandboxTTL
+	modifiesChatOptions := body.Pace.Present || body.Model.Present || body.Skill.Present || body.Learn != nil
 	if modifiesSecurity {
 		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
+	}
+	if body.Pace.Present {
+		p := turn.SessionPace(strings.ToLower(strings.TrimSpace(body.Pace.Value)))
+		if !p.Valid() {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "pace must be fast, balanced, thorough, or empty")
 			return
 		}
 	}
@@ -2737,15 +2760,57 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 		overrideExpires = savedModes.SandboxExpiresAt
 	}
 
+	effectiveOptions := sess.Options
+	if modifiesChatOptions {
+		if body.Model.Present {
+			modelID := strings.TrimSpace(body.Model.Value)
+			if modelID != "" && h.chatOptions != nil {
+				localOnly := h.chatOptions.IsLocalOnly(r.Context(), sess.AgentID)
+				if _, vErr := h.chatOptions.ValidateModel(r.Context(), sess.AgentID, modelID, localOnly); vErr != nil {
+					if fault.HasCode(vErr, ErrorCodeForbidden) {
+						writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, vErr.Error())
+						return
+					}
+					writeAppError(w, http.StatusConflict, ErrorCodeModelUnavailable, vErr.Error())
+					return
+				}
+			}
+		}
+		optReq := &turnstore.SetSessionOptionsRequest{
+			OwnerID:   dev.OwnerID,
+			SessionID: sess.ID,
+			Learn:     body.Learn,
+		}
+		if body.Pace.Present {
+			p := turn.SessionPace(strings.ToLower(strings.TrimSpace(body.Pace.Value)))
+			optReq.Pace = &p
+		}
+		if body.Model.Present {
+			m := strings.TrimSpace(body.Model.Value)
+			optReq.Model = &m
+		}
+		if body.Skill.Present {
+			sk := strings.TrimSpace(body.Skill.Value)
+			optReq.Skill = &sk
+		}
+		savedOpts, oErr := h.sessions.SetSessionOptions(r.Context(), optReq)
+		if oErr != nil {
+			writeFaultError(w, oErr)
+			return
+		}
+		effectiveOptions = savedOpts
+	}
+
 	resp := h.buildSessionUpdatedPayload(r.Context(), dev.OwnerID, &turn.Session{
 		ID:                sess.ID,
+		AgentID:           sess.AgentID,
 		Origin:            sess.Origin,
 		ProjectID:         effectiveProjectID,
 		ApprovalMode:      overrideApproval,
 		ApprovalExpiresAt: overrideApprovalExpires,
 		SandboxMode:       overrideSandbox,
 		SandboxExpiresAt:  overrideExpires,
-		Options:           sess.Options,
+		Options:           effectiveOptions,
 	}, afterProj)
 	if h.hub != nil {
 		if raw, mErr := json.Marshal(resp); mErr == nil {
@@ -2761,20 +2826,26 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 }
 
 type sessionUpdatedPayload struct {
-	SessionID            string  `json:"session_id"`
-	ProjectID            *string `json:"project_id"`
-	ProjectSlug          string  `json:"project_slug,omitempty"`
-	ProjectName          string  `json:"project_name,omitempty"`
-	ProjectHostKind      string  `json:"project_host_kind,omitempty"`
-	ProjectFolderCount   int     `json:"project_folder_count,omitempty"`
-	ApprovalMode         string  `json:"approval_mode,omitempty"`
-	ApprovalSource       string  `json:"approval_source,omitempty"`
-	ApprovalModeOverride string  `json:"approval_mode_override,omitempty"`
-	ApprovalExpiresAt    string  `json:"approval_expires_at,omitempty"`
-	SandboxMode          string  `json:"sandbox_mode,omitempty"`
-	SandboxSource        string  `json:"sandbox_source,omitempty"`
-	SandboxModeOverride  string  `json:"sandbox_mode_override,omitempty"`
-	SandboxExpiresAt     string  `json:"sandbox_expires_at,omitempty"`
+	SessionID            string            `json:"session_id"`
+	ProjectID            *string           `json:"project_id"`
+	ProjectSlug          string            `json:"project_slug,omitempty"`
+	ProjectName          string            `json:"project_name,omitempty"`
+	ProjectHostKind      string            `json:"project_host_kind,omitempty"`
+	ProjectFolderCount   int               `json:"project_folder_count,omitempty"`
+	ApprovalMode         string            `json:"approval_mode,omitempty"`
+	ApprovalSource       string            `json:"approval_source,omitempty"`
+	ApprovalModeOverride string            `json:"approval_mode_override,omitempty"`
+	ApprovalExpiresAt    string            `json:"approval_expires_at,omitempty"`
+	SandboxMode          string            `json:"sandbox_mode,omitempty"`
+	SandboxSource        string            `json:"sandbox_source,omitempty"`
+	SandboxModeOverride  string            `json:"sandbox_mode_override,omitempty"`
+	SandboxExpiresAt     string            `json:"sandbox_expires_at,omitempty"`
+	Pace                 string            `json:"pace,omitempty"`
+	Model                string            `json:"model,omitempty"`
+	Skill                string            `json:"skill,omitempty"`
+	Learn                *bool             `json:"learn,omitempty"`
+	PacesAvailable       []string          `json:"paces_available,omitempty"`
+	ModelsAvailable      []ChatModelOption `json:"models_available,omitempty"`
 }
 
 func (h *Handler) buildSessionUpdatedPayload(ctx context.Context, ownerID string, sess *turn.Session, knownProject *workspace.Project) sessionUpdatedPayload {
@@ -2806,7 +2877,7 @@ func (h *Handler) buildSessionUpdatedPayload(ctx context.Context, ownerID string
 			projFolderCount = len(proj.Folders)
 		}
 	}
-	return sessionUpdatedPayload{
+	out := sessionUpdatedPayload{
 		SessionID:            sess.ID,
 		ProjectID:            respProjID,
 		ProjectSlug:          projSlug,
@@ -2821,6 +2892,31 @@ func (h *Handler) buildSessionUpdatedPayload(ctx context.Context, ownerID string
 		SandboxSource:        secView.SandboxSource,
 		SandboxModeOverride:  secView.SandboxModeOverride,
 		SandboxExpiresAt:     secView.SandboxExpiresAt,
+		Pace:                 string(sess.Options.Pace),
+		Model:                sess.Options.Model,
+		Skill:                sess.Options.Skill,
+		Learn:                sess.Options.Learn,
+	}
+	if h.chatOptions != nil {
+		localOnly := h.chatOptions.IsLocalOnly(ctx, sess.AgentID)
+		out.PacesAvailable = h.chatOptions.PacesAvailable(ctx, sess.AgentID, sess.Options.Model)
+		out.ModelsAvailable = h.chatOptions.ModelsAvailable(ctx, sess.AgentID, localOnly)
+	}
+	return out
+}
+
+func (h *Handler) populateSessionChatOptions(ctx context.Context, item *sessionListItem, agentID string, opts turn.SessionOptions) {
+	if item == nil {
+		return
+	}
+	item.Pace = string(opts.Pace)
+	item.Model = opts.Model
+	item.Skill = opts.Skill
+	item.Learn = opts.Learn
+	if h.chatOptions != nil {
+		localOnly := h.chatOptions.IsLocalOnly(ctx, agentID)
+		item.PacesAvailable = h.chatOptions.PacesAvailable(ctx, agentID, opts.Model)
+		item.ModelsAvailable = h.chatOptions.ModelsAvailable(ctx, agentID, localOnly)
 	}
 }
 
@@ -2977,6 +3073,32 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 	if err != nil {
 		return SubmitResult{}, "", err
 	}
+	effectiveTier := resolved.tierHint
+	effectiveEffort := resolved.effortHint
+	if effectiveTier == "" && effectiveEffort == "" {
+		switch sess.Options.Pace {
+		case turn.SessionPaceFast:
+			effectiveTier = runtimeingress.TierHintFast
+			effectiveEffort = runtimeingress.EffortLow
+		case turn.SessionPaceThorough:
+			effectiveTier = runtimeingress.TierHintDeep
+			effectiveEffort = runtimeingress.EffortHigh
+		case turn.SessionPaceBalanced:
+		}
+	}
+	effectiveSkill := resolved.skill
+	if effectiveSkill == nil && strings.TrimSpace(sess.Options.Skill) != "" && h.skills != nil {
+		if pin, sErr := h.skills.Activate(ctx, strings.TrimSpace(sess.Options.Skill)); sErr == nil {
+			effectiveSkill = &pin
+		}
+	}
+	pinnedModel := strings.TrimSpace(sess.Options.Model)
+	if pinnedModel != "" && h.chatOptions != nil {
+		localOnly := h.chatOptions.IsLocalOnly(ctx, sess.AgentID)
+		if _, vErr := h.chatOptions.ValidateModel(ctx, sess.AgentID, pinnedModel, localOnly); vErr != nil {
+			return SubmitResult{}, "", fault.Wrap(ErrorCodeModelUnavailable, vErr.Error(), vErr)
+		}
+	}
 	submitted, err := h.turns.Submit(ctx, &turn.TurnRequest{
 		TurnID:          reqTurnID,
 		SessionID:       sess.ID,
@@ -2987,9 +3109,10 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 		Parts:           parts,
 		IdempotencyKey:  strings.TrimSpace(idempotencyKey),
 		AgentID:         sess.AgentID,
-		TierHint:        resolved.tierHint,
-		EffortHint:      resolved.effortHint,
-		Skill:           resolved.skill,
+		TierHint:        effectiveTier,
+		EffortHint:      effectiveEffort,
+		ModelOverride:   pinnedModel,
+		Skill:           effectiveSkill,
 		ExecutionTarget: effectiveTarget,
 		StreamPartial:   true,
 	})
@@ -3781,8 +3904,10 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(appdevice.ErrorCodePairingLocked), string(appdevice.ErrorCodeCLILoginLocked), string(appdevice.ErrorCodeQRLoginLocked), string(ErrorCodeRateLimited):
 			status = http.StatusTooManyRequests
-		case string(ErrorCodeConflict), string(ErrorCodeConfigLocked), string(ErrorCodePhoneUnreachable), string(ErrorCodePushNotAvailable), string(appdevice.ErrorCodePairingUsed), string(appdevice.ErrorCodeDeviceLimit), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(appdevice.ErrorCodeWrongChoice), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), string(effect.ErrorCodeTransitionInvalid), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
+		case string(ErrorCodeConflict), string(ErrorCodeConfigLocked), string(ErrorCodeModelUnavailable), string(ErrorCodeSettingLocked), string(ErrorCodePhoneUnreachable), string(ErrorCodePushNotAvailable), string(appdevice.ErrorCodePairingUsed), string(appdevice.ErrorCodeDeviceLimit), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(appdevice.ErrorCodeWrongChoice), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), string(effect.ErrorCodeTransitionInvalid), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
 			status = http.StatusConflict
+		case string(ErrorCodeAuraStopped):
+			status = http.StatusLocked
 		case string(ErrorCodePayloadTooLarge):
 			status = http.StatusRequestEntityTooLarge
 		default:

@@ -832,6 +832,15 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerEx
 		brokerOpts.ApprovalMode = in.securityPolicy.ApprovalModeFor
 		brokerOpts.Unconfined = in.securityPolicy.UnconfinedFor
 	}
+	if in.db != nil {
+		var nowFn func() time.Time
+		if in.clock != nil {
+			nowFn = in.clock.Now
+		}
+		brokerOpts.Exceptions = &securityExceptionBrokerAdapter{
+			store: security.NewExceptionStore(in.db, nowFn),
+		}
+	}
 	if in.result.Config.Access != nil {
 		brokerOpts.StandingGrantTTL = time.Duration(in.result.Config.Access.StandingGrantTTL)
 	}
@@ -3649,7 +3658,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	if s.desktopMod != nil {
 		constDesktopSvc = s.desktopMod.Service()
 	}
-	haltSvc, err := halt.NewService(halt.ServiceOptions{
+	haltSvc, err := halt.NewService(&halt.ServiceOptions{
 		Store: b.haltStore,
 		Gate:  b.haltGate,
 		Canceller: &appHaltCanceller{
@@ -3724,6 +3733,11 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	s.safetySvc = &appSafetyService{
 		securityPolicy: b.securityPolicy,
 		haltSvc:        haltSvc,
+		exceptions:     security.NewExceptionStore(db, b.clock.Now),
+		execAllow:      shellexec.NewAllowStore(db),
+		reviewerMod:    s.reviewerMod,
+		grants:         principal.NewStandingGrantStore(db),
+		now:            b.clock.Now,
 	}
 	constitutionMod, err := buildConstitutionModule(&constitutionModuleWiring{
 		cfg:            cfg.Constitution,
@@ -4103,7 +4117,7 @@ func (b *build) buildOperations() error {
 		privacyOperations.Bindings(),
 		nodeclient.Bindings(),
 		principalOperations.Bindings(),
-		halt.NewSafetyOperations(b.server.haltSvc, nil).Bindings(),
+		halt.NewSafetyOperations(b.server.haltSvc, b.server.safetySvc).Bindings(),
 		securityops.NewOperationsWithOnChange(b.securityPolicy, func(_ context.Context, st security.Status) {
 			if b.server == nil || b.server.appHub == nil {
 				return
@@ -4583,6 +4597,7 @@ func (b *build) buildProbe() error {
 				securityPolicy:      b.securityPolicy,
 				haltGate:            s.constitutionHaltGate,
 				safetyService:       s.safetySvc,
+				chatOptions:         newAppChatOptionsCatalog(cfg, b.liveCfg, b.registry),
 				profile:             string(b.result.CapabilityReport.Profile()),
 				configPath:          b.result.Path,
 				safeMode:            safeMode,

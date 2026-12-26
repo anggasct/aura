@@ -124,12 +124,12 @@ func (h *Handler) recordHaltedOwnerMessage(ctx context.Context, dev *appdevice.D
 			userEv.Sequence = seq
 			if h.hub != nil {
 				h.hub.Publish(dev.OwnerID, &turn.HubFrame{
-					Stream:    turn.HubStreamChat,
-					Type:      userEv.Kind,
-					SessionID: sessionID,
-					TurnID:    turnID,
+					Stream:     turn.HubStreamChat,
+					Type:       userEv.Kind,
+					SessionID:  sessionID,
+					TurnID:     turnID,
 					SessionSeq: seq,
-					Payload:   userPayload,
+					Payload:    userPayload,
 				})
 			}
 		}
@@ -152,12 +152,12 @@ func (h *Handler) recordHaltedOwnerMessage(ctx context.Context, dev *appdevice.D
 			replyEv.Sequence = seq
 			if h.hub != nil {
 				h.hub.Publish(dev.OwnerID, &turn.HubFrame{
-					Stream:    turn.HubStreamChat,
-					Type:      replyEv.Kind,
-					SessionID: sessionID,
-					TurnID:    turnID,
+					Stream:     turn.HubStreamChat,
+					Type:       replyEv.Kind,
+					SessionID:  sessionID,
+					TurnID:     turnID,
 					SessionSeq: seq,
-					Payload:   replyPayload,
+					Payload:    replyPayload,
 				})
 			}
 		}

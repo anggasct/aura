@@ -249,6 +249,7 @@ type TurnRequest struct {
 	Skill                *SkillPin
 	TierHint             runtimeingress.TierHint
 	EffortHint           runtimeingress.EffortLevel
+	ModelOverride        string
 	StreamPartial        bool
 	Knowledge            []string
 	KnowledgeContextMode string
@@ -341,18 +342,18 @@ type UntrustedRecall struct {
 }
 
 const (
-	EventKindTurnAccepted     = "turn.accepted"
-	EventKindTurnSteered      = "turn.steered"
-	EventKindModelStarted     = "model.started"
-	EventKindModelDelta       = "model.delta"
-	EventKindToolRequested    = "tool.requested"
-	EventKindApprovalRequired = "approval.required"
-	EventKindToolStarted      = "tool.started"
-	EventKindToolCompleted    = "tool.completed"
-	EventKindMessageCompleted = "message.completed"
-	EventKindTurnCompleted    = "turn.completed"
-	EventKindTurnFailed       = "turn.failed"
-	EventKindTurnCancelled    = "turn.cancelled"
+	EventKindTurnAccepted        = "turn.accepted"
+	EventKindTurnSteered         = "turn.steered"
+	EventKindModelStarted        = "model.started"
+	EventKindModelDelta          = "model.delta"
+	EventKindToolRequested       = "tool.requested"
+	EventKindApprovalRequired    = "approval.required"
+	EventKindToolStarted         = "tool.started"
+	EventKindToolCompleted       = "tool.completed"
+	EventKindMessageCompleted    = "message.completed"
+	EventKindTurnCompleted       = "turn.completed"
+	EventKindTurnFailed          = "turn.failed"
+	EventKindTurnCancelled       = "turn.cancelled"
 	EventKindSkillActivated      = "skill.activated.v1"
 	EventKindSessionTainted      = "session.tainted.v1"
 	EventKindHookEvaluated       = "hook.evaluated.v1"

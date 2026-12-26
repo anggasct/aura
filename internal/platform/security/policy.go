@@ -176,7 +176,7 @@ func (p *Policy) Effective(ctx context.Context, class principal.Class, origin tu
 			return failClosedModes(snap.configured)
 		}
 	}
-	eff, expired := p.resolveEffectiveWithExpiry(&snap, class, origin, scope, scoped)
+	eff, expired := p.resolveEffectiveWithExpiry(&snap, class, origin, scope, &scoped)
 	if len(expired) > 0 {
 		p.emitExpired(ctx, expired)
 	}
@@ -192,7 +192,8 @@ func (p *Policy) emitExpired(ctx context.Context, notices []ExpiredNotice) {
 	if p.emittedExpiry == nil {
 		p.emittedExpiry = make(map[expiredDedupeKey]struct{})
 	}
-	for _, n := range notices {
+	for i := range notices {
+		n := &notices[i]
 		key := expiredDedupeKey{
 			scope:     n.Scope,
 			sessionID: n.SessionID,
@@ -207,11 +208,11 @@ func (p *Policy) emitExpired(ctx context.Context, notices []ExpiredNotice) {
 			clear(p.emittedExpiry)
 		}
 		p.emittedExpiry[key] = struct{}{}
-		toEmit = append(toEmit, n)
+		toEmit = append(toEmit, *n)
 	}
 	p.mu.Unlock()
-	for _, n := range toEmit {
-		p.onExpired(ctx, n)
+	for i := range toEmit {
+		p.onExpired(ctx, toEmit[i])
 	}
 }
 
@@ -249,7 +250,7 @@ func (p *Policy) LoadBaseSnapshot(ctx context.Context) BaseSnapshot {
 	}
 }
 
-func (p *Policy) ResolveEffective(snap *BaseSnapshot, class principal.Class, origin turn.Origin, scoped ScopedOverrides) EffectiveModes {
+func (p *Policy) ResolveEffective(snap *BaseSnapshot, class principal.Class, origin turn.Origin, scoped *ScopedOverrides) EffectiveModes {
 	eff, _ := p.resolveEffectiveWithExpiry(snap, class, origin, Scope{}, scoped)
 	return eff
 }
@@ -259,8 +260,12 @@ func (p *Policy) resolveEffectiveWithExpiry(
 	class principal.Class,
 	origin turn.Origin,
 	scope Scope,
-	scoped ScopedOverrides,
+	scopedPtr *ScopedOverrides,
 ) (EffectiveModes, []ExpiredNotice) {
+	var scoped ScopedOverrides
+	if scopedPtr != nil {
+		scoped = *scopedPtr
+	}
 	if snap == nil {
 		configured := Default()
 		if p != nil {

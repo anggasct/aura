@@ -630,7 +630,10 @@ func TestLooseningViaProjectBindingAndNonAdminCap(t *testing.T) {
 	now := time.Date(2026, 12, 26, 14, 0, 0, 0, time.UTC)
 	rig := newTestRigWithOptions(t, nil, func(opts *appchannel.HandlerOptions) {
 		opts.Clock = func() time.Time { return now }
-		ss := opts.Sessions.(*testSessionStore)
+		ss, ok := opts.Sessions.(*testSessionStore)
+		if !ok {
+			t.Fatal("expected *testSessionStore")
+		}
 		p, pErr := security.NewPolicyWithScope(
 			security.Default(),
 			nil,
