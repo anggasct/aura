@@ -28,6 +28,7 @@ func ToolDefinition() tools.Definition {
 		Effectful:               true,
 		ExternalSink:            true,
 		ExactDisplay:            true,
+		SafetyGroup:             tools.SafetyGroupCommands,
 		Display:                 []string{"folder", "cwd", "shell", "background", "timeout_seconds", "wait_seconds", "command"},
 		InvalidatesCacheDomains: []string{"workspace"},
 		Validator:               validateArguments,

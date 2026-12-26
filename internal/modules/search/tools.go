@@ -21,6 +21,7 @@ func ToolDefinition() tools.Definition {
 		ExternalSink:         true,
 		UntrustedOutput:      true,
 		ExactDisplay:         true,
+		SafetyGroup:          tools.SafetyGroupAppTool,
 		Display:              []string{"query", "max_results"},
 		SinkRelief:           &tools.SinkRelief{Kind: tools.SinkReliefBoundedQuery, Argument: "query", MaxBytes: MaxQueryBytes},
 		ReadCache:            &tools.ReadCachePolicy{Cacheable: true, Domain: "web", DefaultTTL: 45 * time.Second},

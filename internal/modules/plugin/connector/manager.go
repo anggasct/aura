@@ -249,6 +249,7 @@ func (m *Manager) register(runner *host, cfg *Config, exposed []describedTool) (
 			RequiredCapabilities: slices.Clone(cfg.Capabilities),
 			RequiresApproval:     approved.Effect,
 			Effectful:            approved.Effect,
+			SafetyGroup:          tools.SafetyGroupAppTool,
 			Validator:            m.validator(schema, cfg.MaxMessageBytes),
 		}
 		rule := approval.Rule{

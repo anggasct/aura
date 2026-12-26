@@ -39,18 +39,20 @@ type sendArguments struct {
 
 func SendToolDefinition() tools.Definition {
 	return tools.Definition{
-		Name:           SendToolName,
-		Version:        tools.Version,
-		Description:    "Send an outbound email with recipient, subject, and body via a configured email account.",
-		Channel:        principal.ChannelEmail,
-		Schema:         []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/email_send/v1","type":"object","properties":{"account":{"type":"string","minLength":1,"maxLength":64},"to":{"type":"string","minLength":3,"maxLength":254},"subject":{"type":"string","minLength":1,"maxLength":160},"body":{"type":"string","minLength":1,"maxLength":65536}},"required":["to","subject","body"],"additionalProperties":false}`),
-		Effectful:      true,
-		OptIn:          true,
-		ExternalSink:   true,
-		ExactDisplay:   true,
-		Display:        []string{"to", "account", "subject", "body"},
-		Validator:      validateSendArguments,
-		EffectMetadata: sendEffectMetadata,
+		Name:             SendToolName,
+		Version:          tools.Version,
+		Description:      "Send an outbound email with recipient, subject, and body via a configured email account.",
+		Channel:          principal.ChannelEmail,
+		Schema:           []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/email_send/v1","type":"object","properties":{"account":{"type":"string","minLength":1,"maxLength":64},"to":{"type":"string","minLength":3,"maxLength":254},"subject":{"type":"string","minLength":1,"maxLength":160},"body":{"type":"string","minLength":1,"maxLength":65536}},"required":["to","subject","body"],"additionalProperties":false}`),
+		RequiresApproval: true,
+		Effectful:        true,
+		OptIn:            true,
+		ExternalSink:     true,
+		ExactDisplay:     true,
+		SafetyGroup:      tools.SafetyGroupMessaging,
+		Display:          []string{"to", "account", "subject", "body"},
+		Validator:        validateSendArguments,
+		EffectMetadata:   sendEffectMetadata,
 	}
 }
 

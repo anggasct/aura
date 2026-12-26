@@ -36,6 +36,7 @@ type Card struct {
 	Says            string `json:"says,omitempty"`
 	From            string `json:"from,omitempty"`
 	Outside         bool   `json:"outside,omitempty"`
+	OutsideReason   string `json:"outside_reason,omitempty"`
 	Every           string `json:"every,omitempty"`
 	DetailTruncated bool   `json:"detail_truncated,omitempty"`
 }
@@ -145,6 +146,10 @@ func Format(in *Input) Card {
 	every, _ := capRunes(formatEvery(in), MaxEveryRunes)
 	truncated := titleTruncated || detailTruncated || moreTruncated
 
+	outsideReason := ""
+	if in.Tainted {
+		outsideReason = "Aura has read text from outside in this chat."
+	}
 	card := Card{
 		Title:           title,
 		Detail:          detail,
@@ -152,6 +157,7 @@ func Format(in *Input) Card {
 		Says:            formatSays(in),
 		From:            from,
 		Outside:         in.Tainted,
+		OutsideReason:   outsideReason,
 		Every:           every,
 		DetailTruncated: truncated,
 	}

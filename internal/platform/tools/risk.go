@@ -75,6 +75,9 @@ func (d *Definition) ValidateOperation() error {
 	if !d.ActionCategory.Valid() {
 		return errorf(ErrorCodeDefinitionInvalid, "tool %q declares an unknown action category %q", d.Name, d.ActionCategory)
 	}
+	if d.SafetyGroup != SafetyGroupNone && !d.SafetyGroup.Valid() {
+		return errorf(ErrorCodeDefinitionInvalid, "tool %q declares an unknown safety group %q", d.Name, d.SafetyGroup)
+	}
 	if d.Operation == "" {
 		return d.validateWithoutOperation()
 	}

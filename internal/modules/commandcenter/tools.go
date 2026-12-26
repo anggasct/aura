@@ -70,6 +70,7 @@ func ToolDefinitions() []tools.Definition {
 			Orchestration: true,
 			ExternalSink:  true,
 			ExactDisplay:  true,
+			SafetyGroup:   tools.SafetyGroupCommands,
 			Display:       []string{"run_id", "worker_name", "agent_id", "workspace_mode", "repo_path", "base_ref", "tools", "budget_tokens", "timeout_seconds", "task"},
 			OutputTaint:   outputTaints,
 			Validator:     validateSpawnWorkerArgs,

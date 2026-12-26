@@ -39,6 +39,7 @@ func ToolDefinition() tools.Definition {
 		RequiresApproval:        true,
 		Effectful:               true,
 		ExactDisplay:            true,
+		SafetyGroup:             tools.SafetyGroupCommands,
 		Display:                 []string{"runtime", "output_files", "stdin", "source"},
 		InvalidatesCacheDomains: []string{"workspace"},
 		Validator:               validateToolArguments,

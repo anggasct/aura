@@ -84,6 +84,7 @@ func Catalog() operation.Catalog {
 				Exposure:        operation.ExposureAgent,
 				Risk:            operation.RiskChange,
 				Commit:          operation.CommitExternal,
+				FreshApproval:   true,
 				Sink:            true,
 				UntrustedOutput: true,
 				ReachesNetwork:  true,
