@@ -304,13 +304,12 @@ export function PluginConnectModal({
           <form onSubmit={(e) => void handleSaveSecrets(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {isGoogleApp && (
               <div
-                className="card card-compact"
+                className="card card-compact google-setup-card"
                 data-testid="google-guided-setup"
-                style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
               >
-                <div className="row-actions" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <div className="row-actions google-setup-header">
                   <strong>4-Step Google Setup ({guideStep} of 4)</strong>
-                  <div className="row-actions" style={{ gap: 4 }}>
+                  <div className="row-actions google-setup-steps">
                     {GOOGLE_SETUP_STEPS.map((s) => (
                       <button
                         key={s.number}
@@ -325,16 +324,16 @@ export function PluginConnectModal({
                   </div>
                 </div>
                 {GOOGLE_SETUP_STEPS.filter((s) => s.number === guideStep).map((step) => (
-                  <div key={step.number} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <div style={{ fontWeight: 600, fontSize: 13 }}>
+                  <div key={step.number} className="google-setup-step-body">
+                    <div className="google-setup-step-title">
                       Step {step.number}: {step.title}
                     </div>
-                    <p className="field-hint" style={{ margin: 0 }}>
+                    <p className="field-hint google-setup-step-copy">
                       {step.body}
                     </p>
                     {step.number === 3 && (
-                      <div className="row-actions" style={{ gap: 8, marginTop: 4, flexWrap: 'wrap' }}>
-                        <code style={{ fontSize: 11.5 }}>http://127.0.0.1/callback</code>
+                      <div className="row-actions google-setup-redirect-row">
+                        <code className="google-setup-redirect-code">http://127.0.0.1/callback</code>
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"

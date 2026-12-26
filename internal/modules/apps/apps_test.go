@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -117,6 +118,26 @@ func TestHonestPresetsCatalogAndPlatformGating(t *testing.T) {
 			foundContext7 = true
 			if p.PinnedPackage == nil || !strings.HasPrefix(p.PinnedPackage.Integrity, "sha512-") {
 				t.Fatalf("context7 must pin sha512 SRI package: %+v", p)
+			}
+		}
+		if p.PinnedPackage != nil {
+			rawB64, ok := strings.CutPrefix(p.PinnedPackage.Integrity, "sha512-")
+			if !ok {
+				t.Fatalf("preset %s integrity missing sha512- prefix", p.ID)
+			}
+			decoded, decErr := base64.StdEncoding.DecodeString(rawB64)
+			if decErr != nil || len(decoded) != 64 {
+				t.Fatalf("preset %s integrity is not a valid 64-byte sha512 base64 digest: %v len=%d", p.ID, decErr, len(decoded))
+			}
+			if len(p.PinnedPackage.Dependencies) == 0 {
+				t.Fatalf("preset %s missing pinned transitive dependencies", p.ID)
+			}
+			for _, dep := range p.PinnedPackage.Dependencies {
+				depB64, depOK := strings.CutPrefix(dep.Integrity, "sha512-")
+				depBytes, depErr := base64.StdEncoding.DecodeString(depB64)
+				if !depOK || depErr != nil || len(depBytes) != 64 {
+					t.Fatalf("preset %s dep %s has invalid sha512 integrity", p.ID, dep.InstallPath)
+				}
 			}
 		}
 	}

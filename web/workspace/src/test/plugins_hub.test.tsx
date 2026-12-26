@@ -215,6 +215,15 @@ function makeMockClient(catalog = sampleCatalog()) {
   const putSecret = vi.fn().mockResolvedValue({ name: 'aura_github_token' });
   const executeUnlockedOperation = vi.fn().mockResolvedValue({ data: { id: 'gmail', state: 'active' } });
   const executeOperation = vi.fn().mockResolvedValue({ data: {} });
+  const challengeAppConnect = vi.fn().mockResolvedValue({
+    nonce: 'op-n1',
+    device_id: 'dev-1',
+    expires_at: '2026-12-26T13:00:00Z',
+  });
+  const connectApp = vi.fn().mockResolvedValue({
+    app: { id: 'google-drive', kind: 'builtin', name: 'Google Drive', state: 'connected' },
+    state: { app_id: 'google-drive', state: 'connected', granted_scopes: [] },
+  });
   const startPluginOAuth = vi.fn().mockResolvedValue({
     status: 'ready',
     authorize_url: 'https://accounts.google.com/o/oauth2/v2/auth?state=st-1',
@@ -246,6 +255,8 @@ function makeMockClient(catalog = sampleCatalog()) {
       base_revision: 7,
       payload_sha256: 'abc',
     }),
+    challengeAppConnect,
+    connectApp,
     applyPatch,
     putSecret,
     executeOperation,
@@ -258,6 +269,8 @@ function makeMockClient(catalog = sampleCatalog()) {
     client,
     applyPatch,
     putSecret,
+    challengeAppConnect,
+    connectApp,
     executeOperation,
     executeUnlockedOperation,
     startPluginOAuth,
@@ -456,7 +469,8 @@ describe('PluginsHubScreen', () => {
     expect(screen.getByTestId('discover-helper-runtime-context7').textContent).toContain('Helper runtime needed (35 MB)');
 
     fireEvent.click(screen.getByTestId('discover-show-how-google-calendar'));
-    expect(screen.getByTestId('discover-how-panel-google-calendar')).toBeTruthy();
+    const howText = screen.getByTestId('discover-how-panel-google-calendar').textContent || '';
+    expect(howText).not.toMatch(/Landlock|browser-linux|x86_64|ARM64/);
 
     fireEvent.click(screen.getByTestId('google-oauth-setup-btn'));
     expect(screen.getByTestId('google-guided-setup')).toBeTruthy();
@@ -474,5 +488,81 @@ describe('PluginsHubScreen', () => {
     fireEvent.click(screen.getByTestId('plugin-connect-save-secrets-btn'));
     await waitFor(() => expect(screen.getByTestId('plugin-connect-error')).toBeTruthy());
     expect(putSecret).not.toHaveBeenCalled();
+  });
+
+  it('adds built-in official apps offline via /v1/app/apps/connect and supports switching back with Use Aura version', async () => {
+    const cat = sampleCatalog();
+    cat.registry_status = { enabled: false, reachable: false };
+    cat.installed.plugins[1].manual_override = true;
+    cat.discover.push(
+      {
+        id: 'google-drive',
+        kind: 'connector',
+        category: 'google_workspace',
+        category_label: 'Google Workspace',
+        name: 'Google Drive',
+        description: 'Search and read Google Drive files.',
+        icon_key: 'folder',
+        auth_kind: 'oauth2',
+        install_source: 'builtin',
+        installed: false,
+        built_in: true,
+        available: true,
+        required_secrets: [],
+        egress: ['www.googleapis.com'],
+        tools_preview: ['Search', 'Read'],
+      },
+      {
+        id: 'playwright',
+        kind: 'mcp_preset',
+        category: 'curated_mcp',
+        category_label: 'Curated MCP Presets',
+        name: 'Playwright',
+        description: 'Automate a headless browser.',
+        icon_key: 'globe',
+        auth_kind: 'none',
+        install_source: 'mcp_preset',
+        installed: false,
+        available: false,
+        unavailable_reason: 'needs_browser_capability',
+        required_secrets: [],
+        egress: [],
+        tools_preview: ['Navigate'],
+      },
+    );
+
+    const { client, connectApp, challengeAppConnect, executeOperation } = makeMockClient(cat);
+    render(<PluginsHubScreen client={client} personas={SAMPLE_PERSONAS} deviceId="dev-1" />);
+
+    await waitFor(() => expect(screen.getByTestId('discover-add-google-drive')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('discover-add-google-drive'));
+
+    await waitFor(() => expect(connectApp).toHaveBeenCalledTimes(1));
+    expect(challengeAppConnect).toHaveBeenCalledWith(expect.any(String));
+    expect(connectApp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        app_id: 'google-drive',
+        kind: 'builtin',
+        enable_personas: ['main'],
+        unlock_proof: expect.objectContaining({ nonce: 'n1' }),
+      }),
+    );
+    expect(executeOperation).not.toHaveBeenCalledWith('plugin.install', expect.anything());
+
+    fireEvent.click(screen.getByTestId('installed-plugin-use-builtin-github'));
+    await waitFor(() => expect(connectApp).toHaveBeenCalledTimes(2));
+    expect(connectApp).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        app_id: 'github',
+        kind: 'builtin',
+        use_builtin: true,
+        unlock_proof: expect.objectContaining({ nonce: 'n1' }),
+      }),
+    );
+
+    fireEvent.click(screen.getByTestId('discover-show-how-playwright'));
+    const pwHowText = screen.getByTestId('discover-how-panel-playwright').textContent || '';
+    expect(pwHowText).toContain('Settings → Capabilities');
+    expect(pwHowText).not.toContain('browser-linux');
   });
 });

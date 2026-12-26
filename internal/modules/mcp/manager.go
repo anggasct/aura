@@ -528,6 +528,74 @@ func (m *Manager) pluginLock(id string) *sync.Mutex {
 	return lock
 }
 
+func (m *Manager) UpsertServer(ctx context.Context, srv *ServerConfig) error {
+	if ctx == nil {
+		return Errorf(ErrConfigInvalid, "context must not be nil")
+	}
+	if srv == nil || strings.TrimSpace(srv.Name) == "" {
+		return Errorf(ErrConfigInvalid, "server config with name is required")
+	}
+	if err := ValidateServer(srv, srv.Name); err != nil {
+		return err
+	}
+	cloned := *srv
+	cloned.Args = slices.Clone(srv.Args)
+	cloned.ReadOnlyPaths = slices.Clone(srv.ReadOnlyPaths)
+	cloned.EgressHosts = slices.Clone(srv.EgressHosts)
+	cloned.Capabilities = slices.Clone(srv.Capabilities)
+	if srv.Environment != nil {
+		cloned.Environment = maps.Clone(srv.Environment)
+	}
+	key := cloned.Name
+
+	lock := m.pluginLock("mcp:" + key)
+	lock.Lock()
+	defer lock.Unlock()
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return Errorf(ErrServerUnavailable, "manager is closed")
+	}
+	oldClient := m.clients[key]
+	oldTools := slices.Clone(m.registeredTools[key])
+	delete(m.clients, key)
+	delete(m.registeredTools, key)
+	delete(m.failures, key)
+	for _, name := range oldTools {
+		delete(m.toolOwners, name)
+	}
+	replaced := false
+	for i := range m.cfg.Servers {
+		if m.cfg.Servers[i].Name == cloned.Name {
+			m.cfg.Servers[i] = cloned
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		m.cfg.Servers = append(m.cfg.Servers, cloned)
+	}
+	transport := m.customTransports[key]
+	m.mu.Unlock()
+
+	if oldClient != nil {
+		_ = oldClient.DrainAndClose(ctx, defaultMCPDrainGrace)
+	}
+	if m.trustRegistry != nil {
+		if digest, dErr := ComputeConfigDigest(&cloned); dErr == nil {
+			_ = m.trustRegistry.ApproveConfig(ctx, cloned.Name, digest)
+		}
+	}
+	target := startTarget{key: key, server: &cloned}
+	err := m.startServer(ctx, &target, transport)
+	if err != nil {
+		m.recordOutcome(ctx, key, err)
+		return err
+	}
+	return nil
+}
+
 func (m *Manager) UpsertPlugin(ctx context.Context, srv *PluginServer, drainGrace time.Duration) error {
 	if ctx == nil {
 		return Errorf(ErrConfigInvalid, "context must not be nil")

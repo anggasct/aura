@@ -1149,6 +1149,34 @@ export interface PluginOAuthCompleteResponse {
   account_label?: string;
 }
 
+export interface AppConnectRequest {
+  app_id: string;
+  kind: 'builtin' | 'mcp_preset' | 'custom_mcp' | string;
+  preset_id?: string;
+  credentials?: Record<string, string>;
+  initial_rules?: Record<string, string>;
+  enable_personas?: string[];
+  install_runtime?: boolean;
+  use_builtin?: boolean;
+  requested_scopes?: string[];
+  unlock_proof?: UnlockProof;
+}
+
+export interface AppConnectResponse {
+  app: AppsListResponse['apps'][number];
+  oauth_start?: PluginOAuthStartResponse;
+  state: {
+    app_id: string;
+    state: string;
+    reason_code?: string;
+    account_label?: string;
+    grant_status?: string;
+    granted_scopes: string[];
+    missing_scopes?: string[];
+    disabled_functions?: string[];
+  };
+}
+
 export interface AppsListResponse {
   apps: Array<{
     id: string;

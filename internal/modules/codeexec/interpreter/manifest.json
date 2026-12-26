@@ -40,7 +40,7 @@
         "linux/arm64": {
           "archive": "node-v26.13.0-linux-arm64.tar.gz",
           "download_url": "https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-arm64.tar.gz",
-          "sha256": "c7e3b9f5a4d2c1e0b8a7f6d5c4b3a2e1f0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b5",
+          "sha256": "439e9c438acdf6a6ffe47418da709153d66c4bed812e30a473faacb107dd2791",
           "executable": "node-v26.13.0-linux-arm64/bin/node"
         }
       }

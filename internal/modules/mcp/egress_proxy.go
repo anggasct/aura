@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"context"
 	"io"
 	"net"
 	"net/http"
@@ -13,20 +12,22 @@ import (
 )
 
 const (
-	egressProxyDialTimeout    = 15 * time.Second
-	egressProxyReadHeaderTime = 10 * time.Second
+	egressProxyDialTimeout     = 15 * time.Second
+	egressProxyReadHeaderTime  = 10 * time.Second
+	maxEgressProxyForwardBytes = 32 << 20
 )
 
 type egressProxy struct {
-	listener net.Listener
-	server   *http.Server
-	allowed  map[string]struct{}
-	resolver egress.Resolver
-	closeMu  sync.Mutex
-	closed   bool
+	listener  net.Listener
+	server    *http.Server
+	allowed   map[string]struct{}
+	resolver  egress.Resolver
+	transport http.RoundTripper
+	closeMu   sync.Mutex
+	closed    bool
 }
 
-func startEgressProxy(ctx context.Context, allowedHosts []string, resolver egress.Resolver) (*egressProxy, error) {
+func parseAllowedEgressHosts(allowedHosts []string) (map[string]struct{}, error) {
 	if len(allowedHosts) == 0 {
 		return nil, Errorf(ErrConfigInvalid, "at least one allowed egress host is required")
 	}
@@ -44,15 +45,26 @@ func startEgressProxy(ctx context.Context, allowedHosts []string, resolver egres
 	if len(allowed) == 0 {
 		return nil, Errorf(ErrConfigInvalid, "at least one allowed egress host is required")
 	}
-	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
+	return allowed, nil
+}
+
+func serveEgressProxyOnListener(ln net.Listener, allowedHosts []string, resolver egress.Resolver) (*egressProxy, error) {
+	if ln == nil {
+		return nil, Errorf(ErrConfigInvalid, "listener must not be nil")
+	}
+	allowed, err := parseAllowedEgressHosts(allowedHosts)
 	if err != nil {
-		return nil, Errorf(ErrServerUnavailable, "egress proxy listener failed")
+		return nil, err
+	}
+	transport := egress.NewClient(resolver).Transport
+	if transport == nil {
+		transport = http.DefaultTransport
 	}
 	p := &egressProxy{
-		listener: ln,
-		allowed:  allowed,
-		resolver: resolver,
+		listener:  ln,
+		allowed:   allowed,
+		resolver:  resolver,
+		transport: transport,
 	}
 	p.server = &http.Server{
 		Handler:           p,
@@ -174,11 +186,7 @@ func (p *egressProxy) handleHTTPForward(w http.ResponseWriter, r *http.Request) 
 	outReq.RequestURI = ""
 	outReq.Header.Del("Proxy-Connection")
 	outReq.Header.Del("Proxy-Authorization")
-	transport := egress.NewClient(p.resolver).Transport
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	resp, err := transport.RoundTrip(outReq)
+	resp, err := p.transport.RoundTrip(outReq)
 	if err != nil {
 		http.Error(w, "upstream request failed", http.StatusBadGateway)
 		return
@@ -190,5 +198,5 @@ func (p *egressProxy) handleHTTPForward(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, maxEgressProxyForwardBytes))
 }

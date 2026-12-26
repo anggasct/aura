@@ -554,11 +554,7 @@ func (c *Client) oauthProvider(ctx context.Context, oauthClient *http.Client) (*
 		tokens = vs
 		vaultStore = vs
 	} else if strings.TrimSpace(oauth.TokenStore) != "" {
-		fileStore, err := NewFileTokenStore(oauth.TokenStore)
-		if err != nil {
-			return nil, err
-		}
-		tokens = fileStore
+		return nil, Errorf(ErrAuthRequired, "server %q requires secret vault for oauth token storage", c.cfg.Name)
 	}
 
 	var clientID, clientSecret string

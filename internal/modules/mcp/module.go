@@ -166,6 +166,27 @@ func (m *Module) HealthChecks() []health.RegisteredCheck {
 	}
 }
 
+func (m *Module) UpsertServer(ctx context.Context, srv *ServerConfig) error {
+	if m == nil || m.manager == nil {
+		return Errorf(ErrServerUnavailable, "mcp module is not available")
+	}
+	if err := m.manager.UpsertServer(ctx, srv); err != nil {
+		return err
+	}
+	replaced := false
+	for i := range m.servers {
+		if m.servers[i].Name == srv.Name {
+			m.servers[i] = *srv
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		m.servers = append(m.servers, *srv)
+	}
+	return nil
+}
+
 func (m *Module) UpsertPlugin(ctx context.Context, srv *PluginServer, drainGrace time.Duration) error {
 	if m == nil || m.manager == nil {
 		return Errorf(ErrServerUnavailable, "mcp manager is not configured")

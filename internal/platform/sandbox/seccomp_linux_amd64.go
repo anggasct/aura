@@ -55,8 +55,8 @@ type seccompCheck struct {
 	values []uint32
 }
 
-func argEquals(arg int, value uint32) seccompCheck {
-	return seccompCheck{kind: checkArgEquals, arg: arg, values: []uint32{value}}
+func arg0Equals(value uint32) seccompCheck {
+	return seccompCheck{kind: checkArgEquals, arg: 0, values: []uint32{value}}
 }
 
 func arg0Equals64(value uint32) seccompCheck {
@@ -79,8 +79,8 @@ func maskSet(arg int, mask uint32) seccompCheck {
 	return seccompCheck{kind: checkMaskSet, arg: arg, values: []uint32{mask}}
 }
 
-func argMaskedIn64(arg int, mask uint32, values ...uint32) seccompCheck {
-	return seccompCheck{kind: checkArgMaskedEquals64, arg: arg, mask: mask, values: values}
+func socketTypeIn(values ...uint32) seccompCheck {
+	return seccompCheck{kind: checkArgMaskedEquals64, arg: 1, mask: browserSocketTypeMask, values: values}
 }
 
 type seccompBranch struct {
@@ -154,7 +154,7 @@ func baseSyscalls() []int {
 
 func sharedRules() []seccompRule {
 	return []seccompRule{
-		allowWhen(unix.SYS_PRLIMIT64, argEquals(0, 0)),
+		allowWhen(unix.SYS_PRLIMIT64, arg0Equals(0)),
 		allowWhen(unix.SYS_FCNTL, argNotIn(1, unix.F_SETOWN, unix.F_SETOWN_EX, unix.F_SETSIG)),
 		allowWhen(unix.SYS_RENAMEAT2, maskClear(4, ^uint32(seccompRenameAllowedFlags))),
 		failWith(unix.SYS_CLONE3, syscall.ENOSYS),
@@ -215,7 +215,7 @@ func interpreterProfile() seccompProfile {
 	rules := append(sharedRules(),
 		allowWhen(unix.SYS_CLONE, maskClear(0, seccompNamespaceFlags)),
 		failWith(unix.SYS_PRCTL, syscall.EPERM),
-		allowWhen(unix.SYS_SOCKETPAIR, argEquals(0, unix.AF_UNIX)),
+		allowWhen(unix.SYS_SOCKETPAIR, arg0Equals(unix.AF_UNIX)),
 	)
 	rules = append(rules, failAll(syscall.EACCES, unix.SYS_SOCKET, unix.SYS_CONNECT, unix.SYS_BIND)...)
 	rules = append(rules, failAll(syscall.ENOSYS, unix.SYS_IO_URING_SETUP, unix.SYS_PIDFD_OPEN, unix.SYS_PIDFD_SEND_SIGNAL, unix.SYS_OPEN)...)
@@ -229,18 +229,18 @@ func browserProfile() seccompProfile {
 		allowAnyOf(unix.SYS_SOCKET, unix.SECCOMP_RET_KILL_PROCESS,
 			matchAllow(
 				arg0Equals64(unix.AF_INET),
-				argMaskedIn64(1, browserSocketTypeMask, unix.SOCK_STREAM),
+				socketTypeIn(unix.SOCK_STREAM),
 			),
 			matchAllow(
 				arg0Equals64(unix.AF_UNIX),
-				argMaskedIn64(1, browserSocketTypeMask, unix.SOCK_STREAM, unix.SOCK_DGRAM, unix.SOCK_SEQPACKET),
+				socketTypeIn(unix.SOCK_STREAM, unix.SOCK_DGRAM, unix.SOCK_SEQPACKET),
 			),
 			matchErrno(syscall.EAFNOSUPPORT, arg0Equals64(unix.AF_INET6)),
 			matchErrno(syscall.EACCES, arg0Equals64(unix.AF_NETLINK)),
 		),
 		allowWhen(unix.SYS_SOCKETPAIR,
 			arg0Equals64(unix.AF_UNIX),
-			argMaskedIn64(1, browserSocketTypeMask, unix.SOCK_STREAM, unix.SOCK_DGRAM, unix.SOCK_SEQPACKET),
+			socketTypeIn(unix.SOCK_STREAM, unix.SOCK_DGRAM, unix.SOCK_SEQPACKET),
 		),
 		allowWhen(unix.SYS_CLONE, maskClear(0, ^browserCloneAllowedFlags)),
 		allowWhen(unix.SYS_UNSHARE, maskClear(0, ^browserUnshareAllowedFlags)),
@@ -260,6 +260,39 @@ func browserProfile() seccompProfile {
 	return seccompProfile{allow: allow, rules: rules}
 }
 
+func mcpNodeProfile() seccompProfile {
+	allow := slices.DeleteFunc(baseSyscalls(), func(nr int) bool { return slices.Contains(metadataSyscalls(), nr) })
+	allow = append(allow, interpreterAdditions()...)
+	allow = append(allow,
+		unix.SYS_CONNECT,
+		unix.SYS_SETSOCKOPT,
+		unix.SYS_SHUTDOWN,
+		unix.SYS_SENDMSG,
+		unix.SYS_RECVMSG,
+	)
+	rules := append(sharedRules(),
+		allowWhen(unix.SYS_CLONE, maskClear(0, seccompNamespaceFlags)),
+		failWith(unix.SYS_PRCTL, syscall.EPERM),
+		allowWhen(unix.SYS_SOCKETPAIR, arg0Equals(unix.AF_UNIX)),
+		allowAnyOf(unix.SYS_SOCKET, unix.SECCOMP_RET_KILL_PROCESS,
+			matchAllow(
+				arg0Equals64(unix.AF_INET),
+				socketTypeIn(unix.SOCK_STREAM),
+			),
+			matchAllow(
+				arg0Equals64(unix.AF_UNIX),
+				socketTypeIn(unix.SOCK_STREAM, unix.SOCK_DGRAM),
+			),
+			matchErrno(syscall.EAFNOSUPPORT, arg0Equals64(unix.AF_INET6)),
+			matchErrno(syscall.EACCES, arg0Equals64(unix.AF_NETLINK)),
+		),
+	)
+	rules = append(rules, failAll(syscall.EACCES, unix.SYS_BIND, unix.SYS_LISTEN)...)
+	rules = append(rules, failAll(syscall.ENOSYS, unix.SYS_IO_URING_SETUP, unix.SYS_PIDFD_OPEN, unix.SYS_PIDFD_SEND_SIGNAL, unix.SYS_OPEN)...)
+	rules = append(rules, failAll(syscall.EPERM, metadataSyscalls()...)...)
+	return seccompProfile{allow: allow, rules: rules}
+}
+
 func buildProfile(profile Profile, pid uint32) (seccompProfile, error) {
 	switch profile {
 	case ProfileBase, ProfileReadOnly:
@@ -275,11 +308,13 @@ func buildProfile(profile Profile, pid uint32) (seccompProfile, error) {
 		rules := append(sharedRules(),
 			allowWhen(unix.SYS_CLONE, maskClear(0, seccompNamespaceFlags), maskSet(0, unix.CLONE_THREAD)),
 			failWith(unix.SYS_PRCTL, syscall.EPERM),
-			allowWhen(unix.SYS_TGKILL, argEquals(0, pid)),
+			allowWhen(unix.SYS_TGKILL, arg0Equals(pid)),
 		)
 		return seccompProfile{allow: allow, rules: rules}, nil
 	case ProfileInterpreter:
 		return interpreterProfile(), nil
+	case ProfileMCPNode:
+		return mcpNodeProfile(), nil
 	case ProfileBrowser, ProfileDesktop:
 		return browserProfile(), nil
 	default:

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"golang.org/x/sys/unix"
 )
 
 const sessionCloseGrace = 2 * time.Second
@@ -52,6 +53,19 @@ func launchSession(ctx context.Context, cgroups *cgroupHost, req *SessionRequest
 	if err != nil {
 		return nil, err
 	}
+	var hostProxySock, childProxySock *os.File
+	mcpProxyFD := 0
+	keepFDsEnd := uint(defaultKeepFDsEnd)
+	if req.ProxyHandler != nil {
+		pair, spErr := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+		if spErr != nil {
+			return nil, Errorf(ErrorCodeSandboxInitFailed, "create proxy socketpair: %v", spErr)
+		}
+		hostProxySock = os.NewFile(uintptr(pair[0]), "mcp-proxy-host")
+		childProxySock = os.NewFile(uintptr(pair[1]), "mcp-proxy-child")
+		mcpProxyFD = 5
+		keepFDsEnd = 6
+	}
 	payload, err := json.Marshal(childConfig{
 		Profile:            spec.Profile,
 		WorkingDir:         spec.WorkingDir,
@@ -62,22 +76,28 @@ func launchSession(ctx context.Context, cgroups *cgroupHost, req *SessionRequest
 		Limits:             spec.Limits,
 		Command:            resolved,
 		Args:               req.Arguments,
+		MCPProxyFD:         mcpProxyFD,
+		KeepFDsEnd:         keepFDsEnd,
 	})
 	if err != nil {
+		closeFiles(hostProxySock, childProxySock)
 		return nil, Errorf(ErrorCodeSandboxInitFailed, "encode child config: %v", err)
 	}
 	configR, configW, err := os.Pipe()
 	if err != nil {
+		closeFiles(hostProxySock, childProxySock)
 		return nil, Errorf(ErrorCodeSandboxInitFailed, "config pipe: %v", err)
 	}
 	errR, errW, err := os.Pipe()
 	if err != nil {
+		closeFiles(hostProxySock, childProxySock)
 		_ = configR.Close()
 		_ = configW.Close()
 		return nil, Errorf(ErrorCodeSandboxInitFailed, "error pipe: %v", err)
 	}
 	stdinR, stdinW, err := os.Pipe()
 	if err != nil {
+		closeFiles(hostProxySock, childProxySock)
 		_ = configR.Close()
 		_ = configW.Close()
 		_ = errR.Close()
@@ -86,6 +106,7 @@ func launchSession(ctx context.Context, cgroups *cgroupHost, req *SessionRequest
 	}
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
+		closeFiles(hostProxySock, childProxySock)
 		_ = configR.Close()
 		_ = configW.Close()
 		_ = errR.Close()
@@ -96,6 +117,7 @@ func launchSession(ctx context.Context, cgroups *cgroupHost, req *SessionRequest
 	}
 	created, err := cgroups.newCgroup(&spec.Limits)
 	if err != nil {
+		closeFiles(hostProxySock, childProxySock)
 		closeAll(configR, configW, errR, errW, stdinR, stdinW, stdoutR, stdoutW)
 		return nil, err
 	}
@@ -107,6 +129,9 @@ func launchSession(ctx context.Context, cgroups *cgroupHost, req *SessionRequest
 	cmd.Stdin = stdinR
 	cmd.Stdout = stdoutW
 	cmd.ExtraFiles = []*os.File{configR, errW}
+	if childProxySock != nil {
+		cmd.ExtraFiles = append(cmd.ExtraFiles, childProxySock)
+	}
 	cmd.SysProcAttr = childSysProcAttr()
 
 	ls := &linuxSession{
@@ -122,10 +147,15 @@ func launchSession(ctx context.Context, cgroups *cgroupHost, req *SessionRequest
 		brokenTap: make(chan struct{}),
 	}
 	abort := func(setupErr error) (*Session, error) {
+		if ls.proxyStop != nil {
+			ls.proxyStop()
+			ls.proxyStop = nil
+		}
 		if cmd.Process != nil {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			<-ls.reapDone
 		}
+		closeFiles(hostProxySock, childProxySock)
 		closeAll(configR, configW, errR, errW, stdinR, stdinW, stdoutR, stdoutW)
 		_ = cg.destroy()
 		return nil, setupErr
@@ -139,6 +169,8 @@ func launchSession(ctx context.Context, cgroups *cgroupHost, req *SessionRequest
 		close(ls.reapDone)
 	}()
 	_ = configR.Close()
+	closeFiles(childProxySock)
+	childProxySock = nil
 	_, _ = configW.Write(payload)
 	_ = configW.Close()
 	_ = errW.Close()
@@ -147,6 +179,21 @@ func launchSession(ctx context.Context, cgroups *cgroupHost, req *SessionRequest
 
 	if err := cg.attach(ls.pid); err != nil {
 		return abort(Errorf(ErrorCodeSandboxInitFailed, "attach child to cgroup: %v", pathlessCause(err)))
+	}
+
+	if hostProxySock != nil {
+		ln, _, recvErr := receiveProxyListener(ctx, hostProxySock, setupWait(req))
+		closeFiles(hostProxySock)
+		hostProxySock = nil
+		if recvErr != nil {
+			return abort(recvErr)
+		}
+		stopFn, startErr := req.ProxyHandler(ln)
+		if startErr != nil {
+			_ = ln.Close()
+			return abort(startErr)
+		}
+		ls.proxyStop = stopFn
 	}
 
 	if err := awaitChildSetup(errR, setupWait(req)); err != nil {
@@ -183,6 +230,7 @@ type linuxSession struct {
 	reapErr     error
 	closed      bool
 	watchStop   context.CancelFunc
+	proxyStop   func()
 	pendingLine bool
 	brokenFlag  atomic.Bool
 	brokenTap   chan struct{}
@@ -232,9 +280,14 @@ func (ls *linuxSession) close(_ context.Context) error {
 	pid := ls.pid
 	watchStop := ls.watchStop
 	ls.watchStop = nil
+	proxyStop := ls.proxyStop
+	ls.proxyStop = nil
 	ls.mu.Unlock()
 	if watchStop != nil {
 		watchStop()
+	}
+	if proxyStop != nil {
+		proxyStop()
 	}
 
 	_ = syscall.Kill(-pid, syscall.SIGTERM)

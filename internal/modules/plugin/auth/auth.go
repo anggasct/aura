@@ -167,28 +167,30 @@ func ValidAuthorizeParam(key, value string) bool {
 }
 
 type Options struct {
-	Dir             string
-	Secrets         SecretResolver
-	Vault           VaultStore
-	AccountResolver AccountResolver
-	HTTPClient      *http.Client
-	Redactor        Redactor
-	Now             func() time.Time
-	Listen          func(ctx context.Context, address string) (net.Listener, error)
+	Dir                  string
+	Secrets              SecretResolver
+	Vault                VaultStore
+	AllowLegacyFileStore bool
+	AccountResolver      AccountResolver
+	HTTPClient           *http.Client
+	Redactor             Redactor
+	Now                  func() time.Time
+	Listen               func(ctx context.Context, address string) (net.Listener, error)
 }
 
 type factory func(r *Registry, spec *Spec) (Strategy, error)
 
 type Registry struct {
-	dir             string
-	secrets         SecretResolver
-	vault           VaultStore
-	accountResolver AccountResolver
-	tokenHTTP       *http.Client
-	redactor        Redactor
-	now             func() time.Time
-	listen          func(ctx context.Context, address string) (net.Listener, error)
-	factories       map[string]factory
+	dir                  string
+	secrets              SecretResolver
+	vault                VaultStore
+	allowLegacyFileStore bool
+	accountResolver      AccountResolver
+	tokenHTTP            *http.Client
+	redactor             Redactor
+	now                  func() time.Time
+	listen               func(ctx context.Context, address string) (net.Listener, error)
+	factories            map[string]factory
 
 	webMu      sync.Mutex
 	webPending map[string]pendingWebLogin
@@ -214,14 +216,15 @@ func NewRegistry(opts *Options) (*Registry, error) {
 		}
 	}
 	return &Registry{
-		dir:             filepath.Clean(opts.Dir),
-		secrets:         opts.Secrets,
-		vault:           opts.Vault,
-		accountResolver: opts.AccountResolver,
-		tokenHTTP:       newTokenClient(opts.HTTPClient),
-		redactor:        opts.Redactor,
-		now:             now,
-		listen:          listen,
+		dir:                  filepath.Clean(opts.Dir),
+		secrets:              opts.Secrets,
+		vault:                opts.Vault,
+		allowLegacyFileStore: opts.AllowLegacyFileStore,
+		accountResolver:      opts.AccountResolver,
+		tokenHTTP:            newTokenClient(opts.HTTPClient),
+		redactor:             opts.Redactor,
+		now:                  now,
+		listen:               listen,
 		factories: map[string]factory{
 			KindNone:           newNone,
 			KindStaticSecret:   newStaticSecret,

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anggasct/aura/internal/modules/plugin/auth"
@@ -44,6 +45,7 @@ type Service struct {
 	builtInManifests    map[string][]byte
 	executablePath      string
 	emptyWorkDir        string
+	serverDigestMu      sync.Mutex
 	serverBinaryDigest  string
 	grantedScopesLookup func(ctx context.Context, pluginID string) []string
 	now                 func() time.Time
@@ -654,6 +656,13 @@ func (s *Service) activeWebInteractive(ctx context.Context, id string) (auth.Web
 		return nil, Errorf(ErrInvalidArgument, "the plugin does not support browser oauth login")
 	}
 	return web, nil
+}
+
+func (s *Service) LookupPendingOAuthPlugin(state string) (pluginID string, found bool) {
+	if s == nil || s.auth == nil {
+		return "", false
+	}
+	return s.auth.LookupPendingPlugin(state)
 }
 
 func (s *Service) BeginWebOAuthLogin(ctx context.Context, id, callbackURL string) (auth.WebLoginStart, error) {

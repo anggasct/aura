@@ -85,6 +85,16 @@ func TestDefaultManifestEnvironmentEntriesAreEffective(t *testing.T) {
 	if _, ok := manifest.LookupForPlatform("javascript", "linux", "arm64"); !ok {
 		t.Fatal("javascript runtime missing linux/arm64 platform")
 	}
+	store, err := NewStore(t.TempDir(), manifest, nil)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if _, err := store.lookupForPlatform("javascript", "darwin", "arm64"); !fault.HasCode(err, ErrorCodeUnsupportedPlatform) {
+		t.Fatalf("unsupported platform lookup err = %v, want %s", err, ErrorCodeUnsupportedPlatform)
+	}
+	if _, err := store.lookupForPlatform("javascript", "linux", "arm64"); err != nil {
+		t.Fatalf("linux/arm64 lookup failed: %v", err)
+	}
 }
 
 func validRuntime() Runtime {

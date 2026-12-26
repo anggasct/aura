@@ -46,9 +46,10 @@ type tokenFile struct {
 }
 
 type tokenStore struct {
-	dir   string
-	id    string
-	vault VaultStore
+	dir             string
+	id              string
+	vault           VaultStore
+	allowLegacyFile bool
 }
 
 func VaultNameForPluginOAuth(pluginID string) string {
@@ -141,6 +142,9 @@ func (s *tokenStore) loadContext(ctx context.Context) (tokenFile, bool, error) {
 			return tokenFile{}, false, err
 		}
 		return legacy, true, nil
+	}
+	if !s.allowLegacyFile {
+		return tokenFile{}, false, fault.New(ErrUnavailable, "secret vault is required for oauth token storage")
 	}
 	return s.loadLegacyFile()
 }
@@ -248,6 +252,9 @@ func (s *tokenStore) saveContext(ctx context.Context, stored *tokenFile) error {
 		_ = s.shredLegacyTokenFile()
 		return nil
 	}
+	if !s.allowLegacyFile {
+		return fault.New(ErrUnavailable, "secret vault is required to store oauth tokens")
+	}
 	ns, err := s.namespace(true)
 	if err != nil {
 		return asUnavailable(err, "the token cannot be stored")
@@ -321,7 +328,12 @@ func (s *tokenStore) eraseContext(ctx context.Context) error {
 }
 
 func (r *Registry) store(id string) *tokenStore {
-	return &tokenStore{dir: r.dir, id: id, vault: r.vault}
+	return &tokenStore{
+		dir:             r.dir,
+		id:              id,
+		vault:           r.vault,
+		allowLegacyFile: r.allowLegacyFileStore,
+	}
 }
 
 func (r *Registry) Erase(id string) error {

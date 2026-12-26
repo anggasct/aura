@@ -388,6 +388,11 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 		},
 		{
 			Method: http.MethodGet,
+			Path:   "/v1/app/apps/oauth/callback",
+			Auth:   "public",
+		},
+		{
+			Method: http.MethodGet,
 			Path:   "/v1/app/apps/:id/oauth/callback",
 			Auth:   "public",
 		},

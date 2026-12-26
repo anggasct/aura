@@ -43,6 +43,7 @@ type childConfig struct {
 	Args               []string      `json:"args"`
 	Canary             *canaryTarget `json:"canary,omitempty"`
 	BrowserProxyFD     int           `json:"browser_proxy_fd,omitempty"`
+	MCPProxyFD         int           `json:"mcp_proxy_fd,omitempty"`
 	KeepFDsEnd         uint          `json:"keep_fds_end,omitempty"`
 }
 
@@ -143,6 +144,18 @@ func setupChild(cfg *childConfig, errFD int) error {
 		}
 		cfg.Args = append(cfg.Args, "--proxy-server=socks5://127.0.0.1:"+strconv.Itoa(int(port)))
 	}
+	if cfg.MCPProxyFD > 0 {
+		port, err := prepareMCPNetnsProxy(cfg.MCPProxyFD)
+		if err != nil {
+			return err
+		}
+		proxyURL := "http://127.0.0.1:" + strconv.Itoa(int(port))
+		cfg.AllowEnv = append(cfg.AllowEnv,
+			"HTTP_PROXY="+proxyURL,
+			"HTTPS_PROXY="+proxyURL,
+			"NO_PROXY=",
+		)
+	}
 	keepEnd := cfg.KeepFDsEnd
 	if keepEnd < defaultKeepFDsEnd {
 		keepEnd = defaultKeepFDsEnd
@@ -181,10 +194,15 @@ func setupChild(cfg *childConfig, errFD int) error {
 }
 
 func prepareBrowserNetnsProxy(proxyFD int) (uint16, error) {
-	defer func() { _ = unix.Close(proxyFD) }()
 	if err := mountPrivateProc(); err != nil {
+		_ = unix.Close(proxyFD)
 		return 0, fmt.Errorf("mount private proc: %w", err)
 	}
+	return prepareMCPNetnsProxy(proxyFD)
+}
+
+func prepareMCPNetnsProxy(proxyFD int) (uint16, error) {
+	defer func() { _ = unix.Close(proxyFD) }()
 	if err := bringUpLoopback(); err != nil {
 		return 0, fmt.Errorf("bring up loopback: %w", err)
 	}

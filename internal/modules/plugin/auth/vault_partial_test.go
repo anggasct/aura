@@ -311,6 +311,34 @@ func TestWebLoginPartialScopeAccountBindingAndCallbackValidation(t *testing.T) {
 		t.Fatalf("vault was overwritten before account-change confirmation")
 	}
 
+	startedEmptySub, err := web.BeginWebLogin(t.Context(), &auth.WebLoginStartOptions{})
+	if err != nil {
+		t.Fatalf("BeginWebLogin empty subject: %v", err)
+	}
+	mu.Lock()
+	nextSubject = ""
+	nextEmail = ""
+	nextAccessTok = "ya29.empty-sub-token"
+	mu.Unlock()
+	if _, err := web.CompleteWebLoginPasteDetailed(t.Context(), &auth.WebLoginCompleteOptions{
+		State:                  startedEmptySub.State,
+		CallbackURL:            "http://127.0.0.1/callback?code=code-empty&state=" + startedEmptySub.State + issQuery,
+		ExpectedAccountSubject: "sub-alice-1",
+		AllowAccountChange:     false,
+	}); !fault.HasCode(err, auth.ErrAccountChanged) {
+		t.Fatalf("empty subject with expected account err = %v, want %s", err, auth.ErrAccountChanged)
+	}
+	rawStoredAfterEmpty, _, _ := vault.Get(t.Context(), auth.VaultNameForPluginOAuth("gmail"))
+	if strings.Contains(rawStoredAfterEmpty, "ya29.empty-sub-token") {
+		t.Fatalf("vault was overwritten on empty subject mismatch")
+	}
+
+	mu.Lock()
+	nextSubject = "sub-mallory-2"
+	nextEmail = "mallory@example.com"
+	nextAccessTok = "ya29.mallory-token"
+	mu.Unlock()
+
 	started3, err := web.BeginWebLogin(t.Context(), &auth.WebLoginStartOptions{})
 	if err != nil {
 		t.Fatalf("BeginWebLogin 3: %v", err)
@@ -361,5 +389,40 @@ func TestWebLoginPartialScopeAccountBindingAndCallbackValidation(t *testing.T) {
 	}
 	if _, err := web.BeginWebLogin(t.Context(), &auth.WebLoginStartOptions{}); !fault.HasCode(err, auth.ErrRateLimited) {
 		t.Fatalf("33rd pending login err = %v, want %s", err, auth.ErrRateLimited)
+	}
+}
+
+func TestVaultRequiredFailsClosedWithoutVault(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	reg, err := auth.NewRegistry(&auth.Options{
+		Dir: dir,
+		Secrets: mapSecretResolver{
+			"env://AURA_GOOGLE_CLIENT_ID":     "cid",
+			"env://AURA_GOOGLE_CLIENT_SECRET": "csec",
+		},
+		HTTPClient: &http.Client{},
+		Redactor:   noopRedactor{},
+	})
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	spec := auth.Spec{
+		PluginID:        "gmail",
+		Kind:            auth.KindOAuth2,
+		AuthorizeURL:    "https://accounts.google.com/o/oauth2/v2/auth",
+		TokenURL:        "https://oauth2.googleapis.com/token",
+		RedirectURI:     "http://127.0.0.1/callback",
+		Scopes:          []string{"https://www.googleapis.com/auth/gmail.readonly"},
+		ClientIDRef:     "env://AURA_GOOGLE_CLIENT_ID",
+		ClientSecretRef: "env://AURA_GOOGLE_CLIENT_SECRET",
+		Fingerprint:     "fp-1",
+	}
+	strategy, err := reg.Strategy(&spec)
+	if err != nil {
+		t.Fatalf("Strategy: %v", err)
+	}
+	if err := strategy.Ready(t.Context()); !fault.HasCode(err, auth.ErrUnavailable) {
+		t.Fatalf("Ready without vault err = %v, want %s", err, auth.ErrUnavailable)
 	}
 }

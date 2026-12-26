@@ -386,9 +386,14 @@ func (s *Service) builtInExecutable() (string, error) {
 }
 
 func (s *Service) builtInBundleDigest() (string, error) {
+	s.serverDigestMu.Lock()
 	if strings.TrimSpace(s.serverBinaryDigest) != "" {
-		return s.serverBinaryDigest, nil
+		sum := s.serverBinaryDigest
+		s.serverDigestMu.Unlock()
+		return sum, nil
 	}
+	s.serverDigestMu.Unlock()
+
 	exe, err := s.builtInExecutable()
 	if err != nil {
 		return "", err
@@ -408,7 +413,9 @@ func (s *Service) builtInBundleDigest() (string, error) {
 		return "", fault.New(ErrStorage, "the running executable cannot be hashed")
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
+	s.serverDigestMu.Lock()
 	s.serverBinaryDigest = sum
+	s.serverDigestMu.Unlock()
 	return sum, nil
 }
 

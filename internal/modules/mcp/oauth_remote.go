@@ -300,14 +300,17 @@ func (m *RemoteOAuthManager) Begin(ctx context.Context, opts *RemoteOAuthStartOp
 	if err != nil {
 		return RemoteOAuthStartResult{}, err
 	}
+	normalizedServerURL := strings.TrimRight(strings.TrimSpace(opts.ServerURL), "/")
 	if existingTok, found, loadErr := store.LoadContext(ctx); loadErr == nil && found {
-		if existingTok.Issuer != "" && existingTok.Issuer != meta.Issuer {
-			return RemoteOAuthStartResult{}, Errorf(ErrIssuerChanged, "oauth issuer changed for server %q", opts.ServerName)
+		if (existingTok.Issuer != "" && existingTok.Issuer != meta.Issuer) ||
+			(existingTok.ServerURL != "" && strings.TrimRight(strings.TrimSpace(existingTok.ServerURL), "/") != normalizedServerURL) {
+			return RemoteOAuthStartResult{}, Errorf(ErrIssuerChanged, "oauth issuer or server binding changed for server %q", opts.ServerName)
 		}
 	}
 	if existingClient, found, loadErr := store.LoadClient(ctx); loadErr == nil && found {
-		if existingClient.Issuer != "" && existingClient.Issuer != meta.Issuer {
-			return RemoteOAuthStartResult{}, Errorf(ErrIssuerChanged, "oauth issuer changed for server %q", opts.ServerName)
+		if (existingClient.Issuer != "" && existingClient.Issuer != meta.Issuer) ||
+			(existingClient.ServerURL != "" && strings.TrimRight(strings.TrimSpace(existingClient.ServerURL), "/") != normalizedServerURL) {
+			return RemoteOAuthStartResult{}, Errorf(ErrIssuerChanged, "oauth issuer or server binding changed for server %q", opts.ServerName)
 		}
 	}
 
@@ -465,6 +468,24 @@ func (m *RemoteOAuthManager) registerDynamicClient(ctx context.Context, regEndpo
 		ClientID:     strings.TrimSpace(out.ClientID),
 		ClientSecret: strings.TrimSpace(out.ClientSecret),
 	}, nil
+}
+
+func (m *RemoteOAuthManager) LookupPendingServer(state string) (serverName string, found bool) {
+	clean := strings.TrimSpace(state)
+	if clean == "" {
+		return "", false
+	}
+	now := m.now().UTC()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sweepLocked(now)
+	for key := range m.pending {
+		item := m.pending[key]
+		if len(item.state) == len(clean) && subtle.ConstantTimeCompare([]byte(item.state), []byte(clean)) == 1 {
+			return item.serverName, true
+		}
+	}
+	return "", false
 }
 
 func (m *RemoteOAuthManager) CompleteCallback(ctx context.Context, serverName string, input RemoteOAuthCallbackInput) (RemoteOAuthCompleteResult, error) {

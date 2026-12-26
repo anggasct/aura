@@ -208,7 +208,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		t: t, registry: newMemoryRegistry(), dir: filepath.Join(root, "plugins"), authDir: filepath.Join(root, "plugin-secrets"),
 		secrets: &fakeSecrets{values: map[string]string{}}, redactor: &recordingRedactor{}, clock: time.Date(2026, 11, 6, 9, 0, 0, 0, time.UTC),
 	}
-	authRegistry, err := auth.NewRegistry(&auth.Options{Dir: env.authDir, Secrets: env.secrets, HTTPClient: http.DefaultClient, Redactor: env.redactor})
+	authRegistry, err := auth.NewRegistry(&auth.Options{Dir: env.authDir, Secrets: env.secrets, AllowLegacyFileStore: true, HTTPClient: http.DefaultClient, Redactor: env.redactor})
 	if err != nil {
 		t.Fatalf("auth.NewRegistry: %v", err)
 	}

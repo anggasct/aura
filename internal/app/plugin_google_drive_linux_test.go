@@ -82,6 +82,8 @@ func TestGoogleDriveManifestAndExactDisplaySchema(t *testing.T) {
 		t.Fatalf("auth.hosts = %v", manifest.Auth.Hosts)
 	}
 	wantScopes := []string{
+		"openid",
+		"https://www.googleapis.com/auth/userinfo.email",
 		"https://www.googleapis.com/auth/drive.readonly",
 		"https://www.googleapis.com/auth/drive.file",
 	}

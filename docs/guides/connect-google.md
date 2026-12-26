@@ -27,7 +27,7 @@ In **APIs & Services → Library**, enable the APIs for the Google apps you want
 
 1. Open **APIs & Services → Credentials → Create Credentials → OAuth client ID**.
 2. Choose **Desktop app** (recommended for local or LAN Aura installs — Aura uses PKCE and lets you copy-and-paste the redirected address from your browser bar).
-   - If your Aura server has a public HTTPS `public_base_url`, you may alternatively create a **Web application** client and register `http://127.0.0.1/callback` (and your server's `https://<your-host>/v1/app/apps/<app-id>/oauth/callback` URL).
+   - If your Aura server has a public HTTPS `public_base_url`, you may alternatively create a **Web application** client and register `http://127.0.0.1/callback` and `https://<your-host>/v1/app/apps/oauth/callback`.
 3. Copy the **Client ID** (ends in `.apps.googleusercontent.com`) and **Client Secret**.
 4. In Aura's **Plugins** screen, click **Set Up Google OAuth (1x)** and save both values. Aura encrypts them in your Secret Vault as `aura_google_client_id` and `aura_google_client_secret` (legacy `AURA_GMAIL_CLIENT_ID` / `AURA_GMAIL_CLIENT_SECRET` environment variables continue to work as a fallback).
 

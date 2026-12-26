@@ -141,8 +141,28 @@ func (i *NPMPackageInstaller) Install(ctx context.Context, presetID string, pkg 
 	}
 	defer func() { _ = removeSealedTree(stageDir) }()
 
-	if err := extractTarGzSafe(tarballBytes, stageDir); err != nil {
+	if err := extractTarGzSafe(tarballBytes, stageDir, false); err != nil {
 		return InstalledNPMPackage{}, err
+	}
+	for idx := range pkg.Dependencies {
+		dep := &pkg.Dependencies[idx]
+		if !validRelativeArchivePath(dep.InstallPath) || !strings.HasPrefix(dep.InstallPath, "node_modules/") {
+			return InstalledNPMPackage{}, Errorf(ErrArchiveUnsafe, "dependency install path is unsafe")
+		}
+		depBytes, dlErr := i.downloadTarball(ctx, dep.TarballURL)
+		if dlErr != nil {
+			return InstalledNPMPackage{}, dlErr
+		}
+		if sriErr := VerifySHA512SRI(depBytes, dep.Integrity); sriErr != nil {
+			return InstalledNPMPackage{}, sriErr
+		}
+		depDest := filepath.Join(stageDir, "package", filepath.FromSlash(dep.InstallPath))
+		if mkErr := os.MkdirAll(depDest, stageDirMode); mkErr != nil {
+			return InstalledNPMPackage{}, Errorf(ErrStorage, "dependency directory cannot be created")
+		}
+		if extErr := extractTarGzSafe(depBytes, depDest, true); extErr != nil {
+			return InstalledNPMPackage{}, extErr
+		}
 	}
 	stagedEntry := filepath.Join(stageDir, filepath.FromSlash(pkg.EntryPath))
 	if info, err := os.Lstat(stagedEntry); err != nil || !info.Mode().IsRegular() {
@@ -227,7 +247,7 @@ func slicesContainsTraversal(parts []string) bool {
 	return false
 }
 
-func extractTarGzSafe(archive []byte, dstDir string) error {
+func extractTarGzSafe(archive []byte, dstDir string, stripTopPrefix bool) error {
 	gz, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
 		return Errorf(ErrArchiveUnsafe, "archive is not valid gzip")
@@ -264,6 +284,13 @@ func extractTarGzSafe(archive []byte, dstDir string) error {
 			return Errorf(ErrArchiveUnsafe, "archive contains disallowed path")
 		}
 		clean := path.Clean(rawName)
+		if stripTopPrefix {
+			_, after, hasSlash := strings.Cut(clean, "/")
+			if !hasSlash || after == "" {
+				continue
+			}
+			clean = after
+		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
 			if err := root.MkdirAll(clean, stageDirMode); err != nil {

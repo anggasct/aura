@@ -343,7 +343,7 @@ func TestLoginListensOnTheRedirectAddressByDefault(t *testing.T) {
 	if err := h.listener.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	registry, err := NewRegistry(&Options{Dir: h.dir, Secrets: h.secrets, HTTPClient: http.DefaultClient, Redactor: h.redactor})
+	registry, err := NewRegistry(&Options{Dir: h.dir, Secrets: h.secrets, AllowLegacyFileStore: true, HTTPClient: http.DefaultClient, Redactor: h.redactor})
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}

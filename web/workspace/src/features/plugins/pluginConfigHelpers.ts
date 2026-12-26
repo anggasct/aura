@@ -1,6 +1,34 @@
 import type { AuraWorkspaceClient } from '../../api/client';
-import type { ConfigDocumentResponse, PersonaSummary, UnlockProof } from '../../api/types';
+import type {
+  AppConnectRequest,
+  AppConnectResponse,
+  ConfigDocumentResponse,
+  PersonaSummary,
+  UnlockProof,
+} from '../../api/types';
 import { canonicalJson, sha256Hex } from '../../platform/crypto';
+
+export async function signAndConnectApp(
+  client: AuraWorkspaceClient,
+  payload: Omit<AppConnectRequest, 'unlock_proof'>,
+  opts?: { deviceId?: string },
+): Promise<AppConnectResponse> {
+  const digest = await sha256Hex(canonicalJson(payload));
+  const challenge = await client.challengeAppConnect(digest);
+  const unlockProof: UnlockProof = await client.bridge.signUnlockChallenge({
+    domain: 'operation',
+    nonce: challenge.nonce,
+    deviceId: challenge.device_id || opts?.deviceId || '',
+    operationId: 'apps.connect',
+    requestDigest: digest,
+    previewDigest: digest,
+    webauthnOptions: challenge.webauthn_options,
+  });
+  return client.connectApp({
+    ...payload,
+    unlock_proof: unlockProof,
+  });
+}
 
 export async function signAndStoreVaultSecret(
   client: AuraWorkspaceClient,

@@ -91,7 +91,7 @@ func landlockDeviceRules(profile Profile, abiVersion int) []landlockFileRule {
 		return []landlockFileRule{
 			{path: "/dev/null", access: null},
 		}
-	case ProfileInterpreter:
+	case ProfileInterpreter, ProfileMCPNode:
 		return []landlockFileRule{
 			{path: "/dev/urandom", access: unix.LANDLOCK_ACCESS_FS_READ_FILE},
 			{path: "/dev/null", access: null},
@@ -111,7 +111,7 @@ func landlockDeviceRules(profile Profile, abiVersion int) []landlockFileRule {
 func landlockRuntimeRoots(profile Profile) []string {
 	var candidates []string
 	switch profile {
-	case ProfileInterpreter:
+	case ProfileInterpreter, ProfileMCPNode:
 		candidates = interpreterRuntimeRoots()
 	case ProfileBrowser:
 		candidates = browserRuntimeRoots()

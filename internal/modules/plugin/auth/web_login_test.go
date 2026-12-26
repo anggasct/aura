@@ -23,11 +23,12 @@ func newWebLoginTestRegistry(t *testing.T, tokenURL string, nowFn func() time.Ti
 	t.Setenv("AURA_TEST_WEB_CLIENT_ID", "cid-web")
 	t.Setenv("AURA_TEST_WEB_CLIENT_SECRET", "csec-web")
 	reg, err := NewRegistry(&Options{
-		Dir:        t.TempDir(),
-		Secrets:    NewSecretResolver(),
-		HTTPClient: NewHTTPClient(nil),
-		Redactor:   webLoginNoopRedactor{},
-		Now:        nowFn,
+		Dir:                  t.TempDir(),
+		Secrets:              NewSecretResolver(),
+		AllowLegacyFileStore: true,
+		HTTPClient:           NewHTTPClient(nil),
+		Redactor:             webLoginNoopRedactor{},
+		Now:                  nowFn,
 	})
 	if err != nil {
 		t.Fatal(err)

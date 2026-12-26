@@ -115,14 +115,20 @@ func (s *Store) runtimesPath() string {
 }
 
 func (s *Store) lookup(id string) (Runtime, error) {
+	return s.lookupForPlatform(id, goruntime.GOOS, goruntime.GOARCH)
+}
+
+func (s *Store) lookupForPlatform(id, goos, goarch string) (Runtime, error) {
 	rt, ok := s.manifest.Lookup(id)
 	if !ok {
 		return Runtime{}, Errorf(ErrorCodeRuntimeUnknown, "no runtime named %q is pinned in this build", truncate(id))
 	}
 	if len(rt.Platforms) > 0 {
-		if resolved, supported := rt.ForPlatform(goruntime.GOOS, goruntime.GOARCH); supported {
-			return resolved, nil
+		resolved, supported := rt.ForPlatform(goos, goarch)
+		if !supported {
+			return Runtime{}, Errorf(ErrorCodeUnsupportedPlatform, "runtime %q is not supported on %s/%s", rt.ID, goos, goarch)
 		}
+		return resolved, nil
 	}
 	return rt, nil
 }

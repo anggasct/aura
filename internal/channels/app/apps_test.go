@@ -26,6 +26,7 @@ type stubAppsProvider struct {
 	connectedIDs       map[string]bool
 	oauthStartResp     appchannel.AppOAuthStartResponse
 	oauthStartErr      error
+	lastStartCallback  string
 	oauthCompleteResp  appchannel.AppOAuthCompleteResponse
 	oauthCompleteErr   error
 	oauthAccountChange bool
@@ -59,11 +60,21 @@ func (s *stubAppsProvider) IsAppConnected(_ context.Context, appID string) bool 
 	return s.connectedIDs[appID]
 }
 
-func (s *stubAppsProvider) StartAppOAuth(_ context.Context, _, _ string, _ *appchannel.AppOAuthStartRequest) (appchannel.AppOAuthStartResponse, error) {
+func (s *stubAppsProvider) StartAppOAuth(_ context.Context, _, callbackURL string, _ *appchannel.AppOAuthStartRequest) (appchannel.AppOAuthStartResponse, error) {
+	s.mu.Lock()
+	s.lastStartCallback = callbackURL
+	s.mu.Unlock()
 	if s.oauthStartErr != nil {
 		return appchannel.AppOAuthStartResponse{}, s.oauthStartErr
 	}
 	return s.oauthStartResp, nil
+}
+
+func (s *stubAppsProvider) ResolveOAuthCallbackApp(_ context.Context, state string) (string, error) {
+	if state == "s1" {
+		return "gmail", nil
+	}
+	return "", fault.New(appchannel.ErrorCodeOAuthStateInvalid, "unknown state")
 }
 
 func (s *stubAppsProvider) CompleteAppOAuthCallback(_ context.Context, _ string, _ appchannel.PluginOAuthCallbackParams) (appchannel.AppOAuthCompleteResponse, error) {
@@ -363,5 +374,108 @@ func TestAppsEndpointsAuthHeadersIdempotencyAndLookProof(t *testing.T) {
 	_ = cbResp.Body.Close()
 	if cbResp.StatusCode != http.StatusOK || cbResp.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("callback status=%d cache=%q", cbResp.StatusCode, cbResp.Header.Get("Cache-Control"))
+	}
+
+	unifiedCbReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, rigNoMin.server.URL+"/v1/app/apps/oauth/callback?state=s1&code=c1", http.NoBody)
+	unifiedCbResp, err := rigNoMin.server.Client().Do(unifiedCbReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unifiedCbResp.Body.Close()
+	if unifiedCbResp.StatusCode != http.StatusOK || unifiedCbResp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("unified callback status=%d cache=%q", unifiedCbResp.StatusCode, unifiedCbResp.Header.Get("Cache-Control"))
+	}
+}
+
+type stubOwnerHaltGate struct {
+	halted bool
+}
+
+func (g *stubOwnerHaltGate) IsHalted(_ context.Context, _ string) (bool, error) {
+	return g.halted, nil
+}
+
+func TestAppsCIMDRedirectAlignmentAndOwnerHaltLocked(t *testing.T) {
+	t.Parallel()
+	const publicBase = "https://aura.example.com"
+	provider := &stubAppsProvider{
+		connectedIDs: map[string]bool{},
+		clientMeta: appchannel.OAuthClientMetadataDocument{
+			ClientID:                publicBase + "/v1/app/oauth/client-metadata.json",
+			ClientName:              "Aura",
+			RedirectURIs:            []string{publicBase + "/v1/app/apps/oauth/callback", "http://127.0.0.1/callback"},
+			GrantTypes:              []string{"authorization_code", "refresh_token"},
+			ResponseTypes:           []string{"code"},
+			TokenEndpointAuthMethod: "none",
+		},
+		oauthStartResp: appchannel.AppOAuthStartResponse{
+			Status:       "ready",
+			AuthorizeURL: "https://auth.example.com/authorize?state=s1",
+			State:        "s1",
+			RedirectURI:  publicBase + "/v1/app/apps/oauth/callback",
+			Mode:         "callback",
+		},
+	}
+	haltGate := &stubOwnerHaltGate{halted: false}
+	rig := newTestRigWithOptions(t, nil, func(opts *appchannel.HandlerOptions) {
+		opts.Config.PublicBaseURL = publicBase
+		opts.Apps = provider
+		opts.OwnerHaltGate = haltGate
+	})
+	_, adminTok, _ := rig.pairDevice(t, []string{appdevice.CapabilityChat, appdevice.CapabilityConfigAdmin, appdevice.CapabilityApprovals})
+
+	cimdReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, rig.server.URL+"/v1/app/oauth/client-metadata.json", http.NoBody)
+	cimdResp, err := rig.server.Client().Do(cimdReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cimdDoc appchannel.OAuthClientMetadataDocument
+	if err := json.NewDecoder(cimdResp.Body).Decode(&cimdDoc); err != nil {
+		t.Fatal(err)
+	}
+	_ = cimdResp.Body.Close()
+
+	startReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, rig.server.URL+"/v1/app/apps/notion/oauth/start", strings.NewReader(`{}`))
+	startReq.Header.Set("Authorization", "Bearer "+adminTok)
+	startReq.Header.Set("Content-Type", "application/json")
+	startResp, err := rig.server.Client().Do(startReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = startResp.Body.Close()
+	if startResp.StatusCode != http.StatusOK {
+		t.Fatalf("oauth start status = %d", startResp.StatusCode)
+	}
+	matchedRedirect := false
+	for _, uri := range cimdDoc.RedirectURIs {
+		if uri == provider.lastStartCallback {
+			matchedRedirect = true
+		}
+	}
+	if !matchedRedirect {
+		t.Fatalf("oauth start callback %q not present in CIMD redirect_uris %v", provider.lastStartCallback, cimdDoc.RedirectURIs)
+	}
+
+	haltGate.halted = true
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{path: "/v1/app/apps/connect", body: `{"app_id":"gmail","kind":"builtin"}`},
+		{path: "/v1/app/apps/look", body: `{"transport":"streamable_http","url":"https://mcp.notion.com/mcp"}`},
+		{path: "/v1/app/apps/gmail/oauth/start", body: `{}`},
+		{path: "/v1/app/apps/gmail/oauth/complete", body: `{"state":"s1","callback_url":"http://127.0.0.1/callback?code=c&state=s1"}`},
+	} {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, rig.server.URL+tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer "+adminTok)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := rig.server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusLocked {
+			t.Fatalf("POST %s while halted = %d, want 423 Locked", tc.path, resp.StatusCode)
+		}
 	}
 }

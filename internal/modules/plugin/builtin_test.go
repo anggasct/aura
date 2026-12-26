@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -336,6 +337,7 @@ backend:
   command: ./bin/aura-connector-demo
 egress:
   - api.example.com
+  - oauth.example.com
 tools:
   - name: read_item
     tier: read
@@ -353,6 +355,7 @@ backend:
   command: ./bin/aura-connector-demo
 egress:
   - api.example.com
+  - oauth.example.com
   - admin.example.com
 tools:
   - name: read_item
@@ -472,5 +475,131 @@ func TestBuiltInPreservesManualOverrideUntilExplicitSwitch(t *testing.T) {
 	}
 	if svc.IsManualOverride(t.Context(), "github") {
 		t.Fatalf("IsManualOverride after UseBuiltIn = true, want false")
+	}
+}
+
+func TestBuiltInAdditiveScopeWideningHoldsBackOnlyWidenedToolsAndPartialGrantFiltersRuntime(t *testing.T) {
+	t.Parallel()
+	raw := loadOfficialBuiltInManifests(t)["gmail"]
+	exe := fakeExecutableFile(t, "aura-gmail-partial")
+	db := sqlitetest.OpenMigrated(t, plugin.Schema())
+	dataRoot := t.TempDir()
+	store, err := plugin.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	manifest, err := plugin.ParseManifest(raw)
+	if err != nil {
+		t.Fatalf("ParseManifest: %v", err)
+	}
+	vault := newBuiltInMemoryVault()
+	_ = vault.Put(t.Context(), auth.VaultNameForPluginOAuth("gmail"), `{"version":1,"state":"ok","fingerprint":"`+manifest.AuthFingerprint()+`","access_token":"tok","refresh_token":"ref","expiry":"2099-01-01T00:00:00Z"}`)
+	authReg, err := auth.NewRegistry(&auth.Options{
+		Dir:        filepath.Join(dataRoot, "plugin-secrets"),
+		Secrets:    builtInMapResolver{"env://AURA_GOOGLE_CLIENT_ID": "cid", "env://AURA_GOOGLE_CLIENT_SECRET": "csec"},
+		Vault:      vault,
+		HTTPClient: &http.Client{},
+		Redactor:   builtInTestRedactor{},
+	})
+	if err != nil {
+		t.Fatalf("auth.NewRegistry: %v", err)
+	}
+	svc, err := plugin.NewService(&plugin.Options{
+		Registry:         store,
+		Auth:             authReg,
+		Dir:              filepath.Join(dataRoot, "plugins"),
+		BuiltInManifests: map[string][]byte{"gmail": raw},
+		ExecutablePath:   exe,
+		GrantedScopesLookup: func(_ context.Context, id string) []string {
+			if id == "gmail" {
+				return []string{"openid", "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/gmail.readonly"}
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if _, err := svc.ConnectBuiltIn(t.Context(), "gmail", nil); err != nil {
+		t.Fatalf("ConnectBuiltIn: %v", err)
+	}
+	plan, err := svc.Plan(t.Context())
+	if err != nil || len(plan.Active) != 1 {
+		t.Fatalf("Plan = %+v, %v", plan, err)
+	}
+	gotNames := make([]string, 0, len(plan.Active[0].Tools))
+	for _, tool := range plan.Active[0].Tools {
+		gotNames = append(gotNames, tool.Name)
+	}
+	if !slices.Equal(gotNames, []string{"read", "search"}) {
+		t.Fatalf("partial gmail runtime tools = %v, want [read search] (draft/send hidden)", gotNames)
+	}
+
+	baseYAML := `api_version: aura.plugin/v1
+id: scopedemo
+version: 0.1.0
+name: Scope Demo
+description: Demo OAuth connector
+egress:
+  - api.example.com
+  - oauth.example.com
+secrets:
+  - name: cid
+    ref: env://AURA_GOOGLE_CLIENT_ID
+  - name: csec
+    ref: env://AURA_GOOGLE_CLIENT_SECRET
+auth:
+  kind: oauth2
+  authorize_url: https://accounts.example.com/auth
+  token_url: https://oauth.example.com/token
+  redirect_uri: http://127.0.0.1/callback
+  client_id_secret: cid
+  client_secret_secret: csec
+  hosts:
+    - api.example.com
+  scopes:
+    - read
+backend:
+  kind: connector
+  command: ./bin/aura-connector-scopedemo
+tools:
+  - name: read_data
+    tier: read
+    description: Read data
+    scopes:
+      - read
+`
+	widenedYAML := strings.Replace(baseYAML, "version: 0.1.0", "version: 0.2.0", 1)
+	widenedYAML = strings.Replace(widenedYAML, "    - read\nbackend:", "    - read\n    - write\nbackend:", 1)
+	widenedYAML += `  - name: write_data
+    tier: effect
+    description: Write data
+    scopes:
+      - write
+    display:
+      - value
+`
+	m1, err := plugin.ParseManifest([]byte(baseYAML))
+	if err != nil {
+		t.Fatalf("ParseManifest base: %v", err)
+	}
+	m2, err := plugin.ParseManifest([]byte(widenedYAML))
+	if err != nil {
+		t.Fatalf("ParseManifest widened: %v", err)
+	}
+	s1, err := plugin.SurfaceOfBuiltIn(m1, "sum-1")
+	if err != nil {
+		t.Fatalf("SurfaceOfBuiltIn s1: %v", err)
+	}
+	s2, err := plugin.SurfaceOfBuiltIn(m2, "sum-2")
+	if err != nil {
+		t.Fatalf("SurfaceOfBuiltIn s2: %v", err)
+	}
+	diff := plugin.Compare(&s1, &s2)
+	if diff.Quarantines() {
+		t.Fatalf("built-in additive scope widening must NOT quarantine: %+v", diff)
+	}
+	if !diff.Widens() {
+		t.Fatalf("built-in additive scope widening must mark diff.Widens(): %+v", diff)
 	}
 }

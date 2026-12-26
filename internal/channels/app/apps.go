@@ -13,6 +13,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/principal"
 )
 
 const (
@@ -176,6 +177,7 @@ type AppCustomMCPInput struct {
 	Command           string            `json:"command,omitempty"`
 	Args              []string          `json:"args,omitempty"`
 	WorkingDir        string            `json:"working_dir,omitempty"`
+	Environment       map[string]string `json:"environment,omitempty"`
 	Unconfined        bool              `json:"unconfined,omitempty"`
 	Headers           map[string]string `json:"headers,omitempty"`
 	AllowRedirects    *bool             `json:"allow_redirects,omitempty"`
@@ -190,6 +192,7 @@ type AppConnectRequest struct {
 	PresetID        string                       `json:"preset_id,omitempty"`
 	CustomMCP       *AppCustomMCPInput           `json:"custom_mcp,omitempty"`
 	CalDAVConfig    *AppDAVConfigInput           `json:"caldav_config,omitempty"`
+	Credentials     map[string]string            `json:"credentials,omitempty"`
 	InitialRules    map[string]string            `json:"initial_rules,omitempty"`
 	EnablePersonas  []string                     `json:"enable_personas,omitempty"`
 	InstallRuntime  bool                         `json:"install_runtime,omitempty"`
@@ -272,6 +275,7 @@ type AppsProvider interface {
 	ConnectApp(ctx context.Context, req *AppConnectRequest, callbackBaseURL string) (AppConnectResponse, error)
 	IsAppConnected(ctx context.Context, appID string) bool
 	StartAppOAuth(ctx context.Context, appID, callbackURL string, req *AppOAuthStartRequest) (AppOAuthStartResponse, error)
+	ResolveOAuthCallbackApp(ctx context.Context, state string) (string, error)
 	CompleteAppOAuthCallback(ctx context.Context, appID string, params PluginOAuthCallbackParams) (AppOAuthCompleteResponse, error)
 	CompleteAppOAuthPaste(ctx context.Context, appID string, req *AppOAuthCompleteRequest, allowAccountChange bool) (AppOAuthCompleteResponse, error)
 	LookApp(ctx context.Context, req *AppLookRequest) (AppLookResponse, error)
@@ -363,6 +367,12 @@ func canonicalSHA256(v any) string {
 	if err != nil {
 		return ""
 	}
+	var normalized any
+	if err := json.Unmarshal(raw, &normalized); err == nil {
+		if canon, mErr := json.Marshal(normalized); mErr == nil {
+			raw = canon
+		}
+	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
@@ -407,6 +417,43 @@ func (h *Handler) handleOAuthClientMetadata(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, doc)
+}
+
+func (h *Handler) requireNotHalted(w http.ResponseWriter, r *http.Request) bool {
+	if h.ownerHaltGate == nil {
+		return true
+	}
+	halted, err := h.ownerHaltGate.IsHalted(r.Context(), principal.OwnerID)
+	if err != nil || halted {
+		writeAppError(w, http.StatusLocked, ErrorCodeAuraStopped, "Aura is stopped right now. Resume Aura before changing apps.")
+		return false
+	}
+	return true
+}
+
+func (h *Handler) handleAppOAuthCallbackUnified(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	if !h.publicLimiter.Allow("appoauth:" + remoteAddrIP(r.RemoteAddr)) {
+		writePluginOAuthHTML(w, http.StatusTooManyRequests, "", false, "Too many sign-in attempts. Close this tab and try again shortly.")
+		return
+	}
+	if h.apps == nil {
+		writePluginOAuthHTML(w, http.StatusServiceUnavailable, "", false, "Aura apps service is unavailable.")
+		return
+	}
+	state := strings.TrimSpace(r.URL.Query().Get("state"))
+	if state == "" {
+		writePluginOAuthHTML(w, http.StatusBadRequest, "", false, "Sign-in callback is missing its state.")
+		return
+	}
+	appID, err := h.apps.ResolveOAuthCallbackApp(r.Context(), state)
+	if err != nil || strings.TrimSpace(appID) == "" {
+		writePluginOAuthHTML(w, http.StatusBadRequest, "", false, "Sign-in state is invalid or expired. Return to Aura and start again.")
+		return
+	}
+	h.handleAppOAuthCallback(w, r, appID)
 }
 
 func (h *Handler) handleAppOAuthCallback(w http.ResponseWriter, r *http.Request, appID string) {
@@ -586,6 +633,9 @@ func AppsLookStdioDigest(req *AppLookRequest) string {
 }
 
 func (h *Handler) handleAppsConnect(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
+	if !h.requireNotHalted(w, r) {
+		return
+	}
 	if h.apps == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "apps service is unavailable")
 		return
@@ -640,6 +690,9 @@ func (h *Handler) handleAppsConnect(w http.ResponseWriter, r *http.Request, dev 
 }
 
 func (h *Handler) handleAppsLook(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
+	if !h.requireNotHalted(w, r) {
+		return
+	}
 	if h.apps == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "apps service is unavailable")
 		return
@@ -702,6 +755,9 @@ func (h *Handler) handleAppsLook(w http.ResponseWriter, r *http.Request, dev *ap
 }
 
 func (h *Handler) handleAppOAuthStart(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, appID string) {
+	if !h.requireNotHalted(w, r) {
+		return
+	}
 	if h.apps == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "apps service is unavailable")
 		return
@@ -732,7 +788,7 @@ func (h *Handler) handleAppOAuthStart(w http.ResponseWriter, r *http.Request, de
 	callbackURL := ""
 	if req.Mode != "paste" && h.cfg != nil && strings.TrimSpace(h.cfg.PublicBaseURL) != "" {
 		base := strings.TrimRight(strings.TrimSpace(h.cfg.PublicBaseURL), "/")
-		callbackURL = base + "/v1/app/apps/" + appID + "/oauth/callback"
+		callbackURL = base + "/v1/app/apps/oauth/callback"
 	}
 	resp, err := h.apps.StartAppOAuth(r.Context(), appID, callbackURL, &req)
 	if err != nil {
@@ -743,6 +799,9 @@ func (h *Handler) handleAppOAuthStart(w http.ResponseWriter, r *http.Request, de
 }
 
 func (h *Handler) handleAppOAuthComplete(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, appID string) {
+	if !h.requireNotHalted(w, r) {
+		return
+	}
 	if h.apps == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "apps service is unavailable")
 		return

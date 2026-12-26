@@ -2,6 +2,7 @@ package apps
 
 import (
 	"context"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -11,10 +12,40 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/egress"
 )
+
+//go:embed presets_lock.json
+var presetsLockRaw []byte
+
+var (
+	presetsLockOnce sync.Once
+	presetsLockMap  map[string]PinnedNPMPackage
+)
+
+func loadPresetsLock() map[string]PinnedNPMPackage {
+	presetsLockOnce.Do(func() {
+		decoded := make(map[string]PinnedNPMPackage)
+		if err := json.Unmarshal(presetsLockRaw, &decoded); err != nil {
+			panic("invalid embedded presets_lock.json: " + err.Error())
+		}
+		presetsLockMap = decoded
+	})
+	return presetsLockMap
+}
+
+func pinnedPackageForPreset(id string) *PinnedNPMPackage {
+	entry, ok := loadPresetsLock()[id]
+	if !ok {
+		return nil
+	}
+	copied := entry
+	copied.Dependencies = slices.Clone(entry.Dependencies)
+	return &copied
+}
 
 const (
 	ReasonNeedsLinux             = "needs_linux"
@@ -47,12 +78,19 @@ func CurrentHostPosture(linuxSandbox, browserLinux bool) HostPosture {
 	}
 }
 
-type PinnedNPMPackage struct {
-	PackageName string `json:"package_name"`
-	Version     string `json:"version"`
+type PinnedNPMDependency struct {
+	InstallPath string `json:"install_path"`
 	TarballURL  string `json:"tarball_url"`
 	Integrity   string `json:"integrity"`
-	EntryPath   string `json:"entry_path"`
+}
+
+type PinnedNPMPackage struct {
+	PackageName  string                `json:"package_name"`
+	Version      string                `json:"version"`
+	TarballURL   string                `json:"tarball_url"`
+	Integrity    string                `json:"integrity"`
+	EntryPath    string                `json:"entry_path"`
+	Dependencies []PinnedNPMDependency `json:"dependencies,omitempty"`
 }
 
 type PresetSecret struct {
@@ -115,16 +153,10 @@ func CuratedPresets() []CuratedPreset {
 			Transport:           "stdio",
 			AuthKind:            "none",
 			RequiresManagedNode: true,
-			PinnedPackage: &PinnedNPMPackage{
-				PackageName: "@upstash/context7-mcp",
-				Version:     "1.0.21",
-				TarballURL:  "https://registry.npmjs.org/@upstash/context7-mcp/-/context7-mcp-1.0.21.tgz",
-				Integrity:   "sha512-0x8c7b6a5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f==",
-				EntryPath:   "package/dist/index.js",
-			},
-			EgressHosts:  []string{"context7.com"},
-			Secrets:      []PresetSecret{},
-			ToolsPreview: []string{"Resolve Library ID", "Get Library Docs"},
+			PinnedPackage:       pinnedPackageForPreset("context7"),
+			EgressHosts:         []string{"context7.com"},
+			Secrets:             []PresetSecret{},
+			ToolsPreview:        []string{"Resolve Library ID", "Get Library Docs"},
 		},
 		{
 			ID:                  "playwright",
@@ -137,16 +169,10 @@ func CuratedPresets() []CuratedPreset {
 			AuthKind:            "none",
 			RequiresManagedNode: true,
 			RequiresBrowser:     true,
-			PinnedPackage: &PinnedNPMPackage{
-				PackageName: "@playwright/mcp",
-				Version:     "0.0.29",
-				TarballURL:  "https://registry.npmjs.org/@playwright/mcp/-/mcp-0.0.29.tgz",
-				Integrity:   "sha512-1a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a==",
-				EntryPath:   "package/cli.js",
-			},
-			EgressHosts:  []string{},
-			Secrets:      []PresetSecret{},
-			ToolsPreview: []string{"Navigate", "Click", "Fill Form", "Snapshot"},
+			PinnedPackage:       pinnedPackageForPreset("playwright"),
+			EgressHosts:         []string{},
+			Secrets:             []PresetSecret{},
+			ToolsPreview:        []string{"Navigate", "Click", "Fill Form", "Snapshot"},
 		},
 		{
 			ID:            "notion",
@@ -172,14 +198,8 @@ func CuratedPresets() []CuratedPreset {
 			Transport:           "stdio",
 			AuthKind:            "static_secret",
 			RequiresManagedNode: true,
-			PinnedPackage: &PinnedNPMPackage{
-				PackageName: "@supabase/mcp-server-supabase",
-				Version:     "0.4.5",
-				TarballURL:  "https://registry.npmjs.org/@supabase/mcp-server-supabase/-/mcp-server-supabase-0.4.5.tgz",
-				Integrity:   "sha512-2b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b==",
-				EntryPath:   "package/dist/transports/stdio.js",
-			},
-			EgressHosts: []string{"api.supabase.com"},
+			PinnedPackage:       pinnedPackageForPreset("supabase"),
+			EgressHosts:         []string{"api.supabase.com"},
 			Secrets: []PresetSecret{
 				{EnvKey: "SUPABASE_ACCESS_TOKEN", Label: "Supabase Access Token", VaultName: "aura_mcp_supabase_token", Placeholder: "sbp_...", Required: true},
 			},
@@ -209,14 +229,8 @@ func CuratedPresets() []CuratedPreset {
 			Transport:           "stdio",
 			AuthKind:            "static_secret",
 			RequiresManagedNode: true,
-			PinnedPackage: &PinnedNPMPackage{
-				PackageName: "@modelcontextprotocol/server-brave-search",
-				Version:     "0.6.2",
-				TarballURL:  "https://registry.npmjs.org/@modelcontextprotocol/server-brave-search/-/server-brave-search-0.6.2.tgz",
-				Integrity:   "sha512-3c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c==",
-				EntryPath:   "package/dist/index.js",
-			},
-			EgressHosts: []string{"api.search.brave.com"},
+			PinnedPackage:       pinnedPackageForPreset("brave-search"),
+			EgressHosts:         []string{"api.search.brave.com"},
 			Secrets: []PresetSecret{
 				{EnvKey: "BRAVE_API_KEY", Label: "Brave Search API Key", VaultName: "aura_mcp_brave_api_key", Placeholder: "BSA...", Required: true},
 			},
@@ -234,14 +248,8 @@ func CuratedPresets() []CuratedPreset {
 			RequiresManagedNode: true,
 			Unconfined:          true,
 			UnconfinedWarning:   "This app needs direct network access to reach your database.",
-			PinnedPackage: &PinnedNPMPackage{
-				PackageName: "@modelcontextprotocol/server-postgres",
-				Version:     "0.6.2",
-				TarballURL:  "https://registry.npmjs.org/@modelcontextprotocol/server-postgres/-/server-postgres-0.6.2.tgz",
-				Integrity:   "sha512-4d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d==",
-				EntryPath:   "package/dist/index.js",
-			},
-			EgressHosts: []string{},
+			PinnedPackage:       pinnedPackageForPreset("postgres"),
+			EgressHosts:         []string{},
 			Secrets: []PresetSecret{
 				{EnvKey: "POSTGRES_URL", Label: "PostgreSQL Connection URI", VaultName: "aura_mcp_postgres_url", Placeholder: "postgresql://host:5432/database", Required: true},
 			},

@@ -74,6 +74,24 @@ func (r *Registry) storePendingWebLogin(item *pendingWebLogin) error {
 	return nil
 }
 
+func (r *Registry) LookupPendingPlugin(state string) (pluginID string, found bool) {
+	clean := strings.TrimSpace(state)
+	if r == nil || clean == "" {
+		return "", false
+	}
+	now := r.now().UTC()
+	r.webMu.Lock()
+	defer r.webMu.Unlock()
+	r.sweepExpiredWebLoginsLocked(now)
+	for key := range r.webPending {
+		item := r.webPending[key]
+		if len(item.state) == len(clean) && subtle.ConstantTimeCompare([]byte(item.state), []byte(clean)) == 1 {
+			return item.pluginID, true
+		}
+	}
+	return "", false
+}
+
 func (r *Registry) consumePendingWebLogin(pluginID, state string) (pendingWebLogin, bool, bool) {
 	if pluginID == "" || state == "" {
 		return pendingWebLogin{}, false, false
@@ -343,7 +361,7 @@ func (s *oauth2Strategy) finishWebLogin(ctx context.Context, pending *pendingWeb
 		}
 		s.mu.Unlock()
 	}
-	if expectedSubject != "" && subject != "" && subject != expectedSubject && !input.AllowAccountChange {
+	if expectedSubject != "" && subject != expectedSubject && !input.AllowAccountChange {
 		return WebLoginResult{}, Errorf(ErrAccountChanged, "signed into a different account; confirmation on a device that manages settings is required")
 	}
 

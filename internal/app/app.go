@@ -2385,7 +2385,10 @@ func (b *build) startMCPServers(ctx context.Context, plugins *plugin.Module) err
 		c := cfg.Resilience.DependencyCircuit
 		circuitCfg = &c
 	}
-	vaultStore := openVaultStoreAdapter(ctx, cfg, b.db, b.server.appIdentity, b.sharedSecretVault())
+	vaultStore, err := openVaultStoreAdapter(ctx, cfg, b.db, b.server.appIdentity, b.sharedSecretVault())
+	if err != nil {
+		return fmt.Errorf("open secret vault for mcp: %w", err)
+	}
 	mod, err := mcp.New(ctx, &mcp.ModuleDeps{
 		Config:       cfg.MCP,
 		Plugins:      mcpPlugins,
@@ -4465,6 +4468,7 @@ func (b *build) buildProbe() error {
 				agentRegistry:      b.registry,
 				mcpMod:             s.mcp,
 				knowledgeSvc:       b.knowledge,
+				ownerHaltGate:      s.constitutionHaltGate,
 			},
 			b.logger,
 		)

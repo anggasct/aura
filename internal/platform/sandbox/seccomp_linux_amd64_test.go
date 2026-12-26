@@ -207,6 +207,20 @@ func TestSeccompFilterVerdicts(t *testing.T) {
 		{"connector connect", ProfileConnector, nativeCall(unix.SYS_CONNECT), actionKill},
 		{"connector ptrace", ProfileConnector, nativeCall(unix.SYS_PTRACE), actionKill},
 		{"connector bpf", ProfileConnector, nativeCall(unix.SYS_BPF), actionKill},
+
+		{"mcp_node epoll_pwait", ProfileMCPNode, nativeCall(unix.SYS_EPOLL_PWAIT), actionAllow},
+		{"mcp_node eventfd2", ProfileMCPNode, nativeCall(unix.SYS_EVENTFD2), actionAllow},
+		{"mcp_node tgkill", ProfileMCPNode, nativeCall(unix.SYS_TGKILL, testPid, 7, uint64(unix.SIGURG)), actionAllow},
+		{"mcp_node futex", ProfileMCPNode, nativeCall(unix.SYS_FUTEX), actionAllow},
+		{"mcp_node socket inet stream", ProfileMCPNode, nativeCall(unix.SYS_SOCKET, unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC), actionAllow},
+		{"mcp_node socket unix stream", ProfileMCPNode, nativeCall(unix.SYS_SOCKET, unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC), actionAllow},
+		{"mcp_node socket inet6 eafnosupport", ProfileMCPNode, nativeCall(unix.SYS_SOCKET, unix.AF_INET6, unix.SOCK_STREAM), actionErrno(syscall.EAFNOSUPPORT)},
+		{"mcp_node socket netlink eacces", ProfileMCPNode, nativeCall(unix.SYS_SOCKET, unix.AF_NETLINK, unix.SOCK_RAW), actionErrno(syscall.EACCES)},
+		{"mcp_node socket raw killed", ProfileMCPNode, nativeCall(unix.SYS_SOCKET, unix.AF_INET, unix.SOCK_RAW), actionKill},
+		{"mcp_node connect", ProfileMCPNode, nativeCall(unix.SYS_CONNECT), actionAllow},
+		{"mcp_node bind denied", ProfileMCPNode, nativeCall(unix.SYS_BIND), actionErrno(syscall.EACCES)},
+		{"mcp_node listen denied", ProfileMCPNode, nativeCall(unix.SYS_LISTEN), actionErrno(syscall.EACCES)},
+		{"mcp_node ptrace killed", ProfileMCPNode, nativeCall(unix.SYS_PTRACE), actionKill},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

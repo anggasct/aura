@@ -756,6 +756,62 @@
   color: var(--ink-muted);
 }
 
+.plugin-warn-hint {
+  margin: var(--space-xs) 0 0;
+  color: var(--warn-ink);
+}
+
+.plugin-unavail-actions {
+  gap: var(--space-sm);
+}
+
+.plugin-how-panel {
+  margin-top: var(--space-xs);
+}
+
+.google-setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.google-setup-header {
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.google-setup-steps {
+  gap: var(--space-xs);
+}
+
+.google-setup-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.google-setup-step-title {
+  font-weight: var(--type-strong-weight);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
+.google-setup-step-copy {
+  margin: 0;
+}
+
+.google-setup-redirect-row {
+  gap: var(--space-sm);
+  margin-top: var(--space-xs);
+  flex-wrap: wrap;
+}
+
+.google-setup-redirect-code {
+  font-family: var(--font-mono);
+  font-size: var(--type-tiny-size);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ui-btn,
   .ui-list-row,

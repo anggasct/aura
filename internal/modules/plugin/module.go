@@ -108,12 +108,13 @@ func openServiceWithStore(db *sql.DB, dataRoot string, redactor auth.Redactor, a
 		authClient = auth.NewHTTPClient(nil)
 	}
 	authRegistry, err := auth.NewRegistry(&auth.Options{
-		Dir:             filepath.Join(absolute, secretsDirName),
-		Secrets:         auth.NewSecretResolver(),
-		Vault:           vault,
-		AccountResolver: accountResolver,
-		HTTPClient:      authClient,
-		Redactor:        redactor,
+		Dir:                  filepath.Join(absolute, secretsDirName),
+		Secrets:              auth.NewSecretResolver(),
+		Vault:                vault,
+		AllowLegacyFileStore: vault == nil && len(builtIn) == 0,
+		AccountResolver:      accountResolver,
+		HTTPClient:           authClient,
+		Redactor:             redactor,
 	})
 	if err != nil {
 		return nil, nil, err

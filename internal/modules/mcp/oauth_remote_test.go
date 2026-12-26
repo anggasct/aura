@@ -253,6 +253,13 @@ func TestRemoteOAuthStaticCIMDAndDCRWithRFC8707(t *testing.T) {
 	mu.Lock()
 	issuerOverride = ""
 	mu.Unlock()
+	if _, err := mgr.Begin(t.Context(), &mcp.RemoteOAuthStartOptions{
+		ServerName:     "static-srv",
+		ServerURL:      metadataServer.URL + "/other-mcp",
+		StaticClientID: "static-cid-1",
+	}); !fault.HasCode(err, mcp.ErrIssuerChanged) {
+		t.Fatalf("server_url binding drift err = %v, want %s", err, mcp.ErrIssuerChanged)
+	}
 	expStart, err := mgr.Begin(t.Context(), &mcp.RemoteOAuthStartOptions{
 		ServerName:     "exp-srv",
 		ServerURL:      serverURL,
