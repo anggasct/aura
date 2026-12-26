@@ -198,10 +198,11 @@ func TestHotReloadModelRegistryAgentRegistryBroadcastUsageAndLogging(t *testing.
 		"agents": map[string]any{
 			"definitions": []any{
 				map[string]any{
-					"id":          "aura",
-					"name":        "Aura Hot",
-					"description": "Hot-reloaded personal assistant",
-					"soul":        "You are Aura hot-reloaded.",
+					"id":           "aura",
+					"name":         "Aura Hot",
+					"description":  "Hot-reloaded personal assistant",
+					"soul":         "You are Aura hot-reloaded.",
+					"tools_policy": "none",
 					"limits": map[string]any{
 						"budget_tokens": 32768,
 					},

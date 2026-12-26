@@ -1396,10 +1396,9 @@ func (x *Executor) toolsFor(definition *auraagent.Definition, class principal.Cl
 		return x.webOnlyTools(snap, definition, class, extra.restriction)
 	}
 	allowed, ok := definition.ListedTools(class)
-	if !ok {
+	if !ok && class != "" && class != principal.ClassOwner {
 		return nil
 	}
-	listed := len(allowed) > 0
 	filtered := make([]Tool, 0, len(snap.tools))
 	for _, t := range snap.tools {
 		if extra != nil && extra.restriction != nil {
@@ -1431,7 +1430,7 @@ func (x *Executor) toolsFor(definition *auraagent.Definition, class principal.Cl
 			if extra != nil {
 				scope = extra.knowledgeScope
 			}
-			if exposesKnowledgeTool(t.Name(), class, allowed, scope) {
+			if exposesKnowledgeTool(definition, t.Name(), class, allowed, scope) {
 				filtered = append(filtered, t)
 			}
 			continue
@@ -1441,15 +1440,17 @@ func (x *Executor) toolsFor(definition *auraagent.Definition, class principal.Cl
 			continue
 		}
 		if snap.optIn[t.Name()] {
-			if origin == turn.OriginChild && extra.restriction != nil && slices.Contains(extra.restriction.Allowed, t.Name()) && !snap.orchestration[t.Name()] {
+			if origin == turn.OriginChild && extra != nil && extra.restriction != nil && definition.EffectiveToolsPolicy() != auraagent.ToolsPolicyNone && slices.Contains(extra.restriction.Allowed, t.Name()) && !snap.orchestration[t.Name()] {
 				filtered = append(filtered, t)
 				continue
 			}
-			if !listed || class == "" || (class == principal.ClassOwner && channel == "" && !ownerListed(snap, t.Name(), origin)) {
+			if !definition.AllowsOptInTool(class, t.Name(), channel != "" || ownerListed(snap, t.Name(), origin)) {
 				continue
 			}
+			filtered = append(filtered, t)
+			continue
 		}
-		if !listed || slices.Contains(allowed, t.Name()) {
+		if definition.OffersPlainTool(class, t.Name()) {
 			filtered = append(filtered, t)
 		}
 	}
@@ -1460,11 +1461,14 @@ func ownerListed(snap *toolCatalogSnapshot, name string, origin turn.Origin) boo
 	return snap.ownerOptIn[name] && origin != turn.OriginChild && origin != turn.OriginWorkflow
 }
 
-func exposesKnowledgeTool(name string, class principal.Class, allowed, knowledge []string) bool {
+func exposesKnowledgeTool(definition *auraagent.Definition, name string, class principal.Class, allowed, knowledge []string) bool {
 	if len(knowledge) == 0 {
 		return false
 	}
-	return class == principal.ClassOwner || slices.Contains(allowed, name)
+	if class == "" || class == principal.ClassOwner {
+		return definition.EffectiveToolsPolicy() != auraagent.ToolsPolicyNone
+	}
+	return slices.Contains(allowed, name)
 }
 
 func originOnChannel(origin turn.Origin, channel string) bool {
@@ -1476,24 +1480,20 @@ func exposesExternalTool(definition *auraagent.Definition, class principal.Class
 	if class == principal.ClassPublic {
 		return false
 	}
-	allowed := definition.Tools
-	if class != "" {
-		if ceiling, restricted := definition.ToolCeiling(class); restricted {
-			allowed = ceiling
-		}
+	if class == "" {
+		class = principal.ClassOwner
 	}
-	return auratools.ListsTool(allowed, toolName, server)
+	return definition.AllowsTool(class, &auratools.Definition{Name: toolName, Server: server})
 }
 
 func exposesPluginTool(definition *auraagent.Definition, class principal.Class, toolName, plugin string) bool {
-	if class == principal.ClassPublic || !definition.ListsPlugin(plugin) {
-		return false
-	}
 	if class == "" {
-		return true
+		class = principal.ClassOwner
 	}
-	ceiling, restricted := definition.ToolCeiling(class)
-	return !restricted || auratools.ListsPluginTool(ceiling, toolName, plugin)
+	return definition.AllowsTool(class, &auratools.Definition{
+		Name:   toolName,
+		Plugin: &auratools.PluginRef{ID: plugin},
+	})
 }
 
 func assembleSystemInstruction(definition *auraagent.Definition, ownerContext string, extra *turnContext) string {

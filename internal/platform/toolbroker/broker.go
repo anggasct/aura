@@ -198,6 +198,10 @@ type AccessPolicy interface {
 	StandingGrant(ctx context.Context, principalID, agentID, toolName, server string) (bool, error)
 }
 
+type OwnerToolAccessPolicy interface {
+	AllowsOwnerTool(agentID string, definition *tools.Definition) (allowed, known bool)
+}
+
 type ApprovalGuard func(ctx context.Context, request *ToolRequest) (required bool, err error)
 
 type ApprovalScope struct {
@@ -2215,6 +2219,20 @@ func requestClass(request *ToolRequest) principal.Class {
 
 func (b *Broker) enforceToolTier(request *ToolRequest, class principal.Class, definition *tools.Definition) error {
 	if class == principal.ClassOwner {
+		if b.access == nil || request.AgentID == "" {
+			return nil
+		}
+		if ownerAccess, ok := b.access.(OwnerToolAccessPolicy); ok {
+			allowed, known := ownerAccess.AllowsOwnerTool(request.AgentID, definition)
+			if !known || !allowed {
+				return errorf(ResultToolTierDenied, "tool %q is not available to persona %q", request.ToolName, request.AgentID)
+			}
+			return nil
+		}
+		ceiling, known := b.access.ToolCeiling(request.AgentID, class)
+		if known && len(ceiling) > 0 && !tools.ListedInCeiling(ceiling, request.ToolName, definition) {
+			return errorf(ResultToolTierDenied, "tool %q is not available to persona %q", request.ToolName, request.AgentID)
+		}
 		return nil
 	}
 	if class == principal.ClassPublic && (definition.Server != "" || definition.Plugin != nil) {

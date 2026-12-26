@@ -3458,7 +3458,8 @@
         "kind": "record",
         "fields": [
           "ok",
-          "file"
+          "file",
+          "warnings"
         ]
       }
     },
@@ -21423,6 +21424,7 @@
     "pairing_code_locked",
     "pairing_code_used",
     "payload_too_large",
+    "persona_tools_policy_required",
     "phone_unreachable",
     "preview_stale",
     "project_archived",

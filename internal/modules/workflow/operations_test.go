@@ -87,6 +87,20 @@ func (a personaAccess) ToolCeiling(agentID string, class principal.Class) ([]str
 	}
 }
 
+func (a personaAccess) AllowsOwnerTool(agentID string, definition *tools.Definition) (allowed, known bool) {
+	def, ok := a.registry.Lookup(agentID)
+	if !ok || definition == nil {
+		return false, false
+	}
+	if def.AllowsTool(principal.ClassOwner, definition) {
+		return true, true
+	}
+	if definition.Operation != "" && def.EffectiveToolsPolicy() == auraagent.ToolsPolicyListed && slices.Contains(def.Tools, tools.OperationSearchToolName) {
+		return true, true
+	}
+	return false, true
+}
+
 func (personaAccess) StandingGrant(context.Context, string, string, string, string) (bool, error) {
 	return false, nil
 }
@@ -185,13 +199,13 @@ func newWorkflowOpFixture(t *testing.T) *workflowOpFixture {
 	if err != nil {
 		t.Fatalf("workflow.NewStore: %v", err)
 	}
-	knownTools := []string{"read_file", "write_file", "web_search", "web_fetch", "list_dir", workflow.ListToolName, workflow.StartToolName, workflow.StatusToolName, workflow.CancelToolName}
+	knownTools := []string{"read_file", "write_file", "web_search", "web_fetch", "list_dir", workflow.ListToolName, workflow.StartToolName, workflow.StatusToolName, workflow.CancelToolName, tools.OperationSearchToolName}
 	toolDefs := make([]tools.Definition, 0, len(knownTools))
 	for _, name := range knownTools {
 		toolDefs = append(toolDefs, tools.Definition{Name: name, Version: tools.Version})
 	}
 	personas := []auraagent.Persona{
-		{ID: "main", Description: "main", Instructions: "main", Audience: auraagent.AudienceOwner, Tools: []string{"read_file", "write_file", "web_search", "web_fetch", workflow.ListToolName, workflow.StartToolName, workflow.StatusToolName, workflow.CancelToolName}},
+		{ID: "main", Description: "main", Instructions: "main", Audience: auraagent.AudienceOwner, Tools: []string{"read_file", "write_file", "web_search", "web_fetch", workflow.ListToolName, workflow.StartToolName, workflow.StatusToolName, workflow.CancelToolName, tools.OperationSearchToolName}},
 		{ID: "ops", Description: "ops", Instructions: "ops", Audience: auraagent.AudienceOwner, Tools: []string{"read_file", "write_file", "web_search"}},
 		{ID: "lobby", Description: "lobby", Instructions: "lobby", Audience: auraagent.AudiencePublic, Tools: []string{workflow.ListToolName, workflow.StartToolName, workflow.StatusToolName, workflow.CancelToolName}, PrincipalTools: []string{workflow.ListToolName, workflow.StartToolName, workflow.StatusToolName, workflow.CancelToolName}, PublicTools: []string{workflow.ListToolName, workflow.StartToolName, workflow.StatusToolName, workflow.CancelToolName}, Workflows: []string{"book_visit"}},
 	}

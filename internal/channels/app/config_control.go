@@ -303,6 +303,8 @@ func writeConfigControlError(w http.ResponseWriter, err error) {
 		writeAppError(w, http.StatusBadRequest, ErrorCode(configcontrol.ErrorCodeWebAuthnInvalid), err.Error())
 	case fault.HasCode(err, configcontrol.ErrorCodeInvalidArgument):
 		writeAppError(w, http.StatusBadRequest, ErrorCode(configcontrol.ErrorCodeInvalidArgument), err.Error())
+	case fault.HasCode(err, configcontrol.ErrorCodePersonaToolsPolicyRequired):
+		writeAppError(w, http.StatusBadRequest, ErrorCode(configcontrol.ErrorCodePersonaToolsPolicyRequired), err.Error())
 	default:
 		writeAppError(w, http.StatusInternalServerError, ErrorCodeUnavailable, err.Error())
 	}

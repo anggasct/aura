@@ -291,6 +291,7 @@ func TestSchemaParityAuditedEnumsBoundsUnitsAndWidgets(t *testing.T) {
 		"channels.slack.mode":                           {"socket", "http"},
 		"models.definitions.*.capabilities.egress_zone": {"cloud", "local"},
 		"agents.definitions[].audience":                 {"owner", "trusted", "public"},
+		"agents.definitions[].tools_policy":             {"none", "listed", "all"},
 		"agents.definitions[].memory_scope":             {"persona", "shared"},
 		"agents.definitions[].privacy_mode":             {"hybrid", "scrub_cloud", "local_only"},
 		"mesh.role":                                     {"primary", "standby", "mobile_edge", "witness"},

@@ -46,19 +46,20 @@ func TestToolsForOffersKnowledgeSearchOnlyWithAStampedList(t *testing.T) {
 		knowledge  []string
 		want       []string
 	}{
-		"owner with knowledge, implicit tools":     {&auraagent.Definition{}, principal.ClassOwner, scope, []string{"read_file", "kb_search", "kb_read"}},
-		"owner without knowledge":                  {&auraagent.Definition{}, principal.ClassOwner, nil, []string{"read_file"}},
-		"owner explicit list bypassed":             {explicitWithoutSearch, principal.ClassOwner, scope, []string{"read_file", "kb_search", "kb_read"}},
-		"owner explicit list without knowledge":    {explicitWithoutSearch, principal.ClassOwner, nil, []string{"read_file"}},
-		"trusted listed both":                      {listed, principal.ClassTrusted, scope, []string{"read_file", "kb_search", "kb_read"}},
-		"trusted listed search only":               {searchOnlyListed, principal.ClassTrusted, scope, []string{"read_file", "kb_search"}},
-		"trusted listed but no knowledge":          {listed, principal.ClassTrusted, nil, []string{"read_file"}},
-		"trusted not listed":                       {explicitWithoutSearch, principal.ClassTrusted, scope, []string{"read_file"}},
-		"public listed both":                       {listed, principal.ClassPublic, scope, []string{"kb_search", "kb_read"}},
-		"public listed search only":                {searchOnlyListed, principal.ClassPublic, scope, []string{"kb_search"}},
-		"public not listed":                        {explicitWithoutSearch, principal.ClassPublic, scope, nil},
-		"unclassified without knowledge":           {listed, "", nil, []string{"read_file"}},
-		"persona without knowledge, implicit list": {&auraagent.Definition{}, principal.ClassOwner, nil, []string{"read_file"}},
+		"owner with knowledge, implicit tools":               {&auraagent.Definition{}, principal.ClassOwner, scope, []string{"read_file", "kb_search", "kb_read"}},
+		"owner with tools_policy none hides knowledge tools": {&auraagent.Definition{ToolsPolicy: auraagent.ToolsPolicyNone, Knowledge: scope}, principal.ClassOwner, scope, nil},
+		"owner without knowledge":                            {&auraagent.Definition{}, principal.ClassOwner, nil, []string{"read_file"}},
+		"owner explicit list bypassed":                       {explicitWithoutSearch, principal.ClassOwner, scope, []string{"read_file", "kb_search", "kb_read"}},
+		"owner explicit list without knowledge":              {explicitWithoutSearch, principal.ClassOwner, nil, []string{"read_file"}},
+		"trusted listed both":                                {listed, principal.ClassTrusted, scope, []string{"read_file", "kb_search", "kb_read"}},
+		"trusted listed search only":                         {searchOnlyListed, principal.ClassTrusted, scope, []string{"read_file", "kb_search"}},
+		"trusted listed but no knowledge":                    {listed, principal.ClassTrusted, nil, []string{"read_file"}},
+		"trusted not listed":                                 {explicitWithoutSearch, principal.ClassTrusted, scope, []string{"read_file"}},
+		"public listed both":                                 {listed, principal.ClassPublic, scope, []string{"kb_search", "kb_read"}},
+		"public listed search only":                          {searchOnlyListed, principal.ClassPublic, scope, []string{"kb_search"}},
+		"public not listed":                                  {explicitWithoutSearch, principal.ClassPublic, scope, nil},
+		"unclassified without knowledge":                     {listed, "", nil, []string{"read_file"}},
+		"persona without knowledge, implicit list":           {&auraagent.Definition{}, principal.ClassOwner, nil, []string{"read_file"}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -35,6 +35,7 @@ const (
 	ErrorCodeCheckRunning                ErrorCode = "check_running"
 	ErrorCodeRateLimited                 ErrorCode = "rate_limited"
 	ErrorCodeUnavailable                 ErrorCode = "config_unavailable"
+	ErrorCodePersonaToolsPolicyRequired  ErrorCode = "persona_tools_policy_required"
 )
 
 func errorf(code ErrorCode, format string, args ...any) error {

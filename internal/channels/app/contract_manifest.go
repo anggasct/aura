@@ -1365,6 +1365,7 @@ func ContractErrorCodes() []string {
 		string(configcontrol.ErrorCodeSetupTokenInvalid),
 		string(configcontrol.ErrorCodeSetupTokenExpired),
 		string(configcontrol.ErrorCodeUnavailable),
+		string(configcontrol.ErrorCodePersonaToolsPolicyRequired),
 		string(diagnostics.ErrorCodeDisabled),
 		string(diagnostics.ErrorCodeDSNInvalid),
 		string(diagnostics.ErrorCodeStorage),

@@ -2108,6 +2108,7 @@ func configCatalog() operation.Catalog {
 					Fields: []operation.OutputField{
 						{Name: "ok"},
 						{Name: "file"},
+						{Name: "warnings"},
 					},
 				},
 			},
@@ -2643,6 +2644,7 @@ func configBindings(cfg *appconfig.Config, configPath string, report capability.
 			Handle: func(_ context.Context, _ *operation.Call) (operation.Result, error) {
 				var file string
 				var target *appconfig.Config
+				var warnings []appconfig.PersonaToolsPolicyWarning
 				switch {
 				case configPath != "":
 					loaded, err := appconfig.Load(configPath)
@@ -2651,6 +2653,7 @@ func configBindings(cfg *appconfig.Config, configPath string, report capability.
 					}
 					target = loaded.Config
 					file = filepath.Base(loaded.Path)
+					warnings = loaded.PersonaWarnings
 				case cfg != nil:
 					target = cfg
 				}
@@ -2659,7 +2662,11 @@ func configBindings(cfg *appconfig.Config, configPath string, report capability.
 						return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
 					}
 				}
-				raw, err := json.Marshal(map[string]any{"ok": true, "file": file})
+				payload := map[string]any{"ok": true, "file": file}
+				if len(warnings) > 0 {
+					payload["warnings"] = warnings
+				}
+				raw, err := json.Marshal(payload)
 				if err != nil {
 					return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "failed to encode config check result")
 				}

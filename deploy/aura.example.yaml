@@ -311,7 +311,13 @@ plugins:
 #   approval_timeout: 30m0s
 #   clarification_timeout: 15m0s
 # agents:
-#   definitions: []
+#   definitions:
+#     - id: reader
+#       name: Reader
+#       description: Read-only project helper
+#       instructions: Summarize files clearly without changing anything.
+#       tools_policy: listed          # none | listed | all
+#       tools: ["read_file", "list_dir"]
 # bindings: []
 # Knowledge & optional semantic embeddings (off by default):
 # ID/EN conversational filler hygiene and FTS5 lexical recall are always on with zero config and zero API calls.

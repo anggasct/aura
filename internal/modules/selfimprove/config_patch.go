@@ -46,6 +46,7 @@ var hardDeniedConfigPrefixes = []string{
 	"usage",
 	"bindings",
 	"agents",
+	"personas",
 }
 
 func ValidateConfigPatch(ctx context.Context, patchJSON []byte, validator ConfigValidatorPort) ([]string, error) {

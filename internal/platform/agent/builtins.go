@@ -63,6 +63,22 @@ var builtins = []Definition{
 	},
 }
 
+func IsBuiltinID(id string) bool {
+	_, ok := builtinByID(id)
+	return ok
+}
+
+func BuiltinToolsFor(id, audience string, knownTools []string, catalog []tools.Definition) ([]string, bool) {
+	builtin, ok := builtinByID(id)
+	if !ok {
+		return nil, false
+	}
+	if id == DefaultID {
+		return defaultMainTools(knownTools, catalog, audience), true
+	}
+	return inheritedTools(builtin.Tools, audience), true
+}
+
 func builtinByID(id string) (Definition, bool) {
 	for i := range builtins {
 		if builtins[i].ID == id {

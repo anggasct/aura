@@ -2141,11 +2141,29 @@
                 "x-aura-tier": 1,
                 "x-aura-widget": "text"
               },
+              "tools_policy": {
+                "type": "string",
+                "description": "Control whether this persona uses no tools, only listed tools, or all plain built-in tools.",
+                "enum": [
+                  "none",
+                  "listed",
+                  "all"
+                ],
+                "x-aura-biometric": "on_lower",
+                "x-aura-group": "personas",
+                "x-aura-help": "Control whether this persona uses no tools, only listed tools, or all plain built-in tools.",
+                "x-aura-label": "Tools Policy",
+                "x-aura-mesh-scope": "global",
+                "x-aura-reload": "hot",
+                "x-aura-reload-tier": "hot",
+                "x-aura-tier": 1,
+                "x-aura-widget": "segmented"
+              },
               "tools": {
                 "type": "array",
                 "items": {
                   "type": "string",
-                  "x-aura-biometric": "sensitive",
+                  "x-aura-biometric": "on_lower",
                   "x-aura-group": "personas",
                   "x-aura-label": "Tools",
                   "x-aura-mesh-scope": "global",
@@ -2154,7 +2172,7 @@
                   "x-aura-tier": 1,
                   "x-aura-widget": "text"
                 },
-                "x-aura-biometric": "sensitive",
+                "x-aura-biometric": "on_lower",
                 "x-aura-group": "personas",
                 "x-aura-label": "Tools",
                 "x-aura-mesh-scope": "global",
@@ -2617,7 +2635,7 @@
                 "type": "array",
                 "items": {
                   "type": "string",
-                  "x-aura-biometric": "never",
+                  "x-aura-biometric": "on_lower",
                   "x-aura-group": "personas",
                   "x-aura-label": "Plugins",
                   "x-aura-mesh-scope": "global",
@@ -2626,7 +2644,7 @@
                   "x-aura-tier": 1,
                   "x-aura-widget": "text"
                 },
-                "x-aura-biometric": "never",
+                "x-aura-biometric": "on_lower",
                 "x-aura-group": "personas",
                 "x-aura-label": "Plugins",
                 "x-aura-mesh-scope": "global",
@@ -2722,7 +2740,7 @@
                 "type": "array",
                 "items": {
                   "type": "string",
-                  "x-aura-biometric": "never",
+                  "x-aura-biometric": "on_lower",
                   "x-aura-group": "personas",
                   "x-aura-label": "Delegates To",
                   "x-aura-mesh-scope": "global",
@@ -2731,7 +2749,7 @@
                   "x-aura-tier": 1,
                   "x-aura-widget": "text"
                 },
-                "x-aura-biometric": "never",
+                "x-aura-biometric": "on_lower",
                 "x-aura-group": "personas",
                 "x-aura-label": "Delegates To",
                 "x-aura-mesh-scope": "global",

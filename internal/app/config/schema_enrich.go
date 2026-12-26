@@ -296,6 +296,7 @@ func schemaEnrichmentRegistry() map[string]schemaEnrichment {
 		"usage.consolidation_daily_budget_micros":             {Label: "Consolidation Daily Budget", Unit: "usd_micros", Widget: "usd_micros", Min: numPtr(0)},
 		"usage.consolidation_monthly_budget_micros":           {Label: "Consolidation Monthly Budget", Unit: "usd_micros", Widget: "usd_micros", Min: numPtr(0)},
 		"agents.definitions[].audience":                       {Label: "Audience", Help: "Trust boundary of principals allowed to talk to this persona.", Enum: []string{auraagent.AudienceOwner, auraagent.AudienceTrusted, auraagent.AudiencePublic}},
+		"agents.definitions[].tools_policy":                   {Label: "Tools Policy", Help: "Control whether this persona uses no tools, only listed tools, or all plain built-in tools.", Enum: []string{auraagent.ToolsPolicyNone, auraagent.ToolsPolicyListed, auraagent.ToolsPolicyAll}},
 		"agents.definitions[].memory_scope":                   {Label: "Memory Scope", Help: "Isolated per-persona memory or shared memory across personas.", Enum: []string{auraagent.MemoryScopePersona, auraagent.MemoryScopeShared}},
 		"agents.definitions[].group_context":                  {Label: "Group Context", Help: "Per-principal or shared conversation context in group chats.", Enum: []string{auraagent.GroupContextPerPrincipal, auraagent.GroupContextShared}},
 		"agents.definitions[].privacy_mode":                   {Label: "Privacy Mode", Help: "Override cloud egress privacy handling for this persona.", Enum: privacyModes()},

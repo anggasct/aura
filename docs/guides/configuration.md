@@ -76,6 +76,16 @@ Never write raw API keys or bot tokens into `aura.yaml`. Use one of these three 
 - `env://ENV_VAR_NAME` — reads from an environment variable
 - `file:///absolute/path/to/secret` — reads from a restricted file on the host
 
+### Persona Tool Policies (`agents.definitions[].tools_policy`)
+
+When configuring custom personas in `agents.definitions[]`, set `tools_policy` explicitly:
+
+- `none` — the persona has no tools.
+- `listed` — the persona can use only the tools named in `tools` (an empty `tools` list grants no tools).
+- `all` — the persona can use every plain built-in tool (no opt-in, MCP, or operation tools).
+
+Adding a new custom persona with an empty `tools` list or emptying an existing persona's `tools` list through the App API, YAML import, or multi-node sync requires `tools_policy` to be set explicitly (`persona_tools_policy_required`). For backward compatibility when loading an existing `aura.yaml` file from disk, `aura config check` and startup log a warning and infer `all` for non-builtin personas that have an empty `tools` list and omit `tools_policy` (or `listed` when `tools` is non-empty).
+
 ### Model Addresses, Capabilities & Token Pricing
 
 When configuring model providers or definitions manually (in YAML or via the Advanced Inspector):

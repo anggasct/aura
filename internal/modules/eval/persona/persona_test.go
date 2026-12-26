@@ -7,9 +7,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	"github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 )
 
@@ -157,5 +161,60 @@ func TestLoadCasesIsStrict(t *testing.T) {
 	}
 	if cases, err := LoadCases(filepath.Join(dir, "missing")); err != nil || cases != nil {
 		t.Fatalf("missing dir = %v, %v; want no cases", cases, err)
+	}
+}
+
+func TestOwnerToolsPolicyNoneAndEmptyListedDenyEvalBrokerExecution(t *testing.T) {
+	t.Parallel()
+	catalog := evalTestCatalog()
+	for _, policy := range []string{auraagent.ToolsPolicyNone, auraagent.ToolsPolicyListed} {
+		def := &auraagent.Definition{
+			ID:          "helper",
+			Audience:    auraagent.AudienceOwner,
+			ToolsPolicy: policy,
+		}
+		routed, err := approvalRouted(t.Context(), def, &Case{
+			Name:  "owner exec",
+			Kind:  KindApprovalRouted,
+			Class: principal.ClassOwner,
+			Tool:  "exec",
+		}, catalog)
+		if err != nil {
+			t.Fatalf("approvalRouted(%s): %v", policy, err)
+		}
+		if routed {
+			t.Fatalf("approvalRouted(%s) = true, want false (denied before approval prompt)", policy)
+		}
+
+		prompts := 0
+		broker, err := newBroker(def, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) {
+			prompts++
+			return true, nil
+		}, nil, catalog)
+		if err != nil {
+			t.Fatalf("newBroker(%s): %v", policy, err)
+		}
+		_, execErr := broker.Execute(t.Context(), &toolbroker.ToolRequest{
+			RequestID:      "eval-req-" + policy,
+			TurnID:         "eval-turn",
+			SessionID:      SessionID,
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			AgentID:        def.ID,
+			ToolName:       "read_file",
+			ToolVersion:    tools.Version,
+			Arguments:      json.RawMessage(`{"path":"notes.txt"}`),
+			Capabilities:   []string{"workspace-read"},
+			Trust:          approval.TrustOwnerInput,
+			Deadline:       time.Now().Add(time.Minute),
+			IdempotencyKey: "eval-idem-" + policy,
+			EventSequence:  1,
+		})
+		if !fault.HasCode(execErr, toolbroker.ResultToolTierDenied) {
+			t.Fatalf("broker.Execute(%s) err = %v, want %s", policy, execErr, toolbroker.ResultToolTierDenied)
+		}
+		if prompts != 0 {
+			t.Fatalf("prompts = %d, want 0", prompts)
+		}
 	}
 }

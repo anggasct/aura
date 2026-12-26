@@ -350,10 +350,14 @@ func (s *ControlService) applyPatchLocked(
 
 	if !plan.Valid {
 		msgs := make([]string, 0, len(plan.Errors))
+		errCode := configcontrol.ErrorCodeInvalidArgument
 		for _, fe := range plan.Errors {
+			if fe.Code == string(configcontrol.ErrorCodePersonaToolsPolicyRequired) {
+				errCode = configcontrol.ErrorCodePersonaToolsPolicyRequired
+			}
 			msgs = append(msgs, fe.Path+": "+fe.Message)
 		}
-		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, strings.Join(msgs, "; "))
+		return nil, fault.New(errCode, strings.Join(msgs, "; "))
 	}
 
 	if plan.BiometricRequired && unlockProof == nil {

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/secret"
 )
 
@@ -173,6 +174,36 @@ func ValidateGlobalPatchMap(patch map[string]any, secretScopeLookup SecretScopeL
 	if len(violations) > 0 {
 		slices.Sort(violations)
 		return errorf(ErrorCodeMeshScopeViolation, "%s", strings.Join(violations, "; "))
+	}
+	if err := validateGlobalAgentToolsPolicy(patch); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateGlobalAgentToolsPolicy(patch map[string]any) error {
+	agentsMap, ok := patch["agents"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	defs, ok := agentsMap["definitions"].([]any)
+	if !ok {
+		return nil
+	}
+	for i, rawDef := range defs {
+		defMap, ok := rawDef.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := defMap["id"].(string)
+		if auraagent.IsBuiltinID(id) {
+			continue
+		}
+		policy, _ := defMap["tools_policy"].(string)
+		rawTools, _ := defMap["tools"].([]any)
+		if strings.TrimSpace(policy) == "" && len(rawTools) == 0 {
+			return errorf(ErrorCodePersonaToolsPolicyRequired, "agents.definitions[%d].tools_policy is required when tools is empty", i)
+		}
 	}
 	return nil
 }

@@ -513,7 +513,9 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 		definition.Instructions = override.Instructions
 		definition.ShowInChat = true
 	}
-	definition.ToolsInherited = len(override.Tools) == 0
+	if detail, ok := validatePersonaToolsPolicy(override.ToolsPolicy, override.Tools); !ok {
+		return nil, codedError(ErrorCodePersonaInvalid, field+"."+detail)
+	}
 	if override.ShowInChat != nil {
 		if override.ID == DefaultID && !*override.ShowInChat {
 			return nil, codedError(ErrorCodeDefinitionInvalid, field+".show_in_chat: default persona \"main\" cannot be hidden from chat")
@@ -527,9 +529,7 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 		definition.Instructions = override.Soul
 		definition.SoulFile = override.SoulFile
 	}
-	if len(override.Tools) > 0 {
-		definition.Tools = append([]string(nil), override.Tools...)
-	}
+	definition.ToolsPolicy, definition.Tools, definition.ToolsInherited = resolveOverrideTools(override, isBuiltin, definition.Tools)
 	if path, detail := operationToolDefect(definition.Audience, &toolLists{listed: definition.Tools, principal: definition.PrincipalTools, public: definition.PublicTools}); path != "" {
 		return nil, codedError(ErrorCodePersonaInvalid, field+"."+path+": "+detail)
 	}
@@ -631,10 +631,16 @@ func inheritedTools(builtin []string, audience string) []string {
 }
 
 func validateToolCeilings(definition *Definition, field string, knownTools []string, catalog []tools.Definition, mcpServers []string) error {
-	available := definition.Tools
-	if len(available) == 0 {
+	var available []string
+	switch definition.EffectiveToolsPolicy() {
+	case ToolsPolicyAll:
 		available = knownTools
-	} else if len(definition.Knowledge) > 0 {
+	case ToolsPolicyListed:
+		available = definition.Tools
+	case ToolsPolicyNone:
+		available = nil
+	}
+	if len(definition.Knowledge) > 0 {
 		available = slices.Clone(available)
 		for _, kbTool := range []string{tools.KBSearchToolName, tools.KBReadToolName} {
 			if !slices.Contains(available, kbTool) {

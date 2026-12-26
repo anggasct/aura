@@ -82,6 +82,7 @@ macOS and Windows do not provide Linux's Landlock/seccomp kernel sandboxes. On t
 
 ## Additional Safeguards
 
+- **Explicit Persona Tool Boundaries (`tools_policy`):** Each custom persona declares `tools_policy` (`none` for no tools, `listed` for only the named `tools`, or `all` for every plain built-in tool). Tool execution is enforced at the broker for owner turns as well as trusted/public turns, so `none` and empty `listed` reject any tool call. Expanding a persona's acting rights—such as switching to `all`, adding acting tools like `exec`, `write_file`, or `code_execute`, adding plugins, or adding delegation targets—requires Passkey or biometric confirmation, while removing tools or narrowing policy does not.
 - **Protection Rules (Lifecycle Hooks):** Add custom rules under **Settings → Security & Governance** (or `aura hooks`) to block Aura from touching specific paths (for example production configs) or to always require approval before matching actions.
 - **Optional Action Reviewer:** Enable an independent reviewer under **Settings → Security & Governance** to get second-opinion summaries on escalated approvals and manage automated low-risk review rules in **Operations → Reviewer**.
 - **Plugin & Tool Quarantine:** Newly installed connector plugins, external MCP tool servers, and new skills cannot run until you explicitly review and approve them.
