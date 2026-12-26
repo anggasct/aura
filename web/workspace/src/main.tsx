@@ -5,6 +5,7 @@ import './styles/tokens.css';
 import './styles/ui-foundation.css';
 import './styles/setup-wizard.css';
 import './styles/phones-settings.css';
+import './styles/sign-in.css';
 
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';

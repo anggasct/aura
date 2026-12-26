@@ -7,13 +7,17 @@ import {
   LogOutIcon,
   MonitorSmartphoneIcon,
   RefreshIcon,
+  ShieldLockIcon,
   SmartphoneIcon,
   TrashIcon,
 } from '../../components/Icons';
+import { LetAnotherBrowserInModal } from '../auth/BrowserLoginModal';
+import { clearAllEncryptedDrafts } from '../auth/draftStorage';
 
 interface SessionsSettingsScreenProps {
   client: AuraWorkspaceClient;
   currentDeviceId?: string;
+  canLetBrowserIn?: boolean;
   nodeTargets?: NodeTarget[];
   onSignedOutCurrent?: () => void;
   onOpenConnectPhone?: () => void;
@@ -37,6 +41,8 @@ function formatLoginMethod(method: string): { label: string; tone: string } {
       return { label: 'QR', tone: 'badge-accent' };
     case 'cli':
       return { label: 'CLI', tone: 'badge-warn' };
+    case 'browser':
+      return { label: 'Browser', tone: 'badge-accent' };
     default:
       return { label: 'Paired', tone: '' };
   }
@@ -95,6 +101,7 @@ function parsePairedDeviceRows(data: unknown): PairedAppDeviceItem[] {
 export function SessionsSettingsScreen({
   client,
   currentDeviceId = '',
+  canLetBrowserIn = client.bridge.mode === 'web',
   nodeTargets = [],
   onSignedOutCurrent,
   onOpenConnectPhone,
@@ -111,6 +118,7 @@ export function SessionsSettingsScreen({
   const [renameDraft, setRenameDraft] = useState('');
   const [grantingId, setGrantingId] = useState<string | null>(null);
   const [grantSelection, setGrantSelection] = useState<string[]>(['approvals']);
+  const [letBrowserInOpen, setLetBrowserInOpen] = useState(false);
 
   const refreshSessions = useCallback(async () => {
     setLoadingSessions(true);
@@ -177,6 +185,7 @@ export function SessionsSettingsScreen({
       await client.revokeWebSession(session.session_id);
       if (session.is_current) {
         client.bridge.setCsrfToken(null);
+        clearAllEncryptedDrafts();
         onSignedOutCurrent?.();
         return;
       }
@@ -290,6 +299,17 @@ export function SessionsSettingsScreen({
             </p>
           </div>
           <div className="row-actions">
+            {canLetBrowserIn && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => setLetBrowserInOpen(true)}
+                data-testid="let-another-browser-in-btn"
+              >
+                <ShieldLockIcon size={14} />
+                <span>Let another browser in</span>
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-sm"
@@ -535,6 +555,12 @@ export function SessionsSettingsScreen({
           </div>
         )}
       </div>
+      {letBrowserInOpen && (
+        <LetAnotherBrowserInModal
+          client={client}
+          onClose={() => setLetBrowserInOpen(false)}
+        />
+      )}
     </div>
   );
 }

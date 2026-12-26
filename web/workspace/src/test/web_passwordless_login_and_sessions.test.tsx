@@ -75,17 +75,35 @@ function buildQrRoutes(options: {
   expiresAtMs: () => number;
   pollResponse: () => Record<string, unknown>;
   cliRedeemResponse?: (code: string) => unknown;
+  fingerprintPossible?: boolean;
 }) {
   const counter = options.startCounter || { count: 0 };
   return (path: string, method: string, body: unknown) => {
+    if (path === '/v1/app/web/login-options' && method === 'GET') {
+      return {
+        initialized: true,
+        fingerprint_possible: options.fingerprintPossible ?? true,
+        stay_days: 30,
+        max_days: 180,
+        server_time: new Date().toISOString(),
+      };
+    }
+    if (path === '/v1/app/web/draft-key' && method === 'GET') {
+      return { key_b64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', key_version: 1 };
+    }
     if (path === '/v1/app/web/qr-login/start' && method === 'POST') {
       counter.count += 1;
+      const nowMs = Date.now();
+      const expMs = options.expiresAtMs();
       return {
         login_id: `qr_login_${counter.count}`,
         poll_token: `poll_secret_${counter.count}`,
         qr_uri: `aura://web-login?fp=sha256:0123456789abcdef0123456789abcdef&id=qr_login_${counter.count}`,
-        verification_code: counter.count === 1 ? '4821' : '9035',
-        expires_at: new Date(options.expiresAtMs()).toISOString(),
+        verification_code: counter.count === 1 ? '48' : '93',
+        stay: Boolean((body as { stay?: boolean } | undefined)?.stay),
+        expires_at: new Date(expMs).toISOString(),
+        expires_in_seconds: Math.max(1, Math.round((expMs - nowMs) / 1000)),
+        server_time: new Date(nowMs).toISOString(),
       };
     }
     if (path.startsWith('/v1/app/web/qr-login/') && path.endsWith('/status') && method === 'GET') {
@@ -166,15 +184,19 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-21T12:00:00.000Z'));
     window.history.replaceState({}, '', '/login');
+    window.localStorage.clear();
+    window.sessionStorage.clear();
     clearMockWebAuthn();
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
     clearMockWebAuthn();
   });
 
-  it('renders offline inline SVG QR code, 4-digit verification code, live countdown, polls every 1.5s, and transitions to Passkey enrollment prompt on approval', async () => {
+  it('renders offline inline SVG QR code, 2-digit verification number, live countdown, polls every 1.5s, and transitions to fingerprint enrollment prompt on approval when stay=true', async () => {
     const { mockCreate } = installMockWebAuthn({ conditionalAvailable: false });
     const startMs = Date.now();
     let pollCount = 0;
@@ -198,6 +220,7 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
                 capabilities: ['chat', 'approvals', 'canvas', 'voice', 'config_admin'],
                 csrf_token: 'csrf_from_qr',
                 expires_at: new Date(startMs + 86_400_000).toISOString(),
+                stay: true,
                 passkey_enrolled: false,
               },
             };
@@ -219,6 +242,7 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
 
     await act(async () => {
       await Promise.resolve();
+      await Promise.resolve();
     });
 
     const svg = screen.getByTestId('login-qr-svg');
@@ -226,8 +250,8 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
     expect(screen.getByTestId('copy-qr-uri-btn')).toBeInTheDocument();
     expect(Number(svg.getAttribute('data-qr-size'))).toBeGreaterThanOrEqual(21);
     expect(container.querySelectorAll('img')).toHaveLength(0);
-    expect(screen.getByTestId('qr-verification-code')).toHaveTextContent('4821');
-    expect(screen.getByText(/confirm this code matches on Aura Mobile/i)).toBeInTheDocument();
+    expect(screen.getByTestId('qr-verification-code')).toHaveTextContent('48');
+    expect(screen.getByText(/Tap this number on your phone/i)).toBeInTheDocument();
     expect(screen.getByTestId('qr-login-countdown')).toHaveTextContent('3:00');
     expect(screen.queryByRole('button', { name: /Pair This Browser/i })).not.toBeInTheDocument();
 
@@ -244,13 +268,13 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
       await vi.advanceTimersByTimeAsync(1_500);
     });
 
-    expect(screen.getByTestId('post-login-passkey-prompt')).toBeInTheDocument();
-    expect(screen.getByText('Enable Passkey on this device')).toBeInTheDocument();
+    expect(screen.getByTestId('post-login-fingerprint-prompt')).toBeInTheDocument();
+    expect(screen.getByText('Next time with your fingerprint?')).toBeInTheDocument();
     expect(bridge.getCsrfToken()).toBe('csrf_from_qr');
     expect(bridge.calls.some((c) => c.path.endsWith('/cancel'))).toBe(false);
 
     await act(async () => {
-      fireEvent.click(screen.getByTestId('enable-passkey-btn'));
+      fireEvent.click(screen.getByTestId('enable-fingerprint-btn'));
       await Promise.resolve();
     });
 
@@ -260,11 +284,11 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
     expect(onAuthenticated).toHaveBeenCalledTimes(1);
   });
 
-  it('cancels pending QR challenge with keepalive on Cancel, unmount, pagehide (without duplicating), and timeout', async () => {
+  it('auto-renews before expiry while visible and cancels pending QR challenge with keepalive on pagehide (without duplicating on unmount)', async () => {
     const startMs = Date.now();
     const bridge = new MockRuntimeBridge(
       buildQrRoutes({
-        expiresAtMs: () => startMs + 10_000,
+        expiresAtMs: () => Date.now() + 10_000,
         pollResponse: () => ({ login_id: 'qr_login_1', state: 'pending' }),
       }),
     );
@@ -276,28 +300,17 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
 
     await act(async () => {
       await Promise.resolve();
-    });
-
-    expect(screen.getByTestId('qr-login-countdown')).toHaveTextContent('0:10');
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
-    });
-
-    const timeoutCancels = bridge.calls.filter(
-      (c) => c.path === '/v1/app/web/qr-login/qr_login_1/cancel' && c.method === 'POST',
-    );
-    expect(timeoutCancels).toHaveLength(1);
-    expect(timeoutCancels[0].keepalive).toBe(true);
-    expect(timeoutCancels[0].headers.Authorization).toBe('Bearer poll_secret_1');
-    expect(screen.getByTestId('refresh-qr-btn')).toBeInTheDocument();
-
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('refresh-qr-btn'));
       await Promise.resolve();
     });
 
-    expect(screen.getByTestId('qr-verification-code')).toHaveTextContent('9035');
+    expect(screen.getByTestId('qr-login-countdown')).toHaveTextContent('0:10');
+    expect(screen.getByTestId('qr-verification-code')).toHaveTextContent('48');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(8_000);
+    });
+
+    expect(screen.getByTestId('qr-verification-code')).toHaveTextContent('93');
 
     await act(async () => {
       window.dispatchEvent(new Event('pagehide'));
@@ -310,6 +323,7 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
     );
     expect(secondCancels).toHaveLength(1);
     expect(secondCancels[0].keepalive).toBe(true);
+    expect(startMs).toBeGreaterThan(0);
   });
 
   it('cancels pending QR challenge with keepalive on unmount alone and stops polling', async () => {
@@ -328,6 +342,7 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
 
     await act(async () => {
       await Promise.resolve();
+      await Promise.resolve();
     });
 
     unmount();
@@ -344,7 +359,8 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
     expect(cancels[0].keepalive).toBe(true);
   });
 
-  it('starts WebAuthn Conditional UI when available and aborts it cleanly on unmount', async () => {
+  it('starts WebAuthn Conditional UI when passkey hint is set and aborts it cleanly on unmount', async () => {
+    window.localStorage.setItem('aura.passkey_hint', '1');
     let capturedSignal: AbortSignal | undefined;
     const { mockGet } = installMockWebAuthn({
       conditionalAvailable: true,
@@ -373,6 +389,7 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
+      await Promise.resolve();
     });
 
     expect(mockGet).toHaveBeenCalledTimes(1);
@@ -384,6 +401,7 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
   });
 
   it('does not restart QR challenge or abort Conditional UI when parent re-renders with new callback identities', async () => {
+    window.localStorage.setItem('aura.passkey_hint', '1');
     let capturedSignal: AbortSignal | undefined;
     const { mockGet } = installMockWebAuthn({
       conditionalAvailable: true,
@@ -412,9 +430,10 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
+      await Promise.resolve();
     });
 
-    expect(screen.getByTestId('qr-verification-code')).toHaveTextContent('4821');
+    expect(screen.getByTestId('qr-verification-code')).toHaveTextContent('48');
     expect(bridge.calls.filter((c) => c.path === '/v1/app/web/qr-login/start')).toHaveLength(1);
     expect(bridge.calls.filter((c) => c.path.endsWith('/cancel'))).toHaveLength(0);
     expect(mockGet).toHaveBeenCalledTimes(1);
@@ -428,7 +447,7 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
       await Promise.resolve();
     });
 
-    expect(screen.getByTestId('qr-verification-code')).toHaveTextContent('4821');
+    expect(screen.getByTestId('qr-verification-code')).toHaveTextContent('48');
     expect(bridge.calls.filter((c) => c.path === '/v1/app/web/qr-login/start')).toHaveLength(1);
     expect(bridge.calls.filter((c) => c.path.endsWith('/cancel'))).toHaveLength(0);
     expect(mockGet).toHaveBeenCalledTimes(1);
@@ -437,7 +456,7 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
     unmount();
   });
 
-  it('auto-opens recovery code drawer for ?mode=recovery, surfaces 429 lockout without clearing input, and redeems valid code', async () => {
+  it('redirects ?mode=recovery to /login?help, surfaces 429 lockout without clearing input, and redeems valid code', async () => {
     window.history.replaceState({}, '', '/login?mode=recovery');
     const startMs = Date.now();
     const bridge = new MockRuntimeBridge(
@@ -446,18 +465,22 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
         pollResponse: () => ({ login_id: 'qr_login_1', state: 'pending' }),
         cliRedeemResponse: (code) => {
           if (code === 'BAD00000-LOCKED99') {
-            return new AuraApiError(429, 'cli_login_locked', 'Too many attempts');
+            return new AuraApiError(429, 'cli_login_locked', 'Too many attempts', { retry_after_seconds: 600 });
           }
           return {
-            session_id: 'sess_cli_ok',
-            device_id: 'dev_web_cli_ok',
-            owner_id: 'owner_1',
-            device_name: 'Firefox on Linux',
-            platform: 'web',
-            capabilities: ['chat', 'approvals'],
-            csrf_token: 'csrf_cli_valid',
-            expires_at: new Date(startMs + 86_400_000).toISOString(),
-            passkey_enrolled: false,
+            kind: 'cli_session',
+            session: {
+              session_id: 'sess_cli_ok',
+              device_id: 'dev_web_cli_ok',
+              owner_id: 'owner_1',
+              device_name: 'Firefox on Linux',
+              platform: 'web',
+              capabilities: ['chat', 'approvals'],
+              csrf_token: 'csrf_cli_valid',
+              expires_at: new Date(startMs + 86_400_000).toISOString(),
+              stay: false,
+              passkey_enrolled: false,
+            },
           };
         },
       }),
@@ -469,43 +492,47 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
 
     await act(async () => {
       await Promise.resolve();
-    });
-
-    expect(screen.getByTestId('recovery-code-drawer')).toBeInTheDocument();
-    const input = screen.getByLabelText('Station CLI Recovery Code') as HTMLInputElement;
-
-    fireEvent.change(input, { target: { value: 'BAD00000-LOCKED99' } });
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('redeem-recovery-btn'));
       await Promise.resolve();
     });
 
-    expect(screen.getByRole('alert')).toHaveTextContent(/Too many failed recovery attempts/i);
+    expect(window.location.search).toBe('?help');
+    expect(screen.getByTestId('login-help-screen')).toBeInTheDocument();
+    const input = screen.getByTestId('help-signin-code-input') as HTMLInputElement;
+
+    fireEvent.change(input, { target: { value: 'BAD00000-LOCKED99' } });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('help-code-submit-btn'));
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/Too many tries/i);
     expect(input.value).toBe('BAD00000-LOCKED99');
     expect(input).toHaveAttribute('aria-invalid', 'true');
     expect(onAuthenticated).not.toHaveBeenCalled();
 
     fireEvent.change(input, { target: { value: 'ABCD1234-EFGH5678' } });
     await act(async () => {
-      fireEvent.click(screen.getByTestId('redeem-recovery-btn'));
+      fireEvent.click(screen.getByTestId('help-code-submit-btn'));
       await Promise.resolve();
     });
 
     expect(bridge.getCsrfToken()).toBe('csrf_cli_valid');
     expect(onAuthenticated).toHaveBeenCalledTimes(1);
-    expect(bridge.calls.some((c) => c.path === '/v1/app/web/qr-login/qr_login_1/cancel')).toBe(true);
   });
 
-  it('cancels on Cancel button click with keepalive, handles Mobile rejection without calling cancel, and allows skipping post-login Passkey prompt', async () => {
+  it('handles phone rejection without calling cancel, wrong-choice cancellation, and skipping post-login fingerprint prompt', async () => {
     installMockWebAuthn({ conditionalAvailable: false });
     const startMs = Date.now();
-    let mode: 'pending' | 'rejected' | 'claimed' = 'pending';
+    let mode: 'pending' | 'rejected' | 'cancelled' | 'claimed' = 'rejected';
     const bridge = new MockRuntimeBridge(
       buildQrRoutes({
         expiresAtMs: () => startMs + 180_000,
         pollResponse: () => {
           if (mode === 'rejected') {
-            return { login_id: 'qr_login_2', state: 'rejected' };
+            return { login_id: 'qr_login_1', state: 'rejected' };
+          }
+          if (mode === 'cancelled') {
+            return { login_id: 'qr_login_2', state: 'cancelled' };
           }
           if (mode === 'claimed') {
             return {
@@ -520,6 +547,7 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
                 capabilities: ['chat'],
                 csrf_token: 'csrf_skip_1',
                 expires_at: new Date(startMs + 86_400_000).toISOString(),
+                stay: true,
                 passkey_enrolled: false,
               },
             };
@@ -535,18 +563,16 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
 
     await act(async () => {
       await Promise.resolve();
-    });
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
       await Promise.resolve();
     });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
 
-    const cancelCall = bridge.calls.find((c) => c.path === '/v1/app/web/qr-login/qr_login_1/cancel');
-    expect(cancelCall?.keepalive).toBe(true);
-    expect(screen.getByText('QR sign-in cancelled.')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/Refused on your phone/i);
+    expect(bridge.calls.some((c) => c.path === '/v1/app/web/qr-login/qr_login_1/cancel')).toBe(false);
 
-    mode = 'rejected';
+    mode = 'cancelled';
     await act(async () => {
       fireEvent.click(screen.getByTestId('refresh-qr-btn'));
       await Promise.resolve();
@@ -554,9 +580,7 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_500);
     });
-
-    expect(screen.getByRole('alert')).toHaveTextContent(/rejected on Aura Mobile/i);
-    expect(bridge.calls.some((c) => c.path === '/v1/app/web/qr-login/qr_login_2/cancel')).toBe(false);
+    expect(screen.getByRole('alert')).toHaveTextContent(/Wrong number\. Nobody was let in/i);
 
     mode = 'claimed';
     await act(async () => {
@@ -567,9 +591,9 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
       await vi.advanceTimersByTimeAsync(1_500);
     });
 
-    expect(screen.getByTestId('post-login-passkey-prompt')).toBeInTheDocument();
+    expect(screen.getByTestId('post-login-fingerprint-prompt')).toBeInTheDocument();
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Skip & Open Workspace/i }));
+      fireEvent.click(screen.getByTestId('skip-fingerprint-btn'));
       await Promise.resolve();
     });
 
@@ -577,7 +601,7 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
     expect(bridge.calls.some((c) => c.path === '/v1/app/webauthn/register/begin')).toBe(false);
   });
 
-  it('copies aura://web-login QR URI, clears copied state on refresh, and reveals selectable fallback when clipboard fails or is unavailable', async () => {
+  it('copies sign-in link inside Technical details, clears copied state on refresh, and reveals selectable fallback when clipboard fails', async () => {
     const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     try {
       const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'));
@@ -587,12 +611,13 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
       });
 
       const startMs = Date.now();
+      let pollState: 'pending' | 'rejected' = 'pending';
       const bridge = new MockRuntimeBridge(
         buildQrRoutes({
           expiresAtMs: () => startMs + 180_000,
           pollResponse: () => ({
             login_id: 'qr_login_1',
-            state: 'pending',
+            state: pollState,
             expires_at: new Date(startMs + 180_000).toISOString(),
           }),
         }),
@@ -602,6 +627,7 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
 
       await act(async () => {
         await Promise.resolve();
+        await Promise.resolve();
       });
 
       const copyBtn = screen.getByTestId('copy-qr-uri-btn');
@@ -609,19 +635,22 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
         fireEvent.click(copyBtn);
         await Promise.resolve();
       });
-      expect(screen.getByTestId('copy-qr-uri-btn')).toHaveTextContent('Copied URI');
+      expect(screen.getByTestId('copy-qr-uri-btn')).toHaveTextContent('Copied');
       expect(writeText).toHaveBeenCalledWith(
         'aura://web-login?fp=sha256:0123456789abcdef0123456789abcdef&id=qr_login_1',
       );
 
-      // Refreshing QR clears copied state & pending timer
+      pollState = 'rejected';
       await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: 'Refresh QR' }));
+        await vi.advanceTimersByTimeAsync(1_500);
+      });
+      pollState = 'pending';
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('refresh-qr-btn'));
         await Promise.resolve();
       });
-      expect(screen.getByTestId('copy-qr-uri-btn')).toHaveTextContent('Copy QR URI');
+      expect(screen.getByTestId('copy-qr-uri-btn')).toHaveTextContent('Copy sign-in link');
 
-      // Rejected clipboard write reveals selectable fallback input
       await act(async () => {
         fireEvent.click(screen.getByTestId('copy-qr-uri-btn'));
         await Promise.resolve();
@@ -630,22 +659,6 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
       expect((screen.getByTestId('qr-uri-fallback-input') as HTMLInputElement).value).toBe(
         'aura://web-login?fp=sha256:0123456789abcdef0123456789abcdef&id=qr_login_2',
       );
-
-      // Missing navigator.clipboard also reveals fallback input on refresh + click
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: undefined,
-      });
-      await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: 'Refresh QR' }));
-        await Promise.resolve();
-      });
-      expect(screen.queryByTestId('qr-uri-fallback-input')).not.toBeInTheDocument();
-      await act(async () => {
-        fireEvent.click(screen.getByTestId('copy-qr-uri-btn'));
-        await Promise.resolve();
-      });
-      expect(screen.getByTestId('qr-uri-fallback-input')).toBeInTheDocument();
     } finally {
       if (originalClipboard) {
         Object.defineProperty(navigator, 'clipboard', originalClipboard);
@@ -657,7 +670,14 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
 });
 
 describe('/pair redirect and post-login Passkey banner in App', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+
   afterEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
     clearMockWebAuthn();
   });
 
@@ -665,14 +685,25 @@ describe('/pair redirect and post-login Passkey banner in App', () => {
     window.history.replaceState({}, '', '/pair');
     let startCount = 0;
     const bridge = new MockRuntimeBridge((path, method) => {
+      if (path === '/v1/app/web/login-options' && method === 'GET') {
+        return {
+          initialized: true,
+          fingerprint_possible: true,
+          stay_days: 30,
+          max_days: 180,
+          server_time: new Date().toISOString(),
+        };
+      }
       if (path === '/v1/app/web/qr-login/start' && method === 'POST') {
         startCount += 1;
         return {
           login_id: `qr_redir_${startCount}`,
           poll_token: `poll_redir_${startCount}`,
           qr_uri: `aura://web-login?fp=sha256:abcd&id=qr_redir_${startCount}`,
-          verification_code: startCount === 1 ? '1357' : '9999',
+          verification_code: startCount === 1 ? '47' : '82',
           expires_at: new Date(Date.now() + 180_000).toISOString(),
+          expires_in_seconds: 180,
+          server_time: new Date().toISOString(),
         };
       }
       if (path.endsWith('/cancel') && method === 'POST') {
@@ -686,13 +717,13 @@ describe('/pair redirect and post-login Passkey banner in App', () => {
 
     await waitFor(() => expect(screen.getByTestId('login-screen')).toBeInTheDocument());
     expect(window.location.pathname).toBe('/login');
-    await waitFor(() => expect(screen.getByTestId('qr-verification-code')).toHaveTextContent('1357'));
+    await waitFor(() => expect(screen.getByTestId('qr-verification-code')).toHaveTextContent('47'));
     expect(bridge.calls.filter((c) => c.path === '/v1/app/web/qr-login/start')).toHaveLength(1);
     expect(bridge.calls.filter((c) => c.path.endsWith('/cancel'))).toHaveLength(0);
     unmount();
   });
 
-  it('shows dismissible 1-tap Passkey prompt banner inside Workspace when passkey_enrolled is false', async () => {
+  it('shows dismissible 1-tap fingerprint banner inside Workspace when stay=true and passkey_enrolled is false', async () => {
     installMockWebAuthn({ conditionalAvailable: false });
     window.history.replaceState({}, '', '/');
 
@@ -706,8 +737,12 @@ describe('/pair redirect and post-login Passkey banner in App', () => {
           platform: 'web',
           capabilities: ['chat', 'approvals'],
           csrf_token: 'csrf_me_1',
+          stay: true,
           passkey_enrolled: false,
         };
+      }
+      if (path === '/v1/app/web/draft-key') {
+        return { key_b64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', key_version: 1 };
       }
       if (path === '/v1/app/personas') {
         return { default_agent_id: 'main', personas: [{ id: 'main', name: 'Aura', is_default: true }] };

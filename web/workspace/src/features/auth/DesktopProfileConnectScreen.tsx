@@ -6,21 +6,25 @@ import {
   AuraBrandMark,
   RefreshIcon,
   ServerNodeIcon,
-  ShieldLockIcon,
 } from '../../components/Icons';
+import { Skeleton } from '../../components/ui';
+import { clearAuthNotice, formatRevokedNotice, readAuthNotice } from './returnUrl';
 
 interface DesktopProfileConnectScreenProps {
   client: AuraWorkspaceClient;
   reason?: string | null;
+  revoked?: boolean;
   onConnected: () => Promise<void>;
 }
 
-function normalizeStationUrl(raw: string): string {
+const AUTO_RETRY_INTERVAL_MS = 5_000;
+
+function normalizeAuraUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '');
 }
 
 function buildRemoteProfileId(baseUrl: string, existingIds: Set<string>): string {
-  let slug = 'station';
+  let slug = 'aura';
   try {
     const parsed = new URL(baseUrl);
     const cleaned = parsed.host
@@ -31,7 +35,7 @@ function buildRemoteProfileId(baseUrl: string, existingIds: Set<string>): string
       slug = cleaned;
     }
   } catch {
-    slug = 'station';
+    slug = 'aura';
   }
   const baseId = `remote-${slug}`.slice(0, 56).replace(/-+$/g, '');
   if (!existingIds.has(baseId)) {
@@ -53,14 +57,26 @@ function deriveRemoteProfileName(baseUrl: string): string {
       return `Remote · ${parsed.host}`;
     }
   } catch {
-    return 'Remote Station';
+    return 'Remote Aura';
   }
-  return 'Remote Station';
+  return 'Remote Aura';
+}
+
+function formatModeLabel(mode: string): string {
+  switch ((mode || '').toLowerCase()) {
+    case 'local':
+      return 'This computer';
+    case 'remote':
+      return 'Remote';
+    default:
+      return mode || 'Aura';
+  }
 }
 
 export function DesktopProfileConnectScreen({
   client,
   reason,
+  revoked = false,
   onConnected,
 }: DesktopProfileConnectScreenProps) {
   const [profiles, setProfiles] = useState<DesktopProfile[]>([]);
@@ -70,7 +86,7 @@ export function DesktopProfileConnectScreen({
   const [error, setError] = useState<string | null>(null);
 
   const [pairOpen, setPairOpen] = useState(false);
-  const [stationUrl, setStationUrl] = useState('');
+  const [auraUrl, setAuraUrl] = useState('');
   const [setupCode, setSetupCode] = useState('');
   const [deviceName, setDeviceName] = useState('Aura Desktop');
   const [pairing, setPairing] = useState(false);
@@ -78,6 +94,13 @@ export function DesktopProfileConnectScreen({
   const pendingPairRef = useRef<{ requestId: string; matchNumber: string } | null>(null);
   const cancelledReqIdRef = useRef<string | null>(null);
   const unmountedRef = useRef(false);
+  const autoRetryingRef = useRef(false);
+
+  const storedRevocation = readAuthNotice();
+  const isRevoked = revoked || storedRevocation?.kind === 'revoked';
+  const revocationText = isRevoked
+    ? formatRevokedNotice(storedRevocation) || 'You were signed out from another device.'
+    : null;
 
   const loadProfiles = useCallback(async () => {
     if (!client.bridge.listProfiles) {
@@ -90,7 +113,7 @@ export function DesktopProfileConnectScreen({
       const list = await client.bridge.listProfiles();
       setProfiles(list);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load desktop station profiles');
+      setError(err instanceof Error ? err.message : 'Could not load your saved Auras.');
     } finally {
       setLoadingProfiles(false);
     }
@@ -115,6 +138,31 @@ export function DesktopProfileConnectScreen({
     };
   }, [client]);
 
+  useEffect(() => {
+    if (isRevoked || pairOpen || pairing || busyProfileId !== null || !reason) {
+      return;
+    }
+    const timer = setInterval(() => {
+      if (autoRetryingRef.current || unmountedRef.current) {
+        return;
+      }
+      autoRetryingRef.current = true;
+      void client
+        .getMe()
+        .then(async () => {
+          if (!unmountedRef.current) {
+            clearAuthNotice();
+            await onConnected();
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          autoRetryingRef.current = false;
+        });
+    }, AUTO_RETRY_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [busyProfileId, client, isRevoked, onConnected, pairOpen, pairing, reason]);
+
   const handleSelectProfile = async (profileId: string) => {
     setError(null);
     setBusyProfileId(profileId);
@@ -122,9 +170,10 @@ export function DesktopProfileConnectScreen({
       if (client.bridge.switchProfile) {
         await client.bridge.switchProfile(profileId);
       }
+      clearAuthNotice();
       await onConnected();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to switch desktop profile');
+      setError(err instanceof Error ? err.message : 'Could not switch to that Aura.');
     } finally {
       setBusyProfileId(null);
     }
@@ -134,9 +183,10 @@ export function DesktopProfileConnectScreen({
     setError(null);
     setReconnecting(true);
     try {
+      clearAuthNotice();
       await onConnected();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reconnect to Aura Station');
+      setError(err instanceof Error ? err.message : 'Could not reach your Aura right now.');
     } finally {
       setReconnecting(false);
     }
@@ -161,7 +211,7 @@ export function DesktopProfileConnectScreen({
     if (!client.bridge.pairRemoteStation && !client.bridge.pairRemoteStationStart) {
       return;
     }
-    const trimmedUrl = normalizeStationUrl(stationUrl);
+    const trimmedUrl = normalizeAuraUrl(auraUrl);
     const trimmedCode = setupCode.trim();
     const trimmedName = deviceName.trim() || 'Aura Desktop';
     if (!trimmedUrl || !trimmedCode) {
@@ -177,7 +227,7 @@ export function DesktopProfileConnectScreen({
       const existingRemote = profiles.find(
         (profile) =>
           profile.mode === 'remote' &&
-          normalizeStationUrl(profile.base_url).toLowerCase() === trimmedUrl.toLowerCase(),
+          normalizeAuraUrl(profile.base_url).toLowerCase() === trimmedUrl.toLowerCase(),
       );
       const existingIds = new Set(profiles.map((profile) => profile.id));
       const targetProfileId = existingRemote?.id || buildRemoteProfileId(trimmedUrl, existingIds);
@@ -231,6 +281,7 @@ export function DesktopProfileConnectScreen({
       setPendingPair(null);
       setSetupCode('');
       setPairOpen(false);
+      clearAuthNotice();
       await onConnected();
     } catch (err) {
       pendingPairRef.current = null;
@@ -241,7 +292,7 @@ export function DesktopProfileConnectScreen({
       if (activeRequestId && cancelledReqIdRef.current === activeRequestId) {
         return;
       }
-      setError(err instanceof Error ? err.message : 'Failed to pair remote Aura Station');
+      setError(err instanceof Error ? err.message : 'Could not connect to that Aura.');
     } finally {
       if (!unmountedRef.current) {
         setPairing(false);
@@ -250,38 +301,47 @@ export function DesktopProfileConnectScreen({
   };
 
   return (
-    <div className="wizard-shell">
-      <div className="card wizard-card" style={{ maxWidth: 540 }} data-testid="desktop-profile-connect-screen">
-        <div className="trusted-chrome-tag">
-          <ShieldLockIcon size={14} />
-          <span>Desktop Station Profiles · OS Keychain</span>
-        </div>
-
-        <div className="brand-mark">
-          <div className="brand-glyph">
-            <AuraBrandMark size={32} />
-          </div>
+    <div className="signin-shell">
+      <div className="signin-card signin-card-wide" data-testid="desktop-profile-connect-screen">
+        <div className="signin-header">
+          <AuraBrandMark size={32} />
           <div>
-            <div className="brand-title">Aura Desktop</div>
-            <div className="brand-sub">Switch station profiles or reconnect with OS keychain credentials</div>
+            <h1 className="signin-title">{isRevoked ? 'Signed out from elsewhere' : 'Other Auras'}</h1>
+            <p className="signin-subtitle">
+              {isRevoked
+                ? 'Choose another Aura below or connect this computer again.'
+                : reason
+                  ? 'Trying to reach your Aura automatically every 5 seconds.'
+                  : 'Switch to another Aura or connect a new one.'}
+            </p>
           </div>
         </div>
 
-        {reason && (
-          <div className="banner" role="status" data-testid="desktop-disconnect-reason">
+        {revocationText && (
+          <div
+            className="signin-banner signin-banner-warn"
+            role="status"
+            data-testid="desktop-revocation-banner"
+          >
+            <span>{revocationText}</span>
+          </div>
+        )}
+
+        {!revocationText && reason && (
+          <div className="signin-banner" role="status" data-testid="desktop-disconnect-reason">
             <span>{reason}</span>
           </div>
         )}
 
         {error && (
-          <div className="banner banner-danger" role="alert">
+          <div className="signin-banner signin-banner-danger" role="alert">
             <span>{error}</span>
           </div>
         )}
 
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }} aria-label="Desktop profiles">
-          <div className="row-actions" style={{ justifyContent: 'space-between' }}>
-            <strong style={{ fontSize: 13.5 }}>Station Profiles</strong>
+        <section className="signin-stack" aria-label="Other Auras">
+          <div className="signin-row">
+            <h2 className="signin-section-title">Other Auras</h2>
             <button
               type="button"
               className="btn btn-ghost btn-sm"
@@ -294,35 +354,26 @@ export function DesktopProfileConnectScreen({
           </div>
 
           {loadingProfiles ? (
-            <span className="field-hint">Loading saved desktop profiles…</span>
+            <Skeleton rows={3} showAvatar={false} label="Loading saved Auras" />
           ) : profiles.length === 0 ? (
-            <span className="field-hint">No saved desktop profiles found. Reconnect or pair a Station below.</span>
+            <span className="signin-stay-hint">No saved Auras yet. Connect one below.</span>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="signin-stack">
               {profiles.map((profile) => {
                 const isBusy = busyProfileId === profile.id;
                 return (
                   <div
                     key={profile.id}
-                    className="row-actions"
-                    style={{
-                      justifyContent: 'space-between',
-                      padding: '10px 12px',
-                      border: '1px solid var(--border-subtle)',
-                      borderRadius: 10,
-                    }}
+                    className="signin-aura-row"
                     data-testid={`desktop-profile-row-${profile.id}`}
                   >
-                    <div style={{ minWidth: 0 }}>
-                      <div className="row-actions" style={{ gap: 6 }}>
+                    <div className="signin-aura-meta">
+                      <div className="signin-row-tight">
                         <ServerNodeIcon size={14} />
                         <strong>{profile.name}</strong>
-                        <span className="badge mono">{profile.mode}</span>
-                        {profile.device_role && <span className="badge mono">{profile.device_role}</span>}
+                        <span className="badge">{formatModeLabel(profile.mode)}</span>
                       </div>
-                      <div className="field-hint mono" style={{ marginTop: 2 }}>
-                        {profile.base_url}
-                      </div>
+                      <span className="signin-stay-hint mono">{profile.base_url}</span>
                     </div>
                     <button
                       type="button"
@@ -332,7 +383,7 @@ export function DesktopProfileConnectScreen({
                       onClick={() => void handleSelectProfile(profile.id)}
                     >
                       <ArrowRightLeftIcon size={14} />
-                      <span>{isBusy ? 'Connecting…' : 'Connect'}</span>
+                      <span>{isBusy ? 'Connecting…' : 'Switch Aura'}</span>
                     </button>
                   </div>
                 );
@@ -341,7 +392,7 @@ export function DesktopProfileConnectScreen({
           )}
         </section>
 
-        <div className="row-actions" style={{ justifyContent: 'space-between', paddingTop: 4 }}>
+        <div className="signin-footer">
           {client.bridge.pairRemoteStation || client.bridge.pairRemoteStationStart ? (
             <button
               type="button"
@@ -350,7 +401,7 @@ export function DesktopProfileConnectScreen({
               onClick={() => setPairOpen((v) => !v)}
               data-testid="toggle-desktop-pair-btn"
             >
-              <span>{pairOpen ? 'Hide Remote Pairing' : 'Pair Remote Station'}</span>
+              <span>{pairOpen ? 'Hide' : 'Connect another Aura'}</span>
             </button>
           ) : (
             <span />
@@ -363,38 +414,23 @@ export function DesktopProfileConnectScreen({
             data-testid="desktop-reconnect-btn"
           >
             <RefreshIcon size={14} />
-            <span>{reconnecting ? 'Reconnecting…' : 'Reconnect Current Profile'}</span>
+            <span>{reconnecting ? 'Connecting…' : 'Try now'}</span>
           </button>
         </div>
 
         {pairOpen && (client.bridge.pairRemoteStation || client.bridge.pairRemoteStationStart) && (
           <form
             onSubmit={(e) => void handlePairRemote(e)}
-            style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 4 }}
+            className="signin-stack"
             data-testid="desktop-pair-form"
           >
             {pendingPair && (
-              <div
-                className="banner"
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '14px 12px',
-                  textAlign: 'center',
-                }}
-                data-testid="desktop-pair-match-banner"
-              >
-                <span className="field-hint">Waiting for approval. Compare this number on your other device:</span>
-                <strong
-                  className="mono"
-                  style={{ fontSize: 34, lineHeight: 1.1, letterSpacing: '0.08em' }}
-                  data-testid="desktop-pair-match-number"
-                >
+              <div className="signin-match-banner" data-testid="desktop-pair-match-banner">
+                <span className="signin-stay-hint">Waiting for approval. Compare this number on your other device:</span>
+                <strong className="signin-match-number" data-testid="desktop-pair-match-number">
                   {pendingPair.matchNumber}
                 </strong>
-                <span className="field-hint">The other device must show the same number.</span>
+                <span className="signin-stay-hint">The other device must show the same number.</span>
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
@@ -406,20 +442,20 @@ export function DesktopProfileConnectScreen({
             )}
             <div className="field">
               <label className="field-label" htmlFor="desktop-pair-url">
-                Station URL
+                Aura address
               </label>
               <input
                 id="desktop-pair-url"
                 className="input mono"
-                value={stationUrl}
-                onChange={(e) => setStationUrl(e.target.value)}
+                value={auraUrl}
+                onChange={(e) => setAuraUrl(e.target.value)}
                 placeholder="https://aura.example.com"
                 disabled={pairing}
               />
             </div>
             <div className="field">
               <label className="field-label" htmlFor="desktop-pair-code">
-                Pairing Setup Code
+                Connection code
               </label>
               <input
                 id="desktop-pair-code"
@@ -432,7 +468,7 @@ export function DesktopProfileConnectScreen({
             </div>
             <div className="field">
               <label className="field-label" htmlFor="desktop-pair-name">
-                Desktop Device Name
+                Computer name
               </label>
               <input
                 id="desktop-pair-name"
@@ -442,13 +478,13 @@ export function DesktopProfileConnectScreen({
                 disabled={pairing}
               />
             </div>
-            <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
+            <div className="signin-row-end">
               <button
                 type="submit"
                 className="btn btn-primary btn-sm"
-                disabled={pairing || !stationUrl.trim() || !setupCode.trim()}
+                disabled={pairing || !auraUrl.trim() || !setupCode.trim()}
               >
-                <span>{pairing ? 'Pairing…' : 'Pair & Connect'}</span>
+                <span>{pairing ? 'Connecting…' : 'Connect'}</span>
               </button>
             </div>
           </form>

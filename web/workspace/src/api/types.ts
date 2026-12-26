@@ -648,9 +648,23 @@ export interface WebMeResponse {
   profile?: string;
   safe_mode?: boolean;
   passkey_enrolled?: boolean;
+  stay?: boolean;
   browser_label?: string;
   client_ip_prefix?: string;
   mesh_status?: MeshStatusSummary;
+}
+
+export interface WebLoginOptionsResponse {
+  initialized: boolean;
+  fingerprint_possible: boolean;
+  stay_days: number;
+  max_days: number;
+  server_time: string;
+}
+
+export interface WebDraftKeyResponse {
+  key_b64: string;
+  key_version: number;
 }
 
 export interface WebSessionResponse {
@@ -661,6 +675,7 @@ export interface WebSessionResponse {
   platform: string;
   capabilities: string[];
   csrf_token: string;
+  stay?: boolean;
   expires_at: string;
   passkey_enrolled?: boolean;
 }
@@ -670,7 +685,10 @@ export interface WebQrLoginStartResponse {
   poll_token: string;
   qr_uri: string;
   verification_code: string;
+  stay?: boolean;
   expires_at: string;
+  expires_in_seconds?: number;
+  server_time?: string;
 }
 
 export type WebQrLoginState =
@@ -685,6 +703,8 @@ export interface WebQrLoginStatusResponse {
   login_id: string;
   state: WebQrLoginState | string;
   expires_at?: string;
+  expires_in_seconds?: number;
+  server_time?: string;
   session?: WebSessionResponse;
 }
 
@@ -693,7 +713,52 @@ export interface WebQrLoginCancelResponse {
   state: WebQrLoginState | string;
 }
 
-export type WebLoginMethod = 'passkey' | 'qr' | 'cli' | 'pair';
+export interface WebCliLoginRedeemResponse {
+  kind?: 'cli_session' | 'browser_pending' | string;
+  session?: WebSessionResponse;
+  login_id?: string;
+  poll_token?: string;
+  verification_code?: string;
+  stay?: boolean;
+  expires_at?: string;
+  expires_in_seconds?: number;
+  server_time?: string;
+}
+
+export interface WebBrowserLoginChallengeResponse {
+  challenge: string;
+  expires_at: string;
+  expires_in_seconds: number;
+  server_time: string;
+  webauthn_options?: WebAuthnRequestOptions;
+}
+
+export interface WebBrowserLoginStartResponse {
+  code_id: string;
+  code: string;
+  expires_at: string;
+  expires_in_seconds: number;
+  server_time: string;
+}
+
+export interface WebBrowserLoginPendingPayload {
+  login_id: string;
+  browser_label: string;
+  where_kind: 'home' | 'outside' | 'unknown' | string;
+  client_ip_prefix?: string;
+  stay: boolean;
+  choices: string[];
+  expires_at: string;
+  expires_in_seconds: number;
+  server_time: string;
+}
+
+export interface SessionRevokedPayload {
+  by_device_label?: string;
+  revoked_at?: string;
+}
+
+export type WebLoginMethod = 'passkey' | 'qr' | 'cli' | 'pair' | 'browser';
 
 export interface ActiveWebSessionItem {
   session_id: string;
@@ -701,6 +766,7 @@ export interface ActiveWebSessionItem {
   browser_label: string;
   client_ip_prefix: string;
   login_method: WebLoginMethod | string;
+  stay?: boolean;
   passkey_enrolled: boolean;
   created_at: string;
   last_seen_at: string;

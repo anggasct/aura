@@ -90,6 +90,7 @@ interface SettingsHubProps {
   client: AuraWorkspaceClient;
   initialSection?: SettingsSection | string;
   deviceId?: string;
+  canLetBrowserIn?: boolean;
   meshStatus?: MeshStatusSummary;
   personas?: PersonaSummary[];
   nodeTargets?: NodeTarget[];
@@ -189,6 +190,7 @@ export function SettingsHub({
   client,
   initialSection = 'models',
   deviceId = '',
+  canLetBrowserIn,
   meshStatus,
   personas = [],
   nodeTargets,
@@ -1333,6 +1335,7 @@ export function SettingsHub({
         <SessionsSettingsScreen
           client={client}
           currentDeviceId={deviceId}
+          canLetBrowserIn={canLetBrowserIn}
           nodeTargets={nodeTargets}
           onSignedOutCurrent={onSignedOutCurrent}
           onOpenConnectPhone={() => selectSection('remote_access')}
