@@ -82,6 +82,7 @@ import (
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
+	"github.com/anggasct/aura/internal/platform/halt"
 	hooksops "github.com/anggasct/aura/internal/platform/hooks/ops"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
@@ -893,6 +894,11 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				t.Fatalf("security.NewPolicy: %v", err)
 			}
 			securityOperations := securityops.NewOperations(secPolicy)
+			haltSvc, err := halt.NewService(&halt.ServiceOptions{Store: halt.NewStore(db, clock.Now)})
+			if err != nil {
+				t.Fatalf("halt.NewService: %v", err)
+			}
+			safetyOperations := halt.NewSafetyOperations(haltSvc, nil)
 			hooksOperations := hooksops.NewOperations(nil)
 			planMod, err := plan.New(&plan.ServiceOptions{Config: plan.Default(), Store: turnstore.NewTurnStore(db), Now: clock.Now})
 			if err != nil {
@@ -1416,6 +1422,17 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("seed desktop session: %v", err)
 			}
+			inspectedDesktop, err := desktopMod.Service().Inspect(t.Context(), seededDesktop.ID)
+			if err != nil {
+				t.Fatalf("inspect seeded desktop session: %v", err)
+			}
+			desktopSnapHash := desktop.SnapshotHash(inspectedDesktop)
+			patchDesktopInput := func(raw []byte) []byte {
+				s := strings.ReplaceAll(string(raw), "dsess_rules_1", seededDesktop.ID)
+				s = strings.ReplaceAll(s, "com.example.App", inspectedDesktop.FocusedAppID)
+				s = strings.ReplaceAll(s, "0123456789abcdef", desktopSnapHash)
+				return []byte(s)
+			}
 			desktopBindings := desktopMod.Bindings()
 			for i := range desktopBindings {
 				orig := desktopBindings[i].Handle
@@ -1423,14 +1440,14 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				if orig != nil {
 					desktopBindings[i].Handle = func(ctx context.Context, call *operation.Call) (operation.Result, error) {
 						patched := *call
-						patched.Input = []byte(strings.ReplaceAll(string(call.Input), "dsess_rules_1", seededDesktop.ID))
+						patched.Input = patchDesktopInput(call.Input)
 						return orig(ctx, &patched)
 					}
 				}
 				if origPreview != nil {
 					desktopBindings[i].Preview = func(ctx context.Context, call *operation.Call) (operation.Preview, error) {
 						patched := *call
-						patched.Input = []byte(strings.ReplaceAll(string(call.Input), "dsess_rules_1", seededDesktop.ID))
+						patched.Input = patchDesktopInput(call.Input)
 						return origPreview(ctx, &patched)
 					}
 				}
@@ -1489,6 +1506,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				proactiveMod.Bindings(),
 				profileOperations.Bindings(),
 				reviewerMod.Bindings(),
+				safetyOperations.Bindings(),
 				securityOperations.Bindings(),
 				hooksOperations.Bindings(),
 				selfImproveMod.Bindings(),

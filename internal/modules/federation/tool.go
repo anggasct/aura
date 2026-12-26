@@ -38,20 +38,22 @@ var delegateToolSchema = json.RawMessage(`{
 
 func ToolDefinition() tools.Definition {
 	return tools.Definition{
-		Name:            ToolNameDelegate,
-		Version:         "v1",
-		Schema:          delegateToolSchema,
-		Effectful:       true,
-		StateChanging:   true,
-		ExternalSink:    true,
-		ReachesNetwork:  true,
-		UntrustedOutput: true,
-		OptIn:           true,
-		OwnerOptIn:      true,
-		ExactDisplay:    true,
-		Description:     "Delegate a structured task to an explicitly approved external A2A peer without exposing secrets.",
-		Display:         []string{"peer"},
-		Validator:       validateDelegateArgs,
+		Name:             ToolNameDelegate,
+		Version:          "v1",
+		Schema:           delegateToolSchema,
+		RequiresApproval: true,
+		Effectful:        true,
+		StateChanging:    true,
+		ExternalSink:     true,
+		ReachesNetwork:   true,
+		UntrustedOutput:  true,
+		OptIn:            true,
+		OwnerOptIn:       true,
+		ExactDisplay:     true,
+		SafetyGroup:      tools.SafetyGroupAppTool,
+		Description:      "Delegate a structured task to an explicitly approved external A2A peer without exposing secrets.",
+		Display:          []string{"peer"},
+		Validator:        validateDelegateArgs,
 	}
 }
 

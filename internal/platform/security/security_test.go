@@ -305,3 +305,159 @@ func TestPolicyThreeLayerScopePrecedenceAndAutomationGuards(t *testing.T) {
 		t.Fatalf("resolver error = %+v, want fail-closed auto_safe + enforce", failClosed)
 	}
 }
+
+func TestOwnerEligibleExcludesUnattendedWorkflowSelfImproveAndChildOrigins(t *testing.T) {
+	disallowed := []turn.Origin{
+		turn.OriginWebhook,
+		turn.OriginSchedule,
+		turn.OriginProactive,
+		turn.OriginWorkflow,
+		turn.OriginSelfImprove,
+		turn.OriginChild,
+	}
+	for _, origin := range disallowed {
+		if OwnerEligible(principal.ClassOwner, origin) {
+			t.Errorf("OwnerEligible(owner, %q) = true, want false", origin)
+		}
+	}
+	allowed := []turn.Origin{
+		turn.OriginTerminal,
+		turn.OriginApp,
+		turn.OriginHTTP,
+		turn.Origin("telegram:main"),
+		turn.Origin("discord:main"),
+	}
+	for _, origin := range allowed {
+		if !OwnerEligible(principal.ClassOwner, origin) {
+			t.Errorf("OwnerEligible(owner, %q) = false, want true", origin)
+		}
+	}
+	for _, parent := range []turn.Origin{
+		turn.OriginSchedule,
+		turn.Origin("goal"),
+		turn.OriginWorkflow,
+		turn.OriginWebhook,
+		turn.OriginProactive,
+		turn.OriginSelfImprove,
+		turn.OriginInternal,
+	} {
+		if OwnerEligibleWithParent(principal.ClassOwner, turn.OriginApp, parent) {
+			t.Errorf("OwnerEligibleWithParent(owner, app, %q) = true, want false", parent)
+		}
+	}
+}
+
+func TestApprovalExpiryEvaluatedPerCallAndEmitsEvent(t *testing.T) {
+	db := sqlitetest.OpenMigrated(t, Schema())
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	serverExp := now.Add(30 * time.Minute)
+	projExp := now.Add(20 * time.Minute)
+	sessExp := now.Add(10 * time.Minute)
+
+	scope := Scope{SessionID: "sess-exp", OwnerID: principal.OwnerID, ProjectID: "proj-exp"}
+	resolver := &stubScopeResolver{
+		overrides: map[Scope]ScopedOverrides{
+			scope: {
+				ProjectApprovalMode:      ApprovalModeBypass,
+				ProjectApprovalExpiresAt: &projExp,
+				SessionApprovalMode:      ApprovalModeBypass,
+				SessionApprovalExpiresAt: &sessExp,
+			},
+		},
+	}
+
+	var notices []ExpiredNotice
+	store := NewStore(db, clock)
+	policy, err := NewPolicyWithOptions(PolicyOptions{
+		Configured: Default(),
+		Store:      store,
+		Resolver:   resolver,
+		Now:        clock,
+		OnExpired: func(_ context.Context, n ExpiredNotice) {
+			notices = append(notices, n)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewPolicyWithOptions: %v", err)
+	}
+	if _, err := policy.SetApprovalModeWithExpiry(t.Context(), ApprovalModeBypass, &serverExp, principal.OwnerID); err != nil {
+		t.Fatalf("SetApprovalModeWithExpiry: %v", err)
+	}
+
+	eff0 := policy.EffectiveForScope(t.Context(), principal.ClassOwner, turn.OriginApp, scope)
+	if eff0.ApprovalMode != ApprovalModeBypass || eff0.ApprovalSource != SourceSession || eff0.ApprovalExpiresAt == nil || !eff0.ApprovalExpiresAt.Equal(sessExp) {
+		t.Fatalf("t=0 effective = %+v, want session bypass exp %s", eff0, sessExp)
+	}
+	if len(notices) != 0 {
+		t.Fatalf("t=0 notices = %+v, want none", notices)
+	}
+
+	now = now.Add(11 * time.Minute)
+	eff1 := policy.EffectiveForScope(t.Context(), principal.ClassOwner, turn.OriginApp, scope)
+	if eff1.ApprovalMode != ApprovalModeBypass || eff1.ApprovalSource != SourceProject || eff1.ApprovalExpiresAt == nil || !eff1.ApprovalExpiresAt.Equal(projExp) {
+		t.Fatalf("t=11m effective = %+v, want fallback to project bypass exp %s", eff1, projExp)
+	}
+	if len(notices) != 1 || notices[0].Scope != SourceSession || notices[0].Kind != "approval" {
+		t.Fatalf("t=11m notices = %+v, want 1 session approval expired notice", notices)
+	}
+
+	_ = policy.EffectiveForScope(t.Context(), principal.ClassOwner, turn.OriginApp, scope)
+	if len(notices) != 1 {
+		t.Fatalf("duplicate notice emitted on repeat call: %+v", notices)
+	}
+
+	now = now.Add(10 * time.Minute)
+	eff2 := policy.EffectiveForScope(t.Context(), principal.ClassOwner, turn.OriginApp, scope)
+	if eff2.ApprovalMode != ApprovalModeBypass || eff2.ApprovalSource != SourceOverride || eff2.ApprovalExpiresAt == nil || !eff2.ApprovalExpiresAt.Equal(serverExp) {
+		t.Fatalf("t=21m effective = %+v, want fallback to server override exp %s", eff2, serverExp)
+	}
+	if len(notices) != 2 || notices[1].Scope != SourceProject {
+		t.Fatalf("t=21m notices = %+v, want project expired notice", notices)
+	}
+
+	now = now.Add(10 * time.Minute)
+	reloaded, err := NewPolicyWithOptions(PolicyOptions{
+		Configured: Default(),
+		Store:      NewStore(db, clock),
+		Resolver:   resolver,
+		Now:        clock,
+		OnExpired: func(_ context.Context, n ExpiredNotice) {
+			notices = append(notices, n)
+		},
+	})
+	if err != nil {
+		t.Fatalf("reloaded policy: %v", err)
+	}
+	eff3 := reloaded.EffectiveForScope(t.Context(), principal.ClassOwner, turn.OriginApp, scope)
+	if eff3.ApprovalMode != ApprovalModeAutoSafe || eff3.ApprovalSource != SourceConfig || eff3.ApprovalExpiresAt != nil {
+		t.Fatalf("t=31m after restart effective = %+v, want config auto_safe", eff3)
+	}
+}
+
+func TestPlainLanguageLabelsAndParseApprovalExpiry(t *testing.T) {
+	if got := ApprovalModeStrict.Label(); got != "Ask about everything" {
+		t.Errorf("strict label = %q", got)
+	}
+	if got := ApprovalModeAutoSafe.Label(); got != "Ask about risky things" {
+		t.Errorf("auto_safe label = %q", got)
+	}
+	if got := ApprovalModeBypass.Label(); got != "Don't ask" {
+		t.Errorf("bypass label = %q", got)
+	}
+
+	now := time.Date(2026, 12, 26, 15, 0, 0, 0, time.UTC)
+	exp, perm, err := ParseApprovalExpiry("until_tonight", now, time.UTC)
+	if err != nil || perm || exp == nil || exp.Hour() != 23 || exp.Minute() != 59 {
+		t.Fatalf("until_tonight = (%v, %v, %v)", exp, perm, err)
+	}
+	exp, perm, err = ParseApprovalExpiry("until_changed", now, time.UTC)
+	if err != nil || !perm || exp != nil {
+		t.Fatalf("until_changed = (%v, %v, %v)", exp, perm, err)
+	}
+	exp, perm, err = ParseApprovalExpiry("1h", now, time.UTC)
+	if err != nil || perm || exp == nil || !exp.Equal(now.Add(time.Hour)) {
+		t.Fatalf("1h = (%v, %v, %v)", exp, perm, err)
+	}
+}

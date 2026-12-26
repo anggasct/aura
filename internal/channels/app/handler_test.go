@@ -45,6 +45,10 @@ func (s *testSessionStore) Create(ctx context.Context, sess *turn.Session) error
 	return s.ss.Create(ctx, sess)
 }
 
+func (s *testSessionStore) AppendSequenced(ctx context.Context, sessionID string, e *turn.Event) (uint64, error) {
+	return turnstore.NewEventStore(s.db).AppendSequenced(ctx, sessionID, e)
+}
+
 func (s *testSessionStore) Get(ctx context.Context, sessionID string) (turn.Session, error) {
 	return s.ss.Get(ctx, sessionID)
 }
@@ -83,6 +87,10 @@ func (s *testSessionStore) SetSessionProject(ctx context.Context, ownerID, sessi
 
 func (s *testSessionStore) SetSessionSecurityModes(ctx context.Context, req *turnstore.SetSessionSecurityModesRequest) (turnstore.SessionSecurityModes, error) {
 	return s.ts.SetSessionSecurityModes(ctx, req)
+}
+
+func (s *testSessionStore) SetSessionOptions(ctx context.Context, req *turnstore.SetSessionOptionsRequest) (turn.SessionOptions, error) {
+	return s.ts.SetSessionOptions(ctx, req)
 }
 
 func (s *testSessionStore) DeleteOwnerSession(ctx context.Context, req *turnstore.DeleteSessionRequest) (turnstore.DeleteSessionResult, error) {

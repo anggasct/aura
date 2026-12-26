@@ -2,19 +2,26 @@
 
 Aura is built around a simple rule: external content—such as web pages, emails, shared documents, or messages from other people—cannot be trusted to control your assistant, and sensitive actions always stay under your direct approval.
 
-You can view and adjust your safety settings anytime in **Settings → Security & Governance** (Web, Desktop, or Mobile) or with `aura security`.
+You can view and adjust your safety settings anytime in **Settings → Safety** (Web, Desktop, or Mobile) or with `aura security` and `aura safety`.
 
 ## How Approvals Work
 
-Choose the approval mode that fits your comfort level under **Settings → Security & Governance**:
+Choose one of three plain-language safety levels under **Settings → Safety** (or per project / per chat):
 
-| Mode | What Happens |
-| --- | --- |
-| **Auto-Safe** *(default)* | Harmless read-only actions (like reading an allowed project file or checking status) run automatically. Editing files, running commands, sending messages, or making external changes pause and ask for your approval. |
-| **Strict** | Aura asks for your approval before almost any action that modifies files, reaches external services, or runs tools. |
-| **Bypass** *(opt-in)* | Lets tools run without asking. Switching to a lower safety mode requires Passkey or biometric confirmation. |
+| Level | Internal Mode | What Happens |
+| --- | --- | --- |
+| **Ask about everything** | `strict` | Aura asks for your approval before any action that edits files, runs commands, reaches external services, or changes state. |
+| **Ask about risky things** *(default)* | `auto_safe` | Reading allowed files and editing files inside your opened project run automatically. Deleting files, running commands or browser actions, sending messages/emails, editing files outside the project, and controlling home devices pause and ask for your approval. |
+| **Don't ask** *(opt-in, time-limited)* | `bypass` | Lets untainted routine tools run without asking until the chosen timer expires (for example `1h` or `until_tonight`; capped at `1h` on devices without settings permission). Switching to a looser level—or extending an expiry—always requires Passkey or biometric confirmation bound to that exact change (`unlock_proof`). Unattended runs (schedules, goals, workflows, webhooks, proactive checks, background workers) never inherit **Don't ask**. |
 
 Every approval card shows a clear preview of **what** Aura wants to do and **which files, commands, or accounts** it affects. Your approval is bound strictly to that exact request—if any detail changes or the card expires, Aura cannot reuse it and must ask you again.
+
+## Safety Exceptions (`Always ask` & `Never`)
+
+Under **Settings → Safety**, you can add **Always ask** or **Never** exceptions across six action groups: **sending messages**, **deleting**, **running commands**, **files outside the project**, **home devices**, or a specific **connected app**.
+
+- **Strict Precedence:** `Never` runs first (blocking the action immediately), followed by `Always ask` (forcing a fresh prompt). Both take precedence over **Don't ask** mode, standing approvals, shell command allowlists, and Action Reviewer rules.
+- **One Unified View:** `GET /v1/app/safety` lists your **Always ask** / **Never** exceptions alongside active shell command allow rules, Action Reviewer rules, and standing guest grants. Removing an item (`DELETE /v1/app/safety/exceptions/{id}`, with confirmation proof) removes it directly from its source.
 
 ## Protection Against Prompt Injection
 
@@ -27,8 +34,9 @@ Aura tracks the source of information throughout each conversation:
 
 Whenever untrusted external content enters a conversation:
 
-- Standing or broad auto-approvals are automatically paused for that turn.
-- Any approval card clearly warns you that the request came after reading external content, so you can review and approve (or deny) it individually.
+- **Don't ask** (`bypass`) and broad auto-approvals are automatically paused for any effectful, network-reaching, or approval-gated call (including `browser_navigate`)—falling back to **Ask about risky things** until you explicitly allow one step or clear the outside-text flag.
+- **Hard Floor:** Purchases, constitution changes, persona lifecycle mutations, and safety settings always require fresh confirmation regardless of safety level.
+- Any approval card clearly warns you that Aura has read text from outside in this chat, so you can review and approve (or deny) it individually.
 - You can inspect or clear workspace safety flags anytime with `aura workspace`.
 
 ## Passwordless Sign-In & Hardware Confirmations
@@ -88,7 +96,7 @@ macOS and Windows do not provide Linux's Landlock/seccomp kernel sandboxes. On t
 - **Built-In Connector Sandbox Self-Check & Vault OAuth:** Built-in official apps run as `aura connector <id>` inside Linux `Landlock` + `seccomp` confinement with read-only access limited strictly to the resolved `aura` executable, an empty `0500` working directory, and an empty environment. Before running any connector code, the child verifies `no_new_privs`, `seccomp`, empty environment, and `/proc/self/status` unreadability, exiting fail-closed (`2`) if launched outside the sandbox. All built-in app and remote MCP OAuth tokens are encrypted in Aura's Secret Vault, with strict single-use 10-minute PKCE state validation, account-subject pinning, and SSRF egress validation on every discovered OAuth endpoint.
 - **Pinned MCP Packages (No Runtime `npx`):** Local JavaScript MCP presets are verified with SHA-512 SRI digests, extracted without lifecycle scripts, rejected on symlinks or path traversal, sealed read-only (`0555`/`0444`), and executed directly by Aura's managed Node runtime. Probing arbitrary local stdio programs requires hardware confirmation bound to the exact command and argument digest before spawning.
 - **Plugin & Tool Quarantine:** Newly installed third-party connector plugins, external MCP tool servers, and new skills cannot run until you explicitly review and approve them. Built-in official apps connect in one hardware-confirmed step and preserve manual overrides badged **Your own version**.
-- **Panic Kill-Switch:** Available anytime in the Desktop App system tray and in **Operations → Panic**. One click cancels active tasks, closes live connections, halts remote execution on paired computers, and stops a local Aura server if running.
+- **Stop Everything (Always-On Emergency Stop):** Available on every installation—whether or not a signed constitution is enabled—from **Settings → Safety** (`POST /v1/app/safety/stop`), the Desktop App tray, `/stop all` in your own messenger chat, or `aura stop` on the host. No Passkey proof is needed to stop. Aura persists the stopped state to disk first (so it survives restarts), cancels active chats, background jobs, workers, routines, voice sessions, phone calls, desktop control, and open approval/clarification prompts within 5 seconds, blocks all outgoing AI model/embedding/speech calls, returns `423 aura_stopped` on mutating endpoints, and keeps your remote relay connected so you can resume remotely. While stopped, messages you send are stored and answered with a fixed non-AI reply (`"Aura is stopped. Resume it in Settings, Safety"`), and missed scheduled runs are marked `stopped` instead of piling up. Resuming (`POST /v1/app/safety/resume` with biometric/Passkey proof, or `aura resume` on the host) clears the owner stop and syncs with your constitution when enabled.
 
 ## Related Guides
 

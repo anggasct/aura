@@ -61,6 +61,7 @@ type Descriptor struct {
 	Skill                *turn.SkillPin             `json:"skill,omitempty"`
 	TierHint             runtimeingress.TierHint    `json:"tier_hint,omitempty"`
 	EffortHint           runtimeingress.EffortLevel `json:"effort_hint,omitempty"`
+	ModelOverride        string                     `json:"model_override,omitempty"`
 	StreamPartial        bool                       `json:"stream_partial,omitempty"`
 	Knowledge            []string                   `json:"knowledge,omitempty"`
 	KnowledgeContextMode string                     `json:"knowledge_context_mode,omitempty"`

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -87,6 +88,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/effect"
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/hooks"
 	hooksops "github.com/anggasct/aura/internal/platform/hooks/ops"
@@ -313,6 +315,7 @@ func operationCatalogs() []operation.Catalog {
 		profile.Catalog(),
 		purchases.Catalog(),
 		reviewer.Catalog(),
+		halt.SafetyCatalog(),
 		securityops.Catalog(),
 		selfimprove.Catalog(),
 		turnops.Catalog(),
@@ -473,6 +476,11 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 			return run(cmd.Context(), invoker)
 		case "aura.update":
 			return runUpdateCommand(cmd, gf)
+		case "aura.stop":
+			reason, _ := cmd.Flags().GetString("reason")
+			return runAuraStopCommand(cmd, gf, reason)
+		case "aura.resume":
+			return runAuraResumeCommand(cmd, gf)
 		case "config.schema":
 			return ConfigSchema(cmd.OutOrStdout())
 		case "config.init":
@@ -1406,7 +1414,19 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
-	securityOperations := securityops.NewOperations(securityPolicy)
+	securityOperations := securityops.NewOperationsWithOptions(securityPolicy, &securityops.Options{
+		OwnerLocation: func() *time.Location {
+			return ownerLocation(cfg)
+		},
+	})
+	cliHaltStore := halt.NewStore(a.db, time.Now)
+	cliHaltSvc, haltErr := halt.NewService(&halt.ServiceOptions{
+		Store: cliHaltStore,
+	})
+	if haltErr != nil {
+		return nil, haltErr
+	}
+	safetyOperations := halt.NewSafetyOperations(cliHaltSvc, nil)
 	hooksEngine, err := hooks.NewEngine(&hooks.EngineConfig{
 		Config:        cfg.Hooks,
 		Scripts:       &skillsScriptSource{engine: a.skillsEngine, cfg: cfg, db: a.db, logger: a.logger},
@@ -1813,6 +1833,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		proactiveMod.Bindings(),
 		profileOperations.Bindings(),
 		reviewerMod.Bindings(),
+		safetyOperations.Bindings(),
 		securityOperations.Bindings(),
 		hooksOperations.Bindings(),
 		selfImproveMod.Bindings(),
@@ -2012,6 +2033,27 @@ func auraCatalog() operation.Catalog {
 				Exposure:    operation.ExposureHost,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitNone,
+				Output:      operation.Output{Kind: operation.OutputText},
+			},
+			{
+				ID:          "aura.stop",
+				Summary:     "Stop everything Aura is doing",
+				Description: "Persist the owner emergency stop state so Aura halts all turns, jobs, routines, and model calls.",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitTransactional,
+				Params: []operation.Param{
+					{Name: "reason", Kind: operation.KindString, Summary: "optional reason for stopping Aura"},
+				},
+				Output: operation.Output{Kind: operation.OutputText},
+			},
+			{
+				ID:          "aura.resume",
+				Summary:     "Resume Aura after an emergency stop",
+				Description: "Clear the owner emergency stop state from the host terminal.",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitTransactional,
 				Output:      operation.Output{Kind: operation.OutputText},
 			},
 			{
@@ -2579,6 +2621,8 @@ func auraBindings(cfg *appconfig.Config, db *sql.DB, report capability.Report, e
 	}
 	return []operation.Binding{
 		{ID: "aura.server", Handle: hostOnly},
+		{ID: "aura.stop", Handle: hostOnly},
+		{ID: "aura.resume", Handle: hostOnly},
 		{ID: "aura.chat", Handle: hostOnly},
 		{ID: "aura.update", Handle: hostOnly},
 		{
@@ -3042,4 +3086,91 @@ func buildRestoreVaultVerifier(cfg *appconfig.Config, dbPath string, identity *a
 			return secret.ResolveMasterKEKWithDefault(cfg.MasterKeyRef, derive)
 		})
 	}
+}
+
+func openCLIHaltService(cfg *appconfig.Config, db *sql.DB) (*halt.Service, error) {
+	var constBridge halt.ConstitutionBridge
+	if cfg != nil && (cfg.Constitution.Enabled || cfg.Constitution.Required) {
+		dataRoot, _ := storage.ResolveDataRoot(&cfg.Storage)
+		constMod, err := buildConstitutionModule(&constitutionModuleWiring{
+			cfg:      cfg.Constitution,
+			dataRoot: dataRoot,
+			db:       db,
+			loc:      ownerLocation(cfg),
+			now:      time.Now,
+			logger:   slog.New(slog.DiscardHandler),
+		})
+		if err != nil {
+			return nil, err
+		}
+		constBridge = &appConstitutionHaltBridge{svc: constMod.Service()}
+	}
+	return halt.NewService(&halt.ServiceOptions{
+		Store:        halt.NewStore(db, time.Now),
+		Constitution: constBridge,
+	})
+}
+
+func runAuraStopCommand(cmd *cobra.Command, gf *GlobalFlags, reason string) error {
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	configPath := ""
+	if gf != nil {
+		configPath = gf.ConfigPath
+	}
+	loaded, err := appconfig.Load(configPath)
+	if err != nil {
+		return err
+	}
+	db, err := openStorage(ctx, loaded.Config)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	svc, err := openCLIHaltService(loaded.Config, db)
+	if err != nil {
+		return err
+	}
+	reason = cmp.Or(strings.TrimSpace(reason), "cli_stop")
+	if _, err := svc.Stop(ctx, principal.OwnerID, "cli", reason); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), "Aura is stopped. Resume it with 'aura resume' or in Settings, Safety.")
+	return err
+}
+
+func runAuraResumeCommand(cmd *cobra.Command, gf *GlobalFlags) error {
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	configPath := ""
+	if gf != nil {
+		configPath = gf.ConfigPath
+	}
+	loaded, err := appconfig.Load(configPath)
+	if err != nil {
+		return err
+	}
+	db, err := openStorage(ctx, loaded.Config)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	svc, err := openCLIHaltService(loaded.Config, db)
+	if err != nil {
+		return err
+	}
+	res, err := svc.Resume(ctx, principal.OwnerID)
+	if err != nil {
+		return err
+	}
+	if res.ConstitutionStillHalted {
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), "Owner stop cleared, but constitution halt is still active.")
+		return err
+	}
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), "Aura has resumed.")
+	return err
 }

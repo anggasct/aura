@@ -16,26 +16,32 @@ func TestSecurityChatCommandsOwnerDirectOnly(t *testing.T) {
 
 			statusLines := rig.say(t, owner, "/security status")
 			joined := strings.Join(statusLines, "\n")
-			if !strings.Contains(joined, "approval_mode: auto_safe") || !strings.Contains(joined, "sandbox_mode: enforce") {
+			if !strings.Contains(joined, "approval_mode: auto_safe") || !strings.Contains(joined, "sandbox_mode: enforce") || !strings.Contains(joined, "Ask about risky things") {
 				t.Fatalf("initial /security status = %q", joined)
 			}
 
-			approvalLines := rig.say(t, owner, "/security approval bypass")
-			joined = strings.Join(approvalLines, "\n")
-			if !strings.Contains(joined, "approval_mode: bypass") || !strings.Contains(joined, "approval_source: override") {
-				t.Fatalf("/security approval bypass = %q", joined)
+			bypassLines := rig.say(t, owner, "/security approval bypass")
+			joined = strings.Join(bypassLines, "\n")
+			if strings.Contains(joined, "approval_mode: bypass") || !strings.Contains(joined, "Aura app") {
+				t.Fatalf("expected /security approval bypass to be refused on %s, got %q", channel, joined)
 			}
 
 			sandboxLines := rig.say(t, owner, "/security sandbox none")
 			joined = strings.Join(sandboxLines, "\n")
-			if !strings.Contains(joined, "sandbox_mode: none") || !strings.Contains(joined, "sandbox_source: override") {
-				t.Fatalf("/security sandbox none = %q", joined)
+			if strings.Contains(joined, "sandbox_mode: none") || !strings.Contains(joined, "Aura app") {
+				t.Fatalf("expected /security sandbox none to be refused on %s, got %q", channel, joined)
+			}
+
+			tightenLines := rig.say(t, owner, "/security approval strict")
+			joined = strings.Join(tightenLines, "\n")
+			if !strings.Contains(joined, "approval_mode: strict") || !strings.Contains(joined, "Ask about everything") {
+				t.Fatalf("/security approval strict = %q", joined)
 			}
 
 			resetLines := rig.say(t, owner, "/security reset")
 			joined = strings.Join(resetLines, "\n")
-			if !strings.Contains(joined, "approval_mode: auto_safe") || !strings.Contains(joined, "sandbox_mode: enforce") || !strings.Contains(joined, "approval_source: config") {
-				t.Fatalf("/security reset = %q", joined)
+			if strings.Contains(joined, "approval_mode: auto_safe") || !strings.Contains(joined, "Aura app") {
+				t.Fatalf("expected loosening /security reset to be refused on %s, got %q", channel, joined)
 			}
 		})
 

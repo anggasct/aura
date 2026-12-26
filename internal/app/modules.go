@@ -136,6 +136,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/embedding"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/logging"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -3009,7 +3010,26 @@ func (b *build) budgetedModels() *model.BudgetedSource {
 }
 
 func (b *build) budgetedModelsFor(attr *usage.Attribution) *model.BudgetedSource {
-	return newBudgetedModelSource(b.rawBackgroundModels(), b.ledger, b.liveModelConfigFunc(), attr, b.logger)
+	raw := b.rawBackgroundModels()
+	if raw == nil {
+		return nil
+	}
+	var baseAttr usage.Attribution
+	if attr != nil {
+		baseAttr = *attr
+	}
+	src, err := model.NewBudgetedSource(&model.BudgetedSourceOptions{
+		Source:      raw,
+		Ledger:      b.ledger,
+		Config:      b.liveModelConfigFunc(),
+		Attribution: baseAttr,
+		HaltGate:    b.haltGate,
+		Logger:      b.logger,
+	})
+	if err != nil {
+		return nil
+	}
+	return src
 }
 
 func (b *build) providerDisplayName(agentID string) string {
@@ -3260,7 +3280,7 @@ func (b *build) buildMemory(ctx context.Context) error {
 		}
 		observer = memoryRecorderObserver(recorder)
 	}
-	embedClient, embedSettings, err := buildMemoryEmbedding(cfg, nil)
+	embedClient, embedSettings, err := buildMemoryEmbedding(cfg, nil, b.haltGate)
 	if err != nil {
 		return err
 	}
@@ -3730,7 +3750,7 @@ func (b *build) buildProfile(ctx context.Context) error {
 	if !operationGroupEnabled(cfg, profile.GroupName) {
 		return nil
 	}
-	embedClient, embedSettings, err := buildProfileEmbedding(cfg, nil)
+	embedClient, embedSettings, err := buildProfileEmbedding(cfg, nil, b.haltGate)
 	if err != nil {
 		return err
 	}
@@ -4375,6 +4395,7 @@ func (b *build) buildWorkflows(ctx context.Context, host bool) error {
 		Config:         cfg.Workflows,
 		ValidationDeps: deps,
 		Secrets:        slices.Concat(configuredToolSecrets(cfg.Tools), emailAccountSecrets(cfg), activePluginSecrets(ctx, cfg, db)),
+		HaltGate:       b.haltGate,
 		Logger:         b.logger,
 	}
 	if host && b.broker != nil {
@@ -5225,7 +5246,7 @@ func voiceNativeCapabilityStatus(report capability.Report) string {
 	return string(st.State)
 }
 
-func buildSpeechAndVoice(cfg *appconfig.Config, db *sql.DB, artifactRoot string, ledger *usage.Ledger, mp metric.MeterProvider, liveVoice voice.LiveVoiceController, voiceNativeStatus string, logger *slog.Logger) (*voice.Module, *speech.Intake, *speech.Service, error) {
+func buildSpeechAndVoice(cfg *appconfig.Config, db *sql.DB, artifactRoot string, ledger *usage.Ledger, mp metric.MeterProvider, liveVoice voice.LiveVoiceController, voiceNativeStatus string, logger *slog.Logger, haltGate ...speech.HaltGate) (*voice.Module, *speech.Intake, *speech.Service, error) {
 	if cfg == nil {
 		defaultCfg := appconfig.Default()
 		cfg = &defaultCfg
@@ -5250,12 +5271,17 @@ func buildSpeechAndVoice(cfg *appconfig.Config, db *sql.DB, artifactRoot string,
 	if mp != nil {
 		meter = mp.Meter("github.com/anggasct/aura/internal/platform/speech")
 	}
+	var speechHaltGate speech.HaltGate
+	if len(haltGate) > 0 {
+		speechHaltGate = haltGate[0]
+	}
 	speechSvc, err := speech.NewService(&speech.ServiceOptions{
-		Config:  cfg.Speech,
-		Ledger:  ledger,
-		Meter:   meter,
-		TempDir: tmpDir,
-		Logger:  logger,
+		Config:   cfg.Speech,
+		Ledger:   ledger,
+		Meter:    meter,
+		TempDir:  tmpDir,
+		HaltGate: speechHaltGate,
+		Logger:   logger,
 	})
 	if err != nil {
 		return nil, nil, nil, err
@@ -5461,6 +5487,7 @@ type channelBuildContext struct {
 	runs            *erasureRuns
 	commands        *command.Dispatcher
 	reviewerUndo    approval.ReviewerUndoHandler
+	haltGate        halt.Gate
 	logger          *slog.Logger
 }
 
@@ -5483,7 +5510,7 @@ func buildServerChannels(ctx context.Context, cfg *appconfig.Config, router *aur
 	return buildServerChannelsWithSpeech(ctx, cfg, router, db, artifactRoot, mp, runs, commands, logger, sharedVision, nil, nil, false, nil, nil)
 }
 
-func buildServerChannelsWithSpeech(ctx context.Context, cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, sharedVision *vision.Service, speechIntake *speech.Intake, speechService *speech.Service, liveVoiceActive bool, liveVoiceRouter *discordLiveVoiceRouter, reviewerUndo approval.ReviewerUndoHandler) (serverChannelResult, error) {
+func buildServerChannelsWithSpeech(ctx context.Context, cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, sharedVision *vision.Service, speechIntake *speech.Intake, speechService *speech.Service, liveVoiceActive bool, liveVoiceRouter *discordLiveVoiceRouter, reviewerUndo approval.ReviewerUndoHandler, haltGate ...halt.Gate) (serverChannelResult, error) {
 	accessRecorder, err := telemetry.NewAccessRecorder(mp)
 	if err != nil {
 		return serverChannelResult{}, err
@@ -5500,6 +5527,9 @@ func buildServerChannelsWithSpeech(ctx context.Context, cfg *appconfig.Config, r
 			return serverChannelResult{}, err
 		}
 		bc.reviewerUndo = reviewerUndo
+		if len(haltGate) > 0 {
+			bc.haltGate = haltGate[0]
+		}
 		bc.speechIntake = speechIntake
 		bc.speechService = speechService
 		bc.liveVoiceActive = liveVoiceActive
@@ -5682,6 +5712,8 @@ func buildDiscordAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channel
 			Speech:            discordSpeech,
 			LiveVoice:         liveVoiceDeps,
 			ReviewerUndo:      bc.reviewerUndo,
+			HaltGate:          bc.haltGate,
+			HaltedRecorder:    turnstore.NewEventStore(bc.db),
 			OnAdmitted: func(ctx context.Context, class principal.Class) {
 				bc.principalRec.Admitted(ctx, string(class), principal.ChannelDiscord)
 			},
@@ -5844,6 +5876,8 @@ func buildTelegramAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channe
 			Access:            &settings,
 			OwnerLocation:     ownerLoc,
 			ReviewerUndo:      bc.reviewerUndo,
+			HaltGate:          bc.haltGate,
+			HaltedRecorder:    turnstore.NewEventStore(bc.db),
 			OnAdmitted: func(ctx context.Context, class principal.Class) {
 				bc.principalRec.Admitted(ctx, string(class), principal.ChannelTelegram)
 			},
@@ -6415,6 +6449,10 @@ func (a *appSessionStoreAdapter) Create(ctx context.Context, sess *turn.Session)
 	return a.ss.Create(ctx, sess)
 }
 
+func (a *appSessionStoreAdapter) AppendSequenced(ctx context.Context, sessionID string, e *turn.Event) (uint64, error) {
+	return turnstore.NewEventStore(a.db).AppendSequenced(ctx, sessionID, e)
+}
+
 func (a *appSessionStoreAdapter) Get(ctx context.Context, sessionID string) (turn.Session, error) {
 	return a.ss.Get(ctx, sessionID)
 }
@@ -6449,6 +6487,10 @@ func (a *appSessionStoreAdapter) SetSessionProject(ctx context.Context, ownerID,
 
 func (a *appSessionStoreAdapter) SetSessionSecurityModes(ctx context.Context, req *turnstore.SetSessionSecurityModesRequest) (turnstore.SessionSecurityModes, error) {
 	return a.ts.SetSessionSecurityModes(ctx, req)
+}
+
+func (a *appSessionStoreAdapter) SetSessionOptions(ctx context.Context, req *turnstore.SetSessionOptionsRequest) (turn.SessionOptions, error) {
+	return a.ts.SetSessionOptions(ctx, req)
 }
 
 func listSessionMemoryDocIDs(ctx context.Context, conn sqlite.Querier, ownerID, sessionID string) ([]string, error) {
@@ -7001,6 +7043,10 @@ type appWorkspaceWiring struct {
 	checkpoints            *workspace.CheckpointManager
 	projects               *workspace.ProjectStore
 	securityPolicy         *security.Policy
+	haltGate               halt.Gate
+	safetyService          appchannel.SafetyService
+	chatOptions            appchannel.ChatOptionsCatalog
+	ownerLoc               func() *time.Location
 	profile                string
 	configPath             string
 	safeMode               bool
@@ -7317,6 +7363,7 @@ func (r *securityScopeResolver) LoadScopeOverrides(ctx context.Context, scope se
 			if sessModes.ApprovalMode != "" {
 				out.SessionApprovalMode = security.ApprovalMode(sessModes.ApprovalMode)
 			}
+			out.SessionApprovalExpiresAt = sessModes.ApprovalExpiresAt
 			if sessModes.SandboxMode != "" {
 				out.SessionSandboxMode = security.SandboxMode(sessModes.SandboxMode)
 			}
@@ -7327,16 +7374,17 @@ func (r *securityScopeResolver) LoadScopeOverrides(ctx context.Context, scope se
 		}
 	}
 	if r.projects != nil && projectID != "" {
-		projApproval, projSandbox, found, err := r.projects.GetProjectSecurityDefaults(ctx, projectID)
+		projDefs, found, err := r.projects.GetProjectSecurityDefaultsWithExpiry(ctx, projectID)
 		if err != nil {
 			return security.ScopedOverrides{}, err
 		}
 		if found {
-			if projApproval != "" {
-				out.ProjectApprovalMode = security.ApprovalMode(projApproval)
+			if projDefs.ApprovalMode != "" {
+				out.ProjectApprovalMode = security.ApprovalMode(projDefs.ApprovalMode)
 			}
-			if projSandbox != "" {
-				out.ProjectSandboxMode = security.SandboxMode(projSandbox)
+			out.ProjectApprovalExpiresAt = projDefs.ApprovalExpiresAt
+			if projDefs.SandboxMode != "" {
+				out.ProjectSandboxMode = security.SandboxMode(projDefs.SandboxMode)
 			}
 		}
 	}
@@ -8382,6 +8430,10 @@ func buildAppChannel(
 	var rawCheckpoints *workspace.CheckpointManager
 	var wsProjects *workspace.ProjectStore
 	var wsSecurity *security.Policy
+	var wsHaltGate halt.Gate
+	var wsSafety appchannel.SafetyService
+	var wsChatOptions appchannel.ChatOptionsCatalog
+	var wsOwnerLoc func() *time.Location
 	var staffMod *staff.Module
 	var onInboxCleanup func(func(context.Context) error)
 	var runtimeMeta appchannel.RuntimeMetaProvider
@@ -8404,6 +8456,10 @@ func buildAppChannel(
 		}
 		wsProjects = wsWiring.projects
 		wsSecurity = wsWiring.securityPolicy
+		wsHaltGate = wsWiring.haltGate
+		wsSafety = wsWiring.safetyService
+		wsChatOptions = wsWiring.chatOptions
+		wsOwnerLoc = wsWiring.ownerLoc
 		staffMod = wsWiring.staffMod
 		onInboxCleanup = wsWiring.onInboxCleanup
 		buildProfile = wsWiring.profile
@@ -8538,7 +8594,7 @@ func buildAppChannel(
 				STT:       stt,
 				MaxBytes:  settings.MaxUploadBytes,
 			},
-			RealtimeSpeech:     realtimeSpeech,
+			RealtimeSpeech:     halt.WrapRealtimeSpeech(realtimeSpeech, wsHaltGate, principal.OwnerID),
 			Talk:               newAppTalkServiceAdapter(talkMgr),
 			Telephony:          newAppTelephonyServiceAdapter(telephonySvc),
 			Avatar:             newAppAvatarServiceAdapter(avatarSvc),
@@ -8577,6 +8633,10 @@ func buildAppChannel(
 			SystemUpdate:         systemUpdateSvc,
 			Projects:             wsProjects,
 			SecurityPolicy:       wsSecurity,
+			HaltGate:             wsHaltGate,
+			Safety:               wsSafety,
+			ChatOptions:          wsChatOptions,
+			OwnerLocation:        wsOwnerLoc,
 			RemoteWorkspace:      newAppRemoteWorkspaceReader(nodesSvc, secretVault),
 			WorkspaceCheckpoints: wsCheckpoints,
 			SecretRedactor:       secretVault,
@@ -8660,6 +8720,7 @@ type talkModuleWiring struct {
 	engine                   *runtimeengine.Engine
 	registry                 *auraagent.Registry
 	onBargeIn                func(talkID, sessionID string)
+	haltGate                 talk.HaltGate
 	now                      func() time.Time
 	logger                   *slog.Logger
 }
@@ -8761,6 +8822,7 @@ func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
 		Hub:               hubSub,
 		ActivityPublisher: newAppTalkActivityPublisher(w.hub),
 		OnBargeIn:         w.onBargeIn,
+		HaltGate:          w.haltGate,
 		Now:               w.now,
 		Logger:            w.logger,
 	})
@@ -11444,7 +11506,7 @@ func buildEmbeddingClient(cfg *appconfig.Config, enabled bool, resolver egress.R
 	return client, fingerprint, ec, nil
 }
 
-func buildMemoryEmbedding(cfg *appconfig.Config, resolver egress.Resolver) (memory.Embedder, *memory.EmbeddingSettings, error) {
+func buildMemoryEmbedding(cfg *appconfig.Config, resolver egress.Resolver, haltGate ...halt.Gate) (memory.Embedder, *memory.EmbeddingSettings, error) {
 	if cfg == nil || !cfg.Memory.EmbeddingEnabled {
 		return nil, nil, nil
 	}
@@ -11461,10 +11523,13 @@ func buildMemoryEmbedding(cfg *appconfig.Config, resolver egress.Resolver) (memo
 	if client == nil {
 		return nil, settings, nil
 	}
+	if len(haltGate) > 0 && haltGate[0] != nil {
+		return halt.WrapEmbedder(client, haltGate[0], principal.OwnerID), settings, nil
+	}
 	return client, settings, nil
 }
 
-func buildProfileEmbedding(cfg *appconfig.Config, resolver egress.Resolver) (profile.Embedder, *profile.EmbeddingSettings, error) {
+func buildProfileEmbedding(cfg *appconfig.Config, resolver egress.Resolver, haltGate ...halt.Gate) (profile.Embedder, *profile.EmbeddingSettings, error) {
 	if cfg == nil || cfg.Profile == nil || !cfg.Profile.EmbeddingEnabled {
 		return nil, nil, nil
 	}
@@ -11480,6 +11545,9 @@ func buildProfileEmbedding(cfg *appconfig.Config, resolver egress.Resolver) (pro
 	}
 	if client == nil {
 		return nil, settings, nil
+	}
+	if len(haltGate) > 0 && haltGate[0] != nil {
+		return halt.WrapEmbedder(client, haltGate[0], principal.OwnerID), settings, nil
 	}
 	return client, settings, nil
 }
@@ -16126,6 +16194,7 @@ type goalsModuleWiring struct {
 	healthChecks  func() []health.RegisteredCheck
 	channels      func() []runtimechannelhost.ChannelPort
 	circuits      func() *model.CircuitManager
+	haltGate      goals.HaltGate
 	now           func() time.Time
 	logger        *slog.Logger
 }
@@ -16194,6 +16263,7 @@ func buildGoalsModule(ctx context.Context, w *goalsModuleWiring) (*goals.Module,
 		Dependencies: depsHealth,
 		Notifier:     notifier,
 		Planner:      planner,
+		HaltGate:     w.haltGate,
 		Now:          w.now,
 		Logger:       w.logger,
 	})
@@ -17630,6 +17700,7 @@ type selfImproveModuleWiring struct {
 	approvalStore  *durablesqlite.ApprovalCardStore
 	approvalBridge *durableApprovalBridge
 	vault          *secret.Vault
+	haltGate       selfimprove.HaltGate
 	logger         *slog.Logger
 }
 
@@ -17725,6 +17796,7 @@ func buildSelfImproveModule(w *selfImproveModuleWiring) (*selfimprove.Module, er
 		DB:          w.db,
 		Config:      w.cfg.SelfImprovement,
 		Location:    ownerLocation(w.cfg),
+		HaltGate:    w.haltGate,
 		Logger:      w.logger,
 		Limitations: &selfImproveLimitationsAdapter{store: limStore},
 		Evals: &selfImproveEvalsAdapter{
@@ -23044,9 +23116,10 @@ func buildConstitutionModule(w *constitutionModuleWiring) (*constitution.Module,
 }
 
 type lateConstitutionPreGate struct {
-	mu       sync.RWMutex
-	required bool
-	preGate  toolbroker.PolicyPreGate
+	mu        sync.RWMutex
+	ownerHalt halt.Gate
+	required  bool
+	preGate   toolbroker.PolicyPreGate
 }
 
 func (l *lateConstitutionPreGate) Bind(mod *constitution.Module) {
@@ -23072,9 +23145,29 @@ func (l *lateConstitutionPreGate) EvaluatePreGate(ctx context.Context, req *tool
 		}, fault.New(constitution.ErrorCodeUnavailable, "constitution pre-gate is not initialized")
 	}
 	l.mu.RLock()
+	ownerGate := l.ownerHalt
 	pg := l.preGate
 	reqd := l.required
 	l.mu.RUnlock()
+	if ownerGate != nil {
+		halted, err := ownerGate.IsHalted(ctx, principal.OwnerID)
+		if err != nil {
+			return toolbroker.PreGateDecision{
+				Outcome:       toolbroker.PreGateDeny,
+				MaxTrustLevel: toolbroker.TrustLevelL0,
+				ReasonCode:    string(halt.ErrorCodeAuraStopped),
+				Reason:        halt.OwnerStoppedReply,
+			}, err
+		}
+		if halted {
+			return toolbroker.PreGateDecision{
+				Outcome:       toolbroker.PreGateDeny,
+				MaxTrustLevel: toolbroker.TrustLevelL0,
+				ReasonCode:    string(halt.ErrorCodeAuraStopped),
+				Reason:        halt.OwnerStoppedReply,
+			}, nil
+		}
+	}
 	if pg == nil {
 		if reqd {
 			return toolbroker.PreGateDecision{
@@ -23090,9 +23183,10 @@ func (l *lateConstitutionPreGate) EvaluatePreGate(ctx context.Context, req *tool
 }
 
 type lateConstitutionHaltGate struct {
-	mu       sync.RWMutex
-	required bool
-	gate     constitution.ConstitutionGate
+	mu        sync.RWMutex
+	ownerHalt halt.Gate
+	required  bool
+	gate      constitution.ConstitutionGate
 }
 
 func (l *lateConstitutionHaltGate) Bind(mod *constitution.Module) {
@@ -23113,9 +23207,19 @@ func (l *lateConstitutionHaltGate) IsHalted(ctx context.Context, ownerID string)
 		return true, fault.New(constitution.ErrorCodeUnavailable, "constitution halt gate is not initialized")
 	}
 	l.mu.RLock()
+	ownerGate := l.ownerHalt
 	g := l.gate
 	reqd := l.required
 	l.mu.RUnlock()
+	if ownerGate != nil {
+		halted, err := ownerGate.IsHalted(ctx, ownerID)
+		if err != nil {
+			return true, err
+		}
+		if halted {
+			return true, nil
+		}
+	}
 	if g == nil {
 		if reqd {
 			return true, fault.New(constitution.ErrorCodeUnavailable, "constitution halt gate is not bound")
@@ -33066,4 +33170,696 @@ func (p *appPluginsHubProvider) LookApp(ctx context.Context, req *appchannel.App
 	default:
 		return appchannel.AppLookResponse{}, fault.New(appchannel.ErrorCodeInvalidArgument, "unsupported transport")
 	}
+}
+
+type appConstitutionHaltBridge struct {
+	svc *constitution.Service
+}
+
+func (b *appConstitutionHaltBridge) IsHalted(ctx context.Context, ownerID string) (bool, error) {
+	if b == nil || b.svc == nil {
+		return true, fault.New(halt.ErrorCodeUnavailable, "constitution halt bridge is unavailable")
+	}
+	return b.svc.IsHalted(ctx, ownerID)
+}
+
+func (b *appConstitutionHaltBridge) Halt(ctx context.Context, ownerID, reason string) error {
+	if b == nil || b.svc == nil {
+		return fault.New(halt.ErrorCodeUnavailable, "constitution halt bridge is unavailable")
+	}
+	_, err := b.svc.Halt(ctx, ownerID, &constitution.HaltRequest{Reason: reason})
+	if constitution.IsCode(err, constitution.ErrorCodeNotFound) {
+		return nil
+	}
+	return err
+}
+
+func (b *appConstitutionHaltBridge) Resume(ctx context.Context, ownerID string) (bool, error) {
+	if b == nil || b.svc == nil {
+		return true, fault.New(halt.ErrorCodeUnavailable, "constitution halt bridge is unavailable")
+	}
+	_, resumed, err := b.svc.ResumeWithVerifiedOwnerProof(ctx, ownerID)
+	if err != nil {
+		if constitution.IsCode(err, constitution.ErrorCodeNotFound) {
+			return false, nil
+		}
+		return true, err
+	}
+	return !resumed, nil
+}
+
+type appHaltCanceller struct {
+	db                 *sql.DB
+	engine             func() *runtimeengine.Engine
+	durableRuntime     func() durable.Runtime
+	execJobs           func() *shellexec.JobManager
+	interpreter        func() *workflow.Interpreter
+	talkMgr            func() *talk.Manager
+	telephonySvc       func() *telephony.Service
+	desktopSvc         func() *desktop.Service
+	approvalCards      func() durable.ApprovalCardStore
+	clarificationStore func() durable.ClarificationStore
+	now                func() time.Time
+	logger             *slog.Logger
+}
+
+func (c *appHaltCanceller) CancelAll(ctx context.Context, ownerID, reason string) halt.StopResult {
+	res := halt.StopResult{
+		Ended:  []halt.StopItem{},
+		Failed: []halt.StopFailure{},
+	}
+	if c == nil {
+		return res
+	}
+	clock := c.now
+	if clock == nil {
+		clock = func() time.Time { return time.Now().UTC() }
+	}
+	now := clock().UTC()
+	nowStr := now.Format(time.RFC3339Nano)
+
+	if c.engine != nil {
+		if eng := c.engine(); eng != nil {
+			if n := eng.CancelAllActiveTurns(ctx); n > 0 {
+				res.Ended = append(res.Ended, halt.StopItem{Kind: "turn", Label: "Active chat turns", Count: n})
+			}
+		}
+	}
+
+	if c.db != nil {
+		conn := sqlite.Conn(ctx, c.db)
+		var dr durable.Runtime
+		if c.durableRuntime != nil {
+			dr = c.durableRuntime()
+		}
+		if keys, err := querySingleStringColumn(ctx, conn, `SELECT key FROM durable_run WHERE state IN ('running','pending','waiting') AND cancel_requested = 0`); err == nil {
+			cancelled := 0
+			for _, k := range keys {
+				if dr != nil {
+					if cErr := dr.Cancel(ctx, durable.RunRef{Key: k}); cErr != nil {
+						res.Failed = append(res.Failed, halt.StopFailure{Kind: "durable_run", Label: k, Reason: cErr.Error()})
+						continue
+					}
+					cancelled++
+					continue
+				}
+				if uRes, uErr := conn.ExecContext(ctx, `UPDATE durable_run SET cancel_requested = 1, updated_at = ? WHERE key = ? AND state IN ('running','pending','waiting')`, nowStr, k); uErr != nil {
+					res.Failed = append(res.Failed, halt.StopFailure{Kind: "durable_run", Label: k, Reason: uErr.Error()})
+				} else if n, nErr := uRes.RowsAffected(); nErr == nil {
+					cancelled += int(n)
+				}
+			}
+			if cancelled > 0 {
+				res.Ended = append(res.Ended, halt.StopItem{Kind: "durable_run", Label: "Background runs", Count: cancelled})
+			}
+		}
+
+		var jobs *shellexec.JobManager
+		if c.execJobs != nil {
+			jobs = c.execJobs()
+		}
+		if jobIDs, err := querySingleStringColumn(ctx, conn, `SELECT id FROM exec_job WHERE owner_id = ? AND state = 'running'`, ownerID); err == nil {
+			stoppedCount := 0
+			for _, id := range jobIDs {
+				if jobs != nil {
+					if _, stopped, sErr := jobs.Stop(ctx, id); sErr != nil {
+						res.Failed = append(res.Failed, halt.StopFailure{Kind: "exec_job", Label: id, Reason: sErr.Error()})
+					} else if stopped {
+						stoppedCount++
+						continue
+					}
+				}
+				if uRes, uErr := conn.ExecContext(ctx, `UPDATE exec_job SET state = 'stopped', reason = ?, finished_at = ?, updated_at = ? WHERE id = ? AND state = 'running'`, reason, nowStr, nowStr, id); uErr != nil {
+					res.Failed = append(res.Failed, halt.StopFailure{Kind: "exec_job", Label: id, Reason: uErr.Error()})
+				} else if n, nErr := uRes.RowsAffected(); nErr == nil {
+					stoppedCount += int(n)
+				}
+			}
+			if stoppedCount > 0 {
+				res.Ended = append(res.Ended, halt.StopItem{Kind: "exec_job", Label: "Running jobs", Count: stoppedCount})
+			}
+		}
+
+		if uRes, err := conn.ExecContext(ctx, `
+			UPDATE child_run
+			SET state = 'cancelled', error_code = 'aura_stopped', error_message = ?, completed_at = ?, updated_at = ?
+			WHERE state IN ('queued','running')
+			  AND parent_session_id IN (SELECT id FROM session WHERE owner_id = ?)
+		`, reason, nowStr, nowStr, ownerID); err != nil {
+			res.Failed = append(res.Failed, halt.StopFailure{Kind: "child_run", Label: "Worker runs", Reason: err.Error()})
+		} else if n, nErr := uRes.RowsAffected(); nErr == nil && n > 0 {
+			res.Ended = append(res.Ended, halt.StopItem{Kind: "child_run", Label: "Worker runs", Count: int(n)})
+		}
+
+		if runIDs, err := querySingleStringColumn(ctx, conn, `SELECT id FROM workflow_run WHERE status IN ('queued','running','suspended')`); err == nil {
+			var interp *workflow.Interpreter
+			if c.interpreter != nil {
+				interp = c.interpreter()
+			}
+			cancelledWF := 0
+			for _, id := range runIDs {
+				if interp != nil {
+					if cErr := interp.Cancel(ctx, id); cErr == nil {
+						cancelledWF++
+						continue
+					}
+				}
+				if uRes, uErr := conn.ExecContext(ctx, `UPDATE workflow_run SET status = 'cancelled', updated_at = ? WHERE id = ? AND status IN ('queued','running','suspended')`, nowStr, id); uErr == nil {
+					if n, nErr := uRes.RowsAffected(); nErr == nil {
+						cancelledWF += int(n)
+					}
+				}
+			}
+			if cancelledWF > 0 {
+				res.Ended = append(res.Ended, halt.StopItem{Kind: "workflow_run", Label: "Routines", Count: cancelledWF})
+			}
+		}
+	}
+
+	if c.talkMgr != nil {
+		if mgr := c.talkMgr(); mgr != nil {
+			active := len(mgr.ListSessions(ownerID))
+			mgr.CloseAll()
+			if active > 0 {
+				res.Ended = append(res.Ended, halt.StopItem{Kind: "talk", Label: "Voice sessions", Count: active})
+			}
+		}
+	}
+
+	if c.telephonySvc != nil {
+		if svc := c.telephonySvc(); svc != nil {
+			if n := svc.HangupAllActive(ctx, ownerID); n > 0 {
+				res.Ended = append(res.Ended, halt.StopItem{Kind: "telephony", Label: "Phone calls", Count: n})
+			}
+		}
+	}
+
+	if c.desktopSvc != nil {
+		if svc := c.desktopSvc(); svc != nil {
+			if abortRes, dErr := svc.AbortAllActiveSessions(ctx, ownerID, "owner_stop:"+reason); dErr != nil {
+				res.Failed = append(res.Failed, halt.StopFailure{Kind: "desktop", Label: "Desktop control", Reason: dErr.Error()})
+			} else if abortRes.AbortedCount > 0 {
+				res.Ended = append(res.Ended, halt.StopItem{Kind: "desktop", Label: "Desktop sessions", Count: abortRes.AbortedCount})
+			}
+		}
+	}
+
+	if c.approvalCards != nil {
+		if store := c.approvalCards(); store != nil {
+			if cards, err := store.ListOpenCards(ctx, "", 200); err == nil {
+				closed := 0
+				for i := range cards {
+					if ok, _, tErr := store.TransitionCardTerminal(ctx, cards[i].TokenID, durable.ApprovalCardStateCancelled, now); tErr == nil && ok {
+						_ = store.MarkDeliveryClosed(ctx, cards[i].TokenID)
+						closed++
+					}
+				}
+				if closed > 0 {
+					res.Ended = append(res.Ended, halt.StopItem{Kind: "approval", Label: "Open approval prompts", Count: closed})
+				}
+			}
+		}
+	}
+
+	if c.clarificationStore != nil {
+		if store := c.clarificationStore(); store != nil {
+			if items, err := store.ListOpen(ctx, "", 200); err == nil {
+				closed := 0
+				for i := range items {
+					if ok, _, tErr := store.TransitionTerminal(ctx, items[i].TokenID, durable.ClarificationStateCancelled, "Stopped", now); tErr == nil && ok {
+						_ = store.MarkDeliveryClosed(ctx, items[i].TokenID)
+						closed++
+					}
+				}
+				if closed > 0 {
+					res.Ended = append(res.Ended, halt.StopItem{Kind: "clarification", Label: "Open questions", Count: closed})
+				}
+			}
+		}
+	}
+
+	return res
+}
+
+type appHaltWaitingLister struct {
+	db *sql.DB
+}
+
+func (l *appHaltWaitingLister) ListWaiting(ctx context.Context, ownerID string) []halt.WaitingItem {
+	if l == nil || l.db == nil {
+		return nil
+	}
+	conn := sqlite.Conn(ctx, l.db)
+	rows, err := conn.QueryContext(ctx, `SELECT id, command FROM exec_job WHERE owner_id = ? AND state = 'stopped' ORDER BY updated_at DESC LIMIT 20`, ownerID)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = rows.Close() }()
+	var out []halt.WaitingItem
+	for rows.Next() {
+		var id, cmd string
+		if sErr := rows.Scan(&id, &cmd); sErr == nil {
+			out = append(out, halt.WaitingItem{
+				Kind:  "exec_job",
+				ID:    id,
+				Label: cmd,
+			})
+		}
+	}
+	if rows.Err() != nil {
+		return out
+	}
+	return out
+}
+
+type securityExceptionBrokerAdapter struct {
+	store *security.ExceptionStore
+}
+
+func (a *securityExceptionBrokerAdapter) EvaluateException(ctx context.Context, ownerID string, group tools.SafetyGroup, appID string) (toolbroker.ExceptionDecision, error) {
+	if a == nil || a.store == nil {
+		return toolbroker.ExceptionDecision{}, fault.New(security.ErrorCodeStorageFailed, "security exception evaluator is unavailable")
+	}
+	eff, _, err := a.store.Evaluate(ctx, ownerID, group, appID)
+	if err != nil {
+		return toolbroker.ExceptionDecision{}, err
+	}
+	switch eff {
+	case security.ExceptionEffectNever:
+		return toolbroker.ExceptionDecision{Effect: toolbroker.ExceptionEffectNever, Group: group, AppID: appID}, nil
+	case security.ExceptionEffectAlwaysAsk:
+		return toolbroker.ExceptionDecision{Effect: toolbroker.ExceptionEffectAlwaysAsk, Group: group, AppID: appID}, nil
+	default:
+		return toolbroker.ExceptionDecision{}, nil
+	}
+}
+
+type appSafetyService struct {
+	securityPolicy *security.Policy
+	haltSvc        *halt.Service
+	exceptions     *security.ExceptionStore
+	execAllow      *shellexec.AllowStore
+	reviewerMod    *reviewer.Module
+	grants         principal.StandingGrantStore
+	now            func() time.Time
+}
+
+func (s *appSafetyService) clockNow() time.Time {
+	if s != nil && s.now != nil {
+		return s.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *appSafetyService) listAllExceptions(ctx context.Context, ownerID string) ([]appchannel.SafetyExceptionView, error) {
+	out := []appchannel.SafetyExceptionView{}
+	if s == nil {
+		return out, nil
+	}
+	owner := cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID)
+	if s.exceptions != nil {
+		items, err := s.exceptions.List(ctx, owner)
+		if err != nil {
+			return nil, err
+		}
+		for i := range items {
+			rec := items[i]
+			detail := "Ask before doing this"
+			if rec.Effect == security.ExceptionEffectNever {
+				detail = "Never allow this"
+			}
+			out = append(out, appchannel.SafetyExceptionView{
+				ID:         "sec:" + rec.ID,
+				Source:     "security_exception",
+				Effect:     string(rec.Effect),
+				Group:      string(rec.Action),
+				Target:     rec.AppID,
+				Title:      security.SafetyGroupLabel(rec.Action, rec.AppID),
+				Detail:     detail,
+				NeedsProof: true,
+			})
+		}
+	}
+	if s.execAllow != nil {
+		if rules, err := s.execAllow.ListActive(ctx); err == nil {
+			for i := range rules {
+				r := rules[i]
+				out = append(out, appchannel.SafetyExceptionView{
+					ID:         "exec:" + r.ID,
+					Source:     "exec_allow_rule",
+					Effect:     "always_allow",
+					Group:      string(tools.SafetyGroupCommands),
+					Target:     r.Pattern,
+					Title:      cmp.Or(strings.TrimSpace(r.Label), r.Pattern),
+					Detail:     "Always allowed command pattern: " + r.Pattern,
+					NeedsProof: true,
+				})
+			}
+		}
+	}
+	if s.reviewerMod != nil && s.reviewerMod.Store() != nil {
+		enabled := true
+		if rules, err := s.reviewerMod.Store().ListRules(ctx, "", &enabled); err == nil {
+			for i := range rules {
+				r := rules[i]
+				out = append(out, appchannel.SafetyExceptionView{
+					ID:         "rev:" + r.ID,
+					Source:     "reviewer_rule",
+					Effect:     string(r.Effect),
+					Target:     strings.Join(r.Scope.Targets, ", "),
+					Title:      cmp.Or(strings.TrimSpace(r.Name), "Action Reviewer rule"),
+					Detail:     cmp.Or(strings.TrimSpace(r.Description), string(r.Effect)),
+					ExpiresAt:  r.ExpiresAt,
+					NeedsProof: true,
+				})
+			}
+		}
+	}
+	if s.grants != nil {
+		if grants, err := s.grants.List(ctx, "", s.clockNow()); err == nil {
+			for i := range grants {
+				g := grants[i]
+				out = append(out, appchannel.SafetyExceptionView{
+					ID:         "grant:" + g.ID,
+					Source:     "standing_grant",
+					Effect:     "standing_grant",
+					Target:     g.ToolName,
+					Title:      g.ToolName + " for " + g.PrincipalID,
+					Detail:     "Standing permission for " + g.PrincipalID,
+					ExpiresAt:  g.ExpiresAt.UTC().Format(time.RFC3339Nano),
+					NeedsProof: true,
+				})
+			}
+		}
+	}
+	return out, nil
+}
+
+func (s *appSafetyService) ListExceptions(ctx context.Context, ownerID string) (any, error) {
+	return s.listAllExceptions(ctx, ownerID)
+}
+
+func (s *appSafetyService) Overview(ctx context.Context, ownerID string) (appchannel.SafetyOverviewResponse, error) {
+	if s == nil {
+		return appchannel.SafetyOverviewResponse{}, fault.New(halt.ErrorCodeUnavailable, "safety service is unavailable")
+	}
+	exceptions, err := s.listAllExceptions(ctx, ownerID)
+	if err != nil {
+		return appchannel.SafetyOverviewResponse{}, err
+	}
+	out := appchannel.SafetyOverviewResponse{
+		Exceptions: exceptions,
+		Stopped: appchannel.SafetyStoppedView{
+			Ended: []halt.StopItem{},
+		},
+	}
+	if s.securityPolicy != nil {
+		st, err := s.securityPolicy.Status(ctx)
+		if err != nil {
+			return appchannel.SafetyOverviewResponse{}, err
+		}
+		out.Level = appchannel.SafetyLevelView{
+			Mode:      string(st.ApprovalMode),
+			Text:      st.ApprovalMode.Label(),
+			Source:    st.ApprovalSource,
+			ExpiresAt: st.ApprovalExpiresAt,
+		}
+		out.FullAccess = appchannel.SafetyFullAccessView{
+			On:        st.SandboxMode == security.SandboxModeNone,
+			ExpiresAt: st.SandboxExpiresAt,
+		}
+	}
+	if s.haltSvc != nil {
+		hst, err := s.haltSvc.Status(ctx, ownerID)
+		if err != nil {
+			return appchannel.SafetyOverviewResponse{}, err
+		}
+		out.Stopped = appchannel.SafetyStoppedView{
+			On:             hst.Halted,
+			ConstitutionOn: hst.ConstitutionHalted,
+			At:             hst.HaltedAt,
+			Ended:          hst.Ended,
+		}
+		if out.Stopped.Ended == nil {
+			out.Stopped.Ended = []halt.StopItem{}
+		}
+	}
+	return out, nil
+}
+
+func (s *appSafetyService) Stop(ctx context.Context, ownerID, haltedOn, reason string) (halt.StopResult, error) {
+	if s == nil || s.haltSvc == nil {
+		return halt.StopResult{}, fault.New(halt.ErrorCodeUnavailable, "halt service is unavailable")
+	}
+	return s.haltSvc.Stop(ctx, ownerID, haltedOn, reason)
+}
+
+func (s *appSafetyService) Resume(ctx context.Context, ownerID string) (halt.ResumeResult, error) {
+	if s == nil || s.haltSvc == nil {
+		return halt.ResumeResult{}, fault.New(halt.ErrorCodeUnavailable, "halt service is unavailable")
+	}
+	return s.haltSvc.Resume(ctx, ownerID)
+}
+
+func (s *appSafetyService) AddException(ctx context.Context, ownerID, createdOn string, req *appchannel.AddSafetyExceptionRequest) (appchannel.SafetyExceptionView, error) {
+	if s == nil || s.exceptions == nil {
+		return appchannel.SafetyExceptionView{}, fault.New(halt.ErrorCodeUnavailable, "safety exceptions store is unavailable")
+	}
+	if req == nil {
+		return appchannel.SafetyExceptionView{}, fault.New(security.ErrorCodeInvalidArgument, "exception request is required")
+	}
+	rec, err := s.exceptions.Add(ctx, &security.AddExceptionRequest{
+		OwnerID:   ownerID,
+		Action:    tools.SafetyGroup(req.Group),
+		AppID:     req.Target,
+		Effect:    security.ExceptionEffect(req.Effect),
+		CreatedOn: createdOn,
+	})
+	if err != nil {
+		return appchannel.SafetyExceptionView{}, err
+	}
+	detail := "Ask before doing this"
+	if rec.Effect == security.ExceptionEffectNever {
+		detail = "Never allow this"
+	}
+	return appchannel.SafetyExceptionView{
+		ID:         "sec:" + rec.ID,
+		Source:     "security_exception",
+		Effect:     string(rec.Effect),
+		Group:      string(rec.Action),
+		Target:     rec.AppID,
+		Title:      security.SafetyGroupLabel(rec.Action, rec.AppID),
+		Detail:     detail,
+		NeedsProof: true,
+	}, nil
+}
+
+func (s *appSafetyService) RemoveException(ctx context.Context, ownerID, exceptionID string) error {
+	if s == nil {
+		return fault.New(halt.ErrorCodeUnavailable, "safety service is unavailable")
+	}
+	trimmed := strings.TrimSpace(exceptionID)
+	switch {
+	case strings.HasPrefix(trimmed, "sec:"):
+		if s.exceptions == nil {
+			return fault.New(halt.ErrorCodeUnavailable, "safety exceptions store is unavailable")
+		}
+		removed, err := s.exceptions.Remove(ctx, ownerID, strings.TrimPrefix(trimmed, "sec:"))
+		if err != nil {
+			return err
+		}
+		if !removed {
+			return fault.New(security.ErrorCodeNotFound, "safety exception not found")
+		}
+		return nil
+	case strings.HasPrefix(trimmed, "exec:"):
+		if s.execAllow == nil {
+			return fault.New(halt.ErrorCodeUnavailable, "exec allow store is unavailable")
+		}
+		_, removed, err := s.execAllow.Revoke(ctx, strings.TrimPrefix(trimmed, "exec:"), s.clockNow())
+		if err != nil {
+			return err
+		}
+		if !removed {
+			return fault.New(security.ErrorCodeNotFound, "exec allow rule not found")
+		}
+		return nil
+	case strings.HasPrefix(trimmed, "rev:"):
+		if s.reviewerMod == nil {
+			return fault.New(halt.ErrorCodeUnavailable, "reviewer module is unavailable")
+		}
+		if _, err := s.reviewerMod.DeleteRule(ctx, strings.TrimPrefix(trimmed, "rev:"), cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID), ""); err != nil {
+			return err
+		}
+		return nil
+	case strings.HasPrefix(trimmed, "grant:"):
+		if s.grants == nil {
+			return fault.New(halt.ErrorCodeUnavailable, "standing grant store is unavailable")
+		}
+		revoked, err := s.grants.Revoke(ctx, strings.TrimPrefix(trimmed, "grant:"), s.clockNow())
+		if err != nil {
+			return err
+		}
+		if !revoked {
+			return fault.New(security.ErrorCodeNotFound, "standing grant not found")
+		}
+		return nil
+	default:
+		if s.exceptions != nil {
+			if removed, err := s.exceptions.Remove(ctx, ownerID, trimmed); err == nil && removed {
+				return nil
+			}
+		}
+		return fault.New(security.ErrorCodeNotFound, "safety exception not found")
+	}
+}
+
+type appChatOptionsCatalog struct {
+	cfg      *appconfig.Config
+	liveCfg  *atomic.Pointer[appconfig.Config]
+	registry *auraagent.Registry
+}
+
+func newAppChatOptionsCatalog(cfg *appconfig.Config, liveCfg *atomic.Pointer[appconfig.Config], registry *auraagent.Registry) *appChatOptionsCatalog {
+	return &appChatOptionsCatalog{
+		cfg:      cfg,
+		liveCfg:  liveCfg,
+		registry: registry,
+	}
+}
+
+func (c *appChatOptionsCatalog) currentConfig() *appconfig.Config {
+	if c != nil && c.liveCfg != nil {
+		if loaded := c.liveCfg.Load(); loaded != nil {
+			return loaded
+		}
+	}
+	if c == nil {
+		return nil
+	}
+	return c.cfg
+}
+
+func (c *appChatOptionsCatalog) IsLocalOnly(_ context.Context, agentID string) bool {
+	cfg := c.currentConfig()
+	if cfg != nil && strings.EqualFold(strings.TrimSpace(string(cfg.Privacy.Mode)), string(privacy.ModeLocalOnly)) {
+		return true
+	}
+	if c != nil && c.registry != nil && strings.TrimSpace(agentID) != "" {
+		if def, ok := c.registry.Lookup(agentID); ok {
+			if strings.EqualFold(strings.TrimSpace(def.PrivacyMode), string(privacy.ModeLocalOnly)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c *appChatOptionsCatalog) ModelsAvailable(_ context.Context, _ string, localOnly bool) []appchannel.ChatModelOption {
+	cfg := c.currentConfig()
+	if cfg == nil {
+		return nil
+	}
+	names := slices.Sorted(maps.Keys(cfg.Models.Definitions))
+	out := make([]appchannel.ChatModelOption, 0, len(names))
+	for _, id := range names {
+		def := cfg.Models.Definitions[id]
+		if strings.TrimSpace(def.Model) == "" {
+			continue
+		}
+		resolved, err := cfg.Models.ResolveDefinition(&def)
+		if err == nil && model.IsImageProtocol(resolved.Protocol) {
+			continue
+		}
+		zone := def.Capabilities.EffectiveEgressZone()
+		avail := !localOnly || zone == model.EgressZoneLocal
+		reason := ""
+		if !avail {
+			reason = "Local-only mode requires a local model"
+		}
+		label := cmp.Or(strings.TrimSpace(def.Model), id)
+		out = append(out, appchannel.ChatModelOption{
+			ID:         id,
+			Label:      label,
+			Provider:   strings.TrimSpace(def.Provider),
+			EgressZone: zone,
+			Reasoning:  def.Capabilities.Reasoning,
+			Vision:     def.Capabilities.Vision,
+			Tools:      def.Capabilities.Tools,
+			Available:  avail,
+			Reason:     reason,
+		})
+	}
+	return out
+}
+
+func (c *appChatOptionsCatalog) PacesAvailable(_ context.Context, agentID, selectedModel string) []string {
+	cfg := c.currentConfig()
+	if cfg == nil {
+		return []string{string(turn.SessionPaceBalanced)}
+	}
+	hasFast := false
+	hasThorough := false
+	pinned := strings.TrimSpace(selectedModel)
+	if pinned != "" {
+		if def, ok := cfg.Models.Definitions[pinned]; ok && def.Capabilities.Reasoning {
+			hasFast = true
+			hasThorough = true
+		}
+	} else {
+		routeName := ""
+		if c.registry != nil && strings.TrimSpace(agentID) != "" {
+			if def, ok := c.registry.Lookup(agentID); ok {
+				routeName = strings.TrimSpace(def.ModelRoute)
+			}
+		}
+		defaultDefID, _, _ := model.ResolveRouteTarget(cfg.Models, cfg.ModelRoutes, routeName)
+		if def, ok := cfg.Models.Definitions[defaultDefID]; ok && def.Capabilities.Reasoning {
+			hasFast = true
+			hasThorough = true
+		}
+		if cfg.Models.Adaptive != nil && cfg.Models.Adaptive.Enabled {
+			fastTarget := strings.TrimSpace(cfg.Models.Adaptive.FastRoute)
+			if fastTarget != "" && fastTarget != defaultDefID {
+				hasFast = true
+			}
+			deepTarget := strings.TrimSpace(cfg.Models.Adaptive.DeepRoute)
+			if deepTarget != "" && deepTarget != defaultDefID {
+				hasThorough = true
+			}
+		}
+	}
+	paces := make([]string, 0, 3)
+	if hasFast {
+		paces = append(paces, string(turn.SessionPaceFast))
+	}
+	paces = append(paces, string(turn.SessionPaceBalanced))
+	if hasThorough {
+		paces = append(paces, string(turn.SessionPaceThorough))
+	}
+	return paces
+}
+
+func (c *appChatOptionsCatalog) ValidateModel(_ context.Context, _, modelID string, localOnly bool) (appchannel.ChatModelOption, error) {
+	cfg := c.currentConfig()
+	if cfg == nil {
+		return appchannel.ChatModelOption{}, fault.New(appchannel.ErrorCodeModelUnavailable, "model catalog is unavailable")
+	}
+	id := strings.TrimSpace(modelID)
+	def, ok := cfg.Models.Definitions[id]
+	if !ok || strings.TrimSpace(def.Model) == "" {
+		return appchannel.ChatModelOption{}, fault.New(appchannel.ErrorCodeModelUnavailable, "selected model is not configured")
+	}
+	zone := def.Capabilities.EffectiveEgressZone()
+	if localOnly && zone != model.EgressZoneLocal {
+		return appchannel.ChatModelOption{}, fault.New(appchannel.ErrorCodeForbidden, "this chat is local-only and cannot use a cloud model")
+	}
+	return appchannel.ChatModelOption{
+		ID:         id,
+		Label:      cmp.Or(strings.TrimSpace(def.Model), id),
+		Provider:   strings.TrimSpace(def.Provider),
+		EgressZone: zone,
+		Reasoning:  def.Capabilities.Reasoning,
+		Available:  true,
+	}, nil
 }

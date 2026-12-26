@@ -19,6 +19,8 @@ These flags work with any `aura` command:
 | Command | What It Does |
 | --- | --- |
 | `aura server` | Start the Aura server and built-in Web App (`--json`) |
+| `aura stop` | Immediately stop everything Aura is doing and persist the stopped state on the host (`--reason <text>`) |
+| `aura resume` | Clear the owner emergency stop state from the host terminal |
 | `aura setup` | `link` — issue a fresh 15-minute single-use setup link for an unclaimed running Aura server (`--json`) |
 | `aura chat` | Open an interactive terminal chat (automatically loads saved in-app settings and vault secrets without requiring a YAML file; `--persona <id>`, `--session <id>`, `--plain`, `--json`) |
 | `aura status` | Show system health, enabled features, and sandbox status (`--offline`, `--probe live\|ready`, `--json`) |
@@ -43,7 +45,8 @@ These flags work with any `aura` command:
 
 | Command | Subcommands / Purpose |
 | --- | --- |
-| `aura security` | `status`, `approval` (`strict`, `auto_safe`, `bypass`), `sandbox` (`enforce`, `none`), `reset` |
+| `aura security` | `status`, `approval` (`strict`, `auto_safe`, `bypass`, optional `--ttl`), `sandbox` (`enforce`, `none`, optional `--ttl`), `reset` (messenger `/security` allows tightening only) |
+| `aura safety` | `stop` (stop everything Aura is doing), `resume` (clear owner halt), `exceptions` (list safety exceptions across all sources) |
 | `aura approvals` | `list`, `show`, `resolve` — inspect and answer pending approval requests |
 | `aura grants` | Inspect and revoke standing owner approvals |
 | `aura hooks` | Inspect and test custom protection rules (lifecycle hooks) |

@@ -20,9 +20,12 @@ import (
 	"github.com/anggasct/aura/internal/channels/kit/media"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
+	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
 const (
@@ -851,6 +854,61 @@ func (a *Adapter) acceptEnvelope(ctx context.Context, msg *messagePayload, envel
 	a.rememberTarget(envelope.ConversationID, &approvalBinding{principal: envelope.PrincipalID, class: principal.ParseClass(envelope.PrincipalClass), persona: envelope.AgentID, actor: msg.Author.ID, guildID: msg.GuildID, channelID: bindingChannel})
 	if err := a.sessions.EnsureSession(ctx, envelope.ConversationID, envelope.PrincipalID, envelope.AgentID); err != nil {
 		return false, fmt.Errorf("ensure session: %w", err)
+	}
+	if a.haltGate != nil {
+		if halted, hErr := a.haltGate.IsHalted(ctx, principal.OwnerID); hErr != nil || halted {
+			reply := halt.OwnerStoppedReply
+			isOwner := principal.ParseClass(envelope.PrincipalClass) == principal.ClassOwner
+			if !isOwner {
+				reply = auraagent.DefaultMessage(auraagent.MessageUnavailable)
+				if a.router != nil {
+					if def, ok := a.router.Persona(envelope.AgentID); ok {
+						if custom := def.Message(auraagent.MessageUnavailable); custom != "" {
+							reply = custom
+						}
+					}
+				}
+			} else if a.haltedRecorder != nil {
+				now := time.Now().UTC()
+				turnID := "halt-" + envelope.ExternalID
+				var textParts []string
+				for i := range envelope.Parts {
+					if t := strings.TrimSpace(envelope.Parts[i].Text); t != "" {
+						textParts = append(textParts, t)
+					}
+				}
+				if userPayload, mErr := json.Marshal(struct {
+					Text string `json:"text"`
+				}{Text: strings.Join(textParts, "\n")}); mErr == nil {
+					_, _ = a.haltedRecorder.AppendSequenced(ctx, envelope.ConversationID, &turn.Event{
+						ID:            "ev-u-" + envelope.ExternalID,
+						SessionID:     envelope.ConversationID,
+						TurnID:        turnID,
+						Author:        envelope.PrincipalID,
+						Kind:          turnstore.EventKindMessage,
+						SchemaVersion: 1,
+						Payload:       userPayload,
+						CreatedAt:     now,
+					})
+				}
+				if replyPayload, mErr := json.Marshal(struct {
+					Text string `json:"text"`
+				}{Text: reply}); mErr == nil {
+					_, _ = a.haltedRecorder.AppendSequenced(ctx, envelope.ConversationID, &turn.Event{
+						ID:            "ev-a-" + envelope.ExternalID,
+						SessionID:     envelope.ConversationID,
+						TurnID:        turnID,
+						Author:        turn.AuthorSystem,
+						Kind:          turn.EventKindMessageCompleted,
+						SchemaVersion: 1,
+						Payload:       replyPayload,
+						CreatedAt:     now.Add(time.Millisecond),
+					})
+				}
+			}
+			_ = a.replyCommand(ctx, envelope.ReplyContext, "halt:"+envelope.ExternalID, envelope.ConversationID, []string{reply})
+			return true, nil
+		}
 	}
 	attachments := msg.allAttachments()
 	if len(attachments) > 0 && !a.intakeAttachments(ctx, msg, attachments, envelope) {

@@ -15,6 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/trigger"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/usage"
@@ -548,9 +549,9 @@ func (s *Service) executeRuleAction(ctx context.Context, rule *RuleRecord, frame
 
 func (s *Service) executeDirectActuate(ctx context.Context, rule *RuleRecord, frame *AmbientEventFrame, now time.Time) (EventOutcome, error) {
 	if s.haltGate != nil {
-		halted, err := s.haltGate.IsHalted(ctx, "owner")
+		halted, err := s.haltGate.IsHalted(ctx, principal.OwnerID)
 		if err != nil || halted {
-			return OutcomeDropped, errorf(ErrorCodeUnavailable, "smart home direct_actuate blocked: owner constitution is halted")
+			return OutcomeDropped, errorf(ErrorCodeUnavailable, "smart home direct_actuate blocked: Aura is stopped")
 		}
 	}
 	targetID := rule.ActionConfig.TargetEntityID
@@ -676,9 +677,9 @@ func (p *directActuateProvider) Invoke(ctx context.Context, inv *effect.Invocati
 
 func (s *Service) runEscalation(ctx context.Context, rule *RuleRecord, frame *AmbientEventFrame, presence PresenceKind, safetyUrgent bool, now time.Time) error {
 	if s.haltGate != nil {
-		halted, err := s.haltGate.IsHalted(ctx, "owner")
+		halted, err := s.haltGate.IsHalted(ctx, principal.OwnerID)
 		if err != nil || halted {
-			return errorf(ErrorCodeUnavailable, "smart home escalation blocked: owner constitution is halted")
+			return errorf(ErrorCodeUnavailable, "smart home escalation blocked: Aura is stopped")
 		}
 	}
 	rawFrame, err := json.Marshal(frame)

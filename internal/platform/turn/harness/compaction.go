@@ -24,6 +24,7 @@ type ModelCapabilities struct {
 	ContextTokens int
 	Tokenizer     string
 	Reasoning     bool
+	EgressZone    string
 }
 
 type CapabilityLookup interface {
@@ -412,6 +413,7 @@ func (x *Executor) lookupCapabilities(modelName string, llm aurallm.LLM) ModelCa
 					ContextTokens: caps.ContextTokens,
 					Tokenizer:     caps.Tokenizer,
 					Reasoning:     caps.Reasoning,
+					EgressZone:    caps.EffectiveEgressZone(),
 				}
 			}
 		}
@@ -441,6 +443,7 @@ func (x *Executor) lookupCapabilities(modelName string, llm aurallm.LLM) ModelCa
 				ContextTokens: caps.ContextTokens,
 				Tokenizer:     caps.Tokenizer,
 				Reasoning:     caps.Reasoning,
+				EgressZone:    caps.EffectiveEgressZone(),
 			}
 		}
 	}

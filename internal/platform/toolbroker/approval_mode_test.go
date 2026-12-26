@@ -43,7 +43,7 @@ func TestBrokerApprovalModeBypassOwnerOnlyAndKeepsHardGuards(t *testing.T) {
 			return mode
 		},
 		ApprovalGuards: map[string]ApprovalGuard{
-			"gated_tool": func(context.Context, *ToolRequest) (bool, error) {
+			"always_guarded_tool": func(context.Context, *ToolRequest) (bool, error) {
 				return true, nil
 			},
 		},
@@ -87,7 +87,7 @@ func TestBrokerApprovalModeBypassOwnerOnlyAndKeepsHardGuards(t *testing.T) {
 		Arguments:      json.RawMessage(`{"cmd":"echo hi"}`),
 		Trust:          approval.TrustOwnerInput,
 		Deadline:       time.Now().Add(time.Minute),
-		Tainted:        true,
+		Tainted:        false,
 		Unattended:     true,
 	}
 	res, err := broker.Execute(t.Context(), req)
@@ -296,9 +296,8 @@ func TestBrokerApprovalModeStrictEscalatesEffectfulAndDisablesScoper(t *testing.
 }
 
 func TestBrokerApprovalModeBypassOverridesPreGateRequireOwnerWhileKeepingHardGuards(t *testing.T) {
-	t.Run("bypass_overrides_pregate_require_owner_on_tainted_external_sink", func(t *testing.T) {
+	t.Run("bypass_does_not_override_pregate_require_owner_or_tainted_external_sink", func(t *testing.T) {
 		var deciderCalls atomic.Int32
-		var lastObs Observation
 		preGate := &stubPreGate{
 			decision: PreGateDecision{
 				Outcome:       PreGateRequireOwner,
@@ -307,10 +306,8 @@ func TestBrokerApprovalModeBypassOverridesPreGateRequireOwnerWhileKeepingHardGua
 			},
 		}
 		broker, err := New(&Options{
-			PolicyPreGate: preGate,
-			Observer: func(_ context.Context, obs Observation) {
-				lastObs = obs
-			},
+			PolicyPreGate:     preGate,
+			ApprovalReachable: func(string) bool { return true },
 			ApprovalDecider: func(_ context.Context, _ *ApprovalPrompt) (bool, error) {
 				deciderCalls.Add(1)
 				return false, nil
@@ -340,7 +337,7 @@ func TestBrokerApprovalModeBypassOverridesPreGateRequireOwnerWhileKeepingHardGua
 			t.Fatalf("RegisterTool: %v", err)
 		}
 
-		res, err := broker.Execute(t.Context(), &ToolRequest{
+		_, err = broker.Execute(t.Context(), &ToolRequest{
 			RequestID:      "req-bypass-tainted-1",
 			TurnID:         "turn-1",
 			SessionID:      "sess-1",
@@ -354,17 +351,11 @@ func TestBrokerApprovalModeBypassOverridesPreGateRequireOwnerWhileKeepingHardGua
 			Tainted:        true,
 			Deadline:       time.Now().Add(time.Minute),
 		})
-		if err != nil {
-			t.Fatalf("Execute(bypass + preGate require_owner): %v", err)
+		if !fault.HasCode(err, ResultApprovalRequired) {
+			t.Fatalf("Execute(bypass + preGate require_owner + tainted) = %v, want approval_required", err)
 		}
-		if res.Class != ResultOK {
-			t.Fatalf("res.Class = %q, want ok", res.Class)
-		}
-		if deciderCalls.Load() != 0 {
-			t.Fatalf("deciderCalls = %d, want 0 in bypass mode", deciderCalls.Load())
-		}
-		if lastObs.Approval != ApprovalBypass {
-			t.Fatalf("Observation.Approval = %q, want %q", lastObs.Approval, ApprovalBypass)
+		if deciderCalls.Load() != 1 {
+			t.Fatalf("deciderCalls = %d, want 1", deciderCalls.Load())
 		}
 	})
 

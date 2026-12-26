@@ -144,6 +144,7 @@ type Definition struct {
 	ExactDisplay            bool
 	Risk                    Risk
 	ActionCategory          ActionCategory
+	SafetyGroup             SafetyGroup
 	Operation               string
 	FreshApproval           bool
 	PreviewUntilApply       bool

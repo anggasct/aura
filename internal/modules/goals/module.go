@@ -21,6 +21,7 @@ type ModuleDeps struct {
 	Notifier     Notifier
 	Planner      Planner
 	Checker      CheckRunner
+	HaltGate     HaltGate
 	Now          func() time.Time
 	Logger       *slog.Logger
 }
@@ -64,10 +65,11 @@ func New(deps *ModuleDeps) (*Module, error) {
 		return nil, err
 	}
 	reconciler, err := NewReconciler(&ReconcilerDeps{
-		Service: service,
-		Planner: deps.Planner,
-		Now:     deps.Now,
-		Logger:  deps.Logger,
+		Service:  service,
+		Planner:  deps.Planner,
+		HaltGate: deps.HaltGate,
+		Now:      deps.Now,
+		Logger:   deps.Logger,
 	})
 	if err != nil {
 		return nil, err

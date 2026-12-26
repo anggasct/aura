@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -94,6 +95,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/effect"
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/hooks"
 	hooksops "github.com/anggasct/aura/internal/platform/hooks/ops"
@@ -830,6 +832,15 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerEx
 		brokerOpts.ApprovalMode = in.securityPolicy.ApprovalModeFor
 		brokerOpts.Unconfined = in.securityPolicy.UnconfinedFor
 	}
+	if in.db != nil {
+		var nowFn func() time.Time
+		if in.clock != nil {
+			nowFn = in.clock.Now
+		}
+		brokerOpts.Exceptions = &securityExceptionBrokerAdapter{
+			store: security.NewExceptionStore(in.db, nowFn),
+		}
+	}
 	if in.result.Config.Access != nil {
 		brokerOpts.StandingGrantTTL = time.Duration(in.result.Config.Access.StandingGrantTTL)
 	}
@@ -993,6 +1004,8 @@ type build struct {
 	projectStore         *workspace.ProjectStore
 	projectResolver      *projectTargetResolver
 	securityPolicy       *security.Policy
+	haltStore            *halt.Store
+	haltGate             *halt.CompositeGate
 	hooksEngine          *hooks.Engine
 	planMod              *plan.Module
 	delegationStore      *delegation.Store
@@ -1056,6 +1069,8 @@ type serverBuild struct {
 	constitutionPreGate      *lateConstitutionPreGate
 	constitutionHaltGate     *lateConstitutionHaltGate
 	constitutionToolObserver *lateConstitutionToolObserver
+	haltSvc                  *halt.Service
+	safetySvc                *appSafetyService
 	remoteExecutor           *lateRemoteExecutor
 	meshMod                  *mesh.Module
 	attachmentsMod           *attachments.Module
@@ -1512,6 +1527,14 @@ func (b *build) openStorage(ctx context.Context) error {
 	}
 	b.db = db
 	b.turns = turnstore.NewTurnStore(db)
+	haltClock := func() time.Time {
+		if b.clock != nil {
+			return b.clock.Now()
+		}
+		return time.Now().UTC()
+	}
+	b.haltStore = halt.NewStore(db, haltClock)
+	b.haltGate = halt.NewCompositeGate(b.haltStore, nil)
 	return b.group.Defer("sqlite", func(context.Context) error {
 		return db.Close()
 	})
@@ -1553,6 +1576,7 @@ func (b *build) buildModelRegistry(ctx context.Context) error {
 		Checkpoint: model.NewSQLiteCircuitCheckpointStore(b.db),
 		Prices:     prices,
 		Vision:     visionWiringForConfig(b.cfg, b.db, artifactRoot),
+		HaltGate:   b.haltGate,
 	})
 }
 
@@ -1696,12 +1720,51 @@ func (b *build) buildKernel(ctx context.Context) error {
 			},
 		}
 	}
-	secPolicy, err := security.NewPolicyWithScope(
-		b.cfg.Security,
-		security.NewStore(b.db, b.clock.Now),
-		newSecurityScopeResolver(b.db, b.projectStore),
-		b.clock.Now,
-	)
+	secPolicy, err := security.NewPolicyWithOptions(security.PolicyOptions{
+		Configured: b.cfg.Security,
+		Store:      security.NewStore(b.db, b.clock.Now),
+		Resolver:   newSecurityScopeResolver(b.db, b.projectStore),
+		Now:        b.clock.Now,
+		OnExpired: func(_ context.Context, notice security.ExpiredNotice) {
+			if b.server == nil || b.server.appHub == nil {
+				return
+			}
+			ownerID := cmp.Or(strings.TrimSpace(notice.OwnerID), principal.OwnerID)
+			raw, mErr := json.Marshal(struct {
+				Scope        string `json:"scope"`
+				SessionID    string `json:"session_id,omitempty"`
+				ProjectID    string `json:"project_id,omitempty"`
+				Kind         string `json:"kind"`
+				PreviousMode string `json:"previous_mode"`
+				FallbackMode string `json:"fallback_mode"`
+				ExpiredAt    string `json:"expired_at"`
+			}{
+				Scope:        notice.Scope,
+				SessionID:    notice.SessionID,
+				ProjectID:    notice.ProjectID,
+				Kind:         notice.Kind,
+				PreviousMode: notice.PreviousMode,
+				FallbackMode: notice.FallbackMode,
+				ExpiredAt:    notice.ExpiredAt.UTC().Format(time.RFC3339Nano),
+			})
+			if mErr != nil {
+				return
+			}
+			if notice.SessionID != "" {
+				b.server.appHub.Publish(ownerID, &turn.HubFrame{
+					Stream:    turn.HubStreamChat,
+					Type:      turn.EventKindSecurityModeExpired,
+					SessionID: notice.SessionID,
+					Payload:   raw,
+				})
+			}
+			b.server.appHub.Publish(ownerID, &turn.HubFrame{
+				Stream:  turn.HubStreamSystem,
+				Type:    "safety.changed",
+				Payload: raw,
+			})
+		},
+	})
 	if err != nil {
 		return err
 	}
@@ -1771,7 +1834,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 	if voiceNativeActive(b.result.CapabilityReport) && b.cfg.Speech.DiscordLive.Enabled {
 		liveVoiceCtrl = b.liveVoiceRouter
 	}
-	voiceMod, speechIntake, speechService, err := buildSpeechAndVoice(b.cfg, b.db, b.artifactRoot, b.ledger, b.meters(), liveVoiceCtrl, voiceNativeCapabilityStatus(b.result.CapabilityReport), b.logger)
+	voiceMod, speechIntake, speechService, err := buildSpeechAndVoice(b.cfg, b.db, b.artifactRoot, b.ledger, b.meters(), liveVoiceCtrl, voiceNativeCapabilityStatus(b.result.CapabilityReport), b.logger, b.haltGate)
 	if err != nil {
 		return err
 	}
@@ -1790,7 +1853,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 	if b.onServer() {
 		s := b.server
 		if s != nil {
-			s.constitutionHaltGate = &lateConstitutionHaltGate{required: b.cfg.Constitution.Required}
+			s.constitutionHaltGate = &lateConstitutionHaltGate{ownerHalt: b.haltGate, required: b.cfg.Constitution.Required}
 			s.constitutionToolObserver = &lateConstitutionToolObserver{}
 			b.toolObservers = append(b.toolObservers, s.constitutionToolObserver)
 		}
@@ -2120,7 +2183,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	}
 	s.commandDispatcher = dispatcher
 	s.reviewerUndo = &lateReviewerUndo{}
-	built, err := buildServerChannelsWithSpeech(ctx, cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, b.sharedVisionService(), b.speechIntake, b.speechService, voiceNativeActive(b.result.CapabilityReport), b.liveVoiceRouter, s.reviewerUndo.Handle)
+	built, err := buildServerChannelsWithSpeech(ctx, cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, b.sharedVisionService(), b.speechIntake, b.speechService, voiceNativeActive(b.result.CapabilityReport), b.liveVoiceRouter, s.reviewerUndo.Handle, b.haltGate)
 	if err != nil {
 		return toolWiring{}, err
 	}
@@ -2262,7 +2325,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		s.actionReviewer = &lateActionReviewer{}
 		actionReviewer = s.actionReviewer
 	}
-	s.constitutionPreGate = &lateConstitutionPreGate{required: cfg.Constitution.Required}
+	s.constitutionPreGate = &lateConstitutionPreGate{ownerHalt: b.haltGate, required: cfg.Constitution.Required}
 	s.remoteExecutor = &lateRemoteExecutor{}
 	return toolWiring{
 		observer:                 b.fanoutToolObserver(toolObserver(toolRecorder)),
@@ -2625,6 +2688,7 @@ func (b *build) buildTurnRuntime() error {
 		LiveEvents:             b.liveEvents,
 		Channels:               channels,
 		SpeechReplySynthesizer: b.voiceMod.SpeechReplySynthesizer(),
+		HaltGate:               b.haltGate,
 	})
 	if err != nil {
 		return err
@@ -2993,6 +3057,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		DB:               db,
 		NodeBackend:      desktopNodeBackend,
 		NodeInspector:    desktopNodeInspector,
+		HaltGate:         s.constitutionHaltGate,
 		NodeDirectory:    &appDesktopNodeDirectory{devices: s.appStore, nodesSvc: s.nodesMod.Service(), localInspector: localInspector},
 		RemoteAbort:      &appRemoteAbortBroadcaster{nodesSvc: s.nodesMod.Service()},
 		Artifacts:        b.artifacts,
@@ -3118,6 +3183,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		healthChecks:  func() []health.RegisteredCheck { return s.checks },
 		channels:      func() []runtimechannelhost.ChannelPort { return s.channels },
 		circuits:      func() *model.CircuitManager { return b.models.Circuits() },
+		haltGate:      s.constitutionHaltGate,
 		now:           b.clock.Now,
 		logger:        logger,
 	})
@@ -3159,6 +3225,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		approvalStore:  durablesqlite.NewApprovalCardStore(db),
 		approvalBridge: b.server.durableApprovals,
 		vault:          b.sharedSecretVault(),
+		haltGate:       s.constitutionHaltGate,
 		logger:         logger,
 	})
 	if err != nil {
@@ -3447,8 +3514,9 @@ func (b *build) buildSchedule(ctx context.Context) error {
 				s.desktopMod.Service().CancelActiveBatchesForTalk(talkID, convSessionID)
 			}
 		},
-		now:    b.clock.Now,
-		logger: logger,
+		haltGate: s.constitutionHaltGate,
+		now:      b.clock.Now,
+		logger:   logger,
 	})
 	if err != nil {
 		return err
@@ -3591,6 +3659,87 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	if s.desktopMod != nil {
 		constDesktopSvc = s.desktopMod.Service()
 	}
+	haltSvc, err := halt.NewService(&halt.ServiceOptions{
+		Store: b.haltStore,
+		Gate:  b.haltGate,
+		Canceller: &appHaltCanceller{
+			db: db,
+			engine: func() *runtimeengine.Engine {
+				return b.engine
+			},
+			durableRuntime: func() durable.Runtime {
+				return s.broadcastRuntime
+			},
+			execJobs: func() *shellexec.JobManager {
+				if b.shellMod != nil {
+					return b.shellMod.Jobs()
+				}
+				return nil
+			},
+			interpreter: func() *workflow.Interpreter {
+				return b.interpreter
+			},
+			talkMgr: func() *talk.Manager {
+				if s.talkMod != nil {
+					return s.talkMod.Manager()
+				}
+				return nil
+			},
+			telephonySvc: func() *telephony.Service {
+				if s.telephonyMod != nil {
+					return s.telephonyMod.Service()
+				}
+				return nil
+			},
+			desktopSvc: func() *desktop.Service {
+				if s.desktopMod != nil {
+					return s.desktopMod.Service()
+				}
+				return nil
+			},
+			approvalCards: func() durable.ApprovalCardStore {
+				if s.durableApprovals != nil {
+					return s.durableApprovals.Store()
+				}
+				return nil
+			},
+			clarificationStore: func() durable.ClarificationStore {
+				return s.clarificationStore
+			},
+			now:    b.clock.Now,
+			logger: logger,
+		},
+		Waiting: &appHaltWaitingLister{db: db},
+		OnChange: func(_ context.Context, ownerID string) {
+			if s.appHub == nil {
+				return
+			}
+			raw, mErr := json.Marshal(struct {
+				Action string `json:"action"`
+			}{Action: "halt_changed"})
+			if mErr != nil {
+				return
+			}
+			s.appHub.Publish(ownerID, &turn.HubFrame{
+				Stream:  turn.HubStreamSystem,
+				Type:    "safety.changed",
+				Payload: raw,
+			})
+		},
+	})
+	if err != nil {
+		return err
+	}
+	s.haltSvc = haltSvc
+	s.safetySvc = &appSafetyService{
+		securityPolicy: b.securityPolicy,
+		haltSvc:        haltSvc,
+		exceptions:     security.NewExceptionStore(db, b.clock.Now),
+		execAllow:      shellexec.NewAllowStore(db),
+		reviewerMod:    s.reviewerMod,
+		grants:         principal.NewStandingGrantStore(db),
+		now:            b.clock.Now,
+	}
 	constitutionMod, err := buildConstitutionModule(&constitutionModuleWiring{
 		cfg:            cfg.Constitution,
 		artifactRoot:   b.artifactRoot,
@@ -3619,6 +3768,9 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	}
 	if s.constitutionHaltGate != nil {
 		s.constitutionHaltGate.Bind(constitutionMod)
+	}
+	if s.haltSvc != nil {
+		s.haltSvc.AttachConstitution(&appConstitutionHaltBridge{svc: constitutionMod.Service()})
 	}
 	if s.constitutionToolObserver != nil {
 		s.constitutionToolObserver.Bind(constitutionMod)
@@ -3966,19 +4118,30 @@ func (b *build) buildOperations() error {
 		privacyOperations.Bindings(),
 		nodeclient.Bindings(),
 		principalOperations.Bindings(),
-		securityops.NewOperationsWithOnChange(b.securityPolicy, func(_ context.Context, st security.Status) {
-			if b.server == nil || b.server.appHub == nil {
-				return
-			}
-			raw, mErr := json.Marshal(st)
-			if mErr != nil {
-				return
-			}
-			b.server.appHub.Publish(principal.OwnerID, &turn.HubFrame{
-				Stream:  turn.HubStreamSystem,
-				Type:    "security.changed",
-				Payload: raw,
-			})
+		halt.NewSafetyOperations(b.server.haltSvc, b.server.safetySvc).Bindings(),
+		securityops.NewOperationsWithOptions(b.securityPolicy, &securityops.Options{
+			OwnerLocation: func() *time.Location {
+				if b.liveCfg != nil {
+					if loaded := b.liveCfg.Load(); loaded != nil {
+						return ownerLocation(loaded)
+					}
+				}
+				return ownerLocation(b.cfg)
+			},
+			OnChange: func(_ context.Context, st security.Status) {
+				if b.server == nil || b.server.appHub == nil {
+					return
+				}
+				raw, mErr := json.Marshal(st)
+				if mErr != nil {
+					return
+				}
+				b.server.appHub.Publish(principal.OwnerID, &turn.HubFrame{
+					Stream:  turn.HubStreamSystem,
+					Type:    "security.changed",
+					Payload: raw,
+				})
+			},
 		}).Bindings(),
 		hooksops.NewOperations(b.hooksEngine).Bindings(),
 		turnOperations.Bindings(),
@@ -4174,6 +4337,7 @@ func (b *build) buildProbe() error {
 		teamSvc = newAppTeamService(b.db, b.childMod, b.staffMod, b.registry, b.ledger, approvalCardsForTeam, b.sharedSecretVault(), b.clock.Now)
 	}
 	httpChat, httpChatChecks, err := buildHTTPChat(cfg, b.db, b.engine, b.registry, s.accessRecorder, s.ownerRoute, b.logger, func(deps *httpchat.Deps) {
+		deps.HaltGate = s.constitutionHaltGate
 		if s.durableApprovals != nil {
 			deps.ApprovalCards = s.durableApprovals.Store()
 			deps.ApprovalResolver = s.durableApprovals.Resolver()
@@ -4439,9 +4603,20 @@ func (b *build) buildProbe() error {
 			activitySvc, teamSvcPort, staffClarifications, activityEmitter, configCtrl, setupCtrl, onPairingOpened,
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
 			&appWorkspaceWiring{
-				checkpoints:         b.checkpoints,
-				projects:            b.projectStore,
-				securityPolicy:      b.securityPolicy,
+				checkpoints:    b.checkpoints,
+				projects:       b.projectStore,
+				securityPolicy: b.securityPolicy,
+				haltGate:       s.constitutionHaltGate,
+				safetyService:  s.safetySvc,
+				chatOptions:    newAppChatOptionsCatalog(cfg, b.liveCfg, b.registry),
+				ownerLoc: func() *time.Location {
+					if b.liveCfg != nil {
+						if loaded := b.liveCfg.Load(); loaded != nil {
+							return ownerLocation(loaded)
+						}
+					}
+					return ownerLocation(cfg)
+				},
 				profile:             string(b.result.CapabilityReport.Profile()),
 				configPath:          b.result.Path,
 				safeMode:            safeMode,
@@ -4583,6 +4758,7 @@ func (b *build) addEdgeListeners() error {
 			Runtime:    b.engine,
 			Keys:       gatewaywebhook.EnvKeySource,
 			Handlers:   handlers,
+			HaltGate:   s.constitutionHaltGate,
 			Logger:     b.logger,
 		})
 		if err != nil {

@@ -9,6 +9,7 @@ import (
 	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
@@ -32,6 +33,7 @@ type Deps struct {
 	MCP                   MCPHandler
 	A2A                   A2AHandler
 	Speech                *SpeechDeps
+	HaltGate              halt.Gate
 	AnswerTexts           func(events []turn.Event) []string
 	ShutdownGrace         time.Duration
 	Logger                *slog.Logger
@@ -98,6 +100,7 @@ func New(deps *Deps) (*Server, error) {
 		TeamKeepalive:         deps.TeamKeepalive,
 		MCP:                   deps.MCP,
 		A2A:                   deps.A2A,
+		HaltGate:              deps.HaltGate,
 		MaxBodyBytes:          deps.Config.MaxBodyBytes,
 		RequestsPerMinute:     deps.Config.RequestsPerMinute,
 		MaxConcurrentPerKey:   deps.Config.MaxConcurrentPerKey,

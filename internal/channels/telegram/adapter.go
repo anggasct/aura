@@ -18,11 +18,13 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/storage"
+	"github.com/anggasct/aura/internal/platform/turn"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	"github.com/anggasct/aura/internal/platform/vision"
@@ -107,6 +109,10 @@ type SpeechDeps struct {
 	FallbackToText  bool
 }
 
+type HaltedMessageRecorder interface {
+	AppendSequenced(ctx context.Context, sessionID string, e *turn.Event) (uint64, error)
+}
+
 type Deps struct {
 	Config                *Config
 	Account               *Account
@@ -131,6 +137,8 @@ type Deps struct {
 	ClarificationStore    durable.ClarificationStore
 	ClarificationResolver durable.ClarificationResolver
 	ReviewerUndo          approval.ReviewerUndoHandler
+	HaltGate              halt.Gate
+	HaltedRecorder        HaltedMessageRecorder
 }
 
 type Adapters []*Adapter
@@ -209,6 +217,8 @@ type Adapter struct {
 	ownerQuestionByMsg    map[int64]string
 	ownerQuestionAwait    map[string]string
 	reviewerUndo          approval.ReviewerUndoHandler
+	haltGate              halt.Gate
+	haltedRecorder        HaltedMessageRecorder
 	ownerLoc              *time.Location
 	proposalTTL           time.Duration
 	targetsMu             sync.Mutex
@@ -288,6 +298,8 @@ func New(deps *Deps) (*Adapter, error) {
 		dropped:               deps.OnDropped,
 		clarificationStore:    deps.ClarificationStore,
 		clarificationResolver: deps.ClarificationResolver,
+		haltGate:              deps.HaltGate,
+		haltedRecorder:        deps.HaltedRecorder,
 		access:                settings,
 		logger:                logger,
 		bot:                   bot,

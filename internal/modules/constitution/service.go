@@ -573,6 +573,32 @@ func (s *Service) Resume(ctx context.Context, ownerID string, req *ResumeRequest
 	return res, nil
 }
 
+func (s *Service) ResumeWithVerifiedOwnerProof(ctx context.Context, ownerID string) (ResumeResult, bool, error) {
+	if s == nil || strings.TrimSpace(ownerID) == "" {
+		return ResumeResult{}, false, errorf(ErrorCodeInvalidArgument, "owner_id must not be empty")
+	}
+	s.mu.Lock()
+	halted, activeHalt, err := s.haltState(ctx, ownerID)
+	s.mu.Unlock()
+	if err != nil {
+		return ResumeResult{}, false, err
+	}
+	if !halted {
+		return ResumeResult{}, false, nil
+	}
+	res, err := s.resumeTxWithAuthority(ctx, ownerID, &ResumeRequest{
+		HaltEventID:    activeHalt.ID,
+		ChallengeNonce: activeHalt.ChallengeNonce,
+	}, true)
+	if err != nil {
+		return ResumeResult{}, false, err
+	}
+	if err := s.SyncHaltAnchor(ownerID, res.EventID, res.Seq, HaltEventResume, res.SignerKeyID); err != nil {
+		return ResumeResult{}, false, err
+	}
+	return res, true, nil
+}
+
 func (s *Service) ResumeTx(ctx context.Context, ownerID string, req *ResumeRequest) (ResumeResult, error) {
 	return s.resumeTxWithAuthority(ctx, ownerID, req, false)
 }

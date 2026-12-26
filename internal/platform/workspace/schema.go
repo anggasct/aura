@@ -8,6 +8,7 @@ const taintStepVersion = 32
 const checkpointStepVersion = 100
 const projectsStepVersion = 126
 const projectSecurityModesStepVersion = 131
+const projectApprovalExpiryStepVersion = 151
 
 const taintStepSQL = `
 CREATE TABLE workspace_taint (
@@ -142,6 +143,14 @@ ALTER TABLE project ADD COLUMN default_sandbox_mode TEXT
     CHECK (default_sandbox_mode IS NULL OR default_sandbox_mode IN ('enforce', 'none'));
 `
 
+const projectApprovalExpiryStepSQL = `
+ALTER TABLE project ADD COLUMN approval_expires_at TEXT
+    CHECK (approval_expires_at IS NULL OR length(trim(approval_expires_at)) > 0);
+UPDATE project
+SET approval_expires_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+24 hours')
+WHERE default_approval_mode = 'bypass' AND approval_expires_at IS NULL;
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "workspace",
@@ -150,6 +159,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: checkpointStepVersion, SQL: checkpointStepSQL},
 			{Version: projectsStepVersion, SQL: projectsStepSQL},
 			{Version: projectSecurityModesStepVersion, SQL: projectSecurityModesStepSQL},
+			{Version: projectApprovalExpiryStepVersion, SQL: projectApprovalExpiryStepSQL},
 		},
 	}
 }

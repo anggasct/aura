@@ -5,6 +5,8 @@ import "github.com/anggasct/aura/internal/platform/sqlite"
 const (
 	schemaStepVersion    = 57
 	schemaStep129Version = 129
+	schemaStep150Version = 150
+	schemaStep154Version = 154
 )
 
 const schemaStep57SQL = `
@@ -24,6 +26,28 @@ ALTER TABLE security_mode_override ADD COLUMN sandbox_expires_at TEXT
 	CHECK (sandbox_expires_at IS NULL OR length(trim(sandbox_expires_at)) > 0);
 `
 
+const schemaStep150SQL = `
+ALTER TABLE security_mode_override ADD COLUMN approval_expires_at TEXT
+	CHECK (approval_expires_at IS NULL OR length(trim(approval_expires_at)) > 0);
+UPDATE security_mode_override
+SET approval_expires_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+24 hours')
+WHERE approval_mode = 'bypass' AND approval_expires_at IS NULL;
+`
+
+const schemaStep154SQL = `
+CREATE TABLE security_exception (
+	id TEXT PRIMARY KEY,
+	owner_id TEXT NOT NULL,
+	action TEXT NOT NULL CHECK (action IN ('messaging','deletion','commands','external_files','home_devices','app_tool')),
+	app_id TEXT NOT NULL DEFAULT '' CHECK ((action = 'app_tool') = (app_id != '')),
+	effect TEXT NOT NULL CHECK (effect IN ('always_ask','never')),
+	created_at TEXT NOT NULL,
+	created_on TEXT NOT NULL,
+	UNIQUE (owner_id, action, app_id)
+);
+CREATE INDEX security_exception_owner_idx ON security_exception(owner_id);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "security",
@@ -35,6 +59,14 @@ func Schema() sqlite.SchemaOwner {
 			{
 				Version: schemaStep129Version,
 				SQL:     schemaStep129SQL,
+			},
+			{
+				Version: schemaStep150Version,
+				SQL:     schemaStep150SQL,
+			},
+			{
+				Version: schemaStep154Version,
+				SQL:     schemaStep154SQL,
 			},
 		},
 	}

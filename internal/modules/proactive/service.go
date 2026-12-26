@@ -671,6 +671,11 @@ func (s *Service) EvaluateConsumerTriggers(ctx context.Context, consumerPrefix s
 	if strings.TrimSpace(consumerPrefix) == "" {
 		return 0, errorf(ErrorCodeInvalidArgument, "consumer prefix is required")
 	}
+	if s.haltGate != nil {
+		if halted, err := s.haltGate.IsHalted(ctx, principal.OwnerID); err != nil || halted {
+			return 0, nil
+		}
+	}
 	if allowed, err := s.leaderAllowed(ctx); err != nil {
 		return 0, err
 	} else if !allowed {

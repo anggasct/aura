@@ -13,12 +13,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/multimodal"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
+
+type HaltGate interface {
+	IsHalted(ctx context.Context, ownerID string) (bool, error)
+}
 
 type ManagerDeps struct {
 	Store             *SQLiteStore
@@ -36,6 +41,7 @@ type ManagerDeps struct {
 	Hub               HubSubscriber
 	ActivityPublisher ActivityPublisher
 	OnBargeIn         func(talkID, sessionID string)
+	HaltGate          HaltGate
 	Now               func() time.Time
 	Logger            *slog.Logger
 }
@@ -56,6 +62,7 @@ type Manager struct {
 	hub           HubSubscriber
 	activityPub   ActivityPublisher
 	onBargeIn     func(talkID, sessionID string)
+	haltGate      HaltGate
 	now           func() time.Time
 	logger        *slog.Logger
 
@@ -113,6 +120,7 @@ func NewManager(deps *ManagerDeps) (*Manager, error) {
 		hub:           deps.Hub,
 		activityPub:   deps.ActivityPublisher,
 		onBargeIn:     deps.OnBargeIn,
+		haltGate:      deps.HaltGate,
 		now:           now,
 		logger:        logger,
 		sessions:      map[string]*TalkSession{},
@@ -321,6 +329,11 @@ func (m *Manager) StartSession(ctx context.Context, ownerID, deviceID string, re
 		return nil, errorf(ErrorCodeInvalidArgument, "talk sink must not be nil")
 	}
 	ownerID = cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID)
+	if m.haltGate != nil {
+		if err := halt.Check(ctx, m.haltGate, ownerID); err != nil {
+			return nil, err
+		}
+	}
 	var startReq StartPayload
 	if req != nil {
 		startReq = *req

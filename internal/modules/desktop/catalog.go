@@ -150,6 +150,7 @@ func Catalog() operation.Catalog {
 				Exposure:        operation.ExposureAgent,
 				Risk:            operation.RiskChange,
 				Commit:          operation.CommitExternal,
+				FreshApproval:   true,
 				UntrustedOutput: true,
 				Params: []operation.Param{
 					{Name: "session_id", Kind: operation.KindString, Required: true, MaxLength: 128, Summary: "desktop session id"},
@@ -170,6 +171,7 @@ func Catalog() operation.Catalog {
 				Exposure:        operation.ExposureAgent,
 				Risk:            operation.RiskChange,
 				Commit:          operation.CommitExternal,
+				FreshApproval:   true,
 				Sink:            true,
 				UntrustedOutput: true,
 				Params: []operation.Param{
@@ -187,6 +189,7 @@ func Catalog() operation.Catalog {
 				Exposure:        operation.ExposureAgent,
 				Risk:            operation.RiskChange,
 				Commit:          operation.CommitExternal,
+				FreshApproval:   true,
 				Sink:            true,
 				UntrustedOutput: true,
 				Params: []operation.Param{

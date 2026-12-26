@@ -22,19 +22,25 @@ const (
 	handoffBatchLimit = 50
 )
 
+type HaltGate interface {
+	IsHalted(ctx context.Context, ownerID string) (bool, error)
+}
+
 type ReconcilerDeps struct {
-	Service *Service
-	Planner Planner
-	Now     func() time.Time
-	Logger  *slog.Logger
+	Service  *Service
+	Planner  Planner
+	HaltGate HaltGate
+	Now      func() time.Time
+	Logger   *slog.Logger
 }
 
 type Reconciler struct {
-	service *Service
-	planner Planner
-	now     func() time.Time
-	logger  *slog.Logger
-	mu      sync.Mutex
+	service  *Service
+	planner  Planner
+	haltGate HaltGate
+	now      func() time.Time
+	logger   *slog.Logger
+	mu       sync.Mutex
 }
 
 var _ CheckRunner = (*Reconciler)(nil)
@@ -52,10 +58,11 @@ func NewReconciler(deps *ReconcilerDeps) (*Reconciler, error) {
 		logger = deps.Service.logger
 	}
 	return &Reconciler{
-		service: deps.Service,
-		planner: deps.Planner,
-		now:     now,
-		logger:  logger,
+		service:  deps.Service,
+		planner:  deps.Planner,
+		haltGate: deps.HaltGate,
+		now:      now,
+		logger:   logger,
 	}, nil
 }
 
@@ -96,6 +103,11 @@ func (r *Reconciler) Tick(ctx context.Context) (*CheckOutcome, error) {
 func (r *Reconciler) RunCheck(ctx context.Context, goalID string, deterministicOnly bool) (*CheckOutcome, error) {
 	if r == nil || r.service == nil {
 		return nil, errorf(ErrorCodeInvalidArgument, "goals reconciler is not configured")
+	}
+	if r.haltGate != nil {
+		if halted, err := r.haltGate.IsHalted(ctx, principal.OwnerID); err != nil || halted {
+			return &CheckOutcome{GoalID: strings.TrimSpace(goalID)}, nil
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

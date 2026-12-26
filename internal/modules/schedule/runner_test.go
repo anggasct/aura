@@ -1358,7 +1358,7 @@ func TestRunner_EmergencyHaltActivatedDuringSleepAbortsExecution(t *testing.T) {
 		t.Fatalf("marshal payload: %v", err)
 	}
 
-	t.Run("halt activated during initial inv.Sleep aborts before dispatch", func(t *testing.T) {
+	t.Run("halt activated during initial inv.Sleep settles as stopped without retry loop", func(t *testing.T) {
 		gate.halted.Store(false)
 		now = baseNow
 		inv := &sleepHookInvocation{
@@ -1369,23 +1369,40 @@ func TestRunner_EmergencyHaltActivatedDuringSleepAbortsExecution(t *testing.T) {
 				return nil
 			},
 		}
-		err := runner.Handle(ctx, inv)
-		if !fault.HasCode(err, ErrorCodeUnavailable) {
-			t.Fatalf("Handle err = %v, want %s", err, ErrorCodeUnavailable)
+		if err := runner.Handle(ctx, inv); err != nil {
+			t.Fatalf("Handle err = %v, want nil (settled without retry)", err)
 		}
 		if got := len(turns.requests()); got != 0 {
 			t.Fatalf("turn requests = %d, want 0 after halt during sleep", got)
+		}
+		occ, found, err := store.OccurrenceByFire(ctx, job.ID, fireTime)
+		if err != nil || !found {
+			t.Fatalf("OccurrenceByFire = (%+v, %v, %v), want settled occurrence", occ, found, err)
+		}
+		if occ.State != OccurrenceExpired || occ.SafeErrorCode != "stopped" {
+			t.Fatalf("settled occurrence = (%q, %q), want (%q, %q)", occ.State, occ.SafeErrorCode, OccurrenceExpired, "stopped")
 		}
 	})
 
 	t.Run("halt activated during overlap inv.Sleep aborts before dispatch", func(t *testing.T) {
 		gate.halted.Store(false)
-		now = fireTime
+		fireTime2 := fireTime.Add(time.Hour)
+		now = fireTime2.Add(-10 * time.Minute)
+		payload2, pErr := json.Marshal(firePayload{
+			JobID:      job.ID,
+			Instant:    fireTime2,
+			Expression: job.CronExpression,
+			Timezone:   job.Timezone,
+			Chain:      true,
+		})
+		if pErr != nil {
+			t.Fatalf("marshal payload2: %v", pErr)
+		}
 		activeOcc := Occurrence{
 			ID:              "occ-active-overlap",
 			JobID:           job.ID,
 			JobVersion:      job.Version,
-			ScheduledForUTC: fireTime.Add(-5 * time.Minute),
+			ScheduledForUTC: fireTime2.Add(-5 * time.Minute),
 			State:           OccurrenceFired,
 			CreatedAt:       baseNow,
 			UpdatedAt:       baseNow,
@@ -1395,9 +1412,12 @@ func TestRunner_EmergencyHaltActivatedDuringSleepAbortsExecution(t *testing.T) {
 		}
 		sleepCalls := 0
 		inv := &sleepHookInvocation{
-			payload: payload,
+			payload: payload2,
 			onSleep: func(time.Duration) error {
 				sleepCalls++
+				if sleepCalls == 1 {
+					now = fireTime2
+				}
 				if sleepCalls == 2 {
 					gate.halted.Store(true)
 				}
@@ -1405,14 +1425,21 @@ func TestRunner_EmergencyHaltActivatedDuringSleepAbortsExecution(t *testing.T) {
 			},
 		}
 		err := runner.Handle(ctx, inv)
-		if !fault.HasCode(err, ErrorCodeUnavailable) {
-			t.Fatalf("Handle overlap err = %v, want %s", err, ErrorCodeUnavailable)
+		if err != nil {
+			t.Fatalf("Handle overlap err = %v, want nil (settled as stopped)", err)
 		}
 		if sleepCalls < 2 {
 			t.Fatalf("sleepCalls = %d, want >= 2 (initial + overlap sleep)", sleepCalls)
 		}
 		if got := len(turns.requests()); got != 0 {
 			t.Fatalf("turn requests = %d, want 0 after halt during overlap sleep", got)
+		}
+		occ, found, lErr := store.OccurrenceByFire(ctx, job.ID, fireTime2)
+		if lErr != nil || !found {
+			t.Fatalf("OccurrenceByFire = (%+v, %v, %v), want settled occurrence", occ, found, lErr)
+		}
+		if occ.State != OccurrenceExpired || occ.SafeErrorCode != "stopped" {
+			t.Fatalf("settled overlap occurrence = (%q, %q), want (%q, %q)", occ.State, occ.SafeErrorCode, OccurrenceExpired, "stopped")
 		}
 	})
 }

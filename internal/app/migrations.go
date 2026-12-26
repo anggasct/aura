@@ -51,6 +51,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/diagnostics"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
+	"github.com/anggasct/aura/internal/platform/halt"
 	platformimagegen "github.com/anggasct/aura/internal/platform/imagegen"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
@@ -97,6 +98,7 @@ func Schemas() []sqlite.SchemaOwner {
 		capabilityeval.Schema(),
 		commandcenter.Schema(),
 		security.Schema(),
+		halt.Schema(),
 		proactive.Schema(),
 		goals.Schema(),
 		staff.Schema(),

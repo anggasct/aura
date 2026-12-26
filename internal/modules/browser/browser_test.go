@@ -321,8 +321,12 @@ func TestConfigValidationAndToolDisplaySchema(t *testing.T) {
 			if err := tools.CheckExactDisplaySchema(def.Display, def.ExactDisplay, def.Schema); err != nil {
 				t.Fatalf("tool %s exact display schema: %v", def.Name, err)
 			}
-			if !def.RequiresApproval || !def.NoStandingGrant || !def.Effectful {
-				t.Fatalf("tool %s must require exact effectful approval without standing grant", def.Name)
+			if def.Effectful {
+				if !def.RequiresApproval || !def.NoStandingGrant {
+					t.Fatalf("tool %s must require exact effectful approval without standing grant", def.Name)
+				}
+			} else if !def.ExternalSink {
+				t.Fatalf("non-effectful exact-display tool %s must be marked ExternalSink", def.Name)
 			}
 		}
 	}

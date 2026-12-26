@@ -148,6 +148,20 @@ CREATE INDEX IF NOT EXISTS idx_session_owner_updated_id
     ON session(owner_id, updated_at DESC, id DESC);
 `
 
+const sessionApprovalExpiryAndOptionsStepVersion = 152
+
+const sessionApprovalExpiryAndOptionsStepSQL = `
+ALTER TABLE session ADD COLUMN approval_expires_at TEXT
+    CHECK (approval_expires_at IS NULL OR length(trim(approval_expires_at)) > 0);
+
+ALTER TABLE session ADD COLUMN options_json TEXT NOT NULL DEFAULT '{}'
+    CHECK (json_valid(options_json));
+
+UPDATE session
+SET approval_expires_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+24 hours')
+WHERE approval_mode = 'bypass' AND approval_expires_at IS NULL;
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "turn",
@@ -162,6 +176,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: sessionProjectStepVersion, SQL: sessionProjectStepSQL},
 			{Version: sessionSecurityModesStepVersion, SQL: sessionSecurityModesStepSQL},
 			{Version: sessionOwnerUpdatedIndexStepVersion, SQL: sessionOwnerUpdatedIndexStepSQL},
+			{Version: sessionApprovalExpiryAndOptionsStepVersion, SQL: sessionApprovalExpiryAndOptionsStepSQL},
 		},
 	}
 }

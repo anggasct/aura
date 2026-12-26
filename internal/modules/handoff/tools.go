@@ -43,6 +43,7 @@ func ToolDefinition() tools.Definition {
 		StateChanging:      true,
 		RepliesToRequester: true,
 		ExactDisplay:       true,
+		SafetyGroup:        tools.SafetyGroupMessaging,
 		Display:            []string{"reason"},
 		Validator:          validateHandoffArguments,
 	}

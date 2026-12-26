@@ -10,6 +10,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/diagnostics"
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/selfupdate"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/workspace"
@@ -485,7 +486,7 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			Method:         http.MethodPost,
 			Path:           "/v1/app/projects",
 			Auth:           "owner_approvals",
-			RequestFields:  sortedFields("color", "default_model_route", "default_persona_id", "folders", "icon", "instructions", "name", "pinned", "preview_digest", "request_digest", "slug", "unlock_proof"),
+			RequestFields:  sortedFields("color", "default_approval_mode", "default_approval_ttl", "default_model_route", "default_persona_id", "default_sandbox_mode", "folders", "icon", "instructions", "name", "pinned", "preview_digest", "request_digest", "slug", "unlock_proof"),
 			ResponseFields: sortedFields("project"),
 		},
 		{
@@ -499,14 +500,14 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			Method:         http.MethodPost,
 			Path:           "/v1/app/projects/station-grant-challenge",
 			Auth:           "owner_approvals",
-			RequestFields:  sortedFields("action", "folder_id", "folders", "project_id"),
+			RequestFields:  sortedFields("action", "default_approval_mode", "default_approval_ttl", "default_sandbox_mode", "folder_id", "folders", "project_id"),
 			ResponseFields: sortedFields("preview_digest", "request_digest", "unlock_challenge"),
 		},
 		{
 			Method:         http.MethodPatch,
 			Path:           "/v1/app/projects/:project_id",
 			Auth:           "owner_approvals",
-			RequestFields:  sortedFields("color", "default_model_route", "default_persona_id", "icon", "instructions", "name", "pinned", "slug"),
+			RequestFields:  sortedFields("color", "default_approval_mode", "default_approval_ttl", "default_model_route", "default_persona_id", "default_sandbox_mode", "icon", "instructions", "name", "pinned", "preview_digest", "request_digest", "slug", "unlock_proof"),
 			ResponseFields: sortedFields("project"),
 		},
 		{
@@ -585,7 +586,7 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			Method:         http.MethodPatch,
 			Path:           "/v1/app/sessions/:session_id",
 			Auth:           "owner_chat",
-			RequestFields:  sortedFields("approval_mode", "project_id", "sandbox_mode", "sandbox_ttl"),
+			RequestFields:  sortedFields("approval_mode", "approval_ttl", "learn", "model", "pace", "preview_digest", "project_id", "request_digest", "sandbox_mode", "sandbox_ttl", "skill", "unlock_proof"),
 			ResponseFields: fieldsOf[sessionUpdatedPayload](),
 		},
 		{
@@ -1386,6 +1387,40 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 		},
 		{
 			Method:         http.MethodGet,
+			Path:           "/v1/app/safety",
+			Auth:           "owner_chat",
+			ResponseFields: fieldsOf[SafetyOverviewResponse](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/safety/stop",
+			Auth:           "owner_chat",
+			RequestFields:  sortedFields("reason"),
+			ResponseFields: fieldsOf[halt.StopResult](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/safety/resume",
+			Auth:           "owner_approvals",
+			RequestFields:  sortedFields("preview_digest", "request_digest", "unlock_proof"),
+			ResponseFields: fieldsOf[halt.ResumeResult](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/safety/exceptions",
+			Auth:           "owner_approvals",
+			RequestFields:  fieldsOf[AddSafetyExceptionRequest](),
+			ResponseFields: fieldsOf[SafetyExceptionView](),
+		},
+		{
+			Method:         http.MethodDelete,
+			Path:           "/v1/app/safety/exceptions/:exception_id",
+			Auth:           "owner_approvals",
+			RequestFields:  sortedFields("preview_digest", "request_digest", "unlock_proof"),
+			ResponseFields: sortedFields("deleted", "id"),
+		},
+		{
+			Method:         http.MethodGet,
 			Path:           "/v1/app/webauthn/credentials",
 			Auth:           "owner_config_admin",
 			ResponseFields: sortedFields("credentials"),
@@ -1438,6 +1473,8 @@ func ContractWSFrames() WSFramesContract {
 		"meeting.synthesis.ready",
 		"message.accepted",
 		"pong",
+		"safety.changed",
+		turn.EventKindSecurityModeExpired,
 		"session.deleted",
 		"session.revoked",
 		"session.updated",
@@ -1519,6 +1556,8 @@ func ContractErrorCodes() []string {
 		string(ErrorCodeOAuthIssuerChanged),
 		string(ErrorCodeAppUnavailable),
 		string(ErrorCodeAuraStopped),
+		string(ErrorCodeModelUnavailable),
+		string(ErrorCodeSettingLocked),
 		string(appdevice.ErrorCodePairingInvalid),
 		string(appdevice.ErrorCodePairingUsed),
 		string(appdevice.ErrorCodePairingExpired),

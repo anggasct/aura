@@ -88,3 +88,56 @@ func TestLoadRejectsInvalidSecurityModes(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigLooseningGuardrailRequiresBiometric(t *testing.T) {
+	baseCfg := Default()
+	baseCfg.Security = security.Config{
+		ApprovalMode: security.ApprovalModeStrict,
+		SandboxMode:  security.SandboxModeEnforce,
+	}
+	baseRaw, err := Marshal(&baseCfg)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	eff, err := LoadEffective(&EffectiveOptions{BaseYAMLBytes: baseRaw})
+	if err != nil {
+		t.Fatalf("LoadEffective: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		patch map[string]any
+		want  bool
+	}{
+		{
+			name:  "loosen strict to auto_safe",
+			patch: map[string]any{"security": map[string]any{"approval_mode": "auto_safe"}},
+			want:  true,
+		},
+		{
+			name:  "loosen strict to bypass",
+			patch: map[string]any{"security": map[string]any{"approval_mode": "bypass"}},
+			want:  true,
+		},
+		{
+			name:  "loosen enforce to none",
+			patch: map[string]any{"security": map[string]any{"sandbox_mode": "none"}},
+			want:  true,
+		},
+		{
+			name:  "keep strict unchanged",
+			patch: map[string]any{"security": map[string]any{"approval_mode": "strict"}},
+			want:  false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, pErr := ValidateAndClassifyPatch(eff, tc.patch, nil)
+			if pErr != nil {
+				t.Fatalf("ValidateAndClassifyPatch: %v", pErr)
+			}
+			if plan.BiometricRequired != tc.want {
+				t.Fatalf("BiometricRequired = %v (reasons=%v), want %v", plan.BiometricRequired, plan.BiometricReasons, tc.want)
+			}
+		})
+	}
+}

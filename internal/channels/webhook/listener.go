@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/server"
 	"github.com/anggasct/aura/internal/platform/turn"
 	platformwebhook "github.com/anggasct/aura/internal/platform/webhook"
@@ -25,6 +26,7 @@ type Deps struct {
 	Runtime    turn.AgentRuntime
 	Keys       KeySource
 	Handlers   []EventHandler
+	HaltGate   halt.Gate
 	Clock      func() time.Time
 	Logger     *slog.Logger
 }
@@ -181,6 +183,7 @@ func New(deps *Deps) (*Channel, error) {
 	handler, err := NewHandler(Settings{
 		MaxBodySize:        int64(deps.Config.MaxBodySize),
 		TimestampTolerance: time.Duration(deps.Config.TimestampTolerance),
+		HaltGate:           deps.HaltGate,
 	}, ring, limiter, clock, logger, dispatcher)
 	if err != nil {
 		return nil, err

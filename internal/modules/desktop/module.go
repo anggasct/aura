@@ -34,6 +34,7 @@ type Deps struct {
 	EgressChecker    LocalOnlyEgressChecker
 	Grounder         UIGrounder
 	SkillStager      SkillDraftStager
+	HaltGate         HaltGate
 	Hub              *turn.SessionHub
 	AgentBin         string
 	Meter            metric.Meter
@@ -82,6 +83,7 @@ func New(deps *Deps) (*Module, error) {
 		EgressChecker:    deps.EgressChecker,
 		Grounder:         deps.Grounder,
 		SkillStager:      deps.SkillStager,
+		HaltGate:         deps.HaltGate,
 		Hub:              deps.Hub,
 		Telemetry:        tel,
 		Logger:           deps.Logger,

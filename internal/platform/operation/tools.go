@@ -95,6 +95,9 @@ func (r *Registry) definition(descriptor *Descriptor) (tools.Definition, error) 
 	if err := definition.ApplyOperationFlags(); err != nil {
 		return tools.Definition{}, wrapError(ErrorCodeInvalid, descriptor.ID+": the tool definition is invalid", err)
 	}
+	if tools.IsChangingTool(&definition) {
+		definition.SafetyGroup = tools.SafetyGroupFor(&definition)
+	}
 	return definition, nil
 }
 

@@ -48,6 +48,7 @@ func SendToolDefinition() tools.Definition {
 		OptIn:          true,
 		ExternalSink:   true,
 		ExactDisplay:   true,
+		SafetyGroup:    tools.SafetyGroupMessaging,
 		Display:        []string{"to", "account", "subject", "body"},
 		Validator:      validateSendArguments,
 		EffectMetadata: sendEffectMetadata,

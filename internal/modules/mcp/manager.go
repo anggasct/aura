@@ -467,6 +467,7 @@ func (m *Manager) registerTools(ctx context.Context, client *Client, target *sta
 			RequiredCapabilities: slices.Clone(serverCfg.Capabilities),
 			RequiresApproval:     true,
 			Effectful:            true,
+			SafetyGroup:          tools.SafetyGroupAppTool,
 			Validator:            MakeValidator(tool.InputSchema, int64(serverCfg.MaxMessageSize)),
 		}
 		rule := approval.Rule{

@@ -12,11 +12,12 @@ import (
 )
 
 type Override struct {
-	ApprovalMode     ApprovalMode
-	SandboxMode      SandboxMode
-	SandboxExpiresAt *time.Time
-	UpdatedAt        time.Time
-	UpdatedBy        string
+	ApprovalMode      ApprovalMode
+	ApprovalExpiresAt *time.Time
+	SandboxMode       SandboxMode
+	SandboxExpiresAt  *time.Time
+	UpdatedAt         time.Time
+	UpdatedBy         string
 }
 
 type Store struct {
@@ -39,12 +40,12 @@ func (s *Store) Load(ctx context.Context) (Override, bool, error) {
 		return Override{}, false, Errorf(ErrorCodeInvalidArgument, "context must not be nil")
 	}
 	conn := sqlite.Conn(ctx, s.db)
-	var approvalRaw, sandboxRaw, sandboxExpiresRaw sql.NullString
+	var approvalRaw, approvalExpiresRaw, sandboxRaw, sandboxExpiresRaw sql.NullString
 	var updatedAtRaw, updatedBy string
 	err := conn.QueryRowContext(
 		ctx,
-		`SELECT approval_mode, sandbox_mode, sandbox_expires_at, updated_at, updated_by FROM security_mode_override WHERE id = 1`,
-	).Scan(&approvalRaw, &sandboxRaw, &sandboxExpiresRaw, &updatedAtRaw, &updatedBy)
+		`SELECT approval_mode, approval_expires_at, sandbox_mode, sandbox_expires_at, updated_at, updated_by FROM security_mode_override WHERE id = 1`,
+	).Scan(&approvalRaw, &approvalExpiresRaw, &sandboxRaw, &sandboxExpiresRaw, &updatedAtRaw, &updatedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Override{}, false, nil
 	}
@@ -58,6 +59,14 @@ func (s *Store) Load(ctx context.Context) (Override, bool, error) {
 			return Override{}, false, Errorf(ErrorCodeStorageFailed, "stored approval mode override is invalid")
 		}
 		out.ApprovalMode = mode
+	}
+	if approvalExpiresRaw.Valid {
+		parsedExpiry, err := sqlite.ParseTime(approvalExpiresRaw.String)
+		if err != nil {
+			return Override{}, false, fault.Wrap(ErrorCodeStorageFailed, "parse security approval expiry timestamp", err)
+		}
+		exp := parsedExpiry.UTC()
+		out.ApprovalExpiresAt = &exp
 	}
 	if sandboxRaw.Valid {
 		mode := SandboxMode(sandboxRaw.String)
@@ -84,10 +93,18 @@ func (s *Store) Load(ctx context.Context) (Override, bool, error) {
 }
 
 func (s *Store) SetApprovalMode(ctx context.Context, mode ApprovalMode, updatedBy string) (Override, error) {
+	return s.SetApprovalModeWithExpiry(ctx, mode, nil, updatedBy)
+}
+
+func (s *Store) SetApprovalModeWithExpiry(ctx context.Context, mode ApprovalMode, expiresAt *time.Time, updatedBy string) (Override, error) {
 	if !mode.Valid() {
 		return Override{}, Errorf(ErrorCodeInvalidArgument, "approval mode must be strict, auto_safe, or bypass")
 	}
-	return s.upsert(ctx, &mode, nil, false, nil, updatedBy)
+	var cleanExpiry *time.Time
+	if mode == ApprovalModeBypass {
+		cleanExpiry = cloneTimePtr(expiresAt)
+	}
+	return s.upsert(ctx, &mode, true, cleanExpiry, nil, false, nil, updatedBy)
 }
 
 func (s *Store) SetSandboxMode(ctx context.Context, mode SandboxMode, updatedBy string) (Override, error) {
@@ -102,7 +119,7 @@ func (s *Store) SetSandboxModeWithExpiry(ctx context.Context, mode SandboxMode, 
 	if mode == SandboxModeNone {
 		cleanExpiry = cloneTimePtr(expiresAt)
 	}
-	return s.upsert(ctx, nil, &mode, true, cleanExpiry, updatedBy)
+	return s.upsert(ctx, nil, false, nil, &mode, true, cleanExpiry, updatedBy)
 }
 
 func (s *Store) Reset(ctx context.Context) error {
@@ -119,7 +136,16 @@ func (s *Store) Reset(ctx context.Context) error {
 	return nil
 }
 
-func (s *Store) upsert(ctx context.Context, approvalMode *ApprovalMode, sandboxMode *SandboxMode, updateExpiry bool, expiresAt *time.Time, updatedBy string) (Override, error) {
+func (s *Store) upsert(
+	ctx context.Context,
+	approvalMode *ApprovalMode,
+	updateApprovalExpiry bool,
+	approvalExpiresAt *time.Time,
+	sandboxMode *SandboxMode,
+	updateSandboxExpiry bool,
+	sandboxExpiresAt *time.Time,
+	updatedBy string,
+) (Override, error) {
 	if s == nil || s.db == nil {
 		return Override{}, Errorf(ErrorCodeStorageFailed, "security override store is unavailable")
 	}
@@ -137,37 +163,48 @@ func (s *Store) upsert(ctx context.Context, approvalMode *ApprovalMode, sandboxM
 	if sandboxMode != nil {
 		sandboxArg = string(*sandboxMode)
 	}
-	var expiryArg any
-	if updateExpiry && expiresAt != nil && !expiresAt.IsZero() {
-		expiryArg = sqlite.FormatTime(expiresAt.UTC())
+	var approvalExpiryArg any
+	if updateApprovalExpiry && approvalExpiresAt != nil && !approvalExpiresAt.IsZero() {
+		approvalExpiryArg = sqlite.FormatTime(approvalExpiresAt.UTC())
 	}
-	updateExpiryFlag := 0
-	if updateExpiry {
-		updateExpiryFlag = 1
+	updateApprovalExpiryFlag := 0
+	if updateApprovalExpiry {
+		updateApprovalExpiryFlag = 1
+	}
+	var sandboxExpiryArg any
+	if updateSandboxExpiry && sandboxExpiresAt != nil && !sandboxExpiresAt.IsZero() {
+		sandboxExpiryArg = sqlite.FormatTime(sandboxExpiresAt.UTC())
+	}
+	updateSandboxExpiryFlag := 0
+	if updateSandboxExpiry {
+		updateSandboxExpiryFlag = 1
 	}
 	now := s.now().UTC()
 
 	conn := sqlite.Conn(ctx, s.db)
-	var approvalRaw, sandboxRaw, sandboxExpiresRaw sql.NullString
+	var approvalRaw, approvalExpiresRaw, sandboxRaw, sandboxExpiresRaw sql.NullString
 	var updatedAtRaw, storedActor string
 	err := conn.QueryRowContext(
 		ctx,
-		`INSERT INTO security_mode_override (id, approval_mode, sandbox_mode, sandbox_expires_at, updated_at, updated_by)
-		 VALUES (1, ?, ?, ?, ?, ?)
+		`INSERT INTO security_mode_override (id, approval_mode, approval_expires_at, sandbox_mode, sandbox_expires_at, updated_at, updated_by)
+		 VALUES (1, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
 			approval_mode = COALESCE(excluded.approval_mode, security_mode_override.approval_mode),
+			approval_expires_at = CASE WHEN ? = 1 THEN excluded.approval_expires_at ELSE security_mode_override.approval_expires_at END,
 			sandbox_mode = COALESCE(excluded.sandbox_mode, security_mode_override.sandbox_mode),
 			sandbox_expires_at = CASE WHEN ? = 1 THEN excluded.sandbox_expires_at ELSE security_mode_override.sandbox_expires_at END,
 			updated_at = excluded.updated_at,
 			updated_by = excluded.updated_by
-		 RETURNING approval_mode, sandbox_mode, sandbox_expires_at, updated_at, updated_by`,
+		 RETURNING approval_mode, approval_expires_at, sandbox_mode, sandbox_expires_at, updated_at, updated_by`,
 		nullableString(approvalArg),
+		approvalExpiryArg,
 		nullableString(sandboxArg),
-		expiryArg,
+		sandboxExpiryArg,
 		sqlite.FormatTime(now),
 		actor,
-		updateExpiryFlag,
-	).Scan(&approvalRaw, &sandboxRaw, &sandboxExpiresRaw, &updatedAtRaw, &storedActor)
+		updateApprovalExpiryFlag,
+		updateSandboxExpiryFlag,
+	).Scan(&approvalRaw, &approvalExpiresRaw, &sandboxRaw, &sandboxExpiresRaw, &updatedAtRaw, &storedActor)
 	if err != nil {
 		return Override{}, fault.Wrap(ErrorCodeStorageFailed, "save security mode override", sqlite.Classify(err))
 	}
@@ -177,6 +214,14 @@ func (s *Store) upsert(ctx context.Context, approvalMode *ApprovalMode, sandboxM
 	}
 	if approvalRaw.Valid {
 		out.ApprovalMode = ApprovalMode(approvalRaw.String)
+	}
+	if approvalExpiresRaw.Valid {
+		parsedExpiry, err := sqlite.ParseTime(approvalExpiresRaw.String)
+		if err != nil {
+			return Override{}, fault.Wrap(ErrorCodeStorageFailed, "parse security approval expiry timestamp", err)
+		}
+		exp := parsedExpiry.UTC()
+		out.ApprovalExpiresAt = &exp
 	}
 	if sandboxRaw.Valid {
 		out.SandboxMode = SandboxMode(sandboxRaw.String)

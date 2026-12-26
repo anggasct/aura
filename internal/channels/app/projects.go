@@ -53,6 +53,7 @@ type ProjectView struct {
 	DefaultPersonaID    string              `json:"default_persona_id,omitempty"`
 	DefaultModelRoute   string              `json:"default_model_route,omitempty"`
 	DefaultApprovalMode string              `json:"default_approval_mode,omitempty"`
+	ApprovalExpiresAt   string              `json:"approval_expires_at,omitempty"`
 	DefaultSandboxMode  string              `json:"default_sandbox_mode,omitempty"`
 	Color               string              `json:"color"`
 	Icon                string              `json:"icon"`
@@ -186,6 +187,11 @@ func buildProjectView(proj *workspace.Project, stats workspace.ProjectSessionSta
 		})
 	}
 
+	var approvalExpiresAtStr string
+	if proj.ApprovalExpiresAt != nil && !proj.ApprovalExpiresAt.IsZero() {
+		approvalExpiresAtStr = proj.ApprovalExpiresAt.UTC().Format(time.RFC3339Nano)
+	}
+
 	return ProjectView{
 		ID:                  proj.ID,
 		Slug:                proj.Slug,
@@ -194,6 +200,7 @@ func buildProjectView(proj *workspace.Project, stats workspace.ProjectSessionSta
 		DefaultPersonaID:    proj.DefaultPersonaID,
 		DefaultModelRoute:   proj.DefaultModelRoute,
 		DefaultApprovalMode: proj.DefaultApprovalMode,
+		ApprovalExpiresAt:   approvalExpiresAtStr,
 		DefaultSandboxMode:  proj.DefaultSandboxMode,
 		Color:               proj.Color,
 		Icon:                proj.Icon,
@@ -344,6 +351,42 @@ func computeStationGrantDigests(ownerID, action, projectID, folderID string, fol
 		writePart(prevH, sorted[i].RootDigestSHA256)
 		writePart(prevH, ro)
 	}
+	return hex.EncodeToString(reqH.Sum(nil)), hex.EncodeToString(prevH.Sum(nil))
+}
+
+func computeStationGrantDigestsWithSecurity(
+	ownerID, action, projectID, folderID string,
+	folders []stationGrantFolderDigest,
+	defaultApprovalMode, defaultApprovalTTL, defaultSandboxMode string,
+) (requestDigest, previewDigest string) {
+	loosening := strings.EqualFold(strings.TrimSpace(defaultApprovalMode), string(security.ApprovalModeBypass)) ||
+		strings.EqualFold(strings.TrimSpace(defaultSandboxMode), string(security.SandboxModeNone))
+	if !loosening {
+		return computeStationGrantDigests(ownerID, action, projectID, folderID, folders)
+	}
+	baseReq, basePrev := computeStationGrantDigests(ownerID, action, projectID, folderID, folders)
+	secSHA, err := ComputeProjectSecurityPayloadSHA256(
+		"create",
+		projectID,
+		defaultApprovalMode,
+		defaultApprovalTTL,
+		defaultSandboxMode,
+	)
+	if err != nil {
+		return baseReq, basePrev
+	}
+	reqH := sha256.New()
+	prevH := sha256.New()
+	writePart := func(h hash.Hash, s string) {
+		_, _ = h.Write([]byte(s))
+		_, _ = h.Write([]byte{0})
+	}
+	writePart(reqH, "aura-station-grant-security-req-v1")
+	writePart(reqH, baseReq)
+	writePart(reqH, secSHA)
+	writePart(prevH, "aura-station-grant-security-prev-v1")
+	writePart(prevH, basePrev)
+	writePart(prevH, secSHA)
 	return hex.EncodeToString(reqH.Sum(nil)), hex.EncodeToString(prevH.Sum(nil))
 }
 
@@ -530,10 +573,13 @@ func (h *Handler) handleStationGrantChallenge(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var body struct {
-		Action    string `json:"action"`
-		ProjectID string `json:"project_id,omitempty"`
-		FolderID  string `json:"folder_id,omitempty"`
-		Folders   []struct {
+		Action              string `json:"action"`
+		ProjectID           string `json:"project_id,omitempty"`
+		FolderID            string `json:"folder_id,omitempty"`
+		DefaultApprovalMode string `json:"default_approval_mode,omitempty"`
+		DefaultApprovalTTL  string `json:"default_approval_ttl,omitempty"`
+		DefaultSandboxMode  string `json:"default_sandbox_mode,omitempty"`
+		Folders             []struct {
 			RootPath string `json:"root_path"`
 			ReadOnly *bool  `json:"read_only,omitempty"`
 		} `json:"folders,omitempty"`
@@ -651,7 +697,16 @@ func (h *Handler) handleStationGrantChallenge(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	reqDigest, prevDigest := computeStationGrantDigests(dev.OwnerID, action, projectID, folderID, grantFolders)
+	reqDigest, prevDigest := computeStationGrantDigestsWithSecurity(
+		dev.OwnerID,
+		action,
+		projectID,
+		folderID,
+		grantFolders,
+		body.DefaultApprovalMode,
+		body.DefaultApprovalTTL,
+		body.DefaultSandboxMode,
+	)
 	challenge, err := h.store.IssueOperationChallenge(r.Context(), projectApproveStationFolderOp, dev.ID, reqDigest, prevDigest)
 	if err != nil {
 		writeFaultError(w, err)
@@ -742,6 +797,7 @@ func (h *Handler) handleCreateProject(w http.ResponseWriter, r *http.Request, de
 		DefaultPersonaID    string                       `json:"default_persona_id,omitempty"`
 		DefaultModelRoute   string                       `json:"default_model_route,omitempty"`
 		DefaultApprovalMode string                       `json:"default_approval_mode,omitempty"`
+		DefaultApprovalTTL  string                       `json:"default_approval_ttl,omitempty"`
 		DefaultSandboxMode  string                       `json:"default_sandbox_mode,omitempty"`
 		Color               string                       `json:"color,omitempty"`
 		Icon                string                       `json:"icon,omitempty"`
@@ -758,6 +814,19 @@ func (h *Handler) handleCreateProject(w http.ResponseWriter, r *http.Request, de
 		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "permanent default_sandbox_mode=none requires config_admin capability")
 		return
 	}
+	approvalExpiresAt, expStatus, expCode, expMsg := resolveApprovalExpiryInput(
+		body.DefaultApprovalTTL,
+		body.DefaultApprovalMode,
+		dev,
+		h.clock().UTC(),
+		h.ownerLocation(),
+	)
+	if expStatus != 0 {
+		writeAppError(w, expStatus, expCode, expMsg)
+		return
+	}
+	createLoosening := strings.EqualFold(strings.TrimSpace(body.DefaultApprovalMode), string(security.ApprovalModeBypass)) ||
+		strings.EqualFold(strings.TrimSpace(body.DefaultSandboxMode), string(security.SandboxModeNone))
 	if len(body.Folders) > workspace.MaxFoldersPerProject {
 		writeAppError(w, http.StatusConflict, ErrorCode(workspace.ErrorCodeProjectFolderLimitExceeded), "project cannot have more than 8 folders")
 		return
@@ -827,16 +896,60 @@ func (h *Handler) handleCreateProject(w http.ResponseWriter, r *http.Request, de
 	}
 
 	if len(stationGrantFolders) > 0 {
-		expectedReq, expectedPrev := computeStationGrantDigests(dev.OwnerID, stationGrantActionCreateProject, "", "", stationGrantFolders)
+		expectedReq, expectedPrev := computeStationGrantDigestsWithSecurity(
+			dev.OwnerID,
+			stationGrantActionCreateProject,
+			"",
+			"",
+			stationGrantFolders,
+			body.DefaultApprovalMode,
+			body.DefaultApprovalTTL,
+			body.DefaultSandboxMode,
+		)
 		if reqDigest := strings.TrimSpace(body.RequestDigest); reqDigest != "" && reqDigest != expectedReq {
-			writeAppError(w, http.StatusForbidden, ErrorCodeUnlockProofInvalid, "unlock proof request digest does not match station folders")
+			code := ErrorCodeUnlockProofInvalid
+			if createLoosening {
+				code = ErrorCodeUnlockRequired
+			}
+			writeAppError(w, http.StatusForbidden, code, "unlock proof request digest does not match project folders and safety settings")
 			return
 		}
 		if prevDigest := strings.TrimSpace(body.PreviewDigest); prevDigest != "" && prevDigest != expectedPrev {
-			writeAppError(w, http.StatusForbidden, ErrorCodeUnlockProofInvalid, "unlock proof preview digest does not match station folders")
+			code := ErrorCodeUnlockProofInvalid
+			if createLoosening {
+				code = ErrorCodeUnlockRequired
+			}
+			writeAppError(w, http.StatusForbidden, code, "unlock proof preview digest does not match project folders and safety settings")
 			return
 		}
 		if status, code, msg := h.verifyStationUnlockProof(r.Context(), dev, expectedReq, expectedPrev, body.UnlockProof); status != 0 {
+			if createLoosening {
+				code = ErrorCodeUnlockRequired
+			}
+			writeAppError(w, status, code, msg)
+			return
+		}
+	} else if createLoosening {
+		payloadSHA, shaErr := ComputeProjectSecurityPayloadSHA256(
+			"create",
+			"",
+			body.DefaultApprovalMode,
+			body.DefaultApprovalTTL,
+			body.DefaultSandboxMode,
+		)
+		if shaErr != nil {
+			writeAppError(w, http.StatusInternalServerError, ErrorCodeUnavailable, "failed to hash project security payload")
+			return
+		}
+		if status, code, msg := h.verifySafetyUnlockProof(
+			r.Context(),
+			dev,
+			SafetyProjectSecurityOp,
+			payloadSHA,
+			body.RequestDigest,
+			body.PreviewDigest,
+			body.UnlockProof,
+		); status != 0 {
 			writeAppError(w, status, code, msg)
 			return
 		}
@@ -850,6 +963,7 @@ func (h *Handler) handleCreateProject(w http.ResponseWriter, r *http.Request, de
 		DefaultPersonaID:    body.DefaultPersonaID,
 		DefaultModelRoute:   body.DefaultModelRoute,
 		DefaultApprovalMode: body.DefaultApprovalMode,
+		ApprovalExpiresAt:   approvalExpiresAt,
 		DefaultSandboxMode:  body.DefaultSandboxMode,
 		Color:               body.Color,
 		Icon:                body.Icon,
@@ -873,46 +987,125 @@ func (h *Handler) handleUpdateProject(w http.ResponseWriter, r *http.Request, de
 		return
 	}
 	var body struct {
-		Name                *string     `json:"name,omitempty"`
-		Slug                *string     `json:"slug,omitempty"`
-		Instructions        *string     `json:"instructions,omitempty"`
-		DefaultPersonaID    *string     `json:"default_persona_id,omitempty"`
-		DefaultModelRoute   *string     `json:"default_model_route,omitempty"`
-		DefaultApprovalMode patchString `json:"default_approval_mode"`
-		DefaultSandboxMode  patchString `json:"default_sandbox_mode"`
-		Color               *string     `json:"color,omitempty"`
-		Icon                *string     `json:"icon,omitempty"`
-		Pinned              *bool       `json:"pinned,omitempty"`
+		Name                *string                      `json:"name,omitempty"`
+		Slug                *string                      `json:"slug,omitempty"`
+		Instructions        *string                      `json:"instructions,omitempty"`
+		DefaultPersonaID    *string                      `json:"default_persona_id,omitempty"`
+		DefaultModelRoute   *string                      `json:"default_model_route,omitempty"`
+		DefaultApprovalMode patchString                  `json:"default_approval_mode"`
+		DefaultApprovalTTL  patchString                  `json:"default_approval_ttl"`
+		DefaultSandboxMode  patchString                  `json:"default_sandbox_mode"`
+		Color               *string                      `json:"color,omitempty"`
+		Icon                *string                      `json:"icon,omitempty"`
+		Pinned              *bool                        `json:"pinned,omitempty"`
+		RequestDigest       string                       `json:"request_digest,omitempty"`
+		PreviewDigest       string                       `json:"preview_digest,omitempty"`
+		UnlockProof         *durable.ApprovalUnlockProof `json:"unlock_proof,omitempty"`
 	}
 	if !decodeJSONBody(w, r, &body) {
 		return
 	}
-	var defaultApprovalPtr, defaultSandboxPtr *string
-	if body.DefaultApprovalMode.Present {
-		v := body.DefaultApprovalMode.Value
-		defaultApprovalPtr = &v
+	current, curErr := h.projects.GetProject(r.Context(), dev.OwnerID, projectID)
+	if curErr != nil {
+		writeProjectStoreError(w, curErr)
+		return
 	}
+	var defaultApprovalPtr, defaultSandboxPtr *string
+	nextApproval := current.DefaultApprovalMode
+	if body.DefaultApprovalMode.Present {
+		v := strings.ToLower(strings.TrimSpace(body.DefaultApprovalMode.Value))
+		defaultApprovalPtr = &v
+		nextApproval = v
+	}
+	nextSandbox := current.DefaultSandboxMode
 	if body.DefaultSandboxMode.Present {
-		v := body.DefaultSandboxMode.Value
-		if strings.EqualFold(strings.TrimSpace(v), string(security.SandboxModeNone)) && !dev.HasCapability(appdevice.CapabilityConfigAdmin) {
+		v := strings.ToLower(strings.TrimSpace(body.DefaultSandboxMode.Value))
+		if v == string(security.SandboxModeNone) && !dev.HasCapability(appdevice.CapabilityConfigAdmin) {
 			writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "permanent default_sandbox_mode=none requires config_admin capability")
 			return
 		}
 		defaultSandboxPtr = &v
+		nextSandbox = v
 	}
+	nextApprovalExpires := current.ApprovalExpiresAt
+	updateApprovalExpiry := false
+	if body.DefaultApprovalMode.Present || body.DefaultApprovalTTL.Present {
+		if nextApproval != string(security.ApprovalModeBypass) {
+			nextApprovalExpires = nil
+			updateApprovalExpiry = true
+		} else {
+			rawTTL := ""
+			if body.DefaultApprovalTTL.Present {
+				rawTTL = body.DefaultApprovalTTL.Value
+			}
+			parsedExp, expStatus, expCode, expMsg := resolveApprovalExpiryInput(
+				rawTTL,
+				nextApproval,
+				dev,
+				h.clock().UTC(),
+				h.ownerLocation(),
+			)
+			if expStatus != 0 {
+				writeAppError(w, expStatus, expCode, expMsg)
+				return
+			}
+			nextApprovalExpires = parsedExp
+			updateApprovalExpiry = true
+		}
+	}
+
+	if body.DefaultApprovalMode.Present || body.DefaultApprovalTTL.Present || body.DefaultSandboxMode.Present {
+		beforeEff := h.resolveProjectEffective(r.Context(), current.DefaultApprovalMode, current.ApprovalExpiresAt, current.DefaultSandboxMode)
+		afterEff := h.resolveProjectEffective(r.Context(), nextApproval, nextApprovalExpires, nextSandbox)
+		loosens := security.IsApprovalLoosening(beforeEff.ApprovalMode, afterEff.ApprovalMode) ||
+			security.IsSandboxLoosening(beforeEff.SandboxMode, afterEff.SandboxMode) ||
+			(beforeEff.ApprovalMode == security.ApprovalModeBypass && afterEff.ApprovalMode == security.ApprovalModeBypass && isExpiryLoosening(beforeEff.ApprovalExpiresAt, afterEff.ApprovalExpiresAt))
+		if loosens {
+			ttlForDigest := ""
+			if body.DefaultApprovalTTL.Present {
+				ttlForDigest = body.DefaultApprovalTTL.Value
+			}
+			payloadSHA, shaErr := ComputeProjectSecurityPayloadSHA256(
+				"update",
+				projectID,
+				nextApproval,
+				ttlForDigest,
+				nextSandbox,
+			)
+			if shaErr != nil {
+				writeAppError(w, http.StatusInternalServerError, ErrorCodeUnavailable, "failed to hash project security payload")
+				return
+			}
+			if status, code, msg := h.verifySafetyUnlockProof(
+				r.Context(),
+				dev,
+				SafetyProjectSecurityOp,
+				payloadSHA,
+				body.RequestDigest,
+				body.PreviewDigest,
+				body.UnlockProof,
+			); status != 0 {
+				writeAppError(w, status, code, msg)
+				return
+			}
+		}
+	}
+
 	updated, err := h.projects.UpdateProject(r.Context(), &workspace.UpdateProjectRequest{
-		OwnerID:             dev.OwnerID,
-		ProjectID:           projectID,
-		Slug:                body.Slug,
-		Name:                body.Name,
-		Instructions:        body.Instructions,
-		DefaultPersonaID:    body.DefaultPersonaID,
-		DefaultModelRoute:   body.DefaultModelRoute,
-		DefaultApprovalMode: defaultApprovalPtr,
-		DefaultSandboxMode:  defaultSandboxPtr,
-		Color:               body.Color,
-		Icon:                body.Icon,
-		Pinned:              body.Pinned,
+		OwnerID:              dev.OwnerID,
+		ProjectID:            projectID,
+		Slug:                 body.Slug,
+		Name:                 body.Name,
+		Instructions:         body.Instructions,
+		DefaultPersonaID:     body.DefaultPersonaID,
+		DefaultModelRoute:    body.DefaultModelRoute,
+		DefaultApprovalMode:  defaultApprovalPtr,
+		ApprovalExpiresAt:    nextApprovalExpires,
+		UpdateApprovalExpiry: updateApprovalExpiry,
+		DefaultSandboxMode:   defaultSandboxPtr,
+		Color:                body.Color,
+		Icon:                 body.Icon,
+		Pinned:               body.Pinned,
 	})
 	if err != nil {
 		writeProjectStoreError(w, err)
@@ -925,6 +1118,34 @@ func (h *Handler) handleUpdateProject(w http.ResponseWriter, r *http.Request, de
 	writeJSON(w, http.StatusOK, struct {
 		Project ProjectView `json:"project"`
 	}{Project: view})
+}
+
+func (h *Handler) resolveProjectEffective(ctx context.Context, projApproval string, projApprovalExp *time.Time, projSandbox string) security.EffectiveModes {
+	if h != nil && h.securityPolicy != nil {
+		snap := h.securityPolicy.LoadBaseSnapshot(ctx)
+		return h.securityPolicy.ResolveEffective(&snap, principal.ClassOwner, turn.OriginApp, &security.ScopedOverrides{
+			ProjectApprovalMode:      security.ApprovalMode(strings.TrimSpace(projApproval)),
+			ProjectApprovalExpiresAt: projApprovalExp,
+			ProjectSandboxMode:       security.SandboxMode(strings.TrimSpace(projSandbox)),
+		})
+	}
+	appMode := security.ApprovalModeAutoSafe
+	if m := security.ApprovalMode(strings.TrimSpace(projApproval)); m.Valid() {
+		appMode = m
+	}
+	sbMode := security.SandboxModeEnforce
+	if m := security.SandboxMode(strings.TrimSpace(projSandbox)); m.Valid() {
+		sbMode = m
+	}
+	var exp *time.Time
+	if appMode == security.ApprovalModeBypass {
+		exp = projApprovalExp
+	}
+	return security.EffectiveModes{
+		ApprovalMode:      appMode,
+		ApprovalExpiresAt: exp,
+		SandboxMode:       sbMode,
+	}
 }
 
 func (h *Handler) handleArchiveProject(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, projectID string) {

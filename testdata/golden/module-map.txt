@@ -33,6 +33,7 @@ internal/platform/
   internal/platform/egress
   internal/platform/embedding
   internal/platform/fault
+  internal/platform/halt
   internal/platform/health
   internal/platform/hooks
   internal/platform/hooks/ops (package hooksops)

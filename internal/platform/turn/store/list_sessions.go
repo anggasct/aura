@@ -32,23 +32,25 @@ type ListSessionsFilter struct {
 }
 
 type SessionSummary struct {
-	ID               string            `json:"id"`
-	OwnerID          string            `json:"owner_id"`
-	AgentID          string            `json:"agent_id"`
-	Origin           string            `json:"origin"`
-	DeliveryMode     turn.DeliveryMode `json:"delivery_mode,omitempty"`
-	Title            string            `json:"title,omitempty"`
-	TitleLocked      bool              `json:"title_locked,omitempty"`
-	ProjectID        string            `json:"project_id,omitempty"`
-	ApprovalMode     string            `json:"approval_mode,omitempty"`
-	SandboxMode      string            `json:"sandbox_mode,omitempty"`
-	SandboxExpiresAt *time.Time        `json:"sandbox_expires_at,omitempty"`
-	SourceSessionID  string            `json:"source_session_id,omitempty"`
-	LastSequence     uint64            `json:"last_sequence"`
-	Tainted          bool              `json:"tainted"`
-	CreatedAt        time.Time         `json:"created_at"`
-	UpdatedAt        time.Time         `json:"updated_at"`
-	Metadata         json.RawMessage   `json:"metadata,omitempty"`
+	ID                string              `json:"id"`
+	OwnerID           string              `json:"owner_id"`
+	AgentID           string              `json:"agent_id"`
+	Origin            string              `json:"origin"`
+	DeliveryMode      turn.DeliveryMode   `json:"delivery_mode,omitempty"`
+	Title             string              `json:"title,omitempty"`
+	TitleLocked       bool                `json:"title_locked,omitempty"`
+	ProjectID         string              `json:"project_id,omitempty"`
+	ApprovalMode      string              `json:"approval_mode,omitempty"`
+	ApprovalExpiresAt *time.Time          `json:"approval_expires_at,omitempty"`
+	SandboxMode       string              `json:"sandbox_mode,omitempty"`
+	SandboxExpiresAt  *time.Time          `json:"sandbox_expires_at,omitempty"`
+	Options           turn.SessionOptions `json:"options"`
+	SourceSessionID   string              `json:"source_session_id,omitempty"`
+	LastSequence      uint64              `json:"last_sequence"`
+	Tainted           bool                `json:"tainted"`
+	CreatedAt         time.Time           `json:"created_at"`
+	UpdatedAt         time.Time           `json:"updated_at"`
+	Metadata          json.RawMessage     `json:"metadata,omitempty"`
 }
 
 type ListSessionsPage struct {
@@ -145,8 +147,10 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 			s.title_locked,
 			s.project_id,
 			s.approval_mode,
+			s.approval_expires_at,
 			s.sandbox_mode,
 			s.sandbox_expires_at,
+			s.options_json,
 			s.metadata_json,
 			s.created_at,
 			s.updated_at,
@@ -172,9 +176,9 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 	hasMore := false
 	for rows.Next() {
 		var item SessionSummary
-		var deliveryModeRaw, metaRaw, createdRaw, updatedRaw string
+		var deliveryModeRaw, optionsRaw, metaRaw, createdRaw, updatedRaw string
 		var titleLocked int
-		var projectID, approvalMode, sandboxMode, sandboxExpiresRaw sql.NullString
+		var projectID, approvalMode, approvalExpiresRaw, sandboxMode, sandboxExpiresRaw sql.NullString
 		var lastSeqDB int64
 		var tainted int
 		if err := rows.Scan(
@@ -187,8 +191,10 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 			&titleLocked,
 			&projectID,
 			&approvalMode,
+			&approvalExpiresRaw,
 			&sandboxMode,
 			&sandboxExpiresRaw,
+			&optionsRaw,
 			&metaRaw,
 			&createdRaw,
 			&updatedRaw,
@@ -206,6 +212,14 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 		if approvalMode.Valid {
 			item.ApprovalMode = approvalMode.String
 		}
+		if approvalExpiresRaw.Valid {
+			exp, pErr := sqlite.ParseTime(approvalExpiresRaw.String)
+			if pErr != nil {
+				return ListSessionsPage{}, fmt.Errorf("parse session approval_expires_at: %w", pErr)
+			}
+			expUTC := exp.UTC()
+			item.ApprovalExpiresAt = &expUTC
+		}
 		if sandboxMode.Valid {
 			item.SandboxMode = sandboxMode.String
 		}
@@ -216,6 +230,11 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 			}
 			expUTC := exp.UTC()
 			item.SandboxExpiresAt = &expUTC
+		}
+		if strings.TrimSpace(optionsRaw) != "" && strings.TrimSpace(optionsRaw) != "{}" {
+			if uErr := json.Unmarshal([]byte(optionsRaw), &item.Options); uErr != nil {
+				return ListSessionsPage{}, fmt.Errorf("parse session options_json: %w", uErr)
+			}
 		}
 		if len(items) == limit {
 			hasMore = true

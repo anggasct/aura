@@ -33,6 +33,7 @@ type ModuleDeps struct {
 	ErasureSessions ErasureSessionPort
 	ErasureDurable  ErasureDurablePort
 	ErasureEffects  ErasureEffectPort
+	HaltGate        HaltGate
 	Logger          *slog.Logger
 }
 
@@ -85,6 +86,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		MaxConcurrentSteps: maxConcurrent,
 		Logger:             logger,
 		GeneratedBudget:    generatedBudget,
+		HaltGate:           deps.HaltGate,
 	}
 	if deps.Broker != nil {
 		runner, err := NewToolStepRunner(&ToolStepRunnerDeps{

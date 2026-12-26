@@ -85,8 +85,8 @@ func TestConversationSessionBaselineSchemaAndForeignKeys(t *testing.T) {
 	db := sqlitetest.OpenMigrations(t, migrations)
 	seedPersonaSession(t, db, "main/discord:owner/dm:111", "local-owner", "main")
 	applied, latest, err := sqlite.SchemaVersions(ctx, db, migrations)
-	if err != nil || applied != sessionOwnerUpdatedIndexStepVersion || latest != sessionOwnerUpdatedIndexStepVersion {
-		t.Fatalf("schema = applied %d latest %d %v, want %d", applied, latest, err, sessionOwnerUpdatedIndexStepVersion)
+	if err != nil || applied != sessionApprovalExpiryAndOptionsStepVersion || latest != sessionApprovalExpiryAndOptionsStepVersion {
+		t.Fatalf("schema = applied %d latest %d %v, want %d", applied, latest, err, sessionApprovalExpiryAndOptionsStepVersion)
 	}
 	if _, found, err := NewConversationSessionStore(db).Resolve(ctx, "main/discord:owner/dm:111"); err != nil || found {
 		t.Fatalf("existing conversation resolved to a pointer: %v %v", found, err)

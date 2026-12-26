@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/halt"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
 
@@ -22,6 +24,7 @@ type RegistryOptions struct {
 	Checkpoint         CircuitCheckpointStore
 	Prices             *usage.PriceRegistry
 	Vision             VisionWiring
+	HaltGate           halt.Gate
 	ResolveVaultSecret func(name string) (string, error)
 }
 
@@ -38,6 +41,7 @@ type registrySnapshot struct {
 	definitions map[string]registryEntry
 	models      map[string]registryEntry
 	circuits    *CircuitManager
+	haltGate    halt.Gate
 }
 
 func (s *registrySnapshot) lookup(name string) (registryEntry, bool) {
@@ -74,7 +78,15 @@ func (r *Registry) Reload(ctx context.Context, opts *RegistryOptions) error {
 	if r == nil {
 		return newError(ErrorCodeInvalidArgument, "", "", "registry must not be nil")
 	}
-	snap, err := buildRegistrySnapshot(ctx, opts)
+	effOpts := opts
+	if opts != nil && opts.HaltGate == nil {
+		if prev := r.snapshot(); prev != nil && prev.haltGate != nil {
+			copied := *opts
+			copied.HaltGate = prev.haltGate
+			effOpts = &copied
+		}
+	}
+	snap, err := buildRegistrySnapshot(ctx, effOpts)
 	if err != nil {
 		return err
 	}
@@ -148,7 +160,7 @@ func buildRegistrySnapshot(ctx context.Context, opts *RegistryOptions) (*registr
 				return adapter, err
 			},
 			capabilities:    caps,
-			hasCapabilities: caps.ContextTokens > 0,
+			hasCapabilities: caps.ContextTokens > 0 || caps.EgressZone != "",
 			visionSupported: caps.Vision,
 		}
 		defEntries[definitionID] = entry
@@ -174,6 +186,7 @@ func buildRegistrySnapshot(ctx context.Context, opts *RegistryOptions) (*registr
 		definitions: defEntries,
 		models:      modelEntries,
 		circuits:    circuits,
+		haltGate:    opts.HaltGate,
 	}, nil
 }
 
@@ -192,19 +205,34 @@ func (r *Registry) Circuits() *CircuitManager {
 	return snap.circuits
 }
 
-func (r *Registry) LLM(_ context.Context, name string) (aurallm.LLM, error) {
+func (r *Registry) LLM(ctx context.Context, name string) (aurallm.LLM, error) {
 	snap := r.snapshot()
 	if snap == nil {
 		return nil, newError(ErrorCodeNotFound, name, "", fmt.Sprintf("model %q is not registered", name))
+	}
+	if snap.haltGate != nil {
+		if err := halt.Check(ctx, snap.haltGate, principal.OwnerID); err != nil {
+			return nil, err
+		}
 	}
 	entry, ok := snap.lookup(name)
 	if !ok {
 		return nil, newError(ErrorCodeNotFound, name, "", fmt.Sprintf("model %q is not registered", name))
 	}
+	var out aurallm.LLM
 	if entry.build == nil {
-		return entry.shared, nil
+		out = entry.shared
+	} else {
+		var err error
+		out, err = entry.build()
+		if err != nil {
+			return nil, err
+		}
 	}
-	return entry.build()
+	if snap.haltGate != nil && out != nil {
+		return halt.WrapLLM(out, snap.haltGate, principal.OwnerID), nil
+	}
+	return out, nil
 }
 
 func (r *Registry) Capabilities(name string) (Capabilities, bool) {

@@ -171,13 +171,39 @@ const (
 	stepDrive
 )
 
-func (r *Runner) checkHaltGate(ctx context.Context) error {
+func (r *Runner) isHalted(ctx context.Context) (bool, error) {
 	if r.haltGate == nil {
+		return false, nil
+	}
+	return r.haltGate.IsHalted(ctx, r.principal)
+}
+
+func (r *Runner) checkHaltGate(ctx context.Context) error {
+	halted, err := r.isHalted(ctx)
+	if err != nil || halted {
+		return Errorf(ErrorCodeUnavailable, "scheduled execution blocked: Aura is stopped")
+	}
+	return nil
+}
+
+func (r *Runner) settleStoppedFire(ctx context.Context, inv durable.Invocation, fire *firePayload) error {
+	job, live, err := r.liveJob(ctx, fire.JobID)
+	if err != nil {
+		return err
+	}
+	if !live {
 		return nil
 	}
-	halted, err := r.haltGate.IsHalted(ctx, r.principal)
-	if err != nil || halted {
-		return Errorf(ErrorCodeUnavailable, "scheduled execution blocked: owner constitution is halted")
+	if _, _, recErr := r.record(ctx, &recording{
+		job:           &job,
+		instant:       fire.Instant,
+		state:         OccurrenceExpired,
+		safeErrorCode: "stopped",
+	}); recErr != nil {
+		return recErr
+	}
+	if fire.Chain {
+		return r.startSuccessor(ctx, inv, fire)
 	}
 	return nil
 }
@@ -199,8 +225,10 @@ func (r *Runner) Handle(ctx context.Context, inv durable.Invocation) error {
 	if err := inv.Sleep(max(fire.Instant.Sub(r.now()), 0)); err != nil {
 		return err
 	}
-	if err := r.checkHaltGate(ctx); err != nil {
-		return err
+	if halted, hErr := r.isHalted(ctx); hErr != nil {
+		return Errorf(ErrorCodeUnavailable, "scheduled execution blocked: Aura is stopped")
+	} else if halted {
+		return r.settleStoppedFire(ctx, inv, &fire)
 	}
 	if r.leaderGate != nil {
 		epoch, active, err := r.leaderGate.LeaderFencingEpoch(ctx)
@@ -343,8 +371,10 @@ func (r *Runner) admitScheduledFire(ctx context.Context, inv durable.Invocation,
 			if err := ctx.Err(); err != nil {
 				return stepEnd, Occurrence{}, err
 			}
-			if err := r.checkHaltGate(ctx); err != nil {
-				return stepEnd, Occurrence{}, err
+			if halted, hErr := r.isHalted(ctx); hErr != nil {
+				return stepEnd, Occurrence{}, Errorf(ErrorCodeUnavailable, "scheduled execution blocked: halt check failed: %v", hErr)
+			} else if halted {
+				return r.record(ctx, &recording{job: &job, instant: req.instant, state: OccurrenceExpired, safeErrorCode: "stopped"})
 			}
 			refreshed, live, err := r.liveJob(ctx, job.ID)
 			if err != nil || !live {
@@ -358,16 +388,17 @@ func (r *Runner) admitScheduledFire(ctx context.Context, inv durable.Invocation,
 }
 
 type recording struct {
-	job     *Job
-	instant time.Time
-	state   string
+	job           *Job
+	instant       time.Time
+	state         string
+	safeErrorCode string
 }
 
 func (r *Runner) record(ctx context.Context, rec *recording) (step, Occurrence, error) {
 	now := r.now()
 	occurrence := Occurrence{
 		ID: occurrenceID(rec.job.ID, rec.instant), JobID: rec.job.ID, JobVersion: rec.job.Version,
-		ScheduledForUTC: rec.instant.UTC(), State: rec.state, CreatedAt: now, UpdatedAt: now,
+		ScheduledForUTC: rec.instant.UTC(), State: rec.state, SafeErrorCode: rec.safeErrorCode, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := r.jobs.RecordFire(ctx, &occurrence); err != nil {
 		return r.recordedElsewhere(ctx, &occurrence, err)
@@ -439,8 +470,13 @@ func (r *Runner) evaluateTrigger(ctx context.Context, inv durable.Invocation, jo
 }
 
 func (r *Runner) drive(ctx context.Context, inv durable.Invocation, occurrence *Occurrence) error {
-	if err := r.checkHaltGate(ctx); err != nil {
-		return err
+	if halted, hErr := r.isHalted(ctx); hErr != nil {
+		return Errorf(ErrorCodeUnavailable, "scheduled execution blocked: halt check failed: %v", hErr)
+	} else if halted {
+		return r.settle(ctx, occurrence, &settlement{
+			state:         OccurrenceExpired,
+			safeErrorCode: "stopped",
+		})
 	}
 	job, found, err := r.jobs.Job(ctx, occurrence.JobID)
 	if err != nil {

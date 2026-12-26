@@ -973,6 +973,31 @@ func (s *Service) Hangup(ctx context.Context, ownerID, callID string) (CallRecor
 	return s.store.GetCall(ctx, callID)
 }
 
+func (s *Service) HangupAllActive(ctx context.Context, ownerID string) int {
+	if s == nil {
+		return 0
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	s.mu.Lock()
+	ids := make([]string, 0, len(s.active))
+	for callID, ac := range s.active {
+		ac.mu.Lock()
+		match := ownerID == "" || ac.record.OwnerID == ownerID
+		ac.mu.Unlock()
+		if match {
+			ids = append(ids, callID)
+		}
+	}
+	s.mu.Unlock()
+	ended := 0
+	for _, callID := range ids {
+		if _, err := s.Hangup(ctx, ownerID, callID); err == nil {
+			ended++
+		}
+	}
+	return ended
+}
+
 func (s *Service) WaitCallDone(ctx context.Context, callID string) error {
 	s.mu.Lock()
 	ac, ok := s.active[callID]

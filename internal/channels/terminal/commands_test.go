@@ -50,6 +50,7 @@ func TestTerminalHelpMatchesTheRegistryGolden(t *testing.T) {
   /new                                               start a new session
   /cancel                                            cancel the active turn
   /rewind [target]                                   rewind chat and workspace to a checkpoint
+  /stop all                                          stop everything Aura is doing
   /skill <name> [request…]                           activate a skill
   /fast <message…>                                   run this turn on the fast model tier
   /deep <message…>                                   run this turn on the deep model tier

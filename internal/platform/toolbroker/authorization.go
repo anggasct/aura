@@ -39,6 +39,7 @@ type authorization struct {
 	scopedGrantLabel   string
 	preGate            PreGateDecision
 	strict             bool
+	alwaysAskException bool
 	unattended         bool
 	reviewerApproved   bool
 	reviewerDecisionID string
@@ -68,7 +69,7 @@ type authorizationRecord struct {
 
 func (b *Broker) authorize(ctx context.Context, slot *toolcall.Slot, call *authorization) (authorizationOutcome, error) {
 	scope, ok := durable.TurnScopeFrom(ctx)
-	if b.activeReviewer() != nil && call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto && !call.bypass {
+	if b.activeReviewer() != nil && call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto && !call.bypass && !call.alwaysAskException {
 		tier, eligible := reviewerEligible(call.canonical, call.definition, call.preGate, call.strict)
 		if eligible {
 			eval, reviewErr := b.evaluateReviewer(ctx, scope, slot, call, tier, false)

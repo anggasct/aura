@@ -7,21 +7,47 @@ import (
 
 const EventKindCanvasInteraction = "canvas.interaction.v1"
 
+type SessionPace string
+
+const (
+	SessionPaceFast     SessionPace = "fast"
+	SessionPaceBalanced SessionPace = "balanced"
+	SessionPaceThorough SessionPace = "thorough"
+)
+
+func (p SessionPace) Valid() bool {
+	switch p {
+	case "", SessionPaceFast, SessionPaceBalanced, SessionPaceThorough:
+		return true
+	default:
+		return false
+	}
+}
+
+type SessionOptions struct {
+	Pace  SessionPace `json:"pace,omitempty"`
+	Model string      `json:"model,omitempty"`
+	Skill string      `json:"skill,omitempty"`
+	Learn *bool       `json:"learn,omitempty"`
+}
+
 type Session struct {
-	ID               string
-	OwnerID          string
-	AgentID          string
-	Origin           string
-	DeliveryMode     DeliveryMode
-	Title            string
-	TitleLocked      bool
-	ProjectID        string
-	ApprovalMode     string
-	SandboxMode      string
-	SandboxExpiresAt *time.Time
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
-	Metadata         json.RawMessage
+	ID                string
+	OwnerID           string
+	AgentID           string
+	Origin            string
+	DeliveryMode      DeliveryMode
+	Title             string
+	TitleLocked       bool
+	ProjectID         string
+	ApprovalMode      string
+	ApprovalExpiresAt *time.Time
+	SandboxMode       string
+	SandboxExpiresAt  *time.Time
+	Options           SessionOptions
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	Metadata          json.RawMessage
 }
 
 type Event struct {

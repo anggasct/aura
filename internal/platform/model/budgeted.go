@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/anggasct/aura/internal/platform/halt"
 	aurallm "github.com/anggasct/aura/internal/platform/llm"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
 
@@ -21,6 +23,7 @@ type BudgetedSourceOptions struct {
 	Ledger      *usage.Ledger
 	Config      func() (Config, map[string]ModelRoute)
 	Attribution usage.Attribution
+	HaltGate    halt.Gate
 	Logger      *slog.Logger
 }
 
@@ -29,6 +32,7 @@ type BudgetedSource struct {
 	ledger      *usage.Ledger
 	config      func() (Config, map[string]ModelRoute)
 	attribution usage.Attribution
+	haltGate    halt.Gate
 	logger      *slog.Logger
 }
 
@@ -49,6 +53,7 @@ func NewBudgetedSource(opts *BudgetedSourceOptions) (*BudgetedSource, error) {
 		ledger:      opts.Ledger,
 		config:      opts.Config,
 		attribution: attr,
+		haltGate:    opts.HaltGate,
 		logger:      logger,
 	}, nil
 }
@@ -80,6 +85,7 @@ func (s *BudgetedSource) WithAttribution(attr *usage.Attribution) *BudgetedSourc
 		ledger:      s.ledger,
 		config:      s.config,
 		attribution: merged,
+		haltGate:    s.haltGate,
 		logger:      s.logger,
 	}
 }
@@ -92,15 +98,18 @@ func (s *BudgetedSource) LLMWithAttribution(ctx context.Context, name string, at
 	if s == nil || s.source == nil {
 		return nil, newError(ErrorCodeInvalidArgument, name, "", "budgeted model source is not configured")
 	}
+	if err := halt.Check(ctx, s.haltGate, principal.OwnerID); err != nil {
+		return nil, err
+	}
 	inner, err := s.source.LLM(ctx, name)
 	if err != nil {
 		return nil, err
 	}
 	if s.ledger == nil {
-		return inner, nil
+		return halt.WrapLLM(inner, s.haltGate, principal.OwnerID), nil
 	}
 	if _, already := inner.(*usage.Budgeted); already {
-		return inner, nil
+		return halt.WrapLLM(inner, s.haltGate, principal.OwnerID), nil
 	}
 	defID := s.resolveDefinitionID(name)
 	merged := s.attribution
@@ -124,7 +133,11 @@ func (s *BudgetedSource) LLMWithAttribution(ctx context.Context, name string, at
 	if merged.BudgetPool == "" {
 		merged.BudgetPool = usage.PoolChat
 	}
-	return usage.NewBudgeted(inner, s.ledger, defID, &merged, s.logger)
+	budgeted, err := usage.NewBudgeted(inner, s.ledger, defID, &merged, s.logger)
+	if err != nil {
+		return nil, err
+	}
+	return halt.WrapLLM(budgeted, s.haltGate, principal.OwnerID), nil
 }
 
 func (s *BudgetedSource) resolveDefinitionID(name string) string {

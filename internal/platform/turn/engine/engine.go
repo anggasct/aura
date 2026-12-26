@@ -17,6 +17,8 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/halt"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/turn/channelhost"
 	runtimesessions "github.com/anggasct/aura/internal/platform/turn/sessions"
@@ -43,6 +45,7 @@ type Deps struct {
 	LiveEvents             LiveEventSource
 	Channels               []runtimechannelhost.ChannelPort
 	SpeechReplySynthesizer SpeechReplySynthesizer
+	HaltGate               halt.Gate
 }
 
 type SpeechReplyRequest struct {
@@ -94,6 +97,7 @@ type Engine struct {
 	adapters       []runtimechannelhost.ChannelPort
 	delivered      map[string]time.Time
 	statusPoll     time.Duration
+	haltGate       halt.Gate
 
 	mu             sync.Mutex
 	sessions       map[string]*sessionQueue
@@ -161,6 +165,7 @@ func New(deps *Deps) (*Engine, error) {
 		sesKeys:        make(map[string]struct{}),
 		adapters:       slices.Clone(d.Channels),
 		delivered:      make(map[string]time.Time),
+		haltGate:       d.HaltGate,
 	}
 	if engine.taintReader == nil {
 		if tr, ok := d.Events.(turnstore.TaintReader); ok {
@@ -460,6 +465,11 @@ func (e *Engine) claim(ctx context.Context, req *turn.TurnRequest, sub *subscrib
 	}
 	if req.Origin == "" {
 		return claimResult{}, invalidArgument("origin must not be empty")
+	}
+	if e.haltGate != nil {
+		if err := halt.Check(ctx, e.haltGate, principal.OwnerID); err != nil {
+			return claimResult{}, err
+		}
 	}
 	if req.TurnID == "" {
 		req.TurnID = NewTurnID()
@@ -1231,6 +1241,29 @@ func (e *Engine) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 		return e.cancelDurableFallback(ctx, sessionID, turnID, durableRT, sessionStore)
 	}
 	return false, nil
+}
+
+func (e *Engine) CancelAllActiveTurns(ctx context.Context) int {
+	if e == nil {
+		return 0
+	}
+	type pair struct {
+		sessionID string
+		turnID    string
+	}
+	e.mu.Lock()
+	targets := make([]pair, 0, len(e.turns))
+	for turnID, t := range e.turns {
+		targets = append(targets, pair{sessionID: t.req.SessionID, turnID: turnID})
+	}
+	e.mu.Unlock()
+	cancelled := 0
+	for _, target := range targets {
+		if ok, err := e.CancelTurn(ctx, target.sessionID, target.turnID); err == nil && ok {
+			cancelled++
+		}
+	}
+	return cancelled
 }
 
 func (e *Engine) SessionActivity(sessionID string) (activeTurnID string, queued int) {

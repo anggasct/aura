@@ -15,6 +15,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -35,6 +36,10 @@ const (
 	DriverConcurrent
 )
 
+type HaltGate interface {
+	IsHalted(ctx context.Context, ownerID string) (bool, error)
+}
+
 type Options struct {
 	MaxConcurrentSteps int
 	HandlerName        string
@@ -43,6 +48,7 @@ type Options struct {
 	Tools              ToolRunner
 	Artifacts          ArtifactSink
 	Approvals          ApprovalRequester
+	HaltGate           HaltGate
 	Logger             logger
 	GeneratedBudget    Budget
 }
@@ -412,6 +418,11 @@ func goalDefinitionID(goalID string, planRev int, slotName string) string {
 }
 
 func (i *Interpreter) StartGoalRun(ctx context.Context, start *GoalRunStart) (*RunSummary, error) {
+	if i != nil && i.options != nil && i.options.HaltGate != nil {
+		if err := halt.Check(ctx, i.options.HaltGate, principal.OwnerID); err != nil {
+			return nil, err
+		}
+	}
 	if start == nil || strings.TrimSpace(start.GoalID) == "" || start.PlanRevision <= 0 || strings.TrimSpace(start.SlotName) == "" || strings.TrimSpace(start.DurableKey) == "" || start.Spec == nil || strings.TrimSpace(start.AgentID) == "" {
 		return nil, codedError(ErrorCodeInvalidArgument, "goal run start requires goal id, positive plan revision, slot name, durable key, spec, and agent id")
 	}
@@ -538,6 +549,11 @@ type startRequest struct {
 }
 
 func (i *Interpreter) start(ctx context.Context, req *startRequest) (*RunSummary, error) {
+	if i != nil && i.options != nil && i.options.HaltGate != nil {
+		if err := halt.Check(ctx, i.options.HaltGate, principal.OwnerID); err != nil {
+			return nil, err
+		}
+	}
 	compiled, ok := i.compiledFor(ctx, req.definitionID, 0)
 	if !ok {
 		return nil, codedError(ErrorCodeDefinitionNotFound, "definition "+req.definitionID+" is not loaded")

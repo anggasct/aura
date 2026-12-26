@@ -31,6 +31,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/imagegen"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/security"
@@ -63,6 +64,7 @@ type SessionStore interface {
 	SetSessionTitle(ctx context.Context, sessionID, title string, manual bool) (updated bool, saved string, err error)
 	SetSessionProject(ctx context.Context, ownerID, sessionID, projectID string) error
 	SetSessionSecurityModes(ctx context.Context, req *turnstore.SetSessionSecurityModesRequest) (turnstore.SessionSecurityModes, error)
+	SetSessionOptions(ctx context.Context, req *turnstore.SetSessionOptionsRequest) (turn.SessionOptions, error)
 	DeleteOwnerSession(ctx context.Context, req *turnstore.DeleteSessionRequest) (turnstore.DeleteSessionResult, error)
 }
 
@@ -175,6 +177,9 @@ type HandlerOptions struct {
 	MinClientVersions     map[string]string
 	Projects              *workspace.ProjectStore
 	SecurityPolicy        *security.Policy
+	HaltGate              halt.Gate
+	Safety                SafetyService
+	ChatOptions           ChatOptionsCatalog
 	RemoteWorkspace       RemoteWorkspaceReader
 	WorkspaceRoot         string
 	WorkspaceCheckpoints  WorkspaceCheckpointReader
@@ -182,6 +187,7 @@ type HandlerOptions struct {
 	DraftKeys             DraftKeyStore
 	InboxNotifier         InboxNotifier
 	Clock                 func() time.Time
+	OwnerLocation         func() *time.Location
 	Logger                *slog.Logger
 }
 
@@ -247,6 +253,9 @@ type Handler struct {
 	minClientVers         map[string]string
 	projects              *workspace.ProjectStore
 	securityPolicy        *security.Policy
+	haltGate              halt.Gate
+	safety                SafetyService
+	chatOptions           ChatOptionsCatalog
 	remoteWorkspace       RemoteWorkspaceReader
 	workspaceRoot         string
 	workspaceCheckpoints  WorkspaceCheckpointReader
@@ -269,6 +278,7 @@ type Handler struct {
 	activityEmitter       *ActivityEmitter
 	onInboxChanged        func(ctx context.Context, ownerID string)
 	clock                 func() time.Time
+	ownerLoc              func() *time.Location
 	logger                *slog.Logger
 	async                 *asyncCommands
 
@@ -371,6 +381,9 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		minClientVers:            maps.Clone(opts.MinClientVersions),
 		projects:                 opts.Projects,
 		securityPolicy:           opts.SecurityPolicy,
+		haltGate:                 opts.HaltGate,
+		safety:                   opts.Safety,
+		chatOptions:              opts.ChatOptions,
 		remoteWorkspace:          opts.RemoteWorkspace,
 		workspaceRoot:            opts.WorkspaceRoot,
 		workspaceCheckpoints:     opts.WorkspaceCheckpoints,
@@ -391,6 +404,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		activityEmitter:          opts.ActivityEmitter,
 		onInboxChanged:           opts.OnInboxChanged,
 		clock:                    clock,
+		ownerLoc:                 opts.OwnerLocation,
 		logger:                   logger,
 		publicLimiter:            newFixedWindowLimiter(publicRatePerMin, clock),
 		pairStatusLimiter:        newFixedWindowLimiter(pairStatusRatePerMin, clock),
@@ -704,8 +718,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "device rate limit exceeded")
 		return
 	}
+	if h.checkHaltedMutation(w, r, dev, path) {
+		return
+	}
 
 	switch {
+	case path == "/v1/app/safety":
+		h.routeSafety(w, r, dev, "")
+		return
+	case strings.HasPrefix(path, "/v1/app/safety/"):
+		h.routeSafety(w, r, dev, strings.TrimPrefix(path, "/v1/app/safety/"))
+		return
 	case path == "/v1/app/realtime" && r.Method == http.MethodGet:
 		h.handleRealtimeWS(w, r, dev, authCtx)
 		return
@@ -1678,10 +1701,17 @@ type sessionListItem struct {
 	ApprovalMode         string            `json:"approval_mode,omitempty"`
 	ApprovalSource       string            `json:"approval_source,omitempty"`
 	ApprovalModeOverride string            `json:"approval_mode_override,omitempty"`
+	ApprovalExpiresAt    string            `json:"approval_expires_at,omitempty"`
 	SandboxMode          string            `json:"sandbox_mode,omitempty"`
 	SandboxSource        string            `json:"sandbox_source,omitempty"`
 	SandboxModeOverride  string            `json:"sandbox_mode_override,omitempty"`
 	SandboxExpiresAt     string            `json:"sandbox_expires_at,omitempty"`
+	Pace                 string            `json:"pace,omitempty"`
+	Model                string            `json:"model,omitempty"`
+	Skill                string            `json:"skill,omitempty"`
+	Learn                *bool             `json:"learn,omitempty"`
+	PacesAvailable       []string          `json:"paces_available,omitempty"`
+	ModelsAvailable      []ChatModelOption `json:"models_available,omitempty"`
 	Team                 SessionTeamCounts `json:"team"`
 	NeedsYou             int               `json:"needs_you"`
 }
@@ -1706,7 +1736,7 @@ func (p *patchString) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (h *Handler) populateSessionSecurityFromSnapshot(item *sessionListItem, overrideApproval, overrideSandbox string, overrideExpires *time.Time, proj *workspace.Project, snap *security.BaseSnapshot) {
+func (h *Handler) populateSessionSecurityFromSnapshot(item *sessionListItem, overrideApproval string, overrideApprovalExpires *time.Time, overrideSandbox string, overrideExpires *time.Time, proj *workspace.Project, snap *security.BaseSnapshot) {
 	if item == nil {
 		return
 	}
@@ -1717,14 +1747,19 @@ func (h *Handler) populateSessionSecurityFromSnapshot(item *sessionListItem, ove
 		var scoped security.ScopedOverrides
 		if proj != nil {
 			scoped.ProjectApprovalMode = security.ApprovalMode(strings.TrimSpace(proj.DefaultApprovalMode))
+			scoped.ProjectApprovalExpiresAt = proj.ApprovalExpiresAt
 			scoped.ProjectSandboxMode = security.SandboxMode(strings.TrimSpace(proj.DefaultSandboxMode))
 		}
 		scoped.SessionApprovalMode = security.ApprovalMode(strings.TrimSpace(overrideApproval))
+		scoped.SessionApprovalExpiresAt = overrideApprovalExpires
 		scoped.SessionSandboxMode = security.SandboxMode(strings.TrimSpace(overrideSandbox))
 		scoped.SessionSandboxExpiresAt = overrideExpires
-		eff := h.securityPolicy.ResolveEffective(snap, principal.ClassOwner, origin, scoped)
+		eff := h.securityPolicy.ResolveEffective(snap, principal.ClassOwner, origin, &scoped)
 		item.ApprovalMode = string(eff.ApprovalMode)
 		item.ApprovalSource = eff.ApprovalSource
+		if eff.ApprovalExpiresAt != nil && !eff.ApprovalExpiresAt.IsZero() {
+			item.ApprovalExpiresAt = eff.ApprovalExpiresAt.UTC().Format(time.RFC3339Nano)
+		}
 		item.SandboxMode = string(eff.SandboxMode)
 		item.SandboxSource = eff.SandboxSource
 		if eff.SandboxExpiresAt != nil && !eff.SandboxExpiresAt.IsZero() {
@@ -1735,6 +1770,14 @@ func (h *Handler) populateSessionSecurityFromSnapshot(item *sessionListItem, ove
 	item.ApprovalMode = cmp.Or(overrideApproval, string(security.ApprovalModeAutoSafe))
 	if overrideApproval != "" {
 		item.ApprovalSource = security.SourceSession
+		if overrideApproval == string(security.ApprovalModeBypass) && overrideApprovalExpires != nil && !overrideApprovalExpires.IsZero() {
+			if !h.clock().UTC().Before(overrideApprovalExpires.UTC()) {
+				item.ApprovalMode = string(security.ApprovalModeAutoSafe)
+				item.ApprovalSource = security.SourceConfig
+			} else {
+				item.ApprovalExpiresAt = overrideApprovalExpires.UTC().Format(time.RFC3339Nano)
+			}
+		}
 	} else {
 		item.ApprovalSource = security.SourceConfig
 	}
@@ -1751,7 +1794,7 @@ func (h *Handler) populateSessionSecurityFromSnapshot(item *sessionListItem, ove
 	}
 }
 
-func (h *Handler) populateSessionSecurity(ctx context.Context, ownerID string, item *sessionListItem, overrideApproval, overrideSandbox string, overrideExpires *time.Time) {
+func (h *Handler) populateSessionSecurity(ctx context.Context, ownerID string, item *sessionListItem, overrideApproval string, overrideApprovalExpires *time.Time, overrideSandbox string, overrideExpires *time.Time) {
 	if item == nil {
 		return
 	}
@@ -1766,6 +1809,9 @@ func (h *Handler) populateSessionSecurity(ctx context.Context, ownerID string, i
 		})
 		item.ApprovalMode = string(eff.ApprovalMode)
 		item.ApprovalSource = eff.ApprovalSource
+		if eff.ApprovalExpiresAt != nil && !eff.ApprovalExpiresAt.IsZero() {
+			item.ApprovalExpiresAt = eff.ApprovalExpiresAt.UTC().Format(time.RFC3339Nano)
+		}
 		item.SandboxMode = string(eff.SandboxMode)
 		item.SandboxSource = eff.SandboxSource
 		if eff.SandboxExpiresAt != nil && !eff.SandboxExpiresAt.IsZero() {
@@ -1776,6 +1822,14 @@ func (h *Handler) populateSessionSecurity(ctx context.Context, ownerID string, i
 	item.ApprovalMode = cmp.Or(overrideApproval, string(security.ApprovalModeAutoSafe))
 	if overrideApproval != "" {
 		item.ApprovalSource = security.SourceSession
+		if overrideApproval == string(security.ApprovalModeBypass) && overrideApprovalExpires != nil && !overrideApprovalExpires.IsZero() {
+			if !h.clock().UTC().Before(overrideApprovalExpires.UTC()) {
+				item.ApprovalMode = string(security.ApprovalModeAutoSafe)
+				item.ApprovalSource = security.SourceConfig
+			} else {
+				item.ApprovalExpiresAt = overrideApprovalExpires.UTC().Format(time.RFC3339Nano)
+			}
+		}
 	} else {
 		item.ApprovalSource = security.SourceConfig
 	}
@@ -1887,7 +1941,8 @@ func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request, de
 		item.ProjectHostKind = projMeta.HostKind()
 		item.ProjectFolderCount = len(projMeta.Folders)
 	}
-	h.populateSessionSecurity(r.Context(), dev.OwnerID, &item, "", "", nil)
+	h.populateSessionSecurity(r.Context(), dev.OwnerID, &item, "", nil, "", nil)
+	h.populateSessionChatOptions(r.Context(), &item, sess.AgentID, sess.Options)
 	writeJSON(w, http.StatusCreated, struct {
 		Session sessionListItem `json:"session"`
 	}{Session: item})
@@ -1966,7 +2021,8 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request, dev
 				item.ProjectFolderCount = len(proj.Folders)
 			}
 		}
-		h.populateSessionSecurityFromSnapshot(&item, page.Sessions[i].ApprovalMode, page.Sessions[i].SandboxMode, page.Sessions[i].SandboxExpiresAt, projPtr, effectiveSnap)
+		h.populateSessionSecurityFromSnapshot(&item, page.Sessions[i].ApprovalMode, page.Sessions[i].ApprovalExpiresAt, page.Sessions[i].SandboxMode, page.Sessions[i].SandboxExpiresAt, projPtr, effectiveSnap)
+		h.populateSessionChatOptions(r.Context(), &item, page.Sessions[i].AgentID, page.Sessions[i].Options)
 		items[i] = item
 	}
 	writeJSON(w, http.StatusOK, struct {
@@ -2339,6 +2395,78 @@ func (h *Handler) handleContinueSession(w http.ResponseWriter, r *http.Request, 
 	})
 }
 
+func (h *Handler) resolveSessionEffectivePosture(
+	ctx context.Context,
+	originStr string,
+	proj *workspace.Project,
+	overrideApproval string,
+	overrideApprovalExpires *time.Time,
+	overrideSandbox string,
+	overrideSandboxExpires *time.Time,
+) security.EffectiveModes {
+	origin := turn.Origin(cmp.Or(strings.TrimSpace(originStr), string(turn.OriginApp)))
+	if h != nil && h.securityPolicy != nil {
+		snap := h.securityPolicy.LoadBaseSnapshot(ctx)
+		var scoped security.ScopedOverrides
+		if proj != nil {
+			scoped.ProjectApprovalMode = security.ApprovalMode(strings.TrimSpace(proj.DefaultApprovalMode))
+			scoped.ProjectApprovalExpiresAt = proj.ApprovalExpiresAt
+			scoped.ProjectSandboxMode = security.SandboxMode(strings.TrimSpace(proj.DefaultSandboxMode))
+		}
+		scoped.SessionApprovalMode = security.ApprovalMode(strings.TrimSpace(overrideApproval))
+		scoped.SessionApprovalExpiresAt = overrideApprovalExpires
+		scoped.SessionSandboxMode = security.SandboxMode(strings.TrimSpace(overrideSandbox))
+		scoped.SessionSandboxExpiresAt = overrideSandboxExpires
+		return h.securityPolicy.ResolveEffective(&snap, principal.ClassOwner, origin, &scoped)
+	}
+	now := h.clock().UTC()
+	appMode := security.ApprovalModeAutoSafe
+	var appExp *time.Time
+	if proj != nil {
+		if pm := security.ApprovalMode(strings.TrimSpace(proj.DefaultApprovalMode)); pm.Valid() {
+			if pm != security.ApprovalModeBypass || proj.ApprovalExpiresAt == nil || now.Before(proj.ApprovalExpiresAt.UTC()) {
+				appMode = pm
+				if pm == security.ApprovalModeBypass {
+					appExp = proj.ApprovalExpiresAt
+				}
+			}
+		}
+	}
+	if sm := security.ApprovalMode(strings.TrimSpace(overrideApproval)); sm.Valid() {
+		if sm != security.ApprovalModeBypass || overrideApprovalExpires == nil || now.Before(overrideApprovalExpires.UTC()) {
+			appMode = sm
+			if sm == security.ApprovalModeBypass {
+				appExp = overrideApprovalExpires
+			} else {
+				appExp = nil
+			}
+		}
+	}
+	sbMode := security.SandboxModeEnforce
+	var sbExp *time.Time
+	if proj != nil {
+		if ps := security.SandboxMode(strings.TrimSpace(proj.DefaultSandboxMode)); ps.Valid() {
+			sbMode = ps
+		}
+	}
+	if ss := security.SandboxMode(strings.TrimSpace(overrideSandbox)); ss.Valid() {
+		if ss != security.SandboxModeNone || overrideSandboxExpires == nil || now.Before(overrideSandboxExpires.UTC()) {
+			sbMode = ss
+			if ss == security.SandboxModeNone {
+				sbExp = overrideSandboxExpires
+			} else {
+				sbExp = nil
+			}
+		}
+	}
+	return security.EffectiveModes{
+		ApprovalMode:      appMode,
+		ApprovalExpiresAt: appExp,
+		SandboxMode:       sbMode,
+		SandboxExpiresAt:  sbExp,
+	}
+}
+
 func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, sessionID string) {
 	if h.sessions == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "session store is unavailable")
@@ -2349,10 +2477,18 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 		return
 	}
 	var body struct {
-		ProjectID    patchString `json:"project_id"`
-		ApprovalMode patchString `json:"approval_mode"`
-		SandboxMode  patchString `json:"sandbox_mode"`
-		SandboxTTL   string      `json:"sandbox_ttl,omitempty"`
+		ProjectID     patchString                  `json:"project_id"`
+		ApprovalMode  patchString                  `json:"approval_mode"`
+		ApprovalTTL   string                       `json:"approval_ttl,omitempty"`
+		SandboxMode   patchString                  `json:"sandbox_mode"`
+		SandboxTTL    string                       `json:"sandbox_ttl,omitempty"`
+		Pace          patchString                  `json:"pace"`
+		Model         patchString                  `json:"model"`
+		Skill         patchString                  `json:"skill"`
+		Learn         *bool                        `json:"learn,omitempty"`
+		RequestDigest string                       `json:"request_digest,omitempty"`
+		PreviewDigest string                       `json:"preview_digest,omitempty"`
+		UnlockProof   *durable.ApprovalUnlockProof `json:"unlock_proof,omitempty"`
 	}
 	if !decodeJSONBody(w, r, &body) {
 		return
@@ -2381,14 +2517,23 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 	}
 
 	var parsedTTL time.Duration
-	hasTTL := strings.TrimSpace(body.SandboxTTL) != ""
-	modifiesSecurity := body.ApprovalMode.Present || body.SandboxMode.Present || hasTTL
+	hasSandboxTTL := strings.TrimSpace(body.SandboxTTL) != ""
+	hasApprovalTTL := strings.TrimSpace(body.ApprovalTTL) != ""
+	modifiesSecurity := body.ApprovalMode.Present || hasApprovalTTL || body.SandboxMode.Present || hasSandboxTTL
+	modifiesChatOptions := body.Pace.Present || body.Model.Present || body.Skill.Present || body.Learn != nil
 	if modifiesSecurity {
 		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
 			return
 		}
 	}
-	if hasTTL {
+	if body.Pace.Present {
+		p := turn.SessionPace(strings.ToLower(strings.TrimSpace(body.Pace.Value)))
+		if !p.Valid() {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "pace must be fast, balanced, thorough, or empty")
+			return
+		}
+	}
+	if hasSandboxTTL {
 		d, err := time.ParseDuration(strings.TrimSpace(body.SandboxTTL))
 		if err != nil {
 			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "sandbox_ttl must be a valid duration such as 15m, 30m, or 1h")
@@ -2396,6 +2541,10 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 		}
 		if err := security.ValidateSandboxTTL(d); err != nil {
 			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, err.Error())
+			return
+		}
+		if !dev.HasCapability(appdevice.CapabilityConfigAdmin) && d > security.MaxNonAdminTTL {
+			writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "devices without settings permission can set full access for at most 1 hour")
 			return
 		}
 		parsedTTL = d
@@ -2426,13 +2575,125 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 		writeFaultError(w, err)
 		return
 	}
-	if !body.SandboxMode.Present && hasTTL && parsedTTL == 0 &&
+	if !body.SandboxMode.Present && hasSandboxTTL && parsedTTL == 0 &&
 		strings.EqualFold(strings.TrimSpace(sess.SandboxMode), string(security.SandboxModeNone)) &&
 		!dev.HasCapability(appdevice.CapabilityConfigAdmin) {
 		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "permanent sandbox_mode=none requires config_admin capability or a bounded sandbox_ttl")
 		return
 	}
+
+	var beforeProj *workspace.Project
+	if strings.TrimSpace(sess.ProjectID) != "" && h.projects != nil {
+		if loaded, pErr := h.projects.GetProject(r.Context(), dev.OwnerID, sess.ProjectID); pErr == nil {
+			p := loaded
+			beforeProj = &p
+		}
+	}
+	afterProj := beforeProj
 	effectiveProjectID := sess.ProjectID
+	if body.ProjectID.Present {
+		effectiveProjectID = projectID
+		afterProj = validatedProj
+	}
+
+	nextApproval := sess.ApprovalMode
+	if body.ApprovalMode.Present {
+		nextApproval = strings.ToLower(strings.TrimSpace(body.ApprovalMode.Value))
+	}
+	nextApprovalExpires := sess.ApprovalExpiresAt
+	updateApprovalExpiry := false
+	if body.ApprovalMode.Present || hasApprovalTTL {
+		if nextApproval != string(security.ApprovalModeBypass) {
+			nextApprovalExpires = nil
+			updateApprovalExpiry = true
+		} else {
+			parsedExp, expStatus, expCode, expMsg := resolveApprovalExpiryInput(
+				body.ApprovalTTL,
+				nextApproval,
+				dev,
+				h.clock().UTC(),
+				h.ownerLocation(),
+			)
+			if expStatus != 0 {
+				writeAppError(w, expStatus, expCode, expMsg)
+				return
+			}
+			nextApprovalExpires = parsedExp
+			updateApprovalExpiry = true
+		}
+	}
+
+	nextSandbox := sess.SandboxMode
+	nextSandboxExpires := sess.SandboxExpiresAt
+	if body.SandboxMode.Present {
+		nextSandbox = strings.ToLower(strings.TrimSpace(body.SandboxMode.Value))
+		if nextSandbox == string(security.SandboxModeNone) && parsedTTL > 0 {
+			exp := h.clock().UTC().Add(parsedTTL)
+			nextSandboxExpires = &exp
+		} else {
+			nextSandboxExpires = nil
+		}
+	} else if hasSandboxTTL {
+		if strings.EqualFold(nextSandbox, string(security.SandboxModeNone)) && parsedTTL > 0 {
+			exp := h.clock().UTC().Add(parsedTTL)
+			nextSandboxExpires = &exp
+		} else {
+			nextSandboxExpires = nil
+		}
+	}
+
+	beforeEff := h.resolveSessionEffectivePosture(
+		r.Context(),
+		sess.Origin,
+		beforeProj,
+		sess.ApprovalMode,
+		sess.ApprovalExpiresAt,
+		sess.SandboxMode,
+		sess.SandboxExpiresAt,
+	)
+	afterEff := h.resolveSessionEffectivePosture(
+		r.Context(),
+		sess.Origin,
+		afterProj,
+		nextApproval,
+		nextApprovalExpires,
+		nextSandbox,
+		nextSandboxExpires,
+	)
+	loosens := security.IsApprovalLoosening(beforeEff.ApprovalMode, afterEff.ApprovalMode) ||
+		security.IsSandboxLoosening(beforeEff.SandboxMode, afterEff.SandboxMode) ||
+		(beforeEff.ApprovalMode == security.ApprovalModeBypass && afterEff.ApprovalMode == security.ApprovalModeBypass && isExpiryLoosening(beforeEff.ApprovalExpiresAt, afterEff.ApprovalExpiresAt)) ||
+		(beforeEff.SandboxMode == security.SandboxModeNone && afterEff.SandboxMode == security.SandboxModeNone && isExpiryLoosening(beforeEff.SandboxExpiresAt, afterEff.SandboxExpiresAt))
+	if loosens {
+		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
+		payloadSHA, shaErr := ComputeSessionSecurityPayloadSHA256(
+			sess.ID,
+			effectiveProjectID,
+			nextApproval,
+			body.ApprovalTTL,
+			nextSandbox,
+			body.SandboxTTL,
+		)
+		if shaErr != nil {
+			writeAppError(w, http.StatusInternalServerError, ErrorCodeUnavailable, "failed to hash session security payload")
+			return
+		}
+		if status, code, msg := h.verifySafetyUnlockProof(
+			r.Context(),
+			dev,
+			SafetySessionSecurityOp,
+			payloadSHA,
+			body.RequestDigest,
+			body.PreviewDigest,
+			body.UnlockProof,
+		); status != 0 {
+			writeAppError(w, status, code, msg)
+			return
+		}
+	}
+
 	if body.ProjectID.Present {
 		if err := h.sessions.SetSessionProject(r.Context(), dev.OwnerID, sess.ID, projectID); err != nil {
 			switch {
@@ -2449,23 +2710,25 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 			}
 			return
 		}
-		effectiveProjectID = projectID
 	}
 
 	overrideApproval := sess.ApprovalMode
+	overrideApprovalExpires := sess.ApprovalExpiresAt
 	overrideSandbox := sess.SandboxMode
 	overrideExpires := sess.SandboxExpiresAt
-	if body.ApprovalMode.Present || body.SandboxMode.Present || hasTTL {
+	if modifiesSecurity {
 		req := &turnstore.SetSessionSecurityModesRequest{
-			OwnerID:   dev.OwnerID,
-			SessionID: sess.ID,
+			OwnerID:              dev.OwnerID,
+			SessionID:            sess.ID,
+			ApprovalExpiresAt:    nextApprovalExpires,
+			UpdateApprovalExpiry: updateApprovalExpiry,
 		}
 		if body.ApprovalMode.Present {
-			v := body.ApprovalMode.Value
+			v := nextApproval
 			req.ApprovalMode = &v
 		}
 		if body.SandboxMode.Present {
-			v := body.SandboxMode.Value
+			v := nextSandbox
 			req.SandboxMode = &v
 			if strings.EqualFold(v, string(security.SandboxModeNone)) && parsedTTL > 0 {
 				exp := h.clock().UTC().Add(parsedTTL)
@@ -2474,7 +2737,7 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 			} else {
 				req.UpdateSandboxExpiry = true
 			}
-		} else if hasTTL {
+		} else if hasSandboxTTL {
 			if parsedTTL > 0 {
 				exp := h.clock().UTC().Add(parsedTTL)
 				req.SandboxExpiresAt = &exp
@@ -2496,18 +2759,63 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 			return
 		}
 		overrideApproval = savedModes.ApprovalMode
+		overrideApprovalExpires = savedModes.ApprovalExpiresAt
 		overrideSandbox = savedModes.SandboxMode
 		overrideExpires = savedModes.SandboxExpiresAt
 	}
 
+	effectiveOptions := sess.Options
+	if modifiesChatOptions {
+		if body.Model.Present {
+			modelID := strings.TrimSpace(body.Model.Value)
+			if modelID != "" && h.chatOptions != nil {
+				localOnly := h.chatOptions.IsLocalOnly(r.Context(), sess.AgentID)
+				if _, vErr := h.chatOptions.ValidateModel(r.Context(), sess.AgentID, modelID, localOnly); vErr != nil {
+					if fault.HasCode(vErr, ErrorCodeForbidden) {
+						writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, vErr.Error())
+						return
+					}
+					writeAppError(w, http.StatusConflict, ErrorCodeModelUnavailable, vErr.Error())
+					return
+				}
+			}
+		}
+		optReq := &turnstore.SetSessionOptionsRequest{
+			OwnerID:   dev.OwnerID,
+			SessionID: sess.ID,
+			Learn:     body.Learn,
+		}
+		if body.Pace.Present {
+			p := turn.SessionPace(strings.ToLower(strings.TrimSpace(body.Pace.Value)))
+			optReq.Pace = &p
+		}
+		if body.Model.Present {
+			m := strings.TrimSpace(body.Model.Value)
+			optReq.Model = &m
+		}
+		if body.Skill.Present {
+			sk := strings.TrimSpace(body.Skill.Value)
+			optReq.Skill = &sk
+		}
+		savedOpts, oErr := h.sessions.SetSessionOptions(r.Context(), optReq)
+		if oErr != nil {
+			writeFaultError(w, oErr)
+			return
+		}
+		effectiveOptions = savedOpts
+	}
+
 	resp := h.buildSessionUpdatedPayload(r.Context(), dev.OwnerID, &turn.Session{
-		ID:               sess.ID,
-		Origin:           sess.Origin,
-		ProjectID:        effectiveProjectID,
-		ApprovalMode:     overrideApproval,
-		SandboxMode:      overrideSandbox,
-		SandboxExpiresAt: overrideExpires,
-	}, validatedProj)
+		ID:                sess.ID,
+		AgentID:           sess.AgentID,
+		Origin:            sess.Origin,
+		ProjectID:         effectiveProjectID,
+		ApprovalMode:      overrideApproval,
+		ApprovalExpiresAt: overrideApprovalExpires,
+		SandboxMode:       overrideSandbox,
+		SandboxExpiresAt:  overrideExpires,
+		Options:           effectiveOptions,
+	}, afterProj)
 	if h.hub != nil {
 		if raw, mErr := json.Marshal(resp); mErr == nil {
 			h.hub.Publish(dev.OwnerID, &turn.HubFrame{
@@ -2522,19 +2830,26 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 }
 
 type sessionUpdatedPayload struct {
-	SessionID            string  `json:"session_id"`
-	ProjectID            *string `json:"project_id"`
-	ProjectSlug          string  `json:"project_slug,omitempty"`
-	ProjectName          string  `json:"project_name,omitempty"`
-	ProjectHostKind      string  `json:"project_host_kind,omitempty"`
-	ProjectFolderCount   int     `json:"project_folder_count,omitempty"`
-	ApprovalMode         string  `json:"approval_mode,omitempty"`
-	ApprovalSource       string  `json:"approval_source,omitempty"`
-	ApprovalModeOverride string  `json:"approval_mode_override,omitempty"`
-	SandboxMode          string  `json:"sandbox_mode,omitempty"`
-	SandboxSource        string  `json:"sandbox_source,omitempty"`
-	SandboxModeOverride  string  `json:"sandbox_mode_override,omitempty"`
-	SandboxExpiresAt     string  `json:"sandbox_expires_at,omitempty"`
+	SessionID            string            `json:"session_id"`
+	ProjectID            *string           `json:"project_id"`
+	ProjectSlug          string            `json:"project_slug,omitempty"`
+	ProjectName          string            `json:"project_name,omitempty"`
+	ProjectHostKind      string            `json:"project_host_kind,omitempty"`
+	ProjectFolderCount   int               `json:"project_folder_count,omitempty"`
+	ApprovalMode         string            `json:"approval_mode,omitempty"`
+	ApprovalSource       string            `json:"approval_source,omitempty"`
+	ApprovalModeOverride string            `json:"approval_mode_override,omitempty"`
+	ApprovalExpiresAt    string            `json:"approval_expires_at,omitempty"`
+	SandboxMode          string            `json:"sandbox_mode,omitempty"`
+	SandboxSource        string            `json:"sandbox_source,omitempty"`
+	SandboxModeOverride  string            `json:"sandbox_mode_override,omitempty"`
+	SandboxExpiresAt     string            `json:"sandbox_expires_at,omitempty"`
+	Pace                 string            `json:"pace,omitempty"`
+	Model                string            `json:"model,omitempty"`
+	Skill                string            `json:"skill,omitempty"`
+	Learn                *bool             `json:"learn,omitempty"`
+	PacesAvailable       []string          `json:"paces_available,omitempty"`
+	ModelsAvailable      []ChatModelOption `json:"models_available,omitempty"`
 }
 
 func (h *Handler) buildSessionUpdatedPayload(ctx context.Context, ownerID string, sess *turn.Session, knownProject *workspace.Project) sessionUpdatedPayload {
@@ -2546,7 +2861,7 @@ func (h *Handler) buildSessionUpdatedPayload(ctx context.Context, ownerID string
 			ProjectID: effectiveProjectID,
 		},
 	}
-	h.populateSessionSecurity(ctx, ownerID, &secView, sess.ApprovalMode, sess.SandboxMode, sess.SandboxExpiresAt)
+	h.populateSessionSecurity(ctx, ownerID, &secView, sess.ApprovalMode, sess.ApprovalExpiresAt, sess.SandboxMode, sess.SandboxExpiresAt)
 
 	var respProjID *string
 	var projSlug, projName, projHostKind string
@@ -2566,7 +2881,7 @@ func (h *Handler) buildSessionUpdatedPayload(ctx context.Context, ownerID string
 			projFolderCount = len(proj.Folders)
 		}
 	}
-	return sessionUpdatedPayload{
+	out := sessionUpdatedPayload{
 		SessionID:            sess.ID,
 		ProjectID:            respProjID,
 		ProjectSlug:          projSlug,
@@ -2576,10 +2891,36 @@ func (h *Handler) buildSessionUpdatedPayload(ctx context.Context, ownerID string
 		ApprovalMode:         secView.ApprovalMode,
 		ApprovalSource:       secView.ApprovalSource,
 		ApprovalModeOverride: secView.ApprovalModeOverride,
+		ApprovalExpiresAt:    secView.ApprovalExpiresAt,
 		SandboxMode:          secView.SandboxMode,
 		SandboxSource:        secView.SandboxSource,
 		SandboxModeOverride:  secView.SandboxModeOverride,
 		SandboxExpiresAt:     secView.SandboxExpiresAt,
+		Pace:                 string(sess.Options.Pace),
+		Model:                sess.Options.Model,
+		Skill:                sess.Options.Skill,
+		Learn:                sess.Options.Learn,
+	}
+	if h.chatOptions != nil {
+		localOnly := h.chatOptions.IsLocalOnly(ctx, sess.AgentID)
+		out.PacesAvailable = h.chatOptions.PacesAvailable(ctx, sess.AgentID, sess.Options.Model)
+		out.ModelsAvailable = h.chatOptions.ModelsAvailable(ctx, sess.AgentID, localOnly)
+	}
+	return out
+}
+
+func (h *Handler) populateSessionChatOptions(ctx context.Context, item *sessionListItem, agentID string, opts turn.SessionOptions) {
+	if item == nil {
+		return
+	}
+	item.Pace = string(opts.Pace)
+	item.Model = opts.Model
+	item.Skill = opts.Skill
+	item.Learn = opts.Learn
+	if h.chatOptions != nil {
+		localOnly := h.chatOptions.IsLocalOnly(ctx, agentID)
+		item.PacesAvailable = h.chatOptions.PacesAvailable(ctx, agentID, opts.Model)
+		item.ModelsAvailable = h.chatOptions.ModelsAvailable(ctx, agentID, localOnly)
 	}
 }
 
@@ -2736,6 +3077,32 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 	if err != nil {
 		return SubmitResult{}, "", err
 	}
+	effectiveTier := resolved.tierHint
+	effectiveEffort := resolved.effortHint
+	if effectiveTier == "" && effectiveEffort == "" {
+		switch sess.Options.Pace {
+		case turn.SessionPaceFast:
+			effectiveTier = runtimeingress.TierHintFast
+			effectiveEffort = runtimeingress.EffortLow
+		case turn.SessionPaceThorough:
+			effectiveTier = runtimeingress.TierHintDeep
+			effectiveEffort = runtimeingress.EffortHigh
+		case turn.SessionPaceBalanced:
+		}
+	}
+	effectiveSkill := resolved.skill
+	if effectiveSkill == nil && strings.TrimSpace(sess.Options.Skill) != "" && h.skills != nil {
+		if pin, sErr := h.skills.Activate(ctx, strings.TrimSpace(sess.Options.Skill)); sErr == nil {
+			effectiveSkill = &pin
+		}
+	}
+	pinnedModel := strings.TrimSpace(sess.Options.Model)
+	if pinnedModel != "" && h.chatOptions != nil {
+		localOnly := h.chatOptions.IsLocalOnly(ctx, sess.AgentID)
+		if _, vErr := h.chatOptions.ValidateModel(ctx, sess.AgentID, pinnedModel, localOnly); vErr != nil {
+			return SubmitResult{}, "", fault.Wrap(ErrorCodeModelUnavailable, vErr.Error(), vErr)
+		}
+	}
 	submitted, err := h.turns.Submit(ctx, &turn.TurnRequest{
 		TurnID:          reqTurnID,
 		SessionID:       sess.ID,
@@ -2746,9 +3113,10 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 		Parts:           parts,
 		IdempotencyKey:  strings.TrimSpace(idempotencyKey),
 		AgentID:         sess.AgentID,
-		TierHint:        resolved.tierHint,
-		EffortHint:      resolved.effortHint,
-		Skill:           resolved.skill,
+		TierHint:        effectiveTier,
+		EffortHint:      effectiveEffort,
+		ModelOverride:   pinnedModel,
+		Skill:           effectiveSkill,
 		ExecutionTarget: effectiveTarget,
 		StreamPartial:   true,
 	})
@@ -2764,8 +3132,21 @@ func (h *Handler) handleSendMessage(w http.ResponseWriter, r *http.Request, dev 
 		return
 	}
 	if inv, isCommand := h.slashInvocation(&body); isCommand {
+		if h.haltGate != nil && !strings.EqualFold(inv.Name, "stop") {
+			if halted, hErr := h.haltGate.IsHalted(r.Context(), dev.OwnerID); hErr != nil || halted {
+				writeAppError(w, http.StatusLocked, ErrorCodeAuraStopped, halt.OwnerStoppedReply)
+				return
+			}
+		}
 		h.handleSlashCommand(w, r, dev, sessionID, &inv, &body)
 		return
+	}
+	if h.haltGate != nil {
+		if halted, hErr := h.haltGate.IsHalted(r.Context(), dev.OwnerID); hErr != nil || halted {
+			h.recordHaltedOwnerMessage(r.Context(), dev, sessionID, body.Text)
+			writeAppError(w, http.StatusLocked, ErrorCodeAuraStopped, halt.OwnerStoppedReply)
+			return
+		}
 	}
 	resolved, err := h.resolveTurnOverrides(r.Context(), &body, nil)
 	if err != nil {
@@ -3527,8 +3908,10 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(appdevice.ErrorCodePairingLocked), string(appdevice.ErrorCodeCLILoginLocked), string(appdevice.ErrorCodeQRLoginLocked), string(ErrorCodeRateLimited):
 			status = http.StatusTooManyRequests
-		case string(ErrorCodeConflict), string(ErrorCodeConfigLocked), string(ErrorCodePhoneUnreachable), string(ErrorCodePushNotAvailable), string(appdevice.ErrorCodePairingUsed), string(appdevice.ErrorCodeDeviceLimit), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(appdevice.ErrorCodeWrongChoice), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), string(effect.ErrorCodeTransitionInvalid), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
+		case string(ErrorCodeConflict), string(ErrorCodeConfigLocked), string(ErrorCodeModelUnavailable), string(ErrorCodeSettingLocked), string(ErrorCodePhoneUnreachable), string(ErrorCodePushNotAvailable), string(appdevice.ErrorCodePairingUsed), string(appdevice.ErrorCodeDeviceLimit), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(appdevice.ErrorCodeWrongChoice), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), string(effect.ErrorCodeTransitionInvalid), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
 			status = http.StatusConflict
+		case string(ErrorCodeAuraStopped):
+			status = http.StatusLocked
 		case string(ErrorCodePayloadTooLarge):
 			status = http.StatusRequestEntityTooLarge
 		default:

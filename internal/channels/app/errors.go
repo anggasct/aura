@@ -44,6 +44,8 @@ const (
 	ErrorCodeOAuthIssuerChanged    ErrorCode = "oauth_issuer_changed"
 	ErrorCodeAppUnavailable        ErrorCode = "app_unavailable"
 	ErrorCodeAuraStopped           ErrorCode = "aura_stopped"
+	ErrorCodeModelUnavailable      ErrorCode = "model_unavailable"
+	ErrorCodeSettingLocked         ErrorCode = "setting_locked"
 )
 
 func invalidArg(msg string) error {

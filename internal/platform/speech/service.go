@@ -18,6 +18,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
@@ -34,6 +35,10 @@ type providerEntry struct {
 	circuit *resilience.Supervisor
 }
 
+type HaltGate interface {
+	IsHalted(ctx context.Context, ownerID string) (bool, error)
+}
+
 type ServiceOptions struct {
 	Config      Config
 	Ledger      *usage.Ledger
@@ -43,6 +48,7 @@ type ServiceOptions struct {
 	Logger      *slog.Logger
 	TempDir     string
 	Now         func() time.Time
+	HaltGate    HaltGate
 }
 
 type Service struct {
@@ -53,6 +59,7 @@ type Service struct {
 	logger    *slog.Logger
 	tempDir   string
 	now       func() time.Time
+	haltGate  HaltGate
 }
 
 func NewService(opts *ServiceOptions) (*Service, error) {
@@ -71,6 +78,7 @@ func NewService(opts *ServiceOptions) (*Service, error) {
 		meter       metric.Meter
 		logger      *slog.Logger
 		tempDir     string
+		haltGate    HaltGate
 	)
 	if opts != nil {
 		if opts.Now != nil {
@@ -82,6 +90,7 @@ func NewService(opts *ServiceOptions) (*Service, error) {
 		meter = opts.Meter
 		logger = opts.Logger
 		tempDir = opts.TempDir
+		haltGate = opts.HaltGate
 	}
 	if circuitCfg.Validate() != nil {
 		circuitCfg = resilience.DefaultCircuitConfig()
@@ -127,6 +136,7 @@ func NewService(opts *ServiceOptions) (*Service, error) {
 		logger:    logger,
 		tempDir:   tempDir,
 		now:       now,
+		haltGate:  haltGate,
 	}, nil
 }
 
@@ -236,6 +246,11 @@ func (s *Service) ttsCandidates(override string) ([]*providerEntry, error) {
 func (s *Service) Transcribe(ctx context.Context, src *AudioSource, opts *TranscribeOptions) (*Transcript, error) {
 	if s == nil {
 		return nil, errorf(ErrorCodeCapabilityUnavailable, "speech service is not configured")
+	}
+	if s.haltGate != nil {
+		if halted, hErr := s.haltGate.IsHalted(ctx, principal.OwnerID); hErr != nil || halted {
+			return nil, fault.New(ErrorCode("aura_stopped"), "Aura is stopped. Resume it in Settings, Safety")
+		}
 	}
 	if src == nil || src.Reader == nil {
 		return nil, errorf(ErrorCodeInvalidArgument, "audio source reader must not be nil")
@@ -369,6 +384,11 @@ func (s *Service) Transcribe(ctx context.Context, src *AudioSource, opts *Transc
 func (s *Service) Synthesize(ctx context.Context, text string, opts *SynthesizeOptions) (*SynthesisStream, error) {
 	if s == nil {
 		return nil, errorf(ErrorCodeCapabilityUnavailable, "speech service is not configured")
+	}
+	if s.haltGate != nil {
+		if halted, hErr := s.haltGate.IsHalted(ctx, principal.OwnerID); hErr != nil || halted {
+			return nil, fault.New(ErrorCode("aura_stopped"), "Aura is stopped. Resume it in Settings, Safety")
+		}
 	}
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
