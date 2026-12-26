@@ -20935,9 +20935,16 @@
       "method": "POST",
       "path": "/v1/app/web/auth/login/begin",
       "auth": "public",
+      "request_fields": [
+        "device_id"
+      ],
       "response_fields": [
-        "challenge_id",
-        "options"
+        "allowCredentials",
+        "challenge",
+        "expires_at",
+        "rpId",
+        "timeout",
+        "userVerification"
       ]
     },
     {
@@ -20945,8 +20952,13 @@
       "path": "/v1/app/web/auth/login/finish",
       "auth": "public",
       "request_fields": [
-        "challenge_id",
-        "credential"
+        "authenticator_data",
+        "challenge",
+        "client_data_json",
+        "credential_id",
+        "signature",
+        "stay",
+        "user_handle"
       ],
       "response_fields": [
         "capabilities",
@@ -20957,9 +20969,58 @@
         "owner_id",
         "passkey_enrolled",
         "platform",
-        "principal_class",
-        "role",
-        "session_id"
+        "session_id",
+        "stay"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/web/browser-login/:login_id/approve",
+      "auth": "web_session",
+      "request_fields": [
+        "choice",
+        "verification_code"
+      ],
+      "response_fields": [
+        "login_id",
+        "state"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/web/browser-login/:login_id/reject",
+      "auth": "web_session",
+      "response_fields": [
+        "login_id",
+        "state"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/web/browser-login/challenge",
+      "auth": "web_session",
+      "response_fields": [
+        "challenge",
+        "expires_at",
+        "expires_in_seconds",
+        "server_time",
+        "webauthn_options"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/web/browser-login/start",
+      "auth": "web_session",
+      "request_fields": [
+        "challenge",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "code",
+        "code_id",
+        "expires_at",
+        "expires_in_seconds",
+        "server_time"
       ]
     },
     {
@@ -20967,18 +21028,40 @@
       "path": "/v1/app/web/cli-login/redeem",
       "auth": "public",
       "request_fields": [
-        "code"
+        "code",
+        "stay"
       ],
       "response_fields": [
-        "capabilities",
-        "csrf_token",
-        "device_id",
-        "device_name",
         "expires_at",
-        "owner_id",
-        "passkey_enrolled",
-        "platform",
-        "session_id"
+        "expires_in_seconds",
+        "kind",
+        "login_id",
+        "poll_token",
+        "server_time",
+        "session",
+        "stay",
+        "verification_code"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/web/draft-key",
+      "auth": "web_session",
+      "response_fields": [
+        "key_b64",
+        "key_version"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/web/login-options",
+      "auth": "public",
+      "response_fields": [
+        "fingerprint_possible",
+        "initialized",
+        "max_days",
+        "server_time",
+        "stay_days"
       ]
     },
     {
@@ -21004,10 +21087,9 @@
         "platform",
         "principal_class",
         "profile",
-        "role",
-        "runtime",
         "safe_mode",
-        "session_id"
+        "session_id",
+        "stay"
       ]
     },
     {
@@ -21015,15 +21097,22 @@
       "path": "/v1/app/web/qr-login/:login_id/approve",
       "auth": "owner_approvals",
       "request_fields": [
+        "choice",
         "unlock_proof",
         "verification_code"
       ],
       "response_fields": [
         "browser_label",
+        "choices",
         "client_ip_prefix",
+        "created_at",
         "expires_at",
+        "expires_in_seconds",
         "login_id",
-        "state"
+        "server_time",
+        "state",
+        "stay",
+        "where_kind"
       ]
     },
     {
@@ -21041,10 +21130,16 @@
       "auth": "owner_approvals",
       "response_fields": [
         "browser_label",
+        "choices",
         "client_ip_prefix",
+        "created_at",
         "expires_at",
+        "expires_in_seconds",
         "login_id",
-        "state"
+        "server_time",
+        "state",
+        "stay",
+        "where_kind"
       ]
     },
     {
@@ -21062,7 +21157,9 @@
       "auth": "poll_token",
       "response_fields": [
         "expires_at",
+        "expires_in_seconds",
         "login_id",
+        "server_time",
         "session",
         "state"
       ]
@@ -21071,11 +21168,17 @@
       "method": "POST",
       "path": "/v1/app/web/qr-login/start",
       "auth": "public",
+      "request_fields": [
+        "stay"
+      ],
       "response_fields": [
         "expires_at",
+        "expires_in_seconds",
         "login_id",
         "poll_token",
         "qr_uri",
+        "server_time",
+        "stay",
         "verification_code"
       ]
     },
@@ -21083,6 +21186,9 @@
       "method": "POST",
       "path": "/v1/app/web/session",
       "auth": "web_session",
+      "request_fields": [
+        "stay"
+      ],
       "response_fields": [
         "capabilities",
         "csrf_token",
@@ -21092,9 +21198,8 @@
         "owner_id",
         "passkey_enrolled",
         "platform",
-        "principal_class",
-        "role",
-        "session_id"
+        "session_id",
+        "stay"
       ]
     },
     {
@@ -21202,10 +21307,12 @@
       "push.result",
       "resumed",
       "session.deleted",
+      "session.revoked",
       "session.updated",
       "sync.required",
       "system.update.completed",
-      "system.update.progress"
+      "system.update.progress",
+      "web.browser_login.pending"
     ],
     "client_types": [
       "app.foreground",
@@ -21226,6 +21333,7 @@
     "reject"
   ],
   "error_codes": [
+    "browser_login_forbidden",
     "capability_denied",
     "check_running",
     "cli_login_expired",
@@ -21286,6 +21394,7 @@
     "push_not_available",
     "qr_login_already_claimed",
     "qr_login_code_mismatch",
+    "qr_login_locked",
     "qr_login_not_pending",
     "rate_limited",
     "relay_unreachable",
@@ -21315,7 +21424,8 @@
     "unlock_required",
     "web_session_not_found",
     "webauthn_invalid",
-    "workspace_path_denied"
+    "workspace_path_denied",
+    "wrong_choice"
   ],
   "surface_ia": {
     "version": 1,

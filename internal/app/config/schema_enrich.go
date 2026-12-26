@@ -259,6 +259,11 @@ func schemaEnrichmentRegistry() map[string]schemaEnrichment {
 		"channels.app.relay.reconnect_min_backoff":     {Label: "Reconnect Min Backoff", Help: "Initial delay before reconnecting after an outbound relay disconnect (500ms to 30s).", Order: 3},
 		"channels.app.relay.reconnect_max_backoff":     {Label: "Reconnect Max Backoff", Help: "Maximum backoff delay between outbound relay reconnect attempts (5s to 5m).", Order: 4},
 		"channels.app.relay.max_concurrent_clients":    {Label: "Max Concurrent Relay Clients", Help: "Maximum simultaneous end-to-end encrypted mobile sessions over the relay.", Order: 5, Min: numPtr(1), Max: numPtr(16)},
+		"channels.app.web":                             {Label: "Web Sign-In Sessions", Help: "Session lifetime limits when 'Keep me signed in' is enabled on the web workspace."},
+		"channels.app.web.stay_days":                   {Label: "Keep Signed In Idle Days", Help: "Idle sliding expiry in days when 'Keep me signed in' is enabled (1 to 90).", Unit: "days", Min: numPtr(1), Max: numPtr(90), Order: 1},
+		"channels.app.web.max_days":                    {Label: "Keep Signed In Max Days", Help: "Hard maximum lifetime in days when 'Keep me signed in' is enabled (1 to 365).", Unit: "days", Min: numPtr(1), Max: numPtr(365), Order: 2},
+		"channels.app.trusted_proxies":                 {Label: "Trusted Reverse Proxies", Help: "CIDR ranges or IPs of reverse proxies trusted to forward client IP headers."},
+		"channels.app.client_ip_header":                {Label: "Client IP Header", Help: "HTTP header trusted from reverse proxies to identify the originating browser network.", Enum: []string{"", "X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP", "Forwarded"}},
 		"channels.matrix.max_media_bytes":              {Label: "Max Media Bytes", Unit: "bytes", Min: numPtr(1), Max: numPtr(26214400)},
 		"channels.matrix.sync_timeline_limit":          {Label: "Sync Timeline Limit", Min: numPtr(1), Max: numPtr(100)},
 

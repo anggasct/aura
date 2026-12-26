@@ -57,9 +57,14 @@ type realtimeConn interface {
 	SetReadLimit(limit int64)
 }
 
+const wsSessionRevokedWriteTimeout = 250 * time.Millisecond
+
 type wsClient struct {
 	deviceID      string
 	platform      string
+	viaCookie     bool
+	sessionID     string
+	sessionToken  string
 	sessionSHA256 string
 	foreground    bool
 	conn          realtimeConn
@@ -243,7 +248,7 @@ func (m *wsManager) sendToDevice(ctx context.Context, deviceID string, frame *tu
 	return nil
 }
 
-func (m *wsManager) closeDevice(deviceID string) {
+func (m *wsManager) closeDeviceWithNotice(ctx context.Context, deviceID, byDeviceLabel string, revokedAt time.Time) {
 	m.mu.Lock()
 	set := m.byDevice[deviceID]
 	clients := make([]*wsClient, 0, len(set))
@@ -253,14 +258,16 @@ func (m *wsManager) closeDevice(deviceID string) {
 	delete(m.byDevice, deviceID)
 	m.mu.Unlock()
 
+	if revokedAt.IsZero() {
+		revokedAt = time.Now().UTC()
+	}
+	baseCtx := context.WithoutCancel(ctx)
 	for _, c := range clients {
-		go func() {
-			_ = c.conn.Close(WSCloseDeviceRevoked, "device_revoked")
-		}()
+		go closeWSClientWithRevokedNotice(baseCtx, c, byDeviceLabel, revokedAt, "device_revoked")
 	}
 }
 
-func (m *wsManager) closeWebSession(sessionSHA256 string) {
+func (m *wsManager) closeWebSessionWithNotice(ctx context.Context, sessionSHA256, byDeviceLabel string, revokedAt time.Time) {
 	if sessionSHA256 == "" {
 		return
 	}
@@ -279,11 +286,62 @@ func (m *wsManager) closeWebSession(sessionSHA256 string) {
 	}
 	m.mu.Unlock()
 
-	for _, c := range targets {
-		go func() {
-			_ = c.conn.Close(WSCloseDeviceRevoked, "session_logged_out")
-		}()
+	if revokedAt.IsZero() {
+		revokedAt = time.Now().UTC()
 	}
+	baseCtx := context.WithoutCancel(ctx)
+	for _, c := range targets {
+		go closeWSClientWithRevokedNotice(baseCtx, c, byDeviceLabel, revokedAt, "session_logged_out")
+	}
+}
+
+func closeWSClientWithRevokedNotice(ctx context.Context, c *wsClient, byDeviceLabel string, revokedAt time.Time, closeReason string) {
+	if c == nil || c.conn == nil {
+		return
+	}
+	if c.viaCookie || c.platform == appdevice.PlatformWeb {
+		payload, err := json.Marshal(struct {
+			ByDeviceLabel string    `json:"by_device_label"`
+			RevokedAt     time.Time `json:"revoked_at"`
+		}{
+			ByDeviceLabel: byDeviceLabel,
+			RevokedAt:     revokedAt.UTC(),
+		})
+		if err == nil {
+			writeCtx, cancel := context.WithTimeout(ctx, wsSessionRevokedWriteTimeout)
+			_ = c.writeJSON(writeCtx, &turn.HubFrame{
+				Stream:  turn.HubStreamSystem,
+				Type:    "session.revoked",
+				Payload: payload,
+			})
+			cancel()
+		}
+	}
+	_ = c.conn.Close(WSCloseDeviceRevoked, closeReason)
+}
+
+func (m *wsManager) sendToWebSession(ctx context.Context, sessionID string, frame *turn.HubFrame) bool {
+	if m == nil || sessionID == "" || frame == nil {
+		return false
+	}
+	m.mu.Lock()
+	var targets []*wsClient
+	for _, set := range m.byDevice {
+		for c := range set {
+			if c.sessionID == sessionID {
+				targets = append(targets, c)
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	delivered := false
+	for _, c := range targets {
+		if err := c.writeJSON(ctx, frame); err == nil {
+			delivered = true
+		}
+	}
+	return delivered
 }
 
 func (m *wsManager) count() int {
@@ -460,7 +518,10 @@ func (h *Handler) serveRealtimeConn(ctx context.Context, r *http.Request, conn r
 	client := &wsClient{
 		deviceID:      dev.ID,
 		platform:      dev.Platform,
-		sessionSHA256: authCtx.sessionSHA256,
+		viaCookie:     authCtx.viaCookie,
+		sessionID:     authCtx.webSessionID(),
+		sessionToken:  authCtx.sessionToken,
+		sessionSHA256: authCtx.webSessionSHA256(),
 		conn:          conn,
 	}
 	registered, becameOnline := h.wsMgr.register(client)
@@ -487,7 +548,7 @@ func (h *Handler) serveRealtimeConn(ctx context.Context, r *http.Request, conn r
 	}()
 
 	if authCtx.viaCookie && authCtx.sessionToken != "" && h.store != nil {
-		if _, authErr := h.store.AuthenticateWebSession(ctx, authCtx.sessionToken); authErr != nil {
+		if _, authErr := h.store.ValidateWebSession(ctx, authCtx.sessionToken); authErr != nil {
 			_ = conn.Close(WSCloseDeviceRevoked, "web_session_revoked")
 			return
 		}
@@ -559,7 +620,7 @@ func (h *Handler) serveRealtimeConn(ctx context.Context, r *http.Request, conn r
 			case <-ticker.C:
 				if h.store != nil {
 					if authCtx.viaCookie && authCtx.sessionToken != "" {
-						if _, sessErr := h.store.AuthenticateWebSession(wsCtx, authCtx.sessionToken); sessErr != nil {
+						if _, sessErr := h.store.ValidateWebSession(wsCtx, authCtx.sessionToken); sessErr != nil {
 							_ = conn.Close(WSCloseDeviceRevoked, "web_session_ended")
 							cancel()
 							return
@@ -584,6 +645,7 @@ func (h *Handler) serveRealtimeConn(ctx context.Context, r *http.Request, conn r
 	audioState := &wsAudioState{}
 	defer audioState.close()
 
+readLoop:
 	for {
 		msgType, data, readErr := conn.Read(wsCtx)
 		if readErr != nil {
@@ -605,6 +667,12 @@ func (h *Handler) serveRealtimeConn(ctx context.Context, r *http.Request, conn r
 			if len(data) == 0 {
 				h.writeWSError(wsCtx, client, turn.HubStreamAudio, "invalid_binary_frame", "empty binary frame")
 				continue
+			}
+			if client.viaCookie && client.sessionToken != "" && h.store != nil {
+				if _, sessErr := h.store.AuthenticateWebSession(wsCtx, client.sessionToken); sessErr != nil {
+					_ = conn.Close(WSCloseDeviceRevoked, "web_session_ended")
+					break readLoop
+				}
 			}
 			switch data[0] {
 			case AudioTagIn:
@@ -653,6 +721,13 @@ func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev
 	if err := json.Unmarshal(data, &frame); err != nil {
 		h.writeWSError(ctx, client, turn.HubStreamSystem, string(ErrorCodeInvalidArgument), "invalid json frame")
 		return
+	}
+	isKeepalive := frame.Stream == turn.HubStreamSystem && (frame.Type == "ping" || frame.Type == wsTypeAppForeground)
+	if !isKeepalive && client.viaCookie && client.sessionToken != "" && h.store != nil {
+		if _, sessErr := h.store.AuthenticateWebSession(ctx, client.sessionToken); sessErr != nil {
+			_ = client.conn.Close(WSCloseDeviceRevoked, "web_session_ended")
+			return
+		}
 	}
 	switch frame.Stream {
 	case turn.HubStreamSystem:

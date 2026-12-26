@@ -857,6 +857,11 @@ channels:
       reconnect_min_backoff: 1s
       reconnect_max_backoff: 30s
       max_concurrent_clients: 8
+    web:
+      stay_days: 30
+      max_days: 180
+    trusted_proxies: []
+    client_ip_header: ""
   matrix:
     enabled: false
     instance: owner

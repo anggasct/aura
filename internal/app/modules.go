@@ -8454,10 +8454,16 @@ func buildAppChannel(
 		realtimeSpeech = talkMgr
 	}
 	var webAuthnSvc appchannel.WebAuthnService
+	var draftKeyStore appchannel.DraftKeyStore
 	var configStore *configcontrol.Store
 	if provider, ok := configControl.(interface{ Store() *configcontrol.Store }); ok && provider.Store() != nil {
 		configStore = provider.Store()
 		webAuthnSvc = configStore
+	}
+	if provider, ok := configControl.(interface {
+		SecretStore() *configcontrol.SecretStore
+	}); ok && provider.SecretStore() != nil {
+		draftKeyStore = provider.SecretStore()
 	}
 	appTurns := turnstore.NewTurnStore(db)
 	if canvasSvc != nil {
@@ -8603,6 +8609,7 @@ func buildAppChannel(
 			RemoteWorkspace:      newAppRemoteWorkspaceReader(nodesSvc, secretVault),
 			WorkspaceCheckpoints: wsCheckpoints,
 			SecretRedactor:       secretVault,
+			DraftKeys:            draftKeyStore,
 			Logger:               logger,
 		},
 		ShutdownGrace: time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
@@ -26191,6 +26198,9 @@ func (h channelsRelayReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.C
 	srv := h.appServerRef.Load()
 	if srv == nil || srv.Handler() == nil {
 		return nil
+	}
+	if err := srv.Handler().ApplyWebConfig(&cfg.Channels.App); err != nil {
+		return err
 	}
 	if err := srv.Handler().ApplyPhoneAddress(cfg.Channels.App.PhoneAddress); err != nil {
 		return err

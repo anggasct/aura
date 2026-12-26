@@ -35,9 +35,11 @@ Whenever untrusted external content enters a conversation:
 
 Aura does not rely on reusable static passwords across its apps:
 
-- **Web App:** Sign in with a **Passkey** (Touch ID, Face ID, Windows Hello, or a hardware security key). Sensitive approvals and security setting changes ask for a fresh Passkey tap.
+- **Web App:** Sign in with a **Passkey** (Touch ID, Face ID, Windows Hello, or a hardware security key), by approving a 3-choice number-matching QR sign-in with mandatory phone biometric confirmation, or from another signed-in browser via a 2-step passkey-confirmed 8-character admission code (`browser-login`). Every sensitive approval and setting change still asks for a fresh confirmation.
+- **Session Lifetimes & Draft Encryption:** Choosing **"Keep me signed in"** (`stay=true`) grants a persistent cookie up to `channels.app.web.stay_days` (default 30 days idle) and `channels.app.web.max_days` (default 180 days max); leaving it unchecked (`stay=false`) limits the session to 12 hours with a browser-session cookie (`Max-Age` omitted) and keeps unsent drafts strictly in tab `sessionStorage` encrypted under a key derived from the server's Vault master key (`/v1/app/web/draft-key`).
+- **Fail-Closed Network Alerts & Persistent Lockouts:** WebSocket keepalives never extend idle expiry, wrong QR number choices cancel immediately on the first mismatch, repeated wrong choices or rejections lock that browser network in SQLite (`app_web_login_lockout`) with a security alert, and reverse proxy IP headers are ignored unless the proxy peer matches `channels.app.trusted_proxies` and `channels.app.client_ip_header`. Emergency **"Sign out everywhere else"** (`DELETE /v1/app/web/sessions`) revokes all other browsers immediately without step-up friction and pushes a `session.revoked` frame before closing their WebSockets.
 - **Desktop App:** Saves device credentials in your operating system's keychain (macOS Keychain, Windows Credential Manager, or Linux Secret Service) and shows a native OS confirmation dialog before signing sensitive approvals.
-- **Mobile App:** Uses hardware-backed keys protected by your phone's **fingerprint or Face ID** prompt before approving risky actions or sensitive setting changes.
+- **Mobile App:** Uses hardware-backed keys protected by your phone's **fingerprint or Face ID** prompt before approving risky actions, QR browser logins, or sensitive setting changes.
 
 ## Encrypted Secrets Vault
 

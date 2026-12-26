@@ -6,6 +6,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/configcontrol"
+	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/principal"
 )
 
@@ -15,6 +16,7 @@ type WebAuthnService interface {
 	ListWebAuthnCredentials(ctx context.Context, deviceID string) ([]configcontrol.WebAuthnCredential, error)
 	BuildWebAuthnAssertionOptions(ctx context.Context, deviceID, challengeB64 string) (*configcontrol.WebAuthnRequestOptions, error)
 	VerifyWebAuthnLoginAssertion(ctx context.Context, expectedChallengeB64, expectedDeviceID string, assertion *configcontrol.WebAuthnAssertion) (string, error)
+	VerifyApprovalWebAuthn(ctx context.Context, dev *appdevice.Device, expectedChallengeDigest []byte, assertion *durable.ApprovalWebAuthnAssertion) error
 }
 
 func requireWebOwnerConfigAdmin(w http.ResponseWriter, dev *appdevice.Device) bool {

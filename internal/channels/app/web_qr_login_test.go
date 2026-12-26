@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -280,8 +281,9 @@ func TestWebQRLoginRestartLifecycleAndSessionWSRevocation(t *testing.T) {
 	dbPath := filepath.Join(dir, "aura.db")
 	sqlitetest.Seed(t, dbPath, durablesqlite.Schema(), appdevice.Schema(), configcontrol.Schema())
 
-	now := time.Date(2026, 12, 21, 16, 0, 0, 0, time.UTC)
-	clock := func() time.Time { return now }
+	var nowUnix atomic.Int64
+	nowUnix.Store(time.Date(2026, 12, 21, 16, 0, 0, 0, time.UTC).UnixNano())
+	clock := func() time.Time { return time.Unix(0, nowUnix.Load()).UTC() }
 
 	srv1 := startLiveWebLoginServer(t, dbPath, dir, clock)
 	mobileDev, mobileBearer, mobilePriv := registerTestEd25519Device(t, srv1.store, appdevice.PlatformIOS, []string{
@@ -314,7 +316,7 @@ func TestWebQRLoginRestartLifecycleAndSessionWSRevocation(t *testing.T) {
 		srv1.close()
 		t.Fatalf("unmarshal start: %v", err)
 	}
-	if strings.Contains(started.QRURI, started.PollToken) || strings.Contains(started.QRURI, started.VerificationCode) {
+	if strings.Contains(started.QRURI, started.PollToken) || parsedQRHasSecretCode(t, started.QRURI) {
 		srv1.close()
 		t.Fatalf("qr_uri leaked secret: %q", started.QRURI)
 	}
@@ -356,12 +358,12 @@ func TestWebQRLoginRestartLifecycleAndSessionWSRevocation(t *testing.T) {
 	})
 	assertStructuredError(t, &manifest, badProofResp.StatusCode, badProofResp.Header, badProofRaw, http.StatusForbidden)
 
-	approveMsg := []byte("aura-web-qr-approve-v1\x00" + started.LoginID + "\x00" + mobileDev.ID + "\x00" + started.VerificationCode)
+	approveMsg := []byte("aura-web-qr-approve-v2\x00" + started.LoginID + "\x00" + mobileDev.ID + "\x00" + started.VerificationCode + "\x000")
 	approveSig := ed25519.Sign(mobilePriv, approveMsg)
 	approveResp, approveRaw := doHTTPJSON(t, http.MethodPost, srv1.server.URL+"/v1/app/web/qr-login/"+started.LoginID+"/approve", map[string]string{
 		"Authorization": "Bearer " + mobileBearer,
 	}, nil, map[string]any{
-		"verification_code": started.VerificationCode,
+		"choice": started.VerificationCode,
 		"unlock_proof": map[string]any{
 			"nonce":         started.LoginID,
 			"sig_format":    appdevice.SigFormatEd25519,
@@ -376,7 +378,7 @@ func TestWebQRLoginRestartLifecycleAndSessionWSRevocation(t *testing.T) {
 
 	srv1.close()
 
-	now = now.Add(20 * time.Second)
+	nowUnix.Add(int64(20 * time.Second))
 	srv2 := startLiveWebLoginServer(t, dbPath, dir, clock)
 	claimResp, claimRaw := doHTTPJSON(t, http.MethodGet, srv2.server.URL+"/v1/app/web/qr-login/"+started.LoginID+"/status", map[string]string{
 		"Authorization": "Bearer " + started.PollToken,
@@ -425,7 +427,7 @@ func TestWebQRLoginRestartLifecycleAndSessionWSRevocation(t *testing.T) {
 	assertResponseFieldsMatchManifest(t, &manifest, http.MethodGet, "/v1/app/web/me", meRaw1)
 	srv2.close()
 
-	now = now.Add(30 * time.Second)
+	nowUnix.Add(int64(30 * time.Second))
 	srv3 := startLiveWebLoginServer(t, dbPath, dir, clock)
 	defer srv3.close()
 
@@ -448,8 +450,11 @@ func TestWebQRLoginRestartLifecycleAndSessionWSRevocation(t *testing.T) {
 	assertResponseFieldsMatchManifest(t, &manifest, http.MethodPost, "/v1/app/web/cli-login/redeem", cliRaw)
 	cookieB := cliResp.Cookies()[0]
 	var cliBody struct {
-		SessionID string `json:"session_id"`
-		CSRFToken string `json:"csrf_token"`
+		Kind    string `json:"kind"`
+		Session struct {
+			SessionID string `json:"session_id"`
+			CSRFToken string `json:"csrf_token"`
+		} `json:"session"`
 	}
 	_ = json.Unmarshal(cliRaw, &cliBody)
 
@@ -575,7 +580,7 @@ func TestWebQRLoginRestartLifecycleAndSessionWSRevocation(t *testing.T) {
 
 	revOthersResp, revOthersRaw := doHTTPJSON(t, http.MethodDelete, srv3.server.URL+"/v1/app/web/sessions", map[string]string{
 		"Origin":      srv3.server.URL,
-		"X-Aura-CSRF": cliBody.CSRFToken,
+		"X-Aura-CSRF": cliBody.Session.CSRFToken,
 	}, []*http.Cookie{cookieB}, nil)
 	if revOthersResp.StatusCode != http.StatusOK {
 		t.Fatalf("DELETE /v1/app/web/sessions status = %d body=%s", revOthersResp.StatusCode, string(revOthersRaw))
@@ -598,14 +603,26 @@ func TestWebQRLoginZeroGhostCancelRejectExpiryAndSecurityHTTP(t *testing.T) {
 	dbPath := filepath.Join(dir, "aura.db")
 	sqlitetest.Seed(t, dbPath, durablesqlite.Schema(), appdevice.Schema(), configcontrol.Schema())
 
-	now := time.Date(2026, 12, 21, 19, 0, 0, 0, time.UTC)
-	srv := startLiveWebLoginServer(t, dbPath, dir, func() time.Time { return now })
+	var nowUnix atomic.Int64
+	nowUnix.Store(time.Date(2026, 12, 21, 19, 0, 0, 0, time.UTC).UnixNano())
+	srv := startLiveWebLoginServer(t, dbPath, dir, func() time.Time { return time.Unix(0, nowUnix.Load()).UTC() })
 	defer srv.close()
 
-	_, mobileBearer, _ := registerTestEd25519Device(t, srv.store, appdevice.PlatformAndroid, []string{
+	mobileDev, mobileBearer, mobilePriv := registerTestEd25519Device(t, srv.store, appdevice.PlatformAndroid, []string{
 		appdevice.CapabilityChat,
 		appdevice.CapabilityApprovals,
 	})
+	signQRApprove := func(loginID, choice string) map[string]any {
+		msg := []byte("aura-web-qr-approve-v2\x00" + loginID + "\x00" + mobileDev.ID + "\x00" + choice + "\x000")
+		return map[string]any{
+			"choice": choice,
+			"unlock_proof": map[string]any{
+				"nonce":         loginID,
+				"sig_format":    appdevice.SigFormatEd25519,
+				"signature_b64": base64.StdEncoding.EncodeToString(ed25519.Sign(mobilePriv, msg)),
+			},
+		}
+	}
 
 	startQR := func() (loginID, pollToken, code string) {
 		t.Helper()
@@ -658,7 +675,7 @@ func TestWebQRLoginZeroGhostCancelRejectExpiryAndSecurityHTTP(t *testing.T) {
 
 		lateResp, lateRaw := doHTTPJSON(t, http.MethodPost, srv.server.URL+"/v1/app/web/qr-login/"+id+"/approve", map[string]string{
 			"Authorization": "Bearer " + mobileBearer,
-		}, nil, map[string]any{"verification_code": code})
+		}, nil, signQRApprove(id, code))
 		assertStructuredError(t, &manifest, lateResp.StatusCode, lateResp.Header, lateRaw, http.StatusConflict)
 		webDevs, sessions := countDevicesAndSessions()
 		if webDevs != 0 || sessions != 0 {
@@ -689,29 +706,28 @@ func TestWebQRLoginZeroGhostCancelRejectExpiryAndSecurityHTTP(t *testing.T) {
 		}
 	})
 
-	t.Run("3 wrong verification codes auto-cancel", func(t *testing.T) {
+	t.Run("1st wrong verification choice cancels immediately", func(t *testing.T) {
 		id, _, code := startQR()
-		wrong := "1111"
-		if code == "1111" {
-			wrong = "2222"
+		wrong := "11"
+		if code == "11" {
+			wrong = "22"
 		}
-		for range 2 {
-			resp, raw := doHTTPJSON(t, http.MethodPost, srv.server.URL+"/v1/app/web/qr-login/"+id+"/approve", map[string]string{
-				"Authorization": "Bearer " + mobileBearer,
-			}, nil, map[string]any{"verification_code": wrong})
-			assertStructuredError(t, &manifest, resp.StatusCode, resp.Header, raw, http.StatusForbidden)
-		}
-		resp3, raw3 := doHTTPJSON(t, http.MethodPost, srv.server.URL+"/v1/app/web/qr-login/"+id+"/approve", map[string]string{
+		resp, raw := doHTTPJSON(t, http.MethodPost, srv.server.URL+"/v1/app/web/qr-login/"+id+"/approve", map[string]string{
 			"Authorization": "Bearer " + mobileBearer,
-		}, nil, map[string]any{"verification_code": wrong})
-		assertStructuredError(t, &manifest, resp3.StatusCode, resp3.Header, raw3, http.StatusConflict)
+		}, nil, signQRApprove(id, wrong))
+		assertStructuredError(t, &manifest, resp.StatusCode, resp.Header, raw, http.StatusConflict)
+		resp2, raw2 := doHTTPJSON(t, http.MethodPost, srv.server.URL+"/v1/app/web/qr-login/"+id+"/approve", map[string]string{
+			"Authorization": "Bearer " + mobileBearer,
+		}, nil, signQRApprove(id, code))
+		assertStructuredError(t, &manifest, resp2.StatusCode, resp2.Header, raw2, http.StatusConflict)
+		nowUnix.Add(int64(65 * time.Minute))
 	})
 
 	t.Run("concurrent status claims mint exactly once and replay conflicts", func(t *testing.T) {
 		id, poll, code := startQR()
 		approveResp, _ := doHTTPJSON(t, http.MethodPost, srv.server.URL+"/v1/app/web/qr-login/"+id+"/approve", map[string]string{
 			"Authorization": "Bearer " + mobileBearer,
-		}, nil, map[string]any{"verification_code": code})
+		}, nil, signQRApprove(id, code))
 		if approveResp.StatusCode != http.StatusOK {
 			t.Fatalf("approve status = %d", approveResp.StatusCode)
 		}
@@ -811,7 +827,7 @@ func TestWebLogoutEphemeralCleanupAndPasskeyPreservationHTTP(t *testing.T) {
 	srv := startLiveWebLoginServer(t, dbPath, dir, func() time.Time { return now })
 	defer srv.close()
 
-	_, mobileBearer, _ := registerTestEd25519Device(t, srv.store, appdevice.PlatformIOS, []string{
+	mobileDev, mobileBearer, mobilePriv := registerTestEd25519Device(t, srv.store, appdevice.PlatformIOS, []string{
 		appdevice.CapabilityChat,
 		appdevice.CapabilityApprovals,
 	})
@@ -832,9 +848,17 @@ func TestWebLogoutEphemeralCleanupAndPasskeyPreservationHTTP(t *testing.T) {
 		}
 		_ = json.Unmarshal(startRaw, &started)
 
+		msg := []byte("aura-web-qr-approve-v2\x00" + started.LoginID + "\x00" + mobileDev.ID + "\x00" + started.VerificationCode + "\x000")
 		appResp, appRaw := doHTTPJSON(t, http.MethodPost, srv.server.URL+"/v1/app/web/qr-login/"+started.LoginID+"/approve", map[string]string{
 			"Authorization": "Bearer " + mobileBearer,
-		}, nil, map[string]any{"verification_code": started.VerificationCode})
+		}, nil, map[string]any{
+			"choice": started.VerificationCode,
+			"unlock_proof": map[string]any{
+				"nonce":         started.LoginID,
+				"sig_format":    appdevice.SigFormatEd25519,
+				"signature_b64": base64.StdEncoding.EncodeToString(ed25519.Sign(mobilePriv, msg)),
+			},
+		})
 		if appResp.StatusCode != http.StatusOK {
 			t.Fatalf("approve status=%d body=%s", appResp.StatusCode, string(appRaw))
 		}
@@ -927,4 +951,27 @@ func TestWebLogoutEphemeralCleanupAndPasskeyPreservationHTTP(t *testing.T) {
 	if finishResp.StatusCode != http.StatusOK || len(finishResp.Cookies()) != 1 {
 		t.Fatalf("passkey login/finish after logout status=%d cookies=%d body=%s", finishResp.StatusCode, len(finishResp.Cookies()), string(finishRaw))
 	}
+}
+
+func parsedQRHasSecretCode(t *testing.T, rawURI string) bool {
+	t.Helper()
+	u, err := url.Parse(rawURI)
+	if err != nil {
+		return true
+	}
+	for _, key := range []string{"code", "verification_code", "choice", "choices", "poll_token"} {
+		if u.Query().Get(key) != "" {
+			return true
+		}
+	}
+	if u.Fragment != "" {
+		if frag, fragErr := url.ParseQuery(u.Fragment); fragErr == nil {
+			for _, key := range []string{"code", "verification_code", "choice", "choices", "poll_token"} {
+				if frag.Get(key) != "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

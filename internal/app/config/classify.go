@@ -11,6 +11,7 @@ import (
 
 	yamlv3 "gopkg.in/yaml.v3"
 
+	appchannel "github.com/anggasct/aura/internal/channels/app"
 	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/configkit"
@@ -343,6 +344,28 @@ func detectGuardrailLowering(before, after *Config) []string {
 			reasons = append(reasons, "privacy.classes")
 			break
 		}
+	}
+	beforeWebStay := before.Channels.App.Web.StayDays
+	if beforeWebStay <= 0 {
+		beforeWebStay = appchannel.DefaultWebStayDays
+	}
+	afterWebStay := after.Channels.App.Web.StayDays
+	if afterWebStay <= 0 {
+		afterWebStay = appchannel.DefaultWebStayDays
+	}
+	if afterWebStay > beforeWebStay {
+		reasons = append(reasons, "channels.app.web.stay_days")
+	}
+	beforeWebMax := before.Channels.App.Web.MaxDays
+	if beforeWebMax <= 0 {
+		beforeWebMax = appchannel.DefaultWebMaxDays
+	}
+	afterWebMax := after.Channels.App.Web.MaxDays
+	if afterWebMax <= 0 {
+		afterWebMax = appchannel.DefaultWebMaxDays
+	}
+	if afterWebMax > beforeWebMax {
+		reasons = append(reasons, "channels.app.web.max_days")
 	}
 	return reasons
 }

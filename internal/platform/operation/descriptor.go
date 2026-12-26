@@ -190,6 +190,7 @@ type Caller struct {
 	ActorChain          []string
 	TaskID              string
 	GrantID             string
+	DeviceName          string
 	ReplyContext        json.RawMessage
 	WakeupDepth         int
 	Deadline            time.Time

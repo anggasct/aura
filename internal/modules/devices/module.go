@@ -495,7 +495,11 @@ func (m *Module) runRevoke(ctx context.Context, call *operation.Call) (operation
 		return operation.Result{}, err
 	}
 	return call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
-		dev, err := m.store.RevokeDevice(txCtx, in.ID)
+		actorLabel := strings.TrimSpace(call.Caller.DeviceName)
+		if actorLabel == "" {
+			actorLabel = strings.TrimSpace(call.Caller.Channel)
+		}
+		dev, err := m.store.RevokeDeviceWithActor(txCtx, in.ID, actorLabel)
 		if err != nil {
 			return operation.Result{}, operation.ModuleFailure[appdevice.ErrorCode](err)
 		}

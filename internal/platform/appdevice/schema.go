@@ -10,6 +10,7 @@ const (
 	webQRLoginStepVersion         = 132
 	pairingViaStepVersion         = 140
 	pushEncryptedV2StepVersion    = 143
+	webSignInV2StepVersion        = 147
 )
 
 const schemaStepSQL = `
@@ -319,6 +320,103 @@ CREATE INDEX app_push_delivery_collapse_idx
     WHERE collapse_key <> '';
 `
 
+const webSignInV2StepSQL = `
+CREATE TABLE app_web_qr_login_v2 (
+    login_id TEXT PRIMARY KEY CHECK (length(trim(login_id)) > 0),
+    poll_token_sha256 TEXT NOT NULL UNIQUE CHECK (length(poll_token_sha256) = 64),
+    verification_code TEXT NOT NULL CHECK (length(verification_code) IN (2, 4)),
+    choices_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(choices_json)),
+    stay INTEGER NOT NULL DEFAULT 0 CHECK (stay IN (0, 1)),
+    where_kind TEXT NOT NULL DEFAULT 'unknown' CHECK (where_kind IN ('home', 'outside', 'unknown')),
+    client_network TEXT NOT NULL DEFAULT '',
+    target_device_id TEXT NOT NULL DEFAULT '',
+    target_session_id TEXT NOT NULL DEFAULT '',
+    failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0),
+    browser_label TEXT NOT NULL DEFAULT '',
+    user_agent_sha256 TEXT NOT NULL DEFAULT '',
+    client_ip_prefix TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'claimed', 'rejected', 'cancelled', 'expired')),
+    approved_by_device_id TEXT NOT NULL DEFAULT '',
+    approved_owner_id TEXT NOT NULL DEFAULT '',
+    issued_device_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    expires_at TEXT NOT NULL CHECK (length(trim(expires_at)) > 0),
+    decided_at TEXT NOT NULL DEFAULT '',
+    claimed_at TEXT NOT NULL DEFAULT ''
+);
+
+INSERT INTO app_web_qr_login_v2 (
+    login_id, poll_token_sha256, verification_code, choices_json, stay, where_kind,
+    client_network, target_device_id, target_session_id, failed_attempts,
+    browser_label, user_agent_sha256, client_ip_prefix, state,
+    approved_by_device_id, approved_owner_id, issued_device_id,
+    created_at, expires_at, decided_at, claimed_at
+)
+SELECT
+    login_id, poll_token_sha256, verification_code, '[]', 0, 'unknown',
+    '', '', '', failed_attempts,
+    browser_label, user_agent_sha256, client_ip_prefix, state,
+    approved_by_device_id, approved_owner_id, issued_device_id,
+    created_at, expires_at, decided_at, claimed_at
+FROM app_web_qr_login;
+
+DROP TABLE app_web_qr_login;
+ALTER TABLE app_web_qr_login_v2 RENAME TO app_web_qr_login;
+CREATE INDEX app_web_qr_login_state_expires_idx ON app_web_qr_login(state, expires_at);
+
+CREATE TABLE app_web_session_v2 (
+    session_sha256 TEXT PRIMARY KEY CHECK (length(session_sha256) = 64),
+    session_id TEXT NOT NULL DEFAULT '',
+    device_id TEXT NOT NULL REFERENCES app_device(id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0),
+    csrf_sha256 TEXT NOT NULL CHECK (length(csrf_sha256) = 64),
+    user_agent_sha256 TEXT NOT NULL DEFAULT '',
+    browser_label TEXT NOT NULL DEFAULT '',
+    client_ip_prefix TEXT NOT NULL DEFAULT '',
+    login_method TEXT NOT NULL DEFAULT 'pair' CHECK (login_method IN ('passkey', 'qr', 'cli', 'pair', 'browser')),
+    stay INTEGER NOT NULL DEFAULT 0 CHECK (stay IN (0, 1)),
+    revoked_by_label TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    last_seen_at TEXT NOT NULL CHECK (length(trim(last_seen_at)) > 0),
+    idle_expires_at TEXT NOT NULL CHECK (length(trim(idle_expires_at)) > 0),
+    expires_at TEXT NOT NULL CHECK (length(trim(expires_at)) > 0),
+    revoked_at TEXT NOT NULL DEFAULT ''
+);
+
+INSERT INTO app_web_session_v2 (
+    session_sha256, session_id, device_id, owner_id, csrf_sha256, user_agent_sha256,
+    browser_label, client_ip_prefix, login_method, stay, revoked_by_label,
+    created_at, last_seen_at, idle_expires_at, expires_at, revoked_at
+)
+SELECT
+    session_sha256, session_id, device_id, owner_id, csrf_sha256, user_agent_sha256,
+    browser_label, client_ip_prefix, login_method, 0, '',
+    created_at, last_seen_at, idle_expires_at, expires_at, revoked_at
+FROM app_web_session;
+
+DROP TABLE app_web_session;
+ALTER TABLE app_web_session_v2 RENAME TO app_web_session;
+CREATE INDEX app_web_session_device_active_idx ON app_web_session(device_id, revoked_at);
+CREATE INDEX app_web_session_expires_idx ON app_web_session(expires_at);
+CREATE UNIQUE INDEX app_web_session_id_uidx ON app_web_session(session_id) WHERE session_id <> '';
+
+ALTER TABLE app_web_cli_login_code ADD COLUMN kind TEXT NOT NULL DEFAULT 'cli'
+    CHECK (kind IN ('cli', 'browser'));
+ALTER TABLE app_web_cli_login_code ADD COLUMN created_by_device_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE app_web_cli_login_code ADD COLUMN created_by_session_id TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE app_web_login_lockout (
+    scope TEXT NOT NULL CHECK (scope IN ('qr_login', 'code_redeem')),
+    network_bucket TEXT NOT NULL CHECK (length(trim(network_bucket)) > 0),
+    strikes INTEGER NOT NULL DEFAULT 0 CHECK (strikes >= 0),
+    window_started_at TEXT NOT NULL CHECK (length(trim(window_started_at)) > 0),
+    locked_until TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (scope, network_bucket)
+);
+
+CREATE INDEX app_web_login_lockout_locked_idx ON app_web_login_lockout(locked_until);
+`
+
 func Schema() dbsqlite.SchemaOwner {
 	return dbsqlite.StaticSchema{
 		Name: "appdevice",
@@ -351,6 +449,10 @@ func Schema() dbsqlite.SchemaOwner {
 			{
 				Version: pushEncryptedV2StepVersion,
 				SQL:     pushEncryptedV2StepSQL,
+			},
+			{
+				Version: webSignInV2StepVersion,
+				SQL:     webSignInV2StepSQL,
 			},
 		},
 	}

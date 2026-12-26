@@ -2,10 +2,12 @@ package appchannel
 
 import (
 	"context"
+	"crypto/hkdf"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -22,7 +24,43 @@ const (
 	webSessionCookieHTTPS    = "__Host-aura_session"
 	webSessionCookieLoopback = "aura_session"
 	webCSRFHeader            = "X-Aura-CSRF"
+	webDraftKeyHKDFInfo      = "aura-web-draft-key-v1"
 )
+
+type DraftKeyStore interface {
+	GetOrCreateDraftMasterKey(ctx context.Context) ([]byte, int, error)
+}
+
+type SecurityAlert struct {
+	Kind           string
+	OwnerID        string
+	BrowserLabel   string
+	WhereKind      string
+	ClientIPPrefix string
+	OccurredAt     time.Time
+}
+
+type InboxNotifier interface {
+	NotifySecurityAlert(ctx context.Context, alert *SecurityAlert) error
+}
+
+type auditInboxNotifier struct {
+	logger *slog.Logger
+}
+
+func (n auditInboxNotifier) NotifySecurityAlert(ctx context.Context, alert *SecurityAlert) error {
+	if n.logger != nil && alert != nil {
+		n.logger.WarnContext(ctx, "web login security alert",
+			"kind", alert.Kind,
+			"owner_id", alert.OwnerID,
+			"browser_label", alert.BrowserLabel,
+			"where_kind", alert.WhereKind,
+			"client_ip_prefix", alert.ClientIPPrefix,
+			"occurred_at", alert.OccurredAt.UTC().Format(time.RFC3339),
+		)
+	}
+	return nil
+}
 
 type MeshStatusSummary struct {
 	Enabled      bool   `json:"enabled"`
@@ -47,11 +85,37 @@ type RuntimeMetaProvider interface {
 }
 
 type requestAuthContext struct {
-	viaCookie     bool
-	sessionID     string
-	sessionToken  string
-	sessionSHA256 string
-	csrfSHA256    string
+	viaCookie    bool
+	sessionToken string
+	session      *appdevice.WebSession
+}
+
+func (a requestAuthContext) webSessionID() string {
+	if a.session == nil {
+		return ""
+	}
+	return a.session.SessionID
+}
+
+func (a requestAuthContext) webSessionSHA256() string {
+	if a.session == nil {
+		return ""
+	}
+	return a.session.SessionSHA256
+}
+
+func (a requestAuthContext) webSessionStay() bool {
+	if a.session == nil {
+		return false
+	}
+	return a.session.Stay
+}
+
+func (a requestAuthContext) webBrowserLabel() string {
+	if a.session == nil {
+		return ""
+	}
+	return a.session.BrowserLabel
 }
 
 type webSessionResponse struct {
@@ -62,6 +126,7 @@ type webSessionResponse struct {
 	Platform        string    `json:"platform"`
 	Capabilities    []string  `json:"capabilities"`
 	CSRFToken       string    `json:"csrf_token"`
+	Stay            bool      `json:"stay"`
 	ExpiresAt       time.Time `json:"expires_at"`
 	PasskeyEnrolled bool      `json:"passkey_enrolled"`
 }
@@ -75,10 +140,32 @@ type webMeResponse struct {
 	PrincipalClass  string            `json:"principal_class"`
 	Capabilities    []string          `json:"capabilities"`
 	CSRFToken       string            `json:"csrf_token,omitempty"`
+	Stay            bool              `json:"stay"`
 	Profile         string            `json:"profile"`
 	SafeMode        bool              `json:"safe_mode"`
 	MeshStatus      MeshStatusSummary `json:"mesh_status"`
 	PasskeyEnrolled bool              `json:"passkey_enrolled"`
+}
+
+type webLoginOptionsResponse struct {
+	Initialized         bool      `json:"initialized"`
+	FingerprintPossible bool      `json:"fingerprint_possible"`
+	StayDays            int       `json:"stay_days"`
+	MaxDays             int       `json:"max_days"`
+	ServerTime          time.Time `json:"server_time"`
+}
+
+type webDraftKeyResponse struct {
+	KeyB64     string `json:"key_b64"`
+	KeyVersion int    `json:"key_version"`
+}
+
+type webLogoutResponse struct {
+	LoggedOut bool `json:"logged_out"`
+}
+
+type webSessionExchangeRequest struct {
+	Stay bool `json:"stay"`
 }
 
 type webAuthLoginBeginRequest struct {
@@ -97,6 +184,7 @@ type webAuthLoginFinishRequest struct {
 	AuthenticatorData string `json:"authenticator_data"`
 	Signature         string `json:"signature"`
 	UserHandle        string `json:"user_handle,omitempty"`
+	Stay              bool   `json:"stay"`
 }
 
 func (h *Handler) webSessionUseSecureCookie(r *http.Request) bool {
@@ -131,7 +219,16 @@ func (h *Handler) readWebSessionCookie(r *http.Request) (string, bool) {
 	return "", false
 }
 
-func (h *Handler) setWebSessionCookie(w http.ResponseWriter, r *http.Request, sessionToken string) {
+func (h *Handler) setWebSessionCookie(w http.ResponseWriter, r *http.Request, sessionToken string, created *appdevice.CreatedWebSession) {
+	maxAge := 0
+	if created != nil && created.Session.Stay {
+		now := h.nowUTC()
+		remaining := int(created.Session.ExpiresAt.Sub(now).Seconds())
+		if remaining < 1 {
+			remaining = 1
+		}
+		maxAge = remaining
+	}
 	if h.webSessionUseSecureCookie(r) {
 		http.SetCookie(w, &http.Cookie{
 			Name:     webSessionCookieHTTPS,
@@ -140,11 +237,15 @@ func (h *Handler) setWebSessionCookie(w http.ResponseWriter, r *http.Request, se
 			HttpOnly: true,
 			Secure:   true,
 			SameSite: http.SameSiteStrictMode,
-			MaxAge:   appdevice.WebSessionMaxAgeSeconds,
+			MaxAge:   maxAge,
 		})
 		return
 	}
-	w.Header().Add("Set-Cookie", webSessionCookieLoopback+"="+sessionToken+"; Path=/; Max-Age="+strconv.Itoa(appdevice.WebSessionMaxAgeSeconds)+"; HttpOnly; SameSite=Strict")
+	if maxAge > 0 {
+		w.Header().Add("Set-Cookie", webSessionCookieLoopback+"="+sessionToken+"; Path=/; Max-Age="+strconv.Itoa(maxAge)+"; HttpOnly; SameSite=Strict")
+		return
+	}
+	w.Header().Add("Set-Cookie", webSessionCookieLoopback+"="+sessionToken+"; Path=/; HttpOnly; SameSite=Strict")
 }
 
 func (h *Handler) clearWebSessionCookie(w http.ResponseWriter, r *http.Request) {
@@ -320,17 +421,33 @@ func (h *Handler) handleWebSessionExchange(w http.ResponseWriter, r *http.Reques
 		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "web session exchange requires platform web device")
 		return
 	}
+	var body webSessionExchangeRequest
+	if r.Body != nil {
+		raw, readErr := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+		if readErr != nil {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "failed to read request body")
+			return
+		}
+		if strings.TrimSpace(string(raw)) != "" {
+			if err := json.Unmarshal(raw, &body); err != nil {
+				writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "invalid json payload")
+				return
+			}
+		}
+	}
+	netInfo := h.resolveClientNetwork(r)
 	created, err := h.store.CreateWebSessionWithMeta(r.Context(), &appdevice.WebSessionCreateOptions{
 		DeviceID:       dev.ID,
 		UserAgent:      r.UserAgent(),
-		ClientIPPrefix: appdevice.MaskClientIPPrefix(r.RemoteAddr),
+		ClientIPPrefix: netInfo.ClientIPPrefix,
 		LoginMethod:    appdevice.WebLoginMethodPair,
+		Stay:           body.Stay,
 	})
 	if err != nil {
 		writeFaultError(w, err)
 		return
 	}
-	h.setWebSessionCookie(w, r, created.SessionToken)
+	h.setWebSessionCookie(w, r, created.SessionToken, created)
 	writeJSON(w, http.StatusOK, webSessionResponse{
 		SessionID:       created.Session.SessionID,
 		DeviceID:        dev.ID,
@@ -339,6 +456,7 @@ func (h *Handler) handleWebSessionExchange(w http.ResponseWriter, r *http.Reques
 		Platform:        dev.Platform,
 		Capabilities:    dev.Capabilities,
 		CSRFToken:       created.CSRFToken,
+		Stay:            created.Session.Stay,
 		ExpiresAt:       created.Session.ExpiresAt,
 		PasskeyEnrolled: h.isPasskeyEnrolled(r.Context(), dev.ID),
 	})
@@ -346,7 +464,8 @@ func (h *Handler) handleWebSessionExchange(w http.ResponseWriter, r *http.Reques
 
 func (h *Handler) handleWebAuthLoginBegin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !h.publicLimiter.Allow("weblogin:" + remoteAddrIP(r.RemoteAddr)) {
+	netInfo := h.resolveClientNetwork(r)
+	if !h.publicLimiter.Allow("weblogin:" + netInfo.NetworkBucket) {
 		writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "rate limit exceeded")
 		return
 	}
@@ -412,7 +531,8 @@ func extractChallengeFromClientData(clientDataB64 string) (string, error) {
 
 func (h *Handler) handleWebAuthLoginFinish(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !h.publicLimiter.Allow("weblogin:" + remoteAddrIP(r.RemoteAddr)) {
+	netInfo := h.resolveClientNetwork(r)
+	if !h.publicLimiter.Allow("weblogin:" + netInfo.NetworkBucket) {
 		writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "rate limit exceeded")
 		return
 	}
@@ -455,9 +575,17 @@ func (h *Handler) handleWebAuthLoginFinish(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	dev, err := h.store.CheckAndTouchDevice(r.Context(), deviceID)
+	dev, found, err := h.store.GetDevice(r.Context(), deviceID)
 	if err != nil {
 		writeFaultError(w, err)
+		return
+	}
+	if !found {
+		writeAppError(w, http.StatusUnauthorized, ErrorCodeUnauthorized, "unknown device")
+		return
+	}
+	if !dev.Active() {
+		writeAppError(w, http.StatusUnauthorized, ErrorCode(appdevice.ErrorCodeDeviceRevoked), "device has been revoked")
 		return
 	}
 	if dev.Platform != appdevice.PlatformWeb {
@@ -466,16 +594,18 @@ func (h *Handler) handleWebAuthLoginFinish(w http.ResponseWriter, r *http.Reques
 	}
 
 	created, err := h.store.CreateWebSessionWithMeta(r.Context(), &appdevice.WebSessionCreateOptions{
-		DeviceID:       dev.ID,
-		UserAgent:      r.UserAgent(),
-		ClientIPPrefix: appdevice.MaskClientIPPrefix(r.RemoteAddr),
-		LoginMethod:    appdevice.WebLoginMethodPasskey,
+		DeviceID:         dev.ID,
+		UserAgent:        r.UserAgent(),
+		ClientIPPrefix:   netInfo.ClientIPPrefix,
+		LoginMethod:      appdevice.WebLoginMethodPasskey,
+		Stay:             body.Stay,
+		ExemptDeviceIdle: true,
 	})
 	if err != nil {
 		writeFaultError(w, err)
 		return
 	}
-	h.setWebSessionCookie(w, r, created.SessionToken)
+	h.setWebSessionCookie(w, r, created.SessionToken, created)
 	writeJSON(w, http.StatusOK, webSessionResponse{
 		SessionID:       created.Session.SessionID,
 		DeviceID:        dev.ID,
@@ -484,9 +614,95 @@ func (h *Handler) handleWebAuthLoginFinish(w http.ResponseWriter, r *http.Reques
 		Platform:        dev.Platform,
 		Capabilities:    dev.Capabilities,
 		CSRFToken:       created.CSRFToken,
+		Stay:            created.Session.Stay,
 		ExpiresAt:       created.Session.ExpiresAt,
 		PasskeyEnrolled: true,
 	})
+}
+
+func (h *Handler) handleWebLoginOptions(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	netInfo := h.resolveClientNetwork(r)
+	if !h.publicLimiter.Allow("webloginopts:" + netInfo.NetworkBucket) {
+		writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "rate limit exceeded")
+		return
+	}
+	initialized := false
+	if h.store != nil {
+		hasOwner, err := h.store.HasActiveOwnerDevice(r.Context())
+		if err != nil {
+			writeFaultError(w, err)
+			return
+		}
+		initialized = hasOwner
+	}
+	stayDays, maxDays := h.webSessionPolicy()
+	writeJSON(w, http.StatusOK, webLoginOptionsResponse{
+		Initialized:         initialized,
+		FingerprintPossible: h.isSecureWebAuthnOrigin(r),
+		StayDays:            stayDays,
+		MaxDays:             maxDays,
+		ServerTime:          h.nowUTC(),
+	})
+}
+
+func (h *Handler) handleWebDraftKey(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, authCtx requestAuthContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if !authCtx.viaCookie {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "web session cookie is required")
+		return
+	}
+	if h.draftKeys == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "draft key service is unavailable")
+		return
+	}
+	masterKey, keyVersion, err := h.draftKeys.GetOrCreateDraftMasterKey(r.Context())
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	derived, err := hkdf.Key(sha256.New, masterKey, []byte(dev.OwnerID), webDraftKeyHKDFInfo+"\x00"+dev.OwnerID, 32)
+	if err != nil {
+		writeAppError(w, http.StatusInternalServerError, ErrorCodeUnavailable, "failed to derive draft key")
+		return
+	}
+	writeJSON(w, http.StatusOK, webDraftKeyResponse{
+		KeyB64:     base64.StdEncoding.EncodeToString(derived),
+		KeyVersion: keyVersion,
+	})
+}
+
+func (h *Handler) isSecureWebAuthnOrigin(r *http.Request) bool {
+	if h == nil || h.webauthn == nil {
+		return false
+	}
+	if h.webSessionUseSecureCookie(r) {
+		return true
+	}
+	if r == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		peerIP, ok := parseSingleAddrOrPort(r.RemoteAddr)
+		if ok && addrInPrefixes(peerIP, h.trustedProxyPrefixes()) {
+			return true
+		}
+	}
+	if rawOrigin := strings.TrimSpace(r.Header.Get("Origin")); rawOrigin != "" {
+		if parsed, err := url.Parse(rawOrigin); err == nil {
+			if strings.EqualFold(parsed.Scheme, "https") || isLoopbackHost(parsed.Hostname()) {
+				return true
+			}
+			return false
+		}
+	}
+	host := strings.TrimSpace(r.Host)
+	if hName, _, splitErr := net.SplitHostPort(host); splitErr == nil {
+		host = hName
+	}
+	return isLoopbackHost(host)
 }
 
 func (h *Handler) handleWebMe(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, authCtx requestAuthContext) {
@@ -495,13 +711,14 @@ func (h *Handler) handleWebMe(w http.ResponseWriter, r *http.Request, dev *appde
 		meta = h.runtimeMeta.RuntimeMeta(r.Context())
 	}
 	resp := webMeResponse{
-		SessionID:       authCtx.sessionID,
+		SessionID:       authCtx.webSessionID(),
 		DeviceID:        dev.ID,
 		OwnerID:         dev.OwnerID,
 		DeviceName:      dev.Name,
 		Platform:        dev.Platform,
 		PrincipalClass:  dev.PrincipalClass,
 		Capabilities:    dev.Capabilities,
+		Stay:            authCtx.webSessionStay(),
 		Profile:         meta.Profile,
 		SafeMode:        meta.SafeMode,
 		MeshStatus:      meta.MeshStatus,
@@ -513,22 +730,23 @@ func (h *Handler) handleWebMe(w http.ResponseWriter, r *http.Request, dev *appde
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (h *Handler) handleWebLogout(w http.ResponseWriter, r *http.Request, authCtx requestAuthContext) {
+func (h *Handler) handleWebLogout(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, authCtx requestAuthContext) {
 	if !authCtx.viaCookie {
 		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "web logout requires a cookie-authenticated session")
 		return
 	}
-	revoked, err := h.store.RevokeWebSessionWithCleanup(r.Context(), authCtx.sessionToken, h.passkeyCheckerFunc())
+	actorLabel := h.actorDeviceLabel(dev, authCtx)
+	revoked, err := h.store.RevokeWebSessionWithCleanupActor(r.Context(), authCtx.sessionToken, actorLabel, h.passkeyCheckerFunc())
 	if err != nil {
 		writeFaultError(w, err)
 		return
 	}
 	if h.wsMgr != nil {
-		h.wsMgr.closeWebSession(revoked.SessionSHA256)
+		h.wsMgr.closeWebSessionWithNotice(r.Context(), revoked.SessionSHA256, revoked.ByDeviceLabel, revoked.RevokedAt)
 		if revoked.DeviceRevoked {
-			h.wsMgr.closeDevice(revoked.DeviceID)
+			h.wsMgr.closeDeviceWithNotice(r.Context(), revoked.DeviceID, revoked.ByDeviceLabel, revoked.RevokedAt)
 		}
 	}
 	h.clearWebSessionCookie(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{"logged_out": true})
+	writeJSON(w, http.StatusOK, webLogoutResponse{LoggedOut: true})
 }

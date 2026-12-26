@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -51,6 +52,13 @@ const (
 	DefaultRelayMaxConcurrentClients = 8
 	MinRelayMaxConcurrentClients     = 1
 	MaxRelayMaxConcurrentClients     = 16
+
+	DefaultWebStayDays = 30
+	MinWebStayDays     = 1
+	MaxWebStayDays     = 90
+	DefaultWebMaxDays  = 180
+	MinWebMaxDays      = 1
+	MaxWebMaxDays      = 365
 )
 
 var (
@@ -166,6 +174,81 @@ type PushConfig struct {
 	FCM            FCMPushConfig  `json:"fcm"`
 }
 
+type WebConfig struct {
+	StayDays int `json:"stay_days"`
+	MaxDays  int `json:"max_days"`
+}
+
+func (w *WebConfig) Validate() error {
+	if w == nil {
+		return configkit.Invalid("web", "must not be nil")
+	}
+	var problems []error
+	if w.StayDays < MinWebStayDays || w.StayDays > MaxWebStayDays {
+		problems = append(problems, configkit.Invalid("web.stay_days", fmt.Sprintf("must be between %d and %d", MinWebStayDays, MaxWebStayDays)))
+	}
+	if w.MaxDays < MinWebMaxDays || w.MaxDays > MaxWebMaxDays {
+		problems = append(problems, configkit.Invalid("web.max_days", fmt.Sprintf("must be between %d and %d", MinWebMaxDays, MaxWebMaxDays)))
+	}
+	if w.StayDays >= MinWebStayDays && w.MaxDays >= MinWebMaxDays && w.StayDays > w.MaxDays {
+		problems = append(problems, configkit.Invalid("web.stay_days", "must not exceed web.max_days"))
+	}
+	return errors.Join(problems...)
+}
+
+func ParseTrustedProxies(raw []string) ([]netip.Prefix, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	prefixes := make([]netip.Prefix, 0, len(raw))
+	for i, item := range raw {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			return nil, fmt.Errorf("entry %d must not be empty", i)
+		}
+		if strings.Contains(trimmed, "/") {
+			p, err := netip.ParsePrefix(trimmed)
+			if err != nil {
+				return nil, fmt.Errorf("entry %d (%q): %w", i, trimmed, err)
+			}
+			addr := p.Addr()
+			if addr.Is4In6() {
+				unmapped := addr.Unmap()
+				bits := max(p.Bits()-96, 0)
+				p = netip.PrefixFrom(unmapped, bits)
+			}
+			prefixes = append(prefixes, p.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(trimmed)
+		if err != nil {
+			return nil, fmt.Errorf("entry %d (%q): %w", i, trimmed, err)
+		}
+		addr = addr.Unmap()
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return prefixes, nil
+}
+
+func ValidateClientIPHeader(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "", nil
+	case "x-forwarded-for":
+		return "X-Forwarded-For", nil
+	case "x-real-ip":
+		return "X-Real-IP", nil
+	case "cf-connecting-ip":
+		return "CF-Connecting-IP", nil
+	case "true-client-ip":
+		return "True-Client-IP", nil
+	case "forwarded":
+		return "Forwarded", nil
+	default:
+		return "", errors.New("must be empty or one of X-Forwarded-For, X-Real-IP, CF-Connecting-IP, True-Client-IP, Forwarded")
+	}
+}
+
 type Config struct {
 	Enabled            bool               `json:"enabled"`
 	ListenAddress      string             `json:"listen_address"`
@@ -184,6 +267,9 @@ type Config struct {
 	KeepaliveInterval  configkit.Duration `json:"keepalive_interval"`
 	Push               PushConfig         `json:"push"`
 	Relay              RelayConfig        `json:"relay"`
+	Web                WebConfig          `json:"web"`
+	TrustedProxies     []string           `json:"trusted_proxies"`
+	ClientIPHeader     string             `json:"client_ip_header"`
 }
 
 func Default() Config {
@@ -200,6 +286,11 @@ func Default() Config {
 		KeepaliveInterval:  configkit.Duration(DefaultKeepaliveInterval),
 		Push:               PushConfig{GatewayAllowed: true},
 		Relay:              DefaultRelayConfig(),
+		Web: WebConfig{
+			StayDays: DefaultWebStayDays,
+			MaxDays:  DefaultWebMaxDays,
+		},
+		TrustedProxies: []string{},
 	}
 }
 
@@ -217,6 +308,8 @@ func isLoopbackURL(raw string) bool {
 
 func isLoopbackHost(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
+	h = strings.TrimPrefix(h, "[")
+	h = strings.TrimSuffix(h, "]")
 	if h == "localhost" {
 		return true
 	}
@@ -324,6 +417,15 @@ func (c *Config) Validate() error {
 
 	if err := c.Relay.Validate(); err != nil {
 		problems = append(problems, err)
+	}
+	if err := c.Web.Validate(); err != nil {
+		problems = append(problems, err)
+	}
+	if _, err := ParseTrustedProxies(c.TrustedProxies); err != nil {
+		problems = append(problems, configkit.Invalid("trusted_proxies", err.Error()))
+	}
+	if _, err := ValidateClientIPHeader(c.ClientIPHeader); err != nil {
+		problems = append(problems, configkit.Invalid("client_ip_header", err.Error()))
 	}
 
 	return errors.Join(problems...)

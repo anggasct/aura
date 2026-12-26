@@ -47,41 +47,45 @@ const (
 var tokenBase32 = base32.StdEncoding.WithPadding(base32.NoPadding)
 
 type StoreOptions struct {
-	DB                  *sql.DB
-	Identity            *ServerIdentity
-	PushAuthVaultKey    []byte
-	ApprovalCards       durable.ApprovalCardStore
-	Clock               func() time.Time
-	MaxDevices          int
-	PairingCodeTTL      time.Duration
-	PairingRequestTTL   time.Duration
-	DeviceIdleExpiry    time.Duration
-	TokenRotationGrace  time.Duration
-	OnDeviceRevoked     func(deviceID string)
-	WebAuthnVerifier    WebAuthnAssertionVerifier
-	HasPasskeyEnrolled  func(ctx context.Context, deviceID string) (bool, error)
-	MeshEnabled         func() bool
-	MeshEnrollValidator func(ctx context.Context, req *MeshEnrollRequest) error
-	OnPairingSettled    func(ctx context.Context, ev *PairingSettledEvent) (*MeshBootstrapBundle, error)
+	DB                    *sql.DB
+	Identity              *ServerIdentity
+	PushAuthVaultKey      []byte
+	ApprovalCards         durable.ApprovalCardStore
+	Clock                 func() time.Time
+	MaxDevices            int
+	PairingCodeTTL        time.Duration
+	PairingRequestTTL     time.Duration
+	DeviceIdleExpiry      time.Duration
+	TokenRotationGrace    time.Duration
+	WebSessionPolicy      func() (stayDays int, maxDays int)
+	OnDeviceRevoked       func(deviceID string)
+	OnDeviceRevokedNotice func(deviceID, byLabel string, revokedAt time.Time)
+	WebAuthnVerifier      WebAuthnAssertionVerifier
+	HasPasskeyEnrolled    func(ctx context.Context, deviceID string) (bool, error)
+	MeshEnabled           func() bool
+	MeshEnrollValidator   func(ctx context.Context, req *MeshEnrollRequest) error
+	OnPairingSettled      func(ctx context.Context, ev *PairingSettledEvent) (*MeshBootstrapBundle, error)
 }
 
 type Store struct {
-	db                  *sql.DB
-	identity            *ServerIdentity
-	pushAuthAEADKey     []byte
-	approvalCards       durable.ApprovalCardStore
-	clock               func() time.Time
-	maxDevices          int
-	pairingCodeTTL      time.Duration
-	pairingRequestTTL   time.Duration
-	deviceIdleExpiry    time.Duration
-	tokenRotationGrace  time.Duration
-	onDeviceRevoked     func(deviceID string)
-	webauthnVerifier    WebAuthnAssertionVerifier
-	hasPasskeyEnrolled  func(ctx context.Context, deviceID string) (bool, error)
-	meshEnabled         func() bool
-	meshEnrollValidator func(ctx context.Context, req *MeshEnrollRequest) error
-	onPairingSettled    func(ctx context.Context, ev *PairingSettledEvent) (*MeshBootstrapBundle, error)
+	db                    *sql.DB
+	identity              *ServerIdentity
+	pushAuthAEADKey       []byte
+	approvalCards         durable.ApprovalCardStore
+	clock                 func() time.Time
+	maxDevices            int
+	pairingCodeTTL        time.Duration
+	pairingRequestTTL     time.Duration
+	deviceIdleExpiry      time.Duration
+	tokenRotationGrace    time.Duration
+	webSessionPolicy      func() (stayDays int, maxDays int)
+	onDeviceRevoked       func(deviceID string)
+	onDeviceRevokedNotice func(deviceID, byLabel string, revokedAt time.Time)
+	webauthnVerifier      WebAuthnAssertionVerifier
+	hasPasskeyEnrolled    func(ctx context.Context, deviceID string) (bool, error)
+	meshEnabled           func() bool
+	meshEnrollValidator   func(ctx context.Context, req *MeshEnrollRequest) error
+	onPairingSettled      func(ctx context.Context, ev *PairingSettledEvent) (*MeshBootstrapBundle, error)
 }
 
 func NewStore(opts *StoreOptions) *Store {
@@ -132,22 +136,24 @@ func NewStore(opts *StoreOptions) *Store {
 		}
 	}
 	return &Store{
-		db:                  opts.DB,
-		identity:            opts.Identity,
-		pushAuthAEADKey:     pushAuthAEADKey,
-		approvalCards:       opts.ApprovalCards,
-		clock:               clock,
-		maxDevices:          maxDev,
-		pairingCodeTTL:      codeTTL,
-		pairingRequestTTL:   reqTTL,
-		deviceIdleExpiry:    idleExp,
-		tokenRotationGrace:  rotGrace,
-		onDeviceRevoked:     opts.OnDeviceRevoked,
-		webauthnVerifier:    opts.WebAuthnVerifier,
-		hasPasskeyEnrolled:  opts.HasPasskeyEnrolled,
-		meshEnabled:         opts.MeshEnabled,
-		meshEnrollValidator: opts.MeshEnrollValidator,
-		onPairingSettled:    opts.OnPairingSettled,
+		db:                    opts.DB,
+		identity:              opts.Identity,
+		pushAuthAEADKey:       pushAuthAEADKey,
+		approvalCards:         opts.ApprovalCards,
+		clock:                 clock,
+		maxDevices:            maxDev,
+		pairingCodeTTL:        codeTTL,
+		pairingRequestTTL:     reqTTL,
+		deviceIdleExpiry:      idleExp,
+		tokenRotationGrace:    rotGrace,
+		webSessionPolicy:      opts.WebSessionPolicy,
+		onDeviceRevoked:       opts.OnDeviceRevoked,
+		onDeviceRevokedNotice: opts.OnDeviceRevokedNotice,
+		webauthnVerifier:      opts.WebAuthnVerifier,
+		hasPasskeyEnrolled:    opts.HasPasskeyEnrolled,
+		meshEnabled:           opts.MeshEnabled,
+		meshEnrollValidator:   opts.MeshEnrollValidator,
+		onPairingSettled:      opts.OnPairingSettled,
 	}
 }
 
@@ -1358,6 +1364,15 @@ func (s *Store) RotateDeviceCredential(ctx context.Context, deviceID, idempotenc
 }
 
 func (s *Store) revokeDeviceRecordsTx(txCtx context.Context, deviceID, nowStr string) error {
+	now, parseErr := time.Parse(time.RFC3339Nano, nowStr)
+	if parseErr != nil {
+		now = s.nowUTC()
+	}
+	return s.revokeDeviceRecordsWithActorTx(txCtx, deviceID, now, nowStr, "")
+}
+
+func (s *Store) revokeDeviceRecordsWithActorTx(txCtx context.Context, deviceID string, now time.Time, nowStr, actorLabel string) error {
+	actorLabel = strings.TrimSpace(actorLabel)
 	if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
 		UPDATE app_device
 		SET revoked_at = CASE WHEN revoked_at = '' THEN ? ELSE revoked_at END,
@@ -1385,11 +1400,20 @@ func (s *Store) revokeDeviceRecordsTx(txCtx context.Context, deviceID, nowStr st
 	}
 	if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
 		UPDATE app_web_session
-		SET revoked_at = ?
-		WHERE device_id = ? AND revoked_at = ''`, nowStr, deviceID); execErr != nil {
+		SET revoked_at = ?,
+		    revoked_by_label = CASE WHEN revoked_by_label = '' THEN ? ELSE revoked_by_label END
+		WHERE device_id = ? AND revoked_at = ''`, nowStr, actorLabel, deviceID); execErr != nil {
 		return fmt.Errorf("revoke device web sessions: %w", execErr)
 	}
-	if s.onDeviceRevoked != nil {
+	if s.onDeviceRevokedNotice != nil {
+		revokedID := deviceID
+		cb := s.onDeviceRevokedNotice
+		label := actorLabel
+		revAt := now.UTC()
+		dbsqlite.AfterCommit(txCtx, s.db, func() {
+			cb(revokedID, label, revAt)
+		})
+	} else if s.onDeviceRevoked != nil {
 		revokedID := deviceID
 		cb := s.onDeviceRevoked
 		dbsqlite.AfterCommit(txCtx, s.db, func() {
@@ -1400,6 +1424,10 @@ func (s *Store) revokeDeviceRecordsTx(txCtx context.Context, deviceID, nowStr st
 }
 
 func (s *Store) RevokeDevice(ctx context.Context, deviceID string) (*Device, error) {
+	return s.RevokeDeviceWithActor(ctx, deviceID, "")
+}
+
+func (s *Store) RevokeDeviceWithActor(ctx context.Context, deviceID, actorLabel string) (*Device, error) {
 	if s == nil || s.db == nil {
 		return nil, invalidArg("app device store requires a database")
 	}
@@ -1415,7 +1443,7 @@ func (s *Store) RevokeDevice(ctx context.Context, deviceID string) (*Device, err
 		if !found {
 			return fault.New(ErrorCodeNotFound, "device not found")
 		}
-		if revErr := s.revokeDeviceRecordsTx(txCtx, dev.ID, nowStr); revErr != nil {
+		if revErr := s.revokeDeviceRecordsWithActorTx(txCtx, dev.ID, now, nowStr, actorLabel); revErr != nil {
 			return revErr
 		}
 		loaded, _, loadErr := s.getDeviceTx(txCtx, dev.ID)
@@ -1429,6 +1457,21 @@ func (s *Store) RevokeDevice(ctx context.Context, deviceID string) (*Device, err
 		return nil, err
 	}
 	return updated, nil
+}
+
+func (s *Store) HasActiveOwnerDevice(ctx context.Context) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, invalidArg("app device store requires a database")
+	}
+	var count int
+	if err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM app_device
+		WHERE principal_class = 'owner' AND revoked_at = ''`,
+	).Scan(&count); err != nil {
+		return false, fmt.Errorf("count active owner devices: %w", err)
+	}
+	return count > 0, nil
 }
 
 func (s *Store) RenameDevice(ctx context.Context, deviceID, newName string) (*Device, error) {
@@ -2191,9 +2234,27 @@ func (s *Store) ScrubExpired(ctx context.Context) (int64, error) {
 		n, _ = res.RowsAffected()
 		total += n
 
-		res, err = conn.ExecContext(txCtx, `DELETE FROM app_web_session WHERE expires_at <= ?`, nowStr)
+		sessionCutoffStr := formatUTCNano(now.Add(-WebSessionScrubRetention))
+		res, err = conn.ExecContext(txCtx, `
+			DELETE FROM app_web_session
+			WHERE (revoked_at <> '' AND revoked_at <= ?)
+			   OR idle_expires_at <= ?
+			   OR expires_at <= ?`,
+			sessionCutoffStr, sessionCutoffStr, sessionCutoffStr)
 		if err != nil {
 			return fmt.Errorf("purge expired web sessions: %w", err)
+		}
+		n, _ = res.RowsAffected()
+		total += n
+
+		lockoutCutoffStr := formatUTCNano(now.Add(-WebLockoutScrubRetention))
+		res, err = conn.ExecContext(txCtx, `
+			DELETE FROM app_web_login_lockout
+			WHERE (locked_until = '' OR locked_until <= ?)
+			  AND window_started_at <= ?`,
+			nowStr, lockoutCutoffStr)
+		if err != nil {
+			return fmt.Errorf("purge expired web login lockouts: %w", err)
 		}
 		n, _ = res.RowsAffected()
 		total += n

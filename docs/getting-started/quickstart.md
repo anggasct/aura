@@ -91,7 +91,7 @@ You can also view app health and any client error logs right inside the Web App 
 By default, Aura listens only on your local machine (`127.0.0.1:8285`). To connect your phone from outside your local network, choose either:
 
 - **Encrypted Connection Service (Zero-Config):** Open **Settings → Phones and computers** → **Connect your phone** (or set `channels.app.relay.enabled: true`) to connect your phone without opening router ports or renting a domain. See [Public Encrypted Relay](/guides/public-relay).
-- **Your Own HTTPS Reverse Proxy:** Put Aura behind **Caddy**, **Nginx**, or **Traefik** and set `channels.app.phone_address` (for example `https://phone.example.com`) so phones connect directly over HTTPS without changing your browser `public_base_url` or existing passkeys (or set `channels.app.public_base_url` if you also access the Web App remotely).
+- **Your Own HTTPS Reverse Proxy:** Put Aura behind **Caddy**, **Nginx**, or **Traefik** and set `channels.app.phone_address` (for example `https://phone.example.com`) so phones connect directly over HTTPS without changing your browser `public_base_url` or existing passkeys (or set `channels.app.public_base_url` if you also access the Web App remotely). Configure `channels.app.trusted_proxies` and `channels.app.client_ip_header` (such as `X-Forwarded-For`) so sign-in prompts accurately classify browser connections from outside your home network.
 - Make sure your proxy forwards WebSocket connections so live chat and approvals work smoothly. Plain `http://` is only allowed on localhost; phones always require `https://` or the encrypted relay.
 
 See [Running & Maintaining Aura](/operations/deployment-and-ops) for ready-to-copy Caddy and Nginx examples.
