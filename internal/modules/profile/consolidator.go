@@ -118,6 +118,7 @@ type ConsolidatorDeps struct {
 	Store          *SQLiteStore
 	Service        *Service
 	Episodes       EpisodeReader
+	LearnChecker   SessionLearnChecker
 	Budget         ProactiveBudget
 	Caller         ConsolidationCaller
 	CallerResolver func(ctx context.Context) (ConsolidationCaller, bool, error)
@@ -131,6 +132,7 @@ type Consolidator struct {
 	store          *SQLiteStore
 	service        *Service
 	episodes       EpisodeReader
+	learnChecker   SessionLearnChecker
 	budget         ProactiveBudget
 	caller         ConsolidationCaller
 	callerResolver func(ctx context.Context) (ConsolidationCaller, bool, error)
@@ -171,6 +173,7 @@ func NewConsolidator(deps *ConsolidatorDeps) (*Consolidator, error) {
 		store:          deps.Store,
 		service:        deps.Service,
 		episodes:       deps.Episodes,
+		learnChecker:   deps.LearnChecker,
 		budget:         deps.Budget,
 		caller:         deps.Caller,
 		callerResolver: deps.CallerResolver,
@@ -269,6 +272,16 @@ func (c *Consolidator) RunOnce(ctx context.Context, opts ConsolidateOptions, now
 		return ConsolidationReport{Outcome: ConsolidationOutcomeFailed}, err
 	}
 	report.Expired = len(expired)
+	expiredCandidates, err := c.store.ExpireStaleCandidates(ctx, ownerID, nowUTC)
+	if err != nil {
+		c.recordHealth(ConsolidationOutcomeFailed, nowUTC)
+		return ConsolidationReport{Outcome: ConsolidationOutcomeFailed}, err
+	}
+	report.Expired += expiredCandidates
+	if _, err := c.store.SweepExpiredDeletedFacts(ctx, nowUTC); err != nil {
+		c.recordHealth(ConsolidationOutcomeFailed, nowUTC)
+		return ConsolidationReport{Outcome: ConsolidationOutcomeFailed}, err
+	}
 
 	perScopeMerged := make(map[string]int64, len(scopes))
 	perScopeFaded := make(map[string]int64, len(scopes))
@@ -602,6 +615,12 @@ func (c *Consolidator) distillScopeEpisodes(ctx context.Context, caller Consolid
 		ep := deduped[i]
 		if strings.TrimSpace(ep.Content) == "" {
 			continue
+		}
+		if c.learnChecker != nil && strings.TrimSpace(ep.SessionID) != "" {
+			enabled, lErr := c.learnChecker.IsSessionLearnEnabled(ctx, ep.SessionID)
+			if lErr != nil || !enabled {
+				continue
+			}
 		}
 		if c.scanner != nil && c.scanner.Contains(ep.Content) {
 			continue

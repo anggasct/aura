@@ -157,24 +157,35 @@ func (p *ContextProvider) TurnContext(ctx context.Context, req *turn.TurnRequest
 	if p.effectiveMode(req) == ContextModeOnDemand {
 		return skippedBlock(knowledgeOutcomeSkippedOnDemand, onDemandCaveat(req))
 	}
+	autoScope := p.filterAutoScope(ctx, req.Knowledge)
+	if len(autoScope) == 0 {
+		return skippedBlock(knowledgeOutcomeSkippedOnDemand, onDemandCaveat(req))
+	}
+	scopedReq := *req
+	scopedReq.Knowledge = autoScope
 	if query := strings.TrimSpace(runtimeingress.QueryText(req.Parts)); query != "" && textsearch.IsNoiseQuery(query) {
 		return skippedBlock(knowledgeOutcomeSkippedNoise, Caveat)
 	}
-	journal := p.journalFor(ctx, req)
+	journal := p.journalFor(ctx, &scopedReq)
 	ev, err := retrievedEvent(&journal)
 	if err != nil {
 		return nil, err
+	}
+	var used *turn.ContextUsed
+	if journal.Outcome == knowledgeOutcomeOK && len(journal.ChunkIDs) > 0 {
+		used = &turn.ContextUsed{KBChunkIDs: slices.Clone(journal.ChunkIDs)}
 	}
 	block := turn.ContextBlock{
 		Order:   turn.ContextOrderKnowledge,
 		Content: journal.Block,
 		Caveat:  Caveat,
 		Events:  []turn.Event{ev},
+		Used:    used,
 	}
 	if journal.Outcome == knowledgeOutcomeOK && journal.Counts.Rendered > 0 && (journal.OnlyTrusted == nil || !*journal.OnlyTrusted) {
 		collections := journal.Collections
 		if len(collections) == 0 {
-			collections = req.Knowledge
+			collections = autoScope
 		}
 		block.Taint = &turn.TaintMark{
 			Source: turn.TaintSourceKnowledge,
@@ -182,6 +193,32 @@ func (p *ContextProvider) TurnContext(ctx context.Context, req *turn.TurnRequest
 		}
 	}
 	return []turn.ContextBlock{block}, nil
+}
+
+func (p *ContextProvider) filterAutoScope(ctx context.Context, scope []string) []string {
+	if len(scope) == 0 {
+		return nil
+	}
+	var checker interface {
+		IsDefaultOnDemandCollection(ctx context.Context, collection string) (bool, error)
+	}
+	if p != nil && p.retriever != nil {
+		checker, _ = p.retriever.index.(interface {
+			IsDefaultOnDemandCollection(ctx context.Context, collection string) (bool, error)
+		})
+	}
+	out := make([]string, 0, len(scope))
+	for _, col := range scope {
+		if checker != nil {
+			if skip, err := checker.IsDefaultOnDemandCollection(ctx, col); err == nil && skip {
+				continue
+			}
+		} else if col == DefaultCollectionID {
+			continue
+		}
+		out = append(out, col)
+	}
+	return out
 }
 
 func joinCollections(ids []string, limit int) string {

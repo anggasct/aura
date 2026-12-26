@@ -284,23 +284,36 @@ func (s *TurnStore) DeleteOwnerSessionForArchive(ctx context.Context, ownerID, s
 	if s == nil || s.db == nil {
 		return false, fault.New(ErrorCodeInvalidArgument, "turn store must not be nil")
 	}
-	conn := sqlite.Conn(ctx, s.db)
-	if _, err := conn.ExecContext(ctx, `
-		DELETE FROM session_fork
-		WHERE source_session_id = ?
-		  AND EXISTS (SELECT 1 FROM session WHERE id = ? AND owner_id = ?)
-	`, sessionID, sessionID, ownerID); err != nil {
-		return false, sqlite.Classify(err)
-	}
-	res, err := conn.ExecContext(ctx, `
-		DELETE FROM session WHERE owner_id = ? AND id = ?
-	`, ownerID, sessionID)
-	if err != nil {
-		return false, sqlite.Classify(err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, sqlite.Classify(err)
-	}
-	return n > 0, nil
+	hooks := s.snapshotSessionDeleteHooks()
+	var deleted bool
+	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := sqlite.Conn(txCtx, s.db)
+		if _, err := conn.ExecContext(txCtx, `
+			DELETE FROM session_fork
+			WHERE source_session_id = ?
+			  AND EXISTS (SELECT 1 FROM session WHERE id = ? AND owner_id = ?)
+		`, sessionID, sessionID, ownerID); err != nil {
+			return sqlite.Classify(err)
+		}
+		res, err := conn.ExecContext(txCtx, `
+			DELETE FROM session WHERE owner_id = ? AND id = ?
+		`, ownerID, sessionID)
+		if err != nil {
+			return sqlite.Classify(err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return sqlite.Classify(err)
+		}
+		if n > 0 {
+			deleted = true
+			for _, hook := range hooks {
+				if err := hook(txCtx, ownerID, []string{sessionID}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	return deleted, err
 }

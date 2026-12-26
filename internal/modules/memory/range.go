@@ -60,6 +60,9 @@ func (s *Service) SummarizeClosedRange(ctx context.Context, ownerID, sessionID s
 	if s.documents == nil {
 		return RecallContext{}, false, fault.New(ErrorCodeInvalidArgument, "document store must not be nil")
 	}
+	if !s.isSessionLearnEnabled(ctx, sessionID) {
+		return RecallContext{}, false, nil
+	}
 	var result RecallContext
 	summarized := false
 	for range maxRangeChunksPerPass {

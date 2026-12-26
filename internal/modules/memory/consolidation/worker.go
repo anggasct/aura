@@ -33,6 +33,7 @@ type ServiceDeps struct {
 	Config              Config
 	Store               *SQLiteStore
 	Episodes            EpisodeReader
+	LearnChecker        SessionLearnChecker
 	Entities            EntityStore
 	ProfileConsolidator ProfileConsolidator
 	Budget              BudgetStatusReader
@@ -49,6 +50,7 @@ type Service struct {
 	cfg                 Config
 	store               *SQLiteStore
 	episodes            EpisodeReader
+	learnChecker        SessionLearnChecker
 	entities            EntityStore
 	profileConsolidator ProfileConsolidator
 	budget              BudgetStatusReader
@@ -84,6 +86,7 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		cfg:                 cfg,
 		store:               deps.Store,
 		episodes:            deps.Episodes,
+		learnChecker:        deps.LearnChecker,
 		entities:            deps.Entities,
 		profileConsolidator: deps.ProfileConsolidator,
 		budget:              deps.Budget,
@@ -487,6 +490,7 @@ func (s *Service) runScopeBatch(ctx context.Context, ownerID, agentID, trigger s
 		_ = s.store.FinishRun(context.WithoutCancel(ctx), &rec)
 		return rec, false, err
 	}
+	episodes = filterLearnEnabledEpisodes(runCtx, s.learnChecker, episodes)
 	rec.DocsScanned = len(episodes)
 	if len(episodes) == 0 {
 		rec.Status = RunStatusSucceeded

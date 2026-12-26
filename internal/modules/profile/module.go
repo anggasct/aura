@@ -25,6 +25,7 @@ type Deps struct {
 	Sessions            SessionStore
 	Events              EventStore
 	TaintReader         SessionTaintAtReader
+	LearnChecker        SessionLearnChecker
 	Scopes              RecallScopes
 	Episodes            EpisodeReader
 	Budget              ProactiveBudget
@@ -51,6 +52,7 @@ type Module struct {
 	store        *SQLiteStore
 	service      *Service
 	scopes       RecallScopes
+	learnChecker SessionLearnChecker
 	operations   *Operations
 	extractor    *Extractor
 	consolidator *Consolidator
@@ -109,6 +111,7 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 		cfg:          deps.Config,
 		store:        store,
 		scopes:       deps.Scopes,
+		learnChecker: deps.LearnChecker,
 		health:       &profileHealth{},
 		embedding:    deps.Embedding,
 		logger:       logger,
@@ -167,6 +170,7 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 		Store:          store,
 		Service:        mod.service,
 		Episodes:       deps.Episodes,
+		LearnChecker:   deps.LearnChecker,
 		Budget:         budget,
 		Caller:         consCaller,
 		CallerResolver: consCallerResolver,

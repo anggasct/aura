@@ -45,6 +45,7 @@ type SessionSummary struct {
 	SandboxMode       string              `json:"sandbox_mode,omitempty"`
 	SandboxExpiresAt  *time.Time          `json:"sandbox_expires_at,omitempty"`
 	Options           turn.SessionOptions `json:"options"`
+	Learn             bool                `json:"learn"`
 	SourceSessionID   string              `json:"source_session_id,omitempty"`
 	LastSequence      uint64              `json:"last_sequence"`
 	Tainted           bool                `json:"tainted"`
@@ -151,6 +152,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 			s.sandbox_mode,
 			s.sandbox_expires_at,
 			s.options_json,
+			s.learn,
 			s.metadata_json,
 			s.created_at,
 			s.updated_at,
@@ -177,7 +179,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 	for rows.Next() {
 		var item SessionSummary
 		var deliveryModeRaw, optionsRaw, metaRaw, createdRaw, updatedRaw string
-		var titleLocked int
+		var titleLocked, learnInt int
 		var projectID, approvalMode, approvalExpiresRaw, sandboxMode, sandboxExpiresRaw sql.NullString
 		var lastSeqDB int64
 		var tainted int
@@ -195,6 +197,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 			&sandboxMode,
 			&sandboxExpiresRaw,
 			&optionsRaw,
+			&learnInt,
 			&metaRaw,
 			&createdRaw,
 			&updatedRaw,
@@ -206,6 +209,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 		}
 		item.DeliveryMode = turn.DeliveryMode(deliveryModeRaw)
 		item.TitleLocked = titleLocked != 0
+		item.Learn = learnInt != 0
 		if projectID.Valid {
 			item.ProjectID = projectID.String
 		}

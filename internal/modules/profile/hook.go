@@ -15,6 +15,10 @@ const (
 	userEventKind = "turn.message"
 )
 
+type SessionLearnChecker interface {
+	IsSessionLearnEnabled(ctx context.Context, sessionID string) (bool, error)
+}
+
 func (m *Module) AfterTurn(ctx context.Context, req *turn.TurnRequest, events []turn.Event) error {
 	if m == nil {
 		return fault.New(ErrorCodeInvalidArgument, "profile module is not initialized")
@@ -24,6 +28,18 @@ func (m *Module) AfterTurn(ctx context.Context, req *turn.TurnRequest, events []
 	}
 	if req.PrincipalClass != principal.ClassOwner || !directOwnerOrigin(req.Origin) {
 		return nil
+	}
+	if m.learnChecker != nil && strings.TrimSpace(req.SessionID) != "" {
+		enabled, err := m.learnChecker.IsSessionLearnEnabled(ctx, req.SessionID)
+		if err != nil {
+			if m.logger != nil {
+				m.logger.WarnContext(ctx, "profile session learn lookup failed", "component", "profile", "error", err)
+			}
+			return nil
+		}
+		if !enabled {
+			return nil
+		}
 	}
 	job, ok := profileJob(req.SessionID, req.AgentID, events)
 	if !ok {
@@ -40,7 +56,7 @@ func (m *Module) AfterTurn(ctx context.Context, req *turn.TurnRequest, events []
 
 func directOwnerOrigin(origin turn.Origin) bool {
 	channel, _, _ := strings.Cut(string(origin), ":")
-	return origin == turn.OriginTerminal || channel == principal.ChannelDiscord || channel == principal.ChannelTelegram || channel == principal.ChannelEmail
+	return origin == turn.OriginApp || origin == turn.OriginTerminal || channel == principal.ChannelDiscord || channel == principal.ChannelTelegram || channel == principal.ChannelEmail
 }
 
 func profileJob(sessionID, agentID string, events []turn.Event) (Job, bool) {

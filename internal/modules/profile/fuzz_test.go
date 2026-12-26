@@ -15,9 +15,10 @@ func FuzzParseCandidates(f *testing.F) {
 		if err != nil {
 			return
 		}
-		for _, candidate := range candidates {
+		for i := range candidates {
+			candidate := &candidates[i]
 			if candidate.Category == "" || candidate.Key == "" || candidate.Value == "" || len(candidate.Sources) == 0 {
-				t.Fatalf("parsed candidate is incomplete: %+v", candidate)
+				t.Fatalf("parsed candidate is incomplete: %+v", *candidate)
 			}
 		}
 	})

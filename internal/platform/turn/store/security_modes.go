@@ -350,11 +350,15 @@ func (s *TurnStore) SetSessionOptions(ctx context.Context, req *SetSessionOption
 		if mErr != nil {
 			return fmt.Errorf("marshal session options %s: %w", id, mErr)
 		}
+		learnInt := 1
+		if opts.Learn != nil && !*opts.Learn {
+			learnInt = 0
+		}
 		now := sqlite.FormatTime(time.Now().UTC())
 		res, err := conn.ExecContext(
 			txCtx,
-			`UPDATE session SET options_json = ?, updated_at = ? WHERE id = ? AND owner_id = ?`,
-			string(encoded), now, id, owner,
+			`UPDATE session SET options_json = ?, learn = ?, updated_at = ? WHERE id = ? AND owner_id = ?`,
+			string(encoded), learnInt, now, id, owner,
 		)
 		if err != nil {
 			return classify(fmt.Errorf("update session options %s: %w", id, err))

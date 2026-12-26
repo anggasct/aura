@@ -149,7 +149,8 @@ func tokenizeProfileQuery(raw string) ([]string, error) {
 const selectProfileFactColumns = `
 	id, owner_id, agent_id, category, fact_key, fact_value, value_digest, status, origin,
 	owner_verified, confidence, confidence_policy_version, conflicts_with_id,
-	superseded_by_id, valid_from, valid_until, faded_at, created_at, updated_at, taint_source`
+	superseded_by_id, valid_from, valid_until, faded_at, created_at, updated_at, taint_source,
+	sentence, sentence_lang, last_used_at`
 
 func assignOptionalProfileTime(raw sql.NullString, dst **time.Time) error {
 	if !raw.Valid || strings.TrimSpace(raw.String) == "" {
@@ -165,15 +166,23 @@ func assignOptionalProfileTime(raw sql.NullString, dst **time.Time) error {
 }
 
 func scanProfileFact(rows *sql.Rows) (Fact, error) {
+	return scanProfileFactWithExtra(rows)
+}
+
+func scanProfileFactWithExtra(rows *sql.Rows, extra ...any) (Fact, error) {
 	var fact Fact
 	var verified int64
-	var conflicts, supersededBy, validFrom, validUntil, fadedAt, taintSource sql.NullString
+	var conflicts, supersededBy, validFrom, validUntil, fadedAt, taintSource, lastUsedAt sql.NullString
 	var created, updated string
-	if err := rows.Scan(
+	dest := make([]any, 0, 23+len(extra))
+	dest = append(dest,
 		&fact.ID, &fact.OwnerID, &fact.AgentID, &fact.Category, &fact.Key, &fact.Value, &fact.ValueDigest,
 		&fact.Status, &fact.Origin, &verified, &fact.Confidence, &fact.ConfidencePolicy,
 		&conflicts, &supersededBy, &validFrom, &validUntil, &fadedAt, &created, &updated, &taintSource,
-	); err != nil {
+		&fact.Sentence, &fact.SentenceLang, &lastUsedAt,
+	)
+	dest = append(dest, extra...)
+	if err := rows.Scan(dest...); err != nil {
 		return Fact{}, sqlite.Classify(fmt.Errorf("scan profile fact: %w", err))
 	}
 	fact.AgentID = normalizeAgentID(fact.AgentID)
@@ -200,6 +209,9 @@ func scanProfileFact(rows *sql.Rows) (Fact, error) {
 	if err := assignOptionalProfileTime(fadedAt, &fact.FadedAt); err != nil {
 		return Fact{}, fmt.Errorf("parse profile fact faded_at: %w", err)
 	}
+	if err := assignOptionalProfileTime(lastUsedAt, &fact.LastUsedAt); err != nil {
+		return Fact{}, fmt.Errorf("parse profile fact last_used_at: %w", err)
+	}
 	return fact, nil
 }
 
@@ -216,14 +228,15 @@ func (s *SQLiteStore) InsertFact(ctx context.Context, fact *Fact) error {
 		`INSERT INTO profile_fact (
 			id, owner_id, agent_id, category, fact_key, fact_value, value_digest, status, origin,
 			owner_verified, confidence, confidence_policy_version, conflicts_with_id,
-			superseded_by_id, valid_from, valid_until, faded_at, created_at, updated_at, taint_source
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			superseded_by_id, valid_from, valid_until, faded_at, created_at, updated_at, taint_source,
+			sentence, sentence_lang, last_used_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		fact.ID, fact.OwnerID, normalizeAgentID(fact.AgentID), fact.Category, fact.Key, fact.Value, fact.ValueDigest,
 		fact.Status, fact.Origin, profileBool(fact.OwnerVerified), confidence,
 		fact.ConfidencePolicy, nullProfileText(fact.ConflictsWithID),
 		nullProfileText(fact.SupersededByID), nullProfileTime(fact.ValidFrom), nullProfileTime(fact.ValidUntil),
 		nullProfileTime(fact.FadedAt), sqlite.FormatTime(fact.CreatedAt.UTC()), sqlite.FormatTime(fact.UpdatedAt.UTC()),
-		nullProfileText(fact.TaintSource),
+		nullProfileText(fact.TaintSource), fact.Sentence, fact.SentenceLang, nullProfileTime(fact.LastUsedAt),
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -279,14 +292,15 @@ func (s *SQLiteStore) UpdateFact(ctx context.Context, fact *Fact) error {
 			fact_value = ?, value_digest = ?, status = ?, origin = ?,
 			owner_verified = ?, confidence = ?, confidence_policy_version = ?,
 			conflicts_with_id = ?, superseded_by_id = ?, valid_from = ?, valid_until = ?,
-			faded_at = ?, updated_at = ?, taint_source = ?
+			faded_at = ?, updated_at = ?, taint_source = ?,
+			sentence = ?, sentence_lang = ?, last_used_at = ?
 		WHERE id = ?`,
 		fact.Value, fact.ValueDigest, fact.Status, fact.Origin,
 		profileBool(fact.OwnerVerified), confidence, fact.ConfidencePolicy,
 		nullProfileText(fact.ConflictsWithID), nullProfileText(fact.SupersededByID),
 		nullProfileTime(fact.ValidFrom), nullProfileTime(fact.ValidUntil),
 		nullProfileTime(fact.FadedAt), sqlite.FormatTime(fact.UpdatedAt.UTC()),
-		nullProfileText(fact.TaintSource), fact.ID,
+		nullProfileText(fact.TaintSource), fact.Sentence, fact.SentenceLang, nullProfileTime(fact.LastUsedAt), fact.ID,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -487,12 +501,13 @@ type scoredProfileFact struct {
 func scanScoredProfileFact(rows *sql.Rows) (scoredProfileFact, error) {
 	var hit scoredProfileFact
 	var verified int64
-	var conflicts, supersededBy, validFrom, validUntil, fadedAt, taintSource sql.NullString
+	var conflicts, supersededBy, validFrom, validUntil, fadedAt, taintSource, lastUsedAt sql.NullString
 	var created, updated string
 	if err := rows.Scan(
 		&hit.fact.ID, &hit.fact.OwnerID, &hit.fact.AgentID, &hit.fact.Category, &hit.fact.Key, &hit.fact.Value, &hit.fact.ValueDigest,
 		&hit.fact.Status, &hit.fact.Origin, &verified, &hit.fact.Confidence, &hit.fact.ConfidencePolicy,
-		&conflicts, &supersededBy, &validFrom, &validUntil, &fadedAt, &created, &updated, &taintSource, &hit.rank,
+		&conflicts, &supersededBy, &validFrom, &validUntil, &fadedAt, &created, &updated, &taintSource,
+		&hit.fact.Sentence, &hit.fact.SentenceLang, &lastUsedAt, &hit.rank,
 	); err != nil {
 		return scoredProfileFact{}, sqlite.Classify(fmt.Errorf("scan profile fact: %w", err))
 	}
@@ -519,6 +534,9 @@ func scanScoredProfileFact(rows *sql.Rows) (scoredProfileFact, error) {
 	}
 	if err := assignOptionalProfileTime(fadedAt, &hit.fact.FadedAt); err != nil {
 		return scoredProfileFact{}, fmt.Errorf("parse profile fact faded_at: %w", err)
+	}
+	if err := assignOptionalProfileTime(lastUsedAt, &hit.fact.LastUsedAt); err != nil {
+		return scoredProfileFact{}, fmt.Errorf("parse profile fact last_used_at: %w", err)
 	}
 	return hit, nil
 }
@@ -549,7 +567,8 @@ func rankProfileTier(hits []scoredProfileFact, now time.Time) {
 func (s *SQLiteStore) searchFactTier(ctx context.Context, ownerID string, allowedAgents []string, category, match string, verifiedOnly bool, want int, now time.Time) ([]scoredProfileFact, error) {
 	sqlQuery := `SELECT f.id, f.owner_id, f.agent_id, f.category, f.fact_key, f.fact_value, f.value_digest, f.status, f.origin,
 		f.owner_verified, f.confidence, f.confidence_policy_version, f.conflicts_with_id,
-		f.superseded_by_id, f.valid_from, f.valid_until, f.faded_at, f.created_at, f.updated_at, f.taint_source, bm25(profile_fact_fts) FROM profile_fact_fts
+		f.superseded_by_id, f.valid_from, f.valid_until, f.faded_at, f.created_at, f.updated_at, f.taint_source,
+		f.sentence, f.sentence_lang, f.last_used_at, bm25(profile_fact_fts) FROM profile_fact_fts
 		JOIN profile_fact f ON f.rowid = profile_fact_fts.rowid
 		WHERE profile_fact_fts MATCH ? AND f.owner_id = ? AND f.status = 'active' AND f.faded_at IS NULL
 		AND (f.valid_from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_from) <= strftime('%Y-%m-%dT%H:%M:%fZ', ?))
@@ -993,6 +1012,35 @@ func (s *SQLiteStore) PromoteTemporal(ctx context.Context, factID, origin string
 		fact.UpdatedAt = at
 		return s.UpdateFact(ctx, &fact)
 	})
+}
+
+func (s *SQLiteStore) SetFactSentence(ctx context.Context, factID, sentence, sentenceLang string) error {
+	if s == nil || s.db == nil {
+		return fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+	}
+	sentence = strings.TrimSpace(sentence)
+	if sentence == "" {
+		return nil
+	}
+	sentenceLang = strings.TrimSpace(sentenceLang)
+	if sentenceLang == "" {
+		_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+			`UPDATE profile_fact SET sentence = ? WHERE id = ?`,
+			sentence, factID,
+		)
+		if err != nil {
+			return sqlite.Classify(fmt.Errorf("update profile fact sentence: %w", err))
+		}
+		return nil
+	}
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE profile_fact SET sentence = ?, sentence_lang = ? WHERE id = ?`,
+		sentence, sentenceLang, factID,
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("update profile fact sentence and lang: %w", err))
+	}
+	return nil
 }
 
 func (s *SQLiteStore) ReviveCandidate(ctx context.Context, factID string, at time.Time) error {

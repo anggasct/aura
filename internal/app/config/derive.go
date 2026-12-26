@@ -18,6 +18,14 @@ func deriveDefaults(cfg *Config, doc *document) {
 	deriveModelRoutes(cfg)
 	deriveDefaultSkillsRoot(cfg, doc)
 	deriveWebSearchCredential(cfg.Tools)
+	if doc != nil && doc.setByFileOrEnvironment("memory.recall_window") {
+		if !doc.setByFileOrEnvironment("memory.event_ttl") {
+			cfg.Memory.EventTTL = cfg.Memory.RecallWindow
+		}
+		if !doc.setByFileOrEnvironment("memory.summary_ttl") {
+			cfg.Memory.SummaryTTL = cfg.Memory.RecallWindow
+		}
+	}
 	if cfg.MCP != nil {
 		for i := range cfg.MCP.Servers {
 			s := &cfg.MCP.Servers[i]

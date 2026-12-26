@@ -368,13 +368,16 @@ func DerivedMetaArtifactReason(_, key, value string) string {
 }
 
 type RawCandidate struct {
-	Category   string
-	Key        string
-	Value      string
-	Sources    []uint64
-	ValidFrom  *time.Time
-	ValidUntil *time.Time
-	Entities   []EntityLinkInput
+	Category         string
+	Key              string
+	Value            string
+	Sentence         string
+	SentenceLang     string
+	ValueTranslation string
+	Sources          []uint64
+	ValidFrom        *time.Time
+	ValidUntil       *time.Time
+	Entities         []EntityLinkInput
 }
 
 func parseOptionalCandidateTime(raw string) *time.Time {
@@ -426,13 +429,16 @@ func ParseCandidates(text string) ([]RawCandidate, error) {
 		return nil, fault.New(ErrorCodeProfileInvalid, "extractor output is empty")
 	}
 	var raw []struct {
-		Category   string            `json:"category"`
-		Key        string            `json:"key"`
-		Value      string            `json:"value"`
-		Sources    []uint64          `json:"sources"`
-		ValidFrom  string            `json:"valid_from,omitempty"`
-		ValidUntil string            `json:"valid_until,omitempty"`
-		Entities   []EntityLinkInput `json:"entities,omitempty"`
+		Category         string            `json:"category"`
+		Key              string            `json:"key"`
+		Value            string            `json:"value"`
+		Sentence         string            `json:"sentence,omitempty"`
+		SentenceLang     string            `json:"sentence_lang,omitempty"`
+		ValueTranslation string            `json:"value_translation,omitempty"`
+		Sources          []uint64          `json:"sources"`
+		ValidFrom        string            `json:"valid_from,omitempty"`
+		ValidUntil       string            `json:"valid_until,omitempty"`
+		Entities         []EntityLinkInput `json:"entities,omitempty"`
 	}
 	if err := json.Unmarshal([]byte(unwrapped), &raw); err != nil {
 		return nil, fault.New(ErrorCodeProfileInvalid, "extractor output is not a candidate array")
@@ -456,13 +462,16 @@ func ParseCandidates(text string) ([]RawCandidate, error) {
 			}
 		}
 		candidates = append(candidates, RawCandidate{
-			Category:   item.Category,
-			Key:        item.Key,
-			Value:      item.Value,
-			Sources:    item.Sources,
-			ValidFrom:  validFrom,
-			ValidUntil: validUntil,
-			Entities:   entities,
+			Category:         item.Category,
+			Key:              item.Key,
+			Value:            item.Value,
+			Sentence:         strings.TrimSpace(item.Sentence),
+			SentenceLang:     strings.TrimSpace(item.SentenceLang),
+			ValueTranslation: strings.TrimSpace(item.ValueTranslation),
+			Sources:          item.Sources,
+			ValidFrom:        validFrom,
+			ValidUntil:       validUntil,
+			Entities:         entities,
 		})
 	}
 	return candidates, nil
@@ -492,6 +501,7 @@ func ExtractPrompt(promptVersion string, maxOutputTokens int) (string, error) {
 		"constraint (hard rules, standing boundaries, dietary restrictions or allergies, explicit do-not rules). " +
 		"Key names the fact in a few words; value states it plainly. " +
 		"Write every key and value in concise English (preserving proper nouns, product names, and quoted terms as-is), regardless of the conversation language. " +
+		"Also emit sentence (one natural sentence addressed to the owner in the owner's conversation language, at most 160 characters, containing the value or its translation, e.g. \"You live in Jakarta\"), sentence_lang (ISO-639-1 code such as en or id), and optional value_translation when the value was translated into the sentence language. " +
 		"Sources lists the source event sequence numbers supporting the fact. " +
 		"When [reference_date=YYYY-MM-DD] is provided, resolve explicit relative dates into valid_from or valid_until when the owner states when a fact started or ended. " +
 		"Skip temporary or ephemeral states (such as one-off errands or momentary mood) and never extract internal Aura runtime tool, job, or audit meta-artifacts (such as code_mode_run, Code Mode Run, exec job, self-audit, kb_search, or aura_* operations) as profile facts. " +

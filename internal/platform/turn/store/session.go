@@ -106,9 +106,13 @@ func createSession(ctx context.Context, q sqlite.Querier, sess *turn.Session) er
 	if projectID != "" {
 		projectArg = projectID
 	}
+	learnVal := 1
+	if (sess.Learn != nil && !*sess.Learn) || (sess.Learn == nil && sess.Options.Learn != nil && !*sess.Options.Learn) {
+		learnVal = 0
+	}
 	_, err := q.ExecContext(ctx,
-		`INSERT INTO session (id, owner_id, agent_id, origin, delivery_mode, title, title_locked, project_id, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sess.ID, sess.OwnerID, agentID, origin, string(mode), title, titleLocked, projectArg, string(metadata), sqlite.FormatTime(sess.CreatedAt), sqlite.FormatTime(sess.UpdatedAt),
+		`INSERT INTO session (id, owner_id, agent_id, origin, delivery_mode, title, title_locked, project_id, learn, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sess.ID, sess.OwnerID, agentID, origin, string(mode), title, titleLocked, projectArg, learnVal, string(metadata), sqlite.FormatTime(sess.CreatedAt), sqlite.FormatTime(sess.UpdatedAt),
 	)
 	if err != nil {
 		if isConstraintUnique(err) {
@@ -125,16 +129,18 @@ func createSession(ctx context.Context, q sqlite.Querier, sess *turn.Session) er
 func (s *sqliteSessionService) Get(ctx context.Context, id string) (turn.Session, error) {
 	var sess turn.Session
 	var deliveryMode, metadata, optionsRaw, createdAt, updatedAt string
-	var titleLocked int
+	var titleLocked, learnInt int
 	var projectID, approvalMode, approvalExpiresRaw, sandboxMode, sandboxExpiresRaw sql.NullString
 	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
-		`SELECT id, owner_id, agent_id, origin, delivery_mode, title, title_locked, project_id, approval_mode, approval_expires_at, sandbox_mode, sandbox_expires_at, options_json, metadata_json, created_at, updated_at FROM session WHERE id = ?`, id,
-	).Scan(&sess.ID, &sess.OwnerID, &sess.AgentID, &sess.Origin, &deliveryMode, &sess.Title, &titleLocked, &projectID, &approvalMode, &approvalExpiresRaw, &sandboxMode, &sandboxExpiresRaw, &optionsRaw, &metadata, &createdAt, &updatedAt)
+		`SELECT id, owner_id, agent_id, origin, delivery_mode, title, title_locked, project_id, approval_mode, approval_expires_at, sandbox_mode, sandbox_expires_at, options_json, learn, metadata_json, created_at, updated_at FROM session WHERE id = ?`, id,
+	).Scan(&sess.ID, &sess.OwnerID, &sess.AgentID, &sess.Origin, &deliveryMode, &sess.Title, &titleLocked, &projectID, &approvalMode, &approvalExpiresRaw, &sandboxMode, &sandboxExpiresRaw, &optionsRaw, &learnInt, &metadata, &createdAt, &updatedAt)
 	if err != nil {
 		return turn.Session{}, classify(fmt.Errorf("get session %s: %w", id, err))
 	}
 	sess.DeliveryMode = turn.DeliveryMode(deliveryMode)
 	sess.TitleLocked = titleLocked != 0
+	learnEnabled := learnInt != 0
+	sess.Learn = &learnEnabled
 	if projectID.Valid {
 		sess.ProjectID = projectID.String
 	}

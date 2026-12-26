@@ -208,22 +208,37 @@ func (s *TurnStore) DeleteSessionsByIDs(ctx context.Context, ids []string) (int,
 	total := 0
 	for start := 0; start < len(ids); start += retentionBatchSize {
 		end := min(start+retentionBatchSize, len(ids))
-		encoded, err := json.Marshal(ids[start:end])
+		batch := ids[start:end]
+		encoded, err := json.Marshal(batch)
 		if err != nil {
 			return total, fmt.Errorf("encode session ids: %w", err)
 		}
-		res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
-			`DELETE FROM session WHERE id IN (SELECT value FROM json_each(?))`,
-			string(encoded),
-		)
+		var batchDeleted int
+		err = sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+			conn := sqlite.Conn(txCtx, s.db)
+			res, execErr := conn.ExecContext(txCtx,
+				`DELETE FROM session WHERE id IN (SELECT value FROM json_each(?))`,
+				string(encoded),
+			)
+			if execErr != nil {
+				return classify(fmt.Errorf("delete sessions: %w", execErr))
+			}
+			affected, affErr := res.RowsAffected()
+			if affErr != nil {
+				return classify(fmt.Errorf("delete sessions: %w", affErr))
+			}
+			batchDeleted = int(affected)
+			for _, hook := range s.snapshotSessionDeleteHooks() {
+				if hookErr := hook(txCtx, "", batch); hookErr != nil {
+					return hookErr
+				}
+			}
+			return nil
+		})
 		if err != nil {
-			return total, classify(fmt.Errorf("delete sessions: %w", err))
+			return total, err
 		}
-		affected, err := res.RowsAffected()
-		if err != nil {
-			return total, classify(fmt.Errorf("delete sessions: %w", err))
-		}
-		total += int(affected)
+		total += batchDeleted
 	}
 	return total, nil
 }

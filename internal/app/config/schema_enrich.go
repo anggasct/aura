@@ -366,6 +366,7 @@ func schemaEnrichmentRegistry() map[string]schemaEnrichment {
 		"resilience.dependency_circuit.max_restarts":          {Label: "Max Restarts", Min: numPtr(1), Max: numPtr(20)},
 		"memory.max_documents":                                {Label: "Max Recalled Documents", Min: numPtr(1), Max: numPtr(50)},
 		"memory.recall_token_budget":                          {Label: "Recall Token Budget", Unit: "tokens", Min: numPtr(1), Max: numPtr(8000)},
+		"memory.recall_window":                                {Label: "Chat Recall Window", Help: "How long Aura recalls old chats: 720h (30 days), 8760h (1 year), or 0s (forever)."},
 		"memory.consolidation.batch_size":                     {Label: "Consolidation Batch Size", Min: numPtr(1), Max: numPtr(200)},
 		"memory.consolidation.max_graph_context_tokens":       {Label: "Max Graph Context Tokens", Unit: "tokens", Min: numPtr(0), Max: numPtr(4000)},
 		"memory.consolidation.max_playbook_context_tokens":    {Label: "Max Playbook Context Tokens", Unit: "tokens", Min: numPtr(0), Max: numPtr(4000)},

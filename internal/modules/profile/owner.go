@@ -347,10 +347,16 @@ func (s *Service) SetTemporalFact(ctx stdcontext.Context, input *SetFactInput, n
 					actives[i].TaintSource != "" ||
 					actives[i].FadedAt != nil ||
 					!equalTimePtrUTC(actives[i].ValidFrom, input.ValidFrom) ||
-					!equalTimePtrUTC(actives[i].ValidUntil, input.ValidUntil)
+					!equalTimePtrUTC(actives[i].ValidUntil, input.ValidUntil) ||
+					(strings.TrimSpace(input.Sentence) != "" && actives[i].Sentence != input.Sentence)
 				if s.store != nil {
 					if err := s.store.PromoteTemporal(txCtx, actives[i].ID, actives[i].Origin, input.ValidFrom, true, input.ValidUntil, true, now); err != nil {
 						return err
+					}
+					if strings.TrimSpace(input.Sentence) != "" {
+						if err := s.store.SetFactSentence(txCtx, actives[i].ID, input.Sentence, input.SentenceLang); err != nil {
+							return err
+						}
 					}
 				} else {
 					if err := s.registry.Promote(txCtx, actives[i].ID, actives[i].Origin, input.ValidUntil, now); err != nil {
@@ -395,7 +401,7 @@ func (s *Service) SetTemporalFact(ctx stdcontext.Context, input *SetFactInput, n
 					return err
 				}
 				if found && live.OwnerID == ownerID {
-					promoted, err := s.promoteExistingTemporal(txCtx, &live, origin, actives, input.ValidFrom, input.ValidUntil, validEntities, now)
+					promoted, err := s.promoteExistingTemporal(txCtx, &live, origin, actives, input.ValidFrom, input.ValidUntil, input.Sentence, input.SentenceLang, validEntities, now)
 					if err != nil {
 						return err
 					}
@@ -410,7 +416,7 @@ func (s *Service) SetTemporalFact(ctx stdcontext.Context, input *SetFactInput, n
 					return err
 				}
 				if found && existing.OwnerID == ownerID && existing.Status != StatusSuperseded && existing.Status != StatusExpired {
-					promoted, err := s.promoteExistingTemporal(txCtx, &existing, origin, actives, input.ValidFrom, input.ValidUntil, validEntities, now)
+					promoted, err := s.promoteExistingTemporal(txCtx, &existing, origin, actives, input.ValidFrom, input.ValidUntil, input.Sentence, input.SentenceLang, validEntities, now)
 					if err != nil {
 						return err
 					}
@@ -440,6 +446,7 @@ func (s *Service) SetTemporalFact(ctx stdcontext.Context, input *SetFactInput, n
 			Status: status, Origin: origin, OwnerVerified: true,
 			Confidence: 1.0, ConfidencePolicy: ConfidencePolicyV1,
 			ValidFrom: input.ValidFrom, ValidUntil: input.ValidUntil,
+			Sentence: input.Sentence, SentenceLang: input.SentenceLang,
 			CreatedAt: now, UpdatedAt: now,
 		}
 		created, err := s.registry.InsertCandidate(txCtx, &fact, nil, 0)
@@ -502,7 +509,7 @@ func (s *Service) supersedeActiveFact(ctx stdcontext.Context, oldFact *Fact, new
 	return s.registry.SetState(ctx, oldFact.ID, StatusSuperseded, newFactID, oldFact.Confidence, oldFact.OwnerVerified, now)
 }
 
-func (s *Service) promoteExistingTemporal(ctx stdcontext.Context, existing *Fact, origin string, actives []Fact, validFrom, validUntil *time.Time, entities []EntityLinkInput, now time.Time) (Fact, error) {
+func (s *Service) promoteExistingTemporal(ctx stdcontext.Context, existing *Fact, origin string, actives []Fact, validFrom, validUntil *time.Time, sentence, sentenceLang string, entities []EntityLinkInput, now time.Time) (Fact, error) {
 	if existing == nil {
 		return Fact{}, fault.New(ErrorCodeInvalidArgument, "fact must not be nil")
 	}
@@ -517,6 +524,11 @@ func (s *Service) promoteExistingTemporal(ctx stdcontext.Context, existing *Fact
 	if s.store != nil {
 		if err := s.store.PromoteTemporal(ctx, existing.ID, origin, validFrom, true, validUntil, true, now); err != nil {
 			return Fact{}, err
+		}
+		if strings.TrimSpace(sentence) != "" {
+			if err := s.store.SetFactSentence(ctx, existing.ID, sentence, sentenceLang); err != nil {
+				return Fact{}, err
+			}
 		}
 	} else {
 		if err := s.registry.Promote(ctx, existing.ID, origin, validUntil, now); err != nil {

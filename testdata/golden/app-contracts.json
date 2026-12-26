@@ -21077,6 +21077,368 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/v1/app/memory",
+      "auth": "owner_chat",
+      "response_fields": [
+        "about",
+        "collections",
+        "contradictions",
+        "memory_enabled",
+        "new",
+        "next_cursor",
+        "recall_window",
+        "remembered"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/memory/:id",
+      "auth": "owner_chat",
+      "response_fields": [
+        "forgotten",
+        "id",
+        "old_chats_count",
+        "undo_until"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/memory/:id",
+      "auth": "owner_chat",
+      "response_fields": [
+        "earlier_versions",
+        "evidence",
+        "fact",
+        "old_chats_count",
+        "undo_until"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/app/memory/:id",
+      "auth": "owner_chat",
+      "request_fields": [
+        "sentence"
+      ],
+      "response_fields": [
+        "category",
+        "conflict",
+        "created_at",
+        "group",
+        "id",
+        "last_used_at",
+        "needs_proof",
+        "origin",
+        "outside",
+        "persona",
+        "sentence",
+        "sentence_lang",
+        "status",
+        "updated_at"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/memory/:id/reject",
+      "auth": "owner_chat",
+      "response_fields": [
+        "id",
+        "rejected"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/memory/:id/remove-old-chats",
+      "auth": "owner_chat",
+      "response_fields": [
+        "document_ids",
+        "note",
+        "removed_count"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/memory/:id/restore",
+      "auth": "owner_chat",
+      "response_fields": [
+        "category",
+        "conflict",
+        "created_at",
+        "group",
+        "id",
+        "last_used_at",
+        "needs_proof",
+        "origin",
+        "outside",
+        "persona",
+        "sentence",
+        "sentence_lang",
+        "status",
+        "updated_at"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/app/memory/about",
+      "auth": "owner_chat",
+      "request_fields": [
+        "body"
+      ],
+      "response_fields": [
+        "body",
+        "language",
+        "locked",
+        "locked_file",
+        "locked_line",
+        "name",
+        "timezone"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/memory/collections/:id",
+      "auth": "owner_chat",
+      "response_fields": [
+        "collection_id",
+        "deleted"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/memory/collections/:id",
+      "auth": "owner_chat",
+      "response_fields": [
+        "collection",
+        "embedding_options",
+        "files",
+        "folders"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/memory/collections/:id/embed",
+      "auth": "owner_chat",
+      "request_fields": [
+        "consent",
+        "enabled"
+      ],
+      "response_fields": [
+        "collection_id",
+        "embedded",
+        "enabled"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/memory/collections/:id/files",
+      "auth": "owner_chat",
+      "request_fields": [
+        "attachment_ids"
+      ],
+      "response_fields": [
+        "accepted",
+        "collection_id",
+        "files",
+        "ready",
+        "skipped"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/memory/collections/:id/files/:source_id",
+      "auth": "owner_chat",
+      "response_fields": [
+        "deleted",
+        "source_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/memory/collections/:id/folders",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "path",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "added",
+        "collection",
+        "failed",
+        "id",
+        "last_error",
+        "last_synced_at",
+        "removed",
+        "replaced",
+        "root_path",
+        "sync_interval_seconds"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/memory/collections/:id/folders/:folder_id",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "deleted",
+        "folder_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/memory/collections/:id/folders/challenge",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "path"
+      ],
+      "response_fields": [
+        "device_id",
+        "expires_at",
+        "nonce",
+        "operation_id",
+        "preview_digest",
+        "request_digest",
+        "webauthn_options"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/memory/collections/:id/trust",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "trusted",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "collection_id",
+        "trust",
+        "trusted_at",
+        "vouched"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/memory/collections/:id/trust/challenge",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "trusted"
+      ],
+      "response_fields": [
+        "device_id",
+        "expires_at",
+        "nonce",
+        "operation_id",
+        "preview_digest",
+        "request_digest",
+        "webauthn_options"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/memory/erase",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "confirm_word",
+        "erase_marks",
+        "scope",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "documents_deleted",
+        "entities_deleted",
+        "erased",
+        "facts_deleted",
+        "playbooks_deleted",
+        "relations_deleted",
+        "remaining_notes",
+        "scope",
+        "tombstones_deleted"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/memory/erase/challenge",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "erase_marks",
+        "scope"
+      ],
+      "response_fields": [
+        "device_id",
+        "expires_at",
+        "nonce",
+        "operation_id",
+        "preview_digest",
+        "request_digest",
+        "webauthn_options"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/memory/keep",
+      "auth": "owner_chat",
+      "request_fields": [
+        "ids",
+        "keep_all",
+        "supersede",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "facts",
+        "kept_ids",
+        "skipped_ids"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/memory/keep/challenge",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "ids"
+      ],
+      "response_fields": [
+        "device_id",
+        "expires_at",
+        "nonce",
+        "operation_id",
+        "preview_digest",
+        "request_digest",
+        "webauthn_options"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/memory/recall-window",
+      "auth": "owner_chat",
+      "request_fields": [
+        "confirm_purge",
+        "rebuild_older",
+        "window"
+      ],
+      "response_fields": [
+        "preview_purge_count",
+        "purged_count",
+        "rebuilding_older",
+        "requires_confirmation",
+        "updated_count",
+        "window"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/memory/tidy",
+      "auth": "owner_chat",
+      "response_fields": [
+        "deleted_facts_purged",
+        "expired",
+        "faded",
+        "merged",
+        "outcome",
+        "sentences_written",
+        "summary",
+        "superseded"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/v1/app/node/:device_id/panic",
       "auth": "owner_approvals"
@@ -21735,6 +22097,20 @@
     },
     {
       "method": "GET",
+      "path": "/v1/app/search",
+      "auth": "owner_chat",
+      "response_fields": [
+        "chats",
+        "documents",
+        "facts",
+        "index_progress",
+        "next_cursor",
+        "query",
+        "summaries"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/v1/app/secrets",
       "auth": "owner_config_admin",
       "response_fields": [
@@ -21842,11 +22218,13 @@
       "request_fields": [
         "approval_mode",
         "approval_ttl",
+        "cleanup_learned",
         "learn",
         "model",
         "pace",
         "preview_digest",
         "project_id",
+        "remove_learned_from_chat",
         "request_digest",
         "sandbox_mode",
         "sandbox_ttl",
@@ -21954,6 +22332,18 @@
         "title",
         "title_locked",
         "updated"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/sessions/:session_id/turns/:turn_id/used",
+      "auth": "owner_chat",
+      "response_fields": [
+        "chats",
+        "documents",
+        "facts",
+        "session_id",
+        "turn_id"
       ]
     },
     {
@@ -22589,6 +22979,7 @@
       "meeting.segment",
       "meeting.state",
       "meeting.synthesis.ready",
+      "memory.changed",
       "message.accepted",
       "pong",
       "project.changed",
@@ -22659,6 +23050,7 @@
     "device_limit",
     "diagnostics_disabled",
     "forbidden",
+    "gitops_locked",
     "ha_auth_failed",
     "ha_unreachable",
     "hazard_floor_violation",
@@ -22669,6 +23061,7 @@
     "legacy_secret_changed",
     "legacy_secret_not_found",
     "legacy_secret_still_referenced",
+    "local_only_embedding_blocked",
     "meeting_approval_required",
     "meeting_bot_rejected",
     "meeting_bot_unsupported",

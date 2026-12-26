@@ -20,9 +20,11 @@ flowchart LR
 
 Aura indexes completed conversations locally on your machine—no external memory service or vector database is needed. Configure memory behavior anytime in **Settings → Memory & Knowledge**:
 
-- **Automatic Local Search:** Aura searches past chats using fast built-in full-text search and automatically skips trivial replies like *"ok"* or *"thanks"* so your conversations stay focused.
+- **Automatic Local Search & Full-Text Message Search:** Aura indexes your chats locally using built-in full-text search with secure-delete enabled, stripping tool traffic and secret values automatically, and skips trivial replies like *"ok"* or *"thanks"* so recall stays focused. Search facts, messages, recall summaries, and documents together from one search box.
+- **Configurable Recall Window (`memory.recall_window`):** Choose how long Aura can recall old chats—**30 days** (`720h`), **1 year** (`8760h`, default), or **forever** (`0s`, as long as the chat exists). Shortening the window previews the exact number of summaries that will be removed before purging.
+- **Keep a Chat Out of Memory:** Toggle learning off for any individual chat (`session.learn = 0`) so Aura never extracts facts, recall summaries, graph links, playbooks, or improvement signals from that chat—optionally cleaning up anything learned solely from it—while your own search still finds its messages.
 - **Optional Semantic Search:** If you want Aura to match memories by meaning (not just exact words), pick an embedding provider (**Google Gemini**, **OpenAI**, or a local **Ollama** model) in **Settings → Memory & Knowledge** and turn on semantic memory search.
-- **No Repetitive Clutter:** Aura avoids re-inserting the same memory over and over during a conversation.
+- **No Repetitive Clutter & "What did you use?":** Aura avoids re-inserting the same memory over and over during a conversation, and records the exact facts, recall summaries, and document passages used in each reply so you can inspect them anytime across reloads and restarts.
 - **Prompt-Injection Protection:** Normal chats only pull memories from clean sessions, preventing untrusted text from a webpage or email from sneaking into your everyday memory recall.
 - **Per-Persona Scope & Expiration:** Choose whether each persona keeps its own private memory or shares memory with your other personas, and optionally set how long summaries are retained. You can inspect or delete memories anytime using `aura memory`.
 
@@ -40,16 +42,18 @@ When Aura is idle, an optional background task (configurable under **Settings �
 
 Aura keeps facts you explicitly declare separate from preferences it infers from your conversations. Manage both under **Settings → Memory & Knowledge**:
 
-- **Your Static Owner Profile:** Enter enduring details like your name, preferred language, timezone, and standing instructions. Aura includes these only when chatting with you (never when other people talk to a shared bot), and automatically blocks accidental API keys or passwords from being saved there.
-- **Learned Preferences:** When enabled, Aura notes preferences you mention in chat along with confidence scores and supporting references. You can verify, edit, or delete any learned fact (`aura profile`). If you reject or delete a fact, Aura remembers not to re-learn it.
+- **Your Static Owner Profile & "About you":** Enter enduring details like your name, preferred language, timezone, and up to 2,000 characters of free-text notes ("Tell Aura about yourself") always included when chatting with you (honoring `gitops_locked` when pinned in configuration files). Aura includes these only when chatting with you (never when other people talk to a shared bot), and automatically blocks accidental API keys or passwords from being saved there.
+- **Learned Facts in Plain Sentences:** When enabled, Aura learns facts from direct owner chats (Web, Desktop, Mobile, terminal, Discord, Telegram) as plain sentences in your language (up to 160 characters) with one-line origin details. New facts are never sent to a model until you **Keep** them and expire after 60 days if left unreviewed. Clean direct-chat derived facts can be kept with one click; facts from outside text, emails, attachments, or forwarded messages always require Passkey or biometric confirmation.
+- **Edit, Contradictions, Undo & Permanent Erase:** Change any fact in your own words (your version is never silently overwritten—later conflicting observations appear as a clear question with both versions). Forgetting a fact removes it immediately, records a digest-only tombstone so older chats cannot re-learn it, offers a 30-day Undo window (after which plaintext is hard-deleted while the digest tombstone stays), and lets you optionally remove matching recall summaries or run **Erase for good** across facts, entities, recall documents, graph links, and playbooks.
 
 ## Personal Knowledge Base
 
 Index your own local documents—**Markdown, plain text, PDF, and office files**—into named collections and attach them to any persona:
 
-- **Automatic or On-Demand Retrieval:** Choose whether Aura automatically pulls relevant passages before each reply, or only searches your documents when needed (zero overhead on everyday chats). You can set this globally in **Settings → Memory & Knowledge** or per persona in **Settings → Personas**.
-- **Optional Semantic Embeddings:** Share the same Gemini, OpenAI, or local Ollama embedding setup across your knowledge base, memory, and profile.
-- **Vouching for Trusted Folders:** By default, text loaded from external files is treated cautiously. If you own and trust a local reference folder, you can vouch for it (`aura kb trust`)—Aura fingerprints every file and automatically revokes trust if a file is modified until you review it again.
+- **Built-In "My documents" Collection (On-Demand):** Every fresh installation includes a default **My documents** (`my-documents`) collection configured in on-demand mode (`context_mode: on_demand`, `trust: untrusted`). Upload up to 50 files at once (Markdown, plain text, HTML, PDF, Word `.docx`, or CSV) from the apps and ask about them immediately—Aura searches and quotes them via `kb_search` / `kb_read` without silently injecting them into or tainting unrelated chats.
+- **Server Folders & Ingestion State:** Register a local server folder from the CLI (`aura kb folder add`, host-only) or from the apps using biometric/Passkey confirmation (`POST /v1/app/memory/collections/{id}/folders`), validated against allowed roots and confined via `os.OpenRoot`. Files track ingestion progress (`pending`, `ingesting`, `ready`, `skipped`, `error`) and surface clear reasons for any skipped or unreadable file.
+- **Optional Semantic Embeddings:** Finding by meaning is off by default for new collections and requires explicit consent showing whether text stays on your computer or is sent to an embedding provider; under local-only privacy, cloud embedding providers are blocked.
+- **Vouching for Trusted Folders:** By default, documents are treated as untrusted external reference text—only turns that retrieve untrusted passages are marked tainted. If you own and trust a collection, you can vouch for it (`aura kb trust` or with Passkey/biometric confirmation in the apps)—Aura fingerprints every file and automatically revokes trust if a file is modified until you review it again.
 - **Maintenance:** Check collection health with `aura kb check` or rebuild indexes with `aura kb rebuild`.
 
 ## Portable Encrypted Archives & Permanent Deletion

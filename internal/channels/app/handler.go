@@ -165,6 +165,7 @@ type HandlerOptions struct {
 	StaffClarifications   StaffClarificationService
 	Inbox                 InboxService
 	InboxEffects          InboxEffects
+	MemoryPage            MemoryPageService
 	ActivityEmitter       *ActivityEmitter
 	OnInboxChanged        func(ctx context.Context, ownerID string)
 	ConfigControl         ConfigControl
@@ -278,6 +279,7 @@ type Handler struct {
 	inbox                 InboxService
 	inboxEffects          InboxEffects
 	inboxUnsub            func()
+	memoryPage            MemoryPageService
 	closeOnce             sync.Once
 	activityEmitter       *ActivityEmitter
 	onInboxChanged        func(ctx context.Context, ownerID string)
@@ -407,6 +409,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		staffClarifications:      opts.StaffClarifications,
 		inbox:                    opts.Inbox,
 		inboxEffects:             opts.InboxEffects,
+		memoryPage:               opts.MemoryPage,
 		activityEmitter:          opts.ActivityEmitter,
 		onInboxChanged:           opts.OnInboxChanged,
 		clock:                    clock,
@@ -907,6 +910,24 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.HasPrefix(path, "/v1/app/inbox/"):
 		h.routeInbox(w, r, dev, strings.TrimPrefix(path, "/v1/app/inbox/"))
+		return
+	case path == "/v1/app/memory" && r.Method == http.MethodGet:
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.handleGetMemoryPage(w, r, dev)
+		return
+	case strings.HasPrefix(path, "/v1/app/memory/"):
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.routeMemory(w, r, dev, strings.TrimPrefix(path, "/v1/app/memory/"))
+		return
+	case path == "/v1/app/search" && r.Method == http.MethodGet:
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.handleSearch(w, r, dev)
 		return
 	case path == "/v1/app/clarifications" && r.Method == http.MethodGet:
 		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
@@ -2089,6 +2110,18 @@ func (h *Handler) routeSessions(w http.ResponseWriter, r *http.Request, dev *app
 	case strings.HasSuffix(tail, "/cancel") && r.Method == http.MethodPost:
 		sessionID := strings.TrimSuffix(tail, "/cancel")
 		h.handleCancelSession(w, r, dev, sessionID)
+	case strings.Contains(tail, "/turns/") && strings.HasSuffix(tail, "/used") && r.Method == http.MethodGet:
+		if !requireOwnerDevice(w, dev) {
+			return
+		}
+		idx := strings.LastIndex(tail, "/turns/")
+		sessionID := tail[:idx]
+		turnID := strings.TrimSuffix(tail[idx+len("/turns/"):], "/used")
+		if sessionID == "" || turnID == "" || strings.Contains(turnID, "/") {
+			writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "session endpoint not found")
+			return
+		}
+		h.handleGetTurnContextUsed(w, r, dev, sessionID, turnID)
 	case strings.HasSuffix(tail, "/events") || strings.HasSuffix(tail, "/continue") || strings.HasSuffix(tail, "/messages") || strings.HasSuffix(tail, "/mode") || strings.HasSuffix(tail, "/title") || strings.HasSuffix(tail, "/cancel"):
 		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "session endpoint not found")
 	case r.Method == http.MethodPatch && tail != "":
@@ -2510,18 +2543,20 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 		return
 	}
 	var body struct {
-		ProjectID     patchString                  `json:"project_id"`
-		ApprovalMode  patchString                  `json:"approval_mode"`
-		ApprovalTTL   string                       `json:"approval_ttl,omitempty"`
-		SandboxMode   patchString                  `json:"sandbox_mode"`
-		SandboxTTL    string                       `json:"sandbox_ttl,omitempty"`
-		Pace          patchString                  `json:"pace"`
-		Model         patchString                  `json:"model"`
-		Skill         patchString                  `json:"skill"`
-		Learn         *bool                        `json:"learn,omitempty"`
-		RequestDigest string                       `json:"request_digest,omitempty"`
-		PreviewDigest string                       `json:"preview_digest,omitempty"`
-		UnlockProof   *durable.ApprovalUnlockProof `json:"unlock_proof,omitempty"`
+		ProjectID             patchString                  `json:"project_id"`
+		ApprovalMode          patchString                  `json:"approval_mode"`
+		ApprovalTTL           string                       `json:"approval_ttl,omitempty"`
+		SandboxMode           patchString                  `json:"sandbox_mode"`
+		SandboxTTL            string                       `json:"sandbox_ttl,omitempty"`
+		Pace                  patchString                  `json:"pace"`
+		Model                 patchString                  `json:"model"`
+		Skill                 patchString                  `json:"skill"`
+		Learn                 *bool                        `json:"learn,omitempty"`
+		CleanupLearned        bool                         `json:"cleanup_learned,omitempty"`
+		RemoveLearnedFromChat bool                         `json:"remove_learned_from_chat,omitempty"`
+		RequestDigest         string                       `json:"request_digest,omitempty"`
+		PreviewDigest         string                       `json:"preview_digest,omitempty"`
+		UnlockProof           *durable.ApprovalUnlockProof `json:"unlock_proof,omitempty"`
 	}
 	if !decodeJSONBody(w, r, &body) {
 		return
@@ -2798,6 +2833,17 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 	}
 
 	effectiveOptions := sess.Options
+	learnEnabled := sess.LearnEnabled()
+	if body.Learn != nil && h.memoryPage != nil {
+		learnRes, lErr := h.memoryPage.SetSessionLearn(r.Context(), dev.OwnerID, sess.ID, *body.Learn, body.CleanupLearned || body.RemoveLearnedFromChat)
+		if lErr != nil {
+			writeMemoryServiceError(w, lErr)
+			return
+		}
+		learnEnabled = learnRes.Learn
+		effectiveOptions.Learn = &learnEnabled
+		h.broadcastMemoryChanged(dev.OwnerID, "session_learn")
+	}
 	if modifiesChatOptions {
 		if body.Model.Present {
 			modelID := strings.TrimSpace(body.Model.Value)
@@ -2836,6 +2882,9 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 			return
 		}
 		effectiveOptions = savedOpts
+		if savedOpts.Learn != nil {
+			learnEnabled = *savedOpts.Learn
+		}
 	}
 
 	resp := h.buildSessionUpdatedPayload(r.Context(), dev.OwnerID, &turn.Session{
@@ -2848,6 +2897,7 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 		SandboxMode:       overrideSandbox,
 		SandboxExpiresAt:  overrideExpires,
 		Options:           effectiveOptions,
+		Learn:             &learnEnabled,
 	}, afterProj)
 	if h.hub != nil {
 		if raw, mErr := json.Marshal(resp); mErr == nil {
@@ -2933,6 +2983,9 @@ func (h *Handler) buildSessionUpdatedPayload(ctx context.Context, ownerID string
 		Model:                sess.Options.Model,
 		Skill:                sess.Options.Skill,
 		Learn:                sess.Options.Learn,
+	}
+	if out.Learn == nil && sess.Learn != nil {
+		out.Learn = sess.Learn
 	}
 	if h.chatOptions != nil {
 		localOnly := h.chatOptions.IsLocalOnly(ctx, sess.AgentID)

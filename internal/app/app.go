@@ -1205,6 +1205,7 @@ func (b *build) buildCommandParts(ctx context.Context) error {
 			MaxDocuments:     b.cfg.Memory.MaxDocuments,
 			TokenBudget:      b.cfg.Memory.RecallTokenBudget,
 			SummaryTTL:       time.Duration(b.cfg.Memory.SummaryTTL),
+			SummaryTTLSet:    true,
 			EventTTL:         time.Duration(b.cfg.Memory.EventTTL),
 			RangeThreshold:   b.cfg.Memory.RangeThreshold,
 			RangeLiveWindow:  b.cfg.Memory.RangeLiveWindow,
@@ -2667,6 +2668,10 @@ func (b *build) buildTurnRuntime() error {
 			}
 		}
 	}
+	defaultOwnerCollection := ""
+	if b.knowledge != nil {
+		defaultOwnerCollection = knowledge.DefaultCollectionID
+	}
 	engine, err := runtimeengine.New(&runtimeengine.Deps{
 		Events:         b.events,
 		Dedupe:         turnstore.NewDedupeStore(b.db),
@@ -2678,6 +2683,7 @@ func (b *build) buildTurnRuntime() error {
 		Personas: auraagent.RegistryPersonas{
 			Registry:                    b.registry,
 			DefaultKnowledgeContextMode: b.cfg.Knowledge.EffectiveContextMode(),
+			DefaultOwnerCollection:      defaultOwnerCollection,
 		},
 		ProviderDisplayName:    b.providerDisplayName,
 		RepliesToRequester:     b.repliesToRequester,
@@ -3289,6 +3295,9 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	}
 	s.canvasMod = canvasMod
 	RegisterCanvasSessionDeleteHook(b.turns, s.canvasMod.Store())
+	if b.modules.memoryMod != nil {
+		RegisterMessageIndexSessionDeleteHook(b.turns, b.modules.memoryMod.MessageIndex())
+	}
 	if err := b.registerModule("canvas", s.canvasMod); err != nil {
 		return err
 	}
@@ -4691,6 +4700,12 @@ func (b *build) buildProbe() error {
 				smarthomeMod:       s.smarthomeMod,
 				ambientMod:         s.ambientMod,
 				homeCoalescer:      s.homeCoalescer,
+				memoryMod:          b.modules.memoryMod,
+				memoryConsSvc:      b.modules.memoryConsSvc,
+				profileMod:         b.modules.profileMod,
+				limitationMod:      b.limitationMod,
+				archiveMod:         s.archiveMod,
+				storageDataRoot:    b.projectStore.StorageDataRoot(),
 			},
 			b.logger,
 		)

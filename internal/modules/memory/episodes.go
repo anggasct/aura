@@ -45,7 +45,7 @@ func (s *SQLiteStore) ListEpisodeScopes(ctx context.Context, ownerID string) ([]
 		`SELECT DISTINCT d.agent_id
 		 FROM memory_document d
 		 JOIN session s ON s.id = d.session_id
-		 WHERE d.owner_id = ? AND s.owner_id = ?
+		 WHERE d.owner_id = ? AND s.owner_id = ? AND s.learn = 1
 		 ORDER BY d.agent_id ASC`,
 		owner, owner,
 	)
@@ -99,7 +99,7 @@ func (s *SQLiteStore) ListEpisodesSince(ctx context.Context, ownerID, agentID st
 		d.source_from_sequence, d.source_to_sequence, d.content, d.tainted, d.created_at, d.expires_at
 		FROM memory_document d
 		JOIN session s ON s.id = d.session_id
-		WHERE d.owner_id = ? AND s.owner_id = ? AND d.agent_id = ?
+		WHERE d.owner_id = ? AND s.owner_id = ? AND s.learn = 1 AND d.agent_id = ?
 		  AND (d.expires_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', d.expires_at) >= strftime('%Y-%m-%dT%H:%M:%fZ', ?))`
 	args := []any{owner, owner, agent, sqlite.FormatTime(nowUTC)}
 	if !afterCreatedAt.IsZero() {

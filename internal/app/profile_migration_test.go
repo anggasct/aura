@@ -239,8 +239,8 @@ VALUES ('pf-higher', 'fp-1', 'sha-1', X'0000803F', ?)`, stamp); err != nil {
 	if err := colRows.Err(); err != nil {
 		t.Fatalf("table_info err: %v", err)
 	}
-	if len(cols) != 20 || cols[19] != "taint_source" {
-		t.Fatalf("profile_fact columns = %v, want 20 columns with taint_source last", cols)
+	if len(cols) != 23 || cols[19] != "taint_source" || cols[20] != "sentence" || cols[21] != "sentence_lang" || cols[22] != "last_used_at" {
+		t.Fatalf("profile_fact columns = %v, want 23 columns ending in taint_source, sentence, sentence_lang, last_used_at", cols)
 	}
 
 	lower, found, err := store.GetFact(ctx, "pf-lower")

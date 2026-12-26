@@ -17,6 +17,7 @@ type SessionAgentGetter interface {
 type RegistryPersonas struct {
 	Registry                    *Registry
 	DefaultKnowledgeContextMode string
+	DefaultOwnerCollection      string
 }
 
 func (p RegistryPersonas) Fingerprint(agentID string) (turn.PersonaFingerprint, bool) {
@@ -44,7 +45,20 @@ func (p RegistryPersonas) Knowledge(agentID string, class principal.Class) []str
 	if !ok {
 		return nil
 	}
-	return definition.KnowledgeFor(class)
+	cols := definition.KnowledgeFor(class)
+	if class == principal.ClassOwner && definition.Audience == AudienceOwner && p.DefaultOwnerCollection != "" {
+		found := false
+		for _, c := range cols {
+			if c == p.DefaultOwnerCollection {
+				found = true
+				break
+			}
+		}
+		if !found {
+			cols = append(append([]string(nil), cols...), p.DefaultOwnerCollection)
+		}
+	}
+	return cols
 }
 
 func (p RegistryPersonas) Name(agentID string) string {

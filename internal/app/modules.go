@@ -159,6 +159,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/telemetry"
 	platformtelephony "github.com/anggasct/aura/internal/platform/telephony"
 	"github.com/anggasct/aura/internal/platform/telephony/adapters/twilio"
+	"github.com/anggasct/aura/internal/platform/textsearch"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/toolbroker/ask"
 	"github.com/anggasct/aura/internal/platform/tools"
@@ -246,6 +247,8 @@ type moduleParts struct {
 	skillRenderer    runtimeengine.SkillRenderer
 	skills           command.Skills
 	memoryMod        *memory.Module
+	memoryConsSvc    *memoryconsolidation.Service
+	profileMod       *profile.Module
 	knowledgeMod     *knowledge.Module
 	stage1ProfileCon *stage1ProfileConsolidatorHolder
 }
@@ -2742,11 +2745,12 @@ func (b *build) buildLimitation(_ context.Context) error {
 	}
 	vault := b.sharedSecretVault()
 	mod, err := limitation.NewModule(&limitation.ModuleDeps{
-		Store:     store,
-		Config:    b.cfg.Limitations,
-		Vault:     vault,
-		Logger:    b.logger,
-		Telemetry: recorder,
+		Store:        store,
+		Config:       b.cfg.Limitations,
+		Vault:        vault,
+		LearnChecker: turnstore.NewTurnStore(b.db),
+		Logger:       b.logger,
+		Telemetry:    recorder,
 	})
 	if err != nil {
 		return err
@@ -3300,6 +3304,7 @@ func (b *build) buildMemory(ctx context.Context) error {
 		DB:              b.db,
 		Sessions:        turnstore.NewSessionService(b.db),
 		TaintMarks:      turnstore.NewTaintReader(b.db),
+		LearnChecker:    turnstore.NewTurnStore(b.db),
 		LiveWindow:      &compactionLiveWindow{events: turnstore.NewEventKindReader(b.db), enabled: cfg.Context != nil && cfg.Context.Enabled},
 		Scopes:          b.registry,
 		Secrets:         b.sharedSecretVault(),
@@ -3322,6 +3327,7 @@ func (b *build) buildMemory(ctx context.Context) error {
 		return err
 	}
 	b.modules.memoryMod = mod
+	b.modules.memoryConsSvc = consSvc
 	if !b.onServer() {
 		return nil
 	}
@@ -3342,6 +3348,11 @@ func (b *build) buildMemory(ctx context.Context) error {
 	}
 	if summaryLoop := mod.SummaryLoop(); summaryLoop != nil {
 		if err := b.group.Add(server.Background("memory_summary", summaryLoop)); err != nil {
+			return err
+		}
+	}
+	if msgIndexLoop := mod.MessageIndexBackfillLoop(); msgIndexLoop != nil {
+		if err := b.group.Add(server.Background("memory_message_index_backfill", msgIndexLoop)); err != nil {
 			return err
 		}
 	}
@@ -3616,6 +3627,7 @@ func buildMemoryConsolidation(
 		Config:              cfg.Memory.Consolidation,
 		Store:               store,
 		Episodes:            consolidationEpisodeAdapter{store: memStore},
+		LearnChecker:        turnstore.NewTurnStore(db),
 		Entities:            consolidationEntityAdapter{store: profStore},
 		ProfileConsolidator: stage1,
 		Budget:              ledger,
@@ -3765,6 +3777,7 @@ func (b *build) buildProfile(ctx context.Context) error {
 		Sessions:        turnstore.NewSessionService(b.db),
 		Events:          turnstore.NewEventStore(b.db),
 		TaintReader:     turnstore.NewTaintReader(b.db),
+		LearnChecker:    turnstore.NewTurnStore(b.db),
 		Scopes:          b.registry,
 		Episodes:        episodes,
 		UsageLedger:     b.ledger,
@@ -3785,6 +3798,7 @@ func (b *build) buildProfile(ctx context.Context) error {
 		return err
 	}
 	b.profileStore = mod.Store()
+	b.modules.profileMod = mod
 	if err := b.registerModule("profile", mod); err != nil {
 		return err
 	}
@@ -7073,6 +7087,12 @@ type appWorkspaceWiring struct {
 	smarthomeMod           *smarthome.Module
 	ambientMod             *ambient.Module
 	homeCoalescer          *appchannel.HomeEventCoalescer
+	memoryMod              *memory.Module
+	memoryConsSvc          *memoryconsolidation.Service
+	profileMod             *profile.Module
+	limitationMod          *limitation.Module
+	archiveMod             *archive.Module
+	storageDataRoot        string
 }
 
 type appPersonaCapabilitiesCatalogProvider struct {
@@ -8429,6 +8449,13 @@ func buildAppChannel(
 	if canvasSvc != nil {
 		RegisterCanvasSessionDeleteHook(appTurns, canvasSvc.Store())
 	}
+	var memoryPageSvc appchannel.MemoryPageService
+	if wsWiring != nil && wsWiring.memoryMod != nil {
+		RegisterMessageIndexSessionDeleteHook(appTurns, wsWiring.memoryMod.MessageIndex())
+	}
+	if db != nil {
+		memoryPageSvc = newAppMemoryPageAdapter(cfg, db, appTurns, configStore, wsWiring, logger)
+	}
 	var wsCheckpoints appchannel.WorkspaceCheckpointReader
 	var rawCheckpoints *workspace.CheckpointManager
 	var wsProjects *workspace.ProjectStore
@@ -8626,6 +8653,7 @@ func buildAppChannel(
 			StaffClarifications:  staffClarifications,
 			Inbox:                inboxSvc,
 			InboxEffects:         inboxEffects,
+			MemoryPage:           memoryPageSvc,
 			ActivityEmitter:      activityEmitter,
 			ConfigControl:        configControl,
 			Diagnostics:          diagnosticsSvc,
@@ -34720,4 +34748,1604 @@ func (c *appChatOptionsCatalog) ValidateModel(_ context.Context, _, modelID stri
 		Reasoning:  def.Capabilities.Reasoning,
 		Available:  true,
 	}, nil
+}
+
+func RegisterMessageIndexSessionDeleteHook(ts *turnstore.TurnStore, idx *memory.MessageIndex) {
+	if ts == nil || idx == nil {
+		return
+	}
+	ts.RegisterSessionDeleteHook(func(ctx context.Context, _ string, deletedSessionIDs []string) error {
+		return idx.DeleteSessionMessages(ctx, deletedSessionIDs)
+	})
+}
+
+type appMemoryPageAdapter struct {
+	cfg             *appconfig.Config
+	liveCfg         *atomic.Pointer[appconfig.Config]
+	configPath      string
+	storageDataRoot string
+	db              *sql.DB
+	turns           *turnstore.TurnStore
+	configStore     *configcontrol.Store
+	projects        *workspace.ProjectStore
+	registry        *auraagent.Registry
+	secretVault     *secret.Vault
+	profileMod      *profile.Module
+	profileStore    *profile.SQLiteStore
+	profileSvc      *profile.Service
+	memoryMod       *memory.Module
+	memoryStore     *memory.SQLiteStore
+	memorySvc       *memory.Service
+	messageIndex    *memory.MessageIndex
+	memoryConsSvc   *memoryconsolidation.Service
+	knowledgeSvc    *knowledge.Service
+	knowledgeStore  *knowledge.SQLiteStore
+	limitationMod   *limitation.Module
+	archiveMod      *archive.Module
+	now             func() time.Time
+	logger          *slog.Logger
+}
+
+func newAppMemoryPageAdapter(
+	cfg *appconfig.Config,
+	db *sql.DB,
+	turns *turnstore.TurnStore,
+	configStore *configcontrol.Store,
+	wsWiring *appWorkspaceWiring,
+	logger *slog.Logger,
+) *appMemoryPageAdapter {
+	a := &appMemoryPageAdapter{
+		cfg:         cfg,
+		db:          db,
+		turns:       turns,
+		configStore: configStore,
+		now:         func() time.Time { return time.Now().UTC() },
+		logger:      logger,
+	}
+	if a.configStore == nil && db != nil {
+		if st, err := configcontrol.NewStore(db, configcontrol.StoreOptions{}); err == nil {
+			a.configStore = st
+		}
+	}
+	if wsWiring != nil {
+		a.liveCfg = wsWiring.liveCfg
+		a.configPath = wsWiring.configPath
+		a.storageDataRoot = wsWiring.storageDataRoot
+		a.projects = wsWiring.projects
+		a.registry = wsWiring.agentRegistry
+		a.secretVault = wsWiring.secretVault
+		a.profileMod = wsWiring.profileMod
+		a.memoryMod = wsWiring.memoryMod
+		a.memoryConsSvc = wsWiring.memoryConsSvc
+		a.knowledgeSvc = wsWiring.knowledgeSvc
+		a.limitationMod = wsWiring.limitationMod
+		a.archiveMod = wsWiring.archiveMod
+	}
+	if a.profileMod != nil {
+		a.profileStore = a.profileMod.Store()
+		a.profileSvc = a.profileMod.Service()
+	} else if db != nil {
+		if st, err := profile.NewSQLiteStore(db); err == nil {
+			a.profileStore = st
+			if svc, sErr := profile.NewService(st, profile.ServiceOptions{Scanner: a.secretVault}); sErr == nil {
+				a.profileSvc = svc
+			}
+		}
+	}
+	if a.memoryMod != nil {
+		a.memoryStore = a.memoryMod.Store()
+		a.memorySvc = a.memoryMod.Service()
+		a.messageIndex = a.memoryMod.MessageIndex()
+	} else if db != nil {
+		if st, err := memory.NewSQLiteStore(db, turnstore.NewSessionService(db)); err == nil {
+			a.memoryStore = st
+		}
+		if idx, err := memory.NewMessageIndex(db, a.secretVault, logger); err == nil {
+			a.messageIndex = idx
+		}
+	}
+	if db != nil {
+		if ks, err := knowledge.NewSQLiteStore(db); err == nil {
+			a.knowledgeStore = ks
+		}
+	}
+	return a
+}
+
+func (a *appMemoryPageAdapter) effectiveConfig() *appconfig.Config {
+	if a != nil && a.liveCfg != nil {
+		if live := a.liveCfg.Load(); live != nil {
+			return live
+		}
+	}
+	if a != nil {
+		return a.cfg
+	}
+	return nil
+}
+
+func (a *appMemoryPageAdapter) isLocalOnlyPrivacy() bool {
+	cfg := a.effectiveConfig()
+	if cfg == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(string(cfg.Privacy.Mode)), string(privacy.ModeLocalOnly)) {
+		return true
+	}
+	if cfg.Agents != nil {
+		for i := range cfg.Agents.Definitions {
+			if cfg.Agents.Definitions[i].ID == auraagent.DefaultID && strings.EqualFold(strings.TrimSpace(cfg.Agents.Definitions[i].PrivacyMode), string(privacy.ModeLocalOnly)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (a *appMemoryPageAdapter) buildFactItem(ctx context.Context, ownerID string, fact *profile.Fact, now time.Time) appchannel.MemoryFactItem {
+	var evidence []profile.Evidence
+	if a.profileStore != nil {
+		evidence, _ = a.profileStore.ListEvidence(ctx, fact.ID)
+	}
+	eventIDs := make([]string, 0, len(evidence))
+	for i := range evidence {
+		if strings.TrimSpace(evidence[i].SourceEventID) != "" {
+			eventIDs = append(eventIDs, evidence[i].SourceEventID)
+		}
+	}
+	provMap := map[string]turnstore.EventKeepProvenance{}
+	if a.turns != nil && len(eventIDs) > 0 {
+		if loaded, err := a.turns.GetEventKeepProvenance(ctx, eventIDs); err == nil {
+			provMap = loaded
+		}
+	}
+	keepChecks := make(map[string]profile.KeepEvidenceCheck, len(provMap))
+	sessionIDs := make(map[string]struct{})
+	var firstExistingSessionID, firstProjectID, firstOrigin string
+	var latestObserved time.Time
+	outside := strings.TrimSpace(fact.TaintSource) != ""
+	for i := range evidence {
+		ev := &evidence[i]
+		if ev.ObservedAt.After(latestObserved) {
+			latestObserved = ev.ObservedAt
+		}
+		if strings.TrimSpace(ev.TaintSource) != "" || strings.TrimSpace(ev.SourceDocID) != "" {
+			outside = true
+		}
+		if evID := strings.TrimSpace(ev.SourceEventID); evID != "" {
+			if prov, ok := provMap[evID]; ok {
+				keepChecks[evID] = profile.KeepEvidenceCheck{
+					SessionExists:       prov.SessionExists,
+					SessionOrigin:       prov.SessionOrigin,
+					TurnInputTainted:    prov.TurnInputTainted,
+					HasAttachments:      prov.HasAttachments,
+					HasForwardedMessage: prov.HasForwardedMessage,
+				}
+				if prov.SessionID != "" {
+					sessionIDs[prov.SessionID] = struct{}{}
+				}
+				if prov.SessionExists && firstExistingSessionID == "" {
+					firstExistingSessionID = prov.SessionID
+				}
+				if prov.SessionProjectID != "" && firstProjectID == "" {
+					firstProjectID = prov.SessionProjectID
+				}
+				if prov.SessionOrigin != "" && firstOrigin == "" {
+					firstOrigin = prov.SessionOrigin
+				}
+				originBase, _, _ := strings.Cut(strings.ToLower(prov.SessionOrigin), ":")
+				if prov.TurnInputTainted || prov.HasAttachments || prov.HasForwardedMessage ||
+					(originBase != "" && originBase != "app" && originBase != "terminal" && originBase != "discord" && originBase != "telegram") {
+					outside = true
+				}
+			}
+		}
+	}
+	projectName := ""
+	if firstProjectID != "" && a.projects != nil {
+		if proj, err := a.projects.GetProject(ctx, ownerID, firstProjectID); err == nil {
+			projectName = proj.Name
+		}
+	}
+	originText := formatFactOriginLine(fact, len(sessionIDs), firstOrigin, projectName, latestObserved, outside, now)
+	personaLabel := ""
+	agentID := fact.NormalizedAgentID()
+	if agentID != "" && agentID != profile.DefaultAgentID {
+		personaLabel = agentID
+		if a.registry != nil {
+			if def, ok := a.registry.Lookup(agentID); ok && strings.TrimSpace(def.Name) != "" {
+				personaLabel = def.Name
+			}
+		}
+	}
+	needsProof := !profile.IsProofFreeKeepEligible(fact, evidence, keepChecks)
+	return appchannel.MemoryFactItem{
+		ID:           fact.ID,
+		Sentence:     profile.DisplaySentence(fact),
+		SentenceLang: fact.SentenceLang,
+		Category:     fact.Category,
+		Group:        profile.CategoryGroup(fact.Category),
+		Status:       fact.Status,
+		Origin: appchannel.MemoryOriginView{
+			Text:        originText,
+			SessionID:   firstExistingSessionID,
+			ProjectName: projectName,
+		},
+		Outside:    outside,
+		Persona:    personaLabel,
+		NeedsProof: needsProof,
+		CreatedAt:  fact.CreatedAt,
+		UpdatedAt:  fact.UpdatedAt,
+		LastUsedAt: fact.LastUsedAt,
+	}
+}
+
+func formatFactOriginLine(fact *profile.Fact, chatCount int, sessionOrigin, projectName string, latestObserved time.Time, outside bool, now time.Time) string {
+	originBase, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(sessionOrigin)), ":")
+	switch {
+	case originBase == "email":
+		return "From an email"
+	case outside:
+		return "From outside text"
+	case fact.Origin == profile.OriginOwner:
+		return "You told Aura in " + fact.CreatedAt.UTC().Format("January")
+	case projectName != "":
+		return "From " + projectName
+	case chatCount > 1:
+		return fmt.Sprintf("Learned from %d chats", chatCount)
+	case !latestObserved.IsZero() && latestObserved.UTC().Format("2006-01-02") == now.UTC().Format("2006-01-02"):
+		return "From today's chat"
+	case chatCount == 1:
+		return "From a chat in " + fact.CreatedAt.UTC().Format("January")
+	default:
+		return "You told Aura in " + fact.CreatedAt.UTC().Format("January")
+	}
+}
+
+func (a *appMemoryPageAdapter) ownerAboutView(ctx context.Context, ownerID string) appchannel.MemoryAboutView {
+	view := appchannel.MemoryAboutView{}
+	cfg := a.effectiveConfig()
+	if cfg != nil && cfg.Owner != nil {
+		view.Name = cfg.Owner.Name
+		view.Language = cfg.Owner.Language
+		view.Timezone = cfg.Owner.Timezone
+	}
+	if cfg != nil && cfg.ConfigMode == appconfig.ConfigModeGitOpsLocked {
+		view.Locked = true
+		if trimmedPath := strings.TrimSpace(a.configPath); trimmedPath != "" {
+			view.LockedFile = filepath.Base(trimmedPath)
+			view.LockedLine = findYAMLTopLevelKeyLine(trimmedPath, "owner")
+		}
+	}
+	if a.profileStore != nil {
+		if about, found, err := a.profileStore.GetOwnerAbout(ctx, ownerID); err == nil && found {
+			view.Body = about.Body
+		}
+	}
+	return view
+}
+
+func (a *appMemoryPageAdapter) listCollectionsSummary(ctx context.Context) ([]appchannel.MemoryCollectionSummary, error) {
+	if a.knowledgeStore == nil {
+		return []appchannel.MemoryCollectionSummary{}, nil
+	}
+	cols, err := a.knowledgeStore.ListAllCollections(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]appchannel.MemoryCollectionSummary, 0, len(cols))
+	for i := range cols {
+		c := &cols[i]
+		name := c.ID
+		if c.IsDefault && c.ID == knowledge.DefaultCollectionID {
+			name = knowledge.DefaultCollectionLabel
+		}
+		sources, _ := a.knowledgeStore.ListSourcesAll(ctx, c.ID)
+		readyCnt, pendingCnt, skippedCnt := 0, 0, 0
+		for j := range sources {
+			switch sources[j].State {
+			case knowledge.SourceStatePending, knowledge.SourceStateIngesting:
+				pendingCnt++
+			case knowledge.SourceStateSkipped, knowledge.SourceStateError:
+				skippedCnt++
+			default:
+				readyCnt++
+			}
+		}
+		var personas []string
+		if a.registry != nil {
+			defs := a.registry.List()
+			for i := range defs {
+				def := &defs[i]
+				if c.IsDefault && def.Audience == auraagent.AudienceOwner {
+					personas = append(personas, cmp.Or(def.Name, def.ID))
+					continue
+				}
+				if slices.Contains(def.Knowledge, c.ID) {
+					personas = append(personas, cmp.Or(def.Name, def.ID))
+				}
+			}
+		}
+		out = append(out, appchannel.MemoryCollectionSummary{
+			ID:               c.ID,
+			Name:             name,
+			IsDefault:        c.IsDefault,
+			ContextMode:      c.ContextMode,
+			Trust:            c.Trust,
+			Sources:          len(sources),
+			ReadySources:     readyCnt,
+			PendingSources:   pendingCnt,
+			SkippedSources:   skippedCnt,
+			Chunks:           c.Chunks,
+			EmbeddingEnabled: strings.TrimSpace(c.EmbeddingFingerprint) != "",
+			Personas:         personas,
+			CreatedAt:        c.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (a *appMemoryPageAdapter) GetMemoryPage(ctx context.Context, ownerID, group, cursor string, limit int) (appchannel.MemoryPageResponse, error) {
+	if a.profileStore == nil {
+		return appchannel.MemoryPageResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "profile store is unavailable")
+	}
+	now := a.now().UTC()
+	candidates, err := a.profileStore.ListActiveCandidates(ctx, ownerID, 100, now)
+	if err != nil {
+		return appchannel.MemoryPageResponse{}, mapProfileToAppError(err)
+	}
+	page, err := a.profileStore.ListRememberedPage(ctx, ownerID, group, cursor, limit, now)
+	if err != nil {
+		return appchannel.MemoryPageResponse{}, mapProfileToAppError(err)
+	}
+	newItems := make([]appchannel.MemoryFactItem, 0)
+	contradictions := make([]appchannel.MemoryFactItem, 0)
+	conflictByActiveID := make(map[string]*appchannel.MemoryConflictView)
+	for i := range candidates {
+		item := a.buildFactItem(ctx, ownerID, &candidates[i], now)
+		if candidates[i].ConflictsWithID != "" {
+			contradictions = append(contradictions, item)
+			quote := ""
+			if evs, eErr := a.profileStore.ListEvidence(ctx, candidates[i].ID); eErr == nil && len(evs) > 0 && a.turns != nil {
+				if prov, pErr := a.turns.GetEventKeepProvenance(ctx, []string{evs[0].SourceEventID}); pErr == nil {
+					quote = prov[evs[0].SourceEventID].Excerpt
+				}
+			}
+			conflictByActiveID[candidates[i].ConflictsWithID] = &appchannel.MemoryConflictView{
+				ID:       candidates[i].ID,
+				Sentence: item.Sentence,
+				Quote:    quote,
+				At:       candidates[i].CreatedAt,
+			}
+		} else {
+			newItems = append(newItems, item)
+		}
+	}
+	remembered := make([]appchannel.MemoryFactItem, 0, len(page.Facts))
+	for i := range page.Facts {
+		item := a.buildFactItem(ctx, ownerID, &page.Facts[i], now)
+		if c, ok := conflictByActiveID[item.ID]; ok {
+			item.Conflict = c
+		}
+		remembered = append(remembered, item)
+	}
+	collections, err := a.listCollectionsSummary(ctx)
+	if err != nil {
+		return appchannel.MemoryPageResponse{}, err
+	}
+	recallWindow := memory.RecallWindow1Year
+	memEnabled := true
+	if a.memorySvc != nil {
+		recallWindow = a.memorySvc.RecallWindow()
+	}
+	if cfg := a.effectiveConfig(); cfg != nil {
+		memEnabled = cfg.Memory.Enabled
+		if a.memorySvc == nil {
+			recallWindow = time.Duration(cfg.Memory.RecallWindow)
+		}
+	}
+	return appchannel.MemoryPageResponse{
+		New:            newItems,
+		Remembered:     remembered,
+		Contradictions: contradictions,
+		About:          a.ownerAboutView(ctx, ownerID),
+		Collections:    collections,
+		RecallWindow:   recallWindow.String(),
+		MemoryEnabled:  memEnabled,
+		NextCursor:     page.NextCursor,
+	}, nil
+}
+
+func (a *appMemoryPageAdapter) GetMemoryFact(ctx context.Context, ownerID, factID string) (appchannel.MemoryFactDetailResponse, error) {
+	if a.profileStore == nil {
+		return appchannel.MemoryFactDetailResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "profile store is unavailable")
+	}
+	fact, found, err := a.profileStore.GetFact(ctx, factID)
+	if err != nil {
+		return appchannel.MemoryFactDetailResponse{}, mapProfileToAppError(err)
+	}
+	if !found || fact.OwnerID != ownerID {
+		return appchannel.MemoryFactDetailResponse{}, fault.New(appchannel.ErrorCodeNotFound, "fact not found")
+	}
+	now := a.now().UTC()
+	item := a.buildFactItem(ctx, ownerID, &fact, now)
+	evs, _ := a.profileStore.ListEvidence(ctx, fact.ID)
+	eventIDs := make([]string, 0, len(evs))
+	for i := range evs {
+		if evs[i].SourceEventID != "" {
+			eventIDs = append(eventIDs, evs[i].SourceEventID)
+		}
+	}
+	provMap := map[string]turnstore.EventKeepProvenance{}
+	if a.turns != nil && len(eventIDs) > 0 {
+		if loaded, pErr := a.turns.GetEventKeepProvenance(ctx, eventIDs); pErr == nil {
+			provMap = loaded
+		}
+	}
+	evItems := make([]appchannel.MemoryEvidenceItem, 0, len(evs))
+	for i := range evs {
+		ev := &evs[i]
+		sid, excerpt := "", ""
+		outside := strings.TrimSpace(ev.TaintSource) != "" || strings.TrimSpace(ev.SourceDocID) != ""
+		if prov, ok := provMap[ev.SourceEventID]; ok {
+			if prov.SessionExists {
+				sid = prov.SessionID
+			}
+			excerpt = prov.Excerpt
+			if prov.TurnInputTainted || prov.HasAttachments || prov.HasForwardedMessage {
+				outside = true
+			}
+		}
+		evItems = append(evItems, appchannel.MemoryEvidenceItem{
+			ID:         ev.ID,
+			SessionID:  sid,
+			Excerpt:    excerpt,
+			Outside:    outside,
+			ObservedAt: ev.ObservedAt,
+		})
+	}
+	earlierRaw, _ := a.profileStore.ListEarlierVersions(ctx, &fact, 20)
+	earlier := make([]appchannel.MemoryEarlierVersion, 0, len(earlierRaw))
+	for i := range earlierRaw {
+		earlier = append(earlier, appchannel.MemoryEarlierVersion{
+			ID:         earlierRaw[i].ID,
+			Sentence:   profile.DisplaySentence(&earlierRaw[i]),
+			Status:     earlierRaw[i].Status,
+			ValidFrom:  earlierRaw[i].ValidFrom,
+			ValidUntil: earlierRaw[i].ValidUntil,
+			FadedAt:    earlierRaw[i].FadedAt,
+			UpdatedAt:  earlierRaw[i].UpdatedAt,
+		})
+	}
+	var undoUntil *time.Time
+	if fact.Status == profile.StatusDeleted {
+		u := fact.UpdatedAt.UTC().Add(profile.ForgetUndoWindow)
+		undoUntil = &u
+	}
+	oldChats := 0
+	if a.memoryStore != nil {
+		if cnt, cErr := a.memoryStore.CountMatchingDocuments(ctx, ownerID, fact.Value); cErr == nil {
+			oldChats = cnt
+		}
+	}
+	return appchannel.MemoryFactDetailResponse{
+		Fact:            item,
+		Evidence:        evItems,
+		EarlierVersions: earlier,
+		UndoUntil:       undoUntil,
+		OldChatsCount:   oldChats,
+	}, nil
+}
+
+func (a *appMemoryPageAdapter) InspectKeepFacts(ctx context.Context, ownerID string, ids []string, keepAll bool) (appchannel.MemoryKeepInspection, error) {
+	if a.profileStore == nil {
+		return appchannel.MemoryKeepInspection{}, fault.New(appchannel.ErrorCodeUnavailable, "profile store is unavailable")
+	}
+	now := a.now().UTC()
+	var facts []profile.Fact
+	if keepAll {
+		var err error
+		facts, err = a.profileStore.ListActiveCandidates(ctx, ownerID, 200, now)
+		if err != nil {
+			return appchannel.MemoryKeepInspection{}, mapProfileToAppError(err)
+		}
+	} else {
+		for _, id := range ids {
+			f, found, err := a.profileStore.GetFact(ctx, strings.TrimSpace(id))
+			if err != nil {
+				return appchannel.MemoryKeepInspection{}, mapProfileToAppError(err)
+			}
+			if !found || f.OwnerID != ownerID {
+				return appchannel.MemoryKeepInspection{}, fault.New(appchannel.ErrorCodeNotFound, "fact not found")
+			}
+			facts = append(facts, f)
+		}
+	}
+	var res appchannel.MemoryKeepInspection
+	for i := range facts {
+		f := &facts[i]
+		if keepAll && f.ConflictsWithID != "" {
+			res.NeedsProofIDs = append(res.NeedsProofIDs, f.ID)
+			continue
+		}
+		item := a.buildFactItem(ctx, ownerID, f, now)
+		if item.NeedsProof {
+			res.NeedsProofIDs = append(res.NeedsProofIDs, f.ID)
+		} else {
+			res.EligibleIDs = append(res.EligibleIDs, f.ID)
+			res.Sentences = append(res.Sentences, item.Sentence)
+		}
+	}
+	return res, nil
+}
+
+func (a *appMemoryPageAdapter) KeepFacts(ctx context.Context, ownerID string, ids []string, supersede bool) (appchannel.MemoryKeepResponse, error) {
+	if a.profileSvc == nil {
+		return appchannel.MemoryKeepResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "profile service is unavailable")
+	}
+	now := a.now().UTC()
+	keptIDs := make([]string, 0, len(ids))
+	keptFacts := make([]appchannel.MemoryFactItem, 0, len(ids))
+	for _, rawID := range ids {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		accepted, err := a.profileSvc.AcceptFactWithOptions(ctx, ownerID, nil, id, supersede, now)
+		if err != nil {
+			return appchannel.MemoryKeepResponse{}, mapProfileToAppError(err)
+		}
+		keptIDs = append(keptIDs, accepted.ID)
+		keptFacts = append(keptFacts, a.buildFactItem(ctx, ownerID, &accepted, now))
+	}
+	return appchannel.MemoryKeepResponse{
+		KeptIDs: keptIDs,
+		Facts:   keptFacts,
+	}, nil
+}
+
+func (a *appMemoryPageAdapter) RejectFact(ctx context.Context, ownerID, factID string) error {
+	if a.profileSvc == nil {
+		return fault.New(appchannel.ErrorCodeUnavailable, "profile service is unavailable")
+	}
+	if err := a.profileSvc.RejectFact(ctx, ownerID, factID, a.now().UTC()); err != nil {
+		return mapProfileToAppError(err)
+	}
+	return nil
+}
+
+func (a *appMemoryPageAdapter) ChangeFact(ctx context.Context, ownerID, factID, sentence string) (appchannel.MemoryFactItem, error) {
+	if a.profileSvc == nil {
+		return appchannel.MemoryFactItem{}, fault.New(appchannel.ErrorCodeUnavailable, "profile service is unavailable")
+	}
+	now := a.now().UTC()
+	updated, err := a.profileSvc.ChangeFactBySentence(ctx, ownerID, factID, sentence, now)
+	if err != nil {
+		return appchannel.MemoryFactItem{}, mapProfileToAppError(err)
+	}
+	return a.buildFactItem(ctx, ownerID, &updated, now), nil
+}
+
+func (a *appMemoryPageAdapter) ForgetFact(ctx context.Context, ownerID, factID string) (appchannel.MemoryForgetResponse, error) {
+	if a.profileSvc == nil || a.profileStore == nil {
+		return appchannel.MemoryForgetResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "profile service is unavailable")
+	}
+	fact, found, err := a.profileStore.GetFact(ctx, factID)
+	if err != nil {
+		return appchannel.MemoryForgetResponse{}, mapProfileToAppError(err)
+	}
+	if !found || fact.OwnerID != ownerID {
+		return appchannel.MemoryForgetResponse{}, fault.New(appchannel.ErrorCodeNotFound, "fact not found")
+	}
+	evs, err := a.profileStore.ListEvidence(ctx, fact.ID)
+	if err != nil {
+		return appchannel.MemoryForgetResponse{}, mapProfileToAppError(err)
+	}
+	var docIDs, entityIDs []string
+	for i := range evs {
+		if evs[i].SourceDocID != "" {
+			docIDs = append(docIDs, evs[i].SourceDocID)
+		}
+	}
+	links, err := a.profileStore.ListFactEntities(ctx, fact.ID)
+	if err != nil {
+		return appchannel.MemoryForgetResponse{}, mapProfileToAppError(err)
+	}
+	for _, link := range links {
+		entityIDs = append(entityIDs, link.EntityID)
+	}
+	now := a.now().UTC()
+	if _, err := a.profileSvc.Forget(ctx, &profile.ForgetRequest{
+		OwnerID: ownerID,
+		FactID:  factID,
+	}, now); err != nil {
+		return appchannel.MemoryForgetResponse{}, mapProfileToAppError(err)
+	}
+	if a.memoryConsSvc != nil {
+		orphanedEntities, err := a.profileStore.ListOrphanedEntityIDs(ctx, ownerID, entityIDs)
+		if err != nil {
+			return appchannel.MemoryForgetResponse{}, mapProfileToAppError(err)
+		}
+		if len(docIDs) > 0 || len(orphanedEntities) > 0 {
+			if _, err := a.memoryConsSvc.CascadeForgetFactSources(ctx, ownerID, docIDs, nil, orphanedEntities); err != nil {
+				return appchannel.MemoryForgetResponse{}, err
+			}
+		}
+	}
+	oldChats := 0
+	if a.memoryStore != nil {
+		cnt, err := a.memoryStore.CountMatchingDocuments(ctx, ownerID, fact.Value)
+		if err != nil {
+			return appchannel.MemoryForgetResponse{}, mapMemoryToAppError(err)
+		}
+		oldChats = cnt
+	}
+	return appchannel.MemoryForgetResponse{
+		Forgotten:     true,
+		ID:            factID,
+		UndoUntil:     now.Add(profile.ForgetUndoWindow),
+		OldChatsCount: oldChats,
+	}, nil
+}
+
+func (a *appMemoryPageAdapter) RestoreFact(ctx context.Context, ownerID, factID string) (appchannel.MemoryFactItem, error) {
+	if a.profileStore == nil {
+		return appchannel.MemoryFactItem{}, fault.New(appchannel.ErrorCodeUnavailable, "profile store is unavailable")
+	}
+	now := a.now().UTC()
+	restored, err := a.profileStore.RestoreDeletedFact(ctx, ownerID, factID, now)
+	if err != nil {
+		return appchannel.MemoryFactItem{}, mapProfileToAppError(err)
+	}
+	return a.buildFactItem(ctx, ownerID, &restored, now), nil
+}
+
+func (a *appMemoryPageAdapter) RemoveFactFromOldChats(ctx context.Context, ownerID, factID string) (appchannel.MemoryRemoveOldChatsResponse, error) {
+	if a.profileStore == nil || a.memoryStore == nil {
+		return appchannel.MemoryRemoveOldChatsResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "memory stores are unavailable")
+	}
+	fact, found, err := a.profileStore.GetFact(ctx, factID)
+	if err != nil {
+		return appchannel.MemoryRemoveOldChatsResponse{}, mapProfileToAppError(err)
+	}
+	if !found || fact.OwnerID != ownerID {
+		return appchannel.MemoryRemoveOldChatsResponse{}, fault.New(appchannel.ErrorCodeNotFound, "fact not found")
+	}
+	deletedIDs, err := a.memoryStore.DeleteMatchingDocuments(ctx, ownerID, fact.Value)
+	if err != nil {
+		return appchannel.MemoryRemoveOldChatsResponse{}, err
+	}
+	if a.memoryConsSvc != nil && len(deletedIDs) > 0 {
+		if _, err := a.memoryConsSvc.CascadeForget(ctx, ownerID, deletedIDs, nil); err != nil {
+			return appchannel.MemoryRemoveOldChatsResponse{}, err
+		}
+	}
+	if a.archiveMod != nil && a.archiveMod.Service() != nil {
+		for _, docID := range deletedIDs {
+			if _, err := a.archiveMod.Service().Forget(ctx, ownerID, &archive.ForgetRequest{
+				TargetKind: archive.TargetKindMemoryDocument,
+				TargetID:   docID,
+				Reason:     "removed from recall after forgetting fact",
+			}); err != nil {
+				return appchannel.MemoryRemoveOldChatsResponse{}, err
+			}
+		}
+	}
+	if deletedIDs == nil {
+		deletedIDs = []string{}
+	}
+	return appchannel.MemoryRemoveOldChatsResponse{
+		RemovedCount: len(deletedIDs),
+		DocumentIDs:  deletedIDs,
+		Note:         "Removed from recall summaries; original chat transcripts remain untouched.",
+	}, nil
+}
+
+func (a *appMemoryPageAdapter) UpdateOwnerAbout(ctx context.Context, ownerID, body string) (appchannel.MemoryAboutView, error) {
+	if a.profileStore == nil {
+		return appchannel.MemoryAboutView{}, fault.New(appchannel.ErrorCodeUnavailable, "profile store is unavailable")
+	}
+	if cfg := a.effectiveConfig(); cfg != nil && cfg.ConfigMode == appconfig.ConfigModeGitOpsLocked {
+		return appchannel.MemoryAboutView{}, fault.New(appchannel.ErrorCodeGitOpsLocked, "about text is locked by configuration file")
+	}
+	if a.secretVault != nil && a.secretVault.Contains(body) {
+		return appchannel.MemoryAboutView{}, fault.New(appchannel.ErrorCodeInvalidArgument, "about text must not contain secrets")
+	}
+	if _, err := a.profileStore.SetOwnerAbout(ctx, ownerID, body, a.now().UTC()); err != nil {
+		return appchannel.MemoryAboutView{}, mapProfileToAppError(err)
+	}
+	return a.ownerAboutView(ctx, ownerID), nil
+}
+
+func (a *appMemoryPageAdapter) SetRecallWindow(ctx context.Context, ownerID, window string, confirmPurge, rebuildOlder bool) (appchannel.MemoryRecallWindowResponse, error) {
+	if a.memoryStore == nil {
+		return appchannel.MemoryRecallWindowResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "memory store is unavailable")
+	}
+	if cfg := a.effectiveConfig(); cfg != nil && cfg.ConfigMode == appconfig.ConfigModeGitOpsLocked {
+		return appchannel.MemoryRecallWindowResponse{}, fault.New(appchannel.ErrorCodeGitOpsLocked, "recall window is locked by configuration file")
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(window))
+	if err != nil || !memory.ValidRecallWindow(d) {
+		return appchannel.MemoryRecallWindowResponse{}, fault.New(appchannel.ErrorCodeInvalidArgument, "recall window must be 720h, 8760h, or 0s")
+	}
+	now := a.now().UTC()
+	previewCount, err := a.memoryStore.PreviewRecallWindowPurge(ctx, ownerID, d, now)
+	if err != nil {
+		return appchannel.MemoryRecallWindowResponse{}, err
+	}
+	if previewCount > 0 && !confirmPurge {
+		return appchannel.MemoryRecallWindowResponse{
+			Window:               d.String(),
+			PreviewPurgeCount:    previewCount,
+			RequiresConfirmation: true,
+		}, nil
+	}
+	if err := a.persistRecallWindowConfig(ctx, ownerID, d); err != nil {
+		return appchannel.MemoryRecallWindowResponse{}, err
+	}
+	applied, err := a.memoryStore.ApplyRecallWindow(ctx, ownerID, d, now, previewCount > 0 && confirmPurge)
+	if err != nil {
+		return appchannel.MemoryRecallWindowResponse{}, err
+	}
+	if a.memorySvc != nil {
+		if err := a.memorySvc.UpdateRecallWindow(d); err != nil {
+			return appchannel.MemoryRecallWindowResponse{}, mapMemoryToAppError(err)
+		}
+	}
+	rebuiltDocs := 0
+	if rebuildOlder {
+		n, rErr := a.rebuildOwnerRecallSessions(ctx, ownerID, 50)
+		if rErr != nil {
+			return appchannel.MemoryRecallWindowResponse{}, rErr
+		}
+		rebuiltDocs = n
+	}
+	return appchannel.MemoryRecallWindowResponse{
+		Window:            d.String(),
+		PreviewPurgeCount: previewCount,
+		UpdatedCount:      applied.Updated + rebuiltDocs,
+		PurgedCount:       applied.Purged,
+		RebuildingOlder:   rebuildOlder && rebuiltDocs > 0,
+	}, nil
+}
+
+func (a *appMemoryPageAdapter) persistRecallWindowConfig(ctx context.Context, ownerID string, d time.Duration) error {
+	if a.configStore != nil {
+		active, activeRev, err := a.configStore.Active(ctx)
+		if err != nil {
+			return err
+		}
+		overlay := map[string]any{}
+		if activeRev != nil && strings.TrimSpace(activeRev.SnapshotJSON) != "" {
+			if err := json.Unmarshal([]byte(activeRev.SnapshotJSON), &overlay); err != nil {
+				return fmt.Errorf("decode active config snapshot: %w", err)
+			}
+		}
+		patch := map[string]any{
+			"memory": map[string]any{
+				"recall_window": d.String(),
+				"event_ttl":     d.String(),
+				"summary_ttl":   d.String(),
+			},
+		}
+		nextOverlay := appconfig.ApplyMergePatch(overlay, patch)
+		patchBytes, err := json.Marshal(patch)
+		if err != nil {
+			return fmt.Errorf("encode recall window patch: %w", err)
+		}
+		snapBytes, err := json.Marshal(nextOverlay)
+		if err != nil {
+			return fmt.Errorf("encode recall window snapshot: %w", err)
+		}
+		if _, _, err := a.configStore.CommitRevision(ctx, &configcontrol.CommitRequest{
+			BaseRevision:     active.ActiveRevision,
+			MeshScope:        configcontrol.MeshScopeGlobal,
+			PatchJSON:        string(patchBytes),
+			SnapshotJSON:     string(snapBytes),
+			TierApplied:      1,
+			Reason:           "memory recall window updated",
+			ActorPrincipalID: cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
+		}); err != nil {
+			return err
+		}
+	}
+	if cur := a.effectiveConfig(); cur != nil && a.liveCfg != nil {
+		cloned := *cur
+		cloned.Memory.RecallWindow = configkit.Duration(d)
+		cloned.Memory.EventTTL = configkit.Duration(d)
+		cloned.Memory.SummaryTTL = configkit.Duration(d)
+		a.liveCfg.Store(&cloned)
+	}
+	return nil
+}
+
+func (a *appMemoryPageAdapter) rebuildOwnerRecallSessions(ctx context.Context, ownerID string, maxSessions int) (int, error) {
+	if a.turns == nil || a.memorySvc == nil || maxSessions <= 0 {
+		return 0, nil
+	}
+	page, err := a.turns.ListOwnerSessions(ctx, &turnstore.ListSessionsFilter{
+		OwnerID: ownerID,
+		Limit:   maxSessions,
+	})
+	if err != nil {
+		return 0, err
+	}
+	totalRebuilt := 0
+	for i := range page.Sessions {
+		sess := &page.Sessions[i]
+		if turn.IsReservedSessionID(sess.ID) {
+			continue
+		}
+		learnOn, lErr := a.turns.IsSessionLearnEnabled(ctx, sess.ID)
+		if lErr != nil {
+			return totalRebuilt, lErr
+		}
+		if !learnOn {
+			continue
+		}
+		events, err := a.turns.ListSessionEvents(ctx, sess.ID, turn.EventFilter{})
+		if err != nil {
+			return totalRebuilt, err
+		}
+		if len(events) == 0 {
+			continue
+		}
+		converted := make([]*memory.Event, 0, len(events))
+		for j := range events {
+			converted = append(converted, &memory.Event{
+				ID:        events[j].ID,
+				SessionID: events[j].SessionID,
+				Sequence:  events[j].Sequence,
+				TurnID:    events[j].TurnID,
+				Author:    events[j].Author,
+				Kind:      events[j].Kind,
+				Payload:   events[j].Payload,
+				CreatedAt: events[j].CreatedAt,
+			})
+		}
+		rebuilt, err := a.memorySvc.RebuildSession(ctx, ownerID, sess.ID, converted)
+		if err != nil {
+			return totalRebuilt, mapMemoryToAppError(err)
+		}
+		totalRebuilt += rebuilt
+	}
+	return totalRebuilt, nil
+}
+
+func (a *appMemoryPageAdapter) RunTidyUp(ctx context.Context, ownerID string) (appchannel.MemoryTidyResponse, error) {
+	if a.profileStore == nil {
+		return appchannel.MemoryTidyResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "profile store is unavailable")
+	}
+	now := a.now().UTC()
+	written, err := a.profileStore.BackfillMissingSentences(ctx, ownerID, 20)
+	if err != nil {
+		return appchannel.MemoryTidyResponse{}, mapProfileToAppError(err)
+	}
+	purged, err := a.profileStore.SweepExpiredDeletedFacts(ctx, now)
+	if err != nil {
+		return appchannel.MemoryTidyResponse{}, mapProfileToAppError(err)
+	}
+	res := appchannel.MemoryTidyResponse{
+		Outcome:           "ok",
+		SentencesWritten:  written,
+		DeletedFactsPurge: purged,
+	}
+	if a.profileMod != nil && a.profileMod.Consolidator() != nil {
+		report, cErr := a.profileMod.Consolidator().RunOnce(ctx, profile.ConsolidateOptions{
+			OwnerID:           ownerID,
+			DeterministicOnly: true,
+		}, now)
+		if cErr == nil {
+			res.Outcome = report.Outcome
+			res.Expired = report.Expired
+			res.Merged = report.Merged
+			res.Superseded = report.Superseded
+			res.Faded = report.Faded
+		}
+	}
+	res.Summary = fmt.Sprintf("Tidied memory: %d sentences updated, %d merged, %d expired.", res.SentencesWritten, res.Merged, res.Expired)
+	return res, nil
+}
+
+func (a *appMemoryPageAdapter) EraseMemory(ctx context.Context, ownerID, scope string, eraseMarks bool) (appchannel.MemoryEraseResponse, error) {
+	if a.profileStore == nil || a.db == nil {
+		return appchannel.MemoryEraseResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "profile store is unavailable")
+	}
+	out := appchannel.MemoryEraseResponse{
+		Erased: true,
+		Scope:  scope,
+		RemainingNotes: []string{
+			"Your chats and uploaded documents stay until you remove them separately.",
+			"Any earlier backup keeps its snapshot until that backup expires.",
+		},
+	}
+	if err := sqlite.RunInTx(ctx, a.db, func(txCtx context.Context) error {
+		profRes, err := a.profileStore.HardEraseOwnerProfile(txCtx, ownerID, eraseMarks)
+		if err != nil {
+			return mapProfileToAppError(err)
+		}
+		out.FactsDeleted = profRes.FactsDeleted
+		out.EntitiesDeleted = profRes.EntitiesDeleted
+		out.TombstonesDeleted = profRes.TombstonesDeleted
+		if scope == "all" {
+			if a.memoryStore != nil {
+				n, err := a.memoryStore.HardEraseOwnerDocuments(txCtx, ownerID)
+				if err != nil {
+					return mapMemoryToAppError(err)
+				}
+				out.DocumentsDeleted = n
+			}
+			if a.memoryConsSvc != nil {
+				rels, pbs, err := a.memoryConsSvc.HardEraseOwner(txCtx, ownerID)
+				if err != nil {
+					return err
+				}
+				out.RelationsDeleted = rels
+				out.PlaybooksDeleted = pbs
+			}
+		}
+		if a.archiveMod != nil && a.archiveMod.Service() != nil {
+			if _, err := a.archiveMod.Service().Forget(txCtx, ownerID, &archive.ForgetRequest{
+				TargetKind: archive.TargetKindProfileFact,
+				TargetID:   "erase:" + scope + ":" + a.now().UTC().Format(time.RFC3339Nano),
+				Reason:     "owner erase for good (" + scope + ")",
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return appchannel.MemoryEraseResponse{}, err
+	}
+	return out, nil
+}
+
+func (a *appMemoryPageAdapter) GetCollection(ctx context.Context, ownerID, collectionID string) (appchannel.MemoryCollectionDetail, error) {
+	if ownerID != principal.OwnerID {
+		return appchannel.MemoryCollectionDetail{}, fault.New(appchannel.ErrorCodeForbidden, "owner access is required")
+	}
+	if a.knowledgeStore == nil {
+		return appchannel.MemoryCollectionDetail{}, fault.New(appchannel.ErrorCodeUnavailable, "knowledge store is unavailable")
+	}
+	col, found, err := a.knowledgeStore.GetCollection(ctx, collectionID)
+	if err != nil {
+		return appchannel.MemoryCollectionDetail{}, err
+	}
+	if !found {
+		return appchannel.MemoryCollectionDetail{}, fault.New(appchannel.ErrorCodeNotFound, "collection not found")
+	}
+	sources, err := a.knowledgeStore.ListSourcesAll(ctx, collectionID)
+	if err != nil {
+		return appchannel.MemoryCollectionDetail{}, err
+	}
+	files := make([]appchannel.MemoryFileView, 0, len(sources))
+	readyCnt, pendingCnt, skippedCnt := 0, 0, 0
+	for i := range sources {
+		s := &sources[i]
+		switch s.State {
+		case knowledge.SourceStatePending, knowledge.SourceStateIngesting:
+			pendingCnt++
+		case knowledge.SourceStateSkipped, knowledge.SourceStateError:
+			skippedCnt++
+		default:
+			readyCnt++
+		}
+		files = append(files, appchannel.MemoryFileView{
+			ID:         s.ID,
+			Label:      s.Label,
+			Kind:       s.Kind,
+			State:      s.State,
+			SkipReason: s.SkipReason,
+			ArtifactID: s.ArtifactID,
+			Chunks:     s.Chunks,
+			Vouched:    s.Vouched(),
+			FolderID:   s.FolderID,
+			IngestedAt: s.IngestedAt,
+		})
+	}
+	foldersRaw, _ := a.knowledgeStore.ListFolders(ctx, collectionID)
+	folders := make([]appchannel.MemoryFolderView, 0, len(foldersRaw))
+	for i := range foldersRaw {
+		f := &foldersRaw[i]
+		folders = append(folders, appchannel.MemoryFolderView{
+			ID:                  f.ID,
+			Collection:          f.Collection,
+			RootPath:            f.RootPath,
+			SyncIntervalSeconds: f.SyncIntervalSeconds,
+			LastSyncedAt:        f.LastSyncedAt,
+			LastError:           f.LastError,
+		})
+	}
+	name := col.ID
+	if col.IsDefault && col.ID == knowledge.DefaultCollectionID {
+		name = knowledge.DefaultCollectionLabel
+	}
+	embOpts := a.buildEmbeddingOptions(strings.TrimSpace(col.EmbeddingFingerprint) != "")
+	return appchannel.MemoryCollectionDetail{
+		Collection: appchannel.MemoryCollectionSummary{
+			ID:               col.ID,
+			Name:             name,
+			IsDefault:        col.IsDefault,
+			ContextMode:      col.ContextMode,
+			Trust:            col.Trust,
+			Sources:          len(sources),
+			ReadySources:     readyCnt,
+			PendingSources:   pendingCnt,
+			SkippedSources:   skippedCnt,
+			Chunks:           col.Chunks,
+			EmbeddingEnabled: strings.TrimSpace(col.EmbeddingFingerprint) != "",
+			CreatedAt:        col.CreatedAt,
+		},
+		Files:            files,
+		Folders:          folders,
+		EmbeddingOptions: embOpts,
+	}, nil
+}
+
+func (a *appMemoryPageAdapter) buildEmbeddingOptions(enabled bool) appchannel.MemoryEmbeddingOptions {
+	localOnly := a.isLocalOnlyPrivacy()
+	opts := appchannel.MemoryEmbeddingOptions{
+		Enabled:         enabled,
+		LocalOnlyActive: localOnly,
+	}
+	if a.knowledgeSvc == nil {
+		return opts
+	}
+	settings := a.knowledgeSvc.EmbeddingSettingsSnapshot()
+	if settings == nil {
+		return opts
+	}
+	dest := strings.TrimSpace(settings.Destination)
+	isLocal := settings.Loopback || isLocalEmbeddingDestination(dest)
+	opts.Provider = dest
+	opts.IsLocal = isLocal
+	if localOnly && !isLocal {
+		opts.Available = false
+		opts.ConsentMessage = "Only-local privacy is active; cloud embedding providers cannot be used."
+		return opts
+	}
+	opts.Available = true
+	if isLocal {
+		opts.ConsentMessage = "It stays on this computer."
+	} else {
+		opts.ConsentMessage = "The text of these documents is sent to " + dest + "."
+	}
+	return opts
+}
+
+func isLocalEmbeddingDestination(dest string) bool {
+	lower := strings.ToLower(strings.TrimSpace(dest))
+	if lower == "" {
+		return false
+	}
+	if lower == "ollama" || lower == "local" {
+		return true
+	}
+	target := lower
+	if !strings.Contains(target, "://") {
+		target = "http://" + target
+	}
+	u, err := url.Parse(target)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func findYAMLTopLevelKeyLine(configPath, key string) int {
+	dir := filepath.Dir(configPath)
+	base := filepath.Base(configPath)
+	if dir == "" || base == "" || base == "." || base == string(filepath.Separator) {
+		return 0
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = root.Close() }()
+	raw, err := root.ReadFile(base)
+	if err != nil {
+		return 0
+	}
+	prefix := key + ":"
+	for i, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, prefix) {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+func (*appMemoryPageAdapter) ValidateUploadFile(filename, contentType string) (string, bool) {
+	return knowledge.IsSupportedUploadType(filename, contentType)
+}
+
+func (a *appMemoryPageAdapter) UploadCollectionFiles(ctx context.Context, ownerID, collectionID string, files []appchannel.MemoryUploadFile) (appchannel.MemoryUploadFilesResponse, error) {
+	if ownerID != principal.OwnerID {
+		return appchannel.MemoryUploadFilesResponse{}, fault.New(appchannel.ErrorCodeForbidden, "owner access is required")
+	}
+	if a.knowledgeSvc == nil {
+		return appchannel.MemoryUploadFilesResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "knowledge service is unavailable")
+	}
+	res := appchannel.MemoryUploadFilesResponse{
+		CollectionID: collectionID,
+		Accepted:     len(files),
+		Files:        make([]appchannel.MemoryFileView, 0, len(files)),
+	}
+	for i := range files {
+		f := &files[i]
+		src, err := a.knowledgeSvc.IngestUploadedArtifact(ctx, collectionID, f.ArtifactID, f.Filename, f.Data)
+		if err != nil {
+			return appchannel.MemoryUploadFilesResponse{}, mapKnowledgeToAppError(err)
+		}
+		if src.State == knowledge.SourceStateReady {
+			res.Ready++
+		} else {
+			res.Skipped++
+		}
+		res.Files = append(res.Files, appchannel.MemoryFileView{
+			ID:         src.ID,
+			Label:      src.Label,
+			Kind:       src.Kind,
+			State:      src.State,
+			SkipReason: src.SkipReason,
+			ArtifactID: src.ArtifactID,
+			Chunks:     src.Chunks,
+			Vouched:    src.Vouched(),
+			IngestedAt: src.IngestedAt,
+		})
+	}
+	return res, nil
+}
+
+func (a *appMemoryPageAdapter) DeleteCollectionFile(ctx context.Context, ownerID, collectionID, sourceID string) error {
+	if ownerID != principal.OwnerID {
+		return fault.New(appchannel.ErrorCodeForbidden, "owner access is required")
+	}
+	if a.knowledgeStore == nil {
+		return fault.New(appchannel.ErrorCodeUnavailable, "knowledge store is unavailable")
+	}
+	if _, err := a.knowledgeStore.DeleteSourceByID(ctx, collectionID, sourceID); err != nil {
+		return mapKnowledgeToAppError(err)
+	}
+	return nil
+}
+
+func (a *appMemoryPageAdapter) DeleteCollection(ctx context.Context, ownerID, collectionID string) error {
+	if ownerID != principal.OwnerID {
+		return fault.New(appchannel.ErrorCodeForbidden, "owner access is required")
+	}
+	if a.knowledgeStore == nil {
+		return fault.New(appchannel.ErrorCodeUnavailable, "knowledge store is unavailable")
+	}
+	if _, err := a.knowledgeStore.DeleteCollection(ctx, collectionID); err != nil {
+		return mapKnowledgeToAppError(err)
+	}
+	return nil
+}
+
+func (a *appMemoryPageAdapter) AttachCollectionFolder(ctx context.Context, ownerID, collectionID, folderPath string) (appchannel.MemoryFolderView, error) {
+	if ownerID != principal.OwnerID {
+		return appchannel.MemoryFolderView{}, fault.New(appchannel.ErrorCodeForbidden, "owner access is required")
+	}
+	if a.knowledgeSvc == nil || a.knowledgeStore == nil {
+		return appchannel.MemoryFolderView{}, fault.New(appchannel.ErrorCodeUnavailable, "knowledge service is unavailable")
+	}
+	existingFolders, _ := a.knowledgeStore.ListFolders(ctx, "")
+	existingRoots := make([]string, 0, len(existingFolders))
+	for i := range existingFolders {
+		existingRoots = append(existingRoots, existingFolders[i].RootPath)
+	}
+	validated, err := workspace.ValidateStationFolderPath(folderPath, a.storageDataRoot, existingRoots)
+	if err != nil {
+		return appchannel.MemoryFolderView{}, err
+	}
+	root, err := os.OpenRoot(validated.CanonicalPath)
+	if err != nil {
+		return appchannel.MemoryFolderView{}, fault.New(appchannel.ErrorCodeWorkspacePathDenied, "folder path cannot be opened")
+	}
+	_ = root.Close()
+	folder, err := a.knowledgeSvc.AddFolder(ctx, collectionID, validated.CanonicalPath, 3600, 500)
+	if err != nil {
+		return appchannel.MemoryFolderView{}, mapKnowledgeToAppError(err)
+	}
+	syncRes, _ := a.knowledgeSvc.SyncFolder(ctx, &folder)
+	now := a.now().UTC()
+	return appchannel.MemoryFolderView{
+		ID:                  folder.ID,
+		Collection:          folder.Collection,
+		RootPath:            folder.RootPath,
+		SyncIntervalSeconds: folder.SyncIntervalSeconds,
+		LastSyncedAt:        &now,
+		LastError:           syncRes.LastError,
+		Added:               syncRes.Added,
+		Replaced:            syncRes.Replaced,
+		Removed:             syncRes.Removed,
+		Failed:              syncRes.Failed,
+	}, nil
+}
+
+func (a *appMemoryPageAdapter) DeleteCollectionFolder(ctx context.Context, ownerID, collectionID, folderID string) error {
+	if ownerID != principal.OwnerID {
+		return fault.New(appchannel.ErrorCodeForbidden, "owner access is required")
+	}
+	if a.knowledgeSvc == nil {
+		return fault.New(appchannel.ErrorCodeUnavailable, "knowledge service is unavailable")
+	}
+	if _, err := a.knowledgeSvc.RemoveFolder(ctx, collectionID, folderID); err != nil {
+		return mapKnowledgeToAppError(err)
+	}
+	return nil
+}
+
+func (a *appMemoryPageAdapter) SetCollectionTrust(ctx context.Context, ownerID, collectionID string, trusted bool) (appchannel.MemoryCollectionTrustResponse, error) {
+	if ownerID != principal.OwnerID {
+		return appchannel.MemoryCollectionTrustResponse{}, fault.New(appchannel.ErrorCodeForbidden, "owner access is required")
+	}
+	if a.knowledgeSvc == nil {
+		return appchannel.MemoryCollectionTrustResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "knowledge service is unavailable")
+	}
+	if trusted {
+		out, err := a.knowledgeSvc.Trust(ctx, collectionID)
+		if err != nil {
+			return appchannel.MemoryCollectionTrustResponse{}, mapKnowledgeToAppError(err)
+		}
+		return appchannel.MemoryCollectionTrustResponse{
+			CollectionID: collectionID,
+			Trust:        knowledge.TrustTrusted,
+			TrustedAt:    &out.TrustedAt,
+			Vouched:      out.Vouched,
+		}, nil
+	}
+	if _, err := a.knowledgeSvc.Untrust(ctx, collectionID); err != nil {
+		return appchannel.MemoryCollectionTrustResponse{}, mapKnowledgeToAppError(err)
+	}
+	return appchannel.MemoryCollectionTrustResponse{
+		CollectionID: collectionID,
+		Trust:        knowledge.TrustUntrusted,
+	}, nil
+}
+
+func (a *appMemoryPageAdapter) SetCollectionEmbedding(ctx context.Context, ownerID, collectionID string, enabled, consent bool) (appchannel.MemoryCollectionEmbedResponse, error) {
+	if ownerID != principal.OwnerID {
+		return appchannel.MemoryCollectionEmbedResponse{}, fault.New(appchannel.ErrorCodeForbidden, "owner access is required")
+	}
+	if a.knowledgeSvc == nil {
+		return appchannel.MemoryCollectionEmbedResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "knowledge service is unavailable")
+	}
+	if !enabled {
+		if _, err := a.knowledgeSvc.EmbedOff(ctx, collectionID); err != nil {
+			return appchannel.MemoryCollectionEmbedResponse{}, mapKnowledgeToAppError(err)
+		}
+		return appchannel.MemoryCollectionEmbedResponse{CollectionID: collectionID, Enabled: false}, nil
+	}
+	if !consent {
+		return appchannel.MemoryCollectionEmbedResponse{}, fault.New(appchannel.ErrorCodeConfirmationRequired, "explicit consent is required before sending document text for embeddings")
+	}
+	opts := a.buildEmbeddingOptions(false)
+	if opts.LocalOnlyActive && !opts.IsLocal {
+		return appchannel.MemoryCollectionEmbedResponse{}, fault.New(appchannel.ErrorCodeLocalOnlyBlocked, "cloud embedding provider is blocked when local-only privacy is active")
+	}
+	if !opts.Available {
+		return appchannel.MemoryCollectionEmbedResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "embedding provider is not configured")
+	}
+	res, err := a.knowledgeSvc.Embed(ctx, collectionID)
+	if err != nil {
+		return appchannel.MemoryCollectionEmbedResponse{}, mapKnowledgeToAppError(err)
+	}
+	return appchannel.MemoryCollectionEmbedResponse{
+		CollectionID: collectionID,
+		Enabled:      true,
+		Embedded:     res.Sent,
+	}, nil
+}
+
+func (a *appMemoryPageAdapter) Search(ctx context.Context, ownerID, query, inGroups, cursor string, limit int) (appchannel.MemorySearchResponse, error) {
+	if _, ok := textsearch.BuildSafeFTS5Query(query); !ok {
+		return appchannel.MemorySearchResponse{}, fault.New(appchannel.ErrorCodeInvalidArgument, "search query must be between 2 and 200 characters")
+	}
+	if strings.TrimSpace(cursor) != "" {
+		if err := memory.ValidateMessageSearchCursor(cursor); err != nil {
+			return appchannel.MemorySearchResponse{}, mapMemoryToAppError(err)
+		}
+	}
+	wantFacts, wantChats, wantDocs := true, true, true
+	if strings.TrimSpace(inGroups) != "" {
+		wantFacts, wantChats, wantDocs = false, false, false
+		for _, g := range strings.Split(inGroups, ",") {
+			switch strings.ToLower(strings.TrimSpace(g)) {
+			case "facts":
+				wantFacts = true
+			case "chats":
+				wantChats = true
+			case "documents":
+				wantDocs = true
+			default:
+				return appchannel.MemorySearchResponse{}, fault.New(appchannel.ErrorCodeInvalidArgument, "unknown search group")
+			}
+		}
+	}
+	now := a.now().UTC()
+	resp := appchannel.MemorySearchResponse{
+		Query:     strings.TrimSpace(query),
+		Facts:     []appchannel.MemorySearchHit{},
+		Chats:     []appchannel.MemorySearchHit{},
+		Summaries: []appchannel.MemorySearchHit{},
+		Documents: []appchannel.MemorySearchHit{},
+	}
+	if wantFacts && a.profileStore != nil {
+		facts, err := a.profileStore.SearchOwnerFactsSafe(ctx, ownerID, query, limit, now)
+		if err != nil {
+			return appchannel.MemorySearchResponse{}, mapProfileToAppError(err)
+		}
+		for i := range facts {
+			resp.Facts = append(resp.Facts, appchannel.MemorySearchHit{
+				Kind:  "fact",
+				Title: profile.DisplaySentence(&facts[i]),
+				Part:  facts[i].Value,
+				At:    facts[i].UpdatedAt,
+				Ref:   map[string]any{"fact_id": facts[i].ID, "category": facts[i].Category},
+			})
+		}
+	}
+	if wantChats && a.messageIndex != nil {
+		msgPage, err := a.messageIndex.SearchMessages(ctx, ownerID, query, cursor, limit)
+		if err != nil {
+			return appchannel.MemorySearchResponse{}, mapMemoryToAppError(err)
+		}
+		resp.NextCursor = msgPage.NextCursor
+		for i := range msgPage.Hits {
+			h := &msgPage.Hits[i]
+			title := cmp.Or(strings.TrimSpace(h.SessionTitle), "Chat")
+			resp.Chats = append(resp.Chats, appchannel.MemorySearchHit{
+				Kind:  "chat",
+				Title: title,
+				Part:  h.Snippet,
+				At:    h.CreatedAt,
+				Ref:   map[string]any{"session_id": h.SessionID, "event_id": h.EventID, "author": h.Author},
+			})
+		}
+		if prog, pErr := a.messageIndex.IndexProgress(ctx); pErr == nil {
+			resp.IndexProgress = appchannel.MemorySearchIndexProgress{
+				IndexedCount:  prog.IndexedCount,
+				TotalEstimate: prog.TotalEstimate,
+				Percent:       prog.Percent,
+				Completed:     prog.Completed,
+			}
+		}
+	}
+	if wantChats && a.memoryStore != nil {
+		docs, err := a.memoryStore.SearchOwnerDocumentsSafe(ctx, ownerID, query, limit, now)
+		if err != nil {
+			return appchannel.MemorySearchResponse{}, mapMemoryToAppError(err)
+		}
+		for i := range docs {
+			d := &docs[i]
+			part := d.Content
+			if len(part) > 220 {
+				part = part[:220]
+			}
+			resp.Summaries = append(resp.Summaries, appchannel.MemorySearchHit{
+				Kind:  "summary",
+				Title: "Recalled chat",
+				Part:  part,
+				At:    d.CreatedAt,
+				Ref:   map[string]any{"document_id": d.ID, "session_id": d.SessionID},
+			})
+		}
+	}
+	if wantDocs && a.knowledgeStore != nil && ownerID == principal.OwnerID {
+		hits, err := a.knowledgeStore.SearchChunksSafe(ctx, query, limit)
+		if err != nil {
+			return appchannel.MemorySearchResponse{}, mapKnowledgeToAppError(err)
+		}
+		for i := range hits {
+			h := &hits[i]
+			part := h.Content
+			if len(part) > 220 {
+				part = part[:220]
+			}
+			ts, _ := sqlite.ParseTime(h.IngestedAt)
+			resp.Documents = append(resp.Documents, appchannel.MemorySearchHit{
+				Kind:  "document",
+				Title: h.Label,
+				Part:  part,
+				At:    ts,
+				Ref:   map[string]any{"chunk_id": h.ChunkID, "source_id": h.SourceID, "collection": h.Collection, "ordinal": h.Ordinal, "heading": h.Heading},
+			})
+		}
+	}
+	return resp, nil
+}
+
+func (a *appMemoryPageAdapter) GetTurnContextUsed(ctx context.Context, ownerID, sessionID, turnID string) (appchannel.TurnContextUsedResponse, error) {
+	if a.turns == nil {
+		return appchannel.TurnContextUsedResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "turn store is unavailable")
+	}
+	used, found, err := a.turns.GetTurnContextUsed(ctx, ownerID, sessionID, turnID)
+	if err != nil {
+		return appchannel.TurnContextUsedResponse{}, err
+	}
+	resp := appchannel.TurnContextUsedResponse{
+		SessionID: sessionID,
+		TurnID:    turnID,
+		Facts:     []appchannel.TurnUsedFact{},
+		Chats:     []appchannel.TurnUsedChat{},
+		Documents: []appchannel.TurnUsedDocument{},
+	}
+	if !found {
+		return resp, nil
+	}
+	if len(used.ProfileFactIDs) > 0 && a.profileStore != nil {
+		if facts, fErr := a.profileStore.GetFactsByIDs(ctx, ownerID, used.ProfileFactIDs); fErr == nil {
+			for i := range facts {
+				resp.Facts = append(resp.Facts, appchannel.TurnUsedFact{
+					ID:       facts[i].ID,
+					Sentence: profile.DisplaySentence(&facts[i]),
+					Category: facts[i].Category,
+				})
+			}
+		}
+	}
+	if len(used.MemoryDocIDs) > 0 && a.memoryStore != nil {
+		if docs, dErr := a.memoryStore.GetDocumentsByIDs(ctx, ownerID, used.MemoryDocIDs); dErr == nil {
+			for i := range docs {
+				excerpt := docs[i].Content
+				if len(excerpt) > 200 {
+					excerpt = excerpt[:200]
+				}
+				resp.Chats = append(resp.Chats, appchannel.TurnUsedChat{
+					DocumentID: docs[i].ID,
+					SessionID:  docs[i].SessionID,
+					Excerpt:    excerpt,
+					CreatedAt:  docs[i].CreatedAt,
+				})
+			}
+		}
+	}
+	if len(used.KBChunkIDs) > 0 && a.knowledgeStore != nil && ownerID == principal.OwnerID {
+		if chunks, cErr := a.knowledgeStore.GetChunksByIDs(ctx, used.KBChunkIDs); cErr == nil {
+			for i := range chunks {
+				excerpt := chunks[i].Content
+				if len(excerpt) > 200 {
+					excerpt = excerpt[:200]
+				}
+				resp.Documents = append(resp.Documents, appchannel.TurnUsedDocument{
+					ChunkID:    chunks[i].ChunkID,
+					Collection: chunks[i].Collection,
+					Label:      chunks[i].Label,
+					Heading:    chunks[i].Heading,
+					Ordinal:    chunks[i].Ordinal,
+					Excerpt:    excerpt,
+				})
+			}
+		}
+	}
+	return resp, nil
+}
+
+func (a *appMemoryPageAdapter) SetSessionLearn(ctx context.Context, ownerID, sessionID string, learn, cleanupLearned bool) (appchannel.SessionLearnUpdateResult, error) {
+	if a.turns == nil {
+		return appchannel.SessionLearnUpdateResult{}, fault.New(appchannel.ErrorCodeUnavailable, "turn store is unavailable")
+	}
+	prevSess, err := a.turns.Get(ctx, sessionID)
+	if err != nil {
+		return appchannel.SessionLearnUpdateResult{}, err
+	}
+	if prevSess.OwnerID != ownerID {
+		return appchannel.SessionLearnUpdateResult{}, fault.New(appchannel.ErrorCodeForbidden, "session access denied")
+	}
+	wasLearning := prevSess.LearnEnabled()
+	if err := a.turns.SetSessionLearn(ctx, ownerID, sessionID, learn); err != nil {
+		return appchannel.SessionLearnUpdateResult{}, err
+	}
+	res := appchannel.SessionLearnUpdateResult{Learn: learn}
+	if wasLearning && !learn && cleanupLearned {
+		if a.profileStore != nil {
+			n, err := a.profileStore.DeleteSingleSourceSessionFacts(ctx, ownerID, sessionID)
+			if err != nil {
+				return appchannel.SessionLearnUpdateResult{}, mapProfileToAppError(err)
+			}
+			res.CleanedFacts = n
+		}
+		if a.memoryStore != nil {
+			cnt, err := a.memoryStore.CountSessionDocuments(ctx, sessionID)
+			if err != nil {
+				return appchannel.SessionLearnUpdateResult{}, mapMemoryToAppError(err)
+			}
+			res.CleanedDocs = cnt
+			if err := a.memoryStore.DeleteSessionDocuments(ctx, sessionID); err != nil {
+				return appchannel.SessionLearnUpdateResult{}, mapMemoryToAppError(err)
+			}
+		}
+		if a.memoryConsSvc != nil {
+			cRes, err := a.memoryConsSvc.CascadeForget(ctx, ownerID, nil, []string{sessionID})
+			if err != nil {
+				return appchannel.SessionLearnUpdateResult{}, err
+			}
+			res.CleanedRels = cRes.RelationsDeleted + cRes.PlaybooksDeleted + cRes.PlaybooksRetired
+		}
+		if a.limitationMod != nil && a.limitationMod.Store() != nil {
+			n, err := a.limitationMod.Store().DeleteSessionOccurrences(ctx, sessionID)
+			if err != nil {
+				return appchannel.SessionLearnUpdateResult{}, err
+			}
+			res.CleanedSignals = n
+		}
+	}
+	return res, nil
+}
+
+func mapProfileToAppError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if code, ok := fault.CodeOf[profile.ErrorCode](err); ok {
+		switch code {
+		case profile.ErrorCodeProfileNotFound:
+			return fault.New(appchannel.ErrorCodeNotFound, err.Error())
+		case profile.ErrorCodeProfileConflict:
+			return fault.New(appchannel.ErrorCodeConflict, err.Error())
+		case profile.ErrorCodeInvalidArgument, profile.ErrorCodeProfileInvalid:
+			return fault.New(appchannel.ErrorCodeInvalidArgument, err.Error())
+		case profile.ErrorCodeProfileUnavailable:
+			return fault.New(appchannel.ErrorCodeUnavailable, err.Error())
+		}
+	}
+	return err
+}
+
+func mapMemoryToAppError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if code, ok := fault.CodeOf[memory.ErrorCode](err); ok && code == memory.ErrorCodeInvalidArgument {
+		return fault.New(appchannel.ErrorCodeInvalidArgument, err.Error())
+	}
+	return err
+}
+
+func mapKnowledgeToAppError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if code, ok := fault.CodeOf[knowledge.ErrorCode](err); ok {
+		switch code {
+		case knowledge.ErrorCodeSourceNotFound, knowledge.ErrorCodeFolderNotFound:
+			return fault.New(appchannel.ErrorCodeNotFound, err.Error())
+		case knowledge.ErrorCodeFolderExists:
+			return fault.New(appchannel.ErrorCodeConflict, err.Error())
+		case knowledge.ErrorCodeInvalidArgument,
+			knowledge.ErrorCodeCollectionInvalid,
+			knowledge.ErrorCodeSourceUnsupported,
+			knowledge.ErrorCodeSourceTooLarge,
+			knowledge.ErrorCodeFolderInvalid,
+			knowledge.ErrorCodeSourceNotRegular,
+			knowledge.ErrorCodeSourceNotUTF8,
+			knowledge.ErrorCodeURLRefused,
+			knowledge.ErrorCodeSecretInvalid,
+			knowledge.ErrorCodeCapExceeded,
+			knowledge.ErrorCodeNothingRefreshed:
+			return fault.New(appchannel.ErrorCodeInvalidArgument, err.Error())
+		case knowledge.ErrorCodeUnavailable,
+			knowledge.ErrorCodeEmbeddingUnavailable,
+			knowledge.ErrorCodeFetchFailed,
+			knowledge.ErrorCodeSecretUnavailable,
+			knowledge.ErrorCodeIndexDamaged,
+			knowledge.ErrorCodeEmbeddingFailed,
+			knowledge.ErrorCodeReembedRequired:
+			return fault.New(appchannel.ErrorCodeUnavailable, err.Error())
+		}
+	}
+	return err
 }

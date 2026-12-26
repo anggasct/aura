@@ -75,6 +75,7 @@ type InspectMemory struct {
 	EmbeddingEnabled  bool               `json:"embedding_enabled"`
 	MaxDocuments      int                `json:"max_documents"`
 	RecallTokenBudget int                `json:"recall_token_budget"`
+	RecallWindow      configkit.Duration `json:"recall_window"`
 	SummaryTTL        configkit.Duration `json:"summary_ttl"`
 	EventTTL          configkit.Duration `json:"event_ttl"`
 	RangeThreshold    int                `json:"range_threshold"`
@@ -344,6 +345,7 @@ func projectInspectMemory(cfg *Config) *InspectMemory {
 		EmbeddingEnabled:  cfg.Memory.EmbeddingEnabled,
 		MaxDocuments:      cfg.Memory.MaxDocuments,
 		RecallTokenBudget: cfg.Memory.RecallTokenBudget,
+		RecallWindow:      cfg.Memory.RecallWindow,
 		SummaryTTL:        cfg.Memory.SummaryTTL,
 		EventTTL:          cfg.Memory.EventTTL,
 		RangeThreshold:    cfg.Memory.RangeThreshold,

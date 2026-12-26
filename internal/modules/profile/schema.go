@@ -706,6 +706,20 @@ CREATE TRIGGER profile_entity_fts_update AFTER UPDATE OF canonical_name, aliases
 INSERT INTO profile_entity_fts(profile_entity_fts) VALUES ('rebuild');
 `
 
+const memoryPageStepVersion = 157
+
+const memoryPageStepSQL = `
+ALTER TABLE profile_fact ADD COLUMN sentence      TEXT NOT NULL DEFAULT '';
+ALTER TABLE profile_fact ADD COLUMN sentence_lang TEXT NOT NULL DEFAULT '';
+ALTER TABLE profile_fact ADD COLUMN last_used_at  TEXT;
+
+CREATE TABLE owner_about (
+    owner_id   TEXT PRIMARY KEY,
+    body       TEXT NOT NULL DEFAULT '' CHECK (length(body) <= 2000),
+    updated_at TEXT NOT NULL
+);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "profile",
@@ -718,6 +732,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: taxonomyCategoriesStepVersion, SQL: taxonomyCategoriesStepSQL},
 			{Version: temporalMemoryStepVersion, SQL: temporalMemoryStepSQL},
 			{Version: entityKindExpansionStepVersion, SQL: entityKindExpansionStepSQL, DisableForeignKeys: true},
+			{Version: memoryPageStepVersion, SQL: memoryPageStepSQL},
 		},
 	}
 }

@@ -20,6 +20,7 @@ type Deps struct {
 	DB              *sql.DB
 	Sessions        SessionReader
 	TaintMarks      TaintMarksReader
+	LearnChecker    SessionLearnChecker
 	LiveWindow      LiveWindowLookup
 	Scopes          RecallScopes
 	Secrets         Secrets
@@ -45,6 +46,7 @@ var (
 type Module struct {
 	cfg           Config
 	store         *SQLiteStore
+	messageIndex  *MessageIndex
 	service       *Service
 	provider      *Provider
 	summaryModel  *SummaryModel
@@ -93,10 +95,12 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 		MaxDocuments:     deps.Config.MaxDocuments,
 		TokenBudget:      deps.Config.RecallTokenBudget,
 		SummaryTTL:       time.Duration(deps.Config.SummaryTTL),
+		SummaryTTLSet:    true,
 		EventTTL:         time.Duration(deps.Config.EventTTL),
 		RangeThreshold:   deps.Config.RangeThreshold,
 		RangeLiveWindow:  deps.Config.RangeLiveWindow,
 		TaintMarks:       taintMarks,
+		LearnChecker:     deps.LearnChecker,
 		Observer:         deps.Observer,
 		EmbeddingEnabled: deps.Config.EmbeddingEnabled,
 		Embedder:         deps.Embedder,
@@ -157,9 +161,14 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	msgIndex, err := NewMessageIndex(deps.DB, deps.Secrets, deps.Logger)
+	if err != nil {
+		return nil, err
+	}
 	return &Module{
 		cfg:           deps.Config,
 		store:         store,
+		messageIndex:  msgIndex,
 		service:       service,
 		provider:      provider,
 		summaryModel:  summaryModel,
@@ -189,6 +198,30 @@ func (m *Module) Service() *Service {
 		return nil
 	}
 	return m.service
+}
+
+func (m *Module) Store() *SQLiteStore {
+	if m == nil {
+		return nil
+	}
+	return m.store
+}
+
+func (m *Module) MessageIndex() *MessageIndex {
+	if m == nil {
+		return nil
+	}
+	return m.messageIndex
+}
+
+func (m *Module) MessageIndexBackfillLoop() func(context.Context) {
+	if m == nil || m.messageIndex == nil {
+		return nil
+	}
+	idx := m.messageIndex
+	return func(ctx context.Context) {
+		idx.RunBackfillLoop(ctx)
+	}
 }
 
 func (m *Module) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {

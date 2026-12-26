@@ -61,6 +61,31 @@ CREATE INDEX memory_embedding_fp_idx ON memory_embedding(fingerprint);
 
 const embeddingTableStepVersion = 36
 
+const messageFTSStepVersion = 158
+
+const messageFTSStepSQL = `
+CREATE VIRTUAL TABLE message_fts USING fts5(
+    event_id UNINDEXED,
+    session_id UNINDEXED,
+    owner_id UNINDEXED,
+    author UNINDEXED,
+    created_at UNINDEXED,
+    body,
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+INSERT INTO message_fts(message_fts, rank) VALUES ('secure-delete', 1);
+
+CREATE TABLE message_index_state (
+    id               INTEGER PRIMARY KEY CHECK (id = 1),
+    last_event_rowid INTEGER NOT NULL DEFAULT 0,
+    indexed_count    INTEGER NOT NULL DEFAULT 0,
+    total_estimate   INTEGER NOT NULL DEFAULT 0,
+    completed_at     TEXT,
+    updated_at       TEXT NOT NULL
+);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "memory",
@@ -68,6 +93,7 @@ func Schema() sqlite.SchemaOwner {
 		Steps: []sqlite.Step{
 			{Version: taintColumnStepVersion, SQL: taintColumnStepSQL},
 			{Version: embeddingTableStepVersion, SQL: embeddingTableStepSQL},
+			{Version: messageFTSStepVersion, SQL: messageFTSStepSQL},
 		},
 	}
 }

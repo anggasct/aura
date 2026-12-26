@@ -690,6 +690,7 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 		}
 
 		turnUsage := &usageTracker{maxTokens: req.Budget.MaxTokens}
+		contextUsed := newContextUsedCollector(blocks)
 		flushPendingMark := func() bool {
 			mark, ok := taintTracker.takeAnyPendingMark()
 			if !ok {
@@ -763,6 +764,7 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 					return
 				}
 			}
+			contextUsed.observeEvent(ev)
 			re, err := turnstore.RuntimeEventFromLLM(req.SessionID, req.TurnID, ev)
 			if err != nil {
 				yield(turn.Event{}, fmt.Errorf("map turn message event: %w", err))
@@ -773,6 +775,11 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			}
 		}
 		flushPendingHooks()
+		if usedEv, ok, usedErr := contextUsed.buildEvent(req, x.now()); usedErr == nil && ok {
+			if !yield(usedEv, nil) {
+				return
+			}
+		}
 	}
 }
 

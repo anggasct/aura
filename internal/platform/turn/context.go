@@ -36,6 +36,21 @@ const (
 	ContextPlacementUserPart
 )
 
+const MaxContextUsedIDs = 64
+
+type ContextUsed struct {
+	ProfileFactIDs []string `json:"profile_fact_ids,omitempty"`
+	MemoryDocIDs   []string `json:"memory_doc_ids,omitempty"`
+	KBChunkIDs     []string `json:"kb_chunk_ids,omitempty"`
+}
+
+func (u *ContextUsed) Empty() bool {
+	if u == nil {
+		return true
+	}
+	return len(u.ProfileFactIDs) == 0 && len(u.MemoryDocIDs) == 0 && len(u.KBChunkIDs) == 0
+}
+
 type ContextBlock struct {
 	Order     int
 	Placement ContextPlacement
@@ -43,6 +58,7 @@ type ContextBlock struct {
 	Caveat    string
 	Events    []Event
 	Taint     *TaintMark
+	Used      *ContextUsed
 }
 
 type ContextProvider interface {

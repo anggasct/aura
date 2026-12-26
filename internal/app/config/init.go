@@ -460,8 +460,9 @@ memory:
   enabled: true
   embedding_enabled: false
   recall_token_budget: 2000
-  summary_ttl: 720h0m0s
-  event_ttl: 720h0m0s
+  recall_window: 8760h0m0s
+  summary_ttl: 8760h0m0s
+  event_ttl: 8760h0m0s
 
 profile:
   enabled: true

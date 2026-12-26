@@ -18,6 +18,9 @@ func runAfterTurnProjection(ctx context.Context, service *Service, logger *slog.
 	if req == nil {
 		return fault.New(ErrorCodeInvalidArgument, "turn request must not be nil")
 	}
+	if !service.isSessionLearnEnabled(ctx, req.SessionID) {
+		return nil
+	}
 	converted := make([]*Event, 0, len(events))
 	for i := range events {
 		converted = append(converted, &Event{
@@ -53,6 +56,9 @@ func runAfterTurn(ctx context.Context, service *Service, summaryModel *SummaryMo
 }
 
 func runAfterTurnAsync(ctx context.Context, service *Service, enqueuer SummaryEnqueuer, logger *slog.Logger, req *turn.TurnRequest, events []turn.Event) error {
+	if req != nil && !service.isSessionLearnEnabled(ctx, req.SessionID) {
+		return nil
+	}
 	err := runAfterTurnProjection(ctx, service, logger, req, events)
 	if req != nil && enqueuer != nil {
 		if !enqueuer.Enqueue(req.PrincipalID, req.SessionID) && logger != nil {
@@ -79,6 +85,11 @@ func projectTurn(ctx context.Context, p *turnProjection) (BatchResult, error) {
 func (m *Module) AfterTurn(ctx context.Context, req *turn.TurnRequest, events []turn.Event) error {
 	if m == nil {
 		return fault.New(ErrorCodeInvalidArgument, "memory module must not be nil")
+	}
+	if m.messageIndex != nil && req != nil && len(events) > 0 {
+		if err := m.messageIndex.IndexTurnEvents(ctx, req.PrincipalID, req.SessionID, events); err != nil && m.logger != nil {
+			m.logger.WarnContext(ctx, "message search index update failed", "component", "memory", "error", err)
+		}
 	}
 	var enqueuer SummaryEnqueuer
 	if m.summaryWorker != nil {

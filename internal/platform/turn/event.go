@@ -5,7 +5,10 @@ import (
 	"time"
 )
 
-const EventKindCanvasInteraction = "canvas.interaction.v1"
+const (
+	EventKindCanvasInteraction = "canvas.interaction.v1"
+	EventKindContextUsed       = "turn.context_used.v1"
+)
 
 type SessionPace string
 
@@ -45,9 +48,23 @@ type Session struct {
 	SandboxMode       string
 	SandboxExpiresAt  *time.Time
 	Options           SessionOptions
+	Learn             *bool
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 	Metadata          json.RawMessage
+}
+
+func (s *Session) LearnEnabled() bool {
+	if s == nil {
+		return true
+	}
+	if s.Learn != nil {
+		return *s.Learn
+	}
+	if s.Options.Learn != nil {
+		return *s.Options.Learn
+	}
+	return true
 }
 
 type Event struct {

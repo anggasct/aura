@@ -132,15 +132,19 @@ func replaceSource(ctx context.Context, conn sqlite.Querier, write *SourceWrite)
 	if err := checkCaps(ctx, conn, write, sourceID); err != nil {
 		return WriteResult{}, err
 	}
+	stateVal := write.State
+	if stateVal == "" {
+		stateVal = SourceStateReady
+	}
 	status := StatusReplaced
 	if !found {
 		status = StatusAdded
 		sourceID = newKBID("kbs_")
 		if _, err := conn.ExecContext(ctx,
-			`INSERT INTO kb_source (id, collection, kind, uri, label, content_sha256, ingest_version, ingested_at, http_etag, http_last_modified, folder_id)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO kb_source (id, collection, kind, uri, label, content_sha256, ingest_version, ingested_at, http_etag, http_last_modified, folder_id, state, skip_reason, artifact_id)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			sourceID, write.Collection, write.Kind, write.URI, write.Label, write.ContentSHA256, write.IngestVersion, stamp,
-			nullText(etag), nullText(lastModified), nullText(write.FolderID)); err != nil {
+			nullText(etag), nullText(lastModified), nullText(write.FolderID), stateVal, write.SkipReason, write.ArtifactID); err != nil {
 			classified := sqlite.Classify(fmt.Errorf("insert knowledge source: %w", err))
 			if write.FolderID != "" && fault.HasCode(classified, sqlite.ErrorCodeConstraintForeignKey) {
 				return WriteResult{}, Errorf(ErrorCodeFolderNotFound, "knowledge folder no longer exists")
@@ -148,8 +152,8 @@ func replaceSource(ctx context.Context, conn sqlite.Querier, write *SourceWrite)
 			return WriteResult{}, classified
 		}
 	} else if _, err := conn.ExecContext(ctx,
-		`UPDATE kb_source SET label = ?, content_sha256 = ?, ingest_version = ?, ingested_at = ?, http_etag = ?, http_last_modified = ? WHERE id = ?`,
-		write.Label, write.ContentSHA256, write.IngestVersion, stamp, nullText(etag), nullText(lastModified), sourceID); err != nil {
+		`UPDATE kb_source SET label = ?, content_sha256 = ?, ingest_version = ?, ingested_at = ?, http_etag = ?, http_last_modified = ?, state = ?, skip_reason = ?, artifact_id = CASE WHEN ? <> '' THEN ? ELSE artifact_id END WHERE id = ?`,
+		write.Label, write.ContentSHA256, write.IngestVersion, stamp, nullText(etag), nullText(lastModified), stateVal, write.SkipReason, write.ArtifactID, write.ArtifactID, sourceID); err != nil {
 		return WriteResult{}, sqlite.Classify(fmt.Errorf("update knowledge source: %w", err))
 	}
 	result, err := diffChunks(ctx, conn, write, sourceID)
@@ -328,11 +332,11 @@ func (s *SQLiteStore) ListCollections(ctx context.Context) ([]CollectionSummary,
 		return nil, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
 	}
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
-		`SELECT c.id, c.generation, c.created_at, c.trust, c.trusted_at, count(DISTINCT s.id), count(k.id)
+		`SELECT c.id, c.generation, c.created_at, c.trust, c.trusted_at, c.is_default, c.context_mode, coalesce(c.embedding_fingerprint, ''), count(DISTINCT s.id), count(k.id)
 		 FROM kb_collection c
 		 JOIN kb_source s ON s.collection = c.id
 		 LEFT JOIN kb_chunk k ON k.source_id = s.id
-		 GROUP BY c.id, c.generation, c.created_at, c.trust, c.trusted_at
+		 GROUP BY c.id, c.generation, c.created_at, c.trust, c.trusted_at, c.is_default, c.context_mode, c.embedding_fingerprint
 		 ORDER BY c.id`)
 	if err != nil {
 		return nil, sqlite.Classify(fmt.Errorf("list knowledge collections: %w", err))
@@ -343,9 +347,11 @@ func (s *SQLiteStore) ListCollections(ctx context.Context) ([]CollectionSummary,
 		var summary CollectionSummary
 		var created string
 		var trustedAt sql.NullString
-		if err := rows.Scan(&summary.ID, &summary.Generation, &created, &summary.Trust, &trustedAt, &summary.Sources, &summary.Chunks); err != nil {
+		var isDefault int
+		if err := rows.Scan(&summary.ID, &summary.Generation, &created, &summary.Trust, &trustedAt, &isDefault, &summary.ContextMode, &summary.EmbeddingFingerprint, &summary.Sources, &summary.Chunks); err != nil {
 			return nil, sqlite.Classify(fmt.Errorf("scan knowledge collection: %w", err))
 		}
+		summary.IsDefault = isDefault != 0
 		if summary.CreatedAt, err = sqlite.ParseTime(created); err != nil {
 			return nil, fmt.Errorf("parse knowledge collection time: %w", err)
 		}
@@ -414,13 +420,14 @@ func (s *SQLiteStore) GetCollection(ctx context.Context, collection string) (Col
 	var summary CollectionSummary
 	var created string
 	var trustedAt sql.NullString
+	var isDefault int
 	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
-		`SELECT c.id, c.generation, c.created_at, c.trust, c.trusted_at,
+		`SELECT c.id, c.generation, c.created_at, c.trust, c.trusted_at, c.is_default, c.context_mode, coalesce(c.embedding_fingerprint, ''),
 		        (SELECT count(*) FROM kb_source s WHERE s.collection = c.id),
 		        (SELECT count(*) FROM kb_chunk k JOIN kb_source s ON s.id = k.source_id WHERE s.collection = c.id)
 		 FROM kb_collection c
 		 WHERE c.id = ?`, collection).Scan(
-		&summary.ID, &summary.Generation, &created, &summary.Trust, &trustedAt, &summary.Sources, &summary.Chunks,
+		&summary.ID, &summary.Generation, &created, &summary.Trust, &trustedAt, &isDefault, &summary.ContextMode, &summary.EmbeddingFingerprint, &summary.Sources, &summary.Chunks,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CollectionSummary{}, false, nil
@@ -428,6 +435,7 @@ func (s *SQLiteStore) GetCollection(ctx context.Context, collection string) (Col
 	if err != nil {
 		return CollectionSummary{}, false, sqlite.Classify(fmt.Errorf("get knowledge collection: %w", err))
 	}
+	summary.IsDefault = isDefault != 0
 	if summary.CreatedAt, err = sqlite.ParseTime(created); err != nil {
 		return CollectionSummary{}, false, fmt.Errorf("parse knowledge collection time: %w", err)
 	}
@@ -533,6 +541,7 @@ func (s *SQLiteStore) UntrustCollection(ctx context.Context, collection string) 
 
 const selectSourceColumns = `s.id, s.collection, s.kind, s.uri, s.label, s.content_sha256, coalesce(s.vouched_sha256, ''), s.vouched_at, s.ingest_version, s.ingested_at,
 	coalesce(s.http_etag, ''), coalesce(s.http_last_modified, ''), coalesce(s.folder_id, ''),
+	coalesce(s.state, 'ready'), coalesce(s.skip_reason, ''), coalesce(s.artifact_id, ''),
 	(SELECT count(*) FROM kb_chunk k WHERE k.source_id = s.id)`
 
 func scanSource(row rowScanner) (SourceRecord, error) {
@@ -541,7 +550,8 @@ func scanSource(row rowScanner) (SourceRecord, error) {
 	var ingested string
 	if err := row.Scan(&source.ID, &source.Collection, &source.Kind, &source.URI, &source.Label,
 		&source.ContentSHA256, &source.VouchedSHA256, &vouchedAt, &source.IngestVersion, &ingested,
-		&source.HTTPEtag, &source.HTTPLastModified, &source.FolderID, &source.Chunks); err != nil {
+		&source.HTTPEtag, &source.HTTPLastModified, &source.FolderID,
+		&source.State, &source.SkipReason, &source.ArtifactID, &source.Chunks); err != nil {
 		return SourceRecord{}, err
 	}
 	if parsed, ok, err := parseOptionalTime(vouchedAt); err != nil {
@@ -562,7 +572,7 @@ func (s *SQLiteStore) ListSources(ctx context.Context, collection string) ([]Sou
 		return nil, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
 	}
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
-		`SELECT `+selectSourceColumns+` FROM kb_source s WHERE s.collection = ? ORDER BY s.uri`, collection)
+		`SELECT `+selectSourceColumns+` FROM kb_source s WHERE s.collection = ? AND coalesce(s.state, 'ready') = 'ready' ORDER BY s.uri`, collection)
 	if err != nil {
 		return nil, sqlite.Classify(fmt.Errorf("list knowledge sources: %w", err))
 	}
@@ -676,8 +686,8 @@ func (s *SQLiteStore) Check(ctx context.Context) (IndexReport, error) {
 		target *int
 		query  string
 	}{
-		{&report.Collections, `SELECT count(*) FROM kb_collection`},
-		{&report.Sources, `SELECT count(*) FROM kb_source`},
+		{&report.Collections, `SELECT count(DISTINCT collection) FROM kb_source WHERE coalesce(state, 'ready') = 'ready'`},
+		{&report.Sources, `SELECT count(*) FROM kb_source WHERE coalesce(state, 'ready') = 'ready'`},
 		{&report.Chunks, `SELECT count(*) FROM kb_chunk`},
 		{&report.IndexedChunks, `SELECT count(*) FROM kb_chunk_fts_docsize`},
 	} {

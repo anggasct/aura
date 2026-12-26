@@ -35,11 +35,14 @@ func TestLoad_MemoryDefaults(t *testing.T) {
 	if memory.RecallTokenBudget != 2000 {
 		t.Errorf("recall_token_budget = %d, want 2000", memory.RecallTokenBudget)
 	}
-	if memory.SummaryTTL != configkit.Duration(720*time.Hour) {
-		t.Errorf("summary_ttl = %v", memory.SummaryTTL)
+	if memory.RecallWindow != configkit.Duration(8760*time.Hour) {
+		t.Errorf("recall_window = %v, want 8760h", memory.RecallWindow)
 	}
-	if memory.EventTTL != configkit.Duration(720*time.Hour) {
-		t.Errorf("event_ttl = %v, want 720h", memory.EventTTL)
+	if memory.SummaryTTL != configkit.Duration(8760*time.Hour) {
+		t.Errorf("summary_ttl = %v, want 8760h", memory.SummaryTTL)
+	}
+	if memory.EventTTL != configkit.Duration(8760*time.Hour) {
+		t.Errorf("event_ttl = %v, want 8760h", memory.EventTTL)
 	}
 }
 
@@ -49,15 +52,14 @@ memory:
   enabled: false
   max_documents: 25
   recall_token_budget: 4000
-  summary_ttl: 48h
-  event_ttl: 0s
+  recall_window: 0s
 `)
 	res, err := Load(path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	memory := res.Config.Memory
-	if memory.Enabled || memory.MaxDocuments != 25 || memory.EnglishStemming || memory.EventTTL != 0 {
+	if memory.Enabled || memory.MaxDocuments != 25 || memory.EnglishStemming || memory.EventTTL != 0 || memory.SummaryTTL != 0 {
 		t.Errorf("memory = %+v", memory)
 	}
 	if strings.TrimSpace(memory.Locale) != "" {
@@ -75,7 +77,8 @@ func TestLoad_MemoryRejectsInvalid(t *testing.T) {
 		{"zero budget", "  recall_token_budget: 0\n"},
 		{"over hard max budget", "  recall_token_budget: 8001\n"},
 		{"removed prompt version", "  summary_prompt_version: memory-summary-v1\n"},
-		{"zero ttl", "  summary_ttl: 0s\n"},
+		{"invalid recall window", "  recall_window: 48h\n"},
+		{"negative summary ttl", "  summary_ttl: -1h\n"},
 		{"negative event ttl", "  event_ttl: -1h\n"},
 	}
 	for _, tc := range cases {
