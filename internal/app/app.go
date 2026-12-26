@@ -2188,7 +2188,15 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		PairingRequestTTL:  time.Duration(cfg.Channels.App.PairingRequestTTL),
 		DeviceIdleExpiry:   time.Duration(cfg.Channels.App.DeviceIdleExpiry),
 		TokenRotationGrace: time.Duration(cfg.Channels.App.TokenRotationGrace),
-		WebAuthnVerifier:   ccStore,
+		WebSessionPolicy: func() (int, int) {
+			if b.liveCfg != nil {
+				if cur := b.liveCfg.Load(); cur != nil {
+					return cur.Channels.App.Web.StayDays, cur.Channels.App.Web.MaxDays
+				}
+			}
+			return cfg.Channels.App.Web.StayDays, cfg.Channels.App.Web.MaxDays
+		},
+		WebAuthnVerifier: ccStore,
 		HasPasskeyEnrolled: func(pCtx context.Context, deviceID string) (bool, error) {
 			creds, err := ccStore.ListWebAuthnCredentials(pCtx, deviceID)
 			if err != nil {
@@ -2198,7 +2206,12 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		},
 		OnDeviceRevoked: func(deviceID string) {
 			if s.appServer != nil && s.appServer.Handler() != nil {
-				s.appServer.Handler().CloseDeviceConnections(deviceID)
+				s.appServer.Handler().CloseDeviceConnectionsWithNotice(context.WithoutCancel(ctx), deviceID, "", time.Time{})
+			}
+		},
+		OnDeviceRevokedNotice: func(deviceID, byLabel string, revokedAt time.Time) {
+			if s.appServer != nil && s.appServer.Handler() != nil {
+				s.appServer.Handler().CloseDeviceConnectionsWithNotice(context.WithoutCancel(ctx), deviceID, byLabel, revokedAt)
 			}
 		},
 		MeshEnabled: func() bool {

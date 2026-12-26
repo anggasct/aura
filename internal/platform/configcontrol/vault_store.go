@@ -2,8 +2,11 @@ package configcontrol
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -14,8 +17,10 @@ import (
 )
 
 const (
-	MeshScopeGlobal    = "global"
-	MeshScopeNodeLocal = "node_local"
+	MeshScopeGlobal          = "global"
+	MeshScopeNodeLocal       = "node_local"
+	DraftMasterKeySecretName = "server_draft_master_key"
+	DraftMasterKeySize       = 32
 )
 
 type SecretMeta struct {
@@ -364,4 +369,116 @@ func (s *SecretStore) RotateKEK(ctx context.Context, newKEK []byte, actor string
 		return 0, err
 	}
 	return rotated, nil
+}
+
+func (s *SecretStore) GetOrCreateDraftMasterKey(ctx context.Context) (rawKey []byte, keyVersion int, err error) {
+	if s == nil || s.db == nil {
+		return nil, 0, errorf(ErrorCodeUnavailable, "secret store is unavailable")
+	}
+	err = dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+
+		var env secret.Envelope
+		scanErr := dbsqlite.Conn(txCtx, s.db).QueryRowContext(txCtx, `
+			SELECT wrapped_dek, dek_nonce, ciphertext, value_nonce, key_version, fingerprint
+			FROM secret_vault
+			WHERE name = ?`, DraftMasterKeySecretName,
+		).Scan(&env.WrappedDEK, &env.DEKNonce, &env.Ciphertext, &env.ValueNonce, &env.KeyVersion, &env.Fingerprint)
+		if scanErr == nil {
+			plain, decErr := secret.EnvelopeDecrypt(s.kek, DraftMasterKeySecretName, &env)
+			if decErr != nil {
+				return decErr
+			}
+			raw, b64Err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(plain)))
+			if b64Err != nil || len(raw) != DraftMasterKeySize {
+				return errorf(ErrorCodeUnavailable, "corrupt draft master key in secret vault")
+			}
+			rawKey = raw
+			keyVersion = env.KeyVersion
+			return nil
+		}
+		if !errors.Is(scanErr, sql.ErrNoRows) {
+			return wrapError(ErrorCodeUnavailable, "read draft master key", scanErr)
+		}
+
+		raw := make([]byte, DraftMasterKeySize)
+		if _, randErr := rand.Read(raw); randErr != nil {
+			return fmt.Errorf("generate draft master key: %w", randErr)
+		}
+		encoded := base64.StdEncoding.EncodeToString(raw)
+		meta, putErr := s.PutTx(txCtx, DraftMasterKeySecretName, encoded, MeshScopeNodeLocal, "system")
+		if putErr != nil {
+			return putErr
+		}
+		rawKey = raw
+		keyVersion = meta.KeyVersion
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return rawKey, keyVersion, nil
+}
+
+func (s *SecretStore) RotateDraftMasterKey(ctx context.Context, actor string) (rawKey []byte, keyVersion int, err error) {
+	if s == nil || s.db == nil {
+		return nil, 0, errorf(ErrorCodeUnavailable, "secret store is unavailable")
+	}
+	if strings.TrimSpace(actor) == "" {
+		actor = "owner"
+	}
+	err = dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+
+		conn := dbsqlite.Conn(txCtx, s.db)
+		nextVersion := 1
+		var existingVersion int
+		scanErr := conn.QueryRowContext(txCtx, `SELECT key_version FROM secret_vault WHERE name = ?`, DraftMasterKeySecretName).Scan(&existingVersion)
+		if scanErr == nil && existingVersion >= 1 {
+			nextVersion = existingVersion + 1
+		} else if scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
+			return wrapError(ErrorCodeUnavailable, "query draft master key version", scanErr)
+		}
+
+		raw := make([]byte, DraftMasterKeySize)
+		if _, randErr := rand.Read(raw); randErr != nil {
+			return fmt.Errorf("generate rotated draft master key: %w", randErr)
+		}
+		encoded := base64.StdEncoding.EncodeToString(raw)
+		env, encErr := secret.EnvelopeEncrypt(s.kek, DraftMasterKeySecretName, nextVersion, []byte(encoded))
+		if encErr != nil {
+			return encErr
+		}
+		now := s.clock().UTC()
+		if _, execErr := conn.ExecContext(txCtx, `
+			INSERT INTO secret_vault (name, wrapped_dek, dek_nonce, ciphertext, value_nonce, key_version, fingerprint, mesh_scope, updated_at, updated_by)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(name) DO UPDATE SET
+				wrapped_dek = excluded.wrapped_dek,
+				dek_nonce = excluded.dek_nonce,
+				ciphertext = excluded.ciphertext,
+				value_nonce = excluded.value_nonce,
+				key_version = excluded.key_version,
+				fingerprint = excluded.fingerprint,
+				mesh_scope = excluded.mesh_scope,
+				updated_at = excluded.updated_at,
+				updated_by = excluded.updated_by`,
+			DraftMasterKeySecretName, env.WrappedDEK, env.DEKNonce, env.Ciphertext, env.ValueNonce, env.KeyVersion, env.Fingerprint, MeshScopeNodeLocal, formatUTCNano(now), actor,
+		); execErr != nil {
+			return wrapError(ErrorCodeUnavailable, "rotate draft master key", execErr)
+		}
+		readCtx := dbsqlite.WithoutTx(context.WithoutCancel(txCtx))
+		dbsqlite.AfterCommit(txCtx, s.db, func() {
+			s.refreshCacheKey(readCtx, DraftMasterKeySecretName)
+		})
+		rawKey = raw
+		keyVersion = nextVersion
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return rawKey, keyVersion, nil
 }

@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	CurrentAPILevel   = 2
-	PairMatchAPILevel = 2
+	CurrentAPILevel             = 3
+	PairMatchAPILevel           = 2
+	MinWebSignInV2MobileVersion = "0.2.0"
 
 	HeaderServerVersion  = "X-Aura-Server-Version"
 	HeaderServerAPILevel = "X-Aura-Api-Level"
@@ -46,6 +47,7 @@ func DeclaredFeatures() []string {
 		"config_control.v1",
 		"projects.v1",
 		"selfupdate.v1",
+		"web_signin.v2",
 	}
 }
 
@@ -272,6 +274,8 @@ func isClientCompatExemptRoute(method, path string) bool {
 		return true
 	case path == "/v1/app/setup/status" && method == http.MethodGet:
 		return true
+	case path == "/v1/app/web/login-options" && method == http.MethodGet:
+		return true
 	case path == "/v1/app/web/me" && method == http.MethodGet:
 		return true
 	case path == "/v1/app/web/logout" && method == http.MethodPost:
@@ -279,6 +283,22 @@ func isClientCompatExemptRoute(method, path string) bool {
 	default:
 		return false
 	}
+}
+
+func isLegacyWebSignInV1Client(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	rawVer := strings.TrimSpace(r.Header.Get(HeaderClientVersion))
+	if rawVer == "" {
+		return false
+	}
+	curSem, curOK := parseCompatSemver(rawVer)
+	minSem, minOK := parseCompatSemver(MinWebSignInV2MobileVersion)
+	if !curOK || !minOK {
+		return false
+	}
+	return compareCompatSemver(curSem, minSem) < 0
 }
 
 func (h *Handler) minClientVersions() map[string]string {

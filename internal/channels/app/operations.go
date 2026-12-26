@@ -97,6 +97,7 @@ func (h *Handler) operationCallerFor(ctx context.Context, dev *appdevice.Device,
 		PrincipalID: dev.OwnerID,
 		Class:       principal.ClassOwner,
 		Channel:     CommandChannel,
+		DeviceName:  dev.Name,
 		Direct:      true,
 	}
 	if h.personas != nil {

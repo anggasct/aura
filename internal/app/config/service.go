@@ -1120,6 +1120,13 @@ func (s *ControlService) Store() *configcontrol.Store {
 	return s.store
 }
 
+func (s *ControlService) SecretStore() *configcontrol.SecretStore {
+	if s == nil {
+		return nil
+	}
+	return s.secrets
+}
+
 func (s *ControlService) secretScopeLookup(ctx context.Context) (SecretScopeLookup, error) {
 	if s.secrets == nil {
 		return func(string) (string, bool) { return "", false }, nil

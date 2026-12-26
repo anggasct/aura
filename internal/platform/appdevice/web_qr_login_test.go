@@ -6,8 +6,11 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
+	"errors"
+	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -123,13 +126,22 @@ func TestWebQRLoginRestartDurabilityAndExpiry(t *testing.T) {
 		_ = db1.Close()
 		t.Fatalf("unexpected qr_uri: %q", started.QRURI)
 	}
-	if strings.Contains(started.QRURI, started.PollToken) || strings.Contains(started.QRURI, started.VerificationCode) {
+	parsedQR, parseErr := url.Parse(started.QRURI)
+	if parseErr != nil {
+		_ = db1.Close()
+		t.Fatalf("parse qr_uri: %v", parseErr)
+	}
+	if strings.Contains(started.QRURI, started.PollToken) || parsedQR.Query().Get("code") != "" || parsedQR.Query().Get("verification_code") != "" {
 		_ = db1.Close()
 		t.Fatalf("qr_uri leaked sensitive token or verification code: %q", started.QRURI)
 	}
-	if len(started.VerificationCode) != 4 {
+	if len(started.VerificationCode) != 2 || len(started.Choices) != 3 {
 		_ = db1.Close()
-		t.Fatalf("verification code len = %d, want 4", len(started.VerificationCode))
+		t.Fatalf("unexpected code/choices: code=%q choices=%v", started.VerificationCode, started.Choices)
+	}
+	if !slices.Contains(started.Choices, started.VerificationCode) {
+		_ = db1.Close()
+		t.Fatalf("choices %v missing verification code %q", started.Choices, started.VerificationCode)
 	}
 
 	view, err := store1.InspectWebQRLogin(t.Context(), started.LoginID)
@@ -256,51 +268,78 @@ func TestWebQRLoginZeroGhostQRLJackingAndConcurrentClaim(t *testing.T) {
 		}
 	})
 
-	t.Run("3 wrong codes auto-cancel challenge durably", func(t *testing.T) {
-		started, err := store.StartWebQRLogin(t.Context(), &appdevice.StartWebQRLoginRequest{UserAgent: "Chrome/125.0 Linux", RemoteAddr: "127.0.0.1:1000"})
+	t.Run("1st wrong choice cancels immediately and 2 strikes lock network persistently", func(t *testing.T) {
+		start1, err := store.StartWebQRLogin(t.Context(), &appdevice.StartWebQRLoginRequest{
+			UserAgent:     "Chrome/125.0 Linux",
+			RemoteAddr:    "198.51.100.10:1000",
+			ClientNetwork: "198.51.100.10/32",
+		})
 		if err != nil {
-			t.Fatalf("StartWebQRLogin: %v", err)
+			t.Fatalf("StartWebQRLogin(1): %v", err)
 		}
-		wrong := "0000"
-		if started.VerificationCode == "0000" {
-			wrong = "9999"
-		}
-		for attempt := range 2 {
-			_, err := store.ApproveWebQRLogin(t.Context(), &appdevice.ApproveWebQRLoginRequest{
-				LoginID:           started.LoginID,
-				ApprovingDeviceID: "mobiledev123",
-				ApprovingOwnerID:  principal.OwnerID,
-				VerificationCode:  wrong,
-			})
-			if !fault.HasCode(err, appdevice.ErrorCodeQRLoginCodeMismatch) {
-				t.Fatalf("attempt %d err = %v, want qr_login_code_mismatch", attempt+1, err)
+		wrong := ""
+		for _, c := range start1.Choices {
+			if c != start1.VerificationCode {
+				wrong = c
+				break
 			}
 		}
-		if _, err := store.ApproveWebQRLogin(t.Context(), &appdevice.ApproveWebQRLoginRequest{
-			LoginID:           started.LoginID,
+		if wrong == "" {
+			t.Fatalf("expected decoy choice in %v", start1.Choices)
+		}
+		_, err = store.ApproveWebQRLogin(t.Context(), &appdevice.ApproveWebQRLoginRequest{
+			LoginID:           start1.LoginID,
 			ApprovingDeviceID: "mobiledev123",
 			ApprovingOwnerID:  principal.OwnerID,
 			VerificationCode:  wrong,
-		}); !fault.HasCode(err, appdevice.ErrorCodeQRLoginNotPending) {
-			t.Fatalf("3rd wrong attempt err = %v, want qr_login_not_pending", err)
+		})
+		if !fault.HasCode(err, appdevice.ErrorCodeWrongChoice) {
+			t.Fatalf("1st wrong attempt err = %v, want wrong_choice", err)
 		}
 		if _, err := store.ApproveWebQRLogin(t.Context(), &appdevice.ApproveWebQRLoginRequest{
-			LoginID:           started.LoginID,
+			LoginID:           start1.LoginID,
 			ApprovingDeviceID: "mobiledev123",
 			ApprovingOwnerID:  principal.OwnerID,
-			VerificationCode:  started.VerificationCode,
+			VerificationCode:  start1.VerificationCode,
 		}); !fault.HasCode(err, appdevice.ErrorCodeQRLoginNotPending) {
-			t.Fatalf("correct code after auto-cancel err = %v, want qr_login_not_pending", err)
+			t.Fatalf("correct code after 1st wrong choice err = %v, want qr_login_not_pending", err)
 		}
 		st, err := store.PollOrClaimWebQRLogin(t.Context(), &appdevice.ClaimWebQRLoginRequest{
-			LoginID:   started.LoginID,
-			PollToken: started.PollToken,
+			LoginID:   start1.LoginID,
+			PollToken: start1.PollToken,
 		})
 		if err != nil || st.State != appdevice.WebQRStateCancelled {
-			t.Fatalf("status after auto-cancel = (%+v, %v), want state=cancelled", st, err)
+			t.Fatalf("status after wrong choice = (%+v, %v), want state=cancelled", st, err)
+		}
+
+		start2, err := store.StartWebQRLogin(t.Context(), &appdevice.StartWebQRLoginRequest{
+			UserAgent:     "Chrome/125.0 Linux",
+			RemoteAddr:    "198.51.100.10:1001",
+			ClientNetwork: "198.51.100.10/32",
+		})
+		if err != nil {
+			t.Fatalf("StartWebQRLogin(2): %v", err)
+		}
+		rej, err := store.RejectWebQRLogin(t.Context(), start2.LoginID)
+		if err != nil || rej.State != appdevice.WebQRStateRejected || !rej.Lockout.BecameLocked {
+			t.Fatalf("RejectWebQRLogin = (%+v, %v), want rejected + becameLocked=true", rej, err)
+		}
+		if _, err := store.StartWebQRLogin(t.Context(), &appdevice.StartWebQRLoginRequest{
+			UserAgent:     "Chrome/125.0 Linux",
+			RemoteAddr:    "198.51.100.10:1002",
+			ClientNetwork: "198.51.100.10/32",
+		}); !fault.HasCode(err, appdevice.ErrorCodeQRLoginLocked) {
+			t.Fatalf("locked StartWebQRLogin err = %v, want qr_login_locked", err)
+		}
+		if _, err := store.StartWebQRLogin(t.Context(), &appdevice.StartWebQRLoginRequest{
+			UserAgent:     "Chrome/125.0 Linux",
+			RemoteAddr:    "198.51.100.11:1002",
+			ClientNetwork: "198.51.100.11/32",
+		}); err != nil {
+			t.Fatalf("unrelated network StartWebQRLogin failed: %v", err)
 		}
 		if countTableRows(t, db, "app_device") != 0 || countTableRows(t, db, "app_web_session") != 0 {
-			t.Fatalf("expected 0 ghost rows after 3 bad attempts")
+			t.Fatalf("expected 0 ghost rows after wrong/rejected attempts")
 		}
 	})
 
@@ -554,5 +593,206 @@ func TestRevokeWebSessionCleansUpEphemeralDevicesAndPreservesPasskeyDevices(t *t
 	passkeyDevAfter, found, err := store.GetDevice(t.Context(), passkeyDev.ID)
 	if err != nil || !found || !passkeyDevAfter.Active() {
 		t.Fatalf("expected passkey-enrolled web device to remain active on logout: found=%v err=%v", found, err)
+	}
+}
+
+func TestWebLoginQRChoiceGenerationAndSharedURIVectors(t *testing.T) {
+	t.Parallel()
+	for range 200 {
+		code, choices, err := appdevice.GenerateQRChoices()
+		if err != nil {
+			t.Fatalf("GenerateQRChoices: %v", err)
+		}
+		if len(choices) != 3 || !slices.Contains(choices, code) {
+			t.Fatalf("invalid choices=%v for code=%q", choices, code)
+		}
+		seen := map[string]bool{}
+		for _, c := range choices {
+			n, convErr := strconv.Atoi(c)
+			if convErr != nil || n < 10 || n > 99 || len(c) != 2 {
+				t.Fatalf("choice %q outside 10..99", c)
+			}
+			if seen[c] {
+				t.Fatalf("duplicate choice in %v", choices)
+			}
+			seen[c] = true
+			rev := string([]byte{c[1], c[0]})
+			if rev != c && seen[rev] {
+				t.Fatalf("confusable transposition pair in %v", choices)
+			}
+		}
+	}
+
+	validFP := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	vectors := []struct {
+		name    string
+		uri     string
+		wantID  string
+		wantFP  string
+		wantErr bool
+	}{
+		{
+			name:   "official_app_link_fragment",
+			uri:    "https://aura-relay.kirana.dev/p#mode=web-login&id=wqr_abcdefgh1234&fp=" + validFP,
+			wantID: "wqr_abcdefgh1234",
+			wantFP: validFP,
+		},
+		{
+			name:   "custom_scheme_query",
+			uri:    "aura://web-login?id=wqr_abcdefgh1234&fp=sha256%3A0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			wantID: "wqr_abcdefgh1234",
+			wantFP: validFP,
+		},
+		{
+			name:    "app_link_pair_mode_rejected",
+			uri:     "https://aura-relay.kirana.dev/p#mode=pair&id=wqr_abcdefgh1234&fp=" + validFP,
+			wantErr: true,
+		},
+		{
+			name:    "invalid_fingerprint_rejected",
+			uri:     "https://aura-relay.kirana.dev/p#mode=web-login&id=wqr_abcdefgh1234&fp=sha256:short",
+			wantErr: true,
+		},
+		{
+			name:    "missing_id_rejected",
+			uri:     "aura://web-login?fp=" + validFP,
+			wantErr: true,
+		},
+	}
+	for _, tc := range vectors {
+		t.Run(tc.name, func(t *testing.T) {
+			isLogin := appdevice.IsWebLoginQRURI(tc.uri)
+			parsed, err := appdevice.ParseWebLoginQRURI(tc.uri)
+			if tc.wantErr {
+				if isLogin && err == nil {
+					t.Fatalf("expected invalid URI %q to fail", tc.uri)
+				}
+				return
+			}
+			if !isLogin || err != nil {
+				t.Fatalf("ParseWebLoginQRURI(%q) = (%+v, %v)", tc.uri, parsed, err)
+			}
+			if parsed.LoginID != tc.wantID || parsed.ServerFingerprint != tc.wantFP {
+				t.Fatalf("parsed = %+v, want id=%q fp=%q", parsed, tc.wantID, tc.wantFP)
+			}
+			if !appdevice.VerifyWebLoginServerFingerprint(parsed.ServerFingerprint, validFP) {
+				t.Fatalf("expected matching fingerprint to verify")
+			}
+			if appdevice.VerifyWebLoginServerFingerprint(parsed.ServerFingerprint, "sha256:"+strings.Repeat("f", 64)) {
+				t.Fatalf("expected mismatched fingerprint to fail")
+			}
+		})
+	}
+}
+
+func TestWebBrowserLogin2StepLifecycleAndPersistentLockout(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "aura.db")
+	sqlitetest.Seed(t, dbPath, turnstore.Schema(), durablesqlite.Schema(), appdevice.Schema())
+
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	db1, store1 := openPersistentAppDeviceStore(t, dbPath, dir, func() time.Time { return now }, nil)
+
+	originDev, _, err := store1.CreateBootstrapOwnerDevice(t.Context(), &appdevice.BootstrapOwnerDeviceRequest{
+		OwnerID:      principal.OwnerID,
+		DeviceName:   "Origin Browser",
+		Platform:     appdevice.PlatformWeb,
+		PublicKeyAlg: appdevice.KeyAlgECDSAP256,
+		PublicKeyB64: mustECDSAP256PublicKeyB64(t),
+		Capabilities: appdevice.DefaultWebCapabilities(),
+	})
+	if err != nil {
+		_ = db1.Close()
+		t.Fatalf("CreateBootstrapOwnerDevice: %v", err)
+	}
+	originSess, err := store1.CreateWebSessionWithMeta(t.Context(), &appdevice.WebSessionCreateOptions{
+		DeviceID:    originDev.ID,
+		LoginMethod: appdevice.WebLoginMethodPasskey,
+		Stay:        true,
+	})
+	if err != nil {
+		_ = db1.Close()
+		t.Fatalf("CreateWebSessionWithMeta: %v", err)
+	}
+
+	bCode, rec, err := store1.CreateWebBrowserLoginCode(t.Context(), principal.OwnerID, originDev.ID, originSess.Session.SessionID)
+	if err != nil {
+		_ = db1.Close()
+		t.Fatalf("CreateWebBrowserLoginCode: %v", err)
+	}
+	if len(bCode) != 9 || bCode[4] != '-' || rec.Kind != appdevice.WebCLICodeKindBrowser {
+		_ = db1.Close()
+		t.Fatalf("unexpected browser login code: code=%q rec=%+v", bCode, rec)
+	}
+
+	redeemed, err := store1.RedeemWebCLILoginCode(t.Context(), &appdevice.RedeemWebCLILoginRequest{
+		Code:           bCode,
+		UserAgent:      "Firefox/130.0 Linux",
+		RemoteAddr:     "203.0.113.50:4444",
+		Stay:           true,
+		WhereKind:      appdevice.WebWhereKindOutside,
+		ClientNetwork:  "203.0.113.50/32",
+		ClientIPPrefix: "203.0.113.0/24",
+	})
+	if err != nil || redeemed.Kind != appdevice.WebCLICodeKindBrowser || redeemed.BrowserPending == nil {
+		_ = db1.Close()
+		t.Fatalf("RedeemWebCLILoginCode(browser) = (%+v, %v)", redeemed, err)
+	}
+	pending := redeemed.BrowserPending
+	if pending.TargetSessionID != originSess.Session.SessionID || pending.TargetDeviceID != originDev.ID {
+		_ = db1.Close()
+		t.Fatalf("target mismatch: %+v", pending)
+	}
+
+	if _, err := store1.ApproveWebBrowserLogin(t.Context(), pending.LoginID, principal.OwnerID, originDev.ID, "other-sess", pending.VerifyCode); !fault.HasCode(err, appdevice.ErrorCodeBrowserLoginForbidden) {
+		_ = db1.Close()
+		t.Fatalf("cross-session approve err = %v, want browser_login_forbidden", err)
+	}
+	if _, err := store1.ApproveWebBrowserLogin(t.Context(), pending.LoginID, principal.OwnerID, originDev.ID, originSess.Session.SessionID, pending.VerifyCode); err != nil {
+		_ = db1.Close()
+		t.Fatalf("ApproveWebBrowserLogin: %v", err)
+	}
+	claimed, err := store1.PollOrClaimWebQRLogin(t.Context(), &appdevice.ClaimWebQRLoginRequest{
+		LoginID:   pending.LoginID,
+		PollToken: pending.PollToken,
+	})
+	if err != nil || claimed.State != appdevice.WebQRStateClaimed || claimed.CreatedSession == nil {
+		_ = db1.Close()
+		t.Fatalf("PollOrClaimWebQRLogin(browser) = (%+v, %v)", claimed, err)
+	}
+	if claimed.CreatedSession.Session.LoginMethod != appdevice.WebLoginMethodBrowser || !claimed.CreatedSession.Session.Stay {
+		_ = db1.Close()
+		t.Fatalf("unexpected browser claimed session: %+v", claimed.CreatedSession.Session)
+	}
+
+	for attempt := range 4 {
+		if _, err := store1.RedeemWebCLILoginCode(t.Context(), &appdevice.RedeemWebCLILoginRequest{
+			Code:          "aaaa-bbbb",
+			ClientNetwork: "198.51.100.77/32",
+		}); !fault.HasCode(err, appdevice.ErrorCodeCLILoginInvalid) {
+			_ = db1.Close()
+			t.Fatalf("bad code attempt %d err = %v, want cli_login_invalid", attempt+1, err)
+		}
+	}
+	if _, err := store1.RedeemWebCLILoginCode(t.Context(), &appdevice.RedeemWebCLILoginRequest{
+		Code:          "aaaa-bbbb",
+		ClientNetwork: "198.51.100.77/32",
+	}); !fault.HasCode(err, appdevice.ErrorCodeCLILoginLocked) {
+		_ = db1.Close()
+		t.Fatalf("5th bad code attempt err = %v, want cli_login_locked", err)
+	}
+	_ = db1.Close()
+
+	now = now.Add(2 * time.Minute)
+	db2, store2 := openPersistentAppDeviceStore(t, dbPath, dir, func() time.Time { return now }, nil)
+	defer func() { _ = db2.Close() }()
+	_, lockErr := store2.RedeemWebCLILoginCode(t.Context(), &appdevice.RedeemWebCLILoginRequest{
+		Code:          "abcd-efgh-ijkl-mnop",
+		ClientNetwork: "198.51.100.77/32",
+	})
+	var le *appdevice.WebLoginLockoutError
+	if !errors.As(lockErr, &le) || le.Code != appdevice.ErrorCodeCLILoginLocked || le.RetryAfterSeconds < 400 {
+		t.Fatalf("expected persisted cli_login_locked across restart, got %v", lockErr)
 	}
 }

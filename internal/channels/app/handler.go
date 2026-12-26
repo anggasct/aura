@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -166,8 +167,17 @@ type HandlerOptions struct {
 	WorkspaceRoot         string
 	WorkspaceCheckpoints  WorkspaceCheckpointReader
 	SecretRedactor        SecretRedactor
+	DraftKeys             DraftKeyStore
+	InboxNotifier         InboxNotifier
 	Clock                 func() time.Time
 	Logger                *slog.Logger
+}
+
+type liveWebPolicy struct {
+	stayDays       int
+	maxDays        int
+	trustedProxies []netip.Prefix
+	clientIPHeader string
 }
 
 type Handler struct {
@@ -226,6 +236,9 @@ type Handler struct {
 	workspaceRoot         string
 	workspaceCheckpoints  WorkspaceCheckpointReader
 	secretRedactor        SecretRedactor
+	draftKeys             DraftKeyStore
+	inboxNotifier         InboxNotifier
+	webPolicy             atomic.Pointer[liveWebPolicy]
 	reviewerResumeNonces  *reviewerResumeNonceStore
 	commands              *command.Dispatcher
 	commandEffects        chatcommand.Effects
@@ -245,7 +258,6 @@ type Handler struct {
 	pushTestLimiter          *fixedWindowLimiter
 	grounderProbeLimiter     *fixedWindowLimiter
 	qrPollLimiter            *fixedWindowLimiter
-	cliLoginLockout          *cliLoginLockout
 	deviceLimiter            *fixedWindowLimiter
 	systemUpdateCheckLimiter *fixedWindowLimiter
 	diagnosticsLimiter       *tokenBucketLimiter
@@ -339,6 +351,8 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		workspaceRoot:            opts.WorkspaceRoot,
 		workspaceCheckpoints:     opts.WorkspaceCheckpoints,
 		secretRedactor:           opts.SecretRedactor,
+		draftKeys:                opts.DraftKeys,
+		inboxNotifier:            opts.InboxNotifier,
 		reviewerResumeNonces:     newReviewerResumeNonceStore(clock),
 		commands:                 opts.Commands,
 		commandEffects:           opts.CommandEffects,
@@ -357,7 +371,6 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		pushTestLimiter:          newFixedWindowLimiter(pushTestRateLimitPerMin, clock),
 		grounderProbeLimiter:     newFixedWindowLimiter(grounderProbeMaxPerMinute, clock),
 		qrPollLimiter:            newFixedWindowLimiter(qrPollRatePerMin, clock),
-		cliLoginLockout:          newCLILoginLockout(clock),
 		deviceLimiter:            newFixedWindowLimiter(rpm, clock),
 		systemUpdateCheckLimiter: newFixedWindowLimiter(systemUpdateCheckRatePerMin, clock),
 		diagnosticsLimiter:       newTokenBucketLimiter(diagnosticsRatePerMin, diagnosticsBurst, clock),
@@ -365,6 +378,10 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		wsMgr:                    newWSManager(maxWS),
 		uploadLocks:              newUploadKeyLocker(),
 	}
+	if h.inboxNotifier == nil {
+		h.inboxNotifier = auditInboxNotifier{logger: logger}
+	}
+	_ = h.ApplyWebConfig(opts.Config)
 	_ = h.ApplyPhoneAddress(opts.Config.PhoneAddress)
 	h.relay = newRelayManager(h, opts.Identity, opts.Config.Relay, clock, logger)
 	return h, nil
@@ -409,6 +426,91 @@ func (h *Handler) RelayManager() *RelayManager {
 	return h.relay
 }
 
+func (h *Handler) nowUTC() time.Time {
+	if h != nil && h.clock != nil {
+		return h.clock().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (h *Handler) ApplyWebConfig(cfg *Config) error {
+	if h == nil || cfg == nil {
+		return fault.New(ErrorCodeUnavailable, "app handler is unavailable")
+	}
+	stayDays := cfg.Web.StayDays
+	if stayDays <= 0 {
+		stayDays = DefaultWebStayDays
+	}
+	maxDays := cfg.Web.MaxDays
+	if maxDays <= 0 {
+		maxDays = DefaultWebMaxDays
+	}
+	if maxDays < stayDays {
+		maxDays = stayDays
+	}
+	prefixes, err := ParseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		return fault.Wrap(ErrorCodeInvalidArgument, "invalid trusted_proxies", err)
+	}
+	canonicalHeader, err := ValidateClientIPHeader(cfg.ClientIPHeader)
+	if err != nil {
+		return fault.Wrap(ErrorCodeInvalidArgument, "invalid client_ip_header", err)
+	}
+	h.webPolicy.Store(&liveWebPolicy{
+		stayDays:       stayDays,
+		maxDays:        maxDays,
+		trustedProxies: prefixes,
+		clientIPHeader: canonicalHeader,
+	})
+	return nil
+}
+
+func (h *Handler) webSessionPolicy() (stayDays, maxDays int) {
+	if h != nil {
+		if p := h.webPolicy.Load(); p != nil {
+			return p.stayDays, p.maxDays
+		}
+	}
+	return DefaultWebStayDays, DefaultWebMaxDays
+}
+
+func (h *Handler) trustedProxyPrefixes() []netip.Prefix {
+	if h != nil {
+		if p := h.webPolicy.Load(); p != nil {
+			return p.trustedProxies
+		}
+	}
+	return nil
+}
+
+func (h *Handler) resolveClientNetwork(r *http.Request) ResolvedClientNetwork {
+	if h != nil {
+		if p := h.webPolicy.Load(); p != nil {
+			return ResolveClientNetwork(r, p.trustedProxies, p.clientIPHeader)
+		}
+	}
+	return ResolveClientNetwork(r, nil, "")
+}
+
+func (h *Handler) actorDeviceLabel(dev *appdevice.Device, authCtx requestAuthContext) string {
+	if label := strings.TrimSpace(authCtx.webBrowserLabel()); label != "" {
+		return label
+	}
+	if dev != nil {
+		if name := strings.TrimSpace(dev.Name); name != "" {
+			return name
+		}
+	}
+	return "Device"
+}
+
+func (h *Handler) notifySecurityAlert(ctx context.Context, alert *SecurityAlert) {
+	if h == nil || h.inboxNotifier == nil || alert == nil {
+		return
+	}
+	_ = h.inboxNotifier.NotifySecurityAlert(ctx, alert)
+}
+
 func (h *Handler) ApplyRelayConfig(cfg RelayConfig) error {
 	if h == nil || h.relay == nil {
 		return fault.New(ErrorCodeUnavailable, "relay manager is unavailable")
@@ -417,11 +519,15 @@ func (h *Handler) ApplyRelayConfig(cfg RelayConfig) error {
 }
 
 func (h *Handler) CloseDeviceConnections(deviceID string) {
+	h.CloseDeviceConnectionsWithNotice(context.Background(), deviceID, "", time.Time{})
+}
+
+func (h *Handler) CloseDeviceConnectionsWithNotice(ctx context.Context, deviceID, byDeviceLabel string, revokedAt time.Time) {
 	if h == nil {
 		return
 	}
 	if h.wsMgr != nil {
-		h.wsMgr.closeDevice(deviceID)
+		h.wsMgr.closeDeviceWithNotice(ctx, deviceID, byDeviceLabel, revokedAt)
 	}
 	if h.relay != nil {
 		h.relay.CloseDeviceSessions(deviceID)
@@ -496,6 +602,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/v1/app/setup/claim" && r.Method == http.MethodPost:
 		h.handleSetupClaim(w, r)
 		return
+	case path == "/v1/app/web/login-options" && r.Method == http.MethodGet:
+		h.handleWebLoginOptions(w, r)
+		return
 	case path == "/v1/app/web/auth/login/begin" && r.Method == http.MethodPost:
 		h.handleWebAuthLoginBegin(w, r)
 		return
@@ -555,7 +664,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleWebMe(w, r, dev, authCtx)
 		return
 	case path == "/v1/app/web/logout" && r.Method == http.MethodPost:
-		h.handleWebLogout(w, r, authCtx)
+		h.handleWebLogout(w, r, dev, authCtx)
+		return
+	case path == "/v1/app/web/draft-key" && r.Method == http.MethodGet:
+		h.handleWebDraftKey(w, r, dev, authCtx)
+		return
+	case path == "/v1/app/web/browser-login/challenge" && r.Method == http.MethodPost:
+		h.handleWebBrowserLoginChallenge(w, r, dev, authCtx)
+		return
+	case path == "/v1/app/web/browser-login/start" && r.Method == http.MethodPost:
+		h.handleWebBrowserLoginStart(w, r, dev, authCtx)
+		return
+	case strings.HasPrefix(path, "/v1/app/web/browser-login/"):
+		h.handleWebBrowserLoginAction(w, r, dev, authCtx, strings.TrimPrefix(path, "/v1/app/web/browser-login/"))
 		return
 	case path == "/v1/app/system/capabilities" && r.Method == http.MethodGet:
 		h.handleSystemCapabilities(w, r)
@@ -900,11 +1021,9 @@ func (h *Handler) authenticateDevice(w http.ResponseWriter, r *http.Request) (*a
 			authSess.Device.Via = via
 		}
 		return authSess.Device, requestAuthContext{
-			viaCookie:     true,
-			sessionID:     authSess.Session.SessionID,
-			sessionToken:  sessionToken,
-			sessionSHA256: authSess.Session.SessionSHA256,
-			csrfSHA256:    authSess.Session.CSRFSHA256,
+			viaCookie:    true,
+			sessionToken: sessionToken,
+			session:      &authSess.Session,
 		}, true
 	}
 	writeAppError(w, http.StatusUnauthorized, ErrorCodeUnauthorized, "bearer authorization or session cookie is required")
@@ -3277,7 +3396,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(ErrorCodeUnauthorized), string(appdevice.ErrorCodeDeviceUnauthorized), string(appdevice.ErrorCodeDeviceRevoked), string(appdevice.ErrorCodeDeviceIdleExpired), string(appdevice.ErrorCodeCLILoginInvalid), string(appdevice.ErrorCodeCLILoginExpired):
 			status = http.StatusUnauthorized
-		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(appdevice.ErrorCodeUnlockProofInvalid), string(appdevice.ErrorCodeRoleEscalationDenied), string(appdevice.ErrorCodeMeshDisabled), string(appdevice.ErrorCodeQRLoginCodeMismatch), string(durablesqlite.ErrorCodeApprovalDenied), string(durablesqlite.ErrorCodePurchaseBiometricRequired), canvasErrForbidden, canvasErrTaintedOpDenied, "staff_permission_denied":
+		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(ErrorCodeUnlockProofRequired), string(appdevice.ErrorCodeUnlockProofInvalid), string(appdevice.ErrorCodeRoleEscalationDenied), string(appdevice.ErrorCodeMeshDisabled), string(appdevice.ErrorCodeQRLoginCodeMismatch), string(appdevice.ErrorCodeBrowserLoginForbidden), string(durablesqlite.ErrorCodeApprovalDenied), string(durablesqlite.ErrorCodePurchaseBiometricRequired), canvasErrForbidden, canvasErrTaintedOpDenied, "staff_permission_denied":
 			status = http.StatusForbidden
 		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(appdevice.ErrorCodeDeliveryNotFound), string(appdevice.ErrorCodeWebSessionNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound), canvasErrNotFound, "staff_not_found":
 			status = http.StatusNotFound
@@ -3289,9 +3408,9 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusGone
 		case string(appdevice.ErrorCodePairingInvalid):
 			status = http.StatusBadRequest
-		case string(appdevice.ErrorCodePairingLocked), string(appdevice.ErrorCodeCLILoginLocked), string(ErrorCodeRateLimited):
+		case string(appdevice.ErrorCodePairingLocked), string(appdevice.ErrorCodeCLILoginLocked), string(appdevice.ErrorCodeQRLoginLocked), string(ErrorCodeRateLimited):
 			status = http.StatusTooManyRequests
-		case string(ErrorCodeConflict), string(ErrorCodeConfigLocked), string(ErrorCodePhoneUnreachable), string(ErrorCodePushNotAvailable), string(appdevice.ErrorCodePairingUsed), string(appdevice.ErrorCodeDeviceLimit), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
+		case string(ErrorCodeConflict), string(ErrorCodeConfigLocked), string(ErrorCodePhoneUnreachable), string(ErrorCodePushNotAvailable), string(appdevice.ErrorCodePairingUsed), string(appdevice.ErrorCodeDeviceLimit), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(appdevice.ErrorCodeWrongChoice), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
 			status = http.StatusConflict
 		case string(ErrorCodePayloadTooLarge):
 			status = http.StatusRequestEntityTooLarge

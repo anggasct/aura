@@ -101,6 +101,13 @@ func exactFieldMeta(p string) (FieldMeta, bool) {
 	case p == "channels.app.relay",
 		strings.HasPrefix(p, "channels.app.relay."):
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeNodeLocal, Group: "channels"}, true
+	case p == "channels.app.trusted_proxies",
+		p == "channels.app.client_ip_header":
+		return FieldMeta{Tier: TierRestart, Reload: ReloadHot, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "channels"}, true
+	case p == "channels.app.web",
+		p == "channels.app.web.stay_days",
+		p == "channels.app.web.max_days":
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricOnLower, MeshScope: MeshScopeGlobal, Group: "channels"}, true
 	case p == "channels.app.push.gateway_allowed":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "channels"}, true
 	case strings.HasPrefix(p, "channels.app."):
