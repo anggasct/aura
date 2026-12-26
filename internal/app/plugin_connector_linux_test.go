@@ -138,10 +138,11 @@ func writeConnectorPluginBundle(t *testing.T, manifest string, executable []byte
 }
 
 type processSession struct {
-	cmd   *exec.Cmd
-	stdin io.WriteCloser
-	lines chan []byte
-	done  chan struct{}
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	lines      chan []byte
+	done       chan struct{}
+	scratchDir string
 
 	mu   sync.Mutex
 	sent [][]byte
@@ -172,6 +173,9 @@ func (s *processSession) Close(context.Context) error {
 		_ = s.stdin.Close()
 		_ = s.cmd.Process.Kill()
 		_ = s.cmd.Wait()
+		if s.scratchDir != "" {
+			_ = os.RemoveAll(s.scratchDir)
+		}
 	})
 	return nil
 }

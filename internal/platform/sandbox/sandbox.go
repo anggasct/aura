@@ -11,7 +11,10 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 )
 
-const ChildSentinel = "__aura-sandbox-child"
+const (
+	ChildSentinel          = "__aura-sandbox-child"
+	ConnectorScratchPrefix = "aura-scratch-"
+)
 
 func IsChild(args []string) bool {
 	return len(args) > 1 && args[1] == ChildSentinel

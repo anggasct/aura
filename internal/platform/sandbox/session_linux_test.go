@@ -2,7 +2,9 @@ package sandbox
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -108,5 +110,43 @@ func TestScratchDirectoryExistsOnlyForTheConnectorProfile(t *testing.T) {
 	removeScratch(scratch)
 	if _, err := os.Stat(scratch); !os.IsNotExist(err) {
 		t.Fatalf("scratch directory survived removal: %v", err)
+	}
+}
+
+func TestConnectorScratchEnvContract(t *testing.T) {
+	bundle := t.TempDir()
+	cases := []struct {
+		name   string
+		tmpdir string
+	}{
+		{name: "default_tmpdir"},
+		{name: "non_canonical_tmpdir", tmpdir: t.TempDir() + "//"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.tmpdir != "" {
+				t.Setenv("TMPDIR", tc.tmpdir)
+			}
+			scoped, scratch, err := withScratch(&Spec{Profile: ProfileConnector, WorkingDir: bundle})
+			if err != nil {
+				t.Fatalf("withScratch: %v", err)
+			}
+			t.Cleanup(func() { removeScratch(scratch) })
+
+			if !slices.Equal(scoped.AllowEnv, []string{"TMPDIR=" + scratch}) {
+				t.Fatalf("AllowEnv = %v, want strictly [TMPDIR=%s]", scoped.AllowEnv, scratch)
+			}
+			if !filepath.IsAbs(scratch) || filepath.Clean(scratch) != scratch {
+				t.Fatalf("scratch path %q must be clean and absolute", scratch)
+			}
+			base := filepath.Base(scratch)
+			if !strings.HasPrefix(base, ConnectorScratchPrefix) || len(base) <= len(ConnectorScratchPrefix) {
+				t.Fatalf("scratch basename %q must start with %q with a non-empty suffix", base, ConnectorScratchPrefix)
+			}
+			info, err := os.Lstat(scratch)
+			if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+				t.Fatalf("scratch stat = %v (%v), want private 0700 directory", info, err)
+			}
+		})
 	}
 }

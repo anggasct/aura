@@ -4,16 +4,21 @@ package sandbox
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
 )
 
-const scratchPattern = "aura-scratch-"
+const scratchPattern = ConnectorScratchPrefix
 
 func withScratch(spec *Spec) (*Spec, string, error) {
 	if !spec.Profile.scratchDir() {
 		return spec, "", nil
 	}
-	dir, err := os.MkdirTemp("", scratchPattern)
+	base, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return nil, "", Errorf(ErrorCodeSandboxInitFailed, "resolve temp directory: %v", pathlessCause(err))
+	}
+	dir, err := os.MkdirTemp(base, scratchPattern)
 	if err != nil {
 		return nil, "", Errorf(ErrorCodeSandboxInitFailed, "create scratch directory: %v", pathlessCause(err))
 	}
