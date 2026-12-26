@@ -412,6 +412,7 @@ export function RemoteAccessSettingsPanel({
   const mountedRef = useRef(true);
   const statusGenRef = useRef(0);
   const shownCodeIdsRef = useRef<Set<string>>(new Set());
+  const observedPropApprovalIdsRef = useRef<Set<string>>(new Set());
   const cachedEnableProofRef = useRef<CachedEnableProof | null>(null);
   const enableAbortRef = useRef<AbortController | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -593,6 +594,7 @@ export function RemoteAccessSettingsPanel({
       setStep('device_limit');
       return;
     }
+    observedPropApprovalIdsRef.current.clear();
     setStep('step2_scan');
     setPairResult(null);
     setActiveApproval(null);
@@ -619,6 +621,7 @@ export function RemoteAccessSettingsPanel({
     const match = findMatchingApproval(approvals);
     if (match) {
       clearRenewTimer();
+      observedPropApprovalIdsRef.current.add(match.token_id);
       setActiveApproval(match);
       setApprovalError(null);
       setStep('step3_approve');
@@ -627,12 +630,22 @@ export function RemoteAccessSettingsPanel({
 
   useEffect(() => {
     if (step !== 'step3_approve' || !activeApproval || !approvals || resolvingApproval) return;
-    const stillOpen = approvals.some(
-      (c) =>
-        c.token_id === activeApproval.token_id &&
-        (!c.state || c.state === 'pending' || c.state === 'opening'),
-    );
-    if (!stillOpen) {
+    const propMatch = approvals.find((c) => c.token_id === activeApproval.token_id);
+    if (propMatch) {
+      observedPropApprovalIdsRef.current.add(activeApproval.token_id);
+      const isOpen = !propMatch.state || propMatch.state === 'pending' || propMatch.state === 'opening';
+      if (!isOpen) {
+        observedPropApprovalIdsRef.current.delete(activeApproval.token_id);
+        setActiveApproval(null);
+        void refreshDevices().then(() => {
+          if (!mountedRef.current) return;
+          setStep('overview');
+        });
+      }
+      return;
+    }
+    if (observedPropApprovalIdsRef.current.has(activeApproval.token_id)) {
+      observedPropApprovalIdsRef.current.delete(activeApproval.token_id);
       setActiveApproval(null);
       void refreshDevices().then(() => {
         if (!mountedRef.current) return;
@@ -640,6 +653,47 @@ export function RemoteAccessSettingsPanel({
       });
     }
   }, [activeApproval, approvals, refreshDevices, resolvingApproval, step]);
+
+  useEffect(() => {
+    if (step !== 'step3_approve' || !activeApproval || resolvingApproval) return;
+    const tokenId = activeApproval.token_id;
+    if (approvals && observedPropApprovalIdsRef.current.has(tokenId)) return;
+
+    let cancelled = false;
+    const settleFromExternal = () => {
+      if (cancelled || !mountedRef.current) return;
+      observedPropApprovalIdsRef.current.delete(tokenId);
+      setActiveApproval(null);
+      void refreshDevices().then(() => {
+        if (!mountedRef.current) return;
+        setStep('overview');
+      });
+    };
+
+    const checkApprovalStatus = async () => {
+      try {
+        const card = await client.getApproval(tokenId);
+        if (cancelled || !mountedRef.current) return;
+        const parsed = parseApprovalCardResponse(card);
+        const isOpen = !parsed.state || parsed.state === 'pending' || parsed.state === 'opening';
+        if (!isOpen) {
+          settleFromExternal();
+        }
+      } catch (err) {
+        if (err instanceof AuraApiError && (err.status === 404 || err.code === 'not_found')) {
+          settleFromExternal();
+        }
+      }
+    };
+
+    const timer = setInterval(() => {
+      void checkApprovalStatus();
+    }, APPROVAL_POLL_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeApproval, approvals, client, refreshDevices, resolvingApproval, step]);
 
   useEffect(() => {
     if (step !== 'step2_scan') return;
@@ -675,6 +729,7 @@ export function RemoteAccessSettingsPanel({
     enableAbortRef.current?.abort();
     enableAbortRef.current = null;
     shownCodeIdsRef.current.clear();
+    observedPropApprovalIdsRef.current.clear();
     setPairResult(null);
     setPairError(null);
     setActiveApproval(null);

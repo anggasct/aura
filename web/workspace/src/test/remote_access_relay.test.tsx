@@ -467,6 +467,7 @@ describe('Phones and computers settings & 4-step Connect a Phone flow', () => {
     await waitFor(() => expect(screen.getByTestId('connection-summary-headline')).toHaveTextContent(
       'Connection: On, through your own address',
     ));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Connect your phone' })).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('button', { name: 'Connect your phone' }));
     await waitFor(() => expect(screen.getByTestId('pair-step-2-scan')).toBeInTheDocument());
@@ -778,5 +779,171 @@ describe('Phones and computers settings & 4-step Connect a Phone flow', () => {
     await waitFor(() => expect(screen.getByTestId('sessions-connect-phone-btn')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('sessions-connect-phone-btn'));
     await waitFor(() => expect(screen.getByTestId('phones-and-computers-panel')).toBeInTheDocument());
+  });
+
+  it('keeps Step 3 open when 2s listApprovals poll beats WS approvals prop, and closes cleanly on external settlement', async () => {
+    vi.useFakeTimers();
+    try {
+      const card = makePairingApproval({
+        tokenId: 'tok_poll_1',
+        codeId: 'code_poll_1',
+        deviceName: 'Pixel Poll',
+        matchNumber: '73',
+      });
+      const card2 = makePairingApproval({
+        tokenId: 'tok_poll_2',
+        codeId: 'code_poll_1',
+        deviceName: 'Pixel WS Later',
+        matchNumber: '19',
+      });
+      let pollApprovals: ApprovalCard[] = [];
+      let singleApprovalState: string = 'pending';
+      let devices: PairedAppDeviceItem[] = [];
+
+      const bridge = new MockRuntimeBridge(async (path, method) => {
+        if (path === '/v1/app/relay/status' && method === 'GET') {
+          return {
+            enabled: true,
+            mode: 'official',
+            official_url: 'wss://aura-relay.kirana.dev',
+            state: 'connected',
+            relay_url: 'wss://aura-relay.kirana.dev',
+            route_id: 'route_poll',
+            active_clients: 0,
+            last_error: '',
+          };
+        }
+        if (path === '/v1/app/operations/devices.list' && method === 'POST') {
+          return { data: { rows: devices }, lines: [] };
+        }
+        if (path === '/v1/app/pair/code' && method === 'POST') {
+          return {
+            code_id: 'code_poll_1',
+            code: '7777-8888',
+            link: 'https://aura-relay.kirana.dev/p#code=7777-8888',
+            uri: 'aura://pair?code=7777-8888',
+            phone_ready: true,
+            cli_command: 'aura node pair',
+            requested_role: 'companion',
+            include_mesh: false,
+            fingerprint: 'sha256:poll',
+            expires_at: new Date(Date.now() + 300_000).toISOString(),
+            transport_mode: 'relay',
+          };
+        }
+        if (path === '/v1/app/approvals' && method === 'GET') {
+          return { approvals: pollApprovals };
+        }
+        if (path === '/v1/app/approvals/tok_poll_1' && method === 'GET') {
+          return { ...card, state: singleApprovalState };
+        }
+        if (path === '/v1/app/approvals/tok_poll_2' && method === 'GET') {
+          return { ...card2, state: 'pending' };
+        }
+        return {};
+      });
+
+      const client = new AuraWorkspaceClient(bridge);
+      const { rerender } = render(
+        <RemoteAccessSettingsPanel
+          client={client}
+          doc={makeConfigDoc({ relayEnabled: true, relayUrl: 'wss://aura-relay.kirana.dev' })}
+          approvals={[]}
+          onApplyPatch={async () => true}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Connect your phone' }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId('pair-step-2-scan')).toBeInTheDocument();
+
+      // Poll discovers approval while WS `approvals` prop is still `[]`
+      pollApprovals = [card];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_100);
+        await Promise.resolve();
+      });
+
+      expect(screen.getByTestId('pair-step-3-approve')).toBeInTheDocument();
+      expect(screen.getByTestId('pair-approve-match-number')).toHaveTextContent('73');
+
+      // Re-rendering with stale `approvals={[]}` and advancing while pending must NOT kick back to overview
+      rerender(
+        <RemoteAccessSettingsPanel
+          client={client}
+          doc={makeConfigDoc({ relayEnabled: true, relayUrl: 'wss://aura-relay.kirana.dev' })}
+          approvals={[]}
+          onApplyPatch={async () => true}
+        />,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_100);
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId('pair-step-3-approve')).toBeInTheDocument();
+
+      // Case 1: Settled externally while WS stayed offline (`GET /v1/app/approvals/tok_poll_1` -> approved)
+      singleApprovalState = 'approved';
+      devices = [makePhone({ id: 'dev_poll_1', name: 'Pixel Poll', via: 'relay' })];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_100);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId('phones-and-computers-panel')).toBeInTheDocument();
+      expect(screen.getByTestId('device-row-dev_poll_1')).toHaveTextContent('Pixel Poll');
+
+      // Case 2: Poll opens Step 3 first, WS catches up with `approvals={[card2]}`, then WS settles (`approvals={[]}`)
+      pollApprovals = [card2];
+      singleApprovalState = 'pending';
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Connect a phone' }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId('pair-step-2-scan')).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_100);
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId('pair-step-3-approve')).toBeInTheDocument();
+
+      // WS catches up with `card2`
+      rerender(
+        <RemoteAccessSettingsPanel
+          client={client}
+          doc={makeConfigDoc({ relayEnabled: true, relayUrl: 'wss://aura-relay.kirana.dev' })}
+          approvals={[card2]}
+          onApplyPatch={async () => true}
+        />,
+      );
+      expect(screen.getByTestId('pair-step-3-approve')).toBeInTheDocument();
+
+      // WS later settles `card2` (`approvals={[]}`) -> closes back to overview
+      rerender(
+        <RemoteAccessSettingsPanel
+          client={client}
+          doc={makeConfigDoc({ relayEnabled: true, relayUrl: 'wss://aura-relay.kirana.dev' })}
+          approvals={[]}
+          onApplyPatch={async () => true}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId('phones-and-computers-panel')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
