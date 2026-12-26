@@ -286,6 +286,16 @@ func (s *ArtifactArchiveStore) pruneUnreferencedBlobs(ctx context.Context, diges
 		if err != nil {
 			return nil, sqlite.Classify(err)
 		}
+		if hasTable(ctx, conn, "erased_blob") && len(digest) == 64 {
+			if _, err := conn.ExecContext(ctx, `
+				INSERT INTO erased_blob (digest, reason, erased_at)
+				VALUES (?, ?, ?)
+				ON CONFLICT(digest) DO NOTHING`,
+				strings.ToLower(digest), string(EraseReasonArchiveForget), sqlite.FormatTime(time.Now().UTC()),
+			); err != nil {
+				return nil, sqlite.Classify(err)
+			}
+		}
 		if _, err := conn.ExecContext(ctx, `DELETE FROM blob WHERE digest = ?`, digest); err != nil {
 			return nil, sqlite.Classify(err)
 		}

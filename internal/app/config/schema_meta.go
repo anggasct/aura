@@ -67,6 +67,8 @@ func exactFieldMeta(p string) (FieldMeta, bool) {
 	switch p {
 	case "version", "storage.path", "master_key_ref", "bootstrap_listen", "config_mode", "safe_mode":
 		return FieldMeta{Tier: TierBootstrap, Reload: ReloadBootstrap, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "bootstrap"}, true
+	case "storage.backup_at", "storage.backup_every", "storage.backup_retention":
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeNodeLocal, Group: "operations"}, true
 	case "security.approval_mode":
 		return FieldMeta{Tier: TierRestart, Reload: ReloadHot, Biometric: BiometricOnLower, MeshScope: MeshScopeGlobal, Group: "security"}, true
 	case "security.sandbox_mode":
@@ -207,6 +209,7 @@ func WiredHotReloadSections() []string {
 		"security",
 		"self_improvement",
 		"smarthome",
+		"storage",
 		"usage",
 	}
 }

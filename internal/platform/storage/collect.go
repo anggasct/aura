@@ -3,8 +3,12 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/sqlite"
@@ -17,6 +21,7 @@ type ReconciliationReport = ReconcileReport
 type CollectionReport struct {
 	DeletedBlobs int
 	FreedBytes   int64
+	PinnedBlobs  int
 }
 
 type Reconciler interface {
@@ -25,12 +30,17 @@ type Reconciler interface {
 }
 
 type sqliteReconciler struct {
-	db   *sql.DB
-	root string
+	db        *sql.DB
+	root      string
+	backupDir string
 }
 
 func NewReconciler(db *sql.DB, root string) Reconciler {
 	return &sqliteReconciler{db: db, root: root}
+}
+
+func NewReconcilerWithBackups(db *sql.DB, root, backupDir string) Reconciler {
+	return &sqliteReconciler{db: db, root: root, backupDir: backupDir}
 }
 
 func (r *sqliteReconciler) Inspect(ctx context.Context) (ReconciliationReport, error) {
@@ -38,10 +48,30 @@ func (r *sqliteReconciler) Inspect(ctx context.Context) (ReconciliationReport, e
 }
 
 func (r *sqliteReconciler) Collect(ctx context.Context, before time.Time) (CollectionReport, error) {
-	return Collect(ctx, r.db, r.root, before)
+	return CollectWithBackupDir(ctx, r.db, r.root, r.backupDir, before)
 }
 
 func Collect(ctx context.Context, db *sql.DB, root string, before time.Time) (CollectionReport, error) {
+	backupDir := ""
+	if strings.TrimSpace(root) != "" {
+		candidate := filepath.Join(root, DefaultBackupDirName)
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			backupDir = candidate
+		}
+	}
+	return CollectWithBackupDir(ctx, db, root, backupDir, before)
+}
+
+func CollectWithBackupDir(ctx context.Context, db *sql.DB, root, backupDir string, before time.Time) (CollectionReport, error) {
+	pinned, err := collectPinnedBackupBlobs(backupDir)
+	if err != nil {
+		return CollectionReport{}, err
+	}
+	erased, err := ListErasedBlobs(ctx, db)
+	if err != nil {
+		return CollectionReport{}, err
+	}
+
 	candidates, err := collectionCandidates(ctx, db, before)
 	if err != nil {
 		return CollectionReport{}, err
@@ -60,6 +90,14 @@ func Collect(ctx context.Context, db *sql.DB, root string, before time.Time) (Co
 		defer func() { _ = stmt.Close() }()
 
 		for _, c := range candidates {
+			normDigest := strings.ToLower(strings.TrimSpace(c.digest))
+			_, isErased := erased[normDigest]
+			if !isErased {
+				if _, isPinned := pinned[normDigest]; isPinned {
+					report.PinnedBlobs++
+					continue
+				}
+			}
 			res, err := stmt.ExecContext(ctx, c.digest, c.digest)
 			if err != nil {
 				return classify(err)
@@ -75,7 +113,7 @@ func Collect(ctx context.Context, db *sql.DB, root string, before time.Time) (Co
 			if err != nil {
 				return err
 			}
-			if err := os.Remove(absPath); err != nil && !os.IsNotExist(err) {
+			if err := os.Remove(absPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("remove unreferenced blob %s: %w", c.digest, err)
 			}
 			report.DeletedBlobs++
@@ -86,6 +124,61 @@ func Collect(ctx context.Context, db *sql.DB, root string, before time.Time) (Co
 		return CollectionReport{}, err
 	}
 	return report, nil
+}
+
+func collectPinnedBackupBlobs(backupDir string) (map[string]struct{}, error) {
+	pinned := map[string]struct{}{}
+	if strings.TrimSpace(backupDir) == "" {
+		return pinned, nil
+	}
+	root, err := os.OpenRoot(backupDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return pinned, nil
+		}
+		return nil, backupFail("open backup directory for retention pins", err, backupDir)
+	}
+	defer func() { _ = root.Close() }()
+
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return nil, backupFail("list backup directory for retention pins", err, backupDir)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || !isManagedBackupDirName(name) {
+			continue
+		}
+		sub, openErr := root.OpenRoot(name)
+		if openErr != nil {
+			return nil, Errorf(ErrorCodeBackupInvalid, "cannot open kept backup %s while collecting blobs", name)
+		}
+		manifest, mErr := readBackupManifestFromRoot(sub)
+		if mErr != nil {
+			_ = sub.Close()
+			return nil, Errorf(ErrorCodeBackupInvalid, "cannot read manifest of kept backup %s while collecting blobs", name)
+		}
+		if manifest.Version >= BackupManifestVersion2 {
+			files, fErr := readBackupFilesFromRoot(sub)
+			_ = sub.Close()
+			if fErr != nil {
+				return nil, Errorf(ErrorCodeBackupInvalid, "cannot read files.json of kept backup %s while collecting blobs", name)
+			}
+			for _, f := range files {
+				if d := strings.ToLower(strings.TrimSpace(f.Digest)); d != "" {
+					pinned[d] = struct{}{}
+				}
+			}
+			continue
+		}
+		_ = sub.Close()
+		for _, b := range manifest.Blobs {
+			if d := strings.ToLower(strings.TrimSpace(b.Digest)); d != "" {
+				pinned[d] = struct{}{}
+			}
+		}
+	}
+	return pinned, nil
 }
 
 type collectionCandidate struct {

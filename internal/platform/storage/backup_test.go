@@ -285,7 +285,7 @@ func TestBackupManifestOnDiskKeyNames(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("manifest is not an object: %v", err)
 	}
-	for _, key := range []string{"CreatedAt", "Blobs"} {
+	for _, key := range []string{"version", "kind", "created_at", "files", "counts", "verification", "Blobs"} {
 		if _, ok := decoded[key]; !ok {
 			t.Errorf("manifest lost the %q key; on-disk format changed", key)
 		}
@@ -306,6 +306,8 @@ func TestBackupManifestOnDiskKeyNames(t *testing.T) {
 
 func TestBackupManifestMatchesGoldenBytes(t *testing.T) {
 	manifest := BackupManifest{
+		Version:   BackupManifestVersion2,
+		Kind:      BackupKindManual,
 		CreatedAt: time.Date(2026, 8, 2, 0, 0, 0, 0, time.UTC),
 		Blobs: []BackupBlobEntry{
 			{Digest: "sha256-abc", SizeBytes: 42, RelativePath: "session-1/f.bin"},

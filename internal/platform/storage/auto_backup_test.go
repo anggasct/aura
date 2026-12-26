@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,6 +28,16 @@ func TestPruneBackupsRetainsNewestSnapshotsAndPreservesNonBackups(t *testing.T) 
 			t.Fatalf("write %s: %v", name, err)
 		}
 		modTime := base.Add(time.Duration(i) * 24 * time.Hour)
+		if err := writeBackupManifest(dir, &BackupManifest{
+			Version:   BackupManifestVersion2,
+			Kind:      BackupKindNightly,
+			CreatedAt: modTime,
+			Verification: BackupVerification{
+				Status: BackupVerificationOK,
+			},
+		}); err != nil {
+			t.Fatalf("write manifest %s: %v", name, err)
+		}
 		if err := os.Chtimes(dir, modTime, modTime); err != nil {
 			t.Fatalf("chtimes %s: %v", name, err)
 		}
@@ -67,7 +76,7 @@ func TestPruneBackupsRetainsNewestSnapshotsAndPreservesNonBackups(t *testing.T) 
 	}
 }
 
-func TestHygieneRunnerCreatesInitialBackupAndEnforcesRetention(t *testing.T) {
+func TestHygieneRunnerEnforcesRetentionAndDSTSchedule(t *testing.T) {
 	t.Parallel()
 	fix := setupDrillFixture(t)
 
@@ -78,44 +87,19 @@ func TestHygieneRunnerCreatesInitialBackupAndEnforcesRetention(t *testing.T) {
 		ArtifactRoot:       fix.artifactRoot,
 		BackupDir:          fix.backupDir,
 		CheckpointInterval: time.Hour,
-		BackupInterval:     24 * time.Hour,
+		BackupAt:           "03:00",
+		BackupEvery:        BackupEveryDaily,
 		BackupRetention:    2,
+		SkipDiskPreflight:  true,
 		Clock:              func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatalf("NewHygieneRunner: %v", err)
 	}
 
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		done <- runner.Run(ctx)
-	}()
-
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := LastBackupTime(fix.backupDir); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			cancel()
-			t.Fatal("initial backup was not created on HygieneRunner startup")
-		}
-		time.Sleep(25 * time.Millisecond)
+	if _, _, err := runner.RunBackupOnce(t.Context()); err != nil {
+		t.Fatalf("RunBackupOnce #1: %v", err)
 	}
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatalf("HygieneRunner.Run: %v", err)
-	}
-
-	entries, err := os.ReadDir(fix.backupDir)
-	if err != nil {
-		t.Fatalf("ReadDir: %v", err)
-	}
-	if len(entries) != 1 {
-		t.Fatalf("initial backup count = %d, want 1", len(entries))
-	}
-
 	now = now.Add(time.Second)
 	if _, _, err := runner.RunBackupOnce(t.Context()); err != nil {
 		t.Fatalf("RunBackupOnce #2: %v", err)
@@ -128,11 +112,31 @@ func TestHygieneRunnerCreatesInitialBackupAndEnforcesRetention(t *testing.T) {
 	if pruned != 1 {
 		t.Fatalf("pruned = %d, want 1", pruned)
 	}
-	entries, err = os.ReadDir(fix.backupDir)
+	entries, err := os.ReadDir(fix.backupDir)
 	if err != nil {
 		t.Fatalf("ReadDir after prune: %v", err)
 	}
 	if len(entries) != 2 {
 		t.Fatalf("retained backup count = %d, want 2", len(entries))
+	}
+
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("LoadLocation: %v", err)
+	}
+	beforeSpringDST := time.Date(2026, 3, 7, 12, 0, 0, 0, ny)
+	nextRun, err := NextBackupWindow(beforeSpringDST, ny, "03:00", BackupEveryDaily)
+	if err != nil {
+		t.Fatalf("NextBackupWindow DST: %v", err)
+	}
+	localNext := nextRun.In(ny)
+	if localNext.Year() != 2026 || localNext.Month() != 3 || localNext.Day() != 8 || localNext.Hour() != 3 || localNext.Minute() != 0 {
+		t.Fatalf("DST next run = %v, want 2026-03-08 03:00 EDT", localNext)
+	}
+	if !ShouldCatchUpMissedBackup(time.Date(2026, 3, 8, 4, 0, 0, 0, ny), time.Time{}, false, ny, "03:00", BackupEveryDaily) {
+		t.Fatal("expected missed-window catch-up when >10m past window with no backup")
+	}
+	if ShouldCatchUpMissedBackup(time.Date(2026, 3, 8, 3, 5, 0, 0, ny), time.Time{}, false, ny, "03:00", BackupEveryDaily) {
+		t.Fatal("did not expect missed-window catch-up within 10m grace")
 	}
 }

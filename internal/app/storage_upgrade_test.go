@@ -67,11 +67,11 @@ func TestFailedStorageUpgradeLeavesARestorableBackup(t *testing.T) {
 	if !fault.HasCode(err, sqlite.ErrorCodeMigrationChecksumMismatch) {
 		t.Fatalf("upgrade err = %v, want %s", err, sqlite.ErrorCodeMigrationChecksumMismatch)
 	}
-	if !strings.Contains(err.Error(), "restore the pre-upgrade backup pre-upgrade-v") {
+	if !strings.Contains(err.Error(), "restore the pre-upgrade backup backup-") {
 		t.Fatalf("upgrade err = %v, want it to name the backup", err)
 	}
 	entries, readErr := os.ReadDir(filepath.Join(dataRoot, "backups"))
-	if readErr != nil || len(entries) != 1 || !strings.Contains(err.Error(), entries[0].Name()) {
+	if readErr != nil || len(entries) != 1 || !strings.HasSuffix(entries[0].Name(), "-before_update") || !strings.Contains(err.Error(), entries[0].Name()) {
 		t.Fatalf("backups = %v, %v", entries, readErr)
 	}
 	backup := filepath.Join(dataRoot, "backups", entries[0].Name())
@@ -82,7 +82,7 @@ func TestFailedStorageUpgradeLeavesARestorableBackup(t *testing.T) {
 	db = openLiveDB(t, dataRoot)
 	execOrFail(t, db, `DELETE FROM upgrade_marker`)
 	_ = db.Close()
-	if err := executeNoErr(t, "storage", "restore", "--config", cfg, "--input", backup, "--force"); err != nil {
+	if err := executeNoErr(t, "storage", "restore", "--config", cfg, "--input", backup, "--exact"); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
 	db = openLiveDB(t, dataRoot)

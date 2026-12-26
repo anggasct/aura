@@ -6,7 +6,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/sqlite"
-	"github.com/anggasct/aura/internal/platform/turn/store"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
 type ErrorCode string
@@ -19,7 +19,12 @@ const (
 	ErrorCodeArtifactBlobMissing       ErrorCode = "artifact_blob_missing"
 	ErrorCodeBackupDestinationConflict ErrorCode = "backup_destination_conflict"
 	ErrorCodeBackupInvalid             ErrorCode = "backup_invalid"
+	ErrorCodeBackupDamaged             ErrorCode = "backup_damaged"
 	ErrorCodeRestoreLocked             ErrorCode = "restore_locked"
+	ErrorCodeRestoreBusy               ErrorCode = "restore_busy"
+	ErrorCodeRestoreFailed             ErrorCode = "restore_failed"
+	ErrorCodeInsufficientSpace         ErrorCode = "insufficient_space"
+	ErrorCodeSchemaNewer               ErrorCode = "schema_newer"
 )
 
 func Errorf(code ErrorCode, format string, args ...any) error {

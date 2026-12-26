@@ -15,22 +15,41 @@ import (
 	"github.com/anggasct/aura/internal/platform/storage"
 )
 
-const GroupName = "storage"
+const (
+	GroupName       = "storage"
+	BackupGroupName = "backup"
+)
 
 type OperationDeps struct {
-	Logger        *slog.Logger
-	Config        *storage.Config
-	DB            *sql.DB
-	Migrations    []sqlite.Migration
-	VaultVerifier storage.VaultVerifier
+	Logger              *slog.Logger
+	Config              *storage.Config
+	ConfigPath          string
+	AuraVersion         string
+	ServerID            string
+	KnownOrigins        []string
+	KEKSource           string
+	KEKFingerprint      string
+	ExternalKEKResolver func() ([]byte, error)
+	DB                  *sql.DB
+	Migrations          []sqlite.Migration
+	VaultVerifier       storage.VaultVerifier
+	SkipDiskPreflight   bool
 }
 
 type Operations struct {
-	logger        *slog.Logger
-	cfg           *storage.Config
-	db            *sql.DB
-	migrations    []sqlite.Migration
-	vaultVerifier storage.VaultVerifier
+	logger              *slog.Logger
+	cfg                 *storage.Config
+	configPath          string
+	auraVersion         string
+	serverID            string
+	knownOrigins        []string
+	kekSource           string
+	kekFingerprint      string
+	externalKEKResolver func() ([]byte, error)
+	db                  *sql.DB
+	migrations          []sqlite.Migration
+	vaultVerifier       storage.VaultVerifier
+	skipDiskPreflight   bool
 }
 
 func Catalog() operation.Catalog {
@@ -42,8 +61,8 @@ func Catalog() operation.Catalog {
 		Descriptors: []operation.Descriptor{
 			{
 				ID:          "storage.backup",
-				Summary:     "Create and verify an online database and artifact-manifest backup",
-				Description: "Create an online SQLite backup and artifact manifest, verify the backup, and prune snapshots beyond storage.backup_retention.",
+				Summary:     "Create and verify a complete backup set",
+				Description: "Create an online SQLite, config, keys, and artifact-manifest backup set, verify it, and prune snapshots beyond retention.",
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitExternalIdempotent,
@@ -101,8 +120,8 @@ func Catalog() operation.Catalog {
 			},
 			{
 				ID:            "storage.drill",
-				Summary:       "Run a live backup, isolated restore, integrity, blob, and vault decryption drill",
-				Description:   "Create an online backup into an isolated temporary directory, restore and verify SQLite integrity, foreign keys, blob checksums, and vault decryption, then record the verified timestamp.",
+				Summary:       "Run a backup verification drill covering integrity, blobs, and vault decryption",
+				Description:   "Verify the newest backup set (or an isolated snapshot if none exists) for SQLite integrity, foreign keys, blob checksums, and vault decryption, then record the verified timestamp.",
 				Exposure:      operation.ExposureOwner,
 				Risk:          operation.RiskRead,
 				Commit:        operation.CommitNone,
@@ -127,7 +146,7 @@ func Catalog() operation.Catalog {
 			{
 				ID:          "storage.gc",
 				Summary:     "Delete only unreferenced blobs older than the grace period",
-				Description: "Collect unreferenced blobs created before the cutoff timestamp.",
+				Description: "Collect unreferenced blobs not pinned by kept backups created before the cutoff timestamp.",
 				Exposure:    operation.ExposureHost,
 				Risk:        operation.RiskDestructive,
 				Commit:      operation.CommitNone,
@@ -161,13 +180,13 @@ func Catalog() operation.Catalog {
 			{
 				ID:          "storage.restore",
 				Summary:     "Offline restore of a verified backup; requires the daemon to be stopped",
-				Description: "Restore a verified backup directory into the configured live database path.",
+				Description: "Restore a verified backup directory into the configured live database path. Use --exact for full empty-server recovery.",
 				Exposure:    operation.ExposureHost,
 				Risk:        operation.RiskDestructive,
 				Commit:      operation.CommitNone,
 				Params: []operation.Param{
 					{Name: "input", Kind: operation.KindString, Required: true, Summary: "backup directory to restore"},
-					{Name: "force", Kind: operation.KindBoolean, Summary: "overwrite an existing live database"},
+					{Name: "exact", Kind: operation.KindBoolean, Summary: "replace existing database, keys, and matrix state verbatim"},
 				},
 				Output: operation.Output{
 					Kind: operation.OutputRecord,
@@ -181,7 +200,7 @@ func Catalog() operation.Catalog {
 			{
 				ID:          "storage.upgrade",
 				Summary:     "Back up and verify the database, then apply pending migrations",
-				Description: "Take a verified pre-upgrade backup and apply any pending SQLite migrations.",
+				Description: "Take a verified pre-update backup and apply any pending SQLite migrations.",
 				Exposure:    operation.ExposureHost,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitNone,
@@ -194,8 +213,8 @@ func Catalog() operation.Catalog {
 			},
 			{
 				ID:          "storage.verify",
-				Summary:     "Verify a backup manifest, SQLite integrity, migrations, and referenced blobs",
-				Description: "Verify a backup directory's manifest, SQLite integrity, migrations, and referenced blobs.",
+				Summary:     "Verify a backup manifest, SQLite integrity, migrations, vault, and referenced blobs",
+				Description: "Verify a backup directory's manifest, SQLite integrity, migrations, vault secrets, and referenced blobs.",
 				Exposure:    operation.ExposureHost,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
@@ -219,14 +238,116 @@ func Catalog() operation.Catalog {
 	}
 }
 
+func BackupCatalog() operation.Catalog {
+	return operation.Catalog{
+		Group: operation.Group{
+			Name:    BackupGroupName,
+			Summary: "Create, list, verify, and restore Aura backups",
+		},
+		Descriptors: []operation.Descriptor{
+			{
+				ID:          "backup.create",
+				Summary:     "Create and verify a complete backup set",
+				Description: "Create a complete verified backup set under storage.backup_directory (alias for storage.backup).",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{Name: "output", Kind: operation.KindString, Summary: "backup destination directory (default: timestamped subdirectory under storage.backup_directory)"},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "path"},
+						{Name: "blobs"},
+						{Name: "verified_blobs"},
+						{Name: "sessions"},
+						{Name: "events"},
+						{Name: "pruned"},
+					},
+				},
+			},
+			{
+				ID:          "backup.list",
+				Summary:     "List local backup sets and their verification status",
+				Description: "List local backup sets stored under storage.backup_directory.",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskRead,
+				Commit:      operation.CommitNone,
+				Output: operation.Output{
+					Kind: operation.OutputTable,
+					Fields: []operation.OutputField{
+						{Name: "id"},
+						{Name: "kind"},
+						{Name: "status"},
+						{Name: "schema_version"},
+						{Name: "created_at"},
+					},
+				},
+			},
+			{
+				ID:          "backup.verify",
+				Summary:     "Verify a backup set",
+				Description: "Verify a backup set's manifest, SQLite integrity, vault rows, and blobs (alias for storage.verify).",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskRead,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{Name: "input", Kind: operation.KindString, Required: true, Position: 1, Summary: "backup directory to verify"},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "sessions"},
+						{Name: "events"},
+						{Name: "dedupe_keys"},
+						{Name: "artifact_refs"},
+						{Name: "verified_blobs"},
+						{Name: "checksum_mismatches"},
+						{Name: "missing_blobs"},
+					},
+				},
+			},
+			{
+				ID:          "backup.restore",
+				Summary:     "Restore a verified backup set",
+				Description: "Restore a verified backup set into the configured live data directory (alias for storage.restore).",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskDestructive,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{Name: "input", Kind: operation.KindString, Required: true, Position: 1, Summary: "backup directory to restore"},
+					{Name: "exact", Kind: operation.KindBoolean, Summary: "replace existing database, keys, and matrix state verbatim"},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "sessions"},
+						{Name: "events"},
+						{Name: "verified_blobs"},
+					},
+				},
+			},
+		},
+	}
+}
+
 func NewOperations(deps *OperationDeps) *Operations {
 	var ops Operations
 	if deps != nil {
 		ops.logger = deps.Logger
 		ops.cfg = deps.Config
+		ops.configPath = deps.ConfigPath
+		ops.auraVersion = deps.AuraVersion
+		ops.serverID = deps.ServerID
+		ops.knownOrigins = deps.KnownOrigins
+		ops.kekSource = deps.KEKSource
+		ops.kekFingerprint = deps.KEKFingerprint
+		ops.externalKEKResolver = deps.ExternalKEKResolver
 		ops.db = deps.DB
 		ops.migrations = deps.Migrations
 		ops.vaultVerifier = deps.VaultVerifier
+		ops.skipDiskPreflight = deps.SkipDiskPreflight
 	}
 	if ops.logger == nil {
 		ops.logger = slog.New(slog.DiscardHandler)
@@ -247,6 +368,41 @@ func (o *Operations) Bindings() []operation.Binding {
 	}
 }
 
+func (o *Operations) BackupBindings() []operation.Binding {
+	return []operation.Binding{
+		{ID: "backup.create", Handle: o.handleBackup},
+		{ID: "backup.list", Handle: o.handleBackupList},
+		{ID: "backup.verify", Handle: o.handleVerify},
+		{ID: "backup.restore", Handle: o.handleRestore},
+	}
+}
+
+func (o *Operations) handleBackupList(_ context.Context, _ *operation.Call) (operation.Result, error) {
+	if o.cfg == nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "backup list requires a configuration")
+	}
+	_, _, backupDir, err := storage.ResolvePaths(o.cfg)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	sets, err := storage.ListBackups(backupDir)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	rows := make([]map[string]any, 0, len(sets))
+	for i := range sets {
+		s := &sets[i]
+		rows = append(rows, map[string]any{
+			"id":             s.ID,
+			"kind":           string(s.Kind),
+			"status":         s.Verification.Status,
+			"schema_version": s.SchemaVersion,
+			"created_at":     s.CreatedAt.UTC().Format(time.RFC3339),
+		})
+	}
+	return marshalRecord(map[string]any{"rows": rows})
+}
+
 func (o *Operations) handleBackup(ctx context.Context, call *operation.Call) (operation.Result, error) {
 	if o.cfg == nil || o.db == nil {
 		return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "storage backup requires an open database and configuration")
@@ -259,23 +415,41 @@ func (o *Operations) handleBackup(ctx context.Context, call *operation.Call) (op
 			return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "invalid backup input")
 		}
 	}
-	_, artifactRoot, backupDir, err := storage.ResolvePaths(o.cfg)
+	dbPath, artifactRoot, backupDir, err := storage.ResolvePaths(o.cfg)
 	if err != nil {
 		return operation.Result{}, err
 	}
 	destDir := in.Output
 	managedDir := destDir == ""
 	if managedDir {
-		destDir = filepath.Join(backupDir, storage.BackupSnapshotDirName(time.Now().UTC()))
+		destDir = filepath.Join(backupDir, storage.BackupSnapshotDirNameForKind(time.Now().UTC(), storage.BackupKindManual))
 	}
 	start := time.Now()
-	manifest, err := storage.Backup(ctx, o.db, destDir)
+	manifest, err := storage.BackupV2(ctx, o.db, destDir, &storage.BackupOptions{
+		Kind:              storage.BackupKindManual,
+		DataRoot:          filepath.Dir(dbPath),
+		ConfigPath:        o.configPath,
+		AuraVersion:       o.auraVersion,
+		ServerID:          o.serverID,
+		KnownOrigins:      o.knownOrigins,
+		KEKSource:         o.kekSource,
+		KEKFingerprint:    o.kekFingerprint,
+		SkipDiskPreflight: o.skipDiskPreflight,
+	})
 	if err != nil {
 		return operation.Result{}, err
 	}
-	report, err := storage.VerifyRestore(ctx, destDir, artifactRoot)
+	report, err := storage.VerifyBackupSet(ctx, destDir, artifactRoot, storage.VerifyBackupOptions{
+		LiveDB:              o.db,
+		ExternalKEKResolver: o.externalKEKResolver,
+		UpdateManifest:      true,
+		AllowOfflineExtKEK:  o.externalKEKResolver == nil,
+	})
 	if err != nil {
 		return operation.Result{}, err
+	}
+	if report.Status != storage.BackupVerificationOK || len(report.ChecksumMismatches) > 0 || len(report.MissingBlobFiles) > 0 {
+		return operation.Result{}, storage.Errorf(storage.ErrorCodeBackupDamaged, "backup verification failed: %d checksum mismatches, %d missing blobs", len(report.ChecksumMismatches), len(report.MissingBlobFiles))
 	}
 	pruned := 0
 	if managedDir {
@@ -283,7 +457,12 @@ func (o *Operations) handleBackup(ctx context.Context, call *operation.Call) (op
 		if retention < 1 {
 			retention = storage.DefaultBackupRetention
 		}
-		if n, pruneErr := storage.PruneBackups(backupDir, retention); pruneErr == nil {
+		policy := storage.DefaultRetentionPolicy(retention)
+		collectFn := func(cCtx context.Context) error {
+			_, cErr := storage.CollectWithBackupDir(cCtx, o.db, artifactRoot, backupDir, time.Now().UTC().Add(-storage.CollectGracePeriod))
+			return cErr
+		}
+		if n, pruneErr := storage.PruneBackupsByPolicy(ctx, backupDir, policy, collectFn); pruneErr == nil {
 			pruned = n
 		} else {
 			o.logger.WarnContext(ctx, "storage backup retention prune failed", "component", "storage", "error", pruneErr.Error())
@@ -380,10 +559,11 @@ func (o *Operations) handleDrill(ctx context.Context, call *operation.Call) (ope
 		backupDir = defaultBackupDir
 	}
 	rec, err := storage.RunRestoreDrill(ctx, &storage.RestoreDrillOptions{
-		DB:            o.db,
-		ArtifactRoot:  artifactRoot,
-		BackupDir:     backupDir,
-		VaultVerifier: o.vaultVerifier,
+		DB:                  o.db,
+		ArtifactRoot:        artifactRoot,
+		BackupDir:           backupDir,
+		VaultVerifier:       o.vaultVerifier,
+		ExternalKEKResolver: o.externalKEKResolver,
 	})
 	if err != nil {
 		return operation.Result{}, err
@@ -417,7 +597,7 @@ func (o *Operations) handleGC(ctx context.Context, call *operation.Call) (operat
 	if err := json.Unmarshal(call.Input, &in); err != nil {
 		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "invalid gc input")
 	}
-	_, artifactRoot, _, err := storage.ResolvePaths(o.cfg)
+	_, artifactRoot, backupDir, err := storage.ResolvePaths(o.cfg)
 	if err != nil {
 		return operation.Result{}, err
 	}
@@ -426,7 +606,7 @@ func (o *Operations) handleGC(ctx context.Context, call *operation.Call) (operat
 		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, err.Error())
 	}
 	start := time.Now()
-	report, err := storage.Collect(ctx, o.db, artifactRoot, cutoff)
+	report, err := storage.CollectWithBackupDir(ctx, o.db, artifactRoot, backupDir, cutoff)
 	if err != nil {
 		return operation.Result{}, err
 	}
@@ -477,7 +657,7 @@ func (o *Operations) handleRestore(ctx context.Context, call *operation.Call) (o
 	}
 	var in struct {
 		Input string `json:"input"`
-		Force bool   `json:"force"`
+		Exact bool   `json:"exact"`
 	}
 	if err := json.Unmarshal(call.Input, &in); err != nil {
 		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "invalid restore input")
@@ -486,8 +666,17 @@ func (o *Operations) handleRestore(ctx context.Context, call *operation.Call) (o
 	if err != nil {
 		return operation.Result{}, err
 	}
+	lock, err := storage.TryAcquireDBLock(filepath.Dir(dbPath))
+	if err != nil {
+		return operation.Result{}, err
+	}
+	defer func() { _ = lock.Release() }()
+
 	start := time.Now()
-	report, err := storage.Restore(ctx, in.Input, artifactRoot, dbPath, storage.RestoreOptions{Force: in.Force})
+	report, err := storage.Restore(ctx, in.Input, artifactRoot, dbPath, storage.RestoreOptions{
+		Exact:      in.Exact,
+		ConfigPath: o.configPath,
+	})
 	if err != nil {
 		return operation.Result{}, err
 	}
@@ -510,6 +699,16 @@ func (o *Operations) handleUpgrade(ctx context.Context, _ *operation.Call) (oper
 	if o.cfg == nil {
 		return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "storage upgrade requires a configuration")
 	}
+	dbPath, _, _, err := storage.ResolvePaths(o.cfg)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	lock, err := storage.TryAcquireDBLock(filepath.Dir(dbPath))
+	if err != nil {
+		return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+	}
+	defer func() { _ = lock.Release() }()
+
 	if err := storage.RunUpgrade(ctx, o.logger, o.cfg, o.migrations, time.Now()); err != nil {
 		return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
 	}
@@ -531,7 +730,11 @@ func (o *Operations) handleVerify(ctx context.Context, call *operation.Call) (op
 		return operation.Result{}, err
 	}
 	start := time.Now()
-	report, err := storage.VerifyRestore(ctx, in.Input, artifactRoot)
+	report, err := storage.VerifyBackupSet(ctx, in.Input, artifactRoot, storage.VerifyBackupOptions{
+		LiveDB:              o.db,
+		ExternalKEKResolver: o.externalKEKResolver,
+		AllowOfflineExtKEK:  o.externalKEKResolver == nil,
+	})
 	if err != nil {
 		if _, ok := fault.CodeOf[storage.ErrorCode](err); ok {
 			return operation.Result{}, err
@@ -553,7 +756,7 @@ func (o *Operations) handleVerify(ctx context.Context, call *operation.Call) (op
 		"checksum_mismatches", len(report.ChecksumMismatches),
 		"missing_blobs", len(report.MissingBlobFiles),
 	)
-	if len(report.ChecksumMismatches) > 0 || len(report.MissingBlobFiles) > 0 {
+	if report.Status != storage.BackupVerificationOK || len(report.ChecksumMismatches) > 0 || len(report.MissingBlobFiles) > 0 {
 		return operation.Result{}, storage.Errorf(storage.ErrorCodeBackupInvalid, "storage verification failed: %d checksum mismatches, %d missing blobs", len(report.ChecksumMismatches), len(report.MissingBlobFiles))
 	}
 	return marshalRecord(map[string]any{

@@ -2,17 +2,25 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
 )
 
+func jsonHashNew() hash.Hash {
+	return sha256.New()
+}
+
 type RestoreOptions struct {
-	Force bool
+	Force      bool
+	Exact      bool
+	ConfigPath string
 }
 
 func Restore(ctx context.Context, backupDir, artifactRoot, liveDBPath string, opts RestoreOptions) (RestoreReport, error) {
@@ -20,13 +28,14 @@ func Restore(ctx context.Context, backupDir, artifactRoot, liveDBPath string, op
 	if err != nil {
 		return RestoreReport{}, err
 	}
-	if len(report.ChecksumMismatches) > 0 || len(report.MissingBlobFiles) > 0 {
+	if report.Status == BackupVerificationDamaged || len(report.ChecksumMismatches) > 0 || len(report.MissingBlobFiles) > 0 {
 		return RestoreReport{}, Errorf(ErrorCodeBackupInvalid, "backup verification found %d checksum mismatches and %d missing blobs", len(report.ChecksumMismatches), len(report.MissingBlobFiles))
 	}
-	if !opts.Force {
+	allowOverwrite := opts.Force || opts.Exact
+	if !allowOverwrite {
 		if _, err := os.Stat(liveDBPath); err == nil {
-			return RestoreReport{}, Errorf(ErrorCodeRestoreLocked, "live database exists; restore requires --force")
-		} else if !os.IsNotExist(err) {
+			return RestoreReport{}, Errorf(ErrorCodeRestoreLocked, "live database exists; restore requires --exact")
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return RestoreReport{}, fmt.Errorf("inspect live database path: %w", err)
 		}
 	}
@@ -39,6 +48,57 @@ func Restore(ctx context.Context, backupDir, artifactRoot, liveDBPath string, op
 	}
 	if err := removeWALSidecars(liveDBPath); err != nil {
 		return RestoreReport{}, fmt.Errorf("clean WAL sidecars after restore: %w", err)
+	}
+	if opts.Exact {
+		dataRoot := filepath.Dir(liveDBPath)
+		srcMatrix := filepath.Join(backupDir, backupMatrixE2EEFilename)
+		if info, statErr := os.Lstat(srcMatrix); statErr == nil && info.Mode().IsRegular() {
+			dstMatrix := filepath.Join(dataRoot, backupMatrixE2EEFilename)
+			_ = removeWALSidecars(dstMatrix)
+			if err := copyFileSynced(ctx, srcMatrix, dstMatrix); err != nil {
+				return RestoreReport{}, fmt.Errorf("restore matrix_e2ee.db: %w", err)
+			}
+			_ = removeWALSidecars(dstMatrix)
+		}
+		srcKeys := filepath.Join(backupDir, backupKeysSubdir)
+		if info, statErr := os.Lstat(srcKeys); statErr == nil && info.IsDir() {
+			if err := restoreKeysDirExact(srcKeys, dataRoot); err != nil {
+				return RestoreReport{}, fmt.Errorf("restore keys: %w", err)
+			}
+		}
+		srcConfigDir := filepath.Join(backupDir, backupConfigSubdir)
+		for _, subName := range []string{"skills", "personas"} {
+			srcSub := filepath.Join(srcConfigDir, subName)
+			if info, statErr := os.Lstat(srcSub); statErr == nil && info.IsDir() {
+				dstSub := filepath.Join(dataRoot, subName)
+				_ = os.RemoveAll(dstSub)
+				if err := copyDirTreeStrict(srcSub, dstSub, subName, 0o600, nil); err != nil {
+					return RestoreReport{}, fmt.Errorf("restore %s: %w", subName, err)
+				}
+			}
+		}
+		for _, regName := range []string{"plugins.json", "plugin-registry.json", "prices.yaml"} {
+			srcFile := filepath.Join(srcConfigDir, regName)
+			if info, statErr := os.Lstat(srcFile); statErr == nil && info.Mode().IsRegular() {
+				if err := copyRegularFileSynced(srcFile, filepath.Join(dataRoot, regName), 0o600); err != nil {
+					return RestoreReport{}, fmt.Errorf("restore %s: %w", regName, err)
+				}
+			}
+		}
+		if cfgDst := opts.ConfigPath; cfgDst != "" {
+			srcCfg := filepath.Join(srcConfigDir, "config.yaml")
+			if info, statErr := os.Lstat(srcCfg); statErr == nil && info.Mode().IsRegular() {
+				if err := os.MkdirAll(filepath.Dir(cfgDst), 0o700); err != nil {
+					return RestoreReport{}, fmt.Errorf("create config directory for restore: %w", err)
+				}
+				if err := copyRegularFileSynced(srcCfg, cfgDst, 0o600); err != nil {
+					return RestoreReport{}, fmt.Errorf("restore config.yaml: %w", err)
+				}
+				if err := syncPath(filepath.Dir(cfgDst)); err != nil {
+					return RestoreReport{}, fmt.Errorf("fsync config directory after restore: %w", err)
+				}
+			}
+		}
 	}
 	if err := syncPath(filepath.Dir(liveDBPath)); err != nil {
 		return RestoreReport{}, fmt.Errorf("fsync live database directory: %w", err)
@@ -156,7 +216,7 @@ func (s *sqliteBackupStore) VerifyBackup(ctx context.Context, backupDir string) 
 	if err != nil {
 		return BackupManifest{}, err
 	}
-	if len(report.ChecksumMismatches) > 0 || len(report.MissingBlobFiles) > 0 {
+	if report.Status == BackupVerificationDamaged || len(report.ChecksumMismatches) > 0 || len(report.MissingBlobFiles) > 0 {
 		return BackupManifest{}, Errorf(ErrorCodeBackupInvalid, "backup verification found %d checksum mismatches and %d missing blobs", len(report.ChecksumMismatches), len(report.MissingBlobFiles))
 	}
 	data, err := os.ReadFile(filepath.Join(backupDir, backupManifestFilename))

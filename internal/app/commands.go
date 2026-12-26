@@ -322,6 +322,7 @@ func operationCatalogs() []operation.Catalog {
 		skills.Catalog(),
 		staff.Catalog(),
 		storageops.Catalog(),
+		storageops.BackupCatalog(),
 		gitsync.Catalog(),
 		avatar.Catalog(),
 		talk.Catalog(),
@@ -536,17 +537,22 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 				return err
 			}
 			return run(cmd.Context(), invoker)
-		case "storage.upgrade", "storage.verify", "storage.restore":
+		case "storage.upgrade", "storage.verify", "storage.restore", "backup.list", "backup.verify", "backup.restore":
 			result, logger, err := loadCommandConfig(cmd, gf)
 			if err != nil {
 				return err
 			}
 			storageOps := storageops.NewOperations(&storageops.OperationDeps{
-				Logger:     logger,
-				Config:     &result.Config.Storage,
-				Migrations: Migrations(),
+				Logger:      logger,
+				Config:      &result.Config.Storage,
+				ConfigPath:  result.Path,
+				AuraVersion: version,
+				Migrations:  Migrations(),
 			})
-			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{storageops.Catalog()}, storageOps.Bindings())
+			invoker, err := operation.NewOfflineInvoker(
+				[]operation.Catalog{storageops.Catalog(), storageops.BackupCatalog()},
+				slices.Concat(storageOps.Bindings(), storageOps.BackupBindings()),
+			)
 			if err != nil {
 				return err
 			}
@@ -1839,6 +1845,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		skillsOperations.Bindings(),
 		staffOperations.Bindings(),
 		storageOperations.Bindings(),
+		storageOperations.BackupBindings(),
 		syncOperations.Bindings(),
 		avatarMod.Bindings(),
 		talkMod.Bindings(),
@@ -2889,18 +2896,24 @@ func configBindings(cfg *appconfig.Config, configPath string, report capability.
 					}
 					target = loaded.Config
 				}
-				dbPath, _, _, err := storage.ResolvePaths(&target.Storage)
-				if err != nil {
-					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				dbLock, _, prepErr := PrepareDatabaseBeforeOpen(ctx, &appconfig.LoadResult{Config: target, Path: configPath}, &PrepareDBOptions{
+					Migrations: Migrations(),
+				})
+				if prepErr != nil {
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, prepErr.Error(), prepErr)
 				}
-				db, err := dbsqlite.Open(ctx, dbPath, dbsqlite.Options{BusyTimeout: time.Duration(target.Storage.BusyTimeout), MaxOpenConnections: 1})
+				if dbLock != nil {
+					defer func() { _ = dbLock.Release() }()
+				}
+				db, _, err := storage.OpenAndMigrateWithBackup(ctx, &target.Storage, Migrations(), &storage.UpgradeBackupOptions{
+					ConfigPath:         configPath,
+					AuraVersion:        version,
+					MaxOpenConnections: 1,
+				})
 				if err != nil {
 					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
 				}
 				defer func() { _ = db.Close() }()
-				if err := dbsqlite.Migrate(ctx, db, Migrations()); err != nil {
-					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
-				}
 				st, err := configcontrol.NewStore(db, configcontrol.StoreOptions{})
 				if err != nil {
 					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
@@ -2958,18 +2971,28 @@ func secretsBindings(cfg *appconfig.Config, configPath string, db *sql.DB) []ope
 				if cfg == nil {
 					return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "config is required")
 				}
-				dbPath, _, _, err := storage.ResolvePaths(&cfg.Storage)
+				dbLock, _, prepErr := PrepareDatabaseBeforeOpen(ctx, &appconfig.LoadResult{Config: cfg, Path: configPath}, &PrepareDBOptions{
+					Migrations: Migrations(),
+				})
+				if prepErr != nil {
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, prepErr.Error(), prepErr)
+				}
+				if dbLock != nil {
+					defer func() { _ = dbLock.Release() }()
+				}
+				dbPath, _, backupDir, err := storage.ResolvePaths(&cfg.Storage)
 				if err != nil {
 					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
 				}
-				db, err := dbsqlite.Open(ctx, dbPath, dbsqlite.Options{BusyTimeout: time.Duration(cfg.Storage.BusyTimeout), MaxOpenConnections: 1})
+				db, _, err := storage.OpenAndMigrateWithBackup(ctx, &cfg.Storage, Migrations(), &storage.UpgradeBackupOptions{
+					ConfigPath:         configPath,
+					AuraVersion:        version,
+					MaxOpenConnections: 1,
+				})
 				if err != nil {
 					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
 				}
 				defer func() { _ = db.Close() }()
-				if err := dbsqlite.Migrate(ctx, db, Migrations()); err != nil {
-					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
-				}
 				identity, err := appdevice.LoadOrCreateIdentity(filepath.Dir(dbPath))
 				if err != nil {
 					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
@@ -2994,6 +3017,7 @@ func secretsBindings(cfg *appconfig.Config, configPath string, db *sql.DB) []ope
 				if err != nil {
 					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
 				}
+				_ = storage.RevokeBackupKeys(backupDir, "", false)
 				return operation.JSONResult(map[string]any{"rotated": rotated})
 			},
 		},

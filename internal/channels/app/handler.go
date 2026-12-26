@@ -189,6 +189,7 @@ type HandlerOptions struct {
 	SecretRedactor        SecretRedactor
 	DraftKeys             DraftKeyStore
 	InboxNotifier         InboxNotifier
+	Backups               BackupService
 	Clock                 func() time.Time
 	OwnerLocation         func() *time.Location
 	Logger                *slog.Logger
@@ -267,6 +268,7 @@ type Handler struct {
 	secretRedactor        SecretRedactor
 	draftKeys             DraftKeyStore
 	inboxNotifier         InboxNotifier
+	backups               BackupService
 	webPolicy             atomic.Pointer[liveWebPolicy]
 	reviewerResumeNonces  *reviewerResumeNonceStore
 	commands              *command.Dispatcher
@@ -398,6 +400,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		secretRedactor:           opts.SecretRedactor,
 		draftKeys:                opts.DraftKeys,
 		inboxNotifier:            opts.InboxNotifier,
+		backups:                  opts.Backups,
 		reviewerResumeNonces:     newReviewerResumeNonceStore(clock),
 		commands:                 opts.Commands,
 		commandEffects:           opts.CommandEffects,
@@ -730,6 +733,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.checkHaltedMutation(w, r, dev, path) {
 		return
 	}
+	if h.backups != nil && h.backups.IsGoingBack() &&
+		r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeGoingBack, "Aura is going back to a backup")
+		return
+	}
 
 	switch {
 	case path == "/v1/app/safety":
@@ -737,6 +745,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.HasPrefix(path, "/v1/app/safety/"):
 		h.routeSafety(w, r, dev, strings.TrimPrefix(path, "/v1/app/safety/"))
+		return
+	case path == "/v1/app/backups":
+		h.routeBackups(w, r, dev, "")
+		return
+	case strings.HasPrefix(path, "/v1/app/backups/"):
+		h.routeBackups(w, r, dev, strings.TrimPrefix(path, "/v1/app/backups/"))
 		return
 	case path == "/v1/app/realtime" && r.Method == http.MethodGet:
 		h.handleRealtimeWS(w, r, dev, authCtx)
@@ -1280,6 +1294,7 @@ func (h *Handler) handleIdentity(w http.ResponseWriter, r *http.Request) {
 	proof.APILevel = CurrentAPILevel
 	proof.MinClientVersion = h.minClientVersions()
 	proof.BootID = h.bootID
+	proof.DataEpoch = h.currentDataEpoch(r.Context())
 	writeJSON(w, http.StatusOK, proof)
 }
 

@@ -40,10 +40,10 @@ func TestStorageBackupVerifyRestoreRoundTrip(t *testing.T) {
 		t.Fatalf("write live db: %v", err)
 	}
 	if err := executeNoErr(t, "storage", "restore", "--config", cfg, "--input", filepath.Join(dataRoot, "backup-1")); err == nil {
-		t.Fatal("restore without --force over an existing db must fail")
+		t.Fatal("restore without --exact over an existing db must fail")
 	}
-	if err := executeNoErr(t, "storage", "restore", "--config", cfg, "--input", filepath.Join(dataRoot, "backup-1"), "--force"); err != nil {
-		t.Fatalf("restore --force: %v", err)
+	if err := executeNoErr(t, "storage", "restore", "--config", cfg, "--input", filepath.Join(dataRoot, "backup-1"), "--exact"); err != nil {
+		t.Fatalf("restore --exact: %v", err)
 	}
 }
 

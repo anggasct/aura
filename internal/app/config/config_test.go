@@ -1017,7 +1017,8 @@ storage:
   max_open_connections: 8
   artifact_quota: 2GiB
   backup_directory: /data/backups
-  backup_interval: 12h
+  backup_at: "04:30"
+  backup_every: weekly
   backup_retention: 3
 `
 	res, err := Load(writeTempConfig(t, content))
@@ -1037,8 +1038,11 @@ storage:
 	if s.ArtifactQuota != configkit.ByteSize(2<<30) {
 		t.Errorf("ArtifactQuota = %v, want 2GiB", s.ArtifactQuota)
 	}
-	if s.BackupInterval != configkit.Duration(12*time.Hour) {
-		t.Errorf("BackupInterval = %v, want 12h", s.BackupInterval)
+	if s.BackupAt != "04:30" {
+		t.Errorf("BackupAt = %q, want 04:30", s.BackupAt)
+	}
+	if s.BackupEvery != "weekly" {
+		t.Errorf("BackupEvery = %q, want weekly", s.BackupEvery)
 	}
 	if s.BackupRetention != 3 {
 		t.Errorf("BackupRetention = %d, want 3", s.BackupRetention)
@@ -1060,8 +1064,11 @@ func TestLoad_StorageDefaultsApplied(t *testing.T) {
 	if s.ArtifactQuota != configkit.ByteSize(5<<30) {
 		t.Errorf("ArtifactQuota = %v, want default 5GiB", s.ArtifactQuota)
 	}
-	if s.BackupInterval != configkit.Duration(24*time.Hour) {
-		t.Errorf("BackupInterval = %v, want default 24h", s.BackupInterval)
+	if s.BackupAt != "03:00" {
+		t.Errorf("BackupAt = %q, want default 03:00", s.BackupAt)
+	}
+	if s.BackupEvery != "daily" {
+		t.Errorf("BackupEvery = %q, want default daily", s.BackupEvery)
 	}
 	if s.BackupRetention != 7 {
 		t.Errorf("BackupRetention = %d, want default 7", s.BackupRetention)
@@ -1078,8 +1085,10 @@ func TestLoad_StorageValidation(t *testing.T) {
 		{name: "connections too high", content: "storage:\n  max_open_connections: 17\n", want: "storage.max_open_connections: config_invalid: 17 is out of range (1-16)"},
 		{name: "zero quota", content: "storage:\n  artifact_quota: \"0\"\n", want: "storage.artifact_quota: config_invalid: must be positive"},
 		{name: "zero busy timeout", content: "storage:\n  busy_timeout: 0s\n", want: "storage.busy_timeout: config_invalid: must be positive"},
-		{name: "zero backup interval", content: "storage:\n  backup_interval: 0s\n", want: "storage.backup_interval: config_invalid: must be positive"},
-		{name: "zero retention", content: "storage:\n  backup_retention: 0\n", want: "storage.backup_retention: config_invalid: must be at least 1"},
+		{name: "invalid backup at", content: "storage:\n  backup_at: \"99:00\"\n", want: "storage.backup_at: config_invalid: hour must be between 00 and 23"},
+		{name: "invalid backup every", content: "storage:\n  backup_every: hourly\n", want: "storage.backup_every: config_invalid: must be daily or weekly"},
+		{name: "retention too low", content: "storage:\n  backup_retention: 2\n", want: "storage.backup_retention: config_invalid: must be between 3 and 30"},
+		{name: "retention too high", content: "storage:\n  backup_retention: 31\n", want: "storage.backup_retention: config_invalid: must be between 3 and 30"},
 		{name: "quota not a size", content: "storage:\n  artifact_quota: [1, 2]\n", want: "storage.artifact_quota: config_invalid: must be a byte size written as a string"},
 		{name: "quota invalid size", content: "storage:\n  artifact_quota: 5XB\n", want: "invalid size"},
 	}

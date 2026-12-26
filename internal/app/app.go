@@ -207,11 +207,12 @@ type CommandOptions struct {
 }
 
 type ServerOptions struct {
-	Host           sandbox.HostPreparation
-	HostErr        error
-	AstralIPCFD    int64
-	AstralIPCFDSet bool
-	AstralDriver   nodeclientdesktop.NativeDriver
+	Host                sandbox.HostPreparation
+	HostErr             error
+	AstralIPCFD         int64
+	AstralIPCFDSet      bool
+	AstralDriver        nodeclientdesktop.NativeDriver
+	OnRestoreVerifyFail func(error)
 }
 
 type ChatOptions struct {
@@ -356,11 +357,23 @@ func RunServer(cmd *cobra.Command, gf *GlobalFlags) error {
 		return err
 	}
 	safeMode := gf.SafeMode || os.Getenv("AURA_SAFE_MODE") == "1"
+	dbLock, restoreState, prepErr := PrepareDatabaseBeforeOpen(ctx, &startup.config, &PrepareDBOptions{
+		Migrations: Migrations(),
+	})
+	if prepErr != nil {
+		return prepErr
+	}
+	if dbLock != nil {
+		defer func() { _ = dbLock.Release() }()
+	}
 	earlyVaultCleanup, overlayErr := applyStartupConfigOverlay(ctx, &startup.config, safeMode)
 	if overlayErr != nil {
+		handleRestoreBootFailure(ctx, &startup.config, restoreState, overlayErr)
 		return overlayErr
 	}
 	defer earlyVaultCleanup()
+	runCtx, cancelRun := context.WithCancelCause(ctx)
+	defer cancelRun(nil)
 	level, format := resolveLogging(cmd, startup.config.Config)
 	built, err := Build(ctx, &Options{
 		Surface:   SurfaceServer,
@@ -370,16 +383,36 @@ func RunServer(cmd *cobra.Command, gf *GlobalFlags) error {
 		LogOutput: os.Stderr,
 		SafeMode:  safeMode,
 		Server: ServerOptions{
-			Host:           startup.host,
-			HostErr:        startup.hostErr,
-			AstralIPCFD:    gf.AstralIPCFD,
-			AstralIPCFDSet: gf.AstralIPCFD >= 0,
+			Host:                startup.host,
+			HostErr:             startup.hostErr,
+			AstralIPCFD:         gf.AstralIPCFD,
+			AstralIPCFDSet:      gf.AstralIPCFD >= 0,
+			OnRestoreVerifyFail: cancelRun,
 		},
 	})
 	if err != nil {
+		handleRestoreBootFailure(ctx, &startup.config, restoreState, err)
 		return err
 	}
-	return runAndClose(ctx, built)
+	if dbLock != nil {
+		_ = dbLock.DowngradeShared()
+	}
+	runErr := runAndClose(runCtx, built)
+	verifyCause := context.Cause(runCtx)
+	if fault.HasCode(verifyCause, storage.ErrorCodeRestoreFailed) {
+		if dbLock != nil {
+			_ = dbLock.UpgradeExclusive()
+		}
+		handleRestoreBootFailure(ctx, &startup.config, restoreState, verifyCause)
+		return verifyCause
+	}
+	if runErr != nil && !errors.Is(runErr, server.ErrRestartRequested) {
+		if dbLock != nil {
+			_ = dbLock.UpgradeExclusive()
+		}
+		handleRestoreBootFailure(ctx, &startup.config, restoreState, runErr)
+	}
+	return runErr
 }
 
 func RunChat(cmd *cobra.Command, gf *GlobalFlags, flags ChatCommandFlags) error {
@@ -392,6 +425,15 @@ func RunChat(cmd *cobra.Command, gf *GlobalFlags, flags ChatCommandFlags) error 
 		return err
 	}
 	safeMode := gf.SafeMode || os.Getenv("AURA_SAFE_MODE") == "1"
+	dbLock, _, prepErr := PrepareDatabaseBeforeOpen(ctx, &result, &PrepareDBOptions{
+		Migrations: Migrations(),
+	})
+	if prepErr != nil {
+		return prepErr
+	}
+	if dbLock != nil {
+		defer func() { _ = dbLock.Release() }()
+	}
 	earlyVaultCleanup, overlayErr := applyStartupConfigOverlay(ctx, &result, safeMode)
 	if overlayErr != nil {
 		return overlayErr
@@ -419,6 +461,9 @@ func RunChat(cmd *cobra.Command, gf *GlobalFlags, flags ChatCommandFlags) error 
 	})
 	if err != nil {
 		return err
+	}
+	if dbLock != nil {
+		_ = dbLock.DowngradeShared()
 	}
 	return runAndClose(ctx, built)
 }
@@ -690,7 +735,26 @@ func resolveLogging(cmd *cobra.Command, cfg *appconfig.Config) (level, format st
 }
 
 func openStorage(ctx context.Context, cfg *appconfig.Config) (*sql.DB, error) {
-	return storage.OpenAndMigrate(ctx, &cfg.Storage, Migrations())
+	return openStorageWithPath(ctx, cfg, "")
+}
+
+func openStorageWithPath(ctx context.Context, cfg *appconfig.Config, configPath string) (*sql.DB, error) {
+	kekSource := storage.BackupKEKSourceIdentity
+	var extKEKFn func() ([]byte, error)
+	if cfg != nil && (!cfg.MasterKeyRef.IsZero() || strings.TrimSpace(os.Getenv(secret.MasterKeyFileEnvVar)) != "") {
+		kekSource = storage.BackupKEKSourceExternal
+		extKEKFn = func() ([]byte, error) {
+			return secret.ResolveMasterKEKWithDefault(cfg.MasterKeyRef, nil)
+		}
+	}
+	db, _, err := storage.OpenAndMigrateWithBackup(ctx, &cfg.Storage, Migrations(), &storage.UpgradeBackupOptions{
+		ConfigPath:          configPath,
+		AuraVersion:         version,
+		KEKSource:           kekSource,
+		ExternalKEKResolver: extKEKFn,
+		SkipDiskPreflight:   false,
+	})
+	return db, err
 }
 
 func openPriceRegistry(ctx context.Context, logger *slog.Logger, cfg *appconfig.Config, configPath string) (*usage.PriceRegistry, error) {
@@ -1081,6 +1145,7 @@ type serverBuild struct {
 	accessRecorder           *telemetry.AccessRecorder
 	commandTurns             *deferredCommandTurns
 	commandSkills            *deferredCommandSkills
+	hygieneRunnerRef         *atomic.Pointer[storage.HygieneRunner]
 	commandOperations        *deferredCommandOperations
 	commandDispatcher        *command.Dispatcher
 	appOperations            *deferredAppOperations
@@ -1383,7 +1448,10 @@ func newBuild(opts *Options) *build {
 	}
 	switch opts.Surface {
 	case SurfaceServer:
-		b.server = &serverBuild{erasureRuns: &erasureRuns{}}
+		b.server = &serverBuild{
+			erasureRuns:      &erasureRuns{},
+			hygieneRunnerRef: &atomic.Pointer[storage.HygieneRunner]{},
+		}
 	case SurfaceChat:
 		b.chat = &chatBuild{}
 	case SurfaceCommand:
@@ -1524,7 +1592,11 @@ func chatCapabilityGate(ctx context.Context, logger *slog.Logger, result *appcon
 }
 
 func (b *build) openStorage(ctx context.Context) error {
-	db, err := openStorage(ctx, b.cfg)
+	configPath := ""
+	if b.result != nil {
+		configPath = b.result.Path
+	}
+	db, err := openStorageWithPath(ctx, b.cfg, configPath)
 	if err != nil {
 		return err
 	}
@@ -2214,7 +2286,8 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		return toolWiring{}, err
 	}
 	if cfg.Channels.App.Enabled {
-		s.appHub = turn.NewSessionHub(turn.SessionHubOptions{})
+		dataEpoch, _ := storage.GetDataEpoch(ctx, db)
+		s.appHub = turn.NewSessionHub(turn.SessionHubOptions{DataEpoch: dataEpoch})
 		s.durableApprovals.hub = s.appHub
 		appIdentity, idErr := appdevice.LoadOrCreateIdentity(dataRoot)
 		if idErr != nil {
@@ -4185,6 +4258,7 @@ func (b *build) buildOperations() error {
 		hooksops.NewOperations(b.hooksEngine).Bindings(),
 		turnOperations.Bindings(),
 		storageOperations.Bindings(),
+		storageOperations.BackupBindings(),
 		syncOperations.Bindings(),
 		usageOperations.Bindings(),
 		workspaceOperations.Bindings(),
@@ -4583,6 +4657,7 @@ func (b *build) buildProbe() error {
 				diagStore:        diagStore,
 				diagForwarder:    diagForwarder,
 				appServerRef:     &appRelayServerRef,
+				hygieneRunnerRef: s.hygieneRunnerRef,
 				requestRestart:   s.listeners.RequestRestart,
 				logger:           b.logger,
 			},
@@ -4706,6 +4781,8 @@ func (b *build) buildProbe() error {
 				limitationMod:      b.limitationMod,
 				archiveMod:         s.archiveMod,
 				storageDataRoot:    b.projectStore.StorageDataRoot(),
+				artifactRoot:       b.artifactRoot,
+				requestRestart:     s.listeners.RequestRestart,
 			},
 			b.logger,
 		)
@@ -4750,6 +4827,15 @@ func (b *build) buildProbe() error {
 			now:         b.clock.Now,
 		}
 		if err := b.group.Add(server.Background("selfupdate_boot_reconciler", reconciler.Run)); err != nil {
+			return err
+		}
+		restoreVerifier := &restoreBootVerifier{
+			dataRoot: dataRoot,
+			probe:    probeServer,
+			logger:   b.logger,
+			onFail:   b.opts.Server.OnRestoreVerifyFail,
+		}
+		if err := b.group.Add(server.Background("restore_boot_verifier", restoreVerifier.Run)); err != nil {
 			return err
 		}
 	}
@@ -5099,20 +5185,69 @@ func (b *build) registerSweeps() error {
 		if b.server != nil {
 			identity = b.server.appIdentity
 		}
+		var backupLoc *time.Location
+		if cfg.Owner != nil {
+			if tz := strings.TrimSpace(cfg.Owner.Timezone); tz != "" {
+				if loadedLoc, tzErr := time.LoadLocation(tz); tzErr == nil {
+					backupLoc = loadedLoc
+				}
+			}
+		}
+		configPath := ""
+		if b.result != nil {
+			configPath = b.result.Path
+		}
+		kekSource := storage.BackupKEKSourceIdentity
+		if !cfg.MasterKeyRef.IsZero() || strings.TrimSpace(os.Getenv(secret.MasterKeyFileEnvVar)) != "" {
+			kekSource = storage.BackupKEKSourceExternal
+		}
+		serverID := ""
+		if identity != nil {
+			serverID = identity.Fingerprint()
+		}
+		liveCfgRef := b.liveCfg
+		scheduleProvider := func() (backupAt, backupEvery string, loc *time.Location, retention int) {
+			active := cfg
+			if liveCfgRef != nil {
+				if loaded := liveCfgRef.Load(); loaded != nil {
+					active = loaded
+				}
+			}
+			var activeLoc *time.Location
+			if active.Owner != nil {
+				if tz := strings.TrimSpace(active.Owner.Timezone); tz != "" {
+					if loadedLoc, tzErr := time.LoadLocation(tz); tzErr == nil {
+						activeLoc = loadedLoc
+					}
+				}
+			}
+			return active.Storage.BackupAt, active.Storage.BackupEvery, activeLoc, active.Storage.BackupRetention
+		}
 		hygieneRunner, hygieneErr := storage.NewHygieneRunner(&storage.HygieneOptions{
 			DB:                   db,
 			DBPath:               dbPath,
+			DataRoot:             filepath.Dir(dbPath),
+			ConfigPath:           configPath,
 			ArtifactRoot:         resolvedArtifactRoot,
 			BackupDir:            backupDir,
+			AuraVersion:          version,
+			ServerID:             serverID,
+			KEKSource:            kekSource,
 			VaultVerifier:        buildRestoreVaultVerifier(cfg, dbPath, identity),
 			Logger:               logger,
 			CheckpointInterval:   storage.DefaultWALCheckpointInterval,
 			RestoreDrillInterval: storage.DefaultRestoreDrillInterval,
-			BackupInterval:       time.Duration(cfg.Storage.BackupInterval),
+			BackupAt:             cfg.Storage.BackupAt,
+			BackupEvery:          cfg.Storage.BackupEvery,
+			BackupTimezone:       backupLoc,
 			BackupRetention:      cfg.Storage.BackupRetention,
+			ScheduleProvider:     scheduleProvider,
 		})
 		if hygieneErr != nil {
 			return hygieneErr
+		}
+		if b.server != nil && b.server.hygieneRunnerRef != nil {
+			b.server.hygieneRunnerRef.Store(hygieneRunner)
 		}
 		if err := b.group.Add(server.Background("storage_hygiene", func(ctx context.Context) {
 			_ = hygieneRunner.Run(ctx)

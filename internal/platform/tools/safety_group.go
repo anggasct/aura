@@ -183,6 +183,7 @@ func SafetyGroupFor(def *Definition) SafetyGroup {
 		strings.HasPrefix(op, "workspace.") ||
 		strings.HasPrefix(op, "projects.") ||
 		strings.HasPrefix(op, "storage.") ||
+		strings.HasPrefix(op, "backup.") ||
 		strings.HasPrefix(op, "kb.") ||
 		strings.HasPrefix(op, "memory.") ||
 		strings.HasPrefix(op, "profile.") ||

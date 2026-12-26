@@ -63,6 +63,10 @@ const (
 	ErrorCodeAIOffline                  ErrorCode = "ai_offline"
 	ErrorCodeGitOpsLocked               ErrorCode = "gitops_locked"
 	ErrorCodeLocalOnlyBlocked           ErrorCode = "local_only_embedding_blocked"
+	ErrorCodeGoingBack                  ErrorCode = "going_back"
+	ErrorCodeBackupDamaged              ErrorCode = "backup_damaged"
+	ErrorCodeSchemaNewer                ErrorCode = "schema_newer"
+	ErrorCodeInsufficientSpace          ErrorCode = "insufficient_space"
 )
 
 func invalidArg(msg string) error {
