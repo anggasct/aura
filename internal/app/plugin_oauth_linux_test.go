@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -24,6 +23,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/turn/harness"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -78,7 +78,7 @@ type resourceServer struct {
 	requests    atomic.Int64
 }
 
-func newResourceServer(t *testing.T, as *authtest.Server, tokenFile func() string) *resourceServer {
+func newResourceServer(t *testing.T, as *authtest.Server, readToken func(context.Context) (string, bool, error)) *resourceServer {
 	t.Helper()
 	resource := &resourceServer{}
 	mcpServer := sdk.NewServer(&sdk.Implementation{Name: "mail", Version: "1.0.0"}, nil)
@@ -96,7 +96,7 @@ func newResourceServer(t *testing.T, as *authtest.Server, tokenFile func() strin
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		if data, err := os.ReadFile(tokenFile()); err != nil || !strings.Contains(string(data), strings.TrimPrefix(bearer, "Bearer ")) || !strings.Contains(string(data), as.RefreshToken(as.Issued())) {
+		if data, found, err := readToken(r.Context()); err != nil || !found || !strings.Contains(data, strings.TrimPrefix(bearer, "Bearer ")) || !strings.Contains(data, as.RefreshToken(as.Issued())) {
 			resource.unpersisted.Add(1)
 		}
 		handler.ServeHTTP(w, r)
@@ -145,6 +145,7 @@ type e2eFixture struct {
 	h        *mcpHarness
 	as       *authtest.Server
 	resource *resourceServer
+	vault    *vaultStoreAdapter
 	clock    *testClock
 	logs     *lockedBuffer
 	service  *plugin.Service
@@ -156,12 +157,13 @@ func newE2EFixture(t *testing.T) *e2eFixture {
 	t.Setenv("AURA_TEST_OAUTH_CLIENT_SECRET", authtest.Secret)
 	h := newMCPHarness(t, nil)
 	as := authtest.New(t)
-	dataRoot, err := resolveDataRoot(&h.cfg)
+	vaultAdapter, err := openVaultStoreAdapter(t.Context(), &h.cfg, h.db, nil, secret.New())
 	if err != nil {
-		t.Fatalf("resolveDataRoot: %v", err)
+		t.Fatalf("openVaultStoreAdapter: %v", err)
 	}
-	secretsDir := filepath.Join(dataRoot, "plugin-secrets")
-	resource := newResourceServer(t, as, func() string { return filepath.Join(secretsDir, "mailer", "token.json") })
+	resource := newResourceServer(t, as, func(ctx context.Context) (string, bool, error) {
+		return vaultAdapter.Get(ctx, auth.VaultNameForPluginOAuth("mailer"))
+	})
 	asURL, err := url.Parse(as.URL())
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -171,7 +173,7 @@ func newE2EFixture(t *testing.T) *e2eFixture {
 		t.Fatalf("Parse: %v", err)
 	}
 	manifest := strings.NewReplacer("AS_HOST", asURL.Host, "RS_HOST", rsURL.Host, "AS_AUTHORIZE", as.AuthorizeURL(), "AS_TOKEN", as.TokenURL(), "RS_URL", resource.server.URL).Replace(e2eOAuthManifest)
-	fixture := &e2eFixture{h: h, as: as, resource: resource, clock: &testClock{}, logs: &lockedBuffer{}}
+	fixture := &e2eFixture{h: h, as: as, resource: resource, vault: vaultAdapter, clock: &testClock{}, logs: &lockedBuffer{}}
 	fixture.service = fixture.newService(t)
 	installed, err := fixture.service.Install(t.Context(), writeCLIPluginBundle(t, manifest))
 	if err != nil {
@@ -190,7 +192,7 @@ func (f *e2eFixture) newService(t *testing.T) *plugin.Service {
 		t.Fatalf("resolveDataRoot: %v", err)
 	}
 	registry, err := auth.NewRegistry(&auth.Options{
-		Dir: filepath.Join(dataRoot, "plugin-secrets"), Secrets: auth.NewSecretResolver(), HTTPClient: auth.NewHTTPClient(nil),
+		Dir: filepath.Join(dataRoot, "plugin-secrets"), Secrets: auth.NewSecretResolver(), Vault: f.vault, HTTPClient: auth.NewHTTPClient(nil),
 		Redactor: f.h.executor.Broker(), Now: f.clock.now,
 	})
 	if err != nil {
