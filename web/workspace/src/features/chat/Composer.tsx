@@ -180,8 +180,14 @@ export function Composer({
     if (!sessionId) {
       return;
     }
+    const sid = sessionId;
     if (!nextText.trim()) {
-      clearEncryptedDraft(sessionId);
+      clearEncryptedDraft(sid);
+      saveChainRef.current = saveChainRef.current
+        .then(() => {
+          clearEncryptedDraft(sid);
+        })
+        .catch(() => undefined);
       return;
     }
     if (!draftOwnerId || !draftKeyReady) {
@@ -189,7 +195,6 @@ export function Composer({
     }
     const ownerId = draftOwnerId;
     const stay = draftStay;
-    const sid = sessionId;
     saveChainRef.current = saveChainRef.current
       .then(() =>
         saveEncryptedDraft({
@@ -203,9 +208,30 @@ export function Composer({
   };
 
   useEffect(() => {
+    if (!draftOwnerId || !draftKeyReady || !sessionId || !userTypedRef.current || !text.trim()) {
+      return;
+    }
+    const ownerId = draftOwnerId;
+    const stay = draftStay;
+    const sid = sessionId;
+    const currentText = text;
+    saveChainRef.current = saveChainRef.current
+      .then(() =>
+        saveEncryptedDraft({
+          ownerId,
+          chatSessionId: sid,
+          text: currentText,
+          stay,
+        }).then(() => undefined),
+      )
+      .catch(() => undefined);
+  }, [draftKeyReady, draftOwnerId, draftStay, sessionId]);
+
+  useEffect(() => {
     if (!draftInjection) return;
     userTypedRef.current = true;
     setText(draftInjection.text);
+    persistDraftText(draftInjection.text);
     const el = textareaRef.current;
     if (el) {
       el.focus();
@@ -305,7 +331,13 @@ export function Composer({
     };
     try {
       await onSubmit(payload);
-      clearEncryptedDraft(sessionId);
+      const sid = sessionId;
+      clearEncryptedDraft(sid);
+      saveChainRef.current = saveChainRef.current
+        .then(() => {
+          clearEncryptedDraft(sid);
+        })
+        .catch(() => undefined);
       userTypedRef.current = false;
       setText('');
       setAttachments([]);

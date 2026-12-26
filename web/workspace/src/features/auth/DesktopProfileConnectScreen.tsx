@@ -8,12 +8,13 @@ import {
   ServerNodeIcon,
 } from '../../components/Icons';
 import { Skeleton } from '../../components/ui';
-import { clearAuthNotice, formatRevokedNotice, readAuthNotice } from './returnUrl';
+import { clearAuthNotice, formatRevokedNotice, readAuthNotice, sanitizeAuthError } from './returnUrl';
 
 interface DesktopProfileConnectScreenProps {
   client: AuraWorkspaceClient;
   reason?: string | null;
   revoked?: boolean;
+  autoRetry?: boolean;
   onConnected: () => Promise<void>;
 }
 
@@ -77,6 +78,7 @@ export function DesktopProfileConnectScreen({
   client,
   reason,
   revoked = false,
+  autoRetry,
   onConnected,
 }: DesktopProfileConnectScreenProps) {
   const [profiles, setProfiles] = useState<DesktopProfile[]>([]);
@@ -98,6 +100,8 @@ export function DesktopProfileConnectScreen({
 
   const storedRevocation = readAuthNotice();
   const isRevoked = revoked || storedRevocation?.kind === 'revoked';
+  const effectiveAutoRetry = typeof autoRetry === 'boolean' ? autoRetry : Boolean(reason) && !isRevoked;
+  const safeReason = reason ? sanitizeAuthError(reason, 'Could not reach your Aura. Try again or pick another Aura.') : null;
   const revocationText = isRevoked
     ? formatRevokedNotice(storedRevocation) || 'You were signed out from another device.'
     : null;
@@ -113,7 +117,7 @@ export function DesktopProfileConnectScreen({
       const list = await client.bridge.listProfiles();
       setProfiles(list);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load your saved Auras.');
+      setError(sanitizeAuthError(err, 'Could not load your saved Auras.'));
     } finally {
       setLoadingProfiles(false);
     }
@@ -139,7 +143,7 @@ export function DesktopProfileConnectScreen({
   }, [client]);
 
   useEffect(() => {
-    if (isRevoked || pairOpen || pairing || busyProfileId !== null || !reason) {
+    if (isRevoked || pairOpen || pairing || busyProfileId !== null || !effectiveAutoRetry) {
       return;
     }
     const timer = setInterval(() => {
@@ -161,7 +165,7 @@ export function DesktopProfileConnectScreen({
         });
     }, AUTO_RETRY_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [busyProfileId, client, isRevoked, onConnected, pairOpen, pairing, reason]);
+  }, [busyProfileId, client, effectiveAutoRetry, isRevoked, onConnected, pairOpen, pairing]);
 
   const handleSelectProfile = async (profileId: string) => {
     setError(null);
@@ -173,7 +177,7 @@ export function DesktopProfileConnectScreen({
       clearAuthNotice();
       await onConnected();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not switch to that Aura.');
+      setError(sanitizeAuthError(err, 'Could not switch to that Aura.'));
     } finally {
       setBusyProfileId(null);
     }
@@ -186,7 +190,7 @@ export function DesktopProfileConnectScreen({
       clearAuthNotice();
       await onConnected();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not reach your Aura right now.');
+      setError(sanitizeAuthError(err, 'Could not reach your Aura right now.'));
     } finally {
       setReconnecting(false);
     }
@@ -292,7 +296,7 @@ export function DesktopProfileConnectScreen({
       if (activeRequestId && cancelledReqIdRef.current === activeRequestId) {
         return;
       }
-      setError(err instanceof Error ? err.message : 'Could not connect to that Aura.');
+      setError(sanitizeAuthError(err, 'Could not connect to that Aura.'));
     } finally {
       if (!unmountedRef.current) {
         setPairing(false);
@@ -310,7 +314,7 @@ export function DesktopProfileConnectScreen({
             <p className="signin-subtitle">
               {isRevoked
                 ? 'Choose another Aura below or connect this computer again.'
-                : reason
+                : effectiveAutoRetry
                   ? 'Trying to reach your Aura automatically every 5 seconds.'
                   : 'Switch to another Aura or connect a new one.'}
             </p>
@@ -327,9 +331,9 @@ export function DesktopProfileConnectScreen({
           </div>
         )}
 
-        {!revocationText && reason && (
+        {!revocationText && safeReason && (
           <div className="signin-banner" role="status" data-testid="desktop-disconnect-reason">
-            <span>{reason}</span>
+            <span>{safeReason}</span>
           </div>
         )}
 

@@ -37,6 +37,7 @@ import {
   computeAICheckUnlockPayloadSha256,
   computeSetupFinishUnlockPayloadSha256,
 } from '../../platform/setupDigest';
+import { setPasskeyHint } from './returnUrl';
 import { createWebAuthnCredential, isWebAuthnSupported } from '../../platform/webauthn';
 import {
   CUSTOM_PROTOCOL_OPTIONS,
@@ -502,6 +503,7 @@ export function SetupWizard({
     const creationOpts = await client.beginWebAuthnRegistration();
     const attestation = await createWebAuthnCredential(creationOpts);
     await client.finishWebAuthnRegistration(attestation);
+    setPasskeyHint();
     setPasskeyRegistered(true);
     setFinishedWithoutPasskey(false);
     setPasskeyCancelled(false);

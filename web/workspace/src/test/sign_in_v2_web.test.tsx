@@ -8,6 +8,7 @@ import { DesktopProfileConnectScreen } from '../features/auth/DesktopProfileConn
 import { LoginScreen } from '../features/auth/LoginScreen';
 import {
   clearAllEncryptedDrafts,
+  clearEncryptedDraft,
   clearInMemoryDraftKey,
   hasStoredEncryptedDraft,
   loadEncryptedDraft,
@@ -20,6 +21,7 @@ import {
   clearAuthNotice,
   dismissPasskeyPrompt,
   isPasskeyPromptDismissed,
+  sanitizeAuthError,
   sanitizeReturnUrl,
   saveAuthNotice,
 } from '../features/auth/returnUrl';
@@ -165,6 +167,10 @@ describe('Return URL sanitization (open-redirect matrix)', () => {
       'http://evil.example/steal',
       '//evil.example/steal',
       '/\\evil.example/steal',
+      '/.//evil.example/steal',
+      '/a/..//evil.example/steal',
+      '/%2e//evil.example/steal',
+      '/%5cevil.example/steal',
       '/chat\\evil',
       '/%2f%2fevil.example/steal',
       'javascript:alert(1)',
@@ -1107,7 +1113,7 @@ describe('2-step Let another browser in, WS approval modal, live revocation, and
       baseWorkspaceRoutes((path, method) => {
         if (path === '/v1/app/web/me' && method === 'GET') {
           if (!authed) {
-            return new AuraApiError(401, 'session_expired', 'Session ended');
+            return new AuraApiError(401, 'device_idle_expired', 'Device session expired');
           }
           return {
             session_id: 'sess_draft_1',
@@ -1123,6 +1129,15 @@ describe('2-step Let another browser in, WS approval modal, live revocation, and
         }
         if (path === '/v1/app/web/logout' && method === 'POST') {
           authed = false;
+          // Simulate real Go server synchronously emitting WS session.revoked + 4001 before HTTP 200
+          bridge.listeners?.onFrame?.({
+            stream: 'system',
+            type: 'session.revoked',
+            ws_seq: 9,
+            hub_epoch: 'ep1',
+            payload: { by_device_label: 'Chrome on Linux', revoked_at: '2026-12-26T12:20:00Z' },
+          });
+          bridge.listeners?.onStatusChange?.('revoked');
           return { ok: true };
         }
         if (path === '/v1/app/web/qr-login/start' && method === 'POST') {
@@ -1170,13 +1185,14 @@ describe('2-step Let another browser in, WS approval modal, live revocation, and
     });
     expect(window.localStorage.getItem('aura.enc_draft.v1:chat_sess_1')).toBeNull();
 
-    // Simulate revocation/expiry -> LoginScreen shows "Your unsent message is kept"
+    // Simulate real server idle expiry WS 4001 close with web_session_ended reason -> "Your sign-in ended." + draft kept
     await waitFor(() => expect(bridge.listeners).not.toBeNull());
     authed = false;
     act(() => {
-      bridge.listeners?.onStatusChange?.('revoked');
+      bridge.listeners?.onStatusChange?.('revoked', 'web_session_ended');
     });
     await waitFor(() => expect(screen.getByTestId('login-draft-kept-notice')).toBeInTheDocument());
+    expect(screen.getByTestId('login-auth-notice')).toHaveTextContent('Your sign-in ended.');
 
     // Sign back in -> draft is decrypted and restored in Composer!
     fireEvent.click(screen.getByTestId('cant-sign-in-btn'));
@@ -1188,10 +1204,214 @@ describe('2-step Let another browser in, WS approval modal, live revocation, and
     const restoredComposer = (await screen.findByLabelText('Message Aura')) as HTMLTextAreaElement;
     await waitFor(() => expect(restoredComposer.value).toBe('Unsent important note'));
 
-    // Explicit Sign Out wipes encrypted drafts completely
+    // Explicit Sign Out wipes encrypted drafts BEFORE HTTP logout and never displays false revoked/kept notices
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     await waitFor(() => expect(screen.getByTestId('login-screen')).toBeInTheDocument());
     expect(window.sessionStorage.getItem('aura.enc_draft.v1:chat_sess_1')).toBeNull();
     expect(screen.queryByTestId('login-draft-kept-notice')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('login-auth-notice')).not.toBeInTheDocument();
+  });
+
+  it('prevents in-flight async saveEncryptedDraft from resurrecting cleared or signed-out drafts', async () => {
+    await setInMemoryDraftKey('owner_1', TEST_DRAFT_KEY_B64, 1);
+    const pendingSave = saveEncryptedDraft({
+      ownerId: 'owner_1',
+      chatSessionId: 'chat_race',
+      text: 'Must not reappear after clear',
+      stay: false,
+    });
+    // Clear synchronously before subtle.encrypt resolves
+    clearEncryptedDraft('chat_race');
+    const saved = await pendingSave;
+    expect(saved).toBe(false);
+    expect(window.sessionStorage.getItem('aura.enc_draft.v1:chat_race')).toBeNull();
+
+    const pendingSignOut = saveEncryptedDraft({
+      ownerId: 'owner_1',
+      chatSessionId: 'chat_race_2',
+      text: 'Must not reappear after sign out',
+      stay: true,
+    });
+    clearAllEncryptedDrafts();
+    expect(await pendingSignOut).toBe(false);
+    expect(window.localStorage.getItem('aura.enc_draft.v1:chat_race_2')).toBeNull();
+  });
+
+  it('pauses QR polling when tab is hidden, recovers immediately on visibility return after expiry, and normalizes stray /login?key', async () => {
+    vi.useFakeTimers();
+    const originalVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    let visibility: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibility,
+    });
+
+    try {
+      window.history.replaceState({}, '', '/login?key');
+      let starts = 0;
+      const bridge = new MockRuntimeBridge((path, method) => {
+        if (path === '/v1/app/web/login-options') {
+          return {
+            initialized: true,
+            fingerprint_possible: false,
+            stay_days: 30,
+            max_days: 180,
+            server_time: new Date().toISOString(),
+          };
+        }
+        if (path === '/v1/app/web/qr-login/start' && method === 'POST') {
+          starts += 1;
+          return {
+            login_id: `qr_vis_${starts}`,
+            poll_token: `poll_vis_${starts}`,
+            qr_uri: `aura://web-login?id=qr_vis_${starts}&fp=sha256:abcd`,
+            verification_code: String(30 + starts),
+            expires_in_seconds: 10,
+            server_time: new Date().toISOString(),
+          };
+        }
+        if (path.endsWith('/status')) {
+          return { state: 'pending' };
+        }
+        return {};
+      });
+
+      const { unmount } = render(
+        <LoginScreen
+          client={new AuraWorkspaceClient(bridge)}
+          onAuthenticated={vi.fn(async () => undefined)}
+          onNavigate={vi.fn()}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      // Stray /login?key normalized cleanly to /login with active QR
+      expect(window.location.search).toBe('');
+      expect(starts).toBe(1);
+
+      // Hide tab and let code expire while hidden: no polling and no auto-renewal while hidden
+      visibility = 'hidden';
+      const pollsBeforeHide = bridge.calls.filter((c) => c.path.endsWith('/status')).length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(bridge.calls.filter((c) => c.path.endsWith('/status')).length).toBe(pollsBeforeHide);
+      expect(starts).toBe(1);
+      expect(screen.getByTestId('qr-expired-state')).toBeInTheDocument();
+
+      // Returning to visible immediately fetches a fresh QR
+      visibility = 'visible';
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+      });
+      expect(starts).toBe(2);
+      expect(screen.getByTestId('qr-verification-code')).toHaveTextContent('32');
+      unmount();
+    } finally {
+      if (originalVisibility) {
+        Object.defineProperty(document, 'visibilityState', originalVisibility);
+      } else {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      }
+    }
+  });
+
+  it('suppresses workspace fingerprint banner in the same App instance after Not now on /login?key, does not auto-retry manual Desktop disconnect, and strips copy-banned error text', async () => {
+    installMockWebAuthn({ conditionalAvailable: false });
+    expect(sanitizeAuthError(new Error('Passkey creation was cancelled'), 'Fallback')).toBe(
+      'Fingerprint confirmation was cancelled.',
+    );
+    expect(sanitizeAuthError(new Error('cookie-authenticated web session is required'), 'Plain fallback')).toBe(
+      'Plain fallback',
+    );
+
+    // 1. Clicking Not now on /login?key must suppress workspace-passkey-prompt-banner in same App instance
+    window.history.replaceState({}, '', '/login');
+    const webBridge = new MockRuntimeBridge(
+      baseWorkspaceRoutes((path, method) => {
+        if (path === '/v1/app/web/qr-login/start' && method === 'POST') {
+          return {
+            login_id: 'qr_notnow_1',
+            poll_token: 'poll_notnow_1',
+            qr_uri: 'aura://web-login?id=qr_notnow_1&fp=sha256:abcd',
+            verification_code: '52',
+            expires_in_seconds: 180,
+            server_time: new Date().toISOString(),
+          };
+        }
+        if (path === '/v1/app/web/cli-login/redeem' && method === 'POST') {
+          return {
+            kind: 'cli_session',
+            session: {
+              session_id: 'sess_nn_1',
+              device_id: 'dev_nn_1',
+              owner_id: 'owner_1',
+              device_name: 'Chrome',
+              platform: 'web',
+              capabilities: ['chat'],
+              csrf_token: 'csrf_nn_1',
+              stay: true,
+              passkey_enrolled: false,
+            },
+          };
+        }
+        if (path === '/v1/app/web/me') {
+          return {
+            session_id: 'sess_nn_1',
+            device_id: 'dev_nn_1',
+            owner_id: 'owner_1',
+            device_name: 'Chrome',
+            platform: 'web',
+            capabilities: ['chat'],
+            csrf_token: 'csrf_nn_1',
+            stay: true,
+            passkey_enrolled: false,
+          };
+        }
+        return undefined;
+      }),
+    );
+
+    const appView = render(<App initialClient={new AuraWorkspaceClient(webBridge)} />);
+    await waitFor(() => expect(screen.getByTestId('cant-sign-in-btn')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('cant-sign-in-btn'));
+    fireEvent.change(await screen.findByTestId('help-signin-code-input'), { target: { value: 'AAAA1111-BBBB2222' } });
+    fireEvent.click(screen.getByTestId('help-code-submit-btn'));
+
+    await waitFor(() => expect(screen.getByTestId('post-login-fingerprint-prompt')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('skip-fingerprint-btn'));
+
+    await waitFor(() => expect(screen.getByTestId('workspace-shell')).toBeInTheDocument());
+    expect(screen.queryByTestId('workspace-passkey-prompt-banner')).not.toBeInTheDocument();
+    appView.unmount();
+
+    // 2. Manual Desktop disconnect (autoRetry=false) does NOT auto-reconnect after 5s
+    vi.useFakeTimers();
+    const onConnected = vi.fn(async () => undefined);
+    const deskBridge = new MockRuntimeBridge(
+      (path) => (path === '/v1/app/web/me' ? { device_id: 'd1', owner_id: 'o1' } : {}),
+      { mode: 'tauri', listProfiles: async () => [] },
+    );
+    const deskView = render(
+      <DesktopProfileConnectScreen
+        client={new AuraWorkspaceClient(deskBridge)}
+        reason="Disconnected from Aura. Pick an Aura below or reconnect."
+        autoRetry={false}
+        onConnected={onConnected}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(onConnected).not.toHaveBeenCalled();
+    expect(deskBridge.calls.some((c) => c.path === '/v1/app/web/me')).toBe(false);
+    deskView.unmount();
   });
 });

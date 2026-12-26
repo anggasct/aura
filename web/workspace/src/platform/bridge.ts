@@ -884,10 +884,14 @@ export class TauriRuntimeBridge implements RuntimeBridge {
     const handleClosedPayload = (payload: { connection_id?: string; reason?: string }) => {
       if (payload.connection_id && payload.connection_id !== connectionId) return;
       if (closed) return;
-      if (payload.reason === 'device_revoked') {
+      if (
+        payload.reason === 'device_revoked' ||
+        payload.reason === 'device_session_ended' ||
+        payload.reason === 'web_session_ended'
+      ) {
         closed = true;
         clearRetryTimer();
-        listeners.onStatusChange?.('revoked');
+        listeners.onStatusChange?.('revoked', payload.reason);
         return;
       }
       if (payload.reason === 'too_many_sockets' || payload.reason === '4008') {

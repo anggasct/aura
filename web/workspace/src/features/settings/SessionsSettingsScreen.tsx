@@ -18,7 +18,9 @@ interface SessionsSettingsScreenProps {
   client: AuraWorkspaceClient;
   currentDeviceId?: string;
   canLetBrowserIn?: boolean;
+  browserLoginPendingActive?: boolean;
   nodeTargets?: NodeTarget[];
+  onBeforeSignOutCurrent?: () => void;
   onSignedOutCurrent?: () => void;
   onOpenConnectPhone?: () => void;
   onNotice?: (notice: { kind: 'success' | 'danger'; text: string }) => void;
@@ -102,7 +104,9 @@ export function SessionsSettingsScreen({
   client,
   currentDeviceId = '',
   canLetBrowserIn = client.bridge.mode === 'web',
+  browserLoginPendingActive = false,
   nodeTargets = [],
+  onBeforeSignOutCurrent,
   onSignedOutCurrent,
   onOpenConnectPhone,
   onNotice,
@@ -179,9 +183,19 @@ export function SessionsSettingsScreen({
     [webSessions],
   );
 
+  useEffect(() => {
+    if (browserLoginPendingActive && letBrowserInOpen) {
+      setLetBrowserInOpen(false);
+    }
+  }, [browserLoginPendingActive, letBrowserInOpen]);
+
   const handleSignOutSession = async (session: ActiveWebSessionItem) => {
     setBusyKey(`session:${session.session_id}`);
     try {
+      if (session.is_current) {
+        clearAllEncryptedDrafts();
+        onBeforeSignOutCurrent?.();
+      }
       await client.revokeWebSession(session.session_id);
       if (session.is_current) {
         client.bridge.setCsrfToken(null);

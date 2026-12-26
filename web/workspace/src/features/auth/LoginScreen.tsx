@@ -35,6 +35,7 @@ import {
   hasPasskeyHint,
   isPasskeyPromptDismissed,
   readAuthNotice,
+  sanitizeAuthError,
   setPasskeyHint,
   type StoredAuthNotice,
 } from './returnUrl';
@@ -73,9 +74,6 @@ function readInitialSubView(): LoginSubView {
   const params = new URLSearchParams(window.location.search);
   if (params.has('help') || params.get('mode') === 'recovery') {
     return 'help';
-  }
-  if (params.has('key')) {
-    return 'key';
   }
   return 'main';
 }
@@ -134,9 +132,9 @@ function formatCodeRedeemError(err: unknown): string {
     if (err.code === 'cli_login_invalid') {
       return 'That code did not match. Check the letters and numbers and try again.';
     }
-    return err.message;
+    return sanitizeAuthError(err, 'Could not sign in with that code.');
   }
-  return err instanceof Error ? err.message : 'Could not sign in with that code.';
+  return sanitizeAuthError(err, 'Could not sign in with that code.');
 }
 
 function buildQrAttempt(started: WebQrLoginStartResponse, stay: boolean, capturedAtMs: number): ActiveQrAttempt {
@@ -214,8 +212,8 @@ export function LoginScreen({
   const unmountedRef = useRef(false);
   const stayRef = useRef(stay);
   stayRef.current = stay;
-  const subViewRef = useRef(subView);
-  subViewRef.current = subView;
+  const qrStateRef = useRef<QrUiState>(qrState);
+  qrStateRef.current = qrState;
 
   const activeQrRef = useRef<ActiveQrAttempt | null>(null);
   const outgoingQrRef = useRef<ActiveQrAttempt | null>(null);
@@ -339,6 +337,8 @@ export function LoginScreen({
       const params = new URLSearchParams(window.location.search);
       if (params.get('mode') === 'recovery') {
         window.history.replaceState({}, '', '/login?help');
+      } else if (params.has('key')) {
+        window.history.replaceState({}, '', '/login');
       }
     }
     void loadOptions();
@@ -424,7 +424,7 @@ export function LoginScreen({
           return;
         }
         setQrState('error');
-        setQrError(err instanceof Error ? err.message : 'Could not prepare a sign-in code.');
+        setQrError(sanitizeAuthError(err, 'Could not prepare a sign-in code.'));
       } finally {
         qrStartingRef.current = false;
       }
@@ -523,13 +523,13 @@ export function LoginScreen({
           setQrState('expired');
         } else {
           setQrState('error');
-          setQrError(err instanceof Error ? err.message : 'Sign-in code ended. Show a new code to try again.');
+          setQrError(sanitizeAuthError(err, 'Sign-in code ended. Show a new code to try again.'));
         }
       }
     };
 
     const pollTimer = setInterval(() => {
-      if (stopped || unmountedRef.current) {
+      if (stopped || unmountedRef.current || document.visibilityState !== 'visible') {
         return;
       }
       const now = Date.now();
@@ -577,25 +577,35 @@ export function LoginScreen({
       }
     }, 1000);
 
-    const handleVisibility = () => {
-      if (document.visibilityState !== 'visible' || stopped || unmountedRef.current) {
-        return;
-      }
-      const now = Date.now();
-      const current = activeQrRef.current;
-      if (!current || now >= current.renewAtMs || now >= current.deadlineMs) {
-        void startQrAttempt({ isAutoRenewal: true });
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-
     return () => {
       stopped = true;
       clearInterval(pollTimer);
       clearInterval(tickTimer);
-      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [cancelAllPendingQr, client, finishAndReturn, handleSignedIn, qrState, shouldRunQr, startQrAttempt]);
+
+  useEffect(() => {
+    if (!shouldRunQr) {
+      return;
+    }
+    const handleVisibility = () => {
+      if (document.visibilityState !== 'visible' || unmountedRef.current) {
+        return;
+      }
+      if (qrStateRef.current !== 'pending' && qrStateRef.current !== 'expired') {
+        return;
+      }
+      const now = Date.now();
+      const current = activeQrRef.current;
+      if (qrStateRef.current === 'expired' || !current || now >= current.renewAtMs || now >= current.deadlineMs) {
+        void startQrAttempt({ isAutoRenewal: true });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [shouldRunQr, startQrAttempt]);
 
   useEffect(() => {
     if (qrState !== 'locked' || qrLockoutSeconds <= 0) {
@@ -815,7 +825,7 @@ export function LoginScreen({
       setPasskeyHint();
       await finishAndReturn();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not set up fingerprint sign-in.');
+      setError(sanitizeAuthError(err, 'Could not set up fingerprint sign-in.'));
     } finally {
       setEnrollingKey(false);
     }
@@ -1146,7 +1156,7 @@ export function LoginScreen({
           )}
 
           <div className="signin-stack">
-            <a href="aura://open" className="btn btn-primary signin-primary-btn" data-testid="open-aura-app-btn">
+            <a href="aura://web-login" className="btn btn-primary signin-primary-btn" data-testid="open-aura-app-btn">
               <SmartphoneIcon size={18} />
               <span>Open in the Aura app</span>
             </a>
@@ -1160,7 +1170,12 @@ export function LoginScreen({
             </button>
             <span className="signin-stay-hint">
               Don&apos;t have the app yet?{' '}
-              <a href="https://aura.sh/app" target="_blank" rel="noreferrer" data-testid="get-aura-app-link">
+              <a
+                href="https://github.com/anggasct/aura/releases/latest"
+                target="_blank"
+                rel="noreferrer"
+                data-testid="get-aura-app-link"
+              >
                 Get the Aura app
               </a>
             </span>
@@ -1397,13 +1412,16 @@ export function LoginScreen({
       {qrState === 'locked' && (
         <div className="signin-row" data-testid="qr-locked-state">
           <span className="signin-stay-hint" role="alert">
-            Too many tries. Wait {formatRetryDuration(qrLockoutSeconds || 60)} before trying again.
+            {qrLockoutSeconds > 0
+              ? `Too many tries. Wait ${formatRetryDuration(qrLockoutSeconds)} before trying again.`
+              : 'You can try again now.'}
           </span>
           {qrLockoutSeconds === 0 && (
             <button
               type="button"
               className="btn btn-primary btn-sm"
               onClick={() => void startQrAttempt({ resetRenewals: true })}
+              data-testid="qr-lockout-retry-btn"
             >
               Try again
             </button>

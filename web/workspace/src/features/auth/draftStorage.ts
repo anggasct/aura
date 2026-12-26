@@ -20,6 +20,14 @@ interface InMemoryDraftKeyState {
 }
 
 let inMemoryDraftKey: InMemoryDraftKeyState | null = null;
+let globalDraftGen = 0;
+const sessionDraftGen = new Map<string, number>();
+
+function bumpSessionDraftGen(chatSessionId: string): number {
+  const next = (sessionDraftGen.get(chatSessionId) ?? 0) + 1;
+  sessionDraftGen.set(chatSessionId, next);
+  return next;
+}
 
 function draftStorageKey(chatSessionId: string): string {
   return `${DRAFT_STORAGE_PREFIX}${chatSessionId}`;
@@ -68,6 +76,7 @@ export async function setInMemoryDraftKey(
 }
 
 export function clearInMemoryDraftKey(): void {
+  globalDraftGen += 1;
   inMemoryDraftKey = null;
 }
 
@@ -106,10 +115,13 @@ export async function saveEncryptedDraft(params: {
     return true;
   }
   const subtle = getSubtleCrypto();
-  if (!subtle || !inMemoryDraftKey || inMemoryDraftKey.ownerId !== ownerId) {
+  const activeKey = inMemoryDraftKey;
+  if (!subtle || !activeKey || activeKey.ownerId !== ownerId) {
     return false;
   }
 
+  const startGlobalGen = globalDraftGen;
+  const startSessionGen = sessionDraftGen.get(chatSessionId) ?? 0;
   const key = draftStorageKey(chatSessionId);
   const iv = new Uint8Array(new ArrayBuffer(IV_LENGTH_BYTES));
   globalThis.crypto.getRandomValues(iv);
@@ -119,12 +131,19 @@ export async function saveEncryptedDraft(params: {
   try {
     const encrypted = await subtle.encrypt(
       { name: 'AES-GCM', iv, additionalData: aad },
-      inMemoryDraftKey.key,
+      activeKey.key,
       plaintext,
     );
+    if (
+      globalDraftGen !== startGlobalGen ||
+      (sessionDraftGen.get(chatSessionId) ?? 0) !== startSessionGen ||
+      inMemoryDraftKey !== activeKey
+    ) {
+      return false;
+    }
     const record: EncryptedDraftRecord = {
       v: 1,
-      kv: inMemoryDraftKey.keyVersion,
+      kv: activeKey.keyVersion,
       iv: bytesToBase64(iv),
       ct: bytesToBase64(new Uint8Array(encrypted)),
       saved_at: nowMs,
@@ -205,6 +224,7 @@ export function clearEncryptedDraft(chatSessionId: string): void {
   if (!chatSessionId) {
     return;
   }
+  bumpSessionDraftGen(chatSessionId);
   const key = draftStorageKey(chatSessionId);
   getStorage('session')?.removeItem(key);
   getStorage('local')?.removeItem(key);
@@ -212,6 +232,7 @@ export function clearEncryptedDraft(chatSessionId: string): void {
 
 export function clearAllEncryptedDrafts(): void {
   clearInMemoryDraftKey();
+  sessionDraftGen.clear();
   for (const kind of ['session', 'local'] as const) {
     const storage = getStorage(kind);
     if (!storage) {

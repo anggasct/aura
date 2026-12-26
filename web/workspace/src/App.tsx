@@ -81,6 +81,7 @@ import {
   dismissPasskeyPrompt,
   isPasskeyPromptDismissed,
   readAuthNotice,
+  sanitizeAuthError,
   sanitizeReturnUrl,
   saveAuthNotice,
   setPasskeyHint,
@@ -1245,8 +1246,10 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [me, setMe] = useState<WebMeResponse | null>(null);
   const [desktopDisconnectNotice, setDesktopDisconnectNotice] = useState<string | null>(null);
   const [desktopRevoked, setDesktopRevoked] = useState(false);
+  const [desktopAutoRetry, setDesktopAutoRetry] = useState(false);
   const [pendingBrowserLogin, setPendingBrowserLogin] = useState<WebBrowserLoginPendingPayload | null>(null);
   const [draftKeyReady, setDraftKeyReady] = useState(false);
+  const authSessionGenRef = useRef(0);
   const [wsStatus, setWsStatus] = useState<RealtimeStatus>('closed');
   const [personas, setPersonas] = useState<PersonaSummary[]>([]);
   const [defaultAgentId, setDefaultAgentId] = useState('main');
@@ -1846,9 +1849,12 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           }
         }
         const profile = await client.getMe();
+        const sessionGen = ++authSessionGenRef.current;
         setMe(profile);
         setDesktopDisconnectNotice(null);
         setDesktopRevoked(false);
+        setDesktopAutoRetry(false);
+        setPasskeyBannerDismissed(isPasskeyPromptDismissed());
         clearAuthNotice();
         if (profile.platform === 'web' && profile.passkey_enrolled) {
           setPasskeyHint();
@@ -1856,9 +1862,22 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         if (client.bridge.mode === 'web' && profile.owner_id) {
           void client
             .getWebDraftKey()
-            .then((dk) => setInMemoryDraftKey(profile.owner_id, dk.key_b64, dk.key_version))
-            .then((ready) => setDraftKeyReady(ready))
-            .catch(() => setDraftKeyReady(false));
+            .then(async (dk) => {
+              if (authSessionGenRef.current !== sessionGen) {
+                return false;
+              }
+              return setInMemoryDraftKey(profile.owner_id, dk.key_b64, dk.key_version);
+            })
+            .then((ready) => {
+              if (authSessionGenRef.current === sessionGen) {
+                setDraftKeyReady(ready);
+              }
+            })
+            .catch(() => {
+              if (authSessionGenRef.current === sessionGen) {
+                setDraftKeyReady(false);
+              }
+            });
         } else {
           setDraftKeyReady(false);
         }
@@ -1878,6 +1897,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         setAuthRoute(null);
         await loadWorkspaceData();
       } catch (err) {
+        authSessionGenRef.current += 1;
         setMe(null);
         clearInMemoryDraftKey();
         setDraftKeyReady(false);
@@ -1886,6 +1906,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             if (err.code === 'device_revoked') {
               saveAuthNotice({ kind: 'revoked' });
               setDesktopRevoked(true);
+              setDesktopAutoRetry(false);
               setDesktopDisconnectNotice(null);
               setAuthRoute('login');
               return;
@@ -1897,10 +1918,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             }
           }
           setDesktopRevoked(false);
+          setDesktopAutoRetry(true);
           setDesktopDisconnectNotice(
-            err instanceof Error
-              ? err.message
-              : 'Could not reach your Aura. Try again or pick another Aura.',
+            sanitizeAuthError(err, 'Could not reach your Aura. Try again or pick another Aura.'),
           );
           setAuthRoute('login');
         } else if (authRoute === null) {
@@ -1908,7 +1928,11 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           if (err instanceof AuraApiError && err.status === 401) {
             if (err.code === 'device_revoked') {
               saveAuthNotice({ kind: 'revoked' });
-            } else if (err.code === 'session_expired' || err.code === 'session_idle_expired') {
+            } else if (
+              err.code === 'device_idle_expired' ||
+              err.code === 'session_expired' ||
+              err.code === 'session_idle_expired'
+            ) {
               saveAuthNotice({ kind: 'expired' });
             }
             const setup = await client.getSetupStatus().catch(() => ({ unclaimed: false }));
@@ -1928,23 +1952,52 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   }, [client, authRoute, loadWorkspaceData, navigate]);
 
   const handleDesktopDisconnect = useCallback(async () => {
+    authSessionGenRef.current += 1;
     transportRef.current?.close();
+    transportRef.current = null;
     let disconnectMessage = 'Disconnected from Aura. Pick an Aura below or reconnect.';
     try {
       await client.bridge.disconnectProfile?.({ clearCredentials: false });
     } catch (err) {
-      disconnectMessage =
-        err instanceof Error ? err.message : 'Disconnected from Aura. Pick an Aura below or reconnect.';
+      disconnectMessage = sanitizeAuthError(
+        err,
+        'Disconnected from Aura. Pick an Aura below or reconnect.',
+      );
     } finally {
       client.bridge.setCsrfToken(null);
       attachTelemetryClient(null);
       clearAuthNotice();
       setDesktopRevoked(false);
+      setDesktopAutoRetry(false);
       setMe(null);
       setDesktopDisconnectNotice(disconnectMessage);
       setAuthRoute('login');
     }
   }, [client]);
+
+  const prepareExplicitWebSignOut = useCallback(() => {
+    authSessionGenRef.current += 1;
+    transportRef.current?.close();
+    transportRef.current = null;
+    attachTelemetryClient(null);
+    clearAllEncryptedDrafts();
+    clearAuthNotice();
+    setDraftKeyReady(false);
+    setPendingBrowserLogin(null);
+  }, []);
+
+  const handleExplicitWebSignOut = useCallback(async () => {
+    prepareExplicitWebSignOut();
+    try {
+      await client.logout();
+    } catch {
+    } finally {
+      clearAllEncryptedDrafts();
+      clearAuthNotice();
+      setMe(null);
+      navigate('/login');
+    }
+  }, [client, navigate, prepareExplicitWebSignOut]);
 
   useEffect(() => {
     if (authRoute === 'setup' || authRoute === 'login') {
@@ -1956,20 +2009,32 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
 
   useEffect(() => {
     if (!me) return;
+    const wsGen = authSessionGenRef.current;
     const transport = client.bridge.connectRealtime({
-      onStatusChange: (st) => {
+      onStatusChange: (st, closeReason) => {
+        if (authSessionGenRef.current !== wsGen) return;
         setWsStatus(st);
         if (st === 'revoked') {
+          authSessionGenRef.current += 1;
+          const isIdleOrMaxEnded =
+            closeReason === 'web_session_ended' || closeReason === 'device_session_ended';
           if (!readAuthNotice()) {
-            saveAuthNotice({ kind: 'revoked' });
+            saveAuthNotice({ kind: isIdleOrMaxEnded ? 'expired' : 'revoked' });
           }
           clearInMemoryDraftKey();
           setDraftKeyReady(false);
           setPendingBrowserLogin(null);
           setMe(null);
           if (client.bridge.mode === 'tauri') {
-            setDesktopRevoked(true);
-            setDesktopDisconnectNotice(null);
+            if (isIdleOrMaxEnded) {
+              setDesktopRevoked(false);
+              setDesktopAutoRetry(false);
+              setDesktopDisconnectNotice('Your connection ended. Try again or pick another Aura.');
+            } else {
+              setDesktopRevoked(true);
+              setDesktopAutoRetry(false);
+              setDesktopDisconnectNotice(null);
+            }
             setAuthRoute('login');
           } else {
             captureReturnUrlFromWindow();
@@ -2019,6 +2084,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         setInboundAudioFrame(audioFrame);
       },
       onFrame: (frame) => {
+        if (authSessionGenRef.current !== wsGen) return;
         const payload = (frame.payload || {}) as Record<string, unknown>;
         if (frame.stream === 'chat') {
           const sid = frame.session_id || String(payload.session_id || '');
@@ -3875,9 +3941,11 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           client={client}
           reason={desktopDisconnectNotice}
           revoked={desktopRevoked}
+          autoRetry={desktopAutoRetry}
           onConnected={async () => {
             setDesktopDisconnectNotice(null);
             setDesktopRevoked(false);
+            setDesktopAutoRetry(false);
             navigate('/');
           }}
         />
@@ -3887,6 +3955,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       <LoginScreen
         client={client}
         onAuthenticated={async (returnTo) => {
+          setPasskeyBannerDismissed(isPasskeyPromptDismissed());
           navigate(sanitizeReturnUrl(returnTo));
         }}
         onNavigate={navigate}
@@ -4402,18 +4471,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     aria-label="Sign out"
                     title="Sign out"
                     onClick={() => {
-                      void client
-                        .logout()
-                        .catch(() => undefined)
-                        .finally(() => {
-                          attachTelemetryClient(null);
-                          clearAllEncryptedDrafts();
-                          clearAuthNotice();
-                          setDraftKeyReady(false);
-                          setPendingBrowserLogin(null);
-                          setMe(null);
-                          navigate('/login');
-                        });
+                      void handleExplicitWebSignOut();
                     }}
                   >
                     <LogOutIcon size={15} />
@@ -4791,7 +4849,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           me.stay === true &&
           isWebAuthnSupported() &&
           (typeof window === 'undefined' || window.isSecureContext !== false) &&
-          !passkeyBannerDismissed && (
+          !passkeyBannerDismissed &&
+          !isPasskeyPromptDismissed() && (
             <div style={{ padding: '10px 24px 0' }}>
               <div className="passkey-prompt-banner" role="region" aria-label="Fingerprint sign-in" data-testid="workspace-passkey-prompt-banner">
                 <span className="row-actions" style={{ gap: 8 }}>
@@ -5150,6 +5209,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                         Array.isArray(me.capabilities) &&
                         me.capabilities.includes('config_admin'),
                     )}
+                    browserLoginPendingActive={pendingBrowserLogin !== null}
                     meshStatus={me.mesh_status}
                     personas={personas}
                     nodeTargets={nodeTargets}
@@ -5173,17 +5233,17 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                         window.history.replaceState({}, '', `/settings/${sec}`);
                       }
                     }}
+                    onBeforeSignOutCurrent={() => {
+                      if (client.bridge.mode !== 'tauri') {
+                        prepareExplicitWebSignOut();
+                      }
+                    }}
                     onSignedOutCurrent={() => {
                       if (client.bridge.mode === 'tauri') {
                         void handleDesktopDisconnect();
                         return;
                       }
-                      transportRef.current?.close();
-                      attachTelemetryClient(null);
-                      clearAllEncryptedDrafts();
-                      clearAuthNotice();
-                      setDraftKeyReady(false);
-                      setPendingBrowserLogin(null);
+                      prepareExplicitWebSignOut();
                       setMe(null);
                       navigate('/login');
                     }}
@@ -5415,6 +5475,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       />
       {pendingBrowserLogin && (
         <BrowserLoginApprovalModal
+          key={pendingBrowserLogin.login_id}
           client={client}
           pending={pendingBrowserLogin}
           onClose={() => setPendingBrowserLogin(null)}

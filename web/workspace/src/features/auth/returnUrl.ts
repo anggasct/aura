@@ -6,6 +6,8 @@ export const AUTH_NOTICE_STORAGE_KEY = 'aura.auth_notice';
 const PASSKEY_PROMPT_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const SCHEME_PREFIX_RE = /(?:^|\/)(?:https?|javascript|data|vbscript|file|blob):/i;
+const BANNED_AUTH_COPY_RE =
+  /\b(?:session|sessions|cookie|cookies|token|tokens|passkey|passkeys|cli|station|stations|httponly)\b/i;
 const DISALLOWED_RETURN_PREFIXES = ['/login', '/pair', '/setup'];
 
 export interface StoredAuthNotice {
@@ -36,6 +38,7 @@ export function sanitizeReturnUrl(raw: string | null | undefined): string {
   }
   if (
     CONTROL_CHAR_RE.test(decoded) ||
+    decoded.includes('\\') ||
     decoded.startsWith('//') ||
     decoded.startsWith('/\\') ||
     SCHEME_PREFIX_RE.test(trimmed) ||
@@ -48,13 +51,24 @@ export function sanitizeReturnUrl(raw: string | null | undefined): string {
     if (parsed.origin !== 'https://aura.invalid') {
       return '/';
     }
+    if (!parsed.pathname.startsWith('/') || parsed.pathname.startsWith('//') || parsed.pathname.includes('\\')) {
+      return '/';
+    }
     const lowerPath = parsed.pathname.toLowerCase();
     for (const prefix of DISALLOWED_RETURN_PREFIXES) {
       if (lowerPath === prefix || lowerPath.startsWith(`${prefix}/`)) {
         return '/';
       }
     }
-    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    const result = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    if (!result.startsWith('/') || result.startsWith('//') || result.includes('\\')) {
+      return '/';
+    }
+    const recheck = new URL(result, 'https://aura.invalid');
+    if (recheck.origin !== 'https://aura.invalid') {
+      return '/';
+    }
+    return result;
   } catch {
     return '/';
   }
@@ -284,4 +298,18 @@ export function formatRetryDuration(seconds: number): string {
   }
   const mins = Math.ceil(clamped / 60);
   return `${mins} minute${mins === 1 ? '' : 's'}`;
+}
+
+export function sanitizeAuthError(err: unknown, fallback: string): string {
+  const raw = typeof err === 'string' ? err.trim() : err instanceof Error ? err.message.trim() : '';
+  if (!raw) {
+    return fallback;
+  }
+  if (/cancelled|canceled|abort/i.test(raw) && /passkey|webauthn|credential|fingerprint/i.test(raw)) {
+    return 'Fingerprint confirmation was cancelled.';
+  }
+  if (BANNED_AUTH_COPY_RE.test(raw)) {
+    return fallback;
+  }
+  return raw;
 }

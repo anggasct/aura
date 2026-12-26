@@ -16,6 +16,7 @@ import {
   computeSkewSafeDurationSeconds,
   formatPlainWhere,
   formatTechnicalWhereNote,
+  sanitizeAuthError,
 } from './returnUrl';
 
 function formatTimer(seconds: number): string {
@@ -67,7 +68,7 @@ export function LetAnotherBrowserInModal({ client, onClose }: LetAnotherBrowserI
       if (err instanceof AuraApiError && err.code === 'unlock_proof_required') {
         setError('Set up fingerprint sign-in on this browser first, or use your phone.');
       } else {
-        setError(err instanceof Error ? err.message : 'Could not confirm with fingerprint.');
+        setError(sanitizeAuthError(err, 'Could not confirm with fingerprint.'));
       }
     } finally {
       setBusy(false);
@@ -251,7 +252,7 @@ export function BrowserLoginApprovalModal({
       } else if (err instanceof AuraApiError && (err.code === 'qr_login_not_pending' || err.status === 410)) {
         setOutcome('expired');
       } else {
-        setError(err instanceof Error ? err.message : 'Could not complete approval.');
+        setError(sanitizeAuthError(err, 'Could not complete approval.'));
       }
     } finally {
       setBusy(false);
@@ -265,7 +266,7 @@ export function BrowserLoginApprovalModal({
       await client.rejectWebBrowserLogin(pending.login_id);
       setOutcome('rejected');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not refuse sign-in.');
+      setError(sanitizeAuthError(err, 'Could not refuse sign-in.'));
     } finally {
       setBusy(false);
     }
