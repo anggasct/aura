@@ -2437,18 +2437,14 @@ func (r childAgentToolResolver) EffectiveOwnerTools(agentID string) ([]string, b
 	if !ok || def.Audience != auraagent.AudienceOwner {
 		return nil, false
 	}
-	allowed := def.Tools
-	if ceiling, restricted := def.ToolCeiling(principal.ClassOwner); restricted {
-		allowed = ceiling
-	}
-	listed := len(allowed) > 0
-	knowledgeScope := def.KnowledgeFor(principal.ClassOwner)
+	policy := def.EffectiveToolsPolicy()
+	allowed, _ := def.ListedTools(principal.ClassOwner)
 	defs := r.broker.Definitions()
 	out := make([]string, 0, len(defs))
 	for i := range defs {
 		d := &defs[i]
 		if d.Name == codemode.ToolName {
-			if listed && slices.Contains(allowed, codemode.ToolName) {
+			if policy == auraagent.ToolsPolicyListed && slices.Contains(allowed, codemode.ToolName) {
 				out = append(out, d.Name)
 			}
 			continue
@@ -2457,19 +2453,19 @@ func (r childAgentToolResolver) EffectiveOwnerTools(agentID string) ([]string, b
 			continue
 		}
 		if d.Plugin != nil {
-			if def.ListsPlugin(d.Plugin.ID) && (!listed || tools.ListsPluginTool(allowed, d.Name, d.Plugin.ID)) {
+			if def.AllowsTool(principal.ClassOwner, d) {
 				out = append(out, d.Name)
 			}
 			continue
 		}
 		if d.Server != "" {
-			if tools.ListsTool(allowed, d.Name, d.Server) {
+			if def.AllowsTool(principal.ClassOwner, d) {
 				out = append(out, d.Name)
 			}
 			continue
 		}
 		if tools.IsKnowledgeTool(d.Name) {
-			if len(knowledgeScope) > 0 {
+			if def.AllowsTool(principal.ClassOwner, d) {
 				out = append(out, d.Name)
 			}
 			continue
@@ -2477,7 +2473,7 @@ func (r childAgentToolResolver) EffectiveOwnerTools(agentID string) ([]string, b
 		if d.OptIn {
 			continue
 		}
-		if !listed || slices.Contains(allowed, d.Name) {
+		if def.AllowsTool(principal.ClassOwner, d) {
 			out = append(out, d.Name)
 		}
 	}
@@ -4327,34 +4323,13 @@ func (r *codeModeToolResolver) AllowsTool(agentID string, class principal.Class,
 	if !ok {
 		return false
 	}
-	allowed, ok := persona.ListedTools(class)
-	if !ok {
-		return false
-	}
-	if def.Plugin != nil {
-		if !persona.ListsPlugin(def.Plugin.ID) {
-			return false
-		}
-		ceiling, restricted := persona.ToolCeiling(class)
-		return !restricted || tools.ListsPluginTool(ceiling, toolName, def.Plugin.ID)
-	}
-	if def.Server != "" {
-		list := persona.Tools
-		if ceiling, restricted := persona.ToolCeiling(class); restricted {
-			list = ceiling
-		}
-		return tools.ListsTool(list, toolName, def.Server)
-	}
-	if tools.IsKnowledgeTool(toolName) {
-		return len(persona.KnowledgeFor(class)) > 0
-	}
 	if def.Channel != "" {
 		return false
 	}
 	if def.OptIn {
-		return len(allowed) > 0 && def.OwnerOptIn && slices.Contains(allowed, toolName)
+		return persona.AllowsOptInTool(class, toolName, def.OwnerOptIn)
 	}
-	return len(allowed) == 0 || slices.Contains(allowed, toolName)
+	return persona.AllowsTool(class, def)
 }
 
 func (r *codeModeToolResolver) AllowsReadOperation(agentID, toolName string) bool {
@@ -4369,11 +4344,11 @@ func (r *codeModeToolResolver) AllowsReadOperation(agentID, toolName string) boo
 	if !ok || !operationGroupEnabled(r.cfg, group) {
 		return false
 	}
-	allowed, ok := persona.ListedTools(principal.ClassOwner)
-	if !ok {
+	if persona.EffectiveToolsPolicy() != auraagent.ToolsPolicyListed {
 		return false
 	}
-	if ceiling, restricted := persona.ToolCeiling(principal.ClassOwner); restricted && !slices.Contains(ceiling, toolName) {
+	allowed, ok := persona.ListedTools(principal.ClassOwner)
+	if !ok {
 		return false
 	}
 	return slices.Contains(allowed, tools.OperationSearchToolName) || slices.Contains(allowed, toolName)
@@ -13742,10 +13717,9 @@ func capabilityOperationChecker(cfg *appconfig.Config, resolveAgent func(string)
 				return false, err
 			}
 			if meta.exposure == operation.ExposureAgent {
-				if ceiling, restricted := def.ToolCeiling(principal.ClassOwner); restricted {
-					if !slices.Contains(ceiling, operation.ToolName(operationID)) {
-						return false, nil
-					}
+				allowed, ok := def.ListedTools(principal.ClassOwner)
+				if !ok || (!slices.Contains(allowed, operation.ToolName(operationID)) && !slices.Contains(allowed, tools.OperationSearchToolName)) {
+					return false, nil
 				}
 			}
 		}

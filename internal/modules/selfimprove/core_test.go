@@ -105,6 +105,7 @@ func TestValidateConfigPatchProtectedCoreAndSequences(t *testing.T) {
 		`{"models":{"routing":{"default":"fast"}}}`,
 		`{"self_improvement":{"enabled":true}}`,
 		`{"agents":{"definitions":[{"id":"main","tools":["exec"]}]}}`,
+		`{"personas":{"drafts":[{"id":"helper"}]}}`,
 		`{"knowledge":{"embedding":{"model":"x"}}}`,
 		`{"proactive":{"enabled":true}}`,
 		`{"proactive.check_interval":"30m"}`,

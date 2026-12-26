@@ -39,6 +39,10 @@ func TestToolsForExposesPluginToolsOnlyToPersonasListingThePlugin(t *testing.T) 
 			&auraagent.Definition{Plugins: []string{"weather"}}, principal.ClassOwner,
 			[]string{"read_file", "plugin_weather_forecast", "plugin_weather_alerts"},
 		},
+		"tools_policy none hides listed plugin tools": {
+			&auraagent.Definition{ToolsPolicy: auraagent.ToolsPolicyNone, Plugins: []string{"weather"}}, principal.ClassOwner,
+			nil,
+		},
 		"an unclassified turn sees the listed plugin": {
 			&auraagent.Definition{Plugins: []string{"mail"}}, "",
 			[]string{"read_file", "plugin_mail_read"},

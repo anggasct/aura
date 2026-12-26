@@ -52,6 +52,13 @@ const (
 	supportedVersion = 1
 )
 
+type PersonaToolsPolicyWarning struct {
+	PersonaID string `json:"persona_id"`
+	Path      string `json:"path"`
+	Inferred  string `json:"inferred"`
+	Message   string `json:"message"`
+}
+
 type LoadResult struct {
 	Config               *Config
 	Path                 string
@@ -59,6 +66,7 @@ type LoadResult struct {
 	CapabilityReport     capability.Report
 	CapabilityStateError error
 	Warnings             []string
+	PersonaWarnings      []PersonaToolsPolicyWarning
 }
 
 type LoadOptions struct {
@@ -218,6 +226,7 @@ func load(path string, options LoadOptions) (LoadResult, error) {
 	if err := loadPersonaSouls(cfg, resolved); err != nil {
 		return LoadResult{}, positionProblems(doc, err)
 	}
+	personaWarnings := inferPersonaToolsPolicy(cfg)
 	report, resolveErr, err := ResolveCapabilitiesWithOptions(cfg, options)
 	if err != nil {
 		return LoadResult{}, err
@@ -229,7 +238,36 @@ func load(path string, options LoadOptions) (LoadResult, error) {
 		CapabilityReport:     report,
 		CapabilityStateError: resolveErr,
 		Warnings:             envWarnings(cfg),
+		PersonaWarnings:      personaWarnings,
 	}, nil
+}
+
+func inferPersonaToolsPolicy(cfg *Config) []PersonaToolsPolicyWarning {
+	if cfg == nil || cfg.Agents == nil {
+		return nil
+	}
+	var warnings []PersonaToolsPolicyWarning
+	for i := range cfg.Agents.Definitions {
+		d := &cfg.Agents.Definitions[i]
+		if d.ToolsPolicy != "" {
+			continue
+		}
+		if len(d.Tools) > 0 {
+			d.ToolsPolicy = auraagent.ToolsPolicyListed
+			continue
+		}
+		if auraagent.IsBuiltinID(d.ID) {
+			continue
+		}
+		d.ToolsPolicy = auraagent.ToolsPolicyAll
+		warnings = append(warnings, PersonaToolsPolicyWarning{
+			PersonaID: d.ID,
+			Path:      fmt.Sprintf("agents.definitions[%d].tools_policy", i),
+			Inferred:  auraagent.ToolsPolicyAll,
+			Message:   fmt.Sprintf("persona %q has empty tools without tools_policy; inferring %q", d.ID, auraagent.ToolsPolicyAll),
+		})
+	}
+	return warnings
 }
 
 func validateLoaded(cfg *Config, doc *document, build capability.Build) error {

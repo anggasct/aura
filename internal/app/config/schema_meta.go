@@ -138,6 +138,8 @@ func exactFieldMeta(p string) (FieldMeta, bool) {
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "smarthome"}, true
 	case isSensitiveModelBaseURL(p):
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricSensitive, MeshScope: MeshScopeGlobal, Group: "models"}, true
+	case isOnLowerAgentField(p):
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricOnLower, MeshScope: MeshScopeGlobal, Group: "personas"}, true
 	case isSensitiveAgentField(p):
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricSensitive, MeshScope: MeshScopeGlobal, Group: "personas"}, true
 	}
@@ -151,6 +153,23 @@ func isSensitiveModelBaseURL(p string) bool {
 	return strings.HasPrefix(p, "models.providers.") || strings.HasPrefix(p, "models.definitions.")
 }
 
+func isOnLowerAgentField(p string) bool {
+	if !strings.HasPrefix(p, "agents.definitions.") {
+		return false
+	}
+	parts := strings.Split(p, ".")
+	if len(parts) < 3 {
+		return false
+	}
+	tail := parts[len(parts)-1]
+	switch tail {
+	case "tools", "tools_policy", "plugins", "delegates_to", "devices":
+		return true
+	default:
+		return false
+	}
+}
+
 func isSensitiveAgentField(p string) bool {
 	if !strings.HasPrefix(p, "agents.definitions.") {
 		return false
@@ -160,7 +179,7 @@ func isSensitiveAgentField(p string) bool {
 		return false
 	}
 	tail := parts[len(parts)-1]
-	if tail == "tools" || tail == "principal_tools" || tail == "public_tools" || tail == "audience" {
+	if tail == "principal_tools" || tail == "public_tools" || tail == "audience" {
 		return true
 	}
 	if len(parts) >= 4 && parts[len(parts)-2] == "a2a" && tail == "expose" {

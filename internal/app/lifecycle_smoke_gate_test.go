@@ -566,11 +566,12 @@ func TestLifecycleSmokeGateRealServerRestartConfigAndVisionTurn(t *testing.T) {
 		"agents": map[string]any{
 			"definitions": []any{
 				map[string]any{
-					"id":          "analyst",
-					"name":        "Analyst",
-					"description": "Evidence-driven persona",
-					"model_route": "primary",
-					"soul_file":   soulFilePath,
+					"id":           "analyst",
+					"name":         "Analyst",
+					"description":  "Evidence-driven persona",
+					"model_route":  "primary",
+					"soul_file":    soulFilePath,
+					"tools_policy": "none",
 				},
 			},
 		},

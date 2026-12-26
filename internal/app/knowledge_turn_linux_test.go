@@ -13,7 +13,9 @@ import (
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/turn/harness"
 )
@@ -154,8 +156,8 @@ func TestKBSearchToolReturnsNothingForAPersonaWithoutKnowledge(t *testing.T) {
 	rig := newKBSearchRig(t)
 	rig.add(t, "support", "support.md", "Refunds for premium plans: SUPPORT-REFUND-ANSWER.")
 	result, err := rig.call(t, "plain", principal.ClassOwner, `{"query":"refunds"}`)
-	if err != nil || len(result.Results) != 0 || result.Truncated {
-		t.Fatalf("result = %+v, %v, want an empty answer", result, err)
+	if !fault.HasCode(err, toolbroker.ResultToolTierDenied) || len(result.Results) != 0 || result.Truncated {
+		t.Fatalf("result = %+v, %v, want %s with empty results", result, err, toolbroker.ResultToolTierDenied)
 	}
 }
 

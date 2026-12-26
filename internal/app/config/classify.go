@@ -2,20 +2,25 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	yamlv3 "gopkg.in/yaml.v3"
 
 	appchannel "github.com/anggasct/aura/internal/channels/app"
 	"github.com/anggasct/aura/internal/modules/selfimprove"
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/configkit"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/security"
+	"github.com/anggasct/aura/internal/platform/tools"
 )
 
 type FieldDiff struct {
@@ -178,6 +183,12 @@ func ValidateAndClassifyPatch(current *EffectiveConfig, patch, domainOverrides m
 		return plan, nil
 	}
 	plan.ResultEffective = proposed
+
+	if policyErrs := detectMissingToolsPolicy(current.Config, proposed.Config); len(policyErrs) > 0 {
+		plan.Valid = false
+		plan.Errors = append(plan.Errors, policyErrs...)
+		return plan, nil
+	}
 
 	if fileErrs := detectForbiddenNewFileSecretRefs(current, sanitizedPatch, proposed); len(fileErrs) > 0 {
 		plan.Valid = false
@@ -385,12 +396,122 @@ func selfImproveZoneRank(level string) int {
 	}
 }
 
+func detectMissingToolsPolicy(before, after *Config) []ValidationFieldError {
+	if after == nil || after.Agents == nil {
+		return nil
+	}
+	beforeByID := map[string]*auraagent.Persona{}
+	if before != nil && before.Agents != nil {
+		for i := range before.Agents.Definitions {
+			d := &before.Agents.Definitions[i]
+			beforeByID[d.ID] = d
+		}
+	}
+	var errs []ValidationFieldError
+	for i := range after.Agents.Definitions {
+		d := &after.Agents.Definitions[i]
+		if d.ToolsPolicy != "" || len(d.Tools) > 0 {
+			continue
+		}
+		path := fmt.Sprintf("agents.definitions[%d].tools_policy", i)
+		b, existed := beforeByID[d.ID]
+		if !existed {
+			if !auraagent.IsBuiltinID(d.ID) {
+				errs = append(errs, ValidationFieldError{
+					Path:    path,
+					Message: "tools_policy is required when adding a persona with an empty tools list",
+					Code:    string(configcontrol.ErrorCodePersonaToolsPolicyRequired),
+				})
+			}
+			continue
+		}
+		if len(b.Tools) > 0 || (b.ToolsPolicy != "" && b.ToolsPolicy != auraagent.ToolsPolicyAll) {
+			errs = append(errs, ValidationFieldError{
+				Path:    path,
+				Message: "tools_policy is required when emptying or clearing a persona's tools policy",
+				Code:    string(configcontrol.ErrorCodePersonaToolsPolicyRequired),
+			})
+		}
+	}
+	return errs
+}
+
+type agentToolCatalogIndex struct {
+	builtinDefs     []tools.Definition
+	builtinNames    []string
+	builtinByName   map[string]tools.Definition
+	plainBuiltinSet map[string]bool
+	opByToolName    map[string]operation.Descriptor
+}
+
+var cachedAgentToolCatalog = sync.OnceValue(func() agentToolCatalogIndex {
+	builtinDefs := BuiltinToolDefinitions()
+	builtinNames := make([]string, 0, len(builtinDefs))
+	builtinByName := make(map[string]tools.Definition, len(builtinDefs))
+	plainBuiltinSet := make(map[string]bool, len(builtinDefs))
+	for i := range builtinDefs {
+		d := builtinDefs[i]
+		builtinNames = append(builtinNames, d.Name)
+		builtinByName[d.Name] = d
+		if d.Server == "" && !d.OptIn {
+			plainBuiltinSet[d.Name] = true
+		}
+	}
+	opDescs := OperationDescriptors()
+	opByToolName := make(map[string]operation.Descriptor, len(opDescs))
+	for _, desc := range opDescs {
+		opByToolName[operation.ToolName(desc.ID)] = desc
+	}
+	return agentToolCatalogIndex{
+		builtinDefs:     builtinDefs,
+		builtinNames:    builtinNames,
+		builtinByName:   builtinByName,
+		plainBuiltinSet: plainBuiltinSet,
+		opByToolName:    opByToolName,
+	}
+})
+
 func detectSensitiveAgentChanges(before, after *Config) []string {
 	if before == nil || after == nil {
 		return nil
 	}
+	hasBefore := before.Agents != nil && len(before.Agents.Definitions) > 0
+	hasAfter := after.Agents != nil && len(after.Agents.Definitions) > 0
+	if !hasBefore && !hasAfter {
+		return nil
+	}
+	cat := cachedAgentToolCatalog()
+	builtinDefs := cat.builtinDefs
+	builtinNames := cat.builtinNames
+	builtinByName := cat.builtinByName
+	plainBuiltinSet := cat.plainBuiltinSet
+	opByToolName := cat.opByToolName
+	isActingTool := func(name string) bool {
+		if name == tools.OperationSearchToolName {
+			return true
+		}
+		if tools.IsMCPEntry(name) || tools.IsPluginEntry(name) {
+			return true
+		}
+		if tools.IsOperationEntry(name) {
+			if desc, ok := opByToolName[name]; ok {
+				return desc.Risk != operation.RiskRead
+			}
+			return true
+		}
+		def, ok := builtinByName[name]
+		if !ok {
+			return true
+		}
+		return def.Effectful || def.StateChanging || def.RequiresApproval || def.ExternalDispatch || def.NoStandingGrant || def.FreshApproval || def.PreviewUntilApply || def.Orchestration
+	}
+
 	type agentSnap struct {
+		effPolicy      string
+		toolsPolicy    string
 		tools          []string
+		plugins        []string
+		delegatesTo    []string
 		principalTools []string
 		publicTools    []string
 		audience       string
@@ -403,25 +524,114 @@ func detectSensitiveAgentChanges(before, after *Config) []string {
 		}
 		for i := range cfg.Agents.Definitions {
 			d := &cfg.Agents.Definitions[i]
+			isBuiltin := auraagent.IsBuiltinID(d.ID)
+			effPolicy := d.EffectiveToolsPolicy(isBuiltin)
+			effTools := slices.Clone(d.Tools)
+			if isBuiltin && d.ToolsPolicy == "" && len(effTools) == 0 {
+				if bt, ok := auraagent.BuiltinToolsFor(d.ID, cmp.Or(d.Audience, auraagent.AudienceOwner), builtinNames, builtinDefs); ok {
+					effTools = bt
+				}
+			}
+			effPlugins := slices.Clone(d.Plugins)
+			if effPolicy == auraagent.ToolsPolicyNone {
+				effPlugins = nil
+			}
 			expose := d.A2A != nil && d.A2A.Expose
 			out[d.ID] = agentSnap{
-				tools:          d.Tools,
+				effPolicy:      effPolicy,
+				toolsPolicy:    d.ToolsPolicy,
+				tools:          effTools,
+				plugins:        effPlugins,
+				delegatesTo:    slices.Clone(d.DelegatesTo),
 				principalTools: d.PrincipalTools,
 				publicTools:    d.PublicTools,
-				audience:       d.Audience,
+				audience:       cmp.Or(d.Audience, auraagent.AudienceOwner),
 				a2aExpose:      expose,
 			}
+		}
+		return out
+	}
+	compareAgentActingRights := func(id string, b, a *agentSnap) []string {
+		var out []string
+		if b.effPolicy != auraagent.ToolsPolicyAll && a.effPolicy == auraagent.ToolsPolicyAll {
+			out = append(out, "agents.definitions."+id+".tools_policy")
+		} else if a.effPolicy == auraagent.ToolsPolicyListed {
+			beforeSet := map[string]bool{}
+			switch b.effPolicy {
+			case auraagent.ToolsPolicyAll:
+				beforeSet = plainBuiltinSet
+			case auraagent.ToolsPolicyListed:
+				for _, t := range b.tools {
+					beforeSet[t] = true
+				}
+			}
+			for _, t := range a.tools {
+				if !beforeSet[t] && isActingTool(t) {
+					out = append(out, "agents.definitions."+id+".tools")
+					break
+				}
+			}
+		}
+		for _, p := range a.plugins {
+			if !slices.Contains(b.plugins, p) {
+				out = append(out, "agents.definitions."+id+".plugins")
+				break
+			}
+		}
+		if !slices.Contains(b.delegatesTo, "*") {
+			for _, d := range a.delegatesTo {
+				if !slices.Contains(b.delegatesTo, d) {
+					out = append(out, "agents.definitions."+id+".delegates_to")
+					break
+				}
+			}
+		}
+		if !slices.Equal(b.principalTools, a.principalTools) {
+			out = append(out, "agents.definitions."+id+".principal_tools")
+		}
+		if !slices.Equal(b.publicTools, a.publicTools) {
+			out = append(out, "agents.definitions."+id+".public_tools")
+		}
+		if b.audience != a.audience {
+			out = append(out, "agents.definitions."+id+".audience")
+		}
+		if b.a2aExpose != a.a2aExpose {
+			out = append(out, "agents.definitions."+id+".a2a.expose")
 		}
 		return out
 	}
 	bMap := indexAgents(before)
 	aMap := indexAgents(after)
 	var reasons []string
-	for id, a := range aMap {
+	for id := range aMap {
+		a := aMap[id]
 		b, existed := bMap[id]
 		if !existed {
-			if len(a.tools) > 0 {
-				reasons = append(reasons, "agents.definitions."+id+".tools")
+			if bt, isBuiltin := auraagent.BuiltinToolsFor(id, cmp.Or(a.audience, auraagent.AudienceOwner), builtinNames, builtinDefs); isBuiltin {
+				b = agentSnap{
+					effPolicy: auraagent.ToolsPolicyListed,
+					tools:     bt,
+					audience:  auraagent.AudienceOwner,
+				}
+				existed = true
+			}
+		}
+		if !existed {
+			if a.effPolicy == auraagent.ToolsPolicyAll {
+				reasons = append(reasons, "agents.definitions."+id+".tools_policy")
+			} else if a.effPolicy == auraagent.ToolsPolicyListed {
+				for _, t := range a.tools {
+					if isActingTool(t) {
+						reasons = append(reasons, "agents.definitions."+id+".tools")
+						break
+					}
+				}
+			}
+			if len(a.plugins) > 0 {
+				reasons = append(reasons, "agents.definitions."+id+".plugins")
+			}
+			if len(a.delegatesTo) > 0 {
+				reasons = append(reasons, "agents.definitions."+id+".delegates_to")
 			}
 			if len(a.principalTools) > 0 {
 				reasons = append(reasons, "agents.definitions."+id+".principal_tools")
@@ -429,7 +639,7 @@ func detectSensitiveAgentChanges(before, after *Config) []string {
 			if len(a.publicTools) > 0 {
 				reasons = append(reasons, "agents.definitions."+id+".public_tools")
 			}
-			if a.audience != "" && a.audience != "owner" {
+			if a.audience != "" && a.audience != auraagent.AudienceOwner {
 				reasons = append(reasons, "agents.definitions."+id+".audience")
 			}
 			if a.a2aExpose {
@@ -437,21 +647,23 @@ func detectSensitiveAgentChanges(before, after *Config) []string {
 			}
 			continue
 		}
-		if !slices.Equal(b.tools, a.tools) {
-			reasons = append(reasons, "agents.definitions."+id+".tools")
+		reasons = append(reasons, compareAgentActingRights(id, &b, &a)...)
+	}
+	for id := range bMap {
+		if _, stillPresent := aMap[id]; stillPresent {
+			continue
 		}
-		if !slices.Equal(b.principalTools, a.principalTools) {
-			reasons = append(reasons, "agents.definitions."+id+".principal_tools")
+		bt, isBuiltin := auraagent.BuiltinToolsFor(id, auraagent.AudienceOwner, builtinNames, builtinDefs)
+		if !isBuiltin {
+			continue
 		}
-		if !slices.Equal(b.publicTools, a.publicTools) {
-			reasons = append(reasons, "agents.definitions."+id+".public_tools")
+		b := bMap[id]
+		a := agentSnap{
+			effPolicy: auraagent.ToolsPolicyListed,
+			tools:     bt,
+			audience:  auraagent.AudienceOwner,
 		}
-		if b.audience != a.audience {
-			reasons = append(reasons, "agents.definitions."+id+".audience")
-		}
-		if b.a2aExpose != a.a2aExpose {
-			reasons = append(reasons, "agents.definitions."+id+".a2a.expose")
-		}
+		reasons = append(reasons, compareAgentActingRights(id, &b, &a)...)
 	}
 	slices.Sort(reasons)
 	return reasons

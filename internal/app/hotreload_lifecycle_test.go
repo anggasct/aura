@@ -886,11 +886,12 @@ func TestKnowledgeBaseActivatesAndUpdatesScopesOnPersonaHotReload(t *testing.T) 
 		"agents": map[string]any{
 			"definitions": []any{
 				map[string]any{
-					"id":          "aura",
-					"name":        "Aura",
-					"description": "Assistant with handbook scope",
-					"soul":        "You are Aura.",
-					"knowledge":   []any{"handbook"},
+					"id":           "aura",
+					"name":         "Aura",
+					"description":  "Assistant with handbook scope",
+					"soul":         "You are Aura.",
+					"tools_policy": "none",
+					"knowledge":    []any{"handbook"},
 				},
 			},
 		},

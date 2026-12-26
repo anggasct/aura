@@ -31,6 +31,7 @@ func renamedCapabilityRateField(key string) (string, bool) {
 
 type unknownKeyWalk struct {
 	doc      *document
+	index    fieldIndex
 	problems []error
 }
 
@@ -41,7 +42,11 @@ type keyScope struct {
 }
 
 func reportUnknownKeys(doc *document, input map[string]any) []error {
-	walk := unknownKeyWalk{doc: doc}
+	return reportUnknownKeysWithIndex(doc, input, configIndex)
+}
+
+func reportUnknownKeysWithIndex(doc *document, input map[string]any, index fieldIndex) []error {
+	walk := unknownKeyWalk{doc: doc, index: index}
 	walk.fields(input, keyScope{})
 	return walk.problems
 }
@@ -50,7 +55,7 @@ func (w *unknownKeyWalk) fields(input map[string]any, scope keyScope) {
 	for _, key := range slices.Sorted(maps.Keys(input)) {
 		value := input[key]
 		child := keyScope{index: joinPath(scope.index, key), shown: joinPath(scope.shown, key)}
-		info, known := configIndex[child.index]
+		info, known := w.index[child.index]
 		if !known || strings.Contains(key, ".") {
 			msg := "unknown key"
 			if scope.index == "models.definitions.*.capabilities" {
@@ -79,7 +84,7 @@ func (w *unknownKeyWalk) value(value any, scope keyScope) {
 		}
 	case reflect.Map:
 		entries, isMap := value.(map[string]any)
-		element, indexed := configIndex[joinPath(scope.index, mapEntryWildcard)]
+		element, indexed := w.index[joinPath(scope.index, mapEntryWildcard)]
 		if !isMap || !indexed {
 			return
 		}

@@ -284,6 +284,19 @@ func (p definitionPolicy) ToolCeiling(agentID string, class principal.Class) ([]
 	return p.definition.ToolCeiling(class)
 }
 
+func (p definitionPolicy) AllowsOwnerTool(agentID string, definition *tools.Definition) (allowed, known bool) {
+	if p.definition == nil || agentID != p.definition.ID || definition == nil {
+		return false, false
+	}
+	if p.definition.AllowsTool(principal.ClassOwner, definition) {
+		return true, true
+	}
+	if definition.Operation != "" && p.definition.EffectiveToolsPolicy() == auraagent.ToolsPolicyListed && slices.Contains(p.definition.Tools, tools.OperationSearchToolName) {
+		return true, true
+	}
+	return false, true
+}
+
 func (definitionPolicy) StandingGrant(context.Context, string, string, string, string) (bool, error) {
 	return false, nil
 }

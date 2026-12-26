@@ -668,6 +668,9 @@ func logConfigResult(ctx context.Context, logger *slog.Logger, result *appconfig
 	for _, key := range result.Warnings {
 		logger.WarnContext(ctx, "unrecognized environment variable is ignored", "component", "config", "env", key)
 	}
+	for _, w := range result.PersonaWarnings {
+		logger.WarnContext(ctx, "persona omits tools_policy; inferring all plain tools", "component", "config", "persona_id", w.PersonaID, "path", w.Path, "inferred", w.Inferred)
+	}
 }
 
 func resolveLogging(cmd *cobra.Command, cfg *appconfig.Config) (level, format string) {

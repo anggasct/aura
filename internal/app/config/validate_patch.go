@@ -83,7 +83,12 @@ func validateEffectiveMergePatch(eff *EffectiveConfig, patchMap, domainOverrides
 	}
 	if !plan.Valid {
 		msgs := make([]string, 0, len(plan.Errors))
+		errCode := configkit.ErrorCodeInvalid
+		hasToolsPolicyErr := false
 		for _, fe := range plan.Errors {
+			if fe.Code == string(configcontrol.ErrorCodePersonaToolsPolicyRequired) {
+				hasToolsPolicyErr = true
+			}
 			if fe.Path != "" {
 				msgs = append(msgs, fe.Path+": "+fe.Message)
 			} else {
@@ -93,7 +98,10 @@ func validateEffectiveMergePatch(eff *EffectiveConfig, patchMap, domainOverrides
 		if len(msgs) == 0 {
 			msgs = append(msgs, "config merge patch validation failed")
 		}
-		return nil, fault.New(configkit.ErrorCodeInvalid, strings.Join(msgs, "; "))
+		if hasToolsPolicyErr {
+			return nil, fault.New(configcontrol.ErrorCodePersonaToolsPolicyRequired, strings.Join(msgs, "; "))
+		}
+		return nil, fault.New(errCode, strings.Join(msgs, "; "))
 	}
 	return plan, nil
 }

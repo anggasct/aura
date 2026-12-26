@@ -24,6 +24,7 @@ type Definition struct {
 	Description     string
 	Instructions    string
 	SoulFile        string
+	ToolsPolicy     string
 	Tools           []string
 	CoreTools       []string
 	RoutingTags     []string
@@ -94,9 +95,71 @@ func (d *Definition) Admits(class principal.Class) bool {
 	return classRank(class) <= audienceRank(d.Audience)
 }
 
+func effectiveToolsPolicy(policy string, toolList []string, isBuiltin bool) string {
+	switch policy {
+	case ToolsPolicyNone, ToolsPolicyListed, ToolsPolicyAll:
+		return policy
+	}
+	if len(toolList) > 0 {
+		return ToolsPolicyListed
+	}
+	if isBuiltin {
+		return ToolsPolicyListed
+	}
+	return ToolsPolicyAll
+}
+
+func validatePersonaToolsPolicy(policy string, toolList []string) (string, bool) {
+	if !ValidToolsPolicy(policy) {
+		return fmt.Sprintf("tools_policy must be %q, %q or %q", ToolsPolicyNone, ToolsPolicyListed, ToolsPolicyAll), false
+	}
+	if (policy == ToolsPolicyNone || policy == ToolsPolicyAll) && len(toolList) > 0 {
+		return fmt.Sprintf("tools_policy %q cannot be combined with an explicit tools list", policy), false
+	}
+	return "", true
+}
+
+func resolveOverrideTools(override *Persona, isBuiltin bool, inherited []string) (policy string, resolved []string, toolsInherited bool) {
+	if override == nil {
+		return ToolsPolicyNone, nil, false
+	}
+	policy = override.EffectiveToolsPolicy(isBuiltin)
+	switch policy {
+	case ToolsPolicyNone, ToolsPolicyAll:
+		return policy, nil, false
+	case ToolsPolicyListed:
+		if len(override.Tools) > 0 {
+			return ToolsPolicyListed, append([]string(nil), override.Tools...), false
+		}
+		if isBuiltin && override.ToolsPolicy == "" {
+			return ToolsPolicyListed, inherited, true
+		}
+		return ToolsPolicyListed, nil, false
+	default:
+		return ToolsPolicyNone, nil, false
+	}
+}
+
+func (p *Persona) EffectiveToolsPolicy(isBuiltin bool) string {
+	if p == nil {
+		return ToolsPolicyNone
+	}
+	return effectiveToolsPolicy(p.ToolsPolicy, p.Tools, isBuiltin)
+}
+
+func (d *Definition) EffectiveToolsPolicy() string {
+	if d == nil {
+		return ToolsPolicyNone
+	}
+	return effectiveToolsPolicy(d.ToolsPolicy, d.Tools, false)
+}
+
 func (d *Definition) ToolCeiling(class principal.Class) (ceiling []string, restricted bool) {
 	switch class {
 	case principal.ClassOwner:
+		if d.EffectiveToolsPolicy() != ToolsPolicyListed {
+			return nil, false
+		}
 		return slices.Clone(d.Tools), false
 	case principal.ClassPublic:
 		return slices.Clone(d.PublicTools), true
@@ -106,25 +169,61 @@ func (d *Definition) ToolCeiling(class principal.Class) (ceiling []string, restr
 }
 
 func (d *Definition) ListedTools(class principal.Class) (allowed []string, ok bool) {
-	allowed = d.Tools
-	if class != "" {
-		ceiling, restricted := d.ToolCeiling(class)
-		if restricted {
-			allowed = ceiling
-			if len(allowed) == 0 {
+	if d == nil {
+		return nil, false
+	}
+	if class == "" || class == principal.ClassOwner {
+		switch d.EffectiveToolsPolicy() {
+		case ToolsPolicyNone:
+			return nil, false
+		case ToolsPolicyAll:
+			return nil, true
+		case ToolsPolicyListed:
+			if len(d.Tools) == 0 {
 				return nil, false
 			}
+			return slices.Clone(d.Tools), true
 		}
 	}
-	return allowed, true
+	ceiling, restricted := d.ToolCeiling(class)
+	if restricted && len(ceiling) == 0 {
+		return nil, false
+	}
+	return ceiling, true
 }
 
 func (d *Definition) OffersPlainTool(class principal.Class, name string) bool {
-	allowed, ok := d.ListedTools(class)
-	return ok && (len(allowed) == 0 || slices.Contains(allowed, name))
+	if class == "" {
+		class = principal.ClassOwner
+	}
+	return d.AllowsTool(class, &tools.Definition{Name: name})
 }
 
-func (d *Definition) StepToolAllowed(class principal.Class, tool *tools.Definition) bool {
+func (d *Definition) AllowsOptInTool(class principal.Class, name string, ownerEligible bool) bool {
+	if d == nil || class == "" {
+		return false
+	}
+	switch class {
+	case principal.ClassOwner:
+		if !ownerEligible || d.EffectiveToolsPolicy() != ToolsPolicyListed {
+			return false
+		}
+		return slices.Contains(d.Tools, name)
+	case principal.ClassTrusted, principal.ClassPublic:
+		ceiling, _ := d.ToolCeiling(class)
+		return slices.Contains(ceiling, name)
+	default:
+		return false
+	}
+}
+
+func (d *Definition) AllowsTool(class principal.Class, tool *tools.Definition) bool {
+	if d == nil || tool == nil {
+		return false
+	}
+	if class == principal.ClassOwner && d.EffectiveToolsPolicy() == ToolsPolicyNone {
+		return false
+	}
 	if tool.Channel == principal.ChannelEmail && class == principal.ClassPublic {
 		return false
 	}
@@ -154,16 +253,29 @@ func (d *Definition) StepToolAllowed(class principal.Class, tool *tools.Definiti
 	}
 	switch class {
 	case principal.ClassOwner:
-		if len(d.Tools) > 0 {
+		switch d.EffectiveToolsPolicy() {
+		case ToolsPolicyNone:
+			return false
+		case ToolsPolicyListed:
 			return tools.ListedInCeiling(d.Tools, tool.Name, tool)
+		case ToolsPolicyAll:
+			return tool.Server == "" && !tool.OptIn
+		default:
+			return false
 		}
-		return tool.Server == "" && !tool.OptIn
 	case principal.ClassTrusted, principal.ClassPublic:
 		ceiling, _ := d.ToolCeiling(class)
 		return tools.ListedInCeiling(ceiling, tool.Name, tool)
 	default:
 		return false
 	}
+}
+
+func (d *Definition) StepToolAllowed(class principal.Class, tool *tools.Definition) bool {
+	if class == "" {
+		return false
+	}
+	return d.AllowsTool(class, tool)
 }
 
 func (d *Definition) KnowledgeFor(class principal.Class) []string {
@@ -222,9 +334,16 @@ type Fingerprint struct {
 }
 
 func (d *Definition) Fingerprint() Fingerprint {
-	listed := slices.Clone(d.Tools)
-	slices.Sort(listed)
-	toolsText := strings.Join(listed, "\n")
+	policy := d.EffectiveToolsPolicy()
+	var listed []string
+	if policy == ToolsPolicyListed {
+		listed = slices.Clone(d.Tools)
+		slices.Sort(listed)
+	}
+	toolsText := "policy=" + policy
+	if len(listed) > 0 {
+		toolsText += "\n" + strings.Join(listed, "\n")
+	}
 	if len(d.Plugins) > 0 {
 		plugins := slices.Clone(d.Plugins)
 		slices.Sort(plugins)
@@ -256,6 +375,7 @@ func (d *Definition) EvalDigest() string {
 	}
 	canonical := strings.Join([]string{
 		fmt.Sprintf("soul=%q", d.Instructions),
+		fmt.Sprintf("tools_policy=%q", d.EffectiveToolsPolicy()),
 		"tools=" + sorted(d.Tools),
 		"principal_tools=" + sorted(d.PrincipalTools),
 		"public_tools=" + sorted(d.PublicTools),
@@ -319,6 +439,7 @@ func (d *Definition) clone() Definition {
 		Description:     d.Description,
 		Instructions:    d.Instructions,
 		SoulFile:        d.SoulFile,
+		ToolsPolicy:     d.ToolsPolicy,
 		Tools:           append([]string(nil), d.Tools...),
 		CoreTools:       slices.Clone(d.CoreTools),
 		RoutingTags:     append([]string(nil), d.RoutingTags...),

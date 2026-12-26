@@ -87,6 +87,9 @@ func ValidateGlobalPatchJSON(patchJSON string, secretScopeLookup SecretScopeLook
 	if err != nil {
 		return fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "decode global patch_json", err)
 	}
+	if err := configcontrol.ValidateGlobalPatchMap(patchMap, configcontrol.SecretScopeLookup(secretScopeLookup)); err != nil {
+		return err
+	}
 	errs := ValidateMeshScopePartition(MeshScopeGlobal, patchMap, nil, secretScopeLookup)
 	if len(errs) > 0 {
 		msgs := make([]string, 0, len(errs))

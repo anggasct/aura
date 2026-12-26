@@ -26,6 +26,12 @@ const (
 )
 
 const (
+	ToolsPolicyNone   = "none"
+	ToolsPolicyListed = "listed"
+	ToolsPolicyAll    = "all"
+)
+
+const (
 	MaxSoulBytes            = 32 << 10
 	MaxPersonaNameRunes     = 64
 	MaxPersonaMessageRunes  = 500
@@ -79,6 +85,7 @@ type Persona struct {
 	Instructions    string                  `json:"instructions"`
 	SoulFile        string                  `json:"soul_file"`
 	Soul            string                  `json:"soul,omitempty"`
+	ToolsPolicy     string                  `json:"tools_policy,omitempty"`
 	Tools           []string                `json:"tools"`
 	CoreTools       []string                `json:"core_tools,omitempty"`
 	RoutingTags     []string                `json:"routing_tags"`
@@ -156,6 +163,15 @@ func ValidPluginID(id string) bool {
 	return pluginID.MatchString(id)
 }
 
+func ValidToolsPolicy(policy string) bool {
+	switch policy {
+	case "", ToolsPolicyNone, ToolsPolicyListed, ToolsPolicyAll:
+		return true
+	default:
+		return false
+	}
+}
+
 func (c Config) Validate() error {
 	return errors.Join(c.validateNames(), c.validateAccess())
 }
@@ -192,6 +208,14 @@ func (c Config) validateAccess() error {
 			if definition.ShowInChat != nil && !*definition.ShowInChat {
 				return configkit.Field(field+".show_in_chat", fault.New(ErrorCodeDefinitionInvalid, "default persona \"main\" cannot be hidden from chat"))
 			}
+		}
+		switch definition.ToolsPolicy {
+		case "", ToolsPolicyNone, ToolsPolicyListed, ToolsPolicyAll:
+		default:
+			return configkit.Field(field+".tools_policy", fault.New(ErrorCodePersonaInvalid, fmt.Sprintf("must be %q, %q or %q", ToolsPolicyNone, ToolsPolicyListed, ToolsPolicyAll)))
+		}
+		if (definition.ToolsPolicy == ToolsPolicyNone || definition.ToolsPolicy == ToolsPolicyAll) && len(definition.Tools) > 0 {
+			return configkit.Field(field+".tools_policy", fault.New(ErrorCodePersonaInvalid, fmt.Sprintf("tools_policy %q cannot be combined with an explicit tools list", definition.ToolsPolicy)))
 		}
 		switch definition.Audience {
 		case "", AudienceOwner, AudienceTrusted, AudiencePublic:
