@@ -94,12 +94,7 @@ func TestNonBiometricDiarizationAndUnclearMarking(t *testing.T) {
 		Title:       "Budget Sync",
 		CaptureMode: CaptureModeLocalDevice,
 		DeviceID:    "dev-1",
-		Consent: ConsentAttestation{
-			JurisdictionMode:     JurisdictionAllParty,
-			ParticipantsNotified: true,
-			AllPartyConfirmed:    true,
-			DisclosureMethod:     DisclosureVerbalRoom,
-		},
+		Consent:     testValidConsent(t, svc, false, DisclosureVerbalRoom),
 	})
 	if err != nil {
 		t.Fatalf("StartMeeting: %v", err)

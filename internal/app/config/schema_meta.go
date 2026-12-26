@@ -195,6 +195,7 @@ func WiredHotReloadSections() []string {
 		"channels",
 		"diagnostics",
 		"logging",
+		"meetings",
 		"model_routes",
 		"models",
 		"privacy",
@@ -227,8 +228,10 @@ func sectionMeta(section string) FieldMeta {
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricOnLower, MeshScope: MeshScopeGlobal, Group: "self_improvement"}
 	case "reviewer":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricOnLower, MeshScope: MeshScopeGlobal, Group: "security"}
-	case "vision", "speech", "talk", "meetings":
+	case "vision", "speech", "talk":
 		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "media"}
+	case "meetings":
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "media"}
 	case "image_generation":
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "media"}
 	case "telephony":

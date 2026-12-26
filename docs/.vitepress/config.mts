@@ -26,6 +26,7 @@ export default withMermaid({
         items: [
           { text: 'Assistant & Automation', link: '/capabilities/agent-core' },
           { text: 'Projects, Coding & Voice', link: '/capabilities/tools-and-coding' },
+          { text: 'Meetings (Consent-First Notes)', link: '/guides/meetings' },
           { text: 'Memory & Knowledge', link: '/capabilities/memory-and-evolution' },
         ],
       },
@@ -80,6 +81,7 @@ export default withMermaid({
         items: [
           { text: 'Assistant & Automation', link: '/capabilities/agent-core' },
           { text: 'Projects, Coding & Voice', link: '/capabilities/tools-and-coding' },
+          { text: 'Meetings (Consent-First Notes)', link: '/guides/meetings' },
           { text: 'Memory & Knowledge', link: '/capabilities/memory-and-evolution' },
         ],
       },

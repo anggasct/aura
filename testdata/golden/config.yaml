@@ -576,7 +576,6 @@ meetings:
   max_session_cost_micros: 500000
   default_retention: 2160h0m0s
   confidential_retention: 168h0m0s
-  retain_audio_allowed: false
 limitations:
   enabled: true
   agent_reports_per_hour: 20

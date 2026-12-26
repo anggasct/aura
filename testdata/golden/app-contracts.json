@@ -9895,6 +9895,38 @@
       }
     },
     {
+      "id": "meetings.extend",
+      "group": "meetings",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "meeting_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "meeting_id",
+          "deadline_at",
+          "extension_count",
+          "max_extensions_remaining",
+          "cost_headroom_micros"
+        ]
+      }
+    },
+    {
       "id": "meetings.followup-apply",
       "group": "meetings",
       "exposure": "owner",
@@ -10050,6 +10082,171 @@
       }
     },
     {
+      "id": "meetings.notes-edit",
+      "group": "meetings",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "action",
+          "kind": "enum",
+          "required": true,
+          "enum": [
+            "add",
+            "delete",
+            "edit"
+          ]
+        },
+        {
+          "name": "due_date",
+          "kind": "string",
+          "required": false,
+          "max_length": 64
+        },
+        {
+          "name": "expected_revision",
+          "kind": "integer",
+          "required": false,
+          "minimum": 1
+        },
+        {
+          "name": "item_id",
+          "kind": "string",
+          "required": false,
+          "max_length": 128
+        },
+        {
+          "name": "kind",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "action_item",
+            "decision",
+            "note",
+            "open_question"
+          ]
+        },
+        {
+          "name": "meeting_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        },
+        {
+          "name": "owner_label",
+          "kind": "string",
+          "required": false,
+          "max_length": 128
+        },
+        {
+          "name": "text",
+          "kind": "string",
+          "required": false,
+          "max_length": 2000
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "id",
+          "kind",
+          "text",
+          "revision",
+          "deleted"
+        ]
+      }
+    },
+    {
+      "id": "meetings.pause",
+      "group": "meetings",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "meeting_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        },
+        {
+          "name": "reason",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "late_joiner",
+            "manual",
+            "phone_call"
+          ]
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "id",
+          "status",
+          "paused_at",
+          "disclosure_text"
+        ]
+      }
+    },
+    {
+      "id": "meetings.resume",
+      "group": "meetings",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "disclosure_hash",
+          "kind": "string",
+          "required": false,
+          "max_length": 64
+        },
+        {
+          "name": "meeting_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        },
+        {
+          "name": "reconfirmed",
+          "kind": "boolean",
+          "required": false
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "id",
+          "status",
+          "deadline_at"
+        ]
+      }
+    },
+    {
       "id": "meetings.search",
       "group": "meetings",
       "exposure": "agent",
@@ -10130,10 +10327,17 @@
           "required": false
         },
         {
-          "name": "device_id",
+          "name": "disclosure_hash",
+          "kind": "string",
+          "required": true,
+          "min_length": 64,
+          "max_length": 64
+        },
+        {
+          "name": "disclosure_locale",
           "kind": "string",
           "required": false,
-          "max_length": 128
+          "max_length": 32
         },
         {
           "name": "disclosure_method",
@@ -10156,10 +10360,20 @@
           ]
         },
         {
-          "name": "meeting_url",
+          "name": "listener_device_id",
           "kind": "string",
-          "required": false,
-          "max_length": 1024
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        },
+        {
+          "name": "listener_kind",
+          "kind": "enum",
+          "required": true,
+          "enum": [
+            "browser",
+            "device_node"
+          ]
         },
         {
           "name": "participants_notified",
@@ -10167,9 +10381,10 @@
           "required": true
         },
         {
-          "name": "retain_audio",
-          "kind": "boolean",
-          "required": false
+          "name": "project_id",
+          "kind": "string",
+          "required": false,
+          "max_length": 128
         },
         {
           "name": "title",
@@ -19958,7 +20173,7 @@
     {
       "method": "GET",
       "path": "/v1/app/meetings",
-      "auth": "web_session",
+      "auth": "owner_chat",
       "response_fields": [
         "meetings"
       ]
@@ -19966,13 +20181,14 @@
     {
       "method": "POST",
       "path": "/v1/app/meetings",
-      "auth": "web_session"
+      "auth": "owner_chat"
     },
     {
       "method": "DELETE",
       "path": "/v1/app/meetings/:meeting_id",
-      "auth": "web_session",
+      "auth": "owner_chat",
       "response_fields": [
+        "cloud_disclaimer",
         "erased",
         "meeting_id"
       ]
@@ -19980,45 +20196,174 @@
     {
       "method": "GET",
       "path": "/v1/app/meetings/:meeting_id",
-      "auth": "web_session"
+      "auth": "owner_chat"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/app/meetings/:meeting_id",
+      "auth": "owner_chat",
+      "request_fields": [
+        "extend_retention_days",
+        "project_id",
+        "title"
+      ]
     },
     {
       "method": "POST",
       "path": "/v1/app/meetings/:meeting_id/ask",
-      "auth": "web_session",
+      "auth": "owner_chat",
       "request_fields": [
         "question"
       ]
     },
     {
       "method": "POST",
+      "path": "/v1/app/meetings/:meeting_id/audio-chunks",
+      "auth": "owner_chat",
+      "response_fields": [
+        "accepted",
+        "chunk_seq",
+        "cost_micros",
+        "segment"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/meetings/:meeting_id/delete-preview",
+      "auth": "owner_chat",
+      "response_fields": [
+        "cloud_disclaimer",
+        "cloud_providers_used",
+        "draft_count",
+        "linked_memory_items",
+        "meeting_id",
+        "note_item_count",
+        "segment_count",
+        "speaker_count",
+        "title"
+      ]
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/app/meetings/:meeting_id/drafts/:draft_id",
+      "auth": "owner_chat",
+      "request_fields": [
+        "body",
+        "payload",
+        "recipients",
+        "subject",
+        "title"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/meetings/:meeting_id/drafts/:draft_id/apply",
+      "auth": "owner_chat"
+    },
+    {
+      "method": "POST",
       "path": "/v1/app/meetings/:meeting_id/drafts/:draft_id/send",
-      "auth": "web_session"
+      "auth": "owner_approvals"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/meetings/:meeting_id/extend",
+      "auth": "owner_chat",
+      "response_fields": [
+        "cost_headroom_micros",
+        "cost_micros",
+        "deadline_at",
+        "extension_count",
+        "max_cost_micros",
+        "max_extensions_remaining",
+        "meeting_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/meetings/:meeting_id/heartbeat",
+      "auth": "owner_chat"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/meetings/:meeting_id/notes/items",
+      "auth": "owner_chat",
+      "request_fields": [
+        "due_date",
+        "kind",
+        "owner_label",
+        "segment_seq",
+        "text",
+        "timestamp_ms"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/meetings/:meeting_id/notes/items/:item_id",
+      "auth": "owner_chat",
+      "response_fields": [
+        "deleted",
+        "id"
+      ]
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/app/meetings/:meeting_id/notes/items/:item_id",
+      "auth": "owner_chat",
+      "request_fields": [
+        "due_date",
+        "expected_revision",
+        "owner_label",
+        "text"
+      ]
     },
     {
       "method": "POST",
       "path": "/v1/app/meetings/:meeting_id/objection-disposition",
-      "auth": "web_session",
+      "auth": "owner_chat",
       "request_fields": [
         "disposition"
       ],
       "response_fields": [
+        "cloud_disclaimer",
         "disposition",
         "meeting_id"
       ]
     },
     {
+      "method": "POST",
+      "path": "/v1/app/meetings/:meeting_id/pause",
+      "auth": "owner_chat",
+      "request_fields": [
+        "reason"
+      ],
+      "response_fields": [
+        "disclosure",
+        "meeting"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/meetings/:meeting_id/resume",
+      "auth": "owner_chat",
+      "request_fields": [
+        "disclosure_hash",
+        "reconfirmed"
+      ]
+    },
+    {
       "method": "PATCH",
       "path": "/v1/app/meetings/:meeting_id/speakers/:label",
-      "auth": "web_session",
+      "auth": "owner_chat",
       "request_fields": [
-        "display_name"
+        "display_name",
+        "is_owner"
       ]
     },
     {
       "method": "POST",
       "path": "/v1/app/meetings/:meeting_id/stop",
-      "auth": "web_session",
+      "auth": "owner_chat",
       "request_fields": [
         "reason"
       ]
@@ -20026,9 +20371,66 @@
     {
       "method": "GET",
       "path": "/v1/app/meetings/:meeting_id/transcript",
-      "auth": "web_session",
+      "auth": "owner_chat",
       "response_fields": [
         "segments"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/meetings/capabilities",
+      "auth": "owner_chat",
+      "response_fields": [
+        "cloud_llm_provider_name",
+        "cloud_llm_ready",
+        "cloud_llm_retention_days",
+        "cloud_stt_provider_name",
+        "cloud_stt_ready",
+        "cloud_stt_retention_days",
+        "default_duration_seconds",
+        "default_jurisdiction",
+        "enabled",
+        "listeners",
+        "local_llm_model",
+        "local_llm_ready",
+        "local_stt_provider",
+        "local_stt_ready",
+        "max_session_cost_micros",
+        "private_ready"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/meetings/disclosure",
+      "auth": "owner_chat",
+      "response_fields": [
+        "disclosure_hash",
+        "disclosure_locale",
+        "disclosure_text",
+        "egress_providers",
+        "jurisdiction_mode"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/meetings/ignore",
+      "auth": "owner_chat",
+      "request_fields": [
+        "event_ref",
+        "scope",
+        "series_key"
+      ],
+      "response_fields": [
+        "ignored"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/meetings/upcoming",
+      "auth": "owner_chat",
+      "response_fields": [
+        "events",
+        "highlight_event"
       ]
     },
     {
@@ -21420,6 +21822,13 @@
       "diagnostics.client_error",
       "error",
       "inbox.changed",
+      "meeting.budget.warning",
+      "meeting.gap",
+      "meeting.notes.delta",
+      "meeting.qa.answer",
+      "meeting.segment",
+      "meeting.state",
+      "meeting.synthesis.ready",
       "message.accepted",
       "pong",
       "project.changed",
@@ -21441,6 +21850,9 @@
       "desktop.control.abort",
       "desktop.control.pause",
       "desktop.control.resume",
+      "meeting.objection",
+      "meeting.qa.ask",
+      "meeting.subscribe",
       "message.send",
       "ping",
       "turn.cancel"
@@ -21483,7 +21895,30 @@
     "legacy_secret_changed",
     "legacy_secret_not_found",
     "legacy_secret_still_referenced",
+    "meeting_approval_required",
+    "meeting_bot_rejected",
+    "meeting_bot_unsupported",
+    "meeting_budget_exceeded",
+    "meeting_confidential_local_only",
+    "meeting_conflict",
+    "meeting_consent_required",
+    "meeting_device_not_permitted",
+    "meeting_disabled",
+    "meeting_disclosure_stale",
+    "meeting_draft_payload_changed",
+    "meeting_duration_exceeded",
+    "meeting_listener_mismatch",
+    "meeting_local_llm_missing",
+    "meeting_local_stt_missing",
+    "meeting_max_duration_reached",
+    "meeting_not_capturing",
+    "meeting_not_found",
+    "meeting_owner_only",
+    "meeting_retain_audio_disallowed",
+    "meeting_stt_missing",
+    "meeting_unavailable",
     "not_found",
+    "note_revision_conflict",
     "operation_failed",
     "operation_not_exposed",
     "operation_not_found",

@@ -1790,6 +1790,30 @@ func (s *Store) CompleteUsageLog(ctx context.Context, id, status string, tainted
 	return nil
 }
 
+func (s *Store) AnonymizeMeetingUsageLogs(ctx context.Context, ownerID, meetingID string) error {
+	if s == nil || s.db == nil {
+		return newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	meetingID = strings.TrimSpace(meetingID)
+	if ownerID == "" || meetingID == "" {
+		return nil
+	}
+	sessionKey := "meeting:" + meetingID
+	likePattern := "%" + meetingID + "%"
+	_, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE device_node_usage_log
+		SET session_id = '', summary_redacted = 'erased'
+		WHERE owner_id = ?
+		  AND (session_id = ? OR summary_redacted LIKE ?)`,
+		ownerID, sessionKey, likePattern,
+	)
+	if err != nil {
+		return classifyDBErr("anonymize meeting usage logs", err)
+	}
+	return nil
+}
+
 type UsageLogFilter struct {
 	OwnerID      string
 	DeviceID     string

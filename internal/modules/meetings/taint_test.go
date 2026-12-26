@@ -30,6 +30,7 @@ func TestPromptInjectionZeroToolIsolationAndSessionTaint(t *testing.T) {
 		Config:       cfg,
 		Store:        store,
 		LocalCapture: capture,
+		STTRouter:    testLocalSTTRouter(),
 		Synthesizer:  synth,
 	})
 	if err != nil {
@@ -41,12 +42,7 @@ func TestPromptInjectionZeroToolIsolationAndSessionTaint(t *testing.T) {
 		Title:       "Vendor Call",
 		CaptureMode: CaptureModeLocalDevice,
 		DeviceID:    "dev-1",
-		Consent: ConsentAttestation{
-			JurisdictionMode:     JurisdictionAllParty,
-			ParticipantsNotified: true,
-			AllPartyConfirmed:    true,
-			DisclosureMethod:     DisclosureVerbalRoom,
-		},
+		Consent:     testValidConsent(t, svc, false, DisclosureVerbalRoom),
 	})
 	if err != nil {
 		t.Fatalf("StartMeeting: %v", err)

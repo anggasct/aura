@@ -39,9 +39,9 @@ func TestCalendarCorrelationAndStructuredSynthesis(t *testing.T) {
 		name: "local-llm",
 		replyText: `{
 			"executive_summary": "Aligned on Q4 launch date and follow-up email to Bob.",
-			"decisions": [{"summary": "Ship beta on Nov 15", "owner": "Alice", "timestamp_ms": 12000}],
-			"open_questions": [{"question": "Need legal signoff?", "asked_by": "Bob", "timestamp_ms": 25000}],
-			"action_items": [{"task": "Send beta checklist", "owner": "Alice", "due_date": "2026-11-10", "timestamp_ms": 30000}],
+			"decisions": [{"summary": "Ship beta on Nov 15", "owner": "Alice", "segment_seq": 1, "timestamp_ms": 12000}],
+			"open_questions": [{"question": "Need legal signoff?", "asked_by": "Bob", "segment_seq": 1, "timestamp_ms": 25000}],
+			"action_items": [{"task": "Send beta checklist", "owner": "Alice", "due_date": "2026-11-10", "segment_seq": 1, "timestamp_ms": 30000}],
 			"followup_drafts": [
 				{"kind": "email", "title": "Q4 Launch Recap", "recipients": ["bob@example.com"], "payload": {"subject": "Q4 Launch Recap", "body": "Hi Bob, confirming Nov 15."}},
 				{"kind": "task", "title": "Draft beta checklist", "recipients": [], "payload": {"due": "2026-11-10"}}
@@ -59,6 +59,7 @@ func TestCalendarCorrelationAndStructuredSynthesis(t *testing.T) {
 		Config:       cfg,
 		Store:        store,
 		LocalCapture: capture,
+		STTRouter:    testLocalSTTRouter(),
 		Synthesizer:  synth,
 		Calendar:     cal,
 	})
@@ -71,12 +72,7 @@ func TestCalendarCorrelationAndStructuredSynthesis(t *testing.T) {
 		CaptureMode:      CaptureModeLocalDevice,
 		DeviceID:         "dev-1",
 		CalendarEventRef: "evt-q4-plan",
-		Consent: ConsentAttestation{
-			JurisdictionMode:     JurisdictionAllParty,
-			ParticipantsNotified: true,
-			AllPartyConfirmed:    true,
-			DisclosureMethod:     DisclosureCalendarNoticeAndVerbal,
-		},
+		Consent:          testValidConsent(t, svc, false, DisclosureCalendarNoticeAndVerbal),
 	})
 	if err != nil {
 		t.Fatalf("StartMeeting: %v", err)

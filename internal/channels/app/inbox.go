@@ -139,6 +139,13 @@ type InboxAutomationDetail struct {
 	LastRunAt           *time.Time `json:"last_run_at,omitempty"`
 }
 
+type InboxMeetingExpiringDetail struct {
+	MeetingID    string    `json:"meeting_id"`
+	Title        string    `json:"title"`
+	ExpiresAt    time.Time `json:"expires_at"`
+	Confidential bool      `json:"confidential"`
+}
+
 type InboxReviewerSummary struct {
 	Signal         string   `json:"signal,omitempty"`
 	Summary        string   `json:"summary,omitempty"`
@@ -169,52 +176,53 @@ type InboxTechnicalDetails struct {
 }
 
 type InboxItem struct {
-	ID               string                  `json:"id"`
-	Kind             string                  `json:"kind"`
-	Group            string                  `json:"group"`
-	Status           string                  `json:"status"`
-	Title            string                  `json:"title"`
-	Subtitle         string                  `json:"subtitle,omitempty"`
-	Summary          string                  `json:"summary,omitempty"`
-	Why              string                  `json:"why,omitempty"`
-	Risk             string                  `json:"risk,omitempty"`
-	Impact           string                  `json:"impact,omitempty"`
-	Note             string                  `json:"note,omitempty"`
-	PreviewLines     []string                `json:"preview_lines,omitempty"`
-	OutsideContent   bool                    `json:"outside_content,omitempty"`
-	OutsideLabel     string                  `json:"outside_label,omitempty"`
-	FullViewRequired bool                    `json:"full_view_required,omitempty"`
-	UnlockRequired   bool                    `json:"unlock_required,omitempty"`
-	CanAllowStanding bool                    `json:"can_allow_standing,omitempty"`
-	RuleLabel        string                  `json:"rule_label,omitempty"`
-	StandingRuleKind string                  `json:"standing_rule_kind,omitempty"`
-	ActorName        string                  `json:"actor_name,omitempty"`
-	ProjectID        string                  `json:"project_id,omitempty"`
-	ProjectName      string                  `json:"project_name,omitempty"`
-	SessionID        string                  `json:"session_id,omitempty"`
-	SessionTitle     string                  `json:"session_title,omitempty"`
-	SessionMissing   bool                    `json:"session_missing,omitempty"`
-	TurnID           string                  `json:"turn_id,omitempty"`
-	CreatedAt        time.Time               `json:"created_at"`
-	ExpiresAt        *time.Time              `json:"expires_at,omitempty"`
-	DecidedAt        *time.Time              `json:"decided_at,omitempty"`
-	DecidedByDevice  string                  `json:"decided_by_device,omitempty"`
-	TokenID          string                  `json:"token_id,omitempty"`
-	PreviewDigest    string                  `json:"preview_digest,omitempty"`
-	RequestDigest    string                  `json:"request_digest,omitempty"`
-	Question         *InboxQuestionDetail    `json:"question,omitempty"`
-	Visitor          *InboxVisitorDetail     `json:"visitor,omitempty"`
-	TeamLimit        *InboxTeamLimitDetail   `json:"team_limit,omitempty"`
-	Workflow         *InboxWorkflowDetail    `json:"workflow,omitempty"`
-	Goal             *InboxGoalDetail        `json:"goal,omitempty"`
-	Improvement      *InboxImprovementDetail `json:"improvement,omitempty"`
-	Purchase         *InboxPurchaseDetail    `json:"purchase,omitempty"`
-	Device           *InboxDeviceDetail      `json:"device,omitempty"`
-	Unsure           *InboxUnsureDetail      `json:"unsure,omitempty"`
-	Automation       *InboxAutomationDetail  `json:"automation,omitempty"`
-	Reviewer         *InboxReviewerSummary   `json:"reviewer,omitempty"`
-	Rewind           *InboxRewindInfo        `json:"rewind,omitempty"`
-	Technical        *InboxTechnicalDetails  `json:"technical,omitempty"`
+	ID               string                      `json:"id"`
+	Kind             string                      `json:"kind"`
+	Group            string                      `json:"group"`
+	Status           string                      `json:"status"`
+	Title            string                      `json:"title"`
+	Subtitle         string                      `json:"subtitle,omitempty"`
+	Summary          string                      `json:"summary,omitempty"`
+	Why              string                      `json:"why,omitempty"`
+	Risk             string                      `json:"risk,omitempty"`
+	Impact           string                      `json:"impact,omitempty"`
+	Note             string                      `json:"note,omitempty"`
+	PreviewLines     []string                    `json:"preview_lines,omitempty"`
+	OutsideContent   bool                        `json:"outside_content,omitempty"`
+	OutsideLabel     string                      `json:"outside_label,omitempty"`
+	FullViewRequired bool                        `json:"full_view_required,omitempty"`
+	UnlockRequired   bool                        `json:"unlock_required,omitempty"`
+	CanAllowStanding bool                        `json:"can_allow_standing,omitempty"`
+	RuleLabel        string                      `json:"rule_label,omitempty"`
+	StandingRuleKind string                      `json:"standing_rule_kind,omitempty"`
+	ActorName        string                      `json:"actor_name,omitempty"`
+	ProjectID        string                      `json:"project_id,omitempty"`
+	ProjectName      string                      `json:"project_name,omitempty"`
+	SessionID        string                      `json:"session_id,omitempty"`
+	SessionTitle     string                      `json:"session_title,omitempty"`
+	SessionMissing   bool                        `json:"session_missing,omitempty"`
+	TurnID           string                      `json:"turn_id,omitempty"`
+	CreatedAt        time.Time                   `json:"created_at"`
+	ExpiresAt        *time.Time                  `json:"expires_at,omitempty"`
+	DecidedAt        *time.Time                  `json:"decided_at,omitempty"`
+	DecidedByDevice  string                      `json:"decided_by_device,omitempty"`
+	TokenID          string                      `json:"token_id,omitempty"`
+	PreviewDigest    string                      `json:"preview_digest,omitempty"`
+	RequestDigest    string                      `json:"request_digest,omitempty"`
+	Question         *InboxQuestionDetail        `json:"question,omitempty"`
+	Visitor          *InboxVisitorDetail         `json:"visitor,omitempty"`
+	TeamLimit        *InboxTeamLimitDetail       `json:"team_limit,omitempty"`
+	Workflow         *InboxWorkflowDetail        `json:"workflow,omitempty"`
+	Goal             *InboxGoalDetail            `json:"goal,omitempty"`
+	Improvement      *InboxImprovementDetail     `json:"improvement,omitempty"`
+	Purchase         *InboxPurchaseDetail        `json:"purchase,omitempty"`
+	Device           *InboxDeviceDetail          `json:"device,omitempty"`
+	Unsure           *InboxUnsureDetail          `json:"unsure,omitempty"`
+	Automation       *InboxAutomationDetail      `json:"automation,omitempty"`
+	MeetingExpiring  *InboxMeetingExpiringDetail `json:"meeting_expiring,omitempty"`
+	Reviewer         *InboxReviewerSummary       `json:"reviewer,omitempty"`
+	Rewind           *InboxRewindInfo            `json:"rewind,omitempty"`
+	Technical        *InboxTechnicalDetails      `json:"technical,omitempty"`
 }
 
 type InboxStandingRule struct {

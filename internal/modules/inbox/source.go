@@ -45,6 +45,7 @@ type RewindLookup interface {
 type Deps struct {
 	Sources       []InboxSource
 	DoneSources   []DoneSource
+	UpdateSources []InboxSource
 	StandingRules StandingRulesReader
 	ReviewerStats ReviewerStatsReader
 	Sessions      SessionLookup

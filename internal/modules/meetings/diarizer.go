@@ -16,7 +16,8 @@ type ephemeralCluster struct {
 
 type sessionDiarizationState struct {
 	platformLabels map[string]string
-	clusters       []ephemeralCluster
+	remoteClusters []ephemeralCluster
+	monoClusters   []ephemeralCluster
 	nextRemoteIdx  int
 	nextSpeakerIdx int
 }
@@ -30,6 +31,37 @@ func NewAcousticDiarizer() *AcousticDiarizer {
 	return &AcousticDiarizer{
 		sessions: make(map[string]*sessionDiarizationState),
 	}
+}
+
+func assignCluster(clusters *[]ephemeralCluster, nextIdx *int, prefix string, zcr float64) string {
+	for i := range *clusters {
+		if math.Abs((*clusters)[i].meanZCR-zcr) < 0.08 {
+			c := &(*clusters)[i]
+			c.meanZCR = (c.meanZCR*float64(c.count) + zcr) / float64(c.count+1)
+			c.count++
+			return c.label
+		}
+	}
+	if len(*clusters) < 8 {
+		*nextIdx++
+		label := fmt.Sprintf("%s %d", prefix, *nextIdx)
+		*clusters = append(*clusters, ephemeralCluster{
+			label:   label,
+			meanZCR: zcr,
+			count:   1,
+		})
+		return label
+	}
+	bestIdx := 0
+	bestDist := math.Abs((*clusters)[0].meanZCR - zcr)
+	for i := 1; i < len(*clusters); i++ {
+		dist := math.Abs((*clusters)[i].meanZCR - zcr)
+		if dist < bestDist {
+			bestDist = dist
+			bestIdx = i
+		}
+	}
+	return (*clusters)[bestIdx].label
 }
 
 func (d *AcousticDiarizer) AssignSpeaker(_ context.Context, meetingID string, frame *DiarizedAudioFrame) (speakerLabel string, isOwner bool) {
@@ -63,44 +95,12 @@ func (d *AcousticDiarizer) AssignSpeaker(_ context.Context, meetingID string, fr
 		return "Owner", true
 	}
 
-	if frame.Channel == 1 {
-		zcr := computeZeroCrossingRate(frame.Frame.PCM16)
-		for i := range st.clusters {
-			if math.Abs(st.clusters[i].meanZCR-zcr) < 0.08 {
-				c := &st.clusters[i]
-				c.meanZCR = (c.meanZCR*float64(c.count) + zcr) / float64(c.count+1)
-				c.count++
-				return c.label, false
-			}
-		}
-		if len(st.clusters) < 8 {
-			st.nextRemoteIdx++
-			label := fmt.Sprintf("Remote %d", st.nextRemoteIdx)
-			st.clusters = append(st.clusters, ephemeralCluster{
-				label:   label,
-				meanZCR: zcr,
-				count:   1,
-			})
-			return label, false
-		}
-		bestIdx := 0
-		bestDist := math.Abs(st.clusters[0].meanZCR - zcr)
-		for i := 1; i < len(st.clusters); i++ {
-			dist := math.Abs(st.clusters[i].meanZCR - zcr)
-			if dist < bestDist {
-				bestDist = dist
-				bestIdx = i
-			}
-		}
-		return st.clusters[bestIdx].label, false
+	zcr := computeZeroCrossingRate(frame.Frame.PCM16)
+	if frame.Channel == 1 && frame.Frame.Channels >= 2 {
+		return assignCluster(&st.remoteClusters, &st.nextRemoteIdx, "Remote", zcr), false
 	}
 
-	if frame.Channel == 0 {
-		return "Owner", true
-	}
-
-	st.nextSpeakerIdx++
-	return fmt.Sprintf("Speaker %d", st.nextSpeakerIdx), false
+	return assignCluster(&st.monoClusters, &st.nextSpeakerIdx, "Speaker", zcr), false
 }
 
 func (d *AcousticDiarizer) ResetSession(meetingID string) {
