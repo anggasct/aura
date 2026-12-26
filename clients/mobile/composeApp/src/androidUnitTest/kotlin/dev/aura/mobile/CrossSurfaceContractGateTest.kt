@@ -10,6 +10,10 @@ import dev.aura.mobile.protocol.PairRedeemResponse
 import dev.aura.mobile.protocol.PairStatusResponse
 import dev.aura.mobile.protocol.PairedDeviceItem
 import dev.aura.mobile.protocol.RelayStatusResponse
+import dev.aura.mobile.protocol.UnlockProof
+import dev.aura.mobile.protocol.WebQrLoginApproveRequest
+import dev.aura.mobile.protocol.WebQrLoginInspectResponse
+import dev.aura.mobile.protocol.WebQrLoginStateResponse
 import dev.aura.mobile.protocol.WorkflowRunItem
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -606,5 +610,82 @@ class CrossSurfaceContractGateTest {
         )
         assertEquals("47", decodedApproval.pairing?.matchNumber)
         assertEquals("relay", decodedApproval.pairing?.via)
+    }
+
+    @Test
+    fun webQrLoginV2ContractsMatchGoldenManifestAndDecodeRealServerFixtures() {
+        val repoRoot = locateRepoRoot()
+        val manifest = loadManifest(repoRoot)
+
+        val requiredErrorCodes = setOf(
+            "wrong_choice",
+            "qr_login_not_pending",
+            "qr_login_locked",
+            "unlock_proof_required",
+            "unlock_proof_invalid",
+        )
+        for (code in requiredErrorCodes) {
+            assertTrue(code in manifest.errorCodes, "Expected error code '$code' in app-contracts.json")
+        }
+
+        val rawRoot = Json.parseToJsonElement(File(repoRoot, "testdata/golden/app-contracts.json").readText()).jsonObject
+        val endpoints = (rawRoot["rest_endpoints"] as JsonArray).map { it.jsonObject }
+        fun endpointObj(method: String, path: String): JsonObject =
+            endpoints.firstOrNull {
+                it["method"]?.jsonPrimitive?.content == method && it["path"]?.jsonPrimitive?.content == path
+            } ?: error("Missing endpoint $method $path in app-contracts.json")
+
+        val inspectEp = endpointObj("GET", "/v1/app/web/qr-login/:login_id/inspect")
+        val inspectFields = (inspectEp["response_fields"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertTrue(
+            setOf("login_id", "state", "browser_label", "where_kind", "client_ip_prefix", "stay", "choices", "created_at", "expires_at", "expires_in_seconds", "server_time")
+                .all { it in inspectFields },
+        )
+        val inspectJson = """
+            {
+              "login_id": "wqr_12345678",
+              "state": "pending",
+              "browser_label": "Chrome on Linux",
+              "where_kind": "home",
+              "client_ip_prefix": "192.168.1.0/24",
+              "stay": true,
+              "choices": ["19", "47", "83"],
+              "created_at": "2026-12-26T10:00:00Z",
+              "expires_at": "2026-12-26T10:03:00Z",
+              "expires_in_seconds": 175,
+              "server_time": "2026-12-26T10:00:05Z"
+            }
+        """.trimIndent()
+        val decodedInspect = AuraWireJson.decodeFromString(WebQrLoginInspectResponse.serializer(), inspectJson)
+        assertEquals("home", decodedInspect.whereKind)
+        assertTrue(decodedInspect.stay)
+        assertEquals(listOf("19", "47", "83"), decodedInspect.choices)
+        assertEquals(175L, decodedInspect.expiresInSeconds)
+
+        val approveEp = endpointObj("POST", "/v1/app/web/qr-login/:login_id/approve")
+        val approveReqFields = (approveEp["request_fields"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertEquals(setOf("choice", "unlock_proof"), approveReqFields)
+        val encodedApprove = AuraWireJson.encodeToString(
+            WebQrLoginApproveRequest.serializer(),
+            WebQrLoginApproveRequest(
+                choice = "47",
+                unlockProof = UnlockProof(
+                    nonce = "wqr_12345678",
+                    sigFormat = "asn1_der",
+                    signatureB64 = "c2ln==",
+                ),
+            ),
+        )
+        val approveReqObj = Json.parseToJsonElement(encodedApprove).jsonObject
+        assertEquals(approveReqFields, approveReqObj.keys)
+
+        val rejectEp = endpointObj("POST", "/v1/app/web/qr-login/:login_id/reject")
+        val rejectFields = (rejectEp["response_fields"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertEquals(setOf("login_id", "state"), rejectFields)
+        val decodedReject = AuraWireJson.decodeFromString(
+            WebQrLoginStateResponse.serializer(),
+            """{"login_id":"wqr_12345678","state":"rejected"}""",
+        )
+        assertTrue(decodedReject.isRejected)
     }
 }

@@ -668,35 +668,27 @@ class ApprovalCoordinator(
 
     suspend fun signWebQrLoginApproval(
         loginId: String,
-        verificationCode: String,
+        choice: String,
+        stay: Boolean,
         browserLabel: String,
-    ): UnlockProof? {
-        val paired = credentialStore.load() ?: return null
+    ): UnlockProof {
+        val paired = requireNotNull(credentialStore.load()) { "device not paired" }
         val canonicalBytes = AuraCrypto.buildWebQrApproveMessage(
             loginId = loginId,
             deviceId = paired.deviceId,
-            verificationCode = verificationCode,
+            choice = choice,
+            stay = stay,
         )
-        return try {
-            val sig = hardwareKeyStore.signApprovalUnlock(
-                canonicalMessage = canonicalBytes,
-                promptTitle = "Approve Web Sign-In",
-                promptSubtitle = "Verify sign-in for ${browserLabel.ifBlank { "Web Browser" }} ($verificationCode)",
-            )
-            UnlockProof(
-                nonce = loginId,
-                sigFormat = sig.sigFormat,
-                signatureB64 = sig.signatureB64,
-            )
-        } catch (c: CancellationException) {
-            throw c
-        } catch (b: BiometricCancelledException) {
-            throw b
-        } catch (_: SecureStorageUnavailableException) {
-            null
-        } catch (_: UnsupportedOperationException) {
-            null
-        }
+        val sig = hardwareKeyStore.signApprovalUnlock(
+            canonicalMessage = canonicalBytes,
+            promptTitle = "Confirm sign-in",
+            promptSubtitle = "Let ${browserLabel.ifBlank { "this browser" }} open your Aura ($choice)",
+        )
+        return UnlockProof(
+            nonce = loginId,
+            sigFormat = sig.sigFormat,
+            signatureB64 = sig.signatureB64,
+        )
     }
 }
 

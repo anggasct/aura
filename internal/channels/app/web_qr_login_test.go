@@ -349,7 +349,7 @@ func TestWebQRLoginRestartLifecycleAndSessionWSRevocation(t *testing.T) {
 	badProofResp, badProofRaw := doHTTPJSON(t, http.MethodPost, srv1.server.URL+"/v1/app/web/qr-login/"+started.LoginID+"/approve", map[string]string{
 		"Authorization": "Bearer " + mobileBearer,
 	}, nil, map[string]any{
-		"verification_code": started.VerificationCode,
+		"choice": started.VerificationCode,
 		"unlock_proof": map[string]any{
 			"nonce":         started.LoginID,
 			"sig_format":    appdevice.SigFormatEd25519,

@@ -413,7 +413,7 @@ func IsWebLoginQRURI(raw string) bool {
 	if err != nil {
 		return false
 	}
-	if !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.Path != "/p" || u.RawQuery != "" {
+	if !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.Path != "/p" || u.RawQuery != "" || u.ForceQuery {
 		return false
 	}
 	params, err := url.ParseQuery(u.Fragment)
@@ -439,7 +439,7 @@ func ParseWebLoginQRURI(raw string) (*ParsedWebLoginQRURI, error) {
 		params = parsed
 	default:
 		u, err := url.Parse(trimmed)
-		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil || u.Path != "/p" || u.RawQuery != "" || u.Fragment == "" {
+		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil || u.Path != "/p" || u.RawQuery != "" || u.ForceQuery || u.Fragment == "" {
 			return nil, invalidArg("unsupported web login QR URI")
 		}
 		parsed, err := url.ParseQuery(u.Fragment)

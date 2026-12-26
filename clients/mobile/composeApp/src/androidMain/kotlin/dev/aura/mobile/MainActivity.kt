@@ -408,8 +408,8 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
             @Suppress("DEPRECATION")
             packageManager.getPackageInfo(packageName, 0)
         }
-        info.versionName?.takeIf { it.isNotBlank() } ?: "0.1.0"
-    }.getOrDefault("0.1.0")
+        info.versionName?.takeIf { it.isNotBlank() } ?: "0.2.0"
+    }.getOrDefault("0.2.0")
 
     private fun extractPairUri(intent: Intent?): String? {
         val data = intent?.dataString ?: return null

@@ -22972,8 +22972,7 @@
       "auth": "owner_approvals",
       "request_fields": [
         "choice",
-        "unlock_proof",
-        "verification_code"
+        "unlock_proof"
       ],
       "response_fields": [
         "browser_label",

@@ -228,11 +228,13 @@ class CryptoAndPairingTest {
         val directPair = "aura://pair?v=1&url=https%3A%2F%2Faura.example.com&code=abcd2345-efgh6723ijkl4567&fp=$fp&name=studio"
         val setupLink = "aura://setup?url=http%3A%2F%2F127.0.0.1%3A8285&fp=$fp&token=${"b".repeat(32)}"
         val webLoginLink = "aura://web-login?id=login_12345678&fp=$fp"
+        val appLinkWebLogin = "https://$host/p#mode=web-login&id=login_12345678&fp=$fp"
 
         assertTrue(isSupportedAuraQrUri(appLink, allowedServicesHost = host))
         assertTrue(isSupportedAuraQrUri(directPair, allowedServicesHost = host))
         assertTrue(isSupportedAuraQrUri(setupLink, allowedServicesHost = host))
         assertTrue(isSupportedAuraQrUri(webLoginLink, allowedServicesHost = host))
+        assertTrue(isSupportedAuraQrUri(appLinkWebLogin, allowedServicesHost = host))
 
         val parsedApp = AuraLink.parse(appLink, allowedServicesHost = host) as AuraLink.Pair
         assertEquals("home-server", parsedApp.uri.computerName)
@@ -248,6 +250,10 @@ class CryptoAndPairingTest {
 
         val parsedWebLogin = AuraLink.parse(webLoginLink, allowedServicesHost = host) as AuraLink.WebLogin
         assertEquals("login_12345678", parsedWebLogin.uri.loginId)
+
+        val parsedAppLinkWebLogin = AuraLink.parse(appLinkWebLogin, allowedServicesHost = host) as AuraLink.WebLogin
+        assertEquals("login_12345678", parsedAppLinkWebLogin.uri.loginId)
+        assertEquals(fp, parsedAppLinkWebLogin.uri.serverFingerprint)
 
         val foreignHost = "https://evil.example/p#v=1&url=https%3A%2F%2Faura.example.com&code=abcd2345-efgh6723ijkl4567&fp=$fp"
         val suffixAttackHost = "https://$host.evil.example/p#v=1&url=https%3A%2F%2Faura.example.com&code=abcd2345-efgh6723ijkl4567&fp=$fp"
