@@ -85,7 +85,8 @@ const (
 	ClientFrameObjection = "meeting.objection"
 	ClientFrameQAAsk     = "meeting.qa.ask"
 
-	SynthesisHandlerName = "meetings.synthesize"
+	SynthesisHandlerName        = "meetings.synthesize"
+	FollowUpDispatchHandlerName = "meetings.followup_dispatch"
 
 	CodecPCM1616K       = "pcm16_16k"
 	MaxAudioChunkBytes  = 640 * 1024
@@ -338,6 +339,7 @@ type Meeting struct {
 	ExtensionCount          int                  `json:"extension_count"`
 	PausedAt                *time.Time           `json:"paused_at,omitempty"`
 	PausedUntil             *time.Time           `json:"paused_until,omitempty"`
+	PauseReason             string               `json:"pause_reason,omitempty"`
 	LastChunkSeq            int64                `json:"last_chunk_seq"`
 	LastAudioAt             *time.Time           `json:"last_audio_at,omitempty"`
 	Gaps                    []MeetingGap         `json:"gaps"`
@@ -772,9 +774,9 @@ type ApprovalRequest struct {
 }
 
 type ApprovalReceipt struct {
-	TokenID       string `json:"token_id"`
-	Approved      bool   `json:"approved"`
-	PayloadSHA256 string `json:"payload_sha256,omitempty"`
+	TokenID       string `json:"approval_token_id"`
+	Approved      bool   `json:"approved,omitempty"`
+	PayloadSHA256 string `json:"payload_sha256"`
 }
 
 type ApprovalGate interface {

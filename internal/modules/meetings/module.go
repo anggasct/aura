@@ -39,6 +39,7 @@ type Module struct {
 	service   *Service
 	ops       *Operations
 	sttRouter *STTRouter
+	synth     Synthesizer
 }
 
 func New(deps *ModuleDeps) (*Module, error) {
@@ -84,6 +85,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		service:   svc,
 		ops:       ops,
 		sttRouter: deps.STTRouter,
+		synth:     deps.Synthesizer,
 	}, nil
 }
 
@@ -126,11 +128,27 @@ func (m *Module) Behaviors() []operation.Behavior {
 	return m.ops.Behaviors()
 }
 
+func (m *Module) ApplyPrivacyMode(mode string) {
+	if m == nil || m.synth == nil {
+		return
+	}
+	if configurable, ok := m.synth.(interface{ ApplyDefaultPrivacyMode(string) }); ok {
+		configurable.ApplyDefaultPrivacyMode(mode)
+	}
+}
+
 func (m *Module) HandleSynthesis(ctx context.Context, inv durable.Invocation) error {
 	if m == nil || m.service == nil {
 		return newErr(ErrorCodeInvalidArgument, "meetings module is not initialized")
 	}
 	return m.service.HandleSynthesis(ctx, inv)
+}
+
+func (m *Module) HandleFollowUpDispatch(ctx context.Context, inv durable.Invocation) error {
+	if m == nil || m.service == nil {
+		return newErr(ErrorCodeInvalidArgument, "meetings module is not initialized")
+	}
+	return m.service.HandleFollowUpDispatch(ctx, inv)
 }
 
 func (m *Module) RehydrateOnStartup(ctx context.Context) (activeCount, synthCount int, err error) {

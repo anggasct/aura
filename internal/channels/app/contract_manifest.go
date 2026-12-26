@@ -944,9 +944,10 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			RequestFields: sortedFields("body", "payload", "recipients", "subject", "title"),
 		},
 		{
-			Method: http.MethodPost,
-			Path:   "/v1/app/meetings/:meeting_id/drafts/:draft_id/send",
-			Auth:   "owner_approvals",
+			Method:         http.MethodPost,
+			Path:           "/v1/app/meetings/:meeting_id/drafts/:draft_id/send",
+			Auth:           "owner_approvals",
+			ResponseFields: sortedFields("approval_token_id", "payload_sha256"),
 		},
 		{
 			Method: http.MethodPost,

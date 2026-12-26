@@ -20263,7 +20263,11 @@
     {
       "method": "POST",
       "path": "/v1/app/meetings/:meeting_id/drafts/:draft_id/send",
-      "auth": "owner_approvals"
+      "auth": "owner_approvals",
+      "response_fields": [
+        "approval_token_id",
+        "payload_sha256"
+      ]
     },
     {
       "method": "POST",

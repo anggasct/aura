@@ -208,16 +208,21 @@ func (s *Service) activeEgressProviders(ctx context.Context, private bool, meta 
 	if private || s.effectivePrivacyMode(ctx, meta) == string(privacy.ModeLocalOnly) {
 		return []EgressProviderInfo{}
 	}
+	cfg := s.Config()
 	out := make([]EgressProviderInfo, 0, 2)
-	if !meta.LocalSTTReady && meta.CloudSTTReady {
+	if meta.CloudSTTReady && (!meta.LocalSTTReady || cfg.AllowCloudSTTFallback) {
 		name := strings.TrimSpace(meta.CloudSTTProviderName)
 		if name == "" {
 			name = strings.TrimSpace(meta.CloudSTTProviderID)
 		}
+		role := "speech"
+		if meta.LocalSTTReady {
+			role = "speech_fallback"
+		}
 		out = append(out, EgressProviderInfo{
 			ID:              meta.CloudSTTProviderID,
 			Name:            name,
-			Role:            "speech",
+			Role:            role,
 			RetentionDays:   meta.CloudSTTRetentionDays,
 			RetentionPolicy: meta.CloudSTTPolicy,
 			DataRegion:      meta.CloudSTTRegion,
@@ -748,48 +753,53 @@ func (s *Service) IngestAudioChunk(ctx context.Context, ownerID, deviceID, meeti
 		return nil, newErr(ErrorCodeUnavailable, "STT router is not configured")
 	}
 
-	var speakerLabel string
-	var isOwner bool
-	var monoPCM []byte
-	var activeChannel int
-
+	type channelWork struct {
+		channel int
+		pcm     []byte
+	}
+	var works []channelWork
 	if meta.Channels == 2 {
 		ch0, ch1 := splitInterleavedDualChannelPCM16(pcm16)
 		defer clear(ch0)
 		defer clear(ch1)
 		rms0 := computePCM16RMS(ch0)
 		rms1 := computePCM16RMS(ch1)
-		if rms0 >= rms1 {
-			activeChannel = 0
-			monoPCM = append([]byte(nil), ch0...)
-		} else {
-			activeChannel = 1
-			monoPCM = append([]byte(nil), ch1...)
+		switch {
+		case rms0 >= defaultVADThreshold && rms1 >= defaultVADThreshold:
+			works = []channelWork{
+				{channel: 0, pcm: ch0},
+				{channel: 1, pcm: ch1},
+			}
+		case rms0 >= rms1:
+			works = []channelWork{{channel: 0, pcm: ch0}}
+		default:
+			works = []channelWork{{channel: 1, pcm: ch1}}
 		}
 	} else {
-		activeChannel = 0
-		monoPCM = append([]byte(nil), pcm16...)
-	}
-	defer clear(monoPCM)
-
-	speakerLabel, isOwner = s.diarizer.AssignSpeaker(ctx, meetingID, &DiarizedAudioFrame{
-		Frame: speech.AudioFrame{
-			PCM16:      monoPCM,
-			SampleRate: pcm16SampleRate,
-			Channels:   meta.Channels,
-		},
-		Channel: activeChannel,
-	})
-
-	sttRes, err := s.stt.TranscribeChunk(ctx, &meeting, monoPCM, durationMS)
-	if err != nil {
-		return nil, err
+		works = []channelWork{{channel: 0, pcm: pcm16}}
 	}
 
-	seg, err := s.recordTranscribedSegment(ctx, sess, speakerLabel, isOwner, meta.CapturedStartMS, meta.CapturedEndMS, sttRes)
-	if err != nil {
-		return nil, err
+	var lastSeg *TranscriptSegment
+	for _, w := range works {
+		speakerLabel, isOwner := s.diarizer.AssignSpeaker(ctx, meetingID, &DiarizedAudioFrame{
+			Frame: speech.AudioFrame{
+				PCM16:      w.pcm,
+				SampleRate: pcm16SampleRate,
+				Channels:   meta.Channels,
+			},
+			Channel: w.channel,
+		})
+		sttRes, tErr := s.stt.TranscribeChunk(ctx, &meeting, w.pcm, durationMS)
+		if tErr != nil {
+			return nil, tErr
+		}
+		seg, rErr := s.recordTranscribedSegment(ctx, sess, speakerLabel, isOwner, meta.CapturedStartMS, meta.CapturedEndMS, sttRes)
+		if rErr != nil {
+			return nil, rErr
+		}
+		lastSeg = seg
 	}
+	seg := lastSeg
 
 	sess.mu.Lock()
 	if meta.ChunkSeq > sess.meeting.LastChunkSeq {
@@ -910,7 +920,7 @@ func (s *Service) IngestSegment(ctx context.Context, ownerID, meetingID, speaker
 			text = "[unclear — " + text + "]"
 		}
 	}
-	unclear := confidence < cfg.MinSegmentConfidence || strings.TrimSpace(text) == ""
+	unclear := confidence < minConf || strings.TrimSpace(text) == ""
 	if unclear && strings.TrimSpace(text) == "" {
 		text = "[unclear — inaudible]"
 	}
@@ -1225,6 +1235,7 @@ func (s *Service) PauseMeeting(ctx context.Context, ownerID, meetingID, reason s
 	provider := sess.provider
 	sess.meeting.Status = StatusPaused
 	sess.meeting.PausedAt = &now
+	sess.meeting.PauseReason = reason
 	sess.meeting.UpdatedAt = now
 	sess.pauseReason = reason
 	m := sess.meeting
@@ -1233,7 +1244,7 @@ func (s *Service) PauseMeeting(ctx context.Context, ownerID, meetingID, reason s
 	if provider != nil && handle != nil {
 		_ = provider.Stop(ctx, handle, "paused_"+reason)
 	}
-	if err := s.store.UpdatePauseState(ctx, ownerID, meetingID, StatusPaused, &now, nil, now); err != nil {
+	if err := s.store.UpdatePauseState(ctx, ownerID, meetingID, StatusPaused, reason, &now, nil, now); err != nil {
 		return nil, err
 	}
 
@@ -1336,7 +1347,7 @@ func (s *Service) ResumeMeeting(ctx context.Context, ownerID, meetingID string, 
 		})
 	}
 
-	if err := s.store.UpdatePauseState(ctx, ownerID, meetingID, StatusCapturing, nil, lateReconfirmedAt, now); err != nil {
+	if err := s.store.UpdatePauseState(ctx, ownerID, meetingID, StatusCapturing, "", nil, lateReconfirmedAt, now); err != nil {
 		if provider != nil && newHandle != nil {
 			_ = provider.Stop(ctx, newHandle, "resume_failed")
 		}
@@ -1346,6 +1357,7 @@ func (s *Service) ResumeMeeting(ctx context.Context, ownerID, meetingID string, 
 	sess.mu.Lock()
 	sess.meeting.Status = StatusCapturing
 	sess.meeting.PausedAt = nil
+	sess.meeting.PauseReason = ""
 	if lateReconfirmedAt != nil {
 		sess.meeting.LateJoinerReconfirmedAt = lateReconfirmedAt
 	}
@@ -1416,13 +1428,14 @@ func (s *Service) ExtendMeeting(ctx context.Context, ownerID, meetingID string) 
 	sess.meeting.ExtensionCount = newCount
 	sess.meeting.UpdatedAt = now
 	sess.durationWarned = false
+	status := sess.meeting.Status
 	sess.mu.Unlock()
 
 	rem := computeMaxExtensionsRemaining(startedAt, &newDeadline)
 	headroom := max(cfg.MaxSessionCostMicros-costNow, int64(0))
 	s.publish(ctx, ownerID, meetingID, FrameTypeState, map[string]any{
 		"meeting_id":  meetingID,
-		"status":      sess.meeting.Status,
+		"status":      status,
 		"deadline_at": formatUTCNano(newDeadline),
 	})
 	return &ExtendMeetingResult{
@@ -1826,6 +1839,7 @@ func (s *Service) RehydrateOnStartup(ctx context.Context) (activeCount, synthCou
 			costMicros:       m.CostMicros,
 			lastRollingNotes: now,
 			lastHeartbeat:    lastHB,
+			pauseReason:      m.PauseReason,
 			seenChunks:       make(map[string]AudioChunkResult),
 		}
 		if m.ListenerKind == ListenerKindDeviceNode && s.localCapture != nil {
@@ -2305,6 +2319,78 @@ func (s *Service) RequestFollowUpSendApproval(ctx context.Context, ownerID, meet
 	}
 	receipt.PayloadSHA256 = payloadHash
 	return receipt, nil
+}
+
+type followUpDispatchPayload struct {
+	OwnerID         string `json:"owner_id"`
+	MeetingID       string `json:"meeting_id"`
+	DraftID         string `json:"draft_id"`
+	ApprovalTokenID string `json:"approval_token_id"`
+}
+
+func (s *Service) MarkFollowUpApprovedAndEnqueue(ctx context.Context, ownerID, meetingID, draftID, approvalTokenID string) error {
+	draft, err := s.store.GetFollowUpDraft(ctx, ownerID, meetingID, draftID)
+	if err != nil {
+		return err
+	}
+	if !draft.IsExternalSink {
+		return newErr(ErrorCodeInvalidArgument, "draft is not an external sink; use followup-apply")
+	}
+	if draft.Status == FollowUpStatusApplied || draft.Status == FollowUpStatusDismissed {
+		return nil
+	}
+	tokenID := strings.TrimSpace(approvalTokenID)
+	boundToken := strings.TrimSpace(draft.ApprovalTokenID)
+	if boundToken != "" && tokenID != "" && tokenID != boundToken {
+		return newErr(ErrorCodeApprovalRequired, "approval_token_id does not match the approval card bound to this draft")
+	}
+	if tokenID == "" {
+		tokenID = boundToken
+	}
+	if tokenID == "" {
+		return newErr(ErrorCodeApprovalRequired, "fresh owner approval token is required before sending external follow-up")
+	}
+	currentHash := ComputeDraftPayloadSHA256(draft.Kind, draft.Title, draft.Recipients, draft.Payload)
+	if draft.PayloadSHA256 != "" && draft.PayloadSHA256 != currentHash {
+		return newErr(ErrorCodeDraftPayloadChanged, "draft payload changed after approval; re-approve the updated draft")
+	}
+	now := s.clock()
+	if err := s.store.UpdateFollowUpDraft(ctx, draft.ID, FollowUpStatusApproved, tokenID, "", now); err != nil {
+		return err
+	}
+	if s.durableStarter == nil {
+		return nil
+	}
+	payload, err := json.Marshal(followUpDispatchPayload{
+		OwnerID:         ownerID,
+		MeetingID:       meetingID,
+		DraftID:         draftID,
+		ApprovalTokenID: tokenID,
+	})
+	if err != nil {
+		return wrapError(ErrorCodeUnavailable, "marshal follow-up dispatch payload", err)
+	}
+	if _, err := s.durableStarter.Start(ctx, durable.StartRequest{
+		Handler: FollowUpDispatchHandlerName,
+		Key:     "meeting_followup:" + draft.ID + ":" + tokenID,
+		Payload: payload,
+		Reuse:   durable.ReuseEnded,
+	}); err != nil {
+		return wrapError(ErrorCodeUnavailable, "enqueue durable follow-up dispatch job", err)
+	}
+	return nil
+}
+
+func (s *Service) HandleFollowUpDispatch(ctx context.Context, inv durable.Invocation) error {
+	var job followUpDispatchPayload
+	if err := json.Unmarshal(inv.Payload(), &job); err != nil {
+		return wrapError(ErrorCodeInvalidArgument, "decode follow-up dispatch payload", err)
+	}
+	_, err := s.SendApprovedFollowUp(ctx, job.OwnerID, job.MeetingID, job.DraftID, job.ApprovalTokenID)
+	if fault.HasCode(err, ErrorCodeNotFound) || fault.HasCode(err, ErrorCodeConflict) {
+		return nil
+	}
+	return err
 }
 
 func (s *Service) SendApprovedFollowUp(ctx context.Context, ownerID, meetingID, draftID, approvalTokenID string) (*FollowUpDraft, error) {

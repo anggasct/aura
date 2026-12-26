@@ -3351,6 +3351,10 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	if db != nil {
 		meetingApprovalCards = durablesqlite.NewApprovalCardStore(db)
 	}
+	var meetingsBroadcaster *broadcast.Broadcaster
+	if s.broadcastMod != nil {
+		meetingsBroadcaster = s.broadcastMod.Broadcaster()
+	}
 	s.meetingsMod, err = buildMeetingsModule(&meetingsModuleWiring{
 		cfg:            cfg,
 		liveCfg:        b.liveCfg,
@@ -3365,7 +3369,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		approvalCards:  meetingApprovalCards,
 		approvalBridge: s.durableApprovals,
 		goalsMod:       s.goalsMod,
-		broadcastMod:   s.broadcastMod,
+		broadcaster:    meetingsBroadcaster,
 		memorySvc:      b.memory,
 		profileSvc:     b.profile,
 		durableRuntime: s.broadcastRuntime,
@@ -3380,12 +3384,11 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	}
 	if registrar, ok := s.broadcastRuntime.(durable.HandlerRegistrar); ok && registrar != nil {
 		registrar.RegisterHandler(meetings.SynthesisHandlerName, s.meetingsMod.HandleSynthesis)
-		s.hostedHandlers = append(s.hostedHandlers, meetings.SynthesisHandlerName)
+		registrar.RegisterHandler(meetings.FollowUpDispatchHandlerName, s.meetingsMod.HandleFollowUpDispatch)
+		s.hostedHandlers = append(s.hostedHandlers, meetings.SynthesisHandlerName, meetings.FollowUpDispatchHandlerName)
 	}
-	if operationGroupEnabled(cfg, meetings.GroupName) {
-		if err := b.registerModule("meetings", s.meetingsMod); err != nil {
-			return err
-		}
+	if err := b.registerModule("meetings", s.meetingsMod); err != nil {
+		return err
 	}
 	meetingsMod := s.meetingsMod
 	if err := b.group.Add(&lifecycleStage{name: "meetings_rehydrate", start: func(ctx context.Context) error {

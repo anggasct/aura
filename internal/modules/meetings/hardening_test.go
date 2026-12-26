@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -1279,4 +1280,368 @@ func TestCorpusDeterministicSegmentSeqGrounding(t *testing.T) {
 	}
 
 	_ = privacy.ModeLocalOnly
+}
+
+func interleaveStereoPCM16(left, right []byte) []byte {
+	n := min(len(left), len(right)) / 2
+	out := make([]byte, n*4)
+	for i := range n {
+		out[i*4] = left[i*2]
+		out[i*4+1] = left[i*2+1]
+		out[i*4+2] = right[i*2]
+		out[i*4+3] = right[i*2+1]
+	}
+	return out
+}
+
+func TestLateJoinerPausePersistsAcrossRestart(t *testing.T) {
+	db := sqlitetest.OpenMigrated(t, Schema())
+	store, err := NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	cfg := Default()
+	cfg.Enabled = true
+
+	svc1, err := NewService(&ServiceOptions{
+		Config:    cfg,
+		Store:     store,
+		STTRouter: testLocalSTTRouter(),
+		Clock:     clock,
+	})
+	if err != nil {
+		t.Fatalf("NewService svc1: %v", err)
+	}
+	m, err := svc1.StartMeeting(t.Context(), &StartMeetingRequest{
+		OwnerID:          "owner-1",
+		Title:            "Restart While Paused",
+		CaptureMode:      CaptureModeLocalDevice,
+		ListenerKind:     ListenerKindBrowser,
+		ListenerDeviceID: "dev-browser-1",
+		Consent:          testValidConsent(t, svc1, false, DisclosureVerbalRoom),
+	})
+	if err != nil {
+		t.Fatalf("StartMeeting: %v", err)
+	}
+	now = now.Add(2 * time.Minute)
+	pauseRes, err := svc1.PauseMeeting(t.Context(), "owner-1", m.ID, PauseReasonLateJoiner)
+	if err != nil {
+		t.Fatalf("PauseMeeting: %v", err)
+	}
+	if pauseRes.Meeting.PauseReason != PauseReasonLateJoiner {
+		t.Fatalf("expected pause_reason=%q, got %q", PauseReasonLateJoiner, pauseRes.Meeting.PauseReason)
+	}
+
+	pub2 := &recordingPublisher{}
+	svc2, err := NewService(&ServiceOptions{
+		Config:    cfg,
+		Store:     store,
+		STTRouter: testLocalSTTRouter(),
+		Publisher: pub2,
+		Clock:     clock,
+	})
+	if err != nil {
+		t.Fatalf("NewService svc2: %v", err)
+	}
+	activeCount, _, err := svc2.RehydrateOnStartup(t.Context())
+	if err != nil || activeCount != 1 {
+		t.Fatalf("RehydrateOnStartup: active=%d err=%v", activeCount, err)
+	}
+
+	if _, err := svc2.ResumeMeeting(t.Context(), "owner-1", m.ID, false, pauseRes.Disclosure.DisclosureHash); !fault.HasCode(err, ErrorCodeConsentRequired) {
+		t.Fatalf("expected ErrorCodeConsentRequired after restart without reconfirmed=true, got %v", err)
+	}
+	if _, err := svc2.ResumeMeeting(t.Context(), "owner-1", m.ID, true, strings.Repeat("c", 64)); !fault.HasCode(err, ErrorCodeDisclosureStale) {
+		t.Fatalf("expected ErrorCodeDisclosureStale after restart with stale hash, got %v", err)
+	}
+
+	now = now.Add(30 * time.Second)
+	resumed, err := svc2.ResumeMeeting(t.Context(), "owner-1", m.ID, true, pauseRes.Disclosure.DisclosureHash)
+	if err != nil {
+		t.Fatalf("ResumeMeeting after restart with valid reconfirm: %v", err)
+	}
+	if resumed.Status != StatusCapturing || resumed.PauseReason != "" || resumed.LateJoinerReconfirmedAt == nil {
+		t.Fatalf("unexpected resumed state after restart: %+v", resumed)
+	}
+	if len(resumed.Gaps) != 1 || resumed.Gaps[0].Reason != GapReasonPausedLateJoiner || resumed.Gaps[0].DurationMS != 30000 {
+		t.Fatalf("expected paused_late_joiner gap of 30000ms after restart, got %+v", resumed.Gaps)
+	}
+	if !pub2.hasType(FrameTypeGap) {
+		t.Fatalf("expected meeting.gap frame published on resume after restart")
+	}
+}
+
+func TestExtendMeetingConcurrentStatusReadNoRace(t *testing.T) {
+	db := sqlitetest.OpenMigrated(t, Schema())
+	store, err := NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	cfg := Default()
+	cfg.Enabled = true
+	cfg.MaxDuration = configkit.Duration(2 * time.Hour)
+	svc, err := NewService(&ServiceOptions{
+		Config:    cfg,
+		Store:     store,
+		STTRouter: testLocalSTTRouter(),
+		Publisher: &recordingPublisher{},
+		Clock:     func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	m, err := svc.StartMeeting(t.Context(), &StartMeetingRequest{
+		OwnerID:          "owner-1",
+		Title:            "Concurrent Extend",
+		CaptureMode:      CaptureModeLocalDevice,
+		ListenerKind:     ListenerKindBrowser,
+		ListenerDeviceID: "dev-1",
+		Consent:          testValidConsent(t, svc, false, DisclosureVerbalRoom),
+	})
+	if err != nil {
+		t.Fatalf("StartMeeting: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 4 {
+			_, _ = svc.ExtendMeeting(t.Context(), "owner-1", m.ID)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 10 {
+			_, _ = svc.PauseMeeting(t.Context(), "owner-1", m.ID, PauseReasonManual)
+			_, _ = svc.ResumeMeeting(t.Context(), "owner-1", m.ID, false, "")
+		}
+	}()
+	wg.Wait()
+}
+
+func TestLLMSynthesizerEnforcesGlobalPrivacyModeLocalOnly(t *testing.T) {
+	cloudLLM := &wireCapturingLLM{
+		name:      "cloud-llm",
+		replyText: `{"executive_summary":"Cloud summary","decisions":[],"open_questions":[],"action_items":[],"followup_drafts":[]}`,
+	}
+	synth, err := NewLLMSynthesizer(&LLMSynthesizerOptions{
+		CloudLLM:           cloudLLM,
+		SecretScreen:       testSecretScreen{},
+		DefaultPrivacyMode: string(privacy.ModeLocalOnly),
+	})
+	if err != nil {
+		t.Fatalf("NewLLMSynthesizer: %v", err)
+	}
+	meeting := &Meeting{ID: "mtg_priv_1", Title: "Weekly", Confidential: false}
+	segs := []TranscriptSegment{{Seq: 1, SpeakerLabel: "Speaker 1", Text: "We agreed on Friday."}}
+
+	if _, err := synth.AnswerPrivateQuestion(t.Context(), meeting, "What did we agree?", segs); !fault.HasCode(err, ErrorCodeConfidentialLocalOnly) {
+		t.Fatalf("AnswerPrivateQuestion expected ErrorCodeConfidentialLocalOnly under global local_only, got %v", err)
+	}
+	if _, _, err := synth.SynthesizePostMeeting(t.Context(), meeting, segs); !fault.HasCode(err, ErrorCodeConfidentialLocalOnly) {
+		t.Fatalf("SynthesizePostMeeting expected ErrorCodeConfidentialLocalOnly under global local_only, got %v", err)
+	}
+	if cloudLLM.calls != 0 {
+		t.Fatalf("cloudLLM must never be invoked when global privacy mode is local_only, calls=%d", cloudLLM.calls)
+	}
+
+	synth.ApplyDefaultPrivacyMode(string(privacy.ModeHybrid))
+	if _, _, err := synth.SynthesizePostMeeting(t.Context(), meeting, segs); err != nil {
+		t.Fatalf("expected SynthesizePostMeeting to succeed after switching to hybrid, got %v", err)
+	}
+	if cloudLLM.calls != 1 {
+		t.Fatalf("expected 1 cloud call under hybrid mode, got %d", cloudLLM.calls)
+	}
+
+	synth.ApplyDefaultPrivacyMode(string(privacy.ModeLocalOnly))
+	if _, err := synth.AnswerPrivateQuestion(t.Context(), meeting, "Again?", segs); !fault.HasCode(err, ErrorCodeConfidentialLocalOnly) {
+		t.Fatalf("expected ErrorCodeConfidentialLocalOnly after hot-switching back to local_only, got %v", err)
+	}
+	if cloudLLM.calls != 1 {
+		t.Fatalf("cloudLLM must not be invoked after switching back to local_only, calls=%d", cloudLLM.calls)
+	}
+}
+
+func TestUpfrontCloudFallbackDisclosureAndUndisclosedFallbackBlocked(t *testing.T) {
+	db := sqlitetest.OpenMigrated(t, Schema())
+	store, err := NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	meta := &stubProviderMeta{
+		meta: ProviderMetadata{
+			LocalSTTReady:         true,
+			CloudSTTReady:         true,
+			CloudSTTProviderID:    "openai-whisper",
+			CloudSTTProviderName:  "OpenAI Whisper",
+			CloudSTTRetentionDays: 30,
+		},
+	}
+	failingLocal := &stubSTTPort{providerID: "whisper-local", err: errors.New("local stt busy")}
+	workingCloud := &stubSTTPort{providerID: "openai-whisper", text: "fallback ok", confidence: 0.9}
+
+	cfg := Default()
+	cfg.Enabled = true
+	cfg.AllowCloudSTTFallback = true
+
+	routerWithFallback := NewSTTRouter(&STTRouterOptions{
+		LocalSTT:           failingLocal,
+		LocalProviderID:    "whisper-local",
+		CloudSTT:           workingCloud,
+		CloudProviderID:    "openai-whisper",
+		AllowCloudFallback: true,
+	})
+	svc, err := NewService(&ServiceOptions{
+		Config:       cfg,
+		Store:        store,
+		STTRouter:    routerWithFallback,
+		ProviderMeta: meta,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	disc := svc.GetDisclosure(t.Context(), false, "en")
+	if !strings.Contains(disc.DisclosureText, "OpenAI Whisper") || !strings.Contains(disc.DisclosureText, "30 days") {
+		t.Fatalf("disclosure must name cloud fallback provider and retention upfront, got %q", disc.DisclosureText)
+	}
+	if len(disc.EgressProviders) != 1 || disc.EgressProviders[0].Role != "speech_fallback" || disc.EgressProviders[0].ID != "openai-whisper" {
+		t.Fatalf("expected speech_fallback egress provider disclosed upfront, got %+v", disc.EgressProviders)
+	}
+
+	disclosedMeeting, err := svc.StartMeeting(t.Context(), &StartMeetingRequest{
+		OwnerID:          "owner-1",
+		Title:            "Fallback Disclosed",
+		CaptureMode:      CaptureModeLocalDevice,
+		ListenerKind:     ListenerKindBrowser,
+		ListenerDeviceID: "dev-1",
+		Consent:          testValidConsent(t, svc, false, DisclosureVerbalRoom),
+	})
+	if err != nil {
+		t.Fatalf("StartMeeting disclosed: %v", err)
+	}
+	if _, err := routerWithFallback.TranscribeChunk(t.Context(), disclosedMeeting, synthSinePCM16(440, 200), 200); err != nil {
+		t.Fatalf("disclosed fallback should succeed when local STT fails, got %v", err)
+	}
+	if workingCloud.calls != 1 {
+		t.Fatalf("expected 1 cloud fallback call on disclosed meeting, got %d", workingCloud.calls)
+	}
+
+	undisclosedMeeting := &Meeting{
+		ID:              "mtg_no_cloud_disclosure",
+		Confidential:    false,
+		DisclosureText:  "Processed locally on this device.",
+		EgressProviders: nil,
+	}
+	if _, err := routerWithFallback.TranscribeChunk(t.Context(), undisclosedMeeting, synthSinePCM16(440, 200), 200); !fault.HasCode(err, ErrorCodeConfidentialLocalOnly) {
+		t.Fatalf("undisclosed cloud fallback must fail closed with ErrorCodeConfidentialLocalOnly, got %v", err)
+	}
+	if workingCloud.calls != 1 {
+		t.Fatalf("cloud STT must not be called for meeting whose disclosure omitted cloud STT, calls=%d", workingCloud.calls)
+	}
+}
+
+func TestDualChannelSimultaneousSpeechTranscribesBothChannels(t *testing.T) {
+	db := sqlitetest.OpenMigrated(t, Schema())
+	store, err := NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	sttPort := &stubSTTPort{providerID: "whisper-local", text: "spoken phrase", confidence: 0.92}
+	cfg := Default()
+	cfg.Enabled = true
+	svc, err := NewService(&ServiceOptions{
+		Config: cfg,
+		Store:  store,
+		STTRouter: NewSTTRouter(&STTRouterOptions{
+			LocalSTT:        sttPort,
+			LocalProviderID: "whisper-local",
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	m, err := svc.StartMeeting(t.Context(), &StartMeetingRequest{
+		OwnerID:          "owner-1",
+		Title:            "Dual Channel Crosstalk",
+		CaptureMode:      CaptureModeLocalDevice,
+		ListenerKind:     ListenerKindBrowser,
+		ListenerDeviceID: "dev-1",
+		Consent:          testValidConsent(t, svc, false, DisclosureVerbalRoom),
+	})
+	if err != nil {
+		t.Fatalf("StartMeeting: %v", err)
+	}
+
+	stereo := interleaveStereoPCM16(synthSinePCM16(300, 200), synthSinePCM16(1800, 200))
+	if _, err := svc.IngestAudioChunk(t.Context(), "owner-1", "dev-1", m.ID, &AudioChunkMeta{
+		ChunkSeq:        1,
+		CapturedStartMS: 0,
+		CapturedEndMS:   200,
+		Channels:        2,
+		Codec:           CodecPCM1616K,
+		IdempotencyKey:  "dual-simultaneous-1",
+	}, stereo); err != nil {
+		t.Fatalf("IngestAudioChunk stereo: %v", err)
+	}
+
+	segs, err := store.ListSegments(t.Context(), "owner-1", m.ID, 0, 50)
+	if err != nil {
+		t.Fatalf("ListSegments: %v", err)
+	}
+	if len(segs) != 2 || sttPort.calls != 2 {
+		t.Fatalf("expected 2 segments (ch0 Owner + ch1 Remote 1) on simultaneous speech, got len=%d sttCalls=%d segs=%+v", len(segs), sttPort.calls, segs)
+	}
+	if segs[0].SpeakerLabel != "Owner" {
+		t.Fatalf("expected first segment to be Owner (ch0), got %+v", segs[0])
+	}
+	if segs[1].SpeakerLabel != "Remote 1" {
+		t.Fatalf("expected second segment to be Remote 1 (ch1), got %+v", segs[1])
+	}
+	speakers, err := store.ListSpeakers(t.Context(), m.ID)
+	if err != nil || len(speakers) != 2 {
+		t.Fatalf("expected 2 speakers (Owner + Remote 1), got speakers=%+v err=%v", speakers, err)
+	}
+}
+
+func TestIngestSegmentConfidenceUsesEffectiveDefaultThreshold(t *testing.T) {
+	db := sqlitetest.OpenMigrated(t, Schema())
+	store, err := NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := Default()
+	cfg.Enabled = true
+	cfg.MinSegmentConfidence = 0
+	svc, err := NewService(&ServiceOptions{
+		Config:    cfg,
+		Store:     store,
+		STTRouter: testLocalSTTRouter(),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	m, err := svc.StartMeeting(t.Context(), &StartMeetingRequest{
+		OwnerID:          "owner-1",
+		Title:            "Confidence Threshold",
+		CaptureMode:      CaptureModeLocalDevice,
+		ListenerKind:     ListenerKindBrowser,
+		ListenerDeviceID: "dev-1",
+		Consent:          testValidConsent(t, svc, false, DisclosureVerbalRoom),
+	})
+	if err != nil {
+		t.Fatalf("StartMeeting: %v", err)
+	}
+	lowSeg, err := svc.IngestSegment(t.Context(), "owner-1", m.ID, "Speaker 1", false, 0, 1000, "muffled", 0.30, "whisper-local", EgressZoneLocal, 0)
+	if err != nil || !lowSeg.Unclear {
+		t.Fatalf("expected confidence 0.30 < default 0.45 to set Unclear=true, seg=%+v err=%v", lowSeg, err)
+	}
+	highSeg, err := svc.IngestSegment(t.Context(), "owner-1", m.ID, "Speaker 1", false, 1000, 2000, "clear", 0.80, "whisper-local", EgressZoneLocal, 0)
+	if err != nil || highSeg.Unclear {
+		t.Fatalf("expected confidence 0.80 >= default 0.45 to set Unclear=false, seg=%+v err=%v", highSeg, err)
+	}
 }

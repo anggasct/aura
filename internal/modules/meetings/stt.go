@@ -213,6 +213,9 @@ func (r *STTRouter) TranscribeChunk(ctx context.Context, meeting *Meeting, pcm16
 	if effectivePrivacy == string(privacy.ModeLocalOnly) {
 		return nil, newErr(ErrorCodeConfidentialLocalOnly, "local_only privacy mode forbids cloud STT fallback")
 	}
+	if meeting.DisclosureText != "" && !meetingDisclosedCloudSTT(meeting) {
+		return nil, newErr(ErrorCodeConfidentialLocalOnly, "cloud STT fallback refused because meeting disclosure did not name a cloud speech provider")
+	}
 	if !allowCloudFallback || cloudSTT == nil {
 		return nil, newErr(ErrorCodeUnavailable, "no eligible STT provider configured")
 	}
@@ -233,6 +236,18 @@ func (r *STTRouter) TranscribeChunk(ctx context.Context, meeting *Meeting, pcm16
 		return nil, newErr(ErrorCodeUnavailable, "cloud STT returned empty transcript")
 	}
 	return finalizeTranscriptWithMinConf(tr, cloudProviderID, EgressZoneCloud, minConf), nil
+}
+
+func meetingDisclosedCloudSTT(m *Meeting) bool {
+	if m == nil {
+		return false
+	}
+	for _, p := range m.EgressProviders {
+		if p.Role == "speech" || p.Role == "speech_fallback" {
+			return true
+		}
+	}
+	return false
 }
 
 func finalizeTranscriptWithMinConf(tr *speech.Transcript, fallbackProvider, zone string, minConf float64) *STTResult {

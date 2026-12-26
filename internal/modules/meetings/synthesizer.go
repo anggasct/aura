@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/llm"
@@ -15,18 +16,21 @@ import (
 )
 
 type LLMSynthesizerOptions struct {
-	LocalLLM      llm.LLM
-	CloudLLM      llm.LLM
-	PrivacyConfig privacy.Config
-	SecretScreen  secret.Screen
-	SecretSource  secret.Source
-	Clock         func() time.Time
+	LocalLLM           llm.LLM
+	CloudLLM           llm.LLM
+	PrivacyConfig      privacy.Config
+	DefaultPrivacyMode string
+	SecretScreen       secret.Screen
+	SecretSource       secret.Source
+	Clock              func() time.Time
 }
 
 type LLMSynthesizer struct {
-	localLLM llm.LLM
-	cloudLLM llm.LLM
-	clock    func() time.Time
+	mu                 sync.RWMutex
+	localLLM           llm.LLM
+	cloudLLM           llm.LLM
+	defaultPrivacyMode string
+	clock              func() time.Time
 }
 
 func NewLLMSynthesizer(opts *LLMSynthesizerOptions) (*LLMSynthesizer, error) {
@@ -60,11 +64,34 @@ func NewLLMSynthesizer(opts *LLMSynthesizerOptions) (*LLMSynthesizer, error) {
 	if clock == nil {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
+	defaultMode := strings.TrimSpace(opts.DefaultPrivacyMode)
+	if defaultMode == "" {
+		defaultMode = strings.TrimSpace(string(opts.PrivacyConfig.Mode))
+	}
 	return &LLMSynthesizer{
-		localLLM: opts.LocalLLM,
-		cloudLLM: wrappedCloud,
-		clock:    clock,
+		localLLM:           opts.LocalLLM,
+		cloudLLM:           wrappedCloud,
+		defaultPrivacyMode: defaultMode,
+		clock:              clock,
 	}, nil
+}
+
+func (s *LLMSynthesizer) ApplyDefaultPrivacyMode(mode string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.defaultPrivacyMode = strings.TrimSpace(mode)
+	s.mu.Unlock()
+}
+
+func (s *LLMSynthesizer) DefaultPrivacyMode() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.defaultPrivacyMode
 }
 
 func (s *LLMSynthesizer) HasLocalLLM() bool {
@@ -99,7 +126,11 @@ func (s *LLMSynthesizer) selectModel(ctx context.Context, meeting *Meeting) (llm
 		}
 		return s.localLLM, nil
 	}
-	if privacy.PrivacyModeFromContext(ctx) == string(privacy.ModeLocalOnly) {
+	effectivePrivacy := privacy.PrivacyModeFromContext(ctx)
+	if effectivePrivacy == "" {
+		effectivePrivacy = s.DefaultPrivacyMode()
+	}
+	if effectivePrivacy == string(privacy.ModeLocalOnly) {
 		if s.localLLM == nil {
 			return nil, newErr(ErrorCodeConfidentialLocalOnly, "local_only privacy mode forbids cloud LLM synthesis")
 		}

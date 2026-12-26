@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -89,6 +90,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/hooks"
 	hooksops "github.com/anggasct/aura/internal/platform/hooks/ops"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"github.com/anggasct/aura/internal/platform/logging"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
@@ -344,8 +346,6 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 		return cfg.Purchases.Enabled
 	case ambient.GroupName:
 		return cfg.Ambient.Enabled
-	case meetings.GroupName:
-		return cfg.Meetings.Enabled
 	case limitation.GroupName, capabilityeval.GroupName:
 		return cfg.Limitations == nil || cfg.Limitations.Enabled
 	case benchmark.GroupName:
@@ -1629,11 +1629,49 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	var cliMeetingLocalLLM llm.LLM
+	var cliMeetingCloudLLM llm.LLM
+	if a.models != nil {
+		cliMeetingBudgeted := newBudgetedModelSource(modelSourceOrNil(a.models), usageLedger, staticModelConfigFunc(cfg), &usage.Attribution{AgentID: auraagent.DefaultID, PrincipalID: principal.OwnerID, PrincipalClass: string(principal.ClassOwner)}, a.logger)
+		if cliMeetingBudgeted != nil {
+			for _, name := range slices.Sorted(maps.Keys(cfg.Models.Definitions)) {
+				def := cfg.Models.Definitions[name]
+				if def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal {
+					if resolved, mErr := cliMeetingBudgeted.LLM(ctx, name); mErr == nil {
+						cliMeetingLocalLLM = resolved
+						break
+					}
+				}
+			}
+			if defID, target, ok := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes); ok {
+				if resolved, mErr := cliMeetingBudgeted.LLM(ctx, target); mErr == nil {
+					if def, exists := cfg.Models.Definitions[defID]; exists && def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal {
+						if cliMeetingLocalLLM == nil {
+							cliMeetingLocalLLM = resolved
+						}
+					} else {
+						cliMeetingCloudLLM = resolved
+					}
+				}
+			}
+		}
+	}
 	meetingsMod, err := buildMeetingsModule(&meetingsModuleWiring{
-		cfg:    cfg,
-		db:     a.db,
-		stt:    speechSvc,
-		logger: a.logger,
+		cfg:           cfg,
+		db:            a.db,
+		stt:           speechSvc,
+		localLLM:      cliMeetingLocalLLM,
+		cloudLLM:      cliMeetingCloudLLM,
+		nodesSvc:      nodesMod.Service(),
+		appStore:      appDeviceStore,
+		broker:        lookup,
+		approvalCards: approvalCardsStore,
+		goalsMod:      goalsMod,
+		broadcaster:   broadcaster,
+		memorySvc:     a.memory,
+		profileSvc:    a.profile,
+		now:           time.Now,
+		logger:        a.logger,
 	})
 	if err != nil {
 		return nil, err

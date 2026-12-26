@@ -23456,7 +23456,7 @@ type meetingsModuleWiring struct {
 	approvalCards  *durablesqlite.ApprovalCardStore
 	approvalBridge *durableApprovalBridge
 	goalsMod       *goals.Module
-	broadcastMod   *broadcast.Module
+	broadcaster    *broadcast.Broadcaster
 	memorySvc      *memory.Service
 	profileSvc     *profile.Service
 	durableRuntime durable.Runtime
@@ -23538,11 +23538,12 @@ func buildMeetingsModule(w *meetingsModuleWiring) (*meetings.Module, error) {
 	var synth meetings.Synthesizer
 	if w.localLLM != nil || w.cloudLLM != nil {
 		s, err := meetings.NewLLMSynthesizer(&meetings.LLMSynthesizerOptions{
-			LocalLLM:      w.localLLM,
-			CloudLLM:      w.cloudLLM,
-			PrivacyConfig: w.cfg.Privacy,
-			SecretSource:  &strictSecretSource{cfg: w.cfg},
-			Clock:         w.now,
+			LocalLLM:           w.localLLM,
+			CloudLLM:           w.cloudLLM,
+			PrivacyConfig:      w.cfg.Privacy,
+			DefaultPrivacyMode: string(w.cfg.Privacy.Mode),
+			SecretSource:       &strictSecretSource{cfg: w.cfg},
+			Clock:              w.now,
 		})
 		if err != nil {
 			return nil, err
@@ -23570,11 +23571,13 @@ func buildMeetingsModule(w *meetingsModuleWiring) (*meetings.Module, error) {
 	}
 
 	var dispatcher meetings.FollowUpDispatcher
-	if w.broker != nil || w.goalsMod != nil || w.broadcastMod != nil {
+	if w.broker != nil || w.goalsMod != nil || w.broadcaster != nil {
 		dispatcher = &meetingsFollowUpDispatcher{
-			broker:       w.broker,
-			goalsMod:     w.goalsMod,
-			broadcastMod: w.broadcastMod,
+			broker:      w.broker,
+			sessions:    turnstore.NewSessionService(w.db),
+			goalsMod:    w.goalsMod,
+			broadcaster: w.broadcaster,
+			now:         w.now,
 		}
 	}
 
@@ -23647,6 +23650,7 @@ func (h meetingsReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config
 		return nil
 	}
 	h.mod.ApplyConfig(&cfg.Meetings)
+	h.mod.ApplyPrivacyMode(string(cfg.Privacy.Mode))
 	if router := h.mod.STTRouter(); router != nil && h.stt != nil {
 		var localSTT speech.SpeechToTextPort
 		localProviderID := strings.TrimSpace(cfg.Meetings.LocalSTTProvider)
@@ -24092,8 +24096,7 @@ func (h *meetingsApprovalHook) OnResolved(ctx context.Context, card *durable.App
 	if meetingID == "" || draftID == "" {
 		return nil
 	}
-	_, err := h.mod.Service().SendApprovedFollowUp(ctx, ownerID, meetingID, draftID, card.TokenID)
-	return err
+	return h.mod.Service().MarkFollowUpApprovedAndEnqueue(ctx, ownerID, meetingID, draftID, card.TokenID)
 }
 
 func (*meetingsApprovalHook) OnTerminal(context.Context, *durable.ApprovalCard, string) error {
@@ -24101,13 +24104,41 @@ func (*meetingsApprovalHook) OnTerminal(context.Context, *durable.ApprovalCard, 
 }
 
 type meetingsFollowUpDispatcher struct {
-	broker       *toolbroker.Broker
-	goalsMod     *goals.Module
-	broadcastMod *broadcast.Module
+	broker      *toolbroker.Broker
+	sessions    turnstore.SessionService
+	goalsMod    *goals.Module
+	broadcaster *broadcast.Broadcaster
+	now         func() time.Time
 }
 
-func (d *meetingsFollowUpDispatcher) executeBrokerTool(ctx context.Context, ownerID, meetingID, toolName string, args map[string]any) (string, error) {
-	if d == nil || d.broker == nil {
+func (d *meetingsFollowUpDispatcher) ensureMeetingSession(ctx context.Context, ownerID, sessionID string) error {
+	if d.sessions == nil {
+		return nil
+	}
+	if _, err := d.sessions.Get(ctx, sessionID); err == nil {
+		return nil
+	}
+	now := time.Now().UTC()
+	if d.now != nil {
+		now = d.now().UTC()
+	}
+	err := d.sessions.Create(ctx, &turn.Session{
+		ID:        sessionID,
+		OwnerID:   cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
+		AgentID:   "main",
+		Origin:    string(turn.OriginApp),
+		Title:     "Meeting follow-up",
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err != nil && !fault.HasCode(err, turnstore.ErrorCodeSessionIDConflict) {
+		return err
+	}
+	return nil
+}
+
+func (d *meetingsFollowUpDispatcher) executeBrokerTool(ctx context.Context, ownerID string, draft *meetings.FollowUpDraft, toolName string, args map[string]any) (string, error) {
+	if d == nil || d.broker == nil || draft == nil {
 		return "", errors.New("tool broker unavailable")
 	}
 	def, ok := d.broker.Definition(toolName, tools.Version)
@@ -24121,23 +24152,41 @@ func (d *meetingsFollowUpDispatcher) executeBrokerTool(ctx context.Context, owne
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	deadline, _ := callCtx.Deadline()
+	sessionID := "meeting:" + draft.MeetingID
+	if err := d.ensureMeetingSession(callCtx, ownerID, sessionID); err != nil {
+		return "", err
+	}
 	reqID := "mtg_fu_" + rand.Text()
-	res, err := d.broker.Execute(callCtx, &toolbroker.ToolRequest{
-		RequestID:      reqID,
-		TurnID:         "meeting-followup",
-		SessionID:      "meeting:" + meetingID,
-		PrincipalID:    cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
-		PrincipalClass: principal.ClassOwner,
-		AgentID:        "main",
-		ToolName:       def.Name,
-		ToolVersion:    cmp.Or(def.Version, tools.Version),
-		Arguments:      rawArgs,
-		Capabilities:   slices.Clone(def.RequiredCapabilities),
-		Trust:          policyapproval.TrustOwnerInput,
-		Deadline:       deadline,
-		Origin:         turn.OriginApp,
-		Tainted:        false,
-	})
+	idemKey := "meeting_followup:" + draft.ID + ":" + cmp.Or(draft.PayloadSHA256, reqID)
+	req := &toolbroker.ToolRequest{
+		RequestID:             reqID,
+		TurnID:                "meeting-followup:" + draft.ID,
+		SessionID:             sessionID,
+		PrincipalID:           cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID),
+		PrincipalClass:        principal.ClassOwner,
+		AgentID:               "main",
+		ToolName:              def.Name,
+		ToolVersion:           cmp.Or(def.Version, tools.Version),
+		Arguments:             rawArgs,
+		Capabilities:          slices.Clone(def.RequiredCapabilities),
+		Trust:                 policyapproval.TrustOwnerInput,
+		Deadline:              deadline,
+		IdempotencyKey:        idemKey,
+		AllocateEventSequence: true,
+		EventInvocation:       "meeting-followup:" + draft.ID,
+		EventBranch:           "main",
+		EventAuthor:           "meetings",
+		Origin:                turn.OriginApp,
+		Tainted:               false,
+	}
+	if def.RequiresApproval || def.Effectful {
+		grant, gErr := d.broker.Grant(callCtx, req, 2*time.Minute)
+		if gErr != nil {
+			return "", gErr
+		}
+		req.Approval = &grant
+	}
+	res, err := d.broker.Execute(callCtx, req)
 	if err != nil {
 		return "", err
 	}
@@ -24166,7 +24215,7 @@ func (d *meetingsFollowUpDispatcher) SendExternal(ctx context.Context, ownerID s
 	case meetings.FollowUpEmail:
 		if d.broker != nil {
 			if _, ok := d.broker.Definition(tools.PluginToolWireName("gmail", "send"), tools.Version); ok {
-				return d.executeBrokerTool(ctx, ownerID, draft.MeetingID, tools.PluginToolWireName("gmail", "send"), map[string]any{
+				return d.executeBrokerTool(ctx, ownerID, draft, tools.PluginToolWireName("gmail", "send"), map[string]any{
 					"to":      draft.Recipients,
 					"subject": subject,
 					"body":    body,
@@ -24177,7 +24226,7 @@ func (d *meetingsFollowUpDispatcher) SendExternal(ctx context.Context, ownerID s
 				if len(draft.Recipients) > 0 {
 					toAddr = draft.Recipients[0]
 				}
-				return d.executeBrokerTool(ctx, ownerID, draft.MeetingID, "email_send", map[string]any{
+				return d.executeBrokerTool(ctx, ownerID, draft, "email_send", map[string]any{
 					"to":      toAddr,
 					"subject": subject,
 					"body":    body,
@@ -24201,17 +24250,17 @@ func (d *meetingsFollowUpDispatcher) SendExternal(ctx context.Context, ownerID s
 				if e, ok := payloadMap["end"].(string); ok && e != "" {
 					args["end"] = e
 				}
-				return d.executeBrokerTool(ctx, ownerID, draft.MeetingID, tools.PluginToolWireName("google-calendar", "create_event"), args)
+				return d.executeBrokerTool(ctx, ownerID, draft, tools.PluginToolWireName("google-calendar", "create_event"), args)
 			}
 		}
 		return "", errors.New("no connected calendar invite sender available")
 	case meetings.FollowUpMessage:
-		if d.broadcastMod != nil && d.broadcastMod.Broadcaster() != nil && len(draft.Recipients) > 0 {
+		if d.broadcaster != nil && len(draft.Recipients) > 0 {
 			contentRaw, err := json.Marshal(map[string]any{"title": subject, "body": body})
 			if err != nil {
 				return "", err
 			}
-			rec, _, err := d.broadcastMod.Broadcaster().Submit(ctx, &broadcast.Notification{
+			rec, _, err := d.broadcaster.Submit(ctx, &broadcast.Notification{
 				Producer:         "meetings",
 				IdempotencyKey:   "meeting_followup:" + draft.ID,
 				Priority:         "normal",
@@ -24258,7 +24307,7 @@ func (d *meetingsFollowUpDispatcher) ApplyOwnerItem(ctx context.Context, ownerID
 				if due != "" {
 					args["due"] = due
 				}
-				return d.executeBrokerTool(ctx, ownerID, draft.MeetingID, tools.PluginToolWireName("google-tasks", "create_task"), args)
+				return d.executeBrokerTool(ctx, ownerID, draft, tools.PluginToolWireName("google-tasks", "create_task"), args)
 			}
 		}
 		if d.goalsMod != nil && d.goalsMod.Service() != nil {
@@ -24292,7 +24341,7 @@ func (d *meetingsFollowUpDispatcher) ApplyOwnerItem(ctx context.Context, ownerID
 				if e, ok := payloadMap["end"].(string); ok && e != "" {
 					args["end"] = e
 				}
-				return d.executeBrokerTool(ctx, ownerID, draft.MeetingID, tools.PluginToolWireName("google-calendar", "create_event"), args)
+				return d.executeBrokerTool(ctx, ownerID, draft, tools.PluginToolWireName("google-calendar", "create_event"), args)
 			}
 		}
 		return "", errors.New("no connected calendar provider available")
@@ -30955,8 +31004,13 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 					group := inbox.GroupWaits
 					switch c.EffectiveKind() {
 					case durable.ApprovalKindPairing, durable.ApprovalKindDeviceGrant:
-						kind = inbox.KindDevice
-						group = inbox.GroupWaits
+						if c.EffectiveKind() == durable.ApprovalKindDeviceGrant && c.ToolName == "meetings.followup-send" {
+							kind = inbox.KindPermission
+							group = inbox.GroupWaits
+						} else {
+							kind = inbox.KindDevice
+							group = inbox.GroupWaits
+						}
 					case durable.ApprovalKindPurchase:
 						kind = inbox.KindPurchase
 						group = inbox.GroupWaits

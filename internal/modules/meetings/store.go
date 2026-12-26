@@ -22,7 +22,7 @@ const meetingSelectCols = `
 	all_party_confirmed, disclosure_method, disclosure_text, disclosure_locale,
 	egress_providers_json, consent_attested_by, consent_attested_at,
 	late_joiner_reconfirmed_at, cost_micros, deadline_at, extension_count,
-	paused_at, paused_until, last_chunk_seq, last_audio_at, gaps_json,
+	paused_at, paused_until, pause_reason, last_chunk_seq, last_audio_at, gaps_json,
 	stop_reason, tainted, started_at, ended_at, expires_at, expiry_notified_at,
 	created_at, updated_at`
 
@@ -137,7 +137,7 @@ func (s *Store) CreateMeeting(ctx context.Context, m *Meeting) error {
 			all_party_confirmed, disclosure_method, disclosure_text, disclosure_locale,
 			egress_providers_json, consent_attested_by, consent_attested_at,
 			late_joiner_reconfirmed_at, cost_micros, deadline_at, extension_count,
-			paused_at, paused_until, last_chunk_seq, last_audio_at, gaps_json,
+			paused_at, paused_until, pause_reason, last_chunk_seq, last_audio_at, gaps_json,
 			stop_reason, tainted, started_at, ended_at, expires_at, expiry_notified_at,
 			created_at, updated_at
 		) VALUES (
@@ -148,7 +148,7 @@ func (s *Store) CreateMeeting(ctx context.Context, m *Meeting) error {
 			?, ?, ?, ?,
 			?, ?, ?,
 			?, ?, ?, ?,
-			?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?,
 			?, 1, ?, ?, ?, ?,
 			?, ?
 		)`,
@@ -159,7 +159,7 @@ func (s *Store) CreateMeeting(ctx context.Context, m *Meeting) error {
 		boolToInt(m.Consent.AllPartyConfirmed), m.Consent.DisclosureMethod, m.DisclosureText, disclosureLocale,
 		string(egressJSON), m.Consent.AttestedBy, formatUTCNano(m.Consent.AttestedAt),
 		formatNullableUTCNano(m.LateJoinerReconfirmedAt), m.CostMicros, deadlineRaw, m.ExtensionCount,
-		formatNullableUTCNano(m.PausedAt), formatNullableUTCNano(m.PausedUntil), m.LastChunkSeq, formatNullableUTCNano(m.LastAudioAt), string(gapsJSON),
+		formatNullableUTCNano(m.PausedAt), formatNullableUTCNano(m.PausedUntil), m.PauseReason, m.LastChunkSeq, formatNullableUTCNano(m.LastAudioAt), string(gapsJSON),
 		m.StopReason, formatUTCNano(m.StartedAt), formatNullableUTCNano(m.EndedAt), formatUTCNano(m.ExpiresAt), formatNullableUTCNano(m.ExpiryNotifiedAt),
 		formatUTCNano(m.CreatedAt), formatUTCNano(m.UpdatedAt),
 	)
@@ -316,16 +316,18 @@ func (s *Store) UpdateMeetingFields(ctx context.Context, ownerID, meetingID, tit
 	return nil
 }
 
-func (s *Store) UpdatePauseState(ctx context.Context, ownerID, meetingID string, status MeetingStatus, pausedAt, lateJoinerReconfirmedAt *time.Time, updatedAt time.Time) error {
+func (s *Store) UpdatePauseState(ctx context.Context, ownerID, meetingID string, status MeetingStatus, pauseReason string, pausedAt, lateJoinerReconfirmedAt *time.Time, updatedAt time.Time) error {
 	conn := sqlite.Conn(ctx, s.db)
 	res, err := conn.ExecContext(ctx, `
 		UPDATE meeting
 		SET status = ?,
+		    pause_reason = ?,
 		    paused_at = ?,
 		    late_joiner_reconfirmed_at = COALESCE(?, late_joiner_reconfirmed_at),
 		    updated_at = ?
 		WHERE id = ? AND owner_id = ?`,
 		string(status),
+		pauseReason,
 		formatNullableUTCNano(pausedAt),
 		formatNullableUTCNano(lateJoinerReconfirmedAt),
 		formatUTCNano(updatedAt),
@@ -1467,7 +1469,7 @@ func scanMeeting(s scanner) (Meeting, error) {
 		&allPartyConfirmed, &m.Consent.DisclosureMethod, &m.DisclosureText, &m.DisclosureLocale,
 		&egressRaw, &m.Consent.AttestedBy, &consentAtRaw,
 		&lateJoinerRaw, &m.CostMicros, &deadlineRaw, &m.ExtensionCount,
-		&pausedAtRaw, &pausedUntilRaw, &m.LastChunkSeq, &lastAudioRaw, &gapsRaw,
+		&pausedAtRaw, &pausedUntilRaw, &m.PauseReason, &m.LastChunkSeq, &lastAudioRaw, &gapsRaw,
 		&m.StopReason, &tainted, &startedRaw, &endedRaw, &expiresRaw, &expiryNotifiedRaw,
 		&createdRaw, &updatedRaw,
 	)

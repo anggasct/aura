@@ -39,12 +39,14 @@ type wireCapturingLLM struct {
 	capturedText string
 	replyText    string
 	sawTools     bool
+	calls        int
 }
 
 func (w *wireCapturingLLM) Name() string { return w.name }
 
 func (w *wireCapturingLLM) GenerateContent(_ context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
 	return func(yield func(*llm.LLMResponse, error) bool) {
+		w.calls++
 		if len(req.Tools) > 0 || (req.Config != nil && len(req.Config.Tools) > 0) {
 			w.sawTools = true
 		}

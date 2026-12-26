@@ -169,6 +169,7 @@ CREATE TABLE meeting_v148 (
     extension_count             INTEGER NOT NULL DEFAULT 0 CHECK (extension_count >= 0),
     paused_at                   TEXT,
     paused_until                TEXT,
+    pause_reason                TEXT NOT NULL DEFAULT '' CHECK (pause_reason IN ('', 'manual', 'phone_call', 'late_joiner')),
     last_chunk_seq              INTEGER NOT NULL DEFAULT 0 CHECK (last_chunk_seq >= 0),
     last_audio_at               TEXT,
     gaps_json                   TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(gaps_json)),
