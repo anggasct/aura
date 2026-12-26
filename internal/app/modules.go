@@ -5143,9 +5143,14 @@ func runRetentionSweepOnce(ctx context.Context, cfg *appconfig.Config, db *sql.D
 	}
 }
 
-func listExpiredAudioBlobDigests(ctx context.Context, db *sql.DB, cutoff time.Time) ([]string, error) {
+type expiredAudioRef struct {
+	id         string
+	blobDigest string
+}
+
+func listExpiredAudioRefs(ctx context.Context, db *sql.DB, cutoff time.Time) ([]expiredAudioRef, error) {
 	rows, err := db.QueryContext(ctx,
-		`SELECT DISTINCT ar.blob_digest
+		`SELECT ar.id, ar.blob_digest
 		 FROM artifact_ref ar
 		 JOIN blob b ON b.digest = ar.blob_digest
 		 WHERE b.media_type LIKE 'audio/%'
@@ -5156,18 +5161,18 @@ func listExpiredAudioBlobDigests(ctx context.Context, db *sql.DB, cutoff time.Ti
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var digests []string
+	var refs []expiredAudioRef
 	for rows.Next() {
-		var d string
-		if scanErr := rows.Scan(&d); scanErr != nil {
+		var r expiredAudioRef
+		if scanErr := rows.Scan(&r.id, &r.blobDigest); scanErr != nil {
 			return nil, scanErr
 		}
-		digests = append(digests, d)
+		refs = append(refs, r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return digests, nil
+	return refs, nil
 }
 
 func pruneExpiredAudioArtifacts(ctx context.Context, cfg *appconfig.Config, db *sql.DB, artifactRoot string, logger *slog.Logger, now time.Time) error {
@@ -5178,19 +5183,42 @@ func pruneExpiredAudioArtifacts(ctx context.Context, cfg *appconfig.Config, db *
 	if retention <= 0 {
 		return nil
 	}
-	digests, err := listExpiredAudioBlobDigests(ctx, db, now.UTC().Add(-retention))
+	refs, err := listExpiredAudioRefs(ctx, db, now.UTC().Add(-retention))
 	if err != nil {
 		return err
 	}
-	if len(digests) == 0 {
+	if len(refs) == 0 {
 		return nil
 	}
-	erased, err := storage.EraseBlobsByDigests(ctx, db, artifactRoot, digests, storage.EraseReasonVoiceRetention)
-	if err != nil {
-		return err
+	candidateDigests := make(map[string]struct{}, len(refs))
+	unlinked := 0
+	for _, ref := range refs {
+		res, delErr := db.ExecContext(ctx, `DELETE FROM artifact_ref WHERE id = ?`, ref.id)
+		if delErr != nil {
+			return delErr
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			unlinked++
+			candidateDigests[ref.blobDigest] = struct{}{}
+		}
 	}
-	if logger != nil && erased > 0 {
-		logger.InfoContext(ctx, "audio artifact retention sweep", "component", "voice", "unlinked", erased)
+	var eraseDigests []string
+	for digest := range candidateDigests {
+		var remaining int
+		if qErr := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM artifact_ref WHERE blob_digest = ?`, digest).Scan(&remaining); qErr != nil {
+			return qErr
+		}
+		if remaining == 0 {
+			eraseDigests = append(eraseDigests, digest)
+		}
+	}
+	if len(eraseDigests) > 0 {
+		if _, err := storage.EraseBlobsByDigests(ctx, db, artifactRoot, eraseDigests, storage.EraseReasonVoiceRetention); err != nil {
+			return err
+		}
+	}
+	if logger != nil && unlinked > 0 {
+		logger.InfoContext(ctx, "audio artifact retention sweep", "component", "voice", "unlinked", unlinked, "erased_blobs", len(eraseDigests))
 	}
 	return nil
 }

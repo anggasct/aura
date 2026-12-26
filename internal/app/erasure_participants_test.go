@@ -70,8 +70,11 @@ func TestErasePrincipalDryRunCountsAndApplyDeletes(t *testing.T) {
 		t.Fatalf("apply: %v", err)
 	}
 	requireErasureReport(t, applied, want)
-	if appliedBlobs != 2 {
-		t.Fatalf("apply blobs = %d, want 2", appliedBlobs)
+	if appliedBlobs != 1 {
+		t.Fatalf("apply blobs = %d, want 1", appliedBlobs)
+	}
+	if _, err := os.Stat(filepath.Join(root, orphanPath)); err != nil {
+		t.Fatalf("apply removed unrelated pre-existing unreferenced blob file: %v", err)
 	}
 	for query, expect := range map[string]int{
 		`SELECT COUNT(*) FROM session WHERE owner_id = 'discord:601'`:                            0,
@@ -85,7 +88,7 @@ func TestErasePrincipalDryRunCountsAndApplyDeletes(t *testing.T) {
 		`SELECT COUNT(*) FROM session WHERE id = 'lobby/discord:owner/thread:7001'`:              1,
 		`SELECT COUNT(*) FROM memory_document WHERE id IN ('mem-602-thread', 'mem-owner')`:       2,
 		`SELECT COUNT(*) FROM artifact_ref WHERE id = 'art-owner'`:                               1,
-		`SELECT COUNT(*) FROM blob`: 1,
+		`SELECT COUNT(*) FROM blob`: 2,
 	} {
 		if got := countRows(t, db, query); got != expect {
 			t.Errorf("%s = %d, want %d", query, got, expect)
