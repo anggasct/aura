@@ -16,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/security"
+	turnops "github.com/anggasct/aura/internal/platform/turn/ops"
 )
 
 type operationPreviewPayload struct {
@@ -372,6 +373,7 @@ func (h *Handler) handleOperationExecute(w http.ResponseWriter, r *http.Request,
 		writeOperationError(w, err)
 		return
 	}
+	h.broadcastInboxChanged(ctx, dev.OwnerID)
 	writeJSON(w, http.StatusOK, resultView(&result))
 }
 
@@ -490,6 +492,12 @@ func writeOperationError(w http.ResponseWriter, err error) {
 		writeAppError(w, http.StatusConflict, ErrorCodeConflict, text)
 	case operation.ErrorCodeSourceUnavailable:
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, text)
+	case operation.ErrorCodeFailed:
+		if fault.HasCode(err, turnops.ErrorCodeRewindConflict) {
+			writeAppError(w, http.StatusConflict, ErrorCodeRewindConflict, text)
+			return
+		}
+		writeAppError(w, http.StatusUnprocessableEntity, ErrorCodeOperationFailed, text)
 	default:
 		writeAppError(w, http.StatusUnprocessableEntity, ErrorCodeOperationFailed, text)
 	}

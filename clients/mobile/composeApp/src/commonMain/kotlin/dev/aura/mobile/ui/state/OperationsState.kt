@@ -26,9 +26,9 @@ enum class OperationsHubTab(val id: String, val label: String) {
 }
 
 enum class InboxTab(val id: String, val label: String) {
-    PENDING("pending", "Pending"),
+    NEEDS_YOU("needs_you", "Needs you"),
     UPDATES("updates", "Updates"),
-    HISTORY("history", "History"),
+    DONE("done", "Done"),
 }
 
 enum class WorkflowProposalAction {

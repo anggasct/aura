@@ -360,7 +360,7 @@ data class AuraUiState(
     val skillsLoading: Boolean = false,
     val commandEntriesBySession: Map<String, List<CommandTimelineEntry>> = emptyMap(),
     val operationsHub: OperationsHubState = OperationsHubState(),
-    val inboxTab: InboxTab = InboxTab.PENDING,
+    val inboxTab: InboxTab = InboxTab.NEEDS_YOU,
     val broadcastInbox: List<BroadcastInboxItem> = emptyList(),
     val broadcastInboxLoading: Boolean = false,
     val integrationsHub: IntegrationsHubState = IntegrationsHubState(),
@@ -1120,7 +1120,7 @@ class AuraAppController(
         }
     }
 
-    fun openInbox(tab: InboxTab = InboxTab.PENDING, returnTo: AppRoute? = null) {
+    fun openInbox(tab: InboxTab = InboxTab.NEEDS_YOU, returnTo: AppRoute? = null) {
         stopCronRunPolling()
         _state.update { st ->
             val items = if (tab == InboxTab.UPDATES) st.broadcastInbox.map { it.copy(unread = false) } else st.broadcastInbox

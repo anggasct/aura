@@ -3,9 +3,11 @@ package turnops
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -69,41 +71,46 @@ type RewindResult struct {
 	Checkpoints        []RewindCheckpointSummary `json:"checkpoints,omitempty"`
 }
 
-func (o *Operations) handleRewind(ctx context.Context, call *operation.Call) (operation.Result, error) {
-	started := o.clock.Now()
-	ctx, span := otel.Tracer(tracerName).Start(ctx, OperationRewind)
-	defer span.End()
+type rewindInput struct {
+	Target  string `json:"target"`
+	Session string `json:"session"`
+	Mode    string `json:"mode"`
+	DryRun  bool   `json:"dry_run"`
+}
 
-	var in struct {
-		Target  string `json:"target"`
-		Session string `json:"session"`
-		Mode    string `json:"mode"`
-		DryRun  bool   `json:"dry_run"`
-	}
+type preparedRewind struct {
+	sessionID string
+	mode      string
+	target    string
+	dryRun    bool
+	chk       workspace.Checkpoint
+}
+
+func (o *Operations) prepareRewind(ctx context.Context, call *operation.Call) (*preparedRewind, error) {
+	var in rewindInput
 	if err := call.Decode(&in); err != nil {
-		return operation.Result{}, err
+		return nil, err
 	}
 	sessionID := strings.TrimSpace(in.Session)
 	if sessionID == "" {
 		sessionID = strings.TrimSpace(call.Caller.SessionID)
 	}
 	if sessionID == "" {
-		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "session id is required")
+		return nil, operation.NewError(operation.ErrorCodeInputInvalid, "session id is required")
 	}
 	if turn.IsReservedSessionID(sessionID) {
-		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "internal run sessions cannot be rewound")
+		return nil, operation.NewError(operation.ErrorCodeInputInvalid, "internal run sessions cannot be rewound")
 	}
 	if call.Caller.Class != "" && call.Caller.Class != principal.ClassOwner {
-		return operation.Result{}, moduleFailure(fault.New(turnstore.ErrorCodePolicyDenied, "session access denied"))
+		return nil, moduleFailure(fault.New(turnstore.ErrorCodePolicyDenied, "session access denied"))
 	}
 	callerPrincipal := strings.TrimSpace(call.Caller.PrincipalID)
 	if o.db == nil || callerPrincipal == "" {
-		return operation.Result{}, moduleFailure(fault.New(turnstore.ErrorCodePolicyDenied, "session access denied"))
+		return nil, moduleFailure(fault.New(turnstore.ErrorCodePolicyDenied, "session access denied"))
 	}
 	if o.checkpoints == nil || !o.checkpoints.Enabled() {
-		return operation.Result{}, moduleFailure(errorf(ErrorCodeRewindUnavailable, "workspace checkpoints are unavailable"))
+		return nil, moduleFailure(errorf(ErrorCodeRewindUnavailable, "workspace checkpoints are unavailable"))
 	}
-
 	mode := strings.TrimSpace(in.Mode)
 	if mode == "" {
 		mode = RewindModeBoth
@@ -111,18 +118,118 @@ func (o *Operations) handleRewind(ctx context.Context, call *operation.Call) (op
 	switch mode {
 	case RewindModeBoth, RewindModeChat, RewindModeWorkspace:
 	default:
-		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "mode must be both, chat, or workspace")
+		return nil, operation.NewError(operation.ErrorCodeInputInvalid, "mode must be both, chat, or workspace")
 	}
-
-	sess, err := turnstore.NewSessionService(o.db).Get(ctx, sessionID)
-	if err != nil {
-		return operation.Result{}, moduleFailure(err)
+	sess, getErr := turnstore.NewSessionService(o.db).Get(ctx, sessionID)
+	if getErr != nil {
+		return nil, moduleFailure(getErr)
 	}
 	if sess.OwnerID != callerPrincipal {
-		return operation.Result{}, moduleFailure(fault.New(turnstore.ErrorCodePolicyDenied, "session access denied"))
+		return nil, moduleFailure(fault.New(turnstore.ErrorCodePolicyDenied, "session access denied"))
 	}
-
 	target := strings.TrimSpace(in.Target)
+	if target == "" {
+		return &preparedRewind{
+			sessionID: sessionID,
+			mode:      mode,
+			dryRun:    in.DryRun,
+		}, nil
+	}
+	chk, resolveErr := o.checkpoints.ResolveTarget(ctx, sessionID, target)
+	if resolveErr != nil {
+		return nil, moduleFailure(resolveErr)
+	}
+	if (mode == RewindModeBoth || mode == RewindModeChat) && chk.EventSequence == 0 {
+		return nil, operation.NewError(operation.ErrorCodeInputInvalid, "checkpoint has no chat event sequence; use --mode workspace")
+	}
+	return &preparedRewind{
+		sessionID: sessionID,
+		mode:      mode,
+		target:    target,
+		dryRun:    in.DryRun,
+		chk:       chk,
+	}, nil
+}
+
+func (o *Operations) previewRewind(ctx context.Context, call *operation.Call) (operation.Preview, error) {
+	prep, err := o.prepareRewind(ctx, call)
+	if err != nil {
+		return operation.Preview{}, err
+	}
+	if prep.target == "" {
+		return operation.Preview{
+			Direct: true,
+			Digest: operation.Digest(call.Input),
+			Lines:  []string{"List available workspace checkpoints"},
+		}, nil
+	}
+	lines := []string{"Go back to state before turn in " + prep.mode}
+	digestSeed := struct {
+		SessionID      string   `json:"session_id"`
+		CheckpointID   string   `json:"checkpoint_id"`
+		Mode           string   `json:"mode"`
+		EventSequence  uint64   `json:"event_sequence"`
+		CurrentTreeOID string   `json:"current_tree_oid,omitempty"`
+		Added          []string `json:"added,omitempty"`
+		Modified       []string `json:"modified,omitempty"`
+		Deleted        []string `json:"deleted,omitempty"`
+	}{
+		SessionID:     prep.sessionID,
+		CheckpointID:  prep.chk.ID,
+		Mode:          prep.mode,
+		EventSequence: prep.chk.EventSequence,
+	}
+	if prep.mode == RewindModeBoth || prep.mode == RewindModeWorkspace {
+		diff, diffErr := o.checkpoints.Diff(ctx, prep.chk.ID)
+		if diffErr != nil {
+			return operation.Preview{}, moduleFailure(diffErr)
+		}
+		digestSeed.CurrentTreeOID = diff.CurrentTreeOID
+		digestSeed.Added = diff.Added
+		digestSeed.Modified = diff.Modified
+		digestSeed.Deleted = diff.Deleted
+		if diff.TotalChanges == 0 {
+			lines = append(lines, "Workspace files: no changes")
+		} else {
+			if len(diff.Modified) > 0 {
+				lines = append(lines, "Modified since then: "+strings.Join(diff.Modified, ", "))
+			}
+			if len(diff.Added) > 0 {
+				lines = append(lines, "Created since then: "+strings.Join(diff.Added, ", "))
+			}
+			if len(diff.Deleted) > 0 {
+				lines = append(lines, "Removed since then: "+strings.Join(diff.Deleted, ", "))
+			}
+		}
+	}
+	raw, marshalErr := json.Marshal(digestSeed)
+	if marshalErr != nil {
+		return operation.Preview{}, fmt.Errorf("encode rewind preview digest: %w", marshalErr)
+	}
+	sum := sha256.Sum256(raw)
+	return operation.Preview{
+		Direct: true,
+		Digest: hex.EncodeToString(sum[:]),
+		Lines:  lines,
+	}, nil
+}
+
+func (o *Operations) handleRewind(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	started := o.clock.Now()
+	ctx, span := otel.Tracer(tracerName).Start(ctx, OperationRewind)
+	defer span.End()
+
+	prep, err := o.prepareRewind(ctx, call)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	sessionID := prep.sessionID
+	mode := prep.mode
+	target := prep.target
+	dryRun := prep.dryRun
+	chk := prep.chk
+	callerPrincipal := strings.TrimSpace(call.Caller.PrincipalID)
+
 	if target == "" {
 		return call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
 			list, listErr := o.checkpoints.List(txCtx, sessionID, 0)
@@ -145,29 +252,13 @@ func (o *Operations) handleRewind(ctx context.Context, call *operation.Call) (op
 			return operation.JSONResult(RewindResult{
 				SessionID:   sessionID,
 				Mode:        mode,
-				DryRun:      in.DryRun,
+				DryRun:      dryRun,
 				Checkpoints: summaries,
 			})
 		})
 	}
 
-	busy, busyErr := o.sessionHasActiveTurn(ctx, sessionID)
-	if busyErr != nil {
-		return operation.Result{}, moduleFailure(busyErr)
-	}
-	if busy {
-		return operation.Result{}, moduleFailure(errorf(ErrorCodeRewindConflict, "cannot rewind a session with an active or queued turn"))
-	}
-
-	chk, err := o.checkpoints.ResolveTarget(ctx, sessionID, target)
-	if err != nil {
-		return operation.Result{}, moduleFailure(err)
-	}
-	if (mode == RewindModeBoth || mode == RewindModeChat) && chk.EventSequence == 0 {
-		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "checkpoint has no chat event sequence; use --mode workspace")
-	}
-
-	if in.DryRun {
+	if dryRun {
 		var diffPtr *workspace.CheckpointDiff
 		if mode == RewindModeBoth || mode == RewindModeWorkspace {
 			diff, diffErr := o.checkpoints.Diff(ctx, chk.ID)
@@ -187,6 +278,20 @@ func (o *Operations) handleRewind(ctx context.Context, call *operation.Call) (op
 				WorkspaceDiff: diffPtr,
 			})
 		})
+	}
+
+	busy, busyErr := o.sessionHasActiveTurn(ctx, sessionID)
+	if busyErr != nil {
+		return operation.Result{}, moduleFailure(busyErr)
+	}
+	if !busy {
+		busy, busyErr = o.workspaceHasActiveTurn(ctx, &chk)
+		if busyErr != nil {
+			return operation.Result{}, moduleFailure(busyErr)
+		}
+	}
+	if busy {
+		return operation.Result{}, moduleFailure(errorf(ErrorCodeRewindConflict, "finish or stop the current run before going back"))
 	}
 
 	var restoreRes workspace.RestoreResult
@@ -308,7 +413,7 @@ func (o *Operations) sessionHasActiveTurn(ctx context.Context, sessionID string)
 	if o.db == nil {
 		return false, nil
 	}
-	store, err := sqlite.NewSessionStore(&sqlite.SessionStoreOptions{DB: o.db})
+	store, err := sqlite.NewSessionStore(&sqlite.SessionStoreOptions{DB: o.db, Turns: turnstore.NewTurnStore(o.db)})
 	if err != nil {
 		return false, err
 	}
@@ -317,6 +422,64 @@ func (o *Operations) sessionHasActiveTurn(ctx context.Context, sessionID string)
 		return false, err
 	}
 	return status.ActiveTurnID != "" || status.QueueDepth > 0, nil
+}
+
+func (o *Operations) workspaceHasActiveTurn(ctx context.Context, chk *workspace.Checkpoint) (bool, error) {
+	if chk == nil {
+		return false, nil
+	}
+	if o.hasActiveWorkspaceTurn != nil {
+		busy, err := o.hasActiveWorkspaceTurn(ctx, chk.WorkspaceRoot, chk.ProjectID)
+		if err != nil || busy {
+			return busy, err
+		}
+	}
+	if o.db == nil {
+		return false, nil
+	}
+	roots := make([]string, 0, 2)
+	if r := strings.TrimSpace(chk.WorkspaceRoot); r != "" {
+		cleaned := filepath.Clean(r)
+		roots = append(roots, cleaned)
+		if evaled, evalErr := filepath.EvalSymlinks(cleaned); evalErr == nil && evaled != cleaned {
+			roots = append(roots, evaled)
+		}
+	}
+	for _, root := range roots {
+		var exists int
+		err := dbsqlite.Conn(ctx, o.db).QueryRowContext(ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM durable_session_turn dst
+				JOIN workspace_checkpoint wc ON wc.session_id = dst.session_id
+				WHERE dst.state IN ('active', 'queued')
+				  AND wc.workspace_root = ?
+			)`, root,
+		).Scan(&exists)
+		if err != nil {
+			return false, err
+		}
+		if exists != 0 {
+			return true, nil
+		}
+	}
+	if projID := strings.TrimSpace(chk.ProjectID); projID != "" {
+		var exists int
+		err := dbsqlite.Conn(ctx, o.db).QueryRowContext(ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM durable_session_turn dst
+				JOIN session s ON s.id = dst.session_id
+				WHERE dst.state IN ('active', 'queued')
+				  AND s.project_id = ?
+			)`, projID,
+		).Scan(&exists)
+		if err != nil {
+			return false, err
+		}
+		if exists != 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func newRewindEventID() (string, error) {

@@ -180,11 +180,15 @@ func (r *Registry) preview(ctx context.Context, found *entry, call *Call) (previ
 		return Preview{}, err
 	}
 	defer prepared.run.closeFiles()
-	if found.binding.Preview == nil {
+	previewer := found.binding.Preview
+	if previewer == nil {
+		previewer = found.binding.LivePreview
+	}
+	if previewer == nil {
 		seen.outcome = outcomeRefused
 		return Preview{}, NewError(ErrorCodeNotExposed, "operation: the operation has no preview")
 	}
-	preview, err = found.binding.Preview(ctx, prepared)
+	preview, err = previewer(ctx, prepared)
 	if err != nil {
 		return Preview{}, asOperationError(err)
 	}

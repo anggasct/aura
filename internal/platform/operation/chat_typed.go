@@ -185,7 +185,7 @@ func (c *Chat) Preview(ctx context.Context, caller *Caller, id string, input jso
 		RequestDigest:  Digest(canonical),
 		UnlockRequired: descriptor.RequiresOwnerUnlock(),
 	}
-	if !descriptor.appliesAfterPreview() {
+	if !descriptor.appliesAfterPreview() && !c.registry.HasLivePreview(id) {
 		preview.PreviewDigest = preview.RequestDigest
 		preview.Lines, err = synthesizedPreviewLines(descriptor, canonical)
 		return preview, err
@@ -277,7 +277,7 @@ func (c *Chat) Execute(ctx context.Context, exec *ChatExecution) (ChatResult, er
 		return ChatResult{}, err
 	}
 	call.RequestDigest = Digest(canonical)
-	if confirmed != nil && descriptor.appliesAfterPreview() {
+	if confirmed != nil && (descriptor.appliesAfterPreview() || c.registry.HasLivePreview(descriptor.ID)) {
 		if confirmed.Empty && !confirmed.Direct {
 			return ChatResult{OperationID: descriptor.ID, Data: json.RawMessage(`{}`), Lines: slices.Clone(confirmed.Lines), RequestDigest: call.RequestDigest}, nil
 		}

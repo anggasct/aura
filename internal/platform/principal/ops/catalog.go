@@ -285,11 +285,19 @@ func PairingCatalog() operation.Catalog {
 			{
 				ID:          operationPairingClear,
 				Summary:     "Drop every pending pairing request",
-				Description: "Deletes all pending DM pairing requests.",
+				Description: "Deletes all pending DM pairing requests, or only the pending requests for one principal when principal is provided.",
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitTransactional,
-				Output:      fieldsOutput(operation.OutputRecord, "cleared"),
+				Params: []operation.Param{
+					{
+						Name:      "principal",
+						Kind:      operation.KindString,
+						MaxLength: maxIDBytes,
+						Summary:   "optional principal id to clear",
+					},
+				},
+				Output: fieldsOutput(operation.OutputRecord, "cleared"),
 			},
 			{
 				ID:          operationPairingList,

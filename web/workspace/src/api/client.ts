@@ -37,6 +37,11 @@ import type {
   DiscoverModelsRequest,
   DiscoverModelsResponse,
   IdentityProofResponse,
+  InboxEffectChallengeResponse,
+  InboxEffectMarkResponse,
+  InboxItemResponse,
+  InboxListResponse,
+  InboxView,
   JsonSchemaNode,
   LegacySecretsResponse,
   ListProjectsResponse,
@@ -758,6 +763,7 @@ export class AuraWorkspaceClient {
       arguments_digest: string;
       preview_digest?: string;
       unlock_proof?: UnlockProof;
+      note?: string;
     },
   ): Promise<{ token_id: string; decision: string }> {
     return this.bridge.request(`/v1/app/approvals/${encodeURIComponent(tokenId)}/resolve`, {
@@ -1524,6 +1530,84 @@ export class AuraWorkspaceClient {
         body: JSON.stringify(payload),
       },
     );
+  }
+
+  async getInbox(params?: {
+    view?: InboxView;
+    sessionId?: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<InboxListResponse> {
+    const q = new URLSearchParams();
+    if (params?.view) q.set('view', params.view);
+    if (params?.sessionId) q.set('session_id', params.sessionId);
+    if (params?.cursor) q.set('cursor', params.cursor);
+    if (params?.limit) q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return this.bridge.request<InboxListResponse>(`/v1/app/inbox${qs ? `?${qs}` : ''}`, {
+      method: 'GET',
+    });
+  }
+
+  async getInboxItem(kind: string, id: string): Promise<InboxItemResponse> {
+    return this.bridge.request<InboxItemResponse>(
+      `/v1/app/inbox/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`,
+      { method: 'GET' },
+    );
+  }
+
+  async challengeInboxEffect(
+    id: string,
+    outcome: 'succeeded' | 'failed',
+  ): Promise<InboxEffectChallengeResponse> {
+    return this.bridge.request<InboxEffectChallengeResponse>(
+      `/v1/app/inbox/effects/${encodeURIComponent(id)}/challenge`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ outcome }),
+      },
+    );
+  }
+
+  async markInboxEffect(
+    id: string,
+    payload: {
+      outcome: 'succeeded' | 'failed';
+      request_digest?: string;
+      preview_digest?: string;
+      unlock_proof?: UnlockProof;
+    },
+  ): Promise<InboxEffectMarkResponse> {
+    return this.bridge.request<InboxEffectMarkResponse>(
+      `/v1/app/inbox/effects/${encodeURIComponent(id)}/mark`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+  }
+
+  async unlockAndMarkInboxEffect(
+    id: string,
+    outcome: 'succeeded' | 'failed',
+    opts?: { deviceId?: string },
+  ): Promise<InboxEffectMarkResponse> {
+    const challenge = await this.challengeInboxEffect(id, outcome);
+    const unlockProof = await this.bridge.signUnlockChallenge({
+      domain: 'operation',
+      nonce: challenge.nonce,
+      deviceId: challenge.device_id || opts?.deviceId || '',
+      operationId: challenge.operation_id || 'inbox.effect.mark',
+      requestDigest: challenge.request_digest,
+      previewDigest: challenge.preview_digest,
+      webauthnOptions: challenge.webauthn_options,
+    });
+    return this.markInboxEffect(id, {
+      outcome,
+      request_digest: challenge.request_digest,
+      preview_digest: challenge.preview_digest,
+      unlock_proof: unlockProof,
+    });
   }
 
   async transitionDesktopSessionMode(

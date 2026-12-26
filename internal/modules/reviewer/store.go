@@ -743,6 +743,20 @@ func (s *Store) ListUndigestedDecisions(ctx context.Context) ([]DecisionRecord, 
 	return out, nil
 }
 
+func (s *Store) CountAllowedDecisionsSince(ctx context.Context, since time.Time) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, errf(ErrorCodeInvalidArgument, "reviewer store requires a database")
+	}
+	var count int
+	if err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM reviewer_decision WHERE verdict = 'approve' AND created_at >= ?`,
+		fmtTime(since.UTC()),
+	).Scan(&count); err != nil {
+		return 0, wrapStorageErr("count allowed reviewer decisions", err)
+	}
+	return count, nil
+}
+
 func (s *Store) MarkDecisionsDigested(ctx context.Context, ids []string, sentAt time.Time) error {
 	if len(ids) == 0 {
 		return nil

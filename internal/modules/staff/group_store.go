@@ -530,6 +530,31 @@ func (s *SQLiteStore) ListOpenGroups(ctx context.Context, limit int) ([]GroupRec
 	return out, nil
 }
 
+func (s *SQLiteStore) ListPausedLimitGroups(ctx context.Context) ([]GroupRecord, error) {
+	if s == nil || s.db == nil {
+		return nil, errNilArgument("db")
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		selectGroupColumns+` WHERE state = 'paused_limit' ORDER BY created_at ASC, id ASC`,
+	)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list paused_limit staff groups: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	var out []GroupRecord
+	for rows.Next() {
+		g, scanErr := scanGroup(rows)
+		if scanErr != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan paused_limit staff group: %w", scanErr))
+		}
+		out = append(out, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("iterate paused_limit staff groups: %w", err))
+	}
+	return out, nil
+}
+
 func (s *SQLiteStore) ListGroupsByTurn(ctx context.Context, sessionID, turnID string) ([]GroupRecord, error) {
 	if s == nil || s.db == nil {
 		return nil, errNilArgument("db")

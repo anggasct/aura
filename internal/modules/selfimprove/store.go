@@ -429,6 +429,32 @@ func (s *SQLiteStore) ListDeferredPinProposals(ctx context.Context) ([]*Proposal
 	return s.ListProposals(ctx, ListProposalsFilter{Status: StatusDeferredPin, Limit: 100})
 }
 
+func (s *SQLiteStore) ListAwaitingApprovalProposals(ctx context.Context) ([]*Proposal, error) {
+	if s == nil || s.db == nil {
+		return nil, errf(ErrorCodeStorageUnavailable, "self-improvement store requires a database")
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		`SELECT `+proposalSelectColumns+` FROM self_improve_proposal WHERE status = ? ORDER BY created_at ASC, id ASC`,
+		StatusAwaitingApproval,
+	)
+	if err != nil {
+		return nil, wrapErr(ErrorCodeStorageUnavailable, "list awaiting approval proposals", sqlite.Classify(err))
+	}
+	defer func() { _ = rows.Close() }()
+	out := []*Proposal{}
+	for rows.Next() {
+		p, scanErr := scanProposal(rows)
+		if scanErr != nil {
+			return nil, wrapErr(ErrorCodeStorageUnavailable, "scan awaiting approval proposal", scanErr)
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, wrapErr(ErrorCodeStorageUnavailable, "iterate awaiting approval proposals", sqlite.Classify(err))
+	}
+	return out, nil
+}
+
 func (s *SQLiteStore) TransitionProposal(
 	ctx context.Context,
 	id string,

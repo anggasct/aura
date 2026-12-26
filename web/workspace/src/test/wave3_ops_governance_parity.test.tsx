@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AuraWorkspaceClient } from '../api/client';
-import { InboxScreen } from '../features/inbox/InboxScreen';
+import type { InboxListResponse } from '../api/types';
+import { InboxScreen, type InboxTabId } from '../features/inbox/InboxScreen';
 import { OperationsHubScreen } from '../features/ops/OperationsHubScreen';
 import { CommandCenterScreen } from '../features/agents/CommandCenterScreen';
 import { FiduciaryPrivacyPanel } from '../features/settings/FiduciaryPrivacyPanel';
@@ -11,10 +13,78 @@ import { SessionsSettingsScreen } from '../features/settings/SessionsSettingsScr
 import { MockRuntimeBridge } from './mockBridge';
 
 describe('Wave 3 Standalone Inbox, 7-Tab Operations, Governance & Live Agents Parity', () => {
-  it('renders standalone Inbox with real Go ReviewerAssessment signal, Recommended option, Updates show_content=true, and History', async () => {
+  it('renders standalone Inbox with real Go ReviewerAssessment signal, Recommended option, Updates show_content=true, and Done', async () => {
     const onContinue = vi.fn();
     let broadcastReqBody: unknown = null;
     const bridge = new MockRuntimeBridge((path, _method, body) => {
+      if (path.startsWith('/v1/app/inbox?view=done')) {
+        return {
+          view: 'done',
+          needs: 2,
+          updates_unseen: 0,
+          items: [
+            {
+              id: 'tok_done_1',
+              token_id: 'tok_done_1',
+              kind: 'permission',
+              group: 'waits',
+              status: 'approved',
+              title: 'Updated README.md',
+              created_at: '2026-12-22T08:00:00Z',
+              decided_at: '2026-12-22T08:01:00Z',
+            },
+          ],
+          done_summary: { standing_rules: [], reviewer_decisions_30d: 0 },
+        } satisfies InboxListResponse;
+      }
+      if (path.startsWith('/v1/app/inbox')) {
+        return {
+          view: 'needs',
+          needs: 2,
+          updates_unseen: 0,
+          items: [
+            {
+              id: 'tok_pending_1',
+              token_id: 'tok_pending_1',
+              kind: 'permission',
+              group: 'waits',
+              status: 'open',
+              title: 'Run test suite',
+              created_at: '2026-12-22T09:00:00Z',
+              reviewer: {
+                signal: 'routine',
+                summary: 'Read-only test command inside workspace.',
+                flagged: false,
+              },
+            },
+            {
+              id: 'clar_1',
+              token_id: 'clar_1',
+              kind: 'question',
+              group: 'waits',
+              status: 'open',
+              title: 'Which branch should we deploy?',
+              created_at: '2026-12-22T09:00:00Z',
+              question: {
+                kind: 'turn',
+                token_id: 'clar_1',
+                prompt: 'Which branch should we deploy?',
+                questions: [
+                  {
+                    id: 'q1',
+                    prompt: 'Which branch should we deploy?',
+                    recommended_index: 0,
+                    options: [
+                      { label: 'main', description: 'Production branch' },
+                      { label: 'staging', description: 'Preview environment' },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        } satisfies InboxListResponse;
+      }
       if (path === '/v1/app/operations/broadcast.status') {
         broadcastReqBody = body;
         return {
@@ -35,95 +105,37 @@ describe('Wave 3 Standalone Inbox, 7-Tab Operations, Governance & Live Agents Pa
       return {};
     });
 
-    render(
-      <InboxScreen
-        client={new AuraWorkspaceClient(bridge)}
-        approvals={[
-          {
-            token_id: 'tok_pending_1',
-            approval_id: 'apr_1',
-            kind: 'tool',
-            risk_class: 'high',
-            fresh_approval: false,
-            unlock_required: false,
-            session_id: 's1',
-            turn_id: 't1',
-            tool_name: 'shell_exec',
-            tool_version: 'v1',
-            arguments_digest: 'a'.repeat(64),
-            card_text: 'Run test suite',
-            standing_allowed: false,
-            state: 'pending',
-            reviewer_assessment: {
-              signal: 'routine',
-              summary: 'Read-only test command inside workspace.',
-              matched_rule_ids: ['rule_tests_ro'],
-            },
-            created_at: '2026-12-22T09:00:00Z',
-            expires_at: '2026-12-22T09:10:00Z',
-          },
-        ]}
-        settledApprovals={[
-          {
-            token_id: 'tok_done_1',
-            approval_id: 'apr_2',
-            kind: 'tool',
-            risk_class: 'medium',
-            fresh_approval: false,
-            unlock_required: false,
-            session_id: 's1',
-            turn_id: 't0',
-            tool_name: 'write_file',
-            tool_version: 'v1',
-            arguments_digest: 'b'.repeat(64),
-            card_text: 'Updated README.md',
-            standing_allowed: false,
-            state: 'approved',
-            created_at: '2026-12-22T08:00:00Z',
-            expires_at: '2026-12-22T08:10:00Z',
-          },
-        ]}
-        clarifications={[
-          {
-            token_id: 'clar_1',
-            clarification_id: 'c_1',
-            session_id: 's1',
-            questions: [
-              {
-                id: 'q1',
-                prompt: 'Which branch should we deploy?',
-                options: [
-                  { label: 'main', description: 'Production branch', recommended: true },
-                  { label: 'staging', description: 'Preview environment' },
-                ],
-              },
-            ],
-            current_index: 0,
-            awaiting_free_text: false,
-            state: 'pending',
-            created_at: '2026-12-22T09:00:00Z',
-            expires_at: '2026-12-22T09:10:00Z',
-          },
-        ]}
-        onResolveApproval={vi.fn(async () => undefined)}
-        onAnswerClarification={vi.fn(async () => undefined)}
-        onContinueInChat={onContinue}
-      />,
-    );
+    const client = new AuraWorkspaceClient(bridge);
+    function StatefulInbox() {
+      const [tab, setTab] = useState<InboxTabId>('needs_you');
+      return (
+        <InboxScreen
+          client={client}
+          activeTab={tab}
+          onSelectTab={setTab}
+          onContinueInChat={onContinue}
+        />
+      );
+    }
 
-    expect(screen.getByTestId('reviewer-assessment-tok_pending_1')).toHaveTextContent('Looks safe');
+    render(<StatefulInbox />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('reviewer-assessment-tok_pending_1')).toHaveTextContent('Looks safe'),
+    );
     expect(screen.getByTestId('reviewer-assessment-tok_pending_1')).toHaveTextContent('Read-only test command');
-    expect(screen.getByText('Recommended')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Which branch should we deploy\?/i }));
+    expect(screen.getByText(/Recommended/)).toBeInTheDocument();
     expect(screen.getByText(/Production branch/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId('inbox-tab-updates'));
+    fireEvent.click(screen.getByRole('tab', { name: /Updates/i }));
     await waitFor(() => expect(screen.getByText('Your calendar has 2 meetings today.')).toBeInTheDocument());
     expect(broadcastReqBody).toMatchObject({ input: { show_content: true } });
     fireEvent.click(screen.getByTestId('broadcast-continue-bc_1'));
     expect(onContinue).toHaveBeenCalledWith(expect.stringContaining('Your calendar has 2 meetings today.'));
 
-    fireEvent.click(screen.getByTestId('inbox-tab-history'));
-    expect(screen.getByTestId('history-approval-tok_done_1')).toHaveTextContent('Updated README.md');
+    fireEvent.click(screen.getByRole('tab', { name: /Done/i }));
+    await waitFor(() => expect(screen.getByText('Updated README.md')).toBeInTheDocument());
   });
 
   it('operates interactive Schedules (unlock cron.confirm), Workflows (inspect->approve), Handoffs, Goals, Active Nodes (no slash desktop panic + Smart Home pending), and Memory & Vault', async () => {

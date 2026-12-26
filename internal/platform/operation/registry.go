@@ -234,3 +234,11 @@ func (r *Registry) Groups() []Group {
 func (r *Registry) Tools() []toolbroker.ToolRegistration {
 	return slices.Clone(r.registrations)
 }
+
+func (r *Registry) HasLivePreview(id string) bool {
+	if r == nil {
+		return false
+	}
+	found, ok := r.entries[id]
+	return ok && found.binding.LivePreview != nil
+}

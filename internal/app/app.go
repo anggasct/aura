@@ -3838,19 +3838,22 @@ func (b *build) buildOperations() error {
 		VaultVerifier: buildRestoreVaultVerifier(b.cfg, storageDBPath, storageIdentity),
 	})
 	var hasActiveTurn func(ctx context.Context, sessionID string) (bool, error)
+	var hasActiveWorkspaceTurn func(ctx context.Context, workspaceRoot, projectID string) (bool, error)
 	if b.engine != nil {
 		hasActiveTurn = b.engine.HasActiveTurn
+		hasActiveWorkspaceTurn = b.engine.HasActiveWorkspaceTurn
 	}
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{
-		DB:                  b.db,
-		Config:              &b.cfg.Replay,
-		DefaultDeliveryMode: b.cfg.Runtime.DeliveryMode,
-		Vault:               b.sharedSecretVault(),
-		Compactor:           sessionCompactorOrNil(b.compaction),
-		Checkpoints:         b.checkpoints,
-		HasActiveTurn:       hasActiveTurn,
-		Logger:              b.logger,
-		Clock:               b.clock,
+		DB:                     b.db,
+		Config:                 &b.cfg.Replay,
+		DefaultDeliveryMode:    b.cfg.Runtime.DeliveryMode,
+		Vault:                  b.sharedSecretVault(),
+		Compactor:              sessionCompactorOrNil(b.compaction),
+		Checkpoints:            b.checkpoints,
+		HasActiveTurn:          hasActiveTurn,
+		HasActiveWorkspaceTurn: hasActiveWorkspaceTurn,
+		Logger:                 b.logger,
+		Clock:                  b.clock,
 	})
 	var extraChecks func() []health.RegisteredCheck
 	if b.server != nil {
@@ -4375,6 +4378,7 @@ func (b *build) buildProbe() error {
 			purchasesSvc = s.purchasesMod.Service()
 		}
 		var closeSelfUpdateJobs func(context.Context) error
+		var closeInbox func(context.Context) error
 		appSrv, appChecks, appErr := buildAppChannel(
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
@@ -4398,6 +4402,10 @@ func (b *build) buildProbe() error {
 				onSelfUpdateJobManager: func(closeFn func(context.Context) error) {
 					closeSelfUpdateJobs = closeFn
 				},
+				staffMod: b.staffMod,
+				onInboxCleanup: func(closeFn func(context.Context) error) {
+					closeInbox = closeFn
+				},
 				secretVault:        b.sharedSecretVault(),
 				liveCfg:            b.liveCfg,
 				activeCapabilities: b.result.CapabilityReport.Active(),
@@ -4418,6 +4426,14 @@ func (b *build) buildProbe() error {
 			if err := b.group.Add(&lifecycleStage{
 				name: "selfupdate_jobs",
 				stop: closeSelfUpdateJobs,
+			}); err != nil {
+				return err
+			}
+		}
+		if closeInbox != nil {
+			if err := b.group.Add(&lifecycleStage{
+				name: "app_inbox",
+				stop: closeInbox,
 			}); err != nil {
 				return err
 			}
@@ -5065,19 +5081,22 @@ func (b *build) buildChatSurface(ctx context.Context) error {
 	var opGroups []command.Definition
 	if b.db != nil {
 		var hasActiveTurn func(ctx context.Context, sessionID string) (bool, error)
+		var hasActiveWorkspaceTurn func(ctx context.Context, workspaceRoot, projectID string) (bool, error)
 		if b.engine != nil {
 			hasActiveTurn = b.engine.HasActiveTurn
+			hasActiveWorkspaceTurn = b.engine.HasActiveWorkspaceTurn
 		}
 		turnOperations := turnops.NewOperations(&turnops.OperationDeps{
-			DB:                  b.db,
-			Config:              &cfg.Replay,
-			DefaultDeliveryMode: cfg.Runtime.DeliveryMode,
-			Vault:               b.sharedSecretVault(),
-			Compactor:           sessionCompactorOrNil(b.compaction),
-			Checkpoints:         b.checkpoints,
-			HasActiveTurn:       hasActiveTurn,
-			Logger:              b.logger,
-			Clock:               b.clock,
+			DB:                     b.db,
+			Config:                 &cfg.Replay,
+			DefaultDeliveryMode:    cfg.Runtime.DeliveryMode,
+			Vault:                  b.sharedSecretVault(),
+			Compactor:              sessionCompactorOrNil(b.compaction),
+			Checkpoints:            b.checkpoints,
+			HasActiveTurn:          hasActiveTurn,
+			HasActiveWorkspaceTurn: hasActiveWorkspaceTurn,
+			Logger:                 b.logger,
+			Clock:                  b.clock,
 		})
 		catalogs := []operation.Catalog{turnops.Catalog()}
 		bindings := append([]operation.Binding(nil), turnOperations.Bindings()...)

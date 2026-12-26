@@ -247,6 +247,57 @@ func (s *SQLiteStore) ListPendingByParent(ctx context.Context, parentSessionID s
 	return out, nil
 }
 
+func (s *SQLiteStore) ListAllPendingClarifications(ctx context.Context) ([]ClarificationRecord, error) {
+	if s == nil || s.db == nil {
+		return nil, errNilArgument("db")
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		selectClarificationColumns+` WHERE state = 'pending' ORDER BY created_at ASC, token_id ASC`,
+	)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list all pending staff clarifications: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ClarificationRecord
+	for rows.Next() {
+		rec, scanErr := scanClarification(rows)
+		if scanErr != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan staff clarification: %w", scanErr))
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("iterate all pending staff clarifications: %w", err))
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) ListSettledClarificationsSince(ctx context.Context, since time.Time) ([]ClarificationRecord, error) {
+	if s == nil || s.db == nil {
+		return nil, errNilArgument("db")
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		selectClarificationColumns+` WHERE state IN ('answered', 'expired', 'cancelled') AND COALESCE(resolved_at, created_at) >= ? ORDER BY COALESCE(resolved_at, created_at) DESC, token_id ASC`,
+		sqlite.FormatTime(since.UTC()),
+	)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list settled staff clarifications: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ClarificationRecord
+	for rows.Next() {
+		rec, scanErr := scanClarification(rows)
+		if scanErr != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan settled staff clarification: %w", scanErr))
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("iterate settled staff clarifications: %w", err))
+	}
+	return out, nil
+}
+
 func (s *SQLiteStore) ListPendingByChildIDs(ctx context.Context, childIDs []string) ([]ClarificationRecord, error) {
 	if s == nil || s.db == nil {
 		return nil, errNilArgument("db")

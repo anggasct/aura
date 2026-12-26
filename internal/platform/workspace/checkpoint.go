@@ -130,11 +130,12 @@ type CaptureCheckpointRequest struct {
 }
 
 type CheckpointDiff struct {
-	Added        []string `json:"added"`
-	Modified     []string `json:"modified"`
-	Deleted      []string `json:"deleted"`
-	TotalChanges int      `json:"total_changes"`
-	DiffStat     string   `json:"diff_stat"`
+	Added          []string `json:"added"`
+	Modified       []string `json:"modified"`
+	Deleted        []string `json:"deleted"`
+	TotalChanges   int      `json:"total_changes"`
+	DiffStat       string   `json:"diff_stat"`
+	CurrentTreeOID string   `json:"-"`
 }
 
 type RestoreResult struct {
@@ -410,6 +411,35 @@ func (m *CheckpointManager) Get(ctx context.Context, id string) (Checkpoint, boo
 	return chk, true, nil
 }
 
+func (m *CheckpointManager) GetForSessionTurn(ctx context.Context, sessionID, turnID string) (Checkpoint, bool, error) {
+	if m == nil || m.db == nil {
+		return Checkpoint{}, false, fault.New(ErrorCodeCheckpointDisabled, "workspace checkpoints are disabled")
+	}
+	sess := strings.TrimSpace(sessionID)
+	turn := strings.TrimSpace(turnID)
+	if sess == "" || turn == "" {
+		return Checkpoint{}, false, nil
+	}
+	row := sqlite.Conn(ctx, m.db).QueryRowContext(ctx,
+		`SELECT id, session_id, turn_id, event_sequence, kind, workspace_root, project_id, folder_id, shadow_repo,
+			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, tainted, label, created_at
+		FROM workspace_checkpoint
+		WHERE session_id = ? AND turn_id = ?
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1`,
+		sess,
+		turn,
+	)
+	chk, err := scanCheckpoint(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Checkpoint{}, false, nil
+	}
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	return chk, true, nil
+}
+
 func (m *CheckpointManager) List(ctx context.Context, sessionID string, limit int) ([]Checkpoint, error) {
 	if m == nil || m.db == nil {
 		return nil, fault.New(ErrorCodeCheckpointDisabled, "workspace checkpoints are disabled")
@@ -595,9 +625,10 @@ func (m *CheckpointManager) Diff(ctx context.Context, checkpointID string) (Chec
 		return CheckpointDiff{}, err
 	}
 	diff := CheckpointDiff{
-		Added:    []string{},
-		Modified: []string{},
-		Deleted:  []string{},
+		Added:          []string{},
+		Modified:       []string{},
+		Deleted:        []string{},
+		CurrentTreeOID: currentSnap.treeOID,
 	}
 	for i := range entries {
 		e := &entries[i]

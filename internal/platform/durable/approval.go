@@ -54,6 +54,7 @@ type ApprovalDecisionPayload struct {
 	PreviewDigest   string    `json:"preview_digest,omitempty"`
 	ResolvedBy      string    `json:"resolved_by"`
 	ResolvedAt      time.Time `json:"resolved_at"`
+	Note            string    `json:"note,omitempty"`
 }
 
 func (p *ApprovalDecisionPayload) Encode() ([]byte, error) {
@@ -254,6 +255,7 @@ type ResolveApprovalCardRequest struct {
 	DeviceID          string
 	DeviceLabel       string
 	UnlockProof       *ApprovalUnlockProof
+	Note              string
 	CheckChannelAuth  bool
 	CheckDigest       bool
 }

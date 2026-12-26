@@ -12148,7 +12148,14 @@
         "chat",
         "cli"
       ],
-      "params": [],
+      "params": [
+        {
+          "name": "principal",
+          "kind": "string",
+          "required": false,
+          "max_length": 128
+        }
+      ],
       "output": {
         "kind": "record",
         "fields": [
@@ -19202,6 +19209,7 @@
       "request_fields": [
         "action",
         "arguments_digest",
+        "note",
         "preview_digest",
         "unlock_proof"
       ],
@@ -19885,6 +19893,66 @@
       "method": "POST",
       "path": "/v1/app/images/:image_id/regenerate",
       "auth": "owner_chat"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/inbox",
+      "auth": "owner_approvals_or_chat",
+      "response_fields": [
+        "done_summary",
+        "items",
+        "needs",
+        "next_cursor",
+        "unavailable",
+        "updates_unseen",
+        "view"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/inbox/:kind/:id",
+      "auth": "owner_approvals",
+      "response_fields": [
+        "item",
+        "settled"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/inbox/effects/:id/challenge",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "outcome",
+        "succeeded"
+      ],
+      "response_fields": [
+        "device_id",
+        "expires_at",
+        "nonce",
+        "operation_id",
+        "preview_digest",
+        "request_digest",
+        "webauthn_options"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/inbox/effects/:id/mark",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "outcome",
+        "preview_digest",
+        "request_digest",
+        "succeeded",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "intent_id",
+        "reason",
+        "resolved",
+        "state",
+        "succeeded"
+      ]
     },
     {
       "method": "GET",
@@ -21350,6 +21418,7 @@
       "device.push.changed",
       "diagnostics.client_error",
       "error",
+      "inbox.changed",
       "message.accepted",
       "pong",
       "project.changed",
@@ -21448,6 +21517,7 @@
     "qr_login_not_pending",
     "rate_limited",
     "relay_unreachable",
+    "rewind_conflict",
     "secret_in_use",
     "secret_not_found",
     "selfupdate_backup_failed",
@@ -21507,16 +21577,16 @@
     ],
     "inbox_tabs": [
       {
-        "id": "pending",
-        "label": "Pending"
+        "id": "needs_you",
+        "label": "Needs you"
       },
       {
         "id": "updates",
         "label": "Updates"
       },
       {
-        "id": "history",
-        "label": "History"
+        "id": "done",
+        "label": "Done"
       }
     ],
     "operations_tabs": [

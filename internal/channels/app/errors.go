@@ -21,6 +21,7 @@ const (
 	ErrorCodeOperationNotFound     ErrorCode = "operation_not_found"
 	ErrorCodeOperationNotExposed   ErrorCode = "operation_not_exposed"
 	ErrorCodePreviewStale          ErrorCode = "preview_stale"
+	ErrorCodeRewindConflict        ErrorCode = "rewind_conflict"
 	ErrorCodeUnlockProofRequired   ErrorCode = "unlock_proof_required"
 	ErrorCodeUnlockProofInvalid    ErrorCode = "unlock_proof_invalid"
 	ErrorCodeConfirmationRequired  ErrorCode = "confirmation_required"

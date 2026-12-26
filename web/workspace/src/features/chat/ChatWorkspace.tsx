@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { AuraWorkspaceClient } from '../../api/client';
 import type {
   ApprovalCard,
   ApprovalResolveAction,
@@ -6,6 +7,7 @@ import type {
   ClarificationItem,
   CommandCatalogResponse,
   DeliveryMode,
+  InboxItem,
   NodeTarget,
   ProjectView,
 } from '../../api/types';
@@ -29,6 +31,7 @@ import {
   type TalkTranscriptEntry,
 } from '../../components/TalkDrawer';
 import { TrustedApprovalOverlay } from '../../components/TrustedApprovalOverlay';
+import { InboxItemCard } from '../inbox/InboxItemCard';
 import { bytesToBase64 } from '../../platform/crypto';
 import type { BinaryAudioFrame, RealtimeStatus, RealtimeTransport } from '../../platform/ws';
 import { BudgetLimitCard, type BudgetFailureInfo } from './BudgetLimitCard';
@@ -859,6 +862,10 @@ interface ChatWorkspaceProps {
   onOpenRewind: () => void;
   onToggleTalk: () => void;
   onCloseTalk: () => void;
+  client?: AuraWorkspaceClient;
+  deviceId?: string;
+  sessionInboxItems?: InboxItem[];
+  onInboxItemResolved?: (item: InboxItem, note?: string) => void;
 }
 
 const GENERAL_STARTERS = [
@@ -925,6 +932,10 @@ export function ChatWorkspace({
   onOpenRewind,
   onToggleTalk,
   onCloseTalk,
+  client,
+  deviceId,
+  sessionInboxItems,
+  onInboxItemResolved,
 }: ChatWorkspaceProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -1009,16 +1020,26 @@ export function ChatWorkspace({
     return undefined;
   }, [entries, turnActive]);
 
+  const coveredInboxTokens = useMemo(
+    () => new Set((sessionInboxItems || []).map((it) => it.token_id || it.id).filter(Boolean)),
+    [sessionInboxItems],
+  );
   const sessionApprovals = useMemo(
-    () => approvals.filter((a) => !a.session_id || a.session_id === sessionId),
-    [approvals, sessionId],
+    () =>
+      approvals.filter(
+        (a) =>
+          (!a.session_id || a.session_id === sessionId) && !coveredInboxTokens.has(a.token_id),
+      ),
+    [approvals, sessionId, coveredInboxTokens],
   );
   const sessionClarifications = useMemo(
     () =>
       clarifications.filter(
-        (c) => !c.session_id || c.session_id === sessionId || c.parent_session_id === sessionId,
+        (c) =>
+          (!c.session_id || c.session_id === sessionId || c.parent_session_id === sessionId) &&
+          !coveredInboxTokens.has(c.token_id),
       ),
-    [clarifications, sessionId],
+    [clarifications, sessionId, coveredInboxTokens],
   );
 
   const starters = activeProject && activeProject.folders.length > 0 ? PROJECT_STARTERS : GENERAL_STARTERS;
@@ -1143,6 +1164,21 @@ export function ChatWorkspace({
           talkSpeakTextEvent={talkSpeakTextEvent}
           onClose={onCloseTalk}
         />
+
+        {client && sessionInboxItems && sessionInboxItems.length > 0 && (
+          <div className="inbox-list" data-testid="chat-inbox-cards">
+            {sessionInboxItems.map((item) => (
+              <InboxItemCard
+                key={`${item.kind}:${item.id}`}
+                item={item}
+                client={client}
+                deviceId={deviceId}
+                disconnected={wsStatus !== 'connected'}
+                onResolved={(it, note) => onInboxItemResolved?.(it, note)}
+              />
+            ))}
+          </div>
+        )}
 
         <TrustedApprovalOverlay
           approvals={sessionApprovals}

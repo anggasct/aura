@@ -1456,6 +1456,7 @@ export interface SessionListItem {
   sandbox_mode_override?: SandboxModeValue | '';
   sandbox_expires_at?: string;
   tainted?: boolean;
+  needs_you?: number;
 }
 
 export interface SessionPatchResponse {
@@ -1469,6 +1470,7 @@ export interface SessionPatchResponse {
   sandbox_mode_override?: SandboxModeValue | '';
   sandbox_expires_at?: string;
   tainted?: boolean;
+  needs_you?: number;
 }
 
 export interface SessionEvent {
@@ -2266,3 +2268,287 @@ export type SettingsSection =
   | 'operations_runtime'
   | 'all_settings'
   | 'revisions';
+
+export type InboxKind =
+  | 'permission'
+  | 'device'
+  | 'guest_pairing'
+  | 'purchase'
+  | 'question'
+  | 'visitor'
+  | 'team_limit'
+  | 'workflow'
+  | 'goal'
+  | 'improvement'
+  | 'unsure'
+  | 'automation';
+
+export type InboxGroup = 'waits' | 'decide' | 'problem';
+export type InboxView = 'needs' | 'done' | 'updates';
+
+export interface InboxQuestionOption {
+  label: string;
+  description?: string;
+}
+
+export interface InboxQuestionStep {
+  id?: string;
+  header?: string;
+  prompt: string;
+  options?: InboxQuestionOption[];
+  multi_select?: boolean;
+  allow_free_text?: boolean;
+  recommended_index?: number;
+}
+
+export interface InboxQuestionDetail {
+  kind: 'turn' | 'staff' | string;
+  token_id: string;
+  prompt: string;
+  questions?: InboxQuestionStep[];
+  role?: string;
+  delegation_id?: string;
+  group_id?: string;
+  answer?: string;
+  timed_out?: boolean;
+  delivery_status?: string;
+}
+
+export interface InboxVisitorDetail {
+  session_id: string;
+  channel?: string;
+  account?: string;
+  principal_id?: string;
+  reason?: string;
+  reply_channel_id?: string;
+  reply_thread_id?: string;
+}
+
+export interface InboxTeamLimitDetail {
+  group_id: string;
+  title?: string;
+  goal?: string;
+  spent_micros?: number;
+  budget_micros?: number;
+  reason?: string;
+  extend_prompt?: string;
+  spent_usd?: number;
+  cap_usd?: number;
+}
+
+export interface InboxWorkflowDetail {
+  proposal_id?: string;
+  run_id?: string;
+  step_id?: string;
+  definition_id?: string;
+  version?: number;
+  name?: string;
+  plan_text?: string;
+  goal?: string;
+}
+
+export interface InboxGoalDetail {
+  goal_id: string;
+  plan_revision?: number;
+  plan_digest?: string;
+  status: string;
+  summary?: string;
+  pause_reason?: string;
+  budget_micros?: number;
+}
+
+export interface InboxImprovementDetail {
+  proposal_id: string;
+  kind?: string;
+  zone?: string;
+  target_key?: string;
+  rationale?: string;
+  approval_token?: string;
+}
+
+export interface InboxPurchaseDetail {
+  merchant?: string;
+  amount?: string;
+  currency?: string;
+  summary?: string;
+  destination?: string;
+}
+
+export interface InboxDeviceDetail {
+  device_id?: string;
+  device_name?: string;
+  device_class?: string;
+  channel?: string;
+  principal_id?: string;
+  match_number?: string;
+  abilities?: string[];
+  code_required?: boolean;
+}
+
+export interface InboxUnsureDetail {
+  intent_id: string;
+  tool_name: string;
+  target?: string;
+  state: string;
+  resolution?: string;
+  reason?: string;
+  stuck_since?: string;
+}
+
+export interface InboxAutomationDetail {
+  job_id: string;
+  name: string;
+  prompt?: string;
+  workflow_id?: string;
+  consecutive_failures: number;
+  last_error?: string;
+  last_run_at?: string;
+}
+
+export interface InboxReviewerSummary {
+  signal?: string;
+  summary?: string;
+  matched_rule_ids?: string[];
+  flagged?: boolean;
+}
+
+export interface ReviewerDecisionRow {
+  id: string;
+  tool_name: string;
+  verdict: string;
+  rule_id?: string;
+  effect_intent_id?: string;
+  fallback_reason?: string;
+  cost_micros?: number;
+  created_at?: string;
+}
+
+export interface InboxRewindInfo {
+  session_id: string;
+  turn_id: string;
+  checkpoint_id: string;
+  event_sequence: number;
+  workspace_root: string;
+  label?: string;
+  created_at: string;
+}
+
+export interface InboxTechnicalDetails {
+  token_id?: string;
+  tool_name?: string;
+  effect_id?: string;
+  digest?: string;
+  preview_digest?: string;
+  session_id?: string;
+  turn_id?: string;
+  checkpoint_id?: string;
+  extra?: string;
+}
+
+export interface InboxItem {
+  id: string;
+  kind: InboxKind;
+  group: InboxGroup;
+  status: string;
+  title: string;
+  subtitle?: string;
+  summary?: string;
+  why?: string;
+  risk?: string;
+  impact?: string;
+  note?: string;
+  preview_lines?: string[];
+  outside_content?: boolean;
+  outside_label?: string;
+  full_view_required?: boolean;
+  full_arguments?: string;
+  unlock_required?: boolean;
+  can_allow_standing?: boolean;
+  rule_label?: string;
+  standing_rule_kind?: 'standing_grant' | 'exec_allow_rule' | string;
+  actor_name?: string;
+  project_id?: string;
+  project_name?: string;
+  session_id?: string;
+  session_title?: string;
+  session_missing?: boolean;
+  turn_id?: string;
+  created_at: string;
+  expires_at?: string;
+  decided_at?: string;
+  decided_by_device?: string;
+  token_id?: string;
+  preview_digest?: string;
+  request_digest?: string;
+  question?: InboxQuestionDetail;
+  visitor?: InboxVisitorDetail;
+  team_limit?: InboxTeamLimitDetail;
+  workflow?: InboxWorkflowDetail;
+  goal?: InboxGoalDetail;
+  improvement?: InboxImprovementDetail;
+  purchase?: InboxPurchaseDetail;
+  device?: InboxDeviceDetail;
+  unsure?: InboxUnsureDetail;
+  automation?: InboxAutomationDetail;
+  reviewer?: InboxReviewerSummary;
+  rewind?: InboxRewindInfo;
+  technical?: InboxTechnicalDetails;
+}
+
+export interface InboxStandingRule {
+  id: string;
+  kind: 'standing_grant' | 'exec_allow_rule' | string;
+  rule: string;
+  scope?: string;
+  label: string;
+  project_id?: string;
+  created_at: string;
+  expires_at?: string;
+  revocable: boolean;
+  tool_name?: string;
+  pattern?: string;
+  grant_key_id?: string;
+}
+
+export interface InboxDoneSummary {
+  standing_rules: InboxStandingRule[];
+  reviewer_decisions_30d: number;
+}
+
+export interface InboxListResponse {
+  view: InboxView | string;
+  needs: number;
+  updates_unseen: number;
+  items: InboxItem[];
+  next_cursor?: string;
+  unavailable?: string[];
+  done_summary?: InboxDoneSummary;
+}
+
+export interface InboxItemResponse {
+  item: InboxItem;
+  settled: boolean;
+}
+
+export interface InboxEffectChallengeResponse {
+  nonce: string;
+  operation_id: string;
+  device_id: string;
+  request_digest: string;
+  preview_digest?: string;
+  expires_at: string;
+  webauthn_options?: WebAuthnRequestOptions;
+}
+
+export interface InboxEffectMarkResponse {
+  resolved: boolean;
+  intent_id: string;
+  state: string;
+  succeeded: boolean;
+  reason: string;
+}
+
+export interface InboxChangedPayload {
+  needs: number;
+  updates_unseen: number;
+}

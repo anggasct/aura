@@ -186,6 +186,13 @@ func (m *Module) Store() *SQLiteStore {
 	return m.store
 }
 
+func (m *Module) ClarificationBus() *ClarificationBus {
+	if m == nil {
+		return nil
+	}
+	return m.bus
+}
+
 func (m *Module) GroupBus() *GroupBus {
 	if m == nil {
 		return nil

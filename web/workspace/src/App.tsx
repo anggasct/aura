@@ -9,6 +9,8 @@ import type {
   CommandCatalogResponse,
   DeliveryMode,
   HubFrame,
+  InboxChangedPayload,
+  InboxItem,
   NodePresenceChangedPayload,
   NodeTarget,
   OperationChallenge,
@@ -110,6 +112,7 @@ const OperationsHubScreen = lazy(() =>
 const InboxScreen = lazy(() =>
   import('./features/inbox/InboxScreen').then((m) => ({ default: m.InboxScreen })),
 );
+import type { InboxTabId } from './features/inbox/InboxScreen';
 const PluginsHubScreen = lazy(() =>
   import('./features/plugins/PluginsHubScreen').then((m) => ({ default: m.PluginsHubScreen })),
 );
@@ -163,6 +166,8 @@ function parsePath(pathname: string): {
   sessionIdFromUrl?: string;
   settingsSection: SettingsSection;
   opsTab: OpsTab;
+  inboxTab?: InboxTabId;
+  inboxItem?: { kind: string; id: string } | null;
 } {
   let clean = pathname || '/';
   if (clean === '/admin' || clean.startsWith('/admin/')) {
@@ -193,7 +198,27 @@ function parsePath(pathname: string): {
     return { authRoute: null, nav: 'canvas', settingsSection: 'models', opsTab: 'schedules' };
   }
   if (clean.startsWith('/inbox')) {
-    return { authRoute: null, nav: 'inbox', settingsSection: 'models', opsTab: 'schedules' };
+    const rest = clean.replace(/^\/inbox\/?/, '').split('/').filter(Boolean);
+    if (rest.length === 0) {
+      return { authRoute: null, nav: 'inbox', settingsSection: 'models', opsTab: 'schedules', inboxTab: 'needs_you', inboxItem: null };
+    }
+    if (rest.length === 1 && rest[0] === 'updates') {
+      return { authRoute: null, nav: 'inbox', settingsSection: 'models', opsTab: 'schedules', inboxTab: 'updates', inboxItem: null };
+    }
+    if (rest.length === 1 && (rest[0] === 'done' || rest[0] === 'history')) {
+      return { authRoute: null, nav: 'inbox', settingsSection: 'models', opsTab: 'schedules', inboxTab: 'done', inboxItem: null };
+    }
+    if (rest.length >= 2) {
+      return {
+        authRoute: null,
+        nav: 'inbox',
+        settingsSection: 'models',
+        opsTab: 'schedules',
+        inboxTab: 'needs_you',
+        inboxItem: { kind: decodeURIComponent(rest[0]), id: decodeURIComponent(rest[1]) },
+      };
+    }
+    return { authRoute: null, nav: 'inbox', settingsSection: 'models', opsTab: 'schedules', inboxTab: 'needs_you', inboxItem: null };
   }
   if (clean.startsWith('/operations') || clean.startsWith('/ops')) {
     const sub = clean.replace(/^\/(?:operations|ops)\/?/, '').split('/')[0];
@@ -1165,6 +1190,11 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [nav, setNav] = useState<WorkspaceNav>(initialRoute.nav);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(initialRoute.settingsSection);
   const [opsTab, setOpsTab] = useState<OpsTab>(initialRoute.opsTab);
+  const [inboxTab, setInboxTab] = useState<InboxTabId>(initialRoute.inboxTab || 'needs_you');
+  const [inboxItem, setInboxItem] = useState<{ kind: string; id: string } | null>(initialRoute.inboxItem || null);
+  const [inboxNeedsCount, setInboxNeedsCount] = useState<number | null>(null);
+  const [sessionInboxItems, setSessionInboxItems] = useState<InboxItem[]>([]);
+  const [decidedElsewhereMap, setDecidedElsewhereMap] = useState<Record<string, string>>({});
   const [themeMode, setThemeMode] = useState<AuraThemeMode>(readInitialThemeMode);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => resolveEffectiveTheme(readInitialThemeMode()));
   const [palette, setPalette] = useState<AuraPalette>(readInitialPalette);
@@ -1208,9 +1238,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [activeTurnSessionId, setActiveTurnSessionId] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<CommandCatalogResponse>({ commands: [], groups: [] });
   const [approvals, setApprovals] = useState<ApprovalCard[]>([]);
-  const [settledApprovals, setSettledApprovals] = useState<ApprovalCard[]>([]);
+  const [, setSettledApprovals] = useState<ApprovalCard[]>([]);
   const [clarifications, setClarifications] = useState<ClarificationItem[]>([]);
-  const [settledClarifications, setSettledClarifications] = useState<ClarificationItem[]>([]);
+  const [, setSettledClarifications] = useState<ClarificationItem[]>([]);
   const approvalsRef = useRef<ApprovalCard[]>([]);
   const clarificationsRef = useRef<ClarificationItem[]>([]);
   approvalsRef.current = approvals;
@@ -1239,7 +1269,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false);
   const [latestActivityFrame, setLatestActivityFrame] = useState<HubFrame | null>(null);
   const [latestDiagnosticsFrame, setLatestDiagnosticsFrame] = useState<HubFrame | null>(null);
-  const [latestBroadcastFrame, setLatestBroadcastFrame] = useState<HubFrame | null>(null);
+  const [, setLatestBroadcastFrame] = useState<HubFrame | null>(null);
   const [latestSecurityFrame, setLatestSecurityFrame] = useState<HubFrame | null>(null);
   const [latestConfigFrame, setLatestConfigFrame] = useState<HubFrame | null>(null);
   const [latestSystemUpdateFrame, setLatestSystemUpdateFrame] = useState<HubFrame | null>(null);
@@ -1506,6 +1536,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     setNav(parsed.nav);
     setSettingsSection(parsed.settingsSection);
     setOpsTab(parsed.opsTab);
+    if (parsed.inboxTab) setInboxTab(parsed.inboxTab);
+    setInboxItem(parsed.inboxItem ?? null);
     if (parsed.sessionIdFromUrl) {
       setActiveSessionId(parsed.sessionIdFromUrl);
     }
@@ -1562,6 +1594,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       setNav(parsed.nav);
       setSettingsSection(parsed.settingsSection);
       setOpsTab(parsed.opsTab);
+      if (parsed.inboxTab) setInboxTab(parsed.inboxTab);
+      setInboxItem(parsed.inboxItem ?? null);
       if (parsed.sessionIdFromUrl && parsed.sessionIdFromUrl !== activeSessionRef.current) {
         clearPendingDeltas();
         setActiveSessionId(parsed.sessionIdFromUrl);
@@ -1577,10 +1611,75 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     setProjects(res.projects || []);
   }, [client]);
 
+  useEffect(() => {
+    if (!activeSessionId) {
+      setSessionInboxItems([]);
+      return;
+    }
+    let cancelled = false;
+    void client
+      .getInbox({ sessionId: activeSessionId, limit: 50 })
+      .then((res) => {
+        if (!cancelled) setSessionInboxItems(res.items || []);
+      })
+      .catch(() => {
+        if (!cancelled) setSessionInboxItems([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSessionId, client]);
+
   const handleFetchAttachmentBytes = useCallback(
     (artifactId: string) => client.fetchAttachmentBytes(artifactId),
     [client],
   );
+
+  const fallbackInboxItems = useMemo<InboxItem[]>(() => {
+    const items: InboxItem[] = [];
+    for (const c of clarifications) {
+      const legacy = c as ClarificationItem & { question?: string; persona_id?: string };
+      const firstQ = c.questions?.[0] as { question?: string; prompt?: string } | undefined;
+      const prompt = legacy.question || firstQ?.question || firstQ?.prompt || 'Question';
+      items.push({
+        id: c.token_id,
+        token_id: c.token_id,
+        kind: 'question',
+        group: 'waits',
+        status: 'open',
+        title: prompt,
+        actor_name: c.specialist_name || legacy.persona_id,
+        session_id: c.session_id || c.parent_session_id,
+        created_at: c.created_at || new Date().toISOString(),
+        question: {
+          kind: c.specialist_name ? 'staff' : 'turn',
+          token_id: c.token_id,
+          prompt,
+        },
+      });
+    }
+    for (const a of approvals) {
+      items.push({
+        id: a.token_id,
+        token_id: a.token_id,
+        kind: a.kind === 'purchase' ? 'purchase' : a.kind === 'pairing' ? 'device' : 'permission',
+        group: 'waits',
+        status: 'open',
+        title: a.ask?.title || a.card_text || 'Approval needed',
+        summary: a.ask?.detail || a.card_text,
+        why: a.ask?.says,
+        full_view_required: Boolean(a.full_view_required || a.ask?.detail_truncated),
+        full_arguments: a.full_arguments,
+        unlock_required: a.unlock_required,
+        can_allow_standing: a.standing_allowed,
+        session_id: a.session_id,
+        request_digest: a.arguments_digest,
+        preview_digest: a.preview_digest,
+        created_at: a.created_at || new Date().toISOString(),
+      });
+    }
+    return items;
+  }, [approvals, clarifications]);
 
   const loadWorkspaceData = useCallback(async () => {
     const [personaRes, sessRes, appList, clarList, cmdCatalog, panelList, targetList, projRes] = await Promise.all([
@@ -1602,6 +1701,12 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     setCanvasPanels(panelList);
     setNodeTargets(targetList);
     setProjects(projRes.projects || []);
+    void client
+      .getInbox({ view: 'needs', limit: 1 })
+      .then((res) => {
+        if (typeof res?.needs === 'number') setInboxNeedsCount(res.needs);
+      })
+      .catch(() => undefined);
     void client
       .executeOperation('skills.list', { input: { state: 'active' } })
       .then((res) => {
@@ -1813,6 +1918,18 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           .catch(() => undefined);
         void client.listApprovals().then(setApprovals).catch(() => undefined);
         void client.listClarifications().then(setClarifications).catch(() => undefined);
+        void client
+          .getInbox({ view: 'needs', limit: 1 })
+          .then((res) => {
+            if (typeof res?.needs === 'number') setInboxNeedsCount(res.needs);
+          })
+          .catch(() => undefined);
+        if (activeSessionRef.current) {
+          void client
+            .getInbox({ sessionId: activeSessionRef.current, limit: 50 })
+            .then((res) => setSessionInboxItems(res.items || []))
+            .catch(() => undefined);
+        }
         void client.listCanvasPanels().then(setCanvasPanels).catch(() => undefined);
         void client.listNodeTargets().then(setNodeTargets).catch(() => undefined);
         void refreshProjectsList();
@@ -2216,6 +2333,21 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               ].slice(0, 50));
             }
             setApprovals((prev) => prev.filter((a) => a.token_id !== tokenId));
+            const byDevice = String(payload.resolved_by_device_label || payload.device_label || '');
+            if (tokenId && byDevice && byDevice !== meRef.current?.device_name) {
+              const key = `permission:${tokenId}`;
+              setDecidedElsewhereMap((prev) => ({
+                ...prev,
+                [key]: `Already allowed on ${byDevice}`,
+              }));
+              window.setTimeout(() => {
+                setDecidedElsewhereMap((prev) => {
+                  const next = { ...prev };
+                  delete next[key];
+                  return next;
+                });
+              }, 4000);
+            }
           } else if (
             frame.type === 'clarification.opened' ||
             frame.type === 'clarification.created' ||
@@ -2376,6 +2508,25 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               }
             }
           }
+        } else if (frame.stream === 'system' && frame.type === 'inbox.changed') {
+          const changed = payload as unknown as InboxChangedPayload;
+          if (typeof changed.needs === 'number') {
+            setInboxNeedsCount(changed.needs);
+          }
+          if (activeSessionRef.current) {
+            void client
+              .getInbox({ sessionId: activeSessionRef.current, limit: 50 })
+              .then((res) => setSessionInboxItems(res.items || []))
+              .catch(() => undefined);
+          }
+          void client
+            .listSessions({ limit: 50 })
+            .then((res) => {
+              if (Array.isArray(res.sessions)) {
+                setSessions(res.sessions);
+              }
+            })
+            .catch(() => undefined);
         } else if (frame.stream === 'system' && frame.type === 'security.changed') {
           setLatestSecurityFrame(frame);
           void client.listSessions({ limit: 50 }).then((res) => {
@@ -3636,7 +3787,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     );
   }
 
-  const inboxCount = approvals.length + clarifications.length;
+  const inboxCount = inboxNeedsCount ?? approvals.length + clarifications.length;
   const toolLogs = timeline.filter((i) => i.role === 'tool');
   const shellClasses = [
     'workspace-shell',
@@ -3683,6 +3834,11 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               </div>
               <span className="session-row-meta">
                 <span>{personaLabel}</span>
+                {Boolean(s.needs_you) && (
+                  <span className="badge badge-warn" data-testid={`session-needs-you-${s.id}`}>
+                    Needs you
+                  </span>
+                )}
                 {showProjectTag && (s.project_name || s.project_id) && (
                   <span className="badge" style={{ padding: '0 6px', fontSize: 10.5 }}>
                     {s.project_name || projects.find((p) => p.id === s.project_id)?.name || 'Project'}
@@ -3793,7 +3949,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 {!railCollapsed && <span>{item.label}</span>}
               </span>
               {!railCollapsed && 'badge' in item && item.badge > 0 && (
-                <span className="badge badge-warn mono" data-testid="inbox-badge">
+                <span className="badge badge-warn mono" data-testid="inbox-badge" aria-live="polite">
                   {item.badge}
                 </span>
               )}
@@ -4715,6 +4871,15 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             }}
             onToggleTalk={() => setTalkOpen((v) => !v)}
             onCloseTalk={() => setTalkOpen(false)}
+            client={client}
+            deviceId={me?.device_id}
+            sessionInboxItems={sessionInboxItems}
+            onInboxItemResolved={(it) => {
+              setSessionInboxItems((prev) =>
+                prev.filter((x) => `${x.kind}:${x.id}` !== `${it.kind}:${it.id}`),
+              );
+              setInboxNeedsCount((prev) => (prev !== null ? Math.max(0, prev - 1) : prev));
+            }}
           />
         ) : (
           <main className="stage-scroll">
@@ -4781,14 +4946,29 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 {nav === 'inbox' && (
                   <InboxScreen
                     client={client}
-                    approvals={approvals}
-                    clarifications={clarifications}
-                    settledApprovals={settledApprovals}
-                    settledClarifications={settledClarifications}
-                    latestBroadcastFrame={latestBroadcastFrame}
-                    onResolveApproval={handleResolveApproval}
-                    onLoadFullArguments={handleLoadFullApproval}
-                    onAnswerClarification={handleAnswerClarification}
+                    activeTab={inboxTab}
+                    onSelectTab={(t) => {
+                      setInboxTab(t);
+                      setInboxItem(null);
+                      navigate(t === 'needs_you' ? '/inbox' : `/inbox/${t}`);
+                    }}
+                    singleItem={inboxItem}
+                    onBackToInbox={() => {
+                      setInboxItem(null);
+                      navigate('/inbox');
+                    }}
+                    deviceId={me?.device_id}
+                    disconnected={wsStatus !== 'connected'}
+                    liveNeedsCount={inboxNeedsCount ?? undefined}
+                    externalDecidedElsewhere={decidedElsewhereMap}
+                    fallbackItems={fallbackInboxItems}
+                    onCountsChanged={(needs) => setInboxNeedsCount(needs)}
+                    onStartChat={() => navigate('/chat')}
+                    onOpenSession={(sid) => {
+                      void handleSelectSession(sid);
+                      navigate('/chat');
+                    }}
+                    onOpenAutomation={() => navigate('/operations')}
                     onContinueInChat={(prompt) => {
                       navigate('/chat');
                       void handleSendMessage({
