@@ -2,12 +2,15 @@ package dev.aura.mobile.domain
 
 import dev.aura.mobile.crypto.AuraCrypto
 import dev.aura.mobile.crypto.HexCodec
+import dev.aura.mobile.crypto.IdentityVerificationException
 import dev.aura.mobile.crypto.PairingUri
 import dev.aura.mobile.crypto.PlatformCrypto
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.network.AuraRealtimeClient
+import dev.aura.mobile.network.ClientRuntimeInfo
 import dev.aura.mobile.protocol.AppApiException
 import dev.aura.mobile.protocol.ApprovalCardView
+import dev.aura.mobile.protocol.ClientUpgradeRequiredException
 import dev.aura.mobile.protocol.NodeResumeRequest
 import dev.aura.mobile.protocol.NodeResumeResponse
 import dev.aura.mobile.protocol.OperationChallengeRequest
@@ -19,8 +22,12 @@ import dev.aura.mobile.protocol.ResolveApprovalResponse
 import dev.aura.mobile.protocol.SendMessageOutcome
 import dev.aura.mobile.protocol.SendMessageRequest
 import dev.aura.mobile.protocol.UnlockProof
+import dev.aura.mobile.relay.RelayProtocol
+import dev.aura.mobile.relay.RelayProtocolException
+import dev.aura.mobile.relay.RelayRouteConfig
 import dev.aura.mobile.relay.RelayTransportManager
 import dev.aura.mobile.relay.RelayUnavailableOnPlatformException
+import dev.aura.mobile.relay.decodeRelayPubKey
 import dev.aura.mobile.relay.isRelayCryptoSupported
 import dev.aura.mobile.relay.toRelayRouteConfig
 import dev.aura.mobile.security.BiometricCancelledException
@@ -31,6 +38,7 @@ import dev.aura.mobile.security.SecureStorageUnavailableException
 import dev.aura.mobile.storage.AuraLocalStore
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
+import dev.aura.mobile.ui.state.parseRfc3339EpochMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -76,7 +84,13 @@ class PairingCoordinator(
     private val credentialStore: SecureCredentialStore,
     private val relayManager: RelayTransportManager? = null,
     private val isCryptoSupported: () -> Boolean = { isRelayCryptoSupported() },
+    private val nowMs: () -> Long = { ClientRuntimeInfo.epochNowMs },
+    private val isolatedRelayApiFactory: (suspend (RelayRouteConfig) -> AuraApiClient)? = null,
 ) {
+    companion object {
+        const val DEFAULT_PAIR_POLL_TIMEOUT_MS: Long = 10 * 60_000L
+        private const val MAX_PAIR_POLL_ATTEMPTS: Int = 600
+    }
     suspend fun verifyServerFromUri(rawUri: String): VerifiedPairingServer {
         val parsed = PairingUri.parse(rawUri)
         if (parsed.hasRelay) {
@@ -208,6 +222,7 @@ class PairingCoordinator(
                     relayUrl = pending.server.uri.relayUrl,
                     relayRouteId = pending.server.uri.relayRouteId,
                     relayStaticPubKeyB64 = rpkB64,
+                    serverName = pending.server.uri.computerName,
                 )
                 credentialStore.save(state)
                 relayManager?.setPersistentRoute(state.toRelayRouteConfig())
@@ -229,12 +244,36 @@ class PairingCoordinator(
     suspend fun pollUntilSettled(
         pending: PendingPairingRequest,
         intervalMs: Long = 2_000L,
-        maxAttempts: Int = 180,
+        maxAttempts: Int = MAX_PAIR_POLL_ATTEMPTS,
+        onTransientError: ((Throwable) -> Unit)? = null,
+        onRecoveredFromError: (() -> Unit)? = null,
     ): PairPollOutcome {
+        val deadlineMs = parseRfc3339EpochMs(pending.expiresAt) ?: (nowMs() + DEFAULT_PAIR_POLL_TIMEOUT_MS)
+        var attempts = 0
         try {
-            repeat(maxAttempts) {
-                val outcome = pollOnce(pending)
-                if (outcome !is PairPollOutcome.Pending) return outcome
+            while (attempts < maxAttempts) {
+                attempts++
+                try {
+                    val outcome = pollOnce(pending)
+                    if (outcome !is PairPollOutcome.Pending) return outcome
+                    onRecoveredFromError?.invoke()
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (e: AppApiException) {
+                    if (e.statusCode in setOf(400, 401, 403, 404, 409, 410)) {
+                        throw e
+                    }
+                    onTransientError?.invoke(e)
+                } catch (e: ClientUpgradeRequiredException) {
+                    throw e
+                } catch (e: IdentityVerificationException) {
+                    throw e
+                } catch (e: Exception) {
+                    onTransientError?.invoke(e)
+                }
+                if (nowMs() >= deadlineMs) {
+                    break
+                }
                 delay(intervalMs)
             }
             if (pending.server.uri.hasRelay) {
@@ -254,6 +293,83 @@ class PairingCoordinator(
             }
             throw e
         }
+    }
+
+    suspend fun checkAndMigrateRelayAddress(paired: PairedDeviceState): PairedDeviceState? {
+        val currentRelayUrl = paired.relayUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val routeId = paired.relayRouteId?.trim()?.lowercase()?.takeIf { RelayProtocol.isValidRouteId(it) }
+            ?: return null
+        val rpkStr = paired.relayStaticPubKeyB64?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val rpkRaw = try {
+            decodeRelayPubKey(rpkStr)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+
+        val status = try {
+            api.getRelayStatus(paired.baseUrl, paired.credential)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            return null
+        }
+        if (!status.enabled) return null
+        if (status.routeId.isNotBlank() && !status.routeId.trim().equals(routeId, ignoreCase = true)) {
+            return null
+        }
+        val candidateRaw = status.relayUrl.trim().takeIf { it.isNotEmpty() } ?: return null
+        val currentNormalized = try {
+            RelayProtocol.normalizeRelayWssUrl(currentRelayUrl, allowLoopbackWs = true)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        val candidateNormalized = try {
+            RelayProtocol.normalizeRelayWssUrl(candidateRaw, allowLoopbackWs = true)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        if (candidateNormalized == currentNormalized) {
+            return null
+        }
+
+        val syntheticOrigin = RelayProtocol.relaySyntheticOrigin(routeId)
+        val rpkB64Url = PlatformCrypto.base64UrlEncode(rpkRaw)
+        val candidateRoute = RelayRouteConfig(
+            originHost = "$routeId${RelayProtocol.SYNTHETIC_HOST_SUFFIX}",
+            relayUrl = candidateNormalized,
+            routeId = routeId,
+            staticPubKey32 = rpkRaw,
+            isSyntheticOnly = true,
+        )
+
+        val probeApi = when {
+            isolatedRelayApiFactory != null -> isolatedRelayApiFactory.invoke(candidateRoute)
+            relayManager != null -> AuraApiClient(relayManager.createIsolatedRelayEngine(candidateRoute))
+            else -> return null
+        }
+        try {
+            val nonce = AuraCrypto.generateChallengeNonceHex(16)
+            val proof = probeApi.getIdentity(syntheticOrigin, nonce)
+            AuraCrypto.verifyIdentityProof(
+                proof = proof,
+                expectedNonceHex = nonce,
+                expectedFingerprint = paired.serverFingerprint,
+                expectedBaseUrl = syntheticOrigin,
+                expectedRelayRouteId = routeId,
+                expectedRelayStaticPubKeyB64Url = rpkB64Url,
+            )
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            return null
+        } finally {
+            probeApi.close()
+        }
+
+        val updated = paired.copy(relayUrl = candidateNormalized)
+        credentialStore.save(updated)
+        relayManager?.setPersistentRoute(updated.toRelayRouteConfig())
+        return updated
     }
 }
 

@@ -226,8 +226,14 @@ data class IssuePairCodeRequest(
 
 @Serializable
 data class IssuePairCodeResponse(
+    @SerialName("code_id") val codeId: String = "",
     val code: String = "",
+    val link: String = "",
     val uri: String = "",
+    @SerialName("phone_ready") val phoneReady: Boolean = false,
+    @SerialName("relay_url") val relayUrl: String = "",
+    @SerialName("relay_route_id") val relayRouteId: String = "",
+    @SerialName("transport_mode") val transportMode: String = "",
     @SerialName("cli_command") val cliCommand: String = "",
     @SerialName("requested_role") val requestedRole: String = "companion",
     @SerialName("include_mesh") val includeMesh: Boolean = false,

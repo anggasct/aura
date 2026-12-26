@@ -162,74 +162,86 @@ class RelayHttpClientEngine(
         route: RelayRouteConfig,
         callCtx: kotlin.coroutines.CoroutineContext,
     ): HttpResponseData {
-        val requestTime = GMTDate()
-        val mux = relayManager.getOrConnectSession(route)
-        return try {
-            if (isWebSocketRequest(data)) {
-                val head = MuxOpenWsPayload(
-                    path = buildEncodedPathAndQuery(data),
-                    headers = collectRequestHeaders(data),
-                )
-                val stream = mux.openWs(head)
-                relayManager.recordTransportMode(ActiveTransportMode.ENCRYPTED_RELAY_E2EE)
-                val wsSession = RelayClientWebSocketSession(
-                    muxSession = mux,
-                    stream = stream,
-                    callContext = callCtx,
-                )
-                HttpResponseData(
-                    statusCode = HttpStatusCode.SwitchingProtocols,
-                    requestTime = requestTime,
-                    headers = Headers.Empty,
-                    version = HttpProtocolVersion.HTTP_1_1,
-                    body = wsSession,
-                    callContext = callCtx,
-                )
-            } else {
-                val timeoutMs = resolveTimeoutMs(data)
-                withTimeout(timeoutMs) {
-                    val head = MuxOpenHttpPayload(
-                        method = data.method.value,
+        val isWs = isWebSocketRequest(data)
+        val idempotentMethod = data.method == io.ktor.http.HttpMethod.Get ||
+            data.method == io.ktor.http.HttpMethod.Head ||
+            data.method == io.ktor.http.HttpMethod.Options
+        val maxAttempts = if (!isWs && idempotentMethod) 2 else 1
+        var attempt = 0
+        while (true) {
+            attempt++
+            val requestTime = GMTDate()
+            val (mux, wasCached) = relayManager.getOrConnectSessionWithReuseInfo(route)
+            try {
+                if (isWs) {
+                    val head = MuxOpenWsPayload(
                         path = buildEncodedPathAndQuery(data),
                         headers = collectRequestHeaders(data),
                     )
-                    val stream = mux.openHttp(head)
-                    val uploadJob = CoroutineScope(callCtx).launch {
-                        streamRequestBody(stream, data.body, callCtx)
-                    }
-                    try {
-                        val respHead = stream.readHttpRespHead()
-                        relayManager.recordTransportMode(ActiveTransportMode.ENCRYPTED_RELAY_E2EE)
-                        val responseHeaders = buildKtorHeaders(respHead.headers)
-                        val bodyChannel = openResponseBodyChannel(stream, uploadJob, callCtx)
-                        HttpResponseData(
-                            statusCode = HttpStatusCode.fromValue(respHead.status),
-                            requestTime = requestTime,
-                            headers = responseHeaders,
-                            version = HttpProtocolVersion.HTTP_1_1,
-                            body = bodyChannel,
-                            callContext = callCtx,
+                    val stream = mux.openWs(head)
+                    relayManager.recordTransportMode(ActiveTransportMode.ENCRYPTED_RELAY_E2EE)
+                    val wsSession = RelayClientWebSocketSession(
+                        muxSession = mux,
+                        stream = stream,
+                        callContext = callCtx,
+                    )
+                    return HttpResponseData(
+                        statusCode = HttpStatusCode.SwitchingProtocols,
+                        requestTime = requestTime,
+                        headers = Headers.Empty,
+                        version = HttpProtocolVersion.HTTP_1_1,
+                        body = wsSession,
+                        callContext = callCtx,
+                    )
+                } else {
+                    val timeoutMs = resolveTimeoutMs(data)
+                    return withTimeout(timeoutMs) {
+                        val head = MuxOpenHttpPayload(
+                            method = data.method.value,
+                            path = buildEncodedPathAndQuery(data),
+                            headers = collectRequestHeaders(data),
                         )
-                    } catch (c: CancellationException) {
-                        uploadJob.cancel()
-                        withContext(NonCancellable) {
-                            stream.reset(RelayMuxConstants.RST_CANCELLED)
+                        val stream = mux.openHttp(head)
+                        val uploadJob = CoroutineScope(callCtx).launch {
+                            streamRequestBody(stream, data.body, callCtx)
                         }
-                        throw c
-                    } catch (e: Exception) {
-                        uploadJob.cancel()
-                        stream.reset(RelayMuxConstants.RST_INTERNAL)
-                        throw e
+                        try {
+                            val respHead = stream.readHttpRespHead()
+                            relayManager.recordTransportMode(ActiveTransportMode.ENCRYPTED_RELAY_E2EE)
+                            val responseHeaders = buildKtorHeaders(respHead.headers)
+                            val bodyChannel = openResponseBodyChannel(stream, uploadJob, callCtx)
+                            HttpResponseData(
+                                statusCode = HttpStatusCode.fromValue(respHead.status),
+                                requestTime = requestTime,
+                                headers = responseHeaders,
+                                version = HttpProtocolVersion.HTTP_1_1,
+                                body = bodyChannel,
+                                callContext = callCtx,
+                            )
+                        } catch (c: CancellationException) {
+                            uploadJob.cancel()
+                            withContext(NonCancellable) {
+                                stream.reset(RelayMuxConstants.RST_CANCELLED)
+                            }
+                            throw c
+                        } catch (e: Exception) {
+                            uploadJob.cancel()
+                            stream.reset(RelayMuxConstants.RST_INTERNAL)
+                            throw e
+                        }
                     }
                 }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                if (mux.isClosed) {
+                    relayManager.invalidateSession(route.routeId, mux)
+                }
+                if (attempt < maxAttempts && wasCached && e is RelayProtocolException && mux.isClosed) {
+                    continue
+                }
+                throw e
             }
-        } catch (c: CancellationException) {
-            throw c
-        } catch (e: Exception) {
-            if (mux.isClosed) {
-                relayManager.invalidateSession(route.routeId, mux)
-            }
-            throw e
         }
     }
 

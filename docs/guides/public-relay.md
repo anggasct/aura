@@ -48,7 +48,7 @@ Default builds embed the official connection service host via `AURA_SERVICES_HOS
    - The phone link (`https://<services host>/p#...`) opens **Aura Mobile** directly when installed, or shows the static `/p` install page first if not installed yet.
    - Pairing requires a client that supports the two-digit **match number** (`match: 1`); older clients receive `426 client_upgrade_required` with the install page download URL.
    - Confirm that the two-digit match number on your computer matches your phone, review what the phone can do in plain words, and approve the request.
-5. Once paired, **Settings → This Device** on Mobile shows the active transport badge (**Encrypted Relay · E2EE** or **Direct HTTPS**), and `aura devices list` reports each device's connection path (`relay`, `address`, or `local`).
+5. Once paired, **Settings → This Device** on Mobile shows the active transport badge (**Encrypted Relay · E2EE** or **Direct HTTPS**), and `aura devices list` reports each device's connection path (`relay`, `address`, or `local`). When moving between relay hostnames (multiple `--public-host` flags on `aura-relay`), connected Android phones read `GET /v1/app/relay/status`, verify the server's identity through the new host, and update their stored relay address automatically (refusing any address whose identity differs).
 
 ::: info Custom Build Host & Android App Links
 If you build Aura from source with a custom `AURA_SERVICES_HOST`, phone links point to `https://<your host>/p#...`. Verified Android App Links require an Android app build matching that host and a relay configured with `--app-cert-sha256` for that app's signing key.

@@ -1,14 +1,19 @@
 package dev.aura.mobile
 
 import dev.aura.mobile.crypto.AuraCrypto
+import dev.aura.mobile.crypto.AuraLink
 import dev.aura.mobile.crypto.CanonicalBaseUrl
 import dev.aura.mobile.crypto.IdentityVerificationException
 import dev.aura.mobile.crypto.PairingUri
 import dev.aura.mobile.crypto.PlatformCrypto
+import dev.aura.mobile.crypto.isSupportedAuraQrUri
+import dev.aura.mobile.network.ClientRuntimeInfo
 import dev.aura.mobile.protocol.BinaryAudioFrame
 import dev.aura.mobile.protocol.IdentityProof
 import dev.aura.mobile.protocol.NativeSessionId
 import dev.aura.mobile.security.AndroidHardwareKeyStore
+import javax.xml.parsers.DocumentBuilderFactory
+import kotlin.test.assertFailsWith
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
@@ -210,5 +215,93 @@ class CryptoAndPairingTest {
         val stripped = AndroidHardwareKeyStore.stripP256SpkiToRawUncompressed(requireNotNull(spkiP256Bytes))
         assertEquals(65, stripped.size)
         assertArrayEquals(requireNotNull(rawP256Bytes), stripped)
+    }
+
+    @Test
+    fun auraLinkParserSupportsAllFourLinkTypesAndRefusesForeignHosts() {
+        val fp = "sha256:" + "a".repeat(64)
+        val rpk = "B".repeat(43)
+        val routeId = "a".repeat(32)
+        val host = "aura-relay.kirana.dev"
+
+        val appLink = "https://$host/p#v=1&url=https%3A%2F%2F$routeId.relay.aura.internal&code=abcd2345-efgh6723ijkl4567&fp=$fp&relay=wss%3A%2F%2F$host&route=$routeId&rpk=$rpk&name=home-server"
+        val directPair = "aura://pair?v=1&url=https%3A%2F%2Faura.example.com&code=abcd2345-efgh6723ijkl4567&fp=$fp&name=studio"
+        val setupLink = "aura://setup?url=http%3A%2F%2F127.0.0.1%3A8285&fp=$fp&token=${"b".repeat(32)}"
+        val webLoginLink = "aura://web-login?id=login_12345678&fp=$fp"
+
+        assertTrue(isSupportedAuraQrUri(appLink, allowedServicesHost = host))
+        assertTrue(isSupportedAuraQrUri(directPair, allowedServicesHost = host))
+        assertTrue(isSupportedAuraQrUri(setupLink, allowedServicesHost = host))
+        assertTrue(isSupportedAuraQrUri(webLoginLink, allowedServicesHost = host))
+
+        val parsedApp = AuraLink.parse(appLink, allowedServicesHost = host) as AuraLink.Pair
+        assertEquals("home-server", parsedApp.uri.computerName)
+        assertEquals("wss://$host", parsedApp.uri.relayUrl)
+        assertEquals(routeId, parsedApp.uri.relayRouteId)
+
+        val parsedDirect = AuraLink.parse(directPair, allowedServicesHost = host) as AuraLink.Pair
+        assertEquals("studio", parsedDirect.uri.computerName)
+        assertEquals("https://aura.example.com", parsedDirect.uri.serverUrl)
+
+        val parsedSetup = AuraLink.parse(setupLink, allowedServicesHost = host) as AuraLink.Setup
+        assertEquals("http://127.0.0.1:8285", parsedSetup.uri.serverUrl)
+
+        val parsedWebLogin = AuraLink.parse(webLoginLink, allowedServicesHost = host) as AuraLink.WebLogin
+        assertEquals("login_12345678", parsedWebLogin.uri.loginId)
+
+        val foreignHost = "https://evil.example/p#v=1&url=https%3A%2F%2Faura.example.com&code=abcd2345-efgh6723ijkl4567&fp=$fp"
+        val suffixAttackHost = "https://$host.evil.example/p#v=1&url=https%3A%2F%2Faura.example.com&code=abcd2345-efgh6723ijkl4567&fp=$fp"
+        val insecureHttp = "http://$host/p#v=1&url=https%3A%2F%2Faura.example.com&code=abcd2345-efgh6723ijkl4567&fp=$fp"
+        val wrongPath = "https://$host/other#v=1&url=https%3A%2F%2Faura.example.com&code=abcd2345-efgh6723ijkl4567&fp=$fp"
+        val queryBeforeHash = "https://$host/p?leak=1#v=1&url=https%3A%2F%2Faura.example.com&code=abcd2345-efgh6723ijkl4567&fp=$fp"
+
+        for (bad in listOf(foreignHost, suffixAttackHost, insecureHttp, wrongPath, queryBeforeHash)) {
+            assertFalse("expected scanner reject for $bad", isSupportedAuraQrUri(bad, allowedServicesHost = host))
+            assertFailsWith<IllegalArgumentException>("expected parser reject for $bad") {
+                AuraLink.parse(bad, allowedServicesHost = host)
+            }
+        }
+        assertFalse(isSupportedAuraQrUri(appLink, allowedServicesHost = ""))
+        assertFailsWith<IllegalArgumentException> {
+            AuraLink.parse(appLink, allowedServicesHost = "")
+        }
+    }
+
+    @Test
+    fun servicesHostBuildConfigMatchesMergedManifestAppLink() {
+        val buildHost = BuildConfig.AURA_SERVICES_HOST
+        assertEquals(buildHost.trim().lowercase(), ClientRuntimeInfo.officialServicesHost)
+
+        val projectDir = File(System.getProperty("user.dir") ?: ".").canonicalFile
+        val flavorDir = if (BuildConfig.ALLOW_SELF_UPDATE) "directFossDebug" else "playStoreDebug"
+        val taskName = if (BuildConfig.ALLOW_SELF_UPDATE) "processDirectFossDebugManifest" else "processPlayStoreDebugManifest"
+        val mergedManifest = File(
+            projectDir,
+            "build/intermediates/merged_manifests/$flavorDir/$taskName/AndroidManifest.xml",
+        )
+        assertTrue("Merged manifest missing at ${mergedManifest.path}", mergedManifest.isFile)
+
+        val doc = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+        }.newDocumentBuilder().parse(mergedManifest)
+        val dataNodes = doc.getElementsByTagName("data")
+        val httpsHosts = mutableListOf<String>()
+        for (i in 0 until dataNodes.length) {
+            val attrs = dataNodes.item(i).attributes ?: continue
+            val scheme = (attrs.getNamedItemNS("http://schemas.android.com/apk/res/android", "scheme")
+                ?: attrs.getNamedItem("android:scheme"))?.nodeValue
+            val hostAttr = (attrs.getNamedItemNS("http://schemas.android.com/apk/res/android", "host")
+                ?: attrs.getNamedItem("android:host"))?.nodeValue
+            val pathAttr = (attrs.getNamedItemNS("http://schemas.android.com/apk/res/android", "path")
+                ?: attrs.getNamedItem("android:path"))?.nodeValue
+            if (scheme == "https" && pathAttr == "/p" && hostAttr != null) {
+                httpsHosts += hostAttr
+            }
+        }
+        if (buildHost.isEmpty()) {
+            assertEquals(emptyList<String>(), httpsHosts)
+        } else {
+            assertEquals(listOf(buildHost), httpsHosts)
+        }
     }
 }

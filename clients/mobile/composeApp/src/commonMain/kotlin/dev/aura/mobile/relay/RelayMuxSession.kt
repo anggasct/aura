@@ -255,13 +255,15 @@ class RelayMuxSession(
     private val writeSignal = Channel<Unit>(Channel.CONFLATED)
     private val pings = LinkedHashMap<String, CompletableDeferred<Unit>>()
     private var closed: Boolean = false
+    @kotlin.concurrent.Volatile
+    private var isClosingOrClosed: Boolean = false
     private var closeCause: Throwable? = null
     private val doneDeferred = CompletableDeferred<Unit>()
 
     private var started: Boolean = false
 
     val isClosed: Boolean
-        get() = doneDeferred.isCompleted
+        get() = isClosingOrClosed || doneDeferred.isCompleted
 
     fun start() {
         if (started) return
@@ -844,6 +846,7 @@ class RelayMuxSession(
                 true
             } else {
                 closed = true
+                isClosingOrClosed = true
                 closeCause = err
                 streamsToClose = streams.values.toList()
                 streams.clear()

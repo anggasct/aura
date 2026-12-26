@@ -8,10 +8,15 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeWriter
 import dev.aura.mobile.android.extractCompactLuminance
+import dev.aura.mobile.crypto.AuraLink
+import dev.aura.mobile.crypto.isSupportedAuraQrUri
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.URLEncoder
 import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
 
 class QrScannerLuminanceTest {
 
@@ -75,5 +80,53 @@ class QrScannerLuminanceTest {
         }
         val decoded = reader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text
         assertEquals(payload, decoded)
+    }
+
+    @Test
+    fun decodesAppLinkWithLongestAllowed40ByteComputerNameFromScanner() {
+        val longestName = "Studio-" + "日".repeat(11)
+        assertEquals(40, longestName.toByteArray(StandardCharsets.UTF_8).size)
+        val encodedName = URLEncoder.encode(longestName, StandardCharsets.UTF_8.name())
+        val routeId = "a".repeat(32)
+        val rpk = "B".repeat(43)
+        val fp = "sha256%3A" + "b".repeat(64)
+        val host = "aura-relay.kirana.dev"
+        val payload = "https://$host/p#v=1&url=https%3A%2F%2F$routeId.relay.aura.internal" +
+            "&code=abcd2345-efgh6723ijkl4567&fp=$fp" +
+            "&relay=wss%3A%2F%2F$host&route=$routeId&rpk=$rpk&name=$encodedName"
+
+        val size = 480
+        val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, size, size)
+        val rowStride = size + 64
+        val padded = ByteArray(rowStride * (size - 1) + size) { 0x7F.toByte() }
+        for (y in 0 until size) {
+            val rowOffset = y * rowStride
+            for (x in 0 until size) {
+                padded[rowOffset + x] = if (matrix[x, y]) 0x00.toByte() else 0xFF.toByte()
+            }
+        }
+
+        val compact = extractCompactLuminance(
+            buffer = ByteBuffer.wrap(padded),
+            width = size,
+            height = size,
+            rowStride = rowStride,
+            pixelStride = 1,
+        )
+        val source = PlanarYUVLuminanceSource(compact, size, size, 0, 0, size, size, false)
+        val reader = MultiFormatReader().apply {
+            setHints(
+                mapOf(
+                    DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                    DecodeHintType.TRY_HARDER to true,
+                    DecodeHintType.ALSO_INVERTED to true,
+                ),
+            )
+        }
+        val decoded = reader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text
+        assertEquals(payload, decoded)
+        assertTrue(isSupportedAuraQrUri(decoded, allowedServicesHost = host))
+        val parsed = AuraLink.parse(decoded, allowedServicesHost = host) as AuraLink.Pair
+        assertEquals(longestName, parsed.uri.computerName)
     }
 }

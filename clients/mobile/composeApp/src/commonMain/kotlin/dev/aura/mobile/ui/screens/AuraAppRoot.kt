@@ -1095,19 +1095,34 @@ private fun AuraCoreRouteScreen(
             OnboardingScreen(
                 state = state,
                 qrScannerSlot = callbacks.qrScannerSlot,
-                onSubmitUri = { controller.verifyPairingUri(it) },
-                onCancelPairing = { controller.cancelPendingPairing() },
-                onRequestNotificationsAndFinish = {
-                    callbacks.onRequestPushPermission()
-                    controller.completeOnboarding()
-                },
-                onSkipNotificationsAndFinish = { controller.completeOnboarding() },
+                callbacks = OnboardingCallbacks(
+                    onSubmitUri = { controller.verifyPairingUri(it) },
+                    onCancelPairing = { controller.cancelPendingPairing() },
+                    onTogglePasteLink = { controller.setPairingShowPasteLink(it) },
+                    onNoAuraYet = { controller.openNoAuraYetState() },
+                    onScanAgain = { controller.resetPairingScanState() },
+                    onRetryPairing = { controller.retryPairingAction() },
+                    onOpenAppSettings = callbacks.onOpenAppSettings,
+                    onSendInstallLink = {
+                        callbacks.onShareText("https://github.com/anggasct/aura/releases/latest")
+                    },
+                    onOpenUpdateUrl = callbacks.onOpenExternalUrl,
+                    onRequestNotificationsAndFinish = {
+                        callbacks.onRequestPushPermission()
+                        controller.completeOnboarding()
+                    },
+                    onSkipNotificationsAndFinish = { controller.completeOnboarding() },
+                ),
             )
         }
 
         AppRoute.SIGNED_OUT_REVOKED -> {
             SignedOutRevokedScreen(
-                onPairAgain = { controller.navigate(AppRoute.ONBOARDING) },
+                serverName = state.disconnectedServerName,
+                onPairAgain = {
+                    controller.resetPairingScanState()
+                    controller.navigate(AppRoute.ONBOARDING)
+                },
             )
         }
 
@@ -2194,8 +2209,14 @@ private fun AppLockOverlay(onUnlock: () -> Unit) {
 }
 
 @Composable
-private fun SignedOutRevokedScreen(onPairAgain: () -> Unit) {
+private fun SignedOutRevokedScreen(
+    serverName: String,
+    onPairAgain: () -> Unit,
+) {
     val c = LocalAuraColors.current
+    val copy = dev.aura.mobile.ui.state.resolvePairingProblemCopy(
+        dev.aura.mobile.ui.state.PairingProblem.DisconnectedLater(serverName),
+    )
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -2206,17 +2227,23 @@ private fun SignedOutRevokedScreen(onPairAgain: () -> Unit) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("This device was signed out", style = MaterialTheme.typography.headlineSmall, color = c.ink)
         Text(
-            text = "Your local encrypted cache, credentials, and hardware unlock key were cleared.",
+            text = copy.title,
+            style = MaterialTheme.typography.headlineSmall,
+            color = c.ink,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = copy.body,
             style = MaterialTheme.typography.bodyMedium,
             color = c.ink2,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 10.dp, bottom = 24.dp),
         )
-        AuraActionButton(
-            label = "Pair Again",
-            variant = AuraButtonVariant.Primary,
+        dev.aura.mobile.ui.components.AuraButton(
+            label = copy.primaryLabel,
+            style = dev.aura.mobile.ui.components.AuraButtonStyle.Solid,
+            size = dev.aura.mobile.ui.components.AuraButtonSize.Card,
             fullWidth = true,
             onClick = onPairAgain,
             modifier = Modifier.widthIn(max = 320.dp),
