@@ -7317,6 +7317,7 @@ func (r *securityScopeResolver) LoadScopeOverrides(ctx context.Context, scope se
 			if sessModes.ApprovalMode != "" {
 				out.SessionApprovalMode = security.ApprovalMode(sessModes.ApprovalMode)
 			}
+			out.SessionApprovalExpiresAt = sessModes.ApprovalExpiresAt
 			if sessModes.SandboxMode != "" {
 				out.SessionSandboxMode = security.SandboxMode(sessModes.SandboxMode)
 			}
@@ -7327,16 +7328,17 @@ func (r *securityScopeResolver) LoadScopeOverrides(ctx context.Context, scope se
 		}
 	}
 	if r.projects != nil && projectID != "" {
-		projApproval, projSandbox, found, err := r.projects.GetProjectSecurityDefaults(ctx, projectID)
+		projDefs, found, err := r.projects.GetProjectSecurityDefaultsWithExpiry(ctx, projectID)
 		if err != nil {
 			return security.ScopedOverrides{}, err
 		}
 		if found {
-			if projApproval != "" {
-				out.ProjectApprovalMode = security.ApprovalMode(projApproval)
+			if projDefs.ApprovalMode != "" {
+				out.ProjectApprovalMode = security.ApprovalMode(projDefs.ApprovalMode)
 			}
-			if projSandbox != "" {
-				out.ProjectSandboxMode = security.SandboxMode(projSandbox)
+			out.ProjectApprovalExpiresAt = projDefs.ApprovalExpiresAt
+			if projDefs.SandboxMode != "" {
+				out.ProjectSandboxMode = security.SandboxMode(projDefs.SandboxMode)
 			}
 		}
 	}

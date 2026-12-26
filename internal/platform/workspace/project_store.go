@@ -69,6 +69,7 @@ type Project struct {
 	DefaultPersonaID    string          `json:"default_persona_id,omitempty"`
 	DefaultModelRoute   string          `json:"default_model_route,omitempty"`
 	DefaultApprovalMode string          `json:"default_approval_mode,omitempty"`
+	ApprovalExpiresAt   *time.Time      `json:"approval_expires_at,omitempty"`
 	DefaultSandboxMode  string          `json:"default_sandbox_mode,omitempty"`
 	Color               string          `json:"color"`
 	Icon                string          `json:"icon"`
@@ -161,6 +162,7 @@ type CreateProjectRequest struct {
 	DefaultPersonaID    string                  `json:"default_persona_id,omitempty"`
 	DefaultModelRoute   string                  `json:"default_model_route,omitempty"`
 	DefaultApprovalMode string                  `json:"default_approval_mode,omitempty"`
+	ApprovalExpiresAt   *time.Time              `json:"approval_expires_at,omitempty"`
 	DefaultSandboxMode  string                  `json:"default_sandbox_mode,omitempty"`
 	Color               string                  `json:"color,omitempty"`
 	Icon                string                  `json:"icon,omitempty"`
@@ -169,18 +171,20 @@ type CreateProjectRequest struct {
 }
 
 type UpdateProjectRequest struct {
-	OwnerID             string  `json:"owner_id"`
-	ProjectID           string  `json:"project_id"`
-	Slug                *string `json:"slug,omitempty"`
-	Name                *string `json:"name,omitempty"`
-	Instructions        *string `json:"instructions,omitempty"`
-	DefaultPersonaID    *string `json:"default_persona_id,omitempty"`
-	DefaultModelRoute   *string `json:"default_model_route,omitempty"`
-	DefaultApprovalMode *string `json:"default_approval_mode,omitempty"`
-	DefaultSandboxMode  *string `json:"default_sandbox_mode,omitempty"`
-	Color               *string `json:"color,omitempty"`
-	Icon                *string `json:"icon,omitempty"`
-	Pinned              *bool   `json:"pinned,omitempty"`
+	OwnerID              string     `json:"owner_id"`
+	ProjectID            string     `json:"project_id"`
+	Slug                 *string    `json:"slug,omitempty"`
+	Name                 *string    `json:"name,omitempty"`
+	Instructions         *string    `json:"instructions,omitempty"`
+	DefaultPersonaID     *string    `json:"default_persona_id,omitempty"`
+	DefaultModelRoute    *string    `json:"default_model_route,omitempty"`
+	DefaultApprovalMode  *string    `json:"default_approval_mode,omitempty"`
+	ApprovalExpiresAt    *time.Time `json:"approval_expires_at,omitempty"`
+	UpdateApprovalExpiry bool       `json:"update_approval_expiry,omitempty"`
+	DefaultSandboxMode   *string    `json:"default_sandbox_mode,omitempty"`
+	Color                *string    `json:"color,omitempty"`
+	Icon                 *string    `json:"icon,omitempty"`
+	Pinned               *bool      `json:"pinned,omitempty"`
 }
 
 type AddProjectFolderRequest struct {
@@ -332,15 +336,19 @@ func (s *ProjectStore) CreateProject(ctx context.Context, req *CreateProjectRequ
 			return fault.New(ErrorCodeProjectLimitExceeded, "active project limit exceeded")
 		}
 
+		var approvalExpiresArg any
+		if approvalMode == "bypass" && req.ApprovalExpiresAt != nil && !req.ApprovalExpiresAt.IsZero() {
+			approvalExpiresArg = sqlite.FormatTime(req.ApprovalExpiresAt.UTC())
+		}
 		_, execErr := conn.ExecContext(
 			txCtx,
 			`INSERT INTO project (
 				id, owner_id, slug, name, instructions, default_persona_id, default_model_route,
-				default_approval_mode, default_sandbox_mode,
+				default_approval_mode, approval_expires_at, default_sandbox_mode,
 				color, icon, pinned, archived, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
 			projectID, ownerID, slug, name, req.Instructions, personaID, modelRoute,
-			nullableProjectMode(approvalMode), nullableProjectMode(sandboxMode),
+			nullableProjectMode(approvalMode), approvalExpiresArg, nullableProjectMode(sandboxMode),
 			color, icon, boolToInt(req.Pinned), nowRaw, nowRaw,
 		)
 		if execErr != nil {
@@ -438,7 +446,7 @@ func (s *ProjectStore) ListProjects(ctx context.Context, ownerID string, include
 	conn := sqlite.Conn(ctx, s.db)
 
 	query := `SELECT id, owner_id, slug, name, instructions, default_persona_id, default_model_route,
-		default_approval_mode, default_sandbox_mode,
+		default_approval_mode, approval_expires_at, default_sandbox_mode,
 		color, icon, pinned, archived, created_at, updated_at
 		FROM project
 		WHERE owner_id = ?`
@@ -575,6 +583,24 @@ func (s *ProjectStore) UpdateProject(ctx context.Context, req *UpdateProjectRequ
 		if err != nil {
 			return err
 		}
+		approvalExpires := current.ApprovalExpiresAt
+		if req.DefaultApprovalMode != nil {
+			if approvalMode != "bypass" {
+				approvalExpires = nil
+			} else if req.UpdateApprovalExpiry {
+				approvalExpires = req.ApprovalExpiresAt
+			}
+		} else if req.UpdateApprovalExpiry {
+			if approvalMode == "bypass" {
+				approvalExpires = req.ApprovalExpiresAt
+			} else {
+				approvalExpires = nil
+			}
+		}
+		var approvalExpiresArg any
+		if approvalMode == "bypass" && approvalExpires != nil && !approvalExpires.IsZero() {
+			approvalExpiresArg = sqlite.FormatTime(approvalExpires.UTC())
+		}
 		pinned := current.Pinned
 		if req.Pinned != nil {
 			pinned = *req.Pinned
@@ -585,11 +611,11 @@ func (s *ProjectStore) UpdateProject(ctx context.Context, req *UpdateProjectRequ
 			txCtx,
 			`UPDATE project
 			SET slug = ?, name = ?, instructions = ?, default_persona_id = ?, default_model_route = ?,
-				default_approval_mode = ?, default_sandbox_mode = ?,
+				default_approval_mode = ?, approval_expires_at = ?, default_sandbox_mode = ?,
 				color = ?, icon = ?, pinned = ?, updated_at = ?
 			WHERE id = ? AND owner_id = ?`,
 			slug, name, instructions, personaID, modelRoute,
-			nullableProjectMode(approvalMode), nullableProjectMode(sandboxMode),
+			nullableProjectMode(approvalMode), approvalExpiresArg, nullableProjectMode(sandboxMode),
 			color, icon, boolToInt(pinned), nowRaw, projectID, ownerID,
 		)
 		if execErr != nil {
@@ -1248,31 +1274,57 @@ func validateProjectMetaFields(personaID, modelRoute, color, icon string) (outPe
 	return outPersona, outModel, outColor, outIcon, nil
 }
 
-func (s *ProjectStore) GetProjectSecurityDefaults(ctx context.Context, projectID string) (approvalMode, sandboxMode string, found bool, err error) {
+type ProjectSecurityDefaults struct {
+	ApprovalMode      string
+	ApprovalExpiresAt *time.Time
+	SandboxMode       string
+}
+
+func (s *ProjectStore) GetProjectSecurityDefaultsWithExpiry(ctx context.Context, projectID string) (ProjectSecurityDefaults, bool, error) {
 	if s == nil || s.db == nil {
-		return "", "", false, fault.New(ErrorCodeInvalidArgument, "project store must not be nil")
+		return ProjectSecurityDefaults{}, false, fault.New(ErrorCodeInvalidArgument, "project store must not be nil")
 	}
 	id := strings.TrimSpace(projectID)
 	if id == "" {
-		return "", "", false, nil
+		return ProjectSecurityDefaults{}, false, nil
 	}
-	var approvalRaw, sandboxRaw sql.NullString
+	var approvalRaw, approvalExpiresRaw, sandboxRaw sql.NullString
 	var archived int
 	qErr := sqlite.Conn(ctx, s.db).QueryRowContext(
 		ctx,
-		`SELECT default_approval_mode, default_sandbox_mode, archived FROM project WHERE id = ?`,
+		`SELECT default_approval_mode, approval_expires_at, default_sandbox_mode, archived FROM project WHERE id = ?`,
 		id,
-	).Scan(&approvalRaw, &sandboxRaw, &archived)
+	).Scan(&approvalRaw, &approvalExpiresRaw, &sandboxRaw, &archived)
 	if errors.Is(qErr, sql.ErrNoRows) {
-		return "", "", false, nil
+		return ProjectSecurityDefaults{}, false, nil
 	}
 	if qErr != nil {
-		return "", "", false, sqlite.Classify(fmt.Errorf("workspace: load project security defaults: %w", qErr))
+		return ProjectSecurityDefaults{}, false, sqlite.Classify(fmt.Errorf("workspace: load project security defaults: %w", qErr))
 	}
 	if archived != 0 {
-		return "", "", false, nil
+		return ProjectSecurityDefaults{}, false, nil
 	}
-	return approvalRaw.String, sandboxRaw.String, true, nil
+	out := ProjectSecurityDefaults{
+		ApprovalMode: approvalRaw.String,
+		SandboxMode:  sandboxRaw.String,
+	}
+	if approvalExpiresRaw.Valid {
+		parsed, pErr := sqlite.ParseTime(approvalExpiresRaw.String)
+		if pErr != nil {
+			return ProjectSecurityDefaults{}, false, fmt.Errorf("workspace: parse project approval_expires_at: %w", pErr)
+		}
+		expUTC := parsed.UTC()
+		out.ApprovalExpiresAt = &expUTC
+	}
+	return out, true, nil
+}
+
+func (s *ProjectStore) GetProjectSecurityDefaults(ctx context.Context, projectID string) (approvalMode, sandboxMode string, found bool, err error) {
+	defs, found, err := s.GetProjectSecurityDefaultsWithExpiry(ctx, projectID)
+	if err != nil || !found {
+		return "", "", false, err
+	}
+	return defs.ApprovalMode, defs.SandboxMode, true, nil
 }
 
 func validateProjectSecurityModes(rawApproval, rawSandbox string) (approvalMode, sandboxMode string, err error) {
@@ -1302,7 +1354,7 @@ func loadProjectInTx(ctx context.Context, conn sqlite.Querier, ownerID, projectI
 	row := conn.QueryRowContext(
 		ctx,
 		`SELECT id, owner_id, slug, name, instructions, default_persona_id, default_model_route,
-			default_approval_mode, default_sandbox_mode,
+			default_approval_mode, approval_expires_at, default_sandbox_mode,
 			color, icon, pinned, archived, created_at, updated_at
 		FROM project
 		WHERE id = ? AND owner_id = ?`,
@@ -1351,13 +1403,13 @@ type rowScanner interface {
 
 func scanProject(s rowScanner) (Project, error) {
 	var p Project
-	var defaultApproval, defaultSandbox sql.NullString
+	var defaultApproval, approvalExpires, defaultSandbox sql.NullString
 	var pinned, archived int
 	var createdRaw, updatedRaw string
 	if err := s.Scan(
 		&p.ID, &p.OwnerID, &p.Slug, &p.Name, &p.Instructions,
 		&p.DefaultPersonaID, &p.DefaultModelRoute,
-		&defaultApproval, &defaultSandbox,
+		&defaultApproval, &approvalExpires, &defaultSandbox,
 		&p.Color, &p.Icon,
 		&pinned, &archived, &createdRaw, &updatedRaw,
 	); err != nil {
@@ -1365,6 +1417,14 @@ func scanProject(s rowScanner) (Project, error) {
 	}
 	if defaultApproval.Valid {
 		p.DefaultApprovalMode = defaultApproval.String
+	}
+	if approvalExpires.Valid {
+		parsed, err := sqlite.ParseTime(approvalExpires.String)
+		if err != nil {
+			return Project{}, fmt.Errorf("workspace: parse project approval_expires_at: %w", err)
+		}
+		expUTC := parsed.UTC()
+		p.ApprovalExpiresAt = &expUTC
 	}
 	if defaultSandbox.Valid {
 		p.DefaultSandboxMode = defaultSandbox.String

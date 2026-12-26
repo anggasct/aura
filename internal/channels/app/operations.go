@@ -27,6 +27,7 @@ type operationPreviewPayload struct {
 type operationChallengePayload struct {
 	RequestDigest string `json:"request_digest"`
 	PreviewDigest string `json:"preview_digest"`
+	PayloadSHA256 string `json:"payload_sha256,omitempty"`
 }
 
 type operationExecutePayload struct {
@@ -66,12 +67,15 @@ type operationResultView struct {
 }
 
 func (h *Handler) routeOperations(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, tail string) {
-	if tail == projectApproveStationFolderOp+"/challenge" {
-		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+	if strings.HasSuffix(tail, "/challenge") {
+		opID := strings.TrimSuffix(tail, "/challenge")
+		if opID == projectApproveStationFolderOp || isCustomSafetyChallengeOp(opID) {
+			if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+				return
+			}
+			h.handleOperationChallenge(w, r, dev, opID)
 			return
 		}
-		h.handleOperationChallenge(w, r, dev, projectApproveStationFolderOp)
-		return
 	}
 	if opID, ok := strings.CutSuffix(tail, "/challenge"); ok && isAppsDirectChallengeOp(opID) {
 		if !requireOwnerConfigAdmin(w, dev) || !requireCap(w, dev, appdevice.CapabilityApprovals) {
@@ -211,7 +215,7 @@ func (h *Handler) handleOperationChallenge(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	switch {
-	case operationID == projectApproveStationFolderOp:
+	case operationID == projectApproveStationFolderOp || isCustomSafetyChallengeOp(operationID):
 		if !requireOwnerProjectAccess(w, dev, appdevice.CapabilityApprovals) {
 			return
 		}
@@ -233,6 +237,14 @@ func (h *Handler) handleOperationChallenge(w http.ResponseWriter, r *http.Reques
 	if h.store == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "device store is unavailable")
 		return
+	}
+	if sha := strings.TrimSpace(body.PayloadSHA256); sha != "" {
+		if strings.TrimSpace(body.RequestDigest) == "" {
+			body.RequestDigest = sha
+		}
+		if strings.TrimSpace(body.PreviewDigest) == "" {
+			body.PreviewDigest = sha
+		}
 	}
 	if !isHexDigest(body.RequestDigest) || !isHexDigest(body.PreviewDigest) {
 		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "request_digest and preview_digest must be 64 hex chars")
@@ -269,6 +281,33 @@ func isReadOnlyRewindInvocation(operationID string, rawInput json.RawMessage) bo
 }
 
 func validateSecurityOperationPolicy(w http.ResponseWriter, dev *appdevice.Device, operationID string, rawInput json.RawMessage) bool {
+	if operationID == "security.approval" {
+		var in struct {
+			Mode string `json:"mode"`
+			TTL  string `json:"ttl"`
+		}
+		if err := json.Unmarshal(rawInput, &in); err != nil {
+			return true
+		}
+		if !strings.EqualFold(strings.TrimSpace(in.Mode), string(security.ApprovalModeBypass)) {
+			return true
+		}
+		if dev == nil || !dev.HasCapability(appdevice.CapabilityConfigAdmin) {
+			rawTTL := strings.TrimSpace(in.TTL)
+			if rawTTL != "" {
+				parsed, permanent, err := security.ParseApprovalExpiry(rawTTL, time.Now().UTC(), time.UTC)
+				if err != nil {
+					writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, err.Error())
+					return false
+				}
+				if permanent || parsed == nil || parsed.UTC().Sub(time.Now().UTC()) > security.MaxNonAdminTTL {
+					writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "devices without settings permission can set Don't ask for at most 1 hour")
+					return false
+				}
+			}
+		}
+		return true
+	}
 	if operationID != "security.sandbox" {
 		return true
 	}
@@ -297,6 +336,10 @@ func validateSecurityOperationPolicy(w http.ResponseWriter, dev *appdevice.Devic
 	}
 	if err := security.ValidateBoundedSandboxTTL(parsed); err != nil {
 		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, err.Error())
+		return false
+	}
+	if (dev == nil || !dev.HasCapability(appdevice.CapabilityConfigAdmin)) && parsed > security.MaxNonAdminTTL {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "devices without settings permission can set full access for at most 1 hour")
 		return false
 	}
 	return true

@@ -124,12 +124,12 @@ func createSession(ctx context.Context, q sqlite.Querier, sess *turn.Session) er
 
 func (s *sqliteSessionService) Get(ctx context.Context, id string) (turn.Session, error) {
 	var sess turn.Session
-	var deliveryMode, metadata, createdAt, updatedAt string
+	var deliveryMode, metadata, optionsRaw, createdAt, updatedAt string
 	var titleLocked int
-	var projectID, approvalMode, sandboxMode, sandboxExpiresRaw sql.NullString
+	var projectID, approvalMode, approvalExpiresRaw, sandboxMode, sandboxExpiresRaw sql.NullString
 	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
-		`SELECT id, owner_id, agent_id, origin, delivery_mode, title, title_locked, project_id, approval_mode, sandbox_mode, sandbox_expires_at, metadata_json, created_at, updated_at FROM session WHERE id = ?`, id,
-	).Scan(&sess.ID, &sess.OwnerID, &sess.AgentID, &sess.Origin, &deliveryMode, &sess.Title, &titleLocked, &projectID, &approvalMode, &sandboxMode, &sandboxExpiresRaw, &metadata, &createdAt, &updatedAt)
+		`SELECT id, owner_id, agent_id, origin, delivery_mode, title, title_locked, project_id, approval_mode, approval_expires_at, sandbox_mode, sandbox_expires_at, options_json, metadata_json, created_at, updated_at FROM session WHERE id = ?`, id,
+	).Scan(&sess.ID, &sess.OwnerID, &sess.AgentID, &sess.Origin, &deliveryMode, &sess.Title, &titleLocked, &projectID, &approvalMode, &approvalExpiresRaw, &sandboxMode, &sandboxExpiresRaw, &optionsRaw, &metadata, &createdAt, &updatedAt)
 	if err != nil {
 		return turn.Session{}, classify(fmt.Errorf("get session %s: %w", id, err))
 	}
@@ -141,6 +141,14 @@ func (s *sqliteSessionService) Get(ctx context.Context, id string) (turn.Session
 	if approvalMode.Valid {
 		sess.ApprovalMode = approvalMode.String
 	}
+	if approvalExpiresRaw.Valid {
+		exp, pErr := sqlite.ParseTime(approvalExpiresRaw.String)
+		if pErr != nil {
+			return turn.Session{}, fmt.Errorf("parse approval_expires_at for session %s: %w", id, pErr)
+		}
+		expUTC := exp.UTC()
+		sess.ApprovalExpiresAt = &expUTC
+	}
 	if sandboxMode.Valid {
 		sess.SandboxMode = sandboxMode.String
 	}
@@ -151,6 +159,11 @@ func (s *sqliteSessionService) Get(ctx context.Context, id string) (turn.Session
 		}
 		expUTC := exp.UTC()
 		sess.SandboxExpiresAt = &expUTC
+	}
+	if strings.TrimSpace(optionsRaw) != "" && strings.TrimSpace(optionsRaw) != "{}" {
+		if uErr := json.Unmarshal([]byte(optionsRaw), &sess.Options); uErr != nil {
+			return turn.Session{}, fmt.Errorf("parse options_json for session %s: %w", id, uErr)
+		}
 	}
 	sess.Metadata = json.RawMessage(metadata)
 	if sess.CreatedAt, err = time.Parse(time.RFC3339Nano, createdAt); err != nil {

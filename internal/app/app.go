@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -1696,12 +1697,51 @@ func (b *build) buildKernel(ctx context.Context) error {
 			},
 		}
 	}
-	secPolicy, err := security.NewPolicyWithScope(
-		b.cfg.Security,
-		security.NewStore(b.db, b.clock.Now),
-		newSecurityScopeResolver(b.db, b.projectStore),
-		b.clock.Now,
-	)
+	secPolicy, err := security.NewPolicyWithOptions(security.PolicyOptions{
+		Configured: b.cfg.Security,
+		Store:      security.NewStore(b.db, b.clock.Now),
+		Resolver:   newSecurityScopeResolver(b.db, b.projectStore),
+		Now:        b.clock.Now,
+		OnExpired: func(_ context.Context, notice security.ExpiredNotice) {
+			if b.server == nil || b.server.appHub == nil {
+				return
+			}
+			ownerID := cmp.Or(strings.TrimSpace(notice.OwnerID), principal.OwnerID)
+			raw, mErr := json.Marshal(struct {
+				Scope        string `json:"scope"`
+				SessionID    string `json:"session_id,omitempty"`
+				ProjectID    string `json:"project_id,omitempty"`
+				Kind         string `json:"kind"`
+				PreviousMode string `json:"previous_mode"`
+				FallbackMode string `json:"fallback_mode"`
+				ExpiredAt    string `json:"expired_at"`
+			}{
+				Scope:        notice.Scope,
+				SessionID:    notice.SessionID,
+				ProjectID:    notice.ProjectID,
+				Kind:         notice.Kind,
+				PreviousMode: notice.PreviousMode,
+				FallbackMode: notice.FallbackMode,
+				ExpiredAt:    notice.ExpiredAt.UTC().Format(time.RFC3339Nano),
+			})
+			if mErr != nil {
+				return
+			}
+			if notice.SessionID != "" {
+				b.server.appHub.Publish(ownerID, &turn.HubFrame{
+					Stream:    turn.HubStreamChat,
+					Type:      turn.EventKindSecurityModeExpired,
+					SessionID: notice.SessionID,
+					Payload:   raw,
+				})
+			}
+			b.server.appHub.Publish(ownerID, &turn.HubFrame{
+				Stream:  turn.HubStreamSystem,
+				Type:    "safety.changed",
+				Payload: raw,
+			})
+		},
+	})
 	if err != nil {
 		return err
 	}

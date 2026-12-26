@@ -17,9 +17,12 @@ const (
 func statusOutputFields() []operation.OutputField {
 	return []operation.OutputField{
 		{Name: "approval_mode"},
+		{Name: "approval_label"},
 		{Name: "approval_source"},
+		{Name: "approval_expires_at"},
 		{Name: "configured_approval_mode"},
 		{Name: "sandbox_mode"},
+		{Name: "sandbox_label"},
 		{Name: "sandbox_source"},
 		{Name: "configured_sandbox_mode"},
 		{Name: "sandbox_expires_at"},
@@ -32,13 +35,13 @@ func Catalog() operation.Catalog {
 	return operation.Catalog{
 		Group: operation.Group{
 			Name:    GroupName,
-			Summary: "Manage owner approval and sandbox modes",
+			Summary: "Manage owner safety levels and protected area settings",
 		},
 		Descriptors: []operation.Descriptor{
 			{
 				ID:          operationSecurityStatus,
-				Summary:     "Show effective approval and sandbox modes",
-				Description: "Shows effective and configured owner approval and sandbox modes along with whether a persisted override is active.",
+				Summary:     "Show effective safety level and protected area status",
+				Description: "Shows effective and configured owner safety level (Ask about everything, Ask about risky things, or Don't ask) and protected area status.",
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
@@ -49,8 +52,8 @@ func Catalog() operation.Catalog {
 			},
 			{
 				ID:            operationSecurityApproval,
-				Summary:       "Set owner approval mode",
-				Description:   "Persists a runtime override for owner tool approval mode (strict, auto_safe, or bypass). Non-owner and webhook turns never bypass.",
+				Summary:       "Set owner safety level",
+				Description:   "Persists a runtime override for owner safety level: strict (Ask about everything), auto_safe (Ask about risky things), or bypass (Don't ask). Loosening is refused in messenger chats.",
 				Exposure:      operation.ExposureOwner,
 				Risk:          operation.RiskChange,
 				Commit:        operation.CommitTransactional,
@@ -66,7 +69,12 @@ func Catalog() operation.Catalog {
 							{Value: string(security.ApprovalModeAutoSafe)},
 							{Value: string(security.ApprovalModeBypass)},
 						},
-						Summary: "owner approval mode (strict, auto_safe, or bypass)",
+						Summary: "safety level: strict (Ask about everything), auto_safe (Ask about risky things), or bypass (Don't ask)",
+					},
+					{
+						Name:    "ttl",
+						Kind:    operation.KindString,
+						Summary: "optional expiry for Don't ask (e.g. 1h, until_tonight, or until_changed)",
 					},
 				},
 				Output: operation.Output{
@@ -76,8 +84,8 @@ func Catalog() operation.Catalog {
 			},
 			{
 				ID:            operationSecuritySandbox,
-				Summary:       "Set owner sandbox mode",
-				Description:   "Persists a runtime override for owner tool sandbox mode (enforce or none). Non-owner and webhook turns always enforce sandboxing.",
+				Summary:       "Set protected area or full access mode",
+				Description:   "Persists a runtime override for protected area (enforce) or full access (none). Loosening is refused in messenger chats.",
 				Exposure:      operation.ExposureOwner,
 				Risk:          operation.RiskChange,
 				Commit:        operation.CommitTransactional,
@@ -92,12 +100,12 @@ func Catalog() operation.Catalog {
 							{Value: string(security.SandboxModeEnforce)},
 							{Value: string(security.SandboxModeNone)},
 						},
-						Summary: "owner sandbox mode (enforce or none)",
+						Summary: "enforce (Protected area) or none (Full access)",
 					},
 					{
 						Name:    "ttl",
 						Kind:    operation.KindString,
-						Summary: "optional expiry duration for none mode (e.g. 15m, 30m, 1h; between 1m and 24h)",
+						Summary: "optional expiry duration for full access (e.g. 15m, 30m, 1h; between 1m and 24h)",
 					},
 				},
 				Output: operation.Output{
@@ -107,8 +115,8 @@ func Catalog() operation.Catalog {
 			},
 			{
 				ID:            operationSecurityReset,
-				Summary:       "Reset security mode overrides to config defaults",
-				Description:   "Clears persisted approval and sandbox mode overrides so effective modes return to the configured values.",
+				Summary:       "Reset safety overrides to config defaults",
+				Description:   "Clears persisted safety overrides so effective levels return to the configured defaults. Loosening resets are refused in messenger chats.",
 				Exposure:      operation.ExposureOwner,
 				Risk:          operation.RiskChange,
 				Commit:        operation.CommitTransactional,

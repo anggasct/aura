@@ -175,3 +175,77 @@ func TestSecuritySandboxTTLAndOnChangeCallback(t *testing.T) {
 		t.Fatalf("notifications count = %d, want 2", len(notifications))
 	}
 }
+
+func TestMessengerLooseningRefusedAndTighteningAllowed(t *testing.T) {
+	db := operationtest.OpenDatabase(t, security.Schema())
+	fixedNow := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	policy, err := security.NewPolicy(
+		security.Config{ApprovalMode: security.ApprovalModeBypass, SandboxMode: security.SandboxModeNone},
+		security.NewStore(db, func() time.Time { return fixedNow }),
+		func() time.Time { return fixedNow },
+	)
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+	ops := NewOperations(policy)
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return ops.Bindings() },
+	})
+
+	for _, ch := range []string{"telegram", "discord"} {
+		t.Run(ch, func(t *testing.T) {
+			dmCaller := operation.Caller{
+				Surface:     operation.SurfaceChat,
+				PrincipalID: principal.OwnerID,
+				Class:       principal.ClassOwner,
+				Channel:     ch,
+				Origin:      ch + ":main",
+				Direct:      true,
+			}
+
+			if _, err := rig.Registry.Invoke(t.Context(), operationSecurityApproval, &operation.Call{
+				Caller: dmCaller,
+				Input:  json.RawMessage(`{"mode":"strict"}`),
+			}); err != nil {
+				t.Fatalf("tightening approval to strict on %s failed: %v", ch, err)
+			}
+
+			if _, err := rig.Registry.Invoke(t.Context(), operationSecuritySandbox, &operation.Call{
+				Caller: dmCaller,
+				Input:  json.RawMessage(`{"mode":"enforce"}`),
+			}); err != nil {
+				t.Fatalf("tightening sandbox to enforce on %s failed: %v", ch, err)
+			}
+
+			if _, err := rig.Registry.Invoke(t.Context(), operationSecurityApproval, &operation.Call{
+				Caller: dmCaller,
+				Input:  json.RawMessage(`{"mode":"bypass"}`),
+			}); !fault.HasCode(err, security.ErrorCodeLooseningRefused) {
+				t.Fatalf("approval bypass on %s err = %v, want security_loosening_refused", ch, err)
+			}
+
+			if _, err := rig.Registry.Invoke(t.Context(), operationSecurityApproval, &operation.Call{
+				Caller: dmCaller,
+				Input:  json.RawMessage(`{"mode":"auto_safe"}`),
+			}); !fault.HasCode(err, security.ErrorCodeLooseningRefused) {
+				t.Fatalf("loosening strict->auto_safe on %s err = %v, want security_loosening_refused", ch, err)
+			}
+
+			if _, err := rig.Registry.Invoke(t.Context(), operationSecuritySandbox, &operation.Call{
+				Caller: dmCaller,
+				Input:  json.RawMessage(`{"mode":"none"}`),
+			}); !fault.HasCode(err, security.ErrorCodeLooseningRefused) {
+				t.Fatalf("sandbox none on %s err = %v, want security_loosening_refused", ch, err)
+			}
+
+			if _, err := rig.Registry.Invoke(t.Context(), operationSecurityReset, &operation.Call{
+				Caller: dmCaller,
+				Input:  json.RawMessage(`{}`),
+			}); !fault.HasCode(err, security.ErrorCodeLooseningRefused) {
+				t.Fatalf("loosening reset on %s err = %v, want security_loosening_refused", ch, err)
+			}
+		})
+	}
+}

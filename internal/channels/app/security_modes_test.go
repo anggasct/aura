@@ -3,6 +3,7 @@ package appchannel_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -36,6 +37,7 @@ func (r *testDBScopeResolver) LoadScopeOverrides(ctx context.Context, scope secu
 		}
 		if found {
 			out.SessionApprovalMode = security.ApprovalMode(sm.ApprovalMode)
+			out.SessionApprovalExpiresAt = sm.ApprovalExpiresAt
 			out.SessionSandboxMode = security.SandboxMode(sm.SandboxMode)
 			out.SessionSandboxExpiresAt = sm.SandboxExpiresAt
 			if projectID == "" {
@@ -44,13 +46,14 @@ func (r *testDBScopeResolver) LoadScopeOverrides(ctx context.Context, scope secu
 		}
 	}
 	if projectID != "" {
-		pa, ps, found, err := r.projects.GetProjectSecurityDefaults(ctx, projectID)
+		defs, found, err := r.projects.GetProjectSecurityDefaultsWithExpiry(ctx, projectID)
 		if err != nil {
 			return security.ScopedOverrides{}, err
 		}
 		if found {
-			out.ProjectApprovalMode = security.ApprovalMode(pa)
-			out.ProjectSandboxMode = security.SandboxMode(ps)
+			out.ProjectApprovalMode = security.ApprovalMode(defs.ApprovalMode)
+			out.ProjectApprovalExpiresAt = defs.ApprovalExpiresAt
+			out.ProjectSandboxMode = security.SandboxMode(defs.SandboxMode)
 		}
 	}
 	return out, nil
@@ -78,23 +81,48 @@ func TestAppSessionAndProjectScopedSecurityEndpoints(t *testing.T) {
 		opts.SecurityPolicy = p
 	})
 
-	_, tok, _ := rig.pairDevice(t, []string{"chat", "approvals", "config_admin"})
+	devID, tok, priv := rig.pairDevice(t, []string{"chat", "approvals", "config_admin"})
 	client := rig.server.Client()
 
-	createProjReq, _ := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		rig.server.URL+"/v1/app/projects",
-		bytes.NewBufferString(`{"name":"Ops Host","default_approval_mode":"strict","default_sandbox_mode":"none"}`),
-	)
-	createProjReq.Header.Set("Authorization", "Bearer "+tok)
-	createProjResp, err := client.Do(createProjReq)
-	if err != nil {
-		t.Fatalf("POST /v1/app/projects: %v", err)
+	issueSafetyProof := func(t *testing.T, opID, payloadSHA, dID, cred string, key ed25519.PrivateKey) any {
+		t.Helper()
+		status, _, raw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/operations/"+opID+"/challenge", cred, map[string]any{
+			"payload_sha256": payloadSHA,
+		}, nil)
+		if status != http.StatusOK {
+			t.Fatalf("challenge %s status = %d body=%s", opID, status, raw)
+		}
+		var chal struct {
+			Nonce string `json:"nonce"`
+		}
+		if err := json.Unmarshal(raw, &chal); err != nil || chal.Nonce == "" {
+			t.Fatalf("decode challenge: %v (%s)", err, raw)
+		}
+		return signOperationUnlock(t, key, opID, dID, payloadSHA, payloadSHA, chal.Nonce)
 	}
-	defer func() { _ = createProjResp.Body.Close() }()
-	if createProjResp.StatusCode != http.StatusCreated {
-		t.Fatalf("POST /v1/app/projects status = %d, want 201", createProjResp.StatusCode)
+
+	unguardedCreateStatus, _, unguardedCreateRaw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/projects", tok, map[string]any{
+		"name":                  "Ops Host",
+		"default_approval_mode": "strict",
+		"default_sandbox_mode":  "none",
+	}, nil)
+	if unguardedCreateStatus != http.StatusForbidden {
+		t.Fatalf("unguarded POST /v1/app/projects default_sandbox_mode=none status = %d, want 403 (body=%s)", unguardedCreateStatus, unguardedCreateRaw)
+	}
+
+	createSHA, err := appchannel.ComputeProjectSecurityPayloadSHA256("create", "", "strict", "", "none")
+	if err != nil {
+		t.Fatalf("ComputeProjectSecurityPayloadSHA256: %v", err)
+	}
+	createProof := issueSafetyProof(t, appchannel.SafetyProjectSecurityOp, createSHA, devID, tok, priv)
+	createStatus, _, createRaw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/projects", tok, map[string]any{
+		"name":                  "Ops Host",
+		"default_approval_mode": "strict",
+		"default_sandbox_mode":  "none",
+		"unlock_proof":          createProof,
+	}, nil)
+	if createStatus != http.StatusCreated {
+		t.Fatalf("POST /v1/app/projects with proof status = %d, want 201 (body=%s)", createStatus, createRaw)
 	}
 	var createdProj struct {
 		Project struct {
@@ -103,7 +131,7 @@ func TestAppSessionAndProjectScopedSecurityEndpoints(t *testing.T) {
 			DefaultSandboxMode  string `json:"default_sandbox_mode"`
 		} `json:"project"`
 	}
-	if err := json.NewDecoder(createProjResp.Body).Decode(&createdProj); err != nil {
+	if err := json.Unmarshal(createRaw, &createdProj); err != nil {
 		t.Fatalf("decode project: %v", err)
 	}
 	if createdProj.Project.DefaultApprovalMode != "strict" || createdProj.Project.DefaultSandboxMode != "none" {
@@ -146,20 +174,28 @@ func TestAppSessionAndProjectScopedSecurityEndpoints(t *testing.T) {
 		t.Fatalf("initial listed session = %+v, want project-inherited strict/none", listed.Sessions)
 	}
 
-	patchReq, _ := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodPatch,
-		rig.server.URL+"/v1/app/sessions/"+sessID,
-		bytes.NewBufferString(`{"approval_mode":"bypass","sandbox_mode":"none","sandbox_ttl":"15m"}`),
-	)
-	patchReq.Header.Set("Authorization", "Bearer "+tok)
-	patchResp, err := client.Do(patchReq)
-	if err != nil {
-		t.Fatalf("PATCH /v1/app/sessions: %v", err)
+	unguardedPatchStatus, _, unguardedPatchRaw := doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/sessions/"+sessID, tok, map[string]any{
+		"approval_mode": "bypass",
+		"sandbox_mode":  "none",
+		"sandbox_ttl":   "15m",
+	}, nil)
+	if unguardedPatchStatus != http.StatusForbidden {
+		t.Fatalf("unguarded PATCH session to bypass status = %d, want 403 (body=%s)", unguardedPatchStatus, unguardedPatchRaw)
 	}
-	defer func() { _ = patchResp.Body.Close() }()
-	if patchResp.StatusCode != http.StatusOK {
-		t.Fatalf("PATCH status = %d, want 200", patchResp.StatusCode)
+
+	patchSHA, err := appchannel.ComputeSessionSecurityPayloadSHA256(sessID, createdProj.Project.ID, "bypass", "", "none", "15m")
+	if err != nil {
+		t.Fatalf("ComputeSessionSecurityPayloadSHA256: %v", err)
+	}
+	patchProof := issueSafetyProof(t, appchannel.SafetySessionSecurityOp, patchSHA, devID, tok, priv)
+	patchStatus, _, patchRaw := doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/sessions/"+sessID, tok, map[string]any{
+		"approval_mode": "bypass",
+		"sandbox_mode":  "none",
+		"sandbox_ttl":   "15m",
+		"unlock_proof":  patchProof,
+	}, nil)
+	if patchStatus != http.StatusOK {
+		t.Fatalf("PATCH status = %d, want 200 (body=%s)", patchStatus, patchRaw)
 	}
 	var patched struct {
 		SessionID            string  `json:"session_id"`
@@ -167,19 +203,20 @@ func TestAppSessionAndProjectScopedSecurityEndpoints(t *testing.T) {
 		ApprovalMode         string  `json:"approval_mode"`
 		ApprovalSource       string  `json:"approval_source"`
 		ApprovalModeOverride string  `json:"approval_mode_override"`
+		ApprovalExpiresAt    string  `json:"approval_expires_at"`
 		SandboxMode          string  `json:"sandbox_mode"`
 		SandboxSource        string  `json:"sandbox_source"`
 		SandboxModeOverride  string  `json:"sandbox_mode_override"`
 		SandboxExpiresAt     string  `json:"sandbox_expires_at"`
 	}
-	if err := json.NewDecoder(patchResp.Body).Decode(&patched); err != nil {
+	if err := json.Unmarshal(patchRaw, &patched); err != nil {
 		t.Fatalf("decode patch: %v", err)
 	}
 	if patched.ProjectID == nil || *patched.ProjectID != createdProj.Project.ID {
 		t.Fatalf("project_id was cleared unexpectedly: %+v", patched.ProjectID)
 	}
-	if patched.ApprovalMode != "bypass" || patched.ApprovalSource != "session" || patched.ApprovalModeOverride != "bypass" {
-		t.Fatalf("patched approval = %+v, want bypass (session)", patched)
+	if patched.ApprovalMode != "bypass" || patched.ApprovalSource != "session" || patched.ApprovalModeOverride != "bypass" || patched.ApprovalExpiresAt == "" {
+		t.Fatalf("patched approval = %+v, want bypass (session + default 1h expiry)", patched)
 	}
 	if patched.SandboxMode != "none" || patched.SandboxSource != "session" || patched.SandboxModeOverride != "none" || patched.SandboxExpiresAt == "" {
 		t.Fatalf("patched sandbox = %+v, want none (session + expiry)", patched)
@@ -274,20 +311,26 @@ func TestAppSessionAndProjectScopedSecurityEndpoints(t *testing.T) {
 		t.Fatalf("project_id mutated on failed PATCH: got %q, want %q", afterPartial.ProjectID, createdProj.Project.ID)
 	}
 
-	clearProjReq, _ := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodPatch,
-		rig.server.URL+"/v1/app/projects/"+createdProj.Project.ID,
-		bytes.NewBufferString(`{"default_approval_mode":null,"default_sandbox_mode":null}`),
-	)
-	clearProjReq.Header.Set("Authorization", "Bearer "+tok)
-	clearProjResp, err := client.Do(clearProjReq)
-	if err != nil {
-		t.Fatalf("PATCH project clear null: %v", err)
+	clearProjNoProofStatus, _, clearProjNoProofRaw := doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/projects/"+createdProj.Project.ID, tok, map[string]any{
+		"default_approval_mode": nil,
+		"default_sandbox_mode":  nil,
+	}, nil)
+	if clearProjNoProofStatus != http.StatusForbidden {
+		t.Fatalf("unguarded PATCH project clearing strict to auto_safe status = %d, want 403 (body=%s)", clearProjNoProofStatus, clearProjNoProofRaw)
 	}
-	defer func() { _ = clearProjResp.Body.Close() }()
-	if clearProjResp.StatusCode != http.StatusOK {
-		t.Fatalf("PATCH project clear status = %d, want 200", clearProjResp.StatusCode)
+
+	clearProjSHA, err := appchannel.ComputeProjectSecurityPayloadSHA256("update", createdProj.Project.ID, "", "", "")
+	if err != nil {
+		t.Fatalf("ComputeProjectSecurityPayloadSHA256 clear: %v", err)
+	}
+	clearProjProof := issueSafetyProof(t, appchannel.SafetyProjectSecurityOp, clearProjSHA, devID, tok, priv)
+	clearProjStatus, _, clearProjRaw := doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/projects/"+createdProj.Project.ID, tok, map[string]any{
+		"default_approval_mode": nil,
+		"default_sandbox_mode":  nil,
+		"unlock_proof":          clearProjProof,
+	}, nil)
+	if clearProjStatus != http.StatusOK {
+		t.Fatalf("PATCH project clear status = %d, want 200 (body=%s)", clearProjStatus, clearProjRaw)
 	}
 	var clearedProj struct {
 		Project struct {
@@ -295,7 +338,7 @@ func TestAppSessionAndProjectScopedSecurityEndpoints(t *testing.T) {
 			DefaultSandboxMode  string `json:"default_sandbox_mode"`
 		} `json:"project"`
 	}
-	if err := json.NewDecoder(clearProjResp.Body).Decode(&clearedProj); err != nil {
+	if err := json.Unmarshal(clearProjRaw, &clearedProj); err != nil {
 		t.Fatalf("decode cleared project: %v", err)
 	}
 	if clearedProj.Project.DefaultApprovalMode != "" || clearedProj.Project.DefaultSandboxMode != "" {
@@ -507,8 +550,34 @@ func TestAppSecurityOperationsRequireApprovalsUnlockAndBoundedTTL(t *testing.T) 
 		"sandbox_mode": "none",
 		"sandbox_ttl":  "15m",
 	}, nil)
+	if status != http.StatusForbidden {
+		t.Fatalf("non-config_admin session PATCH bounded sandbox_ttl=15m without proof status = %d, want 403 (body=%s)", status, raw)
+	}
+
+	sb15SHA, err := appchannel.ComputeSessionSecurityPayloadSHA256(sessID, "", "", "", "none", "15m")
+	if err != nil {
+		t.Fatalf("ComputeSessionSecurityPayloadSHA256: %v", err)
+	}
+	sb15ChalStatus, _, sb15ChalRaw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/operations/"+appchannel.SafetySessionSecurityOp+"/challenge", approvalsCred, map[string]any{
+		"payload_sha256": sb15SHA,
+	}, nil)
+	if sb15ChalStatus != http.StatusOK {
+		t.Fatalf("challenge status = %d body=%s", sb15ChalStatus, sb15ChalRaw)
+	}
+	var sb15Chal struct {
+		Nonce string `json:"nonce"`
+	}
+	if err := json.Unmarshal(sb15ChalRaw, &sb15Chal); err != nil {
+		t.Fatalf("decode sb15 chal: %v", err)
+	}
+	sb15Proof := signOperationUnlock(t, approvalsPriv, appchannel.SafetySessionSecurityOp, approvalsDevID, sb15SHA, sb15SHA, sb15Chal.Nonce)
+	status, _, raw = doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/sessions/"+sessID, approvalsCred, map[string]any{
+		"sandbox_mode": "none",
+		"sandbox_ttl":  "15m",
+		"unlock_proof": sb15Proof,
+	}, nil)
 	if status != http.StatusOK {
-		t.Fatalf("non-config_admin session PATCH bounded sandbox_ttl=15m status = %d, want 200 (body=%s)", status, raw)
+		t.Fatalf("non-config_admin session PATCH bounded sandbox_ttl=15m with proof status = %d, want 200 (body=%s)", status, raw)
 	}
 
 	status, _, raw = doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/sessions/"+sessID, approvalsCred, map[string]any{
@@ -553,5 +622,136 @@ func TestAppSecurityOperationsRequireApprovalsUnlockAndBoundedTTL(t *testing.T) 
 	}, nil)
 	if status != http.StatusForbidden {
 		t.Fatalf("non-config_admin PATCH project default_sandbox_mode=none status = %d, want 403 (body=%s)", status, raw)
+	}
+}
+
+func TestLooseningViaProjectBindingAndNonAdminCap(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 26, 14, 0, 0, 0, time.UTC)
+	rig := newTestRigWithOptions(t, nil, func(opts *appchannel.HandlerOptions) {
+		opts.Clock = func() time.Time { return now }
+		ss := opts.Sessions.(*testSessionStore)
+		p, pErr := security.NewPolicyWithScope(
+			security.Default(),
+			nil,
+			&testDBScopeResolver{turns: ss.ts, projects: opts.Projects},
+			func() time.Time { return now },
+		)
+		if pErr != nil {
+			t.Fatalf("NewPolicyWithScope: %v", pErr)
+		}
+		opts.SecurityPolicy = p
+	})
+
+	adminID, adminTok, adminPriv := rig.pairDevice(t, []string{appdevice.CapabilityChat, appdevice.CapabilityApprovals, appdevice.CapabilityConfigAdmin})
+	appID, appTok, appPriv := rig.pairDevice(t, []string{appdevice.CapabilityChat, appdevice.CapabilityApprovals})
+
+	issueProof := func(t *testing.T, opID, sha, dID, cred string, priv ed25519.PrivateKey) any {
+		t.Helper()
+		st, _, raw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/operations/"+opID+"/challenge", cred, map[string]any{
+			"payload_sha256": sha,
+		}, nil)
+		if st != http.StatusOK {
+			t.Fatalf("challenge %s status = %d body=%s", opID, st, raw)
+		}
+		var chal struct {
+			Nonce string `json:"nonce"`
+		}
+		if err := json.Unmarshal(raw, &chal); err != nil {
+			t.Fatalf("decode challenge: %v", err)
+		}
+		return signOperationUnlock(t, priv, opID, dID, sha, sha, chal.Nonce)
+	}
+
+	bypassProjSHA, err := appchannel.ComputeProjectSecurityPayloadSHA256("create", "", "bypass", "1h", "")
+	if err != nil {
+		t.Fatalf("ComputeProjectSecurityPayloadSHA256: %v", err)
+	}
+	bypassProjProof := issueProof(t, appchannel.SafetyProjectSecurityOp, bypassProjSHA, adminID, adminTok, adminPriv)
+	st, _, raw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/projects", adminTok, map[string]any{
+		"name":                  "Bypass Project",
+		"default_approval_mode": "bypass",
+		"default_approval_ttl":  "1h",
+		"unlock_proof":          bypassProjProof,
+	}, nil)
+	if st != http.StatusCreated {
+		t.Fatalf("create bypass project status = %d body=%s", st, raw)
+	}
+	var bypassProj struct {
+		Project struct {
+			ID string `json:"id"`
+		} `json:"project"`
+	}
+	if err := json.Unmarshal(raw, &bypassProj); err != nil {
+		t.Fatalf("decode bypass project: %v", err)
+	}
+
+	sessID := "main/app/bind-loosen-session"
+	if err := turnstore.NewSessionService(rig.db).Create(t.Context(), &turn.Session{
+		ID:        sessID,
+		OwnerID:   principal.OwnerID,
+		AgentID:   "main",
+		Origin:    "app",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("Create session: %v", err)
+	}
+
+	st, _, raw = doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/sessions/"+sessID, appTok, map[string]any{
+		"project_id": bypassProj.Project.ID,
+	}, nil)
+	if st != http.StatusForbidden || !bytes.Contains(raw, []byte(`"unlock_required"`)) {
+		t.Fatalf("binding looser project_id without proof = %d %s, want 403 unlock_required", st, raw)
+	}
+
+	bindSHA, err := appchannel.ComputeSessionSecurityPayloadSHA256(sessID, bypassProj.Project.ID, "", "", "", "")
+	if err != nil {
+		t.Fatalf("ComputeSessionSecurityPayloadSHA256: %v", err)
+	}
+	bindProof := issueProof(t, appchannel.SafetySessionSecurityOp, bindSHA, appID, appTok, appPriv)
+	st, _, raw = doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/sessions/"+sessID, appTok, map[string]any{
+		"project_id":   bypassProj.Project.ID,
+		"unlock_proof": bindProof,
+	}, nil)
+	if st != http.StatusOK {
+		t.Fatalf("binding looser project_id with proof = %d %s, want 200", st, raw)
+	}
+
+	st, _, raw = doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/sessions/"+sessID, appTok, map[string]any{
+		"approval_mode": "strict",
+	}, nil)
+	if st != http.StatusOK {
+		t.Fatalf("tightening session to strict without proof = %d %s, want 200", st, raw)
+	}
+
+	st, _, raw = doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/sessions/"+sessID, appTok, map[string]any{
+		"approval_mode": "bypass",
+		"approval_ttl":  "2h",
+	}, nil)
+	if st != http.StatusForbidden {
+		t.Fatalf("non-admin bypass 2h = %d %s, want 403", st, raw)
+	}
+
+	st, _, raw = doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/sessions/"+sessID, appTok, map[string]any{
+		"approval_mode": "bypass",
+		"approval_ttl":  "until_changed",
+	}, nil)
+	if st != http.StatusForbidden {
+		t.Fatalf("non-admin bypass until_changed = %d %s, want 403", st, raw)
+	}
+
+	oneHrSHA, err := appchannel.ComputeSessionSecurityPayloadSHA256(sessID, bypassProj.Project.ID, "bypass", "1h", "", "")
+	if err != nil {
+		t.Fatalf("ComputeSessionSecurityPayloadSHA256 1h: %v", err)
+	}
+	oneHrProof := issueProof(t, appchannel.SafetySessionSecurityOp, oneHrSHA, appID, appTok, appPriv)
+	st, _, raw = doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/sessions/"+sessID, appTok, map[string]any{
+		"approval_mode": "bypass",
+		"approval_ttl":  "1h",
+		"unlock_proof":  oneHrProof,
+	}, nil)
+	if st != http.StatusOK {
+		t.Fatalf("non-admin bypass 1h with proof = %d %s, want 200", st, raw)
 	}
 }

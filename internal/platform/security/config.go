@@ -22,6 +22,49 @@ func (m ApprovalMode) Valid() bool {
 	return false
 }
 
+func (m ApprovalMode) Label() string {
+	switch m {
+	case ApprovalModeStrict:
+		return "Ask about everything"
+	case ApprovalModeAutoSafe:
+		return "Ask about risky things"
+	case ApprovalModeBypass:
+		return "Don't ask"
+	default:
+		return "Ask about risky things"
+	}
+}
+
+func (m ApprovalMode) Description() string {
+	switch m {
+	case ApprovalModeStrict:
+		return "You approve every command, change, and message. Reading stays free. Safest, but slow."
+	case ApprovalModeAutoSafe:
+		return "Aura reads and searches freely. It asks before changing your system, sending, or deleting."
+	case ApprovalModeBypass:
+		return "Aura does the whole job alone. It still asks before buying, and before sending or deleting when other people's text is involved."
+	default:
+		return "Aura reads and searches freely. It asks before changing your system, sending, or deleting."
+	}
+}
+
+func ApprovalRank(m ApprovalMode) int {
+	switch m {
+	case ApprovalModeStrict:
+		return 3
+	case ApprovalModeAutoSafe:
+		return 2
+	case ApprovalModeBypass:
+		return 1
+	default:
+		return 2
+	}
+}
+
+func IsApprovalLoosening(before, after ApprovalMode) bool {
+	return ApprovalRank(after) < ApprovalRank(before)
+}
+
 type SandboxMode string
 
 const (
@@ -35,6 +78,30 @@ func (m SandboxMode) Valid() bool {
 		return true
 	}
 	return false
+}
+
+func (m SandboxMode) Label() string {
+	switch m {
+	case SandboxModeNone:
+		return "Full access"
+	default:
+		return "Protected area"
+	}
+}
+
+func SandboxRank(m SandboxMode) int {
+	switch m {
+	case SandboxModeEnforce:
+		return 2
+	case SandboxModeNone:
+		return 1
+	default:
+		return 2
+	}
+}
+
+func IsSandboxLoosening(before, after SandboxMode) bool {
+	return SandboxRank(after) < SandboxRank(before)
 }
 
 type Config struct {

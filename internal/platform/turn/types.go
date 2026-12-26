@@ -353,9 +353,10 @@ const (
 	EventKindTurnCompleted    = "turn.completed"
 	EventKindTurnFailed       = "turn.failed"
 	EventKindTurnCancelled    = "turn.cancelled"
-	EventKindSkillActivated   = "skill.activated.v1"
-	EventKindSessionTainted   = "session.tainted.v1"
-	EventKindHookEvaluated    = "hook.evaluated.v1"
+	EventKindSkillActivated      = "skill.activated.v1"
+	EventKindSessionTainted      = "session.tainted.v1"
+	EventKindHookEvaluated       = "hook.evaluated.v1"
+	EventKindSecurityModeExpired = "security.mode.expired"
 )
 
 const AuthorSystem = "system"
