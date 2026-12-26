@@ -1,10 +1,21 @@
-# Aura production reference configuration.
-# Copy to config.yaml (or generate one with: aura config init --profile full)
-# and validate any edits with: aura config check --config /path/to/config.yaml
+# Aura full production reference configuration.
 #
-# Secrets must always be referenced via env://VAR or file:///abs/path;
-# never embed raw API keys or channel tokens in YAML.
+# By default, Aura runs in UI mode (`config_mode: ui`), where everyday settings
+# (models, channels, tools, memory, etc.) are managed in **Settings** without
+# editing YAML. Use this file as:
+#   - the full reference for declarative `config_mode: gitops_locked` setups
+#     (generate one with: aura config init --profile full), or
+#   - a schema reference for export/import in **Settings → Advanced Inspector**.
+#
+# In `config_mode: ui`, values set in YAML act only as initial seed/fallback
+# defaults and are overridden once changed in the UI (except Tier 3
+# bootstrap-only fields and env var overrides, which are always locked).
+# Validate any edits with: aura config check --config /path/to/config.yaml
+#
+# Secrets must always be referenced via vault://name, env://VAR, or
+# file:///abs/path; never embed raw API keys or channel tokens in YAML.
 version: 1
+# config_mode: gitops_locked    # Uncomment to lock all edits to YAML and disable UI changes.
 
 # runtime:
 #   delivery_mode: queue          # queue | steer | interrupt (default: queue; override per session via /sessions mode)

@@ -1,20 +1,9 @@
+# Minimal starter configuration for Aura (default `config_mode: ui`).
+# Finish setting up AI providers, secrets, and channels in the Web App under
+# Settings — you do not need to define models in YAML unless you opt into
+# `config_mode: gitops_locked` (see deploy/aura.example.yaml for full reference).
 version: 1
 storage:
   path: /var/lib/aura/data
-tools: {}
 workflows:
   definitions_dir: /etc/aura/workflows
-models:
-  definitions:
-    primary:
-      protocol: anthropic_messages
-      model: claude-sonnet-5-5
-      api_key_ref: env://ANTHROPIC_API_KEY
-      capabilities:
-        streaming: true
-        tools: true
-        structured_output: true
-        reasoning: true
-        context_tokens: 200000
-        tokenizer: cl100k
-        usage_reporting: true
