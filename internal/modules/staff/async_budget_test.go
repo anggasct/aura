@@ -64,6 +64,7 @@ func TestStaffConfigBudgetValidation(t *testing.T) {
 func TestStaffDelegateDefaultsToBackgroundAndResolvesBudgetFloor(t *testing.T) {
 	ctx := t.Context()
 	db := openStaffTestDB(t)
+	seedStaffTestSession(ctx, t, db, "main/app/s1")
 
 	store, err := NewSQLiteStore(db)
 	if err != nil {
@@ -123,8 +124,8 @@ func TestStaffDelegateDefaultsToBackgroundAndResolvesBudgetFloor(t *testing.T) {
 	if len(out.Delegations) != 1 || !out.Delegations[0].Background || out.Delegations[0].BudgetTokens != 64000 {
 		t.Fatalf("omitted background delegation = %+v, want Background=true BudgetTokens=64000", out.Delegations)
 	}
-	if len(backend.spawnRequests) != 1 || backend.spawnRequests[0].SuppressCompletionWakeup {
-		t.Fatalf("spawnRequests[0] = %+v, want SuppressCompletionWakeup=false for background", backend.spawnRequests[0])
+	if len(backend.spawnRequests) != 1 || !backend.spawnRequests[0].SuppressCompletionWakeup {
+		t.Fatalf("spawnRequests[0] = %+v, want SuppressCompletionWakeup=true for group child", backend.spawnRequests[0])
 	}
 
 	_, err = svc.Delegate(ctx, &DelegateRequest{
@@ -162,6 +163,7 @@ func TestStaffDelegateDefaultsToBackgroundAndResolvesBudgetFloor(t *testing.T) {
 func TestStaffDelegateExplicitSyncWakeupDepthAndParentBudgetCap(t *testing.T) {
 	ctx := t.Context()
 	db := openStaffTestDB(t)
+	seedStaffTestSession(ctx, t, db, "main/app/s-sync")
 	store, err := NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)

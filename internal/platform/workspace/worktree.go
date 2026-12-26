@@ -3,6 +3,8 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -252,6 +254,181 @@ func CreateWorktree(ctx context.Context, opts *CreateWorktreeOptions) (WorktreeI
 		CommonGitDir: commonGitDir,
 		BaseCommit:   baseCommit,
 	}, nil
+}
+
+func EnsureWorktree(ctx context.Context, opts *CreateWorktreeOptions) (info WorktreeInfo, created bool, err error) {
+	if ctx == nil {
+		return WorktreeInfo{}, false, errors.New("workspace: context must not be nil")
+	}
+	if opts == nil {
+		return WorktreeInfo{}, false, errors.New("workspace: options must not be nil")
+	}
+	repoPath := strings.TrimSpace(opts.RepoPath)
+	if repoPath == "" || !filepath.IsAbs(repoPath) {
+		return WorktreeInfo{}, false, errors.New("workspace: repo_path must be an absolute path")
+	}
+	baseDir := strings.TrimSpace(opts.WorktreeBaseDir)
+	if baseDir == "" || !filepath.IsAbs(baseDir) {
+		return WorktreeInfo{}, false, errors.New("workspace: worktree base directory must be an absolute path")
+	}
+	safeID := SanitizeWorktreeID(opts.ID)
+	if safeID == "" {
+		return WorktreeInfo{}, false, errors.New("workspace: worktree id must not be empty")
+	}
+	if err := ValidateWorktreeBaseRef(opts.BaseRef); err != nil {
+		return WorktreeInfo{}, false, err
+	}
+	baseRef := strings.TrimSpace(opts.BaseRef)
+	if baseRef == "" {
+		baseRef = "HEAD"
+	}
+	prefix := strings.TrimSpace(opts.BranchPrefix)
+	if prefix == "" {
+		prefix = DefaultWorktreeBranchPrefix
+	}
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = defaultWorktreeTimeout
+	}
+
+	topRaw, err := runGitHelper(ctx, repoPath, timeout, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return WorktreeInfo{}, false, fmt.Errorf("workspace: repo_path is not a git repository: %w", err)
+	}
+	repoRoot, err := filepath.EvalSymlinks(filepath.Clean(strings.TrimSpace(topRaw)))
+	if err != nil {
+		repoRoot = filepath.Clean(strings.TrimSpace(topRaw))
+	}
+	baseCommitRaw, err := runGitHelper(ctx, repoRoot, timeout, "rev-parse", "--verify", baseRef+"^{commit}")
+	if err != nil {
+		return WorktreeInfo{}, false, fmt.Errorf("workspace: base_ref %q could not be resolved: %w", baseRef, err)
+	}
+	baseCommit := strings.TrimSpace(baseCommitRaw)
+
+	if err := os.MkdirAll(baseDir, 0o700); err != nil {
+		return WorktreeInfo{}, false, fmt.Errorf("workspace: create worktree base directory: %w", err)
+	}
+	canonicalBase, err := filepath.EvalSymlinks(baseDir)
+	if err != nil {
+		canonicalBase = filepath.Clean(baseDir)
+	}
+	wtPath := filepath.Join(canonicalBase, safeID)
+	branch := prefix + safeID
+
+	if statInfo, statErr := os.Lstat(wtPath); statErr == nil {
+		if !statInfo.IsDir() {
+			return WorktreeInfo{}, false, errors.New("workspace: existing worktree path is not a directory")
+		}
+		canonicalWT, evalErr := filepath.EvalSymlinks(wtPath)
+		if evalErr != nil {
+			return WorktreeInfo{}, false, fmt.Errorf("workspace: resolve existing worktree path: %w", evalErr)
+		}
+		commonGitDir, ok := ResolveWorktreeCommonGitDir(canonicalWT)
+		if !ok {
+			return WorktreeInfo{}, false, errors.New("workspace: existing path is not a valid git worktree")
+		}
+		repoCommonRaw, commonErr := runGitHelper(ctx, repoRoot, timeout, "rev-parse", "--git-common-dir")
+		if commonErr != nil {
+			return WorktreeInfo{}, false, fmt.Errorf("workspace: resolve repo common git dir: %w", commonErr)
+		}
+		repoCommonCandidate := strings.TrimSpace(repoCommonRaw)
+		if !filepath.IsAbs(repoCommonCandidate) {
+			repoCommonCandidate = filepath.Join(repoRoot, repoCommonCandidate)
+		}
+		repoCommonDir, evalRepoErr := filepath.EvalSymlinks(filepath.Clean(repoCommonCandidate))
+		if evalRepoErr != nil {
+			repoCommonDir = filepath.Clean(repoCommonCandidate)
+		}
+		if commonGitDir != repoCommonDir {
+			return WorktreeInfo{}, false, errors.New("workspace: existing worktree belongs to a different repository")
+		}
+		headBranchRaw, brErr := runGitHelper(ctx, canonicalWT, timeout, "rev-parse", "--abbrev-ref", "HEAD")
+		if brErr != nil {
+			return WorktreeInfo{}, false, fmt.Errorf("workspace: inspect existing worktree branch: %w", brErr)
+		}
+		if strings.TrimSpace(headBranchRaw) != branch {
+			return WorktreeInfo{}, false, errors.New("workspace: existing worktree branch does not match")
+		}
+		return WorktreeInfo{
+			Path:         canonicalWT,
+			Branch:       branch,
+			RepoRoot:     repoRoot,
+			CommonGitDir: commonGitDir,
+			BaseCommit:   baseCommit,
+		}, false, nil
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return WorktreeInfo{}, false, fmt.Errorf("workspace: stat worktree path: %w", statErr)
+	}
+
+	createdInfo, err := CreateWorktree(ctx, opts)
+	if err != nil {
+		return WorktreeInfo{}, false, err
+	}
+	return createdInfo, true, nil
+}
+
+func WorktreeDigestState(ctx context.Context, repoRoot, worktreePath, branchName string) (headCommit, uncommittedDigest string, err error) {
+	if ctx == nil {
+		return "", "", errors.New("workspace: context must not be nil")
+	}
+	trimmedRepo := strings.TrimSpace(repoRoot)
+	trimmedWT := strings.TrimSpace(worktreePath)
+	trimmedBranch := strings.TrimSpace(branchName)
+	if trimmedBranch == "" {
+		return "", "", errors.New("workspace: branch name is required")
+	}
+	if trimmedWT != "" && filepath.IsAbs(trimmedWT) {
+		if info, statErr := os.Stat(trimmedWT); statErr == nil && info.IsDir() {
+			headRaw, headErr := runGitHelper(ctx, trimmedWT, defaultInspectTimeout, "rev-parse", "--verify", "HEAD")
+			if headErr != nil {
+				return "", "", fmt.Errorf("workspace: resolve worktree head commit: %w", headErr)
+			}
+			headCommit = strings.TrimSpace(headRaw)
+			statusRaw, statusErr := runGitHelper(ctx, trimmedWT, defaultInspectTimeout, "status", "--porcelain=v1")
+			if statusErr != nil {
+				return "", "", fmt.Errorf("workspace: read worktree status: %w", statusErr)
+			}
+			diffRaw, diffErr := runGitHelper(ctx, trimmedWT, defaultWorktreeTimeout, "diff", "HEAD")
+			if diffErr != nil {
+				return "", "", fmt.Errorf("workspace: read worktree uncommitted diff: %w", diffErr)
+			}
+			h := sha256.New()
+			_, _ = h.Write([]byte(statusRaw))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(diffRaw))
+			for _, line := range strings.Split(statusRaw, "\n") {
+				if !strings.HasPrefix(line, "?? ") || len(line) <= 3 {
+					continue
+				}
+				rel := strings.TrimSpace(line[3:])
+				if rel == "" {
+					continue
+				}
+				root, openErr := os.OpenRoot(trimmedWT)
+				if openErr != nil {
+					continue
+				}
+				raw, readErr := root.ReadFile(rel)
+				_ = root.Close()
+				_, _ = h.Write([]byte{0})
+				_, _ = h.Write([]byte(rel))
+				_, _ = h.Write([]byte{0})
+				if readErr == nil {
+					_, _ = h.Write(raw)
+				}
+			}
+			return headCommit, hex.EncodeToString(h.Sum(nil)), nil
+		}
+	}
+	if trimmedRepo == "" || !filepath.IsAbs(trimmedRepo) {
+		return "", "", errors.New("workspace: repo root is required when worktree directory is absent")
+	}
+	headRaw, headErr := runGitHelper(ctx, trimmedRepo, defaultInspectTimeout, "rev-parse", "--verify", "refs/heads/"+trimmedBranch)
+	if headErr != nil {
+		return "", "", fmt.Errorf("workspace: resolve branch head commit: %w", headErr)
+	}
+	emptyHash := sha256.Sum256(nil)
+	return strings.TrimSpace(headRaw), hex.EncodeToString(emptyHash[:]), nil
 }
 
 func InspectWorktree(ctx context.Context, worktreePath, baseRef string) (WorktreeSummary, error) {

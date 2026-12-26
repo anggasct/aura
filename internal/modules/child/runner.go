@@ -18,6 +18,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/privacy"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
@@ -162,9 +163,13 @@ func (r *StoreRegistry) Spawn(ctx context.Context, spec *Spec, now time.Time) (S
 			if !errors.Is(getErr, sql.ErrNoRows) {
 				return getErr
 			}
+			sessionMeta := []byte(`{}`)
+			if spec.Private {
+				sessionMeta = []byte(`{"private":true}`)
+			}
 			if createErr := r.sessions.Create(opCtx, &turn.Session{
 				ID: spec.ChildSessionID, OwnerID: spec.OwnerID, AgentID: agentID,
-				CreatedAt: now, UpdatedAt: now, Metadata: []byte(`{}`),
+				CreatedAt: now, UpdatedAt: now, Metadata: sessionMeta,
 			}); createErr != nil {
 				return createErr
 			}
@@ -189,6 +194,7 @@ func (r *StoreRegistry) Spawn(ctx context.Context, spec *Spec, now time.Time) (S
 			Generation: 1, TaskSummary: taskSummary, ParentAgentID: parentAgentID,
 			WorkspaceRoot: spec.WorkspaceRoot, WorktreeBranch: spec.WorktreeBranch,
 			WorktreeRepo: spec.WorktreeRepo, WorktreeBaseCommit: spec.WorktreeBaseCommit,
+			Private: spec.Private, GroupBound: spec.GroupBound,
 		}
 		if err := r.store.InsertRun(opCtx, run); err != nil {
 			if fault.HasCode(err, ErrorCodeChildConflict) {
@@ -206,7 +212,7 @@ func (r *StoreRegistry) Spawn(ctx context.Context, spec *Spec, now time.Time) (S
 			return err
 		}
 		out = Spawn{
-			ID: run.ID, SessionID: run.ChildSessionID, AgentID: agentID, Generation: 1,
+			ID: run.ID, SessionID: run.ChildSessionID, AgentID: agentID, State: run.State, Generation: 1,
 			Grants: spec.RequestedGrants, DurableKey: run.DurableKey,
 			ContextDigest: run.ContextDigest, Deadline: deadline, CreatedAt: now,
 			ParentSessionID: run.ParentSessionID, ParentTurnID: run.ParentTurnID,
@@ -214,6 +220,7 @@ func (r *StoreRegistry) Spawn(ctx context.Context, spec *Spec, now time.Time) (S
 			Background: run.Background, WorkspaceRoot: run.WorkspaceRoot,
 			WorktreeBranch: run.WorktreeBranch, WorktreeRepo: run.WorktreeRepo,
 			WorktreeBaseCommit: run.WorktreeBaseCommit,
+			Private:            run.Private, GroupBound: run.GroupBound,
 		}
 		created = true
 		return nil
@@ -294,13 +301,14 @@ func spawnFromRun(run *Run) Spawn {
 		generation = 1
 	}
 	return Spawn{
-		ID: run.ID, SessionID: run.ChildSessionID, AgentID: run.AgentID, Generation: generation,
+		ID: run.ID, SessionID: run.ChildSessionID, AgentID: run.AgentID, State: run.State, Generation: generation,
 		Grants: grants, DurableKey: run.DurableKey,
 		ContextDigest: run.ContextDigest, Deadline: run.Deadline, CreatedAt: run.CreatedAt,
 		ParentSessionID: run.ParentSessionID, ParentTurnID: run.ParentTurnID,
 		ParentInvocation: run.ParentInvocation, Background: run.Background,
 		WorkspaceRoot: run.WorkspaceRoot, WorktreeBranch: run.WorktreeBranch,
 		WorktreeRepo: run.WorktreeRepo, WorktreeBaseCommit: run.WorktreeBaseCommit,
+		Private: run.Private, GroupBound: run.GroupBound,
 	}
 }
 
@@ -635,6 +643,12 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 		if turnReq.BudgetScopeKey == "" {
 			turnReq.BudgetScopeKey = attr.ScopeKey
 		}
+		if turnReq.BudgetGroupKey == "" {
+			turnReq.BudgetGroupKey = attr.GroupKey
+		}
+	}
+	if projection.private {
+		ctx = privacy.WithPrivacyMode(ctx, string(privacy.ModeLocalOnly))
 	}
 	var texts []string
 	var tokens int64
@@ -677,6 +691,12 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 			recordEventUsage(&ev, at)
 			partial := partialUsageResult(sessionID, actualModel, tokens, cost, at, projection)
 			partial.FailedTool = lastFailedTool
+			if fault.HasCode(err, aurausage.ErrorCodeGroupBudgetExceeded) ||
+				fault.HasCode(err, turn.ErrorCodeGroupBudgetExhausted) ||
+				fault.HasCode(err, ErrorCodeGroupBudgetExceeded) {
+				partial.FailedTool = ""
+				return partial, fault.Wrap(ErrorCodeGroupBudgetExceeded, "team group cost limit reached", err)
+			}
 			if fault.HasCode(err, turn.ErrorCodeBudgetExhausted) ||
 				fault.HasCode(err, turn.ErrorCodeScopeBudgetExhausted) ||
 				fault.HasCode(err, aurausage.ErrorCodeBudgetExceeded) ||
@@ -957,6 +977,7 @@ type childProjection struct {
 	costMicros             int64
 	budgetPool             string
 	budgetScopeKey         string
+	budgetGroupKey         string
 	allowedRecipients      []string
 	allowedDomains         []string
 	denyDestructive        bool
@@ -966,6 +987,7 @@ type childProjection struct {
 	parentTaintSource      string
 	workspaceRoot          string
 	worktreeBranch         string
+	private                bool
 }
 
 func childTurnRequest(sessionID, childID string, generation int, task string, deadline time.Time, projection *childProjection) *turn.TurnRequest {
@@ -1020,6 +1042,7 @@ func childTurnRequest(sessionID, childID string, generation int, task string, de
 		Budget:          turn.Budget{MaxTokens: remainingTokens, MaxTools: projection.maxTools},
 		BudgetPool:      projection.budgetPool,
 		BudgetScopeKey:  projection.budgetScopeKey,
+		BudgetGroupKey:  projection.budgetGroupKey,
 		AgentID:         projection.agentID,
 		Knowledge:       slices.Clone(projection.knowledge),
 		InputTainted:    projection.parentTainted,
@@ -1141,6 +1164,7 @@ func (r *SessionRunner) loadProjection(ctx context.Context, sessionID string) (*
 	projection.parentTaintSource = run.ParentTaintSource
 	projection.workspaceRoot = run.WorkspaceRoot
 	projection.worktreeBranch = run.WorktreeBranch
+	projection.private = run.Private
 	if parent, parentErr := r.parentSession(ctx, run.ParentSessionID); parentErr == nil {
 		projection.ownerID = parent.OwnerID
 		projection.parentAgentID = cmp.Or(projection.parentAgentID, parent.AgentID)
@@ -1191,6 +1215,7 @@ func (r *SessionRunner) loadProjection(ctx context.Context, sessionID string) (*
 		projection.maxTools = budget.MaxTools
 		projection.budgetPool = budget.BudgetPool
 		projection.budgetScopeKey = budget.BudgetScopeKey
+		projection.budgetGroupKey = budget.BudgetGroupKey
 		projection.allowedRecipients = slices.Clone(budget.AllowedRecipients)
 		projection.allowedDomains = slices.Clone(budget.AllowedDomains)
 		projection.denyDestructive = budget.DenyDestructive

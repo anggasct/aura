@@ -16794,6 +16794,22 @@
           "max_length": 128
         },
         {
+          "name": "everywhere",
+          "kind": "boolean",
+          "required": false,
+          "surfaces": [
+            "chat",
+            "cli"
+          ]
+        },
+        {
+          "name": "group_id",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 128
+        },
+        {
           "name": "session_id",
           "kind": "string",
           "required": false,
@@ -16849,6 +16865,11 @@
           "minimum": 4000
         },
         {
+          "name": "check",
+          "kind": "boolean",
+          "required": false
+        },
+        {
           "name": "repo_path",
           "kind": "string",
           "required": false,
@@ -16880,6 +16901,13 @@
           "maximum": 3600
         },
         {
+          "name": "title",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 120
+        },
+        {
           "name": "tools",
           "kind": "strings",
           "required": false
@@ -16897,6 +16925,7 @@
       "output": {
         "kind": "record",
         "fields": [
+          "group_id",
           "delegations",
           "pending_clarifications",
           "awaiting_clarification",
@@ -16906,6 +16935,72 @@
           "tainted",
           "missing",
           "attribution"
+        ]
+      }
+    },
+    {
+      "id": "staff.extend",
+      "group": "staff",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "amount_micros",
+          "kind": "integer",
+          "required": true,
+          "minimum": 100000,
+          "maximum": 100000000
+        },
+        {
+          "name": "group_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "group_id",
+          "max_cost_micros"
+        ]
+      }
+    },
+    {
+      "id": "staff.finish",
+      "group": "staff",
+      "exposure": "agent",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "agent",
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "group_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "group_id",
+          "state"
         ]
       }
     },
@@ -16935,39 +17030,26 @@
           "required": false,
           "enum": [
             "cancelled",
-            "deadline_exceeded",
+            "checking",
+            "done",
             "failed",
-            "interrupted",
-            "queued",
-            "running",
-            "succeeded"
+            "partial",
+            "paused_limit",
+            "working"
           ]
         }
       ],
       "output": {
         "kind": "table",
         "fields": [
-          "child_id",
-          "child_session_id",
-          "specialist_id",
-          "specialist_name",
-          "task_summary",
+          "group_id",
+          "title",
           "state",
-          "background",
-          "budget_tokens",
-          "tokens_used",
-          "cost_micros",
-          "tainted",
-          "pending_clarification",
-          "error_code",
-          "error_message",
-          "failed_tool",
-          "workspace_root",
-          "worktree_branch",
-          "changed_files",
-          "commits_ahead",
-          "dirty",
-          "diff_stat"
+          "needs_you",
+          "done",
+          "total",
+          "spent_micros",
+          "updated_at"
         ]
       }
     },
@@ -16981,7 +17063,8 @@
       "fresh_approval": false,
       "surfaces": [
         "agent",
-        "chat"
+        "chat",
+        "cli"
       ],
       "params": [
         {
@@ -17016,6 +17099,16 @@
           "max_length": 16000
         },
         {
+          "name": "session_id",
+          "kind": "string",
+          "required": true,
+          "surfaces": [
+            "cli"
+          ],
+          "min_length": 1,
+          "max_length": 256
+        },
+        {
           "name": "timeout_seconds",
           "kind": "integer",
           "required": false,
@@ -17026,6 +17119,8 @@
       "output": {
         "kind": "record",
         "fields": [
+          "group_id",
+          "round",
           "child_id",
           "child_session_id",
           "generation",
@@ -17037,6 +17132,71 @@
           "cost_micros",
           "timed_out",
           "tainted"
+        ]
+      }
+    },
+    {
+      "id": "staff.retry",
+      "group": "staff",
+      "exposure": "agent",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "agent",
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "group_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        },
+        {
+          "name": "positions",
+          "kind": "json",
+          "required": false
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "group_id",
+          "round",
+          "positions"
+        ]
+      }
+    },
+    {
+      "id": "staff.show",
+      "group": "staff",
+      "exposure": "agent",
+      "risk": "read",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "agent",
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "group_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "group"
         ]
       }
     },

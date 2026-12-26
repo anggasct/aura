@@ -188,18 +188,12 @@ func TestOperationsCatalogAndHandlers(t *testing.T) {
 	if listRes.Untrusted {
 		t.Fatal("aura_staff_list must NOT mark clean turns untrusted")
 	}
-	var snap StaffSnapshot
-	if err := json.Unmarshal(listRes.Output, &snap); err != nil || snap.SchemaVersion != SnapshotSchemaVersion || len(snap.Rows) != 2 {
+	var listOut GroupListResponse
+	if err := json.Unmarshal(listRes.Output, &listOut); err != nil || listOut.SchemaVersion != SnapshotSchemaVersion || len(listOut.Rows) != 1 {
 		t.Fatalf("aura_staff_list output = %s, err = %v", string(listRes.Output), err)
 	}
-	foundPending := false
-	for _, r := range snap.Rows {
-		if r.ChildID == firstChildID && r.PendingClarification == "sc_op_1" {
-			foundPending = true
-		}
-	}
-	if !foundPending {
-		t.Fatalf("expected pending_clarification=sc_op_1 in snapshot: %+v", snap.Rows)
+	if listOut.Rows[0].GroupID != delOut.GroupID || !listOut.Rows[0].NeedsYou || listOut.Rows[0].Total != 2 {
+		t.Fatalf("expected group row with needs_you=true total=2: %+v", listOut.Rows[0])
 	}
 
 	ansRes, err := execTool("req-ans", "aura_staff_answer", "k-ans-1", true, `{"token_id":"sc_op_1","answer":"Proceed with option A"}`)

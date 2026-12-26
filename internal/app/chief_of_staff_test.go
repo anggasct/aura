@@ -380,20 +380,12 @@ func TestChiefOfStaffParallelDelegationTaintClarificationAndCascade(t *testing.T
 	if listRes.Untrusted {
 		t.Fatal("aura_staff_list must not taint clean turns")
 	}
-	var snap staff.StaffSnapshot
-	if err := json.Unmarshal(listRes.Output, &snap); err != nil || len(snap.Rows) != 2 {
-		t.Fatalf("unexpected snapshot: %s, err=%v", string(listRes.Output), err)
+	var listOut staff.GroupListResponse
+	if err := json.Unmarshal(listRes.Output, &listOut); err != nil || len(listOut.Rows) != 1 {
+		t.Fatalf("unexpected group list: %s, err=%v", string(listRes.Output), err)
 	}
-	seenTaintedChild1 := false
-	seenPending := false
-	for _, r := range snap.Rows {
-		if r.ChildID == child1.ChildID {
-			seenTaintedChild1 = r.Tainted
-			seenPending = r.PendingClarification == openRes.TokenID
-		}
-	}
-	if !seenTaintedChild1 || !seenPending {
-		t.Fatalf("expected child1 tainted and pending clarification %q in snapshot: %+v", openRes.TokenID, snap.Rows)
+	if !listOut.Rows[0].NeedsYou || listOut.Rows[0].Total != 2 {
+		t.Fatalf("expected group row with needs_you=true total=2: %+v", listOut.Rows[0])
 	}
 
 	ansRes, err := execStaffTool("turn-wakeup", "req-ans", "aura_staff_answer", "k-ans-1", true,

@@ -146,6 +146,10 @@ type noopChildCanceller struct{}
 
 func (noopChildCanceller) CancelRun(context.Context, string) error { return nil }
 
+type rulesAllowMergeGuard struct{}
+
+func (rulesAllowMergeGuard) CheckAgentMerge(context.Context, string, int) error { return nil }
+
 type handlerCounts struct {
 	mu   sync.Mutex
 	runs map[string]int
@@ -262,6 +266,9 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	childRepoDir := initRulesWorktreeRepo(t.Context(), t)
 	childWTBase := t.TempDir()
 	seedRulesWorktreeChild(t, childStore, childSessions, childRepoDir, childWTBase, "ch-wt-1", clock.Now())
+	if _, err := db.ExecContext(t.Context(), `UPDATE child_run SET group_bound = 1 WHERE id = 'ch-wt-1'`); err != nil {
+		t.Fatalf("mark ch-wt-1 group_bound: %v", err)
+	}
 	resetWorktreeChild := func(ctx context.Context) error {
 		newRepo := initRulesWorktreeRepo(ctx, t)
 		newWTBase := t.TempDir()
@@ -281,19 +288,20 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		_, err := db.ExecContext(ctx,
 			`UPDATE child_run
 			SET workspace_root = ?, worktree_branch = ?, worktree_repo = ?, worktree_base_commit = ?,
-				harvest_state = '', harvest_strategy = '', harvest_commit = '', harvested_at = ''
+				group_bound = 1, harvest_state = '', harvest_strategy = '', harvest_commit = '', harvested_at = ''
 			WHERE id = 'ch-wt-1'`,
 			wt.Path, wt.Branch, wt.RepoRoot, wt.BaseCommit,
 		)
 		return err
 	}
 	childOperations, err := child.NewOperations(&child.OperationDeps{
-		Store:    childStore,
-		Harvests: childStore,
-		Sessions: childSessions,
-		Registry: childRegistry,
-		Runs:     noopChildCanceller{},
-		Now:      clock.Now,
+		Store:      childStore,
+		Harvests:   childStore,
+		Sessions:   childSessions,
+		Registry:   childRegistry,
+		Runs:       noopChildCanceller{},
+		MergeGuard: rulesAllowMergeGuard{},
+		Now:        clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("child.NewOperations: %v", err)
@@ -1905,8 +1913,11 @@ var registrySampleInput = map[string]string{
 	"aura_staff_answer":                  `{"token_id":"sc_sample","answer":"Proceed with option A"}`,
 	"aura_staff_cancel":                  `{"child_id":"ch-sample"}`,
 	"aura_staff_delegate":                `{"task":"Summarize findings","background":true}`,
+	"aura_staff_finish":                  `{"group_id":"sg_sample"}`,
 	"aura_staff_list":                    `{}`,
 	"aura_staff_message":                 `{"child_id":"ch-sample","message":"Focus on tests","background":true}`,
+	"aura_staff_retry":                   `{"group_id":"sg_sample"}`,
+	"aura_staff_show":                    `{"group_id":"sg_sample"}`,
 	"aura_staff_specialists":             `{}`,
 	"aura_sessions_compact":              `{}`,
 	"aura_storage_reconcile":             `{}`,

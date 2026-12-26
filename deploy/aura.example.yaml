@@ -219,8 +219,8 @@ skills:
 children:
   enabled: true
   max_depth: 1
-  max_active_per_parent: 2
-  max_active_global: 4
+  max_active_per_parent: 4
+  max_active_global: 8
   default_timeout: 5m0s
   max_timeout: 30m0s
   recovery: interrupt
@@ -356,12 +356,15 @@ plugins:
 #   retention_ttl: 336h0m0s
 # staff:
 #   # Pair with coordinator agents.definitions[].delegates_to (e.g. ["researcher", "engineer"]).
-#   enabled: false
+#   enabled: true
 #   max_fan_out: 4
 #   clarification_timeout: 10m0s
 #   max_clarifications_per_child: 3
 #   retention_ttl: 336h0m0s
 #   include_roster_in_context: true
+#   group_max_cost_micros: 2000000
+#   group_max_duration: 30m0s
+#   max_checks: 2
 # browser:
 #   # Opt-in via capabilities.enabled: ["browser-linux"] and `aura browser install`.
 #   page_timeout: 30s

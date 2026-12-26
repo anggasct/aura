@@ -229,6 +229,64 @@ func (m *Module) RecordVerifierFailure(ctx context.Context, in *VerifierFailureI
 	}
 }
 
+type StaffCheckFailureInput struct {
+	GroupID     string
+	SessionID   string
+	AgentID     string
+	Round       int
+	ReasonCode  string
+	Tainted     bool
+	TaintSource string
+}
+
+func (m *Module) RecordStaffCheckFailure(ctx context.Context, in *StaffCheckFailureInput) {
+	if m == nil || m.store == nil || m.cfg == nil || !m.cfg.Enabled || in == nil {
+		return
+	}
+	reason := sanitizeMetaString(in.ReasonCode, 64)
+	if reason == "" {
+		reason = "invalid_format"
+	}
+	groupID := sanitizeMetaString(in.GroupID, 128)
+	var idemKey string
+	if groupID != "" {
+		idemKey = sanitizeMetaString(fmt.Sprintf("staff-check-fail:%s:r%d", groupID, in.Round), 256)
+	}
+	taintSource := ""
+	if in.Tainted {
+		taintSource = sanitizeMetaString(in.TaintSource, MaxTaintBytes)
+		if taintSource == "" {
+			taintSource = "staff_group"
+		}
+	}
+	res, err := m.store.Record(ctx, &RecordInput{
+		Category:          CategoryToolFailure,
+		CapabilityGroup:   "staff",
+		SignalKind:        SignalToolError,
+		SubjectKey:        sanitizeMetaString("staff_check:"+reason, MaxSubjectKeyBytes),
+		Origin:            OriginObserved,
+		Status:            StatusOpen,
+		Severity:          SeverityMedium,
+		Summary:           sanitizeMetaString(fmt.Sprintf("Team work check unavailable (%s)", reason), MaxSummaryBytes),
+		OccurrenceTainted: in.Tainted,
+		OccurrenceTaint:   taintSource,
+		PrincipalClass:    principal.ClassOwner,
+		AgentID:           sanitizeMetaString(in.AgentID, 64),
+		SessionID:         in.SessionID,
+		ToolName:          "staff_check",
+		ErrorCode:         reason,
+		IdempotencyKey:    idemKey,
+		MaxOccurrences:    m.cfg.MaxOccurrencesPerEntry,
+	})
+	if err != nil {
+		m.logger.WarnContext(ctx, "limitation staff check failure record failed", "component", "limitation", "reason_code", reason, "error", err)
+		return
+	}
+	if !res.Deduplicated {
+		m.telemetry.RecordLimitation(ctx, OriginObserved, CategoryToolFailure, res.Status, false)
+	}
+}
+
 func isIgnoredControlFlowError(code string) bool {
 	switch code {
 	case "operation_preview_stale", "operation_confirmation_invalid", "operation_rate_limited", "effect_in_progress", "exec_nonzero_exit":

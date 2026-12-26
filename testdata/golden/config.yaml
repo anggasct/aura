@@ -412,8 +412,8 @@ profile:
 children:
   enabled: true
   max_depth: 1
-  max_active_per_parent: 2
-  max_active_global: 4
+  max_active_per_parent: 4
+  max_active_global: 8
   default_timeout: 5m0s
   max_timeout: 30m0s
   recovery: interrupt
@@ -439,6 +439,9 @@ staff:
   include_roster_in_context: true
   default_budget_tokens: 64000
   min_budget_tokens_floor: 32000
+  group_max_cost_micros: 2000000
+  group_max_duration: 30m0s
+  max_checks: 2
 access:
   approval_timeout: 30m0s
   clarification_timeout: 15m0s

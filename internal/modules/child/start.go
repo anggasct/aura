@@ -54,6 +54,19 @@ func (s *Starter) StartChild(ctx stdcontext.Context, spec *Spec, now time.Time) 
 		return Spawn{}, false, err
 	}
 	if !created {
+		if spawn.State == StatusQueued && spawn.Generation == 1 {
+			payload, encErr := encodeStartPayload(&spawn)
+			if encErr != nil {
+				return Spawn{}, false, encErr
+			}
+			key, startErr := s.launcher.Start(ctx, StartRequest{Handler: HandlerName, DurableKey: spawn.DurableKey, Payload: payload})
+			if startErr != nil {
+				return Spawn{}, false, fmt.Errorf("child: start durable invocation: %w", startErr)
+			}
+			if key == "" || key != spawn.DurableKey {
+				return Spawn{}, false, Errorf(ErrorCodeChildInvalid, "child durable key mismatch")
+			}
+		}
 		return spawn, false, nil
 	}
 	payload, err := encodeStartPayload(&spawn)

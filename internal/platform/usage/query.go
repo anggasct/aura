@@ -2,6 +2,7 @@ package usage
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"time"
@@ -232,6 +233,134 @@ func (l *Ledger) ScopeStatus(ctx context.Context, scopeKey string) (*ScopeStatus
 		return nil, fmt.Errorf("usage: count active scope reservations: %w", err)
 	}
 	return st, nil
+}
+
+type GroupStatus struct {
+	GroupKey           string
+	CapMicros          int64
+	ReservedMicros     int64
+	SettledMicros      int64
+	HasCap             bool
+	ActiveReservations int
+}
+
+func (g *GroupStatus) UsedMicros() int64 {
+	if g == nil {
+		return 0
+	}
+	return g.ReservedMicros + g.SettledMicros
+}
+
+func (l *Ledger) SetGroupCap(ctx context.Context, groupKey string, capMicros int64) error {
+	if l == nil {
+		return codedError(ErrorCodeInvalidArgument, "usage: ledger must not be nil", nil)
+	}
+	trimmed := strings.TrimSpace(groupKey)
+	if trimmed == "" {
+		return codedError(ErrorCodeInvalidArgument, "usage: group key must not be empty", nil)
+	}
+	if capMicros <= 0 {
+		return codedError(ErrorCodeInvalidArgument, "usage: group cap must be positive", nil)
+	}
+	now := fmtTime(l.now())
+	_, err := sqlite.Conn(ctx, l.db).ExecContext(ctx, `
+		INSERT INTO usage_group_cap (group_key, cap_micros, updated_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(group_key) DO UPDATE SET
+			cap_micros = excluded.cap_micros,
+			updated_at = excluded.updated_at`,
+		trimmed, capMicros, now)
+	if err != nil {
+		return fmt.Errorf("usage: save group cap: %w", err)
+	}
+	return nil
+}
+
+func (l *Ledger) GroupStatus(ctx context.Context, groupKey string) (*GroupStatus, error) {
+	if l == nil {
+		return nil, codedError(ErrorCodeInvalidArgument, "usage: ledger must not be nil", nil)
+	}
+	trimmed := strings.TrimSpace(groupKey)
+	if trimmed == "" {
+		return nil, codedError(ErrorCodeInvalidArgument, "usage: group key must not be empty", nil)
+	}
+	conn := sqlite.Conn(ctx, l.db)
+	capMicros, found, err := l.groupCap(ctx, conn, trimmed)
+	if err != nil {
+		return nil, err
+	}
+	st := &GroupStatus{
+		GroupKey:  trimmed,
+		CapMicros: capMicros,
+		HasCap:    found,
+	}
+	if err := l.windowBreakdown(ctx, `r.group_key = ?`, []any{trimmed}, &st.ReservedMicros, &st.SettledMicros); err != nil {
+		return nil, err
+	}
+	if err := conn.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM usage_reservation WHERE group_key = ? AND state = ?`, trimmed, stateActive).
+		Scan(&st.ActiveReservations); err != nil {
+		return nil, fmt.Errorf("usage: count active group reservations: %w", err)
+	}
+	return st, nil
+}
+
+func (l *Ledger) ListGroupCapKeys(ctx context.Context, prefix string) ([]string, error) {
+	if l == nil {
+		return nil, codedError(ErrorCodeInvalidArgument, "usage: ledger must not be nil", nil)
+	}
+	var rows *sql.Rows
+	var err error
+	conn := sqlite.Conn(ctx, l.db)
+	if strings.TrimSpace(prefix) != "" {
+		rows, err = conn.QueryContext(ctx,
+			`SELECT group_key FROM usage_group_cap WHERE group_key LIKE ? ORDER BY group_key ASC`,
+			prefix+"%")
+	} else {
+		rows, err = conn.QueryContext(ctx,
+			`SELECT group_key FROM usage_group_cap ORDER BY group_key ASC`)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("usage: list group cap keys: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var keys []string
+	for rows.Next() {
+		var key string
+		if scanErr := rows.Scan(&key); scanErr != nil {
+			return nil, fmt.Errorf("usage: scan group cap key: %w", scanErr)
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("usage: iterate group cap keys: %w", err)
+	}
+	return keys, nil
+}
+
+func (l *Ledger) DeleteGroupCaps(ctx context.Context, groupKeys []string) (int64, error) {
+	if l == nil {
+		return 0, codedError(ErrorCodeInvalidArgument, "usage: ledger must not be nil", nil)
+	}
+	if len(groupKeys) == 0 {
+		return 0, nil
+	}
+	conn := sqlite.Conn(ctx, l.db)
+	var deleted int64
+	for _, key := range groupKeys {
+		trimmed := strings.TrimSpace(key)
+		if trimmed == "" {
+			continue
+		}
+		res, err := conn.ExecContext(ctx, `DELETE FROM usage_group_cap WHERE group_key = ?`, trimmed)
+		if err != nil {
+			return deleted, fmt.Errorf("usage: delete group cap: %w", err)
+		}
+		if n, rErr := res.RowsAffected(); rErr == nil {
+			deleted += n
+		}
+	}
+	return deleted, nil
 }
 
 func (l *Ledger) windowBreakdown(ctx context.Context, where string, args []any, reserved, settled *int64) error {

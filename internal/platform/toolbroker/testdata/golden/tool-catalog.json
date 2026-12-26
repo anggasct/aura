@@ -11282,7 +11282,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Cancel specialist delegations\n\nCancels one specialist delegation by child_id or all active delegations in the current session.",
+      "description": "Cancel team work or delegations\n\nCancels one task by child_id, one team group by group_id, or all active delegations.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/staff.cancel/v1",
@@ -11293,6 +11293,12 @@
             "minLength": 1,
             "maxLength": 128,
             "description": "delegation child id"
+          },
+          "group_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "team group id"
           },
           "all": {
             "type": "boolean",
@@ -11313,6 +11319,7 @@
       "orchestration": false,
       "display": [
         "child_id",
+        "group_id",
         "all"
       ],
       "has_validator": false,
@@ -11328,12 +11335,22 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Delegate tasks to specialists\n\nDelegates one or more parallel tasks to specialist personas and collects attributed results or pending clarifications.",
+      "description": "Delegate tasks to specialists\n\nDelegates one or more tasks as a team group to specialist personas and reports once per round.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/staff.delegate/v1",
         "type": "object",
         "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "group title for the owner"
+          },
+          "check": {
+            "type": "boolean",
+            "description": "request an independent read-only check"
+          },
           "tasks": {
             "type": "array",
             "minItems": 1,
@@ -11341,6 +11358,11 @@
             "items": {
               "type": "object",
               "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
                 "agent_id": {
                   "type": "string",
                   "maxLength": 64
@@ -11357,6 +11379,15 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 16000
+                },
+                "after": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8
+                  },
+                  "maxItems": 8
                 },
                 "tools": {
                   "type": "array",
@@ -11479,8 +11510,10 @@
       "exact_display": true,
       "orchestration": false,
       "display": [
+        "title",
         "agent_id",
         "routing_tags",
+        "check",
         "background",
         "workspace_mode",
         "repo_path",
@@ -11497,12 +11530,55 @@
       "untrusted_output": true
     },
     {
+      "key": "aura_staff_finish@v1",
+      "name": "aura_staff_finish",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Finish a team work group with completed results\n\nCancels unfinished tasks and settles a team work group now with a report of completed work.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/staff.finish/v1",
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "team group id"
+          }
+        },
+        "required": [
+          "group_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "group_id"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "staff.finish",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_staff_list@v1",
       "name": "aura_staff_list",
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "List specialist delegations\n\nLists live and recent specialist delegations with state, usage, and pending clarification token.",
+      "description": "List team work groups\n\nLists active and recent team work groups with state, progress, spending, and owner attention status.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/staff.list/v1",
@@ -11511,15 +11587,15 @@
           "state": {
             "type": "string",
             "enum": [
-              "queued",
-              "running",
-              "succeeded",
+              "working",
+              "checking",
+              "paused_limit",
+              "done",
+              "partial",
               "failed",
-              "cancelled",
-              "deadline_exceeded",
-              "interrupted"
+              "cancelled"
             ],
-            "description": "filter by state"
+            "description": "filter by group state"
           },
           "session_id": {
             "type": "string",
@@ -11621,6 +11697,102 @@
       "has_validator": false,
       "risk": "change",
       "operation": "staff.message",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_staff_retry@v1",
+      "name": "aura_staff_retry",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Retry failed or cancelled tasks in a group\n\nRetries failed, cancelled, or skipped tasks in a team work group in a new or open round.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/staff.retry/v1",
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "team group id"
+          },
+          "positions": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 8
+            },
+            "maxItems": 8
+          }
+        },
+        "required": [
+          "group_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "group_id",
+        "positions"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "staff.retry",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_staff_show@v1",
+      "name": "aura_staff_show",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show a team work group\n\nShows one team work group with its tasks, outputs, and check verdict.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/staff.show/v1",
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "team group id"
+          }
+        },
+        "required": [
+          "group_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "group_id"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "staff.show",
       "fresh_approval": false,
       "owner_notice": false,
       "untrusted_output": true
@@ -18824,6 +18996,22 @@
       }
     },
     {
+      "tool_name": "aura_staff_finish",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
       "tool_name": "aura_staff_list",
       "tool_version": "v1",
       "requires_approval": false,
@@ -18841,6 +19029,38 @@
     },
     {
       "tool_name": "aura_staff_message",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_staff_retry",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_staff_show",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

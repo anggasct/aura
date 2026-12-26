@@ -22,6 +22,7 @@ const (
 	maxFailedToolBytes   = 128
 
 	FailureCodeBudgetExceeded      = "budget_exceeded"
+	FailureCodeGroupBudgetExceeded = "group_budget_exceeded"
 	FailureCodeToolBudgetExceeded  = "tool_budget_exceeded"
 	FailureCodeDeadlineExceeded    = "deadline_exceeded"
 	FailureCodeProviderRateLimited = "provider_rate_limited"
@@ -46,7 +47,7 @@ func ClassifyFailure(state string, res *Result, execErr error, vault *secret.Vau
 		rawFailedTool = strings.TrimSpace(res.FailedTool)
 	}
 	switch errorCode {
-	case FailureCodeBudgetExceeded, FailureCodeDeadlineExceeded, FailureCodeCancelled, FailureCodeInterrupted:
+	case FailureCodeBudgetExceeded, FailureCodeGroupBudgetExceeded, FailureCodeDeadlineExceeded, FailureCodeCancelled, FailureCodeInterrupted:
 		failedTool = ""
 	default:
 		failedTool = SanitizeFailedTool(rawFailedTool)
@@ -74,6 +75,10 @@ func ClassifyFailure(state string, res *Result, execErr error, vault *secret.Vau
 func classifyErrorCode(state string, execErr error) string {
 	if execErr != nil {
 		switch {
+		case fault.HasCode(execErr, ErrorCodeGroupBudgetExceeded),
+			fault.HasCode(execErr, turn.ErrorCodeGroupBudgetExhausted),
+			fault.HasCode(execErr, aurausage.ErrorCodeGroupBudgetExceeded):
+			return FailureCodeGroupBudgetExceeded
 		case fault.HasCode(execErr, ErrorCodeBudgetExceeded),
 			fault.HasCode(execErr, turn.ErrorCodeBudgetExhausted),
 			fault.HasCode(execErr, turn.ErrorCodeScopeBudgetExhausted),
@@ -116,6 +121,8 @@ func classifyErrorCode(state string, execErr error) string {
 		switch {
 		case strings.Contains(lower, "tool_budget") || strings.Contains(lower, "tool budget"):
 			return FailureCodeToolBudgetExceeded
+		case strings.Contains(lower, "group_budget_exceeded") || strings.Contains(lower, "group_budget_exhausted"):
+			return FailureCodeGroupBudgetExceeded
 		case strings.Contains(lower, "budget_exceeded") || strings.Contains(lower, "budget exceeded") || strings.Contains(lower, "budget_exhausted"):
 			return FailureCodeBudgetExceeded
 		case strings.Contains(lower, "rate limit") || strings.Contains(lower, "rate_limit") || strings.Contains(lower, "429") || strings.Contains(lower, "too many requests"):
@@ -147,6 +154,8 @@ func humanFailureCause(code string) string {
 	switch code {
 	case FailureCodeBudgetExceeded:
 		return "child token or cost budget exceeded"
+	case FailureCodeGroupBudgetExceeded:
+		return "team group cost limit reached"
 	case FailureCodeToolBudgetExceeded:
 		return "child tool call budget exceeded"
 	case FailureCodeDeadlineExceeded:

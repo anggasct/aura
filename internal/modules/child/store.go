@@ -25,7 +25,8 @@ const selectChildRunColumns = `SELECT id, idempotency_key, parent_session_id, pa
 	parent_wakeup_depth, parent_tainted, parent_taint_source, generation, task_summary, parent_agent_id,
 	workspace_root, worktree_branch, worktree_repo, worktree_base_commit,
 	error_code, error_message, failed_tool,
-	harvest_state, harvest_strategy, harvest_commit, harvested_at FROM child_run`
+	harvest_state, harvest_strategy, harvest_commit, harvested_at,
+	private, group_bound FROM child_run`
 
 type Run struct {
 	ID                       string
@@ -79,6 +80,8 @@ type Run struct {
 	HarvestStrategy          string
 	HarvestCommit            string
 	HarvestedAt              string
+	Private                  bool
+	GroupBound               bool
 }
 
 type StoredResult struct {
@@ -209,15 +212,15 @@ func (s *SQLiteStore) InsertRun(ctx context.Context, run *Run) error {
 			state, deadline, created_at, updated_at,
 			background, suppress_completion_wakeup, agent_id, parent_origin, parent_reply_context_json,
 			parent_wakeup_depth, parent_tainted, parent_taint_source, generation, task_summary, parent_agent_id,
-			workspace_root, worktree_branch, worktree_repo, worktree_base_commit
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			workspace_root, worktree_branch, worktree_repo, worktree_base_commit, private, group_bound
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.ID, run.IdempotencyKey, run.ParentSessionID, run.ParentTurnID, run.ParentInvocation,
 		run.ChildSessionID, run.DurableKey, run.ContextDigest, run.GrantsJSON, run.BudgetJSON,
 		run.State, sqlite.FormatTime(run.Deadline.UTC()), sqlite.FormatTime(run.CreatedAt.UTC()), sqlite.FormatTime(run.UpdatedAt.UTC()),
 		boolToInt(run.Background), boolToInt(run.SuppressCompletionWakeup), run.AgentID, run.ParentOrigin, run.ParentReplyContextJSON,
 		run.ParentWakeupDepth, boolToInt(run.ParentTainted), nullableText(run.ParentTaintSource), generation,
 		run.TaskSummary, run.ParentAgentID,
-		run.WorkspaceRoot, run.WorktreeBranch, run.WorktreeRepo, run.WorktreeBaseCommit,
+		run.WorkspaceRoot, run.WorktreeBranch, run.WorktreeRepo, run.WorktreeBaseCommit, boolToInt(run.Private), boolToInt(run.GroupBound),
 	)
 	if err != nil {
 		if isConstraintUnique(err) {
@@ -234,7 +237,7 @@ func scanRun(rows *sql.Rows) (Run, error) {
 	var resultStatus, resultOutput, completedAt, resultProvenance sql.NullString
 	var resultChildID, resultSessionID, resultContextDigest, resultDurableKey sql.NullString
 	var resultSourceRange, resultModel, resultPromptVersion, resultTrust sql.NullString
-	var background, suppressWakeup, parentTainted int
+	var background, suppressWakeup, parentTainted, privateFlag, groupBound int
 	var parentTaintSource sql.NullString
 	if err := rows.Scan(
 		&run.ID, &run.IdempotencyKey, &run.ParentSessionID, &run.ParentTurnID, &run.ParentInvocation,
@@ -250,6 +253,7 @@ func scanRun(rows *sql.Rows) (Run, error) {
 		&run.WorkspaceRoot, &run.WorktreeBranch, &run.WorktreeRepo, &run.WorktreeBaseCommit,
 		&run.ErrorCode, &run.ErrorMessage, &run.FailedTool,
 		&run.HarvestState, &run.HarvestStrategy, &run.HarvestCommit, &run.HarvestedAt,
+		&privateFlag, &groupBound,
 	); err != nil {
 		return Run{}, sqlite.Classify(fmt.Errorf("scan child run: %w", err))
 	}
@@ -263,6 +267,8 @@ func scanRun(rows *sql.Rows) (Run, error) {
 	run.Background = background != 0
 	run.SuppressCompletionWakeup = suppressWakeup != 0
 	run.ParentTainted = parentTainted != 0
+	run.Private = privateFlag != 0
+	run.GroupBound = groupBound != 0
 	if parentTaintSource.Valid {
 		run.ParentTaintSource = parentTaintSource.String
 	}
@@ -944,6 +950,31 @@ func (s *SQLiteStore) SetResult(ctx context.Context, id string, result *StoredRe
 	return nil
 }
 
+func (s *SQLiteStore) ActiveAll(ctx context.Context) ([]Run, error) {
+	if s == nil || s.db == nil {
+		return nil, errNilArgument("db")
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		selectChildRunColumns+` WHERE state IN ('queued','running') ORDER BY created_at, id`,
+	)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list all active child runs: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	runs := []Run{}
+	for rows.Next() {
+		run, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list all active child runs: %w", err))
+	}
+	return runs, nil
+}
+
 func (s *SQLiteStore) ActiveForParent(ctx context.Context, parentSessionID string) ([]Run, error) {
 	if s == nil || s.db == nil {
 		return nil, errNilArgument("db")
@@ -1076,10 +1107,15 @@ func (s *SQLiteStore) PrepareCancelByParent(ctx context.Context, parentSessionID
 	}
 	var runs []Run
 	var err error
-	if strings.TrimSpace(parentTurnID) != "" {
-		runs, err = s.ActiveForParentTurn(ctx, strings.TrimSpace(parentSessionID), strings.TrimSpace(parentTurnID))
-	} else {
-		runs, err = s.ActiveForParent(ctx, strings.TrimSpace(parentSessionID))
+	trimmedParent := strings.TrimSpace(parentSessionID)
+	trimmedTurn := strings.TrimSpace(parentTurnID)
+	switch {
+	case trimmedParent == "":
+		runs, err = s.ActiveAll(ctx)
+	case trimmedTurn != "":
+		runs, err = s.ActiveForParentTurn(ctx, trimmedParent, trimmedTurn)
+	default:
+		runs, err = s.ActiveForParent(ctx, trimmedParent)
 	}
 	if err != nil {
 		return nil, err

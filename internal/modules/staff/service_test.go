@@ -76,7 +76,10 @@ func (b *fakeBackend) settle(childID, state, output string, tokens, cost int64, 
 func (b *fakeBackend) Spawn(ctx context.Context, req *SpawnDelegationRequest) (SpawnedDelegation, error) {
 	b.mu.Lock()
 	b.nextID++
-	id := fmt.Sprintf("ch-%d", b.nextID)
+	id := strings.TrimSpace(req.ChildID)
+	if id == "" {
+		id = fmt.Sprintf("ch-%d", b.nextID)
+	}
 	childSess := "child:" + id
 	b.spawnRequests = append(b.spawnRequests, *req)
 	rec := DelegationRecord{
@@ -89,7 +92,10 @@ func (b *fakeBackend) Spawn(ctx context.Context, req *SpawnDelegationRequest) (S
 		TaskSummary:            req.TaskSummary,
 		DurableKey:             "child:" + id,
 		State:                  "running",
+		BudgetTokens:           req.BudgetTokens,
 		Tainted:                req.ParentTainted,
+		Private:                req.Private,
+		GroupBound:             req.GroupBound,
 		ParentOrigin:           string(req.ParentOrigin),
 		ParentReplyContextJSON: req.ParentReplyContextJSON,
 		ParentWakeupDepth:      req.ParentWakeupDepth,
@@ -272,6 +278,8 @@ func TestServiceParallelDelegationBudgetSplitAndConflictGuidance(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	db := openStaffTestDB(t)
+	seedStaffTestSession(t.Context(), t, db, "sess-parent")
+	seedStaffTestSession(t.Context(), t, db, "sess-owner")
 	store, err := NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
@@ -354,6 +362,8 @@ func TestServiceAtomicPreflightAndGuards(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	db := openStaffTestDB(t)
+	seedStaffTestSession(t.Context(), t, db, "sess-parent")
+	seedStaffTestSession(t.Context(), t, db, "sess-owner")
 	store, err := NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
@@ -430,6 +440,8 @@ func TestServiceSyncWaitReturnsEarlyOnClarificationWithoutDeadlock(t *testing.T)
 	t.Parallel()
 	ctx := t.Context()
 	db := openStaffTestDB(t)
+	seedStaffTestSession(t.Context(), t, db, "sess-parent")
+	seedStaffTestSession(t.Context(), t, db, "sess-owner")
 	store, err := NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
@@ -503,6 +515,8 @@ func TestServicePartialFailureAndBackgroundMode(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	db := openStaffTestDB(t)
+	seedStaffTestSession(t.Context(), t, db, "sess-parent")
+	seedStaffTestSession(t.Context(), t, db, "sess-owner")
 	store, err := NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
@@ -563,14 +577,16 @@ func TestServicePartialFailureAndBackgroundMode(t *testing.T) {
 		t.Fatalf("expected running background delegation, got %+v", bgResp)
 	}
 	lastSpawn := backend.spawnRequests[len(backend.spawnRequests)-1]
-	if lastSpawn.SuppressCompletionWakeup {
-		t.Fatal("background=true delegation must NOT suppress completion wakeup")
+	if !lastSpawn.SuppressCompletionWakeup {
+		t.Fatal("group child delegation must suppress per-child completion wakeup")
 	}
 }
 
 func TestServiceSyncWaitPropagatesContextCancellation(t *testing.T) {
 	t.Parallel()
 	db := openStaffTestDB(t)
+	seedStaffTestSession(t.Context(), t, db, "sess-parent")
+	seedStaffTestSession(t.Context(), t, db, "sess-owner")
 	store, err := NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
@@ -617,6 +633,8 @@ func TestServiceSyncWaitPropagatesContextCancellation(t *testing.T) {
 func TestDelegateWorktreeValidationAndExecutionTargetPassthrough(t *testing.T) {
 	t.Parallel()
 	db := openStaffTestDB(t)
+	seedStaffTestSession(t.Context(), t, db, "sess-parent")
+	seedStaffTestSession(t.Context(), t, db, "sess-owner")
 	store, err := NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
@@ -743,6 +761,8 @@ func (s staticTestSecretSource) Snapshot(context.Context) (secret.Screen, error)
 func TestMessageSteerValidationIsolationTaintAndSecretScreening(t *testing.T) {
 	t.Parallel()
 	db := openStaffTestDB(t)
+	seedStaffTestSession(t.Context(), t, db, "sess-parent")
+	seedStaffTestSession(t.Context(), t, db, "sess-owner")
 	store, err := NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)

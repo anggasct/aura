@@ -201,6 +201,7 @@ const (
 	WakeupSourceChildResult        WakeupSource = "child_result"
 	WakeupSourceStaffClarification WakeupSource = "staff_clarification"
 	WakeupSourceExecResult         WakeupSource = "exec_result"
+	WakeupSourceGroupResult        WakeupSource = "group_result"
 )
 
 type WakeupMeta struct {
@@ -212,6 +213,10 @@ type WakeupMeta struct {
 	TokenID        string       `json:"token_id,omitempty"`
 	JobID          string       `json:"job_id,omitempty"`
 	JobState       string       `json:"job_state,omitempty"`
+	GroupID        string       `json:"group_id,omitempty"`
+	GroupTitle     string       `json:"group_title,omitempty"`
+	GroupState     string       `json:"group_state,omitempty"`
+	Personas       []string     `json:"personas,omitempty"`
 }
 
 func (w *WakeupMeta) Clone() *WakeupMeta {
@@ -219,6 +224,9 @@ func (w *WakeupMeta) Clone() *WakeupMeta {
 		return nil
 	}
 	copied := *w
+	if len(w.Personas) > 0 {
+		copied.Personas = slices.Clone(w.Personas)
+	}
 	return &copied
 }
 
@@ -255,6 +263,7 @@ type TurnRequest struct {
 	Timezone             string
 	BudgetPool           string
 	BudgetScopeKey       string
+	BudgetGroupKey       string
 	Delegation           *DelegationContext
 	ExecutionTarget      *ExecutionTarget
 }

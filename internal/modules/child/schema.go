@@ -47,6 +47,12 @@ const childAttributionVersion = 65
 const childWorktreeVersion = 79
 const childDiagnosticsVersion = 99
 const childHarvestVersion = 101
+const childTeamWorkVersion = 145
+
+const childTeamWorkSQL = `
+ALTER TABLE child_run ADD COLUMN private INTEGER NOT NULL DEFAULT 0 CHECK (private IN (0,1));
+ALTER TABLE child_run ADD COLUMN group_bound INTEGER NOT NULL DEFAULT 0 CHECK (group_bound IN (0,1));
+`
 
 const childDiagnosticsSQL = `
 ALTER TABLE child_run ADD COLUMN error_code TEXT NOT NULL DEFAULT '';
@@ -144,6 +150,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: childWorktreeVersion, SQL: childWorktreeSQL},
 			{Version: childDiagnosticsVersion, SQL: childDiagnosticsSQL},
 			{Version: childHarvestVersion, SQL: childHarvestSQL},
+			{Version: childTeamWorkVersion, SQL: childTeamWorkSQL},
 		},
 	}
 }

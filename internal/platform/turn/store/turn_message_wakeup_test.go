@@ -2,6 +2,7 @@ package turnstore
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -81,7 +82,7 @@ func TestRuntimeEventFromLLMRoundTripsWakeupMetadataAndPreservesContent(t *testi
 			if err := json.Unmarshal(stored.Payload, &decoded); err != nil {
 				t.Fatalf("unmarshal payload: %v", err)
 			}
-			if decoded.Wakeup == nil || *decoded.Wakeup != *tc.wakeup {
+			if decoded.Wakeup == nil || !reflect.DeepEqual(*decoded.Wakeup, *tc.wakeup) {
 				t.Fatalf("stored wakeup = %+v, want %+v", decoded.Wakeup, tc.wakeup)
 			}
 			if decoded.Content == nil || len(decoded.Content.Parts) != 1 || decoded.Content.Parts[0].Text != tc.prompt {
@@ -96,7 +97,7 @@ func TestRuntimeEventFromLLMRoundTripsWakeupMetadataAndPreservesContent(t *testi
 				t.Fatalf("restored prompt text altered: %+v", restored.Content)
 			}
 			gotWakeup, ok := restored.CustomMetadata["wakeup"].(*turn.WakeupMeta)
-			if !ok || gotWakeup == nil || *gotWakeup != *tc.wakeup {
+			if !ok || gotWakeup == nil || !reflect.DeepEqual(*gotWakeup, *tc.wakeup) {
 				t.Fatalf("restored wakeup = %+v, want %+v", restored.CustomMetadata["wakeup"], tc.wakeup)
 			}
 		})

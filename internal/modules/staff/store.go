@@ -36,6 +36,7 @@ type ClarificationRecord struct {
 	Question               string
 	ContextSummary         string
 	Tainted                bool
+	OwnerOnly              bool
 	State                  string
 	Answer                 string
 	AnsweredBy             string
@@ -51,7 +52,7 @@ const selectClarificationColumns = `SELECT token_id, clarification_id, run_key, 
 	child_id, child_session_id, specialist_agent_id,
 	parent_session_id, parent_turn_id, parent_agent_id,
 	parent_origin, parent_reply_context_json, parent_wakeup_depth,
-	question, context_summary, tainted, state, answer, answered_by,
+	question, context_summary, tainted, owner_only, state, answer, answered_by,
 	wakeup_attempts, wakeup_claimed_at, wakeup_delivered_at,
 	created_at, expires_at, resolved_at FROM staff_clarification`
 
@@ -88,7 +89,7 @@ func isUniqueConstraint(err error) bool {
 
 func scanClarification(scanner interface{ Scan(...any) error }) (ClarificationRecord, error) {
 	var rec ClarificationRecord
-	var tainted int
+	var tainted, ownerOnly int
 	var answer, answeredBy sql.NullString
 	var claimedAt, deliveredAt, resolvedAt sql.NullString
 	var createdAt, expiresAt string
@@ -97,13 +98,14 @@ func scanClarification(scanner interface{ Scan(...any) error }) (ClarificationRe
 		&rec.ChildID, &rec.ChildSessionID, &rec.SpecialistAgentID,
 		&rec.ParentSessionID, &rec.ParentTurnID, &rec.ParentAgentID,
 		&rec.ParentOrigin, &rec.ParentReplyContextJSON, &rec.ParentWakeupDepth,
-		&rec.Question, &rec.ContextSummary, &tainted, &rec.State, &answer, &answeredBy,
+		&rec.Question, &rec.ContextSummary, &tainted, &ownerOnly, &rec.State, &answer, &answeredBy,
 		&rec.WakeupAttempts, &claimedAt, &deliveredAt,
 		&createdAt, &expiresAt, &resolvedAt,
 	); err != nil {
 		return ClarificationRecord{}, err
 	}
 	rec.Tainted = tainted != 0
+	rec.OwnerOnly = ownerOnly != 0
 	if answer.Valid {
 		rec.Answer = answer.String
 	}
@@ -148,14 +150,14 @@ func (s *SQLiteStore) Open(ctx context.Context, rec *ClarificationRecord) error 
 			child_id, child_session_id, specialist_agent_id,
 			parent_session_id, parent_turn_id, parent_agent_id,
 			parent_origin, parent_reply_context_json, parent_wakeup_depth,
-			question, context_summary, tainted, state,
+			question, context_summary, tainted, owner_only, state,
 			wakeup_attempts, created_at, expires_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
 		rec.TokenID, rec.ClarificationID, rec.RunKey, rec.SignalName,
 		rec.ChildID, rec.ChildSessionID, rec.SpecialistAgentID,
 		rec.ParentSessionID, rec.ParentTurnID, rec.ParentAgentID,
 		rec.ParentOrigin, rec.ParentReplyContextJSON, rec.ParentWakeupDepth,
-		rec.Question, rec.ContextSummary, boolToInt(rec.Tainted), ClarificationStatePending,
+		rec.Question, rec.ContextSummary, boolToInt(rec.Tainted), boolToInt(rec.OwnerOnly), ClarificationStatePending,
 		sqlite.FormatTime(rec.CreatedAt.UTC()), sqlite.FormatTime(rec.ExpiresAt.UTC()),
 	)
 	if err != nil {
@@ -463,6 +465,7 @@ func (s *SQLiteStore) ClaimPendingWakeups(ctx context.Context, now time.Time, le
 		rows, qErr := sqlite.Conn(txCtx, s.db).QueryContext(txCtx,
 			selectClarificationColumns+`
 			WHERE state = 'pending'
+			  AND owner_only = 0
 			  AND wakeup_delivered_at IS NULL
 			  AND wakeup_attempts < ?
 			  AND expires_at > ?

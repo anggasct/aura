@@ -194,6 +194,10 @@ func TestChildrenDiffInspectionAuthorizationAndSecretRedaction(t *testing.T) {
 	}
 }
 
+type allowAllMergeGuard struct{}
+
+func (allowAllMergeGuard) CheckAgentMerge(context.Context, string, int) error { return nil }
+
 func TestChildrenMergeStrategiesCheckpointConflictTaintAndDiscard(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -448,6 +452,7 @@ func TestChildrenMergeStrategiesCheckpointConflictTaintAndDiscard(t *testing.T) 
 	}
 
 	t.Run("agent broker requires owner approval for merge and discard under AutoSafe", func(t *testing.T) {
+		subCtx := t.Context()
 		wtAgentMerge := seedChild("c-agent-merge", child.StatusSucceeded, false)
 		writeChildFile(t, filepath.Join(wtAgentMerge.Path, "agent_merge.txt"), "agent\n")
 		runChildGit(t, wtAgentMerge.Path, "add", "agent_merge.txt")
@@ -468,12 +473,45 @@ func TestChildrenMergeStrategiesCheckpointConflictTaintAndDiscard(t *testing.T) 
 			},
 		})
 
+		ungroupedReq := operationtest.RequestFor(operation.ToolName("children.merge"), json.RawMessage(`{"id":"c-agent-merge","strategy":"squash"}`), "agent-merge-ungrouped")
+		ungroupedReq.PrincipalID = principal.OwnerID
+		ungroupedReq.PrincipalClass = principal.ClassOwner
+		ungroupedReq.Origin = turn.OriginTerminal
+		ungroupedReq.SessionID = parentSess
+		if out := agentRig.Execute(subCtx, ungroupedReq); out.Class == toolbroker.ResultOK || !strings.Contains(out.Err.Error(), string(child.ErrorCodeStaffCheckRequired)) {
+			t.Fatalf("ungrouped agent merge = (class=%s err=%v), want %s", out.Class, out.Err, child.ErrorCodeStaffCheckRequired)
+		}
+
+		if _, err := db.ExecContext(subCtx, `UPDATE child_run SET group_bound = 1 WHERE id = 'c-agent-merge'`); err != nil {
+			t.Fatalf("mark c-agent-merge group_bound: %v", err)
+		}
+		checkedOps, err := child.NewOperations(&child.OperationDeps{
+			Store:       store,
+			Harvests:    store,
+			Sessions:    sessSvc,
+			Checkpoints: chkMgr,
+			Tracker:     tracker,
+			MergeGuard:  allowAllMergeGuard{},
+		})
+		if err != nil {
+			t.Fatalf("NewOperations checked: %v", err)
+		}
+		checkedRig := operationtest.NewRig(t, &operationtest.Options{
+			DB:       db,
+			Catalogs: []operation.Catalog{child.Catalog()},
+			Bindings: func(*operationtest.Stubs) []operation.Binding { return checkedOps.Bindings() },
+			AnswerCards: func(_ context.Context, _ *toolbroker.ApprovalPrompt) (bool, error) {
+				approvalPrompts++
+				return allowApproval, nil
+			},
+		})
+
 		mergeReq := operationtest.RequestFor(operation.ToolName("children.merge"), json.RawMessage(`{"id":"c-agent-merge","strategy":"squash"}`), "agent-merge-deny")
 		mergeReq.PrincipalID = principal.OwnerID
 		mergeReq.PrincipalClass = principal.ClassOwner
 		mergeReq.Origin = turn.OriginTerminal
 		mergeReq.SessionID = parentSess
-		if out := agentRig.Execute(t.Context(), mergeReq); out.Class == toolbroker.ResultOK {
+		if out := checkedRig.Execute(subCtx, mergeReq); out.Class == toolbroker.ResultOK {
 			t.Fatalf("rejected agent merge unexpectedly succeeded: %s", out.Output)
 		} else if approvalPrompts != 1 {
 			t.Fatalf("merge approval prompts = %d, want 1 (class=%s err=%v output=%s)", approvalPrompts, out.Class, out.Err, out.Output)
@@ -485,7 +523,7 @@ func TestChildrenMergeStrategiesCheckpointConflictTaintAndDiscard(t *testing.T) 
 		mergeReq2.PrincipalClass = principal.ClassOwner
 		mergeReq2.Origin = turn.OriginTerminal
 		mergeReq2.SessionID = parentSess
-		if out := agentRig.Execute(t.Context(), mergeReq2); out.Err != nil || out.Class != toolbroker.ResultOK {
+		if out := checkedRig.Execute(subCtx, mergeReq2); out.Err != nil || out.Class != toolbroker.ResultOK {
 			t.Fatalf("approved agent merge failed: class=%s err=%v output=%s", out.Class, out.Err, out.Output)
 		}
 		if approvalPrompts != 2 {
@@ -498,11 +536,24 @@ func TestChildrenMergeStrategiesCheckpointConflictTaintAndDiscard(t *testing.T) 
 		discReq.PrincipalClass = principal.ClassOwner
 		discReq.Origin = turn.OriginTerminal
 		discReq.SessionID = parentSess
-		if out := agentRig.Execute(t.Context(), discReq); out.Class == toolbroker.ResultOK {
+		if out := checkedRig.Execute(subCtx, discReq); out.Class == toolbroker.ResultOK {
 			t.Fatalf("rejected agent discard unexpectedly succeeded: %s", out.Output)
 		}
 		if approvalPrompts != 3 {
 			t.Fatalf("discard approval prompts = %d, want 3", approvalPrompts)
+		}
+
+		allowApproval = true
+		discUncheckedReq := operationtest.RequestFor(operation.ToolName("children.discard"), json.RawMessage(`{"id":"c-agent-discard","force":true}`), "agent-discard-allow-unchecked")
+		discUncheckedReq.PrincipalID = principal.OwnerID
+		discUncheckedReq.PrincipalClass = principal.ClassOwner
+		discUncheckedReq.Origin = turn.OriginTerminal
+		discUncheckedReq.SessionID = parentSess
+		if out := agentRig.Execute(subCtx, discUncheckedReq); out.Err != nil || out.Class != toolbroker.ResultOK {
+			t.Fatalf("unchecked agent discard must succeed after owner approval, got class=%s err=%v output=%s", out.Class, out.Err, out.Output)
+		}
+		if approvalPrompts != 4 {
+			t.Fatalf("discard approval prompts after allow = %d, want 4", approvalPrompts)
 		}
 	})
 }

@@ -67,6 +67,10 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 			TokenID:        "tok_1",
 			JobID:          "job_1",
 			JobState:       "succeeded",
+			GroupID:        "grp_1",
+			GroupTitle:     "Draft release notes",
+			GroupState:     "done",
+			Personas:       []string{"Writer"},
 		},
 		ToolRestriction: &turn.ToolRestriction{
 			Allowed:           []string{"read_file"},
@@ -81,6 +85,7 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 		Timezone:             "Asia/Jakarta",
 		BudgetPool:           "proactive",
 		BudgetScopeKey:       "goal:g-1",
+		BudgetGroupKey:       "staff-group:grp_1",
 		KnowledgeContextMode: turn.KnowledgeContextModeOnDemand,
 		Delegation: &turn.DelegationContext{
 			ChildID:           "ch_1",

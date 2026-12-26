@@ -182,6 +182,7 @@ type AnswerInput struct {
 	AnsweredBy         string
 	ParentSessionID    string
 	CheckParentSession bool
+	IsAgent            bool
 	Tainted            bool
 }
 
@@ -380,6 +381,7 @@ func (s *ClarificationService) OpenWait(ctx context.Context, req *toolbroker.Dur
 		Question:               args.Question,
 		ContextSummary:         args.ContextSummary,
 		Tainted:                req.Request.Tainted || childRec.Tainted,
+		OwnerOnly:              childRec.Private,
 		State:                  ClarificationStatePending,
 		CreatedAt:              now,
 		ExpiresAt:              expiresAt,
@@ -409,7 +411,7 @@ func (s *ClarificationService) OpenWait(ctx context.Context, req *toolbroker.Dur
 
 	s.bus.Notify(rec.ChildID)
 	s.bus.NotifyLifecycle(rec)
-	if s.onOpen != nil && !s.bus.HasWaiter(rec.ChildID) {
+	if s.onOpen != nil && !rec.OwnerOnly && !s.bus.HasWaiter(rec.ChildID) {
 		s.onOpen()
 	}
 
@@ -502,6 +504,9 @@ func (s *ClarificationService) PrepareAnswer(ctx context.Context, in *AnswerInpu
 	}
 	if in.CheckParentSession && strings.TrimSpace(in.ParentSessionID) != existing.ParentSessionID {
 		return ClarificationRecord{}, nil, Errorf(ErrorCodePermissionDenied, "session does not own clarification %q", tokenID)
+	}
+	if existing.OwnerOnly && in.IsAgent {
+		return ClarificationRecord{}, nil, Errorf(ErrorCodePermissionDenied, "private worker questions may only be answered by the owner")
 	}
 
 	answeredBy := strings.TrimSpace(in.AnsweredBy)

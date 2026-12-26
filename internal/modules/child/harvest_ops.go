@@ -137,6 +137,9 @@ func (o *Operations) diff(ctx stdcontext.Context, call *operation.Call) (operati
 	if err != nil {
 		return operation.Result{}, err
 	}
+	if run.Private && !o.canAgentReadPrivate(call) {
+		return operation.Result{}, moduleFailure(Errorf(ErrorCodeStaffPrivateResult, "private diff is kept on this computer"))
+	}
 	maxBytes := in.MaxBytes
 	if maxBytes <= 0 {
 		maxBytes = workspace.DefaultDiffMaxBytes
@@ -162,6 +165,19 @@ func (o *Operations) diff(ctx stdcontext.Context, call *operation.Call) (operati
 	})
 }
 
+func (o *Operations) enforceAgentMergeGuard(ctx stdcontext.Context, call *operation.Call, run *Run) error {
+	if call == nil || call.Caller.Surface != operation.SurfaceAgent {
+		return nil
+	}
+	if run == nil || !run.GroupBound || o.mergeGuard == nil {
+		return Errorf(ErrorCodeStaffCheckRequired, "agent merge requires an approved group check")
+	}
+	if err := o.mergeGuard.CheckAgentMerge(ctx, run.ID, max(run.Generation, 1)); err != nil {
+		return Errorf(ErrorCodeStaffCheckRequired, "agent merge requires an approved group check")
+	}
+	return nil
+}
+
 func (o *Operations) previewMerge(ctx stdcontext.Context, call *operation.Call) (operation.Preview, error) {
 	var in mergeInput
 	if err := o.ready(call, &in); err != nil {
@@ -170,6 +186,9 @@ func (o *Operations) previewMerge(ctx stdcontext.Context, call *operation.Call) 
 	run, err := o.loadWorktreeRun(ctx, call, in.ID)
 	if err != nil {
 		return operation.Preview{}, err
+	}
+	if err := o.enforceAgentMergeGuard(ctx, call, &run); err != nil {
+		return operation.Preview{}, moduleFailure(err)
 	}
 	if !isTerminalState(run.State) {
 		return operation.Preview{}, moduleFailure(Errorf(ErrorCodeChildConflict, "cannot merge a non-terminal child run"))
@@ -216,6 +235,9 @@ func (o *Operations) merge(ctx stdcontext.Context, call *operation.Call) (operat
 	run, err := o.loadWorktreeRun(ctx, call, in.ID)
 	if err != nil {
 		return operation.Result{}, err
+	}
+	if err := o.enforceAgentMergeGuard(ctx, call, &run); err != nil {
+		return operation.Result{}, moduleFailure(err)
 	}
 	if !isTerminalState(run.State) {
 		return operation.Result{}, moduleFailure(Errorf(ErrorCodeChildConflict, "cannot merge a non-terminal child run"))
