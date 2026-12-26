@@ -865,7 +865,7 @@ func TestCompactionUnloadsRemovedOperationSearchTools(t *testing.T) {
 	}
 
 	changeTool := operationtest.ToolOf(operationtest.Change)
-	unloaded := setup(t, 1200)
+	unloaded := setup(t, 1500)
 	if slices.Contains(unloaded, changeTool) {
 		t.Errorf("compacted-out operation_search still loaded %q in %v", changeTool, unloaded)
 	}

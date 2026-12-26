@@ -51,7 +51,10 @@ func (p *ContextProvider) TurnContext(ctx context.Context, req *turn.TurnRequest
 	if req == nil || req.PrincipalClass != principal.ClassOwner {
 		return nil, nil
 	}
-	if req.Origin == turn.OriginChild || req.Origin == turn.OriginWorkflow {
+	if req.Origin == turn.OriginChild || req.Origin == turn.OriginWorkflow || req.Origin == turn.OriginProactive || req.Origin == turn.OriginSelfImprove {
+		return nil, nil
+	}
+	if req.ToolRestriction != nil && len(req.ToolRestriction.Allowed) == 0 {
 		return nil, nil
 	}
 	coordinatorID := strings.TrimSpace(req.AgentID)
@@ -64,7 +67,12 @@ func (p *ContextProvider) TurnContext(ctx context.Context, req *turn.TurnRequest
 	}
 
 	const header = "[trusted_specialist_roster]\nAvailable personas you can delegate to via aura_staff_delegate:\n"
-	const footer = "Rules: delegate multi-step or research tasks non-blocking (background: true) via aura_staff_delegate (use workspace_mode=\"worktree\" for isolated code edits); steer active delegations with aura_staff_message; synthesize in one voice with attribution and surface failures; answer clarifications via aura_staff_answer (or ask_question first if unsure).\n[/trusted_specialist_roster]"
+	const rulesFooter = "Rules: delegate multi-step or research tasks non-blocking (background: true) via aura_staff_delegate (use workspace_mode=\"worktree\" for isolated code edits); steer active delegations with aura_staff_message; synthesize in one voice with attribution and surface failures; answer clarifications via aura_staff_answer (or ask_question first if unsure).\n[/trusted_specialist_roster]"
+	const mainFooter = "[/trusted_specialist_roster]"
+	footer := rulesFooter
+	if coordinatorID == "main" {
+		footer = mainFooter
+	}
 
 	contentBudget := maxContextBlockBytes - len(header) - len(footer)
 	if contentBudget <= 0 {

@@ -67,6 +67,7 @@ func TestPromptAssemblyGolden(t *testing.T) {
 	resolver := &stubResolver{definition: auraagent.Definition{
 		ID:           auraagent.DefaultID,
 		Name:         "aura",
+		Audience:     auraagent.AudienceOwner,
 		Instructions: "SOUL-INSTRUCTIONS",
 	}}
 	modelName, models := capturingModelSet(model)
