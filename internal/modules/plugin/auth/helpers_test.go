@@ -95,7 +95,7 @@ func newHarness(t *testing.T) *harness {
 func (h *harness) registry() *Registry {
 	h.t.Helper()
 	registry, err := NewRegistry(&Options{
-		Dir: h.dir, Secrets: h.secrets, HTTPClient: http.DefaultClient, Redactor: h.redactor, Now: func() time.Time { return h.now },
+		Dir: h.dir, Secrets: h.secrets, AllowLegacyFileStore: true, HTTPClient: http.DefaultClient, Redactor: h.redactor, Now: func() time.Time { return h.now },
 		Listen: func(ctx context.Context, address string) (net.Listener, error) {
 			if h.listen != nil {
 				return h.listen(ctx, address)

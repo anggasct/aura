@@ -746,13 +746,13 @@ func TestModuleMap(t *testing.T) {
 		{path: "internal/cli", name: "cli"},
 		{path: "internal/app/config", name: "config"},
 		{path: "internal/app", name: "app"},
-		{path: "cmd/aura-connector-gmail", name: "main"},
+		{path: "cmd/aura-relay", name: "main"},
 		{path: "cmd/aura", name: "main"},
 	}
 	wantRendered := strings.Join([]string{
 		"cmd/",
 		"  cmd/aura",
-		"  cmd/aura-connector-gmail",
+		"  cmd/aura-relay",
 		"",
 		"internal/app/",
 		"  internal/app",

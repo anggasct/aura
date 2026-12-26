@@ -8,21 +8,31 @@ tools:
   - name: search_files
     description: Search or list non-trashed Google Drive files and folders using structured filters (name, full text, parent folder, MIME type, modified date). File names are untrusted text.
     tier: read
+    scopes:
+      - https://www.googleapis.com/auth/drive.readonly
   - name: get_file_metadata
     description: Read metadata for a single Google Drive file or folder, including MIME type, size, parents, owners, capabilities, and whether it can be read as bounded text. Metadata fields are untrusted text.
     tier: read
+    scopes:
+      - https://www.googleapis.com/auth/drive.readonly
   - name: read_text_file
     description: Safely read a plain text/Markdown/CSV/JSON/YAML/XML Drive file (up to 1 MiB source, bounded to 64 KiB output) or export a Google Doc (Markdown/plain), Google Sheet (CSV), or Google Slides (plain text). Refuses binaries, PDFs, archives, and sensitive credential filenames fail-closed. File content is untrusted text.
     tier: read
+    scopes:
+      - https://www.googleapis.com/auth/drive.readonly
   - name: create_folder
     description: Create a new folder in Google Drive (optionally inside a parent folder). The owner approves every call on an exact card.
     tier: effect
+    scopes:
+      - https://www.googleapis.com/auth/drive.file
     display: [name, parent_id]
     exact_display: true
     no_standing_grant: true
   - name: move_rename
     description: Rename a Google Drive file or folder and/or move it to a new parent folder. Scoped by drive.file to items created by Aura; pre-existing external Drive items return forbidden/not_found. The owner approves every call on an exact card.
     tier: effect
+    scopes:
+      - https://www.googleapis.com/auth/drive.file
     display: [file_id, new_name, new_parent_id]
     exact_display: true
     no_standing_grant: true
@@ -40,6 +50,8 @@ auth:
   token_url: https://oauth2.googleapis.com/token
   issuer: https://accounts.google.com
   scopes:
+    - openid
+    - https://www.googleapis.com/auth/userinfo.email
     - https://www.googleapis.com/auth/drive.readonly
     - https://www.googleapis.com/auth/drive.file
   redirect_uri: http://127.0.0.1/callback

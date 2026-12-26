@@ -60,6 +60,9 @@ import type {
   PluginOAuthCompleteResponse,
   PluginOAuthStartResponse,
   PluginsCatalogResponse,
+  AppConnectRequest,
+  AppConnectResponse,
+  AppsListResponse,
   ProjectFolderView,
   ProjectView,
   RelayCheckAddressResponse,
@@ -435,6 +438,27 @@ export class AuraWorkspaceClient {
   async getPluginsCatalog(): Promise<PluginsCatalogResponse> {
     return this.bridge.request<PluginsCatalogResponse>('/v1/app/plugins/catalog', {
       method: 'GET',
+    });
+  }
+
+  async listApps(): Promise<AppsListResponse> {
+    return this.bridge.request<AppsListResponse>('/v1/app/apps', {
+      method: 'GET',
+    });
+  }
+
+  async challengeAppConnect(digest: string): Promise<OperationChallenge> {
+    return this.bridge.request<OperationChallenge>('/v1/app/operations/apps.connect/challenge', {
+      method: 'POST',
+      body: JSON.stringify({ request_digest: digest, preview_digest: digest }),
+    });
+  }
+
+  async connectApp(payload: AppConnectRequest): Promise<AppConnectResponse> {
+    return this.bridge.request<AppConnectResponse>('/v1/app/apps/connect', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': generateIdempotencyKey('app_connect') },
+      body: JSON.stringify(payload),
     });
   }
 

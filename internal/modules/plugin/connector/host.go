@@ -33,6 +33,7 @@ type SessionRequest struct {
 	Executable     string
 	Arguments      []string
 	WorkingDir     string
+	ReadOnlyPaths  []string
 	Timeout        time.Duration
 	SetupTimeout   time.Duration
 	MaxOutputBytes int64
@@ -57,6 +58,7 @@ type Config struct {
 	Executable      string
 	Arguments       []string
 	WorkingDir      string
+	ReadOnlyPaths   []string
 	StartupTimeout  time.Duration
 	RequestTimeout  time.Duration
 	MaxMessageBytes int64
@@ -270,6 +272,7 @@ func (h *host) startSessionLocked(ctx, callCtx context.Context) (Session, *callF
 		Executable:     h.cfg.Executable,
 		Arguments:      append([]string(nil), h.cfg.Arguments...),
 		WorkingDir:     h.cfg.WorkingDir,
+		ReadOnlyPaths:  slices.Clone(h.cfg.ReadOnlyPaths),
 		Timeout:        h.cfg.RequestTimeout,
 		SetupTimeout:   h.cfg.StartupTimeout,
 		MaxOutputBytes: h.cfg.MaxMessageBytes,

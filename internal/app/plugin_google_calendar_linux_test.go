@@ -57,7 +57,7 @@ func buildGoogleCalendarBundle(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, plugin.ManifestFile), manifest, 0o600); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	linkCachedConnector(t, "aura-connector-google-calendar", "github.com/anggasct/aura/cmd/aura-connector-google-calendar", filepath.Join(dir, "bin", "aura-connector-google-calendar"))
+	linkCachedConnector(t, "aura", "github.com/anggasct/aura/cmd/aura", filepath.Join(dir, "bin", "aura-connector-google-calendar"))
 	return dir
 }
 
@@ -214,10 +214,11 @@ func TestGoogleCalendarConnectorEndToEndWithHostBrokerAndApprovalCards(t *testin
 			NoStandingGrant: mt.NoStandingGrant,
 		})
 	}
+	configureBuiltInConnectorLaunch(t, &cfg)
 	manager, err := connector.NewManager(&connector.ManagerOptions{
 		Broker:     h.executor.Broker(),
 		Logger:     slog.New(slog.DiscardHandler),
-		Starter:    &processStarter{},
+		Starter:    newCountingSandboxStarter(),
 		HTTPClient: &http.Client{Transport: transport},
 		Validator:  mcp.MakeValidator,
 		Plugins:    []connector.Config{cfg},

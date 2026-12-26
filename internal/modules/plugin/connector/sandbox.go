@@ -32,15 +32,16 @@ func (s *sandboxStarter) StartSession(ctx context.Context, req *SessionRequest) 
 		return nil, Errorf(ErrConfigInvalid, "session request must not be nil")
 	}
 	session, err := s.start(ctx, &sandbox.SessionRequest{
-		RequestID:   req.RequestID,
-		SessionID:   "plugin-connector-" + req.Name,
-		PrincipalID: "plugin-connector-" + req.Name,
-		ToolName:    "plugin-connector",
-		Profile:     sandbox.ProfileConnector,
-		Executable:  req.Executable,
-		Arguments:   append([]string(nil), req.Arguments...),
-		WorkingDir:  req.WorkingDir,
-		Environment: map[string]string{},
+		RequestID:     req.RequestID,
+		SessionID:     "plugin-connector-" + req.Name,
+		PrincipalID:   "plugin-connector-" + req.Name,
+		ToolName:      "plugin-connector",
+		Profile:       sandbox.ProfileConnector,
+		Executable:    req.Executable,
+		Arguments:     append([]string(nil), req.Arguments...),
+		WorkingDir:    req.WorkingDir,
+		ReadOnlyPaths: append([]string(nil), req.ReadOnlyPaths...),
+		Environment:   map[string]string{},
 		Limits: sandbox.Limits{
 			Timeout:        req.Timeout,
 			MaxOutputBytes: req.MaxOutputBytes,

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anggasct/aura/internal/modules/plugin/auth"
@@ -26,17 +27,28 @@ const (
 )
 
 type Options struct {
-	Registry Registry
-	Auth     *auth.Registry
-	Dir      string
-	Now      func() time.Time
+	Registry            Registry
+	Auth                *auth.Registry
+	Dir                 string
+	BuiltInManifests    map[string][]byte
+	ExecutablePath      string
+	EmptyWorkDir        string
+	ServerBinaryDigest  string
+	GrantedScopesLookup func(ctx context.Context, pluginID string) []string
+	Now                 func() time.Time
 }
 
 type Service struct {
-	registry Registry
-	auth     *auth.Registry
-	dir      string
-	now      func() time.Time
+	registry            Registry
+	auth                *auth.Registry
+	dir                 string
+	builtInManifests    map[string][]byte
+	executablePath      string
+	emptyWorkDir        string
+	serverDigestMu      sync.Mutex
+	serverBinaryDigest  string
+	grantedScopesLookup func(ctx context.Context, pluginID string) []string
+	now                 func() time.Time
 }
 
 func NewService(opts *Options) (*Service, error) {
@@ -50,7 +62,21 @@ func NewService(opts *Options) (*Service, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{registry: opts.Registry, auth: opts.Auth, dir: filepath.Clean(opts.Dir), now: now}, nil
+	builtIn := make(map[string][]byte, len(opts.BuiltInManifests))
+	for k, v := range opts.BuiltInManifests {
+		builtIn[k] = append([]byte(nil), v...)
+	}
+	return &Service{
+		registry:            opts.Registry,
+		auth:                opts.Auth,
+		dir:                 filepath.Clean(opts.Dir),
+		builtInManifests:    builtIn,
+		executablePath:      opts.ExecutablePath,
+		emptyWorkDir:        opts.EmptyWorkDir,
+		serverBinaryDigest:  opts.ServerBinaryDigest,
+		grantedScopesLookup: opts.GrantedScopesLookup,
+		now:                 now,
+	}, nil
 }
 
 type InstallResult struct {
@@ -312,11 +338,11 @@ func (s *Service) approvedSurface(ctx context.Context, record *Record) (Surface,
 	if err != nil {
 		return Surface{}, err
 	}
-	manifest, bundleSHA256, err := decodeStored(row.ManifestJSON)
+	manifest, bundleSHA256, builtIn, err := decodeStoredMeta(row.ManifestJSON)
 	if err != nil {
 		return Surface{}, err
 	}
-	return SurfaceOf(manifest, bundleSHA256)
+	return surfaceOfWithMode(manifest, bundleSHA256, builtIn)
 }
 
 func isNotFound(err error) bool {
@@ -324,6 +350,17 @@ func isNotFound(err error) bool {
 }
 
 func (s *Service) verify(plugins *os.Root, row *VersionRecord) error {
+	manifest, bundleSHA256, builtIn, err := decodeStoredMeta(row.ManifestJSON)
+	if err == nil && builtIn {
+		if _, ok := s.builtInManifests[row.ID]; !ok {
+			return Errorf(ErrTampered, "the built-in connector %s is no longer available", row.ID)
+		}
+		digest, dErr := computeDigest(manifest, bundleSHA256)
+		if dErr != nil || digest != row.Digest {
+			return Errorf(ErrTampered, "the built-in manifest of %s %s no longer matches its digest", row.ID, row.Version)
+		}
+		return nil
+	}
 	rel, err := bundleRel(row.ID, row.Version)
 	if err != nil {
 		return err
@@ -374,6 +411,8 @@ type Review struct {
 	ApprovedVersion string
 	State           string
 	Digest          string
+	BuiltIn         bool
+	ManualOverride  bool
 	Backend         BackendSummary
 	Auth            Auth
 	Capabilities    []string
@@ -396,9 +435,15 @@ func (s *Service) Review(ctx context.Context, id string) (*Review, error) {
 	if err := s.verify(plugins, &row); err != nil {
 		return nil, err
 	}
+	_, bundleSHA256, builtIn, err := decodeStoredMeta(row.ManifestJSON)
+	if err != nil {
+		return nil, err
+	}
 	review := &Review{
 		ID: record.ID, Name: manifest.Name, Description: manifest.Description,
 		Version: record.Version, ApprovedVersion: record.ApprovedVersion, State: record.State, Digest: row.Digest,
+		BuiltIn:        builtIn,
+		ManualOverride: !builtIn && s.HasBuiltIn(record.ID),
 		Backend: BackendSummary{
 			Kind: manifest.Backend.Kind, Transport: manifest.Backend.Transport, Command: manifest.Backend.Command,
 			Args: slices.Clone(manifest.Backend.Args), URL: manifest.Backend.URL,
@@ -428,11 +473,7 @@ func (s *Service) Review(ctx context.Context, id string) (*Review, error) {
 		if err != nil {
 			return nil, err
 		}
-		_, bundleSHA256, err := decodeStored(row.ManifestJSON)
-		if err != nil {
-			return nil, err
-		}
-		candidate, err := SurfaceOf(manifest, bundleSHA256)
+		candidate, err := surfaceOfWithMode(manifest, bundleSHA256, builtIn)
 		if err != nil {
 			return nil, err
 		}
@@ -499,11 +540,11 @@ func (s *Service) prepareApprove(ctx context.Context, id, digestPrefix string) (
 	if err := s.verify(plugins, &row); err != nil {
 		return nil, err
 	}
-	_, bundleSHA256, err := decodeStored(row.ManifestJSON)
+	_, bundleSHA256, builtIn, err := decodeStoredMeta(row.ManifestJSON)
 	if err != nil {
 		return nil, err
 	}
-	surface, err := SurfaceOf(manifest, bundleSHA256)
+	surface, err := surfaceOfWithMode(manifest, bundleSHA256, builtIn)
 	if err != nil {
 		return nil, err
 	}
@@ -617,31 +658,64 @@ func (s *Service) activeWebInteractive(ctx context.Context, id string) (auth.Web
 	return web, nil
 }
 
+func (s *Service) LookupPendingOAuthPlugin(state string) (pluginID string, found bool) {
+	if s == nil || s.auth == nil {
+		return "", false
+	}
+	return s.auth.LookupPendingPlugin(state)
+}
+
 func (s *Service) BeginWebOAuthLogin(ctx context.Context, id, callbackURL string) (auth.WebLoginStart, error) {
+	return s.BeginWebOAuthLoginWithOptions(ctx, id, &auth.WebLoginStartOptions{CallbackURL: callbackURL})
+}
+
+func (s *Service) BeginWebOAuthLoginWithOptions(ctx context.Context, id string, opts *auth.WebLoginStartOptions) (auth.WebLoginStart, error) {
 	web, err := s.activeWebInteractive(ctx, id)
 	if err != nil {
 		return auth.WebLoginStart{}, err
 	}
-	return web.BeginWebLogin(ctx, &auth.WebLoginStartOptions{CallbackURL: callbackURL})
+	return web.BeginWebLogin(ctx, opts)
 }
 
-func (s *Service) CompleteWebOAuthCallback(ctx context.Context, id string, input auth.WebLoginCallbackInput) error {
+func (s *Service) CompleteWebOAuthCallback(ctx context.Context, id string, input *auth.WebLoginCallbackInput) error {
+	_, err := s.CompleteWebOAuthCallbackDetailed(ctx, id, input)
+	return err
+}
+
+func (s *Service) CompleteWebOAuthCallbackDetailed(ctx context.Context, id string, input *auth.WebLoginCallbackInput) (auth.WebLoginResult, error) {
 	web, err := s.activeWebInteractive(ctx, id)
 	if err != nil {
-		return err
+		return auth.WebLoginResult{}, err
 	}
-	return web.CompleteWebLoginCallback(ctx, input)
+	if detailed, ok := web.(auth.WebInteractiveDetailed); ok {
+		return detailed.CompleteWebLoginCallbackDetailed(ctx, input)
+	}
+	if err := web.CompleteWebLoginCallback(ctx, input); err != nil {
+		return auth.WebLoginResult{}, err
+	}
+	return auth.WebLoginResult{GrantStatus: auth.GrantStatusFull}, nil
 }
 
 func (s *Service) CompleteWebOAuthPaste(ctx context.Context, id, state, callbackURL string) error {
-	web, err := s.activeWebInteractive(ctx, id)
-	if err != nil {
-		return err
-	}
-	return web.CompleteWebLoginPaste(ctx, &auth.WebLoginCompleteOptions{
+	_, err := s.CompleteWebOAuthPasteDetailed(ctx, id, &auth.WebLoginCompleteOptions{
 		State:       state,
 		CallbackURL: callbackURL,
 	})
+	return err
+}
+
+func (s *Service) CompleteWebOAuthPasteDetailed(ctx context.Context, id string, opts *auth.WebLoginCompleteOptions) (auth.WebLoginResult, error) {
+	web, err := s.activeWebInteractive(ctx, id)
+	if err != nil {
+		return auth.WebLoginResult{}, err
+	}
+	if detailed, ok := web.(auth.WebInteractiveDetailed); ok {
+		return detailed.CompleteWebLoginPasteDetailed(ctx, opts)
+	}
+	if err := web.CompleteWebLoginPaste(ctx, opts); err != nil {
+		return auth.WebLoginResult{}, err
+	}
+	return auth.WebLoginResult{GrantStatus: auth.GrantStatusFull}, nil
 }
 
 func (s *Service) HasSecret(ctx context.Context, ref string) bool {
@@ -709,7 +783,7 @@ func (s *Service) logoutWithOutcome(ctx context.Context, id string) (bool, error
 	if _, err := s.registry.Get(ctx, id); err != nil {
 		return false, err
 	}
-	if err := s.auth.Erase(id); err != nil {
+	if err := s.auth.EraseContext(ctx, id); err != nil {
 		return true, fault.New(ErrStorage, "the plugin secrets cannot be erased")
 	}
 	return true, nil
@@ -830,7 +904,7 @@ func (s *Service) removeWithOutcome(ctx context.Context, id string, opts RemoveO
 	if err := ctx.Err(); err != nil {
 		return nil, true, err
 	}
-	if err := s.auth.Erase(id); err != nil {
+	if err := s.auth.EraseContext(ctx, id); err != nil {
 		return nil, true, fault.New(ErrStorage, "the plugin secrets cannot be erased")
 	}
 	plan.Applied = true
@@ -844,6 +918,8 @@ type Summary struct {
 	ApprovedVersion string
 	State           string
 	DigestPrefix    string
+	BuiltIn         bool
+	ManualOverride  bool
 }
 
 func (s *Service) List(ctx context.Context) ([]Summary, error) {
@@ -861,8 +937,10 @@ func (s *Service) List(ctx context.Context) ([]Summary, error) {
 		row, err := s.registry.Version(ctx, record.ID, record.Version)
 		if err == nil {
 			summary.DigestPrefix = row.Digest[:min(MinDigestPrefix, len(row.Digest))]
-			if manifest, _, decodeErr := decodeStored(row.ManifestJSON); decodeErr == nil {
+			if manifest, _, builtIn, decodeErr := decodeStoredMeta(row.ManifestJSON); decodeErr == nil {
 				summary.Name = manifest.Name
+				summary.BuiltIn = builtIn
+				summary.ManualOverride = !builtIn && s.HasBuiltIn(record.ID)
 			}
 		} else if !isNotFound(err) {
 			return nil, err

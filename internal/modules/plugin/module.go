@@ -39,6 +39,11 @@ type ModuleDeps struct {
 	Config              *Config
 	DB                  *sql.DB
 	DataRoot            string
+	BuiltInManifests    map[string][]byte
+	ExecutablePath      string
+	Vault               auth.VaultStore
+	AccountResolver     auth.AccountResolver
+	GrantedScopesLookup func(ctx context.Context, pluginID string) []string
 	Broker              *toolbroker.Broker
 	Redactor            auth.Redactor
 	Capabilities        capability.Report
@@ -77,11 +82,11 @@ type Module struct {
 var _ operation.Provider = (*Module)(nil)
 
 func OpenService(db *sql.DB, dataRoot string, redactor auth.Redactor, authClient *http.Client) (*Service, error) {
-	service, _, err := openServiceWithStore(db, dataRoot, redactor, authClient)
+	service, _, err := openServiceWithStore(db, dataRoot, redactor, authClient, nil, "", nil, nil, nil)
 	return service, err
 }
 
-func openServiceWithStore(db *sql.DB, dataRoot string, redactor auth.Redactor, authClient *http.Client) (*Service, *SQLiteStore, error) {
+func openServiceWithStore(db *sql.DB, dataRoot string, redactor auth.Redactor, authClient *http.Client, builtIn map[string][]byte, exePath string, vault auth.VaultStore, accountResolver auth.AccountResolver, scopesLookup func(context.Context, string) []string) (*Service, *SQLiteStore, error) {
 	if db == nil {
 		return nil, nil, fault.New(ErrInvalidArgument, "database must not be nil")
 	}
@@ -103,18 +108,25 @@ func openServiceWithStore(db *sql.DB, dataRoot string, redactor auth.Redactor, a
 		authClient = auth.NewHTTPClient(nil)
 	}
 	authRegistry, err := auth.NewRegistry(&auth.Options{
-		Dir:        filepath.Join(absolute, secretsDirName),
-		Secrets:    auth.NewSecretResolver(),
-		HTTPClient: authClient,
-		Redactor:   redactor,
+		Dir:                  filepath.Join(absolute, secretsDirName),
+		Secrets:              auth.NewSecretResolver(),
+		Vault:                vault,
+		AllowLegacyFileStore: vault == nil && len(builtIn) == 0,
+		AccountResolver:      accountResolver,
+		HTTPClient:           authClient,
+		Redactor:             redactor,
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 	service, err := NewService(&Options{
-		Registry: store,
-		Auth:     authRegistry,
-		Dir:      filepath.Join(absolute, pluginsDirName),
+		Registry:            store,
+		Auth:                authRegistry,
+		Dir:                 filepath.Join(absolute, pluginsDirName),
+		BuiltInManifests:    builtIn,
+		ExecutablePath:      exePath,
+		EmptyWorkDir:        filepath.Join(absolute, connectorEmptyRelDir),
+		GrantedScopesLookup: scopesLookup,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -142,9 +154,14 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	if connectorClient == nil {
 		connectorClient = egress.NewAPIClient(nil)
 	}
-	service, store, err := openServiceWithStore(deps.DB, deps.DataRoot, redactor, authClient)
+	service, store, err := openServiceWithStore(deps.DB, deps.DataRoot, redactor, authClient, deps.BuiltInManifests, deps.ExecutablePath, deps.Vault, deps.AccountResolver, deps.GrantedScopesLookup)
 	if err != nil {
 		return nil, err
+	}
+	if len(deps.BuiltInManifests) > 0 {
+		if syncErr := service.SyncBuiltInUpgrades(ctx); syncErr != nil {
+			logger.WarnContext(ctx, "built-in connector upgrade sync failed", "component", "plugin", "error", syncErr)
+		}
 	}
 	summaries, err := service.List(ctx)
 	if err != nil {
@@ -267,6 +284,7 @@ func connectorConfigFromActive(active *Active) connector.Config {
 		Executable:      active.Server.Command,
 		Arguments:       append([]string(nil), active.Server.Args...),
 		WorkingDir:      filepath.Clean(active.Root),
+		ReadOnlyPaths:   slices.Clone(active.ReadOnlyPaths),
 		StartupTimeout:  time.Duration(active.Server.StartupTimeout),
 		RequestTimeout:  time.Duration(active.Server.RequestTimeout),
 		MaxMessageBytes: int64(active.Server.MaxMessageSize),

@@ -45,7 +45,7 @@ func buildGmailBundle(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, plugin.ManifestFile), manifest, 0o600); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	linkCachedConnector(t, "aura-connector-gmail", "github.com/anggasct/aura/cmd/aura-connector-gmail", filepath.Join(dir, "bin", "aura-connector-gmail"))
+	linkCachedConnector(t, "aura", "github.com/anggasct/aura/cmd/aura", filepath.Join(dir, "bin", "aura-connector-gmail"))
 	return dir
 }
 
@@ -186,7 +186,7 @@ type gmailFixture struct {
 	h       *mcpHarness
 	api     *gmailAPI
 	starter connector.Starter
-	process *processStarter
+	process *countingSandboxStarter
 	manager *connector.Manager
 }
 
@@ -218,12 +218,13 @@ func gmailConnectorConfig(t *testing.T, bundle string) connector.Config {
 		tool := &manifest.Tools[i]
 		cfg.Tools = append(cfg.Tools, connector.Tool{Name: tool.Name, Description: tool.Description, Effect: tool.Tier == plugin.TierEffect, Display: tool.Display})
 	}
+	configureBuiltInConnectorLaunch(t, &cfg)
 	return cfg
 }
 
 func newGmailFixture(t *testing.T, starter connector.Starter) *gmailFixture {
 	t.Helper()
-	f := &gmailFixture{h: newMCPHarness(t, nil), api: newGmailAPI(t), process: &processStarter{}}
+	f := &gmailFixture{h: newMCPHarness(t, nil), api: newGmailAPI(t), process: newCountingSandboxStarter()}
 	f.starter = starter
 	if f.starter == nil {
 		f.starter = f.process

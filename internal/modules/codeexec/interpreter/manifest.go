@@ -54,18 +54,51 @@ type Build struct {
 	Environment map[string]string `json:"environment"`
 }
 
+type PlatformArchive struct {
+	Archive     string `json:"archive"`
+	DownloadURL string `json:"download_url,omitempty"`
+	SHA256      string `json:"sha256"`
+	Executable  string `json:"executable"`
+}
+
 type Runtime struct {
-	ID                   string            `json:"id"`
-	Version              string            `json:"version"`
-	Archive              string            `json:"archive"`
-	DownloadURL          string            `json:"download_url,omitempty"`
-	AllowedDownloadHosts []string          `json:"allowed_download_hosts,omitempty"`
-	MaxArchiveBytes      int64             `json:"max_archive_bytes,omitempty"`
-	SHA256               string            `json:"sha256"`
-	Executable           string            `json:"executable"`
-	Argv                 []string          `json:"argv"`
-	Environment          map[string]string `json:"environment"`
-	Build                *Build            `json:"build,omitempty"`
+	ID                   string                     `json:"id"`
+	Version              string                     `json:"version"`
+	Archive              string                     `json:"archive"`
+	DownloadURL          string                     `json:"download_url,omitempty"`
+	AllowedDownloadHosts []string                   `json:"allowed_download_hosts,omitempty"`
+	MaxArchiveBytes      int64                      `json:"max_archive_bytes,omitempty"`
+	SHA256               string                     `json:"sha256"`
+	Executable           string                     `json:"executable"`
+	Argv                 []string                   `json:"argv"`
+	Environment          map[string]string          `json:"environment"`
+	Build                *Build                     `json:"build,omitempty"`
+	Platforms            map[string]PlatformArchive `json:"platforms,omitempty"`
+}
+
+func (r *Runtime) ForPlatform(goos, goarch string) (Runtime, bool) {
+	if r == nil {
+		return Runtime{}, false
+	}
+	key := goos + "/" + goarch
+	if len(r.Platforms) > 0 {
+		p, ok := r.Platforms[key]
+		if !ok {
+			return Runtime{}, false
+		}
+		out := r.clone()
+		out.Archive = p.Archive
+		if p.DownloadURL != "" {
+			out.DownloadURL = p.DownloadURL
+		}
+		out.SHA256 = p.SHA256
+		out.Executable = p.Executable
+		return out, true
+	}
+	if !Supported(goos, goarch) {
+		return Runtime{}, false
+	}
+	return r.clone(), true
 }
 
 func (r *Runtime) EffectiveMaxArchiveBytes() int64 {
@@ -157,6 +190,7 @@ func (r *Runtime) clone() Runtime {
 	out.AllowedDownloadHosts = slices.Clone(r.AllowedDownloadHosts)
 	out.Argv = slices.Clone(r.Argv)
 	out.Environment = maps.Clone(r.Environment)
+	out.Platforms = maps.Clone(r.Platforms)
 	if r.Build != nil {
 		build := *r.Build
 		build.Argv = slices.Clone(r.Build.Argv)
@@ -227,6 +261,19 @@ func (m *Manifest) Lookup(id string) (Runtime, bool) {
 	return Runtime{}, false
 }
 
+func (m *Manifest) LookupForPlatform(id, goos, goarch string) (Runtime, bool) {
+	rt, ok := m.Lookup(id)
+	if !ok {
+		return Runtime{}, false
+	}
+	return rt.ForPlatform(goos, goarch)
+}
+
+func (m *Manifest) SupportsPlatform(id, goos, goarch string) bool {
+	_, ok := m.LookupForPlatform(id, goos, goarch)
+	return ok
+}
+
 func (m *Manifest) IDs() []string {
 	ids := make([]string, 0, len(m.runtimes))
 	for i := range m.runtimes {
@@ -253,6 +300,28 @@ func validateRuntime(runtime *Runtime) []error {
 	problems = append(problems, validateDownloadFields(label, runtime)...)
 	if !validExecutablePath(runtime.Executable) {
 		problems = append(problems, fmt.Errorf("%s executable must be a clean relative path", label))
+	}
+	for _, platKey := range slices.Sorted(maps.Keys(runtime.Platforms)) {
+		p := runtime.Platforms[platKey]
+		pLabel := fmt.Sprintf("%s platform %q", label, platKey)
+		if !strings.Contains(platKey, "/") {
+			problems = append(problems, fmt.Errorf("%s key must be os/arch", pLabel))
+		}
+		if !archiveNamePattern.MatchString(p.Archive) {
+			problems = append(problems, fmt.Errorf("%s archive is not a plain .tar.gz name", pLabel))
+		}
+		if !sha256HexPattern.MatchString(p.SHA256) {
+			problems = append(problems, fmt.Errorf("%s sha256 must be 64 lowercase hex characters", pLabel))
+		}
+		if !validExecutablePath(p.Executable) {
+			problems = append(problems, fmt.Errorf("%s executable must be a clean relative path", pLabel))
+		}
+		if p.DownloadURL != "" {
+			parsed, err := url.Parse(p.DownloadURL)
+			if err != nil || parsed.Scheme != "https" || strings.TrimSpace(parsed.Hostname()) == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+				problems = append(problems, fmt.Errorf("%s download_url must be a clean https URL", pLabel))
+			}
+		}
 	}
 	problems = append(problems, validateEnvironment(label, runtime.Environment)...)
 	if runtime.Build == nil {

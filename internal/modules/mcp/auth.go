@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,7 +29,7 @@ const metadataDocumentLimit = 64 * 1024
 
 type OAuthTokenStore interface {
 	Load() (TokenRecord, bool, error)
-	Store(record TokenRecord) error
+	Store(record *TokenRecord) error
 }
 
 type MemoryTokenStore struct {
@@ -47,10 +48,13 @@ func (s *MemoryTokenStore) Load() (TokenRecord, bool, error) {
 	return s.record, s.found, nil
 }
 
-func (s *MemoryTokenStore) Store(record TokenRecord) error {
+func (s *MemoryTokenStore) Store(record *TokenRecord) error {
+	if record == nil {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.record = record
+	s.record = *record
 	s.found = true
 	return nil
 }
@@ -171,6 +175,32 @@ func NewOAuthProvider(serverName, serverURL, clientID, clientSecret string, http
 	}, nil
 }
 
+func newPublicOAuthProvider(serverName, serverURL, clientID string, httpClient *http.Client, tokens OAuthTokenStore, fetch sdkauth.AuthorizationCodeFetcher) (*OAuthProvider, error) {
+	if strings.TrimSpace(serverName) == "" {
+		return nil, Errorf(ErrConfigInvalid, "server name must not be empty")
+	}
+	if strings.TrimSpace(serverURL) == "" {
+		return nil, Errorf(ErrConfigInvalid, "server url must not be empty")
+	}
+	if strings.TrimSpace(clientID) == "" {
+		return nil, Errorf(ErrConfigInvalid, "oauth client id must not be empty")
+	}
+	if httpClient == nil {
+		return nil, Errorf(ErrConfigInvalid, "http client must not be nil")
+	}
+	if tokens == nil {
+		return nil, Errorf(ErrConfigInvalid, "token store must not be nil")
+	}
+	return &OAuthProvider{
+		serverName: serverName,
+		serverURL:  serverURL,
+		clientID:   clientID,
+		httpClient: httpClient,
+		tokens:     tokens,
+		fetch:      fetch,
+	}, nil
+}
+
 func (p *OAuthProvider) storedSource(ctx context.Context) (oauth2.TokenSource, error) {
 	record, found, err := p.tokens.Load()
 	if err != nil {
@@ -212,19 +242,22 @@ func (p *OAuthProvider) isDisabled() bool {
 }
 
 func (p *OAuthProvider) credentials() *oauthex.ClientCredentials {
-	return &oauthex.ClientCredentials{
-		ClientID:         p.clientID,
-		ClientSecretAuth: &oauthex.ClientSecretAuth{ClientSecret: p.clientSec},
+	creds := &oauthex.ClientCredentials{
+		ClientID: p.clientID,
 	}
+	if p.clientSec != "" {
+		creds.ClientSecretAuth = &oauthex.ClientSecretAuth{ClientSecret: p.clientSec}
+	}
+	return creds
 }
 
-func persistentTokenSource(ctx context.Context, cfg *oauth2.Config, token *oauth2.Token, save func(TokenRecord) error) (oauth2.TokenSource, error) {
+func persistentTokenSource(ctx context.Context, cfg *oauth2.Config, token *oauth2.Token, save func(*TokenRecord) error) (oauth2.TokenSource, error) {
 	record := TokenRecord{AccessToken: token.AccessToken, TokenType: token.TokenType, Expiry: token.Expiry}
 	if token.RefreshToken != "" {
 		record.RefreshToken = token.RefreshToken
 	}
 	if save != nil {
-		if err := save(record); err != nil {
+		if err := save(&record); err != nil {
 			return nil, err
 		}
 	}
@@ -367,7 +400,7 @@ func (s *sanitizedTokenSource) Token() (*oauth2.Token, error) {
 type persistingTokenSource struct {
 	mu     sync.Mutex
 	source oauth2.TokenSource
-	save   func(TokenRecord) error
+	save   func(*TokenRecord) error
 	last   TokenRecord
 }
 
@@ -382,15 +415,25 @@ func (s *persistingTokenSource) Token() (*oauth2.Token, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if record != s.last {
+	if !tokenRecordsEqual(&record, &s.last) {
 		s.last = record
 		if s.save != nil {
-			if err := s.save(record); err != nil {
+			if err := s.save(&record); err != nil {
 				return nil, err
 			}
 		}
 	}
 	return token, nil
+}
+
+func tokenRecordsEqual(a, b *TokenRecord) bool {
+	return a.AccessToken == b.AccessToken &&
+		a.RefreshToken == b.RefreshToken &&
+		a.TokenType == b.TokenType &&
+		a.Expiry.Equal(b.Expiry) &&
+		a.ServerURL == b.ServerURL &&
+		a.Issuer == b.Issuer &&
+		slices.Equal(a.Scopes, b.Scopes)
 }
 
 type authorizationServerMetadata struct {

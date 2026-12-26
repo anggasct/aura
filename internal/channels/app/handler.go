@@ -106,6 +106,10 @@ type PersonaLookup interface {
 	ListPersonas() []PersonaSummary
 }
 
+type OwnerHaltGate interface {
+	IsHalted(ctx context.Context, ownerID string) (bool, error)
+}
+
 type StreamFrameHandler func(ctx context.Context, dev *appdevice.Device, frame *turn.HubFrame) error
 
 type HandlerOptions struct {
@@ -124,6 +128,8 @@ type HandlerOptions struct {
 	Personas              PersonaLookup
 	PersonaCatalog        PersonaCapabilitiesCatalogProvider
 	PluginsHub            PluginsHubProvider
+	Apps                  AppsProvider
+	OwnerHaltGate         OwnerHaltGate
 	Hub                   *turn.SessionHub
 	ApprovalCards         durable.ApprovalCardStore
 	ApprovalResolver      durable.ApprovalResolver
@@ -202,6 +208,9 @@ type Handler struct {
 	personas              PersonaLookup
 	personaCatalog        PersonaCapabilitiesCatalogProvider
 	pluginsHub            PluginsHubProvider
+	apps                  AppsProvider
+	ownerHaltGate         OwnerHaltGate
+	appsIdempotency       *appsIdempotencyCache
 	hub                   *turn.SessionHub
 	approvalCards         durable.ApprovalCardStore
 	approvalResolver      durable.ApprovalResolver
@@ -324,6 +333,9 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		personas:                 opts.Personas,
 		personaCatalog:           opts.PersonaCatalog,
 		pluginsHub:               opts.PluginsHub,
+		apps:                     opts.Apps,
+		ownerHaltGate:            opts.OwnerHaltGate,
+		appsIdempotency:          newAppsIdempotencyCache(),
 		hub:                      opts.Hub,
 		approvalCards:            opts.ApprovalCards,
 		approvalResolver:         opts.ApprovalResolver,
@@ -655,6 +667,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/v1/app/web/cli-login/redeem" && r.Method == http.MethodPost:
 		h.handleWebCLILoginRedeem(w, r)
 		return
+	case path == "/v1/app/oauth/client-metadata.json" && r.Method == http.MethodGet:
+		h.handleOAuthClientMetadata(w, r)
+		return
+	case path == "/v1/app/apps/oauth/callback" && r.Method == http.MethodGet:
+		h.handleAppOAuthCallbackUnified(w, r)
+		return
+	case strings.HasPrefix(path, "/v1/app/apps/"):
+		if appID, ok := isPublicAppOAuthCallbackPath(path, r.Method); ok {
+			h.handleAppOAuthCallback(w, r, appID)
+			return
+		}
 	case strings.HasPrefix(path, "/v1/app/plugins/"):
 		if pluginID, ok := isPublicPluginOAuthCallbackPath(path, r.Method); ok {
 			h.handlePluginOAuthCallback(w, r, pluginID)
@@ -769,6 +792,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.handlePersonaCapabilitiesCatalog(w, r)
+		return
+	case path == "/v1/app/apps":
+		h.routeApps(w, r, dev, "")
+		return
+	case strings.HasPrefix(path, "/v1/app/apps/"):
+		h.routeApps(w, r, dev, strings.TrimPrefix(path, "/v1/app/apps/"))
 		return
 	case strings.HasPrefix(path, "/v1/app/plugins/"):
 		if !requireOwnerConfigAdmin(w, dev) {

@@ -16,6 +16,10 @@ func main() {
 		os.Exit(sandbox.RunChild())
 		return
 	}
+	if isConnectorDispatch(os.Args) {
+		os.Exit(runBuiltInConnector(os.Args[2:]))
+		return
+	}
 	execPath, execErr := server.ResolveExecutablePath()
 	ctx, cancel := context.WithCancelCause(context.Background())
 	terms := make(chan os.Signal, 1)

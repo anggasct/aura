@@ -32,6 +32,7 @@ type ManagerOptions struct {
 	HTTPClient        *http.Client
 	EndpointPolicy    EndpointPolicy
 	SecretResolver    SecretResolver
+	Vault             VaultStore
 	SessionStarter    SessionStarter
 	Observer          Observer
 	Logger            *slog.Logger
@@ -49,6 +50,7 @@ type Manager struct {
 	httpClient        *http.Client
 	endpointPolicy    EndpointPolicy
 	secretResolver    SecretResolver
+	vault             VaultStore
 	sessionStarter    SessionStarter
 	observer          Observer
 	logger            *slog.Logger
@@ -114,6 +116,7 @@ func NewManager(opts *ManagerOptions) (*Manager, error) {
 		httpClient:        opts.HTTPClient,
 		endpointPolicy:    opts.EndpointPolicy,
 		secretResolver:    opts.SecretResolver,
+		vault:             opts.Vault,
 		sessionStarter:    opts.SessionStarter,
 		observer:          opts.Observer,
 		logger:            opts.Logger,
@@ -286,6 +289,7 @@ func (m *Manager) startServer(ctx context.Context, target *startTarget, transpor
 		WithHTTPClient(m.httpClient),
 		WithEndpointPolicy(m.endpointPolicy),
 		WithSecretResolver(m.secretResolver),
+		WithVaultStore(m.vault),
 		WithSessionStarter(m.sessionStarter),
 		WithObserver(m.observer),
 	}
@@ -522,6 +526,74 @@ func (m *Manager) pluginLock(id string) *sync.Mutex {
 		m.pluginMu[id] = lock
 	}
 	return lock
+}
+
+func (m *Manager) UpsertServer(ctx context.Context, srv *ServerConfig) error {
+	if ctx == nil {
+		return Errorf(ErrConfigInvalid, "context must not be nil")
+	}
+	if srv == nil || strings.TrimSpace(srv.Name) == "" {
+		return Errorf(ErrConfigInvalid, "server config with name is required")
+	}
+	if err := ValidateServer(srv, srv.Name); err != nil {
+		return err
+	}
+	cloned := *srv
+	cloned.Args = slices.Clone(srv.Args)
+	cloned.ReadOnlyPaths = slices.Clone(srv.ReadOnlyPaths)
+	cloned.EgressHosts = slices.Clone(srv.EgressHosts)
+	cloned.Capabilities = slices.Clone(srv.Capabilities)
+	if srv.Environment != nil {
+		cloned.Environment = maps.Clone(srv.Environment)
+	}
+	key := cloned.Name
+
+	lock := m.pluginLock("mcp:" + key)
+	lock.Lock()
+	defer lock.Unlock()
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return Errorf(ErrServerUnavailable, "manager is closed")
+	}
+	oldClient := m.clients[key]
+	oldTools := slices.Clone(m.registeredTools[key])
+	delete(m.clients, key)
+	delete(m.registeredTools, key)
+	delete(m.failures, key)
+	for _, name := range oldTools {
+		delete(m.toolOwners, name)
+	}
+	replaced := false
+	for i := range m.cfg.Servers {
+		if m.cfg.Servers[i].Name == cloned.Name {
+			m.cfg.Servers[i] = cloned
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		m.cfg.Servers = append(m.cfg.Servers, cloned)
+	}
+	transport := m.customTransports[key]
+	m.mu.Unlock()
+
+	if oldClient != nil {
+		_ = oldClient.DrainAndClose(ctx, defaultMCPDrainGrace)
+	}
+	if m.trustRegistry != nil {
+		if digest, dErr := ComputeConfigDigest(&cloned); dErr == nil {
+			_ = m.trustRegistry.ApproveConfig(ctx, cloned.Name, digest)
+		}
+	}
+	target := startTarget{key: key, server: &cloned}
+	err := m.startServer(ctx, &target, transport)
+	if err != nil {
+		m.recordOutcome(ctx, key, err)
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) UpsertPlugin(ctx context.Context, srv *PluginServer, drainGrace time.Duration) error {

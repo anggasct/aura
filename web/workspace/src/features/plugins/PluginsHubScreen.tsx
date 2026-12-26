@@ -18,6 +18,7 @@ import {
 import { AddMcpServerModal, type AddModalMode } from './AddMcpServerModal';
 import { PluginConnectModal } from './PluginConnectModal';
 import { PluginDetailsDrawer, type PluginDetailsTarget } from './PluginDetailsDrawer';
+import { signAndConnectApp } from './pluginConfigHelpers';
 
 type PluginsFilter = 'all' | 'connectors' | 'mcp' | 'skills';
 
@@ -35,6 +36,9 @@ function statusPillForPlugin(plugin: InstalledPluginItem): { label: string; tone
   if (!plugin.enabled) {
     return { label: 'Disabled', tone: '' };
   }
+  if (plugin.grant_status === 'partial') {
+    return { label: 'Rights not all given', tone: 'badge-warn' };
+  }
   switch (plugin.auth_status) {
     case 'connected':
       return { label: 'Connected', tone: 'badge-success' };
@@ -46,6 +50,19 @@ function statusPillForPlugin(plugin: InstalledPluginItem): { label: string; tone
       return { label: 'Auth Error', tone: 'badge-danger' };
     default:
       return { label: 'Active', tone: 'badge-success' };
+  }
+}
+
+function unavailableLabelForReason(reason?: string): string {
+  switch (reason) {
+    case 'needs_linux':
+      return 'Needs Linux';
+    case 'needs_browser_capability':
+      return 'Browser not enabled';
+    case 'unsupported_platform':
+      return 'Not available here';
+    default:
+      return 'Unavailable';
   }
 }
 
@@ -68,6 +85,7 @@ export function PluginsHubScreen({
   const [googleSetupOpen, setGoogleSetupOpen] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: 'success' | 'danger'; text: string } | null>(null);
+  const [showHowId, setShowHowId] = useState<string | null>(null);
 
   const loadCatalog = useCallback(async () => {
     setLoading(true);
@@ -138,6 +156,41 @@ export function PluginsHubScreen({
       setNotice(null);
       setBusyId(`discover:${item.id}`);
       try {
+        if (item.built_in || item.install_source === 'builtin') {
+          const defaultPersona = personas.find((p) => p.is_default)?.id || personas[0]?.id;
+          await signAndConnectApp(
+            client,
+            {
+              app_id: item.id,
+              kind: 'builtin',
+              ...(defaultPersona ? { enable_personas: [defaultPersona] } : {}),
+            },
+            { deviceId },
+          );
+          const next = await client.getPluginsCatalog();
+          setCatalog(next);
+          if (onPersonasChanged) {
+            await onPersonasChanged();
+          }
+          const installed = next.installed.plugins.find((p) => p.id === item.id);
+          if (installed && installed.auth_kind !== 'none' && installed.auth_status !== 'connected') {
+            setNotice({
+              kind: 'success',
+              text: `Added ${item.name}. Complete sign-in or credentials to start using it.`,
+            });
+            setGoogleSetupOpen(false);
+            setConnectPlugin(installed);
+          } else {
+            setNotice({
+              kind: 'success',
+              text: `Added ${item.name} and enabled it for Aura.`,
+            });
+            if (installed) {
+              setDetailsTarget({ kind: 'plugin', item: installed });
+            }
+          }
+          return;
+        }
         await client.executeOperation('plugin.install', {
           input: { ref: item.registry_ref || item.id },
         });
@@ -157,11 +210,45 @@ export function PluginsHubScreen({
           text:
             err instanceof Error
               ? err.message
-              : `Could not install ${item.name}. Check your curated registry connection or install manually.`,
+              : `Could not add ${item.name}. Check your connection or try again.`,
         });
       } finally {
         setBusyId(null);
       }
+    }
+  };
+
+  const handleUseBuiltIn = async (plugin: InstalledPluginItem) => {
+    setNotice(null);
+    setBusyId(`use-builtin:${plugin.id}`);
+    try {
+      await signAndConnectApp(
+        client,
+        {
+          app_id: plugin.id,
+          kind: 'builtin',
+          use_builtin: true,
+        },
+        { deviceId },
+      );
+      await loadCatalog();
+      if (onPersonasChanged) {
+        await onPersonasChanged();
+      }
+      setNotice({
+        kind: 'success',
+        text: `Switched ${plugin.name} back to Aura's built-in version.`,
+      });
+    } catch (err) {
+      setNotice({
+        kind: 'danger',
+        text:
+          err instanceof Error
+            ? err.message
+            : `Could not switch ${plugin.name} back to Aura's built-in version.`,
+      });
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -430,6 +517,22 @@ export function PluginsHubScreen({
                             <div className="row-actions" style={{ gap: 8, flexWrap: 'wrap' }}>
                               <strong>{plugin.name}</strong>
                               <span className={`badge ${pill.tone}`}>{pill.label}</span>
+                              {plugin.manual_override && (
+                                <>
+                                  <span className="badge" data-testid={`installed-plugin-override-${plugin.id}`}>
+                                    Your own version
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    disabled={busyId !== null}
+                                    data-testid={`installed-plugin-use-builtin-${plugin.id}`}
+                                    onClick={() => void handleUseBuiltIn(plugin)}
+                                  >
+                                    {busyId === `use-builtin:${plugin.id}` ? 'Switching…' : "Use Aura's version"}
+                                  </button>
+                                </>
+                              )}
                               {plugin.version && <span className="field-hint">v{plugin.version}</span>}
                             </div>
                             <div className="field-hint" style={{ marginTop: 2 }}>
@@ -594,17 +697,41 @@ export function PluginsHubScreen({
                             <div className="row-actions" style={{ gap: 6, flexWrap: 'wrap' }}>
                               <strong>{item.name}</strong>
                               <span className="badge">
-                                {item.kind === 'mcp_preset' ? 'MCP' : item.kind === 'skill' ? 'Skill' : 'Connector'}
+                                {item.kind === 'mcp_preset' ? 'MCP' : item.kind === 'skill' ? 'Skill' : item.built_in ? 'Built-in' : 'Connector'}
                               </span>
+                              {item.requires_managed_node && (
+                                <span className="badge" data-testid={`discover-helper-runtime-${item.id}`}>
+                                  Helper runtime needed ({item.helper_runtime_mb || 35} MB)
+                                </span>
+                              )}
                             </div>
                             <p className="field-hint" style={{ margin: '4px 0 0' }}>
                               {item.description}
                             </p>
+                            {item.unconfined && item.unconfined_warning && (
+                              <p className="field-hint plugin-warn-hint">
+                                {item.unconfined_warning}
+                              </p>
+                            )}
                           </div>
                           {item.installed ? (
                             <span className="badge badge-success" data-testid={`discover-installed-${item.id}`}>
                               Added
                             </span>
+                          ) : item.available === false ? (
+                            <div className="row-actions plugin-unavail-actions">
+                              <span className="badge badge-warn" data-testid={`discover-unavailable-${item.id}`}>
+                                {unavailableLabelForReason(item.unavailable_reason)}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                data-testid={`discover-show-how-${item.id}`}
+                                onClick={() => setShowHowId((prev) => (prev === item.id ? null : item.id))}
+                              >
+                                Show me how
+                              </button>
+                            </div>
                           ) : (
                             <button
                               type="button"
@@ -618,6 +745,15 @@ export function PluginsHubScreen({
                             </button>
                           )}
                         </div>
+                        {showHowId === item.id && item.available === false && (
+                          <div className="field-hint plugin-how-panel" data-testid={`discover-how-panel-${item.id}`}>
+                            {item.unavailable_reason === 'needs_linux'
+                              ? 'Built-in apps run inside Aura’s Linux privacy sandbox. Run Aura on a Linux computer or Linux virtual machine to connect this app.'
+                              : item.unavailable_reason === 'needs_browser_capability'
+                                ? 'Turn on Browser in Settings → Capabilities and restart Aura to use Playwright.'
+                                : 'This app’s helper runtime is currently only available on supported Linux computers.'}
+                          </div>
+                        )}
                         {item.tools_preview.length > 0 && (
                           <div className="row-actions" style={{ flexWrap: 'wrap', gap: 4 }}>
                             {item.tools_preview.slice(0, 4).map((t) => (

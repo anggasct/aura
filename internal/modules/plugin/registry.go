@@ -69,11 +69,16 @@ type Registry interface {
 type storedManifest struct {
 	Manifest     *Manifest `json:"manifest"`
 	BundleSHA256 string    `json:"bundle_sha256"`
+	BuiltIn      bool      `json:"built_in,omitempty"`
 }
 
 func encodeStored(manifest *Manifest, bundleSHA256 string) (string, error) {
+	return encodeStoredWithMode(manifest, bundleSHA256, false)
+}
+
+func encodeStoredWithMode(manifest *Manifest, bundleSHA256 string, builtIn bool) (string, error) {
 	normalized := manifest.normalized()
-	data, err := json.Marshal(&storedManifest{Manifest: &normalized, BundleSHA256: bundleSHA256})
+	data, err := json.Marshal(&storedManifest{Manifest: &normalized, BundleSHA256: bundleSHA256, BuiltIn: builtIn})
 	if err != nil {
 		return "", fault.New(ErrManifestInvalid, "the manifest cannot be encoded")
 	}
@@ -81,14 +86,19 @@ func encodeStored(manifest *Manifest, bundleSHA256 string) (string, error) {
 }
 
 func decodeStored(raw string) (*Manifest, string, error) {
+	manifest, bundleSHA256, _, err := decodeStoredMeta(raw)
+	return manifest, bundleSHA256, err
+}
+
+func decodeStoredMeta(raw string) (manifest *Manifest, bundleSHA256 string, builtIn bool, err error) {
 	decoder := json.NewDecoder(bytes.NewReader([]byte(raw)))
 	decoder.DisallowUnknownFields()
 	var stored storedManifest
 	if err := decoder.Decode(&stored); err != nil || stored.Manifest == nil || stored.BundleSHA256 == "" {
-		return nil, "", Errorf(ErrStorage, "a stored manifest is unreadable")
+		return nil, "", false, Errorf(ErrStorage, "a stored manifest is unreadable")
 	}
 	if err := stored.Manifest.Validate(); err != nil {
-		return nil, "", fault.New(ErrStorage, "a stored manifest no longer validates")
+		return nil, "", false, fault.New(ErrStorage, "a stored manifest no longer validates")
 	}
-	return stored.Manifest, stored.BundleSHA256, nil
+	return stored.Manifest, stored.BundleSHA256, stored.BuiltIn, nil
 }

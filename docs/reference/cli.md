@@ -96,7 +96,8 @@ These flags work with any `aura` command:
 | `aura interpreter` | `list`, `install <python\|javascript\|go\|all> [--archive <path>]`, `remove` — auto-download, SHA-256 verify, and manage Python, JavaScript, and Go code interpreter runtimes (also callable 1-click from Web/Mobile Operations) |
 | `aura browser` | `install [--archive <path>]`, `status`, `close`, `remove` — auto-download, SHA-256 verify, and manage the headless Chromium browser runtime (also callable 1-click from Web/Mobile Operations) |
 | `aura desktop` | `session`, `policy`, `inspect`, `screenshot`, `navigate`, `type`, `type-secret`, `act-batch`, `commit`, `audit`, `skill compile`, `panic-all` — manage virtual desktops and opt-in Aura Astral sessions across local and remote nodes |
-| `aura plugin` | `search`, `install`, `list`, `review`, `approve`, `login`, `logout`, `disable`, `reload`, `remove` — manage connector plugins |
+| `aura plugin` | `search`, `install`, `list`, `review`, `approve`, `login`, `logout`, `disable`, `reload`, `remove` — manage built-in and manual connector plugins |
+| `aura connector <id>` | Internal sandboxed connector entrypoint launched by Aura inside Linux Landlock + seccomp confinement (exits `2` if invoked directly outside the sandbox) |
 | `aura mcp` | `list`, `trust`, `serve` — review external MCP tool servers and serve allowlisted Aura features over MCP |
 | `aura memory` | Inspect, search, consolidate, approve/retire playbooks, and delete memories |
 | `aura profile` | Inspect (`list [--limit 1..500]`, `show`, `query`, `timeline`, `entities`), confirm, and manage learned owner preferences |

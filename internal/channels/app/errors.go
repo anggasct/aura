@@ -38,6 +38,12 @@ const (
 	ErrorCodeSetupCheckRequired    ErrorCode = "setup_check_required"
 	ErrorCodeSetupAlreadyFinished  ErrorCode = "setup_already_finished"
 	ErrorCodePushNotAvailable      ErrorCode = "push_not_available"
+	ErrorCodeOAuthStateInvalid     ErrorCode = "oauth_state_invalid"
+	ErrorCodeOAuthStateExpired     ErrorCode = "oauth_state_expired"
+	ErrorCodeOAuthAccountChanged   ErrorCode = "oauth_account_changed"
+	ErrorCodeOAuthIssuerChanged    ErrorCode = "oauth_issuer_changed"
+	ErrorCodeAppUnavailable        ErrorCode = "app_unavailable"
+	ErrorCodeAuraStopped           ErrorCode = "aura_stopped"
 )
 
 func invalidArg(msg string) error {

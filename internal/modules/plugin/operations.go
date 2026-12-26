@@ -446,8 +446,15 @@ func (o *Operations) install(ctx context.Context, call *operation.Call) (operati
 		source    = "local"
 	)
 	if strings.TrimSpace(in.Ref) != "" {
-		source = "registry"
-		result, performed, err = o.installFromRegistry(ctx, in.Ref)
+		cleanRef := strings.TrimSpace(in.Ref)
+		if o.service.HasBuiltIn(cleanRef) && (o.registry == nil || !o.registry.Enabled()) {
+			source = "builtin"
+			result, err = o.service.InstallBuiltIn(ctx, cleanRef, nil)
+			performed = err == nil
+		} else {
+			source = "registry"
+			result, performed, err = o.installFromRegistry(ctx, cleanRef)
+		}
 	} else {
 		dir, dirErr := call.Dir(ctx, "path")
 		if dirErr != nil {

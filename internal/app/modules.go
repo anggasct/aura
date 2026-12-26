@@ -58,6 +58,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/terminal"
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
 	"github.com/anggasct/aura/internal/modules/ambient"
+	"github.com/anggasct/aura/internal/modules/apps"
 	"github.com/anggasct/aura/internal/modules/archive"
 	artifactsmod "github.com/anggasct/aura/internal/modules/artifacts"
 	"github.com/anggasct/aura/internal/modules/attachments"
@@ -70,6 +71,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
+	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
@@ -145,6 +147,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/privacy"
 	auraregistry "github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/resilience"
+	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/selfupdate"
@@ -171,6 +174,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/vision"
 	"github.com/anggasct/aura/internal/platform/wallclock"
 	"github.com/anggasct/aura/internal/platform/workspace"
+	builtinplugins "github.com/anggasct/aura/plugins"
 )
 
 const (
@@ -7019,6 +7023,7 @@ type appWorkspaceWiring struct {
 	agentRegistry          *auraagent.Registry
 	mcpMod                 *mcp.Module
 	knowledgeSvc           *knowledge.Service
+	ownerHaltGate          appchannel.OwnerHaltGate
 }
 
 type appPersonaCapabilitiesCatalogProvider struct {
@@ -7371,14 +7376,25 @@ func (p *appRuntimeMetaProvider) RuntimeMeta(ctx context.Context) appchannel.Ser
 }
 
 type appPluginsHubProvider struct {
-	cfg            *appconfig.Config
-	liveCfg        *atomic.Pointer[appconfig.Config]
-	plugins        *plugin.Service
-	pluginMod      *plugin.Module
-	registryClient *auraregistry.Client
-	skillsEngine   *skills.Engine
-	agentRegistry  *auraagent.Registry
-	mcpMod         *mcp.Module
+	cfg                 *appconfig.Config
+	liveCfg             *atomic.Pointer[appconfig.Config]
+	db                  *sql.DB
+	dataRoot            string
+	activeCapabilities  []string
+	plugins             *plugin.Service
+	pluginMod           *plugin.Module
+	registryClient      *auraregistry.Client
+	skillsEngine        *skills.Engine
+	agentRegistry       *auraagent.Registry
+	mcpMod              *mcp.Module
+	configStore         *configcontrol.Store
+	vault               *vaultStoreAdapter
+	appsStore           *apps.Store
+	remoteOAuth         *mcp.RemoteOAuthManager
+	npmInstaller        *apps.NPMPackageInstaller
+	githubAPIBaseURL    string
+	validationClient    *http.Client
+	hostPostureOverride *apps.HostPosture
 }
 
 func (p *appPluginsHubProvider) currentConfig() *appconfig.Config {
@@ -7425,10 +7441,41 @@ func (p *appPluginsHubProvider) PluginsCatalog(ctx context.Context) (appchannel.
 				Digest:          s.DigestPrefix,
 				AuthKind:        "none",
 				AuthStatus:      "none",
+				BuiltIn:         s.BuiltIn,
+				ManualOverride:  s.ManualOverride,
 				RequiredSecrets: []appchannel.PluginSecretRequirement{},
 				Egress:          []string{},
 				Tools:           []appchannel.PluginToolSummary{},
 				EnabledPersonas: slices.Clone(personasByPlugin[s.ID]),
+			}
+			if p.appsStore != nil {
+				if st, found, stErr := p.appsStore.GetState(ctx, s.ID); stErr == nil && found {
+					item.AccountLabel = st.AccountLabel
+					if len(st.GrantedScopes) > 0 {
+						item.GrantStatus = auth.GrantStatusFull
+						if manifest, mErr := p.plugins.BuiltInManifestParsed(s.ID); mErr == nil && manifest != nil {
+							for _, sc := range manifest.Auth.Scopes {
+								if sc == "openid" || strings.HasSuffix(sc, "userinfo.email") {
+									continue
+								}
+								if !slices.Contains(st.GrantedScopes, sc) {
+									item.MissingScopes = append(item.MissingScopes, sc)
+								}
+							}
+							if len(item.MissingScopes) > 0 {
+								item.GrantStatus = auth.GrantStatusPartial
+								for ti := range manifest.Tools {
+									for _, sc := range manifest.Tools[ti].Scopes {
+										if slices.Contains(item.MissingScopes, sc) {
+											item.DisabledFunctions = append(item.DisabledFunctions, manifest.Tools[ti].Name)
+											break
+										}
+									}
+								}
+							}
+						}
+					}
+				}
 			}
 			rev, revErr := p.plugins.Review(ctx, s.ID)
 			if revErr == nil && rev != nil {
@@ -7527,7 +7574,7 @@ func (p *appPluginsHubProvider) PluginsCatalog(ctx context.Context) (appchannel.
 		}
 	}
 
-	discover := buildBuiltInDiscoverCatalog(ctx, p.plugins, installedPluginIDs, installedMCPNames, googleConfigured)
+	discover := buildBuiltInDiscoverCatalog(ctx, p.plugins, p.hostPosture(), installedPluginIDs, installedMCPNames, googleConfigured)
 	discoverIdxByID := make(map[string]int, len(discover))
 	for i := range discover {
 		discoverIdxByID[discover[i].Kind+":"+discover[i].ID] = i
@@ -7660,48 +7707,46 @@ func (p *appPluginsHubProvider) StartPluginOAuth(ctx context.Context, pluginID, 
 }
 
 func (p *appPluginsHubProvider) CompletePluginOAuthCallback(ctx context.Context, pluginID string, params appchannel.PluginOAuthCallbackParams) (bool, error) {
-	if p == nil || p.plugins == nil {
-		return false, fault.New(appchannel.ErrorCodeUnavailable, "plugin service is unavailable")
+	if _, err := p.CompleteAppOAuthCallback(ctx, pluginID, params); err != nil {
+		return false, err
 	}
-	if err := p.plugins.CompleteWebOAuthCallback(ctx, pluginID, auth.WebLoginCallbackInput{
-		State:         params.State,
-		Code:          params.Code,
-		Issuers:       params.Issuers,
-		ProviderError: params.ProviderError,
-	}); err != nil {
-		return false, mapPluginHubError(err)
-	}
-	if p.pluginMod != nil {
-		reloaded, _ := p.pluginMod.ReconcilePlugin(ctx, pluginID)
-		return reloaded, nil
-	}
-	return false, nil
+	return p.pluginMod != nil, nil
 }
 
 func (p *appPluginsHubProvider) CompletePluginOAuthPaste(ctx context.Context, pluginID, state, callbackURL string) (bool, error) {
-	if p == nil || p.plugins == nil {
-		return false, fault.New(appchannel.ErrorCodeUnavailable, "plugin service is unavailable")
+	if _, err := p.CompleteAppOAuthPaste(ctx, pluginID, &appchannel.AppOAuthCompleteRequest{
+		State:       state,
+		CallbackURL: callbackURL,
+	}, false); err != nil {
+		return false, err
 	}
-	if err := p.plugins.CompleteWebOAuthPaste(ctx, pluginID, state, callbackURL); err != nil {
-		return false, mapPluginHubError(err)
-	}
-	if p.pluginMod != nil {
-		reloaded, _ := p.pluginMod.ReconcilePlugin(ctx, pluginID)
-		return reloaded, nil
-	}
-	return false, nil
+	return p.pluginMod != nil, nil
 }
 
 func mapPluginHubError(err error) error {
 	switch {
-	case fault.HasCode(err, plugin.ErrNotFound):
+	case fault.HasCode(err, plugin.ErrNotFound), fault.HasCode(err, apps.ErrNotFound):
 		return fault.New(appchannel.ErrorCodeNotFound, err.Error())
-	case fault.HasCode(err, plugin.ErrInvalidArgument), fault.HasCode(err, auth.ErrInvalid):
+	case fault.HasCode(err, auth.ErrStateExpired), fault.HasCode(err, mcp.ErrStateExpired):
+		return fault.New(appchannel.ErrorCodeOAuthStateExpired, err.Error())
+	case fault.HasCode(err, auth.ErrStateInvalid), fault.HasCode(err, mcp.ErrStateInvalid):
+		return fault.New(appchannel.ErrorCodeOAuthStateInvalid, err.Error())
+	case fault.HasCode(err, auth.ErrAccountChanged):
+		return fault.New(appchannel.ErrorCodeOAuthAccountChanged, err.Error())
+	case fault.HasCode(err, auth.ErrIssuerChanged), fault.HasCode(err, mcp.ErrIssuerChanged):
+		return fault.New(appchannel.ErrorCodeOAuthIssuerChanged, err.Error())
+	case fault.HasCode(err, apps.ErrAppUnavailable):
+		return fault.New(appchannel.ErrorCodeAppUnavailable, err.Error())
+	case fault.HasCode(err, auth.ErrRateLimited), fault.HasCode(err, mcp.ErrRateLimited):
+		return fault.New(appchannel.ErrorCodeRateLimited, err.Error())
+	case fault.HasCode(err, mcp.ErrEgressDenied), fault.HasCode(err, apps.ErrValidationFailed), fault.HasCode(err, mcp.ErrServerUnavailable):
+		return fault.New(appchannel.ErrorCodeConnectionFailed, err.Error())
+	case fault.HasCode(err, plugin.ErrInvalidArgument), fault.HasCode(err, auth.ErrInvalid), fault.HasCode(err, mcp.ErrConfigInvalid), fault.HasCode(err, apps.ErrInvalidArgument):
 		return fault.New(appchannel.ErrorCodeInvalidArgument, err.Error())
 	case fault.HasCode(err, plugin.ErrSurfacePending):
 		return fault.New(appchannel.ErrorCodeConflict, err.Error())
-	case fault.HasCode(err, auth.ErrUnavailable):
-		return fault.New(appchannel.ErrorCodeRateLimited, err.Error())
+	case fault.HasCode(err, auth.ErrUnavailable), fault.HasCode(err, apps.ErrUnavailable):
+		return fault.New(appchannel.ErrorCodeUnavailable, err.Error())
 	default:
 		return fault.New(appchannel.ErrorCodeOperationFailed, err.Error())
 	}
@@ -7845,20 +7890,8 @@ func latestRegistryVersion(versions []auraregistry.VersionEntry) string {
 	return ""
 }
 
-func resolveHostExecutable(name string) string {
-	found, err := exec.LookPath(name)
-	if err != nil || strings.TrimSpace(found) == "" {
-		return ""
-	}
-	abs, err := filepath.Abs(found)
-	if err != nil || !filepath.IsAbs(abs) {
-		return ""
-	}
-	return filepath.Clean(abs)
-}
-
-func buildBuiltInDiscoverCatalog(ctx context.Context, svc *plugin.Service, installedPlugins, installedMCP map[string]bool, googleConfigured bool) []appchannel.DiscoverPluginItem {
-	npxCommand := resolveHostExecutable("npx")
+func buildBuiltInDiscoverCatalog(ctx context.Context, svc *plugin.Service, host apps.HostPosture, installedPlugins, installedMCP map[string]bool, googleConfigured bool) []appchannel.DiscoverPluginItem {
+	connAvail, connReason := apps.BuiltInConnectorAvailability(host)
 	googleSecrets := []appchannel.PluginSecretRequirement{
 		{
 			Name:        "client_id",
@@ -7888,115 +7921,140 @@ func buildBuiltInDiscoverCatalog(ctx context.Context, svc *plugin.Service, insta
 		v, err := auth.NewSecretResolver().ResolveSecret(ctx, ref)
 		return err == nil && strings.TrimSpace(v) != ""
 	}
-	return []appchannel.DiscoverPluginItem{
+	isManual := func(id string) bool {
+		return svc != nil && svc.IsManualOverride(ctx, id)
+	}
+	boolPtr := func(v bool) *bool { return &v }
+	builtInItems := []appchannel.DiscoverPluginItem{
 		{
-			ID:              "gmail",
-			Kind:            "connector",
-			Category:        "google_workspace",
-			CategoryLabel:   "Google Workspace",
-			Name:            "Gmail",
-			Description:     "Search, read, draft, and send emails with per-send owner approval.",
-			IconKey:         "mail",
-			AuthKind:        "oauth2",
-			InstallSource:   "registry",
-			RegistryRef:     "gmail",
-			Installed:       installedPlugins["gmail"],
-			RequiredSecrets: googleSecrets,
-			Egress:          []string{"gmail.googleapis.com", "oauth2.googleapis.com"},
-			ToolsPreview:    []string{"Search", "Read", "Draft", "Send"},
+			ID:                "gmail",
+			Kind:              "connector",
+			Category:          "google_workspace",
+			CategoryLabel:     "Google Workspace",
+			Name:              "Gmail",
+			Description:       "Search, read, draft, and send emails with per-send owner approval.",
+			IconKey:           "mail",
+			AuthKind:          "oauth2",
+			InstallSource:     "builtin",
+			Installed:         installedPlugins["gmail"],
+			Available:         boolPtr(connAvail),
+			UnavailableReason: connReason,
+			BuiltIn:           true,
+			ManualOverride:    isManual("gmail"),
+			RequiredSecrets:   googleSecrets,
+			Egress:            []string{"gmail.googleapis.com", "oauth2.googleapis.com"},
+			ToolsPreview:      []string{"Search", "Read", "Draft", "Send"},
 		},
 		{
-			ID:              "google-drive",
-			Kind:            "connector",
-			Category:        "google_workspace",
-			CategoryLabel:   "Google Workspace",
-			Name:            "Google Drive",
-			Description:     "Search, read, export, and upload files in Google Drive.",
-			IconKey:         "drive",
-			AuthKind:        "oauth2",
-			InstallSource:   "registry",
-			RegistryRef:     "google-drive",
-			Installed:       installedPlugins["google-drive"],
-			RequiredSecrets: googleSecrets,
-			Egress:          []string{"www.googleapis.com", "oauth2.googleapis.com"},
-			ToolsPreview:    []string{"Search", "List", "Read", "Upload"},
+			ID:                "google-drive",
+			Kind:              "connector",
+			Category:          "google_workspace",
+			CategoryLabel:     "Google Workspace",
+			Name:              "Google Drive",
+			Description:       "Search, read, export, and upload files in Google Drive.",
+			IconKey:           "drive",
+			AuthKind:          "oauth2",
+			InstallSource:     "builtin",
+			Installed:         installedPlugins["google-drive"],
+			Available:         boolPtr(connAvail),
+			UnavailableReason: connReason,
+			BuiltIn:           true,
+			ManualOverride:    isManual("google-drive"),
+			RequiredSecrets:   googleSecrets,
+			Egress:            []string{"www.googleapis.com", "oauth2.googleapis.com"},
+			ToolsPreview:      []string{"Search", "List", "Read", "Upload"},
 		},
 		{
-			ID:              "google-calendar",
-			Kind:            "connector",
-			Category:        "google_workspace",
-			CategoryLabel:   "Google Workspace",
-			Name:            "Google Calendar",
-			Description:     "Check availability, list events, and create or update calendar invites.",
-			IconKey:         "calendar",
-			AuthKind:        "oauth2",
-			InstallSource:   "registry",
-			RegistryRef:     "google-calendar",
-			Installed:       installedPlugins["google-calendar"],
-			RequiredSecrets: googleSecrets,
-			Egress:          []string{"www.googleapis.com", "oauth2.googleapis.com"},
-			ToolsPreview:    []string{"List Events", "Free/Busy", "Create Event", "Update Event"},
+			ID:                "google-calendar",
+			Kind:              "connector",
+			Category:          "google_workspace",
+			CategoryLabel:     "Google Workspace",
+			Name:              "Google Calendar",
+			Description:       "Check availability, list events, and create or update calendar invites.",
+			IconKey:           "calendar",
+			AuthKind:          "oauth2",
+			InstallSource:     "builtin",
+			Installed:         installedPlugins["google-calendar"],
+			Available:         boolPtr(connAvail),
+			UnavailableReason: connReason,
+			BuiltIn:           true,
+			ManualOverride:    isManual("google-calendar"),
+			RequiredSecrets:   googleSecrets,
+			Egress:            []string{"www.googleapis.com", "oauth2.googleapis.com"},
+			ToolsPreview:      []string{"List Events", "Free/Busy", "Create Event", "Update Event"},
 		},
 		{
-			ID:              "google-sheets",
-			Kind:            "connector",
-			Category:        "google_workspace",
-			CategoryLabel:   "Google Workspace",
-			Name:            "Google Sheets",
-			Description:     "Read spreadsheet ranges and append or update rows with approval.",
-			IconKey:         "sheet",
-			AuthKind:        "oauth2",
-			InstallSource:   "registry",
-			RegistryRef:     "google-sheets",
-			Installed:       installedPlugins["google-sheets"],
-			RequiredSecrets: googleSecrets,
-			Egress:          []string{"sheets.googleapis.com", "oauth2.googleapis.com"},
-			ToolsPreview:    []string{"Get Metadata", "Read Range", "Append Rows", "Update Range"},
+			ID:                "google-sheets",
+			Kind:              "connector",
+			Category:          "google_workspace",
+			CategoryLabel:     "Google Workspace",
+			Name:              "Google Sheets",
+			Description:       "Read spreadsheet ranges and append or update rows with approval.",
+			IconKey:           "sheet",
+			AuthKind:          "oauth2",
+			InstallSource:     "builtin",
+			Installed:         installedPlugins["google-sheets"],
+			Available:         boolPtr(connAvail),
+			UnavailableReason: connReason,
+			BuiltIn:           true,
+			ManualOverride:    isManual("google-sheets"),
+			RequiredSecrets:   googleSecrets,
+			Egress:            []string{"sheets.googleapis.com", "oauth2.googleapis.com"},
+			ToolsPreview:      []string{"Get Metadata", "Read Range", "Append Rows", "Update Range"},
 		},
 		{
-			ID:              "google-contacts",
-			Kind:            "connector",
-			Category:        "google_workspace",
-			CategoryLabel:   "Google Workspace",
-			Name:            "Google Contacts",
-			Description:     "Search and manage people in your Google Contacts address book.",
-			IconKey:         "contacts",
-			AuthKind:        "oauth2",
-			InstallSource:   "registry",
-			RegistryRef:     "google-contacts",
-			Installed:       installedPlugins["google-contacts"],
-			RequiredSecrets: googleSecrets,
-			Egress:          []string{"people.googleapis.com", "oauth2.googleapis.com"},
-			ToolsPreview:    []string{"Search Contacts", "Get Contact", "Create Contact"},
+			ID:                "google-contacts",
+			Kind:              "connector",
+			Category:          "google_workspace",
+			CategoryLabel:     "Google Workspace",
+			Name:              "Google Contacts",
+			Description:       "Search and manage people in your Google Contacts address book.",
+			IconKey:           "contacts",
+			AuthKind:          "oauth2",
+			InstallSource:     "builtin",
+			Installed:         installedPlugins["google-contacts"],
+			Available:         boolPtr(connAvail),
+			UnavailableReason: connReason,
+			BuiltIn:           true,
+			ManualOverride:    isManual("google-contacts"),
+			RequiredSecrets:   googleSecrets,
+			Egress:            []string{"people.googleapis.com", "oauth2.googleapis.com"},
+			ToolsPreview:      []string{"Search Contacts", "Get Contact", "Create Contact"},
 		},
 		{
-			ID:              "google-tasks",
-			Kind:            "connector",
-			Category:        "google_workspace",
-			CategoryLabel:   "Google Workspace",
-			Name:            "Google Tasks",
-			Description:     "List task lists and create, update, or complete Google Tasks.",
-			IconKey:         "tasks",
-			AuthKind:        "oauth2",
-			InstallSource:   "registry",
-			RegistryRef:     "google-tasks",
-			Installed:       installedPlugins["google-tasks"],
-			RequiredSecrets: googleSecrets,
-			Egress:          []string{"tasks.googleapis.com", "oauth2.googleapis.com"},
-			ToolsPreview:    []string{"List Lists", "List Tasks", "Create Task", "Complete Task"},
+			ID:                "google-tasks",
+			Kind:              "connector",
+			Category:          "google_workspace",
+			CategoryLabel:     "Google Workspace",
+			Name:              "Google Tasks",
+			Description:       "List task lists and create, update, or complete Google Tasks.",
+			IconKey:           "tasks",
+			AuthKind:          "oauth2",
+			InstallSource:     "builtin",
+			Installed:         installedPlugins["google-tasks"],
+			Available:         boolPtr(connAvail),
+			UnavailableReason: connReason,
+			BuiltIn:           true,
+			ManualOverride:    isManual("google-tasks"),
+			RequiredSecrets:   googleSecrets,
+			Egress:            []string{"tasks.googleapis.com", "oauth2.googleapis.com"},
+			ToolsPreview:      []string{"List Lists", "List Tasks", "Create Task", "Complete Task"},
 		},
 		{
-			ID:            "github",
-			Kind:          "connector",
-			Category:      "developer_tools",
-			CategoryLabel: "Developer Tools",
-			Name:          "GitHub",
-			Description:   "Inspect pull requests, diffs, issues, and CI status, or comment and merge with approval.",
-			IconKey:       "github",
-			AuthKind:      "static_secret",
-			InstallSource: "registry",
-			RegistryRef:   "github",
-			Installed:     installedPlugins["github"],
+			ID:                "github",
+			Kind:              "connector",
+			Category:          "developer_tools",
+			CategoryLabel:     "Developer Tools",
+			Name:              "GitHub",
+			Description:       "Inspect pull requests, diffs, issues, and CI status, or comment and merge with approval.",
+			IconKey:           "github",
+			AuthKind:          "static_secret",
+			InstallSource:     "builtin",
+			Installed:         installedPlugins["github"],
+			Available:         boolPtr(connAvail),
+			UnavailableReason: connReason,
+			BuiltIn:           true,
+			ManualOverride:    isManual("github"),
 			RequiredSecrets: []appchannel.PluginSecretRequirement{
 				{
 					Name:        "token",
@@ -8012,17 +8070,20 @@ func buildBuiltInDiscoverCatalog(ctx context.Context, svc *plugin.Service, insta
 			ToolsPreview: []string{"List PRs", "Get PR Diff", "Get CI Status", "Create PR", "Merge"},
 		},
 		{
-			ID:            "caldav",
-			Kind:          "connector",
-			Category:      "personal_standards",
-			CategoryLabel: "Personal & Open Standards",
-			Name:          "CalDAV",
-			Description:   "Connect Nextcloud, Fastmail, iCloud, or Radicale calendars and tasks.",
-			IconKey:       "calendar",
-			AuthKind:      "basic",
-			InstallSource: "registry",
-			RegistryRef:   "caldav",
-			Installed:     installedPlugins["caldav"],
+			ID:                "caldav",
+			Kind:              "connector",
+			Category:          "personal_standards",
+			CategoryLabel:     "Personal & Open Standards",
+			Name:              "CalDAV",
+			Description:       "Connect Nextcloud, Fastmail, iCloud, or Radicale calendars and tasks.",
+			IconKey:           "calendar",
+			AuthKind:          "basic",
+			InstallSource:     "builtin",
+			Installed:         installedPlugins["caldav"],
+			Available:         boolPtr(connAvail),
+			UnavailableReason: connReason,
+			BuiltIn:           true,
+			ManualOverride:    isManual("caldav"),
 			RequiredSecrets: []appchannel.PluginSecretRequirement{
 				{Name: "username", Label: "CalDAV Username", Ref: "env://AURA_CALDAV_USERNAME", VaultName: "aura_caldav_username", Configured: hasSecret("env://AURA_CALDAV_USERNAME"), Secret: false},
 				{Name: "password", Label: "App-Specific Password", Ref: "env://AURA_CALDAV_PASSWORD", VaultName: "aura_caldav_password", Configured: hasSecret("env://AURA_CALDAV_PASSWORD"), Secret: true},
@@ -8031,17 +8092,20 @@ func buildBuiltInDiscoverCatalog(ctx context.Context, svc *plugin.Service, insta
 			ToolsPreview: []string{"List Calendars", "List Events", "Create Event", "Create Task"},
 		},
 		{
-			ID:            "carddav",
-			Kind:          "connector",
-			Category:      "personal_standards",
-			CategoryLabel: "Personal & Open Standards",
-			Name:          "CardDAV",
-			Description:   "Connect self-hosted or standards-compliant CardDAV address books.",
-			IconKey:       "contacts",
-			AuthKind:      "basic",
-			InstallSource: "registry",
-			RegistryRef:   "carddav",
-			Installed:     installedPlugins["carddav"],
+			ID:                "carddav",
+			Kind:              "connector",
+			Category:          "personal_standards",
+			CategoryLabel:     "Personal & Open Standards",
+			Name:              "CardDAV",
+			Description:       "Connect self-hosted or standards-compliant CardDAV address books.",
+			IconKey:           "contacts",
+			AuthKind:          "basic",
+			InstallSource:     "builtin",
+			Installed:         installedPlugins["carddav"],
+			Available:         boolPtr(connAvail),
+			UnavailableReason: connReason,
+			BuiltIn:           true,
+			ManualOverride:    isManual("carddav"),
 			RequiredSecrets: []appchannel.PluginSecretRequirement{
 				{Name: "username", Label: "CardDAV Username", Ref: "env://AURA_CARDDAV_USERNAME", VaultName: "aura_carddav_username", Configured: hasSecret("env://AURA_CARDDAV_USERNAME"), Secret: false},
 				{Name: "password", Label: "App-Specific Password", Ref: "env://AURA_CARDDAV_PASSWORD", VaultName: "aura_carddav_password", Configured: hasSecret("env://AURA_CARDDAV_PASSWORD"), Secret: true},
@@ -8049,192 +8113,57 @@ func buildBuiltInDiscoverCatalog(ctx context.Context, svc *plugin.Service, insta
 			Egress:       []string{},
 			ToolsPreview: []string{"List Address Books", "Search Contacts", "Create Contact"},
 		},
-		{
-			ID:            "context7",
-			Kind:          "mcp_preset",
-			Category:      "curated_mcp",
-			CategoryLabel: "Curated MCP Presets",
-			Name:          "Context7",
-			Description:   "Pull up-to-date library documentation and version-specific code examples.",
-			IconKey:       "book",
-			AuthKind:      "none",
-			InstallSource: "mcp_preset",
-			Installed:     installedMCP["context7"],
-			MCPPreset: &appchannel.MCPPresetTemplate{
-				Name:                 "context7",
-				Transport:            "stdio",
-				Command:              npxCommand,
-				Args:                 []string{"-y", "@upstash/context7-mcp"},
-				RequiresLocalRuntime: true,
-			},
-			RequiredSecrets: []appchannel.PluginSecretRequirement{},
-			Egress:          []string{},
-			ToolsPreview:    []string{"Resolve Library ID", "Get Library Docs"},
-		},
-		{
-			ID:            "playwright",
-			Kind:          "mcp_preset",
-			Category:      "curated_mcp",
-			CategoryLabel: "Curated MCP Presets",
-			Name:          "Playwright",
-			Description:   "Automate real browser tabs, inspect accessibility trees, and test web flows.",
-			IconKey:       "globe",
-			AuthKind:      "none",
-			InstallSource: "mcp_preset",
-			Installed:     installedMCP["playwright"],
-			MCPPreset: &appchannel.MCPPresetTemplate{
-				Name:                 "playwright",
-				Transport:            "stdio",
-				Command:              npxCommand,
-				Args:                 []string{"-y", "@playwright/mcp@latest"},
-				RequiresLocalRuntime: true,
-			},
-			RequiredSecrets: []appchannel.PluginSecretRequirement{},
-			Egress:          []string{},
-			ToolsPreview:    []string{"Navigate", "Click", "Fill Form", "Snapshot"},
-		},
-		{
-			ID:            "notion",
-			Kind:          "mcp_preset",
-			Category:      "curated_mcp",
-			CategoryLabel: "Curated MCP Presets",
-			Name:          "Notion",
-			Description:   "Search, read, and update Notion pages, databases, and specs via MCP.",
-			IconKey:       "doc",
-			AuthKind:      "static_secret",
-			InstallSource: "mcp_preset",
-			Installed:     installedMCP["notion"],
-			MCPPreset: &appchannel.MCPPresetTemplate{
-				Name:      "notion",
-				Transport: "streamable_http",
-				URL:       "https://mcp.notion.com/mcp",
-				EnvPlaceholders: []appchannel.MCPPresetEnvPlaceholder{
-					{Key: "NOTION_TOKEN", Label: "Notion Integration Token", VaultName: "aura_mcp_notion_token", Placeholder: "ntn_...", Required: true},
-				},
-			},
-			RequiredSecrets: []appchannel.PluginSecretRequirement{},
-			Egress:          []string{"mcp.notion.com"},
-			ToolsPreview:    []string{"Search Pages", "Read Page", "Query Database"},
-		},
-		{
-			ID:            "supabase",
-			Kind:          "mcp_preset",
-			Category:      "curated_mcp",
-			CategoryLabel: "Curated MCP Presets",
-			Name:          "Supabase",
-			Description:   "Inspect tables, run SQL queries, and manage Supabase projects via MCP.",
-			IconKey:       "database",
-			AuthKind:      "static_secret",
-			InstallSource: "mcp_preset",
-			Installed:     installedMCP["supabase"],
-			MCPPreset: &appchannel.MCPPresetTemplate{
-				Name:                 "supabase",
-				Transport:            "stdio",
-				Command:              npxCommand,
-				Args:                 []string{"-y", "@supabase/mcp-server-supabase@latest"},
-				RequiresLocalRuntime: true,
-				EnvPlaceholders: []appchannel.MCPPresetEnvPlaceholder{
-					{Key: "SUPABASE_ACCESS_TOKEN", Label: "Supabase Access Token", VaultName: "aura_mcp_supabase_token", Placeholder: "sbp_...", Required: true},
-				},
-			},
-			RequiredSecrets: []appchannel.PluginSecretRequirement{},
-			Egress:          []string{},
-			ToolsPreview:    []string{"List Tables", "Execute SQL", "List Projects"},
-		},
-		{
-			ID:            "linear",
-			Kind:          "mcp_preset",
-			Category:      "curated_mcp",
-			CategoryLabel: "Curated MCP Presets",
-			Name:          "Linear",
-			Description:   "Track issues, triage cycles, and update Linear project status via MCP.",
-			IconKey:       "layers",
-			AuthKind:      "static_secret",
-			InstallSource: "mcp_preset",
-			Installed:     installedMCP["linear"],
-			MCPPreset: &appchannel.MCPPresetTemplate{
-				Name:      "linear",
-				Transport: "streamable_http",
-				URL:       "https://mcp.linear.app/mcp",
-				EnvPlaceholders: []appchannel.MCPPresetEnvPlaceholder{
-					{Key: "LINEAR_API_KEY", Label: "Linear API Key", VaultName: "aura_mcp_linear_api_key", Placeholder: "lin_api_...", Required: true},
-				},
-			},
-			RequiredSecrets: []appchannel.PluginSecretRequirement{},
-			Egress:          []string{"mcp.linear.app"},
-			ToolsPreview:    []string{"List Issues", "Create Issue", "Update Status"},
-		},
-		{
-			ID:            "figma",
-			Kind:          "mcp_preset",
-			Category:      "curated_mcp",
-			CategoryLabel: "Curated MCP Presets",
-			Name:          "Figma",
-			Description:   "Read Figma frames, design tokens, and component specs directly in chat.",
-			IconKey:       "palette",
-			AuthKind:      "static_secret",
-			InstallSource: "mcp_preset",
-			Installed:     installedMCP["figma"],
-			MCPPreset: &appchannel.MCPPresetTemplate{
-				Name:      "figma",
-				Transport: "streamable_http",
-				URL:       "https://mcp.figma.com/mcp",
-				EnvPlaceholders: []appchannel.MCPPresetEnvPlaceholder{
-					{Key: "FIGMA_ACCESS_TOKEN", Label: "Figma Personal Access Token", VaultName: "aura_mcp_figma_token", Placeholder: "figd_...", Required: true},
-				},
-			},
-			RequiredSecrets: []appchannel.PluginSecretRequirement{},
-			Egress:          []string{"mcp.figma.com"},
-			ToolsPreview:    []string{"Get Design Context", "Get Variables", "Get Screenshot"},
-		},
-		{
-			ID:            "brave-search",
-			Kind:          "mcp_preset",
-			Category:      "curated_mcp",
-			CategoryLabel: "Curated MCP Presets",
-			Name:          "Brave Search",
-			Description:   "Web and local search powered by the Brave Search API via MCP.",
-			IconKey:       "search",
-			AuthKind:      "static_secret",
-			InstallSource: "mcp_preset",
-			Installed:     installedMCP["brave-search"],
-			MCPPreset: &appchannel.MCPPresetTemplate{
-				Name:                 "brave-search",
-				Transport:            "stdio",
-				Command:              npxCommand,
-				Args:                 []string{"-y", "@modelcontextprotocol/server-brave-search"},
-				RequiresLocalRuntime: true,
-				EnvPlaceholders: []appchannel.MCPPresetEnvPlaceholder{
-					{Key: "BRAVE_API_KEY", Label: "Brave Search API Key", VaultName: "aura_mcp_brave_api_key", Placeholder: "BSA...", Required: true},
-				},
-			},
-			RequiredSecrets: []appchannel.PluginSecretRequirement{},
-			Egress:          []string{},
-			ToolsPreview:    []string{"Web Search", "Local Search"},
-		},
-		{
-			ID:            "postgres",
-			Kind:          "mcp_preset",
-			Category:      "curated_mcp",
-			CategoryLabel: "Curated MCP Presets",
-			Name:          "PostgreSQL",
-			Description:   "Read-only schema inspection and SQL queries against a PostgreSQL database.",
-			IconKey:       "database",
-			AuthKind:      "static_secret",
-			InstallSource: "mcp_preset",
-			Installed:     installedMCP["postgres"],
-			MCPPreset: &appchannel.MCPPresetTemplate{
-				Name:                 "postgres",
-				Transport:            "stdio",
-				Command:              npxCommand,
-				Args:                 []string{"-y", "@modelcontextprotocol/server-postgres", "postgresql://user:pass@localhost:5432/mydb"},
-				RequiresLocalRuntime: true,
-			},
-			RequiredSecrets: []appchannel.PluginSecretRequirement{},
-			Egress:          []string{},
-			ToolsPreview:    []string{"Query", "Inspect Schema"},
-		},
 	}
+
+	presets := apps.CuratedPresets()
+	items := make([]appchannel.DiscoverPluginItem, 0, len(builtInItems)+len(presets))
+	items = append(items, builtInItems...)
+	for i := range presets {
+		pr := &presets[i]
+		avail, reason := pr.Availability(host)
+		envPlaceholders := make([]appchannel.MCPPresetEnvPlaceholder, 0, len(pr.Secrets))
+		for j := range pr.Secrets {
+			envPlaceholders = append(envPlaceholders, appchannel.MCPPresetEnvPlaceholder{
+				Key:         pr.Secrets[j].EnvKey,
+				Label:       pr.Secrets[j].Label,
+				VaultName:   pr.Secrets[j].VaultName,
+				Placeholder: pr.Secrets[j].Placeholder,
+				Required:    pr.Secrets[j].Required,
+			})
+		}
+		helperMB := 0
+		if pr.RequiresManagedNode {
+			helperMB = apps.ManagedNodeDownloadMB
+		}
+		items = append(items, appchannel.DiscoverPluginItem{
+			ID:                pr.ID,
+			Kind:              "mcp_preset",
+			Category:          pr.Category,
+			CategoryLabel:     pr.CategoryLabel,
+			Name:              pr.Name,
+			Description:       pr.Description,
+			IconKey:           pr.IconKey,
+			AuthKind:          pr.AuthKind,
+			InstallSource:     "mcp_preset",
+			Installed:         installedMCP[pr.ID],
+			Available:         boolPtr(avail),
+			UnavailableReason: reason,
+			Unconfined:        pr.Unconfined,
+			UnconfinedWarning: pr.UnconfinedWarning,
+			HelperRuntimeMB:   helperMB,
+			MCPPreset: &appchannel.MCPPresetTemplate{
+				Name:                 pr.ID,
+				Transport:            pr.Transport,
+				URL:                  pr.URL,
+				RequiresLocalRuntime: pr.RequiresManagedNode,
+				EnvPlaceholders:      envPlaceholders,
+			},
+			RequiredSecrets: []appchannel.PluginSecretRequirement{},
+			Egress:          slices.Clone(pr.EgressHosts),
+			ToolsPreview:    slices.Clone(pr.ToolsPreview),
+		})
+	}
+	return items
 }
 
 type appSystemUpdateAdapter struct {
@@ -8465,6 +8394,7 @@ func buildAppChannel(
 	var liveCfg *atomic.Pointer[appconfig.Config]
 	var personaCatalog appchannel.PersonaCapabilitiesCatalogProvider
 	var pluginsHub appchannel.PluginsHubProvider
+	var appsProvider appchannel.AppsProvider
 	var configPath string
 	var buildProfile string
 	if wsWiring != nil {
@@ -8498,16 +8428,43 @@ func buildAppChannel(
 			mcpMod:             wsWiring.mcpMod,
 			knowledgeSvc:       wsWiring.knowledgeSvc,
 		}
-		pluginsHub = &appPluginsHubProvider{
-			cfg:            cfg,
-			liveCfg:        liveCfg,
-			plugins:        wsWiring.plugins,
-			pluginMod:      wsWiring.pluginMod,
-			registryClient: wsWiring.registryClient,
-			skillsEngine:   wsWiring.skillsEngine,
-			agentRegistry:  wsWiring.agentRegistry,
-			mcpMod:         wsWiring.mcpMod,
+		var appsStore *apps.Store
+		if db != nil {
+			appsStore, _ = apps.NewStore(db)
 		}
+		dataRoot, _ := storage.ResolveDataRoot(&cfg.Storage)
+		vaultAdapter, vErr := openVaultStoreAdapter(context.Background(), cfg, db, identity, secretVault)
+		if vErr != nil {
+			return nil, nil, fmt.Errorf("open secret vault for apps: %w", vErr)
+		}
+		var remoteOAuth *mcp.RemoteOAuthManager
+		if vaultAdapter != nil {
+			remoteOAuth, _ = mcp.NewRemoteOAuthManager(mcp.NewHTTPClient(nil), mcp.NewEndpointPolicy(nil), vaultAdapter, nil)
+		}
+		var npmInstaller *apps.NPMPackageInstaller
+		if dataRoot != "" {
+			npmInstaller, _ = apps.NewNPMPackageInstaller(dataRoot, nil, nil)
+		}
+		hubAdapter := &appPluginsHubProvider{
+			cfg:                cfg,
+			liveCfg:            liveCfg,
+			db:                 db,
+			dataRoot:           dataRoot,
+			activeCapabilities: slices.Clone(wsWiring.activeCapabilities),
+			plugins:            wsWiring.plugins,
+			pluginMod:          wsWiring.pluginMod,
+			registryClient:     wsWiring.registryClient,
+			skillsEngine:       wsWiring.skillsEngine,
+			agentRegistry:      wsWiring.agentRegistry,
+			mcpMod:             wsWiring.mcpMod,
+			configStore:        configStore,
+			vault:              vaultAdapter,
+			appsStore:          appsStore,
+			remoteOAuth:        remoteOAuth,
+			npmInstaller:       npmInstaller,
+		}
+		pluginsHub = hubAdapter
+		appsProvider = hubAdapter
 	}
 	if secretVault == nil {
 		secretVault = resolvedAllSecrets(cfg)
@@ -8555,12 +8512,19 @@ func buildAppChannel(
 				}
 				return settings.Push
 			},
-			OnPhoneBackgrounded:   onPhoneBackgrounded,
-			Sessions:              &appSessionStoreAdapter{db: db, ss: turnstore.NewSessionService(db), ts: appTurns},
-			Turns:                 &appTurnSubmitter{engine: engine, hub: hub, logger: logger},
-			Personas:              &appPersonaLookup{registry: registry},
-			PersonaCatalog:        personaCatalog,
-			PluginsHub:            pluginsHub,
+			OnPhoneBackgrounded: onPhoneBackgrounded,
+			Sessions:            &appSessionStoreAdapter{db: db, ss: turnstore.NewSessionService(db), ts: appTurns},
+			Turns:               &appTurnSubmitter{engine: engine, hub: hub, logger: logger},
+			Personas:            &appPersonaLookup{registry: registry},
+			PersonaCatalog:      personaCatalog,
+			PluginsHub:          pluginsHub,
+			Apps:                appsProvider,
+			OwnerHaltGate: func() appchannel.OwnerHaltGate {
+				if wsWiring != nil {
+					return wsWiring.ownerHaltGate
+				}
+				return nil
+			}(),
 			Hub:                   hub,
 			ApprovalCards:         approvalCards,
 			ApprovalResolver:      approvalResolver,
@@ -11632,7 +11596,7 @@ func openPluginService(cfg *appconfig.Config, db *sql.DB, redactor auth.Redactor
 	return plugin.OpenService(db, dataRoot, redactor, nil)
 }
 
-func buildPluginModule(ctx context.Context, cfg *appconfig.Config, db *sql.DB, broker *toolbroker.Broker, capabilities capability.Report, tracker *workspace.Tracker, regClient *auraregistry.Client, browserOpener connector.BrowserOpener, onTransition func(resilience.TransitionEvent), logger *slog.Logger) (*plugin.Module, error) {
+func buildPluginModule(ctx context.Context, cfg *appconfig.Config, db *sql.DB, broker *toolbroker.Broker, capabilities capability.Report, tracker *workspace.Tracker, regClient *auraregistry.Client, browserOpener connector.BrowserOpener, onTransition func(resilience.TransitionEvent), memVault *secret.Vault, identity *appdevice.ServerIdentity, logger *slog.Logger) (*plugin.Module, error) {
 	dataRoot, err := storage.ResolveDataRoot(&cfg.Storage)
 	if err != nil {
 		return nil, err
@@ -11642,20 +11606,38 @@ func buildPluginModule(ctx context.Context, cfg *appconfig.Config, db *sql.DB, b
 		c := cfg.Resilience.DependencyCircuit
 		circuitCfg = &c
 	}
+	vaultAdapter, vErr := openVaultStoreAdapter(ctx, cfg, db, identity, memVault)
+	if vErr != nil {
+		return nil, fmt.Errorf("open secret vault for plugins: %w", vErr)
+	}
+	appsStore, _ := apps.NewStore(db)
+	var scopesLookup func(context.Context, string) []string
+	if appsStore != nil {
+		scopesLookup = func(sCtx context.Context, pluginID string) []string {
+			if st, found, sErr := appsStore.GetState(sCtx, pluginID); sErr == nil && found {
+				return st.GrantedScopes
+			}
+			return nil
+		}
+	}
 	return plugin.New(ctx, &plugin.ModuleDeps{
-		Config:        cfg.Plugins,
-		DB:            db,
-		DataRoot:      dataRoot,
-		Broker:        broker,
-		Capabilities:  capabilities,
-		BrowserOpener: browserOpener,
-		Validator:     mcp.MakeValidator,
-		TaintTracker:  tracker,
-		Audit:         &pluginAuditAdapter{db: db},
-		Circuit:       circuitCfg,
-		Registry:      regClient,
-		OnTransition:  onTransition,
-		Logger:        logger,
+		Config:              cfg.Plugins,
+		DB:                  db,
+		DataRoot:            dataRoot,
+		BuiltInManifests:    builtinplugins.BuiltInManifests(),
+		Vault:               vaultAdapter,
+		AccountResolver:     newOAuthAccountResolver(auth.NewHTTPClient(nil)),
+		GrantedScopesLookup: scopesLookup,
+		Broker:              broker,
+		Capabilities:        capabilities,
+		BrowserOpener:       browserOpener,
+		Validator:           mcp.MakeValidator,
+		TaintTracker:        tracker,
+		Audit:               &pluginAuditAdapter{db: db},
+		Circuit:             circuitCfg,
+		Registry:            regClient,
+		OnTransition:        onTransition,
+		Logger:              logger,
 	})
 }
 
@@ -31766,4 +31748,1322 @@ func convertInboxItem(src *inbox.Item) appchannel.InboxItem {
 		_ = json.Unmarshal(raw, &out)
 	}
 	return out
+}
+
+type vaultStoreAdapter struct {
+	store *configcontrol.SecretStore
+}
+
+func (v *vaultStoreAdapter) Get(ctx context.Context, name string) (val string, ok bool, err error) {
+	if v == nil || v.store == nil {
+		return "", false, fault.New(appchannel.ErrorCodeUnavailable, "secret vault is unavailable")
+	}
+	val, err = v.store.Get(ctx, name)
+	if err != nil {
+		if fault.HasCode(err, configcontrol.ErrorCodeSecretNotFound) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	return val, true, nil
+}
+
+func (v *vaultStoreAdapter) Put(ctx context.Context, name, value string) error {
+	if v == nil || v.store == nil {
+		return fault.New(appchannel.ErrorCodeUnavailable, "secret vault is unavailable")
+	}
+	_, err := v.store.Put(ctx, name, value, configcontrol.MeshScopeGlobal, "owner")
+	return err
+}
+
+func (v *vaultStoreAdapter) Delete(ctx context.Context, name string) error {
+	if v == nil || v.store == nil {
+		return fault.New(appchannel.ErrorCodeUnavailable, "secret vault is unavailable")
+	}
+	err := v.store.Delete(ctx, name)
+	if err != nil && fault.HasCode(err, configcontrol.ErrorCodeSecretNotFound) {
+		return nil
+	}
+	return err
+}
+
+func openVaultStoreAdapter(ctx context.Context, cfg *appconfig.Config, db *sql.DB, identity *appdevice.ServerIdentity, memVault *secret.Vault) (*vaultStoreAdapter, error) {
+	if db == nil {
+		return nil, fault.New(appchannel.ErrorCodeUnavailable, "database is unavailable for secret vault")
+	}
+	if identity == nil && cfg != nil {
+		dataRoot, err := storage.ResolveDataRoot(&cfg.Storage)
+		if err != nil || dataRoot == "" {
+			return nil, fault.New(appchannel.ErrorCodeUnavailable, "data root cannot be resolved for secret vault")
+		}
+		loaded, lErr := appdevice.LoadOrCreateIdentity(dataRoot)
+		if lErr != nil {
+			return nil, fmt.Errorf("load server identity for secret vault: %w", lErr)
+		}
+		identity = loaded
+	}
+	if identity == nil {
+		return nil, fault.New(appchannel.ErrorCodeUnavailable, "server identity is unavailable for secret vault")
+	}
+	var masterRef secret.Ref
+	if cfg != nil {
+		masterRef = cfg.MasterKeyRef
+	}
+	kek, err := secret.ResolveMasterKEKWithDefault(masterRef, identity.DeriveSecretVaultKEK)
+	if err != nil {
+		return nil, fmt.Errorf("resolve secret vault master key: %w", err)
+	}
+	ss, err := configcontrol.NewSecretStore(db, configcontrol.SecretStoreOptions{
+		KEK:   kek,
+		Vault: memVault,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open secret vault store: %w", err)
+	}
+	if memVault != nil {
+		if syncErr := ss.SyncVault(ctx, memVault); syncErr != nil {
+			return nil, fmt.Errorf("sync secret vault: %w", syncErr)
+		}
+	}
+	return &vaultStoreAdapter{store: ss}, nil
+}
+
+func newOAuthAccountResolver(httpClient *http.Client) auth.AccountResolver {
+	if httpClient == nil {
+		httpClient = egress.NewAPIClient(nil)
+	}
+	return func(ctx context.Context, pluginID, accessToken, _ string) (subject, label string, err error) {
+		if strings.TrimSpace(accessToken) == "" {
+			return "", "", nil
+		}
+		isGoogle := pluginID == "gmail" || strings.HasPrefix(pluginID, "google-")
+		if !isGoogle {
+			return "", "", nil
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://openidconnect.googleapis.com/v1/userinfo", http.NoBody)
+		if reqErr != nil {
+			return "", "", reqErr
+		}
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(accessToken))
+		req.Header.Set("Accept", "application/json")
+		resp, doErr := httpClient.Do(req)
+		if doErr != nil {
+			return "", "", doErr
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			return "", "", fault.New(appchannel.ErrorCodeConnectionFailed, "userinfo lookup failed")
+		}
+		var info struct {
+			Sub   string `json:"sub"`
+			Email string `json:"email"`
+			Name  string `json:"name"`
+		}
+		if decErr := json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&info); decErr != nil {
+			return "", "", decErr
+		}
+		lbl := strings.TrimSpace(info.Email)
+		if lbl == "" {
+			lbl = strings.TrimSpace(info.Name)
+		}
+		return strings.TrimSpace(info.Sub), lbl, nil
+	}
+}
+
+func (p *appPluginsHubProvider) hostPosture() apps.HostPosture {
+	if p != nil && p.hostPostureOverride != nil {
+		return *p.hostPostureOverride
+	}
+	linuxSandbox := goruntime.GOOS == "linux"
+	if linuxSandbox {
+		if prims, err := sandbox.Negotiate(); err != nil || len(sandbox.MissingMandatory(prims)) > 0 {
+			linuxSandbox = false
+		}
+	}
+	browserLinux := slices.Contains(p.activeCapabilities, "browser-linux")
+	return apps.CurrentHostPosture(linuxSandbox, browserLinux)
+}
+
+func (p *appPluginsHubProvider) publicBaseURL() string {
+	cfg := p.currentConfig()
+	if cfg == nil {
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(cfg.Channels.App.PublicBaseURL), "/")
+}
+
+func (p *appPluginsHubProvider) ClientMetadata(_ context.Context) (appchannel.OAuthClientMetadataDocument, error) {
+	doc := mcp.BuildClientMetadataDocument(p.publicBaseURL())
+	return appchannel.OAuthClientMetadataDocument{
+		ClientID:                doc.ClientID,
+		ClientName:              doc.ClientName,
+		ClientURI:               doc.ClientURI,
+		RedirectURIs:            doc.RedirectURIs,
+		GrantTypes:              doc.GrantTypes,
+		ResponseTypes:           doc.ResponseTypes,
+		TokenEndpointAuthMethod: doc.TokenEndpointAuthMethod,
+	}, nil
+}
+
+func (p *appPluginsHubProvider) ListApps(ctx context.Context) (appchannel.AppsListResponse, error) {
+	catalog, err := p.PluginsCatalog(ctx)
+	if err != nil {
+		return appchannel.AppsListResponse{}, err
+	}
+	host := p.hostPosture()
+	stateByID := make(map[string]apps.AppState)
+	if p.appsStore != nil {
+		if states, sErr := p.appsStore.ListStates(ctx); sErr == nil {
+			for i := range states {
+				stateByID[states[i].AppID] = states[i]
+			}
+		}
+	}
+
+	installedByID := make(map[string]appchannel.InstalledPluginItem, len(catalog.Installed.Plugins))
+	for i := range catalog.Installed.Plugins {
+		installedByID[catalog.Installed.Plugins[i].ID] = catalog.Installed.Plugins[i]
+	}
+
+	appSummaries := make([]appchannel.AppSummaryView, 0, len(catalog.Discover)+len(catalog.Installed.MCPServers))
+	seen := make(map[string]bool)
+	for i := range catalog.Discover {
+		d := &catalog.Discover[i]
+		if d.Kind != "connector" {
+			continue
+		}
+		seen[d.ID] = true
+		avail := true
+		if d.Available != nil {
+			avail = *d.Available
+		}
+		state := "available"
+		if !avail {
+			state = apps.StateUnavailable
+		}
+		accountLabel := ""
+		enabledPersonas := []string{}
+		builtIn := d.BuiltIn
+		manualOverride := d.ManualOverride
+		if inst, ok := installedByID[d.ID]; ok {
+			enabledPersonas = slices.Clone(inst.EnabledPersonas)
+			builtIn = inst.BuiltIn
+			manualOverride = inst.ManualOverride
+			if inst.AuthStatus == "connected" || (inst.Enabled && inst.AuthKind == "none") {
+				state = apps.StateConnected
+			} else if inst.AuthStatus == "needs_login" || inst.AuthStatus == "needs_credentials" || inst.AuthStatus == "error" {
+				state = apps.StateSignIn
+			}
+		}
+		if st, ok := stateByID[d.ID]; ok {
+			state = st.State
+			accountLabel = st.AccountLabel
+		}
+		appSummaries = append(appSummaries, appchannel.AppSummaryView{
+			ID:                d.ID,
+			Kind:              d.Kind,
+			Name:              d.Name,
+			Description:       d.Description,
+			Category:          d.Category,
+			CategoryLabel:     d.CategoryLabel,
+			IconKey:           d.IconKey,
+			AuthKind:          d.AuthKind,
+			Installed:         d.Installed,
+			BuiltIn:           builtIn,
+			ManualOverride:    manualOverride,
+			Available:         avail,
+			UnavailableReason: d.UnavailableReason,
+			State:             state,
+			AccountLabel:      accountLabel,
+			EgressHosts:       slices.Clone(d.Egress),
+			RequiredSecrets:   slices.Clone(d.RequiredSecrets),
+			EnabledPersonas:   enabledPersonas,
+			ToolsPreview:      slices.Clone(d.ToolsPreview),
+		})
+	}
+	for i := range catalog.Installed.Plugins {
+		inst := &catalog.Installed.Plugins[i]
+		if seen[inst.ID] {
+			continue
+		}
+		state := apps.StateConnected
+		if inst.AuthStatus != "connected" && inst.AuthKind != "none" {
+			state = apps.StateSignIn
+		}
+		accountLabel := inst.AccountLabel
+		if st, ok := stateByID[inst.ID]; ok {
+			state = st.State
+			accountLabel = st.AccountLabel
+		}
+		appSummaries = append(appSummaries, appchannel.AppSummaryView{
+			ID:              inst.ID,
+			Kind:            "connector",
+			Name:            inst.Name,
+			Description:     inst.Description,
+			Category:        "custom",
+			CategoryLabel:   "Custom Apps",
+			IconKey:         "puzzle",
+			AuthKind:        inst.AuthKind,
+			Installed:       true,
+			BuiltIn:         inst.BuiltIn,
+			ManualOverride:  inst.ManualOverride,
+			Available:       true,
+			State:           state,
+			AccountLabel:    accountLabel,
+			EgressHosts:     slices.Clone(inst.Egress),
+			RequiredSecrets: slices.Clone(inst.RequiredSecrets),
+			EnabledPersonas: slices.Clone(inst.EnabledPersonas),
+			ToolsPreview:    []string{},
+		})
+	}
+	for i := range catalog.Installed.MCPServers {
+		srv := &catalog.Installed.MCPServers[i]
+		state := apps.StateConnected
+		if !srv.Trusted {
+			state = apps.StateSignIn
+		}
+		accountLabel := ""
+		if st, ok := stateByID[srv.Name]; ok {
+			state = st.State
+			accountLabel = st.AccountLabel
+		}
+		appSummaries = append(appSummaries, appchannel.AppSummaryView{
+			ID:              srv.Name,
+			Kind:            "mcp",
+			Name:            srv.Name,
+			Description:     srv.TargetSummary,
+			Category:        "curated_mcp",
+			CategoryLabel:   "Connected Apps",
+			IconKey:         "puzzle",
+			AuthKind:        "none",
+			Installed:       true,
+			Available:       true,
+			State:           state,
+			AccountLabel:    accountLabel,
+			EgressHosts:     []string{},
+			RequiredSecrets: []appchannel.PluginSecretRequirement{},
+			EnabledPersonas: slices.Clone(srv.EnabledPersonas),
+			ToolsPreview:    slices.Clone(srv.Tools),
+		})
+	}
+
+	presets := apps.CuratedPresets()
+	presetViews := make([]appchannel.AppPresetView, 0, len(presets))
+	installedMCP := make(map[string]bool, len(catalog.Installed.MCPServers))
+	for i := range catalog.Installed.MCPServers {
+		installedMCP[strings.ToLower(catalog.Installed.MCPServers[i].Name)] = true
+	}
+	for i := range presets {
+		pr := &presets[i]
+		avail, reason := pr.Availability(host)
+		secrets := make([]appchannel.MCPPresetEnvPlaceholder, 0, len(pr.Secrets))
+		for j := range pr.Secrets {
+			secrets = append(secrets, appchannel.MCPPresetEnvPlaceholder{
+				Key:         pr.Secrets[j].EnvKey,
+				Label:       pr.Secrets[j].Label,
+				VaultName:   pr.Secrets[j].VaultName,
+				Placeholder: pr.Secrets[j].Placeholder,
+				Required:    pr.Secrets[j].Required,
+			})
+		}
+		helperMB := 0
+		if pr.RequiresManagedNode {
+			helperMB = apps.ManagedNodeDownloadMB
+		}
+		presetViews = append(presetViews, appchannel.AppPresetView{
+			ID:                  pr.ID,
+			Name:                pr.Name,
+			Description:         pr.Description,
+			Category:            pr.Category,
+			CategoryLabel:       pr.CategoryLabel,
+			IconKey:             pr.IconKey,
+			Transport:           pr.Transport,
+			AuthKind:            pr.AuthKind,
+			URL:                 pr.URL,
+			Installed:           installedMCP[pr.ID],
+			Available:           avail,
+			UnavailableReason:   reason,
+			RequiresManagedNode: pr.RequiresManagedNode,
+			HelperRuntimeMB:     helperMB,
+			Unconfined:          pr.Unconfined,
+			UnconfinedWarning:   pr.UnconfinedWarning,
+			EgressHosts:         slices.Clone(pr.EgressHosts),
+			Secrets:             secrets,
+			ToolsPreview:        slices.Clone(pr.ToolsPreview),
+		})
+	}
+
+	var regSources []appchannel.AppRegistrySourceView
+	if catalog.RegistryStatus.Enabled {
+		regSources = append(regSources, appchannel.AppRegistrySourceView{
+			Name:      "Configured registry",
+			Enabled:   true,
+			Reachable: catalog.RegistryStatus.Reachable,
+			ErrorHint: catalog.RegistryStatus.ErrorHint,
+		})
+	}
+
+	return appchannel.AppsListResponse{
+		Apps:            appSummaries,
+		Presets:         presetViews,
+		RegistrySources: regSources,
+		Host: appchannel.AppHostPosture{
+			OS:                   host.OS,
+			Arch:                 host.Arch,
+			LinuxSandbox:         host.LinuxSandbox,
+			BrowserLinux:         host.BrowserLinux,
+			ManagedNodeSupported: host.ManagedNodeSupported,
+		},
+	}, nil
+}
+
+func (p *appPluginsHubProvider) GetApp(ctx context.Context, appID string) (appchannel.AppDetailResponse, error) {
+	list, err := p.ListApps(ctx)
+	if err != nil {
+		return appchannel.AppDetailResponse{}, err
+	}
+	var matched *appchannel.AppSummaryView
+	for i := range list.Apps {
+		if list.Apps[i].ID == appID {
+			matched = &list.Apps[i]
+			break
+		}
+	}
+	if matched == nil {
+		return appchannel.AppDetailResponse{}, fault.New(appchannel.ErrorCodeNotFound, "app not found")
+	}
+
+	stateView := appchannel.AppStateView{
+		AppID:         appID,
+		State:         matched.State,
+		AccountLabel:  matched.AccountLabel,
+		GrantedScopes: []string{},
+	}
+	if p.appsStore != nil {
+		if st, found, sErr := p.appsStore.GetState(ctx, appID); sErr == nil && found {
+			stateView.State = st.State
+			stateView.ReasonCode = st.ReasonCode
+			stateView.AccountLabel = st.AccountLabel
+			stateView.GrantedScopes = slices.Clone(st.GrantedScopes)
+			stateView.ConsecutiveFailures = st.ConsecutiveFailures
+			stateView.LastErrorText = st.LastErrorText
+			stateView.Since = st.Since.UTC().Format(time.RFC3339)
+			if st.NextRetryAt != nil {
+				stateView.NextRetryAt = st.NextRetryAt.UTC().Format(time.RFC3339)
+			}
+			stateView.TestModeSuspected = apps.IsGoogleTestModeSuspected(&st, nil, time.Now().UTC())
+		}
+	}
+
+	functions := make([]appchannel.AppFunctionView, 0)
+	tech := appchannel.AppTechnicalDetailsView{
+		BuiltIn:        matched.BuiltIn,
+		ManualOverride: matched.ManualOverride,
+	}
+	egressHosts := slices.Clone(matched.EgressHosts)
+	if p.plugins != nil {
+		if rev, revErr := p.plugins.Review(ctx, appID); revErr == nil && rev != nil {
+			tech.Version = rev.Version
+			tech.Digest = rev.Digest
+			tech.Transport = rev.Backend.Transport
+			tech.URL = rev.Backend.URL
+			tech.BuiltIn = rev.BuiltIn
+			tech.ManualOverride = rev.ManualOverride
+			egressHosts = slices.Clone(rev.Egress)
+			for i := range rev.Tools {
+				rt := &rev.Tools[i]
+				functions = append(functions, appchannel.AppFunctionView{
+					ID:          rt.ID,
+					Name:        rt.Name,
+					Label:       humanizePluginToolLabel(rt.Name),
+					Description: rt.Description,
+					Tier:        rt.Tier,
+					Enabled:     true,
+				})
+			}
+		}
+	}
+	if p.appsStore != nil {
+		if cfgRow, found, cErr := p.appsStore.GetConfig(ctx, appID); cErr == nil && found {
+			tech.BaseURL = cfgRow.BaseURL
+			tech.PinnedHost = cfgRow.PinnedEgressHost
+			tech.ProviderPreset = cfgRow.ProviderPreset
+		}
+	}
+
+	personas := make([]appchannel.AppPersonaAccessView, 0)
+	if p.agentRegistry != nil {
+		defs := p.agentRegistry.Definitions()
+		for i := range defs {
+			d := &defs[i]
+			personas = append(personas, appchannel.AppPersonaAccessView{
+				ID:      d.ID,
+				Name:    cmp.Or(strings.TrimSpace(d.Name), d.ID),
+				Enabled: slices.Contains(matched.EnabledPersonas, d.ID),
+			})
+		}
+	}
+
+	return appchannel.AppDetailResponse{
+		App:         *matched,
+		State:       stateView,
+		Functions:   functions,
+		Personas:    personas,
+		Usage:       appchannel.AppUseSummaryView{UsedByPrograms: []string{}},
+		EgressHosts: egressHosts,
+		Technical:   tech,
+	}, nil
+}
+
+func (p *appPluginsHubProvider) IsAppConnected(ctx context.Context, appID string) bool {
+	if p == nil {
+		return false
+	}
+	if p.appsStore != nil {
+		if st, found, err := p.appsStore.GetState(ctx, appID); err == nil && found && st.AccountSubject != "" {
+			return true
+		}
+	}
+	if p.plugins != nil {
+		if st, err := p.plugins.CheckAuthStatus(ctx, appID); err == nil && st == "connected" {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *appPluginsHubProvider) ConnectApp(ctx context.Context, req *appchannel.AppConnectRequest, callbackBaseURL string) (appchannel.AppConnectResponse, error) {
+	if p == nil || req == nil {
+		return appchannel.AppConnectResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "apps service is unavailable")
+	}
+	host := p.hostPosture()
+	targetID := strings.TrimSpace(cmp.Or(req.AppID, req.PresetID))
+	if targetID == "" && req.CustomMCP != nil {
+		targetID = strings.TrimSpace(req.CustomMCP.Name)
+	}
+	if targetID == "" {
+		return appchannel.AppConnectResponse{}, fault.New(appchannel.ErrorCodeInvalidArgument, "app_id is required")
+	}
+
+	if p.plugins != nil && p.plugins.HasBuiltIn(targetID) {
+		if avail, reason := apps.BuiltInConnectorAvailability(host); !avail {
+			return appchannel.AppConnectResponse{}, fault.New(appchannel.ErrorCodeAppUnavailable, reason)
+		}
+		var opts *plugin.BuiltInInstallOptions
+		if req.UseBuiltIn {
+			opts = &plugin.BuiltInInstallOptions{UseBuiltIn: true}
+		}
+		if (targetID == "caldav" || targetID == "carddav") && req.CalDAVConfig != nil {
+			resolvedURL, pinnedHost, err := apps.ResolveDAVPresetURL(targetID, req.CalDAVConfig.ProviderPreset, req.CalDAVConfig.BaseURL)
+			if err != nil {
+				return appchannel.AppConnectResponse{}, mapPluginHubError(err)
+			}
+			if strings.TrimSpace(req.CalDAVConfig.PinnedHost) != "" {
+				pinnedHost = strings.ToLower(strings.TrimSpace(req.CalDAVConfig.PinnedHost))
+			}
+			if strings.TrimSpace(req.CalDAVConfig.Username) != "" && strings.TrimSpace(req.CalDAVConfig.Password) != "" {
+				valRes, vErr := apps.ValidateDAVCredentials(ctx, nil, resolvedURL, req.CalDAVConfig.Username, req.CalDAVConfig.Password)
+				if vErr != nil {
+					return appchannel.AppConnectResponse{}, mapPluginHubError(vErr)
+				}
+				if p.vault != nil {
+					userKey := "aura_" + targetID + "_username"
+					passKey := "aura_" + targetID + "_password"
+					if err := p.vault.Put(ctx, userKey, req.CalDAVConfig.Username); err != nil {
+						return appchannel.AppConnectResponse{}, mapPluginHubError(err)
+					}
+					if err := p.vault.Put(ctx, passKey, req.CalDAVConfig.Password); err != nil {
+						return appchannel.AppConnectResponse{}, mapPluginHubError(err)
+					}
+				}
+				if p.appsStore != nil {
+					_ = p.appsStore.UpdateOAuthGrant(ctx, targetID, valRes.AccountSubject, valRes.AccountLabel, nil, time.Now().UTC())
+				}
+			}
+			if p.appsStore != nil {
+				_ = p.appsStore.UpsertConfig(ctx, &apps.AppConfig{
+					AppID:            targetID,
+					BaseURL:          resolvedURL,
+					PinnedEgressHost: pinnedHost,
+					ProviderPreset:   req.CalDAVConfig.ProviderPreset,
+					UpdatedAt:        time.Now().UTC(),
+				})
+			}
+			if opts == nil {
+				opts = &plugin.BuiltInInstallOptions{}
+			}
+			opts.BaseURL = resolvedURL
+			opts.PinnedHost = pinnedHost
+		}
+		if targetID == "github" {
+			token := ""
+			if req.Credentials != nil {
+				token = strings.TrimSpace(req.Credentials["token"])
+			}
+			if token != "" {
+				valRes, vErr := apps.ValidateGitHubToken(ctx, p.validationClient, p.githubAPIBaseURL, token)
+				if vErr != nil {
+					return appchannel.AppConnectResponse{}, mapPluginHubError(vErr)
+				}
+				if p.vault == nil {
+					return appchannel.AppConnectResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "secret vault is unavailable")
+				}
+				if err := p.vault.Put(ctx, "aura_github_token", token); err != nil {
+					return appchannel.AppConnectResponse{}, mapPluginHubError(err)
+				}
+				if p.appsStore != nil {
+					_ = p.appsStore.UpdateOAuthGrant(ctx, targetID, valRes.AccountSubject, valRes.AccountLabel, nil, time.Now().UTC())
+				}
+			}
+		}
+		connRes, err := p.plugins.ConnectBuiltIn(ctx, targetID, opts)
+		if err != nil {
+			return appchannel.AppConnectResponse{}, mapPluginHubError(err)
+		}
+		if len(req.EnablePersonas) > 0 {
+			if err := p.persistAppConfigMutation(ctx, nil, targetID, "", req.EnablePersonas); err != nil {
+				return appchannel.AppConnectResponse{}, err
+			}
+		}
+		if p.pluginMod != nil {
+			_, _ = p.pluginMod.ReconcilePlugin(ctx, targetID)
+		}
+		var oauthStart *appchannel.AppOAuthStartResponse
+		if connRes.AuthKind == plugin.AuthOAuth2 {
+			cbURL := ""
+			if callbackBaseURL != "" {
+				cbURL = callbackBaseURL + "/v1/app/apps/oauth/callback"
+			}
+			requestedScopes := req.RequestedScopes
+			if len(requestedScopes) == 0 && len(req.InitialRules) > 0 {
+				requestedScopes = readOnlyScopesForInitialRules(p.plugins, targetID, req.InitialRules)
+			}
+			if started, sErr := p.StartAppOAuth(ctx, targetID, cbURL, &appchannel.AppOAuthStartRequest{
+				RequestedScopes: requestedScopes,
+			}); sErr == nil {
+				oauthStart = &started
+			}
+		}
+		detail, _ := p.GetApp(ctx, targetID)
+		return appchannel.AppConnectResponse{
+			App:        detail.App,
+			OAuthStart: oauthStart,
+			State:      detail.State,
+		}, nil
+	}
+
+	if req.CustomMCP != nil {
+		return p.connectCustomMCP(ctx, req, callbackBaseURL)
+	}
+
+	if preset, ok := apps.FindPreset(targetID); ok {
+		if avail, reason := preset.Availability(host); !avail {
+			return appchannel.AppConnectResponse{}, fault.New(appchannel.ErrorCodeAppUnavailable, reason)
+		}
+		srvCfg := mcp.ServerConfig{
+			Name:           preset.ID,
+			Transport:      preset.Transport,
+			URL:            preset.URL,
+			Unconfined:     preset.Unconfined,
+			EgressHosts:    slices.Clone(preset.EgressHosts),
+			StartupTimeout: mcp.DefaultStartupTimeout,
+			RequestTimeout: mcp.DefaultRequestTimeout,
+			MaxMessageSize: mcp.DefaultMaxMessageSize,
+		}
+		if len(preset.Secrets) > 0 {
+			srvCfg.Environment = make(map[string]string, len(preset.Secrets))
+			for _, sec := range preset.Secrets {
+				if req.Credentials != nil {
+					if rawVal := strings.TrimSpace(req.Credentials[sec.EnvKey]); rawVal != "" {
+						if p.vault == nil {
+							return appchannel.AppConnectResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "secret vault is unavailable")
+						}
+						if err := p.vault.Put(ctx, sec.VaultName, rawVal); err != nil {
+							return appchannel.AppConnectResponse{}, mapPluginHubError(err)
+						}
+					}
+				}
+				srvCfg.Environment[sec.EnvKey] = "vault://" + sec.VaultName
+			}
+		}
+		if preset.AuthKind == "oauth2" {
+			srvCfg.Auth = &mcp.AuthConfig{
+				OAuth: &mcp.OAuthConfig{},
+			}
+		}
+		if preset.PinnedPackage != nil {
+			if p.npmInstaller == nil {
+				return appchannel.AppConnectResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "package installer is unavailable")
+			}
+			var nodeExe, nodeDir string
+			if p.dataRoot != "" {
+				manifest, mErr := interpreter.DefaultManifest()
+				if mErr != nil {
+					return appchannel.AppConnectResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "helper runtime manifest is unavailable")
+				}
+				rtStore, sErr := interpreter.NewStore(p.dataRoot, manifest)
+				if sErr != nil {
+					return appchannel.AppConnectResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "helper runtime store is unavailable")
+				}
+				if req.InstallRuntime {
+					if _, iErr := rtStore.InstallFromUpstream(ctx, "javascript"); iErr != nil {
+						return appchannel.AppConnectResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "helper runtime installation failed")
+					}
+				}
+				bundle, bErr := rtStore.Bundle("javascript")
+				if bErr != nil {
+					return appchannel.AppConnectResponse{}, fault.New(appchannel.ErrorCodeAppUnavailable, apps.ReasonUnsupportedPlatform)
+				}
+				nodeExe = bundle.Executable
+				nodeDir = bundle.Dir
+			}
+			installedPkg, err := p.npmInstaller.Install(ctx, preset.ID, preset.PinnedPackage)
+			if err != nil {
+				return appchannel.AppConnectResponse{}, mapPluginHubError(err)
+			}
+			srvCfg.Command = nodeExe
+			srvCfg.Args = []string{installedPkg.EntryPath}
+			srvCfg.WorkingDir = installedPkg.Dir
+			srvCfg.ReadOnlyPaths = []string{installedPkg.Dir}
+			if nodeDir != "" {
+				srvCfg.ReadOnlyPaths = append([]string{nodeDir}, srvCfg.ReadOnlyPaths...)
+			}
+		}
+		if err := p.persistAppConfigMutation(ctx, &srvCfg, "", "mcp_"+preset.ID, req.EnablePersonas); err != nil {
+			return appchannel.AppConnectResponse{}, err
+		}
+		if p.mcpMod != nil && preset.AuthKind != "oauth2" {
+			_ = p.mcpMod.UpsertServer(ctx, &srvCfg)
+		}
+		var oauthStart *appchannel.AppOAuthStartResponse
+		if preset.AuthKind == "oauth2" && p.remoteOAuth != nil {
+			cbURL := ""
+			if callbackBaseURL != "" {
+				cbURL = callbackBaseURL + "/v1/app/apps/oauth/callback"
+			}
+			started, err := p.StartAppOAuth(ctx, preset.ID, cbURL, &appchannel.AppOAuthStartRequest{})
+			if err != nil {
+				return appchannel.AppConnectResponse{}, err
+			}
+			oauthStart = &started
+		}
+		now := time.Now().UTC()
+		stateName := apps.StateConnected
+		if preset.AuthKind == "oauth2" {
+			stateName = apps.StateSignIn
+		}
+		if p.appsStore != nil {
+			_ = p.appsStore.UpsertState(ctx, &apps.AppState{
+				AppID:         preset.ID,
+				State:         stateName,
+				GrantedScopes: []string{},
+				Since:         now,
+				UpdatedAt:     now,
+			})
+		}
+		return appchannel.AppConnectResponse{
+			App: appchannel.AppSummaryView{
+				ID:              preset.ID,
+				Kind:            "mcp_preset",
+				Name:            preset.Name,
+				Description:     preset.Description,
+				Category:        preset.Category,
+				CategoryLabel:   preset.CategoryLabel,
+				IconKey:         preset.IconKey,
+				AuthKind:        preset.AuthKind,
+				Installed:       true,
+				Available:       true,
+				State:           stateName,
+				EgressHosts:     slices.Clone(preset.EgressHosts),
+				EnabledPersonas: slices.Clone(req.EnablePersonas),
+				ToolsPreview:    slices.Clone(preset.ToolsPreview),
+			},
+			OAuthStart: oauthStart,
+			State: appchannel.AppStateView{
+				AppID:         preset.ID,
+				State:         stateName,
+				GrantedScopes: []string{},
+				Since:         now.Format(time.RFC3339),
+			},
+		}, nil
+	}
+
+	return appchannel.AppConnectResponse{}, fault.New(appchannel.ErrorCodeNotFound, "app or preset not found")
+}
+
+func (p *appPluginsHubProvider) connectCustomMCP(ctx context.Context, req *appchannel.AppConnectRequest, callbackBaseURL string) (appchannel.AppConnectResponse, error) {
+	in := req.CustomMCP
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = strings.TrimSpace(req.AppID)
+	}
+	if name == "" {
+		return appchannel.AppConnectResponse{}, fault.New(appchannel.ErrorCodeInvalidArgument, "custom mcp name is required")
+	}
+	transport := strings.TrimSpace(in.Transport)
+	srvCfg := mcp.ServerConfig{
+		Name:           name,
+		Transport:      transport,
+		URL:            strings.TrimSpace(in.URL),
+		Command:        strings.TrimSpace(in.Command),
+		Args:           slices.Clone(in.Args),
+		WorkingDir:     strings.TrimSpace(in.WorkingDir),
+		Environment:    maps.Clone(in.Environment),
+		Unconfined:     in.Unconfined,
+		AllowRedirects: in.AllowRedirects,
+		AllowUI:        in.AllowUI,
+		StartupTimeout: mcp.DefaultStartupTimeout,
+		RequestTimeout: mcp.DefaultRequestTimeout,
+		MaxMessageSize: mcp.DefaultMaxMessageSize,
+	}
+	authKind := "none"
+	if strings.TrimSpace(in.ClientMetadataURL) != "" {
+		authKind = "oauth2"
+		srvCfg.Auth = &mcp.AuthConfig{
+			OAuth: &mcp.OAuthConfig{
+				ClientMetadataURL: strings.TrimSpace(in.ClientMetadataURL),
+			},
+		}
+	}
+	if err := mcp.ValidateServer(&srvCfg, name); err != nil {
+		return appchannel.AppConnectResponse{}, fault.New(appchannel.ErrorCodeInvalidArgument, err.Error())
+	}
+	if err := p.persistAppConfigMutation(ctx, &srvCfg, "", "mcp_"+name, req.EnablePersonas); err != nil {
+		return appchannel.AppConnectResponse{}, err
+	}
+	if p.mcpMod != nil && authKind != "oauth2" {
+		_ = p.mcpMod.UpsertServer(ctx, &srvCfg)
+	}
+	var oauthStart *appchannel.AppOAuthStartResponse
+	if authKind == "oauth2" && p.remoteOAuth != nil {
+		cbURL := ""
+		if callbackBaseURL != "" {
+			cbURL = callbackBaseURL + "/v1/app/apps/oauth/callback"
+		}
+		if started, err := p.StartAppOAuth(ctx, name, cbURL, &appchannel.AppOAuthStartRequest{}); err == nil {
+			oauthStart = &started
+		}
+	}
+	now := time.Now().UTC()
+	stateName := apps.StateConnected
+	if authKind == "oauth2" {
+		stateName = apps.StateSignIn
+	}
+	if p.appsStore != nil {
+		_ = p.appsStore.UpsertState(ctx, &apps.AppState{
+			AppID:         name,
+			State:         stateName,
+			GrantedScopes: []string{},
+			Since:         now,
+			UpdatedAt:     now,
+		})
+	}
+	return appchannel.AppConnectResponse{
+		App: appchannel.AppSummaryView{
+			ID:              name,
+			Kind:            "custom_mcp",
+			Name:            name,
+			Description:     "Custom MCP server",
+			Category:        "custom_mcp",
+			CategoryLabel:   "Custom Apps",
+			AuthKind:        authKind,
+			Installed:       true,
+			Available:       true,
+			State:           stateName,
+			EgressHosts:     []string{},
+			EnabledPersonas: slices.Clone(req.EnablePersonas),
+			ToolsPreview:    []string{},
+		},
+		OAuthStart: oauthStart,
+		State: appchannel.AppStateView{
+			AppID:         name,
+			State:         stateName,
+			GrantedScopes: []string{},
+			Since:         now.Format(time.RFC3339),
+		},
+	}, nil
+}
+
+func (p *appPluginsHubProvider) persistAppConfigMutation(ctx context.Context, upsertMCP *mcp.ServerConfig, addPluginID, addToolEntry string, enablePersonas []string) error {
+	if upsertMCP == nil && len(enablePersonas) == 0 {
+		return nil
+	}
+	baseCfg := p.currentConfig()
+	if baseCfg == nil {
+		return nil
+	}
+	rawCfg, err := json.Marshal(baseCfg)
+	if err != nil {
+		return fault.New(appchannel.ErrorCodeOperationFailed, "failed to clone live configuration")
+	}
+	var nextCfg appconfig.Config
+	if err := json.Unmarshal(rawCfg, &nextCfg); err != nil {
+		return fault.New(appchannel.ErrorCodeOperationFailed, "failed to decode cloned configuration")
+	}
+	if upsertMCP != nil {
+		if nextCfg.MCP == nil {
+			nextCfg.MCP = &mcp.Config{}
+		}
+		replaced := false
+		for i := range nextCfg.MCP.Servers {
+			if nextCfg.MCP.Servers[i].Name == upsertMCP.Name {
+				nextCfg.MCP.Servers[i] = *upsertMCP
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			nextCfg.MCP.Servers = append(nextCfg.MCP.Servers, *upsertMCP)
+		}
+	}
+	if len(enablePersonas) > 0 {
+		for i := range nextCfg.Agents.Definitions {
+			def := &nextCfg.Agents.Definitions[i]
+			if !slices.Contains(enablePersonas, def.ID) {
+				continue
+			}
+			if addPluginID != "" && !slices.Contains(def.Plugins, addPluginID) {
+				def.Plugins = append(def.Plugins, addPluginID)
+			}
+			if addToolEntry != "" && !slices.Contains(def.Tools, addToolEntry) {
+				def.Tools = append(def.Tools, addToolEntry)
+			}
+		}
+	}
+	if p.configStore != nil {
+		active, rev, err := p.configStore.Active(ctx)
+		if err != nil {
+			return fault.New(appchannel.ErrorCodeOperationFailed, "failed to read active configuration state")
+		}
+		overlay := make(map[string]any)
+		if active.ActiveRevision > 0 && rev != nil && strings.TrimSpace(rev.SnapshotJSON) != "" {
+			if err := json.Unmarshal([]byte(rev.SnapshotJSON), &overlay); err != nil {
+				return fault.New(appchannel.ErrorCodeOperationFailed, "failed to decode active configuration overlay")
+			}
+		}
+		patchMap := make(map[string]any)
+		if upsertMCP != nil {
+			mcpRaw, mErr := json.Marshal(nextCfg.MCP)
+			if mErr != nil {
+				return fault.New(appchannel.ErrorCodeOperationFailed, "failed to encode mcp config")
+			}
+			var mcpMap any
+			if uErr := json.Unmarshal(mcpRaw, &mcpMap); uErr != nil {
+				return fault.New(appchannel.ErrorCodeOperationFailed, "failed to decode mcp config")
+			}
+			overlay["mcp"] = mcpMap
+			patchMap["mcp"] = mcpMap
+		}
+		if len(enablePersonas) > 0 {
+			agentsRaw, aErr := json.Marshal(nextCfg.Agents)
+			if aErr != nil {
+				return fault.New(appchannel.ErrorCodeOperationFailed, "failed to encode agents config")
+			}
+			var agentsMap any
+			if uErr := json.Unmarshal(agentsRaw, &agentsMap); uErr != nil {
+				return fault.New(appchannel.ErrorCodeOperationFailed, "failed to decode agents config")
+			}
+			overlay["agents"] = agentsMap
+			patchMap["agents"] = agentsMap
+		}
+		snapBytes, sErr := json.Marshal(overlay)
+		if sErr != nil {
+			return fault.New(appchannel.ErrorCodeOperationFailed, "failed to encode config snapshot")
+		}
+		patchBytes, pErr := json.Marshal(patchMap)
+		if pErr != nil {
+			return fault.New(appchannel.ErrorCodeOperationFailed, "failed to encode config patch")
+		}
+		if _, _, cErr := p.configStore.CommitRevision(ctx, &configcontrol.CommitRequest{
+			BaseRevision:      active.ActiveRevision,
+			ActorPrincipalID:  principal.OwnerID,
+			ActorDeviceID:     "apps-connect",
+			TierApplied:       2,
+			BiometricVerified: true,
+			MeshScope:         configcontrol.MeshScopeGlobal,
+			PatchJSON:         string(patchBytes),
+			SnapshotJSON:      string(snapBytes),
+		}); cErr != nil {
+			return fault.New(appchannel.ErrorCodeOperationFailed, "failed to save app configuration")
+		}
+	}
+	if p.liveCfg != nil {
+		p.liveCfg.Store(&nextCfg)
+	}
+	p.cfg = &nextCfg
+	return nil
+}
+
+func (p *appPluginsHubProvider) ResolveOAuthCallbackApp(_ context.Context, state string) (string, error) {
+	if p == nil {
+		return "", fault.New(appchannel.ErrorCodeUnavailable, "apps service is unavailable")
+	}
+	if p.plugins != nil {
+		if id, found := p.plugins.LookupPendingOAuthPlugin(state); found {
+			return id, nil
+		}
+	}
+	if p.remoteOAuth != nil {
+		if id, found := p.remoteOAuth.LookupPendingServer(state); found {
+			return id, nil
+		}
+	}
+	return "", fault.New(appchannel.ErrorCodeOAuthStateInvalid, "sign-in state is invalid or expired")
+}
+
+func readOnlyScopesForInitialRules(svc *plugin.Service, id string, initialRules map[string]string) []string {
+	if svc == nil || len(initialRules) == 0 {
+		return nil
+	}
+	manifest, err := svc.BuiltInManifestParsed(id)
+	if err != nil || manifest == nil || len(manifest.Auth.Scopes) == 0 {
+		return nil
+	}
+	allWritesNever := true
+	hasEffect := false
+	for i := range manifest.Tools {
+		t := &manifest.Tools[i]
+		if t.Tier == plugin.TierEffect {
+			hasEffect = true
+			if initialRules[t.Name] != "never" {
+				allWritesNever = false
+				break
+			}
+		}
+	}
+	if !hasEffect || !allWritesNever {
+		return nil
+	}
+	var readScopes []string
+	for _, sc := range manifest.Auth.Scopes {
+		lower := strings.ToLower(sc)
+		if sc == "openid" || strings.HasSuffix(lower, "userinfo.email") || strings.Contains(lower, "readonly") {
+			readScopes = append(readScopes, sc)
+		}
+	}
+	return readScopes
+}
+
+func (p *appPluginsHubProvider) StartAppOAuth(ctx context.Context, appID, callbackURL string, req *appchannel.AppOAuthStartRequest) (appchannel.AppOAuthStartResponse, error) {
+	if p == nil {
+		return appchannel.AppOAuthStartResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "apps service is unavailable")
+	}
+	if preset, isPreset := apps.FindPreset(appID); isPreset && preset.AuthKind == "oauth2" {
+		return p.startRemoteMCPOAuth(ctx, preset.ID, preset.URL, "", "", "", callbackURL, req)
+	}
+	if cfg := p.currentConfig(); cfg != nil && cfg.MCP != nil {
+		if srv, found := cfg.MCP.FindServer(appID); found && srv.Auth != nil && srv.Auth.OAuth != nil {
+			var staticID, staticSec string
+			res := mcp.NewSecretResolver()
+			if !srv.Auth.OAuth.ClientIDRef.IsZero() {
+				staticID, _ = res.ResolveSecret(ctx, srv.Auth.OAuth.ClientIDRef.String())
+			}
+			if !srv.Auth.OAuth.ClientSecretRef.IsZero() {
+				staticSec, _ = res.ResolveSecret(ctx, srv.Auth.OAuth.ClientSecretRef.String())
+			}
+			return p.startRemoteMCPOAuth(ctx, srv.Name, srv.URL, staticID, staticSec, srv.Auth.OAuth.ClientMetadataURL, callbackURL, req)
+		}
+	}
+	if p.plugins == nil {
+		return appchannel.AppOAuthStartResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "plugin service is unavailable")
+	}
+	rev, err := p.plugins.Review(ctx, appID)
+	if err != nil {
+		return appchannel.AppOAuthStartResponse{}, mapPluginHubError(err)
+	}
+	if rev.Auth.Kind != plugin.AuthOAuth2 {
+		return appchannel.AppOAuthStartResponse{}, fault.New(appchannel.ErrorCodeInvalidArgument, "app does not use oauth2 sign-in")
+	}
+	reqs := buildPluginSecretRequirements(ctx, p.plugins, rev.Secrets)
+	for i := range reqs {
+		if !reqs[i].Configured {
+			return appchannel.AppOAuthStartResponse{
+				Status:          "credentials_missing",
+				RequiredSecrets: reqs,
+			}, nil
+		}
+	}
+	var requestedScopes []string
+	if req != nil {
+		requestedScopes = req.RequestedScopes
+	}
+	started, err := p.plugins.BeginWebOAuthLoginWithOptions(ctx, appID, &auth.WebLoginStartOptions{
+		CallbackURL:     callbackURL,
+		RequestedScopes: requestedScopes,
+	})
+	if err != nil {
+		if fault.HasCode(err, auth.ErrRequired) {
+			return appchannel.AppOAuthStartResponse{
+				Status:          "credentials_missing",
+				RequiredSecrets: reqs,
+			}, nil
+		}
+		return appchannel.AppOAuthStartResponse{}, mapPluginHubError(err)
+	}
+	return appchannel.AppOAuthStartResponse{
+		Status:       "ready",
+		AuthorizeURL: started.AuthorizeURL,
+		State:        started.State,
+		RedirectURI:  started.RedirectURI,
+		Mode:         started.Mode,
+		ExpiresAt:    appchannel.FormatOAuthExpiry(started.ExpiresAt),
+	}, nil
+}
+
+func (p *appPluginsHubProvider) startRemoteMCPOAuth(ctx context.Context, serverName, serverURL, staticID, staticSec, cimdURL, callbackURL string, req *appchannel.AppOAuthStartRequest) (appchannel.AppOAuthStartResponse, error) {
+	if p.remoteOAuth == nil {
+		return appchannel.AppOAuthStartResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "remote oauth manager is unavailable")
+	}
+	pubCIMD := ""
+	if base := p.publicBaseURL(); strings.HasPrefix(base, "https://") {
+		pubCIMD = base + "/v1/app/oauth/client-metadata.json"
+	}
+	var scopes []string
+	if req != nil {
+		scopes = req.RequestedScopes
+	}
+	started, err := p.remoteOAuth.Begin(ctx, &mcp.RemoteOAuthStartOptions{
+		ServerName:        serverName,
+		ServerURL:         serverURL,
+		StaticClientID:    staticID,
+		StaticClientSec:   staticSec,
+		ClientMetadataURL: cimdURL,
+		PublicCIMDURL:     pubCIMD,
+		CallbackURL:       callbackURL,
+		Scopes:            scopes,
+	})
+	if err != nil {
+		return appchannel.AppOAuthStartResponse{}, mapPluginHubError(err)
+	}
+	return appchannel.AppOAuthStartResponse{
+		Status:       "ready",
+		AuthorizeURL: started.AuthorizeURL,
+		State:        started.State,
+		RedirectURI:  started.RedirectURI,
+		Mode:         started.Mode,
+		ExpiresAt:    appchannel.FormatOAuthExpiry(started.ExpiresAt),
+	}, nil
+}
+
+func (p *appPluginsHubProvider) isRemoteOAuthApp(appID string) bool {
+	if preset, ok := apps.FindPreset(appID); ok && preset.AuthKind == "oauth2" {
+		return true
+	}
+	if cfg := p.currentConfig(); cfg != nil && cfg.MCP != nil {
+		if srv, found := cfg.MCP.FindServer(appID); found && srv.Auth != nil && srv.Auth.OAuth != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *appPluginsHubProvider) CompleteAppOAuthCallback(ctx context.Context, appID string, params appchannel.PluginOAuthCallbackParams) (appchannel.AppOAuthCompleteResponse, error) {
+	if p == nil {
+		return appchannel.AppOAuthCompleteResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "apps service is unavailable")
+	}
+	if p.isRemoteOAuthApp(appID) && p.remoteOAuth != nil {
+		res, err := p.remoteOAuth.CompleteCallback(ctx, appID, mcp.RemoteOAuthCallbackInput{
+			State:         params.State,
+			Code:          params.Code,
+			Issuers:       params.Issuers,
+			ProviderError: params.ProviderError,
+		})
+		if err != nil {
+			return appchannel.AppOAuthCompleteResponse{}, mapPluginHubError(err)
+		}
+		return p.recordRemoteOAuthCompletion(ctx, appID, res.GrantedScopes), nil
+	}
+	if p.plugins == nil {
+		return appchannel.AppOAuthCompleteResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "plugin service is unavailable")
+	}
+	expectedSubject := ""
+	if p.appsStore != nil {
+		if st, found, sErr := p.appsStore.GetState(ctx, appID); sErr == nil && found {
+			expectedSubject = st.AccountSubject
+		}
+	}
+	res, err := p.plugins.CompleteWebOAuthCallbackDetailed(ctx, appID, &auth.WebLoginCallbackInput{
+		State:                  params.State,
+		Code:                   params.Code,
+		Issuers:                params.Issuers,
+		ProviderError:          params.ProviderError,
+		ExpectedAccountSubject: expectedSubject,
+		AllowAccountChange:     false,
+	})
+	if err != nil {
+		return appchannel.AppOAuthCompleteResponse{}, mapPluginHubError(err)
+	}
+	return p.recordPluginOAuthCompletion(ctx, appID, &res), nil
+}
+
+func (p *appPluginsHubProvider) CompleteAppOAuthPaste(ctx context.Context, appID string, req *appchannel.AppOAuthCompleteRequest, allowAccountChange bool) (appchannel.AppOAuthCompleteResponse, error) {
+	if p == nil || req == nil {
+		return appchannel.AppOAuthCompleteResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "apps service is unavailable")
+	}
+	if p.isRemoteOAuthApp(appID) && p.remoteOAuth != nil {
+		res, err := p.remoteOAuth.CompletePaste(ctx, appID, req.State, req.CallbackURL)
+		if err != nil {
+			return appchannel.AppOAuthCompleteResponse{}, mapPluginHubError(err)
+		}
+		return p.recordRemoteOAuthCompletion(ctx, appID, res.GrantedScopes), nil
+	}
+	if p.plugins == nil {
+		return appchannel.AppOAuthCompleteResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "plugin service is unavailable")
+	}
+	expectedSubject := ""
+	if p.appsStore != nil {
+		if st, found, sErr := p.appsStore.GetState(ctx, appID); sErr == nil && found {
+			expectedSubject = st.AccountSubject
+		}
+	}
+	res, err := p.plugins.CompleteWebOAuthPasteDetailed(ctx, appID, &auth.WebLoginCompleteOptions{
+		State:                  req.State,
+		CallbackURL:            req.CallbackURL,
+		ExpectedAccountSubject: expectedSubject,
+		AllowAccountChange:     allowAccountChange,
+	})
+	if err != nil {
+		return appchannel.AppOAuthCompleteResponse{}, mapPluginHubError(err)
+	}
+	return p.recordPluginOAuthCompletion(ctx, appID, &res), nil
+}
+
+func (p *appPluginsHubProvider) recordRemoteOAuthCompletion(ctx context.Context, appID string, grantedScopes []string) appchannel.AppOAuthCompleteResponse {
+	now := time.Now().UTC()
+	if p.appsStore != nil {
+		_ = p.appsStore.UpdateOAuthGrant(ctx, appID, "", "", grantedScopes, now)
+	}
+	return appchannel.AppOAuthCompleteResponse{
+		State: appchannel.AppStateView{
+			AppID:         appID,
+			State:         apps.StateConnected,
+			GrantStatus:   auth.GrantStatusFull,
+			GrantedScopes: slices.Clone(grantedScopes),
+			Since:         now.Format(time.RFC3339),
+		},
+		GrantStatus:       auth.GrantStatusFull,
+		GrantedScopes:     slices.Clone(grantedScopes),
+		MissingScopes:     []string{},
+		DisabledFunctions: []string{},
+	}
+}
+
+func (p *appPluginsHubProvider) recordPluginOAuthCompletion(ctx context.Context, appID string, res *auth.WebLoginResult) appchannel.AppOAuthCompleteResponse {
+	now := time.Now().UTC()
+	if p.appsStore != nil {
+		_ = p.appsStore.UpdateOAuthGrant(ctx, appID, res.AccountSubject, res.AccountLabel, res.GrantedScopes, now)
+	}
+	if p.pluginMod != nil {
+		_, _ = p.pluginMod.ReconcilePlugin(ctx, appID)
+	}
+	var disabled []string
+	if len(res.MissingScopes) > 0 && p.plugins != nil {
+		if manifest, err := p.plugins.BuiltInManifestParsed(appID); err == nil && manifest != nil {
+			for i := range manifest.Tools {
+				t := &manifest.Tools[i]
+				for _, sc := range t.Scopes {
+					if slices.Contains(res.MissingScopes, sc) {
+						disabled = append(disabled, t.Name)
+						break
+					}
+				}
+			}
+		}
+	}
+	return appchannel.AppOAuthCompleteResponse{
+		State: appchannel.AppStateView{
+			AppID:             appID,
+			State:             apps.StateConnected,
+			AccountLabel:      res.AccountLabel,
+			GrantStatus:       res.GrantStatus,
+			GrantedScopes:     slices.Clone(res.GrantedScopes),
+			MissingScopes:     slices.Clone(res.MissingScopes),
+			DisabledFunctions: disabled,
+			Since:             now.Format(time.RFC3339),
+		},
+		AccountLabel:      res.AccountLabel,
+		GrantStatus:       res.GrantStatus,
+		GrantedScopes:     slices.Clone(res.GrantedScopes),
+		MissingScopes:     slices.Clone(res.MissingScopes),
+		DisabledFunctions: disabled,
+	}
+}
+
+func (p *appPluginsHubProvider) LookApp(ctx context.Context, req *appchannel.AppLookRequest) (appchannel.AppLookResponse, error) {
+	if p == nil || req == nil {
+		return appchannel.AppLookResponse{}, fault.New(appchannel.ErrorCodeUnavailable, "apps service is unavailable")
+	}
+	switch strings.TrimSpace(req.Transport) {
+	case mcp.TransportStreamableHTTP, mcp.TransportLegacySSE:
+		res, err := mcp.ProbeRemoteServer(ctx, mcp.NewHTTPClient(nil), mcp.NewEndpointPolicy(nil), req.URL, req.Headers)
+		if err != nil {
+			return appchannel.AppLookResponse{}, mapPluginHubError(err)
+		}
+		fns := make([]appchannel.AppProbedFunction, 0, len(res.Functions))
+		for i := range res.Functions {
+			fns = append(fns, appchannel.AppProbedFunction{
+				Name:        res.Functions[i].Name,
+				Description: res.Functions[i].Description,
+				ReadOnly:    res.Functions[i].ReadOnly,
+			})
+		}
+		var disc *appchannel.AppLookOAuthDiscovery
+		if res.OAuthDiscovered != nil {
+			disc = &appchannel.AppLookOAuthDiscovery{
+				Issuer:                res.OAuthDiscovered.Issuer,
+				AuthorizationEndpoint: res.OAuthDiscovered.AuthorizationEndpoint,
+				TokenEndpoint:         res.OAuthDiscovered.TokenEndpoint,
+				RegistrationEndpoint:  res.OAuthDiscovered.RegistrationEndpoint,
+				ScopesSupported:       slices.Clone(res.OAuthDiscovered.ScopesSupported),
+			}
+		}
+		return appchannel.AppLookResponse{
+			Reachable:       res.Reachable,
+			AuthKind:        res.AuthKind,
+			Functions:       fns,
+			OAuthDiscovered: disc,
+		}, nil
+	case mcp.TransportStdio:
+		srvCfg := &mcp.ServerConfig{
+			Name:           "probe",
+			Transport:      mcp.TransportStdio,
+			Command:        strings.TrimSpace(req.Command),
+			Args:           slices.Clone(req.Args),
+			WorkingDir:     strings.TrimSpace(req.WorkingDir),
+			Unconfined:     req.Unconfined,
+			StartupTimeout: configkit.Duration(10 * time.Second),
+			RequestTimeout: configkit.Duration(10 * time.Second),
+			MaxMessageSize: 1 << 20,
+		}
+		if err := mcp.ValidateServer(srvCfg, "probe"); err != nil {
+			return appchannel.AppLookResponse{}, fault.New(appchannel.ErrorCodeInvalidArgument, err.Error())
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		client, err := mcp.NewClient(srvCfg, nil, mcp.WithSessionStarter(mcp.NewSandboxSessionStarter(sandbox.Start)))
+		if err != nil {
+			return appchannel.AppLookResponse{}, mapPluginHubError(err)
+		}
+		defer func() { _ = client.Close(context.WithoutCancel(ctx)) }()
+		discovered, err := client.DiscoverTools(probeCtx)
+		if err != nil {
+			return appchannel.AppLookResponse{}, fault.New(appchannel.ErrorCodeConnectionFailed, "program could not be probed")
+		}
+		fns := make([]appchannel.AppProbedFunction, 0, len(discovered))
+		for i := range discovered {
+			fns = append(fns, appchannel.AppProbedFunction{
+				Name:        discovered[i].Name,
+				Description: discovered[i].Description,
+			})
+		}
+		return appchannel.AppLookResponse{
+			Reachable: true,
+			AuthKind:  "none",
+			Functions: fns,
+		}, nil
+	default:
+		return appchannel.AppLookResponse{}, fault.New(appchannel.ErrorCodeInvalidArgument, "unsupported transport")
+	}
 }

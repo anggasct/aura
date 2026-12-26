@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,10 +34,13 @@ type ContainedSessionRequest struct {
 	Executable     string
 	Arguments      []string
 	WorkingDir     string
+	ReadOnlyPaths  []string
 	Environment    map[string]string
 	Timeout        time.Duration
 	SetupTimeout   time.Duration
 	MaxOutputBytes int64
+	UseNodeProfile bool
+	ProxyHandler   func(ln net.Listener) (stop func(), err error)
 }
 
 type SessionStarter interface {
@@ -58,6 +63,11 @@ func (c *Client) closeContainedLocked(ctx context.Context) {
 		cancel := c.unconfinedCancel
 		c.unconfinedCancel = nil
 		cancel()
+	}
+	if c.egressProxy != nil {
+		proxy := c.egressProxy
+		c.egressProxy = nil
+		_ = proxy.Close()
 	}
 	if c.containedSession == nil {
 		return
@@ -90,23 +100,41 @@ func (c *Client) containedTransport(ctx context.Context) (sdk.Transport, error) 
 		environment = make(map[string]string)
 	}
 	c.closeContainedLocked(ctx)
+	var proxyHandler func(ln net.Listener) (stop func(), err error)
+	if len(c.cfg.EgressHosts) > 0 {
+		hosts := slices.Clone(c.cfg.EgressHosts)
+		proxyHandler = func(ln net.Listener) (stop func(), err error) {
+			proxy, pErr := serveEgressProxyOnListener(ln, hosts, nil)
+			if pErr != nil {
+				return nil, pErr
+			}
+			return func() {
+				_ = proxy.Close()
+			}, nil
+		}
+	}
 	session, err := c.sessionStarter.StartSession(ctx, &ContainedSessionRequest{
 		RequestID:      containedRequestID(c.cfg.Name),
 		ServerName:     c.cfg.Name,
 		Executable:     c.cfg.Command,
 		Arguments:      append([]string(nil), c.cfg.Args...),
 		WorkingDir:     workingDir,
+		ReadOnlyPaths:  append([]string(nil), c.cfg.ReadOnlyPaths...),
 		Environment:    environment,
 		Timeout:        time.Duration(c.cfg.RequestTimeout),
 		SetupTimeout:   time.Duration(c.cfg.StartupTimeout),
 		MaxOutputBytes: maxMessageBytes(c.cfg),
+		UseNodeProfile: len(c.cfg.EgressHosts) > 0 || len(c.cfg.ReadOnlyPaths) > 0,
+		ProxyHandler:   proxyHandler,
 	})
 	if err != nil {
+		c.closeContainedLocked(ctx)
 		return nil, Errorf(ErrServerUnavailable, "server %q containment failed", c.cfg.Name)
 	}
 	transport, err := newSessionTransport(session, c.cfg.Name)
 	if err != nil {
 		_ = session.Close(ctx)
+		c.closeContainedLocked(ctx)
 		return nil, err
 	}
 	c.containedSession = session

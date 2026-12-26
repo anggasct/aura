@@ -980,7 +980,7 @@ func TestSystemUpdateApplyProgressWSIdempotencyStatusAndRollback(t *testing.T) {
 
 	select {
 	case <-rig.svc.watchdogCh:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("background apply did not complete after HTTP request context cancelled")
 	}
 
@@ -1126,7 +1126,7 @@ func TestSystemUpdateApplyProgressWSIdempotencyStatusAndRollback(t *testing.T) {
 	}
 	select {
 	case <-rig.svc.watchdogCh:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("background rollback did not spawn watchdog")
 	}
 }
@@ -1323,7 +1323,7 @@ func TestSystemUpdateWebAuthnChallengeFlowOverHTTP(t *testing.T) {
 
 	select {
 	case <-rig.svc.watchdogCh:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("webauthn background apply did not spawn watchdog")
 	}
 

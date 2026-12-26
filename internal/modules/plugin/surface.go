@@ -50,15 +50,20 @@ type ToolSurface struct {
 	Display         []string
 	ExactDisplay    bool
 	NoStandingGrant bool
+	Needs           []string
+	Scopes          []string
 	Fingerprint     string
 }
 
 type Surface struct {
-	Backend string
-	Auth    string
-	Bundle  string
-	Tools   map[string]ToolSurface
-	Values  map[GrantKey]string
+	Backend    string
+	Auth       string
+	AuthCore   string
+	AuthScopes []string
+	Bundle     string
+	BuiltIn    bool
+	Tools      map[string]ToolSurface
+	Values     map[GrantKey]string
 }
 
 type Change struct {
@@ -98,6 +103,12 @@ func ToolFingerprint(tool *Tool) string {
 	if tool.NoStandingGrant {
 		parts = append(parts, "no_standing_grant", "true")
 	}
+	if len(tool.Needs) > 0 {
+		parts = append(parts, "needs", strings.Join(sortedCopy(tool.Needs), ","))
+	}
+	if len(tool.Scopes) > 0 {
+		parts = append(parts, "scopes", strings.Join(sortedCopy(tool.Scopes), ","))
+	}
 	return fingerprint(parts...)
 }
 
@@ -118,6 +129,14 @@ func jsonFingerprint(kind string, value any) (string, error) {
 }
 
 func SurfaceOf(manifest *Manifest, bundleSHA256 string) (Surface, error) {
+	return surfaceOfWithMode(manifest, bundleSHA256, false)
+}
+
+func SurfaceOfBuiltIn(manifest *Manifest, bundleSHA256 string) (Surface, error) {
+	return surfaceOfWithMode(manifest, bundleSHA256, true)
+}
+
+func surfaceOfWithMode(manifest *Manifest, bundleSHA256 string, builtIn bool) (Surface, error) {
 	normalized := manifest.normalized()
 	backend, err := jsonFingerprint(SurfaceBackend, normalized.Backend)
 	if err != nil {
@@ -127,12 +146,21 @@ func SurfaceOf(manifest *Manifest, bundleSHA256 string) (Surface, error) {
 	if err != nil {
 		return Surface{}, err
 	}
+	authNoScopes := normalized.Auth
+	authNoScopes.Scopes = nil
+	authCore, err := jsonFingerprint(SurfaceAuth, authNoScopes)
+	if err != nil {
+		return Surface{}, err
+	}
 	surface := Surface{
-		Backend: backend,
-		Auth:    auth,
-		Bundle:  bundleSHA256,
-		Tools:   make(map[string]ToolSurface, len(normalized.Tools)),
-		Values:  map[GrantKey]string{},
+		Backend:    backend,
+		Auth:       auth,
+		AuthCore:   authCore,
+		AuthScopes: slices.Clone(normalized.Auth.Scopes),
+		Bundle:     bundleSHA256,
+		BuiltIn:    builtIn,
+		Tools:      make(map[string]ToolSurface, len(normalized.Tools)),
+		Values:     map[GrantKey]string{},
 	}
 	for i := range normalized.Tools {
 		tool := &normalized.Tools[i]
@@ -142,6 +170,8 @@ func SurfaceOf(manifest *Manifest, bundleSHA256 string) (Surface, error) {
 			Display:         slices.Clone(tool.Display),
 			ExactDisplay:    tool.ExactDisplay,
 			NoStandingGrant: tool.NoStandingGrant,
+			Needs:           slices.Clone(tool.Needs),
+			Scopes:          slices.Clone(tool.Scopes),
 			Fingerprint:     ToolFingerprint(tool),
 		}
 	}
@@ -159,8 +189,8 @@ func SurfaceOf(manifest *Manifest, bundleSHA256 string) (Surface, error) {
 
 func (s *Surface) Grants() []Grant {
 	grants := make([]Grant, 0, len(s.Tools)+len(s.Values))
-	for name, tool := range s.Tools {
-		grants = append(grants, Grant{GrantKey: GrantKey{SurfaceTool, name}, Fingerprint: tool.Fingerprint})
+	for name := range s.Tools {
+		grants = append(grants, Grant{GrantKey: GrantKey{SurfaceTool, name}, Fingerprint: s.Tools[name].Fingerprint})
 	}
 	for key, fingerprint := range s.Values {
 		grants = append(grants, Grant{GrantKey: key, Fingerprint: fingerprint})
@@ -183,15 +213,32 @@ func tierRank(tier string) int {
 	return 0
 }
 
+func isScopeSubset(oldScopes, newScopes []string) bool {
+	for _, sc := range oldScopes {
+		if !slices.Contains(newScopes, sc) {
+			return false
+		}
+	}
+	return true
+}
+
 func Compare(approved, candidate *Surface) Diff {
 	var diff Diff
 	if approved.Backend != candidate.Backend {
 		diff.Restart = append(diff.Restart, Change{Surface: SurfaceBackend, Kind: ChangeChanged})
 	}
 	if approved.Auth != candidate.Auth {
-		diff.Restart = append(diff.Restart, Change{Surface: SurfaceAuth, Kind: ChangeChanged})
+		if approved.BuiltIn && candidate.BuiltIn && approved.AuthCore != "" && approved.AuthCore == candidate.AuthCore && isScopeSubset(approved.AuthScopes, candidate.AuthScopes) {
+			for _, sc := range candidate.AuthScopes {
+				if !slices.Contains(approved.AuthScopes, sc) {
+					diff.Widened = append(diff.Widened, Change{Surface: SurfaceAuth, Value: sc, Kind: ChangeAdded})
+				}
+			}
+		} else {
+			diff.Restart = append(diff.Restart, Change{Surface: SurfaceAuth, Kind: ChangeChanged})
+		}
 	}
-	if approved.Bundle != candidate.Bundle {
+	if approved.Bundle != candidate.Bundle && (!approved.BuiltIn || !candidate.BuiltIn) {
 		diff.Restart = append(diff.Restart, Change{Surface: SurfaceBundle, Kind: ChangeChanged})
 	}
 	for _, name := range sortedKeys(candidate.Tools) {

@@ -31,6 +31,7 @@ type ModuleDeps struct {
 	DB             *sql.DB
 	Resolver       egress.Resolver
 	HTTPClient     *http.Client
+	Vault          VaultStore
 	SessionStarter SessionStarter
 	Meters         metric.MeterProvider
 	Capabilities   capability.Report
@@ -104,6 +105,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		HTTPClient:        httpClient,
 		EndpointPolicy:    NewEndpointPolicy(deps.Resolver),
 		SecretResolver:    NewSecretResolver(),
+		Vault:             deps.Vault,
 		SessionStarter:    starter,
 		Observer:          observer,
 		Logger:            logger,
@@ -162,6 +164,27 @@ func (m *Module) HealthChecks() []health.RegisteredCheck {
 			Remediation: RemediationReviewServer,
 		},
 	}
+}
+
+func (m *Module) UpsertServer(ctx context.Context, srv *ServerConfig) error {
+	if m == nil || m.manager == nil {
+		return Errorf(ErrServerUnavailable, "mcp module is not available")
+	}
+	if err := m.manager.UpsertServer(ctx, srv); err != nil {
+		return err
+	}
+	replaced := false
+	for i := range m.servers {
+		if m.servers[i].Name == srv.Name {
+			m.servers[i] = *srv
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		m.servers = append(m.servers, *srv)
+	}
+	return nil
 }
 
 func (m *Module) UpsertPlugin(ctx context.Context, srv *PluginServer, drainGrace time.Duration) error {

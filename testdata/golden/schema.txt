@@ -28,6 +28,9 @@ CREATE TABLE app_approval_challenge (nonce TEXT PRIMARY KEY CHECK (length(nonce)
 table app_attachment_upload on app_attachment_upload
 CREATE TABLE app_attachment_upload (session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, upload_key TEXT NOT NULL CHECK (length(trim(upload_key)) > 0 AND length(upload_key) <= 128), sha256 TEXT NOT NULL CHECK (length(sha256) = 64), kind TEXT NOT NULL CHECK (kind IN ('image', 'audio', 'file')), primary_artifact_id TEXT NOT NULL CHECK (length(trim(primary_artifact_id)) > 0), companion_artifact_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(companion_artifact_ids_json)), part_json TEXT NOT NULL CHECK (json_valid(part_json)), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), PRIMARY KEY (session_id, upload_key))
 
+table app_config on app_config
+CREATE TABLE app_config (app_id TEXT PRIMARY KEY, base_url TEXT NOT NULL DEFAULT '', pinned_egress_host TEXT NOT NULL DEFAULT '', provider_preset TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)
+
 table app_config_challenge on app_config_challenge
 CREATE TABLE app_config_challenge (nonce TEXT PRIMARY KEY, device_id TEXT NOT NULL, owner_id TEXT NOT NULL, action_kind TEXT NOT NULL CHECK (action_kind IN ('config_apply', 'config_rollback', 'config_import', 'secret_write', 'secret_delete', 'system_restart')), base_revision INTEGER NOT NULL CHECK (base_revision >= 0), payload_sha256 TEXT NOT NULL, expires_at TEXT NOT NULL, consumed_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)
 
@@ -54,6 +57,9 @@ CREATE TABLE app_push_delivery (id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0)
 
 table app_setup_token on app_setup_token
 CREATE TABLE app_setup_token (token_sha256 TEXT PRIMARY KEY, expires_at TEXT NOT NULL, consumed_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)
+
+table app_state on app_state
+CREATE TABLE app_state (app_id TEXT PRIMARY KEY, state TEXT NOT NULL CHECK (state IN ('connected', 'sign_in', 'changed', 'stopped', 'missing', 'unavailable')), reason_code TEXT NOT NULL DEFAULT '', account_subject TEXT NOT NULL DEFAULT '', account_label TEXT NOT NULL DEFAULT '', auth_created_at TEXT, seven_day_expiry_count INTEGER NOT NULL DEFAULT 0 CHECK (seven_day_expiry_count >= 0), owner_revoked_at TEXT, granted_scopes_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(granted_scopes_json)), consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0), next_retry_at TEXT, last_error_text TEXT NOT NULL DEFAULT '' CHECK (length(last_error_text) <= 512), last_error_at TEXT, since TEXT NOT NULL, updated_at TEXT NOT NULL)
 
 table app_system_update_challenge on app_system_update_challenge
 CREATE TABLE app_system_update_challenge (nonce TEXT PRIMARY KEY, device_id TEXT NOT NULL, owner_id TEXT NOT NULL, action TEXT NOT NULL CHECK (action IN ('apply', 'rollback')), target_version TEXT NOT NULL, target_sha256 TEXT NOT NULL, expires_at TEXT NOT NULL, consumed_at TEXT, created_at TEXT NOT NULL)

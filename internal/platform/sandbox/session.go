@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"net"
 	"strings"
 	"time"
 )
@@ -22,6 +23,7 @@ type SessionRequest struct {
 	Limits          Limits
 	SetupTimeout    time.Duration
 	ApprovalGrantID string
+	ProxyHandler    func(ln net.Listener) (stop func(), err error)
 }
 
 type grantValidator interface {

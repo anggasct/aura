@@ -37,6 +37,8 @@ type ServerConfig struct {
 	Command          string                    `json:"command,omitempty"`
 	Args             []string                  `json:"args,omitempty"`
 	WorkingDir       string                    `json:"working_dir,omitempty"`
+	ReadOnlyPaths    []string                  `json:"read_only_paths,omitempty"`
+	EgressHosts      []string                  `json:"egress_hosts,omitempty"`
 	Unconfined       bool                      `json:"unconfined,omitempty"`
 	Environment      map[string]string         `json:"environment,omitempty"`
 	Capabilities     []string                  `json:"capabilities,omitempty"`
@@ -64,9 +66,10 @@ type AuthConfig struct {
 }
 
 type OAuthConfig struct {
-	ClientIDRef     secret.Ref `json:"client_id_ref,omitzero"`
-	ClientSecretRef secret.Ref `json:"client_secret_ref,omitzero"`
-	TokenStore      string     `json:"token_store"`
+	ClientIDRef       secret.Ref `json:"client_id_ref,omitzero"`
+	ClientSecretRef   secret.Ref `json:"client_secret_ref,omitzero"`
+	ClientMetadataURL string     `json:"client_metadata_url,omitempty"`
+	TokenStore        string     `json:"token_store,omitempty"`
 }
 
 type StaticAuthConfig struct {
@@ -167,6 +170,17 @@ func ValidateServer(s *ServerConfig, field string) error {
 				problems = append(problems, configkit.Invalid(field+".working_dir", "must be a clean absolute path"))
 			}
 		}
+		for idx, p := range s.ReadOnlyPaths {
+			if strings.ContainsRune(p, '\x00') || !filepath.IsAbs(p) || filepath.Clean(p) != p {
+				problems = append(problems, configkit.Invalid(fmt.Sprintf("%s.read_only_paths[%d]", field, idx), "must be a clean absolute path"))
+			}
+		}
+		for idx, host := range s.EgressHosts {
+			trimmed := strings.ToLower(strings.TrimSpace(host))
+			if trimmed == "" || strings.ContainsAny(trimmed, "/\\ \t\r\n*") {
+				problems = append(problems, configkit.Invalid(fmt.Sprintf("%s.egress_hosts[%d]", field, idx), "must be a valid host"))
+			}
+		}
 		if s.URL != "" {
 			problems = append(problems, configkit.Invalid(field+".url", "is not allowed for stdio transport"))
 		}
@@ -248,11 +262,10 @@ func ValidateServer(s *ServerConfig, field string) error {
 			problems = append(problems, configkit.Invalid(field+".auth", "must declare either oauth or static"))
 		}
 		if s.Auth.OAuth != nil {
-			if s.Auth.OAuth.ClientIDRef.IsZero() {
-				problems = append(problems, configkit.Invalid(field+".auth.oauth.client_id_ref", "is required"))
-			}
-			if s.Auth.OAuth.ClientSecretRef.IsZero() {
-				problems = append(problems, configkit.Invalid(field+".auth.oauth.client_secret_ref", "is required"))
+			if strings.TrimSpace(s.Auth.OAuth.ClientMetadataURL) != "" {
+				if err := egress.ValidateBaseURL(strings.TrimSpace(s.Auth.OAuth.ClientMetadataURL)); err != nil {
+					problems = append(problems, configkit.Invalid(field+".auth.oauth.client_metadata_url", "must be a valid https or loopback http URL"))
+				}
 			}
 		}
 		if s.Auth.Static != nil {

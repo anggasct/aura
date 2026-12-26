@@ -133,6 +133,7 @@ func validateConfig(cfg *Config) error {
 func cloneConfig(cfg *Config) Config {
 	clone := *cfg
 	clone.Arguments = slices.Clone(cfg.Arguments)
+	clone.ReadOnlyPaths = slices.Clone(cfg.ReadOnlyPaths)
 	clone.Capabilities = slices.Clone(cfg.Capabilities)
 	clone.Egress = slices.Clone(cfg.Egress)
 	clone.AuthHosts = slices.Clone(cfg.AuthHosts)

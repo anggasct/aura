@@ -58,10 +58,22 @@ type Interactive interface {
 const (
 	WebLoginModeCallback = "callback"
 	WebLoginModePaste    = "paste"
+
+	GrantStatusFull    = "full"
+	GrantStatusPartial = "partial"
 )
 
+type VaultStore interface {
+	Get(ctx context.Context, name string) (string, bool, error)
+	Put(ctx context.Context, name, value string) error
+	Delete(ctx context.Context, name string) error
+}
+
+type AccountResolver func(ctx context.Context, pluginID, accessToken, idToken string) (subject, label string, err error)
+
 type WebLoginStartOptions struct {
-	CallbackURL string
+	CallbackURL     string
+	RequestedScopes []string
 }
 
 type WebLoginStart struct {
@@ -73,22 +85,40 @@ type WebLoginStart struct {
 }
 
 type WebLoginCallbackInput struct {
-	State         string
-	Code          string
-	Issuers       []string
-	ProviderError bool
+	State                  string
+	Code                   string
+	Issuers                []string
+	ProviderError          bool
+	ExpectedAccountSubject string
+	AllowAccountChange     bool
 }
 
 type WebLoginCompleteOptions struct {
-	State       string
-	CallbackURL string
+	State                  string
+	CallbackURL            string
+	ExpectedAccountSubject string
+	AllowAccountChange     bool
+}
+
+type WebLoginResult struct {
+	GrantStatus    string
+	GrantedScopes  []string
+	MissingScopes  []string
+	AccountSubject string
+	AccountLabel   string
 }
 
 type WebInteractive interface {
 	Strategy
 	BeginWebLogin(ctx context.Context, opts *WebLoginStartOptions) (WebLoginStart, error)
-	CompleteWebLoginCallback(ctx context.Context, input WebLoginCallbackInput) error
+	CompleteWebLoginCallback(ctx context.Context, input *WebLoginCallbackInput) error
 	CompleteWebLoginPaste(ctx context.Context, opts *WebLoginCompleteOptions) error
+}
+
+type WebInteractiveDetailed interface {
+	WebInteractive
+	CompleteWebLoginCallbackDetailed(ctx context.Context, input *WebLoginCallbackInput) (WebLoginResult, error)
+	CompleteWebLoginPasteDetailed(ctx context.Context, opts *WebLoginCompleteOptions) (WebLoginResult, error)
 }
 
 type LoginOptions struct {
@@ -137,27 +167,34 @@ func ValidAuthorizeParam(key, value string) bool {
 }
 
 type Options struct {
-	Dir        string
-	Secrets    SecretResolver
-	HTTPClient *http.Client
-	Redactor   Redactor
-	Now        func() time.Time
-	Listen     func(ctx context.Context, address string) (net.Listener, error)
+	Dir                  string
+	Secrets              SecretResolver
+	Vault                VaultStore
+	AllowLegacyFileStore bool
+	AccountResolver      AccountResolver
+	HTTPClient           *http.Client
+	Redactor             Redactor
+	Now                  func() time.Time
+	Listen               func(ctx context.Context, address string) (net.Listener, error)
 }
 
 type factory func(r *Registry, spec *Spec) (Strategy, error)
 
 type Registry struct {
-	dir       string
-	secrets   SecretResolver
-	tokenHTTP *http.Client
-	redactor  Redactor
-	now       func() time.Time
-	listen    func(ctx context.Context, address string) (net.Listener, error)
-	factories map[string]factory
+	dir                  string
+	secrets              SecretResolver
+	vault                VaultStore
+	allowLegacyFileStore bool
+	accountResolver      AccountResolver
+	tokenHTTP            *http.Client
+	redactor             Redactor
+	now                  func() time.Time
+	listen               func(ctx context.Context, address string) (net.Listener, error)
+	factories            map[string]factory
 
 	webMu      sync.Mutex
 	webPending map[string]pendingWebLogin
+	webExpired map[string]time.Time
 }
 
 func NewRegistry(opts *Options) (*Registry, error) {
@@ -179,12 +216,15 @@ func NewRegistry(opts *Options) (*Registry, error) {
 		}
 	}
 	return &Registry{
-		dir:       filepath.Clean(opts.Dir),
-		secrets:   opts.Secrets,
-		tokenHTTP: newTokenClient(opts.HTTPClient),
-		redactor:  opts.Redactor,
-		now:       now,
-		listen:    listen,
+		dir:                  filepath.Clean(opts.Dir),
+		secrets:              opts.Secrets,
+		vault:                opts.Vault,
+		allowLegacyFileStore: opts.AllowLegacyFileStore,
+		accountResolver:      opts.AccountResolver,
+		tokenHTTP:            newTokenClient(opts.HTTPClient),
+		redactor:             opts.Redactor,
+		now:                  now,
+		listen:               listen,
 		factories: map[string]factory{
 			KindNone:           newNone,
 			KindStaticSecret:   newStaticSecret,
@@ -193,6 +233,7 @@ func NewRegistry(opts *Options) (*Registry, error) {
 			KindBrowserSession: newBrowserSession,
 		},
 		webPending: make(map[string]pendingWebLogin),
+		webExpired: make(map[string]time.Time),
 	}, nil
 }
 

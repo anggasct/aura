@@ -57,7 +57,7 @@ func buildGoogleSheetsBundle(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, plugin.ManifestFile), manifest, 0o600); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	linkCachedConnector(t, "aura-connector-google-sheets", "github.com/anggasct/aura/cmd/aura-connector-google-sheets", filepath.Join(dir, "bin", "aura-connector-google-sheets"))
+	linkCachedConnector(t, "aura", "github.com/anggasct/aura/cmd/aura", filepath.Join(dir, "bin", "aura-connector-google-sheets"))
 	return dir
 }
 
@@ -224,10 +224,11 @@ func TestGoogleSheetsConnectorEndToEndWithHostBrokerAndApprovalCards(t *testing.
 			NoStandingGrant: mt.NoStandingGrant,
 		})
 	}
+	configureBuiltInConnectorLaunch(t, &cfg)
 	manager, err := connector.NewManager(&connector.ManagerOptions{
 		Broker:     h.executor.Broker(),
 		Logger:     slog.New(slog.DiscardHandler),
-		Starter:    &processStarter{},
+		Starter:    newCountingSandboxStarter(),
 		HTTPClient: &http.Client{Transport: transport},
 		Validator:  mcp.MakeValidator,
 		Plugins:    []connector.Config{cfg},

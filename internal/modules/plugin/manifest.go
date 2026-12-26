@@ -102,6 +102,8 @@ type Tool struct {
 	Display         []string `yaml:"display" json:"display,omitempty"`
 	ExactDisplay    bool     `yaml:"exact_display" json:"exact_display,omitempty"`
 	NoStandingGrant bool     `yaml:"no_standing_grant" json:"no_standing_grant,omitempty"`
+	Needs           []string `yaml:"needs" json:"needs,omitempty"`
+	Scopes          []string `yaml:"scopes" json:"scopes,omitempty"`
 }
 
 type Secret struct {
@@ -331,6 +333,18 @@ func (m *Manifest) validateTools(found *problems) {
 		}
 		if err := tools.ValidateDisplayNames(tool.Display); err != nil {
 			found.add("%s.display must list at most %d unique argument names matching [A-Za-z_][A-Za-z0-9_-]{0,63}", field, tools.MaxDisplayFields)
+		}
+		for _, need := range tool.Needs {
+			if strings.TrimSpace(need) == "" || len(need) > maxURLBytes {
+				found.add("%s.needs entries must be non-empty", field)
+				break
+			}
+		}
+		for _, scope := range tool.Scopes {
+			if !scopePattern.MatchString(scope) {
+				found.add("%s.scopes entries must be valid scope tokens", field)
+				break
+			}
 		}
 	}
 }
@@ -819,6 +833,14 @@ func (m *Manifest) normalized() Manifest {
 	out.Capabilities = sortedCopy(m.Capabilities)
 	out.Egress = sortedCopy(m.Egress)
 	out.Tools = slices.Clone(m.Tools)
+	for i := range out.Tools {
+		if len(out.Tools[i].Needs) > 0 {
+			out.Tools[i].Needs = sortedCopy(out.Tools[i].Needs)
+		}
+		if len(out.Tools[i].Scopes) > 0 {
+			out.Tools[i].Scopes = sortedCopy(out.Tools[i].Scopes)
+		}
+	}
 	slices.SortFunc(out.Tools, func(a, b Tool) int { return strings.Compare(a.Name, b.Name) })
 	out.Auth.Scopes = sortedScopes(m.Auth.Scopes)
 	out.Auth.Hosts = sortedScopes(m.Auth.Hosts)
@@ -849,6 +871,48 @@ func (m *Manifest) secretRef(name string) string {
 		}
 	}
 	return ""
+}
+
+func (m *Manifest) AuthFingerprint() string {
+	normalized := m.normalized()
+	parts := []string{SurfaceAuth, normalized.Auth.Kind}
+	switch normalized.Auth.Kind {
+	case AuthOAuth2:
+		paramPairs := make([]string, 0, len(normalized.Auth.AuthorizeParams))
+		for _, k := range slices.Sorted(maps.Keys(normalized.Auth.AuthorizeParams)) {
+			paramPairs = append(paramPairs, k+"="+normalized.Auth.AuthorizeParams[k])
+		}
+		parts = append(parts,
+			normalized.Auth.AuthorizeURL,
+			normalized.Auth.TokenURL,
+			normalized.Auth.Issuer,
+			strings.Join(normalized.Auth.Scopes, ","),
+			normalized.Auth.RedirectURI,
+			normalized.secretRef(normalized.Auth.ClientIDSecret),
+			normalized.secretRef(normalized.Auth.ClientSecretSecret),
+			strings.Join(normalized.Auth.Hosts, ","),
+			strings.Join(paramPairs, ","),
+			strconv.FormatBool(normalized.Auth.AccessOnly),
+		)
+	case AuthStaticSecret:
+		parts = append(parts,
+			normalized.Auth.Header,
+			normalized.secretRef(normalized.Auth.Secret),
+			strings.Join(normalized.Auth.Hosts, ","),
+		)
+	case AuthBasic:
+		parts = append(parts,
+			normalized.secretRef(normalized.Auth.UsernameSecret),
+			normalized.secretRef(normalized.Auth.PasswordSecret),
+			strings.Join(normalized.Auth.Hosts, ","),
+		)
+	case AuthBrowserSession:
+		parts = append(parts,
+			normalized.Auth.LoginURL,
+			strings.Join(normalized.Auth.Hosts, ","),
+		)
+	}
+	return fingerprint(parts...)
 }
 
 func (m *Manifest) AuthSpec(fingerprint string) auth.Spec {

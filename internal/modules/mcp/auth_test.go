@@ -92,7 +92,7 @@ func TestOAuthExchangePersistsTokensWithPKCE(t *testing.T) {
 func TestOAuthRefreshRotatesAndPersists(t *testing.T) {
 	fake := newFakeAuthorizationServer(t)
 	tokens := NewMemoryTokenStore()
-	if err := tokens.Store(TokenRecord{
+	if err := tokens.Store(&TokenRecord{
 		AccessToken: "stale-access", RefreshToken: "fake-refresh-1",
 		TokenType: "Bearer", Expiry: time.Now().Add(-time.Hour),
 	}); err != nil {
@@ -128,7 +128,7 @@ func TestOAuthRefreshFailureDisablesServer(t *testing.T) {
 	fake := newFakeAuthorizationServer(t)
 	fake.failRefresh = true
 	tokens := NewMemoryTokenStore()
-	if err := tokens.Store(TokenRecord{
+	if err := tokens.Store(&TokenRecord{
 		AccessToken: "stale-access", RefreshToken: "fake-refresh-1",
 		TokenType: "Bearer", Expiry: time.Now().Add(-time.Hour),
 	}); err != nil {
@@ -182,6 +182,29 @@ func oauthStreamableConfig(t *testing.T, name, serverURL, tokenStore string) *Se
 	}
 }
 
+type inMemAuthVault struct {
+	data map[string]string
+}
+
+func newInMemAuthVault() *inMemAuthVault {
+	return &inMemAuthVault{data: make(map[string]string)}
+}
+
+func (v *inMemAuthVault) Get(_ context.Context, name string) (val string, ok bool, err error) {
+	val, ok = v.data[name]
+	return val, ok, nil
+}
+
+func (v *inMemAuthVault) Put(_ context.Context, name, value string) error {
+	v.data[name] = value
+	return nil
+}
+
+func (v *inMemAuthVault) Delete(_ context.Context, name string) error {
+	delete(v.data, name)
+	return nil
+}
+
 func TestOAuthProvisionedConnect(t *testing.T) {
 	ctx := t.Context()
 	fake := newFakeAuthorizationServer(t)
@@ -198,10 +221,12 @@ func TestOAuthProvisionedConnect(t *testing.T) {
 		t.Fatalf("ExchangeCode(): %v", err)
 	}
 
+	vault := newInMemAuthVault()
 	client, err := NewClient(oauthStreamableConfig(t, "oauth-prov", fake.server.URL+"/mcp", tokenFile), nil,
 		WithHTTPClient(fakeHTTPClient()),
 		WithEndpointPolicy(stubEndpointPolicy{}),
 		WithSecretResolver(NewSecretResolver()),
+		WithVaultStore(vault),
 	)
 	if err != nil {
 		t.Fatalf("NewClient(): %v", err)
@@ -239,14 +264,16 @@ func TestOAuthAutoFlowOnChallenge(t *testing.T) {
 
 	tokenFile := t.TempDir() + "/tokens.json"
 	seed := mustFileStore(t, tokenFile)
-	if err := seed.Store(TokenRecord{AccessToken: "wrong-access", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}); err != nil {
+	if err := seed.Store(&TokenRecord{AccessToken: "wrong-access", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatalf("Store(): %v", err)
 	}
+	vault := newInMemAuthVault()
 	serverCfg := oauthStreamableConfig(t, "oauth-auto", fake.server.URL+"/mcp", tokenFile)
 	client, err := NewClient(serverCfg, nil,
 		WithHTTPClient(fakeHTTPClient()),
 		WithEndpointPolicy(stubEndpointPolicy{}),
 		WithSecretResolver(NewSecretResolver()),
+		WithVaultStore(vault),
 		WithOAuthCodeFetcher(codeFetcher(t)),
 	)
 	if err != nil {
@@ -263,12 +290,38 @@ func TestOAuthAutoFlowOnChallenge(t *testing.T) {
 	if len(tools) != 1 || tools[0].Name != "echo" {
 		t.Fatalf("tools = %+v", tools)
 	}
-	reloaded, found, err := seed.Load()
+	vs, err := NewVaultTokenStore("oauth-auto", vault, "")
+	if err != nil {
+		t.Fatalf("NewVaultTokenStore: %v", err)
+	}
+	reloaded, found, err := vs.LoadContext(ctx)
 	if err != nil || !found {
-		t.Fatalf("Load() = %+v, %v, %v", reloaded, found, err)
+		t.Fatalf("LoadContext() = %+v, %v, %v", reloaded, found, err)
 	}
 	if reloaded.AccessToken != "fake-access-1" {
 		t.Errorf("exchanged token not persisted: %+v", reloaded)
+	}
+}
+
+func TestOAuthClientFailsClosedWithoutVaultWhenTokenStoreSet(t *testing.T) {
+	ctx := t.Context()
+	fake := newFakeAuthorizationServer(t)
+	fake.attachMCPServer(t, "/mcp")
+	t.Setenv("OAUTH_TEST_ID", "test-client-id")
+	t.Setenv("OAUTH_TEST_SECRET", "test-client-secret")
+
+	tokenFile := t.TempDir() + "/tokens.json"
+	client, err := NewClient(oauthStreamableConfig(t, "oauth-no-vault", fake.server.URL+"/mcp", tokenFile), nil,
+		WithHTTPClient(fakeHTTPClient()),
+		WithEndpointPolicy(stubEndpointPolicy{}),
+		WithSecretResolver(NewSecretResolver()),
+	)
+	if err != nil {
+		t.Fatalf("NewClient(): %v", err)
+	}
+	defer func() { _ = client.Close(t.Context()) }()
+	if err := client.Connect(ctx, nil); !fault.HasCode(err, ErrAuthRequired) {
+		t.Fatalf("Connect() without vault err = %v, want %s", err, ErrAuthRequired)
 	}
 }
 
@@ -369,7 +422,7 @@ func TestAuthErrorsCarryNoSecrets(t *testing.T) {
 	canaries := []string{"fake-access-1", "fake-refresh-1", "test-client-secret", "fake-access-rotated"}
 
 	tokens := NewMemoryTokenStore()
-	if err := tokens.Store(TokenRecord{
+	if err := tokens.Store(&TokenRecord{
 		AccessToken: "stale-access", RefreshToken: "fake-refresh-1",
 		TokenType: "Bearer", Expiry: time.Now().Add(-time.Hour),
 	}); err != nil {

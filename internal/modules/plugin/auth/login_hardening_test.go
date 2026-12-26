@@ -105,10 +105,10 @@ func TestLoginRefusesWhatItCannotTrustAndStoresNothing(t *testing.T) {
 			detail: "refresh token",
 		},
 		{
-			name: "partial scope grant",
+			name: "zero usable scope grant",
 			spec: func(spec *Spec) { spec.Scopes = []string{"mail.read", "mail.send"} },
 			prepare: func(h *harness) {
-				h.as.QueueTokenResponse(http.StatusOK, strings.Replace(twoScopes, "%s", `"scope":"mail.read"`, 1))
+				h.as.QueueTokenResponse(http.StatusOK, strings.Replace(twoScopes, "%s", `"scope":"unrelated.scope"`, 1))
 			},
 			detail: "scope",
 		},

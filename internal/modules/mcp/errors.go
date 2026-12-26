@@ -21,6 +21,10 @@ const (
 	ErrResultInvalid         ErrorCode = "mcp_result_invalid"
 	ErrTrustRequired         ErrorCode = "mcp_trust_required"
 	ErrCircuitOpen           ErrorCode = "dependency_circuit_open"
+	ErrStateInvalid          ErrorCode = "oauth_state_invalid"
+	ErrStateExpired          ErrorCode = "oauth_state_expired"
+	ErrIssuerChanged         ErrorCode = "oauth_issuer_changed"
+	ErrRateLimited           ErrorCode = "oauth_rate_limited"
 )
 
 type transientFault struct {

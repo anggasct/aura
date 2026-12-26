@@ -49,12 +49,12 @@ func newOAuth2(r *Registry, spec *Spec) (Strategy, error) {
 	return &oauth2Strategy{registry: r, spec: cloned, store: r.store(spec.PluginID)}, nil
 }
 
-func (s *oauth2Strategy) ensureLoaded() {
+func (s *oauth2Strategy) ensureLoaded(ctx context.Context) {
 	if s.loaded {
 		return
 	}
 	s.loaded = true
-	stored, found, err := s.store.load()
+	stored, found, err := s.store.loadContext(ctx)
 	if err != nil {
 		s.loadErr = err
 		return
@@ -123,7 +123,7 @@ func (s *oauth2Strategy) Ready(ctx context.Context) error {
 		return Errorf(ErrInvalid, "a context is required")
 	}
 	s.mu.Lock()
-	s.ensureLoaded()
+	s.ensureLoaded(ctx)
 	err := s.stateError()
 	s.mu.Unlock()
 	if err != nil {
@@ -140,10 +140,10 @@ func (s *oauth2Strategy) valid() bool {
 	return s.current.Expiry.IsZero() || s.registry.now().Add(tokenExpiryMargin).Before(s.current.Expiry)
 }
 
-func (s *oauth2Strategy) accessToken() (access string, usable bool, err error) {
+func (s *oauth2Strategy) accessToken(ctx context.Context) (access string, usable bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.ensureLoaded()
+	s.ensureLoaded(ctx)
 	if err := s.stateError(); err != nil {
 		return "", false, err
 	}
@@ -154,7 +154,7 @@ func (s *oauth2Strategy) Authorize(ctx context.Context, req *http.Request) error
 	if ctx == nil || req == nil {
 		return Errorf(ErrInvalid, "a context and a request are required")
 	}
-	access, usable, err := s.accessToken()
+	access, usable, err := s.accessToken(ctx)
 	if err != nil {
 		return err
 	}
@@ -194,7 +194,7 @@ func (s *oauth2Strategy) refresh(ctx context.Context) (string, error) {
 	fetched, err := source.Token()
 	if err != nil {
 		if permanentRejection(err) {
-			s.markFailed()
+			s.markFailed(ctx)
 			return "", Errorf(ErrFailed, "the authorization was rejected and needs a new login")
 		}
 		return "", Errorf(ErrUnavailable, "the token endpoint is unavailable")
@@ -203,7 +203,11 @@ func (s *oauth2Strategy) refresh(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := s.store.save(&next); err != nil {
+	next.GrantedScopes = append([]string(nil), previous.GrantedScopes...)
+	next.AccountSubject = previous.AccountSubject
+	next.AccountLabel = previous.AccountLabel
+	next.CreatedAt = previous.CreatedAt
+	if err := s.store.saveContext(ctx, &next); err != nil {
 		return "", err
 	}
 	s.registry.register(next.AccessToken, next.RefreshToken)
@@ -225,12 +229,12 @@ func (s *oauth2Strategy) acceptToken(fetched *oauth2.Token, fallbackRefresh stri
 	return tokenFile{State: stateOK, Fingerprint: s.spec.Fingerprint, AccessToken: fetched.AccessToken, RefreshToken: refresh, Expiry: fetched.Expiry}, nil
 }
 
-func (s *oauth2Strategy) markFailed() {
+func (s *oauth2Strategy) markFailed(ctx context.Context) {
 	s.mu.Lock()
 	s.failed = true
 	s.current = tokenFile{State: stateFailed, Fingerprint: s.spec.Fingerprint}
 	s.mu.Unlock()
-	_ = s.store.save(&tokenFile{State: stateFailed, Fingerprint: s.spec.Fingerprint})
+	_ = s.store.saveContext(ctx, &tokenFile{State: stateFailed, Fingerprint: s.spec.Fingerprint})
 }
 
 func permanentRejection(err error) bool {

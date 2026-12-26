@@ -9,6 +9,7 @@ const (
 	ProfileReadOnly    Profile = "read_only"
 	ProfileConnector   Profile = "connector"
 	ProfileInterpreter Profile = "interpreter"
+	ProfileMCPNode     Profile = "mcp_node"
 	ProfileBrowser     Profile = "browser"
 	ProfileDesktop     Profile = "desktop"
 
@@ -27,7 +28,7 @@ const (
 
 func (p Profile) validate() error {
 	switch p {
-	case ProfileBase, ProfileReadOnly, ProfileConnector, ProfileInterpreter, ProfileBrowser, ProfileDesktop:
+	case ProfileBase, ProfileReadOnly, ProfileConnector, ProfileInterpreter, ProfileMCPNode, ProfileBrowser, ProfileDesktop:
 		return nil
 	default:
 		return Errorf(ErrorCodeInvalidArgument, "unknown sandbox profile")

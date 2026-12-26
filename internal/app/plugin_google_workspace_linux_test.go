@@ -153,6 +153,7 @@ func TestGoogleWorkspacePlugins(t *testing.T) {
 			})
 			expectedTools++
 		}
+		configureBuiltInConnectorLaunch(t, &cfg)
 		configs = append(configs, cfg)
 	}
 
@@ -215,7 +216,7 @@ func TestGoogleWorkspacePlugins(t *testing.T) {
 	manager, err := connector.NewManager(&connector.ManagerOptions{
 		Broker:     h.executor.Broker(),
 		Logger:     slog.New(slog.DiscardHandler),
-		Starter:    &processStarter{},
+		Starter:    newCountingSandboxStarter(),
 		HTTPClient: &http.Client{Transport: transport},
 		Validator:  mcp.MakeValidator,
 		Plugins:    configs,

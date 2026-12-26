@@ -8,17 +8,25 @@ tools:
   - name: search
     description: Search the mailbox with Gmail search syntax and list up to 15 matches with sender, subject, date and a snippet.
     tier: read
+    scopes:
+      - https://www.googleapis.com/auth/gmail.readonly
   - name: read
     description: Read one message by id, with its headers, a text body of at most 64 KiB and its attachment names and sizes.
     tier: read
+    scopes:
+      - https://www.googleapis.com/auth/gmail.readonly
   - name: draft
     description: Save a draft message in the mailbox, optionally as a reply to an existing message.
     tier: effect
+    scopes:
+      - https://www.googleapis.com/auth/gmail.compose
     display: [to, cc, subject, reply_to_id, body]
     no_standing_grant: true
   - name: send
     description: Send a message from the mailbox, optionally as a reply to an existing message.
     tier: effect
+    scopes:
+      - https://www.googleapis.com/auth/gmail.compose
     display: [to, cc, subject, reply_to_id, body]
     no_standing_grant: true
 egress:
@@ -26,18 +34,20 @@ egress:
   - oauth2.googleapis.com
 secrets:
   - name: client_id
-    ref: env://AURA_GMAIL_CLIENT_ID
+    ref: env://AURA_GOOGLE_CLIENT_ID
   - name: client_secret
-    ref: env://AURA_GMAIL_CLIENT_SECRET
+    ref: env://AURA_GOOGLE_CLIENT_SECRET
 auth:
   kind: oauth2
   authorize_url: https://accounts.google.com/o/oauth2/v2/auth
   token_url: https://oauth2.googleapis.com/token
   issuer: https://accounts.google.com
   scopes:
+    - openid
+    - https://www.googleapis.com/auth/userinfo.email
     - https://www.googleapis.com/auth/gmail.readonly
     - https://www.googleapis.com/auth/gmail.compose
-  redirect_uri: http://127.0.0.1:53682/callback
+  redirect_uri: http://127.0.0.1/callback
   client_id_secret: client_id
   client_secret_secret: client_secret
   authorize_params:

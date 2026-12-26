@@ -19437,6 +19437,122 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/v1/app/apps",
+      "auth": "owner_chat",
+      "response_fields": [
+        "apps",
+        "host",
+        "presets",
+        "registry_sources"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/apps/:id",
+      "auth": "owner_chat",
+      "response_fields": [
+        "app",
+        "egress_hosts",
+        "functions",
+        "personas",
+        "state",
+        "technical",
+        "usage"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/apps/:id/oauth/callback",
+      "auth": "public"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/apps/:id/oauth/complete",
+      "auth": "owner_chat",
+      "request_fields": [
+        "callback_url",
+        "state",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "account_label",
+        "disabled_functions",
+        "grant_status",
+        "granted_scopes",
+        "missing_scopes",
+        "state"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/apps/:id/oauth/start",
+      "auth": "owner_chat",
+      "request_fields": [
+        "mode",
+        "requested_scopes"
+      ],
+      "response_fields": [
+        "authorize_url",
+        "expires_at",
+        "mode",
+        "redirect_uri",
+        "required_secrets",
+        "state",
+        "status"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/apps/connect",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "app_id",
+        "caldav_config",
+        "credentials",
+        "custom_mcp",
+        "enable_personas",
+        "initial_rules",
+        "install_runtime",
+        "kind",
+        "preset_id",
+        "requested_scopes",
+        "unlock_proof",
+        "use_builtin"
+      ],
+      "response_fields": [
+        "app",
+        "oauth_start",
+        "state"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/apps/look",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "args",
+        "command",
+        "headers",
+        "transport",
+        "unconfined",
+        "unlock_proof",
+        "url",
+        "working_dir"
+      ],
+      "response_fields": [
+        "auth_kind",
+        "functions",
+        "oauth_discovered",
+        "reachable"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/apps/oauth/callback",
+      "auth": "public"
+    },
+    {
       "method": "POST",
       "path": "/v1/app/attachments",
       "auth": "owner_chat",
@@ -20524,6 +20640,20 @@
       "auth": "owner_chat",
       "response_fields": [
         "targets"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/oauth/client-metadata.json",
+      "auth": "public",
+      "response_fields": [
+        "client_id",
+        "client_name",
+        "client_uri",
+        "grant_types",
+        "redirect_uris",
+        "response_types",
+        "token_endpoint_auth_method"
       ]
     },
     {
@@ -21869,6 +21999,8 @@
     "reject"
   ],
   "error_codes": [
+    "app_unavailable",
+    "aura_stopped",
     "browser_login_forbidden",
     "capability_denied",
     "check_running",
@@ -21923,6 +22055,10 @@
     "meeting_unavailable",
     "not_found",
     "note_revision_conflict",
+    "oauth_account_changed",
+    "oauth_issuer_changed",
+    "oauth_state_expired",
+    "oauth_state_invalid",
     "operation_failed",
     "operation_not_exposed",
     "operation_not_found",
