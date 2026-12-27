@@ -688,6 +688,9 @@ func (a *Adapter) admit(ctx context.Context, msg *messagePayload) (bool, error) 
 		}
 		return a.drop(ctx, msg, scope, dropAudience)
 	}
+	if a.botDisabled(ctx, msg, persona, envelope.PrincipalID, class) {
+		return a.drop(ctx, msg, scope, dropBotDisabled)
+	}
 	if !a.personaEvaluated(ctx, msg, persona, envelope.PrincipalID, class) {
 		return a.drop(ctx, msg, scope, dropPersonaEvalMissing)
 	}
@@ -767,6 +770,9 @@ func (a *Adapter) admitThreadMessage(ctx context.Context, msg *messagePayload, t
 	}
 	if !a.personaAdmits(ctx, persona, class) {
 		return a.drop(ctx, msg, dropScopeThread, dropAudience)
+	}
+	if a.botDisabled(ctx, msg, persona, principalID, class) {
+		return a.drop(ctx, msg, dropScopeThread, dropBotDisabled)
 	}
 	if !a.personaEvaluated(ctx, msg, persona, principalID, class) {
 		return a.drop(ctx, msg, dropScopeThread, dropPersonaEvalMissing)

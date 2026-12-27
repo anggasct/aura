@@ -133,18 +133,27 @@ func (o *Operations) useVersion(ctx context.Context, call *operation.Call) (oper
 	if err != nil {
 		return operation.Result{}, err
 	}
-	res, err := o.versions.UseVersion(ctx, req)
-	if err != nil {
-		return operation.Result{}, botModuleFailure(err)
-	}
-	return operation.JSONResult(map[string]any{
-		"bot":                   res.Version.BotID,
-		"version":               res.Version.Version,
-		"previous_live_version": res.PreviousLiveVersion,
-		"state":                 string(res.Version.State),
-		"collection":            res.Version.CollectionID,
-		"result":                "live",
+	var res UseVersionResult
+	opRes, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		var uErr error
+		res, uErr = o.versions.UseVersionTx(txCtx, req)
+		if uErr != nil {
+			return operation.Result{}, botModuleFailure(uErr)
+		}
+		return operation.JSONResult(map[string]any{
+			"bot":                   res.Version.BotID,
+			"version":               res.Version.Version,
+			"previous_live_version": res.PreviousLiveVersion,
+			"state":                 string(res.Version.State),
+			"collection":            res.Version.CollectionID,
+			"result":                "live",
+		})
 	})
+	if err != nil {
+		return operation.Result{}, err
+	}
+	o.versions.AfterVersionPromoted(ctx, &res.Version)
+	return opRes, nil
 }
 
 func useVersionRequestFromCall(call *operation.Call) (*UseVersionRequest, error) {

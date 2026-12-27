@@ -129,8 +129,8 @@ func (a *Adapter) tryPairing(ctx context.Context, msg *messagePayload) bool {
 	if a.isBlockedOnBot(ctx, persona, principalID) {
 		return false
 	}
-	definition, ok := a.personaDefinition(persona)
-	if !ok || !definition.Pairing || definition.Audience != auraagent.AudienceTrusted {
+	definition, _, ok, fromServing := a.servingPersonaDefinition(ctx, persona, principal.ClassTrusted)
+	if !ok || (fromServing && !definition.Enabled) || !definition.Pairing || definition.Audience != auraagent.AudienceTrusted {
 		return false
 	}
 	var (
@@ -192,9 +192,19 @@ func (a *Adapter) admitBotTurn(ctx context.Context, msg *messagePayload, envelop
 	if a.access.Bots == nil || class == principal.ClassOwner {
 		return ""
 	}
-	definition, botVersionID, ok := a.servingPersonaDefinition(ctx, envelope.AgentID, class)
+	definition, botVersionID, ok, fromServing := a.servingPersonaDefinition(ctx, envelope.AgentID, class)
 	if !ok || !definition.IsBot() {
 		return ""
+	}
+	if fromServing && !definition.Enabled {
+		a.botCoalescer.Cancel(envelope.AgentID + "\x00" + envelope.PrincipalID)
+		notice := a.resolveBotAwayNotice(ctx, envelope.AgentID, envelope.PrincipalID, definition.Message(auraagent.MessageUnavailable))
+		if notice != "" {
+			if token, tErr := a.tokenRef.Resolve(); tErr == nil {
+				a.postNotice(ctx, token, msg.ChannelID, notice)
+			}
+		}
+		return dropBotDisabled
 	}
 	if botVersionID != "" {
 		envelope.BotVersionID = botVersionID
@@ -303,8 +313,19 @@ func (a *Adapter) flushCoalescedBotMessage(coalesceKey string, envelope *runtime
 		}
 	}
 	if a.access.Bots != nil {
-		definition, botVersionID, ok := a.servingPersonaDefinition(ctx, envelope.AgentID, principal.ParseClass(envelope.PrincipalClass))
+		definition, botVersionID, ok, fromServing := a.servingPersonaDefinition(ctx, envelope.AgentID, principal.ParseClass(envelope.PrincipalClass))
 		if !ok || !definition.IsBot() {
+			return
+		}
+		if fromServing && !definition.Enabled {
+			if channelID != "" {
+				reply := a.resolveBotAwayNotice(ctx, envelope.AgentID, envelope.PrincipalID, definition.Message(auraagent.MessageUnavailable))
+				if reply != "" {
+					if token, tErr := a.tokenRef.Resolve(); tErr == nil {
+						a.postNotice(ctx, token, channelID, reply)
+					}
+				}
+			}
 			return
 		}
 		if botVersionID != "" {
@@ -429,24 +450,24 @@ type servingPersonaRouter interface {
 	PersonaForClass(ctx context.Context, id string, class principal.Class) (auraagent.Definition, string, bool, error)
 }
 
-func (a *Adapter) servingPersonaDefinition(ctx context.Context, persona string, class principal.Class) (auraagent.Definition, string, bool) {
+func (a *Adapter) servingPersonaDefinition(ctx context.Context, persona string, class principal.Class) (def auraagent.Definition, versionID string, ok, fromServing bool) {
 	if a.router == nil {
-		return auraagent.Definition{}, "", false
+		return auraagent.Definition{}, "", false, false
 	}
-	if sr, ok := a.router.(servingPersonaRouter); ok && class != "" && class != principal.ClassOwner {
-		def, versionID, found, err := sr.PersonaForClass(ctx, persona, class)
+	if sr, srOK := a.router.(servingPersonaRouter); srOK && class != "" && class != principal.ClassOwner {
+		foundDef, verID, found, err := sr.PersonaForClass(ctx, persona, class)
 		if err != nil {
 			a.logger.WarnContext(ctx, "serving persona lookup failed", "component", "discord", "error", err)
-			return auraagent.Definition{}, "", false
+			return auraagent.Definition{}, "", false, true
 		}
-		return def, versionID, found
+		return foundDef, verID, found, true
 	}
-	def, ok := a.router.Persona(persona)
-	return def, "", ok
+	def, ok = a.router.Persona(persona)
+	return def, "", ok, false
 }
 
 func (a *Adapter) personaAdmits(ctx context.Context, persona string, class principal.Class) bool {
-	definition, _, ok := a.servingPersonaDefinition(ctx, persona, class)
+	definition, _, ok, _ := a.servingPersonaDefinition(ctx, persona, class)
 	if ok && definition.Admits(class) {
 		return true
 	}
@@ -454,6 +475,27 @@ func (a *Adapter) personaAdmits(ctx context.Context, persona string, class princ
 		a.access.Denied(ctx, DeniedReasonAudience)
 	}
 	return false
+}
+
+func (a *Adapter) botDisabled(ctx context.Context, msg *messagePayload, persona, principalID string, class principal.Class) bool {
+	if class == principal.ClassOwner {
+		return false
+	}
+	definition, _, ok, fromServing := a.servingPersonaDefinition(ctx, persona, class)
+	if !ok || !fromServing || !definition.IsBot() || definition.Enabled {
+		return false
+	}
+	a.botCoalescer.Cancel(persona + "\x00" + principalID)
+	notice := definition.Message(auraagent.MessageUnavailable)
+	if a.access.Bots != nil && principalID != "" {
+		notice = a.resolveBotAwayNotice(ctx, persona, principalID, notice)
+	}
+	if notice != "" {
+		if token, tErr := a.tokenRef.Resolve(); tErr == nil {
+			a.postNotice(ctx, token, msg.ChannelID, notice)
+		}
+	}
+	return true
 }
 
 func (a *Adapter) personaEvaluated(ctx context.Context, msg *messagePayload, persona, principalID string, class principal.Class) bool {

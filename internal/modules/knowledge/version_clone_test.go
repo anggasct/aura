@@ -3,7 +3,9 @@ package knowledge
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -187,4 +189,47 @@ func TestDeleteSourceAcrossCollectionsAndDocumentExclusion(t *testing.T) {
 		t.Fatalf("dropped sources = %d, want 0", dropped)
 	}
 	kbCheckClean(t, store)
+}
+
+func TestReadCollectionPassagesPageAndReadSourcePassages(t *testing.T) {
+	db := newKBTestDB(t)
+	store := mustNewSQLiteStore(t, db)
+	ctx := t.Context()
+
+	for i := range 12 {
+		uri := fmt.Sprintf("file:///doc-%02d.md", i)
+		w := kbWrite("shop-docs", uri, fmt.Sprintf("sha-%02d", i), kbChunks("alpha chunk", "beta chunk"))
+		w.Label = fmt.Sprintf("doc-%02d.md", i)
+		if _, err := store.ReplaceSource(ctx, w); err != nil {
+			t.Fatalf("ReplaceSource %s: %v", uri, err)
+		}
+	}
+
+	var all []Passage
+	afterURI := ""
+	afterOrdinal := -1
+	for {
+		page, err := store.ReadCollectionPassagesPage(ctx, "shop-docs", afterURI, afterOrdinal, 5)
+		if err != nil {
+			t.Fatalf("ReadCollectionPassagesPage: %v", err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		all = append(all, page...)
+		last := page[len(page)-1]
+		afterURI = last.URI
+		afterOrdinal = last.Ordinal
+	}
+	if len(all) != 24 {
+		t.Fatalf("paginated passage count = %d, want 24", len(all))
+	}
+
+	filtered, err := store.ReadSourcePassages(ctx, "shop-docs", "file:///doc-07.md")
+	if err != nil {
+		t.Fatalf("ReadSourcePassages: %v", err)
+	}
+	if len(filtered) != 2 || !strings.Contains(filtered[0].Content, "alpha") || !strings.Contains(filtered[1].Content, "beta") {
+		t.Fatalf("ReadSourcePassages = %+v", filtered)
+	}
 }

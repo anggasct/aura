@@ -419,6 +419,8 @@ type VersionKnowledgePort interface {
 	DeleteSourceAcrossCollections(ctx context.Context, collections []string, uri, label string) (int, error)
 	DeleteCollection(ctx context.Context, collection string) (int, error)
 	ReadCollectionPassages(ctx context.Context, collection string, limit int) ([]KnowledgePassage, error)
+	ReadCollectionPassagesPage(ctx context.Context, collection, afterURI string, afterOrdinal, limit int) ([]KnowledgePassage, error)
+	ReadSourcePassages(ctx context.Context, collection, uri string) ([]KnowledgePassage, error)
 	UpsertInlineTextDocument(ctx context.Context, collection, uri, label, text string, now time.Time) error
 }
 
@@ -471,6 +473,7 @@ type BotTestExecutor interface {
 }
 
 type JudgeInput struct {
+	BotID           string
 	BotModelRoute   string
 	Question        string
 	ActualAnswer    string
@@ -491,7 +494,7 @@ type JudgeOutput struct {
 
 type BotTestJudge interface {
 	Judge(ctx context.Context, in *JudgeInput) (JudgeOutput, error)
-	GenerateDocCases(ctx context.Context, botModelRoute string, passages []KnowledgePassage, maxQA, maxUnanswerable int, budgetScopeKey string, budgetCapMicros int64) (raw string, modelName string, costMicros int64, err error)
+	GenerateDocCases(ctx context.Context, botID, botModelRoute string, passages []KnowledgePassage, maxQA, maxUnanswerable int, budgetScopeKey string, budgetCapMicros int64) (raw string, modelName string, costMicros int64, err error)
 }
 
 type LegacyEvalCase struct {

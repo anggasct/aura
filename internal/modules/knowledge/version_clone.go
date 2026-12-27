@@ -360,15 +360,30 @@ func (s *SQLiteStore) ReadCollectionPassages(ctx context.Context, collection str
 	if limit <= 0 {
 		limit = 64
 	}
+	return s.ReadCollectionPassagesPage(ctx, collection, "", -1, limit)
+}
+
+func (s *SQLiteStore) ReadCollectionPassagesPage(ctx context.Context, collection, afterURI string, afterOrdinal, limit int) ([]Passage, error) {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+	}
+	if err := requireCollection(collection); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 256
+	}
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
 		SELECT s.collection, s.id, s.uri, s.label, coalesce(c.heading, ''), c.ordinal, c.content
 		FROM kb_chunk c
 		JOIN kb_source s ON s.id = c.source_id
-		WHERE s.collection = ? AND coalesce(s.state, 'ready') = 'ready'
+		WHERE s.collection = ?
+		  AND coalesce(s.state, 'ready') = 'ready'
+		  AND (s.uri > ? OR (s.uri = ? AND c.ordinal > ?))
 		ORDER BY s.uri ASC, c.ordinal ASC
-		LIMIT ?`, collection, limit)
+		LIMIT ?`, collection, afterURI, afterURI, afterOrdinal, limit)
 	if err != nil {
-		return nil, sqlite.Classify(fmt.Errorf("read collection passages: %w", err))
+		return nil, sqlite.Classify(fmt.Errorf("read collection passages page: %w", err))
 	}
 	defer func() { _ = rows.Close() }()
 	var out []Passage
@@ -381,6 +396,41 @@ func (s *SQLiteStore) ReadCollectionPassages(ctx context.Context, collection str
 	}
 	if err := rows.Err(); err != nil {
 		return nil, sqlite.Classify(fmt.Errorf("iterate collection passages: %w", err))
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) ReadSourcePassages(ctx context.Context, collection, uri string) ([]Passage, error) {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+	}
+	if err := requireCollection(collection); err != nil {
+		return nil, err
+	}
+	trimmedURI := strings.TrimSpace(uri)
+	if trimmedURI == "" {
+		return nil, fault.New(ErrorCodeInvalidArgument, "source uri must not be empty")
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT s.collection, s.id, s.uri, s.label, coalesce(c.heading, ''), c.ordinal, c.content
+		FROM kb_chunk c
+		JOIN kb_source s ON s.id = c.source_id
+		WHERE s.collection = ? AND s.uri = ? AND coalesce(s.state, 'ready') = 'ready'
+		ORDER BY c.ordinal ASC`, collection, trimmedURI)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("read source passages: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Passage
+	for rows.Next() {
+		var p Passage
+		if err := rows.Scan(&p.Collection, &p.SourceID, &p.URI, &p.Label, &p.Heading, &p.Ordinal, &p.Content); err != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan source passage: %w", err))
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("iterate source passages: %w", err))
 	}
 	return out, nil
 }

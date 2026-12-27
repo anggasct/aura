@@ -29,6 +29,7 @@ const (
 	dropBudgetExhausted      dropReason = access.DropBudgetExhausted
 	dropBudgetCheckFailed    dropReason = access.DropBudgetCheckFailed
 	dropBlocked              dropReason = access.DropBlocked
+	dropBotDisabled          dropReason = "bot_disabled"
 	dropSilent               dropReason = access.DropSilent
 	dropHandoffPersistFailed dropReason = access.DropHandoffPersistFailed
 	dropAttachmentFailed     dropReason = "attachment_failed"

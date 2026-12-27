@@ -156,3 +156,143 @@ func TestDiscordDisplayNameOrderAndPreviewThreadPrefix(t *testing.T) {
 		t.Fatalf("ConversationID = %q, want preview:thread:th99", env.ConversationID)
 	}
 }
+
+type stubDiscordAwayBotGate struct {
+	stubDiscordBotGate
+	awaySent map[string]bool
+}
+
+func (g *stubDiscordAwayBotGate) HandleAwayNotice(_ context.Context, botID, principalID, awayText string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.awaySent == nil {
+		g.awaySent = map[string]bool{}
+	}
+	key := botID + "|" + principalID
+	if g.awaySent[key] {
+		return "", nil
+	}
+	g.awaySent[key] = true
+	return awayText, nil
+}
+
+type discordServingStubRouter struct {
+	def     auraagent.Definition
+	serving auraagent.Definition
+	verID   string
+}
+
+func (r discordServingStubRouter) Resolve(*auraagent.RouteScope) (auraagent.RouteMatch, bool) {
+	return auraagent.RouteMatch{Persona: r.def.ID}, true
+}
+
+func (r discordServingStubRouter) Persona(id string) (auraagent.Definition, bool) {
+	return r.def, id == r.def.ID
+}
+
+func (r discordServingStubRouter) PersonaForClass(_ context.Context, id string, _ principal.Class) (def auraagent.Definition, versionID string, ok bool, err error) {
+	return r.serving, r.verID, id == r.serving.ID, nil
+}
+
+func (r discordServingStubRouter) Personas() []string {
+	return []string{r.def.ID}
+}
+
+func (r discordServingStubRouter) ServesPublic(string, string) bool {
+	return r.serving.Audience == auraagent.AudiencePublic
+}
+
+func (r discordServingStubRouter) ServesPersona(_, _, persona string) bool {
+	return persona == r.def.ID
+}
+
+type stubDiscordPairing struct {
+	mu     sync.Mutex
+	inputs []access.PairingRequestInput
+}
+
+func (p *stubDiscordPairing) Granted(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
+func (p *stubDiscordPairing) Request(ctx context.Context, principalID, account string) (access.PairingResult, error) {
+	return p.RequestWithDetails(ctx, &access.PairingRequestInput{PrincipalID: principalID, Account: account})
+}
+
+func (p *stubDiscordPairing) RequestWithDetails(_ context.Context, in *access.PairingRequestInput) (access.PairingResult, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.inputs = append(p.inputs, *in)
+	return access.PairingResult{Outcome: access.PairingOutcomeIssued, Code: "654321"}, nil
+}
+
+func TestDiscordDisabledServingBotDropsWithAwayNoticeAndBlocksPairing(t *testing.T) {
+	disabled := false
+	personas := []auraagent.Persona{
+		{
+			ID:           "lobby",
+			Name:         "Lobby",
+			Description:  "Lobby bot",
+			Enabled:      &disabled,
+			Instructions: "Help visitors.",
+			Audience:     auraagent.AudiencePublic,
+			Bot:          &auraagent.PersonaBot{},
+			Messages:     map[string]string{auraagent.MessageUnavailable: "Discord bot is off."},
+		},
+	}
+	botGate := &stubDiscordAwayBotGate{}
+	stub := newApprovalStub(t)
+	adapter, sink, observer := newAccessAdapter(t, "lobby", []string{"discord:777"}, personas)
+	settings := observer.settings()
+	settings.Bots = botGate
+	adapter.access = settings
+	adapter.restBase = stub.srv.URL
+
+	if ok, err := adapter.admit(t.Context(), textMessage("m1", "4410", "", "601", "hello 1", nil)); err != nil || ok {
+		t.Fatalf("disabled discord bot admitted msg 1: (%v, %v)", ok, err)
+	}
+	if ok, err := adapter.admit(t.Context(), textMessage("m2", "4410", "", "601", "hello 2", nil)); err != nil || ok {
+		t.Fatalf("disabled discord bot admitted msg 2: (%v, %v)", ok, err)
+	}
+	sink.mu.Lock()
+	acceptedCount := len(sink.order)
+	sink.mu.Unlock()
+	if acceptedCount != 0 || len(botGate.reqs) != 0 {
+		t.Fatalf("disabled bot must not accept turns or record bot_person/bot_day: accepted=%d reqs=%d", acceptedCount, len(botGate.reqs))
+	}
+	if notices := postContents(stub, "4410"); len(notices) != 1 || notices[0] != "Discord bot is off." {
+		t.Fatalf("expected 1 away notice, got %v", notices)
+	}
+
+	pairing := &stubDiscordPairing{}
+	livePublicDef := auraagent.Definition{ID: "lobby", Enabled: true, Audience: auraagent.AudiencePublic, Bot: &auraagent.PersonaBot{}}
+	tightenedPairingDef := auraagent.Definition{ID: "lobby", Enabled: true, Audience: auraagent.AudienceTrusted, Pairing: true, Bot: &auraagent.PersonaBot{}}
+	adapterPair, _, obsPair := newAccessAdapter(t, "lobby", []string{"discord:777"}, []auraagent.Persona{{
+		ID: "lobby", Name: "Lobby", Description: "Lobby bot", Instructions: "Help.", Audience: auraagent.AudiencePublic, Bot: &auraagent.PersonaBot{},
+	}})
+	pairSettings := obsPair.settings()
+	pairSettings.Pairing = pairing
+	pairSettings.Bots = &stubDiscordAwayBotGate{}
+	adapterPair.access = pairSettings
+	adapterPair.restBase = stub.srv.URL
+	adapterPair.router = discordServingStubRouter{def: livePublicDef, serving: tightenedPairingDef, verID: "bv_1"}
+
+	if ok, err := adapterPair.admit(t.Context(), textMessage("m3", "4411", "", "602", "let me pair", nil)); err != nil || ok {
+		t.Fatalf("expected pairing drop: (%v, %v)", ok, err)
+	}
+	if len(pairing.inputs) != 1 {
+		t.Fatalf("expected serving-version pairing rule to issue request, got %d", len(pairing.inputs))
+	}
+
+	disabledPairingDef := tightenedPairingDef
+	disabledPairingDef.Enabled = false
+	pairingOff := &stubDiscordPairing{}
+	adapterPair.access.Pairing = pairingOff
+	adapterPair.router = discordServingStubRouter{def: livePublicDef, serving: disabledPairingDef, verID: "bv_1"}
+	if ok, err := adapterPair.admit(t.Context(), textMessage("m4", "4412", "", "603", "pair while off", nil)); err != nil || ok {
+		t.Fatalf("expected disabled drop: (%v, %v)", ok, err)
+	}
+	if len(pairingOff.inputs) != 0 {
+		t.Fatalf("disabled bot must not issue pairing requests")
+	}
+}

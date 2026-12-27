@@ -342,6 +342,10 @@ func (a *Adapter) admit(ctx context.Context, item *update) (*runtimeingress.Ingr
 		a.drop(ctx, scope, dropAudience, true)
 		return nil, nil, false
 	}
+	if a.botDisabled(ctx, msg.destination(), persona, principalID, class) {
+		a.drop(ctx, scope, dropBotDisabled, true)
+		return nil, nil, false
+	}
 	if !a.personaEvaluated(ctx, msg.destination(), persona, principalID, class) {
 		a.drop(ctx, scope, dropPersonaEvalMissing, true)
 		return nil, nil, false

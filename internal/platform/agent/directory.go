@@ -137,6 +137,11 @@ func ApplySafetyTightening(frozen, liveCurrent *Definition) Definition {
 	if !liveCurrent.Enabled {
 		out.Enabled = false
 	}
+	if !liveCurrent.ExposesA2A() && out.A2A != nil {
+		a2aCfg := clonePersonaA2A(out.A2A)
+		a2aCfg.Expose = false
+		out.A2A = a2aCfg
+	}
 	if audienceRank(liveCurrent.Audience) < audienceRank(out.Audience) {
 		out.Audience = liveCurrent.Audience
 		if out.Audience == AudienceOwner {
@@ -147,16 +152,21 @@ func ApplySafetyTightening(frozen, liveCurrent *Definition) Definition {
 	} else if out.Audience == AudienceTrusted && liveCurrent.Audience == AudienceTrusted && liveCurrent.Pairing {
 		out.Pairing = true
 	}
-	if liveCurrent.EffectiveToolsPolicy() == ToolsPolicyNone {
+	switch {
+	case liveCurrent.EffectiveToolsPolicy() == ToolsPolicyNone:
 		out.ToolsPolicy = ToolsPolicyNone
 		out.Tools = nil
 		out.PrincipalTools = nil
 		out.PublicTools = nil
-	} else {
+	case out.EffectiveToolsPolicy() == ToolsPolicyNone:
+		out.Tools = nil
+		out.PrincipalTools = nil
+		out.PublicTools = nil
+	default:
 		if liveCurrent.EffectiveToolsPolicy() == ToolsPolicyListed {
 			if out.EffectiveToolsPolicy() == ToolsPolicyListed {
 				out.Tools = intersectStrings(out.Tools, liveCurrent.Tools)
-			} else {
+			} else if out.EffectiveToolsPolicy() == ToolsPolicyAll {
 				out.ToolsPolicy = ToolsPolicyListed
 				out.Tools = slices.Clone(liveCurrent.Tools)
 			}

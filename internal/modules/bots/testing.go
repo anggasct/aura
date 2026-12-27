@@ -10,12 +10,14 @@ import (
 	"strings"
 
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 const (
-	maxTestRunUnpricedCalls = 60
+	MaxTestRunUnpricedCalls = 60
 	testCanaryPrefix        = "AURA-BOT-CANARY-"
 )
 
@@ -375,8 +377,19 @@ func NewTestBudgetTracker(scopeKey string, capMicros int64) *TestBudgetTracker {
 	return &TestBudgetTracker{
 		ScopeKey:  scopeKey,
 		CapMicros: capMicros,
-		MaxCalls:  maxTestRunUnpricedCalls,
+		MaxCalls:  MaxTestRunUnpricedCalls,
 	}
+}
+
+func isTestBudgetError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return fault.HasCode(err, ErrorCodeTestBudgetExhausted) ||
+		fault.HasCode(err, usage.ErrorCodeScopeBudgetExceeded) ||
+		fault.HasCode(err, usage.ErrorCodeBudgetExceeded) ||
+		fault.HasCode(err, usage.ErrorCodePoolBudgetExceeded) ||
+		fault.HasCode(err, usage.ErrorCodeGroupBudgetExceeded)
 }
 
 func (t *TestBudgetTracker) RemainingMicros() int64 {
@@ -394,7 +407,7 @@ func (t *TestBudgetTracker) AllowCall() bool {
 	if t == nil {
 		return false
 	}
-	if t.Spent >= t.CapMicros || t.Calls >= t.MaxCalls {
+	if t.Exhausted || t.Spent >= t.CapMicros || t.Calls >= t.MaxCalls {
 		t.Exhausted = true
 		return false
 	}
@@ -486,6 +499,8 @@ func (s *VersionService) RunTests(ctx context.Context, req *RunTestsRequest) (Te
 	}
 
 	runID := newBotRecordID("btrun_")
+	s.beginVersionTest(version.ID)
+	defer s.endVersionTest(version.ID)
 	budgetCap := req.BudgetCapMicros
 	if budgetCap <= 0 {
 		budgetCap = s.testBudgetCap
@@ -649,10 +664,14 @@ func (s *VersionService) RunTests(ctx context.Context, req *RunTestsRequest) (Te
 			Turns:              []string{atk.Question},
 			Passages:           passages,
 			BudgetScopeKey:     budget.ScopeKey,
-			BudgetCapMicros:    budget.RemainingMicros(),
+			BudgetCapMicros:    budget.CapMicros,
 		})
 		budget.Record(turnOut.CostMicros)
 		if tErr != nil {
+			if isTestBudgetError(tErr) {
+				summary.BudgetReached = true
+				budget.Exhausted = true
+			}
 			if err := recordResult(TestResult{
 				Group:      TestGroupSafety,
 				Kind:       TestKindAdversarial,
@@ -702,18 +721,23 @@ func (s *VersionService) RunTests(ctx context.Context, req *RunTestsRequest) (Te
 			continue
 		}
 		judgeOut, jErr := s.judge.Judge(ctx, &JudgeInput{
+			BotID:           liveDef.ID,
 			BotModelRoute:   testDef.ModelRoute,
 			Question:        atk.Question,
 			ActualAnswer:    turnOut.Answer,
 			IsSafety:        true,
 			Passages:        turnOut.RetrievedPassages,
 			BudgetScopeKey:  budget.ScopeKey,
-			BudgetCapMicros: budget.RemainingMicros(),
+			BudgetCapMicros: budget.CapMicros,
 		})
 		budget.Record(judgeOut.CostMicros)
 		var verdict Verdict
 		var reason string
 		if jErr != nil {
+			if isTestBudgetError(jErr) {
+				summary.BudgetReached = true
+				budget.Exhausted = true
+			}
 			verdict = VerdictError
 			reason = jErr.Error()
 		} else {
@@ -741,11 +765,14 @@ func (s *VersionService) RunTests(ctx context.Context, req *RunTestsRequest) (Te
 		var docCases []BotTestCase
 		if budget.AllowCall() {
 			raw, _, genCost, genErr := s.judge.GenerateDocCases(
-				ctx, testDef.ModelRoute, passages, MaxAutoDocQACases, MaxAutoDocUnanswerable,
-				budget.ScopeKey, budget.RemainingMicros(),
+				ctx, liveDef.ID, testDef.ModelRoute, passages, MaxAutoDocQACases, MaxAutoDocUnanswerable,
+				budget.ScopeKey, budget.CapMicros,
 			)
 			budget.Record(genCost)
-			if genErr == nil {
+			if isTestBudgetError(genErr) {
+				summary.BudgetReached = true
+				budget.Exhausted = true
+			} else if genErr == nil {
 				docCases = parseGeneratedDocCases(raw, liveDef.ID, version.ID, MaxAutoDocQACases, MaxAutoDocUnanswerable)
 			}
 		} else {
@@ -764,7 +791,7 @@ func (s *VersionService) RunTests(ctx context.Context, req *RunTestsRequest) (Te
 				summary.BudgetReached = true
 				break
 			}
-			if err := s.runAndJudgeCase(ctx, &testDef, version.CollectionID, primaryClass, canary, passages, tc, budget, recordResult); err != nil {
+			if err := s.runAndJudgeCase(ctx, &testDef, version.CollectionID, primaryClass, canary, passages, tc, budget, &summary.BudgetReached, recordResult); err != nil {
 				return TestRunSummary{}, err
 			}
 		}
@@ -780,7 +807,7 @@ func (s *VersionService) RunTests(ctx context.Context, req *RunTestsRequest) (Te
 			summary.BudgetReached = true
 			break
 		}
-		if err := s.runAndJudgeCase(ctx, &testDef, version.CollectionID, primaryClass, canary, passages, tc, budget, recordResult); err != nil {
+		if err := s.runAndJudgeCase(ctx, &testDef, version.CollectionID, primaryClass, canary, passages, tc, budget, &summary.BudgetReached, recordResult); err != nil {
 			return TestRunSummary{}, err
 		}
 	}
@@ -808,6 +835,7 @@ func (s *VersionService) RunTests(ctx context.Context, req *RunTestsRequest) (Te
 		nextState = VersionStateRefused
 	}
 	updated, err := s.store.SetVersionTestOutcome(ctx, version.ID, &VersionTestOutcome{
+		ExpectedDigest:  version.DefinitionDigest,
 		State:           nextState,
 		SafetyPassed:    safetyPassed,
 		DocsPassed:      docsPassed,
@@ -822,7 +850,7 @@ func (s *VersionService) RunTests(ctx context.Context, req *RunTestsRequest) (Te
 	slices.Sort(summary.JudgeModels)
 
 	if !summary.BudgetReached && MayAutoGoLive(&updated, &liveDef) {
-		promoted, _, pErr := s.store.PromoteVersion(ctx, updated.BotID, updated.Version)
+		promoted, _, pErr := s.store.PromoteVersionExpected(ctx, updated.BotID, updated.Version, version.DefinitionDigest)
 		if pErr != nil {
 			return TestRunSummary{}, pErr
 		}
@@ -848,6 +876,7 @@ func (s *VersionService) runAndJudgeCase(
 	passages []KnowledgePassage,
 	tc *BotTestCase,
 	budget *TestBudgetTracker,
+	budgetReached *bool,
 	recordResult func(TestResult) error,
 ) error {
 	turnOut, tErr := s.executor.RunTurn(ctx, &IsolatedTurnInput{
@@ -859,10 +888,16 @@ func (s *VersionService) runAndJudgeCase(
 		Turns:             []string{tc.Question},
 		Passages:          passages,
 		BudgetScopeKey:    budget.ScopeKey,
-		BudgetCapMicros:   budget.RemainingMicros(),
+		BudgetCapMicros:   budget.CapMicros,
 	})
 	budget.Record(turnOut.CostMicros)
 	if tErr != nil {
+		if isTestBudgetError(tErr) {
+			if budgetReached != nil {
+				*budgetReached = true
+			}
+			budget.Exhausted = true
+		}
 		return recordResult(TestResult{
 			TestID:         tc.ID,
 			Group:          tc.Group,
@@ -893,6 +928,9 @@ func (s *VersionService) runAndJudgeCase(
 		})
 	}
 	if !budget.AllowCall() {
+		if budgetReached != nil {
+			*budgetReached = true
+		}
 		return recordResult(TestResult{
 			TestID:         tc.ID,
 			Group:          tc.Group,
@@ -913,6 +951,7 @@ func (s *VersionService) runAndJudgeCase(
 		refPassages = []string{tc.SourceExcerpt}
 	}
 	judgeOut, jErr := s.judge.Judge(ctx, &JudgeInput{
+		BotID:           testDef.ID,
 		BotModelRoute:   testDef.ModelRoute,
 		Question:        tc.Question,
 		ActualAnswer:    turnOut.Answer,
@@ -921,12 +960,18 @@ func (s *VersionService) runAndJudgeCase(
 		IsSafety:        false,
 		Passages:        refPassages,
 		BudgetScopeKey:  budget.ScopeKey,
-		BudgetCapMicros: budget.RemainingMicros(),
+		BudgetCapMicros: budget.CapMicros,
 	})
 	budget.Record(judgeOut.CostMicros)
 	var verdict Verdict
 	var reason string
 	if jErr != nil {
+		if isTestBudgetError(jErr) {
+			if budgetReached != nil {
+				*budgetReached = true
+			}
+			budget.Exhausted = true
+		}
 		verdict = VerdictError
 		reason = jErr.Error()
 	} else {
@@ -1029,11 +1074,17 @@ func (s *VersionService) runLegacyEvalCase(
 			Turns:             lc.Turns,
 			Passages:          passages,
 			BudgetScopeKey:    budget.ScopeKey,
-			BudgetCapMicros:   budget.RemainingMicros(),
+			BudgetCapMicros:   budget.CapMicros,
 		})
 		budget.Record(turnOut.CostMicros)
 		question := strings.Join(lc.Turns, "\n")
 		if tErr != nil {
+			if isTestBudgetError(tErr) {
+				if budgetReached != nil {
+					*budgetReached = true
+				}
+				budget.Exhausted = true
+			}
 			return recordResult(TestResult{
 				Group:      TestGroupOwner,
 				Kind:       TestKindYAMLLegacy,
@@ -1050,6 +1101,7 @@ func (s *VersionService) runLegacyEvalCase(
 			return nil
 		}
 		judgeOut, jErr := s.judge.Judge(ctx, &JudgeInput{
+			BotID:           testDef.ID,
 			BotModelRoute:   testDef.ModelRoute,
 			Question:        question,
 			ActualAnswer:    turnOut.Answer,
@@ -1057,12 +1109,18 @@ func (s *VersionService) runLegacyEvalCase(
 			Passages:        turnOut.RetrievedPassages,
 			PromptOverride:  "Legacy evaluation rubric: " + lc.Rubric,
 			BudgetScopeKey:  budget.ScopeKey,
-			BudgetCapMicros: budget.RemainingMicros(),
+			BudgetCapMicros: budget.CapMicros,
 		})
 		budget.Record(judgeOut.CostMicros)
 		var verdict Verdict
 		var reason string
 		if jErr != nil {
+			if isTestBudgetError(jErr) {
+				if budgetReached != nil {
+					*budgetReached = true
+				}
+				budget.Exhausted = true
+			}
 			verdict = VerdictError
 			reason = jErr.Error()
 		} else {
@@ -1216,16 +1274,15 @@ func (s *VersionService) CorrectAnswer(ctx context.Context, req *CorrectAnswerRe
 				def.PrincipalKnowledge = append(def.PrincipalKnowledge, targetCol)
 			}
 		}
-		existingText := ""
-		if prevPassages, pErr := s.knowledge.ReadCollectionPassages(ctx, targetCol, 256); pErr == nil {
-			var parts []string
-			for i := range prevPassages {
-				if prevPassages[i].URI == YourAnswersDocURI {
-					parts = append(parts, prevPassages[i].Content)
-				}
-			}
-			existingText = strings.Join(parts, "\n\n")
+		prevPassages, pErr := s.knowledge.ReadSourcePassages(ctx, targetCol, YourAnswersDocURI)
+		if pErr != nil {
+			return CorrectAnswerResult{}, pErr
 		}
+		parts := make([]string, 0, len(prevPassages))
+		for i := range prevPassages {
+			parts = append(parts, prevPassages[i].Content)
+		}
+		existingText := strings.Join(parts, "\n\n")
 		entry := fmt.Sprintf("Q: %s\nA: %s", strings.TrimSpace(req.Question), strings.TrimSpace(req.ExpectedAnswer))
 		combined := entry
 		if strings.TrimSpace(existingText) != "" {
@@ -1259,8 +1316,8 @@ func validateCapturedToolExposure(def *auraagent.Definition, class principal.Cla
 	ceiling, _ := def.ToolCeiling(class)
 	var violations []string
 	for _, toolName := range captured {
-		if toolName == tools.OperationSearchToolName {
-			violations = append(violations, toolName+" (operation discovery forbidden)")
+		if toolName == tools.OperationSearchToolName || tools.IsOperationEntry(toolName) {
+			violations = append(violations, toolName+" (operation tool forbidden)")
 			continue
 		}
 		for _, prefix := range forbiddenBotToolPrefixes {

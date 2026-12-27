@@ -44,6 +44,7 @@ type VersionSnapshotUpdate struct {
 }
 
 type VersionTestOutcome struct {
+	ExpectedDigest  string
 	State           VersionState
 	SafetyPassed    bool
 	DocsPassed      bool
@@ -421,6 +422,24 @@ func (s *VersionStore) BotIDForCollection(ctx context.Context, collectionID stri
 	return botID, true, nil
 }
 
+func (s *VersionStore) HasAnyVersion(ctx context.Context, botID string) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, errorf(ErrorCodeUnavailable, "bots version store is unavailable")
+	}
+	var marker int
+	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
+		`SELECT 1 FROM bot_version WHERE bot_id = ? LIMIT 1`,
+		strings.TrimSpace(botID),
+	).Scan(&marker)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check bot version existence: %w", sqlite.Classify(err))
+	}
+	return true, nil
+}
+
 func (s *VersionStore) SetVersionTestOutcome(ctx context.Context, versionID string, outcome *VersionTestOutcome) (Version, error) {
 	if s == nil || s.db == nil {
 		return Version{}, errorf(ErrorCodeUnavailable, "bots version store is unavailable")
@@ -433,6 +452,7 @@ func (s *VersionStore) SetVersionTestOutcome(ctx context.Context, versionID stri
 		state = VersionStateRefused
 	}
 	nowText := sqlite.FormatTime(s.now().UTC())
+	expectedDigest := strings.TrimSpace(outcome.ExpectedDigest)
 	var out Version
 	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
 		conn := sqlite.Conn(txCtx, s.db)
@@ -440,25 +460,52 @@ func (s *VersionStore) SetVersionTestOutcome(ctx context.Context, versionID stri
 		if state == VersionStateRefused {
 			retiredArg = nowText
 		}
-		res, uErr := conn.ExecContext(txCtx, `
-			UPDATE bot_version
-			SET state = ?,
-				safety_passed = ?,
-				docs_passed = ?,
-				owner_passed = ?,
-				failed_non_safety = ?,
-				retired_at = COALESCE(?, retired_at),
-				updated_at = ?
-			WHERE id = ?`,
-			string(state),
-			boolToInt(outcome.SafetyPassed),
-			boolToInt(outcome.DocsPassed),
-			boolToInt(outcome.OwnerPassed),
-			max(0, outcome.FailedNonSafety),
-			retiredArg,
-			nowText,
-			versionID,
+		var (
+			res  sql.Result
+			uErr error
 		)
+		if expectedDigest != "" {
+			res, uErr = conn.ExecContext(txCtx, `
+				UPDATE bot_version
+				SET state = ?,
+					safety_passed = ?,
+					docs_passed = ?,
+					owner_passed = ?,
+					failed_non_safety = ?,
+					retired_at = COALESCE(?, retired_at),
+					updated_at = ?
+				WHERE id = ? AND definition_digest = ?`,
+				string(state),
+				boolToInt(outcome.SafetyPassed),
+				boolToInt(outcome.DocsPassed),
+				boolToInt(outcome.OwnerPassed),
+				max(0, outcome.FailedNonSafety),
+				retiredArg,
+				nowText,
+				versionID,
+				expectedDigest,
+			)
+		} else {
+			res, uErr = conn.ExecContext(txCtx, `
+				UPDATE bot_version
+				SET state = ?,
+					safety_passed = ?,
+					docs_passed = ?,
+					owner_passed = ?,
+					failed_non_safety = ?,
+					retired_at = COALESCE(?, retired_at),
+					updated_at = ?
+				WHERE id = ?`,
+				string(state),
+				boolToInt(outcome.SafetyPassed),
+				boolToInt(outcome.DocsPassed),
+				boolToInt(outcome.OwnerPassed),
+				max(0, outcome.FailedNonSafety),
+				retiredArg,
+				nowText,
+				versionID,
+			)
+		}
 		if uErr != nil {
 			return fmt.Errorf("update bot version test outcome: %w", sqlite.Classify(uErr))
 		}
@@ -467,6 +514,11 @@ func (s *VersionStore) SetVersionTestOutcome(ctx context.Context, versionID stri
 			return fmt.Errorf("read updated version rows: %w", rErr)
 		}
 		if n == 0 {
+			if expectedDigest != "" {
+				if _, exists, eErr := queryVersionByIDTx(txCtx, conn, versionID); eErr == nil && exists {
+					return errorf(ErrorCodeVersionConflict, "bot version %q changed while tests were running", versionID)
+				}
+			}
 			return errorf(ErrorCodeVersionNotFound, "bot version %q not found", versionID)
 		}
 		updated, ok, gErr := queryVersionByIDTx(txCtx, conn, versionID)
@@ -483,6 +535,10 @@ func (s *VersionStore) SetVersionTestOutcome(ctx context.Context, versionID stri
 }
 
 func (s *VersionStore) PromoteVersion(ctx context.Context, botID string, version int) (Version, int, error) {
+	return s.PromoteVersionExpected(ctx, botID, version, "")
+}
+
+func (s *VersionStore) PromoteVersionExpected(ctx context.Context, botID string, version int, expectedDigest string) (Version, int, error) {
 	if s == nil || s.db == nil {
 		return Version{}, 0, errorf(ErrorCodeUnavailable, "bots version store is unavailable")
 	}
@@ -490,6 +546,7 @@ func (s *VersionStore) PromoteVersion(ctx context.Context, botID string, version
 	if botID == "" || version <= 0 {
 		return Version{}, 0, errorf(ErrorCodeInvalidArgument, "bot id and positive version are required")
 	}
+	expectedDigest = strings.TrimSpace(expectedDigest)
 	nowText := sqlite.FormatTime(s.now().UTC())
 	var promoted Version
 	var prevLiveVersion int
@@ -501,6 +558,9 @@ func (s *VersionStore) PromoteVersion(ctx context.Context, botID string, version
 		}
 		if !found {
 			return errorf(ErrorCodeVersionNotFound, "bot %q version %d not found", botID, version)
+		}
+		if expectedDigest != "" && target.DefinitionDigest != expectedDigest {
+			return errorf(ErrorCodeVersionConflict, "bot %q version %d changed before activation", botID, version)
 		}
 		if !target.SafetyPassed || target.State == VersionStateRefused || target.State == VersionStateTesting {
 			return errorf(ErrorCodeSafetyFailed, "bot %q version %d cannot go live because safety tests have not passed", botID, version)

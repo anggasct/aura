@@ -1,6 +1,7 @@
 package bots
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -49,6 +50,8 @@ type VersionService struct {
 	testBudgetCap int64
 
 	botMu         sync.Mutex
+	activeTestsMu sync.Mutex
+	activeTests   map[string]int
 	collectionMu  sync.RWMutex
 	collectionBot map[string]string
 }
@@ -87,8 +90,40 @@ func NewVersionService(deps *VersionServiceDeps) (*VersionService, error) {
 		now:           now,
 		logger:        logger,
 		testBudgetCap: budgetCap,
+		activeTests:   map[string]int{},
 		collectionBot: map[string]string{},
 	}, nil
+}
+
+func (s *VersionService) beginVersionTest(versionID string) {
+	if s == nil || versionID == "" {
+		return
+	}
+	s.activeTestsMu.Lock()
+	s.activeTests[versionID]++
+	s.activeTestsMu.Unlock()
+}
+
+func (s *VersionService) endVersionTest(versionID string) {
+	if s == nil || versionID == "" {
+		return
+	}
+	s.activeTestsMu.Lock()
+	if n := s.activeTests[versionID]; n <= 1 {
+		delete(s.activeTests, versionID)
+	} else {
+		s.activeTests[versionID] = n - 1
+	}
+	s.activeTestsMu.Unlock()
+}
+
+func (s *VersionService) isVersionTesting(versionID string) bool {
+	if s == nil || versionID == "" {
+		return false
+	}
+	s.activeTestsMu.Lock()
+	defer s.activeTestsMu.Unlock()
+	return s.activeTests[versionID] > 0
 }
 
 func (s *VersionService) Store() *VersionStore {
@@ -206,6 +241,13 @@ func (s *VersionService) ServingDefinition(ctx context.Context, botID, pinnedVer
 			return auraagent.Definition{}, "", false, err
 		}
 		if !found {
+			hasAny, aErr := s.store.HasAnyVersion(ctx, botID)
+			if aErr != nil {
+				return auraagent.Definition{}, "", false, aErr
+			}
+			if hasAny {
+				return auraagent.Definition{}, "", false, errorf(ErrorCodeSafetyFailed, "bot %q has no live version available", botID)
+			}
 			return auraagent.Definition{}, "", false, nil
 		}
 	}
@@ -220,6 +262,13 @@ func (s *VersionService) HasLiveVersion(ctx context.Context, botID string) (bool
 	}
 	_, found, err := s.store.LiveVersion(ctx, botID)
 	return found, err
+}
+
+func (s *VersionService) HasAnyVersion(ctx context.Context, botID string) (bool, error) {
+	if s == nil || s.store == nil {
+		return false, errorf(ErrorCodeUnavailable, "bots version service is unavailable")
+	}
+	return s.store.HasAnyVersion(ctx, botID)
 }
 
 type CreateVersionRequest struct {
@@ -289,12 +338,16 @@ func (s *VersionService) EnsureVersion(ctx context.Context, req *CreateVersionRe
 	}
 
 	initialFrozen := FrozenDefinitionFrom(&def, "", false)
+	allowCoalesce := !req.BypassCoalesce
+	if allowCoalesce && hasLatest && s.isVersionTesting(prevLatest.ID) {
+		allowCoalesce = false
+	}
 	reserved, coalesced, err := s.store.ReserveOrCoalesceVersion(
 		ctx,
 		def.ID,
 		source,
 		VersionCoalesceWindow,
-		!req.BypassCoalesce,
+		allowCoalesce,
 		&initialFrozen,
 		VersionCollectionID,
 	)
@@ -334,12 +387,12 @@ func (s *VersionService) EnsureVersion(ctx context.Context, req *CreateVersionRe
 				AddedAt:          now,
 			})
 		}
-		passages, pErr := s.knowledge.ReadCollectionPassages(ctx, reserved.CollectionID, 512)
+		findings, pErr := s.scanVersionCollection(ctx, reserved.CollectionID)
 		if pErr != nil {
 			s.rollbackReservedVersion(ctx, reserved.ID, coalesced)
 			return EnsureVersionResult{}, pErr
 		}
-		scanFindings = s.scanPassages(passages)
+		scanFindings = findings
 	}
 
 	finalFrozen := FrozenDefinitionFrom(&def, reserved.CollectionID, len(docs) > 0)
@@ -402,6 +455,33 @@ func (s *VersionService) collectActiveCloneSpecs(ctx context.Context, botID stri
 	return specs, nil
 }
 
+func (s *VersionService) scanVersionCollection(ctx context.Context, collection string) ([]string, error) {
+	if s.scanner == nil || s.knowledge == nil || collection == "" {
+		return nil, nil
+	}
+	const pageSize = 256
+	afterURI := ""
+	afterOrdinal := -1
+	for {
+		page, err := s.knowledge.ReadCollectionPassagesPage(ctx, collection, afterURI, afterOrdinal, pageSize)
+		if err != nil {
+			return nil, err
+		}
+		if len(page) == 0 {
+			return nil, nil
+		}
+		if findings := s.scanPassages(page); len(findings) > 0 {
+			return findings, nil
+		}
+		if len(page) < pageSize {
+			return nil, nil
+		}
+		last := page[len(page)-1]
+		afterURI = last.URI
+		afterOrdinal = last.Ordinal
+	}
+}
+
 func (s *VersionService) scanPassages(passages []KnowledgePassage) []string {
 	if s.scanner == nil {
 		return nil
@@ -432,6 +512,8 @@ func (s *VersionService) RemoveDocument(ctx context.Context, botID, docKey, uri,
 	if botID == "" || docKey == "" {
 		return errorf(ErrorCodeInvalidArgument, "bot id and document uri, label, or key are required")
 	}
+	s.botMu.Lock()
+	defer s.botMu.Unlock()
 	if err := s.store.RecordRemovedDocument(ctx, &RemovedDocument{
 		BotID:     botID,
 		DocKey:    docKey,
@@ -448,7 +530,7 @@ func (s *VersionService) RemoveDocument(ctx context.Context, botID, docKey, uri,
 			return err
 		}
 		if len(cols) > 0 {
-			if _, dErr := s.knowledge.DeleteSourceAcrossCollections(ctx, cols, uri, label); dErr != nil {
+			if _, dErr := s.knowledge.DeleteSourceAcrossCollections(ctx, cols, cmp.Or(uri, docKey), label); dErr != nil {
 				return dErr
 			}
 		}
@@ -537,7 +619,7 @@ func (s *VersionService) CheckUseVersion(ctx context.Context, req *UseVersionReq
 	return target, currentLiveNum, nil
 }
 
-func (s *VersionService) UseVersion(ctx context.Context, req *UseVersionRequest) (UseVersionResult, error) {
+func (s *VersionService) UseVersionTx(ctx context.Context, req *UseVersionRequest) (UseVersionResult, error) {
 	target, _, err := s.CheckUseVersion(ctx, req)
 	if err != nil {
 		return UseVersionResult{}, err
@@ -549,7 +631,7 @@ func (s *VersionService) UseVersion(ctx context.Context, req *UseVersionRequest)
 			return UseVersionResult{}, rErr
 		}
 		for i := range removed {
-			n, dErr := s.knowledge.DeleteSourceAcrossCollections(ctx, []string{target.CollectionID}, removed[i].URI, removed[i].Label)
+			n, dErr := s.knowledge.DeleteSourceAcrossCollections(ctx, []string{target.CollectionID}, cmp.Or(removed[i].URI, removed[i].DocKey), removed[i].Label)
 			if dErr != nil {
 				return UseVersionResult{}, dErr
 			}
@@ -560,15 +642,30 @@ func (s *VersionService) UseVersion(ctx context.Context, req *UseVersionRequest)
 	if err != nil {
 		return UseVersionResult{}, err
 	}
-	s.rememberCollection(promoted.CollectionID, promoted.BotID)
-	if s.cachePurger != nil {
-		s.cachePurger.PurgeKBReadCache(ctx)
-	}
 	return UseVersionResult{
 		Version:               promoted,
 		PreviousLiveVersion:   prevLive,
 		EnforcedTombstoneRows: enforced,
 	}, nil
+}
+
+func (s *VersionService) AfterVersionPromoted(ctx context.Context, promoted *Version) {
+	if s == nil || promoted == nil {
+		return
+	}
+	s.rememberCollection(promoted.CollectionID, promoted.BotID)
+	if s.cachePurger != nil {
+		s.cachePurger.PurgeKBReadCache(ctx)
+	}
+}
+
+func (s *VersionService) UseVersion(ctx context.Context, req *UseVersionRequest) (UseVersionResult, error) {
+	res, err := s.UseVersionTx(ctx, req)
+	if err != nil {
+		return UseVersionResult{}, err
+	}
+	s.AfterVersionPromoted(ctx, &res.Version)
+	return res, nil
 }
 
 func MayAutoGoLive(v *Version, liveCurrent *auraagent.Definition) bool {

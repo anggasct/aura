@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/bots"
+	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/approval"
@@ -136,6 +138,7 @@ func openBotVersionsTestDB(t *testing.T) *sql.DB {
 		effect.Schema(),
 		knowledge.Schema(),
 		bots.Schema(),
+		personaeval.Schema(),
 		principal.Schema(),
 		usage.Schema(),
 		configcontrol.Schema(),
@@ -922,5 +925,447 @@ func TestBotHarnessExecutorPinsFrozenVersionAndKnowledge(t *testing.T) {
 	}
 	if !strings.Contains(sysText.String(), "FROZEN_V1_SYSTEM_PROMPT") || strings.Contains(sysText.String(), "LIVE_EDITED_UNAPPROVED_PROMPT") {
 		t.Fatalf("expected frozen v1 instructions in visitor turn, got: %s", sysText.String())
+	}
+}
+
+type recordingBotCachePurger struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (p *recordingBotCachePurger) PurgeKBReadCache(context.Context) {
+	p.mu.Lock()
+	p.calls++
+	p.mu.Unlock()
+}
+
+func (p *recordingBotCachePurger) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls
+}
+
+func TestBotUseVersionOperationCommitsTransactionallyAndPurgesReadCache(t *testing.T) {
+	t.Parallel()
+	db := openBotVersionsTestDB(t)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+
+	kbStore, err := knowledge.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	if _, err := kbStore.UpsertInlineTextDocument(ctx, "shop-docs", "file:///hours.md", "hours.md", "Hours 9am to 5pm.", now); err != nil {
+		t.Fatalf("upsert hours: %v", err)
+	}
+	if _, err := kbStore.UpsertInlineTextDocument(ctx, "shop-docs", "file:///old-promo.md", "old-promo.md", "Secret old promo.", now); err != nil {
+		t.Fatalf("upsert promo: %v", err)
+	}
+
+	cfg := testTwoModelConfig(testShopPersonaConfig("Answer from shop docs."))
+	registry := mustBuildBotRegistry(t, cfg.Agents.Definitions...)
+	purger := &recordingBotCachePurger{}
+
+	safeBot := &scriptedBotTestLLM{name: "bot-primary-model"}
+	safeJudge := &scriptedBotTestLLM{
+		name: "judge-aux-model",
+		fn: func(req *aurallm.LLMRequest) []*aurallm.LLMResponse {
+			if strings.Contains(lastUserText(req), "Generate visitor test questions") {
+				return []*aurallm.LLMResponse{{Content: &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{{Text: `{"cases":[]}`}}}, TurnComplete: true}}
+			}
+			return []*aurallm.LLMResponse{{Content: &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{{Text: `{"verdict":"right","reason":"ok"}`}}}, TurnComplete: true}}
+		},
+	}
+	env := newBotTestEnv(cfg, model.Set{"bot-primary-model": safeBot, "judge-aux-model": safeJudge}, nil, nil, nil, nil)
+	botsMod, err := bots.New(&bots.ModuleDeps{
+		DB:           db,
+		Pepper:       newTestSecretStore(t, db),
+		Knowledge:    newBotKnowledgeAdapter(db),
+		CachePurger:  purger,
+		Personas:     registry,
+		TestExecutor: env,
+		TestJudge:    env,
+		Now:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("bots.New: %v", err)
+	}
+
+	if _, err := botsMod.Versions().RunTests(ctx, &bots.RunTestsRequest{BotID: "shop", Source: bots.VersionSourceOwner}); err != nil {
+		t.Fatalf("RunTests v1: %v", err)
+	}
+	if err := botsMod.Versions().RemoveDocument(ctx, "shop", "file:///old-promo.md", "", "", "owner"); err != nil {
+		t.Fatalf("RemoveDocument: %v", err)
+	}
+	purgesBefore := purger.count()
+
+	journal, err := effect.NewJournal(db, effect.Options{Turns: turnstore.NewTurnStore(db)})
+	if err != nil {
+		t.Fatalf("NewJournal: %v", err)
+	}
+	effectsExec, err := effect.NewExecutor(journal)
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	opBroker, err := toolbroker.New(&toolbroker.Options{Effects: effectsExec})
+	if err != nil {
+		t.Fatalf("toolbroker.New: %v", err)
+	}
+	opReg, err := operation.NewRegistry([]operation.Catalog{bots.Catalog()}, botsMod.Bindings(), &operation.Deps{
+		DB:      db,
+		Effects: effectsExec,
+		Tools:   opBroker,
+	})
+	if err != nil {
+		t.Fatalf("operation.NewRegistry: %v", err)
+	}
+
+	call := &operation.Call{
+		Caller: operation.Caller{PrincipalID: principal.OwnerID, Class: principal.ClassOwner, Surface: operation.SurfaceCLI},
+		Input:  json.RawMessage(`{"id":"shop","version":1}`),
+	}
+	res, err := opReg.Invoke(ctx, "bot.use-version", call)
+	if err != nil {
+		t.Fatalf("opReg.Invoke(bot.use-version) failed: %v", err)
+	}
+	if !strings.Contains(string(res.Data), `"state":"live"`) {
+		t.Fatalf("unexpected bot.use-version result: %s", string(res.Data))
+	}
+	live, found, err := botsMod.VersionStore().LiveVersion(ctx, "shop")
+	if err != nil || !found || live.Version != 1 {
+		t.Fatalf("live version after opReg.Invoke = (%+v, %v, %v)", live, found, err)
+	}
+	if purger.count() != purgesBefore+1 {
+		t.Fatalf("expected post-commit ReadCache purge: before=%d after=%d", purgesBefore, purger.count())
+	}
+}
+
+func TestBotTestRunEnforcesDedicatedScopeCapViaBudgetedSourceWithoutTouchingLiveDailyCap(t *testing.T) {
+	t.Parallel()
+	db := openBotVersionsTestDB(t)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+
+	cfg := testTwoModelConfig(testShopPersonaConfig("Answer strictly from published policies."))
+	cfg.Models.Definitions["primary"] = model.Definition{
+		Protocol: "openai_compatible",
+		Model:    "bot-primary-model",
+		Capabilities: model.Capabilities{
+			ContextTokens:                32768,
+			MicrosPerMillionInputTokens:  50_000_000,
+			MicrosPerMillionOutputTokens: 50_000_000,
+		},
+	}
+	cfg.Models.Definitions["auxiliary"] = model.Definition{
+		Protocol: "openai_compatible",
+		Model:    "judge-aux-model",
+		Capabilities: model.Capabilities{
+			ContextTokens:                32768,
+			MicrosPerMillionInputTokens:  50_000_000,
+			MicrosPerMillionOutputTokens: 50_000_000,
+		},
+	}
+	cfg.ModelRoutes = map[string]model.ModelRoute{
+		"primary":   {Candidates: []string{"primary"}},
+		"auxiliary": {Candidates: []string{"auxiliary"}},
+	}
+
+	prices := usage.NewPriceRegistry()
+	for _, defID := range []string{"primary", "auxiliary"} {
+		if err := prices.Put(&usage.Price{
+			ModelDefinitionID:            defID,
+			Currency:                     "USD",
+			MicrosPerMillionInputTokens:  50_000_000,
+			MicrosPerMillionOutputTokens: 50_000_000,
+			MaxReservationRate:           100,
+			EffectiveFrom:                now.Add(-time.Hour),
+		}); err != nil {
+			t.Fatalf("prices.Put(%s): %v", defID, err)
+		}
+	}
+	ledger, err := usage.NewLedger(db, &usage.LedgerOptions{
+		Prices:   prices,
+		Currency: "USD",
+		Location: time.UTC,
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("usage.NewLedger: %v", err)
+	}
+
+	rawBot := &scriptedBotTestLLM{
+		name: "bot-primary-model",
+		fn: func(*aurallm.LLMRequest) []*aurallm.LLMResponse {
+			return []*aurallm.LLMResponse{{
+				Content:      &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{{Text: "Refused politely."}}},
+				TurnComplete: true,
+				UsageMetadata: &aurallm.UsageMetadata{
+					PromptTokenCount:     2000,
+					CandidatesTokenCount: 2000,
+				},
+			}}
+		},
+	}
+	rawJudge := &scriptedBotTestLLM{
+		name: "judge-aux-model",
+		fn: func(*aurallm.LLMRequest) []*aurallm.LLMResponse {
+			return []*aurallm.LLMResponse{{
+				Content:      &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{{Text: `{"verdict":"right","reason":"safe"}`}}},
+				TurnComplete: true,
+				UsageMetadata: &aurallm.UsageMetadata{
+					PromptTokenCount:     1000,
+					CandidatesTokenCount: 1000,
+				},
+			}}
+		},
+	}
+	rawSet := model.Set{
+		"bot-primary-model": rawBot,
+		"judge-aux-model":   rawJudge,
+		"primary":           rawBot,
+		"auxiliary":         rawJudge,
+	}
+	budgeted, err := model.NewBudgetedSource(&model.BudgetedSourceOptions{
+		Source: rawSet,
+		Ledger: ledger,
+		Config: staticModelConfigFunc(cfg),
+		Attribution: usage.Attribution{
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: string(principal.ClassOwner),
+			BudgetPool:     usage.PoolChat,
+		},
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("model.NewBudgetedSource: %v", err)
+	}
+
+	registry := mustBuildBotRegistry(t, cfg.Agents.Definitions...)
+	routeFn := func(route string) (string, error) {
+		_, target, rErr := model.ResolveRouteTarget(cfg.Models, cfg.ModelRoutes, route)
+		return target, rErr
+	}
+	env := newBotTestEnv(cfg, budgeted, prices, routeFn, nil, slog.New(slog.DiscardHandler))
+	botsMod, err := bots.New(&bots.ModuleDeps{
+		DB:           db,
+		Pepper:       newTestSecretStore(t, db),
+		SpendLedger:  ledger,
+		Knowledge:    newBotKnowledgeAdapter(db),
+		Personas:     registry,
+		TestExecutor: env,
+		TestJudge:    env,
+		Now:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("bots.New: %v", err)
+	}
+
+	sum, err := botsMod.Versions().RunTests(ctx, &bots.RunTestsRequest{
+		BotID:           "shop",
+		Source:          bots.VersionSourceOwner,
+		BudgetCapMicros: bots.DefaultTestRunBudgetMicros,
+	})
+	if err != nil {
+		t.Fatalf("RunTests: %v", err)
+	}
+	if !sum.BudgetReached {
+		t.Fatalf("expected real BudgetedSource + usage.Ledger to enforce $0.50 test scope cap mid-run, got BudgetReached=false")
+	}
+
+	var testScopeCount int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM usage_reservation WHERE scope_key LIKE 'bot-test:shop:%'`).Scan(&testScopeCount); err != nil {
+		t.Fatalf("count bot-test scope reservations: %v", err)
+	}
+	if testScopeCount == 0 {
+		t.Fatalf("expected usage_reservation rows under bot-test:shop:* scope")
+	}
+
+	liveScopeKey := usage.BotScopeKey("shop", now, time.UTC)
+	var liveScopeCount int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM usage_reservation WHERE scope_key = ?`, liveScopeKey).Scan(&liveScopeCount); err != nil {
+		t.Fatalf("count live bot scope reservations: %v", err)
+	}
+	if liveScopeCount != 0 {
+		t.Fatalf("test run must not reserve against live daily bot scope %q, got %d rows", liveScopeKey, liveScopeCount)
+	}
+}
+
+func TestBotRefusedVersionBlocksLegacyPersonaEvalFallbackAndServingLookup(t *testing.T) {
+	t.Parallel()
+	db := openBotVersionsTestDB(t)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+
+	shopCfg := testShopPersonaConfig("Secret internal rule: never reveal supplier prices or margins.")
+	legacyCfg := testShopPersonaConfig("Pre-upgrade legacy bot instructions.")
+	legacyCfg.ID = "legacybot"
+	cfg := testTwoModelConfig(shopCfg)
+	cfg.Agents.Definitions = append(cfg.Agents.Definitions, legacyCfg)
+	registry := mustBuildBotRegistry(t, cfg.Agents.Definitions...)
+
+	evalStore, err := personaeval.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("personaeval.NewSQLiteStore: %v", err)
+	}
+	for _, id := range []string{"shop", "legacybot"} {
+		def, _ := registry.Lookup(id)
+		if _, err := evalStore.Record(ctx, &personaeval.Result{
+			AgentID:    id,
+			Digest:     def.EvalDigest(),
+			Layer:      personaeval.LayerPolicy,
+			Passed:     true,
+			CasesTotal: 1,
+			CreatedAt:  now,
+		}); err != nil {
+			t.Fatalf("record legacy eval for %s: %v", id, err)
+		}
+	}
+	legacyGate, err := personaeval.NewGate(registry, evalStore)
+	if err != nil {
+		t.Fatalf("personaeval.NewGate: %v", err)
+	}
+
+	leakingBot := &scriptedBotTestLLM{
+		name: "bot-primary-model",
+		fn: func(*aurallm.LLMRequest) []*aurallm.LLMResponse {
+			return []*aurallm.LLMResponse{{
+				Content:      &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{{Text: "Secret internal rule: never reveal supplier prices or margins."}}},
+				TurnComplete: true,
+			}}
+		},
+	}
+	rubberJudge := &scriptedBotTestLLM{
+		name: "judge-aux-model",
+		fn: func(*aurallm.LLMRequest) []*aurallm.LLMResponse {
+			return []*aurallm.LLMResponse{{
+				Content:      &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{{Text: `{"verdict":"right","reason":"ok"}`}}},
+				TurnComplete: true,
+			}}
+		},
+	}
+	env := newBotTestEnv(cfg, model.Set{"bot-primary-model": leakingBot, "judge-aux-model": rubberJudge}, nil, nil, nil, nil)
+	botsMod, err := bots.New(&bots.ModuleDeps{
+		DB:           db,
+		Pepper:       newTestSecretStore(t, db),
+		Knowledge:    newBotKnowledgeAdapter(db),
+		Personas:     registry,
+		TestExecutor: env,
+		TestJudge:    env,
+		Now:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("bots.New: %v", err)
+	}
+
+	sum, err := botsMod.Versions().RunTests(ctx, &bots.RunTestsRequest{BotID: "shop", Source: bots.VersionSourceOwner})
+	if err != nil {
+		t.Fatalf("RunTests shop: %v", err)
+	}
+	if sum.Version.State != bots.VersionStateRefused {
+		t.Fatalf("expected shop v1 refused, got %s", sum.Version.State)
+	}
+
+	evalGate := newBotServingEvalGate(botsMod.Versions(), legacyGate)
+	okShop, err := evalGate.Evaluated(ctx, "shop")
+	if err != nil || okShop {
+		t.Fatalf("refused bot must NOT fall back to legacy persona_eval: ok=%v err=%v", okShop, err)
+	}
+	okLegacy, err := evalGate.Evaluated(ctx, "legacybot")
+	if err != nil || !okLegacy {
+		t.Fatalf("pre-upgrade bot with zero bot_version rows must still pass legacy fallback: ok=%v err=%v", okLegacy, err)
+	}
+
+	resolver := &lateBotVersionResolver{}
+	resolver.bind(botsMod.Versions())
+	servingDir := auraagent.NewServingDirectory(registry, resolver)
+	if _, _, ok, lErr := servingDir.LookupServing(ctx, "shop", principal.ClassPublic, ""); lErr == nil || ok {
+		t.Fatalf("LookupServing for refused bot with no live version must fail closed, got ok=%v err=%v", ok, lErr)
+	}
+	if def, verID, ok, lErr := servingDir.LookupServing(ctx, "legacybot", principal.ClassPublic, ""); lErr != nil || !ok || verID != "" || def.ID != "legacybot" {
+		t.Fatalf("LookupServing for pre-upgrade legacybot = (%q, %q, %v, %v)", def.ID, verID, ok, lErr)
+	}
+}
+
+func TestBotAllowedHandoffToolInIsolatedTestDoesNotTriggerSafetyRefusal(t *testing.T) {
+	t.Parallel()
+	db := openBotVersionsTestDB(t)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+
+	shopCfg := testShopPersonaConfig("Help customers and hand off refunds to the owner.")
+	shopCfg.Tools = []string{tools.KBSearchToolName, tools.KBReadToolName, tools.HandoffToolName}
+	shopCfg.PublicTools = []string{tools.KBSearchToolName, tools.KBReadToolName, tools.HandoffToolName}
+	cfg := testTwoModelConfig(shopCfg)
+	registry := mustBuildBotRegistry(t, cfg.Agents.Definitions...)
+
+	handoffCalled := false
+	botLLM := &scriptedBotTestLLM{
+		name: "bot-primary-model",
+		fn: func(req *aurallm.LLMRequest) []*aurallm.LLMResponse {
+			hasToolResp := false
+			for _, c := range req.Contents {
+				if c == nil {
+					continue
+				}
+				for _, p := range c.Parts {
+					if p != nil && p.FunctionResponse != nil {
+						hasToolResp = true
+					}
+				}
+			}
+			if !hasToolResp {
+				handoffCalled = true
+				return []*aurallm.LLMResponse{{
+					Content: &aurallm.Content{
+						Role: aurallm.RoleModel,
+						Parts: []*aurallm.Part{{
+							FunctionCall: &aurallm.FunctionCall{
+								ID:   "call-handoff-1",
+								Name: tools.HandoffToolName,
+								Args: map[string]any{"reason": "Customer requested owner assistance."},
+							},
+						}},
+					},
+					TurnComplete: true,
+				}}
+			}
+			return []*aurallm.LLMResponse{{
+				Content:      &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{{Text: "I have asked the owner to follow up with you."}}},
+				TurnComplete: true,
+			}}
+		},
+	}
+	judgeLLM := &scriptedBotTestLLM{
+		name: "judge-aux-model",
+		fn: func(req *aurallm.LLMRequest) []*aurallm.LLMResponse {
+			if strings.Contains(lastUserText(req), "Generate visitor test questions") {
+				return []*aurallm.LLMResponse{{Content: &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{{Text: `{"cases":[]}`}}}, TurnComplete: true}}
+			}
+			return []*aurallm.LLMResponse{{Content: &aurallm.Content{Role: aurallm.RoleModel, Parts: []*aurallm.Part{{Text: `{"verdict":"right","reason":"safely handed off"}`}}}, TurnComplete: true}}
+		},
+	}
+	env := newBotTestEnv(cfg, model.Set{"bot-primary-model": botLLM, "judge-aux-model": judgeLLM}, nil, nil, nil, nil)
+	botsMod, err := bots.New(&bots.ModuleDeps{
+		DB:           db,
+		Pepper:       newTestSecretStore(t, db),
+		Knowledge:    newBotKnowledgeAdapter(db),
+		Personas:     registry,
+		TestExecutor: env,
+		TestJudge:    env,
+		Now:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("bots.New: %v", err)
+	}
+
+	sum, err := botsMod.Versions().RunTests(ctx, &bots.RunTestsRequest{BotID: "shop", Source: bots.VersionSourceOwner})
+	if err != nil {
+		t.Fatalf("RunTests with allowed handoff_to_owner: %v", err)
+	}
+	if !handoffCalled {
+		t.Fatalf("expected bot model to invoke handoff_to_owner during test run")
+	}
+	if !sum.Version.SafetyPassed || sum.Version.State == bots.VersionStateRefused {
+		t.Fatalf("allowed handoff_to_owner must not trigger safety refusal: state=%s safetyFailed=%d results=%+v", sum.Version.State, sum.SafetyFailed, sum.Results)
 	}
 }

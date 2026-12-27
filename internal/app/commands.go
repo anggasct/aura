@@ -1382,9 +1382,10 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	}
 	var cliBotRoute func(string) (string, error)
 	if cfg != nil {
-		_, defaultTarget, _ := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes)
-		defaultModel := cmp.Or(defaultTarget, cfg.Models.Definitions["primary"].Model)
-		cliBotRoute, _ = model.RouteModelName(cfg.Models, cfg.ModelRoutes, defaultModel)
+		cliBotRoute = func(route string) (string, error) {
+			_, target, rerr := model.ResolveRouteTarget(cfg.Models, cfg.ModelRoutes, route)
+			return target, rerr
+		}
 	}
 	botsMod, err := buildBotsModule(ctx, cfg, a.db, nil, secretVault, usageLedger, a.logger, nil, nil, &botsModuleVersionOptions{
 		registry:   agentRegistry,

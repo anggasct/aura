@@ -20,6 +20,7 @@ const (
 	ErrorCodeSafetyFailed        ErrorCode = "safety_failed"
 	ErrorCodeNonSafetyFailed     ErrorCode = "bots_non_safety_failed"
 	ErrorCodeVersionNotFound     ErrorCode = "bots_version_not_found"
+	ErrorCodeVersionConflict     ErrorCode = "bots_version_conflict"
 	ErrorCodeTestBudgetExhausted ErrorCode = "bots_test_budget_exhausted"
 	ErrorCodeSyncRateLimited     ErrorCode = "bots_sync_rate_limited"
 	ErrorCodeNotABot             ErrorCode = "bots_not_a_bot"

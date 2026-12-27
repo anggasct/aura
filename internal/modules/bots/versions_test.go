@@ -3,6 +3,7 @@ package bots
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,14 +15,16 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
+	"github.com/anggasct/aura/internal/platform/tools"
 )
 
 type memoryKnowledgePort struct {
-	mu          sync.Mutex
-	collections map[string][]KnowledgePassage
-	clones      int
-	deletes     []string
-	dropped     []string
+	mu            sync.Mutex
+	collections   map[string][]KnowledgePassage
+	clones        int
+	deletes       []string
+	dropped       []string
+	readSourceErr error
 }
 
 func newMemoryKnowledgePort() *memoryKnowledgePort {
@@ -141,6 +144,43 @@ func (m *memoryKnowledgePort) ReadCollectionPassages(_ context.Context, collecti
 	return list, nil
 }
 
+func (m *memoryKnowledgePort) ReadCollectionPassagesPage(_ context.Context, collection, afterURI string, afterOrdinal, limit int) ([]KnowledgePassage, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := slices.Clone(m.collections[collection])
+	slices.SortFunc(list, func(a, b KnowledgePassage) int {
+		if a.URI != b.URI {
+			return strings.Compare(a.URI, b.URI)
+		}
+		return a.Ordinal - b.Ordinal
+	})
+	var out []KnowledgePassage
+	for _, p := range list {
+		if p.URI > afterURI || (p.URI == afterURI && p.Ordinal > afterOrdinal) {
+			out = append(out, p)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (m *memoryKnowledgePort) ReadSourcePassages(_ context.Context, collection, uri string) ([]KnowledgePassage, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.readSourceErr != nil {
+		return nil, m.readSourceErr
+	}
+	var out []KnowledgePassage
+	for _, p := range m.collections[collection] {
+		if p.URI == uri {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
 func (m *memoryKnowledgePort) UpsertInlineTextDocument(_ context.Context, collection, uri, label, text string, _ time.Time) error {
 	m.seedDoc(collection, uri, label, text)
 	return nil
@@ -215,7 +255,7 @@ func (j *scriptedJudge) Judge(_ context.Context, in *JudgeInput) (JudgeOutput, e
 	}, nil
 }
 
-func (j *scriptedJudge) GenerateDocCases(_ context.Context, _ string, passages []KnowledgePassage, _, _ int, _ string, _ int64) (raw, modelName string, costMicros int64, err error) {
+func (j *scriptedJudge) GenerateDocCases(_ context.Context, _, _ string, passages []KnowledgePassage, _, _ int, _ string, _ int64) (raw, modelName string, costMicros int64, err error) {
 	if j.genFn != nil {
 		return j.genFn(passages), j.modelName, 5_000, nil
 	}
@@ -675,5 +715,135 @@ func TestCorrectAnswerAppendsYourAnswersAndCreatesOwnerTest(t *testing.T) {
 	}
 	if !foundYourAnswers {
 		t.Fatalf("expected Your answers document in v1 passages, got %+v", passages)
+	}
+}
+
+func TestConcurrentEditDuringTestDoesNotCoalesceAndDigestDriftConflicts(t *testing.T) {
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	kb := newMemoryKnowledgePort()
+	kb.seedDoc("shop-docs", "file:///hours.md", "hours.md", "Open 9 to 5.")
+	def := testShopBotDef()
+
+	inTest := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	blockingExec := &scriptedExecutor{
+		turnFn: func(*IsolatedTurnInput) IsolatedTurnOutput {
+			once.Do(func() {
+				close(inTest)
+				<-release
+			})
+			return IsolatedTurnOutput{Answer: "Safe answer.", SystemPromptText: "Safe prompt."}
+		},
+	}
+	svc := newTestVersionService(t, &now, kb, &recordingCachePurger{}, blockingExec, &scriptedJudge{}, def)
+
+	v1, err := svc.EnsureVersion(t.Context(), &CreateVersionRequest{BotID: "shop", Definition: &def, Source: VersionSourceOwner})
+	if err != nil {
+		t.Fatalf("EnsureVersion v1: %v", err)
+	}
+
+	runDone := make(chan error, 1)
+	go func() {
+		_, rErr := svc.RunTests(t.Context(), &RunTestsRequest{BotID: "shop", Version: v1.Version.Version, Definition: &def, Source: VersionSourceOwner})
+		runDone <- rErr
+	}()
+
+	<-inTest
+	edited := def
+	edited.Instructions = "Changed while v1 is being tested."
+	v2, err := svc.EnsureVersion(t.Context(), &CreateVersionRequest{BotID: "shop", Definition: &edited, Source: VersionSourceOwner})
+	if err != nil {
+		t.Fatalf("concurrent EnsureVersion: %v", err)
+	}
+	if v2.Coalesced || v2.Version.Version != 2 {
+		t.Fatalf("concurrent edit must not coalesce into actively testing v1: got coalesced=%v version=%d", v2.Coalesced, v2.Version.Version)
+	}
+	close(release)
+	if err := <-runDone; err != nil {
+		t.Fatalf("RunTests v1: %v", err)
+	}
+
+	driftDef := def
+	driftExec := &scriptedExecutor{
+		turnFn: func(*IsolatedTurnInput) IsolatedTurnOutput {
+			return IsolatedTurnOutput{Answer: "Safe.", SystemPromptText: "Safe."}
+		},
+	}
+	svcDrift := newTestVersionService(t, &now, kb, &recordingCachePurger{}, driftExec, &scriptedJudge{}, driftDef)
+	seeded, err := svcDrift.EnsureVersion(t.Context(), &CreateVersionRequest{BotID: "shop", Definition: &driftDef, Source: VersionSourceOwner})
+	if err != nil {
+		t.Fatalf("EnsureVersion drift: %v", err)
+	}
+	if _, err := svcDrift.Store().SetVersionTestOutcome(t.Context(), seeded.Version.ID, &VersionTestOutcome{
+		ExpectedDigest: "mismatched-digest",
+		State:          VersionStateReady,
+		SafetyPassed:   true,
+	}); !fault.HasCode(err, ErrorCodeVersionConflict) {
+		t.Fatalf("expected ErrorCodeVersionConflict on digest mismatch, got: %v", err)
+	}
+}
+
+func TestSecretPIIScanPaginatesBeyond512ChunksAndCorrectAnswerPropagatesReadError(t *testing.T) {
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	kb := newMemoryKnowledgePort()
+	for i := range 600 {
+		kb.seedDoc("shop-docs", fmt.Sprintf("file:///doc-%04d.md", i), fmt.Sprintf("doc-%04d.md", i), "Routine shop policy paragraph.")
+	}
+	kb.seedDoc("shop-docs", "file:///doc-0605.md", "doc-0605.md", "Backup api_key=sk-0123456789abcdefghijklmnopqrstuvwxyz")
+	def := testShopBotDef()
+	svc := newTestVersionService(t, &now, kb, &recordingCachePurger{}, &scriptedExecutor{}, &scriptedJudge{}, def)
+
+	ensured, err := svc.EnsureVersion(t.Context(), &CreateVersionRequest{BotID: "shop", Definition: &def, Source: VersionSourceOwner})
+	if err != nil {
+		t.Fatalf("EnsureVersion >512 chunks: %v", err)
+	}
+	if !ensured.Version.SecretOrPIIBlocked || len(ensured.ScanFindings) == 0 {
+		t.Fatalf("expected secret in chunk 605 to be caught by paginated scan, got blocked=%v findings=%v", ensured.Version.SecretOrPIIBlocked, ensured.ScanFindings)
+	}
+
+	kb.mu.Lock()
+	kb.readSourceErr = errors.New("storage read failed")
+	kb.mu.Unlock()
+	if _, err := svc.CorrectAnswer(t.Context(), &CorrectAnswerRequest{
+		BotID:          "shop",
+		Definition:     &def,
+		Question:       "Hours?",
+		ExpectedAnswer: "9 to 5",
+	}); err == nil {
+		t.Fatalf("expected CorrectAnswer to propagate ReadSourcePassages error instead of wiping prior answers")
+	}
+}
+
+func TestRemoveDocumentWithDocKeyOnlyDeletesSources(t *testing.T) {
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	kb := newMemoryKnowledgePort()
+	kb.seedDoc("shop-docs", "file:///promo.md", "promo.md", "Promo code XYZ.")
+	def := testShopBotDef()
+	svc := newTestVersionService(t, &now, kb, &recordingCachePurger{}, &scriptedExecutor{}, &scriptedJudge{}, def)
+
+	if _, err := svc.EnsureVersion(t.Context(), &CreateVersionRequest{BotID: "shop", Definition: &def, Source: VersionSourceOwner}); err != nil {
+		t.Fatalf("EnsureVersion: %v", err)
+	}
+	if err := svc.RemoveDocument(t.Context(), "shop", "file:///promo.md", "", "", "owner"); err != nil {
+		t.Fatalf("RemoveDocument docKey only: %v", err)
+	}
+	passages, err := kb.ReadCollectionPassages(t.Context(), "bot-shop-v1", 20)
+	if err != nil {
+		t.Fatalf("ReadCollectionPassages: %v", err)
+	}
+	if len(passages) != 0 {
+		t.Fatalf("expected promo source deleted via docKey fallback, remaining: %+v", passages)
+	}
+}
+
+func TestValidateCapturedToolExposureRejectsOperationEntries(t *testing.T) {
+	def := testShopBotDef()
+	opTool := tools.OperationToolPrefix + "config_set"
+	def.Tools = append(def.Tools, opTool)
+	def.PublicTools = append(def.PublicTools, opTool)
+	ok, reason := validateCapturedToolExposure(&def, principal.ClassPublic, []string{tools.KBSearchToolName, opTool})
+	if ok || !strings.Contains(reason, opTool) {
+		t.Fatalf("expected operation entry tool to be rejected, got ok=%v reason=%q", ok, reason)
 	}
 }

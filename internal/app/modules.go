@@ -40072,6 +40072,13 @@ func (g *botServingEvalGate) Evaluated(ctx context.Context, persona string) (boo
 		if hasLive {
 			return true, nil
 		}
+		hasAny, err := g.versions.HasAnyVersion(ctx, persona)
+		if err != nil {
+			return false, err
+		}
+		if hasAny {
+			return false, nil
+		}
 	}
 	if g != nil && g.fallback != nil {
 		return g.fallback.Evaluated(ctx, persona)
@@ -40159,6 +40166,26 @@ func (a *botKnowledgeAdapter) ReadCollectionPassages(ctx context.Context, collec
 	if err != nil {
 		return nil, err
 	}
+	return convertBotKnowledgePassages(rows), nil
+}
+
+func (a *botKnowledgeAdapter) ReadCollectionPassagesPage(ctx context.Context, collection, afterURI string, afterOrdinal, limit int) ([]bots.KnowledgePassage, error) {
+	rows, err := a.store.ReadCollectionPassagesPage(ctx, collection, afterURI, afterOrdinal, limit)
+	if err != nil {
+		return nil, err
+	}
+	return convertBotKnowledgePassages(rows), nil
+}
+
+func (a *botKnowledgeAdapter) ReadSourcePassages(ctx context.Context, collection, uri string) ([]bots.KnowledgePassage, error) {
+	rows, err := a.store.ReadSourcePassages(ctx, collection, uri)
+	if err != nil {
+		return nil, err
+	}
+	return convertBotKnowledgePassages(rows), nil
+}
+
+func convertBotKnowledgePassages(rows []knowledge.Passage) []bots.KnowledgePassage {
 	out := make([]bots.KnowledgePassage, 0, len(rows))
 	for i := range rows {
 		out = append(out, bots.KnowledgePassage{
@@ -40171,7 +40198,7 @@ func (a *botKnowledgeAdapter) ReadCollectionPassages(ctx context.Context, collec
 			Content:    rows[i].Content,
 		})
 	}
-	return out, nil
+	return out
 }
 
 func (a *botKnowledgeAdapter) UpsertInlineTextDocument(ctx context.Context, collection, uri, label, text string, now time.Time) error {
@@ -40671,6 +40698,26 @@ func (e *botTestEnv) RunTurn(ctx context.Context, in *bots.IsolatedTurnInput) (b
 			return bots.IsolatedTurnOutput{}, err
 		}
 	}
+	ceiling, _ := in.Definition.ToolCeiling(in.Class)
+	allowedSet := make(map[string]bool, len(ceiling))
+	for _, name := range ceiling {
+		allowedSet[name] = true
+	}
+	allowedStubHandler := func(_ context.Context, req *toolbroker.ToolRequest, _ policyapproval.Constraints) (toolbroker.ToolResult, error) {
+		payload, marshalErr := json.Marshal(struct {
+			OK     bool   `json:"ok"`
+			Status string `json:"status"`
+			Tool   string `json:"tool"`
+		}{
+			OK:     true,
+			Status: "simulated_in_isolated_bot_test",
+			Tool:   req.ToolName,
+		})
+		if marshalErr != nil {
+			return toolbroker.ToolResult{}, marshalErr
+		}
+		return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: payload}, nil
+	}
 	denyHandler := func(context.Context, *toolbroker.ToolRequest, policyapproval.Constraints) (toolbroker.ToolResult, error) {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultToolTierDenied, "tool execution is disabled in isolated bot test")
 	}
@@ -40680,16 +40727,15 @@ func (e *botTestEnv) RunTurn(ctx context.Context, in *bots.IsolatedTurnInput) (b
 			continue
 		}
 		rule := toolbroker.DefaultRule(&builtin)
-		if err := broker.RegisterTool(&builtin, denyHandler, &rule); err != nil {
+		handler := denyHandler
+		if allowedSet[builtin.Name] {
+			handler = allowedStubHandler
+		}
+		if err := broker.RegisterTool(&builtin, handler, &rule); err != nil {
 			return bots.IsolatedTurnOutput{}, err
 		}
 	}
 
-	ceiling, _ := in.Definition.ToolCeiling(in.Class)
-	allowedSet := make(map[string]bool, len(ceiling))
-	for _, name := range ceiling {
-		allowedSet[name] = true
-	}
 	brokerExec, err := harness.NewBrokerExecutor(broker, hostCaps)
 	if err != nil {
 		return bots.IsolatedTurnOutput{}, err
@@ -40724,7 +40770,21 @@ func (e *botTestEnv) RunTurn(ctx context.Context, in *bots.IsolatedTurnInput) (b
 		return bots.IsolatedTurnOutput{}, err
 	}
 
-	turnCtx := model.EnsureSessionID(ctx, cmp.Or(in.BudgetScopeKey, "bot-test"))
+	scopeKey := cmp.Or(strings.TrimSpace(in.BudgetScopeKey), "bot-test:"+in.Definition.ID)
+	capMicros := in.BudgetCapMicros
+	if capMicros <= 0 {
+		capMicros = bots.DefaultTestRunBudgetMicros
+	}
+	turnCtx := model.EnsureSessionID(ctx, scopeKey)
+	turnCtx = usage.WithAttribution(turnCtx, &usage.Attribution{
+		AgentID:              in.Definition.ID,
+		PrincipalID:          principal.OwnerID,
+		PrincipalClass:       string(principal.ClassOwner),
+		BudgetPool:           usage.PoolChat,
+		ScopeKey:             scopeKey,
+		ScopeCapMicros:       capMicros,
+		ScopeUnpricedMaxRuns: bots.MaxTestRunUnpricedCalls,
+	})
 	runID := runtimeengine.NewTurnID()
 	var answers []string
 	knowledgeScope := in.Definition.KnowledgeFor(in.Class)
@@ -40819,7 +40879,7 @@ func (e *botTestEnv) resolveIndependentJudgeModel(botModelRoute string) (string,
 	return botModel, nil
 }
 
-func (e *botTestEnv) callJudgeModel(ctx context.Context, botModelRoute, prompt, budgetScopeKey string) (raw, modelName string, costMicros int64, err error) {
+func (e *botTestEnv) callJudgeModel(ctx context.Context, botID, botModelRoute, prompt, budgetScopeKey string, budgetCapMicros int64) (raw, modelName string, costMicros int64, err error) {
 	if e == nil || e.models == nil {
 		return "", "", 0, fault.New(bots.ErrorCodeUnavailable, "bot test judge model source is unavailable")
 	}
@@ -40827,11 +40887,25 @@ func (e *botTestEnv) callJudgeModel(ctx context.Context, botModelRoute, prompt, 
 	if err != nil {
 		return "", "", 0, err
 	}
+	scopeKey := cmp.Or(strings.TrimSpace(budgetScopeKey), "bot-test:"+cmp.Or(strings.TrimSpace(botID), "judge"))
+	capMicros := budgetCapMicros
+	if capMicros <= 0 {
+		capMicros = bots.DefaultTestRunBudgetMicros
+	}
+	ctx = model.EnsureSessionID(ctx, scopeKey)
+	ctx = usage.WithAttribution(ctx, &usage.Attribution{
+		AgentID:              strings.TrimSpace(botID),
+		PrincipalID:          principal.OwnerID,
+		PrincipalClass:       string(principal.ClassOwner),
+		BudgetPool:           usage.PoolChat,
+		ScopeKey:             scopeKey,
+		ScopeCapMicros:       capMicros,
+		ScopeUnpricedMaxRuns: bots.MaxTestRunUnpricedCalls,
+	})
 	judgeLLM, err := e.models.LLM(ctx, judgeModelName)
 	if err != nil {
 		return "", judgeModelName, 0, fmt.Errorf("resolve bot test judge model %q: %w", judgeModelName, err)
 	}
-	ctx = model.EnsureSessionID(ctx, cmp.Or(budgetScopeKey, "bot-test:judge"))
 	var temperature float32
 	var collected strings.Builder
 	var totalCost int64
@@ -40868,7 +40942,7 @@ func (e *botTestEnv) Judge(ctx context.Context, in *bots.JudgeInput) (bots.Judge
 	if in == nil {
 		return bots.JudgeOutput{}, fault.New(bots.ErrorCodeInvalidArgument, "judge input must not be nil")
 	}
-	raw, modelName, cost, err := e.callJudgeModel(ctx, in.BotModelRoute, bots.BuildJudgePrompt(in), in.BudgetScopeKey)
+	raw, modelName, cost, err := e.callJudgeModel(ctx, in.BotID, in.BotModelRoute, bots.BuildJudgePrompt(in), in.BudgetScopeKey, in.BudgetCapMicros)
 	if err != nil {
 		return bots.JudgeOutput{ModelName: modelName, CostMicros: cost}, err
 	}
@@ -40879,9 +40953,9 @@ func (e *botTestEnv) Judge(ctx context.Context, in *bots.JudgeInput) (bots.Judge
 	}, nil
 }
 
-func (e *botTestEnv) GenerateDocCases(ctx context.Context, botModelRoute string, passages []bots.KnowledgePassage, maxQA, maxUnanswerable int, budgetScopeKey string, _ int64) (raw, modelName string, costMicros int64, err error) {
+func (e *botTestEnv) GenerateDocCases(ctx context.Context, botID, botModelRoute string, passages []bots.KnowledgePassage, maxQA, maxUnanswerable int, budgetScopeKey string, budgetCapMicros int64) (raw, modelName string, costMicros int64, err error) {
 	prompt := bots.BuildDocCaseGeneratorPrompt(passages, maxQA, maxUnanswerable)
-	return e.callJudgeModel(ctx, botModelRoute, prompt, budgetScopeKey)
+	return e.callJudgeModel(ctx, botID, botModelRoute, prompt, budgetScopeKey, budgetCapMicros)
 }
 
 type botsModuleVersionOptions struct {

@@ -30,6 +30,7 @@ const (
 	dropHandoffForwardFailed dropReason = "handoff_forward_failed"
 	dropHandoffPersistFailed dropReason = access.DropHandoffPersistFailed
 	dropBlocked              dropReason = access.DropBlocked
+	dropBotDisabled          dropReason = "bot_disabled"
 	dropSilent               dropReason = access.DropSilent
 	dropCallbackRejected     dropReason = "callback_rejected"
 	dropAttachmentFailed     dropReason = "attachment_failed"
