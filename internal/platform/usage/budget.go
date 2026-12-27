@@ -24,13 +24,15 @@ const (
 )
 
 type Attribution struct {
-	AgentID        string
-	PrincipalID    string
-	PrincipalClass string
-	BudgetPool     string
-	ScopeKey       string
-	GroupKey       string
-	SessionID      string
+	AgentID              string
+	PrincipalID          string
+	PrincipalClass       string
+	BudgetPool           string
+	ScopeKey             string
+	ScopeCapMicros       int64
+	ScopeUnpricedMaxRuns int
+	GroupKey             string
+	SessionID            string
 }
 
 type attributionContextKey struct{}
@@ -76,6 +78,12 @@ func mergeAttribution(ctx context.Context, base *Attribution) Attribution {
 	}
 	if override.ScopeKey != "" {
 		out.ScopeKey = override.ScopeKey
+	}
+	if override.ScopeCapMicros > 0 {
+		out.ScopeCapMicros = override.ScopeCapMicros
+	}
+	if override.ScopeUnpricedMaxRuns > 0 {
+		out.ScopeUnpricedMaxRuns = override.ScopeUnpricedMaxRuns
 	}
 	if override.GroupKey != "" {
 		out.GroupKey = override.GroupKey
@@ -126,7 +134,7 @@ func (b *Budgeted) GenerateContent(ctx context.Context, req *llm.LLMRequest, str
 			return
 		}
 		attr := mergeAttribution(ctx, &b.attribution)
-		inputTokens, err := estimateInputTokens(req, b.ledger.capsEnabledForScope(ctx, attr.BudgetPool, attr.ScopeKey))
+		inputTokens, err := estimateInputTokens(req, b.ledger.capsEnabledForScope(ctx, attr.BudgetPool, attr.ScopeKey, attr.ScopeCapMicros))
 		if err != nil {
 			yield(nil, err)
 			return
@@ -140,6 +148,8 @@ func (b *Budgeted) GenerateContent(ctx context.Context, req *llm.LLMRequest, str
 			PrincipalClass:           attr.PrincipalClass,
 			BudgetPool:               attr.BudgetPool,
 			ScopeKey:                 attr.ScopeKey,
+			ScopeCapMicros:           attr.ScopeCapMicros,
+			ScopeUnpricedMaxRuns:     attr.ScopeUnpricedMaxRuns,
 			GroupKey:                 attr.GroupKey,
 			SessionID:                attr.SessionID,
 			KnownInputTokens:         inputTokens,

@@ -2,6 +2,7 @@ package principal
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -23,20 +24,39 @@ const (
 )
 
 type PairingRequest struct {
-	PrincipalID string
-	Account     string
-	CreatedAt   time.Time
-	ExpiresAt   time.Time
+	ID           string
+	PrincipalID  string
+	Account      string
+	BotID        string
+	DisplayName  string
+	Username     string
+	FirstMessage string
+	ReplyContext string
+	CreatedAt    time.Time
+	ExpiresAt    time.Time
 }
 
 type PairingIssue struct {
+	ID            string
 	CodeSHA256    string
 	PrincipalID   string
 	Account       string
+	BotID         string
+	DisplayName   string
+	Username      string
+	FirstMessage  string
+	ReplyContext  string
 	Now           time.Time
 	TTL           time.Duration
 	Cooldown      time.Duration
 	MaxPerAccount int
+	MaxPerBot     int
+}
+
+const MaxPairingReplyContextBytes = 4096
+
+func NewPairingRequestID() string {
+	return "pr_" + strings.ToLower(rand.Text())
 }
 
 type PrincipalGrant struct {
@@ -50,6 +70,9 @@ type PrincipalGrant struct {
 type PairingStore interface {
 	Issue(ctx context.Context, issue *PairingIssue) (string, error)
 	Approve(ctx context.Context, channel, codeSHA256, grantedBy string, now time.Time) (PairingRequest, bool, error)
+	ApproveByID(ctx context.Context, id, grantedBy string, now time.Time) (PairingRequest, bool, error)
+	DenyByID(ctx context.Context, id string) (PairingRequest, bool, error)
+	GetByID(ctx context.Context, id string) (PairingRequest, bool, error)
 	Pending(ctx context.Context, now time.Time) ([]PairingRequest, error)
 	ClearPending(ctx context.Context) (int64, error)
 	ClearPendingForPrincipal(ctx context.Context, principalID string) (int64, error)
@@ -85,15 +108,38 @@ func NewPrincipalGrantStore(db *sql.DB) PrincipalGrantStore {
 	return &sqlitePairingStore{db: db}
 }
 
+const pairingSelectColumns = `id, principal_id, account, bot_id, display_name, username, first_message, reply_context_json, created_at, expires_at, code_sha256`
+
 func (s *sqlitePairingStore) Issue(ctx context.Context, issue *PairingIssue) (string, error) {
-	if issue == nil || issue.CodeSHA256 == "" || issue.PrincipalID == "" || issue.Account == "" || issue.TTL <= 0 || issue.MaxPerAccount <= 0 {
+	if issue == nil || issue.CodeSHA256 == "" || issue.PrincipalID == "" || issue.Account == "" || issue.TTL <= 0 || (issue.MaxPerAccount <= 0 && issue.MaxPerBot <= 0) {
 		return "", fault.New(ErrorCodeInvalidArgument, "pairing issue needs code, principal, account, lifetime and cap")
 	}
 	now := issue.Now.UTC()
+	id := strings.TrimSpace(issue.ID)
+	if id == "" {
+		id = NewPairingRequestID()
+		issue.ID = id
+	}
+	botID := strings.TrimSpace(issue.BotID)
+	displayName := SanitizeDisplayName(issue.DisplayName)
+	username := SanitizeUsername(issue.Username)
+	firstMessage := SanitizeFirstMessage(issue.FirstMessage)
+	replyContext := strings.TrimSpace(issue.ReplyContext)
+	if len(replyContext) > MaxPairingReplyContextBytes {
+		replyContext = ""
+	}
+	capLimit := issue.MaxPerAccount
+	byBot := false
+	if botID != "" && issue.MaxPerBot > 0 {
+		capLimit = issue.MaxPerBot
+		byBot = true
+	} else if capLimit <= 0 {
+		capLimit = issue.MaxPerBot
+	}
 	var outcome string
 	if err := sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
 		q := sqlite.Conn(ctx, s.db)
-		pending, err := scanPairingRequests(ctx, q, `SELECT principal_id, account, created_at, expires_at, code_sha256 FROM pairing_request`)
+		pending, err := scanPairingRequests(ctx, q, `SELECT `+pairingSelectColumns+` FROM pairing_request`)
 		if err != nil {
 			return err
 		}
@@ -101,21 +147,29 @@ func (s *sqlitePairingStore) Issue(ctx context.Context, issue *PairingIssue) (st
 		open := 0
 		for i := range pending {
 			row := &pending[i]
-			switch {
-			case !row.ExpiresAt.After(now):
+			if !row.ExpiresAt.After(now) {
 				stale = append(stale, row.code)
-			case row.Account != issue.Account:
-			case row.PrincipalID == issue.PrincipalID:
+				continue
+			}
+			sameScope := row.Account == issue.Account
+			if byBot {
+				sameScope = row.BotID == botID
+			}
+			if !sameScope {
+				continue
+			}
+			if row.PrincipalID == issue.PrincipalID && row.Account == issue.Account {
 				if now.Sub(row.CreatedAt) < issue.Cooldown {
+					issue.ID = row.ID
 					outcome = PairingPending
 					return nil
 				}
 				stale = append(stale, row.code)
-			default:
-				open++
+				continue
 			}
+			open++
 		}
-		if open >= issue.MaxPerAccount {
+		if open >= capLimit {
 			outcome = PairingPending
 			return nil
 		}
@@ -125,9 +179,9 @@ func (s *sqlitePairingStore) Issue(ctx context.Context, issue *PairingIssue) (st
 			}
 		}
 		if _, err := q.ExecContext(ctx, `
-INSERT INTO pairing_request (code_sha256, principal_id, account, created_at, expires_at)
-VALUES (?, ?, ?, ?, ?)`,
-			issue.CodeSHA256, issue.PrincipalID, issue.Account, sqlite.FormatTime(now), sqlite.FormatTime(now.Add(issue.TTL)),
+INSERT INTO pairing_request (code_sha256, id, principal_id, account, bot_id, display_name, username, first_message, reply_context_json, created_at, expires_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			issue.CodeSHA256, id, issue.PrincipalID, issue.Account, botID, displayName, username, firstMessage, replyContext, sqlite.FormatTime(now), sqlite.FormatTime(now.Add(issue.TTL)),
 		); err != nil {
 			return classify(fmt.Errorf("record pairing request: %w", err))
 		}
@@ -154,7 +208,7 @@ func (s *sqlitePairingStore) approve(ctx context.Context, principalPrefix, codeS
 	var found bool
 	if err := sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
 		q := sqlite.Conn(ctx, s.db)
-		rows, err := scanPairingRequests(ctx, q, `SELECT principal_id, account, created_at, expires_at, code_sha256 FROM pairing_request WHERE code_sha256 = ?`, codeSHA256)
+		rows, err := scanPairingRequests(ctx, q, `SELECT `+pairingSelectColumns+` FROM pairing_request WHERE code_sha256 = ?`, codeSHA256)
 		if err != nil {
 			return err
 		}
@@ -162,20 +216,8 @@ func (s *sqlitePairingStore) approve(ctx context.Context, principalPrefix, codeS
 			return nil
 		}
 		request = rows[0].PairingRequest
-		at := sqlite.FormatTime(now.UTC())
-		if _, err := q.ExecContext(ctx, `DELETE FROM pairing_request WHERE code_sha256 = ?`, codeSHA256); err != nil {
-			return classify(fmt.Errorf("consume pairing request: %w", err))
-		}
-		if _, err := q.ExecContext(ctx, `
-INSERT INTO principal_grant (principal_id, account, class, granted_at, granted_by)
-VALUES (?, ?, 'trusted', ?, ?)
-ON CONFLICT(principal_id, account) DO UPDATE SET
-    granted_at = excluded.granted_at,
-    granted_by = excluded.granted_by,
-    revoked_at = NULL`,
-			request.PrincipalID, request.Account, at, grantedBy,
-		); err != nil {
-			return classify(fmt.Errorf("record principal grant: %w", err))
+		if err := grantApprovedPairing(ctx, q, rows[0].code, &request, grantedBy, now); err != nil {
+			return err
 		}
 		found = true
 		return nil
@@ -185,8 +227,98 @@ ON CONFLICT(principal_id, account) DO UPDATE SET
 	return request, found, nil
 }
 
+func (s *sqlitePairingStore) ApproveByID(ctx context.Context, id, grantedBy string, now time.Time) (PairingRequest, bool, error) {
+	trimmedID := strings.TrimSpace(id)
+	if trimmedID == "" || strings.TrimSpace(grantedBy) == "" {
+		return PairingRequest{}, false, fault.New(ErrorCodeInvalidArgument, "pairing approval needs an id and a granter")
+	}
+	var request PairingRequest
+	var found bool
+	if err := sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
+		q := sqlite.Conn(ctx, s.db)
+		rows, err := scanPairingRequests(ctx, q, `SELECT `+pairingSelectColumns+` FROM pairing_request WHERE id = ?`, trimmedID)
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 || !rows[0].ExpiresAt.After(now) {
+			return nil
+		}
+		request = rows[0].PairingRequest
+		if err := grantApprovedPairing(ctx, q, rows[0].code, &request, grantedBy, now); err != nil {
+			return err
+		}
+		found = true
+		return nil
+	}); err != nil {
+		return PairingRequest{}, false, err
+	}
+	return request, found, nil
+}
+
+func (s *sqlitePairingStore) DenyByID(ctx context.Context, id string) (PairingRequest, bool, error) {
+	trimmedID := strings.TrimSpace(id)
+	if trimmedID == "" {
+		return PairingRequest{}, false, fault.New(ErrorCodeInvalidArgument, "pairing deny needs an id")
+	}
+	var request PairingRequest
+	var found bool
+	if err := sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
+		q := sqlite.Conn(ctx, s.db)
+		rows, err := scanPairingRequests(ctx, q, `SELECT `+pairingSelectColumns+` FROM pairing_request WHERE id = ?`, trimmedID)
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		request = rows[0].PairingRequest
+		if _, err := q.ExecContext(ctx, `DELETE FROM pairing_request WHERE code_sha256 = ?`, rows[0].code); err != nil {
+			return classify(fmt.Errorf("deny pairing request: %w", err))
+		}
+		found = true
+		return nil
+	}); err != nil {
+		return PairingRequest{}, false, err
+	}
+	return request, found, nil
+}
+
+func (s *sqlitePairingStore) GetByID(ctx context.Context, id string) (PairingRequest, bool, error) {
+	trimmedID := strings.TrimSpace(id)
+	if trimmedID == "" {
+		return PairingRequest{}, false, fault.New(ErrorCodeInvalidArgument, "pairing lookup needs an id")
+	}
+	rows, err := scanPairingRequests(ctx, sqlite.Conn(ctx, s.db), `SELECT `+pairingSelectColumns+` FROM pairing_request WHERE id = ?`, trimmedID)
+	if err != nil {
+		return PairingRequest{}, false, err
+	}
+	if len(rows) == 0 {
+		return PairingRequest{}, false, nil
+	}
+	return rows[0].PairingRequest, true, nil
+}
+
+func grantApprovedPairing(ctx context.Context, q sqlite.Querier, codeSHA256 string, request *PairingRequest, grantedBy string, now time.Time) error {
+	at := sqlite.FormatTime(now.UTC())
+	if _, err := q.ExecContext(ctx, `DELETE FROM pairing_request WHERE code_sha256 = ?`, codeSHA256); err != nil {
+		return classify(fmt.Errorf("consume pairing request: %w", err))
+	}
+	if _, err := q.ExecContext(ctx, `
+INSERT INTO principal_grant (principal_id, account, class, granted_at, granted_by)
+VALUES (?, ?, 'trusted', ?, ?)
+ON CONFLICT(principal_id, account) DO UPDATE SET
+    granted_at = excluded.granted_at,
+    granted_by = excluded.granted_by,
+    revoked_at = NULL`,
+		request.PrincipalID, request.Account, at, grantedBy,
+	); err != nil {
+		return classify(fmt.Errorf("record principal grant: %w", err))
+	}
+	return nil
+}
+
 func (s *sqlitePairingStore) Pending(ctx context.Context, now time.Time) ([]PairingRequest, error) {
-	rows, err := scanPairingRequests(ctx, sqlite.Conn(ctx, s.db), `SELECT principal_id, account, created_at, expires_at, code_sha256 FROM pairing_request`)
+	rows, err := scanPairingRequests(ctx, sqlite.Conn(ctx, s.db), `SELECT `+pairingSelectColumns+` FROM pairing_request`)
 	if err != nil {
 		return nil, err
 	}
@@ -221,6 +353,25 @@ func (s *sqlitePairingStore) ClearPendingForPrincipal(ctx context.Context, princ
 	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `DELETE FROM pairing_request WHERE principal_id = ?`, trimmed)
 	if err != nil {
 		return 0, classify(fmt.Errorf("clear pairing requests for principal: %w", err))
+	}
+	return result.RowsAffected()
+}
+
+func (s *sqlitePairingStore) ClearPendingForPrincipalAndBot(ctx context.Context, principalID, botID string) (int64, error) {
+	trimmed := strings.TrimSpace(principalID)
+	if trimmed == "" {
+		return 0, fault.New(ErrorCodeInvalidArgument, "principal id must not be empty")
+	}
+	trimmedBot := strings.TrimSpace(botID)
+	if trimmedBot == "" || trimmedBot == "*" {
+		return s.ClearPendingForPrincipal(ctx, trimmed)
+	}
+	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`DELETE FROM pairing_request WHERE principal_id = ? AND (bot_id = ? OR bot_id = '')`,
+		trimmed, trimmedBot,
+	)
+	if err != nil {
+		return 0, classify(fmt.Errorf("clear pairing requests for principal and bot: %w", err))
 	}
 	return result.RowsAffected()
 }
@@ -332,7 +483,7 @@ func scanPairingRequests(ctx context.Context, q sqlite.Querier, query string, ar
 	for rows.Next() {
 		var row pairingRow
 		var createdAt, expiresAt string
-		if err := rows.Scan(&row.PrincipalID, &row.Account, &createdAt, &expiresAt, &row.code); err != nil {
+		if err := rows.Scan(&row.ID, &row.PrincipalID, &row.Account, &row.BotID, &row.DisplayName, &row.Username, &row.FirstMessage, &row.ReplyContext, &createdAt, &expiresAt, &row.code); err != nil {
 			return nil, classify(fmt.Errorf("scan pairing request: %w", err))
 		}
 		if row.CreatedAt, err = sqlite.ParseTime(createdAt); err != nil {

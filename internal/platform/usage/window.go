@@ -46,6 +46,23 @@ func WindowFor(now time.Time, loc *time.Location) WindowBounds {
 	}
 }
 
+const (
+	BotScopePrefix            = "bot:"
+	DefaultBotUnpricedAnswers = 500
+)
+
 func DayWindow(now time.Time, loc *time.Location) string {
 	return WindowFor(now, loc).Day
+}
+
+func BotScopeKey(botID string, now time.Time, loc *time.Location) string {
+	trimmed := strings.TrimSpace(botID)
+	if trimmed == "" {
+		return ""
+	}
+	return BotScopePrefix + trimmed + ":" + DayWindow(now, loc)
+}
+
+func IsBotScopeKey(scopeKey string) bool {
+	return strings.HasPrefix(strings.TrimSpace(scopeKey), BotScopePrefix)
 }

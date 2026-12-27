@@ -2804,6 +2804,77 @@
                 "x-aura-reload-tier": "hot",
                 "x-aura-tier": 1,
                 "x-aura-widget": "section"
+              },
+              "bot": {
+                "type": "object",
+                "properties": {
+                  "messages_per_person": {
+                    "type": "integer",
+                    "description": "Daily message limit per visitor before pausing replies until tomorrow.",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "x-aura-biometric": "never",
+                    "x-aura-group": "personas",
+                    "x-aura-help": "Daily message limit per visitor before pausing replies until tomorrow.",
+                    "x-aura-label": "Messages Per Person Per Day",
+                    "x-aura-mesh-scope": "global",
+                    "x-aura-reload": "hot",
+                    "x-aura-reload-tier": "hot",
+                    "x-aura-tier": 1,
+                    "x-aura-widget": "number"
+                  },
+                  "spend_per_day_micros": {
+                    "type": "integer",
+                    "description": "Maximum daily model spend for this bot in USD micros.",
+                    "minimum": 0,
+                    "maximum": 500000000,
+                    "x-aura-biometric": "sensitive",
+                    "x-aura-group": "personas",
+                    "x-aura-help": "Maximum daily model spend for this bot in USD micros.",
+                    "x-aura-label": "Bot Daily Spending Limit",
+                    "x-aura-mesh-scope": "global",
+                    "x-aura-reload": "hot",
+                    "x-aura-reload-tier": "hot",
+                    "x-aura-tier": 1,
+                    "x-aura-unit": "usd_micros",
+                    "x-aura-widget": "usd_micros"
+                  },
+                  "first_message": {
+                    "type": "string",
+                    "description": "Automated assistant and privacy disclosure sent once to each new visitor.",
+                    "x-aura-biometric": "never",
+                    "x-aura-group": "personas",
+                    "x-aura-help": "Automated assistant and privacy disclosure sent once to each new visitor.",
+                    "x-aura-label": "First Message Disclosure",
+                    "x-aura-mesh-scope": "global",
+                    "x-aura-reload": "hot",
+                    "x-aura-reload-tier": "hot",
+                    "x-aura-tier": 1,
+                    "x-aura-widget": "text"
+                  },
+                  "owner_as_visitor": {
+                    "type": "boolean",
+                    "description": "Map owner messages to this bot as an isolated visitor preview without owner tools or memory.",
+                    "x-aura-biometric": "never",
+                    "x-aura-group": "personas",
+                    "x-aura-help": "Map owner messages to this bot as an isolated visitor preview without owner tools or memory.",
+                    "x-aura-label": "Treat Me Like Everyone Else",
+                    "x-aura-mesh-scope": "global",
+                    "x-aura-reload": "hot",
+                    "x-aura-reload-tier": "hot",
+                    "x-aura-tier": 1,
+                    "x-aura-widget": "toggle"
+                  }
+                },
+                "additionalProperties": false,
+                "x-aura-biometric": "never",
+                "x-aura-group": "personas",
+                "x-aura-label": "Bot",
+                "x-aura-mesh-scope": "global",
+                "x-aura-reload": "hot",
+                "x-aura-reload-tier": "hot",
+                "x-aura-tier": 1,
+                "x-aura-widget": "section"
               }
             },
             "additionalProperties": false,

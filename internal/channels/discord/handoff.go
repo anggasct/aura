@@ -72,39 +72,89 @@ func (a *Adapter) ownerDM(ctx context.Context, token string) (string, error) {
 	return a.ownerDMChannel(ctx, token, owners[0])
 }
 
-func (a *Adapter) handoffHeld(ctx context.Context, msg *messagePayload, envelope *runtimeingress.IngressEnvelope) bool {
-	if a.access.Handoffs == nil || principal.ParseClass(envelope.PrincipalClass) == principal.ClassOwner {
-		return false
-	}
-	state, err := a.access.Handoffs.Check(ctx, envelope.ConversationID)
+func (a *Adapter) checkHandoffState(ctx context.Context, sessionID string) (string, bool) {
+	state, err := a.access.Handoffs.Check(ctx, sessionID)
 	if err != nil {
 		a.logger.WarnContext(ctx, "handoff check failed", "component", "discord")
-		return true
+		return "", false
 	}
+	return state, true
+}
+
+func (a *Adapter) forwardHandoffNotice(ctx context.Context, msg *messagePayload, envelope *runtimeingress.IngressEnvelope) {
 	token, tokenErr := a.tokenRef.Resolve()
+	if tokenErr != nil {
+		return
+	}
+	dm, err := a.ownerDM(ctx, token)
+	if err != nil {
+		a.logger.WarnContext(ctx, "handoff forward failed", "component", "discord")
+		return
+	}
+	text := "handoff · session " + envelope.ConversationID + "\n" + envelope.PrincipalID + ": " + status.TruncateRunes(strings.TrimSpace(msg.Content), handoffForwardRunes)
+	if err := sendText(ctx, a.httpClient, a.restBase, token, dm, text); err != nil {
+		a.logger.WarnContext(ctx, "handoff forward failed", "component", "discord")
+	}
+}
+
+func (a *Adapter) resolveBotAwayNotice(ctx context.Context, botID, principalID, reply string) string {
+	away, err := a.access.Bots.HandleAwayNotice(ctx, botID, principalID, reply)
+	if err != nil {
+		a.logger.WarnContext(ctx, "bot away notice failed", "component", "discord", "error", err)
+		return ""
+	}
+	return away
+}
+
+func (a *Adapter) handoffHeld(ctx context.Context, msg *messagePayload, envelope *runtimeingress.IngressEnvelope) (bool, error) {
+	if a.access.Handoffs == nil || principal.ParseClass(envelope.PrincipalClass) == principal.ClassOwner {
+		return false, nil
+	}
+	state, ok := a.checkHandoffState(ctx, envelope.ConversationID)
+	if !ok {
+		return true, nil
+	}
 	switch state {
 	case HandoffStateOpen:
-		if tokenErr != nil {
-			return true
+		if a.access.HandoffMessages != nil {
+			if ensureErr := a.sessions.EnsureSession(ctx, envelope.ConversationID, envelope.PrincipalID, envelope.AgentID); ensureErr != nil {
+				return true, ensureErr
+			}
+			displayName, _ := discordSenderNames(msg)
+			_, hasApp, persistErr := a.access.HandoffMessages.RecordVisitorMessage(ctx, &access.HandoffVisitorMessage{
+				SessionID:      envelope.ConversationID,
+				PrincipalID:    envelope.PrincipalID,
+				AgentID:        envelope.AgentID,
+				Account:        a.account.Name,
+				Channel:        principal.ChannelDiscord,
+				DisplayName:    displayName,
+				Text:           msg.Content,
+				IdempotencyKey: envelope.Source + ":" + envelope.ExternalID,
+				ReceivedAt:     envelope.ReceivedAt,
+			})
+			if persistErr != nil {
+				a.logger.WarnContext(ctx, "handoff visitor message persistence failed", "component", "discord", "error", persistErr)
+				return true, persistErr
+			}
+			if !hasApp {
+				a.forwardHandoffNotice(ctx, msg, envelope)
+			}
+			return true, nil
 		}
-		dm, err := a.ownerDM(ctx, token)
-		if err != nil {
-			a.logger.WarnContext(ctx, "handoff forward failed", "component", "discord")
-			return true
-		}
-		text := "handoff · session " + envelope.ConversationID + "\n" + envelope.PrincipalID + ": " + status.TruncateRunes(strings.TrimSpace(msg.Content), handoffForwardRunes)
-		if err := sendText(ctx, a.httpClient, a.restBase, token, dm, text); err != nil {
-			a.logger.WarnContext(ctx, "handoff forward failed", "component", "discord")
-		}
-		return true
+		a.forwardHandoffNotice(ctx, msg, envelope)
+		return true, nil
 	case HandoffStateExpired:
-		if tokenErr == nil {
+		if token, tokenErr := a.tokenRef.Resolve(); tokenErr == nil {
 			definition, _ := a.personaDefinition(envelope.AgentID)
-			a.postNotice(ctx, token, msg.ChannelID, definition.Message(auraagent.MessageHandoffClosed))
+			noticeKey := auraagent.MessageHandoffClosed
+			if a.access.HandoffMessages != nil || definition.Bot != nil {
+				noticeKey = auraagent.MessageHandoffTimeoutClosed
+			}
+			a.postNotice(ctx, token, msg.ChannelID, definition.Message(noticeKey))
 		}
-		return false
+		return false, nil
 	default:
-		return false
+		return false, nil
 	}
 }
 

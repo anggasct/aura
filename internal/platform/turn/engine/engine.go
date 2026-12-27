@@ -46,6 +46,7 @@ type Deps struct {
 	Channels               []runtimechannelhost.ChannelPort
 	SpeechReplySynthesizer SpeechReplySynthesizer
 	HaltGate               halt.Gate
+	BotSpendExceeded       func(ctx context.Context, agentID, principalID string, limitMicros int64) (replyText string, handled bool)
 }
 
 type SpeechReplyRequest struct {

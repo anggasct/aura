@@ -21,6 +21,20 @@ CREATE TABLE session_handoff (
 CREATE INDEX session_handoff_open_idx ON session_handoff(released_at, opened_at);
 `
 
+const handoffTimeoutStepVersion = 170
+
+const handoffTimeoutStep170SQL = `
+ALTER TABLE session_handoff ADD COLUMN release_reason TEXT NOT NULL DEFAULT '' CHECK (release_reason IN ('', 'owner', 'timeout'));
+ALTER TABLE session_handoff ADD COLUMN timeout_acknowledged_at TEXT;
+CREATE INDEX session_handoff_timeout_unack_idx ON session_handoff(release_reason, timeout_acknowledged_at, released_at);
+`
+
 func Schema() sqlite.SchemaOwner {
-	return sqlite.StaticSchema{Name: "handoff", SQL: schemaSQL}
+	return sqlite.StaticSchema{
+		Name: "handoff",
+		SQL:  schemaSQL,
+		Steps: []sqlite.Step{
+			{Version: handoffTimeoutStepVersion, SQL: handoffTimeoutStep170SQL},
+		},
+	}
 }

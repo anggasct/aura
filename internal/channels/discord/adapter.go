@@ -260,6 +260,7 @@ type Adapter struct {
 	gapActive             bool
 	sessionHealthy        bool
 	healthySince          time.Time
+	botCoalescer          *access.Coalescer[*runtimeingress.IngressEnvelope]
 }
 
 func (a *Adapter) activeSession(ctx context.Context, conversationKey string) (string, error) {
@@ -393,6 +394,7 @@ func New(deps *Deps) (*Adapter, error) {
 	}
 	adapter.reviewerUndo = deps.ReviewerUndo
 	adapter.state.Store(int32(stateDown))
+	adapter.botCoalescer = access.NewCoalescer(adapter.flushCoalescedBotMessage)
 	return adapter, nil
 }
 
@@ -452,6 +454,9 @@ func (a *Adapter) Start(ctx context.Context, sink runtimeingress.IngressSink) er
 		}
 	})
 	defer func() {
+		if a.botCoalescer != nil {
+			a.botCoalescer.Stop()
+		}
 		a.closeLiveVoice("shutdown")
 		close(watchDone)
 		watchWG.Wait()

@@ -86,6 +86,7 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 		Timezone:             "Asia/Jakarta",
 		BudgetPool:           "proactive",
 		BudgetScopeKey:       "goal:g-1",
+		BudgetScopeCapMicros: 2_000_000,
 		BudgetGroupKey:       "staff-group:grp_1",
 		KnowledgeContextMode: turn.KnowledgeContextModeOnDemand,
 		Delegation: &turn.DelegationContext{

@@ -108,23 +108,24 @@ func turnIDFromContext(ctx context.Context) string {
 type turnAccessContextKey struct{}
 
 type turnAccess struct {
-	principalID         string
-	class               principal.Class
-	agentID             string
-	knowledge           []string
-	origin              turn.Origin
-	replyContext        json.RawMessage
-	wakeupDepth         int
-	unattended          bool
-	webOnlyRelief       bool
-	contentTaintTracked bool
-	visionSupported     bool
-	budgetPool          string
-	budgetScopeKey      string
-	turnBudget          turn.Budget
-	delegation          *turn.DelegationContext
-	executionTarget     *turn.ExecutionTarget
-	restriction         *turn.ToolRestriction
+	principalID          string
+	class                principal.Class
+	agentID              string
+	knowledge            []string
+	origin               turn.Origin
+	replyContext         json.RawMessage
+	wakeupDepth          int
+	unattended           bool
+	webOnlyRelief        bool
+	contentTaintTracked  bool
+	visionSupported      bool
+	budgetPool           string
+	budgetScopeKey       string
+	budgetScopeCapMicros int64
+	turnBudget           turn.Budget
+	delegation           *turn.DelegationContext
+	executionTarget      *turn.ExecutionTarget
+	restriction          *turn.ToolRestriction
 }
 
 func (x *Executor) withTurnAccess(ctx context.Context, req *turn.TurnRequest, agentID string) context.Context {
@@ -137,22 +138,23 @@ func (x *Executor) withTurnAccess(ctx context.Context, req *turn.TurnRequest, ag
 		execTarget = req.Delegation.ExecutionTarget.Clone()
 	}
 	access := turnAccess{
-		principalID:         req.PrincipalID,
-		class:               req.PrincipalClass,
-		agentID:             agentID,
-		knowledge:           knowledge,
-		origin:              req.Origin,
-		replyContext:        slices.Clone(req.ReplyContext),
-		wakeupDepth:         req.WakeupDepth,
-		unattended:          x.turnKind(req.Origin) == operation.TurnUnattended,
-		webOnlyRelief:       req.WebOnly && req.JobTaint == "",
-		contentTaintTracked: true,
-		budgetPool:          req.BudgetPool,
-		budgetScopeKey:      req.BudgetScopeKey,
-		turnBudget:          req.Budget,
-		delegation:          req.Delegation.Clone(),
-		executionTarget:     execTarget,
-		restriction:         req.ToolRestriction,
+		principalID:          req.PrincipalID,
+		class:                req.PrincipalClass,
+		agentID:              agentID,
+		knowledge:            knowledge,
+		origin:               req.Origin,
+		replyContext:         slices.Clone(req.ReplyContext),
+		wakeupDepth:          req.WakeupDepth,
+		unattended:           x.turnKind(req.Origin) == operation.TurnUnattended,
+		webOnlyRelief:        req.WebOnly && req.JobTaint == "",
+		contentTaintTracked:  true,
+		budgetPool:           req.BudgetPool,
+		budgetScopeKey:       req.BudgetScopeKey,
+		budgetScopeCapMicros: req.BudgetScopeCapMicros,
+		turnBudget:           req.Budget,
+		delegation:           req.Delegation.Clone(),
+		executionTarget:      execTarget,
+		restriction:          req.ToolRestriction,
 	}
 	return context.WithValue(ctx, turnAccessContextKey{}, access)
 }

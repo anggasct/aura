@@ -2,12 +2,14 @@ package discord
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/anggasct/aura/internal/channels/kit/access"
@@ -84,6 +86,31 @@ func (a *Adapter) authorAccess(ctx context.Context) authorAccess {
 	return reach
 }
 
+func discordSenderNames(msg *messagePayload) (displayName, username string) {
+	if msg == nil {
+		return "", ""
+	}
+	nick := ""
+	if msg.Member != nil {
+		nick = msg.Member.Nick
+	} else if msg.Author.Member != nil {
+		nick = msg.Author.Member.Nick
+	}
+	return principal.FormatDiscordDisplayName(msg.Author.GlobalName, nick, msg.Author.Username), principal.SanitizeUsername(msg.Author.Username)
+}
+
+func (a *Adapter) isBlockedOnBot(ctx context.Context, botID, principalID string) bool {
+	if a.access.Bots == nil || principalID == "" {
+		return false
+	}
+	blocked, err := a.access.Bots.IsBlocked(ctx, botID, principalID)
+	if err != nil {
+		a.logger.WarnContext(ctx, "bot block check failed", "component", "discord", "error", err)
+		return true
+	}
+	return blocked
+}
+
 func (a *Adapter) tryPairing(ctx context.Context, msg *messagePayload) bool {
 	if a.access.Pairing == nil || msg.GuildID != "" || !a.account.AcceptDMs {
 		return false
@@ -98,11 +125,42 @@ func (a *Adapter) tryPairing(ctx context.Context, msg *messagePayload) bool {
 	if !routed {
 		return false
 	}
+	principalID := principal.Namespaced(principal.ChannelDiscord, msg.Author.ID)
+	if a.isBlockedOnBot(ctx, persona, principalID) {
+		return false
+	}
 	definition, ok := a.personaDefinition(persona)
 	if !ok || !definition.Pairing || definition.Audience != auraagent.AudienceTrusted {
 		return false
 	}
-	result, err := a.access.Pairing.Request(ctx, principal.Namespaced(principal.ChannelDiscord, msg.Author.ID), a.account.Name)
+	var (
+		result       access.PairingResult
+		err          error
+		usedDetailed bool
+	)
+	if detailed, ok := a.access.Pairing.(access.DetailedPairingService); ok {
+		usedDetailed = true
+		displayName, username := discordSenderNames(msg)
+		var replyContext string
+		if replyRef, mErr := json.Marshal(replyReference{
+			ChannelID: msg.ChannelID,
+			MessageID: msg.ID,
+			GuildID:   msg.GuildID,
+		}); mErr == nil {
+			replyContext = string(replyRef)
+		}
+		result, err = detailed.RequestWithDetails(ctx, &access.PairingRequestInput{
+			PrincipalID:  principalID,
+			Account:      a.account.Name,
+			BotID:        persona,
+			DisplayName:  displayName,
+			Username:     username,
+			FirstMessage: msg.Content,
+			ReplyContext: replyContext,
+		})
+	} else {
+		result, err = a.access.Pairing.Request(ctx, principalID, a.account.Name)
+	}
 	if err != nil {
 		a.logger.WarnContext(ctx, "pairing request failed", "component", "discord")
 		return true
@@ -110,7 +168,11 @@ func (a *Adapter) tryPairing(ctx context.Context, msg *messagePayload) bool {
 	var reply string
 	switch result.Outcome {
 	case PairingOutcomeIssued:
-		reply = definition.FormatMessage(auraagent.MessagePairingCode, auraagent.PairingCodePlaceholder, result.Code)
+		if (usedDetailed || definition.Bot != nil || a.access.Bots != nil) && strings.TrimSpace(definition.Messages[auraagent.MessagePairingCode]) == "" {
+			reply = definition.Message(auraagent.MessagePairingAskedOwner)
+		} else {
+			reply = definition.FormatMessage(auraagent.MessagePairingCode, auraagent.PairingCodePlaceholder, result.Code)
+		}
 	case PairingOutcomeLocked:
 		reply = definition.Message(auraagent.MessagePairingLocked)
 	default:
@@ -123,6 +185,167 @@ func (a *Adapter) tryPairing(ctx context.Context, msg *messagePayload) bool {
 	}
 	a.postNotice(ctx, token, msg.ChannelID, reply)
 	return true
+}
+
+func (a *Adapter) admitBotTurn(ctx context.Context, msg *messagePayload, envelope *runtimeingress.IngressEnvelope) dropReason {
+	if a.access.Bots == nil || principal.ParseClass(envelope.PrincipalClass) == principal.ClassOwner {
+		return ""
+	}
+	definition, ok := a.personaDefinition(envelope.AgentID)
+	if !ok || !definition.IsBot() {
+		return ""
+	}
+	displayName, username := discordSenderNames(msg)
+	res, err := a.access.Bots.AdmitMessage(ctx, &access.BotAdmitRequest{
+		BotID:             envelope.AgentID,
+		PrincipalID:       envelope.PrincipalID,
+		Account:           a.account.Name,
+		DisplayName:       displayName,
+		Username:          username,
+		MessagesPerPerson: definition.BotMessagesPerPerson(),
+		SpendPerDayMicros: definition.BotSpendPerDayMicros(),
+		MaxPerMinute:      auraagent.DefaultBotPacePerMinute,
+		FirstMessage:      definition.BotFirstMessage(),
+	})
+	if err != nil {
+		a.logger.WarnContext(ctx, "bot admission check failed", "component", "discord", "error", err)
+		return dropBudgetCheckFailed
+	}
+	coalesceKey := envelope.AgentID + "\x00" + envelope.PrincipalID
+	switch res.Outcome {
+	case access.BotOutcomeBlocked:
+		a.botCoalescer.Cancel(coalesceKey)
+		return dropBlocked
+	case access.BotOutcomeSilent:
+		a.botCoalescer.Cancel(coalesceKey)
+		return dropSilent
+	case access.BotOutcomeDailyLimit:
+		if res.ReplyText != "" {
+			if token, tErr := a.tokenRef.Resolve(); tErr == nil {
+				a.postNotice(ctx, token, msg.ChannelID, res.ReplyText)
+			}
+		}
+		return dropBudgetExhausted
+	case access.BotOutcomeRateLimited:
+		envCopy := *envelope
+		envCopy.Parts = slices.Clone(envelope.Parts)
+		text := ""
+		if len(envelope.Parts) > 0 {
+			text = envelope.Parts[0].Text
+		}
+		a.botCoalescer.Add(coalesceKey, &envCopy, text, res.RetryAfter)
+		return dropRateLimited
+	default:
+		if res.DisclosureText != "" {
+			if token, tErr := a.tokenRef.Resolve(); tErr == nil {
+				a.postNotice(ctx, token, msg.ChannelID, res.DisclosureText)
+			}
+		}
+		envelope.BudgetScopeKey = res.BudgetScopeKey
+		envelope.BudgetScopeCapMicros = res.BudgetScopeCapMicros
+		return ""
+	}
+}
+
+func (a *Adapter) flushCoalescedBotMessage(coalesceKey string, envelope *runtimeingress.IngressEnvelope, combinedText string) {
+	sink := a.ingressSink()
+	if a == nil || sink == nil || envelope == nil || strings.TrimSpace(combinedText) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), restTimeout)
+	defer cancel()
+
+	var ref replyReference
+	if len(envelope.ReplyContext) > 0 {
+		_ = json.Unmarshal(envelope.ReplyContext, &ref)
+	}
+	channelID := cmp.Or(ref.ThreadID, ref.ChannelID)
+	envelope.Parts = []runtimeingress.InputPart{{Text: combinedText}}
+	envelope.ExternalID += ":coalesced"
+
+	syntheticMsg := &messagePayload{
+		ID:        ref.MessageID,
+		ChannelID: channelID,
+		GuildID:   ref.GuildID,
+		Content:   combinedText,
+	}
+	held, handoffErr := a.handoffHeld(ctx, syntheticMsg, envelope)
+	if handoffErr != nil {
+		a.logger.WarnContext(ctx, "coalesced discord handoff check failed", "component", "discord", "error", handoffErr)
+		return
+	}
+	if held {
+		return
+	}
+	if a.haltGate != nil {
+		if halted, hErr := a.haltGate.IsHalted(ctx, principal.OwnerID); hErr != nil || halted {
+			if channelID != "" {
+				reply := auraagent.DefaultMessage(auraagent.MessageUnavailable)
+				if def, ok := a.personaDefinition(envelope.AgentID); ok {
+					if custom := def.Message(auraagent.MessageUnavailable); custom != "" {
+						reply = custom
+					}
+				}
+				if a.access.Bots != nil {
+					reply = a.resolveBotAwayNotice(ctx, envelope.AgentID, envelope.PrincipalID, reply)
+				}
+				if reply != "" {
+					if token, tErr := a.tokenRef.Resolve(); tErr == nil {
+						a.postNotice(ctx, token, channelID, reply)
+					}
+				}
+			}
+			return
+		}
+	}
+	if a.access.Bots != nil {
+		definition, ok := a.personaDefinition(envelope.AgentID)
+		if !ok || !definition.IsBot() {
+			return
+		}
+		res, err := a.access.Bots.AdmitMessage(ctx, &access.BotAdmitRequest{
+			BotID:             envelope.AgentID,
+			PrincipalID:       envelope.PrincipalID,
+			Account:           a.account.Name,
+			MessagesPerPerson: definition.BotMessagesPerPerson(),
+			SpendPerDayMicros: definition.BotSpendPerDayMicros(),
+			MaxPerMinute:      auraagent.DefaultBotPacePerMinute,
+			FirstMessage:      definition.BotFirstMessage(),
+		})
+		if err != nil {
+			a.logger.WarnContext(ctx, "coalesced discord bot admission failed", "component", "discord", "error", err)
+			return
+		}
+		switch res.Outcome {
+		case access.BotOutcomeBlocked, access.BotOutcomeSilent:
+			return
+		case access.BotOutcomeDailyLimit:
+			if res.ReplyText != "" && channelID != "" {
+				if token, tErr := a.tokenRef.Resolve(); tErr == nil {
+					a.postNotice(ctx, token, channelID, res.ReplyText)
+				}
+			}
+			return
+		case access.BotOutcomeRateLimited:
+			a.botCoalescer.Add(coalesceKey, envelope, combinedText, res.RetryAfter)
+			return
+		case access.BotOutcomeAllowed:
+			if res.DisclosureText != "" && channelID != "" {
+				if token, tErr := a.tokenRef.Resolve(); tErr == nil {
+					a.postNotice(ctx, token, channelID, res.DisclosureText)
+				}
+			}
+			envelope.BudgetScopeKey = res.BudgetScopeKey
+			envelope.BudgetScopeCapMicros = res.BudgetScopeCapMicros
+		}
+	}
+	if err := a.sessions.EnsureSession(ctx, envelope.ConversationID, envelope.PrincipalID, envelope.AgentID); err != nil {
+		a.logger.WarnContext(ctx, "coalesced discord session ensure failed", "component", "discord", "error", err)
+		return
+	}
+	if _, err := sink.Accept(ctx, envelope); err != nil {
+		a.logger.WarnContext(ctx, "coalesced discord message delivery failed", "component", "discord", "error", err)
+	}
 }
 
 func (a *Adapter) budgetDrop(ctx context.Context, msg *messagePayload, envelope *runtimeingress.IngressEnvelope) dropReason {
@@ -206,7 +429,7 @@ func (a *Adapter) personaAdmits(ctx context.Context, persona string, class princ
 	return false
 }
 
-func (a *Adapter) personaEvaluated(ctx context.Context, msg *messagePayload, persona string, class principal.Class) bool {
+func (a *Adapter) personaEvaluated(ctx context.Context, msg *messagePayload, persona, principalID string, class principal.Class) bool {
 	if class == principal.ClassOwner || a.access.Evals == nil {
 		return true
 	}
@@ -224,8 +447,19 @@ func (a *Adapter) personaEvaluated(ctx context.Context, msg *messagePayload, per
 	if a.access.Denied != nil {
 		a.access.Denied(ctx, DeniedReasonEvalMissing)
 	}
-	if token, tokenErr := a.tokenRef.Resolve(); tokenErr == nil {
-		a.postNotice(ctx, token, msg.ChannelID, definition.Message(auraagent.MessageUnavailable))
+	notice := definition.Message(auraagent.MessageUnavailable)
+	if a.access.Bots != nil && definition.IsBot() && principalID != "" {
+		away, awayErr := a.access.Bots.HandleAwayNotice(ctx, persona, principalID, notice)
+		if awayErr != nil {
+			a.logger.WarnContext(ctx, "bot away notice check failed", "component", "discord", "error", awayErr)
+			return false
+		}
+		notice = away
+	}
+	if notice != "" {
+		if token, tokenErr := a.tokenRef.Resolve(); tokenErr == nil {
+			a.postNotice(ctx, token, msg.ChannelID, notice)
+		}
 	}
 	return false
 }

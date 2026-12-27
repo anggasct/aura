@@ -82,6 +82,7 @@ var restoreTableRegistry = []RestoreTableRule{
 	{Table: "workflow_proposal", Owner: "workflow", Group: GroupContent, OrphanPolicy: OrphanReplayTombstones},
 	{Table: "workflow_approval", Owner: "workflow", Group: GroupContent, OrphanPolicy: OrphanNone},
 	{Table: "session_handoff", Owner: "handoff", Group: GroupContent, OrphanPolicy: OrphanReplayTombstones},
+	{Table: "bot_person", Owner: "bots", Group: GroupContent, OrphanPolicy: OrphanNone},
 	{Table: "skill_package", Owner: "skills", Group: GroupContent, OrphanPolicy: OrphanNone},
 	{Table: "child_message", Owner: "child", Group: GroupContent, OrphanPolicy: OrphanNone},
 	{Table: "persona_eval_result", Owner: "personaeval", Group: GroupContent, OrphanPolicy: OrphanNone},
@@ -193,6 +194,7 @@ var restoreTableRegistry = []RestoreTableRule{
 	{Table: "estate_policy", Owner: "constitution", Group: GroupSafety, OrphanPolicy: OrphanNone},
 	{Table: "purchase_policy", Owner: "purchases", Group: GroupSafety, OrphanPolicy: OrphanNone},
 	{Table: "workspace_taint", Owner: "workspace", Group: GroupSafety, OrphanPolicy: OrphanNone},
+	{Table: "bot_block", Owner: "bots", Group: GroupSafety, OrphanPolicy: OrphanNone},
 
 	{Table: "config_revision", Owner: "configcontrol", Group: GroupProofAudit, OrphanPolicy: OrphanClampedNewRevision},
 	{Table: "config_active", Owner: "configcontrol", Group: GroupProofAudit, OrphanPolicy: OrphanClampedNewRevision},
@@ -231,6 +233,7 @@ var restoreTableRegistry = []RestoreTableRule{
 	{Table: "usage_pool_cap", Owner: "usage", Group: GroupMoney, OrphanPolicy: OrphanNone},
 	{Table: "usage_scope_cap", Owner: "usage", Group: GroupMoney, OrphanPolicy: OrphanNone},
 	{Table: "usage_group_cap", Owner: "usage", Group: GroupMoney, OrphanPolicy: OrphanNone},
+	{Table: "bot_day", Owner: "bots", Group: GroupMoney, OrphanPolicy: OrphanNone},
 
 	{Table: "secret_vault", Owner: "configcontrol", Group: GroupKeys, OrphanPolicy: OrphanSelectiveVaultReimport},
 

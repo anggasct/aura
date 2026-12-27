@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -68,10 +69,15 @@ func (s *TurnStore) ListSessionEvents(ctx context.Context, sessionID string, fil
 		query += ` AND substr(id, 1, ?) = ?`
 		args = append(args, utf8.RuneCountInString(filter.IDPrefix), filter.IDPrefix)
 	}
-	query += ` ORDER BY sequence ASC`
-	if filter.Limit > 0 {
-		query += ` LIMIT ?`
+	if filter.Tail && filter.Limit > 0 {
+		query += ` ORDER BY sequence DESC LIMIT ?`
 		args = append(args, filter.Limit)
+	} else {
+		query += ` ORDER BY sequence ASC`
+		if filter.Limit > 0 {
+			query += ` LIMIT ?`
+			args = append(args, filter.Limit)
+		}
 	}
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, query, args...)
 	if err != nil {
@@ -89,6 +95,9 @@ func (s *TurnStore) ListSessionEvents(ctx context.Context, sessionID string, fil
 	}
 	if err := rows.Err(); err != nil {
 		return nil, classify(fmt.Errorf("list events for session %s: %w", sessionID, err))
+	}
+	if filter.Tail && filter.Limit > 0 {
+		slices.Reverse(events)
 	}
 	return events, nil
 }

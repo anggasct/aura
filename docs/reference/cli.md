@@ -57,7 +57,7 @@ These flags work with any `aura` command:
 | `aura workspace` | Inspect and clear workspace untrusted-content flags |
 | `aura owner` | Inspect owner identity and migrate owner keys |
 | `aura principal` | Inspect and erase chat records for non-owner users |
-| `aura pairing` | Approve and manage chat DM pairing requests |
+| `aura pairing` | `list`, `approve` (`<channel> <code>` or `--id <id>`), `deny <id> [--block]`, `clear-pending`, `revoke` — approve, deny, block, and manage chat DM pairing requests |
 | `aura apikey` | Create and manage scoped API keys for the HTTP API |
 | `aura delegation` | Manage short-lived delegated grants and verify signed action receipts |
 | `aura constitution` | Manage signed owner rules, Emergency Halt, trust levels, and emergency continuity |

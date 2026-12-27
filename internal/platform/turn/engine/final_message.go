@@ -10,6 +10,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 	"github.com/anggasct/aura/internal/platform/usage"
@@ -192,6 +193,21 @@ func (e *Engine) planFinalMessage(ctx context.Context, req *turn.TurnRequest, ev
 		final.Parts = []string{e.fallbackText(req, agent.MessageTurnTimeout)}
 	case end.code != "":
 		final.Kind = finalTurnFailed
+		if end.code == turn.ErrorCodeScopeBudgetExhausted && req.PrincipalClass != principal.ClassOwner && e.deps.BotSpendExceeded != nil {
+			var limitMicros int64
+			if budget != nil {
+				limitMicros = budget.LimitMicros
+			}
+			if replyText, handled := e.deps.BotSpendExceeded(ctx, e.agentID(req), req.PrincipalID, limitMicros); handled {
+				if strings.TrimSpace(replyText) == "" {
+					final.Kind = finalNone
+					final.Parts = nil
+				} else {
+					final.Parts = []string{replyText}
+				}
+				break
+			}
+		}
 		if budget != nil {
 			if msg := usage.FormatBudgetRefusalText(usage.RefusalReason(budget.Reason), budget.LimitMicros, budget.Provider); msg != "" {
 				final.Parts = []string{msg}

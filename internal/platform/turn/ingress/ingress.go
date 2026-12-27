@@ -79,19 +79,21 @@ type InputPart struct {
 }
 
 type IngressEnvelope struct {
-	Source         string
-	AgentID        string
-	ExternalID     string
-	PrincipalID    string
-	PrincipalClass string
-	ConversationID string
-	ReplyContext   json.RawMessage
-	Parts          []InputPart
-	ReceivedAt     time.Time
-	TraceParent    string
-	Skill          *SkillPin
-	TierHint       TierHint
-	EffortHint     EffortLevel
+	Source               string
+	AgentID              string
+	ExternalID           string
+	PrincipalID          string
+	PrincipalClass       string
+	ConversationID       string
+	ReplyContext         json.RawMessage
+	Parts                []InputPart
+	ReceivedAt           time.Time
+	TraceParent          string
+	Skill                *SkillPin
+	TierHint             TierHint
+	EffortHint           EffortLevel
+	BudgetScopeKey       string
+	BudgetScopeCapMicros int64
 }
 
 type SkillPin struct {

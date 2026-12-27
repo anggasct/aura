@@ -74,7 +74,7 @@ func TestSummaryWorkerAsyncAfterTurnNonBlockingAndLifecycle(t *testing.T) {
 	req := &turn.TurnRequest{
 		TurnID:         "turn-async-1",
 		SessionID:      "sess-async",
-		PrincipalID:    "owner-1",
+		PrincipalID:    principal.OwnerID,
 		PrincipalClass: principal.ClassOwner,
 		AgentID:        "main",
 		Origin:         turn.OriginTerminal,
@@ -121,7 +121,7 @@ func TestSummaryWorkerAsyncAfterTurnNonBlockingAndLifecycle(t *testing.T) {
 
 	deadline := time.After(2 * time.Second)
 	for {
-		summaries, err := store.ListSessionDocumentsByKind(t.Context(), "owner-1", "sess-async", KindSummary, 10)
+		summaries, err := store.ListSessionDocumentsByKind(t.Context(), principal.OwnerID, "sess-async", KindSummary, 10)
 		if err != nil {
 			t.Fatalf("ListSessionDocumentsByKind: %v", err)
 		}
@@ -297,5 +297,45 @@ func TestSummaryWorkerValidationAndCapacity(t *testing.T) {
 	}
 	if worker.Enqueue("owner-1", "sess-overflow") {
 		t.Fatal("Enqueue past capacity = true, want false")
+	}
+}
+
+type recordingEnqueuer struct {
+	calls []string
+}
+
+func (r *recordingEnqueuer) Enqueue(ownerID, sessionID string) bool {
+	r.calls = append(r.calls, ownerID+"|"+sessionID)
+	return true
+}
+
+func TestAfterTurnSummaryGuardsRequireOwnerClassAndOwnerPrincipal(t *testing.T) {
+	store := newFakeDocumentStore()
+	service := rangeServiceWithStore(store)
+	enq := &recordingEnqueuer{}
+	summarizer := &fakeSummarizer{text: "should not summarize"}
+	events := []turn.Event{
+		{ID: "e1", SessionID: "s1", Sequence: 1, TurnID: "t1", Author: "user", Kind: "turn.message", CreatedAt: time.Now().UTC()},
+	}
+
+	nonOwnerReqs := []*turn.TurnRequest{
+		{TurnID: "t-empty", SessionID: "s-empty", PrincipalID: principal.OwnerID, PrincipalClass: "", AgentID: "main"},
+		{TurnID: "t-visitor", SessionID: "s-visitor", PrincipalID: "telegram:123", PrincipalClass: principal.ClassPublic, AgentID: "sales"},
+		{TurnID: "t-spoofed-class", SessionID: "s-spoof", PrincipalID: "telegram:123", PrincipalClass: principal.ClassOwner, AgentID: "sales"},
+		{TurnID: "t-preview", SessionID: "s-preview", PrincipalID: principal.BotOwnerPreviewID("sales"), PrincipalClass: principal.ClassPublic, AgentID: "sales"},
+	}
+	for _, req := range nonOwnerReqs {
+		if err := runAfterTurnAsync(t.Context(), service, enq, nil, req, events); err != nil {
+			t.Fatalf("runAfterTurnAsync(%s): %v", req.TurnID, err)
+		}
+		if err := runAfterTurn(t.Context(), service, capableModel(), summarizer, nil, req, events); err != nil {
+			t.Fatalf("runAfterTurn(%s): %v", req.TurnID, err)
+		}
+	}
+	if len(enq.calls) != 0 {
+		t.Fatalf("non-owner turns enqueued summaries: %v", enq.calls)
+	}
+	if summarizer.calls != 0 {
+		t.Fatalf("non-owner turns invoked synchronous summarizer %d times", summarizer.calls)
 	}
 }

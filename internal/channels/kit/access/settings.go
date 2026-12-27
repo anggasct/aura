@@ -16,6 +16,8 @@ type Settings struct {
 	Budgets          BudgetGate
 	Erasure          PrincipalEraser
 	Handoffs         HandoffGate
+	HandoffMessages  HandoffMessageStore
+	Bots             BotGate
 	Evals            EvalGate
 	Denied           func(ctx context.Context, reason string)
 	ApprovalRouted   func(ctx context.Context, result string)

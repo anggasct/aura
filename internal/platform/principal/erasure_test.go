@@ -131,6 +131,9 @@ func TestEraseReportPrintsTheDeclaredLineOrder(t *testing.T) {
 		"workflow_approvals: 0",
 		"legacy_step_sessions: 0",
 		"live_workflow_runs: 12",
+		"bot_people: 0",
+		"bot_day: 0",
+		"push_deliveries: 0",
 	}
 	if got := report.Lines(); !slices.Equal(got, want) {
 		t.Fatalf("Lines() = %v, want %v", got, want)

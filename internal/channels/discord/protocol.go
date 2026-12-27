@@ -91,6 +91,7 @@ type messagePayload struct {
 	ChannelID        string                   `json:"channel_id"`
 	GuildID          string                   `json:"guild_id"`
 	Author           userPayload              `json:"author"`
+	Member           *memberPayload           `json:"member,omitempty"`
 	Content          string                   `json:"content"`
 	Mentions         []userPayload            `json:"mentions"`
 	Attachments      []attachmentPayload      `json:"attachments"`

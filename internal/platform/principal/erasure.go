@@ -26,6 +26,9 @@ const (
 	ErasureLineWorkflowApprovals  = "workflow_approvals"
 	ErasureLineLegacyStepSessions = "legacy_step_sessions"
 	ErasureLineLiveWorkflowRuns   = "live_workflow_runs"
+	ErasureLineBotPeople          = "bot_people"
+	ErasureLineBotDay             = "bot_day"
+	ErasureLinePushDeliveries     = "push_deliveries"
 )
 
 var erasureLineOrder = [...]string{
@@ -41,6 +44,9 @@ var erasureLineOrder = [...]string{
 	ErasureLineWorkflowApprovals,
 	ErasureLineLegacyStepSessions,
 	ErasureLineLiveWorkflowRuns,
+	ErasureLineBotPeople,
+	ErasureLineBotDay,
+	ErasureLinePushDeliveries,
 }
 
 var errErasureDryRun = errors.New("erasure dry run")

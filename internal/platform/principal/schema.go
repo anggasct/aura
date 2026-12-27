@@ -67,6 +67,24 @@ const schemaStep167SQL = `
 ALTER TABLE api_key ADD COLUMN expires_at TEXT NOT NULL DEFAULT '';
 `
 
+const pairingDetailsStepVersion = 168
+
+const schemaStep168SQL = `
+ALTER TABLE pairing_request ADD COLUMN id TEXT NOT NULL DEFAULT '';
+ALTER TABLE pairing_request ADD COLUMN bot_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE pairing_request ADD COLUMN display_name TEXT NOT NULL DEFAULT ''
+    CHECK (length(display_name) <= 64);
+ALTER TABLE pairing_request ADD COLUMN username TEXT NOT NULL DEFAULT ''
+    CHECK (length(username) <= 64);
+ALTER TABLE pairing_request ADD COLUMN first_message TEXT NOT NULL DEFAULT ''
+    CHECK (length(first_message) <= 1200);
+ALTER TABLE pairing_request ADD COLUMN reply_context_json TEXT NOT NULL DEFAULT ''
+    CHECK (length(reply_context_json) <= 4096);
+UPDATE pairing_request SET id = 'pr_' || lower(hex(randomblob(12))) WHERE id = '';
+CREATE UNIQUE INDEX pairing_request_id_idx ON pairing_request(id) WHERE id != '';
+CREATE INDEX pairing_request_bot_idx ON pairing_request(bot_id, expires_at);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "principal",
@@ -74,6 +92,7 @@ func Schema() sqlite.SchemaOwner {
 		Steps: []sqlite.Step{
 			{Version: apiKeyScopesStepVersion, SQL: schemaStep86SQL},
 			{Version: apiKeyExpiresStepVersion, SQL: schemaStep167SQL},
+			{Version: pairingDetailsStepVersion, SQL: schemaStep168SQL},
 		},
 	}
 }

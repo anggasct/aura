@@ -52,6 +52,7 @@ type Definition struct {
 	KnowledgeContextMode string
 	DelegatesTo          []string
 	A2A                  *PersonaA2A
+	Bot                  *PersonaBot
 
 	bundle map[string]string
 }
@@ -467,8 +468,46 @@ func (d *Definition) clone() Definition {
 		KnowledgeContextMode: d.KnowledgeContextMode,
 		DelegatesTo:          slices.Clone(d.DelegatesTo),
 		A2A:                  clonePersonaA2A(d.A2A),
+		Bot:                  clonePersonaBot(d.Bot),
 		bundle:               d.bundle,
 	}
+}
+
+func clonePersonaBot(b *PersonaBot) *PersonaBot {
+	if b == nil {
+		return nil
+	}
+	cp := *b
+	return &cp
+}
+
+func (d *Definition) IsBot() bool {
+	return d != nil && d.Audience != "" && d.Audience != AudienceOwner
+}
+
+func (d *Definition) OwnerAsVisitor() bool {
+	return d != nil && d.IsBot() && d.Bot != nil && d.Bot.OwnerAsVisitor
+}
+
+func (d *Definition) BotMessagesPerPerson() int {
+	if d != nil && d.Bot != nil && d.Bot.MessagesPerPerson > 0 {
+		return d.Bot.MessagesPerPerson
+	}
+	return DefaultBotMessagesPerPerson
+}
+
+func (d *Definition) BotSpendPerDayMicros() int64 {
+	if d != nil && d.Bot != nil && d.Bot.SpendPerDayMicros > 0 {
+		return d.Bot.SpendPerDayMicros
+	}
+	return DefaultBotSpendPerDayMicros
+}
+
+func (d *Definition) BotFirstMessage() string {
+	if d != nil && d.Bot != nil && strings.TrimSpace(d.Bot.FirstMessage) != "" {
+		return strings.TrimSpace(d.Bot.FirstMessage)
+	}
+	return DefaultBotFirstMessage
 }
 
 func (d *Definition) HasExplicitDelegation() bool {

@@ -30,11 +30,12 @@ const (
 const HTTPKeyIDLength = 12
 
 const (
-	ChannelDiscord  = "discord"
-	ChannelTelegram = "telegram"
-	ChannelHTTP     = "http"
-	ChannelEmail    = "email"
-	ChannelMatrix   = "matrix"
+	ChannelDiscord         = "discord"
+	ChannelTelegram        = "telegram"
+	ChannelHTTP            = "http"
+	ChannelEmail           = "email"
+	ChannelMatrix          = "matrix"
+	ChannelBotOwnerPreview = "bot-owner-preview"
 )
 
 const MaxEmailAddressBytes = 254
@@ -65,6 +66,30 @@ func Namespaced(channel, externalID string) string {
 	return channel + ":" + externalID
 }
 
+func BotOwnerPreviewID(botID string) string {
+	return Namespaced(ChannelBotOwnerPreview, botID)
+}
+
+func IsBotOwnerPreviewID(id string) bool {
+	return strings.HasPrefix(id, ChannelBotOwnerPreview+":")
+}
+
+func IsBotOwnerPreviewTarget(id string) bool {
+	if len(id) < 1 || len(id) > 64 {
+		return false
+	}
+	if id[0] < 'a' || id[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(id); i++ {
+		c := id[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
 func ParseIdentity(raw string) (channel, externalID string, err error) {
 	channel, externalID, found := strings.Cut(raw, ":")
 	if !found {
@@ -90,6 +115,10 @@ func ParseIdentity(raw string) (channel, externalID string, err error) {
 	case ChannelMatrix:
 		if !IsMatrixUserID(externalID) {
 			return "", "", fault.New(ErrorCodeIdentityInvalid, "matrix identity must be a valid @user:server id")
+		}
+	case ChannelBotOwnerPreview:
+		if !IsBotOwnerPreviewTarget(externalID) {
+			return "", "", fault.New(ErrorCodeIdentityInvalid, "bot preview identity must name a valid bot id")
 		}
 	default:
 		return "", "", fault.New(ErrorCodeIdentityInvalid, "identity channel is not supported")
@@ -206,8 +235,8 @@ func NewResolver(identities []string) (*Resolver, error) {
 	var problems []error
 	for i, raw := range identities {
 		channel, externalID, err := ParseIdentity(raw)
-		if err == nil && channel == ChannelHTTP {
-			err = fault.New(ErrorCodeIdentityInvalid, "http identities cannot be owner identities")
+		if err == nil && (channel == ChannelHTTP || channel == ChannelBotOwnerPreview) {
+			err = fault.New(ErrorCodeIdentityInvalid, channel+" identities cannot be owner identities")
 		}
 		if err != nil {
 			problems = append(problems, fmt.Errorf("owner.identities[%d]: %w", i, err))

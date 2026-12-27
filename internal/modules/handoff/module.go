@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
@@ -13,17 +14,25 @@ import (
 )
 
 type ModuleDeps struct {
-	DB            *sql.DB
-	Events        EventLister
-	Notifiers     []Notifier
-	Timeout       time.Duration
-	Now           func() time.Time
-	Deliver       func(ctx context.Context, handoff *Handoff, text string) error
-	PersonaAuthor func(agentID string) string
-	ClosedMessage func(agentID string) string
-	AppendReply   func(ctx context.Context, handoff *Handoff, author, text string, at time.Time) error
-	RecordAction  func(ctx context.Context, action string, handoff *Handoff, eventID string, at time.Time) error
-	Logger        *slog.Logger
+	DB               *sql.DB
+	Events           EventLister
+	EventStore       VisitorEventStore
+	Notifiers        []Notifier
+	LeaderGate       durable.LeaderGate
+	Timeout          time.Duration
+	SweepInterval    time.Duration
+	Now              func() time.Time
+	Deliver          func(ctx context.Context, handoff *Handoff, text string) error
+	PersonaAuthor    func(agentID string) string
+	ClosedMessage    func(agentID string) string
+	TimeoutMessage   func(agentID string) string
+	AppendReply      func(ctx context.Context, handoff *Handoff, author, text string, at time.Time) error
+	RecordAction     func(ctx context.Context, action string, handoff *Handoff, eventID string, at time.Time) error
+	OnTimedOut       func(ctx context.Context, handoff *Handoff)
+	OnChanged        func(ctx context.Context)
+	OnVisitorMessage func(ctx context.Context, msg *VisitorMessage, handoff *Handoff)
+	HasConnectedApp  func(ctx context.Context) bool
+	Logger           *slog.Logger
 }
 
 type Module struct {
@@ -32,6 +41,8 @@ type Module struct {
 	gate       *Gate
 	service    *Service
 	operations *Operations
+	sweeper    *Sweeper
+	messages   *MessageRecorder
 }
 
 func New(deps *ModuleDeps) (*Module, error) {
@@ -50,7 +61,17 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	gate, err := NewGate(store, deps.Timeout, deps.Now)
+	timeout := deps.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	gate, err := NewGateWithOptions(&GateOptions{
+		Store:      store,
+		Replies:    replies,
+		Timeout:    timeout,
+		Now:        deps.Now,
+		OnTimedOut: deps.OnTimedOut,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -65,8 +86,39 @@ func New(deps *ModuleDeps) (*Module, error) {
 		ClosedMessage: deps.ClosedMessage,
 		AppendReply:   deps.AppendReply,
 		RecordAction:  deps.RecordAction,
+		OnChanged:     deps.OnChanged,
 		Logger:        deps.Logger,
 		Now:           deps.Now,
+	})
+	if err != nil {
+		return nil, err
+	}
+	sweeper, err := NewSweeper(&SweeperDeps{
+		Store:          store,
+		Replies:        replies,
+		LeaderGate:     deps.LeaderGate,
+		Interval:       deps.SweepInterval,
+		Timeout:        timeout,
+		Deliver:        deps.Deliver,
+		TimeoutMessage: deps.TimeoutMessage,
+		RecordAction:   deps.RecordAction,
+		OnTimedOut:     deps.OnTimedOut,
+		Now:            deps.Now,
+		Logger:         deps.Logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	eventStore := deps.EventStore
+	if eventStore == nil {
+		eventStore = turnstore.NewEventStore(deps.DB)
+	}
+	messages, err := NewMessageRecorder(&MessageRecorderDeps{
+		Events:           eventStore,
+		Handoffs:         store,
+		OnVisitorMessage: deps.OnVisitorMessage,
+		HasConnectedApp:  deps.HasConnectedApp,
+		Now:              deps.Now,
 	})
 	if err != nil {
 		return nil, err
@@ -77,6 +129,8 @@ func New(deps *ModuleDeps) (*Module, error) {
 		gate:       gate,
 		service:    service,
 		operations: operations,
+		sweeper:    sweeper,
+		messages:   messages,
 	}, nil
 }
 
@@ -120,4 +174,18 @@ func (m *Module) Service() *Service {
 		return nil
 	}
 	return m.service
+}
+
+func (m *Module) Sweeper() *Sweeper {
+	if m == nil {
+		return nil
+	}
+	return m.sweeper
+}
+
+func (m *Module) Messages() *MessageRecorder {
+	if m == nil {
+		return nil
+	}
+	return m.messages
 }

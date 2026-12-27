@@ -2,6 +2,7 @@ package principalops
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -24,41 +25,45 @@ import (
 )
 
 type OperationDeps struct {
-	Logger          *slog.Logger
-	DB              *sql.DB
-	Owners          *principal.Resolver
-	Actions         principal.OwnerActionRecorder
-	Personas        principal.PersonaChecker
-	PersonaNotFound func(personaID string) error
-	Activity        principal.PrincipalActivityReader
-	Allowlisted     []principal.AllowlistedPrincipal
-	Pairings        principal.PairingStore
-	LiveRuns        principal.LiveRunCanceller
-	Erasers         []principal.Eraser
-	Rekeyers        []principal.Rekeyer
-	RekeyMoves      func(osUser string) ([]principal.OwnerMove, error)
-	ArtifactRoot    string
-	CollectBlobs    principal.BlobCollector
-	Now             func() time.Time
+	Logger            *slog.Logger
+	DB                *sql.DB
+	Owners            *principal.Resolver
+	Actions           principal.OwnerActionRecorder
+	Personas          principal.PersonaChecker
+	PersonaNotFound   func(personaID string) error
+	Activity          principal.PrincipalActivityReader
+	Allowlisted       []principal.AllowlistedPrincipal
+	Pairings          principal.PairingStore
+	OnPairingApproved func(ctx context.Context, req *principal.PairingRequest)
+	BlockVisitor      func(ctx context.Context, botID, principalID, blockedBy string) error
+	LiveRuns          principal.LiveRunCanceller
+	Erasers           []principal.Eraser
+	Rekeyers          []principal.Rekeyer
+	RekeyMoves        func(osUser string) ([]principal.OwnerMove, error)
+	ArtifactRoot      string
+	CollectBlobs      principal.BlobCollector
+	Now               func() time.Time
 }
 
 type Operations struct {
-	logger          *slog.Logger
-	db              *sql.DB
-	owners          *principal.Resolver
-	actions         principal.OwnerActionRecorder
-	personas        principal.PersonaChecker
-	personaNotFound func(personaID string) error
-	activity        principal.PrincipalActivityReader
-	allowlisted     []principal.AllowlistedPrincipal
-	pairings        principal.PairingStore
-	liveRuns        principal.LiveRunCanceller
-	erasers         []principal.Eraser
-	rekeyers        []principal.Rekeyer
-	rekeyMoves      func(osUser string) ([]principal.OwnerMove, error)
-	artifactRoot    string
-	collectBlobs    principal.BlobCollector
-	now             func() time.Time
+	logger            *slog.Logger
+	db                *sql.DB
+	owners            *principal.Resolver
+	actions           principal.OwnerActionRecorder
+	personas          principal.PersonaChecker
+	personaNotFound   func(personaID string) error
+	activity          principal.PrincipalActivityReader
+	allowlisted       []principal.AllowlistedPrincipal
+	pairings          principal.PairingStore
+	onPairingApproved func(ctx context.Context, req *principal.PairingRequest)
+	blockVisitor      func(ctx context.Context, botID, principalID, blockedBy string) error
+	liveRuns          principal.LiveRunCanceller
+	erasers           []principal.Eraser
+	rekeyers          []principal.Rekeyer
+	rekeyMoves        func(osUser string) ([]principal.OwnerMove, error)
+	artifactRoot      string
+	collectBlobs      principal.BlobCollector
+	now               func() time.Time
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
@@ -82,22 +87,24 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 		}
 	}
 	return &Operations{
-		logger:          logger,
-		db:              deps.DB,
-		owners:          owners,
-		actions:         deps.Actions,
-		personas:        deps.Personas,
-		personaNotFound: deps.PersonaNotFound,
-		activity:        deps.Activity,
-		allowlisted:     deps.Allowlisted,
-		pairings:        deps.Pairings,
-		liveRuns:        deps.LiveRuns,
-		erasers:         deps.Erasers,
-		rekeyers:        deps.Rekeyers,
-		rekeyMoves:      deps.RekeyMoves,
-		artifactRoot:    deps.ArtifactRoot,
-		collectBlobs:    deps.CollectBlobs,
-		now:             now,
+		logger:            logger,
+		db:                deps.DB,
+		owners:            owners,
+		actions:           deps.Actions,
+		personas:          deps.Personas,
+		personaNotFound:   deps.PersonaNotFound,
+		activity:          deps.Activity,
+		allowlisted:       deps.Allowlisted,
+		pairings:          deps.Pairings,
+		onPairingApproved: deps.OnPairingApproved,
+		blockVisitor:      deps.BlockVisitor,
+		liveRuns:          deps.LiveRuns,
+		erasers:           deps.Erasers,
+		rekeyers:          deps.Rekeyers,
+		rekeyMoves:        deps.RekeyMoves,
+		artifactRoot:      deps.ArtifactRoot,
+		collectBlobs:      deps.CollectBlobs,
+		now:               now,
 	}, nil
 }
 
@@ -112,6 +119,7 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationOwnerWhoami, Handle: o.ownerWhoami},
 		{ID: operationPairingApprove, Handle: o.pairingApprove},
 		{ID: operationPairingClear, Handle: o.pairingClear},
+		{ID: operationPairingDeny, Handle: o.pairingDeny},
 		{ID: operationPairingList, Handle: o.pairingList},
 		{ID: operationPairingRevoke, Handle: o.pairingRevoke},
 		{ID: operationPrincipalForget, Handle: o.principalForget, Preview: o.previewPrincipalForget},
@@ -488,9 +496,14 @@ func (o *Operations) pairingList(ctx context.Context, _ *operation.Call) (operat
 	rows := make([]map[string]any, 0, len(pending))
 	for i := range pending {
 		rows = append(rows, map[string]any{
-			"account":   pending[i].Account,
-			"principal": pending[i].PrincipalID,
-			"expires":   pending[i].ExpiresAt.UTC().Format(time.RFC3339),
+			"account":       pending[i].Account,
+			"principal":     pending[i].PrincipalID,
+			"expires":       pending[i].ExpiresAt.UTC().Format(time.RFC3339),
+			"id":            pending[i].ID,
+			"bot":           pending[i].BotID,
+			"display_name":  pending[i].DisplayName,
+			"username":      pending[i].Username,
+			"first_message": principal.TruncatePreview(pending[i].FirstMessage, principal.MaxPairingPreviewRunes),
 		})
 	}
 	return operation.JSONResult(map[string]any{"rows": rows})
@@ -503,49 +516,154 @@ func (o *Operations) pairingApprove(ctx context.Context, call *operation.Call) (
 	var in struct {
 		Channel string `json:"channel"`
 		Code    string `json:"code"`
+		ID      string `json:"id"`
 	}
 	if err := call.Decode(&in); err != nil {
 		return operation.Result{}, err
 	}
+	trimmedID := strings.TrimSpace(in.ID)
+	trimmedChannel := strings.TrimSpace(in.Channel)
+	trimmedCode := strings.TrimSpace(in.Code)
+	byID := trimmedID != ""
+	if byID {
+		if trimmedChannel != "" || trimmedCode != "" {
+			return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "use either id or channel and code, not both")
+		}
+	} else {
+		if trimmedChannel == "" || trimmedCode == "" {
+			return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "provide either id or both channel and code")
+		}
+	}
 	now := o.now().UTC()
 	var notFound bool
+	var approved principal.PairingRequest
+	var didApprove bool
 	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
-		if until, locked, err := principal.PairingLock(ctx, o.pairings, in.Channel, now); err != nil {
-			return operation.Result{}, err
-		} else if locked {
-			return operation.Result{}, fault.New(principal.ErrorCodePairingLocked, fmt.Sprintf("too many wrong codes; approvals for %s reopen at %s", in.Channel, until.Format(time.RFC3339)))
+		var (
+			request principal.PairingRequest
+			found   bool
+			err     error
+		)
+		if byID {
+			request, found, err = o.pairings.ApproveByID(ctx, trimmedID, principal.OwnerID, now)
+			if err != nil {
+				return operation.Result{}, err
+			}
+			if !found {
+				return operation.Result{}, fault.New(principal.ErrorCodePairingInvalid, "no pending pairing request has this id")
+			}
+		} else {
+			if until, locked, lockErr := principal.PairingLock(ctx, o.pairings, trimmedChannel, now); lockErr != nil {
+				return operation.Result{}, lockErr
+			} else if locked {
+				return operation.Result{}, fault.New(principal.ErrorCodePairingLocked, fmt.Sprintf("too many wrong codes; approvals for %s reopen at %s", trimmedChannel, until.Format(time.RFC3339)))
+			}
+			request, found, err = o.pairings.Approve(ctx, trimmedChannel, principal.PairingCodeDigest(trimmedCode), principal.OwnerID, now)
+			if err != nil {
+				return operation.Result{}, err
+			}
+			if !found {
+				notFound = true
+				return operation.Result{}, fault.New(principal.ErrorCodePairingInvalid, "no pending pairing request has this code")
+			}
 		}
-		request, found, err := o.pairings.Approve(ctx, in.Channel, principal.PairingCodeDigest(in.Code), principal.OwnerID, now)
-		if err != nil {
-			return operation.Result{}, err
-		}
-		if !found {
-			notFound = true
-			return operation.Result{}, fault.New(principal.ErrorCodePairingInvalid, "no pending pairing request has this code")
+		channel := trimmedChannel
+		if channel == "" {
+			channel, _, _ = strings.Cut(request.PrincipalID, ":")
 		}
 		if o.actions != nil {
 			if err := o.actions.RecordOwnerAction(ctx, &principal.OwnerAction{
 				Action:    principal.AccessActionPrincipalGrant,
 				Principal: request.PrincipalID,
+				Persona:   request.BotID,
 				Account:   request.Account,
-				Channel:   in.Channel,
+				Channel:   channel,
 			}, request.PrincipalID, now); err != nil {
 				return operation.Result{}, err
 			}
 		}
+		approved = request
+		didApprove = true
 		return operation.JSONResult(map[string]any{
 			"principal": request.PrincipalID,
 			"account":   request.Account,
-			"channel":   in.Channel,
+			"channel":   channel,
+			"bot":       request.BotID,
 		})
 	})
 	if err != nil {
-		if notFound && o.actions != nil {
+		if notFound && !byID && o.actions != nil {
 			_ = o.actions.RecordOwnerAction(ctx, &principal.OwnerAction{
 				Action:  principal.AccessActionPairingInvalid,
-				Channel: in.Channel,
-			}, in.Channel, now)
+				Channel: trimmedChannel,
+			}, trimmedChannel, now)
 		}
+		return operation.Result{}, moduleFailure(err)
+	}
+	if didApprove && o.onPairingApproved != nil && strings.TrimSpace(approved.FirstMessage) != "" {
+		o.onPairingApproved(ctx, &approved)
+	}
+	return committed, nil
+}
+
+func (o *Operations) pairingDeny(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if o.pairings == nil {
+		return operation.Result{}, moduleFailure(fault.New(principal.ErrorCodeInvalidArgument, "pairing store must not be nil"))
+	}
+	var in struct {
+		ID    string `json:"id"`
+		Block bool   `json:"block"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	trimmedID := strings.TrimSpace(in.ID)
+	if trimmedID == "" {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "id must not be blank")
+	}
+	now := o.now().UTC()
+	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
+		request, found, err := o.pairings.DenyByID(ctx, trimmedID)
+		if err != nil {
+			return operation.Result{}, err
+		}
+		if !found {
+			return operation.Result{}, fault.New(principal.ErrorCodePairingInvalid, "no pending pairing request has this id")
+		}
+		blocked := false
+		if in.Block {
+			if o.blockVisitor == nil {
+				return operation.Result{}, fault.New(principal.ErrorCodeInvalidArgument, "visitor blocking is not configured")
+			}
+			scope := request.BotID
+			if scope == "" {
+				scope = "*"
+			}
+			if err := o.blockVisitor(ctx, scope, request.PrincipalID, principal.OwnerID); err != nil {
+				return operation.Result{}, err
+			}
+			blocked = true
+		}
+		channel, _, _ := strings.Cut(request.PrincipalID, ":")
+		if o.actions != nil {
+			if err := o.actions.RecordOwnerAction(ctx, &principal.OwnerAction{
+				Action:  principal.AccessActionPairingDeny,
+				Persona: request.BotID,
+				Account: request.Account,
+				Channel: channel,
+			}, trimmedID, now); err != nil {
+				return operation.Result{}, err
+			}
+		}
+		return operation.JSONResult(map[string]any{
+			"id":        request.ID,
+			"principal": request.PrincipalID,
+			"account":   request.Account,
+			"bot":       request.BotID,
+			"blocked":   blocked,
+		})
+	})
+	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
 	return committed, nil
@@ -815,10 +933,9 @@ func (o *Operations) principalForget(ctx context.Context, call *operation.Call) 
 		}
 		if o.actions != nil {
 			if err := o.actions.RecordOwnerAction(ctx, &principal.OwnerAction{
-				Action:    principal.AccessActionPrincipalForget,
-				Principal: in.ID,
-				Channel:   channel,
-			}, "forget-"+in.ID, o.now().UTC()); err != nil {
+				Action:  principal.AccessActionPrincipalForget,
+				Channel: channel,
+			}, "forget-"+channel+"-"+strings.ToLower(rand.Text()), o.now().UTC()); err != nil {
 				return operation.Result{}, err
 			}
 		}

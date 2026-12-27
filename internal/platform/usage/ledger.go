@@ -263,6 +263,8 @@ type ReserveRequest struct {
 	PrincipalClass              string
 	BudgetPool                  string
 	ScopeKey                    string
+	ScopeCapMicros              int64
+	ScopeUnpricedMaxRuns        int
 	GroupKey                    string
 	SessionID                   string
 	KnownInputTokens            int64
@@ -319,6 +321,7 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 	}
 
 	scopeKey := strings.TrimSpace(req.ScopeKey)
+	isBotScope := IsBotScopeKey(scopeKey)
 	scopeCapMicros, scopeCapFound, scopeEnabled, err := l.scopeCap(ctx, tx, scopeKey)
 	if err != nil {
 		return nil, err
@@ -327,6 +330,11 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		return nil, refusalError(ErrorCodeScopeBudgetExceeded,
 			fmt.Sprintf("usage: scope %q budget is disabled", scopeKey),
 			BudgetRefusal{Reason: RefusalReasonScope, LimitMicros: scopeCapMicros})
+	}
+	if !scopeCapFound && scopeKey != "" && req.ScopeCapMicros > 0 {
+		scopeCapMicros = req.ScopeCapMicros
+		scopeCapFound = true
+		scopeEnabled = true
 	}
 	scopeCapsActive := scopeCapFound && scopeEnabled && scopeCapMicros > 0
 
@@ -387,7 +395,7 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 	imageCapsActive := pool == PoolImageGen && (caps.imageGenDailyCount > 0 || caps.imageGenMaxMicrosPerImage > 0 || caps.imageGenMaxPerRequest > 0)
 	unpriced := false
 	if price == nil {
-		if (caps.dailyCap > 0 || caps.monthlyCap > 0) || poolCapsActive || scopeCapsActive || imageCapsActive {
+		if (caps.dailyCap > 0 || caps.monthlyCap > 0) || poolCapsActive || imageCapsActive || (scopeCapsActive && !isBotScope) {
 			return nil, codedError(ErrorCodePriceNotFound,
 				fmt.Sprintf("usage: no price for model definition %q in currency %q", req.ModelDefinitionID, caps.currency), nil)
 		}
@@ -420,15 +428,17 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		}
 	}
 
-	if limit := caps.principalCaps[req.PrincipalClass]; limit > 0 && req.PrincipalID != "" {
-		used, err := l.principalTokens(ctx, tx, req.PrincipalID, day)
-		if err != nil {
-			return nil, err
-		}
-		if used+reservedTokens > limit {
-			return nil, refusalError(ErrorCodeBudgetExceeded,
-				fmt.Sprintf("usage: principal daily tokens %d exceed cap %d", used+reservedTokens, limit),
-				BudgetRefusal{Reason: RefusalReasonPrincipal, ResetsAt: bounds.DayReset})
+	if !isBotScope {
+		if limit := caps.principalCaps[req.PrincipalClass]; limit > 0 && req.PrincipalID != "" {
+			used, err := l.principalTokens(ctx, tx, req.PrincipalID, day)
+			if err != nil {
+				return nil, err
+			}
+			if used+reservedTokens > limit {
+				return nil, refusalError(ErrorCodeBudgetExceeded,
+					fmt.Sprintf("usage: principal daily tokens %d exceed cap %d", used+reservedTokens, limit),
+					BudgetRefusal{Reason: RefusalReasonPrincipal, ResetsAt: bounds.DayReset})
+			}
 		}
 	}
 
@@ -449,19 +459,39 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		}
 	}
 
-	if scopeCapsActive {
-		scopeBase, err := l.windowSum(ctx, tx, `r.scope_key = ?`, scopeKey)
-		if err != nil {
-			return nil, err
-		}
-		scopeUsed, err := addMicrosChecked(scopeBase, reserved)
-		if err != nil {
-			return nil, err
-		}
-		if scopeUsed > scopeCapMicros {
-			return nil, refusalError(ErrorCodeScopeBudgetExceeded,
-				fmt.Sprintf("usage: scope %q budget %d exceeds cap %d", scopeKey, scopeUsed, scopeCapMicros),
-				BudgetRefusal{Reason: RefusalReasonScope, LimitMicros: scopeCapMicros})
+	if scopeCapsActive || (isBotScope && req.ScopeUnpricedMaxRuns > 0) {
+		if isBotScope && (unpriced || price.IsZeroRate()) {
+			unpricedLimit := req.ScopeUnpricedMaxRuns
+			if unpricedLimit <= 0 {
+				unpricedLimit = DefaultBotUnpricedAnswers
+			}
+			usedRuns, err := l.scopeReservationCount(ctx, tx, scopeKey)
+			if err != nil {
+				return nil, err
+			}
+			if usedRuns+1 > int64(unpricedLimit) {
+				return nil, refusalError(ErrorCodeScopeBudgetExceeded,
+					fmt.Sprintf("usage: scope %q unpriced runs %d exceed cap %d", scopeKey, usedRuns+1, unpricedLimit),
+					BudgetRefusal{Reason: RefusalReasonScope, ResetsAt: bounds.DayReset})
+			}
+		} else if scopeCapsActive {
+			scopeBase, err := l.windowSum(ctx, tx, `r.scope_key = ?`, scopeKey)
+			if err != nil {
+				return nil, err
+			}
+			scopeUsed, err := addMicrosChecked(scopeBase, reserved)
+			if err != nil {
+				return nil, err
+			}
+			if scopeUsed > scopeCapMicros {
+				refusal := BudgetRefusal{Reason: RefusalReasonScope, LimitMicros: scopeCapMicros}
+				if isBotScope {
+					refusal.ResetsAt = bounds.DayReset
+				}
+				return nil, refusalError(ErrorCodeScopeBudgetExceeded,
+					fmt.Sprintf("usage: scope %q budget %d exceeds cap %d", scopeKey, scopeUsed, scopeCapMicros),
+					refusal)
+			}
 		}
 	}
 
@@ -636,6 +666,9 @@ func validateReserveRequest(req *ReserveRequest) error {
 	}
 	if req.KnownInputTokens < 0 || req.RequestedMaxOutputTokens < 0 || req.EstimatedAudioSeconds < 0 || req.EstimatedTTSChars < 0 || req.EstimatedVisionFrames < 0 || req.EstimatedTelephonySeconds < 0 || req.EstimatedImages < 0 {
 		return codedError(ErrorCodeInvalidArgument, "usage: token counts must not be negative", nil)
+	}
+	if req.ScopeCapMicros < 0 || req.ScopeUnpricedMaxRuns < 0 {
+		return codedError(ErrorCodeInvalidArgument, "usage: scope cap must not be negative", nil)
 	}
 	if _, err := normalizePool(req.BudgetPool); err != nil {
 		return err
@@ -1047,7 +1080,7 @@ func (l *Ledger) capsEnabledForPool(ctx context.Context, pool string) bool {
 	return dailyCap > 0 || monthlyCap > 0
 }
 
-func (l *Ledger) capsEnabledForScope(ctx context.Context, pool, scopeKey string) bool {
+func (l *Ledger) capsEnabledForScope(ctx context.Context, pool, scopeKey string, scopeCapMicros int64) bool {
 	if l.capsEnabledForPool(ctx, pool) {
 		return true
 	}
@@ -1055,11 +1088,25 @@ func (l *Ledger) capsEnabledForScope(ctx context.Context, pool, scopeKey string)
 	if trimmed == "" {
 		return false
 	}
+	if scopeCapMicros > 0 || IsBotScopeKey(trimmed) {
+		return true
+	}
 	_, found, _, err := l.scopeCap(ctx, sqlite.Conn(ctx, l.db), trimmed)
 	if err != nil {
 		return true
 	}
 	return found
+}
+
+func (l *Ledger) scopeReservationCount(ctx context.Context, q queryer, scopeKey string) (int64, error) {
+	var count int64
+	if err := q.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM usage_reservation
+		WHERE scope_key = ? AND state IN (?, ?, ?)`,
+		scopeKey, stateActive, stateExpired, stateSettled).Scan(&count); err != nil {
+		return 0, fmt.Errorf("usage: count scope reservations: %w", err)
+	}
+	return count, nil
 }
 
 func (l *Ledger) scopeCap(ctx context.Context, q queryer, scopeKey string) (capMicros int64, found, enabled bool, err error) {

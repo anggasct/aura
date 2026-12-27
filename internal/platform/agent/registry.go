@@ -535,6 +535,7 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 	}
 	definition.RoutingTags = append([]string(nil), override.RoutingTags...)
 	definition.A2A = clonePersonaA2A(override.A2A)
+	definition.Bot = clonePersonaBot(override.Bot)
 	definition.Name = cmp.Or(override.Name, definition.Name, definition.ID)
 
 	if !isBuiltin && strings.TrimSpace(definition.Instructions) == "" {

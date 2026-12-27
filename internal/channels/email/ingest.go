@@ -26,13 +26,15 @@ type replyReference struct {
 const attachmentOnlyText = "[attachment]"
 
 type admission struct {
-	messageID string
-	subject   string
-	principal string
-	class     principal.Class
-	persona   string
-	session   string
-	reply     json.RawMessage
+	messageID    string
+	subject      string
+	principal    string
+	displayName  string
+	class        principal.Class
+	persona      string
+	session      string
+	ownerPreview bool
+	reply        json.RawMessage
 }
 
 func (a *Adapter) ingest(ctx context.Context, session Session, info MessageInfo) error {
@@ -75,12 +77,15 @@ func (a *Adapter) ingest(ctx context.Context, session Session, info MessageInfo)
 		a.drop(ctx, info.UID, dropSenderUnauthenticated, true)
 		return nil
 	}
-	found := admission{messageID: messageID, subject: subjectOf(header)}
+	found := admission{messageID: messageID, subject: subjectOf(header), displayName: principal.SanitizeDisplayName(sender)}
 	if reason := a.admit(ctx, sender, &found); reason != "" {
 		a.drop(ctx, info.UID, reason, true)
 		return nil
 	}
 	root := threadRoot(header, messageID)
+	if found.ownerPreview {
+		root = "preview:" + root
+	}
 	sessionID, err := a.threadSession(ctx, found.persona, root, found.principal)
 	if err != nil {
 		return fault.Wrap(ErrorCodeIntakeFailed, "thread session is not resolvable", err)
@@ -106,6 +111,11 @@ func (a *Adapter) admit(ctx context.Context, sender string, found *admission) dr
 	allowlisted := slices.Contains(a.account.AllowedSenders, sender)
 	principalID, class, known := a.owners.Resolve(principal.ChannelEmail, sender, allowlisted, a.servesPublic())
 	if !known {
+		if persona, routed := a.routePersona(sender); routed {
+			if a.isBlockedOnBot(ctx, persona, principal.Namespaced(principal.ChannelEmail, sender)) {
+				return dropBlocked
+			}
+		}
 		return dropAuthorNotAllowed
 	}
 	persona, routed := a.routePersona(sender)
@@ -113,14 +123,27 @@ func (a *Adapter) admit(ctx context.Context, sender string, found *admission) dr
 		return dropPersonaUnrouted
 	}
 	definition, defined := a.personaDefinition(persona)
-	if !defined || !definition.Admits(class) {
+	if !defined {
+		return dropAudience
+	}
+	if class == principal.ClassOwner && definition.OwnerAsVisitor() {
+		principalID = principal.BotOwnerPreviewID(persona)
+		class = access.VisitorPreviewClass(&definition)
+		found.ownerPreview = true
+	}
+	if class != principal.ClassOwner && a.isBlockedOnBot(ctx, persona, principalID) {
+		return dropBlocked
+	}
+	if !definition.Admits(class) {
 		return dropAudience
 	}
 	if reason := a.evalDrop(ctx, &definition, persona, class); reason != "" {
 		return reason
 	}
-	if reason := a.budgetDrop(ctx, principalID, class); reason != "" {
-		return reason
+	if !definition.IsBot() || a.access.Bots == nil || class == principal.ClassOwner {
+		if reason := a.budgetDrop(ctx, principalID, class); reason != "" {
+			return reason
+		}
 	}
 	found.principal = principalID
 	found.class = class
@@ -197,9 +220,55 @@ func (a *Adapter) deliverToRuntime(ctx context.Context, session Session, info Me
 		a.forgetMe(ctx, &inv, found)
 		return nil
 	}
-	if reason := a.handoffDrop(ctx, found); reason != "" {
-		a.drop(ctx, info.UID, reason, true)
+	handoffReason, handoffErr := a.handoffDrop(ctx, found, body)
+	if handoffErr != nil {
+		return handoffErr
+	}
+	if handoffReason != "" {
+		a.drop(ctx, info.UID, handoffReason, true)
 		return nil
+	}
+	var budgetScopeKey string
+	var budgetScopeCapMicros int64
+	if definition, ok := a.personaDefinition(found.persona); ok && definition.IsBot() && a.access.Bots != nil && found.class != principal.ClassOwner {
+		res, bErr := a.access.Bots.AdmitMessage(ctx, &access.BotAdmitRequest{
+			BotID:             found.persona,
+			PrincipalID:       found.principal,
+			Account:           a.account.Name,
+			DisplayName:       found.displayName,
+			MessagesPerPerson: definition.BotMessagesPerPerson(),
+			SpendPerDayMicros: definition.BotSpendPerDayMicros(),
+			MaxPerMinute:      auraagent.DefaultBotPacePerMinute,
+			FirstMessage:      definition.BotFirstMessage(),
+		})
+		if bErr != nil {
+			a.logger.WarnContext(ctx, "bot admission check failed", "component", "email", "account", a.account.Name, "error", bErr)
+			a.drop(ctx, info.UID, dropBudgetCheckFailed, true)
+			return nil
+		}
+		switch res.Outcome {
+		case access.BotOutcomeBlocked:
+			a.drop(ctx, info.UID, dropBlocked, true)
+			return nil
+		case access.BotOutcomeSilent:
+			a.drop(ctx, info.UID, dropSilent, true)
+			return nil
+		case access.BotOutcomeDailyLimit:
+			if res.ReplyText != "" {
+				a.noticeSender(ctx, found, res.ReplyText)
+			}
+			a.drop(ctx, info.UID, dropBudgetExhausted, true)
+			return nil
+		case access.BotOutcomeRateLimited:
+			a.drop(ctx, info.UID, dropRateLimited, true)
+			return nil
+		default:
+			if res.DisclosureText != "" {
+				a.noticeSender(ctx, found, res.DisclosureText)
+			}
+			budgetScopeKey = res.BudgetScopeKey
+			budgetScopeCapMicros = res.BudgetScopeCapMicros
+		}
 	}
 	stage, err := stageAttachments(raw, a.cfg.MaxAttachmentBytes)
 	if err != nil {
@@ -267,15 +336,17 @@ func (a *Adapter) deliverToRuntime(ctx context.Context, session Session, info Me
 		}
 	}
 	envelope := &runtimeingress.IngressEnvelope{
-		Source:         a.source(),
-		AgentID:        found.persona,
-		ExternalID:     a.source() + ":" + found.messageID,
-		PrincipalID:    found.principal,
-		PrincipalClass: string(found.class),
-		ConversationID: found.session,
-		ReplyContext:   found.reply,
-		Parts:          parts,
-		ReceivedAt:     time.Now().UTC(),
+		Source:               a.source(),
+		AgentID:              found.persona,
+		ExternalID:           a.source() + ":" + found.messageID,
+		PrincipalID:          found.principal,
+		PrincipalClass:       string(found.class),
+		ConversationID:       found.session,
+		ReplyContext:         found.reply,
+		Parts:                parts,
+		ReceivedAt:           time.Now().UTC(),
+		BudgetScopeKey:       budgetScopeKey,
+		BudgetScopeCapMicros: budgetScopeCapMicros,
 	}
 	a.rememberSession(found)
 	if _, err := a.sink.Accept(ctx, envelope); err != nil {

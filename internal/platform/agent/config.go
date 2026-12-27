@@ -32,6 +32,17 @@ const (
 )
 
 const (
+	DefaultBotMessagesPerPerson = 30
+	DefaultBotSpendPerDayMicros = int64(2_000_000)
+	DefaultBotPacePerMinute     = 6
+	DefaultBotUnpricedAnswers   = 500
+	DefaultBotFirstMessage      = "Hi! I'm an automated assistant. The owner can read this chat. Send /forgetme at any time to erase your messages."
+	MaxBotFirstMessageRunes     = 500
+	MaxBotMessagesPerPerson     = 10000
+	MaxBotSpendPerDayMicros     = int64(500_000_000)
+)
+
+const (
 	MaxSoulBytes            = 32 << 10
 	MaxPersonaNameRunes     = 64
 	MaxPersonaMessageRunes  = 500
@@ -112,6 +123,14 @@ type Persona struct {
 	KnowledgeContextMode string      `json:"knowledge_context_mode,omitempty"`
 	DelegatesTo          []string    `json:"delegates_to,omitempty"`
 	A2A                  *PersonaA2A `json:"a2a,omitempty"`
+	Bot                  *PersonaBot `json:"bot,omitempty"`
+}
+
+type PersonaBot struct {
+	MessagesPerPerson int    `json:"messages_per_person,omitempty"`
+	SpendPerDayMicros int64  `json:"spend_per_day_micros,omitempty"`
+	FirstMessage      string `json:"first_message,omitempty"`
+	OwnerAsVisitor    bool   `json:"owner_as_visitor,omitempty"`
 }
 
 type PersonaA2A struct {
@@ -314,6 +333,35 @@ func (c Config) validateAccess() error {
 		if definition.PrivacyMode != "" && !validPrivacyMode(definition.PrivacyMode) {
 			return configkit.Field(field+".privacy_mode", fault.New(ErrorCodePersonaInvalid, "must be \"hybrid\", \"scrub_cloud\" or \"local_only\""))
 		}
+		if definition.Bot != nil {
+			if err := validatePersonaBot(field+".bot", cmp.Or(definition.Audience, AudienceOwner), definition.Bot); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validatePersonaBot(field, audience string, bot *PersonaBot) error {
+	if bot.MessagesPerPerson < 0 || bot.MessagesPerPerson > MaxBotMessagesPerPerson {
+		return configkit.Field(field+".messages_per_person", fault.New(ErrorCodePersonaInvalid, fmt.Sprintf("must be between 0 and %d", MaxBotMessagesPerPerson)))
+	}
+	if bot.SpendPerDayMicros < 0 || bot.SpendPerDayMicros > MaxBotSpendPerDayMicros {
+		return configkit.Field(field+".spend_per_day_micros", fault.New(ErrorCodePersonaInvalid, fmt.Sprintf("must be between 0 and %d", MaxBotSpendPerDayMicros)))
+	}
+	if bot.FirstMessage != "" {
+		if strings.TrimSpace(bot.FirstMessage) == "" {
+			return configkit.Field(field+".first_message", fault.New(ErrorCodePersonaInvalid, "must not be empty"))
+		}
+		if strings.ContainsFunc(bot.FirstMessage, unicode.IsControl) {
+			return configkit.Field(field+".first_message", fault.New(ErrorCodePersonaInvalid, "must be a single line without control characters"))
+		}
+		if utf8.RuneCountInString(bot.FirstMessage) > MaxBotFirstMessageRunes {
+			return configkit.Field(field+".first_message", fault.New(ErrorCodePersonaInvalid, fmt.Sprintf("must be at most %d characters", MaxBotFirstMessageRunes)))
+		}
+	}
+	if bot.OwnerAsVisitor && audience == AudienceOwner {
+		return configkit.Field(field+".owner_as_visitor", fault.New(ErrorCodePersonaInvalid, "requires audience \"trusted\" or \"public\""))
 	}
 	return nil
 }

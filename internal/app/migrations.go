@@ -10,6 +10,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/apps"
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/avatar"
+	"github.com/anggasct/aura/internal/modules/bots"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/canvas"
 	"github.com/anggasct/aura/internal/modules/child"
@@ -128,6 +129,7 @@ func Schemas() []sqlite.SchemaOwner {
 		diagnostics.Schema(),
 		apps.Schema(),
 		inbox.Schema(),
+		bots.Schema(),
 	}
 }
 

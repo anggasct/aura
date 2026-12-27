@@ -74,7 +74,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"memory":       {"consolidate", "forget", "graph-rebuild", "graph-search", "inspect", "playbooks-approve", "playbooks-list", "playbooks-retire", "purge", "search"},
 		"models":       {"circuit-reset", "circuits", "routes"},
 		"owner":        {"rekey", "whoami"},
-		"pairing":      {"approve", "clear-pending", "list", "revoke"},
+		"pairing":      {"approve", "clear-pending", "deny", "list", "revoke"},
 		"persona":      {"eval", "eval-results", "list"},
 		"plan":         {"approve", "cancel", "execute", "reject", "show", "start"},
 		"plugin":       {"approve", "disable", "install", "list", "login", "logout", "reload", "remove", "review", "search"},

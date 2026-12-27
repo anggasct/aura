@@ -37,11 +37,16 @@ func (e *Eraser) ErasePrincipal(ctx context.Context, state *principal.ErasureSta
 	if err := state.Record(principal.ErasureLineMemoryDocuments, count); err != nil {
 		return err
 	}
-	if !scope.Apply || count == 0 {
+	if !scope.Apply {
 		return nil
 	}
-	if _, err := conn.ExecContext(ctx, `DELETE FROM memory_document WHERE owner_id = ?`, scope.PrincipalID); err != nil {
-		return sqlite.Classify(fmt.Errorf("erase principal data: %w", err))
+	if count > 0 {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM memory_document WHERE owner_id = ?`, scope.PrincipalID); err != nil {
+			return sqlite.Classify(fmt.Errorf("erase principal data: %w", err))
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM message_fts WHERE owner_id = ?`, scope.PrincipalID); err != nil {
+		return sqlite.Classify(fmt.Errorf("erase principal message index: %w", err))
 	}
 	return nil
 }

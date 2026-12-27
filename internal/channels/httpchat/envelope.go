@@ -132,6 +132,10 @@ var (
 		status: http.StatusForbidden, kind: errorTypePermission, code: "audience_denied",
 		message: "The persona does not serve this API key's access class.",
 	}
+	errBlocked = errorSpec{
+		status: http.StatusForbidden, kind: errorTypePermission, code: "blocked",
+		message: "Access to this bot is blocked.",
+	}
 	errEvalGateClosed = errorSpec{
 		status: http.StatusForbidden, kind: errorTypePermission, code: "eval_gate_closed",
 		message: "The persona is not available to this API key yet.",

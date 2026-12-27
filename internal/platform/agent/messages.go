@@ -44,6 +44,7 @@ const (
 	MessagePairingCode                 = "pairing_code"
 	MessagePairingPending              = "pairing_pending"
 	MessagePairingLocked               = "pairing_locked"
+	MessagePairingAskedOwner           = "pairing_asked_owner"
 	MessageWaitingForOwner             = "waiting_for_owner"
 	MessageApprovalTimeout             = "approval_timeout"
 	MessageApprovalDenied              = "approval_denied"
@@ -52,6 +53,7 @@ const (
 	MessageNotPermitted                = "not_permitted"
 	MessageHandoffOpen                 = "handoff_open"
 	MessageHandoffClosed               = "handoff_closed"
+	MessageHandoffTimeoutClosed        = "handoff_timeout_closed"
 	MessageForgetmeConfirm             = "forgetme_confirm"
 	MessageForgetmeDone                = "forgetme_done"
 	MessageForgetmeStopping            = "forgetme_stopping"
@@ -256,6 +258,7 @@ var messageBundles = map[string]map[string]string{
 		MessagePairingCode:                 "To talk with me, ask the owner to approve this pairing code: " + PairingCodePlaceholder,
 		MessagePairingPending:              "A pairing request is already pending. Please wait for the owner.",
 		MessagePairingLocked:               "Too many pairing attempts. Please try again later.",
+		MessagePairingAskedOwner:           "I've asked the owner. You'll get an answer here.",
 		MessageWaitingForOwner:             "One moment, I am checking with the owner.",
 		MessageApprovalTimeout:             "The owner did not respond in time, so the request was cancelled. Please try again later.",
 		MessageApprovalDenied:              "The owner declined this request.",
@@ -264,6 +267,7 @@ var messageBundles = map[string]map[string]string{
 		MessageNotPermitted:                "That is not available here.",
 		MessageHandoffOpen:                 "I have passed this conversation to the owner, who will reply here.",
 		MessageHandoffClosed:               "The owner has handed the conversation back to me.",
+		MessageHandoffTimeoutClosed:        "The owner hasn't answered yet. I'm here again",
 		MessageForgetmeConfirm:             "This erases your conversations and data with me. Send /forgetme confirm to proceed.",
 		MessageForgetmeDone:                "Your data has been erased.",
 		MessageForgetmeStopping:            "Your workflow runs are being stopped. Please send /forgetme confirm again in a minute.",
@@ -411,6 +415,7 @@ var messageBundles = map[string]map[string]string{
 		MessagePairingCode:                 "Untuk ngobrol denganku, minta pemilik menyetujui kode pairing ini: " + PairingCodePlaceholder,
 		MessagePairingPending:              "Permintaan pairing sudah menunggu. Tunggu pemilik, ya.",
 		MessagePairingLocked:               "Terlalu banyak percobaan pairing. Coba lagi nanti.",
+		MessagePairingAskedOwner:           "Aku sudah menanyakan pemilik. Kamu akan mendapat jawaban di sini.",
 		MessageWaitingForOwner:             "Sebentar, aku tanya pemilik dulu.",
 		MessageApprovalTimeout:             "Pemilik belum menjawab, jadi permintaan ini dibatalkan. Coba lagi nanti.",
 		MessageApprovalDenied:              "Pemilik menolak permintaan ini.",
@@ -419,6 +424,7 @@ var messageBundles = map[string]map[string]string{
 		MessageNotPermitted:                "Itu tidak tersedia di sini.",
 		MessageHandoffOpen:                 "Percakapan ini sudah kuteruskan ke pemilik, nanti pemilik yang membalas di sini.",
 		MessageHandoffClosed:               "Pemilik sudah menyerahkan percakapan ini kembali kepadaku.",
+		MessageHandoffTimeoutClosed:        "Pemilik belum membalas. Aku kembali di sini.",
 		MessageForgetmeConfirm:             "Ini akan menghapus percakapan dan datamu bersamaku. Kirim /forgetme confirm untuk lanjut.",
 		MessageForgetmeDone:                "Datamu sudah dihapus.",
 		MessageForgetmeStopping:            "Workflow-mu sedang dihentikan. Kirim /forgetme confirm lagi sebentar lagi.",

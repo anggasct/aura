@@ -34,11 +34,17 @@ type commandScope struct {
 }
 
 func (a *Adapter) commandInvocation(msg *messagePayload) (command.Invocation, bool) {
-	if a.commands == nil || msg == nil || (msg.MessageReference != nil && msg.MessageReference.Type == referenceTypeForward) {
+	if msg == nil || (msg.MessageReference != nil && msg.MessageReference.Type == referenceTypeForward) {
 		return command.Invocation{}, false
 	}
 	inv, ok := command.Parse(stripLeadingMentions(msg.Content, a.selfID))
-	if !ok || !a.commands.Registry().Recognized(principal.ChannelDiscord, inv.Name) {
+	if !ok {
+		return command.Invocation{}, false
+	}
+	if inv.Name == command.NameForgetMe {
+		return inv, a.access.Erasure != nil
+	}
+	if a.commands == nil || !a.commands.Registry().Recognized(principal.ChannelDiscord, inv.Name) {
 		return command.Invocation{}, false
 	}
 	return inv, true
