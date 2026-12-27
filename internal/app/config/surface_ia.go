@@ -27,18 +27,19 @@ type SurfaceSettingsDomain struct {
 }
 
 type SurfaceIA struct {
-	Version           int                     `json:"version"`
-	TopDestinations   []SurfaceNamedItem      `json:"top_destinations"`
-	InboxTabs         []SurfaceNamedItem      `json:"inbox_tabs"`
-	OperationsTabs    []SurfaceNamedItem      `json:"operations_tabs"`
-	SettingsGroups    []SurfaceSettingsGroup  `json:"settings_groups"`
-	SettingsDomains   []SurfaceSettingsDomain `json:"settings_domains"`
-	Palettes          []SurfaceNamedItem      `json:"palettes"`
-	ThemeModes        []string                `json:"theme_modes"`
-	ReasoningEfforts  []SurfaceNamedItem      `json:"reasoning_efforts"`
-	LiveAgentKinds    []SurfaceNamedItem      `json:"live_agent_kinds"`
-	SessionRowActions []string                `json:"session_row_actions"`
-	TuneLabel         string                  `json:"tune_label"`
+	Version           int                       `json:"version"`
+	TopDestinations   []SurfaceNamedItem        `json:"top_destinations"`
+	InboxTabs         []SurfaceNamedItem        `json:"inbox_tabs"`
+	OperationsTabs    []SurfaceNamedItem        `json:"operations_tabs"`
+	SettingsGroups    []SurfaceSettingsGroup    `json:"settings_groups"`
+	SettingsDomains   []SurfaceSettingsDomain   `json:"settings_domains"`
+	SettingsPages     []appchannel.SettingsPage `json:"settings_pages"`
+	Palettes          []SurfaceNamedItem        `json:"palettes"`
+	ThemeModes        []string                  `json:"theme_modes"`
+	ReasoningEfforts  []SurfaceNamedItem        `json:"reasoning_efforts"`
+	LiveAgentKinds    []SurfaceNamedItem        `json:"live_agent_kinds"`
+	SessionRowActions []string                  `json:"session_row_actions"`
+	TuneLabel         string                    `json:"tune_label"`
 }
 
 type HostCapabilityMeta struct {
@@ -102,6 +103,7 @@ func SurfaceIAContract() SurfaceIA {
 			{ID: "all_settings", Group: "system", Label: "All Settings", ConfigSections: []string{}},
 			{ID: "revisions", Group: "system", Label: "Revisions", ConfigSections: []string{}},
 		},
+		SettingsPages: SettingsPagesCatalog(),
 		Palettes: []SurfaceNamedItem{
 			{ID: "graphite", Label: "Graphite"},
 			{ID: "stone", Label: "Stone"},

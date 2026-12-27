@@ -22,6 +22,8 @@ import (
 const (
 	wsTypeConfigUpdated         = "config.updated"
 	wsTypeConfigRestartRequired = "config.restart_required"
+	wsTypeSettingsChanged       = "settings.changed"
+	wsTypeSystemRestarting      = "system.restarting"
 	maxYAMLImportBytes          = 2 << 20
 )
 
@@ -84,8 +86,224 @@ type ConfigApplyResponse struct {
 	PendingRestart       bool     `json:"pending_restart"`
 	PendingRestartFields []string `json:"pending_restart_fields"`
 	BiometricVerified    bool     `json:"biometric_verified"`
+	AutoRebased          bool     `json:"auto_rebased,omitempty"`
 	Restarting           bool     `json:"restarting,omitempty"`
 	ReloadedSubsystems   []string `json:"reloaded_subsystems,omitempty"`
+}
+
+type SettingsPageRow struct {
+	ID              string   `json:"id"`
+	Title           string   `json:"title"`
+	Help            string   `json:"help,omitempty"`
+	Kind            string   `json:"kind"`
+	Fields          []string `json:"fields,omitempty"`
+	SearchTerms     []string `json:"search_terms,omitempty"`
+	AdvancedSubpage string   `json:"advanced_subpage,omitempty"`
+	RestartHint     string   `json:"restart_hint,omitempty"`
+	Route           string   `json:"route,omitempty"`
+	LocalOnlyDevice bool     `json:"local_only_device,omitempty"`
+}
+
+type SettingsPageGroup struct {
+	ID    string            `json:"id"`
+	Title string            `json:"title"`
+	Rows  []SettingsPageRow `json:"rows"`
+}
+
+type SettingsPage struct {
+	ID          string              `json:"id"`
+	Title       string              `json:"title"`
+	Description string              `json:"description,omitempty"`
+	Route       string              `json:"route"`
+	Order       int                 `json:"order"`
+	Groups      []SettingsPageGroup `json:"groups"`
+}
+
+type SettingsRuntimeBadge struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	Label  string `json:"label"`
+	Status string `json:"status"`
+	Detail string `json:"detail,omitempty"`
+	Since  string `json:"since,omitempty"`
+}
+
+type ActiveEraseBanner struct {
+	ID          string `json:"id"`
+	DueAt       string `json:"due_at"`
+	RequestedAt string `json:"requested_at"`
+	State       string `json:"state"`
+}
+
+type SettingsDeviceState struct {
+	DeviceID         string `json:"device_id"`
+	Name             string `json:"name"`
+	Platform         string `json:"platform"`
+	NotificationTier string `json:"notification_tier"`
+	PushRegistered   bool   `json:"push_registered"`
+	PushProvider     string `json:"push_provider,omitempty"`
+	RelayEnabled     bool   `json:"relay_enabled"`
+	RelayConnected   bool   `json:"relay_connected"`
+}
+
+type SettingsReadModelResponse struct {
+	ActiveRevision       int64                  `json:"active_revision"`
+	GlobalRevision       int64                  `json:"global_revision"`
+	NodeLocalRevision    int64                  `json:"node_local_revision"`
+	ConfigMode           string                 `json:"config_mode"`
+	SafeMode             bool                   `json:"safe_mode"`
+	CanEdit              bool                   `json:"can_edit"`
+	PendingRestart       bool                   `json:"pending_restart"`
+	PendingRestartFields []string               `json:"pending_restart_fields"`
+	ETag                 string                 `json:"etag"`
+	Config               any                    `json:"config"`
+	Provenance           map[string]any         `json:"provenance"`
+	SettingsPages        []SettingsPage         `json:"settings_pages"`
+	StatusBadges         []SettingsRuntimeBadge `json:"status_badges"`
+	HostCapabilities     []HostCapabilityStatus `json:"host_capabilities,omitempty"`
+	ActiveErase          *ActiveEraseBanner     `json:"active_erase,omitempty"`
+	Device               *SettingsDeviceState   `json:"device,omitempty"`
+}
+
+type ConfigFieldConflict struct {
+	Path            string    `json:"path"`
+	ChangedByDevice string    `json:"changed_by_device,omitempty"`
+	ChangedAt       time.Time `json:"changed_at,omitempty"`
+	CurrentValue    any       `json:"current_value,omitempty"`
+	YourValue       any       `json:"your_value,omitempty"`
+	Sensitive       bool      `json:"sensitive"`
+}
+
+type ConfigFieldChangedError struct {
+	ActiveRevision int64
+	Conflicts      []ConfigFieldConflict
+	Message        string
+	cause          error
+}
+
+func NewConfigFieldChangedError(activeRevision int64, conflicts []ConfigFieldConflict, message string) *ConfigFieldChangedError {
+	if strings.TrimSpace(message) == "" {
+		message = "settings changed on another device"
+	}
+	return &ConfigFieldChangedError{
+		ActiveRevision: activeRevision,
+		Conflicts:      conflicts,
+		Message:        message,
+		cause:          fault.New(configcontrol.ErrorCodeRevisionConflict, message),
+	}
+}
+
+func (e *ConfigFieldChangedError) Error() string {
+	if e == nil {
+		return string(ErrorCodeFieldChanged)
+	}
+	return e.Message
+}
+
+func (e *ConfigFieldChangedError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.cause
+}
+
+type ConfigUnlockRequiredError struct {
+	Message          string
+	BiometricReasons []string
+	cause            error
+}
+
+func NewConfigUnlockRequiredError(message string, reasons []string) *ConfigUnlockRequiredError {
+	if strings.TrimSpace(message) == "" {
+		message = "biometric unlock_proof is required"
+	}
+	return &ConfigUnlockRequiredError{
+		Message:          message,
+		BiometricReasons: append([]string(nil), reasons...),
+		cause:            fault.New(configcontrol.ErrorCodeUnlockRequired, message),
+	}
+}
+
+func (e *ConfigUnlockRequiredError) Error() string {
+	if e == nil {
+		return string(ErrorCodeUnlockRequired)
+	}
+	return e.Message
+}
+
+func (e *ConfigUnlockRequiredError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.cause
+}
+
+type ConflictingRevisionRef struct {
+	Revision      int64     `json:"revision"`
+	Summary       string    `json:"summary"`
+	ActorDeviceID string    `json:"actor_device_id,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+type ConfigUndoConflictError struct {
+	ConflictingRevision *ConflictingRevisionRef
+	Message             string
+	cause               error
+}
+
+func NewConfigUndoConflictError(ref *ConflictingRevisionRef, message string) *ConfigUndoConflictError {
+	if strings.TrimSpace(message) == "" {
+		message = "a later change modified the same setting"
+	}
+	return &ConfigUndoConflictError{
+		ConflictingRevision: ref,
+		Message:             message,
+		cause:               fault.New(configcontrol.ErrorCodeUndoConflict, message),
+	}
+}
+
+func (e *ConfigUndoConflictError) Error() string {
+	if e == nil {
+		return string(ErrorCodeUndoConflict)
+	}
+	return e.Message
+}
+
+func (e *ConfigUndoConflictError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.cause
+}
+
+type ConfigChangeEntry struct {
+	Revision            int64                   `json:"revision"`
+	ParentRevision      int64                   `json:"parent_revision"`
+	Summary             string                  `json:"summary"`
+	Details             []string                `json:"details,omitempty"`
+	TouchedPaths        []string                `json:"touched_paths,omitempty"`
+	Reason              string                  `json:"reason,omitempty"`
+	ActorPrincipalID    string                  `json:"actor_principal_id"`
+	ActorDeviceID       string                  `json:"actor_device_id,omitempty"`
+	BiometricVerified   bool                    `json:"biometric_verified"`
+	RestartRequired     bool                    `json:"restart_required"`
+	CreatedAt           time.Time               `json:"created_at"`
+	Undo                string                  `json:"undo"`
+	UndoReason          string                  `json:"undo_reason,omitempty"`
+	UndoRequiresProof   bool                    `json:"undo_requires_proof,omitempty"`
+	UndoRestartRequired bool                    `json:"undo_restart_required,omitempty"`
+	ConflictingRevision *ConflictingRevisionRef `json:"conflicting_revision,omitempty"`
+}
+
+type ConfigChangesResponse struct {
+	ActiveRevision int64               `json:"active_revision"`
+	Changes        []ConfigChangeEntry `json:"changes"`
+}
+
+type ConfigUndoRequest struct {
+	BaseRevision      int64                      `json:"base_revision"`
+	UnlockProof       *configcontrol.UnlockProof `json:"unlock_proof,omitempty"`
+	RestartAfterApply bool                       `json:"restart_after_apply,omitempty"`
 }
 
 type ConfigRollbackRequest struct {
@@ -231,10 +449,14 @@ func (e *ConfigLockedError) Unwrap() error {
 type ConfigControl interface {
 	Schema(ctx context.Context) ([]byte, error)
 	GetConfig(ctx context.Context, section string) (*ConfigDocumentResponse, error)
+	GetSettings(ctx context.Context, canEdit bool) (*SettingsReadModelResponse, error)
+	SurfaceIA(ctx context.Context) (any, error)
 	Validate(ctx context.Context, req ConfigValidateRequest) (any, error)
 	IssueChallenge(ctx context.Context, dev *appdevice.Device, req ConfigChallengeRequest) (*configcontrol.Challenge, error)
 	Apply(ctx context.Context, dev *appdevice.Device, req ConfigApplyRequest) (*ConfigApplyResponse, error)
 	ListRevisions(ctx context.Context, limit int, beforeRevision int64) ([]configcontrol.Revision, error)
+	ListChanges(ctx context.Context, limit int, beforeRevision int64) (*ConfigChangesResponse, error)
+	UndoChange(ctx context.Context, dev *appdevice.Device, targetRevision int64, req ConfigUndoRequest) (*ConfigApplyResponse, error)
 	Rollback(ctx context.Context, dev *appdevice.Device, req ConfigRollbackRequest) (*ConfigApplyResponse, error)
 	ExportYAML(ctx context.Context) (yamlBytes []byte, revision int64, err error)
 	ImportYAML(ctx context.Context, dev *appdevice.Device, req ConfigImportRequest) (*ConfigApplyResponse, error)
@@ -270,6 +492,68 @@ func writeConfigControlError(w http.ResponseWriter, err error) {
 	if err == nil {
 		return
 	}
+	var unlockErr *ConfigUnlockRequiredError
+	if errors.As(err, &unlockErr) {
+		writeJSON(w, http.StatusForbidden, struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+			BiometricReasons []string `json:"biometric_reasons,omitempty"`
+		}{
+			Error: struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}{
+				Code:    string(ErrorCodeUnlockRequired),
+				Message: unlockErr.Error(),
+			},
+			BiometricReasons: unlockErr.BiometricReasons,
+		})
+		return
+	}
+	var fieldChangedErr *ConfigFieldChangedError
+	if errors.As(err, &fieldChangedErr) {
+		writeJSON(w, http.StatusConflict, struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+			ActiveRevision int64                 `json:"active_revision"`
+			Conflicts      []ConfigFieldConflict `json:"conflicts"`
+		}{
+			Error: struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}{
+				Code:    string(ErrorCodeFieldChanged),
+				Message: fieldChangedErr.Error(),
+			},
+			ActiveRevision: fieldChangedErr.ActiveRevision,
+			Conflicts:      fieldChangedErr.Conflicts,
+		})
+		return
+	}
+	var undoConflictErr *ConfigUndoConflictError
+	if errors.As(err, &undoConflictErr) {
+		writeJSON(w, http.StatusConflict, struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+			ConflictingRevision *ConflictingRevisionRef `json:"conflicting_revision,omitempty"`
+		}{
+			Error: struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}{
+				Code:    string(ErrorCodeUndoConflict),
+				Message: undoConflictErr.Error(),
+			},
+			ConflictingRevision: undoConflictErr.ConflictingRevision,
+		})
+		return
+	}
 	switch {
 	case fault.HasCode(err, configcontrol.ErrorCodeTier3Bootstrap):
 		writeAppError(w, http.StatusForbidden, ErrorCode(configcontrol.ErrorCodeTier3Bootstrap), err.Error())
@@ -287,6 +571,14 @@ func writeConfigControlError(w http.ResponseWriter, err error) {
 		writeAppError(w, http.StatusConflict, ErrorCode(configcontrol.ErrorCodeLegacySecretChanged), err.Error())
 	case fault.HasCode(err, configcontrol.ErrorCodeLegacySecretStillReferenced):
 		writeAppError(w, http.StatusConflict, ErrorCode(configcontrol.ErrorCodeLegacySecretStillReferenced), err.Error())
+	case fault.HasCode(err, configcontrol.ErrorCodeLastSignInMethod), fault.HasCode(err, appdevice.ErrorCodeLastSignInMethod):
+		writeAppError(w, http.StatusConflict, ErrorCodeLastSignInMethod, err.Error())
+	case fault.HasCode(err, configcontrol.ErrorCodeUndoConflict):
+		writeAppError(w, http.StatusConflict, ErrorCodeUndoConflict, err.Error())
+	case fault.HasCode(err, configcontrol.ErrorCodeUndoNotAllowed):
+		writeAppError(w, http.StatusConflict, ErrorCodeUndoNotAllowed, err.Error())
+	case fault.HasCode(err, configcontrol.ErrorCodeWebAuthnNotFound):
+		writeAppError(w, http.StatusNotFound, ErrorCode(configcontrol.ErrorCodeWebAuthnNotFound), err.Error())
 	case fault.HasCode(err, configcontrol.ErrorCodeRevisionNotFound):
 		writeAppError(w, http.StatusNotFound, ErrorCode(configcontrol.ErrorCodeRevisionNotFound), err.Error())
 	case fault.HasCode(err, configcontrol.ErrorCodeSecretNotFound):
@@ -359,6 +651,23 @@ func normalizeWeakETag(raw string) string {
 	return s
 }
 
+func (h *Handler) broadcastSettingsChanged(ownerID, scope string, revision int64) {
+	if h == nil || h.hub == nil || strings.TrimSpace(ownerID) == "" {
+		return
+	}
+	payload, err := json.Marshal(map[string]any{
+		"scope":    scope,
+		"revision": revision,
+	})
+	if err == nil {
+		h.hub.Publish(ownerID, &turn.HubFrame{
+			Stream:  turn.HubStreamSystem,
+			Type:    wsTypeSettingsChanged,
+			Payload: payload,
+		})
+	}
+}
+
 func (h *Handler) broadcastConfigEvents(ownerID string, res *ConfigApplyResponse) {
 	if h.hub == nil || res == nil || strings.TrimSpace(ownerID) == "" {
 		return
@@ -378,6 +687,7 @@ func (h *Handler) broadcastConfigEvents(ownerID string, res *ConfigApplyResponse
 			Payload: updatedPayload,
 		})
 	}
+	h.broadcastSettingsChanged(ownerID, "config", res.ActiveRevision)
 	if (res.RestartRequired || res.PendingRestart) && !res.Restarting {
 		restartPayload, rErr := json.Marshal(map[string]any{
 			"revision":               res.Revision,
@@ -480,6 +790,35 @@ func (h *Handler) routeConfig(w http.ResponseWriter, r *http.Request, dev *appde
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"revisions": revs})
+
+	case rest == "changes" && r.Method == http.MethodGet:
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+		res, err := h.configControl.ListChanges(r.Context(), limit, before)
+		if err != nil {
+			writeConfigControlError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+
+	case strings.HasPrefix(rest, "changes/") && strings.HasSuffix(rest, "/undo") && r.Method == http.MethodPost:
+		idRaw := strings.TrimSuffix(strings.TrimPrefix(rest, "changes/"), "/undo")
+		targetRev, parseErr := strconv.ParseInt(strings.TrimSpace(idRaw), 10, 64)
+		if parseErr != nil || targetRev <= 0 || strings.Contains(idRaw, "/") {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "invalid revision id")
+			return
+		}
+		var req ConfigUndoRequest
+		if !decodeJSONBody(w, r, &req) {
+			return
+		}
+		res, err := h.configControl.UndoChange(r.Context(), dev, targetRev, req)
+		if err != nil {
+			writeConfigControlError(w, err)
+			return
+		}
+		h.broadcastConfigEvents(dev.OwnerID, res)
+		writeJSON(w, http.StatusOK, res)
 
 	case rest == "rollback" && r.Method == http.MethodPost:
 		var req ConfigRollbackRequest
@@ -588,6 +927,7 @@ func (h *Handler) routeSecrets(w http.ResponseWriter, r *http.Request, dev *appd
 			writeConfigControlError(w, err)
 			return
 		}
+		h.broadcastSettingsChanged(dev.OwnerID, "secrets", 0)
 		writeJSON(w, http.StatusOK, meta)
 
 	case rest == "legacy" && r.Method == http.MethodGet:
@@ -611,6 +951,7 @@ func (h *Handler) routeSecrets(w http.ResponseWriter, r *http.Request, dev *appd
 			writeConfigControlError(w, err)
 			return
 		}
+		h.broadcastSettingsChanged(dev.OwnerID, "secrets", 0)
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "name": rest})
 
 	default:

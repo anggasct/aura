@@ -61,12 +61,19 @@ ALTER TABLE api_key ADD COLUMN daily_budget_micros INTEGER NOT NULL DEFAULT 0
     CHECK (daily_budget_micros >= 0);
 `
 
+const apiKeyExpiresStepVersion = 167
+
+const schemaStep167SQL = `
+ALTER TABLE api_key ADD COLUMN expires_at TEXT NOT NULL DEFAULT '';
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "principal",
 		SQL:  schemaSQL,
 		Steps: []sqlite.Step{
 			{Version: apiKeyScopesStepVersion, SQL: schemaStep86SQL},
+			{Version: apiKeyExpiresStepVersion, SQL: schemaStep167SQL},
 		},
 	}
 }

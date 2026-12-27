@@ -1,6 +1,7 @@
 package appdevice_test
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"database/sql"
@@ -77,6 +78,7 @@ func TestPairingLifecycle_LockoutAtomicClaimUnlockGrantRotateRevoke(t *testing.T
 		PairingRequestTTL:  10 * time.Minute,
 		DeviceIdleExpiry:   24 * time.Hour,
 		TokenRotationGrace: 5 * time.Minute,
+		CountOwnerPasskeys: func(context.Context, string) (int, error) { return 1, nil },
 		OnDeviceRevoked: func(deviceID string) {
 			revokedIDs = append(revokedIDs, deviceID)
 		},

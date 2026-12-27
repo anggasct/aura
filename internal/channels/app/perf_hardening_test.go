@@ -44,6 +44,18 @@ func (s *stubPerfConfigControl) GetConfig(_ context.Context, _ string) (*appchan
 		Config:         map[string]any{"logging": map[string]any{"level": "info"}},
 	}, nil
 }
+func (s *stubPerfConfigControl) GetSettings(_ context.Context, _ bool) (*appchannel.SettingsReadModelResponse, error) {
+	return nil, errPerfStubUnused
+}
+func (s *stubPerfConfigControl) SurfaceIA(_ context.Context) (any, error) {
+	return nil, errPerfStubUnused
+}
+func (s *stubPerfConfigControl) ListChanges(_ context.Context, _ int, _ int64) (*appchannel.ConfigChangesResponse, error) {
+	return nil, errPerfStubUnused
+}
+func (s *stubPerfConfigControl) UndoChange(_ context.Context, _ *appdevice.Device, _ int64, _ appchannel.ConfigUndoRequest) (*appchannel.ConfigApplyResponse, error) {
+	return nil, errPerfStubUnused
+}
 func (s *stubPerfConfigControl) Validate(_ context.Context, _ appchannel.ConfigValidateRequest) (any, error) {
 	return nil, errPerfStubUnused
 }

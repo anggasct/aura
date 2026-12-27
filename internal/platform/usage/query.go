@@ -430,11 +430,11 @@ func (l *Ledger) windowBreakdown(ctx context.Context, where string, args []any, 
 	query := `
 		SELECT
 			COALESCE(SUM(CASE WHEN r.state IN (?, ?) THEN r.reserved_cost_micros ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN e.id IS NOT NULL THEN e.cost_micros ELSE 0 END), 0)
+			COALESCE(SUM(CASE WHEN r.state IN (?, ?) AND e.id IS NOT NULL THEN e.cost_micros ELSE 0 END), 0)
 		FROM usage_reservation r
 		LEFT JOIN usage_entry e ON e.reservation_id = r.id
-		WHERE ` + where + ` AND r.state IN (?, ?, ?)`
-	full := append(append([]any{stateActive, stateExpired}, args...), stateActive, stateExpired, stateSettled)
+		WHERE ` + where + ` AND r.state IN (?, ?, ?, ?)`
+	full := append(append([]any{stateActive, stateExpired, stateSettled, stateReconciled}, args...), stateActive, stateExpired, stateSettled, stateReconciled)
 	if err := sqlite.Conn(ctx, l.db).QueryRowContext(ctx, query, full...).Scan(reserved, settled); err != nil {
 		return fmt.Errorf("usage: read window breakdown: %w", err)
 	}

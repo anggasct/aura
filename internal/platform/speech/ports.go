@@ -38,6 +38,7 @@ type BudgetContext struct {
 	PrincipalClass   string
 	BudgetPool       string
 	ScopeKey         string
+	SessionID        string
 }
 
 type TranscribeOptions struct {

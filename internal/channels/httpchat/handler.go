@@ -40,6 +40,7 @@ type Key struct {
 	MaxRequestsPerMinute int
 	DailyBudgetMicros    int64
 	CreatedAt            time.Time
+	ExpiresAt            time.Time
 	Revoked              bool
 }
 
@@ -103,6 +104,7 @@ type Options struct {
 	MaxBodyBytes           int64
 	RequestsPerMinute      int
 	MaxConcurrentPerKey    int
+	Now                    func() time.Time
 	Logger                 *slog.Logger
 }
 
@@ -128,6 +130,7 @@ type Handler struct {
 	haltGate               halt.Gate
 	sseSlots               *slotTable
 	maxBodyBytes           int64
+	now                    func() time.Time
 	limiter                *rateLimiter
 	slots                  *slotTable
 	logger                 *slog.Logger
@@ -156,6 +159,10 @@ func NewHandler(opts *Options) (*Handler, error) {
 	if teamKeepalive <= 0 {
 		teamKeepalive = defaultTeamKeepalive
 	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	h := &Handler{
 		keys:                   opts.Keys,
 		capabilities:           opts.Capabilities,
@@ -169,6 +176,7 @@ func NewHandler(opts *Options) (*Handler, error) {
 		haltGate:               opts.HaltGate,
 		sseSlots:               newSlotTable(maxSSEStreamsPerKey),
 		maxBodyBytes:           opts.MaxBodyBytes,
+		now:                    nowFn,
 		limiter:                newRateLimiter(opts.RequestsPerMinute),
 		slots:                  newSlotTable(opts.MaxConcurrentPerKey),
 		logger:                 opts.Logger,
@@ -357,6 +365,8 @@ func (h *Handler) authenticate(r *http.Request) (caller Principal, slotKey strin
 		return Principal{}, "", &errInvalidAPIKey, "digest_mismatch"
 	case key.Revoked:
 		return Principal{}, "", &errInvalidAPIKey, "revoked_key"
+	case !key.ExpiresAt.IsZero() && !h.now().UTC().Before(key.ExpiresAt.UTC()):
+		return Principal{}, "", &errInvalidAPIKey, "expired_key"
 	}
 	return principalFor(&key), key.ID, nil, ""
 }

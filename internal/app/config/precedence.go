@@ -28,13 +28,21 @@ const (
 	SourceEnv         = "env"
 )
 
+type FieldLockInfo struct {
+	Kind   string `json:"kind"`
+	File   string `json:"file,omitempty"`
+	Line   int    `json:"line,omitempty"`
+	EnvVar string `json:"env_var,omitempty"`
+}
+
 type FieldProvenance struct {
-	Source         string `json:"source"`
-	Locked         bool   `json:"locked"`
-	PendingRestart bool   `json:"pending_restart"`
-	Tier           int    `json:"tier"`
-	MeshScope      string `json:"mesh_scope"`
-	NodeOverride   bool   `json:"node_override"`
+	Source         string         `json:"source"`
+	Locked         bool           `json:"locked"`
+	LockedBy       *FieldLockInfo `json:"locked_by,omitempty"`
+	PendingRestart bool           `json:"pending_restart"`
+	Tier           int            `json:"tier"`
+	MeshScope      string         `json:"mesh_scope"`
+	NodeOverride   bool           `json:"node_override"`
 }
 
 type EffectiveOptions struct {
@@ -54,9 +62,11 @@ type EffectiveConfig struct {
 	SafeMode       bool
 	YAMLMap        map[string]any
 	YAMLPaths      map[string]bool
+	YAMLLines      map[string]int
 	OverlayMap     map[string]any
 	EffectiveMap   map[string]any
 	EnvPaths       map[string]bool
+	EnvVars        map[string]string
 	Provenance     map[string]FieldProvenance
 	BaseConfigPath string
 }
@@ -83,12 +93,14 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 	}
 
 	yamlMap := map[string]any{}
+	var yamlLines map[string]int
 	if len(yamlBytes) > 0 {
 		parsed, parseErr := readLayer(rawbytes.Provider(yamlBytes), yaml.Parser())
 		if parseErr != nil {
 			return nil, malformedDocument(fault.Wrap(configkit.ErrorCodeMalformed, "invalid base config YAML", parseErr))
 		}
 		yamlMap = parsed
+		yamlLines = collectYAMLLineNumbers(yamlBytes)
 	}
 	configcontrol.StripDeprecatedConfigFields(yamlMap)
 	yamlPaths := collectLeafPaths(yamlMap)
@@ -199,9 +211,11 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 	}
 
 	envPaths := map[string]bool{}
+	envVars := map[string]string{}
 	for _, name := range environmentNames() {
 		if match := environment.resolve(name); match.outcome == envSet {
 			envPaths[match.path] = true
+			envVars[match.path] = name
 		}
 	}
 
@@ -231,20 +245,38 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 		ptr := dotPathToJSONPointer(dotPath)
 		src := SourceDefault
 		locked := meta.Tier == TierBootstrap
+		var lockedBy *FieldLockInfo
 
 		switch {
-		case envPaths[dotPath]:
+		case hasOverlappingPath(envPaths, dotPath):
 			src = SourceEnv
 			locked = true
 		case domainPaths[dotPath]:
 			src = SourceDomainTable
-		case configMode == ConfigModeGitOpsLocked && yamlPaths[dotPath]:
+		case configMode == ConfigModeGitOpsLocked && hasOverlappingPath(yamlPaths, dotPath):
 			src = SourceYAML
 			locked = true
 		case sqlitePaths[dotPath]:
 			src = SourceSQLite
-		case yamlPaths[dotPath]:
+		case hasOverlappingPath(yamlPaths, dotPath):
 			src = SourceYAML
+		}
+
+		switch {
+		case meta.Tier == TierBootstrap:
+			locked = true
+			lockedBy = &FieldLockInfo{Kind: "bootstrap"}
+		case src == SourceEnv:
+			lockedBy = &FieldLockInfo{
+				Kind:   "env",
+				EnvVar: lookupEnvVarForPath(envVars, dotPath),
+			}
+		case locked && src == SourceYAML:
+			lockedBy = &FieldLockInfo{
+				Kind: "file",
+				File: strings.TrimSpace(opts.BaseYAMLPath),
+				Line: lookupYAMLLine(yamlLines, dotPath),
+			}
 		}
 
 		nodeOverride := (meta.MeshScope == MeshScopeNodeLocal && src != SourceDefault) ||
@@ -254,6 +286,7 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 		provenance[ptr] = FieldProvenance{
 			Source:         src,
 			Locked:         locked,
+			LockedBy:       lockedBy,
 			PendingRestart: pendingSet[dotPath] || pendingSet[ptr],
 			Tier:           meta.Tier,
 			MeshScope:      meta.MeshScope,
@@ -267,12 +300,150 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 		SafeMode:       opts.SafeMode,
 		YAMLMap:        yamlMap,
 		YAMLPaths:      yamlPaths,
+		YAMLLines:      yamlLines,
 		OverlayMap:     overlayMap,
 		EffectiveMap:   effectiveMap,
 		EnvPaths:       envPaths,
+		EnvVars:        envVars,
 		Provenance:     provenance,
 		BaseConfigPath: opts.BaseYAMLPath,
 	}, nil
+}
+
+func collectYAMLLineNumbers(raw []byte) map[string]int {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return map[string]int{}
+	}
+	var doc yamlv3.Node
+	if err := yamlv3.Unmarshal(raw, &doc); err != nil {
+		return map[string]int{}
+	}
+	return collectYAMLLineNumbersFromNode(&doc)
+}
+
+func collectYAMLLineNumbersFromNode(root *yamlv3.Node) map[string]int {
+	lines := map[string]int{}
+	if root == nil {
+		return lines
+	}
+	recordLine := func(path string, line int, overwrite bool) {
+		if path == "" || line <= 0 {
+			return
+		}
+		if overwrite {
+			lines[path] = line
+			return
+		}
+		if _, exists := lines[path]; !exists {
+			lines[path] = line
+		}
+	}
+	visiting := map[*yamlv3.Node]bool{}
+	var walk func(node *yamlv3.Node, prefix string, overwrite bool)
+	walk = func(node *yamlv3.Node, prefix string, overwrite bool) {
+		if node == nil || visiting[node] {
+			return
+		}
+		visiting[node] = true
+		defer delete(visiting, node)
+
+		if node.Kind == yamlv3.AliasNode {
+			if node.Alias != nil {
+				walk(node.Alias, prefix, overwrite)
+			}
+			return
+		}
+		switch node.Kind {
+		case yamlv3.DocumentNode:
+			for _, child := range node.Content {
+				walk(child, prefix, overwrite)
+			}
+		case yamlv3.MappingNode:
+			var mergeVals []*yamlv3.Node
+			for i := 0; i+1 < len(node.Content); i += 2 {
+				keyNode := node.Content[i]
+				valNode := node.Content[i+1]
+				if keyNode.Tag == "!!merge" || (keyNode.Value == "<<" && keyNode.Style == 0) {
+					mergeVals = append(mergeVals, valNode)
+					continue
+				}
+				key := strings.TrimSpace(keyNode.Value)
+				if key == "" {
+					continue
+				}
+				next := key
+				if prefix != "" {
+					next = prefix + "." + key
+				}
+				recordLine(next, keyNode.Line, overwrite)
+				walk(valNode, next, overwrite)
+			}
+			for _, mv := range mergeVals {
+				walkMergeTarget := func(target *yamlv3.Node) {
+					if target == nil {
+						return
+					}
+					if target.Kind == yamlv3.AliasNode {
+						target = target.Alias
+					}
+					if target != nil && target.Kind == yamlv3.MappingNode {
+						walk(target, prefix, false)
+					}
+				}
+				if mv.Kind == yamlv3.SequenceNode {
+					for _, elem := range mv.Content {
+						walkMergeTarget(elem)
+					}
+				} else {
+					walkMergeTarget(mv)
+				}
+			}
+		case yamlv3.SequenceNode:
+			recordLine(prefix, node.Line, false)
+		case yamlv3.ScalarNode, yamlv3.AliasNode:
+		}
+	}
+	walk(root, "", true)
+	return lines
+}
+
+func lookupYAMLLine(lines map[string]int, dotPath string) int {
+	if len(lines) == 0 || dotPath == "" {
+		return 0
+	}
+	cur := dotPath
+	for cur != "" {
+		if line, ok := lines[cur]; ok && line > 0 {
+			return line
+		}
+		idx := strings.LastIndexByte(cur, '.')
+		if idx < 0 {
+			break
+		}
+		cur = cur[:idx]
+	}
+	return 0
+}
+
+func lookupEnvVarForPath(envVars map[string]string, dotPath string) string {
+	if len(envVars) == 0 || dotPath == "" {
+		return ""
+	}
+	if name, ok := envVars[dotPath]; ok {
+		return name
+	}
+	cur := dotPath
+	for cur != "" {
+		if name, ok := envVars[cur]; ok {
+			return name
+		}
+		idx := strings.LastIndexByte(cur, '.')
+		if idx < 0 {
+			break
+		}
+		cur = cur[:idx]
+	}
+	return ""
 }
 
 func unmarshalJSONMapPreserveInts(raw []byte) (map[string]any, error) {

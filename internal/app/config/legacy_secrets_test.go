@@ -225,7 +225,7 @@ models:
 
 	unrelatedPatch := map[string]any{
 		"usage": map[string]any{
-			"daily_budget_micros": 25000000,
+			"daily_budget_micros": 15000000,
 		},
 	}
 	rawPlan, err := svc.Validate(t.Context(), appchannel.ConfigValidateRequest{

@@ -267,6 +267,9 @@ func TestPushDispatcher_QuietHoursSupersedeUnregisteredAndFallback(t *testing.T)
 	if _, err := store.UpdateDevicePush(ctx, dev.ID, appdevice.PushProviderUnifiedPush, "https://push.example.com/topic1", "", staticResolver{ip: net.ParseIP("93.184.216.34")}); err != nil {
 		t.Fatalf("UpdateDevicePush: %v", err)
 	}
+	if _, err := store.UpdateDeviceNotificationTier(ctx, dev.ID, appdevice.NotificationTierAllFinished); err != nil {
+		t.Fatalf("UpdateDeviceNotificationTier: %v", err)
+	}
 	if _, err := store.UpdateDevicePush(ctx, dev.ID, appdevice.PushProviderUnifiedPush, "http://push.example.com/topic1", "", staticResolver{ip: net.ParseIP("93.184.216.34")}); err == nil {
 		t.Fatal("expected http:// UnifiedPush target to be rejected")
 	}

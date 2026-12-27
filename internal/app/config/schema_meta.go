@@ -75,9 +75,13 @@ func exactFieldMeta(p string) (FieldMeta, bool) {
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "security"}, true
 	case "diagnostics.sentry_dsn_ref":
 		return FieldMeta{Tier: TierRestart, Reload: ReloadHot, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "operations"}, true
+	case "owner.identities":
+		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "cognition"}, true
 	}
 
 	switch {
+	case strings.HasPrefix(p, "owner.identities."):
+		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "cognition"}, true
 	case strings.HasPrefix(p, "skills.roots"):
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "security"}, true
 	case strings.HasPrefix(p, "tools.exec"):

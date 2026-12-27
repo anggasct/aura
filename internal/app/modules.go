@@ -6309,7 +6309,7 @@ func (d *apiKeyDirectory) GetByID(ctx context.Context, id string) (httpchat.Key,
 	return httpchat.Key{
 		ID: key.ID, Digest: key.KeySHA256, PersonaID: key.PersonaID, Class: class,
 		Scopes: key.Scopes, MaxRequestsPerMinute: key.MaxRequestsPerMinute, DailyBudgetMicros: key.DailyBudgetMicros,
-		CreatedAt: key.CreatedAt, Revoked: !key.Active(),
+		CreatedAt: key.CreatedAt, ExpiresAt: key.ExpiresAt, Revoked: !key.Active(),
 	}, true, nil
 }
 
@@ -6731,8 +6731,14 @@ func buildSessionTitler(
 	return runtimesessions.NewSessionTitler(runtimesessions.SessionTitlerDeps{
 		Store:        turnstore.NewTurnStore(db),
 		ResolveModel: resolveModel,
-		OnTitled:     onTitled,
-		Logger:       logger,
+		WrapContext: func(ctx context.Context, sessionID string) context.Context {
+			return usage.WithAttribution(ctx, &usage.Attribution{
+				SessionID: sessionID,
+				ScopeKey:  "title:" + cmp.Or(sessionID, "session"),
+			})
+		},
+		OnTitled: onTitled,
+		Logger:   logger,
 	})
 }
 
@@ -7179,6 +7185,7 @@ type appWorkspaceWiring struct {
 	onInboxCleanup         func(closeFn func(context.Context) error)
 	secretVault            *secret.Vault
 	liveCfg                *atomic.Pointer[appconfig.Config]
+	ledger                 *usage.Ledger
 	activeCapabilities     []string
 	plugins                *plugin.Service
 	pluginMod              *plugin.Module
@@ -8786,6 +8793,23 @@ func buildAppChannel(
 		appRequestRestart = wsWiring.requestRestart
 	}
 	backupSvc = newAppBackupService(cfg, liveCfg, configPath, db, identity, configControl, configStore, engine, hub, appArtifactRoot, appRequestRestart, logger)
+	var usageSummarySvc appchannel.UsageSummaryService
+	if wsWiring != nil && wsWiring.ledger != nil {
+		usageSummarySvc = &appUsageSummaryAdapter{
+			ledger:  wsWiring.ledger,
+			db:      db,
+			cfg:     cfg,
+			liveCfg: liveCfg,
+		}
+	}
+	var apiKeyMgr appchannel.APIKeyManager
+	if db != nil && configStore != nil {
+		apiKeyMgr = &appAPIKeyManager{
+			db:          db,
+			configStore: configStore,
+			registry:    registry,
+		}
+	}
 	srv, err := appchannel.New(&appchannel.Deps{
 		Handler: appchannel.HandlerOptions{
 			Config:              settings,
@@ -8861,6 +8885,8 @@ func buildAppChannel(
 			MemoryPage:           memoryPageSvc,
 			ActivityEmitter:      activityEmitter,
 			ConfigControl:        configControl,
+			UsageSummary:         usageSummarySvc,
+			APIKeys:              apiKeyMgr,
 			Diagnostics:          diagnosticsSvc,
 			WebAuthn:             webAuthnSvc,
 			SetupControl:         setupControl,
@@ -12488,6 +12514,12 @@ func (r *engineTurnRunner) RunTurn(ctx context.Context, req *schedule.TurnReques
 }
 
 func scheduledTurn(req *schedule.TurnRequest) *turn.TurnRequest {
+	scopeKey := ""
+	if strings.TrimSpace(req.JobID) != "" {
+		scopeKey = "cron:" + strings.TrimSpace(req.JobID)
+	} else if strings.HasPrefix(req.SessionID, "cron:") {
+		scopeKey = req.SessionID
+	}
 	return &turn.TurnRequest{
 		SessionID:        req.SessionID,
 		PrincipalID:      req.PrincipalID,
@@ -12497,6 +12529,7 @@ func scheduledTurn(req *schedule.TurnRequest) *turn.TurnRequest {
 		IdempotencyKey:   req.IdempotencyKey,
 		JobID:            req.JobID,
 		JobTaint:         req.TaintSource,
+		BudgetScopeKey:   scopeKey,
 		InputTainted:     req.InputTainted,
 		InputTaintSource: turn.TaintSource(req.InputTaintSource),
 		WebOnly:          req.Context == schedule.ContextWebOnly,
@@ -23671,6 +23704,7 @@ type configControlWiring struct {
 	safeMode         bool
 	db               *sql.DB
 	identity         *appdevice.ServerIdentity
+	appStore         *appdevice.Store
 	logCtrl          *logging.Controller
 	ledger           *usage.Ledger
 	broadcastMod     *broadcast.Module
@@ -23757,6 +23791,9 @@ func buildConfigControlService(ctx context.Context, w *configControlWiring) (*ap
 			Origins: webAuthnOrigins,
 		},
 	}
+	if w.appStore != nil {
+		storeOpts.CountActiveMobileDevices = w.appStore.CountActiveMobileDevices
+	}
 	if w.identity != nil {
 		fp := strings.TrimPrefix(w.identity.Fingerprint(), "sha256:")
 		if len(fp) > 16 {
@@ -23841,6 +23878,9 @@ func buildConfigControlService(ctx context.Context, w *configControlWiring) (*ap
 		}
 	}
 
+	secretUsageFn := buildPluginAndAppSecretUsageProvider(w.db)
+	runtimeStatusFn := buildSettingsRuntimeStatusProvider(w)
+
 	svc, err := appconfig.NewControlService(&appconfig.ControlServiceOptions{
 		BaseYAMLPath:        w.configPath,
 		SafeMode:            w.safeMode,
@@ -23849,6 +23889,8 @@ func buildConfigControlService(ctx context.Context, w *configControlWiring) (*ap
 		Vault:               memVault,
 		Reload:              coordinator,
 		DomainOverrides:     domainOverrides,
+		SecretUsage:         secretUsageFn,
+		RuntimeStatus:       runtimeStatusFn,
 		RestartFunc:         restartFn,
 		RunningCapabilities: runningCaps,
 	})
@@ -23857,6 +23899,372 @@ func buildConfigControlService(ctx context.Context, w *configControlWiring) (*ap
 		return nil, nil, err
 	}
 	return svc, cleanup, nil
+}
+
+type appUsageSummaryAdapter struct {
+	ledger  *usage.Ledger
+	db      *sql.DB
+	cfg     *appconfig.Config
+	liveCfg *atomic.Pointer[appconfig.Config]
+}
+
+func isLocalModelResolver(liveCfg *atomic.Pointer[appconfig.Config], fallback *appconfig.Config) func(modelDefID string) bool {
+	return func(modelDefID string) bool {
+		cfg := fallback
+		if liveCfg != nil {
+			if cur := liveCfg.Load(); cur != nil {
+				cfg = cur
+			}
+		}
+		if cfg == nil {
+			return false
+		}
+		if def, ok := cfg.Models.Definitions[modelDefID]; ok {
+			return def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal
+		}
+		return false
+	}
+}
+
+func (a *appUsageSummaryAdapter) isLocalModel(modelDefID string) bool {
+	return isLocalModelResolver(a.liveCfg, a.cfg)(modelDefID)
+}
+
+func (a *appUsageSummaryAdapter) Summary(ctx context.Context, month string) (*usage.CostSummary, error) {
+	if a == nil || a.ledger == nil {
+		return nil, fault.New(appchannel.ErrorCodeUnavailable, "usage ledger is unavailable")
+	}
+	return a.ledger.Summary(ctx, month, a.isLocalModel)
+}
+
+func (a *appUsageSummaryAdapter) SummaryTop(ctx context.Context, group, month string, limit int) ([]usage.CostTopItem, error) {
+	if a == nil || a.ledger == nil {
+		return nil, fault.New(appchannel.ErrorCodeUnavailable, "usage ledger is unavailable")
+	}
+	items, err := a.ledger.SummaryTop(ctx, group, month, limit, a.isLocalModel)
+	if err != nil {
+		return nil, err
+	}
+	var sessions turnstore.SessionService
+	if a.db != nil {
+		sessions = turnstore.NewSessionService(a.db)
+	}
+	for i := range items {
+		it := &items[i]
+		if it.SessionID != "" && sessions != nil {
+			if sess, sErr := sessions.Get(ctx, it.SessionID); sErr == nil && strings.TrimSpace(sess.Title) != "" {
+				it.Label = strings.TrimSpace(sess.Title)
+				continue
+			}
+		}
+		switch {
+		case strings.HasPrefix(it.ScopeKey, "cron:"):
+			it.Label = "Schedule " + strings.TrimPrefix(it.ScopeKey, "cron:")
+		case strings.HasPrefix(it.ScopeKey, "goal:"):
+			it.Label = "Goal " + strings.TrimPrefix(it.ScopeKey, "goal:")
+		case strings.HasPrefix(it.ScopeKey, "wf:"):
+			it.Label = "Workflow " + strings.TrimPrefix(it.ScopeKey, "wf:")
+		case strings.HasPrefix(it.ScopeKey, "bot:"):
+			it.Label = "Bot " + strings.TrimPrefix(it.ScopeKey, "bot:")
+		case strings.HasPrefix(it.ScopeKey, "title:"):
+			it.Label = "Chat titles"
+		case strings.HasPrefix(it.ScopeKey, "summary:"):
+			it.Label = "Chat summaries"
+		case it.GroupKey != "":
+			it.Label = it.GroupKey
+		case it.AgentID != "":
+			it.Label = it.AgentID
+		default:
+			it.Label = it.Key
+		}
+	}
+	return items, nil
+}
+
+type appAPIKeyManager struct {
+	db          *sql.DB
+	configStore *configcontrol.Store
+	registry    *auraagent.Registry
+	clock       func() time.Time
+}
+
+func (m *appAPIKeyManager) nowUTC() time.Time {
+	if m != nil && m.clock != nil {
+		return m.clock().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (m *appAPIKeyManager) ListAPIKeys(ctx context.Context) ([]appchannel.APIKeyView, error) {
+	if m == nil || m.db == nil {
+		return nil, fault.New(configcontrol.ErrorCodeUnavailable, "api key store is unavailable")
+	}
+	keys, err := principal.NewAPIKeyStore(m.db).List(ctx)
+	if err != nil {
+		return nil, fault.Wrap(configcontrol.ErrorCodeUnavailable, "list api keys", err)
+	}
+	now := m.nowUTC()
+	out := make([]appchannel.APIKeyView, 0, len(keys))
+	for i := range keys {
+		out = append(out, apiKeyToView(&keys[i], now))
+	}
+	return out, nil
+}
+
+func (m *appAPIKeyManager) CreateAPIKey(ctx context.Context, dev *appdevice.Device, req *appchannel.APIKeyCreateRequest) (*appchannel.APIKeyCreateResponse, error) {
+	if m == nil || m.db == nil || m.configStore == nil {
+		return nil, fault.New(configcontrol.ErrorCodeUnavailable, "api key manager is unavailable")
+	}
+	if req == nil {
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "request body is required")
+	}
+	now := m.nowUTC()
+	norm, err := configcontrol.NormalizeAPIKeyCreateSpec(&configcontrol.APIKeyCreateSpec{
+		Name:           req.Name,
+		PrincipalClass: req.PrincipalClass,
+		AgentID:        req.AgentID,
+		Scopes:         req.Scopes,
+		ExpiresAt:      req.ExpiresAt,
+	}, auraagent.DefaultID, now)
+	if err != nil {
+		return nil, err
+	}
+	if norm.AgentID != auraagent.DefaultID && m.registry != nil {
+		if _, ok := m.registry.Lookup(norm.AgentID); !ok {
+			return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("unknown agent_id %q", norm.AgentID))
+		}
+	}
+	if req.UnlockProof == nil {
+		return nil, appchannel.NewConfigUnlockRequiredError("biometric unlock_proof is required to create an API key", []string{"api_key_manage"})
+	}
+	payloadSHA, err := configcontrol.BuildAPIKeyCreatePayloadSHA256(&norm)
+	if err != nil {
+		return nil, err
+	}
+
+	var resp *appchannel.APIKeyCreateResponse
+	if err := sqlite.RunInTx(ctx, m.db, func(txCtx context.Context) error {
+		if err := m.configStore.VerifyAndConsumeChallenge(txCtx, dev, configcontrol.ActionAPIKeyManage, 0, payloadSHA, req.UnlockProof); err != nil {
+			return err
+		}
+		issued, kErr := principal.NewKey()
+		if kErr != nil {
+			return fault.Wrap(configcontrol.ErrorCodeUnavailable, "generate api key", kErr)
+		}
+		record := &principal.APIKey{
+			ID:        issued.ID,
+			KeySHA256: issued.Digest,
+			PersonaID: norm.AgentID,
+			Class:     norm.PrincipalClass,
+			Label:     norm.Name,
+			Scopes:    norm.Scopes,
+			CreatedAt: now,
+			ExpiresAt: norm.ExpiresAtTime,
+		}
+		if cErr := principal.NewAPIKeyStore(m.db).Create(txCtx, record); cErr != nil {
+			return fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "persist api key", cErr)
+		}
+		resp = &appchannel.APIKeyCreateResponse{
+			Key:   apiKeyToView(record, now),
+			Token: issued.Plaintext,
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (m *appAPIKeyManager) DeleteAPIKey(ctx context.Context, dev *appdevice.Device, id string, proof *configcontrol.UnlockProof) error {
+	if m == nil || m.db == nil || m.configStore == nil {
+		return fault.New(configcontrol.ErrorCodeUnavailable, "api key manager is unavailable")
+	}
+	keyID := strings.TrimSpace(id)
+	if keyID == "" {
+		return fault.New(configcontrol.ErrorCodeInvalidArgument, "api key id is required")
+	}
+	if proof == nil {
+		return appchannel.NewConfigUnlockRequiredError("biometric unlock_proof is required to delete an API key", []string{"api_key_manage"})
+	}
+	payloadSHA, err := configcontrol.BuildAPIKeyDeletePayloadSHA256(keyID)
+	if err != nil {
+		return err
+	}
+	return sqlite.RunInTx(ctx, m.db, func(txCtx context.Context) error {
+		if err := m.configStore.VerifyAndConsumeChallenge(txCtx, dev, configcontrol.ActionAPIKeyManage, 0, payloadSHA, proof); err != nil {
+			return err
+		}
+		_, rErr := principal.NewAPIKeyStore(m.db).Revoke(txCtx, keyID, m.nowUTC())
+		if rErr != nil {
+			if fault.HasCode(rErr, principal.ErrorCodeAPIKeyNotFound) {
+				return fault.New(configcontrol.ErrorCodeSecretNotFound, "api key not found")
+			}
+			return fault.Wrap(configcontrol.ErrorCodeUnavailable, "revoke api key", rErr)
+		}
+		return nil
+	})
+}
+
+func apiKeyToView(k *principal.APIKey, now time.Time) appchannel.APIKeyView {
+	scopes := slices.Clone(k.Scopes)
+	if scopes == nil {
+		scopes = []string{}
+	}
+	status := "active"
+	revokedAt := ""
+	expiresAt := ""
+	if !k.ExpiresAt.IsZero() {
+		expiresAt = k.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	if !k.RevokedAt.IsZero() {
+		status = "revoked"
+		revokedAt = k.RevokedAt.UTC().Format(time.RFC3339)
+	} else if k.ExpiredAt(now) {
+		status = "expired"
+	}
+	return appchannel.APIKeyView{
+		ID:             k.ID,
+		Name:           k.Label,
+		Prefix:         k.ID,
+		PrincipalClass: k.Class,
+		AgentID:        k.PersonaID,
+		Scopes:         scopes,
+		CreatedAt:      k.CreatedAt.UTC(),
+		ExpiresAt:      expiresAt,
+		RevokedAt:      revokedAt,
+		Status:         status,
+	}
+}
+
+func buildPluginAndAppSecretUsageProvider(db *sql.DB) appconfig.SecretUsageProvider {
+	if db == nil {
+		return nil
+	}
+	return func(ctx context.Context) (map[string][]configcontrol.SecretUsage, error) {
+		out := map[string][]configcontrol.SecretUsage{}
+		add := func(vaultName, kind, id, label string) {
+			name := strings.TrimSpace(vaultName)
+			if name == "" {
+				return
+			}
+			out[name] = append(out[name], configcontrol.SecretUsage{
+				Kind:  kind,
+				ID:    id,
+				Label: label,
+			})
+		}
+		pluginStore, err := plugin.NewSQLiteStore(db)
+		if err != nil {
+			return nil, err
+		}
+		recs, err := pluginStore.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for i := range recs {
+			rec := recs[i]
+			label := "Plugin: " + rec.ID
+			add(auth.VaultNameForPluginOAuth(rec.ID), "plugin_oauth", rec.ID, label+" (OAuth)")
+			ver, vErr := pluginStore.Version(ctx, rec.ID, rec.Version)
+			if vErr != nil || strings.TrimSpace(ver.ManifestJSON) == "" {
+				continue
+			}
+			var manifest struct {
+				Secrets []struct {
+					Ref string `json:"ref"`
+				} `json:"secrets"`
+			}
+			if json.Unmarshal([]byte(ver.ManifestJSON), &manifest) != nil {
+				continue
+			}
+			for _, sec := range manifest.Secrets {
+				if parsed, pErr := secret.ParseRef(strings.TrimSpace(sec.Ref)); pErr == nil {
+					if vn, isVault := parsed.VaultName(); isVault && vn != "" {
+						add(vn, "plugin", rec.ID, label)
+						continue
+					}
+				}
+				if mapped := auth.VaultNameForSecretRef(sec.Ref); mapped != "" {
+					add(mapped, "plugin", rec.ID, label)
+				}
+			}
+		}
+		return out, nil
+	}
+}
+
+func buildSettingsRuntimeStatusProvider(w *configControlWiring) appconfig.RuntimeStatusProvider {
+	return func(_ context.Context, cfg *appconfig.Config) []appchannel.SettingsRuntimeBadge {
+		if cfg == nil {
+			return nil
+		}
+		var badges []appchannel.SettingsRuntimeBadge
+		if len(cfg.Models.Definitions) > 0 {
+			badges = append(badges, appchannel.SettingsRuntimeBadge{
+				ID:     "ai.models",
+				Kind:   "ai",
+				Label:  "AI models",
+				Status: "works",
+			})
+		} else {
+			badges = append(badges, appchannel.SettingsRuntimeBadge{
+				ID:     "ai.models",
+				Kind:   "ai",
+				Label:  "AI models",
+				Status: "not_set_up",
+			})
+		}
+		if cfg.Channels.Telegram.Enabled {
+			badges = append(badges, appchannel.SettingsRuntimeBadge{
+				ID:     "channels.telegram",
+				Kind:   "channel",
+				Label:  "Telegram",
+				Status: "works",
+			})
+		}
+		if cfg.Channels.Discord.Enabled {
+			badges = append(badges, appchannel.SettingsRuntimeBadge{
+				ID:     "channels.discord",
+				Kind:   "channel",
+				Label:  "Discord",
+				Status: "works",
+			})
+		}
+		if cfg.Channels.Email.Enabled {
+			badges = append(badges, appchannel.SettingsRuntimeBadge{
+				ID:     "channels.email",
+				Kind:   "channel",
+				Label:  "Email",
+				Status: "works",
+			})
+		}
+		if cfg.Channels.Slack.Enabled {
+			badges = append(badges, appchannel.SettingsRuntimeBadge{
+				ID:     "channels.slack",
+				Kind:   "channel",
+				Label:  "Slack",
+				Status: "works",
+			})
+		}
+		if cfg.Channels.Matrix.Enabled {
+			badges = append(badges, appchannel.SettingsRuntimeBadge{
+				ID:     "channels.matrix",
+				Kind:   "channel",
+				Label:  "Matrix",
+				Status: "works",
+			})
+		}
+		if w != nil && w.safeMode {
+			badges = append(badges, appchannel.SettingsRuntimeBadge{
+				ID:     "system.safe_mode",
+				Kind:   "system",
+				Label:  "Safe mode",
+				Status: "paused",
+				Detail: "Aura is running with basics only — settings changes are paused until you restart normally",
+			})
+		}
+		return badges
+	}
 }
 
 type PrepareDBOptions struct {
@@ -23979,9 +24387,10 @@ func applyStartupConfigOverlay(ctx context.Context, loaded *appconfig.LoadResult
 			if ss, ssErr := configcontrol.NewSecretStore(db, configcontrol.SecretStoreOptions{KEK: kek}); ssErr == nil {
 				resolved := map[string]string{}
 				if metas, listErr := ss.List(ctx); listErr == nil {
-					for _, m := range metas {
-						if val, getErr := ss.Get(ctx, m.Name); getErr == nil {
-							resolved[m.Name] = val
+					for i := range metas {
+						name := metas[i].Name
+						if val, getErr := ss.GetWithoutTouch(ctx, name); getErr == nil {
+							resolved[name] = val
 						}
 					}
 				}
@@ -24065,9 +24474,10 @@ func applyReadOnlyConfigOverlay(ctx context.Context, loaded *appconfig.LoadResul
 				if ss, ssErr := configcontrol.NewSecretStore(db, configcontrol.SecretStoreOptions{KEK: kek}); ssErr == nil {
 					resolved := map[string]string{}
 					if metas, listErr := ss.List(ctx); listErr == nil {
-						for _, m := range metas {
-							if val, getErr := ss.Get(ctx, m.Name); getErr == nil {
-								resolved[m.Name] = val
+						for i := range metas {
+							name := metas[i].Name
+							if val, getErr := ss.GetWithoutTouch(ctx, name); getErr == nil {
+								resolved[name] = val
 							}
 						}
 					}

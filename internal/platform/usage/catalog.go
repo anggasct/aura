@@ -10,6 +10,7 @@ const (
 	GroupName = "usage"
 
 	operationStatus    = "usage.status"
+	operationSummary   = "usage.summary"
 	operationEntries   = "usage.entries"
 	operationPrices    = "usage.prices"
 	operationReconcile = "usage.reconcile"
@@ -73,6 +74,44 @@ func Catalog() operation.Catalog {
 						{Name: "persona"},
 						{Name: "day_used_micros"},
 						{Name: "month_used_micros"},
+					},
+				},
+			},
+			{
+				ID:          operationSummary,
+				Summary:     "Report monthly spending grouped by category",
+				Description: "Reports current day and month settled spend partitioned across chats, automations, team work, upkeep, bots, and calls, with reserved spend reported separately.",
+				Exposure:    operation.ExposureOwner,
+				Risk:        operation.RiskRead,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{
+						Name:      "month",
+						Kind:      operation.KindString,
+						MinLength: 7,
+						MaxLength: 7,
+						Summary:   "month to summarize in YYYY-MM format (defaults to current month)",
+					},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputTable,
+					Header: []operation.OutputField{
+						{Name: "day"},
+						{Name: "month"},
+						{Name: "currency"},
+						{Name: "day_settled_micros"},
+						{Name: "day_reserved_micros"},
+						{Name: "month_settled_micros"},
+						{Name: "month_reserved_micros"},
+						{Name: "daily_budget_micros"},
+						{Name: "monthly_budget_micros"},
+						{Name: "has_unpriced_external_calls"},
+					},
+					Fields: []operation.OutputField{
+						{Name: "group"},
+						{Name: "label"},
+						{Name: "settled_micros"},
+						{Name: "call_count"},
 					},
 				},
 			},

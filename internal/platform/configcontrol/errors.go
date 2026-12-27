@@ -36,6 +36,10 @@ const (
 	ErrorCodeRateLimited                 ErrorCode = "rate_limited"
 	ErrorCodeUnavailable                 ErrorCode = "config_unavailable"
 	ErrorCodePersonaToolsPolicyRequired  ErrorCode = "persona_tools_policy_required"
+	ErrorCodeLastSignInMethod            ErrorCode = "last_signin_method"
+	ErrorCodeWebAuthnNotFound            ErrorCode = "webauthn_credential_not_found"
+	ErrorCodeUndoConflict                ErrorCode = "undo_conflict"
+	ErrorCodeUndoNotAllowed              ErrorCode = "undo_not_allowed"
 )
 
 func errorf(code ErrorCode, format string, args ...any) error {

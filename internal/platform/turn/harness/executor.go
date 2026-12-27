@@ -579,9 +579,20 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 		if scopeKey == "" && hasExistingAttr {
 			scopeKey = existingAttr.ScopeKey
 		}
+		if scopeKey == "" && req.Origin == turn.OriginSchedule {
+			if strings.TrimSpace(req.JobID) != "" {
+				scopeKey = "cron:" + strings.TrimSpace(req.JobID)
+			} else if strings.HasPrefix(req.SessionID, "cron:") {
+				scopeKey = req.SessionID
+			}
+		}
 		groupKey := req.BudgetGroupKey
 		if groupKey == "" && hasExistingAttr {
 			groupKey = existingAttr.GroupKey
+		}
+		sessionID := req.SessionID
+		if sessionID == "" && hasExistingAttr {
+			sessionID = existingAttr.SessionID
 		}
 		runCtx = usage.WithAttribution(runCtx, &usage.Attribution{
 			AgentID:        definition.ID,
@@ -590,6 +601,7 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			BudgetPool:     budgetPool,
 			ScopeKey:       scopeKey,
 			GroupKey:       groupKey,
+			SessionID:      sessionID,
 		})
 		capability := x.lookupCapabilities(modelName, resolvedModel)
 		if _, isAdaptive := resolvedModel.(*auramodel.AdaptiveRouteAdapter); !isAdaptive {
@@ -907,6 +919,14 @@ func (x *Executor) buildLoopWithModel(ctx context.Context, sessionService *Sessi
 		if scopeKey == "" && hasExistingAttr {
 			scopeKey = existingAttr.ScopeKey
 		}
+		groupKey := ""
+		sessionID := extra.sessionID
+		if hasExistingAttr {
+			groupKey = existingAttr.GroupKey
+			if sessionID == "" {
+				sessionID = existingAttr.SessionID
+			}
+		}
 		resolvedID := cmp.Or(modelDefID, x.modelDefinitionID)
 		wrapped, werr := usage.NewBudgeted(model, x.ledger, resolvedID, &usage.Attribution{
 			AgentID:        definition.ID,
@@ -914,6 +934,8 @@ func (x *Executor) buildLoopWithModel(ctx context.Context, sessionService *Sessi
 			PrincipalClass: string(access.class),
 			BudgetPool:     budgetPool,
 			ScopeKey:       scopeKey,
+			GroupKey:       groupKey,
+			SessionID:      sessionID,
 		}, x.logger)
 		if werr != nil {
 			return nil, fmt.Errorf("wrap model with budget: %w", werr)

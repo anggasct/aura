@@ -70,10 +70,11 @@ func newTestDevicesRig(t *testing.T) *testDevicesRig {
 	}
 	cards := durablesqlite.NewApprovalCardStore(db)
 	store := appdevice.NewStore(&appdevice.StoreOptions{
-		DB:            db,
-		Identity:      identity,
-		ApprovalCards: cards,
-		Clock:         clock.Now,
+		DB:                 db,
+		Identity:           identity,
+		ApprovalCards:      cards,
+		Clock:              clock.Now,
+		CountOwnerPasskeys: func(context.Context, string) (int, error) { return 1, nil },
 	})
 	resolver := durablesqlite.NewApprovalResolverWithOptions(&durablesqlite.ApprovalResolverOptions{
 		DB:             db,

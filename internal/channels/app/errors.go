@@ -67,6 +67,10 @@ const (
 	ErrorCodeBackupDamaged              ErrorCode = "backup_damaged"
 	ErrorCodeSchemaNewer                ErrorCode = "schema_newer"
 	ErrorCodeInsufficientSpace          ErrorCode = "insufficient_space"
+	ErrorCodeFieldChanged               ErrorCode = "field_changed"
+	ErrorCodeLastSignInMethod           ErrorCode = "last_signin_method"
+	ErrorCodeUndoConflict               ErrorCode = "undo_conflict"
+	ErrorCodeUndoNotAllowed             ErrorCode = "undo_not_allowed"
 )
 
 func invalidArg(msg string) error {

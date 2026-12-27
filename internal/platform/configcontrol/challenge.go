@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +34,12 @@ const (
 	ActionBackupSave     = "backup_save"
 	ActionUpdateAuto     = "update_auto"
 	ActionImproveLevel   = "improve_level"
+	ActionConfigUndo     = "config_undo"
+	ActionAPIKeyManage   = "api_key_manage"
+	ActionDataCopy       = "data_copy"
+	ActionDataImport     = "data_import"
+	ActionDataErase      = "data_erase"
+	ActionWebAuthnDelete = "webauthn_delete"
 )
 
 func ValidActionKind(kind string) bool {
@@ -40,7 +47,9 @@ func ValidActionKind(kind string) bool {
 	case ActionConfigApply, ActionConfigRollback, ActionConfigImport,
 		ActionSecretWrite, ActionSecretDelete, ActionSystemRestart,
 		ActionBackupGoBack, ActionBackupPlace, ActionBackupSave,
-		ActionUpdateAuto, ActionImproveLevel:
+		ActionUpdateAuto, ActionImproveLevel,
+		ActionConfigUndo, ActionAPIKeyManage, ActionDataCopy,
+		ActionDataImport, ActionDataErase, ActionWebAuthnDelete:
 		return true
 	default:
 		return false
@@ -77,6 +86,120 @@ func BuildUpdateAutoPayloadSHA256(look, auto string) string {
 
 func BuildImproveLevelPayloadSHA256(level string) string {
 	return hashNULFields(ActionImproveLevel, strings.TrimSpace(level))
+}
+
+func BuildConfigUndoPayloadSHA256(targetRevision int64, restartAfterApply bool) (string, error) {
+	return CanonicalSHA256(map[string]any{
+		"action":              ActionConfigUndo,
+		"target_revision":     targetRevision,
+		"restart_after_apply": restartAfterApply,
+	})
+}
+
+type APIKeyCreateSpec struct {
+	Name           string
+	PrincipalClass string
+	AgentID        string
+	Scopes         []string
+	ExpiresAt      string
+}
+
+type NormalizedAPIKeyCreateSpec struct {
+	Name           string
+	PrincipalClass string
+	AgentID        string
+	Scopes         []string
+	ExpiresAt      string
+	ExpiresAtTime  time.Time
+}
+
+func NormalizeAPIKeyCreateSpec(spec *APIKeyCreateSpec, defaultAgentID string, now time.Time) (NormalizedAPIKeyCreateSpec, error) {
+	if spec == nil {
+		return NormalizedAPIKeyCreateSpec{}, errorf(ErrorCodeInvalidArgument, "api key create spec is required")
+	}
+	name := strings.TrimSpace(spec.Name)
+	if name == "" || len([]rune(name)) > 80 {
+		return NormalizedAPIKeyCreateSpec{}, errorf(ErrorCodeInvalidArgument, "name must be between 1 and 80 characters")
+	}
+	class := strings.ToLower(strings.TrimSpace(spec.PrincipalClass))
+	if class == "" {
+		class = "trusted"
+	}
+	if class != "owner" && class != "trusted" && class != "public" {
+		return NormalizedAPIKeyCreateSpec{}, errorf(ErrorCodeInvalidArgument, "principal_class must be owner, trusted, or public")
+	}
+	agentID := strings.TrimSpace(spec.AgentID)
+	if agentID == "" {
+		agentID = strings.TrimSpace(defaultAgentID)
+	}
+	scopes := make([]string, 0, len(spec.Scopes))
+	for _, sc := range spec.Scopes {
+		trimmed := strings.TrimSpace(sc)
+		if trimmed == "" {
+			return NormalizedAPIKeyCreateSpec{}, errorf(ErrorCodeInvalidArgument, "scopes must not contain empty values")
+		}
+		if !slices.Contains(scopes, trimmed) {
+			scopes = append(scopes, trimmed)
+		}
+	}
+	slices.Sort(scopes)
+
+	var expiresNorm string
+	var expiresTime time.Time
+	rawExpires := strings.TrimSpace(spec.ExpiresAt)
+	if rawExpires != "" {
+		parsed, err := time.Parse(time.RFC3339, rawExpires)
+		if err != nil {
+			return NormalizedAPIKeyCreateSpec{}, errorf(ErrorCodeInvalidArgument, "expires_at must be a valid RFC3339 timestamp")
+		}
+		parsedUTC := parsed.UTC()
+		if !now.IsZero() && !parsedUTC.After(now.UTC()) {
+			return NormalizedAPIKeyCreateSpec{}, errorf(ErrorCodeInvalidArgument, "expires_at must be in the future")
+		}
+		expiresTime = parsedUTC
+		expiresNorm = parsedUTC.Format(time.RFC3339)
+	}
+
+	return NormalizedAPIKeyCreateSpec{
+		Name:           name,
+		PrincipalClass: class,
+		AgentID:        agentID,
+		Scopes:         scopes,
+		ExpiresAt:      expiresNorm,
+		ExpiresAtTime:  expiresTime,
+	}, nil
+}
+
+func BuildAPIKeyCreatePayloadSHA256(spec *NormalizedAPIKeyCreateSpec) (string, error) {
+	if spec == nil {
+		return "", errorf(ErrorCodeInvalidArgument, "api key create spec is required")
+	}
+	scopes := spec.Scopes
+	if scopes == nil {
+		scopes = []string{}
+	}
+	return CanonicalSHA256(map[string]any{
+		"action":          "create",
+		"name":            spec.Name,
+		"principal_class": spec.PrincipalClass,
+		"agent_id":        spec.AgentID,
+		"scopes":          scopes,
+		"expires_at":      spec.ExpiresAt,
+	})
+}
+
+func BuildAPIKeyDeletePayloadSHA256(id string) (string, error) {
+	return CanonicalSHA256(map[string]any{
+		"action": "delete",
+		"id":     strings.TrimSpace(id),
+	})
+}
+
+func BuildWebAuthnDeletePayloadSHA256(credentialID string) (string, error) {
+	return CanonicalSHA256(map[string]any{
+		"action":        ActionWebAuthnDelete,
+		"credential_id": strings.TrimSpace(credentialID),
+	})
 }
 
 type Challenge struct {

@@ -1004,11 +1004,12 @@ func TestExtendQuietHoursLiveKeepsHeldRowsHeldUntilNewResume(t *testing.T) {
 	dev := seedActiveDevice(t, store, resolver, "Pixel")
 	_, pubB64, _, authB64 := generateTestPhonePushKeys(t)
 	if _, err := store.UpsertDevicePush(ctx, &appdevice.UpsertDevicePushRequest{
-		DeviceID: dev.ID,
-		Provider: appdevice.PushProviderGateway,
-		Target:   "gw-quiet-extend",
-		P256DH:   pubB64,
-		Auth:     authB64,
+		DeviceID:         dev.ID,
+		Provider:         appdevice.PushProviderGateway,
+		Target:           "gw-quiet-extend",
+		P256DH:           pubB64,
+		Auth:             authB64,
+		NotificationTier: appdevice.NotificationTierAllFinished,
 	}, nil); err != nil {
 		t.Fatalf("upsert push: %v", err)
 	}

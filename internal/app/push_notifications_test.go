@@ -176,11 +176,12 @@ func setupUnifiedNotifyRig(t *testing.T, now time.Time) *unifiedNotifyRig {
 		t.Fatalf("create phone A: %v", err)
 	}
 	if _, err := store.UpsertDevicePush(ctx, &appdevice.UpsertDevicePushRequest{
-		DeviceID: phoneA.ID,
-		Provider: appdevice.PushProviderGateway,
-		Target:   "handle-a",
-		P256DH:   pubB64,
-		Auth:     authB64,
+		DeviceID:         phoneA.ID,
+		Provider:         appdevice.PushProviderGateway,
+		Target:           "handle-a",
+		P256DH:           pubB64,
+		Auth:             authB64,
+		NotificationTier: appdevice.NotificationTierAllFinished,
 	}, nil); err != nil {
 		t.Fatalf("upsert push A: %v", err)
 	}
@@ -196,11 +197,12 @@ func setupUnifiedNotifyRig(t *testing.T, now time.Time) *unifiedNotifyRig {
 		t.Fatalf("create phone B: %v", err)
 	}
 	if _, err := store.UpsertDevicePush(ctx, &appdevice.UpsertDevicePushRequest{
-		DeviceID: phoneB.ID,
-		Provider: appdevice.PushProviderGateway,
-		Target:   "handle-b",
-		P256DH:   pubB64,
-		Auth:     authB64,
+		DeviceID:         phoneB.ID,
+		Provider:         appdevice.PushProviderGateway,
+		Target:           "handle-b",
+		P256DH:           pubB64,
+		Auth:             authB64,
+		NotificationTier: appdevice.NotificationTierAllFinished,
 	}, nil); err != nil {
 		t.Fatalf("upsert push B: %v", err)
 	}

@@ -526,7 +526,7 @@ func TestAppAPIEndToEndLifecycle(t *testing.T) {
 		t.Fatalf("expected hub delta, got %s", deltaBytes)
 	}
 
-	invokeDeviceOpE2E(t, devicesReg, "devices.revoke", map[string]any{"id": pollBody.DeviceID})
+	invokeDeviceOpE2E(t, devicesReg, "devices.revoke", map[string]any{"id": pollBody.DeviceID, "force": true})
 
 	readCtx, readCancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer readCancel()

@@ -126,11 +126,12 @@ func TestTeamWorkAPIServiceBridgePushAndClarifications(t *testing.T) {
 		t.Fatalf("CreateBootstrapOwnerDevice: %v", err)
 	}
 	if _, err := devStore.UpsertDevicePush(ctx, &appdevice.UpsertDevicePushRequest{
-		DeviceID: phone.ID,
-		Provider: appdevice.PushProviderGateway,
-		Target:   "handle-1",
-		P256DH:   base64.RawURLEncoding.EncodeToString(phonePriv.PublicKey().Bytes()),
-		Auth:     base64.RawURLEncoding.EncodeToString(phoneAuth),
+		DeviceID:         phone.ID,
+		Provider:         appdevice.PushProviderGateway,
+		Target:           "handle-1",
+		P256DH:           base64.RawURLEncoding.EncodeToString(phonePriv.PublicKey().Bytes()),
+		Auth:             base64.RawURLEncoding.EncodeToString(phoneAuth),
+		NotificationTier: appdevice.NotificationTierAllFinished,
 	}, nil); err != nil {
 		t.Fatalf("UpsertDevicePush: %v", err)
 	}

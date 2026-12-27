@@ -9,15 +9,17 @@ import (
 )
 
 type OperationDeps struct {
-	Logger *slog.Logger
-	Ledger *Ledger
-	Prices *PriceRegistry
+	Logger       *slog.Logger
+	Ledger       *Ledger
+	Prices       *PriceRegistry
+	IsLocalModel func(modelDefID string) bool
 }
 
 type Operations struct {
-	logger *slog.Logger
-	ledger *Ledger
-	prices *PriceRegistry
+	logger       *slog.Logger
+	ledger       *Ledger
+	prices       *PriceRegistry
+	isLocalModel func(modelDefID string) bool
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
@@ -29,15 +31,17 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &Operations{
-		logger: logger,
-		ledger: deps.Ledger,
-		prices: deps.Prices,
+		logger:       logger,
+		ledger:       deps.Ledger,
+		prices:       deps.Prices,
+		isLocalModel: deps.IsLocalModel,
 	}, nil
 }
 
 func (o *Operations) Bindings() []operation.Binding {
 	return []operation.Binding{
 		{ID: operationStatus, Handle: o.status},
+		{ID: operationSummary, Handle: o.summary},
 		{ID: operationEntries, Handle: o.entries},
 		{ID: operationPrices, Handle: o.listPrices},
 		{ID: operationReconcile, Handle: o.reconcile},
@@ -78,8 +82,8 @@ func (o *Operations) status(ctx context.Context, call *operation.Call) (operatio
 			})
 		}
 	}
-	pools := make(map[string]any, 6)
-	for _, pool := range []string{PoolProactive, PoolSelfImprovement, PoolReviewer, PoolConsolidation, PoolTelephony, PoolImageGen} {
+	pools := make(map[string]any, 7)
+	for _, pool := range []string{PoolProactive, PoolSelfImprovement, PoolReviewer, PoolConsolidation, PoolTelephony, PoolImageGen, PoolTalk} {
 		pst, perr := o.ledger.PoolStatus(ctx, pool)
 		if perr != nil {
 			return operation.Result{}, moduleFailure(perr)
@@ -114,6 +118,44 @@ func (o *Operations) status(ctx context.Context, call *operation.Call) (operatio
 		"active_reservations":    st.ActiveReservations,
 		"pools":                  pools,
 		"rows":                   rows,
+	})
+}
+
+func (o *Operations) summary(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in struct {
+		Month string `json:"month"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	sum, err := o.ledger.Summary(ctx, in.Month, o.isLocalModel)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	rows := make([]map[string]any, 0, len(sum.Groups))
+	for i := range sum.Groups {
+		rows = append(rows, map[string]any{
+			"group":          sum.Groups[i].Group,
+			"label":          sum.Groups[i].Label,
+			"settled_micros": sum.Groups[i].SettledMicros,
+			"call_count":     sum.Groups[i].CallCount,
+		})
+	}
+	return operation.JSONResult(map[string]any{
+		"day":                         sum.Day,
+		"month":                       sum.Month,
+		"currency":                    sum.Currency,
+		"day_settled_micros":          sum.DaySettledMicros,
+		"day_reserved_micros":         sum.DayReservedMicros,
+		"month_settled_micros":        sum.MonthSettledMicros,
+		"month_reserved_micros":       sum.MonthReservedMicros,
+		"daily_budget_micros":         sum.DailyBudgetMicros,
+		"monthly_budget_micros":       sum.MonthlyBudgetMicros,
+		"pool_caps":                   sum.PoolCaps,
+		"has_unpriced_external_calls": sum.HasUnpricedExternalCalls,
+		"unpriced_external_models":    sum.UnpricedExternalModels,
+		"groups":                      sum.Groups,
+		"rows":                        rows,
 	})
 }
 

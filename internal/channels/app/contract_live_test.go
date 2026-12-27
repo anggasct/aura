@@ -155,6 +155,33 @@ func (liveContractConfigControl) GetConfig(context.Context, string) (*appchannel
 	}, nil
 }
 
+func (liveContractConfigControl) GetSettings(_ context.Context, canEdit bool) (*appchannel.SettingsReadModelResponse, error) {
+	return &appchannel.SettingsReadModelResponse{
+		ActiveRevision:       1,
+		GlobalRevision:       1,
+		ConfigMode:           "db_authoritative",
+		CanEdit:              canEdit,
+		PendingRestartFields: []string{},
+		ETag:                 `"rev-1"`,
+		Config:               map[string]any{},
+		Provenance:           map[string]any{},
+		SettingsPages:        []appchannel.SettingsPage{},
+		StatusBadges:         []appchannel.SettingsRuntimeBadge{},
+	}, nil
+}
+
+func (liveContractConfigControl) SurfaceIA(context.Context) (any, error) {
+	return map[string]any{"version": 1}, nil
+}
+
+func (liveContractConfigControl) ListChanges(context.Context, int, int64) (*appchannel.ConfigChangesResponse, error) {
+	return &appchannel.ConfigChangesResponse{ActiveRevision: 1, Changes: []appchannel.ConfigChangeEntry{}}, nil
+}
+
+func (liveContractConfigControl) UndoChange(context.Context, *appdevice.Device, int64, appchannel.ConfigUndoRequest) (*appchannel.ConfigApplyResponse, error) {
+	return &appchannel.ConfigApplyResponse{Revision: 3, ActiveRevision: 3, PendingRestartFields: []string{}}, nil
+}
+
 func (liveContractConfigControl) Validate(context.Context, appchannel.ConfigValidateRequest) (any, error) {
 	return map[string]any{"valid": true, "tier": 1, "issues": []any{}}, nil
 }

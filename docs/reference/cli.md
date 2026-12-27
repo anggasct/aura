@@ -85,7 +85,7 @@ These flags work with any `aura` command:
 
 | Command | Subcommands / Purpose |
 | --- | --- |
-| `aura devices` | `pair` (prints both **Phone** and **Other device** links; `--wait` prints the requesting device name, two-digit match number, and plain-word abilities and requires an explicit typed `yes` in a terminal; without a terminal it only waits for approval on another surface and never auto-approves), `list` (includes each device's `via` connection path — `relay`, `address`, or `local` — and `PUSH` notification status: `on (gateway)`, `on (unifiedpush)`, `unreachable`, or `off`), `status`, `rename`, `grant`, `revoke` — manage paired Web, Desktop, and Mobile devices |
+| `aura devices` | `pair` (prints both **Phone** and **Other device** links; `--wait` prints the requesting device name, two-digit match number, and plain-word abilities and requires an explicit typed `yes` in a terminal; without a terminal it only waits for approval on another surface and never auto-approves), `list` (includes each device's `via` connection path — `relay`, `address`, or `local` — and `PUSH` notification status: `on (gateway)`, `on (unifiedpush)`, `unreachable`, or `off`), `status`, `rename`, `grant`, `revoke` (enforces the last-sign-in-method lockout guard; pass `--force` on the host for recovery override) — manage paired Web, Desktop, and Mobile devices |
 | `aura web` | `login` — print a single-use 2-minute 16-character recovery sign-in code on the Aura server host (`POST /v1/app/web/cli-login/redeem`) |
 | `aura mesh` | `status`, `sync-now`, `peers-list`, `peers-approve`, `peers-revoke`, `failover` — manage encrypted multi-device sync |
 | `aura node` | `pair` (prints the two-digit match number while waiting for owner approval), `run`, `status`, `actions validate` — run the headless desktop node companion on a secondary computer |
@@ -125,7 +125,7 @@ These flags work with any `aura` command:
 | `aura proactive` | Manage proactive background checks, briefs, and triggers |
 | `aura broadcast` | Inspect and send owner notifications |
 | `aura models` | Inspect active model routes and provider health status |
-| `aura usage` | Inspect spending totals (using `owner.timezone` day/month windows), per-persona breakdowns, prices, and entries |
+| `aura usage` | Inspect spending totals (using `owner.timezone` day/month windows), six-category monthly cost summaries (`summary`), per-persona breakdowns, prices, and entries |
 | `aura limitations` | Inspect, report, and triage recorded assistant limitations |
 | `aura evals` | Manage and run capability evaluation checks |
 | `aura benchmarks` | Capture conversation replay fixtures and run regression checks |

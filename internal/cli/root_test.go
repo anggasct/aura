@@ -95,7 +95,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"talk":         {"configure", "sessions", "status"},
 		"telephony":    {"call-outbound", "call-owner", "calls", "configure", "hangup", "status", "takeover", "transcript"},
 		"todo":         {"clear", "show"},
-		"usage":        {"entries", "prices", "reconcile", "status"},
+		"usage":        {"entries", "prices", "reconcile", "status", "summary"},
 		"voice":        {"configure", "join", "leave", "speak", "status", "transcribe"},
 		"web":          {"login"},
 		"workflow":     {"approve", "cancel", "definitions", "inspect", "proposal", "proposals", "runs", "save-routine", "signal", "start", "validate"},

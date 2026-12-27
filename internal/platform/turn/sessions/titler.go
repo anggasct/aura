@@ -30,6 +30,7 @@ type SessionTitleStore interface {
 type SessionTitlerDeps struct {
 	Store        SessionTitleStore
 	ResolveModel func(ctx context.Context) (llm.LLM, error)
+	WrapContext  func(ctx context.Context, sessionID string) context.Context
 	OnTitled     func(ownerID, sessionID, title string)
 	Logger       *slog.Logger
 	Timeout      time.Duration
@@ -45,6 +46,7 @@ type titleJob struct {
 type SessionTitler struct {
 	store        SessionTitleStore
 	resolveModel func(ctx context.Context) (llm.LLM, error)
+	wrapContext  func(ctx context.Context, sessionID string) context.Context
 	onTitled     func(ownerID, sessionID, title string)
 	logger       *slog.Logger
 	timeout      time.Duration
@@ -68,6 +70,7 @@ func NewSessionTitler(deps SessionTitlerDeps) (*SessionTitler, error) {
 	return &SessionTitler{
 		store:        deps.Store,
 		resolveModel: deps.ResolveModel,
+		wrapContext:  deps.WrapContext,
 		onTitled:     deps.OnTitled,
 		logger:       logger,
 		timeout:      timeout,
@@ -203,6 +206,9 @@ func (t *SessionTitler) generateWithModel(ctx context.Context, model llm.LLM, jo
 		},
 	}
 	ctx = llm.EnsureSessionID(ctx, cmp.Or(job.SessionID, "bg:session-title"))
+	if t.wrapContext != nil {
+		ctx = t.wrapContext(ctx, job.SessionID)
+	}
 	var out strings.Builder
 	for resp, err := range model.GenerateContent(ctx, req, false) {
 		if err != nil {

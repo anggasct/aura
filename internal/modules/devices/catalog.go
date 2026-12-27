@@ -104,6 +104,12 @@ func Catalog() operation.Catalog {
 						MaxLength: 12,
 						Summary:   "device id",
 					},
+					{
+						Name:     "force",
+						Kind:     operation.KindBoolean,
+						Summary:  "allow revoking the last sign-in method from the host terminal",
+						Surfaces: []operation.Surface{operation.SurfaceCLI},
+					},
 				},
 				Output: recordFieldsOutput("id", "name", "revoked_at"),
 			},

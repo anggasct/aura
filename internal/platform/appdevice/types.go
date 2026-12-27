@@ -90,6 +90,9 @@ const (
 	PushCheckResultArrived  = "arrived"
 	PushCheckResultNotShown = "not_shown"
 
+	NotificationTierNeedsMe     = "needs_me"
+	NotificationTierAllFinished = "all_finished"
+
 	AttachmentKindImage = "image"
 	AttachmentKindAudio = "audio"
 	AttachmentKindFile  = "file"
@@ -162,6 +165,16 @@ func ValidatePlatform(raw string) (string, error) {
 	return p, nil
 }
 
+func ValidateNotificationTier(raw string) (string, error) {
+	tier := strings.ToLower(strings.TrimSpace(raw))
+	switch tier {
+	case NotificationTierNeedsMe, NotificationTierAllFinished:
+		return tier, nil
+	default:
+		return "", invalidArg("unsupported notification_tier: " + raw)
+	}
+}
+
 func ValidateDeviceRole(raw string) (string, error) {
 	role := strings.ToLower(strings.TrimSpace(raw))
 	switch role {
@@ -205,6 +218,7 @@ type Device struct {
 	PushRegisteredAt    time.Time `json:"-"`
 	PushCheckedAt       time.Time `json:"-"`
 	PushCheckResult     string    `json:"-"`
+	NotificationTier    string    `json:"notification_tier,omitempty"`
 	PairedAt            time.Time `json:"paired_at"`
 	LastSeenAt          time.Time `json:"last_seen_at"`
 	IdleExpiresAt       time.Time `json:"idle_expires_at"`
@@ -335,19 +349,21 @@ type ApprovalChallenge struct {
 }
 
 type DevicePushStatus struct {
-	State       string `json:"state"`
-	Provider    string `json:"provider,omitempty"`
-	CheckedAt   string `json:"checked_at,omitempty"`
-	CheckResult string `json:"check_result,omitempty"`
+	State            string `json:"state"`
+	Provider         string `json:"provider,omitempty"`
+	CheckedAt        string `json:"checked_at,omitempty"`
+	CheckResult      string `json:"check_result,omitempty"`
+	NotificationTier string `json:"notification_tier,omitempty"`
 }
 
 type UpsertDevicePushRequest struct {
-	DeviceID    string
-	Provider    string
-	Environment string
-	Target      string
-	P256DH      string
-	Auth        string
+	DeviceID         string
+	Provider         string
+	Environment      string
+	Target           string
+	P256DH           string
+	Auth             string
+	NotificationTier string
 }
 
 type PushDelivery struct {

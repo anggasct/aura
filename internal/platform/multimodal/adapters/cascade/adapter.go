@@ -429,7 +429,9 @@ func (s *cascadeSession) handleAudioTurn(ctx context.Context, gen uint64, pcm []
 				AgentID:        s.cfg.AgentID,
 				PrincipalID:    s.cfg.OwnerID,
 				PrincipalClass: "owner",
+				BudgetPool:     usage.PoolTalk,
 				ScopeKey:       "talk_session:" + s.cfg.SessionID,
+				SessionID:      s.cfg.SessionID,
 			},
 		})
 		if err != nil {
@@ -549,8 +551,9 @@ func (s *cascadeSession) runModelAndSpeak(ctx context.Context, gen uint64, conte
 		AgentID:        s.cfg.AgentID,
 		PrincipalID:    s.cfg.OwnerID,
 		PrincipalClass: "owner",
-		BudgetPool:     usage.PoolChat,
+		BudgetPool:     usage.PoolTalk,
 		ScopeKey:       "talk_session:" + s.cfg.SessionID,
+		SessionID:      s.cfg.SessionID,
 	})
 	callCtx = model.EnsureSessionID(callCtx, "bg:cascade:"+cmp.Or(s.cfg.SessionID, "session"))
 	var assistantText strings.Builder
@@ -652,7 +655,9 @@ func (s *cascadeSession) synthesizeAudio(ctx context.Context, gen uint64, text s
 			AgentID:        s.cfg.AgentID,
 			PrincipalID:    s.cfg.OwnerID,
 			PrincipalClass: "owner",
+			BudgetPool:     usage.PoolTalk,
 			ScopeKey:       "talk_session:" + s.cfg.SessionID,
+			SessionID:      s.cfg.SessionID,
 		},
 	})
 	if err != nil {

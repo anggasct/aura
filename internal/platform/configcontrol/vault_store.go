@@ -23,23 +23,33 @@ const (
 	DraftMasterKeySize       = 32
 )
 
+type SecretUsage struct {
+	Kind  string `json:"kind"`
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
 type SecretMeta struct {
-	Name        string    `json:"name"`
-	Configured  bool      `json:"configured"`
-	Fingerprint string    `json:"fingerprint"`
-	KeyVersion  int       `json:"key_version"`
-	MeshScope   string    `json:"mesh_scope"`
-	UpdatedAt   time.Time `json:"updated_at"`
-	UpdatedBy   string    `json:"updated_by"`
+	Name        string        `json:"name"`
+	Configured  bool          `json:"configured"`
+	Fingerprint string        `json:"fingerprint"`
+	KeyVersion  int           `json:"key_version"`
+	MeshScope   string        `json:"mesh_scope"`
+	UpdatedAt   time.Time     `json:"updated_at"`
+	UpdatedBy   string        `json:"updated_by"`
+	LastUsedDay string        `json:"last_used_day,omitempty"`
+	UsedBy      []SecretUsage `json:"used_by,omitempty"`
 }
 
 type SecretStore struct {
-	db      *sql.DB
-	mu      sync.RWMutex
-	cacheMu sync.Mutex
-	kek     []byte
-	vault   *secret.Vault
-	clock   func() time.Time
+	db          *sql.DB
+	mu          sync.RWMutex
+	cacheMu     sync.Mutex
+	lastUsedMu  sync.Mutex
+	lastUsedDay map[string]string
+	kek         []byte
+	vault       *secret.Vault
+	clock       func() time.Time
 }
 
 type SecretStoreOptions struct {
@@ -62,10 +72,11 @@ func NewSecretStore(db *sql.DB, opts SecretStoreOptions) (*SecretStore, error) {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
 	return &SecretStore{
-		db:    db,
-		kek:   kekCopy,
-		vault: opts.Vault,
-		clock: clock,
+		db:          db,
+		lastUsedDay: make(map[string]string),
+		kek:         kekCopy,
+		vault:       opts.Vault,
+		clock:       clock,
 	}, nil
 }
 
@@ -167,7 +178,7 @@ func (s *SecretStore) refreshCacheKey(ctx context.Context, name string) {
 	}
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
-	val, err := s.Get(ctx, name)
+	val, err := s.getRaw(ctx, name)
 	if err == nil {
 		s.vault.Set("vault:"+name, val)
 		return
@@ -177,7 +188,7 @@ func (s *SecretStore) refreshCacheKey(ctx context.Context, name string) {
 	}
 }
 
-func (s *SecretStore) Get(ctx context.Context, name string) (string, error) {
+func (s *SecretStore) getRaw(ctx context.Context, name string) (string, error) {
 	if !secret.ValidVaultName(name) {
 		return "", errorf(ErrorCodeInvalidArgument, "invalid vault secret name")
 	}
@@ -202,9 +213,57 @@ func (s *SecretStore) Get(ctx context.Context, name string) (string, error) {
 	return string(plain), nil
 }
 
+func (s *SecretStore) touchLastUsedDay(ctx context.Context, name string) {
+	if s == nil || s.db == nil || name == "" {
+		return
+	}
+	today := s.clock().UTC().Format("2006-01-02")
+	s.lastUsedMu.Lock()
+	if s.lastUsedDay[name] == today {
+		s.lastUsedMu.Unlock()
+		return
+	}
+	s.lastUsedMu.Unlock()
+
+	if _, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE secret_vault
+		SET last_used_day = ?
+		WHERE name = ? AND last_used_day <> ?`,
+		today, name, today,
+	); err != nil {
+		return
+	}
+	mark := func() {
+		s.lastUsedMu.Lock()
+		if s.lastUsedDay == nil {
+			s.lastUsedDay = make(map[string]string)
+		}
+		s.lastUsedDay[name] = today
+		s.lastUsedMu.Unlock()
+	}
+	if dbsqlite.InTx(ctx, s.db) {
+		dbsqlite.AfterCommit(ctx, s.db, mark)
+	} else {
+		mark()
+	}
+}
+
+func (s *SecretStore) Get(ctx context.Context, name string) (string, error) {
+	val, err := s.getRaw(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	s.touchLastUsedDay(ctx, name)
+	return val, nil
+}
+
+func (s *SecretStore) GetWithoutTouch(ctx context.Context, name string) (string, error) {
+	return s.getRaw(ctx, name)
+}
+
 func (s *SecretStore) List(ctx context.Context) ([]SecretMeta, error) {
 	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `
-		SELECT name, fingerprint, key_version, mesh_scope, updated_at, updated_by
+		SELECT name, fingerprint, key_version, mesh_scope, updated_at, updated_by, last_used_day
 		FROM secret_vault
 		ORDER BY name ASC`)
 	if err != nil {
@@ -216,7 +275,7 @@ func (s *SecretStore) List(ctx context.Context) ([]SecretMeta, error) {
 	for rows.Next() {
 		var m SecretMeta
 		var updatedRaw string
-		if err := rows.Scan(&m.Name, &m.Fingerprint, &m.KeyVersion, &m.MeshScope, &updatedRaw, &m.UpdatedBy); err != nil {
+		if err := rows.Scan(&m.Name, &m.Fingerprint, &m.KeyVersion, &m.MeshScope, &updatedRaw, &m.UpdatedBy, &m.LastUsedDay); err != nil {
 			return nil, wrapError(ErrorCodeUnavailable, "scan secret_vault", err)
 		}
 		m.Configured = true
@@ -245,6 +304,9 @@ func (s *SecretStore) Delete(ctx context.Context, name string) error {
 	}
 	readCtx := dbsqlite.WithoutTx(context.WithoutCancel(ctx))
 	dbsqlite.AfterCommit(ctx, s.db, func() {
+		s.lastUsedMu.Lock()
+		delete(s.lastUsedDay, name)
+		s.lastUsedMu.Unlock()
 		s.refreshCacheKey(readCtx, name)
 	})
 	return nil

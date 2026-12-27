@@ -38,6 +38,7 @@ const (
 	ErrorCodeCLILoginLocked        ErrorCode = "cli_login_locked"
 	ErrorCodeWebSessionNotFound    ErrorCode = "web_session_not_found"
 	ErrorCodeMeshDisabled          ErrorCode = "mesh_disabled"
+	ErrorCodeLastSignInMethod      ErrorCode = "last_signin_method"
 )
 
 func invalidArg(msg string) error {
