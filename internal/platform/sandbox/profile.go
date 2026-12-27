@@ -40,7 +40,15 @@ func (p Profile) workingDirReadOnly() bool {
 }
 
 func (p Profile) scratchDir() bool {
-	return p == ProfileConnector
+	return p == ProfileConnector || p == ProfileReadOnly
+}
+
+func ReadOnlyScratchSupported() bool {
+	primitives, err := Negotiate()
+	if err != nil {
+		return false
+	}
+	return Require(primitives) == nil && ProfileReadOnly.scratchDir()
 }
 
 func (p Profile) requireLimits(limits *Limits) error {

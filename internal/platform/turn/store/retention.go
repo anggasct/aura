@@ -114,6 +114,14 @@ func (s *TurnStore) sessionsWithRecentEventsBatch(ctx context.Context, batch []s
 }
 
 func (s *TurnStore) ExpiredCronSessions(ctx context.Context, before time.Time, afterAt, afterID string, limit int) ([]SessionCursor, error) {
+	return s.expiredSessionsByGlob(ctx, "cron:*", before, afterAt, afterID, limit)
+}
+
+func (s *TurnStore) ExpiredCronTestSessions(ctx context.Context, before time.Time, afterAt, afterID string, limit int) ([]SessionCursor, error) {
+	return s.expiredSessionsByGlob(ctx, "cron:test:*", before, afterAt, afterID, limit)
+}
+
+func (s *TurnStore) expiredSessionsByGlob(ctx context.Context, glob string, before time.Time, afterAt, afterID string, limit int) ([]SessionCursor, error) {
 	if before.IsZero() {
 		return nil, fault.New(ErrorCodeInvalidArgument, "retention cutoff must not be zero")
 	}
@@ -124,13 +132,13 @@ func (s *TurnStore) ExpiredCronSessions(ctx context.Context, before time.Time, a
 	query := `
 		SELECT id, substr(updated_at, 1, 19)
 		FROM session
-		WHERE id GLOB 'cron:*'
+		WHERE id GLOB ?
 		  AND substr(updated_at, 1, 19) < ?
 		  AND NOT EXISTS (
 			SELECT 1 FROM runtime_event e
 			WHERE e.session_id = session.id AND substr(e.created_at, 1, 19) >= ?
 		  )`
-	args := []any{cutoffSecond, cutoffSecond}
+	args := []any{glob, cutoffSecond, cutoffSecond}
 	if afterAt != "" || afterID != "" {
 		query += ` AND (substr(updated_at, 1, 19) > ? OR (substr(updated_at, 1, 19) = ? AND id > ?))`
 		args = append(args, afterAt, afterAt, afterID)

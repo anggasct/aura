@@ -260,6 +260,8 @@ var restoreTableRegistry = []RestoreTableRule{
 	{Table: "app_config_challenge", Owner: "configcontrol", Group: GroupWaitingClear, OrphanPolicy: OrphanClearOnRestore},
 	{Table: "app_system_update_challenge", Owner: "configcontrol", Group: GroupWaitingClear, OrphanPolicy: OrphanClearOnRestore},
 	{Table: "home_rule_pending_timer", Owner: "smarthome", Group: GroupWaitingClear, OrphanPolicy: OrphanClearOnRestore},
+	{Table: "scheduled_reminder_delivery", Owner: "schedule", Group: GroupWaitingClear, OrphanPolicy: OrphanClearOnRestore},
+	{Table: "automation_test", Owner: "schedule", Group: GroupWaitingClear, OrphanPolicy: OrphanClearOnRestore},
 
 	{Table: "durable_run", Owner: "durablesqlite", Group: GroupWaitingMoved, OrphanPolicy: OrphanMarkTerminal},
 	{Table: "durable_action", Owner: "durablesqlite", Group: GroupWaitingMoved, OrphanPolicy: OrphanMarkTerminal},

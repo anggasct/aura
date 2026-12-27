@@ -12,6 +12,7 @@ const (
 	pushEncryptedV2StepVersion    = 143
 	webSignInV2StepVersion        = 147
 	notificationTierStepVersion   = 166
+	pushReminderEventStepVersion  = 171
 )
 
 const schemaStepSQL = `
@@ -424,6 +425,56 @@ ALTER TABLE app_device_push
     CHECK (notification_tier IN ('needs_me', 'all_finished'));
 `
 
+const pushReminderEventStepSQL = `
+CREATE TABLE app_push_delivery_v171 (
+    id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0),
+    device_id TEXT NOT NULL REFERENCES app_device(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL CHECK (event_type IN (
+        'approval', 'clarification', 'turn_completed', 'proactive_alert',
+        'incoming_call', 'job_failed', 'resolved', 'test', 'reminder'
+    )),
+    ref_id TEXT NOT NULL CHECK (length(trim(ref_id)) > 0),
+    priority TEXT NOT NULL CHECK (priority IN ('normal', 'time_sensitive', 'urgent')),
+    collapse_key TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL CHECK (state IN (
+        'pending', 'held', 'sent', 'shown', 'not_shown', 'failed', 'superseded', 'fallback_sent'
+    )),
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    not_before TEXT NOT NULL DEFAULT '',
+    last_error_code TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL DEFAULT '',
+    sent_at TEXT NOT NULL DEFAULT '',
+    acked_at TEXT NOT NULL DEFAULT '',
+    fallback_after TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0)
+);
+
+INSERT INTO app_push_delivery_v171 (
+    id, device_id, event_type, ref_id, priority, collapse_key,
+    state, attempts, not_before, last_error_code,
+    title, text, expires_at, sent_at, acked_at, fallback_after,
+    created_at, updated_at
+)
+SELECT
+    id, device_id, event_type, ref_id, priority, collapse_key,
+    state, attempts, not_before, last_error_code,
+    title, text, expires_at, sent_at, acked_at, fallback_after,
+    created_at, updated_at
+FROM app_push_delivery;
+
+DROP TABLE app_push_delivery;
+ALTER TABLE app_push_delivery_v171 RENAME TO app_push_delivery;
+
+CREATE INDEX app_push_delivery_pending_idx ON app_push_delivery(state, not_before);
+
+CREATE INDEX app_push_delivery_collapse_idx
+    ON app_push_delivery(device_id, collapse_key, state)
+    WHERE collapse_key <> '';
+`
+
 func Schema() dbsqlite.SchemaOwner {
 	return dbsqlite.StaticSchema{
 		Name: "appdevice",
@@ -464,6 +515,11 @@ func Schema() dbsqlite.SchemaOwner {
 			{
 				Version: notificationTierStepVersion,
 				SQL:     notificationTierStepSQL,
+			},
+			{
+				Version:            pushReminderEventStepVersion,
+				SQL:                pushReminderEventStepSQL,
+				DisableForeignKeys: true,
 			},
 		},
 	}

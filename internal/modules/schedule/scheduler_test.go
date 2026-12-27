@@ -76,6 +76,9 @@ func (s *fakeJobStore) ConfirmJob(_ context.Context, req *JobConfirmRequest) (Jo
 		return Job{}, Errorf(ErrorCodeOccurrenceConflict, "schedule job changed after the preview")
 	}
 	current.Tainted, current.TaintSource = false, ""
+	if current.State == JobNeedsCheck {
+		current.State = JobActive
+	}
 	if req.Context != "" {
 		current.Context = req.Context
 	}

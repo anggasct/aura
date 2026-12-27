@@ -4815,6 +4815,15 @@ func runSessionRetentionAfterPrune(db *sql.DB, turns *turnstore.TurnStore, artif
 		if err != nil {
 			return total, err
 		}
+		testBefore := before
+		if runRetention > schedule.TestSessionRetention {
+			testBefore = before.Add(runRetention - schedule.TestSessionRetention)
+		}
+		testReport, err := schedule.PruneTestSessions(ctx, db, schedOpts, testBefore, durablesqlite.DefaultRetentionBatch)
+		total += testReport.DeletedSessions
+		if err != nil {
+			return total, err
+		}
 		occBefore := before
 		if occurrenceRetention > 0 && runRetention > 0 {
 			occBefore = before.Add(runRetention - occurrenceRetention)
@@ -5597,27 +5606,28 @@ func newEmailHandoffNotifier(adapters []approvalAdapter) email.HandoffNotifier {
 }
 
 type channelBuildContext struct {
-	cfg             *appconfig.Config
-	router          *auraagent.Router
-	db              *sql.DB
-	artifactRoot    string
-	visionSvc       *vision.Service
-	speechIntake    *speech.Intake
-	speechService   *speech.Service
-	liveVoiceActive bool
-	liveVoiceRouter *discordLiveVoiceRouter
-	owners          *principal.Resolver
-	principalRec    *telemetry.PrincipalRecorder
-	accessRec       *telemetry.AccessRecorder
-	ingressRec      *telemetry.IngressRecorder
-	runs            *erasureRuns
-	commands        *command.Dispatcher
-	reviewerUndo    approval.ReviewerUndoHandler
-	haltGate        halt.Gate
-	botsGate        access.BotGate
-	handoffGate     access.HandoffGate
-	handoffMessages access.HandoffMessageStore
-	logger          *slog.Logger
+	cfg              *appconfig.Config
+	router           *auraagent.Router
+	db               *sql.DB
+	artifactRoot     string
+	visionSvc        *vision.Service
+	speechIntake     *speech.Intake
+	speechService    *speech.Service
+	liveVoiceActive  bool
+	liveVoiceRouter  *discordLiveVoiceRouter
+	owners           *principal.Resolver
+	principalRec     *telemetry.PrincipalRecorder
+	accessRec        *telemetry.AccessRecorder
+	ingressRec       *telemetry.IngressRecorder
+	runs             *erasureRuns
+	commands         *command.Dispatcher
+	reviewerUndo     approval.ReviewerUndoHandler
+	reminderAnswerer func(ctx context.Context, occurrenceID, answer string) (string, error)
+	haltGate         halt.Gate
+	botsGate         access.BotGate
+	handoffGate      access.HandoffGate
+	handoffMessages  access.HandoffMessageStore
+	logger           *slog.Logger
 }
 
 type serverChannelResult struct {
@@ -5656,16 +5666,17 @@ func buildServerChannelsWithSpeech(ctx context.Context, cfg *appconfig.Config, r
 }
 
 type serverChannelExtra struct {
-	sharedVision    *vision.Service
-	speechIntake    *speech.Intake
-	speechService   *speech.Service
-	liveVoiceActive bool
-	liveVoiceRouter *discordLiveVoiceRouter
-	reviewerUndo    approval.ReviewerUndoHandler
-	haltGate        halt.Gate
-	botsGate        access.BotGate
-	handoffGate     access.HandoffGate
-	handoffMessages access.HandoffMessageStore
+	sharedVision     *vision.Service
+	speechIntake     *speech.Intake
+	speechService    *speech.Service
+	liveVoiceActive  bool
+	liveVoiceRouter  *discordLiveVoiceRouter
+	reviewerUndo     approval.ReviewerUndoHandler
+	reminderAnswerer func(ctx context.Context, occurrenceID, answer string) (string, error)
+	haltGate         halt.Gate
+	botsGate         access.BotGate
+	handoffGate      access.HandoffGate
+	handoffMessages  access.HandoffMessageStore
 }
 
 func buildServerChannelsWithOptions(ctx context.Context, cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, extra *serverChannelExtra) (serverChannelResult, error) {
@@ -5689,6 +5700,7 @@ func buildServerChannelsWithOptions(ctx context.Context, cfg *appconfig.Config, 
 			return serverChannelResult{}, err
 		}
 		bc.reviewerUndo = extra.reviewerUndo
+		bc.reminderAnswerer = extra.reminderAnswerer
 		bc.haltGate = extra.haltGate
 		bc.botsGate = extra.botsGate
 		bc.handoffGate = extra.handoffGate
@@ -5880,6 +5892,7 @@ func buildDiscordAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channel
 			Speech:            discordSpeech,
 			LiveVoice:         liveVoiceDeps,
 			ReviewerUndo:      bc.reviewerUndo,
+			ReminderAnswerer:  bc.reminderAnswerer,
 			HaltGate:          bc.haltGate,
 			HaltedRecorder:    turnstore.NewEventStore(bc.db),
 			OnAdmitted: func(ctx context.Context, class principal.Class) {
@@ -6049,6 +6062,7 @@ func buildTelegramAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channe
 			Access:            &settings,
 			OwnerLocation:     ownerLoc,
 			ReviewerUndo:      bc.reviewerUndo,
+			ReminderAnswerer:  bc.reminderAnswerer,
 			HaltGate:          bc.haltGate,
 			HaltedRecorder:    turnstore.NewEventStore(bc.db),
 			OnAdmitted: func(ctx context.Context, class principal.Class) {
@@ -7265,6 +7279,9 @@ type appWorkspaceWiring struct {
 	smarthomeMod           *smarthome.Module
 	ambientMod             *ambient.Module
 	homeCoalescer          *appchannel.HomeEventCoalescer
+	scheduleMod            *schedule.Module
+	proactiveMod           *proactive.Module
+	goalsMod               *goals.Module
 	memoryMod              *memory.Module
 	memoryConsSvc          *memoryconsolidation.Service
 	profileMod             *profile.Module
@@ -8976,6 +8993,7 @@ func buildAppChannel(
 			WorkspaceCheckpoints: wsCheckpoints,
 			SecretRedactor:       secretVault,
 			DraftKeys:            draftKeyStore,
+			Automations:          newAppAutomationsService(wsWiring, approvalCards, cfg, logger),
 			Backups:              backupSvc,
 			Logger:               logger,
 		},
@@ -12464,12 +12482,17 @@ func (w *scheduleWorkflows) start(ctx context.Context, req *schedule.TurnRequest
 }
 
 type engineTurnRunner struct {
-	engine      cronTurnEngine
-	sessions    turnstore.SessionService
-	taintReader turnstore.TaintReader
-	workflows   *scheduleWorkflows
-	webTools    schedule.WebToolsOffered
-	personas    *auraagent.Registry
+	engine           cronTurnEngine
+	sessions         turnstore.SessionService
+	taintReader      turnstore.TaintReader
+	workflows        *scheduleWorkflows
+	webTools         schedule.WebToolsOffered
+	personas         *auraagent.Registry
+	ledger           *usage.Ledger
+	liveCfg          *atomic.Pointer[appconfig.Config]
+	securityPolicy   *security.Policy
+	sandboxSupported bool
+	clock            func() time.Time
 }
 
 const webOnlyUnavailableCode = string(turn.ErrorCodeWebOnlyUnavailable)
@@ -12552,59 +12575,223 @@ func (r *engineTurnRunner) RunTurn(ctx context.Context, req *schedule.TurnReques
 			return schedule.TurnResult{}, err
 		}
 	}
-	turnReq := scheduledTurn(req)
+	now := time.Now().UTC()
+	if r.clock != nil {
+		now = r.clock().UTC()
+	}
+	turnReq := r.scheduledTurn(ctx, req, now)
+	if r.ledger != nil && req.MaxCostMicros > 0 && turnReq.BudgetScopeKey != "" {
+		if capErr := r.ledger.SetScopeCap(ctx, turnReq.BudgetScopeKey, req.MaxCostMicros); capErr != nil {
+			return schedule.TurnResult{}, capErr
+		}
+	}
+	startedAt := time.Now()
 	var stream []terminal.Event
 	var turnID string
+	var mergedTel turn.RunTelemetrySnapshot
+	var streamErr error
 	for event, err := range r.engine.Run(ctx, turnReq) {
 		if err != nil {
 			if fault.HasCode(err, turn.ErrorCodeRuntimeOverloaded) {
 				return schedule.TurnResult{}, schedule.Errorf(schedule.ErrorCodeRuntimeOverloaded, "runtime is overloaded")
 			}
-			return schedule.TurnResult{}, err
+			streamErr = err
+			break
 		}
 		if turnID == "" {
 			turnID = event.TurnID
 		}
+		if event.Kind == turn.EventKindAutomationTelemetry && len(event.Payload) > 0 {
+			var snap turn.RunTelemetrySnapshot
+			if uErr := json.Unmarshal(event.Payload, &snap); uErr == nil {
+				mergedTel.Merge(&snap)
+			}
+		}
 		stream = append(stream, terminal.Event{Kind: event.Kind, Author: event.Author, TurnID: event.TurnID, Payload: event.Payload})
+	}
+	durationMS := time.Since(startedAt).Milliseconds()
+	var costMicros int64
+	if r.ledger != nil && req.MaxCostMicros > 0 && turnReq.BudgetScopeKey != "" {
+		if st, sErr := r.ledger.ScopeStatus(ctx, turnReq.BudgetScopeKey); sErr == nil && st != nil {
+			costMicros = st.UsedMicros()
+		}
+	}
+	if costMicros == 0 && mergedTel.CostMicros > 0 {
+		costMicros = mergedTel.CostMicros
+	}
+	if streamErr != nil {
+		if fault.HasCode(streamErr, usage.ErrorCodeScopeBudgetExceeded) {
+			return schedule.TurnResult{
+				TurnID:           turnID,
+				Succeeded:        false,
+				SafeErrorCode:    string(schedule.ErrorCodeCostLimitReached),
+				CostLimitReached: true,
+				Tainted:          r.isTainted(ctx, turnReq, stream),
+				CostMicros:       costMicros,
+				DurationMS:       durationMS,
+				ToolErrorCount:   mergedTel.ToolErrorCount,
+				ToolTimeoutCount: mergedTel.ToolTimeoutCount,
+				ToolRefusalCount: mergedTel.ToolRefusalCount,
+				Truncated:        true,
+				WouldAsk:         mergedTel.WouldAsk,
+			}, nil
+		}
+		if fault.HasCode(streamErr, usage.ErrorCodeBudgetExceeded) || fault.HasCode(streamErr, turn.ErrorCodeBudgetExhausted) {
+			return schedule.TurnResult{
+				TurnID:           turnID,
+				Succeeded:        false,
+				SafeErrorCode:    "budget_exhausted",
+				BudgetExhausted:  true,
+				Tainted:          r.isTainted(ctx, turnReq, stream),
+				CostMicros:       costMicros,
+				DurationMS:       durationMS,
+				ToolErrorCount:   mergedTel.ToolErrorCount,
+				ToolTimeoutCount: mergedTel.ToolTimeoutCount,
+				ToolRefusalCount: mergedTel.ToolRefusalCount,
+				Truncated:        true,
+				WouldAsk:         mergedTel.WouldAsk,
+			}, nil
+		}
+		if fault.HasCode(streamErr, schedule.ErrorCodeParkedLimitReached) || fault.HasCode(streamErr, toolbroker.ResultParkedLimitReached) {
+			return schedule.TurnResult{
+				TurnID:           turnID,
+				Succeeded:        false,
+				SafeErrorCode:    string(schedule.ErrorCodeParkedLimitReached),
+				Tainted:          r.isTainted(ctx, turnReq, stream),
+				CostMicros:       costMicros,
+				DurationMS:       durationMS,
+				ToolErrorCount:   mergedTel.ToolErrorCount,
+				ToolTimeoutCount: mergedTel.ToolTimeoutCount,
+				ToolRefusalCount: mergedTel.ToolRefusalCount,
+				Truncated:        mergedTel.Truncated,
+				WouldAsk:         mergedTel.WouldAsk,
+			}, nil
+		}
+		return schedule.TurnResult{}, streamErr
 	}
 	text, _, terminalReached := terminal.PlainRenderer{}.RenderTurn(stream)
 	if !terminalReached {
 		return schedule.TurnResult{}, errors.New("turn stream ended before a terminal event")
 	}
 	completed := false
+	var failCode string
 	for _, event := range stream {
-		if event.Kind == turn.EventKindTurnCompleted {
+		switch event.Kind {
+		case turn.EventKindTurnCompleted:
 			completed = true
+		case turn.EventKindTurnFailed:
+			var payload struct {
+				Code string `json:"code"`
+			}
+			if json.Unmarshal(event.Payload, &payload) == nil && payload.Code != "" {
+				failCode = payload.Code
+			}
 		}
 	}
-	result := schedule.TurnResult{TurnID: turnID, Text: text, Succeeded: completed, Tainted: r.isTainted(ctx, turnReq, stream)}
+	result := schedule.TurnResult{
+		TurnID:                 turnID,
+		Text:                   text,
+		Succeeded:              completed,
+		Tainted:                r.isTainted(ctx, turnReq, stream),
+		CostMicros:             costMicros,
+		DurationMS:             durationMS,
+		ToolErrorCount:         mergedTel.ToolErrorCount,
+		ToolTimeoutCount:       mergedTel.ToolTimeoutCount,
+		ToolRefusalCount:       mergedTel.ToolRefusalCount,
+		Truncated:              mergedTel.Truncated,
+		AutomationResultCalled: mergedTel.AutomationResultCalled,
+		AutomationResultTell:   mergedTel.AutomationResultTell,
+		AutomationResultText:   mergedTel.AutomationResultText,
+		AutomationResultReason: mergedTel.AutomationResultReason,
+		WouldAsk:               mergedTel.WouldAsk,
+	}
 	if !completed {
-		result.SafeErrorCode = "turn_failed"
+		result.SafeErrorCode = cmp.Or(failCode, "turn_failed")
+		switch result.SafeErrorCode {
+		case string(usage.ErrorCodeScopeBudgetExceeded), string(schedule.ErrorCodeCostLimitReached):
+			result.SafeErrorCode = string(schedule.ErrorCodeCostLimitReached)
+			result.CostLimitReached = true
+		case string(usage.ErrorCodeBudgetExceeded), string(turn.ErrorCodeBudgetExhausted):
+			result.BudgetExhausted = true
+		}
 	}
 	return result, nil
 }
 
-func scheduledTurn(req *schedule.TurnRequest) *turn.TurnRequest {
+func (r *engineTurnRunner) readOnlyExecAllowed(ctx context.Context) bool {
+	if !r.sandboxSupported {
+		return false
+	}
+	if r.securityPolicy != nil && r.securityPolicy.UnconfinedFor(ctx, principal.ClassOwner, turn.OriginSchedule) {
+		return false
+	}
+	return true
+}
+
+func (r *engineTurnRunner) maxParkedRuns() int {
+	if r.liveCfg != nil {
+		if cfg := r.liveCfg.Load(); cfg != nil {
+			return cfg.Scheduler.EffectiveMaxParkedRunsPerOwner()
+		}
+	}
+	return schedule.DefaultMaxParkedRunsPerOwner
+}
+
+func parkedWaitDeadline(now, nextFireUTC time.Time) time.Time {
+	maxWait := 24 * time.Hour
+	if !nextFireUTC.IsZero() {
+		gap := nextFireUTC.Sub(now) - 5*time.Minute
+		if gap < 0 {
+			gap = 0
+		}
+		if gap < maxWait {
+			maxWait = gap
+		}
+	}
+	return now.Add(maxWait)
+}
+
+func (r *engineTurnRunner) scheduledTurn(ctx context.Context, req *schedule.TurnRequest, now time.Time) *turn.TurnRequest {
+	restriction := &turn.ToolRestriction{
+		DenyAutomationMutations: true,
+	}
+	if req.DryRun || req.Access == "" || req.Access == schedule.AccessLook {
+		restriction.AccessLook = true
+		restriction.DryRunCapture = req.DryRun
+		restriction.AllowReadOnlyExec = !req.DryRun && r.readOnlyExecAllowed(ctx)
+	} else if req.Access == schedule.AccessAsk {
+		restriction.AccessAsk = true
+		restriction.ParkedWaitUntil = parkedWaitDeadline(now, req.NextFireUTC)
+		restriction.MaxParkedRunsPerOwner = r.maxParkedRuns()
+	}
 	scopeKey := ""
-	if strings.TrimSpace(req.JobID) != "" {
+	switch {
+	case req.MaxCostMicros > 0:
+		keyPart := cmp.Or(strings.TrimSpace(req.IdempotencyKey), strings.TrimSpace(req.SessionID), strings.TrimSpace(req.JobID))
+		if keyPart != "" {
+			scopeKey = "cron:run:" + strings.TrimPrefix(keyPart, "cron:")
+		}
+	case strings.TrimSpace(req.JobID) != "":
 		scopeKey = "cron:" + strings.TrimSpace(req.JobID)
-	} else if strings.HasPrefix(req.SessionID, "cron:") {
+	case strings.HasPrefix(req.SessionID, "cron:"):
 		scopeKey = req.SessionID
 	}
 	return &turn.TurnRequest{
-		SessionID:        req.SessionID,
-		PrincipalID:      req.PrincipalID,
-		PrincipalClass:   principal.ClassForPrincipal(req.PrincipalID),
-		Origin:           turn.Origin(req.Origin),
-		Parts:            []runtimeingress.InputPart{{Text: req.Prompt}},
-		IdempotencyKey:   req.IdempotencyKey,
-		JobID:            req.JobID,
-		JobTaint:         req.TaintSource,
-		BudgetScopeKey:   scopeKey,
-		InputTainted:     req.InputTainted,
-		InputTaintSource: turn.TaintSource(req.InputTaintSource),
-		WebOnly:          req.Context == schedule.ContextWebOnly,
-		Timezone:         req.Timezone,
+		SessionID:            req.SessionID,
+		PrincipalID:          req.PrincipalID,
+		PrincipalClass:       principal.ClassForPrincipal(req.PrincipalID),
+		Origin:               turn.Origin(req.Origin),
+		Parts:                []runtimeingress.InputPart{{Text: req.Prompt}},
+		IdempotencyKey:       req.IdempotencyKey,
+		JobID:                req.JobID,
+		JobTaint:             req.TaintSource,
+		BudgetScopeKey:       scopeKey,
+		BudgetScopeCapMicros: req.MaxCostMicros,
+		InputTainted:         req.InputTainted,
+		InputTaintSource:     turn.TaintSource(req.InputTaintSource),
+		WebOnly:              req.Context == schedule.ContextWebOnly,
+		Timezone:             req.Timezone,
+		ToolRestriction:      restriction,
 	}
 }
 
@@ -12786,11 +12973,18 @@ func (r *cronRunOutputReader) LookupRunOutputs(ctx context.Context, occurrences 
 
 type cronNotifier struct {
 	broadcaster *broadcast.Broadcaster
+	notifier    *ownerNotifier
 }
 
 func (n *cronNotifier) Notify(ctx context.Context, req *schedule.NotifyRequest) error {
 	if req == nil {
 		return errors.New("schedule notify request must not be nil")
+	}
+	if strings.EqualFold(strings.TrimSpace(req.DestinationAlias), schedule.PlaceApp) {
+		if n.notifier != nil {
+			return n.notifier.NotifyAutomationAppResult(ctx, req)
+		}
+		return nil
 	}
 	if n.broadcaster == nil {
 		return errors.New("broadcaster is not wired")
@@ -14593,6 +14787,9 @@ func (b *durableApprovalBridge) OpenCard(ctx context.Context, req *toolbroker.Du
 		}
 	}
 	if err != nil {
+		if fault.HasCode(err, durablesqlite.ErrorCodeParkedLimitReached) {
+			return toolbroker.DurableApprovalOpenResult{}, toolbroker.Errorf(toolbroker.ResultParkedLimitReached, "too many automations are already waiting for your approval")
+		}
 		return toolbroker.DurableApprovalOpenResult{}, err
 	}
 	if card == nil {
@@ -14876,7 +15073,10 @@ func (b *durableApprovalBridge) openDirectApprovalCard(ctx context.Context, req 
 		CreatedAt:              req.OpenedAt.UTC(),
 		ExpiresAt:              req.ExpiresAt.UTC(),
 	}
-	if err := b.store.CreateCard(ctx, card); err != nil {
+	if err := b.store.CreateCardWithParkedLimit(ctx, card, req.MaxParkedRunsPerOwner); err != nil {
+		if fault.HasCode(err, durablesqlite.ErrorCodeParkedLimitReached) {
+			return nil, toolbroker.Errorf(toolbroker.ResultParkedLimitReached, "too many automations are already waiting for your approval")
+		}
 		existing, found, getErr := b.store.GetCardByApprovalID(ctx, req.ApprovalID)
 		if getErr != nil {
 			return nil, getErr
@@ -23790,6 +23990,7 @@ type configControlWiring struct {
 	appHub           *turn.SessionHub
 	selfImproveMod   *selfimprove.Module
 	reviewerMod      *reviewer.Module
+	scheduleMod      *schedule.Module
 	proactiveMod     *proactive.Module
 	meetingsMod      *meetings.Module
 	smarthomeMod     *smarthome.Module
@@ -23841,6 +24042,8 @@ func buildReloadCoordinator(w *configControlWiring, memVault *secret.Vault) *app
 		selfImprovementReloadHook{mod: w.selfImproveMod},
 		reviewerReloadHook{mod: w.reviewerMod, broker: w.broker},
 		proactiveReloadHook{mod: w.proactiveMod},
+		ownerReloadHook{scheduleMod: w.scheduleMod, pushQuiet: w.pushQuiet},
+		schedulerReloadHook{scheduleMod: w.scheduleMod},
 		meetingsReloadHook{mod: w.meetingsMod, stt: w.speechSvc},
 		smarthomeReloadHook{mod: w.smarthomeMod},
 		resilienceReloadHook{broker: w.broker, alerts: w.resilienceAlerts},
@@ -30117,6 +30320,13 @@ func (n *ownerNotifier) dispatcher() *appdevice.PushDispatcher {
 	return n.pushRef.Load()
 }
 
+func (n *ownerNotifier) IsPrivateContext(ctx context.Context, sessionID, agentID string) bool {
+	if n == nil {
+		return privacy.PrivacyModeFromContext(ctx) == string(privacy.ModeLocalOnly)
+	}
+	return n.isPrivateWork(ctx, sessionID, agentID)
+}
+
 func (n *ownerNotifier) isPrivateWork(ctx context.Context, sessionID, agentID string) bool {
 	if privacy.PrivacyModeFromContext(ctx) == string(privacy.ModeLocalOnly) {
 		return true
@@ -30126,9 +30336,25 @@ func (n *ownerNotifier) isPrivateWork(ctx context.Context, sessionID, agentID st
 		return true
 	}
 	resolvedAgent := strings.TrimSpace(agentID)
-	if resolvedAgent == "" && strings.TrimSpace(sessionID) != "" && n.sessions != nil {
-		if sess, err := n.sessions.Get(ctx, strings.TrimSpace(sessionID)); err == nil && strings.TrimSpace(sess.AgentID) != "" {
-			resolvedAgent = strings.TrimSpace(sess.AgentID)
+	if strings.TrimSpace(sessionID) != "" && n.sessions != nil {
+		if sess, err := n.sessions.Get(ctx, strings.TrimSpace(sessionID)); err == nil {
+			if resolvedAgent == "" && strings.TrimSpace(sess.AgentID) != "" {
+				resolvedAgent = strings.TrimSpace(sess.AgentID)
+			}
+			if len(sess.Metadata) > 0 {
+				var meta struct {
+					Confidential bool   `json:"confidential"`
+					PrivacyMode  string `json:"privacy_mode"`
+					EgressZone   string `json:"egress_zone"`
+				}
+				if json.Unmarshal(sess.Metadata, &meta) == nil {
+					if meta.Confidential ||
+						strings.EqualFold(strings.TrimSpace(meta.PrivacyMode), string(privacy.ModeLocalOnly)) ||
+						strings.EqualFold(strings.TrimSpace(meta.EgressZone), "local") {
+						return true
+					}
+				}
+			}
 		}
 	}
 	if resolvedAgent != "" && n.registry != nil {
@@ -30196,6 +30422,8 @@ func privateNotificationTitle(eventType, approvalKind, normalTitle string) strin
 		return "Aura is done"
 	case appdevice.PushEventJobFailed:
 		return "Something didn't work"
+	case appdevice.PushEventReminder:
+		return "Reminder"
 	case appdevice.PushEventProactiveAlert:
 		if normalTitle == "Paused at the limit" {
 			return "Paused at the limit"
@@ -33563,13 +33791,27 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 					if lastAt.IsZero() {
 						lastAt = fj.Job.UpdatedAt
 					}
+					name := fallbackString(fj.Job.Name, "Automation")
+					streak := fj.ConsecutiveFailures
+					if streak <= 0 {
+						streak = 1
+					}
+					title := name + " failed"
+					if streak > 1 {
+						title = fmt.Sprintf("%s failed %d times in a row", name, streak)
+					}
+					reasonText := schedule.FormatFailureReason(fj.LastErrorCode)
+					summary := "Recent run failed before completing. You can open it or pause it."
+					if reasonText != "" {
+						summary = reasonText + ". You can open it or pause it."
+					}
 					out = append(out, inbox.Item{
 						ID:             fj.Job.ID,
 						Kind:           inbox.KindAutomation,
 						Group:          inbox.GroupProblem,
 						Status:         inbox.StatusOpen,
-						Title:          fallbackString(fj.Job.Name, "Scheduled job") + " failed 3 times in a row",
-						Summary:        "Recent runs failed before completing. You can open it or pause the schedule.",
+						Title:          title,
+						Summary:        summary,
 						OutsideContent: fj.Job.Tainted,
 						OutsideLabel:   outsideLabel(fj.Job.Tainted, fj.Job.TaintSource),
 						CreatedAt:      lastAt,
@@ -33578,7 +33820,7 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 							Name:                fj.Job.Name,
 							Prompt:              fj.Job.Prompt,
 							WorkflowID:          fj.Job.WorkflowID,
-							ConsecutiveFailures: 3,
+							ConsecutiveFailures: streak,
 							LastError:           fj.LastErrorCode,
 							LastRunAt:           &lastAt,
 						},
@@ -35766,6 +36008,7 @@ type appHaltCanceller struct {
 	db                 *sql.DB
 	engine             func() *runtimeengine.Engine
 	durableRuntime     func() durable.Runtime
+	scheduleMod        func() *schedule.Module
 	execJobs           func() *shellexec.JobManager
 	interpreter        func() *workflow.Interpreter
 	talkMgr            func() *talk.Manager
@@ -35806,7 +36049,31 @@ func (c *appHaltCanceller) CancelAll(ctx context.Context, ownerID, reason string
 		if c.durableRuntime != nil {
 			dr = c.durableRuntime()
 		}
-		if keys, err := querySingleStringColumn(ctx, conn, `SELECT key FROM durable_run WHERE state IN ('running','pending','waiting') AND cancel_requested = 0`); err == nil {
+		keys, qErr := querySingleStringColumn(ctx, conn, `
+			SELECT dr.key
+			FROM durable_run dr
+			WHERE dr.state IN ('running','pending','waiting')
+			  AND dr.cancel_requested = 0
+			  AND NOT (
+			    dr.handler = 'schedule'
+			    AND EXISTS (
+			      SELECT 1 FROM scheduled_job sj
+			      WHERE sj.id = CASE
+			        WHEN json_valid(CAST(dr.payload AS TEXT)) THEN json_extract(CAST(dr.payload AS TEXT), '$.job_id')
+			        ELSE NULL
+			      END
+			        AND sj.mode = 'remind'
+			    )
+			  )
+		`)
+		if qErr != nil {
+			res.Failed = append(res.Failed, halt.StopFailure{Kind: "durable_run", Label: "durable_run query", Reason: qErr.Error()})
+			if fallbackKeys, fErr := querySingleStringColumn(ctx, conn, `SELECT key FROM durable_run WHERE state IN ('running','pending','waiting') AND cancel_requested = 0`); fErr == nil {
+				keys = fallbackKeys
+				qErr = nil
+			}
+		}
+		if qErr == nil {
 			cancelled := 0
 			for _, k := range keys {
 				if dr != nil {
@@ -35825,6 +36092,13 @@ func (c *appHaltCanceller) CancelAll(ctx context.Context, ownerID, reason string
 			}
 			if cancelled > 0 {
 				res.Ended = append(res.Ended, halt.StopItem{Kind: "durable_run", Label: "Background runs", Count: cancelled})
+			}
+		}
+		if c.scheduleMod != nil {
+			if sm := c.scheduleMod(); sm != nil {
+				if n, tErr := sm.CancelRunningTests(ctx, ownerID); tErr == nil && n > 0 {
+					res.Ended = append(res.Ended, halt.StopItem{Kind: "automation_test", Label: "Automation tests", Count: n})
+				}
 			}
 		}
 
@@ -38370,4 +38644,1203 @@ func deliverApprovedPairingFirstMessage(
 	}); err != nil && logger != nil {
 		logger.WarnContext(ctx, "approved pairing first message delivery failed", "component", "bots", "error", err)
 	}
+}
+
+func (b *durableApprovalBridge) CountPendingOwnerCards(ctx context.Context, ownerID string) (int, error) {
+	if b == nil {
+		return 0, errors.New("durable approval bridge is not configured")
+	}
+	if b.store == nil {
+		return 0, nil
+	}
+	cards, err := b.store.ListAllOpenCards(ctx)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for i := range cards {
+		card := &cards[i]
+		if !strings.HasPrefix(card.SessionID, "cron:") {
+			continue
+		}
+		if ownerID != "" && card.Requester != "" && card.Requester != ownerID && card.RequesterClass != string(principal.ClassOwner) {
+			continue
+		}
+		count++
+	}
+	return count, nil
+}
+
+type lateReminderAnswerer struct {
+	mu  sync.RWMutex
+	mod *schedule.Module
+}
+
+func (l *lateReminderAnswerer) Bind(mod *schedule.Module) {
+	l.mu.Lock()
+	l.mod = mod
+	l.mu.Unlock()
+}
+
+func (l *lateReminderAnswerer) Handle(ctx context.Context, occurrenceID, answer string) (string, error) {
+	l.mu.RLock()
+	mod := l.mod
+	l.mu.RUnlock()
+	if mod == nil {
+		return "Reminder action is unavailable.", errors.New("schedule module is unavailable")
+	}
+	res, err := mod.AnswerReminderByOccurrence(ctx, occurrenceID, answer)
+	if err != nil {
+		switch {
+		case fault.HasCode(err, schedule.ErrorCodeReminderAnswered):
+			return "Already answered.", err
+		case fault.HasCode(err, schedule.ErrorCodeSnoozeLimitReached):
+			return "Maximum snoozes reached.", err
+		case fault.HasCode(err, schedule.ErrorCodeReminderExpired):
+			return "This reminder has expired.", err
+		default:
+			return "Could not update reminder.", err
+		}
+	}
+	if res.Occurrence.Answer == schedule.AnswerLater {
+		return "I'll remind you again in 10 minutes.", nil
+	}
+	return "Done.", nil
+}
+
+type liveOwnerTimezone struct {
+	liveCfg *atomic.Pointer[appconfig.Config]
+	cfg     *appconfig.Config
+}
+
+func (t *liveOwnerTimezone) OwnerTimezone() string {
+	if t == nil {
+		return ""
+	}
+	if t.liveCfg != nil {
+		if loaded := t.liveCfg.Load(); loaded != nil && loaded.Owner != nil {
+			return strings.TrimSpace(loaded.Owner.Timezone)
+		}
+	}
+	if t.cfg != nil && t.cfg.Owner != nil {
+		return strings.TrimSpace(t.cfg.Owner.Timezone)
+	}
+	return ""
+}
+
+type ownerReloadHook struct {
+	scheduleMod *schedule.Module
+	pushQuiet   *broadcastQuietHoursPolicy
+}
+
+func (h ownerReloadHook) Name() string { return "owner" }
+
+func (h ownerReloadHook) WatchedSections() []string { return []string{"owner"} }
+
+func (h ownerReloadHook) ApplyConfig(ctx context.Context, cfg *appconfig.Config) error {
+	if cfg == nil {
+		return nil
+	}
+	ownerTZ := ""
+	if cfg.Owner != nil {
+		ownerTZ = strings.TrimSpace(cfg.Owner.Timezone)
+	}
+	if h.pushQuiet != nil {
+		h.pushQuiet.Apply(&cfg.Broadcast, ownerTZ)
+	}
+	if h.scheduleMod != nil {
+		_, err := h.scheduleMod.RescheduleInheritedTimezoneJobs(ctx)
+		return err
+	}
+	return nil
+}
+
+type schedulerReloadHook struct {
+	scheduleMod *schedule.Module
+}
+
+func (h schedulerReloadHook) Name() string { return "scheduler" }
+
+func (h schedulerReloadHook) WatchedSections() []string { return []string{"scheduler"} }
+
+func (h schedulerReloadHook) ApplyConfig(ctx context.Context, cfg *appconfig.Config) error {
+	if cfg == nil || h.scheduleMod == nil {
+		return nil
+	}
+	h.scheduleMod.UpdateConfig(&cfg.Scheduler)
+	_, err := h.scheduleMod.RescheduleInheritedTimezoneJobs(ctx)
+	return err
+}
+
+type broadcastAliasResolver struct {
+	broadcaster *broadcast.Broadcaster
+}
+
+func (r *broadcastAliasResolver) OwnerChannelAlias(channel string) string {
+	if r == nil || r.broadcaster == nil {
+		return ""
+	}
+	want := strings.ToLower(strings.TrimSpace(channel))
+	if want == "" {
+		return ""
+	}
+	policy := r.broadcaster.PolicySnapshot()
+	if ownerDest := strings.TrimSpace(policy.OwnerDestination); ownerDest != "" {
+		if route, ok := policy.Destinations[ownerDest]; ok {
+			if source, _, err := broadcast.ParseRoute(route); err == nil {
+				if strings.HasPrefix(strings.ToLower(source), want+":") || strings.EqualFold(source, want) {
+					return ownerDest
+				}
+			}
+		}
+	}
+	aliases := make([]string, 0, len(policy.Destinations))
+	for alias := range policy.Destinations {
+		aliases = append(aliases, alias)
+	}
+	slices.Sort(aliases)
+	for _, alias := range aliases {
+		route := policy.Destinations[alias]
+		if source, _, err := broadcast.ParseRoute(route); err == nil {
+			if strings.HasPrefix(strings.ToLower(source), want+":") || strings.EqualFold(source, want) {
+				return alias
+			}
+		}
+	}
+	return ""
+}
+
+type modelDraftCompleter struct {
+	models  *model.Registry
+	liveCfg *atomic.Pointer[appconfig.Config]
+	cfg     *appconfig.Config
+}
+
+func (c *modelDraftCompleter) CompleteDraft(ctx context.Context, systemPrompt, userText string) (string, error) {
+	if c == nil || c.models == nil {
+		return "", errors.New("model registry is unavailable")
+	}
+	curCfg := c.cfg
+	if c.liveCfg != nil {
+		if loaded := c.liveCfg.Load(); loaded != nil {
+			curCfg = loaded
+		}
+	}
+	var llmModel aurallm.LLM
+	if curCfg != nil {
+		if _, target, ok := model.ResolveDefaultTarget(curCfg.Models, curCfg.ModelRoutes); ok && strings.TrimSpace(target) != "" {
+			if m, err := c.models.LLM(ctx, target); err == nil && m != nil {
+				llmModel = m
+			}
+		}
+	}
+	if llmModel == nil {
+		return "", errors.New("no model available for drafting")
+	}
+	req := &aurallm.LLMRequest{
+		Config: &aurallm.GenerateContentConfig{
+			SystemInstruction: &aurallm.Content{
+				Role:  "system",
+				Parts: []*aurallm.Part{{Text: systemPrompt}},
+			},
+		},
+		Contents: []*aurallm.Content{{
+			Role:  "user",
+			Parts: []*aurallm.Part{{Text: userText}},
+		}},
+	}
+	var sb strings.Builder
+	for resp, err := range llmModel.GenerateContent(ctx, req, false) {
+		if err != nil {
+			return "", err
+		}
+		if resp == nil || resp.Content == nil {
+			continue
+		}
+		for _, part := range resp.Content.Parts {
+			if part != nil && part.Text != "" {
+				sb.WriteString(part.Text)
+			}
+		}
+	}
+	return strings.TrimSpace(sb.String()), nil
+}
+
+func (n *ownerNotifier) NotifyAutomationAppResult(ctx context.Context, req *schedule.NotifyRequest) error {
+	if n == nil {
+		return errors.New("owner notifier is not configured")
+	}
+	if req == nil {
+		return nil
+	}
+	rawTitle := cmp.Or(strings.TrimSpace(req.Title), "Message from Aura")
+	rawText := strings.TrimSpace(req.Text)
+	isPrivate := req.Private || n.isPrivateWork(ctx, req.SessionID, "")
+	fullTitle := n.redactForInbox(rawTitle)
+	fullText := n.redactForInbox(rawText)
+	title, text := n.applyPrivacyAndRedaction(ctx, req.SessionID, "", appdevice.PushEventProactiveAlert, "", rawTitle, rawText)
+	if isPrivate {
+		title = privateNotificationTitle(appdevice.PushEventProactiveAlert, "", rawTitle)
+		text = ""
+	}
+	priority := appdevice.PushPriorityNormal
+	if strings.EqualFold(req.Priority, schedule.PriorityUrgent) {
+		priority = appdevice.PushPriorityUrgent
+	} else if strings.EqualFold(req.Priority, schedule.PriorityWarning) {
+		priority = appdevice.PushPriorityTimeSensitive
+	}
+	refID := cmp.Or(strings.TrimSpace(req.RefID), strings.TrimSpace(req.Key))
+	updateKind := cmp.Or(strings.TrimSpace(req.UpdateKind), inbox.UpdateKindNotice)
+	return n.notify(ctx, &appdevice.NotifyRequest{
+		OwnerID:          principal.OwnerID,
+		EventType:        appdevice.PushEventProactiveAlert,
+		RefID:            refID,
+		SessionID:        strings.TrimSpace(req.SessionID),
+		Title:            title,
+		Text:             text,
+		FullTitle:        fullTitle,
+		FullText:         fullText,
+		UpdateKind:       updateKind,
+		Producer:         cmp.Or(strings.TrimSpace(req.Producer), "schedule"),
+		Outside:          req.Tainted,
+		Private:          isPrivate,
+		DedupeKey:        cmp.Or(strings.TrimSpace(req.Key), "schedule:"+refID),
+		Priority:         priority,
+		CollapseKey:      "schedule:" + refID,
+		TTL:              24 * time.Hour,
+		BypassQuietHours: req.BypassQuietHours,
+	})
+}
+
+func (n *ownerNotifier) NotifyReminder(ctx context.Context, evt *schedule.ReminderRingEvent) error {
+	if n == nil {
+		return errors.New("owner notifier is not configured")
+	}
+	if evt == nil {
+		return nil
+	}
+	rawText := strings.TrimSpace(evt.Text)
+	if evt.LateMinutes > 0 {
+		rawText = fmt.Sprintf("%s (%d minutes late)", rawText, evt.LateMinutes)
+	}
+	isPrivate := evt.Job.Private || n.isPrivateWork(ctx, "", "")
+	fullText := n.redactForInbox(rawText)
+	title := "Reminder"
+	text := n.scrubText(rawText)
+	if isPrivate {
+		text = ""
+	}
+	priority := appdevice.PushPriorityTimeSensitive
+	bypassQuiet := false
+	if evt.Job.Ring {
+		priority = appdevice.PushPriorityUrgent
+		bypassQuiet = true
+	}
+	refID := evt.Job.ID + ":" + evt.Occurrence.ID
+	return n.notify(ctx, &appdevice.NotifyRequest{
+		OwnerID:          principal.OwnerID,
+		EventType:        appdevice.PushEventReminder,
+		RefID:            refID,
+		Title:            title,
+		Text:             text,
+		FullTitle:        title,
+		FullText:         fullText,
+		UpdateKind:       inbox.UpdateKindReminder,
+		Producer:         "schedule",
+		Outside:          evt.Job.Tainted,
+		Private:          isPrivate,
+		DedupeKey:        "reminder:" + refID,
+		Priority:         priority,
+		CollapseKey:      "reminder:" + refID,
+		TTL:              24 * time.Hour,
+		BypassQuietHours: bypassQuiet,
+	})
+}
+
+func (n *ownerNotifier) NotifyMissedReminder(ctx context.Context, job *schedule.Job, occ *schedule.Occurrence, text string, at time.Time) error {
+	if n == nil {
+		return errors.New("owner notifier is not configured")
+	}
+	if job == nil || occ == nil || n.inboxSink == nil {
+		return nil
+	}
+	refID := job.ID + ":" + occ.ID
+	isPrivate := job.Private || n.isPrivateWork(ctx, "", "")
+	fullText := n.redactForInbox(strings.TrimSpace(text))
+	whenAt := at.UTC()
+	if whenAt.IsZero() {
+		whenAt = time.Now().UTC()
+	}
+	return n.inboxSink.RecordInboxUpdate(ctx, &appdevice.InboxUpdateInput{
+		OwnerID:   principal.OwnerID,
+		DedupeKey: "reminder_missed:" + refID,
+		Kind:      inbox.UpdateKindReminderMissed,
+		Producer:  "schedule",
+		Title:     "You missed this",
+		Text:      fullText,
+		Ref:       refID,
+		Outside:   job.Tainted,
+		Private:   isPrivate,
+		CreatedAt: whenAt,
+	})
+}
+
+type appReminderDeliverer struct {
+	notifier     *ownerNotifier
+	appServerRef *atomic.Pointer[appchannel.Server]
+	channels     func() []runtimechannelhost.ChannelPort
+	broadcaster  *broadcast.Broadcaster
+	store        func() *schedule.SQLiteStore
+	logger       *slog.Logger
+	now          func() time.Time
+}
+
+func (d *appReminderDeliverer) DeliverReminder(ctx context.Context, evt *schedule.ReminderRingEvent) error {
+	if d == nil {
+		return errors.New("reminder deliverer is not configured")
+	}
+	if evt == nil {
+		return nil
+	}
+	places := evt.Job.EffectivePlaces()
+	hasAppPlace := false
+	for _, p := range places {
+		if strings.EqualFold(strings.TrimSpace(p), schedule.PlaceApp) {
+			hasAppPlace = true
+			break
+		}
+	}
+	attempted := 0
+	succeeded := 0
+	var firstErr error
+	recordErr := func(place string, err error) {
+		if err == nil {
+			return
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+		if d.logger != nil {
+			d.logger.WarnContext(ctx, "reminder delivery failed", "component", "schedule", "job_id", evt.Job.ID, "place", place, "error", err)
+		}
+	}
+	if hasAppPlace {
+		if d.notifier != nil {
+			attempted++
+			if nErr := d.notifier.NotifyReminder(ctx, evt); nErr != nil {
+				recordErr(schedule.PlaceApp, nErr)
+			} else {
+				succeeded++
+			}
+		}
+		if d.appServerRef != nil {
+			if srv := d.appServerRef.Load(); srv != nil && srv.Handler() != nil {
+				srv.Handler().BroadcastReminderRang(ctx, principal.OwnerID, &appchannel.ReminderRangPayload{
+					ID:           evt.Job.ID,
+					OccurrenceID: evt.Occurrence.ID,
+					Text:         evt.Text,
+					RangAt:       evt.RangAt.UTC(),
+					LateMinutes:  evt.LateMinutes,
+					SnoozeCount:  evt.SnoozeCount,
+					MaxSnoozes:   evt.MaxSnoozes,
+					CanSnooze:    evt.CanSnooze,
+				})
+				if attempted == 0 {
+					attempted++
+					succeeded++
+				}
+			}
+		}
+	}
+	if d.broadcaster != nil && d.channels != nil {
+		msgText := "Reminder: " + strings.TrimSpace(evt.Text)
+		if evt.LateMinutes > 0 {
+			msgText = fmt.Sprintf("%s (%d minutes late)", msgText, evt.LateMinutes)
+		}
+		if evt.Job.Private {
+			msgText = "Reminder"
+		}
+		ports := d.channels()
+		var st *schedule.SQLiteStore
+		if d.store != nil {
+			st = d.store()
+		}
+		now := time.Now().UTC()
+		if d.now != nil {
+			now = d.now().UTC()
+		}
+		for _, place := range places {
+			if strings.EqualFold(place, schedule.PlaceApp) {
+				continue
+			}
+			route, err := d.broadcaster.Resolve(place)
+			if err != nil {
+				attempted++
+				recordErr(place, err)
+				continue
+			}
+			kind, account, _ := strings.Cut(route.Source, ":")
+			switch strings.ToLower(strings.TrimSpace(kind)) {
+			case "telegram":
+				for _, port := range ports {
+					tg, ok := port.(*telegram.Adapter)
+					if !ok || (account != "" && tg.Account() != account) {
+						continue
+					}
+					attempted++
+					chatRef, msgRef, sErr := tg.SendReminder(ctx, route.Instance, msgText, evt.Occurrence.ID, evt.CanSnooze)
+					if sErr != nil {
+						recordErr(place, sErr)
+					} else {
+						succeeded++
+						if st != nil && msgRef != "" {
+							if insErr := st.InsertReminderDelivery(ctx, &schedule.ReminderDelivery{
+								OccurrenceID: evt.Occurrence.ID,
+								Channel:      "telegram",
+								Account:      tg.Account(),
+								Destination:  chatRef,
+								MessageRef:   msgRef,
+								CreatedAt:    now,
+							}); insErr != nil && d.logger != nil {
+								d.logger.WarnContext(ctx, "record telegram reminder delivery failed", "component", "schedule", "job_id", evt.Job.ID, "error", insErr)
+							}
+						}
+					}
+					break
+				}
+			case "discord":
+				for _, port := range ports {
+					dc, ok := port.(*discord.Adapter)
+					if !ok || (account != "" && dc.Account() != account) {
+						continue
+					}
+					attempted++
+					chanRef, msgRef, sErr := dc.SendReminder(ctx, route.Instance, msgText, evt.Occurrence.ID, evt.CanSnooze)
+					if sErr != nil {
+						recordErr(place, sErr)
+					} else {
+						succeeded++
+						if st != nil && msgRef != "" {
+							if insErr := st.InsertReminderDelivery(ctx, &schedule.ReminderDelivery{
+								OccurrenceID: evt.Occurrence.ID,
+								Channel:      "discord",
+								Account:      dc.Account(),
+								Destination:  chanRef,
+								MessageRef:   msgRef,
+								CreatedAt:    now,
+							}); insErr != nil && d.logger != nil {
+								d.logger.WarnContext(ctx, "record discord reminder delivery failed", "component", "schedule", "job_id", evt.Job.ID, "error", insErr)
+							}
+						}
+					}
+					break
+				}
+			}
+		}
+	}
+	if attempted > 0 && succeeded == 0 && firstErr != nil {
+		return firstErr
+	}
+	return nil
+}
+
+func (d *appReminderDeliverer) DeliverMissedReminder(ctx context.Context, job *schedule.Job, occ *schedule.Occurrence, text string, at time.Time) error {
+	if d == nil {
+		return errors.New("reminder deliverer is not configured")
+	}
+	if d.notifier == nil {
+		return nil
+	}
+	return d.notifier.NotifyMissedReminder(ctx, job, occ, text, at)
+}
+
+func (d *appReminderDeliverer) BroadcastReminderAnswered(ctx context.Context, evt *schedule.ReminderAnswerEvent) error {
+	if d == nil {
+		return errors.New("reminder deliverer is not configured")
+	}
+	if evt == nil {
+		return nil
+	}
+	if d.appServerRef != nil {
+		if srv := d.appServerRef.Load(); srv != nil && srv.Handler() != nil {
+			var snoozePtr *time.Time
+			if !evt.SnoozeUntil.IsZero() {
+				u := evt.SnoozeUntil.UTC()
+				snoozePtr = &u
+			}
+			srv.Handler().BroadcastReminderAnswered(ctx, principal.OwnerID, &appchannel.ReminderAnsweredPayload{
+				ID:           evt.JobID,
+				OccurrenceID: evt.OccurrenceID,
+				Answer:       evt.Answer,
+				AnsweredAt:   evt.AnsweredAt.UTC(),
+				SnoozeUntil:  snoozePtr,
+			})
+		}
+	}
+	if d.notifier != nil {
+		_ = d.notifier.ResolveRef(ctx, principal.OwnerID, appdevice.PushEventReminder, evt.JobID+":"+evt.OccurrenceID)
+	}
+	return nil
+}
+
+func (d *appReminderDeliverer) ClearReminderDeliveries(ctx context.Context, deliveries []schedule.ReminderDelivery, _ string) error {
+	if d == nil {
+		return errors.New("reminder deliverer is not configured")
+	}
+	if d.channels == nil {
+		return nil
+	}
+	ports := d.channels()
+	for i := range deliveries {
+		del := &deliveries[i]
+		switch strings.ToLower(strings.TrimSpace(del.Channel)) {
+		case "telegram":
+			for _, port := range ports {
+				tg, ok := port.(*telegram.Adapter)
+				if !ok || (del.Account != "" && tg.Account() != del.Account) {
+					continue
+				}
+				_ = tg.ClearReminderButtons(ctx, del.Destination, del.MessageRef)
+				break
+			}
+		case "discord":
+			for _, port := range ports {
+				dc, ok := port.(*discord.Adapter)
+				if !ok || (del.Account != "" && dc.Account() != del.Account) {
+					continue
+				}
+				_ = dc.ClearReminderButtons(ctx, del.Destination, del.MessageRef)
+				break
+			}
+		}
+	}
+	return nil
+}
+
+type appAutomationsChangeNotifier struct {
+	appServerRef *atomic.Pointer[appchannel.Server]
+}
+
+func (n *appAutomationsChangeNotifier) NotifyAutomationsChanged(ctx context.Context, page, id string) {
+	if n == nil || n.appServerRef == nil {
+		return
+	}
+	if srv := n.appServerRef.Load(); srv != nil && srv.Handler() != nil {
+		srv.Handler().BroadcastAutomationsChanged(ctx, principal.OwnerID, page, id)
+	}
+}
+
+type appAutomationsService struct {
+	scheduleMod   *schedule.Module
+	proactiveMod  *proactive.Module
+	goalsMod      *goals.Module
+	approvalCards durable.ApprovalCardStore
+	liveCfg       *atomic.Pointer[appconfig.Config]
+	cfg           *appconfig.Config
+	clock         func() time.Time
+	logger        *slog.Logger
+}
+
+func newAppAutomationsService(ws *appWorkspaceWiring, approvalCards durable.ApprovalCardStore, cfg *appconfig.Config, logger *slog.Logger) appchannel.AutomationsService {
+	if ws == nil || (ws.scheduleMod == nil && ws.proactiveMod == nil) {
+		return nil
+	}
+	return &appAutomationsService{
+		scheduleMod:   ws.scheduleMod,
+		proactiveMod:  ws.proactiveMod,
+		goalsMod:      ws.goalsMod,
+		approvalCards: approvalCards,
+		liveCfg:       ws.liveCfg,
+		cfg:           cfg,
+		clock:         func() time.Time { return time.Now().UTC() },
+		logger:        logger,
+	}
+}
+
+func (s *appAutomationsService) ownerTZ() (string, *time.Location) {
+	tz := ""
+	if s.liveCfg != nil {
+		if loaded := s.liveCfg.Load(); loaded != nil && loaded.Owner != nil {
+			tz = strings.TrimSpace(loaded.Owner.Timezone)
+		}
+	}
+	if tz == "" && s.cfg != nil && s.cfg.Owner != nil {
+		tz = strings.TrimSpace(s.cfg.Owner.Timezone)
+	}
+	if tz == "" {
+		tz = "UTC"
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil || loc == nil {
+		return "UTC", time.UTC
+	}
+	return tz, loc
+}
+
+func friendlyTimezoneLabel(tz string) string {
+	trimmed := strings.TrimSpace(tz)
+	if trimmed == "" || strings.EqualFold(trimmed, "UTC") {
+		return "All times in local time"
+	}
+	if idx := strings.LastIndexByte(trimmed, '/'); idx >= 0 && idx+1 < len(trimmed) {
+		city := strings.ReplaceAll(trimmed[idx+1:], "_", " ")
+		return "All times in " + city + " time"
+	}
+	return "All times in " + strings.ReplaceAll(trimmed, "_", " ") + " time"
+}
+
+func (s *appAutomationsService) openWaitingCardsByJob(ctx context.Context) map[string]*appchannel.AutomationWaitingRunView {
+	out := map[string]*appchannel.AutomationWaitingRunView{}
+	type allOpenCardsLister interface {
+		ListAllOpenCards(ctx context.Context) ([]durable.ApprovalCard, error)
+	}
+	lister, ok := s.approvalCards.(allOpenCardsLister)
+	if !ok || lister == nil {
+		return out
+	}
+	cards, err := lister.ListAllOpenCards(ctx)
+	if err != nil {
+		return out
+	}
+	for i := range cards {
+		card := &cards[i]
+		if !strings.HasPrefix(card.SessionID, "cron:") {
+			continue
+		}
+		rest := strings.TrimPrefix(card.SessionID, "cron:")
+		jobID, _, _ := strings.Cut(rest, ":")
+		if jobID == "" {
+			continue
+		}
+		exp := card.ExpiresAt.UTC()
+		out[jobID] = &appchannel.AutomationWaitingRunView{
+			ApprovalID:    card.TokenID,
+			Summary:       cmp.Or(strings.TrimSpace(card.CardText), "Waits for your OK"),
+			WaitUntil:     &exp,
+			SessionID:     card.SessionID,
+			WaitingReason: "Waits for your OK",
+		}
+	}
+	return out
+}
+
+func (s *appAutomationsService) buildJobItem(ctx context.Context, job *schedule.Job, waiting map[string]*appchannel.AutomationWaitingRunView, loc *time.Location, now time.Time) appchannel.AutomationItemView {
+	when := job.ParsedWhen()
+	whenRaw, mErr := json.Marshal(when)
+	if mErr != nil {
+		whenRaw = nil
+	}
+	jobLoc := loc
+	if strings.TrimSpace(job.Timezone) != "" {
+		if l, err := time.LoadLocation(job.Timezone); err == nil && l != nil {
+			jobLoc = l
+		}
+	}
+	startText := schedule.FormatWhen(&when, jobLoc, now)
+	if startText == "" {
+		startText = "Scheduled"
+	}
+	var nextPtr *time.Time
+	if job.State == schedule.JobActive {
+		if nextFire, err := schedule.NextFireWhen(&when, jobLoc, now); err == nil && !nextFire.IsZero() {
+			u := nextFire.UTC()
+			nextPtr = &u
+		}
+	}
+	var lastView *appchannel.AutomationLastRunView
+	var lastOcc *schedule.Occurrence
+	if s.scheduleMod != nil && s.scheduleMod.Store() != nil {
+		if occs, err := s.scheduleMod.Store().Occurrences(ctx, job.ID, 1); err == nil && len(occs) > 0 {
+			lastOcc = &occs[0]
+			at := lastOcc.ScheduledForUTC
+			if !lastOcc.UpdatedAt.IsZero() {
+				at = lastOcc.UpdatedAt
+			}
+			lastSessionID := ""
+			if !job.IsRemind() && lastOcc.TurnID != "" {
+				lastSessionID = schedule.SessionKey(job.ID, lastOcc.ScheduledForUTC)
+			}
+			lastView = &appchannel.AutomationLastRunView{
+				At:         at.UTC(),
+				Told:       lastOcc.Told,
+				Summary:    lastOcc.Summary,
+				Tainted:    lastOcc.Tainted,
+				CostMicros: lastOcc.CostMicros,
+				DurationMS: lastOcc.DurationMS,
+				SessionID:  lastSessionID,
+				State:      lastOcc.State,
+			}
+		}
+	}
+	source := "job"
+	if job.EffectiveMode() == schedule.JobModeRemind {
+		source = "reminder"
+	}
+	isOnce := when.Kind == schedule.WhenOnce
+	state := job.State
+	stateText := automationStateText(job, lastOcc, nextPtr, jobLoc, now)
+	reason := ""
+	if lastOcc != nil && lastOcc.SafeErrorCode != "" && (lastOcc.State == schedule.OccurrenceFailed || lastOcc.State == schedule.OccurrenceScriptFailed) {
+		reason = schedule.FormatFailureReason(lastOcc.SafeErrorCode)
+		if state == schedule.JobActive {
+			state = "failing"
+		}
+	}
+	var waitView *appchannel.AutomationWaitingRunView
+	if w, ok := waiting[job.ID]; ok {
+		waitView = w
+		state = "waiting"
+		stateText = "Waits for your OK"
+	}
+	actions := automationActionsForJob(job)
+	title := strings.TrimSpace(job.Name)
+	if title == "" {
+		title = strings.TrimSpace(job.Prompt)
+	}
+	return appchannel.AutomationItemView{
+		ID:            job.ID,
+		Source:        source,
+		Title:         title,
+		Mode:          job.EffectiveMode(),
+		Once:          isOnce,
+		Ring:          job.Ring,
+		Private:       job.Private,
+		Prompt:        job.Prompt,
+		Starts:        []appchannel.AutomationStartView{{ID: "time:" + job.ID, Kind: "time", When: whenRaw, Text: startText, State: job.State}},
+		StepsCount:    0,
+		WaitingRun:    waitView,
+		Tell:          job.EffectiveTell(),
+		Places:        job.EffectivePlaces(),
+		Access:        job.EffectiveAccess(),
+		Context:       job.Context,
+		MaxCostMicros: job.MaxCostMicros,
+		Tainted:       job.Tainted,
+		State:         state,
+		StateText:     stateText,
+		Reason:        reason,
+		NextAt:        nextPtr,
+		Last:          lastView,
+		Version:       job.Version,
+		Actions:       actions,
+	}
+}
+
+func automationStateText(job *schedule.Job, lastOcc *schedule.Occurrence, nextAt *time.Time, loc *time.Location, now time.Time) string {
+	switch job.State {
+	case schedule.JobNeedsCheck:
+		return "Please check this one first"
+	case schedule.JobPaused:
+		return "Off since " + job.UpdatedAt.In(loc).Format("2 January")
+	case schedule.JobDone:
+		return "Done"
+	}
+	if lastOcc != nil {
+		switch lastOcc.State {
+		case schedule.OccurrenceFired:
+			return "Running now"
+		case schedule.OccurrenceFailed, schedule.OccurrenceScriptFailed:
+			return cmp.Or(schedule.FormatFailureReason(lastOcc.SafeErrorCode), "Failed")
+		case schedule.OccurrenceMissed:
+			return "Missed on " + lastOcc.ScheduledForUTC.In(loc).Format("Monday") + ", the server was off"
+		case schedule.OccurrenceSkippedLimit:
+			return "Limit used up"
+		case schedule.OccurrenceCompleted:
+			if lastOcc.Told {
+				return "Sent " + formatRelativeDay(lastOcc.UpdatedAt, loc, now)
+			}
+			if lastOcc.Tainted {
+				return "Checked " + formatRelativeDay(lastOcc.UpdatedAt, loc, now) + ", nothing sent (from outside text)"
+			}
+			return "Checked " + formatRelativeDay(lastOcc.UpdatedAt, loc, now) + ", nothing to report"
+		case schedule.OccurrenceReminded:
+			return "Reminded"
+		}
+	}
+	if nextAt != nil {
+		return "First run " + nextAt.In(loc).Format("2 January")
+	}
+	return "On"
+}
+
+func formatRelativeDay(at time.Time, loc *time.Location, now time.Time) string {
+	if at.IsZero() {
+		return "recently"
+	}
+	localAt := at.In(loc)
+	localNow := now.In(loc)
+	if localAt.Year() == localNow.Year() && localAt.YearDay() == localNow.YearDay() {
+		return "today"
+	}
+	return localAt.Format("2 January")
+}
+
+func automationActionsForJob(job *schedule.Job) []string {
+	actions := make([]string, 0, 6)
+	switch job.State {
+	case schedule.JobNeedsCheck:
+		actions = append(actions, "confirm", "delete")
+	case schedule.JobPaused:
+		actions = append(actions, "resume", "edit", "delete")
+	case schedule.JobDone:
+		actions = append(actions, "delete")
+	default:
+		actions = append(actions, "pause")
+		if job.EffectiveMode() != schedule.JobModeRemind {
+			actions = append(actions, "run_now", "test")
+		}
+		actions = append(actions, "edit", "delete")
+	}
+	return actions
+}
+
+func automationSortRank(item *appchannel.AutomationItemView) int {
+	switch {
+	case item.WaitingRun != nil || item.State == "waiting" || item.State == schedule.JobNeedsCheck:
+		return 0
+	case item.Once && item.State == schedule.JobActive:
+		return 1
+	case item.State == "failing":
+		return 2
+	case item.State == schedule.JobActive:
+		return 3
+	case item.State == schedule.JobPaused:
+		return 4
+	default:
+		return 5
+	}
+}
+
+func (s *appAutomationsService) List(ctx context.Context, ownerID string) (*appchannel.AutomationsListResponse, error) {
+	now := s.clock().UTC()
+	tzName, loc := s.ownerTZ()
+	waiting := s.openWaitingCardsByJob(ctx)
+	items := make([]appchannel.AutomationItemView, 0)
+	if s.scheduleMod != nil && s.scheduleMod.Store() != nil {
+		jobs, err := s.scheduleMod.Store().ListAllJobs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		cutoffDone := now.Add(-30 * 24 * time.Hour)
+		for i := range jobs {
+			job := &jobs[i]
+			if job.WorkflowID != "" {
+				continue
+			}
+			if job.State == schedule.JobDone && job.UpdatedAt.Before(cutoffDone) {
+				continue
+			}
+			items = append(items, s.buildJobItem(ctx, job, waiting, loc, now))
+		}
+	}
+	if s.proactiveMod != nil && s.proactiveMod.Service() != nil {
+		if snap, err := s.proactiveMod.Service().Status(ctx); err == nil && snap != nil && snap.State != nil {
+			st := snap.State
+			if st.MorningBriefTime != "" {
+				items = append(items, briefItemView("brief:morning", "Morning brief", st.MorningBriefTime, st.Enabled))
+			}
+			if st.EveningBriefTime != "" {
+				items = append(items, briefItemView("brief:evening", "Evening brief", st.EveningBriefTime, st.Enabled))
+			}
+		}
+		if triggers, err := s.proactiveMod.Service().ListTriggers(ctx, "", 200); err == nil {
+			for i := range triggers {
+				tr := &triggers[i]
+				if tr.ConsumerRef != "" || tr.State == proactive.TriggerStateDeleted {
+					continue
+				}
+				if tr.Kind == proactive.TriggerKindOneOff && tr.State == proactive.TriggerStateFired {
+					continue
+				}
+				items = append(items, alertItemView(tr))
+			}
+		}
+	}
+	slices.SortStableFunc(items, func(a, b appchannel.AutomationItemView) int {
+		if ra, rb := automationSortRank(&a), automationSortRank(&b); ra != rb {
+			return cmp.Compare(ra, rb)
+		}
+		if a.NextAt != nil && b.NextAt != nil && !a.NextAt.Equal(*b.NextAt) {
+			if a.NextAt.Before(*b.NextAt) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Title, b.Title)
+	})
+	var today appchannel.AutomationsTodayView
+	if s.scheduleMod != nil && s.scheduleMod.Store() != nil {
+		localNow := now.In(loc)
+		dayStart := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc).UTC()
+		if runs, cost, err := s.scheduleMod.Store().TodayRunStats(ctx, dayStart); err == nil {
+			today.Runs = runs
+			today.CostMicros = cost
+		}
+	}
+	activeGoals := 0
+	if s.goalsMod != nil && s.goalsMod.Store() != nil {
+		if gs, err := s.goalsMod.Store().ListGoals(ctx, ownerID, "", 100); err == nil {
+			for i := range gs {
+				if gs[i].Status == goals.StatusActive || gs[i].Status == goals.StatusWatching {
+					activeGoals++
+				}
+			}
+		}
+	}
+	return &appchannel.AutomationsListResponse{
+		Items:            items,
+		Today:            today,
+		ActiveGoalsCount: activeGoals,
+		TimezoneText:     friendlyTimezoneLabel(tzName),
+	}, nil
+}
+
+func briefItemView(id, title, timeStr string, enabled bool) appchannel.AutomationItemView {
+	state := schedule.JobPaused
+	stateText := "Off"
+	if enabled {
+		state = schedule.JobActive
+		stateText = "On"
+	}
+	return appchannel.AutomationItemView{
+		ID:        id,
+		Source:    "brief",
+		Title:     title,
+		Mode:      schedule.JobModeRun,
+		Starts:    []appchannel.AutomationStartView{{ID: id, Kind: "time", Text: "Every day at " + timeStr, State: state}},
+		Tell:      schedule.TellAlways,
+		Places:    []string{schedule.PlaceApp},
+		Access:    schedule.AccessLook,
+		State:     state,
+		StateText: stateText,
+		Actions:   []string{"edit"},
+	}
+}
+
+func alertItemView(tr *proactive.Trigger) appchannel.AutomationItemView {
+	state := schedule.JobActive
+	stateText := "On"
+	switch tr.State {
+	case proactive.TriggerStatePaused:
+		state = schedule.JobPaused
+		stateText = "Off"
+	case proactive.TriggerStateExpired, proactive.TriggerStateFired:
+		state = schedule.JobDone
+		stateText = "Done"
+	}
+	return appchannel.AutomationItemView{
+		ID:        "alert:" + tr.ID,
+		Source:    "alert",
+		Title:     cmp.Or(strings.TrimSpace(tr.Name), "Alert"),
+		Mode:      schedule.JobModeRun,
+		Starts:    []appchannel.AutomationStartView{{ID: tr.ID, Kind: "time", TriggerID: tr.ID, Text: cmp.Or(tr.ScheduleExpr, "When checked"), State: state}},
+		Tell:      schedule.TellMatters,
+		Places:    []string{schedule.PlaceApp},
+		Access:    schedule.AccessLook,
+		State:     state,
+		StateText: stateText,
+		Actions:   []string{"edit", "delete"},
+	}
+}
+
+func (s *appAutomationsService) Get(ctx context.Context, _, id string) (*appchannel.AutomationDetailResponse, error) {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "brief:morning" || trimmed == "brief:evening" {
+		if s.proactiveMod != nil && s.proactiveMod.Service() != nil {
+			if snap, err := s.proactiveMod.Service().Status(ctx); err == nil && snap != nil && snap.State != nil {
+				if trimmed == "brief:morning" && snap.State.MorningBriefTime != "" {
+					return &appchannel.AutomationDetailResponse{AutomationItemView: briefItemView("brief:morning", "Morning brief", snap.State.MorningBriefTime, snap.State.Enabled)}, nil
+				}
+				if trimmed == "brief:evening" && snap.State.EveningBriefTime != "" {
+					return &appchannel.AutomationDetailResponse{AutomationItemView: briefItemView("brief:evening", "Evening brief", snap.State.EveningBriefTime, snap.State.Enabled)}, nil
+				}
+			}
+		}
+		return nil, fault.New(appchannel.ErrorCodeNotFound, "automation not found")
+	}
+	if trigID, ok := strings.CutPrefix(trimmed, "alert:"); ok && trigID != "" {
+		if s.proactiveMod != nil && s.proactiveMod.Service() != nil {
+			if triggers, err := s.proactiveMod.Service().ListTriggers(ctx, "", 200); err == nil {
+				for i := range triggers {
+					tr := &triggers[i]
+					if tr.ID == trigID && tr.ConsumerRef == "" && tr.State != proactive.TriggerStateDeleted {
+						return &appchannel.AutomationDetailResponse{AutomationItemView: alertItemView(tr)}, nil
+					}
+				}
+			}
+		}
+		return nil, fault.New(appchannel.ErrorCodeNotFound, "automation not found")
+	}
+	if s.scheduleMod == nil || s.scheduleMod.Store() == nil {
+		return nil, fault.New(appchannel.ErrorCodeUnavailable, "automations store is unavailable")
+	}
+	job, found, err := s.scheduleMod.Store().Job(ctx, trimmed)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fault.New(appchannel.ErrorCodeNotFound, "automation not found")
+	}
+	now := s.clock().UTC()
+	_, loc := s.ownerTZ()
+	waiting := s.openWaitingCardsByJob(ctx)
+	item := s.buildJobItem(ctx, &job, waiting, loc, now)
+	return &appchannel.AutomationDetailResponse{AutomationItemView: item}, nil
+}
+
+func occurrenceToRunView(occ *schedule.Occurrence, isRemind bool) appchannel.AutomationRunView {
+	var startedPtr, finishedPtr, snoozePtr, answeredPtr *time.Time
+	if !occ.CreatedAt.IsZero() {
+		u := occ.CreatedAt.UTC()
+		startedPtr = &u
+	}
+	if !occ.UpdatedAt.IsZero() && occ.State != schedule.OccurrenceFired {
+		u := occ.UpdatedAt.UTC()
+		finishedPtr = &u
+	}
+	if !occ.SnoozeUntil.IsZero() {
+		u := occ.SnoozeUntil.UTC()
+		snoozePtr = &u
+	}
+	if !occ.AnsweredAt.IsZero() {
+		u := occ.AnsweredAt.UTC()
+		answeredPtr = &u
+	}
+	stateText := occ.State
+	switch occ.State {
+	case schedule.OccurrenceCompleted:
+		switch {
+		case occ.Told:
+			stateText = "Sent"
+		case occ.Tainted:
+			stateText = "Nothing sent (from outside text)"
+		default:
+			stateText = "Nothing to report"
+		}
+	case schedule.OccurrenceFailed, schedule.OccurrenceScriptFailed:
+		stateText = cmp.Or(schedule.FormatFailureReason(occ.SafeErrorCode), "Failed")
+	case schedule.OccurrenceMissed:
+		stateText = "Missed"
+	case schedule.OccurrenceSkippedLimit:
+		stateText = "Limit used up"
+	case schedule.OccurrenceReminded:
+		stateText = "Reminded"
+	case schedule.OccurrenceFired:
+		stateText = "Running"
+	}
+	sessionID := ""
+	if !isRemind && occ.TurnID != "" {
+		sessionID = schedule.SessionKey(occ.JobID, occ.ScheduledForUTC)
+	}
+	return appchannel.AutomationRunView{
+		ID:           occ.ID,
+		JobID:        occ.JobID,
+		ScheduledFor: occ.ScheduledForUTC.UTC(),
+		StartedAt:    startedPtr,
+		FinishedAt:   finishedPtr,
+		State:        occ.State,
+		StateText:    stateText,
+		Told:         occ.Told,
+		Summary:      occ.Summary,
+		Tainted:      occ.Tainted,
+		CostMicros:   occ.CostMicros,
+		DurationMS:   occ.DurationMS,
+		Error:        occ.SafeErrorCode,
+		ErrorText:    schedule.FormatFailureReason(occ.SafeErrorCode),
+		Reason:       occ.Summary,
+		SessionID:    sessionID,
+		TurnID:       occ.TurnID,
+		SnoozeCount:  occ.SnoozeCount,
+		SnoozeUntil:  snoozePtr,
+		Answer:       occ.Answer,
+		AnsweredAt:   answeredPtr,
+	}
+}
+
+func (s *appAutomationsService) Runs(ctx context.Context, _, id, cursor string, limit int) (*appchannel.AutomationRunsResponse, error) {
+	if s.scheduleMod == nil || s.scheduleMod.Store() == nil {
+		return nil, fault.New(appchannel.ErrorCodeUnavailable, "automations store is unavailable")
+	}
+	job, found, err := s.scheduleMod.Store().Job(ctx, strings.TrimSpace(id))
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fault.New(appchannel.ErrorCodeNotFound, "automation not found")
+	}
+	var afterTime, afterID string
+	if strings.TrimSpace(cursor) != "" {
+		raw, decErr := base64.RawURLEncoding.DecodeString(strings.TrimSpace(cursor))
+		if decErr != nil {
+			return nil, fault.New(appchannel.ErrorCodeInvalidCursor, "invalid runs cursor")
+		}
+		afterTime, afterID, _ = strings.Cut(string(raw), "|")
+	}
+	occs, err := s.scheduleMod.Store().OccurrencesPage(ctx, strings.TrimSpace(id), afterTime, afterID, limit+1)
+	if err != nil {
+		return nil, err
+	}
+	nextCursor := ""
+	if len(occs) > limit {
+		occs = occs[:limit]
+		last := occs[len(occs)-1]
+		nextCursor = base64.RawURLEncoding.EncodeToString([]byte(last.ScheduledForUTC.UTC().Format(time.RFC3339Nano) + "|" + last.ID))
+	}
+	items := make([]appchannel.AutomationRunView, 0, len(occs))
+	for i := range occs {
+		items = append(items, occurrenceToRunView(&occs[i], job.IsRemind()))
+	}
+	return &appchannel.AutomationRunsResponse{Items: items, NextCursor: nextCursor}, nil
+}
+
+func (s *appAutomationsService) RunDetail(ctx context.Context, _, id, runID string) (*appchannel.AutomationRunDetailResponse, error) {
+	if s.scheduleMod == nil || s.scheduleMod.Store() == nil {
+		return nil, fault.New(appchannel.ErrorCodeUnavailable, "automations store is unavailable")
+	}
+	job, foundJob, err := s.scheduleMod.Store().Job(ctx, strings.TrimSpace(id))
+	if err != nil {
+		return nil, err
+	}
+	if !foundJob {
+		return nil, fault.New(appchannel.ErrorCodeNotFound, "automation not found")
+	}
+	occ, found, err := s.scheduleMod.Store().OccurrenceByID(ctx, strings.TrimSpace(id), strings.TrimSpace(runID))
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fault.New(appchannel.ErrorCodeNotFound, "automation run not found")
+	}
+	return &appchannel.AutomationRunDetailResponse{AutomationRunView: occurrenceToRunView(&occ, job.IsRemind())}, nil
+}
+
+func (s *appAutomationsService) AnswerReminder(ctx context.Context, _, id string, req *appchannel.ReminderAnswerRequest) (*appchannel.ReminderAnswerResponse, error) {
+	if s.scheduleMod == nil {
+		return nil, fault.New(appchannel.ErrorCodeUnavailable, "reminders service is unavailable")
+	}
+	res, err := s.scheduleMod.AnswerReminder(ctx, strings.TrimSpace(id), strings.TrimSpace(req.OccurrenceID), strings.TrimSpace(req.Answer))
+	if err != nil {
+		if fault.HasCode(err, schedule.ErrorCodeJobNotFound) {
+			return nil, fault.New(appchannel.ErrorCodeNotFound, err.Error())
+		}
+		return nil, err
+	}
+	var snoozePtr *time.Time
+	if !res.SnoozeUntil.IsZero() {
+		u := res.SnoozeUntil.UTC()
+		snoozePtr = &u
+	}
+	snoozeCount := res.Occurrence.SnoozeCount
+	if res.SnoozeOccurrence != nil {
+		snoozeCount = res.SnoozeOccurrence.SnoozeCount
+	}
+	return &appchannel.ReminderAnswerResponse{
+		ID:           res.Job.ID,
+		OccurrenceID: res.Occurrence.ID,
+		Answer:       res.Occurrence.Answer,
+		AnsweredAt:   res.Occurrence.AnsweredAt.UTC(),
+		SnoozeUntil:  snoozePtr,
+		SnoozeCount:  snoozeCount,
+		MaxSnoozes:   schedule.MaxReminderSnoozes,
+		CanSnooze:    snoozeCount < schedule.MaxReminderSnoozes,
+	}, nil
 }

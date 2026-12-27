@@ -18,7 +18,7 @@ func TestStartNextUsesTheJobsExpressionAndTimezone(t *testing.T) {
 		t.Errorf("started = %v, want %v", got, want)
 	}
 	payloads := starter.payloads(t)
-	want := firePayload{JobID: "job-1", Instant: time.Date(2026, 9, 12, 2, 0, 0, 0, time.UTC), Chain: true, Expression: "0 9 * * *", Timezone: "Asia/Jakarta"}
+	want := firePayload{JobID: "job-1", Instant: time.Date(2026, 9, 12, 2, 0, 0, 0, time.UTC), Chain: true, Expression: "0 9 * * *", Timezone: "Asia/Jakarta", WhenDigest: WhenDigest("")}
 	if len(payloads) != 1 || payloads[0] != want {
 		t.Errorf("payloads = %+v, want %+v", payloads, want)
 	}

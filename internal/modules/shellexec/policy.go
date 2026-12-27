@@ -182,10 +182,11 @@ type parsedCommand struct {
 }
 
 type PolicyDecision struct {
-	AutoOnTainted bool
-	AutoOnClean   bool
-	GrantKey      string
-	GrantLabel    string
+	AutoOnTainted    bool
+	AutoOnClean      bool
+	OwnerRuleMatched bool
+	GrantKey         string
+	GrantLabel       string
 }
 
 func BuiltinSafePatterns() []string {
@@ -287,7 +288,7 @@ func EvaluateInvocation(command []string, shell bool, ownerRules []AllowRule, gi
 		return PolicyDecision{AutoOnTainted: true, AutoOnClean: true}
 	}
 	if allAllowed {
-		return PolicyDecision{AutoOnClean: true}
+		return PolicyDecision{AutoOnClean: true, OwnerRuleMatched: true}
 	}
 
 	suggested, label, ok := suggestCommonPattern(uncovered)

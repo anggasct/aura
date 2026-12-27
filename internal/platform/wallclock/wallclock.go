@@ -2,6 +2,23 @@ package wallclock
 
 import "time"
 
+func ParseHourMinute(raw string) (hour, minute int, ok bool) {
+	if len(raw) != 5 || raw[2] != ':' {
+		return 0, 0, false
+	}
+	for _, i := range [4]int{0, 1, 3, 4} {
+		if raw[i] < '0' || raw[i] > '9' {
+			return 0, 0, false
+		}
+	}
+	hour = int(raw[0]-'0')*10 + int(raw[1]-'0')
+	minute = int(raw[3]-'0')*10 + int(raw[4]-'0')
+	if hour > 23 || minute > 59 {
+		return 0, 0, false
+	}
+	return hour, minute, true
+}
+
 func ResolveLocalInstant(loc *time.Location, year int, month time.Month, day, hour, minute int) time.Time {
 	roundTrips := func(instant time.Time) bool {
 		wall := instant.In(loc)

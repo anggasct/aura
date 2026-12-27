@@ -27,6 +27,8 @@ const (
 	UpdateKindGoalDone        = "goal_done"
 	UpdateKindGoalFailed      = "goal_failed"
 	UpdateKindImprovementDone = "improvement_done"
+	UpdateKindReminder        = "reminder"
+	UpdateKindReminderMissed  = "reminder_missed"
 
 	GroupWaits   = "waits"
 	GroupDecide  = "decide"

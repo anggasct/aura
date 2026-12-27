@@ -191,6 +191,7 @@ type HandlerOptions struct {
 	SecretRedactor        SecretRedactor
 	DraftKeys             DraftKeyStore
 	InboxNotifier         InboxNotifier
+	Automations           AutomationsService
 	Backups               BackupService
 	Clock                 func() time.Time
 	OwnerLocation         func() *time.Location
@@ -285,6 +286,7 @@ type Handler struct {
 	inbox                 InboxService
 	inboxEffects          InboxEffects
 	inboxUnsub            func()
+	automations           AutomationsService
 	memoryPage            MemoryPageService
 	closeOnce             sync.Once
 	activityEmitter       *ActivityEmitter
@@ -418,6 +420,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		staffClarifications:      opts.StaffClarifications,
 		inbox:                    opts.Inbox,
 		inboxEffects:             opts.InboxEffects,
+		automations:              opts.Automations,
 		memoryPage:               opts.MemoryPage,
 		activityEmitter:          opts.ActivityEmitter,
 		onInboxChanged:           opts.OnInboxChanged,
@@ -945,6 +948,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.HasPrefix(path, "/v1/app/inbox/"):
 		h.routeInbox(w, r, dev, strings.TrimPrefix(path, "/v1/app/inbox/"))
+		return
+	case path == "/v1/app/automations" && r.Method == http.MethodGet:
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.handleListAutomations(w, r, dev)
+		return
+	case strings.HasPrefix(path, "/v1/app/automations/"):
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.routeAutomations(w, r, dev, strings.TrimPrefix(path, "/v1/app/automations/"))
 		return
 	case path == "/v1/app/memory" && r.Method == http.MethodGet:
 		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityChat) {
@@ -4112,7 +4127,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(appdevice.ErrorCodePairingLocked), string(appdevice.ErrorCodeCLILoginLocked), string(appdevice.ErrorCodeQRLoginLocked), string(ErrorCodeRateLimited):
 			status = http.StatusTooManyRequests
-		case string(ErrorCodeConflict), string(ErrorCodeConfigLocked), string(ErrorCodeFieldChanged), string(ErrorCodeLastSignInMethod), string(ErrorCodeUndoConflict), string(ErrorCodeUndoNotAllowed), string(ErrorCodeModelUnavailable), string(ErrorCodeSettingLocked), string(ErrorCodePhoneUnreachable), string(ErrorCodePushNotAvailable), string(appdevice.ErrorCodePushNotConfigured), string(appdevice.ErrorCodePairingUsed), string(appdevice.ErrorCodeDeviceLimit), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(appdevice.ErrorCodeWrongChoice), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), string(effect.ErrorCodeTransitionInvalid), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
+		case string(ErrorCodeConflict), string(ErrorCodeConfigLocked), string(ErrorCodeFieldChanged), string(ErrorCodeLastSignInMethod), string(ErrorCodeUndoConflict), string(ErrorCodeUndoNotAllowed), string(ErrorCodeModelUnavailable), string(ErrorCodeSettingLocked), string(ErrorCodePhoneUnreachable), string(ErrorCodePushNotAvailable), string(ErrorCodeScheduleChanged), string(ErrorCodeAutomationNeedsCheck), string(ErrorCodeAutomationTestRunning), string(ErrorCodeReminderAnswered), string(ErrorCodeSnoozeLimitReached), string(ErrorCodeReminderExpired), string(ErrorCodeReminderAlreadyFired), string(ErrorCodeParkedLimitReached), string(ErrorCodeCostLimitReached), string(ErrorCodeLimitReached), string(appdevice.ErrorCodePushNotConfigured), string(appdevice.ErrorCodePairingUsed), string(appdevice.ErrorCodeDeviceLimit), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(appdevice.ErrorCodeWrongChoice), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), string(effect.ErrorCodeTransitionInvalid), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
 			status = http.StatusConflict
 		case string(ErrorCodeAuraStopped):
 			status = http.StatusLocked

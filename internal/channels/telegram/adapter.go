@@ -137,6 +137,7 @@ type Deps struct {
 	ClarificationStore    durable.ClarificationStore
 	ClarificationResolver durable.ClarificationResolver
 	ReviewerUndo          approval.ReviewerUndoHandler
+	ReminderAnswerer      ReminderAnswerer
 	HaltGate              halt.Gate
 	HaltedRecorder        HaltedMessageRecorder
 }
@@ -217,6 +218,7 @@ type Adapter struct {
 	ownerQuestionByMsg    map[int64]string
 	ownerQuestionAwait    map[string]string
 	reviewerUndo          approval.ReviewerUndoHandler
+	reminderAnswer        ReminderAnswerer
 	haltGate              halt.Gate
 	haltedRecorder        HaltedMessageRecorder
 	ownerLoc              *time.Location
@@ -330,6 +332,7 @@ func New(deps *Deps) (*Adapter, error) {
 		secretVault: deps.SecretVault,
 
 		reviewerUndo:    deps.ReviewerUndo,
+		reminderAnswer:  deps.ReminderAnswerer,
 		identityRefresh: make(chan struct{}, 1),
 	}
 	adapter.state.Store(int32(stateDown))

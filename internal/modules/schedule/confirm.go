@@ -51,21 +51,27 @@ func (c *confirmation) runSpec() *JobSpec {
 }
 
 func (c *confirmation) nothingToDo() bool {
-	return !c.job.Tainted && c.context == ""
+	return !c.job.Tainted && c.job.State != JobNeedsCheck && c.context == ""
 }
 
 func (c *confirmation) lines(route string) []string {
 	job := &c.job
+	tzDisplay := job.Timezone
+	if tzDisplay == "" {
+		tzDisplay = "owner timezone"
+	}
 	lines := []string{
 		"Job: " + job.ID,
 		"Name: " + job.Name,
 		"State: " + job.State,
-		fmt.Sprintf("Schedule: %s (%s)", job.CronExpression, job.Timezone),
+		fmt.Sprintf("Schedule: %s (%s)", job.CronExpression, tzDisplay),
 	}
 	if job.HasTrigger() {
 		lines = append(lines, triggerPreviewLine(job.TriggerSkillID, job.TriggerScript, job.TriggerScriptSHA256, job.TriggerMode, job.TriggerTimeoutSeconds))
 	}
 	switch {
+	case job.IsRemind():
+		lines = append(lines, "Mode: remind (no AI call)", "Reminder text: "+job.Prompt)
 	case job.WorkflowID != "":
 		lines = append(lines, "Starts workflow: "+job.WorkflowID)
 		if job.WorkflowInput != "" {
@@ -86,10 +92,10 @@ func (c *confirmation) lines(route string) []string {
 
 func (c *confirmation) changes() []string {
 	var lines []string
-	if c.job.Tainted {
+	if c.job.Tainted || c.job.State == JobNeedsCheck {
 		lines = append(lines,
-			"Marked as created in a conversation with untrusted content: "+c.job.TaintSource,
-			"Confirming clears the mark: the next runs are no longer tainted.")
+			"Marked as created in a conversation with untrusted content: "+cmp.Or(c.job.TaintSource, unknownTaintLabel),
+			"Confirming clears the mark and activates the job: the next runs are no longer tainted.")
 	}
 	if c.context != "" {
 		lines = append(lines, "Context changes to: "+c.context)
@@ -108,8 +114,10 @@ func (o *Operations) previewConfirm(ctx context.Context, call *operation.Call) (
 	if err != nil {
 		return operation.Preview{}, err
 	}
-	if err := o.checkRun(ctx, pending.runSpec()); err != nil {
-		return operation.Preview{}, err
+	if !pending.job.IsRemind() {
+		if err := o.checkRun(ctx, pending.runSpec()); err != nil {
+			return operation.Preview{}, err
+		}
 	}
 	lines := pending.lines(o.routeOf(pending.job.OriginDestination))
 	if pending.nothingToDo() {
@@ -123,21 +131,45 @@ func (o *Operations) confirm(ctx context.Context, call *operation.Call) (operati
 	if err != nil {
 		return operation.Result{}, err
 	}
-	if err := o.checkRun(ctx, pending.runSpec()); err != nil {
-		return operation.Result{}, err
+	if !pending.job.IsRemind() {
+		if err := o.checkRun(ctx, pending.runSpec()); err != nil {
+			return operation.Result{}, err
+		}
 	}
 	return call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
 		if pending.nothingToDo() || pending.digest(pending.lines(o.routeOf(pending.job.OriginDestination))) != call.PreviewDigest {
 			return operation.Result{}, stalePreview("the job changed after the preview")
 		}
-		confirmed, err := o.service.Confirm(ctx, pending.job.ID, &JobConfirmation{ExpectedVersion: pending.job.Version, ExpectedState: pending.job.State, Context: pending.context})
+		wasNeedsCheck := pending.job.State == JobNeedsCheck
+		confirmed, err := o.service.Confirm(ctx, pending.job.ID, &JobConfirmation{
+			ExpectedVersion: pending.job.Version,
+			ExpectedState:   pending.job.State,
+			Context:         pending.context,
+		})
 		if fault.HasCode(err, ErrorCodeOccurrenceConflict) {
 			return operation.Result{}, stalePreview("the job changed after the preview")
 		}
 		if err != nil {
 			return operation.Result{}, operation.ModuleFailure[ErrorCode](err)
 		}
-		return encodeResult(map[string]any{"id": confirmed.ID, "context": listedContext(&confirmed), "tainted": confirmed.Tainted})
+		if wasNeedsCheck && confirmed.State == JobActive && o.starter != nil {
+			if err := StartNext(ctx, &NextRequest{
+				Starter:         o.starter,
+				Job:             &confirmed,
+				After:           o.now().UTC(),
+				OwnerTimezone:   o.ownerTimezone(),
+				DefaultTimezone: o.config.DefaultTimezone,
+			}); err != nil && !isNoNextFire(err) {
+				return operation.Result{}, err
+			}
+		}
+		o.notifyChanged(ctx, confirmed.ID)
+		return encodeResult(map[string]any{
+			"id":      confirmed.ID,
+			"state":   confirmed.State,
+			"context": listedContext(&confirmed),
+			"tainted": confirmed.Tainted,
+		})
 	})
 }
 

@@ -23,10 +23,18 @@ type txContextKey struct{}
 
 type txState struct {
 	tx            *sql.Tx
+	conn          Querier
 	rollbackOnly  bool
 	savepointSeq  *atomic.Int64
 	afterCommit   []func()
 	afterRollback []func()
+}
+
+func (s *txState) querier() Querier {
+	if s.conn != nil {
+		return s.conn
+	}
+	return s.tx
 }
 
 var errRolledBackByNestedCall = errors.New("rolled back by a nested call")
@@ -72,6 +80,51 @@ func RunInTx(ctx context.Context, db *sql.DB, fn func(ctx context.Context) error
 	return nil
 }
 
+func RunInImmediateTx(ctx context.Context, db *sql.DB, fn func(ctx context.Context) error) error {
+	if db == nil {
+		return fault.New(ErrorCodeInvalidArgument, "database is required")
+	}
+	if fn == nil {
+		return fault.New(ErrorCodeInvalidArgument, "transaction function is required")
+	}
+	if state := txFor(ctx, db); state != nil {
+		return runJoinedTx(ctx, state, fn)
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return wrapTxError("acquire sqlite connection", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return wrapTxError("begin immediate transaction", err)
+	}
+	state := &txState{conn: conn, savepointSeq: &atomic.Int64{}}
+	txCtx := withTx(ctx, db, state)
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+			for _, hook := range state.afterRollback {
+				hook()
+			}
+		}
+	}()
+	if err := fn(txCtx); err != nil {
+		return err
+	}
+	if state.rollbackOnly {
+		return fault.Wrap(ErrorCodeFailed, "commit immediate transaction", errRolledBackByNestedCall)
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return wrapTxError("commit immediate transaction", err)
+	}
+	committed = true
+	for _, hook := range state.afterCommit {
+		hook()
+	}
+	return nil
+}
+
 func RunInSavepoint(ctx context.Context, db *sql.DB, fn func(ctx context.Context) error) error {
 	if db == nil {
 		return fault.New(ErrorCodeInvalidArgument, "database is required")
@@ -87,17 +140,18 @@ func RunInSavepoint(ctx context.Context, db *sql.DB, fn func(ctx context.Context
 		parent.savepointSeq = &atomic.Int64{}
 	}
 	name := fmt.Sprintf("sp_%d", parent.savepointSeq.Add(1))
-	if _, err := parent.tx.ExecContext(ctx, "SAVEPOINT "+name); err != nil {
+	q := parent.querier()
+	if _, err := q.ExecContext(ctx, "SAVEPOINT "+name); err != nil {
 		return wrapTxError("begin savepoint", err)
 	}
-	child := &txState{tx: parent.tx, savepointSeq: parent.savepointSeq}
+	child := &txState{tx: parent.tx, conn: parent.conn, savepointSeq: parent.savepointSeq}
 	childCtx := withTx(ctx, db, child)
 	released := false
 	defer func() {
 		if !released {
 			rollbackCtx := context.WithoutCancel(ctx)
-			_, _ = parent.tx.ExecContext(rollbackCtx, "ROLLBACK TO SAVEPOINT "+name)
-			_, _ = parent.tx.ExecContext(rollbackCtx, "RELEASE SAVEPOINT "+name)
+			_, _ = q.ExecContext(rollbackCtx, "ROLLBACK TO SAVEPOINT "+name)
+			_, _ = q.ExecContext(rollbackCtx, "RELEASE SAVEPOINT "+name)
 			for _, hook := range child.afterRollback {
 				hook()
 			}
@@ -109,7 +163,7 @@ func RunInSavepoint(ctx context.Context, db *sql.DB, fn func(ctx context.Context
 	if child.rollbackOnly {
 		return fault.Wrap(ErrorCodeFailed, "release savepoint", errRolledBackByNestedCall)
 	}
-	if _, err := parent.tx.ExecContext(ctx, "RELEASE SAVEPOINT "+name); err != nil {
+	if _, err := q.ExecContext(ctx, "RELEASE SAVEPOINT "+name); err != nil {
 		return wrapTxError("release savepoint", err)
 	}
 	released = true
@@ -123,7 +177,7 @@ func Conn(ctx context.Context, db *sql.DB) Querier {
 		return nil
 	}
 	if state := txFor(ctx, db); state != nil {
-		return state.tx
+		return state.querier()
 	}
 	return db
 }

@@ -105,12 +105,14 @@ func TestScheduleCreatedOnATaintedConversationRunsTainted(t *testing.T) {
 			t.Errorf("job = %+v, want clean", job)
 		}
 	})
-	t.Run("every run carries the label", func(t *testing.T) {
+	t.Run("a tainted job enters needs_check and does not run before owner confirmation", func(t *testing.T) {
 		inBubble(t, func(spec *JobSpec) { spec.TaintSource = hostileSource }, func(t *testing.T, f *runFixture) {
+			if f.job.State != JobNeedsCheck || !f.job.Tainted || f.job.TaintSource != hostileSource {
+				t.Fatalf("job = %+v, want state=needs_check tainted with %q", f.job, hostileSource)
+			}
 			f.succeed(t, f.scheduled(t, f.nextFire(t)))
-			requests := f.turns.requests()
-			if len(requests) != 1 || requests[0].TaintSource != hostileSource || requests[0].JobID != f.job.ID {
-				t.Fatalf("turn requests = %+v, want one carrying %q", requests, hostileSource)
+			if requests := f.turns.requests(); len(requests) != 0 {
+				t.Fatalf("turn requests before confirm = %+v, want zero", requests)
 			}
 		})
 	})
@@ -169,14 +171,22 @@ func TestConfirmedJobRunsClean(t *testing.T) {
 	}
 	inBubble(t, func(spec *JobSpec) { spec.TaintSource = hostileSource }, func(t *testing.T, f *runFixture) {
 		f.succeed(t, f.scheduled(t, f.nextFire(t)))
-		if _, err := f.store.ConfirmJob(t.Context(), &JobConfirmRequest{JobConfirmation: JobConfirmation{ExpectedVersion: f.job.Version}, ID: f.job.ID, At: time.Now()}); err != nil {
+		if len(f.turns.requests()) != 0 {
+			t.Fatalf("tainted job ran before confirmation: %+v", f.turns.requests())
+		}
+		confirmed, err := f.store.ConfirmJob(t.Context(), &JobConfirmRequest{JobConfirmation: JobConfirmation{ExpectedVersion: f.job.Version}, ID: f.job.ID, At: time.Now()})
+		if err != nil {
 			t.Fatalf("ConfirmJob: %v", err)
 		}
+		if confirmed.State != JobActive || confirmed.Tainted {
+			t.Fatalf("confirmed = %+v, want active and clean", confirmed)
+		}
+		f.job = confirmed
 		next := f.nextFire(t).Add(time.Minute)
 		f.succeed(t, f.scheduled(t, next))
 		requests := f.turns.requests()
-		if len(requests) != 2 || requests[0].TaintSource == "" || requests[1].TaintSource != "" {
-			t.Errorf("turn requests = %+v, want the first tainted and the next clean", requests)
+		if len(requests) != 1 || requests[0].TaintSource != "" {
+			t.Errorf("turn requests = %+v, want one clean run after confirmation", requests)
 		}
 	})
 }
@@ -185,14 +195,19 @@ func TestOneRunsTaintDoesNotReachTheNextRun(t *testing.T) {
 	inBubble(t, nil, func(t *testing.T, f *runFixture) {
 		f.succeed(t, f.scheduled(t, f.nextFire(t)))
 		first := f.turns.requests()[0]
-		tainted := f.store.jobs[f.job.ID]
-		tainted.Tainted, tainted.TaintSource = true, hostileSource
-		f.store.jobs[f.job.ID] = tainted
 		later := f.nextFire(t).Add(time.Minute)
 		f.succeed(t, f.scheduled(t, later))
 		second := f.turns.requests()[1]
-		if first.SessionID == second.SessionID || first.TaintSource != "" || second.TaintSource != hostileSource {
-			t.Errorf("first %+v, second %+v, want separate sessions and a taint only on the second", first, second)
+		if first.SessionID == second.SessionID || first.TaintSource != "" || second.TaintSource != "" {
+			t.Errorf("first %+v, second %+v, want separate clean sessions", first, second)
+		}
+		tainted := f.store.jobs[f.job.ID]
+		tainted.Tainted, tainted.TaintSource, tainted.State = true, hostileSource, JobNeedsCheck
+		f.store.jobs[f.job.ID] = tainted
+		thirdFire := later.Add(time.Minute)
+		f.succeed(t, f.scheduled(t, thirdFire))
+		if len(f.turns.requests()) != 2 {
+			t.Errorf("tainted job ran without confirmation: %d runs", len(f.turns.requests()))
 		}
 	})
 }
@@ -419,8 +434,8 @@ func TestCronConfirmPreviewShowsAndBindsJobState(t *testing.T) {
 	input := `{"id":"` + job.ID + `"}`
 
 	activePreview := rig.preview(t, "cron.confirm", input, operation.SurfaceCLI)
-	if !strings.Contains(strings.Join(activePreview.Lines, "\n"), "State: active") {
-		t.Fatalf("preview lines = %v, want State: active", activePreview.Lines)
+	if !strings.Contains(strings.Join(activePreview.Lines, "\n"), "State: needs_check") {
+		t.Fatalf("preview lines = %v, want State: needs_check", activePreview.Lines)
 	}
 	if err := rig.service.SetState(t.Context(), job.ID, JobPaused); err != nil {
 		t.Fatalf("SetState paused: %v", err)
@@ -448,8 +463,8 @@ func TestCronConfirmPreviewShowsAndBindsJobState(t *testing.T) {
 	if pausedPreview.Code == activePreview.Code {
 		t.Error("pausing the job did not change the confirmation code")
 	}
-	if err := rig.service.SetState(t.Context(), job.ID, JobActive); err != nil {
-		t.Fatalf("SetState active: %v", err)
+	if err := rig.service.SetState(t.Context(), job.ID, JobNeedsCheck); err != nil {
+		t.Fatalf("SetState needs_check: %v", err)
 	}
 	if _, err := rig.Registry.Invoke(t.Context(), "cron.confirm", &operation.Call{
 		Caller: ownerCaller(operation.SurfaceCLI), Input: json.RawMessage(input), IdempotencyKey: "confirm-after-resume-cli",

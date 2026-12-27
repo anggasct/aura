@@ -297,6 +297,8 @@ func operationCatalogs() []operation.Catalog {
 		hooksops.Catalog(),
 		codeexec.Catalog(),
 		schedule.Catalog(),
+		schedule.ReminderCatalog(),
+		schedule.AutomationCatalog(),
 		knowledge.Catalog(),
 		limitation.Catalog(),
 		mcp.Catalog(),
@@ -718,7 +720,11 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
-	service, err := schedule.NewService(jobs)
+	ownerTZ := ""
+	if cfg != nil && cfg.Owner != nil {
+		ownerTZ = cfg.Owner.Timezone
+	}
+	service, err := schedule.NewServiceWithTimezone(jobs, schedule.TimezoneFunc(func() string { return ownerTZ }), cfg.Scheduler.DefaultTimezone)
 	if err != nil {
 		return nil, err
 	}
@@ -727,10 +733,14 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		return nil, err
 	}
 	operations, err := schedule.NewOperations(&schedule.OperationDeps{
-		Config:  cfg.Scheduler,
-		Store:   jobs,
-		Service: service,
-		Starter: a.runtime,
+		Config:       cfg.Scheduler,
+		Store:        jobs,
+		Service:      service,
+		Starter:      a.runtime,
+		Timezone:     schedule.TimezoneFunc(func() string { return ownerTZ }),
+		Vault:        appconfig.BuildSecretVault(cfg),
+		SecretSource: &strictSecretSource{cfg: cfg},
+		Privacy:      &ownerNotifier{cfg: cfg, db: a.db, sessions: turnstore.NewSessionService(a.db)},
 		WorkflowChecker: func(ctx context.Context, id string) error {
 			return checkScheduledWorkflow(ctx, cfg, a.db, id)
 		},
@@ -1848,6 +1858,8 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		interpreterOperations.Bindings(),
 		browserOperations.Bindings(),
 		operations.Bindings(),
+		operations.ReminderBindings(),
+		operations.AutomationBindings(),
 		knowledgeOperations.Bindings(),
 		limitationOperations.Bindings(),
 		mcpOperations.Bindings(),

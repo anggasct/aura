@@ -137,6 +137,10 @@ func (b *Broker) evaluateRelief(ctx context.Context, request *ToolRequest, defin
 	case tools.SinkReliefLinkProvenance:
 		return b.evaluateLinkRelief(ctx, request, definition, decision, value)
 	case tools.SinkReliefBoundedQuery:
+		if restriction := turn.ToolRestrictionFrom(ctx); restriction != nil && restriction.DisableBoundedQueryRelief {
+			b.recordTaintRelief(ctx, definition.Name, reliefBoundedQuery, "disabled_private_reads")
+			return reliefResult{}, nil
+		}
 		return b.evaluateQueryRelief(ctx, request, definition, relief, value), nil
 	default:
 		return reliefResult{}, nil

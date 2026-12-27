@@ -73,6 +73,7 @@ const (
 	PushEventJobFailed      = "job_failed"
 	PushEventResolved       = "resolved"
 	PushEventTest           = "test"
+	PushEventReminder       = "reminder"
 
 	PushStatePending      = "pending"
 	PushStateHeld         = "held"

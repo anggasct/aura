@@ -135,6 +135,7 @@ type Deps struct {
 	ClarificationStore    durable.ClarificationStore
 	ClarificationResolver durable.ClarificationResolver
 	ReviewerUndo          approval.ReviewerUndoHandler
+	ReminderAnswerer      ReminderAnswerer
 	HaltGate              halt.Gate
 	HaltedRecorder        HaltedMessageRecorder
 }
@@ -189,6 +190,7 @@ type Adapter struct {
 	commands              *command.Dispatcher
 	owners                *principal.Resolver
 	reviewerUndo          approval.ReviewerUndoHandler
+	reminderAnswer        ReminderAnswerer
 	haltGate              halt.Gate
 	haltedRecorder        HaltedMessageRecorder
 	admitted              func(ctx context.Context, class principal.Class)
@@ -393,6 +395,7 @@ func New(deps *Deps) (*Adapter, error) {
 		adapter.access = *deps.Access
 	}
 	adapter.reviewerUndo = deps.ReviewerUndo
+	adapter.reminderAnswer = deps.ReminderAnswerer
 	adapter.state.Store(int32(stateDown))
 	adapter.botCoalescer = access.NewCoalescer(adapter.flushCoalescedBotMessage)
 	return adapter, nil

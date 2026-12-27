@@ -550,6 +550,8 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		handoffOps.Bindings(),
 		codeexec.UnavailableOperations(nil).Bindings(),
 		operations.Bindings(),
+		operations.ReminderBindings(),
+		operations.AutomationBindings(),
 		knowledge.UnavailableOperations().Bindings(),
 		limitation.UnavailableOperations().Bindings(),
 		mcpOps.Bindings(),

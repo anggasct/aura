@@ -112,10 +112,10 @@ func operationAttachedApprovalRefusal(request *ToolRequest, definition *tools.De
 }
 
 func operationRefusalReason(request *ToolRequest, definition *tools.Definition) (string, error) {
-	return operationRefusalReasonWithReviewer(request, definition, false)
+	return operationRefusalReasonWithReviewer(request, definition, false, false)
 }
 
-func operationRefusalReasonWithReviewer(request *ToolRequest, definition *tools.Definition, deferUnattendedChange bool) (string, error) {
+func operationRefusalReasonWithReviewer(request *ToolRequest, definition *tools.Definition, deferUnattendedChange, parkUnattendedAsk bool) (string, error) {
 	if request == nil || definition == nil {
 		return "", nilOperationArguments()
 	}
@@ -129,11 +129,13 @@ func operationRefusalReasonWithReviewer(request *ToolRequest, definition *tools.
 		}
 	}
 	if definition.Privileged() && unattendedRequest(request, definition) {
-		outcome := ""
-		if definition.Risk == tools.RiskTrustGrant && request.Tainted {
-			outcome = "refused_unattended"
+		if !parkUnattendedAsk || definition.Risk == tools.RiskTrustGrant {
+			outcome := ""
+			if definition.Risk == tools.RiskTrustGrant && request.Tainted {
+				outcome = "refused_unattended"
+			}
+			return outcome, errorf(ResultOwnerTurnRequired, "tool %q needs an answer from the owner, and an unattended call never asks", key)
 		}
-		return outcome, errorf(ResultOwnerTurnRequired, "tool %q needs an answer from the owner, and an unattended call never asks", key)
 	}
 	if request.Approval != nil {
 		if definition.FreshApproval {
@@ -141,7 +143,7 @@ func operationRefusalReasonWithReviewer(request *ToolRequest, definition *tools.
 		}
 		return "", errorf(ResultToolTierDenied, "tool %q does not accept an attached approval", key)
 	}
-	if changeNeedsCard(request, definition) && unattendedRequest(request, definition) && !deferUnattendedChange {
+	if changeNeedsCard(request, definition) && unattendedRequest(request, definition) && !deferUnattendedChange && !parkUnattendedAsk {
 		return "", operationNoApprover(request, definition)
 	}
 	return "", nil

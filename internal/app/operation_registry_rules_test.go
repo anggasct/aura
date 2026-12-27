@@ -358,6 +358,30 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	if err != nil {
 		t.Fatalf("schedule.NewSQLiteStore: %v", err)
 	}
+	for _, seededID := range []string{"job-1", "job-delete"} {
+		if err := store.InsertJob(t.Context(), &schedule.Job{
+			ID:                seededID,
+			Name:              "seeded",
+			CronExpression:    "0 9 * * *",
+			WhenJSON:          `{"kind":"daily","times":["09:00"]}`,
+			Timezone:          "UTC",
+			Prompt:            "check seeded",
+			Mode:              schedule.JobModeRun,
+			Context:           schedule.ContextFull,
+			Access:            schedule.AccessLook,
+			Tell:              schedule.TellMatters,
+			Places:            []string{"app"},
+			OriginChannel:     "app",
+			OriginDestination: "app",
+			OverlapPolicy:     schedule.OverlapSkip,
+			State:             schedule.JobActive,
+			Version:           1,
+			CreatedAt:         operationtest.Epoch,
+			UpdatedAt:         operationtest.Epoch,
+		}); err != nil {
+			t.Fatalf("seed %s: %v", seededID, err)
+		}
+	}
 	service, err := schedule.NewService(store)
 	if err != nil {
 		t.Fatalf("schedule.NewService: %v", err)
@@ -1493,6 +1517,8 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				handoffOperations.Bindings(),
 				interpreterOperations.Bindings(),
 				operations.Bindings(),
+				operations.ReminderBindings(),
+				operations.AutomationBindings(),
 				knowledgeOperations.Bindings(),
 				limitationOperations.Bindings(),
 				mcpOperations.Bindings(),
@@ -1837,12 +1863,14 @@ var registrySampleInput = map[string]string{
 	"aura_config_inspect":                `{}`,
 	"aura_config_schema":                 `{}`,
 	"aura_cron_add":                      `{"name":"nightly","schedule":"0 21 * * *","timezone":"UTC","prompt":"summarize","context":"full"}`,
-	"aura_cron_delete":                   `{"id":"job-1"}`,
+	"aura_cron_delete":                   `{"id":"job-delete"}`,
 	"aura_cron_list":                     `{}`,
 	"aura_cron_pause":                    `{"id":"job-1"}`,
 	"aura_cron_resume":                   `{"id":"job-1"}`,
 	"aura_cron_run_now":                  `{"id":"job-1"}`,
 	"aura_cron_runs":                     `{"id":"job-1"}`,
+	"aura_cron_update":                   `{"id":"job-1","version":1,"name":"updated"}`,
+	"aura_reminder_add":                  `{"text":"Take medicine","when":{"kind":"once","in_minutes":10}}`,
 	"aura_effects_list":                  `{}`,
 	"aura_nodes_calendar_write":          `{"mode":"create","title":"Dentist","start_at":"2026-12-20T10:00:00Z","end_at":"2026-12-20T11:00:00Z"}`,
 	"aura_nodes_capture":                 `{"kind":"photo"}`,
@@ -2181,6 +2209,9 @@ func TestEveryPrivilegedOperationAlwaysAsksTheOwner(t *testing.T) {
 					}
 					if i > 0 && name == "aura_purchases_dispute_submit" {
 						_, _ = rig.DB.ExecContext(t.Context(), `UPDATE purchase_dispute SET status = 'draft' WHERE id = 'dsp_rules_1'`)
+					}
+					if i > 0 && name == "aura_cron_update" {
+						_, _ = rig.DB.ExecContext(t.Context(), `UPDATE scheduled_job SET version = 1, state = 'active' WHERE id = 'job-1'`)
 					}
 					request := rig.request(name, input)
 					request.ContentTaintTracked = tracked

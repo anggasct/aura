@@ -35,6 +35,9 @@ type chatRigE2E struct {
 func newChatRigE2E(t *testing.T) *chatRigE2E {
 	t.Helper()
 	rig := newRegistryRig(t, nil)
+	if _, err := rig.DB.ExecContext(t.Context(), `DELETE FROM scheduled_job`); err != nil {
+		t.Fatalf("clear seeded jobs: %v", err)
+	}
 	chat, err := operation.NewChat(&operation.ChatDeps{Registry: rig.Registry, Capabilities: capabilitytest.Host(t)})
 	if err != nil {
 		t.Fatalf("NewChat: %v", err)
@@ -179,6 +182,9 @@ func TestDeferredCommandOperationsFailClosedUntilBoundAndBindOnce(t *testing.T) 
 		t.Fatalf("unbound Run = %+v, want unavailable", reply)
 	}
 	rig := newRegistryRig(t, nil)
+	if _, err := rig.DB.ExecContext(t.Context(), `DELETE FROM scheduled_job`); err != nil {
+		t.Fatalf("clear seeded jobs: %v", err)
+	}
 	chat, err := operation.NewChat(&operation.ChatDeps{Registry: rig.Registry})
 	if err != nil {
 		t.Fatalf("NewChat: %v", err)
@@ -267,6 +273,9 @@ func TestChatCommandsAreNamedOnlyWhereTheOwnerCanUseThem(t *testing.T) {
 func TestOperationDescriptionOnAMessengerTurnNamesTheChatCommandsAndNew(t *testing.T) {
 	t.Parallel()
 	rig := newRegistryRig(t, nil)
+	if _, err := rig.DB.ExecContext(t.Context(), `DELETE FROM scheduled_job`); err != nil {
+		t.Fatalf("clear seeded jobs: %v", err)
+	}
 	chat, err := operation.NewDiscovery(&operation.DiscoveryDeps{Registry: rig.Registry, ChatCommands: true})
 	if err != nil {
 		t.Fatalf("NewDiscovery: %v", err)

@@ -287,6 +287,7 @@ func TestOccurrenceRunHandlesItsFireAndStartsTheNext(t *testing.T) {
 			want := TurnRequest{
 				SessionID: "cron:" + h.job.ID + ":" + fire.UTC().Format("20060102T150405.000000000"), JobID: h.job.ID, PrincipalID: principal.OwnerID,
 				Origin: "schedule", Prompt: "summarize", Context: ContextFull, Timezone: "UTC", IdempotencyKey: turnKey(h.job.ID, fire),
+				Access: AccessAsk, Tell: TellAlways, MaxCostMicros: DefaultMaxCostPerRunMicros, NextFireUTC: fire.Add(10 * time.Minute),
 			}
 			if requests[0] != want {
 				t.Errorf("turn request = %+v, want %+v", requests[0], want)
@@ -590,10 +591,13 @@ func TestOccurrenceRunHandlesEachMissedFire(t *testing.T) {
 	h.clock.Advance(35 * time.Minute)
 	pending := fireKey(h.job.ID, first.Add(30*time.Minute))
 	h.await("the first fire that is not due sleeps", func() bool { return h.exists(pending) && h.timers(pending) == 1 })
-	for i := range 3 {
+	if state := h.store.stateAt(h.job.ID, first); state != OccurrenceMissed {
+		t.Errorf("occurrence %v = %q, want missed", first, state)
+	}
+	for i := 1; i < 3; i++ {
 		fire := first.Add(time.Duration(i) * 10 * time.Minute)
-		if state := h.store.stateAt(h.job.ID, fire); state != OccurrenceExpired {
-			t.Errorf("occurrence %v = %q, want expired", fire, state)
+		if state := h.store.stateAt(h.job.ID, fire); state != "" {
+			t.Errorf("intermediate occurrence %v = %q, want empty after fast-forward", fire, state)
 		}
 	}
 	if calls := h.turns.callCount(); calls != 0 {

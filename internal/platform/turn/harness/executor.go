@@ -473,10 +473,17 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			yield(turn.Event{}, err)
 			return
 		}
+		var clonedRestriction *turn.ToolRestriction
+		if req.ToolRestriction != nil {
+			rc := *req.ToolRestriction
+			rc.Allowed = slices.Clone(req.ToolRestriction.Allowed)
+			rc.AllowedDomains = slices.Clone(req.ToolRestriction.AllowedDomains)
+			clonedRestriction = &rc
+		}
 		extra := turnContext{
 			blocks:            blocks,
 			knowledgeScope:    req.Knowledge,
-			restriction:       req.ToolRestriction,
+			restriction:       clonedRestriction,
 			history:           sessionService,
 			catalog:           catalogSnap,
 			compactionEnabled: x.compactor != nil,
@@ -487,6 +494,31 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			toolImages:        toolImages,
 			toolBudget:        toolBudget,
 			projectContext:    renderProjectContext(req),
+			automationRun:     req.Origin == turn.OriginSchedule && req.JobID != "" && req.ToolRestriction != nil && req.ToolRestriction.DenyAutomationMutations,
+		}
+		runTel := turn.RunTelemetryFrom(runCtx)
+		if runTel == nil {
+			runTel = turn.NewRunTelemetry()
+			runCtx = turn.WithRunTelemetry(runCtx, runTel)
+		}
+		emitAutomationTelemetry := func() {
+			if !extra.automationRun {
+				return
+			}
+			raw, mErr := json.Marshal(runTel.Snapshot())
+			if mErr != nil {
+				return
+			}
+			yield(turn.Event{
+				ID:            req.TurnID + "-automation-telemetry",
+				SessionID:     req.SessionID,
+				TurnID:        req.TurnID,
+				Author:        turn.AuthorSystem,
+				Kind:          turn.EventKindAutomationTelemetry,
+				SchemaVersion: 1,
+				CreatedAt:     x.now().UTC(),
+				Payload:       raw,
+			}, nil)
 		}
 		if req.Origin == turn.OriginProactive || req.Origin == turn.OriginSelfImprove {
 			extra.knowledgeScope = nil
@@ -507,6 +539,13 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 				webOnly.AllowedDomains = slices.Clone(extra.restriction.AllowedDomains)
 				webOnly.DenyDestructive = extra.restriction.DenyDestructive
 				webOnly.DenyTrustGrant = extra.restriction.DenyTrustGrant
+				webOnly.AccessLook = extra.restriction.AccessLook
+				webOnly.AccessAsk = extra.restriction.AccessAsk
+				webOnly.DenyAutomationMutations = extra.restriction.DenyAutomationMutations
+				webOnly.DryRunCapture = extra.restriction.DryRunCapture
+				webOnly.AllowReadOnlyExec = extra.restriction.AllowReadOnlyExec
+				webOnly.ParkedWaitUntil = extra.restriction.ParkedWaitUntil
+				webOnly.MaxParkedRunsPerOwner = extra.restriction.MaxParkedRunsPerOwner
 			}
 			extra.restriction = webOnly
 			extra.webOnly = webOnlyInstruction(x.now(), req.Timezone)
@@ -778,16 +817,24 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 				}
 				errEvent := errorTurnEvent(ev)
 				if turnUsage.exceeded {
+					runTel.MarkTruncated()
+					emitAutomationTelemetry()
 					yield(errEvent, codedError(turn.ErrorCodeBudgetExhausted, "turn budget exhausted", nil))
 					return
 				}
+				emitAutomationTelemetry()
 				yield(errEvent, err)
 				return
+			}
+			if ev != nil && !ev.Partial && ev.FinishReason == llm.FinishReasonMaxTokens {
+				runTel.MarkTruncated()
 			}
 			if exceeded := turnUsage.add(ev); exceeded {
 				if !flushPendingMark() {
 					return
 				}
+				runTel.MarkTruncated()
+				emitAutomationTelemetry()
 				yield(errorTurnEvent(ev), codedError(turn.ErrorCodeBudgetExhausted, "turn budget exhausted", nil))
 				return
 			}
@@ -795,6 +842,8 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 				if !flushPendingMark() {
 					return
 				}
+				runTel.MarkTruncated()
+				emitAutomationTelemetry()
 				yield(errorTurnEvent(ev), budgetErr)
 				return
 			}
@@ -836,6 +885,7 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 				return
 			}
 		}
+		emitAutomationTelemetry()
 	}
 }
 
@@ -896,6 +946,7 @@ type turnContext struct {
 	microCompactObserver MicroCompactObserver
 	effectiveBudget      int
 	projectContext       string
+	automationRun        bool
 }
 
 func (x *Executor) collectContextBlocks(ctx context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {
@@ -1041,9 +1092,12 @@ func (x *Executor) toolGate(callCtx context.Context, meta *CallMeta, toolName st
 	if err != nil {
 		return codedError(turn.ErrorCodeRuntimeInternal, "failed to marshal tool arguments", err)
 	}
+	if toolName == auratools.AutomationResultToolName {
+		return nil
+	}
 	access := turnAccessFromContext(callCtx)
 	if access.restriction != nil {
-		if !slices.Contains(access.restriction.Allowed, toolName) {
+		if access.restriction.HasAllowedWhitelist() && !slices.Contains(access.restriction.Allowed, toolName) {
 			return codedError(turn.ErrorCodePolicyDenied, fmt.Sprintf("tool %q is outside execution restriction", toolName), nil)
 		}
 		snap := x.snapshotOrCurrent(nil)
@@ -1205,16 +1259,45 @@ func (x *Executor) executeBuiltinToolWithApproval(callCtx context.Context, meta 
 	}
 	slot.TaintRecorded()
 	if access.restriction != nil {
-		if !slices.Contains(access.restriction.Allowed, definition.Name) {
+		if access.restriction.HasAllowedWhitelist() && !slices.Contains(access.restriction.Allowed, definition.Name) {
+			if tel := turn.RunTelemetryFrom(callCtx); tel != nil {
+				tel.RecordToolRefusal()
+			}
 			return nil, codedError(turn.ErrorCodePolicyDenied, fmt.Sprintf("tool %q is outside execution restriction", definition.Name), nil)
 		}
 		if access.restriction.DenyDestructive && definition.Risk == auratools.RiskDestructive {
+			if tel := turn.RunTelemetryFrom(callCtx); tel != nil {
+				tel.RecordToolRefusal()
+			}
 			return nil, codedError(turn.ErrorCodePolicyDenied, fmt.Sprintf("destructive tool %q is denied by execution restriction", definition.Name), nil)
 		}
 		if access.restriction.DenyTrustGrant && definition.Risk == auratools.RiskTrustGrant {
+			if tel := turn.RunTelemetryFrom(callCtx); tel != nil {
+				tel.RecordToolRefusal()
+			}
 			return nil, codedError(turn.ErrorCodePolicyDenied, fmt.Sprintf("trust-grant tool %q is denied by execution restriction", definition.Name), nil)
 		}
+		if access.restriction.DenyAutomationMutations && auratools.IsAutomationMutationDescriptor(
+			definition.Name, definition.Operation, definition.Risk, definition.Effectful, definition.StateChanging, definition.RequiresApproval,
+		) {
+			if tel := turn.RunTelemetryFrom(callCtx); tel != nil {
+				tel.RecordToolRefusal()
+			}
+			return nil, codedError(turn.ErrorCodePolicyDenied, fmt.Sprintf("tool %q cannot modify automations, goals, or routines during an automation run", definition.Name), nil)
+		}
+		tdef := builtinToToolsDef(definition)
+		if access.restriction.AccessLook && !access.restriction.DryRunCapture {
+			if ok, reason := auratools.LookAllowed(tdef, access.restriction.AllowReadOnlyExec); !ok {
+				if tel := turn.RunTelemetryFrom(callCtx); tel != nil {
+					tel.RecordToolRefusal()
+				}
+				return nil, codedError(turn.ErrorCodePolicyDenied, fmt.Sprintf("tool %q is denied: %s", definition.Name, reason), nil)
+			}
+		}
 		if err := turn.CheckToolRestrictionArgs(definition.Name, raw, access.restriction, request.Tainted); err != nil {
+			if tel := turn.RunTelemetryFrom(callCtx); tel != nil {
+				tel.RecordToolRefusal()
+			}
 			return nil, codedError(turn.ErrorCodePolicyDenied, err.Error(), nil)
 		}
 		callCtx = turn.WithToolRestriction(callCtx, access.restriction)
@@ -1515,7 +1598,13 @@ func (x *Executor) resolveModelWithName(ctx context.Context, definition *auraage
 func (x *Executor) toolsFor(definition *auraagent.Definition, class principal.Class, origin turn.Origin, extra *turnContext) []Tool {
 	snap := x.snapshotOrCurrent(extra)
 	if extra != nil && extra.webOnly != "" {
-		return x.webOnlyTools(snap, definition, class, extra.restriction)
+		webTools := x.webOnlyTools(snap, definition, class, extra.restriction)
+		if extra.automationRun {
+			if rt := newAutomationResultTool(); rt != nil {
+				webTools = append(webTools, rt)
+			}
+		}
+		return webTools
 	}
 	allowed, ok := definition.ListedTools(class)
 	if !ok && class != "" && class != principal.ClassOwner {
@@ -1524,15 +1613,21 @@ func (x *Executor) toolsFor(definition *auraagent.Definition, class principal.Cl
 	filtered := make([]Tool, 0, len(snap.tools))
 	for _, t := range snap.tools {
 		if extra != nil && extra.restriction != nil {
-			if !slices.Contains(extra.restriction.Allowed, t.Name()) {
-				continue
-			}
-			risk := snap.risks[t.Name()]
-			if extra.restriction.DenyDestructive && risk == auratools.RiskDestructive {
-				continue
-			}
-			if extra.restriction.DenyTrustGrant && risk == auratools.RiskTrustGrant {
-				continue
+			if def, hasDef := snap.defsByName[t.Name()]; hasDef {
+				if !allowsBuiltinUnderRestriction(&def, extra.restriction) {
+					continue
+				}
+			} else {
+				if extra.restriction.HasAllowedWhitelist() && !slices.Contains(extra.restriction.Allowed, t.Name()) {
+					continue
+				}
+				risk := snap.risks[t.Name()]
+				if extra.restriction.DenyDestructive && risk == auratools.RiskDestructive {
+					continue
+				}
+				if extra.restriction.DenyTrustGrant && risk == auratools.RiskTrustGrant {
+					continue
+				}
 			}
 		}
 		if plugin, owned := snap.pluginTools[t.Name()]; owned {
@@ -1576,7 +1671,27 @@ func (x *Executor) toolsFor(definition *auraagent.Definition, class principal.Cl
 			filtered = append(filtered, t)
 		}
 	}
-	return append(filtered, x.listedOperationTools(definition, class, origin, extra, allowed)...)
+	filtered = append(filtered, x.listedOperationTools(definition, class, origin, extra, allowed)...)
+	out := filtered
+	if extra != nil && extra.restriction != nil && extra.restriction.AccessLook {
+		for _, t := range out {
+			if def, ok := snap.defsByName[t.Name()]; ok {
+				if auratools.IsPrivateReadTool(builtinToToolsDef(&def)) {
+					extra.restriction.DisableBoundedQueryRelief = true
+					break
+				}
+			} else if t.Name() != "web_fetch" && t.Name() != "web_search" && t.Name() != auratools.AutomationResultToolName {
+				extra.restriction.DisableBoundedQueryRelief = true
+				break
+			}
+		}
+	}
+	if extra != nil && extra.automationRun {
+		if rt := newAutomationResultTool(); rt != nil {
+			out = append(out, rt)
+		}
+	}
+	return out
 }
 
 func ownerListed(snap *toolCatalogSnapshot, name string, origin turn.Origin) bool {
@@ -1646,6 +1761,9 @@ func assembleSystemInstruction(definition *auraagent.Definition, ownerContext st
 	}
 	if extra.compactionEnabled {
 		instruction = strings.TrimSpace(instruction) + "\n\n" + turn.CompactionSummaryCaveat
+	}
+	if extra.automationRun {
+		instruction = strings.TrimSpace(instruction) + "\n\n" + automationResultInstruction
 	}
 	return appendTurnProtocol(instruction, extra.askQuestionAvailable)
 }
@@ -1826,7 +1944,7 @@ func (x *Executor) beforeTool(ctx context.Context, meta *CallMeta, t Tool, args 
 			forceApprovalReason = cmp.Or(dec.Reason, dec.HookID)
 		}
 	}
-	if t.Name() == auratools.ToolSearchToolName {
+	if t.Name() == auratools.ToolSearchToolName || t.Name() == auratools.AutomationResultToolName {
 		if forceApprovalReason != "" {
 			return nil, codedError(turn.ErrorCodePolicyDenied, "tool call requires approval by hook: "+forceApprovalReason, nil)
 		}

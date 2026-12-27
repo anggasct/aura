@@ -6,8 +6,9 @@ import (
 )
 
 const (
-	EventKindCanvasInteraction = "canvas.interaction.v1"
-	EventKindContextUsed       = "turn.context_used.v1"
+	EventKindCanvasInteraction   = "canvas.interaction.v1"
+	EventKindContextUsed         = "turn.context_used.v1"
+	EventKindAutomationTelemetry = "turn.automation_telemetry.v1"
 )
 
 type SessionPace string

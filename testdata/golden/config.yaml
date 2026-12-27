@@ -249,6 +249,10 @@ scheduler:
   enabled: true
   default_catch_up_grace: 15m0s
   occurrence_retention: 720h0m0s
+  day_reminder_time: "08:00"
+  max_cost_per_run_micros: 500000
+  max_parked_runs_per_owner: 10
+  test_timeout: 2m0s
 proactive:
   enabled: false
   check_interval: 30m0s

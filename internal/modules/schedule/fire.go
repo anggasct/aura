@@ -1,8 +1,10 @@
 package schedule
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -16,11 +18,15 @@ type Starter interface {
 }
 
 type firePayload struct {
-	JobID      string    `json:"job_id"`
-	Instant    time.Time `json:"instant"`
-	Chain      bool      `json:"chain"`
-	Expression string    `json:"expression"`
-	Timezone   string    `json:"timezone"`
+	JobID        string    `json:"job_id"`
+	Instant      time.Time `json:"instant"`
+	Chain        bool      `json:"chain"`
+	Expression   string    `json:"expression"`
+	Timezone     string    `json:"timezone"`
+	JobVersion   int64     `json:"job_version,omitempty"`
+	WhenDigest   string    `json:"when_digest,omitempty"`
+	OccurrenceID string    `json:"occurrence_id,omitempty"`
+	SnoozeCount  int       `json:"snooze_count,omitempty"`
 }
 
 func fireKey(jobID string, instant time.Time) string {
@@ -31,8 +37,8 @@ func (f *firePayload) validate() error {
 	if strings.TrimSpace(f.JobID) == "" || f.Instant.IsZero() {
 		return Errorf(ErrorCodeInvalidArgument, "schedule run needs a job and an instant")
 	}
-	if f.Chain && (f.Expression == "" || f.Timezone == "") {
-		return Errorf(ErrorCodeInvalidArgument, "scheduled run needs its expression and timezone")
+	if f.Chain && f.Expression == "" && f.WhenDigest == "" {
+		return Errorf(ErrorCodeInvalidArgument, "scheduled run needs its expression or schedule digest")
 	}
 	return nil
 }
@@ -50,13 +56,17 @@ func decodeFire(raw []byte) (firePayload, error) {
 }
 
 type FireRequest struct {
-	Starter    Starter
-	JobID      string
-	Instant    time.Time
-	Chain      bool
-	Expression string
-	Timezone   string
-	Reuse      durable.ReusePolicy
+	Starter      Starter
+	JobID        string
+	Instant      time.Time
+	Chain        bool
+	Expression   string
+	Timezone     string
+	JobVersion   int64
+	WhenDigest   string
+	OccurrenceID string
+	SnoozeCount  int
+	Reuse        durable.ReusePolicy
 }
 
 func StartFire(ctx context.Context, req *FireRequest) error {
@@ -64,8 +74,15 @@ func StartFire(ctx context.Context, req *FireRequest) error {
 		return Errorf(ErrorCodeInvalidArgument, "fire start needs a starter")
 	}
 	fire := firePayload{
-		JobID: req.JobID, Instant: req.Instant.UTC(), Chain: req.Chain,
-		Expression: req.Expression, Timezone: req.Timezone,
+		JobID:        req.JobID,
+		Instant:      req.Instant.UTC(),
+		Chain:        req.Chain,
+		Expression:   req.Expression,
+		Timezone:     req.Timezone,
+		JobVersion:   req.JobVersion,
+		WhenDigest:   req.WhenDigest,
+		OccurrenceID: req.OccurrenceID,
+		SnoozeCount:  req.SnoozeCount,
 	}
 	if err := fire.validate(); err != nil {
 		return err
@@ -74,38 +91,82 @@ func StartFire(ctx context.Context, req *FireRequest) error {
 	if err != nil {
 		return err
 	}
-	_, err = req.Starter.Start(ctx, durable.StartRequest{Handler: HandlerName, Key: fireKey(fire.JobID, fire.Instant), Payload: payload, Reuse: req.Reuse})
+	_, err = req.Starter.Start(ctx, durable.StartRequest{
+		Handler: HandlerName,
+		Key:     fireKey(fire.JobID, fire.Instant),
+		Payload: payload,
+		Reuse:   req.Reuse,
+	})
 	return err
 }
 
 type NextRequest struct {
-	Starter Starter
-	Job     *Job
-	After   time.Time
+	Starter         Starter
+	Job             *Job
+	After           time.Time
+	OwnerTimezone   string
+	DefaultTimezone string
+	Reuse           durable.ReusePolicy
 }
 
 func StartNext(ctx context.Context, req *NextRequest) error {
 	if req == nil || req.Job == nil {
 		return Errorf(ErrorCodeInvalidArgument, "next fire start needs a job")
 	}
-	fire, err := nextFireOf(req.Job, req.After)
+	fire, resolvedTZ, err := NextFireForJob(req.Job, req.OwnerTimezone, req.DefaultTimezone, req.After)
 	if err != nil {
 		return err
 	}
 	return StartFire(ctx, &FireRequest{
-		Starter: req.Starter, JobID: req.Job.ID, Instant: fire, Chain: true,
-		Expression: req.Job.CronExpression, Timezone: req.Job.Timezone,
+		Starter:    req.Starter,
+		JobID:      req.Job.ID,
+		Instant:    fire,
+		Chain:      true,
+		Expression: req.Job.CronExpression,
+		Timezone:   resolvedTZ,
+		JobVersion: req.Job.Version,
+		WhenDigest: WhenDigest(req.Job.WhenJSON),
+		Reuse:      req.Reuse,
 	})
 }
 
+func ResolveJobLocation(job *Job, ownerTZ, defaultTZ string) (string, *time.Location, error) {
+	tz := ""
+	if job != nil {
+		tz = strings.TrimSpace(job.Timezone)
+	}
+	tz = cmp.Or(tz, strings.TrimSpace(ownerTZ), strings.TrimSpace(defaultTZ), "UTC")
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return "", nil, Errorf(ErrorCodeTimezoneInvalid, "timezone is not a valid IANA name")
+	}
+	return tz, loc, nil
+}
+
+func NextFireForJob(job *Job, ownerTZ, defaultTZ string, after time.Time) (time.Time, string, error) {
+	if job == nil {
+		return time.Time{}, "", Errorf(ErrorCodeInvalidArgument, "job must not be nil")
+	}
+	resolvedTZ, loc, err := ResolveJobLocation(job, ownerTZ, defaultTZ)
+	if err != nil {
+		return time.Time{}, "", err
+	}
+	when := job.ParsedWhen()
+	if when.Kind == "" {
+		when = WhenFromCron(job.CronExpression)
+	}
+	next, err := NextFireWhen(&when, loc, after)
+	if err != nil {
+		return time.Time{}, resolvedTZ, err
+	}
+	return next, resolvedTZ, nil
+}
+
 func nextFireOf(job *Job, after time.Time) (time.Time, error) {
-	schedule, err := ParseExpression(job.CronExpression)
-	if err != nil {
-		return time.Time{}, err
-	}
-	location, err := time.LoadLocation(job.Timezone)
-	if err != nil {
-		return time.Time{}, Errorf(ErrorCodeTimezoneInvalid, "timezone is not a valid IANA name")
-	}
-	return NextFire(&schedule, location, after)
+	next, _, err := NextFireForJob(job, "", "", after)
+	return next, err
+}
+
+func isNoNextFire(err error) bool {
+	return errors.Is(err, ErrNoNextFire)
 }

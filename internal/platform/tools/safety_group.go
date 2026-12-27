@@ -136,6 +136,8 @@ func SafetyGroupFor(def *Definition) SafetyGroup {
 		strings.HasPrefix(op, "interpreter.") ||
 		strings.HasPrefix(op, "browser.") ||
 		strings.HasPrefix(op, "cron.") ||
+		strings.HasPrefix(op, "reminder.") ||
+		strings.HasPrefix(op, "automation.") ||
 		strings.HasPrefix(op, "workflow.") ||
 		strings.HasPrefix(op, "goals.") ||
 		strings.HasPrefix(op, "children.") ||
