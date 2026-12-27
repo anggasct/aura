@@ -23,11 +23,19 @@ func WithToolRestriction(ctx context.Context, r *ToolRestriction) context.Contex
 		ctx = context.Background()
 	}
 	copied := &ToolRestriction{
-		Allowed:           slices.Clone(r.Allowed),
-		AllowedRecipients: slices.Clone(r.AllowedRecipients),
-		AllowedDomains:    slices.Clone(r.AllowedDomains),
-		DenyDestructive:   r.DenyDestructive,
-		DenyTrustGrant:    r.DenyTrustGrant,
+		Allowed:                   slices.Clone(r.Allowed),
+		AllowedRecipients:         slices.Clone(r.AllowedRecipients),
+		AllowedDomains:            slices.Clone(r.AllowedDomains),
+		DenyDestructive:           r.DenyDestructive,
+		DenyTrustGrant:            r.DenyTrustGrant,
+		AccessLook:                r.AccessLook,
+		AccessAsk:                 r.AccessAsk,
+		DisableBoundedQueryRelief: r.DisableBoundedQueryRelief,
+		DenyAutomationMutations:   r.DenyAutomationMutations,
+		DryRunCapture:             r.DryRunCapture,
+		AllowReadOnlyExec:         r.AllowReadOnlyExec,
+		ParkedWaitUntil:           r.ParkedWaitUntil,
+		MaxParkedRunsPerOwner:     r.MaxParkedRunsPerOwner,
 	}
 	return context.WithValue(ctx, toolRestrictionContextKey{}, copied)
 }
@@ -41,11 +49,19 @@ func ToolRestrictionFrom(ctx context.Context) *ToolRestriction {
 		return nil
 	}
 	return &ToolRestriction{
-		Allowed:           slices.Clone(r.Allowed),
-		AllowedRecipients: slices.Clone(r.AllowedRecipients),
-		AllowedDomains:    slices.Clone(r.AllowedDomains),
-		DenyDestructive:   r.DenyDestructive,
-		DenyTrustGrant:    r.DenyTrustGrant,
+		Allowed:                   slices.Clone(r.Allowed),
+		AllowedRecipients:         slices.Clone(r.AllowedRecipients),
+		AllowedDomains:            slices.Clone(r.AllowedDomains),
+		DenyDestructive:           r.DenyDestructive,
+		DenyTrustGrant:            r.DenyTrustGrant,
+		AccessLook:                r.AccessLook,
+		AccessAsk:                 r.AccessAsk,
+		DisableBoundedQueryRelief: r.DisableBoundedQueryRelief,
+		DenyAutomationMutations:   r.DenyAutomationMutations,
+		DryRunCapture:             r.DryRunCapture,
+		AllowReadOnlyExec:         r.AllowReadOnlyExec,
+		ParkedWaitUntil:           r.ParkedWaitUntil,
+		MaxParkedRunsPerOwner:     r.MaxParkedRunsPerOwner,
 	}
 }
 

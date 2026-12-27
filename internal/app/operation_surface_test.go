@@ -303,6 +303,9 @@ func jobStates(t *testing.T, rig *registryRig) map[string]string {
 func TestOperationDiscoveryEndToEnd(t *testing.T) {
 	t.Parallel()
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
+	if _, err := rig.DB.ExecContext(t.Context(), `DELETE FROM scheduled_job`); err != nil {
+		t.Fatalf("clear seeded jobs: %v", err)
+	}
 	model := &operationtest.ScriptedModel{}
 	session := &surfaceSession{t: t, rig: rig, executor: operationSurfaceExecutor(t, rig, model), model: model, events: turnstore.NewEventStore(rig.DB)}
 	cron := len(groupCallableTools(t, rig, "cron"))

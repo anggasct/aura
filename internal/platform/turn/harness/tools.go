@@ -30,6 +30,10 @@ type BuiltinToolDefinition struct {
 	Orchestration        bool
 	Operation            string
 	Risk                 auratools.Risk
+	Effectful            bool
+	RequiresApproval     bool
+	ExternalSink         bool
+	HasSinkRelief        bool
 	StateChanging        bool
 	OutputCanTaint       bool
 	LinkArgument         string

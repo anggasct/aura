@@ -688,6 +688,9 @@ func (a *Adapter) resolveComponentClick(ctx context.Context, interaction *intera
 	if interaction.Type != interactionMessageComponent {
 		return
 	}
+	if a.handleReminderComponent(ctx, interaction) {
+		return
+	}
 	if a.handleOwnerQuestionComponent(ctx, interaction) {
 		return
 	}

@@ -556,6 +556,10 @@ func (a *Adapter) clearKeyboard(ctx context.Context, token string, card *openedC
 }
 
 func (a *Adapter) handleCallback(ctx context.Context, query *callbackQuery) {
+	if handled, toast := a.handleReminderCallback(ctx, query); handled {
+		a.answerCallbackWithText(ctx, query, toast)
+		return
+	}
 	if handled, toast := a.handleOwnerQuestionCallback(ctx, query); handled {
 		a.answerCallbackText(ctx, query, toast)
 		return

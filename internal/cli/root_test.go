@@ -11,9 +11,9 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 	root := NewRootCommand()
 
 	wantTop := []string{
-		"agents", "ambient", "apikey", "approvals", "archive", "attachments", "avatar", "backup", "benchmarks", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "constitution", "cron", "delegation", "desktop", "devices", "diagnostics", "doctor",
+		"agents", "ambient", "apikey", "approvals", "archive", "attachments", "automation", "avatar", "backup", "benchmarks", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "constitution", "cron", "delegation", "desktop", "devices", "diagnostics", "doctor",
 		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "home", "hooks", "images", "improve", "interpreter", "kb", "limitations", "mcp", "meetings", "memory", "mesh",
-		"models", "node", "nodes", "owner", "pairing", "persona", "plan", "plugin", "principal", "privacy", "proactive", "profile", "projects", "purchases", "resume", "reviewer", "safety",
+		"models", "node", "nodes", "owner", "pairing", "persona", "plan", "plugin", "principal", "privacy", "proactive", "profile", "projects", "purchases", "reminder", "resume", "reviewer", "safety",
 		"secrets", "security", "server", "sessions", "setup", "skills", "staff", "status", "stop", "storage", "sync", "talk", "telephony", "todo", "update", "usage", "version", "voice", "web", "workflow", "workspace",
 	}
 
@@ -39,6 +39,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"archive":      {"export", "forget", "import", "rebuild-indices", "rewrap", "verify"},
 		"mesh":         {"failover", "peers-approve", "peers-list", "peers-revoke", "status", "sync-now"},
 		"attachments":  {"list", "read", "send"},
+		"automation":   {"draft"},
 		"avatar":       {"clear", "get", "list-presets", "record-consent", "revoke-consent", "set"},
 		"backup":       {"create", "list", "restore", "verify"},
 		"benchmarks":   {"activate", "capture", "compare", "list", "retire", "run", "show"},
@@ -50,7 +51,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"children":     {"cancel", "diff", "discard", "list", "merge", "show"},
 		"config":       {"check", "export", "init", "inspect", "rollback", "schema"},
 		"constitution": {"estate-checkin", "estate-configure", "estate-recover", "halt", "resume", "set", "show", "trust-promote", "trust-status"},
-		"cron":         {"add", "confirm", "delete", "list", "pause", "resume", "run-now", "runs"},
+		"cron":         {"add", "confirm", "delete", "list", "pause", "resume", "run-now", "runs", "test", "update"},
 		"delegation":   {"grant-issue", "grants-list", "receipt-verify", "receipts-list", "revoke"},
 		"desktop":      {"act-batch", "audit", "commit", "inspect", "navigate", "panic-all", "policy", "screenshot", "session", "skill", "type", "type-secret"},
 		"devices":      {"grant", "list", "pair", "rename", "revoke", "status"},
@@ -83,6 +84,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"proactive":    {"budget", "configure", "run", "runs", "status", "suppress", "trigger-add", "trigger-list", "trigger-update"},
 		"profile":      {"accept", "consolidate", "date", "entities", "forget", "list", "query", "reject", "review", "set", "show", "timeline"},
 		"projects":     {"add", "archive", "folder", "list", "remove", "update"},
+		"reminder":     {"add"},
 		"reviewer":     {"decisions", "digest", "pause", "resume", "rule", "status", "suggestion", "suggestions"},
 		"secrets":      {"rotate-kek", "shred-legacy"},
 		"security":     {"approval", "reset", "sandbox", "status"},

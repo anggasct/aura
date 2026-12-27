@@ -70,6 +70,14 @@ type SafetyService interface {
 	RemoveException(ctx context.Context, ownerID, exceptionID string) error
 }
 
+func isReminderAnswerPath(path string) bool {
+	if !strings.HasPrefix(path, "/v1/app/automations/") || !strings.HasSuffix(path, "/answer") {
+		return false
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(path, "/v1/app/automations/"), "/answer")
+	return id != "" && !strings.Contains(id, "/")
+}
+
 func isHaltExemptPath(path string) bool {
 	switch {
 	case path == "/v1/app/safety/stop",
@@ -77,6 +85,7 @@ func isHaltExemptPath(path string) bool {
 		path == "/v1/app/operations/"+SafetyResumeOp+"/challenge",
 		path == "/v1/app/auth/rotate",
 		path == "/v1/app/relay/reconnect",
+		isReminderAnswerPath(path),
 		strings.HasPrefix(path, "/v1/app/web/"),
 		strings.HasPrefix(path, "/v1/app/pair/"),
 		strings.HasPrefix(path, "/v1/app/updates/"):

@@ -41,6 +41,9 @@ type authorization struct {
 	strict             bool
 	alwaysAskException bool
 	unattended         bool
+	scheduleAskParked  bool
+	parkedWaitUntil    time.Time
+	maxParkedRuns      int
 	reviewerApproved   bool
 	reviewerDecisionID string
 	reviewerRuleID     string
@@ -233,13 +236,14 @@ func (b *Broker) decideAuthorizationWith(turnCtx, callCtx context.Context, call 
 	}
 	key := toolKey(call.canonical)
 	if call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto && !call.bypass && !call.reviewerApproved {
-		if call.forOperation() && !b.sessionReachable(call.canonical) {
+		syncScheduleApprover := call.scheduleAskParked && b.decider != nil
+		if call.forOperation() && !b.sessionReachable(call.canonical) && !syncScheduleApprover {
 			return authorizationOutcome{State: ApprovalMissing}, operationNoApprover(call.canonical, call.definition)
 		}
 		if call.canonical.Tainted && requestClass(call.canonical) == principal.ClassPublic {
 			return authorizationOutcome{State: ApprovalMissing}, errorf(ResultUntrustedInputNoApprover, "tool %q needs approval because this turn carries untrusted input, and a public principal's turn never asks the owner", key)
 		}
-		if call.canonical.Tainted && !b.sessionReachable(call.canonical) {
+		if call.canonical.Tainted && !b.sessionReachable(call.canonical) && !syncScheduleApprover {
 			return authorizationOutcome{State: ApprovalMissing}, errorf(ResultUntrustedInputNoApprover, "tool %q needs approval because this turn carries untrusted input, and nobody can be asked", key)
 		}
 		if b.decider == nil {
@@ -302,7 +306,50 @@ func (b *Broker) approvalAnswer(ctx context.Context, call *authorization) (strin
 	if prompt.ReasonCode == approval.ReasonUntrustedTrustGrant {
 		b.recordTaintedTrustGrant(ctx, "card")
 	}
-	accepted, err := b.decider(ctx, prompt)
+	decideCtx := ctx
+	if call.scheduleAskParked {
+		if !call.parkedWaitUntil.IsZero() {
+			now := b.clock.Now().UTC()
+			if !call.parkedWaitUntil.After(now) {
+				return ApprovalRejected, errorf(ResultDeadlineExceeded, "not enough time before next scheduled run to wait for approval")
+			}
+			prompt.ExpiresAt = call.parkedWaitUntil.UTC()
+			var cancel context.CancelFunc
+			decideCtx, cancel = context.WithDeadline(ctx, call.parkedWaitUntil.UTC())
+			defer cancel()
+		}
+		if call.maxParkedRuns > 0 {
+			ownerKey := call.canonical.PrincipalID
+			durableCount := 0
+			if counter, ok := b.durableApprovals.(ParkedApprovalCounter); ok {
+				n, cErr := counter.CountPendingOwnerCards(decideCtx, ownerKey)
+				if cErr != nil {
+					return ApprovalRejected, cErr
+				}
+				durableCount = n
+			}
+			b.syncParkedMu.Lock()
+			if b.syncParkedByOwner == nil {
+				b.syncParkedByOwner = make(map[string]int)
+			}
+			if durableCount+b.syncParkedByOwner[ownerKey] >= call.maxParkedRuns {
+				b.syncParkedMu.Unlock()
+				return ApprovalRejected, errorf(ResultParkedLimitReached, "too many automations are already waiting for your approval")
+			}
+			b.syncParkedByOwner[ownerKey]++
+			b.syncParkedMu.Unlock()
+			defer func() {
+				b.syncParkedMu.Lock()
+				if b.syncParkedByOwner[ownerKey] <= 1 {
+					delete(b.syncParkedByOwner, ownerKey)
+				} else {
+					b.syncParkedByOwner[ownerKey]--
+				}
+				b.syncParkedMu.Unlock()
+			}()
+		}
+	}
+	accepted, err := b.decider(decideCtx, prompt)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return ApprovalRejected, errorf(ResultDeadlineExceeded, "tool request ended: %v", err)

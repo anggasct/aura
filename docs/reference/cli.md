@@ -121,7 +121,9 @@ These flags work with any `aura` command:
 
 | Command | Subcommands / Purpose |
 | --- | --- |
-| `aura cron` | `add`, `confirm`, `delete`, `list`, `pause`, `resume`, `run-now`, `runs` — manage scheduled tasks |
+| `aura cron` | `add`, `update`, `test`, `confirm`, `delete`, `list`, `pause`, `resume`, `run-now`, `runs` — manage scheduled automations and dry-run tests |
+| `aura reminder` | `add` — create one-time or recurring zero-AI reminders |
+| `aura automation` | `draft` — draft a schedule or reminder from a plain-language sentence |
 | `aura proactive` | Manage proactive background checks, briefs, and triggers |
 | `aura broadcast` | Inspect and send owner notifications |
 | `aura models` | Inspect active model routes and provider health status |

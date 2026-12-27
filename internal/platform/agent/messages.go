@@ -115,6 +115,8 @@ const (
 	MessageCommandSummaryBenchmarks    = "command_summary_benchmarks"
 	MessageCommandSummaryHandoff       = "command_summary_handoff"
 	MessageCommandSummaryCron          = "command_summary_cron"
+	MessageCommandSummaryReminder      = "command_summary_reminder"
+	MessageCommandSummaryAutomation    = "command_summary_automation"
 	MessageCommandSummaryKB            = "command_summary_kb"
 	MessageCommandSummaryLimitations   = "command_summary_limitations"
 	MessageCommandSummaryMCP           = "command_summary_mcp"
@@ -329,6 +331,8 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryBenchmarks:    "Capture replay trajectory fixtures and run A/B regression benchmarks",
 		MessageCommandSummaryHandoff:       "Inspect, reply to, and release handed-off sessions",
 		MessageCommandSummaryCron:          "Manage scheduled recurring jobs",
+		MessageCommandSummaryReminder:      "Create one-time and repeating reminders",
+		MessageCommandSummaryAutomation:    "Draft schedules and reminders from plain language",
 		MessageCommandSummaryKB:            "Manage knowledge collections",
 		MessageCommandSummaryLimitations:   "Inspect, report, and triage recorded Aura limitations",
 		MessageCommandSummaryMCP:           "Review configured MCP servers and their trust state",
@@ -486,6 +490,8 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryBenchmarks:    "Tangkap fixture replay trajektori dan jalankan tolok ukur regresi A/B",
 		MessageCommandSummaryHandoff:       "Periksa, balas, dan lepaskan percakapan handoff",
 		MessageCommandSummaryCron:          "Kelola tugas terjadwal berulang",
+		MessageCommandSummaryReminder:      "Buat pengingat sekali jalan dan berulang",
+		MessageCommandSummaryAutomation:    "Susun jadwal dan pengingat dari bahasa sehari-hari",
 		MessageCommandSummaryKB:            "Kelola koleksi pengetahuan",
 		MessageCommandSummaryLimitations:   "Periksa, laporkan, dan triase keterbatasan Aura yang tercatat",
 		MessageCommandSummaryMCP:           "Tinjau server MCP dan status kepercayaannya",

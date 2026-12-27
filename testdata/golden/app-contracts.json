@@ -1379,6 +1379,43 @@
       }
     },
     {
+      "id": "automation.draft",
+      "group": "automation",
+      "exposure": "owner",
+      "risk": "read",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "text",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 2000
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "kind",
+          "title",
+          "prompt",
+          "mode",
+          "starts",
+          "steps",
+          "tell",
+          "access",
+          "fallback",
+          "reason"
+        ]
+      }
+    },
+    {
       "id": "avatar.clear",
       "group": "avatar",
       "exposure": "owner",
@@ -4206,9 +4243,18 @@
       ],
       "params": [
         {
+          "name": "access",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "ask",
+            "look"
+          ]
+        },
+        {
           "name": "channel",
           "kind": "string",
-          "required": true,
+          "required": false,
           "surfaces": [
             "chat",
             "cli"
@@ -4228,7 +4274,7 @@
         {
           "name": "destination",
           "kind": "string",
-          "required": true,
+          "required": false,
           "surfaces": [
             "chat",
             "cli"
@@ -4263,6 +4309,12 @@
           ]
         },
         {
+          "name": "places",
+          "kind": "strings",
+          "required": false,
+          "max_length": 256
+        },
+        {
           "name": "prompt",
           "kind": "string",
           "required": false,
@@ -4272,9 +4324,18 @@
         {
           "name": "schedule",
           "kind": "string",
-          "required": true,
+          "required": false,
           "min_length": 1,
           "max_length": 256
+        },
+        {
+          "name": "tell",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "always",
+            "matters"
+          ]
         },
         {
           "name": "timezone",
@@ -4284,6 +4345,11 @@
         },
         {
           "name": "trigger",
+          "kind": "json",
+          "required": false
+        },
+        {
+          "name": "when",
           "kind": "json",
           "required": false
         },
@@ -4336,6 +4402,7 @@
         "kind": "record",
         "fields": [
           "id",
+          "state",
           "context",
           "tainted"
         ]
@@ -4361,6 +4428,11 @@
           "required": true,
           "min_length": 1,
           "max_length": 128
+        },
+        {
+          "name": "undo",
+          "kind": "boolean",
+          "required": false
         }
       ],
       "output": {
@@ -4390,7 +4462,10 @@
         "fields": [
           "id",
           "name",
+          "mode",
           "schedule",
+          "when",
+          "prompt",
           "timezone",
           "state",
           "context",
@@ -4527,6 +4602,152 @@
           "state",
           "turn",
           "error"
+        ]
+      }
+    },
+    {
+      "id": "cron.test",
+      "group": "cron",
+      "exposure": "owner",
+      "risk": "read",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "spec",
+          "kind": "json",
+          "required": true
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "id",
+          "state",
+          "told",
+          "text",
+          "reason",
+          "would_ask",
+          "duration_ms",
+          "cost_micros"
+        ]
+      }
+    },
+    {
+      "id": "cron.update",
+      "group": "cron",
+      "exposure": "agent",
+      "risk": "change",
+      "preview": true,
+      "confirmation": "preview_until_apply",
+      "fresh_approval": false,
+      "surfaces": [
+        "agent",
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "access",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "ask",
+            "look"
+          ]
+        },
+        {
+          "name": "grace",
+          "kind": "duration",
+          "required": false
+        },
+        {
+          "name": "id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        },
+        {
+          "name": "max_cost_micros",
+          "kind": "integer",
+          "required": false,
+          "minimum": 1
+        },
+        {
+          "name": "name",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 128
+        },
+        {
+          "name": "overlap",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "queue_one",
+            "skip"
+          ]
+        },
+        {
+          "name": "places",
+          "kind": "strings",
+          "required": false,
+          "max_length": 256
+        },
+        {
+          "name": "prompt",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 65536
+        },
+        {
+          "name": "schedule",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 256
+        },
+        {
+          "name": "tell",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "always",
+            "matters"
+          ]
+        },
+        {
+          "name": "timezone",
+          "kind": "string",
+          "required": false,
+          "max_length": 64
+        },
+        {
+          "name": "version",
+          "kind": "integer",
+          "required": true,
+          "minimum": 1
+        },
+        {
+          "name": "when",
+          "kind": "json",
+          "required": false
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "id",
+          "state",
+          "version"
         ]
       }
     },
@@ -15742,6 +15963,68 @@
       }
     },
     {
+      "id": "reminder.add",
+      "group": "reminder",
+      "exposure": "agent",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "agent",
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "private",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "ring",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "text",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 300
+        },
+        {
+          "name": "timezone",
+          "kind": "string",
+          "required": false,
+          "max_length": 64
+        },
+        {
+          "name": "title",
+          "kind": "string",
+          "required": false,
+          "max_length": 128
+        },
+        {
+          "name": "when",
+          "kind": "json",
+          "required": true
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "id",
+          "occurrence_id",
+          "kind",
+          "line",
+          "state",
+          "undo_action",
+          "edit_target"
+        ]
+      }
+    },
+    {
       "id": "reviewer.decisions",
       "group": "reviewer",
       "exposure": "owner",
@@ -20054,6 +20337,106 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/v1/app/automations",
+      "auth": "owner_chat",
+      "response_fields": [
+        "active_goals_count",
+        "items",
+        "timezone_text",
+        "today"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/automations/:id",
+      "auth": "owner_chat",
+      "response_fields": [
+        "access",
+        "actions",
+        "context",
+        "id",
+        "last",
+        "max_cost_micros",
+        "mode",
+        "next_at",
+        "once",
+        "places",
+        "private",
+        "prompt",
+        "reason",
+        "ring",
+        "source",
+        "starts",
+        "state",
+        "state_text",
+        "steps",
+        "steps_count",
+        "tainted",
+        "tell",
+        "title",
+        "version",
+        "waiting_run"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/automations/:id/answer",
+      "auth": "owner_chat",
+      "request_fields": [
+        "answer",
+        "occurrence_id"
+      ],
+      "response_fields": [
+        "answer",
+        "answered_at",
+        "can_snooze",
+        "id",
+        "max_snoozes",
+        "occurrence_id",
+        "snooze_count",
+        "snooze_until"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/automations/:id/runs",
+      "auth": "owner_chat",
+      "response_fields": [
+        "items",
+        "next_cursor"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/automations/:id/runs/:run_id",
+      "auth": "owner_chat",
+      "response_fields": [
+        "answer",
+        "answered_at",
+        "cost_micros",
+        "duration_ms",
+        "error",
+        "error_text",
+        "finished_at",
+        "id",
+        "job_id",
+        "reason",
+        "scheduled_for",
+        "session_id",
+        "snooze_count",
+        "snooze_until",
+        "started_at",
+        "state",
+        "state_text",
+        "stop",
+        "summary",
+        "tainted",
+        "told",
+        "turn_id"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/v1/app/avatars/consents",
       "auth": "owner_config_admin"
@@ -23465,6 +23848,7 @@
       "system"
     ],
     "server_types": [
+      "automations.changed",
       "config.restart_required",
       "config.updated",
       "device.push.changed",
@@ -23484,6 +23868,8 @@
       "pong",
       "project.changed",
       "push.result",
+      "reminder.answered",
+      "reminder.rang",
       "resumed",
       "safety.changed",
       "security.mode.expired",
@@ -23523,6 +23909,8 @@
     "ai_offline",
     "app_unavailable",
     "aura_stopped",
+    "automation_needs_check",
+    "automation_test_running",
     "backup_damaged",
     "bridge_offline",
     "browser_login_forbidden",
@@ -23549,6 +23937,7 @@
     "conflict",
     "connection_failed",
     "constitution_halted",
+    "cost_limit_reached",
     "csrf_or_origin_rejected",
     "device_limit",
     "diagnostics_disabled",
@@ -23568,6 +23957,7 @@
     "legacy_secret_changed",
     "legacy_secret_not_found",
     "legacy_secret_still_referenced",
+    "limit_reached",
     "local_only_embedding_blocked",
     "meeting_approval_required",
     "meeting_bot_rejected",
@@ -23606,6 +23996,7 @@
     "pairing_code_invalid",
     "pairing_code_locked",
     "pairing_code_used",
+    "parked_limit_reached",
     "payload_too_large",
     "persona_tools_policy_required",
     "phone_unreachable",
@@ -23635,8 +24026,12 @@
     "rate_limited",
     "read_only_entity",
     "relay_unreachable",
+    "reminder_already_fired",
+    "reminder_answered",
+    "reminder_expired",
     "review_confirmation_required",
     "rewind_conflict",
+    "schedule_changed",
     "schema_newer",
     "secret_in_use",
     "secret_not_found",
@@ -23656,6 +24051,7 @@
     "setup_token_expired",
     "setup_token_invalid",
     "skill_unavailable",
+    "snooze_limit_reached",
     "storage_error",
     "telephony_unconfigured",
     "tier3_bootstrap_only",

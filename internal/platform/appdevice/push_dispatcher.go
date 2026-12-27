@@ -167,7 +167,7 @@ func isNeedsMeTierEvent(eventType, priority string, bypassQuietHours bool) bool 
 		return true
 	}
 	switch eventType {
-	case PushEventApproval, PushEventClarification, PushEventIncomingCall, PushEventResolved, PushEventTest:
+	case PushEventApproval, PushEventClarification, PushEventIncomingCall, PushEventResolved, PushEventTest, PushEventReminder:
 		return true
 	default:
 		return false
@@ -224,6 +224,8 @@ func inferInboxUpdateKind(req *NotifyRequest) string {
 	switch req.EventType {
 	case PushEventJobFailed:
 		return "failed_work"
+	case PushEventReminder:
+		return "reminder"
 	case PushEventTurnCompleted:
 		if strings.HasSuffix(strings.TrimSpace(req.CollapseKey), ":changes_ready") {
 			return "changes_ready"
@@ -252,6 +254,8 @@ func safePrivatePushTitle(eventType, updateKind string) string {
 		return "Aura is done"
 	case PushEventJobFailed:
 		return "Something didn't work"
+	case PushEventReminder:
+		return "Reminder"
 	default:
 		return "Message from Aura"
 	}

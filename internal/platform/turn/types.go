@@ -271,11 +271,26 @@ type TurnRequest struct {
 }
 
 type ToolRestriction struct {
-	Allowed           []string `json:"allowed"`
-	AllowedRecipients []string `json:"allowed_recipients,omitempty"`
-	AllowedDomains    []string `json:"allowed_domains,omitempty"`
-	DenyDestructive   bool     `json:"deny_destructive,omitempty"`
-	DenyTrustGrant    bool     `json:"deny_trust_grant,omitempty"`
+	Allowed                   []string  `json:"allowed,omitempty"`
+	AllowedRecipients         []string  `json:"allowed_recipients,omitempty"`
+	AllowedDomains            []string  `json:"allowed_domains,omitempty"`
+	DenyDestructive           bool      `json:"deny_destructive,omitempty"`
+	DenyTrustGrant            bool      `json:"deny_trust_grant,omitempty"`
+	AccessLook                bool      `json:"access_look,omitempty"`
+	AccessAsk                 bool      `json:"access_ask,omitempty"`
+	DisableBoundedQueryRelief bool      `json:"disable_bounded_query_relief,omitempty"`
+	DenyAutomationMutations   bool      `json:"deny_automation_mutations,omitempty"`
+	DryRunCapture             bool      `json:"dry_run_capture,omitempty"`
+	AllowReadOnlyExec         bool      `json:"allow_read_only_exec,omitempty"`
+	ParkedWaitUntil           time.Time `json:"parked_wait_until,omitzero"`
+	MaxParkedRunsPerOwner     int       `json:"max_parked_runs_per_owner,omitempty"`
+}
+
+func (r *ToolRestriction) HasAllowedWhitelist() bool {
+	if r == nil {
+		return false
+	}
+	return len(r.Allowed) > 0 || (!r.AccessLook && !r.AccessAsk && !r.DenyAutomationMutations && !r.DryRunCapture)
 }
 
 type SkillPin = runtimeingress.SkillPin

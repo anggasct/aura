@@ -7,6 +7,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - archive: Manage portable canonical archives: export (host), verify (host), import (host), rewrap (host), forget (owner), rebuild-indices (owner)
 - attachments: List, read, and share file attachments across owner sessions: list, read, send?
 - aura: Process lifecycle, status, diagnostics, and build metadata: server (host), stop (host), resume (host), chat (host), status, doctor, version, update (host)
+- automation: Draft automations from plain language: draft (owner)
 - avatar: Manage per-persona animated avatar presence and likeness consent records: list-presets (owner), get (owner), set (owner), clear (owner), record-consent (owner), revoke-consent (owner)
 - backup: Create, list, verify, and restore Aura backups: create (host), list (host), verify (host), restore (host)
 - benchmarks: Capture replay trajectory fixtures and run A/B regression benchmarks: capture (owner), activate (owner), list, show, run (owner), compare, retire (owner)
@@ -18,7 +19,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - children: Inspect and manage durable child agent runs: cancel?, list, show, diff, merge^, discard^
 - config: Inspect and validate the configuration: check, init (host), inspect, schema, export (host), rollback (host)
 - constitution: Owner constitution and estate: show (owner), set (owner), halt (owner), resume (owner), trust-status (owner), trust-promote (owner), estate-configure (owner), estate-checkin (owner), estate-recover (host)
-- cron: Manage scheduled recurring jobs: add^, confirm (owner), delete?, list, pause?, resume?, run-now?, runs
+- cron: Manage scheduled jobs and automations: add^, update^, confirm (owner), delete?, list, pause?, resume?, run-now?, runs, test (owner)
 - delegation: Manage delegated agent grants, ephemeral tokens, and signed action receipts: grants-list (owner), grant-issue (owner), revoke (owner), receipts-list (owner), receipt-verify (owner)
 - desktop: Operate virtual or opt-in desktop GUIs safely: session start?, session stop?, inspect, screenshot, navigate^, act-batch^, type^, type-secret^, commit^, policy set (owner), policy revoke (owner), audit (owner), skill compile (owner), panic-all (owner)
 - devices: Pair, inspect, rename, grant capabilities, and revoke first-party app devices: status (owner), list (owner), pair (owner), revoke (owner), rename (owner), grant (owner)
@@ -55,6 +56,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - profile: Inspect and manage the learned owner profile: accept^, consolidate (owner), date^, entities, forget^, list, query, reject?, review (owner), set^, show, timeline
 - projects: Manage projects and attached workspace folders: list (owner), add (owner), update (owner), archive (owner), remove (owner), folder add (owner), folder update (owner), folder remove (owner)
 - purchases: Prepare, approve, execute, and reconcile owner-approved purchases with single-use virtual cards: prepare?, checkout^, list, show, reconcile (owner), policy show (owner), policy set (owner), dispute draft?, dispute submit^
+- reminder: Create owner reminders without AI execution at ring time: add?
 - reviewer: Manage independent action reviewer rules and digests: status (owner), rule list (owner), rule show (owner), rule add^, rule update^, rule delete^, rule undo (owner), pause (owner), resume (owner), decisions (owner), digest show (owner), digest send (owner), suggestions (owner), suggestion dismiss (owner)
 - safety: Emergency stop, resume, and safety exception controls: stop (owner), resume (host), exceptions (owner)
 - secrets: Manage encrypted vault secret key wrapping on the host: rotate-kek (host), shred-legacy (host)

@@ -1178,6 +1178,8 @@ type serverBuild struct {
 	reviewerMod              *reviewer.Module
 	actionReviewer           *lateActionReviewer
 	reviewerUndo             *lateReviewerUndo
+	reminderAnswerer         *lateReminderAnswerer
+	appServerRef             atomic.Pointer[appchannel.Server]
 	approvalSettlement       *compositeApprovalSettlementHook
 	goalsMod                 *goals.Module
 	goalWorkflows            *lateGoalWorkflowPort
@@ -2278,6 +2280,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	s.inboxHooks = inbox.NewSourceHooks()
 	s.handoffGate = &lateHandoffGate{}
 	s.handoffMessages = &lateHandoffMessageStore{}
+	s.reminderAnswerer = &lateReminderAnswerer{}
 	botsMod, err := buildBotsModule(
 		ctx,
 		cfg,
@@ -2325,16 +2328,17 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	}
 	s.botsMod = botsMod
 	built, err := buildServerChannelsWithOptions(ctx, cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, &serverChannelExtra{
-		sharedVision:    b.sharedVisionService(),
-		speechIntake:    b.speechIntake,
-		speechService:   b.speechService,
-		liveVoiceActive: voiceNativeActive(b.result.CapabilityReport),
-		liveVoiceRouter: b.liveVoiceRouter,
-		reviewerUndo:    s.reviewerUndo.Handle,
-		haltGate:        b.haltGate,
-		botsGate:        newBotGateAdapter(botsMod.Service()),
-		handoffGate:     s.handoffGate,
-		handoffMessages: s.handoffMessages,
+		sharedVision:     b.sharedVisionService(),
+		speechIntake:     b.speechIntake,
+		speechService:    b.speechService,
+		liveVoiceActive:  voiceNativeActive(b.result.CapabilityReport),
+		liveVoiceRouter:  b.liveVoiceRouter,
+		reviewerUndo:     s.reviewerUndo.Handle,
+		reminderAnswerer: s.reminderAnswerer.Handle,
+		haltGate:         b.haltGate,
+		botsGate:         newBotGateAdapter(botsMod.Service()),
+		handoffGate:      s.handoffGate,
+		handoffMessages:  s.handoffMessages,
 	})
 	if err != nil {
 		return toolWiring{}, err
@@ -3073,17 +3077,57 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if s.pushQuietHours == nil {
+		s.pushQuietHours = newBroadcastQuietHoursPolicy(&cfg.Broadcast)
+		if cfg.Owner != nil {
+			s.pushQuietHours.Apply(&cfg.Broadcast, cfg.Owner.Timezone)
+		}
+	}
 	s.scheduleMod, err = schedule.New(&schedule.ModuleDeps{
-		Config:     cfg.Scheduler,
-		DB:         db,
-		Turns:      &engineTurnRunner{engine: b.engine, sessions: b.sessions, taintReader: turnstore.NewTaintReader(db), workflows: s.scheduledWorkflows, webTools: webToolsOfPersona(func() (*auraagent.Registry, error) { return b.registry, nil }), personas: b.registry},
-		Notify:     &cronNotifier{broadcaster: s.broadcastMod.Broadcaster()},
+		Config: cfg.Scheduler,
+		DB:     db,
+		Turns: &engineTurnRunner{
+			engine:           b.engine,
+			sessions:         b.sessions,
+			taintReader:      turnstore.NewTaintReader(db),
+			workflows:        s.scheduledWorkflows,
+			webTools:         webToolsOfPersona(func() (*auraagent.Registry, error) { return b.registry, nil }),
+			personas:         b.registry,
+			ledger:           b.ledger,
+			liveCfg:          b.liveCfg,
+			securityPolicy:   b.securityPolicy,
+			sandboxSupported: sandbox.ReadOnlyScratchSupported(),
+			clock:            b.clock.Now,
+		},
+		Notify:     &cronNotifier{broadcaster: s.broadcastMod.Broadcaster(), notifier: s.appNotifier},
 		Starter:    s.broadcastRuntime,
 		Logger:     logger,
 		Observer:   scheduleRecorderObserver(scheduleRecorder),
 		Trigger:    triggerRunner,
 		TriggerPin: scriptSource,
 		HaltGate:   s.constitutionHaltGate,
+		QuietHours: s.pushQuietHours,
+		Reminders: &appReminderDeliverer{
+			notifier:     s.appNotifier,
+			appServerRef: &s.appServerRef,
+			channels:     func() []runtimechannelhost.ChannelPort { return s.channels },
+			broadcaster:  s.broadcastMod.Broadcaster(),
+			store: func() *schedule.SQLiteStore {
+				if s.scheduleMod == nil {
+					return nil
+				}
+				return s.scheduleMod.Store()
+			},
+			logger: logger,
+			now:    b.clock.Now,
+		},
+		Changes:        &appAutomationsChangeNotifier{appServerRef: &s.appServerRef},
+		Timezone:       &liveOwnerTimezone{liveCfg: b.liveCfg, cfg: cfg},
+		Draft:          &modelDraftCompleter{models: b.budgetedModels(), liveCfg: b.liveCfg, cfg: cfg},
+		Vault:          b.sharedSecretVault(),
+		SecretSource:   b.liveStrictSecretSource(),
+		Privacy:        s.appNotifier,
+		ChannelAliases: &broadcastAliasResolver{broadcaster: s.broadcastMod.Broadcaster()},
 
 		WorkflowChecker: func(ctx context.Context, id string) error {
 			return checkScheduledWorkflow(ctx, cfg, db, id)
@@ -3098,6 +3142,11 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	}
 	if err := b.registerModule("schedule", s.scheduleMod); err != nil {
 		return err
+	}
+	b.bindings = append(b.bindings, s.scheduleMod.ReminderBindings()...)
+	b.bindings = append(b.bindings, s.scheduleMod.AutomationBindings()...)
+	if s.reminderAnswerer != nil {
+		s.reminderAnswerer.Bind(s.scheduleMod)
 	}
 	registrar, ok := s.broadcastRuntime.(durable.HandlerRegistrar)
 	if !ok || registrar == nil {
@@ -3953,6 +4002,9 @@ func (b *build) buildSchedule(ctx context.Context) error {
 			durableRuntime: func() durable.Runtime {
 				return s.broadcastRuntime
 			},
+			scheduleMod: func() *schedule.Module {
+				return s.scheduleMod
+			},
 			execJobs: func() *shellexec.JobManager {
 				if b.shellMod != nil {
 					return b.shellMod.Jobs()
@@ -4723,8 +4775,12 @@ func (b *build) buildProbe() error {
 				ownerDestination: cfg.Broadcast.OwnerDestination,
 			}
 		}
-		var appRelayServerRef atomic.Pointer[appchannel.Server]
-		s.pushQuietHours = newBroadcastQuietHoursPolicy(&cfg.Broadcast)
+		if s.pushQuietHours == nil {
+			s.pushQuietHours = newBroadcastQuietHoursPolicy(&cfg.Broadcast)
+			if cfg.Owner != nil {
+				s.pushQuietHours.Apply(&cfg.Broadcast, cfg.Owner.Timezone)
+			}
+		}
 		var pushInboxSink appdevice.InboxUpdateSink
 		if s.inboxUpdates != nil {
 			pushInboxSink = &inboxUpdateSinkAdapter{
@@ -4736,12 +4792,12 @@ func (b *build) buildProbe() error {
 		s.appPush = appdevice.NewPushDispatcher(&appdevice.PushDispatcherOptions{
 			DB:            b.db,
 			Store:         s.appStore,
-			Sender:        buildAppPushSender(&cfg.Channels.App, b.liveCfg, s.appIdentity, s.appVAPID, &appRelayServerRef),
+			Sender:        buildAppPushSender(&cfg.Channels.App, b.liveCfg, s.appIdentity, s.appVAPID, &s.appServerRef),
 			QuietHours:    s.pushQuietHours,
 			Fallback:      fb,
 			FallbackGuard: &appPushFallbackGuard{db: b.db},
-			Foreground:    &appPushForegroundTracker{appServerRef: &appRelayServerRef},
-			Observer:      &appPushEventObserver{appServerRef: &appRelayServerRef},
+			Foreground:    &appPushForegroundTracker{appServerRef: &s.appServerRef},
+			Observer:      &appPushEventObserver{appServerRef: &s.appServerRef},
 			InboxSink:     pushInboxSink,
 			Clock:         b.clock.Now,
 			Logger:        b.logger,
@@ -4853,6 +4909,7 @@ func (b *build) buildProbe() error {
 				appHub:           s.appHub,
 				selfImproveMod:   s.selfImproveMod,
 				reviewerMod:      s.reviewerMod,
+				scheduleMod:      s.scheduleMod,
 				proactiveMod:     s.proactiveMod,
 				meetingsMod:      s.meetingsMod,
 				smarthomeMod:     s.smarthomeMod,
@@ -4862,7 +4919,7 @@ func (b *build) buildProbe() error {
 				privacyLiveCfg:   b.privacyLiveCfg,
 				diagStore:        diagStore,
 				diagForwarder:    diagForwarder,
-				appServerRef:     &appRelayServerRef,
+				appServerRef:     &s.appServerRef,
 				hygieneRunnerRef: s.hygieneRunnerRef,
 				requestRestart:   s.listeners.RequestRestart,
 				logger:           b.logger,
@@ -4984,6 +5041,9 @@ func (b *build) buildProbe() error {
 				smarthomeMod:       s.smarthomeMod,
 				ambientMod:         s.ambientMod,
 				homeCoalescer:      s.homeCoalescer,
+				scheduleMod:        s.scheduleMod,
+				proactiveMod:       s.proactiveMod,
+				goalsMod:           s.goalsMod,
 				memoryMod:          b.modules.memoryMod,
 				memoryConsSvc:      b.modules.memoryConsSvc,
 				profileMod:         b.modules.profileMod,
@@ -5016,7 +5076,7 @@ func (b *build) buildProbe() error {
 			}
 		}
 		s.appServer = appSrv
-		appRelayServerRef.Store(appSrv)
+		s.appServerRef.Store(appSrv)
 		if s.nodeTransport != nil {
 			s.nodeTransport.srv.Store(appSrv)
 		}

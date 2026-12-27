@@ -90,11 +90,19 @@ func cloneToolRestriction(restriction *turn.ToolRestriction) *turn.ToolRestricti
 		return nil
 	}
 	return &turn.ToolRestriction{
-		Allowed:           slices.Clone(restriction.Allowed),
-		AllowedRecipients: slices.Clone(restriction.AllowedRecipients),
-		AllowedDomains:    slices.Clone(restriction.AllowedDomains),
-		DenyDestructive:   restriction.DenyDestructive,
-		DenyTrustGrant:    restriction.DenyTrustGrant,
+		Allowed:                   slices.Clone(restriction.Allowed),
+		AllowedRecipients:         slices.Clone(restriction.AllowedRecipients),
+		AllowedDomains:            slices.Clone(restriction.AllowedDomains),
+		DenyDestructive:           restriction.DenyDestructive,
+		DenyTrustGrant:            restriction.DenyTrustGrant,
+		AccessLook:                restriction.AccessLook,
+		AccessAsk:                 restriction.AccessAsk,
+		DisableBoundedQueryRelief: restriction.DisableBoundedQueryRelief,
+		DenyAutomationMutations:   restriction.DenyAutomationMutations,
+		DryRunCapture:             restriction.DryRunCapture,
+		AllowReadOnlyExec:         restriction.AllowReadOnlyExec,
+		ParkedWaitUntil:           restriction.ParkedWaitUntil,
+		MaxParkedRunsPerOwner:     restriction.MaxParkedRunsPerOwner,
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/fault"
 	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 )
 
@@ -227,6 +228,37 @@ func (s *ApprovalCardStore) CreateCard(ctx context.Context, card *durable.Approv
 		return fmt.Errorf("create approval card: %w", err)
 	}
 	return nil
+}
+
+func (s *ApprovalCardStore) CreateCardWithParkedLimit(ctx context.Context, card *durable.ApprovalCard, maxParked int) error {
+	if s == nil || s.db == nil {
+		return invalidArgument("approval card store requires a database")
+	}
+	if card == nil {
+		return invalidArgument("approval card is required")
+	}
+	if maxParked <= 0 || !strings.HasPrefix(card.SessionID, "cron:") {
+		return s.CreateCard(ctx, card)
+	}
+	return dbsqlite.RunInImmediateTx(ctx, s.db, func(txCtx context.Context) error {
+		var existing int
+		if err := dbsqlite.Conn(txCtx, s.db).QueryRowContext(txCtx, `
+			SELECT COUNT(*)
+			FROM durable_approval_card
+			WHERE state IN (?, ?)
+			  AND session_id LIKE 'cron:%'
+			  AND approval_id != ?
+			  AND (requester_principal = ? OR requester_class = 'owner')`,
+			durable.ApprovalCardStateOpening, durable.ApprovalCardStatePending,
+			card.ApprovalID, card.Requester,
+		).Scan(&existing); err != nil {
+			return fmt.Errorf("count parked approval cards: %w", err)
+		}
+		if existing >= maxParked {
+			return fault.New(ErrorCodeParkedLimitReached, "too many automations are already waiting for your approval")
+		}
+		return s.CreateCard(txCtx, card)
+	})
 }
 
 func (s *ApprovalCardStore) MarkCardPending(ctx context.Context, tokenID, deliveryChannel, deliveryMessageID string) error {

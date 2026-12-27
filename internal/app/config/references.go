@@ -38,6 +38,7 @@ func validateReferences(cfg *Config, doc *document) error {
 		emailOwnerProblem(&cfg.Channels.Email, cfg.Owner),
 		errors.Join(bindingAccountProblems(cfg.Bindings, &cfg.Channels)...),
 		broadcastDestinationProblems(&cfg.Broadcast, &cfg.Channels, cfg.Owner),
+		schedulerBudgetProblem(cfg),
 		proactiveDestinationProblem(&cfg.Proactive, &cfg.Broadcast),
 		goalsDestinationProblem(&cfg.Goals, &cfg.Broadcast),
 		configkit.Under("agents", auraagent.ValidateKnowledgeTools(cfg.Agents, BuiltinToolDefinitions())),
@@ -48,6 +49,17 @@ func validateReferences(cfg *Config, doc *document) error {
 		mcpServerReferenceProblems(cfg),
 		screenOwnerSecrets(cfg.Owner, cfg),
 	)
+}
+
+func schedulerBudgetProblem(cfg *Config) error {
+	if cfg == nil {
+		return nil
+	}
+	daily := cfg.Usage.DailyBudgetMicros
+	if daily > 0 && cfg.Scheduler.MaxCostPerRunMicros > daily {
+		return configkit.Invalid("scheduler.max_cost_per_run_micros", "must not exceed usage.daily_budget_micros")
+	}
+	return nil
 }
 
 func reviewerModelRouteProblem(cfg *Config) error {

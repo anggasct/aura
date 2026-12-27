@@ -21,17 +21,22 @@ import (
 
 const defaultDurableApprovalTimeout = 30 * time.Minute
 
+type ParkedApprovalCounter interface {
+	CountPendingOwnerCards(ctx context.Context, ownerID string) (int, error)
+}
+
 type DurableApprovalOpenRequest struct {
-	ApprovalID     string
-	RunKey         string
-	SignalName     string
-	Prompt         *ApprovalPrompt
-	RequesterClass principal.Class
-	AgentID        string
-	Origin         turn.Origin
-	ReplyContext   json.RawMessage
-	OpenedAt       time.Time
-	ExpiresAt      time.Time
+	ApprovalID            string
+	RunKey                string
+	SignalName            string
+	Prompt                *ApprovalPrompt
+	RequesterClass        principal.Class
+	AgentID               string
+	Origin                turn.Origin
+	ReplyContext          json.RawMessage
+	OpenedAt              time.Time
+	ExpiresAt             time.Time
+	MaxParkedRunsPerOwner int
 }
 
 type DurableApprovalOpenResult struct {
@@ -163,23 +168,42 @@ func (b *Broker) waitDurableApproval(ctx context.Context, scope *durable.TurnSco
 			ttl = defaultDurableApprovalTimeout
 		}
 		expiresAt := now.Add(ttl)
-		if ctrl := turn.DeadlineControllerFrom(actionCtx); ctrl != nil && !ctrl.ExplicitDeadline().IsZero() && ctrl.ExplicitDeadline().Before(expiresAt) {
+		restriction := turn.ToolRestrictionFrom(actionCtx)
+		maxParked := 0
+		if restriction != nil && restriction.AccessAsk {
+			if restriction.MaxParkedRunsPerOwner > 0 {
+				maxParked = restriction.MaxParkedRunsPerOwner
+			}
+			if !restriction.ParkedWaitUntil.IsZero() {
+				if !restriction.ParkedWaitUntil.After(now) {
+					return json.Marshal(durableApprovalOpenRecord{
+						Refused: true,
+						Failure: &recordedFailure{
+							Class:  ResultDeadlineExceeded,
+							Detail: "not enough time before next scheduled run to wait for approval",
+						},
+					})
+				}
+				expiresAt = restriction.ParkedWaitUntil.UTC()
+			}
+		} else if ctrl := turn.DeadlineControllerFrom(actionCtx); ctrl != nil && !ctrl.ExplicitDeadline().IsZero() && ctrl.ExplicitDeadline().Before(expiresAt) {
 			expiresAt = ctrl.ExplicitDeadline()
 		}
 		prompt.ExpiresAt = expiresAt
 		prompt.ReplyContext = slices.Clone(req.ReplyContext)
 
 		openReq := DurableApprovalOpenRequest{
-			ApprovalID:     approvalID,
-			RunKey:         inv.Run().Key,
-			SignalName:     signal,
-			Prompt:         prompt,
-			RequesterClass: requestClass(req),
-			AgentID:        req.AgentID,
-			Origin:         req.Origin,
-			ReplyContext:   slices.Clone(req.ReplyContext),
-			OpenedAt:       now,
-			ExpiresAt:      expiresAt,
+			ApprovalID:            approvalID,
+			RunKey:                inv.Run().Key,
+			SignalName:            signal,
+			Prompt:                prompt,
+			RequesterClass:        requestClass(req),
+			AgentID:               req.AgentID,
+			Origin:                req.Origin,
+			ReplyContext:          slices.Clone(req.ReplyContext),
+			OpenedAt:              now,
+			ExpiresAt:             expiresAt,
+			MaxParkedRunsPerOwner: maxParked,
 		}
 		openRes, openErr := b.durableApprovals.OpenCard(actionCtx, &openReq)
 		if openErr != nil {

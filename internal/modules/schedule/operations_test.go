@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -205,7 +206,7 @@ func TestAgentCronAddDeliversToOwner(t *testing.T) {
 	}
 }
 
-func TestCronAddWithoutAnOwnerDestinationIsRefusedDefinitively(t *testing.T) {
+func TestCronAddWithoutAnOwnerDestinationDefaultsToAppPlace(t *testing.T) {
 	cases := []struct {
 		name  string
 		owner OwnerDestination
@@ -219,12 +220,15 @@ func TestCronAddWithoutAnOwnerDestinationIsRefusedDefinitively(t *testing.T) {
 
 			outcome := rig.Execute(t.Context(), operationtest.RequestFor("aura_cron_add", rig.addArguments(t), "add-1"))
 
-			if outcome.Err == nil || !strings.Contains(outcome.Err.Error(), string(ErrorCodeCapabilityUnavailable)) {
-				t.Fatalf("outcome = %+v, want a capability_unavailable refusal", outcome)
+			if outcome.Err != nil || outcome.Class != "ok" {
+				t.Fatalf("outcome = %+v, want ok defaulting to app place", outcome)
 			}
 			jobs, err := rig.store.ListJobs(t.Context(), 10)
-			if err != nil || len(jobs) != 0 {
-				t.Fatalf("jobs = %+v, %v; want none", jobs, err)
+			if err != nil || len(jobs) != 1 {
+				t.Fatalf("jobs = %+v, %v; want one job", jobs, err)
+			}
+			if jobs[0].OriginChannel != PlaceApp || jobs[0].OriginDestination != "owner" || !slices.Equal(jobs[0].EffectivePlaces(), []string{PlaceApp}) {
+				t.Fatalf("job origin/places = %s/%s %v, want app/owner [app]", jobs[0].OriginChannel, jobs[0].OriginDestination, jobs[0].EffectivePlaces())
 			}
 			if unknown, err := rig.Executor.Journal().ListByState(t.Context(), effect.StateUnknown, 0); err != nil || len(unknown) != 0 {
 				t.Fatalf("unknown intents = %d, %v; want none", len(unknown), err)

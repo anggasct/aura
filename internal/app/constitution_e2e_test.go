@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/constitution"
@@ -19,13 +20,45 @@ import (
 
 type constitutionTestDurableInv struct {
 	durable.Invocation
+	key     string
+	payload []byte
 }
 
-type constitutionTestScheduleStore struct{ schedule.RunStore }
-type constitutionTestTurnRunner struct{}
+func (i constitutionTestDurableInv) Run() durable.RunRef       { return durable.RunRef{Key: i.key} }
+func (i constitutionTestDurableInv) Payload() []byte           { return i.payload }
+func (i constitutionTestDurableInv) Sleep(time.Duration) error { return nil }
+func (i constitutionTestDurableInv) RunAction(ctx context.Context, _ string, fn func(ctx context.Context) ([]byte, error)) ([]byte, error) {
+	return fn(ctx)
+}
 
-func (constitutionTestTurnRunner) RunTurn(_ context.Context, _ *schedule.TurnRequest) (schedule.TurnResult, error) {
+type constitutionTestTurnRunner struct {
+	calls int
+}
+
+func (r *constitutionTestTurnRunner) RunTurn(_ context.Context, _ *schedule.TurnRequest) (schedule.TurnResult, error) {
+	r.calls++
 	return schedule.TurnResult{}, nil
+}
+
+type constitutionTestReminderDeliverer struct {
+	delivered int
+}
+
+func (d *constitutionTestReminderDeliverer) DeliverReminder(_ context.Context, _ *schedule.ReminderRingEvent) error {
+	d.delivered++
+	return nil
+}
+
+func (d *constitutionTestReminderDeliverer) DeliverMissedReminder(_ context.Context, _ *schedule.Job, _ *schedule.Occurrence, _ string, _ time.Time) error {
+	return nil
+}
+
+func (d *constitutionTestReminderDeliverer) BroadcastReminderAnswered(_ context.Context, _ *schedule.ReminderAnswerEvent) error {
+	return nil
+}
+
+func (d *constitutionTestReminderDeliverer) ClearReminderDeliveries(_ context.Context, _ []schedule.ReminderDelivery, _ string) error {
+	return nil
 }
 
 type constitutionTestScheduleNotifier struct{}
@@ -88,18 +121,94 @@ func TestConstitutionHaltBlocksScheduleProactiveNodesAndCancelsInFlight(t *testi
 		t.Fatalf("durable_run.cancel_requested = %d, want 1", cancelRequested)
 	}
 
+	schedStore, err := schedule.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("schedule.NewSQLiteStore: %v", err)
+	}
+	fireAt := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	if err := schedStore.InsertJob(ctx, &schedule.Job{
+		ID:                "job-halt-ai",
+		Name:              "Halted AI check",
+		CronExpression:    "0 9 * * *",
+		WhenJSON:          `{"kind":"daily","times":["09:00"]}`,
+		Timezone:          "UTC",
+		Prompt:            "check inbox",
+		Mode:              schedule.JobModeRun,
+		Context:           schedule.ContextFull,
+		Access:            schedule.AccessLook,
+		Tell:              schedule.TellAlways,
+		Places:            []string{"app"},
+		OriginChannel:     "app",
+		OriginDestination: "app",
+		OverlapPolicy:     schedule.OverlapSkip,
+		State:             schedule.JobActive,
+		Version:           1,
+		CreatedAt:         fireAt.Add(-time.Hour),
+		UpdatedAt:         fireAt.Add(-time.Hour),
+	}); err != nil {
+		t.Fatalf("InsertJob ai: %v", err)
+	}
+	if err := schedStore.InsertJob(ctx, &schedule.Job{
+		ID:                "job-halt-rem",
+		Name:              "Take medicine",
+		CronExpression:    "0 9 19 12 *",
+		WhenJSON:          `{"kind":"once","date":"2026-12-19","time":"09:00","fire_at_utc":"2026-12-19T09:00:00Z"}`,
+		Timezone:          "UTC",
+		Prompt:            "Take medicine",
+		Mode:              schedule.JobModeRemind,
+		Ring:              true,
+		Context:           schedule.ContextFull,
+		Access:            schedule.AccessLook,
+		Tell:              schedule.TellAlways,
+		Places:            []string{"app"},
+		OriginChannel:     "app",
+		OriginDestination: "app",
+		OverlapPolicy:     schedule.OverlapSkip,
+		State:             schedule.JobActive,
+		Version:           1,
+		CreatedAt:         fireAt.Add(-time.Hour),
+		UpdatedAt:         fireAt.Add(-time.Hour),
+	}); err != nil {
+		t.Fatalf("InsertJob remind: %v", err)
+	}
+	turns := &constitutionTestTurnRunner{}
+	reminders := &constitutionTestReminderDeliverer{}
 	schedRunner, err := schedule.NewRunner(&schedule.RunnerDeps{
-		Jobs:     constitutionTestScheduleStore{},
-		Turns:    constitutionTestTurnRunner{},
-		Notify:   constitutionTestScheduleNotifier{},
-		Starter:  constitutionTestStarter{},
-		HaltGate: svc,
+		Jobs:      schedStore,
+		Turns:     turns,
+		Notify:    constitutionTestScheduleNotifier{},
+		Starter:   constitutionTestStarter{},
+		Reminders: reminders,
+		HaltGate:  svc,
+		Now:       func() time.Time { return fireAt },
 	})
 	if err != nil {
 		t.Fatalf("schedule.NewRunner: %v", err)
 	}
-	if err := schedRunner.Handle(ctx, durable.Invocation(constitutionTestDurableInv{})); err == nil {
-		t.Fatal("schedule.Runner.Handle succeeded while halted")
+	if err := schedRunner.Handle(ctx, constitutionTestDurableInv{
+		key:     "cron:job-halt-ai:20261219T090000",
+		payload: []byte(`{"job_id":"job-halt-ai","instant":"2026-12-19T09:00:00Z","chain":false}`),
+	}); err != nil {
+		t.Fatalf("schedule.Runner.Handle(ai) while halted: %v", err)
+	}
+	if turns.calls != 0 {
+		t.Fatalf("AI scheduled turn ran %d times while halted, want 0", turns.calls)
+	}
+	var aiOccState, aiSafeCode string
+	if err := db.QueryRowContext(ctx, `SELECT state, safe_error_code FROM scheduled_occurrence WHERE job_id = 'job-halt-ai'`).Scan(&aiOccState, &aiSafeCode); err != nil {
+		t.Fatalf("query halted ai occurrence: %v", err)
+	}
+	if aiOccState != schedule.OccurrenceMissed || aiSafeCode != "stopped" {
+		t.Fatalf("halted ai occurrence = (%q, %q), want (missed, stopped)", aiOccState, aiSafeCode)
+	}
+	if err := schedRunner.Handle(ctx, constitutionTestDurableInv{
+		key:     "cron:job-halt-rem:20261219T090000",
+		payload: []byte(`{"job_id":"job-halt-rem","instant":"2026-12-19T09:00:00Z","expression":"0 9 19 12 *","chain":true}`),
+	}); err != nil {
+		t.Fatalf("schedule.Runner.Handle(remind) while halted: %v", err)
+	}
+	if reminders.delivered != 1 {
+		t.Fatalf("reminder delivered count while halted = %d, want 1", reminders.delivered)
 	}
 
 	proStore, err := proactive.NewSQLiteStore(db)

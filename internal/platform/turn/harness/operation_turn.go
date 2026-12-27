@@ -85,12 +85,12 @@ func (x *Executor) listedOperationTools(definition *auraagent.Definition, class 
 	if binding == nil || !x.ownerTurn(definition, class, origin) {
 		return nil
 	}
-	var riskByName map[string]auratools.Risk
-	if extra != nil && extra.restriction != nil && (extra.restriction.DenyDestructive || extra.restriction.DenyTrustGrant) && binding.executor != nil {
+	var defByName map[string]BuiltinToolDefinition
+	if extra != nil && extra.restriction != nil && binding.executor != nil {
 		defs := binding.executor.Definitions()
-		riskByName = make(map[string]auratools.Risk, len(defs))
+		defByName = make(map[string]BuiltinToolDefinition, len(defs))
 		for i := range defs {
-			riskByName[defs[i].Name] = defs[i].Risk
+			defByName[defs[i].Name] = defs[i]
 		}
 	}
 	var listed []Tool
@@ -99,16 +99,12 @@ func (x *Executor) listedOperationTools(definition *auraagent.Definition, class 
 			continue
 		}
 		if extra != nil && extra.restriction != nil {
-			if !slices.Contains(extra.restriction.Allowed, name) {
+			if def, ok := defByName[name]; ok {
+				if !allowsBuiltinUnderRestriction(&def, extra.restriction) {
+					continue
+				}
+			} else if extra.restriction.HasAllowedWhitelist() && !slices.Contains(extra.restriction.Allowed, name) {
 				continue
-			}
-			if risk, ok := riskByName[name]; ok {
-				if extra.restriction.DenyDestructive && risk == auratools.RiskDestructive {
-					continue
-				}
-				if extra.restriction.DenyTrustGrant && risk == auratools.RiskTrustGrant {
-					continue
-				}
 			}
 		}
 		listed = append(listed, binding.tools[name])

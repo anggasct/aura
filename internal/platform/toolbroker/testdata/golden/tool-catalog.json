@@ -2536,7 +2536,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Create a scheduled job and start its run\n\nStores a prompt or workflow start that later runs unattended with the owner's authority. A prompt job states its context. The owner picks the destination of its output; a call from the agent always uses the owner destination.",
+      "description": "Create a scheduled job and start its run\n\nStores a prompt or workflow start that later runs unattended with the owner's authority. Decision rule (stop at first yes): (1) told once at a time -\u003e reminder.add, or cron.add with when.kind=once when Aura must do work; (2) repeats without end -\u003e cron.add; (3) can be finished now, including code or project work -\u003e do it now or plan_submit; (4) waits for an outside event until finished -\u003e goal. Never classify code or project work as a goal.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/cron.add/v1",
@@ -2552,12 +2552,125 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 256,
-            "description": "five-field cron expression"
+            "description": "five-field cron expression (use when for plain times)"
+          },
+          "when": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "once",
+                  "daily",
+                  "weekly",
+                  "monthly",
+                  "interval",
+                  "cron"
+                ]
+              },
+              "date": {
+                "type": "string",
+                "maxLength": 10
+              },
+              "time": {
+                "type": "string",
+                "maxLength": 5
+              },
+              "fire_at_utc": {
+                "type": "string",
+                "maxLength": 40
+              },
+              "in_minutes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 525600
+              },
+              "day_of_month": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 31
+              },
+              "month": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 12
+              },
+              "hour_12_ambiguous": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 12
+              },
+              "day_only": {
+                "type": "boolean"
+              },
+              "times": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 5
+                },
+                "minItems": 1,
+                "maxItems": 12
+              },
+              "days": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 16
+                },
+                "minItems": 1,
+                "maxItems": 7
+              },
+              "day": {
+                "type": "string",
+                "maxLength": 8
+              },
+              "every_minutes": {
+                "type": "integer",
+                "enum": [
+                  15,
+                  30,
+                  60,
+                  120,
+                  180,
+                  240,
+                  360,
+                  480,
+                  720,
+                  1440
+                ]
+              },
+              "from": {
+                "type": "string",
+                "maxLength": 5
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 5
+              },
+              "expr": {
+                "type": "string",
+                "maxLength": 256
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
           },
           "timezone": {
             "type": "string",
             "maxLength": 64,
-            "description": "IANA timezone (default from config)"
+            "description": "IANA timezone (empty inherits owner timezone)"
+          },
+          "places": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "maxItems": 32,
+            "description": "delivery places (app and/or connected destination aliases)"
           },
           "prompt": {
             "type": "string",
@@ -2571,7 +2684,23 @@
               "full",
               "web_only"
             ],
-            "description": "what each run holds, required with a prompt: full keeps the persona's memory, profile, knowledge and skills and its tools; web_only holds none of them and only web_search and web_fetch. Choose web_only when the prompt needs only the web, and never put private details in a web_only prompt"
+            "description": "what each run holds: full keeps memory, profile, knowledge, skills and tools; web_only holds only web_search and web_fetch"
+          },
+          "access": {
+            "type": "string",
+            "enum": [
+              "look",
+              "ask"
+            ],
+            "description": "what each run may do: look (read-only) or ask (prompt owner before changes)"
+          },
+          "tell": {
+            "type": "string",
+            "enum": [
+              "always",
+              "matters"
+            ],
+            "description": "when to deliver results: always or matters (only when something is wrong or new)"
           },
           "workflow": {
             "type": "string",
@@ -2639,8 +2768,7 @@
           }
         },
         "required": [
-          "name",
-          "schedule"
+          "name"
         ],
         "additionalProperties": false
       },
@@ -2656,9 +2784,13 @@
       "display": [
         "name",
         "schedule",
+        "when",
         "timezone",
+        "places",
         "prompt",
         "context",
+        "access",
+        "tell",
         "workflow",
         "input",
         "overlap",
@@ -2678,7 +2810,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Soft-delete a job and retain its history",
+      "description": "Soft-delete a job or reminder and retain its history",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/cron.delete/v1",
@@ -2689,6 +2821,10 @@
             "minLength": 1,
             "maxLength": 128,
             "description": "job id"
+          },
+          "undo": {
+            "type": "boolean",
+            "description": "when true, fail with reminder_already_fired if a one-time reminder already rang"
           }
         },
         "required": [
@@ -2706,7 +2842,8 @@
       "exact_display": true,
       "orchestration": false,
       "display": [
-        "id"
+        "id",
+        "undo"
       ],
       "has_validator": false,
       "risk": "change",
@@ -2721,7 +2858,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "List jobs with their next fire instant",
+      "description": "List jobs and reminders with their next fire instant",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/cron.list/v1",
@@ -2922,6 +3059,237 @@
       "has_validator": false,
       "risk": "read",
       "operation": "cron.runs",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_cron_update@v1",
+      "name": "aura_cron_update",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Update an existing job or reminder with version check\n\nAtomically updates fields of an existing job or reminder using optimistic version locking. Mode (remind vs run) cannot be changed, taint and needs_check are never cleared, and context is never widened.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/cron.update/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "job id"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "expected job version for optimistic locking"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "updated job name"
+          },
+          "when": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "once",
+                  "daily",
+                  "weekly",
+                  "monthly",
+                  "interval",
+                  "cron"
+                ]
+              },
+              "date": {
+                "type": "string",
+                "maxLength": 10
+              },
+              "time": {
+                "type": "string",
+                "maxLength": 5
+              },
+              "fire_at_utc": {
+                "type": "string",
+                "maxLength": 40
+              },
+              "in_minutes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 525600
+              },
+              "day_of_month": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 31
+              },
+              "month": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 12
+              },
+              "hour_12_ambiguous": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 12
+              },
+              "day_only": {
+                "type": "boolean"
+              },
+              "times": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 5
+                },
+                "minItems": 1,
+                "maxItems": 12
+              },
+              "days": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 16
+                },
+                "minItems": 1,
+                "maxItems": 7
+              },
+              "day": {
+                "type": "string",
+                "maxLength": 8
+              },
+              "every_minutes": {
+                "type": "integer",
+                "enum": [
+                  15,
+                  30,
+                  60,
+                  120,
+                  180,
+                  240,
+                  360,
+                  480,
+                  720,
+                  1440
+                ]
+              },
+              "from": {
+                "type": "string",
+                "maxLength": 5
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 5
+              },
+              "expr": {
+                "type": "string",
+                "maxLength": 256
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "schedule": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "updated five-field cron expression"
+          },
+          "timezone": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "updated IANA timezone (empty inherits owner timezone)"
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 65536,
+            "description": "updated prompt or reminder text"
+          },
+          "access": {
+            "type": "string",
+            "enum": [
+              "look",
+              "ask"
+            ],
+            "description": "what each run may do: look (read-only) or ask (prompt owner before changes)"
+          },
+          "tell": {
+            "type": "string",
+            "enum": [
+              "always",
+              "matters"
+            ],
+            "description": "when to deliver results: always or matters (only when something is wrong or new)"
+          },
+          "places": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "maxItems": 32,
+            "description": "updated delivery places"
+          },
+          "max_cost_micros": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "optional per-run spending cap in USD micros"
+          },
+          "overlap": {
+            "type": "string",
+            "enum": [
+              "skip",
+              "queue_one"
+            ],
+            "description": "overlap policy"
+          },
+          "grace": {
+            "type": "string",
+            "pattern": "^\\+?(0|((\\d+(\\.\\d*)?|\\.\\d+)(ns|us|µs|μs|ms|s|m|h))+)$",
+            "description": "catch-up grace"
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "id",
+        "version",
+        "name",
+        "when",
+        "schedule",
+        "timezone",
+        "prompt",
+        "access",
+        "tell",
+        "places",
+        "max_cost_micros",
+        "overlap",
+        "grace"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "cron.update",
       "fresh_approval": false,
       "owner_notice": false,
       "untrusted_output": false
@@ -10448,6 +10816,177 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_reminder_add@v1",
+      "name": "aura_reminder_add",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Create a reminder that sends your text at a chosen time\n\nCreates a reminder (zero AI calls when it rings) delivered only to the owner. Decision rule (stop at first yes): (1) told once at a time -\u003e reminder.add, or cron.add if Aura must do work; (2) repeats without end ('every') -\u003e reminder.add with repeating when or cron.add; (3) can be finished now, including code or project work -\u003e do it now or plan_submit; (4) waits for an outside event until finished -\u003e goal. Never classify code or project work as a goal. Pass relative lengths via when.in_minutes (1..525600) or partial dates via day_of_month/month/hour_12_ambiguous/day_only.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/reminder.add/v1",
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "description": "reminder message text (1 to 300 characters)"
+          },
+          "when": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "once",
+                  "daily",
+                  "weekly",
+                  "monthly",
+                  "interval",
+                  "cron"
+                ]
+              },
+              "date": {
+                "type": "string",
+                "maxLength": 10
+              },
+              "time": {
+                "type": "string",
+                "maxLength": 5
+              },
+              "fire_at_utc": {
+                "type": "string",
+                "maxLength": 40
+              },
+              "in_minutes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 525600
+              },
+              "day_of_month": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 31
+              },
+              "month": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 12
+              },
+              "hour_12_ambiguous": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 12
+              },
+              "day_only": {
+                "type": "boolean"
+              },
+              "times": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 5
+                },
+                "minItems": 1,
+                "maxItems": 12
+              },
+              "days": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 16
+                },
+                "minItems": 1,
+                "maxItems": 7
+              },
+              "day": {
+                "type": "string",
+                "maxLength": 8
+              },
+              "every_minutes": {
+                "type": "integer",
+                "enum": [
+                  15,
+                  30,
+                  60,
+                  120,
+                  180,
+                  240,
+                  360,
+                  480,
+                  720,
+                  1440
+                ]
+              },
+              "from": {
+                "type": "string",
+                "maxLength": 5
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 5
+              },
+              "expr": {
+                "type": "string",
+                "maxLength": 256
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional short title"
+          },
+          "timezone": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional IANA timezone (empty inherits owner timezone)"
+          },
+          "ring": {
+            "type": "boolean",
+            "description": "true when the owner named the time (rings during quiet hours); false when Aura filled it in"
+          },
+          "private": {
+            "type": "boolean",
+            "description": "hide text on lock-screen push notifications"
+          }
+        },
+        "required": [
+          "text",
+          "when"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "text",
+        "when",
+        "title",
+        "timezone",
+        "ring",
+        "private"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "reminder.add",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_reviewer_rule_add@v1",
       "name": "aura_reviewer_rule_add",
       "version": "v1",
@@ -15154,7 +15693,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Submit or revise a bounded, ordered execution plan for owner approval before executing mutating steps.",
+      "description": "Submit or revise a bounded, ordered execution plan for owner approval before executing mutating steps. Decision rule: use plan_submit for multi-step work that can be finished now (including code, software, or project work even if it takes hours); never classify code or project work as a goal. Use reminder.add or cron.add for one-time or repeating timed items, and goals only when work must wait for an outside event.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/plan_submit/v1",
@@ -16725,6 +17264,22 @@
     },
     {
       "tool_name": "aura_cron_runs",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_cron_update",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,
@@ -18711,6 +19266,22 @@
     },
     {
       "tool_name": "aura_purchases_show",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_reminder_add",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

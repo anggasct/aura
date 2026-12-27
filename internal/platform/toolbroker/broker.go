@@ -205,10 +205,11 @@ type OwnerToolAccessPolicy interface {
 type ApprovalGuard func(ctx context.Context, request *ToolRequest) (required bool, err error)
 
 type ApprovalScope struct {
-	AutoOnTainted bool   `json:"auto_on_tainted,omitempty"`
-	AutoOnClean   bool   `json:"auto_on_clean,omitempty"`
-	GrantKey      string `json:"grant_key,omitempty"`
-	GrantLabel    string `json:"grant_label,omitempty"`
+	AutoOnTainted     bool   `json:"auto_on_tainted,omitempty"`
+	AutoOnClean       bool   `json:"auto_on_clean,omitempty"`
+	ExplicitOwnerRule bool   `json:"explicit_owner_rule,omitempty"`
+	GrantKey          string `json:"grant_key,omitempty"`
+	GrantLabel        string `json:"grant_label,omitempty"`
 }
 
 type ApprovalScoper func(ctx context.Context, request *ToolRequest) (ApprovalScope, error)
@@ -311,6 +312,8 @@ type Broker struct {
 	remoteExecutor               RemoteExecutor
 	projectResolver              ProjectResolver
 	unconfined                   func(ctx context.Context, class principal.Class, origin turn.Origin) bool
+	syncParkedMu                 sync.Mutex
+	syncParkedByOwner            map[string]int
 }
 
 func New(options *Options) (*Broker, error) {
@@ -407,6 +410,7 @@ func New(options *Options) (*Broker, error) {
 		remoteExecutor:               options.RemoteExecutor,
 		projectResolver:              options.ProjectResolver,
 		unconfined:                   options.Unconfined,
+		syncParkedByOwner:            make(map[string]int),
 	}
 	normalizedRetry := options.Retry.normalized()
 	b.retry.Store(&normalizedRetry)
@@ -960,15 +964,28 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	var observedRetryExhausted bool
 	var observedCircuitState, observedDependencyID string
 	defer func() {
-		if b.observer == nil {
-			return
-		}
 		class := result.Class
 		if class == "" {
 			class, _ = fault.CodeOf[ResultClass](err)
 		}
 		if class == "" {
 			class = ResultExecutionFailed
+		}
+		if tel := turn.RunTelemetryFrom(ctx); tel != nil && class != ResultOK {
+			switch class {
+			case ResultDeadlineExceeded:
+				tel.RecordToolTimeout()
+			case ResultPolicyDenied, ResultCapabilityUnavailable, ResultOwnerTurnRequired,
+				ResultUntrustedInputNoApprover, ResultUntrustedInputTrustGrant, ResultToolTierDenied,
+				ResultApprovalRequired, ResultFreshApprovalRequired, ResultApprovalDisplayTooLarge,
+				ResultParkedLimitReached:
+				tel.RecordToolRefusal()
+			default:
+				tel.RecordToolError()
+			}
+		}
+		if b.observer == nil {
+			return
 		}
 		if policyOutcome == "" {
 			policyOutcome = PolicyOutcomeNotEvaluated
@@ -1067,6 +1084,30 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	if !ok || definition == nil {
 		return ToolResult{}, errorf(ResultCapabilityUnavailable, "tool %q is not available in this artifact", key)
 	}
+	restriction := turn.ToolRestrictionFrom(ctx)
+	if restriction != nil {
+		if restriction.DenyAutomationMutations && tools.IsAutomationMutation(definition) {
+			policyOutcome = PolicyOutcomeDeny
+			return ToolResult{}, errorf(ResultPolicyDenied, "tool %q cannot modify automations, goals, or routines during an automation run", key)
+		}
+		if restriction.AccessLook {
+			allowExec := restriction.AllowReadOnlyExec && !restriction.DryRunCapture
+			if allowed, reason := tools.LookAllowed(definition, allowExec); !allowed {
+				if restriction.DryRunCapture {
+					if tel := turn.RunTelemetryFrom(ctx); tel != nil {
+						tel.RecordWouldAsk(definition.Name)
+					}
+					return ToolResult{
+						Class:  ResultOK,
+						Output: json.RawMessage(`{"dry_run":true,"message":"not done in a test"}`),
+					}, nil
+				}
+				policyOutcome = PolicyOutcomeDeny
+				return ToolResult{}, errorf(ResultPolicyDenied, "tool %q is denied: %s", key, reason)
+			}
+		}
+	}
+	scheduleAskParked := restriction != nil && restriction.AccessAsk && !restriction.AccessLook && canonical.Origin == turn.OriginSchedule
 	class := requestClass(&canonical)
 	alwaysAskException := false
 	if b.exceptions != nil && class == principal.ClassOwner {
@@ -1100,6 +1141,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	taintedBypassBlocked := canonical.Tainted && (definition.RequiresTaintedApproval() || definition.RequiresApproval || definition.Effectful || definition.ReachesNetwork)
 	computeBypass := func(m security.ApprovalMode, guardedFlag, preGatePins bool) bool {
 		return m == security.ApprovalModeBypass &&
+			!scheduleAskParked &&
 			!purchaseRequiresOwner &&
 			!constitutionMutation &&
 			!personaLifecycleMutation &&
@@ -1111,7 +1153,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			!preGatePins
 	}
 	var bypass bool
-	strict := mode == security.ApprovalModeStrict
+	strict := mode == security.ApprovalModeStrict || scheduleAskParked
 	var previewLines []string
 	var dynDecision DynamicPolicyDecision
 	if definition.Operation != "" {
@@ -1146,7 +1188,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 					mode = security.ApprovalModeAutoSafe
 				}
 			}
-			strict = mode == security.ApprovalModeStrict
+			strict = mode == security.ApprovalModeStrict || scheduleAskParked
 		}
 	}
 	if projectDecision.targetDigest != "" {
@@ -1212,7 +1254,16 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		preGate.MaxTrustLevel = TrustLevelL0
 	}
 	preGatePinsOwner := purchaseRequiresOwner || preGate.Outcome == PreGateRequireOwner || preGate.MaxTrustLevel == TrustLevelL0
-	bypass = computeBypass(mode, false, constitutionPreGatePins)
+	scheduleAskHasApprover := (scoped && b.durableApprovals != nil) || b.decider != nil
+	scheduleAskOpAllowed := definition.Operation != "" &&
+		definition.Risk != tools.RiskTrustGrant &&
+		!tools.IsAutomationMutation(definition) &&
+		!constitutionMutation &&
+		!personaLifecycleMutation &&
+		!safetySettingsMutation &&
+		!purchaseRequiresOwner
+	parkUnattendedAsk := scheduleAskParked && scheduleAskHasApprover && scheduleAskOpAllowed
+	bypass = !scheduleAskParked && computeBypass(mode, false, constitutionPreGatePins)
 	canScheduleReview := !purchaseRequiresOwner && !alwaysAskException && b.activeReviewer() != nil && canReviewerEvaluateUnattended(&canonical, definition, preGate, strict)
 	if definition.Operation != "" {
 		if bypass {
@@ -1221,7 +1272,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				return ToolResult{}, err
 			}
 		} else {
-			if grantOutcome, err := operationRefusalReasonWithReviewer(&canonical, definition, canScheduleReview); err != nil {
+			if grantOutcome, err := operationRefusalReasonWithReviewer(&canonical, definition, canScheduleReview, parkUnattendedAsk); err != nil {
 				if grantOutcome != "" {
 					b.recordTaintedTrustGrant(ctx, grantOutcome)
 				}
@@ -1337,6 +1388,23 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	}
 	if remoteDecision.Routed && remoteDecision.RequireApproval && decision.Outcome == approval.OutcomeAllow {
 		decision.Outcome = approval.OutcomeRequireApproval
+		policyOutcome = decision.Outcome
+	}
+	lookReadOnlyExec := restriction != nil &&
+		restriction.AccessLook &&
+		!restriction.DryRunCapture &&
+		restriction.AllowReadOnlyExec &&
+		canonical.Origin == turn.OriginSchedule &&
+		definition.Name == "exec" &&
+		!canonical.Tainted &&
+		!alwaysAskException &&
+		!preGatePinsOwner &&
+		!guarded &&
+		!hookApproval &&
+		!remoteDecision.Routed &&
+		dynDecision.Outcome != DynamicPolicyRequireApproval
+	if lookReadOnlyExec && decision.Outcome == approval.OutcomeRequireApproval {
+		decision.Outcome = approval.OutcomeAllow
 		policyOutcome = decision.Outcome
 	}
 	if decision.Outcome == approval.OutcomeAllow {
@@ -1458,6 +1526,9 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		if unattended && scoped && !canonical.Unattended && canonical.Origin == turn.OriginHTTP && b.durableApprovals != nil && b.durableApprovals.Reachable(canonical.SessionID, canonical.Origin, canonical.ReplyContext, canonical.Delegation) {
 			unattended = false
 		}
+		if unattended && scheduleAskParked && scheduleAskHasApprover && (definition.Operation == "" || scheduleAskOpAllowed) {
+			unattended = false
+		}
 		if unattended && decision.Outcome == approval.OutcomeRequireApproval && !canScheduleReview {
 			approvalState = ApprovalMissing
 			err = unattendedRefusal(&canonical, definition)
@@ -1514,6 +1585,11 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			strict:              strict,
 			alwaysAskException:  alwaysAskException,
 			unattended:          unattended,
+			scheduleAskParked:   scheduleAskParked,
+		}
+		if scheduleAskParked && restriction != nil {
+			call.parkedWaitUntil = restriction.ParkedWaitUntil
+			call.maxParkedRuns = restriction.MaxParkedRunsPerOwner
 		}
 		if !strict && !alwaysAskException && !hookApproval && !dynDecision.NoStandingGrant && !remoteDecision.NoStandingGrant && !preGatePinsOwner && decision.Outcome == approval.OutcomeRequireApproval && standingCovers(class, definition, guarded, canonical.Tainted) {
 			call.standing, err = b.standingGrant(ctx, slot, call)
@@ -1526,6 +1602,23 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 					policyOutcome = PolicyOutcomeDeny
 					return ToolResult{}, err
 				}
+			}
+		}
+		if scheduleAskParked && !alwaysAskException && !dynDecision.NoStandingGrant && !remoteDecision.NoStandingGrant && !preGatePinsOwner && decision.Outcome == approval.OutcomeRequireApproval &&
+			class == principal.ClassOwner && definition.Operation == "" && !guarded && !hookApproval && !canonical.Tainted {
+			scope, hasScope, scopeErr := b.evaluateApprovalScope(ctx, slot, &canonical)
+			if scopeErr != nil {
+				approvalState = ApprovalRejected
+				policyOutcome = PolicyOutcomeDeny
+				return ToolResult{}, scopeErr
+			}
+			if hasScope && scope.ExplicitOwnerRule {
+				if err := b.rejectConfiguredSecretArguments(definition, canonical.Arguments); err != nil {
+					approvalState = ApprovalRejected
+					policyOutcome = PolicyOutcomeDeny
+					return ToolResult{}, err
+				}
+				call.standing = true
 			}
 		}
 		if !strict && !alwaysAskException && !dynDecision.NoStandingGrant && !remoteDecision.NoStandingGrant && !preGatePinsOwner && decision.Outcome == approval.OutcomeRequireApproval &&

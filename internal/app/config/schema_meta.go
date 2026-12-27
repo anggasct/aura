@@ -77,6 +77,14 @@ func exactFieldMeta(p string) (FieldMeta, bool) {
 		return FieldMeta{Tier: TierRestart, Reload: ReloadHot, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "operations"}, true
 	case "owner.identities":
 		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "cognition"}, true
+	case "owner.timezone":
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "cognition"}, true
+	case "scheduler.default_timezone",
+		"scheduler.day_reminder_time",
+		"scheduler.max_cost_per_run_micros",
+		"scheduler.max_parked_runs_per_owner",
+		"scheduler.test_timeout":
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "broadcast"}, true
 	}
 
 	switch {
@@ -209,10 +217,12 @@ func WiredHotReloadSections() []string {
 		"meetings",
 		"model_routes",
 		"models",
+		"owner",
 		"privacy",
 		"proactive",
 		"resilience",
 		"reviewer",
+		"scheduler",
 		"security",
 		"self_improvement",
 		"smarthome",

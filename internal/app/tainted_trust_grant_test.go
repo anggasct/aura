@@ -59,6 +59,9 @@ func TestTaintedTrustGrantAsksOneWarningCard(t *testing.T) {
 func TestSecondTaintedTrustGrantInATurnIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newRegistryRig(t, func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) { return true, nil })
+	if _, err := rig.DB.ExecContext(t.Context(), `DELETE FROM scheduled_job`); err != nil {
+		t.Fatalf("clear seeded jobs: %v", err)
+	}
 	model := &operationtest.ScriptedModel{}
 	sess := &surfaceSession{t: t, rig: rig, executor: operationSurfaceExecutor(t, rig, model), model: model, events: turnstore.NewEventStore(rig.DB)}
 	add := operationtest.CallOf("aura_cron_add", map[string]any{"name": "nightly", "schedule": "0 21 * * *", "timezone": "UTC", "prompt": "summarize", "context": "full"})

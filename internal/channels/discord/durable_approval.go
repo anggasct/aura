@@ -191,7 +191,16 @@ func (a *Adapter) OpenDurableApprovalCard(ctx context.Context, req *toolbroker.D
 			}
 			card.TokenID = existing.TokenID
 		} else {
-			if createErr := a.durableStore.CreateCard(ctx, card); createErr != nil {
+			type parkedLimitedStore interface {
+				CreateCardWithParkedLimit(ctx context.Context, card *durable.ApprovalCard, maxParked int) error
+			}
+			var createErr error
+			if limited, ok := a.durableStore.(parkedLimitedStore); ok && req.MaxParkedRunsPerOwner > 0 {
+				createErr = limited.CreateCardWithParkedLimit(ctx, card, req.MaxParkedRunsPerOwner)
+			} else {
+				createErr = a.durableStore.CreateCard(ctx, card)
+			}
+			if createErr != nil {
 				return nil, createErr
 			}
 		}

@@ -297,6 +297,8 @@ func operationCatalogs() []operation.Catalog {
 		hooksops.Catalog(),
 		codeexec.Catalog(),
 		schedule.Catalog(),
+		schedule.ReminderCatalog(),
+		schedule.AutomationCatalog(),
 		knowledge.Catalog(),
 		limitation.Catalog(),
 		mcp.Catalog(),
@@ -718,27 +720,15 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
-	service, err := schedule.NewService(jobs)
+	ownerTZ := ""
+	if cfg != nil && cfg.Owner != nil {
+		ownerTZ = cfg.Owner.Timezone
+	}
+	service, err := schedule.NewServiceWithTimezone(jobs, schedule.TimezoneFunc(func() string { return ownerTZ }), cfg.Scheduler.DefaultTimezone)
 	if err != nil {
 		return nil, err
 	}
 	broadcastStoreForSchedule, err := broadcast.NewSQLiteStore(a.db)
-	if err != nil {
-		return nil, err
-	}
-	operations, err := schedule.NewOperations(&schedule.OperationDeps{
-		Config:  cfg.Scheduler,
-		Store:   jobs,
-		Service: service,
-		Starter: a.runtime,
-		WorkflowChecker: func(ctx context.Context, id string) error {
-			return checkScheduledWorkflow(ctx, cfg, a.db, id)
-		},
-		WebTools:   webToolsOfPersona(func() (*auraagent.Registry, error) { return buildAgentRegistry(cfg) }),
-		Owner:      &cfg.Broadcast,
-		TriggerPin: &skillsScriptSource{engine: a.skillsEngine, cfg: cfg, db: a.db, logger: a.logger},
-		RunOutputs: &cronRunOutputReader{broadcasts: broadcastStoreForSchedule, sessions: turnstore.NewSessionService(a.db)},
-	})
 	if err != nil {
 		return nil, err
 	}
@@ -789,6 +779,27 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		PrincipalClass: string(principal.ClassOwner),
 		BudgetPool:     usage.PoolChat,
 	}, a.logger)
+	operations, err := schedule.NewOperations(&schedule.OperationDeps{
+		Config:       cfg.Scheduler,
+		Store:        jobs,
+		Service:      service,
+		Starter:      a.runtime,
+		Timezone:     schedule.TimezoneFunc(func() string { return ownerTZ }),
+		Draft:        &modelDraftCompleter{models: cliBudgeted, cfg: cfg},
+		Vault:        appconfig.BuildSecretVault(cfg),
+		SecretSource: &strictSecretSource{cfg: cfg},
+		Privacy:      &ownerNotifier{cfg: cfg, db: a.db, sessions: turnstore.NewSessionService(a.db)},
+		WorkflowChecker: func(ctx context.Context, id string) error {
+			return checkScheduledWorkflow(ctx, cfg, a.db, id)
+		},
+		WebTools:   webToolsOfPersona(func() (*auraagent.Registry, error) { return buildAgentRegistry(cfg) }),
+		Owner:      &cfg.Broadcast,
+		TriggerPin: &skillsScriptSource{engine: a.skillsEngine, cfg: cfg, db: a.db, logger: a.logger},
+		RunOutputs: &cronRunOutputReader{broadcasts: broadcastStoreForSchedule, sessions: turnstore.NewSessionService(a.db)},
+	})
+	if err != nil {
+		return nil, err
+	}
 	memoryOperations := memory.UnavailableOperations()
 	if a.memory != nil {
 		consModels := cliBudgeted
@@ -1848,6 +1859,8 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		interpreterOperations.Bindings(),
 		browserOperations.Bindings(),
 		operations.Bindings(),
+		operations.ReminderBindings(),
+		operations.AutomationBindings(),
 		knowledgeOperations.Bindings(),
 		limitationOperations.Bindings(),
 		mcpOperations.Bindings(),

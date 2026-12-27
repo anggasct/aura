@@ -177,6 +177,9 @@ func (h *Handler) handleOperationPreview(w http.ResponseWriter, r *http.Request,
 	}
 	preview, err := h.operations.Preview(ctx, caller, operationID, body.Input)
 	if err != nil {
+		if h.tryWriteScheduleChanged(w, r, dev, operationID, body.Input, err) {
+			return
+		}
 		writeOperationError(w, err)
 		return
 	}
@@ -414,6 +417,9 @@ func (h *Handler) handleOperationExecute(w http.ResponseWriter, r *http.Request,
 			h.writePreviewStale(w, r, dev, descriptor, &confirmed)
 			return
 		}
+		if h.tryWriteScheduleChanged(w, r, dev, operationID, body.Input, err) {
+			return
+		}
 		writeOperationError(w, err)
 		return
 	}
@@ -452,6 +458,9 @@ func (h *Handler) handleOperationExecute(w http.ResponseWriter, r *http.Request,
 	}
 	result, err := h.operations.Execute(ctx, exec)
 	if err != nil {
+		if h.tryWriteScheduleChanged(w, r, dev, operationID, body.Input, err) {
+			return
+		}
 		writeOperationError(w, err)
 		return
 	}
@@ -544,6 +553,46 @@ func (h *Handler) startAsyncOperation(w http.ResponseWriter, r *http.Request, de
 	writeJSON(w, http.StatusAccepted, accepted)
 }
 
+func hasErrorCodeInChain(err error, want string) bool {
+	for cur := err; cur != nil; cur = errors.Unwrap(cur) {
+		if code, ok := fault.CodeString(cur); ok && code == want {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Handler) tryWriteScheduleChanged(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, operationID string, rawInput json.RawMessage, err error) bool {
+	if operationID != "cron.update" || !hasErrorCodeInChain(err, string(ErrorCodeScheduleChanged)) {
+		return false
+	}
+	var entry *AutomationDetailResponse
+	if h.automations != nil && dev != nil && len(rawInput) > 0 {
+		var in struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(rawInput, &in) == nil && strings.TrimSpace(in.ID) != "" {
+			if current, getErr := h.automations.Get(r.Context(), dev.OwnerID, strings.TrimSpace(in.ID)); getErr == nil {
+				entry = current
+			}
+		}
+	}
+	writeJSON(w, http.StatusConflict, struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+		Entry *AutomationDetailResponse `json:"entry,omitempty"`
+	}{
+		Error: struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}{Code: string(ErrorCodeScheduleChanged), Message: operation.SafeText(err)},
+		Entry: entry,
+	})
+	return true
+}
+
 func writeOperationError(w http.ResponseWriter, err error) {
 	code, coded := fault.CodeOf[operation.ErrorCode](err)
 	if !coded {
@@ -582,6 +631,21 @@ func writeOperationError(w http.ResponseWriter, err error) {
 		if fault.HasCode(err, appdevice.ErrorCodeLastSignInMethod) {
 			writeAppError(w, http.StatusConflict, ErrorCodeLastSignInMethod, text)
 			return
+		}
+		for _, conflictCode := range []ErrorCode{
+			ErrorCodeScheduleChanged,
+			ErrorCodeAutomationNeedsCheck,
+			ErrorCodeAutomationTestRunning,
+			ErrorCodeReminderAlreadyFired,
+			ErrorCodeReminderAnswered,
+			ErrorCodeSnoozeLimitReached,
+			ErrorCodeReminderExpired,
+			ErrorCodeLimitReached,
+		} {
+			if hasErrorCodeInChain(err, string(conflictCode)) {
+				writeAppError(w, http.StatusConflict, conflictCode, text)
+				return
+			}
 		}
 		writeAppError(w, http.StatusUnprocessableEntity, ErrorCodeOperationFailed, text)
 	default:

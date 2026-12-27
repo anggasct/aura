@@ -12,7 +12,15 @@ import (
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
-const retentionSecondLayout = "2006-01-02T15:04:05"
+const (
+	retentionSecondLayout = "2006-01-02T15:04:05"
+	TestSessionPrefix     = "cron:test:"
+	TestSessionRetention  = 7 * 24 * time.Hour
+)
+
+type RetentionTestSessionPort interface {
+	ExpiredCronTestSessions(ctx context.Context, before time.Time, afterAt, afterID string, limit int) ([]turnstore.SessionCursor, error)
+}
 
 type RetentionSessionPort interface {
 	ExpiredCronSessions(ctx context.Context, before time.Time, afterAt, afterID string, limit int) ([]turnstore.SessionCursor, error)
@@ -56,6 +64,9 @@ type SessionRetentionReport struct {
 }
 
 func SessionFireKey(sessionID string) (jobID, durableFireKey string, isPerFire bool) {
+	if strings.HasPrefix(sessionID, TestSessionPrefix) {
+		return "", "", false
+	}
 	rest, ok := strings.CutPrefix(sessionID, "cron:")
 	if !ok || rest == "" {
 		return "", "", false
@@ -119,7 +130,7 @@ func (s *SQLiteStore) PruneAllTerminalOccurrences(ctx context.Context, before ti
 		result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
 			`DELETE FROM scheduled_occurrence WHERE id IN (
 				SELECT id FROM scheduled_occurrence
-				WHERE state IN ('completed','failed','expired','skipped_overlap','cancelled')
+				WHERE state IN ('completed','failed','expired','skipped_overlap','cancelled','noop','script_failed','missed','skipped_limit','reminded')
 				  AND substr(updated_at, 1, 19) < ?
 				ORDER BY substr(updated_at, 1, 19), id
 				LIMIT ?
@@ -293,6 +304,53 @@ func pruneCronBatchInTx(ctx context.Context, opts *SessionRetentionOptions, cand
 		}
 	}
 	return opts.Sessions.DeleteSessionsByIDs(ctx, eligible)
+}
+
+func PruneTestSessions(ctx context.Context, db *sql.DB, opts *SessionRetentionOptions, before time.Time, batch int) (SessionRetentionReport, error) {
+	if db == nil {
+		return SessionRetentionReport{}, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+	}
+	if opts == nil || opts.Store == nil || opts.Sessions == nil || opts.Durable == nil || opts.Effects == nil {
+		return SessionRetentionReport{}, fault.New(ErrorCodeInvalidArgument, "schedule test session retention requires store, sessions, durable, and effects ports")
+	}
+	if before.IsZero() {
+		return SessionRetentionReport{}, fault.New(ErrorCodeInvalidArgument, "retention cutoff must not be zero")
+	}
+	if batch <= 0 {
+		return SessionRetentionReport{}, fault.New(ErrorCodeInvalidArgument, "retention batch must be positive")
+	}
+	testPort, ok := opts.Sessions.(RetentionTestSessionPort)
+	if !ok {
+		return SessionRetentionReport{}, nil
+	}
+	var total SessionRetentionReport
+	var afterAt, afterID string
+	for ctx.Err() == nil {
+		var scanned int
+		var deleted int
+		err := sqlite.RunInTx(ctx, db, func(txCtx context.Context) error {
+			candidates, err := testPort.ExpiredCronTestSessions(txCtx, before, afterAt, afterID, batch)
+			if err != nil {
+				return err
+			}
+			scanned = len(candidates)
+			if scanned == 0 {
+				return nil
+			}
+			last := candidates[len(candidates)-1]
+			afterAt, afterID = last.UpdatedAt, last.ID
+			deleted, err = pruneCronBatchInTx(txCtx, opts, candidates, before)
+			return err
+		})
+		if err != nil {
+			return total, err
+		}
+		total.DeletedSessions += deleted
+		if scanned < batch {
+			return total, nil
+		}
+	}
+	return total, ctx.Err()
 }
 
 var _ RetentionSessionPort = (*turnstore.TurnStore)(nil)

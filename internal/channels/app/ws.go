@@ -606,7 +606,7 @@ func (h *Handler) serveRealtimeConn(ctx context.Context, r *http.Request, conn r
 					if !allowedOutboundStream(dev, frame.Stream) {
 						continue
 					}
-					filtered, send := filterInboxChangedFrame(dev, &frame)
+					filtered, send := filterSystemFrame(dev, &frame)
 					if !send {
 						continue
 					}

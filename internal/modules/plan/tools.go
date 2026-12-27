@@ -30,7 +30,7 @@ func ToolDefinitions() []tools.Definition {
 		{
 			Name:        PlanSubmitToolName,
 			Version:     tools.Version,
-			Description: "Submit or revise a bounded, ordered execution plan for owner approval before executing mutating steps.",
+			Description: "Submit or revise a bounded, ordered execution plan for owner approval before executing mutating steps. Decision rule: use plan_submit for multi-step work that can be finished now (including code, software, or project work even if it takes hours); never classify code or project work as a goal. Use reminder.add or cron.add for one-time or repeating timed items, and goals only when work must wait for an outside event.",
 			Schema:      []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/plan_submit/v1","type":"object","properties":{"goal":{"type":"string","minLength":1,"maxLength":1024},"steps":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":64},"title":{"type":"string","minLength":1,"maxLength":256},"tool":{"type":"string","maxLength":128},"risk":{"type":"string","enum":["read","change","destructive"]},"scope":{"type":"string","maxLength":256},"depends_on":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}}},"required":["id","title"],"additionalProperties":false}}},"required":["steps"],"additionalProperties":false}`),
 			Validator:   validatePlanSubmitArgs,
 		},

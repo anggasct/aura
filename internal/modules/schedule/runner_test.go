@@ -717,7 +717,7 @@ func TestOccurrenceRunEndsBeforeARowWhenTheJobIsPausedOrGone(t *testing.T) {
 		{name: "a recorded run without a row", prepare: func(t *testing.T, f *runFixture) string {
 			return f.recorded(t, time.Now().Add(3*time.Nanosecond))
 		}},
-		{name: "a fire beyond the grace", writes: []string{"record:" + OccurrenceExpired}, next: 1, prepare: func(t *testing.T, f *runFixture) string {
+		{name: "a fire beyond the grace", writes: []string{"record:" + OccurrenceMissed}, next: 1, prepare: func(t *testing.T, f *runFixture) string {
 			return f.scheduled(t, time.Now().Add(-2*time.Hour))
 		}},
 		{name: "a skipped fire", writes: []string{"record:" + OccurrenceSkippedOverlap}, next: 1, prepare: func(t *testing.T, f *runFixture) string {
@@ -1379,8 +1379,8 @@ func TestRunner_EmergencyHaltActivatedDuringSleepAbortsExecution(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("OccurrenceByFire = (%+v, %v, %v), want settled occurrence", occ, found, err)
 		}
-		if occ.State != OccurrenceExpired || occ.SafeErrorCode != "stopped" {
-			t.Fatalf("settled occurrence = (%q, %q), want (%q, %q)", occ.State, occ.SafeErrorCode, OccurrenceExpired, "stopped")
+		if occ.State != OccurrenceMissed || occ.SafeErrorCode != "stopped" {
+			t.Fatalf("settled occurrence = (%q, %q), want (%q, %q)", occ.State, occ.SafeErrorCode, OccurrenceMissed, "stopped")
 		}
 	})
 
@@ -1438,8 +1438,8 @@ func TestRunner_EmergencyHaltActivatedDuringSleepAbortsExecution(t *testing.T) {
 		if lErr != nil || !found {
 			t.Fatalf("OccurrenceByFire = (%+v, %v, %v), want settled occurrence", occ, found, lErr)
 		}
-		if occ.State != OccurrenceExpired || occ.SafeErrorCode != "stopped" {
-			t.Fatalf("settled overlap occurrence = (%q, %q), want (%q, %q)", occ.State, occ.SafeErrorCode, OccurrenceExpired, "stopped")
+		if occ.State != OccurrenceMissed || occ.SafeErrorCode != "stopped" {
+			t.Fatalf("settled overlap occurrence = (%q, %q), want (%q, %q)", occ.State, occ.SafeErrorCode, OccurrenceMissed, "stopped")
 		}
 	})
 }

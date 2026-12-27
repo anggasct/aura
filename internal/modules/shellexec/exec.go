@@ -167,9 +167,17 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 	if len(args.Command) == 0 || strings.TrimSpace(args.Command[0]) == "" {
 		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeInvalidArgument), toolbroker.Errorf(toolbroker.ResultInvalidArgument, "exec: command must not be empty"))
 	}
-	unconfined := allowUnconfined(ctx, options.Unconfined, request)
+	restriction := turn.ToolRestrictionFrom(ctx)
+	accessLook := restriction != nil && restriction.AccessLook
+	unconfined := !accessLook && allowUnconfined(ctx, options.Unconfined, request)
 	if !unconfined && remoteCommandLine(args.Command) {
 		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeRemoteCommandDenied), toolbroker.Errorf(toolbroker.ResultPolicyDenied, "exec: remote command execution is not allowed"))
+	}
+	if accessLook && args.Background {
+		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeInvalidArgument), toolbroker.Errorf(toolbroker.ResultPolicyDenied, "exec: background jobs are not allowed in Only look mode"))
+	}
+	if accessLook && options.runner == nil && !sandbox.ReadOnlyScratchSupported() {
+		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(sandbox.ErrorCodeSandboxUnavailable), toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "exec: read-only OS sandbox containment is unavailable"))
 	}
 	if !args.Background {
 		if args.TimeoutSeconds != nil {
@@ -200,6 +208,17 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 			return toolbroker.ToolResult{}, toolbroker.NotPerformed(code, planErr)
 		}
 		return toolbroker.ToolResult{}, planErr
+	}
+	if accessLook {
+		plan.unconfined = false
+		plan.profile = sandbox.ProfileReadOnly
+		plan.workingDirReadOnly = true
+		for _, rw := range plan.readWritePaths {
+			if rw != "" && rw != plan.workDir && !slices.Contains(plan.readOnlyPaths, rw) {
+				plan.readOnlyPaths = append(plan.readOnlyPaths, rw)
+			}
+		}
+		plan.readWritePaths = nil
 	}
 	if args.Background {
 		return runBackground(ctx, request, &args, &plan, options)

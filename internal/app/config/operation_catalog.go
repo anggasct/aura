@@ -78,6 +78,8 @@ func OperationDescriptors() map[string]operation.Descriptor {
 		imagegenmod.Catalog(),
 		codeexec.Catalog(),
 		schedule.Catalog(),
+		schedule.ReminderCatalog(),
+		schedule.AutomationCatalog(),
 		knowledge.Catalog(),
 		limitation.Catalog(),
 		mcp.Catalog(),

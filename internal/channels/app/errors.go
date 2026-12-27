@@ -71,6 +71,16 @@ const (
 	ErrorCodeLastSignInMethod           ErrorCode = "last_signin_method"
 	ErrorCodeUndoConflict               ErrorCode = "undo_conflict"
 	ErrorCodeUndoNotAllowed             ErrorCode = "undo_not_allowed"
+	ErrorCodeScheduleChanged            ErrorCode = "schedule_changed"
+	ErrorCodeAutomationNeedsCheck       ErrorCode = "automation_needs_check"
+	ErrorCodeAutomationTestRunning      ErrorCode = "automation_test_running"
+	ErrorCodeReminderAnswered           ErrorCode = "reminder_answered"
+	ErrorCodeSnoozeLimitReached         ErrorCode = "snooze_limit_reached"
+	ErrorCodeReminderExpired            ErrorCode = "reminder_expired"
+	ErrorCodeReminderAlreadyFired       ErrorCode = "reminder_already_fired"
+	ErrorCodeParkedLimitReached         ErrorCode = "parked_limit_reached"
+	ErrorCodeCostLimitReached           ErrorCode = "cost_limit_reached"
+	ErrorCodeLimitReached               ErrorCode = "limit_reached"
 )
 
 func invalidArg(msg string) error {

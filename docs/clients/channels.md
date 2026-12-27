@@ -92,7 +92,7 @@ Trigger Aura replies, workflows, or lightweight pre-check scripts from GitHub, C
 
 Configure how Aura reaches you for scheduled task updates, morning/evening briefs, health alerts, and assistant notices in **Settings → Broadcast & Proactive**:
 
-- **Choose Your Destinations:** Send notifications to your **App Inbox** (real-time alert in the Web/Desktop App plus Mobile push notifications), **Telegram**, **Discord**, or set a fallback destination if your primary channel is unreachable.
-- **Quiet Hours & Digests:** Set your timezone and quiet hours (for example `23:00` to `07:00`). Routine notifications arriving overnight are held safely and delivered together as a tidy digest when quiet hours end, while **urgent** alerts still come through immediately.
+- **Choose Your Destinations:** Send notifications to your **Aura app** (default — recorded in **Inbox → Updates** plus Mobile push notifications, even with no messenger configured), **Telegram**, **Discord**, or multiple places at once (a failing destination never blocks the remaining ones). Reminders sent to Telegram or Discord include **Done** and **10 more minutes** inline buttons that clear automatically across all devices once answered anywhere.
+- **Quiet Hours & Digests:** Set your timezone and quiet hours (for example `23:00` to `07:00`). Routine notifications and date-only reminders where Aura chose the default time are held safely until quiet hours end, while **urgent** alerts and reminders where you explicitly chose the time still ring immediately.
 - **No Spam:** Configurable hourly rate limits keep automated notices calm and predictable.
 - You can also inspect or send test notifications from the terminal with `aura broadcast`.

@@ -372,7 +372,7 @@ func TestScheduleHelpNamesTheGroupAndTheFlagTypes(t *testing.T) {
 	root := &cobra.Command{Use: "aura"}
 	mountOperationCommands(root, gf)
 	cmd, _, _ := root.Find([]string{"cron"})
-	if cmd.Short != "Manage scheduled recurring jobs" {
+	if cmd.Short != "Manage scheduled jobs and automations" {
 		t.Errorf("cron summary = %q", cmd.Short)
 	}
 	add, _, _ := root.Find([]string{"cron", "add"})

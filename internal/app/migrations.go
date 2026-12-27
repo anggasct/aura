@@ -130,6 +130,80 @@ func Schemas() []sqlite.SchemaOwner {
 		apps.Schema(),
 		inbox.Schema(),
 		bots.Schema(),
+		proactiveReminderBackfillSchema(),
+	}
+}
+
+const proactiveReminderBackfillStepVersion = 173
+
+const proactiveReminderBackfillStepSQL = `
+INSERT OR IGNORE INTO scheduled_job (
+    id, name, cron_expression, timezone, prompt, origin_channel, origin_destination,
+    overlap_policy, catch_up_grace_seconds, state, version, created_at, updated_at,
+    workflow_id, workflow_input_json, context, tainted, taint_source,
+    trigger_skill_id, trigger_script, trigger_script_sha256, trigger_mode,
+    trigger_timeout_seconds, trigger_alert_on_failure,
+    when_json, access, tell, places_json, max_cost_micros, mode, ring, private
+)
+SELECT
+    'rem_' || substr(replace(id, '-', ''), 1, 10) || '_' || printf('%x', rowid),
+    substr(trim(name), 1, 128),
+    '0 0 1 1 *',
+    '',
+    substr(trim(name), 1, 300),
+    'app',
+    'owner',
+    'skip',
+    86400,
+    'active',
+    1,
+    created_at,
+    updated_at,
+    NULL,
+    NULL,
+    'full',
+    0,
+    NULL,
+    '',
+    '',
+    '',
+    '',
+    0,
+    1,
+    json_object('kind', 'once', 'fire_at_utc', fire_at),
+    'look',
+    'always',
+    '["app"]',
+    NULL,
+    'remind',
+    1,
+    0
+FROM proactive_trigger
+WHERE kind = 'one_off'
+  AND trim(fire_at) <> ''
+  AND state = 'active'
+  AND consumer_ref = ''
+  AND delivery_mode = 'notify'
+  AND COALESCE(json_array_length(CASE WHEN json_valid(condition_json) THEN condition_json ELSE '{}' END, '$.predicates'), 0) = 0
+  AND trim(COALESCE(json_extract(CASE WHEN json_valid(condition_json) THEN condition_json ELSE '{}' END, '$.judge_prompt'), '')) = '';
+
+UPDATE proactive_trigger
+SET state = 'fired'
+WHERE kind = 'one_off'
+  AND trim(fire_at) <> ''
+  AND state = 'active'
+  AND consumer_ref = ''
+  AND delivery_mode = 'notify'
+  AND COALESCE(json_array_length(CASE WHEN json_valid(condition_json) THEN condition_json ELSE '{}' END, '$.predicates'), 0) = 0
+  AND trim(COALESCE(json_extract(CASE WHEN json_valid(condition_json) THEN condition_json ELSE '{}' END, '$.judge_prompt'), '')) = '';
+`
+
+func proactiveReminderBackfillSchema() sqlite.SchemaOwner {
+	return sqlite.StaticSchema{
+		Name: "proactive_reminders",
+		Steps: []sqlite.Step{
+			{Version: proactiveReminderBackfillStepVersion, SQL: proactiveReminderBackfillStepSQL},
+		},
 	}
 }
 

@@ -23,6 +23,7 @@ const (
 	ResultUntrustedInputTrustGrant ResultClass = "untrusted_input_trust_grant"
 	ResultOwnerTurnRequired        ResultClass = "owner_turn_required"
 	ResultFreshApprovalRequired    ResultClass = "fresh_approval_required"
+	ResultParkedLimitReached       ResultClass = "parked_limit_reached"
 )
 
 func (c ResultClass) stable() bool {
@@ -30,7 +31,8 @@ func (c ResultClass) stable() bool {
 	case ResultOK, ResultInvalidArgument, ResultPolicyDenied, ResultApprovalRequired,
 		ResultCapabilityUnavailable, ResultDeadlineExceeded, ResultExecutionFailed, ResultToolTierDenied,
 		ResultApprovalDisplayTooLarge, ResultUntrustedInputNoApprover,
-		ResultUntrustedInputTrustGrant, ResultOwnerTurnRequired, ResultFreshApprovalRequired:
+		ResultUntrustedInputTrustGrant, ResultOwnerTurnRequired, ResultFreshApprovalRequired,
+		ResultParkedLimitReached:
 		return true
 	}
 	return false

@@ -42,10 +42,11 @@ func NewApprovalScoper(store *AllowStore, tracker *workspace.Tracker, wsRoot str
 			decision.AutoOnClean = true
 		}
 		return toolbroker.ApprovalScope{
-			AutoOnTainted: decision.AutoOnTainted,
-			AutoOnClean:   decision.AutoOnClean,
-			GrantKey:      decision.GrantKey,
-			GrantLabel:    decision.GrantLabel,
+			AutoOnTainted:     decision.AutoOnTainted,
+			AutoOnClean:       decision.AutoOnClean,
+			ExplicitOwnerRule: decision.OwnerRuleMatched,
+			GrantKey:          decision.GrantKey,
+			GrantLabel:        decision.GrantLabel,
 		}, nil
 	}
 }

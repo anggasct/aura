@@ -698,6 +698,37 @@ func TestTaintedBroadcastNeverShowsLinkPreviews(t *testing.T) {
 					t.Fatalf("Create job: %v", err)
 				}
 				fire := time.Now().UTC().Truncate(time.Second).Add(time.Duration(i+1) * time.Nanosecond)
+				if tc.jobTaint != "" {
+					if job.State != schedule.JobNeedsCheck {
+						t.Fatalf("tainted job state = %q, want %q", job.State, schedule.JobNeedsCheck)
+					}
+					unconfirmedOcc := &schedule.Occurrence{
+						ID: "occ-preview-unconfirmed-" + strconv.Itoa(i), JobID: job.ID, JobVersion: job.Version,
+						ScheduledForUTC: fire, State: schedule.OccurrenceFired, CreatedAt: fire, UpdatedAt: fire,
+					}
+					if err := jobStore.RecordFire(t.Context(), unconfirmedOcc); err != nil {
+						t.Fatalf("RecordFire unconfirmed: %v", err)
+					}
+					unconfirmedPayload, err := json.Marshal(map[string]any{"job_id": job.ID, "instant": fire.Format(time.RFC3339Nano), "chain": false})
+					if err != nil {
+						t.Fatalf("marshal unconfirmed fire: %v", err)
+					}
+					unconfirmedRef, err := schedRuntime.Start(t.Context(), durable.StartRequest{
+						Handler: schedule.HandlerName, Key: "sched-preview-unconfirmed-" + strconv.Itoa(i), Payload: unconfirmedPayload,
+					})
+					if err != nil {
+						t.Fatalf("Start unconfirmed schedule: %v", err)
+					}
+					schedRuntime.WaitReady(unconfirmedRef)
+					if len(createdIDs) != 0 {
+						t.Fatalf("unconfirmed tainted job created broadcast items = %v, want none", createdIDs)
+					}
+					settled, found, err := jobStore.OccurrenceByFire(t.Context(), job.ID, fire)
+					if err != nil || !found || settled.State != schedule.OccurrenceCancelled {
+						t.Fatalf("unconfirmed tainted occurrence = (%+v, found=%t, err=%v), want cancelled", settled, found, err)
+					}
+					return
+				}
 				occ := &schedule.Occurrence{
 					ID: "occ-preview-" + strconv.Itoa(i), JobID: job.ID, JobVersion: job.Version,
 					ScheduledForUTC: fire, State: schedule.OccurrenceFired, CreatedAt: fire, UpdatedAt: fire,
