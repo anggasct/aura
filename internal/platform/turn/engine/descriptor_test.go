@@ -110,6 +110,7 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 			Access:            "read",
 			HasPrivateContext: true,
 			WorkspaceRoot:     "/tmp/aura/worktrees/ch_1",
+			ConfinedWorkDir:   "/tmp/aura/projects/sub1",
 			WorktreeBranch:    "aura/wt/ch_1",
 			ExecutionTarget: &turn.ExecutionTarget{
 				ProjectID: "proj_child_1",

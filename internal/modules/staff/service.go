@@ -996,27 +996,28 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 			folderID = folder.ID
 			worktreeRoot = canonRoot
 			if access == TaskAccessWrite {
+				if folder.ReadOnly {
+					return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "task %d cannot write to read-only project folder", pos))
+				}
 				gitStatus := workspace.InspectGitRepo(ctx, canonTarget)
+				gitInFolder := gitStatus.IsGitRepo && workspace.IsPathWithin(canonRoot, gitStatus.RepoRoot)
 				switch workspaceMode {
 				case WorkspaceModeWorktree:
-					if gitStatus.IsGitRepo {
+					if gitStatus.IsGitRepo && !gitInFolder {
+						return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "task %d git repository root escapes the attached project folder", pos))
+					}
+					if gitInFolder {
 						uncommittedLeftOut = gitStatus.Uncommitted
 					}
 				case "":
-					if gitStatus.IsGitRepo {
+					if gitInFolder {
 						workspaceMode = WorkspaceModeWorktree
 						uncommittedLeftOut = gitStatus.Uncommitted
 					} else {
-						if folder.ReadOnly {
-							return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "task %d cannot write to read-only project folder", pos))
-						}
 						workspaceMode = WorkspaceModeShared
 						resolvedWorkDir = canonTarget
 					}
 				case WorkspaceModeShared:
-					if folder.ReadOnly {
-						return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "task %d cannot write to read-only project folder", pos))
-					}
 					resolvedWorkDir = canonTarget
 				}
 			} else if workspaceMode == "" {
@@ -1473,6 +1474,11 @@ func (s *Service) buildGroupDelegateResponse(
 		commitsAhead := rec.CommitsAhead
 		dirty := rec.Dirty
 		diffStat := rec.DiffStat
+		uncommittedLeftOut := decodedReq.UncommittedLeftOut
+		skippedLargeFiles := decodedReq.SkippedLargeFiles
+		skippedSymlinks := decodedReq.SkippedSymlinks
+		copyUnavailableReason := decodedReq.CopyUnavailableReason
+		checkpointID := decodedReq.PreTaskCheckpointID
 		if isPrivate && !allowPrivate {
 			if t.State == TaskStateDone || strings.TrimSpace(outText) != "" {
 				outText = PrivateResultNotice
@@ -1489,6 +1495,11 @@ func (s *Service) buildGroupDelegateResponse(
 			commitsAhead = 0
 			dirty = false
 			diffStat = ""
+			uncommittedLeftOut = false
+			skippedLargeFiles = 0
+			skippedSymlinks = 0
+			copyUnavailableReason = ""
+			checkpointID = ""
 		}
 		budgetTokens := rec.BudgetTokens
 		if budgetTokens == 0 && decodeErr == nil {
@@ -1506,12 +1517,12 @@ func (s *Service) buildGroupDelegateResponse(
 			ToolCount:             toolCount,
 			WorkspaceMode:         wsMode,
 			DoneWhen:              doneWhen,
-			UncommittedLeftOut:    decodedReq.UncommittedLeftOut,
-			SkippedLargeFiles:     decodedReq.SkippedLargeFiles,
-			SkippedSymlinks:       decodedReq.SkippedSymlinks,
+			UncommittedLeftOut:    uncommittedLeftOut,
+			SkippedLargeFiles:     skippedLargeFiles,
+			SkippedSymlinks:       skippedSymlinks,
 			LimitReached:          LimitReachedKind(errCode),
-			CopyUnavailableReason: decodedReq.CopyUnavailableReason,
-			CheckpointID:          decodedReq.PreTaskCheckpointID,
+			CopyUnavailableReason: copyUnavailableReason,
+			CheckpointID:          checkpointID,
 			State:                 t.State,
 			Status:                rec.Status,
 			Output:                outText,
@@ -2266,6 +2277,11 @@ func (s *Service) ShowGroup(ctx context.Context, req *ShowGroupRequest) (GroupDe
 		changedFiles := slices.Clone(rec.ChangedFiles)
 		commitsAhead := rec.CommitsAhead
 		dirty := rec.Dirty
+		uncommittedLeftOut := decodedReq.UncommittedLeftOut
+		skippedLargeFiles := decodedReq.SkippedLargeFiles
+		skippedSymlinks := decodedReq.SkippedSymlinks
+		copyUnavailableReason := decodedReq.CopyUnavailableReason
+		checkpointID := decodedReq.PreTaskCheckpointID
 		if isPrivate && !allowPrivate {
 			if t.State == TaskStateDone || strings.TrimSpace(outText) != "" {
 				outText = PrivateResultNotice
@@ -2280,6 +2296,11 @@ func (s *Service) ShowGroup(ctx context.Context, req *ShowGroupRequest) (GroupDe
 			changedFiles = nil
 			commitsAhead = 0
 			dirty = false
+			uncommittedLeftOut = false
+			skippedLargeFiles = 0
+			skippedSymlinks = 0
+			copyUnavailableReason = ""
+			checkpointID = ""
 		}
 		after := t.AfterPositions()
 		if after == nil {
@@ -2294,12 +2315,12 @@ func (s *Service) ShowGroup(ctx context.Context, req *ShowGroupRequest) (GroupDe
 			ToolCount:             toolCount,
 			WorkspaceMode:         wsMode,
 			DoneWhen:              doneWhen,
-			UncommittedLeftOut:    decodedReq.UncommittedLeftOut,
-			SkippedLargeFiles:     decodedReq.SkippedLargeFiles,
-			SkippedSymlinks:       decodedReq.SkippedSymlinks,
+			UncommittedLeftOut:    uncommittedLeftOut,
+			SkippedLargeFiles:     skippedLargeFiles,
+			SkippedSymlinks:       skippedSymlinks,
 			LimitReached:          LimitReachedKind(errCode),
-			CopyUnavailableReason: decodedReq.CopyUnavailableReason,
-			CheckpointID:          decodedReq.PreTaskCheckpointID,
+			CopyUnavailableReason: copyUnavailableReason,
+			CheckpointID:          checkpointID,
 			After:                 after,
 			State:                 t.State,
 			Attempt:               t.Attempt,

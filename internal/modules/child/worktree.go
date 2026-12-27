@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -146,8 +147,13 @@ func (m *WorktreeManager) Provision(ctx context.Context, childID string, req Wor
 	if err != nil {
 		return workspace.WorktreeInfo{}, err
 	}
+	confineRoot := ""
+	if !req.Unconfined || strings.TrimSpace(req.WorkspaceRoot) != "" {
+		confineRoot = resolver.DefaultWorkspace
+	}
 	info, err := workspace.CreateWorktree(ctx, &workspace.CreateWorktreeOptions{
 		RepoPath:        repoPath,
+		ConfineRoot:     confineRoot,
 		WorktreeBaseDir: m.WorktreeBaseDir,
 		ID:              childID,
 		BaseRef:         req.BaseRef,
@@ -155,6 +161,9 @@ func (m *WorktreeManager) Provision(ctx context.Context, childID string, req Wor
 		FreeSpaceFn:     m.FreeSpaceFn,
 	})
 	if err != nil {
+		if fault.HasCode(err, workspace.ErrorCodeOutside) {
+			return workspace.WorktreeInfo{}, Wrapf(ErrorCodeChildForbidden, err, "%v", err)
+		}
 		return workspace.WorktreeInfo{}, Wrapf(ErrorCodeChildInvalid, err, "%v", err)
 	}
 	return info, nil
@@ -177,8 +186,13 @@ func (m *WorktreeManager) Ensure(ctx context.Context, childID string, req Worktr
 	if err != nil {
 		return workspace.WorktreeInfo{}, false, err
 	}
+	confineRoot := ""
+	if !req.Unconfined || strings.TrimSpace(req.WorkspaceRoot) != "" {
+		confineRoot = resolver.DefaultWorkspace
+	}
 	info, created, err = workspace.EnsureWorktree(ctx, &workspace.CreateWorktreeOptions{
 		RepoPath:        repoPath,
+		ConfineRoot:     confineRoot,
 		WorktreeBaseDir: m.WorktreeBaseDir,
 		ID:              childID,
 		BaseRef:         req.BaseRef,
@@ -186,6 +200,9 @@ func (m *WorktreeManager) Ensure(ctx context.Context, childID string, req Worktr
 		FreeSpaceFn:     m.FreeSpaceFn,
 	})
 	if err != nil {
+		if fault.HasCode(err, workspace.ErrorCodeOutside) {
+			return workspace.WorktreeInfo{}, false, Wrapf(ErrorCodeChildForbidden, err, "%v", err)
+		}
 		return workspace.WorktreeInfo{}, false, Wrapf(ErrorCodeChildInvalid, err, "%v", err)
 	}
 	return info, created, nil

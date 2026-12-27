@@ -504,7 +504,7 @@ func checkRunBudget(budgetJSON string, currentTokens, currentCost, deltaTokens, 
 		return totalTokens, totalCost, Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
 	}
 	if budget.MaxCost > 0 && totalCost > budget.MaxCost {
-		return totalTokens, totalCost, Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
+		return totalTokens, totalCost, Errorf(ErrorCodeBudgetExceeded, "child cost budget is exceeded")
 	}
 	return totalTokens, totalCost, nil
 }
@@ -692,7 +692,10 @@ func (s *SQLiteStore) SettleWithOutcome(ctx context.Context, id string, generati
 					budgetErr = bErr
 					finalState = StatusFailed
 					finalErrorCode = FailureCodeBudgetExceeded
-					finalErrorMessage = humanFailureCause(FailureCodeBudgetExceeded)
+					if strings.Contains(strings.ToLower(bErr.Error()), "cost budget") {
+						finalErrorCode = FailureCodeCostBudgetExceeded
+					}
+					finalErrorMessage = humanFailureCause(finalErrorCode)
 					if err := s.settleNonSuccess(txCtx, id, generation, StatusFailed, current.TokensUsed, current.CostMicros, result.TokensUsed, result.CostMicros, result.Output, finalErrorCode, finalErrorMessage, "", now); err != nil {
 						return err
 					}

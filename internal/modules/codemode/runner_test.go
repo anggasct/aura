@@ -865,7 +865,7 @@ func TestCodeModeToolNotFoundDiagnostics(t *testing.T) {
 	}
 	sess := newRPCSession(cfg, broker, stubToolResolver{}, nil, nil, outer, time.Now().Add(time.Minute))
 
-	dotted, _ := sess.executeInner(t.Context(), toolCallParams{Tool: "storage.verify", Arguments: json.RawMessage(`{}`)}, false, "", turn.TaintMark{})
+	dotted, _ := sess.executeInner(t.Context(), toolCallParams{Tool: "storage.verify", Arguments: json.RawMessage(`{}`)}, false, "", turn.TaintMark{}, false)
 	if dotted.OK || dotted.ErrorCode != ErrorCodeToolNotFound {
 		t.Fatalf("dotted outcome = %+v, want tool_not_found", dotted)
 	}
@@ -873,7 +873,7 @@ func TestCodeModeToolNotFoundDiagnostics(t *testing.T) {
 		t.Fatalf("dotted error = %q, want aura.list_tools() and dotted operation ids hint", dotted.Error)
 	}
 
-	missing, _ := sess.executeInner(t.Context(), toolCallParams{Tool: "aura_storage_verify", Arguments: json.RawMessage(`{}`)}, false, "", turn.TaintMark{})
+	missing, _ := sess.executeInner(t.Context(), toolCallParams{Tool: "aura_storage_verify", Arguments: json.RawMessage(`{}`)}, false, "", turn.TaintMark{}, false)
 	if missing.OK || missing.ErrorCode != ErrorCodeToolNotFound {
 		t.Fatalf("missing outcome = %+v, want tool_not_found", missing)
 	}
@@ -1000,7 +1000,7 @@ aura.output({
 		Tool:           "fast_tool",
 		Arguments:      json.RawMessage(`{}`),
 		TimeoutSeconds: &badTimeout,
-	}, false, "", turn.TaintMark{})
+	}, false, "", turn.TaintMark{}, false)
 	if outcome.OK || outcome.ErrorCode != ErrorCodeInvalidArgument {
 		t.Fatalf("invalid timeout outcome = %+v, want invalid_argument", outcome)
 	}

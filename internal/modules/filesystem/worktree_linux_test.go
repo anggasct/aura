@@ -73,3 +73,74 @@ func TestDelegatedWorkspaceIsolatesFilesystemTools(t *testing.T) {
 		t.Fatalf("shared workspace modified: got %q", string(sharedData))
 	}
 }
+
+func TestConfinedWorkDirIsolatesSharedWriteWorker(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	projRoot := t.TempDir()
+	sub1 := filepath.Join(projRoot, "sub1")
+	sub2 := filepath.Join(projRoot, "sub2")
+	for _, dir := range []string{sub1, sub2} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(sub2, "keep.txt"), []byte("untouched\n"), 0o600); err != nil {
+		t.Fatalf("write sub2/keep.txt: %v", err)
+	}
+
+	adapters, err := NewAdapters(&Options{
+		Workspace:  projRoot,
+		Unconfined: func(context.Context, principal.Class, turn.Origin) bool { return true },
+	})
+	if err != nil {
+		t.Fatalf("NewAdapters: %v", err)
+	}
+	target := &turn.ExecutionTarget{
+		Mode:      turn.ExecutionTargetModeStation,
+		ProjectID: "proj_1",
+		Folders: []turn.ResolvedProjectFolder{{
+			ID:        "fld_1",
+			Alias:     "proj",
+			Location:  turn.ExecutionTargetModeStation,
+			RootPath:  projRoot,
+			IsPrimary: true,
+		}},
+	}
+	makeReq := func(args string) *toolbroker.ToolRequest {
+		return &toolbroker.ToolRequest{
+			ToolName:        WriteFileToolName,
+			ToolVersion:     "v1",
+			PrincipalClass:  principal.ClassOwner,
+			Origin:          turn.OriginChild,
+			ExecutionTarget: target.Clone(),
+			Delegation: &turn.DelegationContext{
+				ChildID:         "shared-writer-1",
+				Access:          "write",
+				ConfinedWorkDir: sub1,
+			},
+			Arguments: json.RawMessage(args),
+		}
+	}
+	if _, err := adapters["write_file@v1"](ctx, makeReq(`{"path":"notes.txt","content":"scoped\n"}`), approval.Constraints{}); err != nil {
+		t.Fatalf("write inside confined sub1: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(sub1, "notes.txt"))
+	if err != nil || string(data) != "scoped\n" {
+		t.Fatalf("sub1/notes.txt = (%q, %v), want scoped", string(data), err)
+	}
+	if _, err := adapters["write_file@v1"](ctx, makeReq(`{"path":"../sub2/keep.txt","content":"pwned\n"}`), approval.Constraints{}); err == nil {
+		t.Fatal("expected relative traversal into sub2 to fail")
+	}
+	absEscape, mErr := json.Marshal(map[string]string{"path": filepath.Join(sub2, "keep.txt"), "content": "pwned\n"})
+	if mErr != nil {
+		t.Fatalf("marshal absEscape: %v", mErr)
+	}
+	if _, err := adapters["write_file@v1"](ctx, makeReq(string(absEscape)), approval.Constraints{}); err == nil {
+		t.Fatal("expected absolute write into sub2 to fail")
+	}
+	sub2Data, err := os.ReadFile(filepath.Join(sub2, "keep.txt"))
+	if err != nil || string(sub2Data) != "untouched\n" {
+		t.Fatalf("sub2/keep.txt modified: got %q (err=%v)", string(sub2Data), err)
+	}
+}

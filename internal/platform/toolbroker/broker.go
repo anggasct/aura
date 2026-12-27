@@ -1140,7 +1140,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	personaLifecycleMutation := isPersonaLifecycleMutation(definition.Operation)
 	safetySettingsMutation := isSafetySettingsMutation(definition.Operation)
 	taintedBypassBlocked := canonical.Tainted && (definition.RequiresTaintedApproval() || definition.RequiresApproval || definition.Effectful || definition.ReachesNetwork)
-	readModeExfilApproval := definition.IsExternalSink() && (canonical.ReadModeExfilGuard || (canonical.Delegation != nil && strings.EqualFold(strings.TrimSpace(canonical.Delegation.Access), "read") && canonical.Delegation.HasPrivateContext))
+	readModeExfilApproval := definition.IsExternalSink() && isReadModeExfilGuardActive(&canonical)
 	computeBypass := func(m security.ApprovalMode, guardedFlag, preGatePins bool) bool {
 		return m == security.ApprovalModeBypass &&
 			!scheduleAskParked &&
@@ -1250,6 +1250,10 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	if preGateErr != nil {
 		policyOutcome = PolicyOutcomeDeny
 		return ToolResult{}, preGateErr
+	}
+	if readModeExfilApproval {
+		preGate.Outcome = PreGateRequireOwner
+		preGate.MaxTrustLevel = TrustLevelL0
 	}
 	constitutionPreGatePins := purchaseRequiresOwner || readModeExfilApproval || preGate.Outcome == PreGateRequireOwner || preGate.MaxTrustLevel == TrustLevelL0
 	if remoteDecision.Routed && (remoteDecision.RequireApproval || remoteDecision.NoStandingGrant) {
@@ -1452,7 +1456,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	case settled:
 		approvalState = ApprovalReplayed
 	case canonical.Approval != nil:
-		if purchaseRequiresOwner || dynDecision.FreshApproval {
+		if purchaseRequiresOwner || readModeExfilApproval || dynDecision.FreshApproval {
 			policyOutcome = PolicyOutcomeDeny
 			return ToolResult{}, errorf(ResultFreshApprovalRequired, "tool %q needs a new answer from the owner for each call", key)
 		}

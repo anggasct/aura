@@ -63,6 +63,7 @@ type SpawnDelegationRequest struct {
 	ToolRestriction          *turn.ToolRestriction
 	WorkspaceMode            string
 	WorktreeRoot             string
+	ConfinedWorkDir          string
 	RepoPath                 string
 	BaseRef                  string
 	BaseCommit               string

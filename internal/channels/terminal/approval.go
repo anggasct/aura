@@ -207,6 +207,8 @@ func renderApprovalCard(card *ApprovalCard, width int) string {
 		}
 	}
 	switch card.ReasonCode {
+	case approval.ReasonReadModeExfiltration:
+		b.WriteString(approval.ReadModeExfiltrationNotice + "\n")
 	case approval.ReasonUntrustedTrustGrant:
 		b.WriteString(approval.UntrustedTrustGrantNotice + "\n")
 	case approval.ReasonUntrustedInput:

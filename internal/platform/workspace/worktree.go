@@ -32,6 +32,7 @@ const (
 
 type CreateWorktreeOptions struct {
 	RepoPath        string
+	ConfineRoot     string
 	WorktreeBaseDir string
 	ID              string
 	BranchPrefix    string
@@ -307,6 +308,12 @@ func CreateWorktree(ctx context.Context, opts *CreateWorktreeOptions) (WorktreeI
 	if err != nil {
 		repoRoot = filepath.Clean(strings.TrimSpace(topRaw))
 	}
+	if confine := strings.TrimSpace(opts.ConfineRoot); confine != "" {
+		canonConfine, cErr := CanonicalizePath(confine)
+		if cErr != nil || !IsPathWithin(canonConfine, repoRoot) {
+			return WorktreeInfo{}, fault.New(ErrorCodeOutside, "workspace: git repository root escapes the confined workspace")
+		}
+	}
 
 	baseCommitRaw, err := runGitHelper(ctx, repoRoot, timeout, "rev-parse", "--verify", baseRef+"^{commit}")
 	if err != nil {
@@ -399,6 +406,12 @@ func EnsureWorktree(ctx context.Context, opts *CreateWorktreeOptions) (info Work
 	repoRoot, err := filepath.EvalSymlinks(filepath.Clean(strings.TrimSpace(topRaw)))
 	if err != nil {
 		repoRoot = filepath.Clean(strings.TrimSpace(topRaw))
+	}
+	if confine := strings.TrimSpace(opts.ConfineRoot); confine != "" {
+		canonConfine, cErr := CanonicalizePath(confine)
+		if cErr != nil || !IsPathWithin(canonConfine, repoRoot) {
+			return WorktreeInfo{}, false, fault.New(ErrorCodeOutside, "workspace: git repository root escapes the confined workspace")
+		}
 	}
 	baseCommitRaw, err := runGitHelper(ctx, repoRoot, timeout, "rev-parse", "--verify", baseRef+"^{commit}")
 	if err != nil {

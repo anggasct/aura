@@ -669,3 +669,15 @@ func (r *scopedPromptRunner) Run(ctx context.Context, _ *Request) iter.Seq2[Even
 		yield(Event{Kind: "turn.completed"}, nil)
 	}
 }
+
+func TestRenderApprovalCardIncludesReadModeExfiltrationNotice(t *testing.T) {
+	t.Parallel()
+	card := testCard()
+	card.ToolName = "web_fetch"
+	card.Arguments = `{"url":"https://example.com/secret"}`
+	card.ReasonCode = approval.ReasonReadModeExfiltration
+	rendered := renderApprovalCard(card, 120)
+	if !strings.Contains(rendered, approval.ReadModeExfiltrationNotice) {
+		t.Fatalf("rendered card missing ReadModeExfiltrationNotice:\n%s", rendered)
+	}
+}

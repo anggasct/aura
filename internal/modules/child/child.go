@@ -59,6 +59,7 @@ type Budget struct {
 	DenyTrustGrant    bool                  `json:"deny_trust_grant,omitempty"`
 	Access            string                `json:"access,omitempty"`
 	HasPrivateContext bool                  `json:"has_private_context,omitempty"`
+	ConfinedWorkDir   string                `json:"confined_work_dir,omitempty"`
 	ExecutionTarget   *turn.ExecutionTarget `json:"execution_target,omitempty"`
 }
 

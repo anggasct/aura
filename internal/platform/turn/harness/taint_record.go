@@ -1174,7 +1174,7 @@ func isReadModeChildRequest(request *BuiltinToolRequest) bool {
 	return request != nil &&
 		request.Origin == turn.OriginChild &&
 		request.Delegation != nil &&
-		strings.EqualFold(strings.TrimSpace(request.Delegation.Access), "read")
+		!strings.EqualFold(strings.TrimSpace(request.Delegation.Access), "write")
 }
 
 func isPrivateContextBlock(block *turn.ContextBlock) bool {

@@ -69,7 +69,29 @@ func (p *toolProvider) execute(ctx context.Context, req *toolbroker.ToolRequest,
 	q.PrincipalClass = req.PrincipalClass
 	q.Origin = req.Origin
 	if req.Delegation != nil {
-		q.DelegatedWorkspace = req.Delegation.WorkspaceRoot
+		if strings.TrimSpace(req.Delegation.WorkspaceRoot) != "" {
+			q.DelegatedWorkspace = req.Delegation.WorkspaceRoot
+		} else if strings.TrimSpace(req.Delegation.ConfinedWorkDir) != "" {
+			folder, _, fErr := toolbroker.ResolveStationFolder(req, q.Folder, cmp.Or(q.Workspace, q.File))
+			if fErr != nil {
+				return toolbroker.ToolResult{}, fErr
+			}
+			q.DelegatedWorkspace = folder.RootPath
+			if filepath.IsAbs(q.Workspace) {
+				relWS, rErr := toolbroker.RelativePathInFolder(folder.RootPath, q.Workspace)
+				if rErr != nil {
+					return toolbroker.ToolResult{}, rErr
+				}
+				q.Workspace = relWS
+			}
+			if filepath.IsAbs(q.File) {
+				relFile, rErr := toolbroker.RelativePathInFolder(folder.RootPath, q.File)
+				if rErr != nil {
+					return toolbroker.ToolResult{}, rErr
+				}
+				q.File = relFile
+			}
+		}
 	}
 	if strings.TrimSpace(q.DelegatedWorkspace) == "" {
 		if req.ExecutionTarget != nil {

@@ -23,6 +23,8 @@ func FixedErrorSentence(errorCode string) string {
 	switch strings.TrimSpace(errorCode) {
 	case "budget_exceeded":
 		return "The task ran out of its token or cost budget."
+	case "cost_budget_exceeded":
+		return "The task ran out of its cost budget."
 	case "group_budget_exceeded":
 		return "The team job reached its spending limit."
 	case "tool_budget_exceeded":
@@ -66,7 +68,7 @@ func LimitReachedKind(errorCode string) string {
 		return "tokens"
 	case "tool_budget_exceeded":
 		return "tool_calls"
-	case "group_budget_exceeded":
+	case "cost_budget_exceeded", "group_budget_exceeded":
 		return "cost"
 	default:
 		return ""

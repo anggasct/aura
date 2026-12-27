@@ -362,3 +362,28 @@ func TestChildTextPartsExcludesThoughtAndUsageIncludesCacheWrite(t *testing.T) {
 		t.Fatalf("childUsageFromRaw = (total=%d, usage=%+v)", total, u)
 	}
 }
+
+func TestChildTurnRequestDefaultsEmptyAccessToReadAndForwardsConfinedWorkDir(t *testing.T) {
+	reqEmpty := childTurnRequest("child:c-empty", "c-empty", 1, "inspect", time.Now().Add(time.Minute), &childProjection{
+		childID:         "c-empty",
+		ownerID:         principal.OwnerID,
+		parentSessionID: "sess-p1",
+		agentID:         "researcher",
+		access:          "",
+		confinedWorkDir: "/tmp/proj/sub1",
+	})
+	if reqEmpty.Delegation == nil || reqEmpty.Delegation.Access != "read" || reqEmpty.Delegation.ConfinedWorkDir != "/tmp/proj/sub1" {
+		t.Fatalf("Delegation = %+v, want Access=read ConfinedWorkDir=/tmp/proj/sub1", reqEmpty.Delegation)
+	}
+
+	reqWrite := childTurnRequest("child:c-write", "c-write", 1, "edit", time.Now().Add(time.Minute), &childProjection{
+		childID:         "c-write",
+		ownerID:         principal.OwnerID,
+		parentSessionID: "sess-p1",
+		agentID:         "coder",
+		access:          "write",
+	})
+	if reqWrite.Delegation == nil || reqWrite.Delegation.Access != "write" {
+		t.Fatalf("Delegation = %+v, want Access=write", reqWrite.Delegation)
+	}
+}

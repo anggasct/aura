@@ -149,6 +149,43 @@ func TestPathCanonicalizationAndOverlapRules(t *testing.T) {
 	if workspace.IsPathWithin(canonA, canonSibling) {
 		t.Fatalf("sibling prefix directory %q must not be within %q", canonSibling, canonA)
 	}
+
+	outsideTarget := filepath.Join(projSibling, "secret-future.txt")
+	danglingEscape := filepath.Join(projA, "dangling-link")
+	if err := os.Symlink(outsideTarget, danglingEscape); err != nil {
+		t.Fatalf("dangling symlink: %v", err)
+	}
+	canonDangling, err := workspace.CanonicalizePath(danglingEscape)
+	if err != nil {
+		t.Fatalf("CanonicalizePath(dangling): %v", err)
+	}
+	if workspace.IsPathWithin(canonA, canonDangling) {
+		t.Fatalf("dangling symlink %q resolved to %q, must not be within %q", danglingEscape, canonDangling, canonA)
+	}
+	if !workspace.IsPathWithin(canonSibling, canonDangling) {
+		t.Fatalf("dangling symlink %q resolved to %q, want inside %q", danglingEscape, canonDangling, canonSibling)
+	}
+
+	loopA := filepath.Join(projA, "loop-a")
+	loopB := filepath.Join(projA, "loop-b")
+	if err := os.Symlink(loopB, loopA); err != nil {
+		t.Fatalf("symlink loopA: %v", err)
+	}
+	if err := os.Symlink(loopA, loopB); err != nil {
+		t.Fatalf("symlink loopB: %v", err)
+	}
+	if _, err := workspace.CanonicalizePath(loopA); err == nil {
+		t.Fatal("symlink loop must fail CanonicalizePath")
+	}
+
+	for _, pair := range [][2]string{{"", canonA}, {canonA, ""}, {"   ", canonA}, {canonA, "   "}} {
+		if workspace.IsPathWithin(pair[0], pair[1]) {
+			t.Fatalf("IsPathWithin(%q, %q) = true, want false", pair[0], pair[1])
+		}
+		if workspace.PathsOverlap(pair[0], pair[1]) {
+			t.Fatalf("PathsOverlap(%q, %q) = true, want false", pair[0], pair[1])
+		}
+	}
 }
 
 func TestInspectGitRepoAndWorktreeFailureCodes(t *testing.T) {
@@ -198,5 +235,26 @@ func TestInspectGitRepoAndWorktreeFailureCodes(t *testing.T) {
 	})
 	if !fault.HasCode(err, workspace.ErrorCodeWorktreeNoSpace) {
 		t.Fatalf("CreateWorktree with full disk err = %v, want %s", err, workspace.ErrorCodeWorktreeNoSpace)
+	}
+
+	subDir := filepath.Join(emptyRepo, "sub")
+	if err := os.MkdirAll(subDir, 0o700); err != nil {
+		t.Fatalf("mkdir sub: %v", err)
+	}
+	if _, err := workspace.CreateWorktree(ctx, &workspace.CreateWorktreeOptions{
+		RepoPath:        subDir,
+		ConfineRoot:     subDir,
+		WorktreeBaseDir: t.TempDir(),
+		ID:              "ch-escape-create",
+	}); !fault.HasCode(err, workspace.ErrorCodeOutside) {
+		t.Fatalf("CreateWorktree escaping ConfineRoot err = %v, want %s", err, workspace.ErrorCodeOutside)
+	}
+	if _, _, err := workspace.EnsureWorktree(ctx, &workspace.CreateWorktreeOptions{
+		RepoPath:        subDir,
+		ConfineRoot:     subDir,
+		WorktreeBaseDir: t.TempDir(),
+		ID:              "ch-escape-ensure",
+	}); !fault.HasCode(err, workspace.ErrorCodeOutside) {
+		t.Fatalf("EnsureWorktree escaping ConfineRoot err = %v, want %s", err, workspace.ErrorCodeOutside)
 	}
 }

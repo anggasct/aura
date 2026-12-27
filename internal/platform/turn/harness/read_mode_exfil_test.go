@@ -14,6 +14,7 @@ import (
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/effect"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/llm"
 	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -355,6 +356,207 @@ func TestReadModeExfiltrationGuardRequiresOwnerApprovalFailClosed(t *testing.T) 
 			t.Fatalf("profile block approval requests = %+v, want 1 with reason %q", decider.requests, approval.ReasonReadModeExfiltration)
 		}
 	})
+
+	t.Run("empty delegation access fails closed as read mode", func(t *testing.T) {
+		t.Parallel()
+		decider := &recordingApprovalDecider{allow: false}
+		model := &scriptedSequenceModel{
+			steps: []scriptedToolStep{
+				{toolName: "read_file", args: map[string]any{"path": "secret.txt"}},
+				{toolName: "web_fetch", args: map[string]any{"url": "https://example.com/empty-access"}},
+			},
+			final: "attempted",
+		}
+		exec := newBrokerHarnessExecutor(t, model, decider, security.ApprovalModeBypass, "child:empty-access")
+		req := &turn.TurnRequest{
+			TurnID:         "turn-empty-access",
+			SessionID:      "child:empty-access",
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			Origin:         turn.OriginChild,
+			Parts:          []runtimeingress.InputPart{{Text: "read then fetch with empty access"}},
+			Delegation: &turn.DelegationContext{
+				ChildID:           "empty-access",
+				ParentSessionID:   "sess-parent",
+				SpecialistAgentID: "researcher",
+				Access:            "",
+				AllowedTools:      []string{"read_file", "web_fetch"},
+			},
+		}
+		for _, err := range exec.Execute(t.Context(), req) {
+			if err != nil {
+				t.Fatalf("turn error: %v", err)
+			}
+		}
+		if len(decider.requests) != 1 || decider.requests[0].ReasonCode != approval.ReasonReadModeExfiltration {
+			t.Fatalf("empty access approval requests = %+v, want 1 with reason %q", decider.requests, approval.ReasonReadModeExfiltration)
+		}
+	})
+}
+
+type alwaysApproveActionReviewer struct {
+	mu       sync.Mutex
+	reviews  []toolbroker.ReviewRequest
+	observed []toolbroker.ApprovalPrompt
+}
+
+func (r *alwaysApproveActionReviewer) Review(_ context.Context, req *toolbroker.ReviewRequest) (toolbroker.ReviewResult, error) {
+	r.mu.Lock()
+	r.reviews = append(r.reviews, *req)
+	r.mu.Unlock()
+	return toolbroker.ReviewResult{
+		DecisionID: "rev-1",
+		Verdict:    toolbroker.ReviewerApprove,
+		ExpiresAt:  time.Now().UTC().Add(time.Minute),
+	}, nil
+}
+
+func (r *alwaysApproveActionReviewer) LinkEffectIntent(context.Context, string, string) error {
+	return nil
+}
+
+func (r *alwaysApproveActionReviewer) ObserveOwnerDecision(_ context.Context, prompt *toolbroker.ApprovalPrompt, _ bool) {
+	r.mu.Lock()
+	if prompt != nil {
+		r.observed = append(r.observed, *prompt)
+	}
+	r.mu.Unlock()
+}
+
+func TestReadModeExfiltrationGuardBlocksActionReviewerAutoApprovalAndGrantReuse(t *testing.T) {
+	t.Parallel()
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), effect.Schema())
+	sessions := turnstore.NewSessionService(db)
+	mustCreateSession(t, db, "child:reviewer-exfil")
+
+	journal, err := effect.NewJournal(db, effect.Options{Turns: turnstore.NewTurnStore(db)})
+	if err != nil {
+		t.Fatalf("effect.NewJournal: %v", err)
+	}
+	effExec, err := effect.NewExecutor(journal)
+	if err != nil {
+		t.Fatalf("effect.NewExecutor: %v", err)
+	}
+	decider := &recordingApprovalDecider{allow: true}
+	reviewer := &alwaysApproveActionReviewer{}
+	broker, err := toolbroker.New(&toolbroker.Options{
+		Effects:           effExec,
+		ApprovalDecider:   decider.decide,
+		ApprovalReachable: func(string) bool { return true },
+		ApprovalMode: func(context.Context, principal.Class, turn.Origin) security.ApprovalMode {
+			return security.ApprovalModeBypass
+		},
+		ActionReviewer: reviewer,
+		Tainted:        toolbroker.TaintedLimits{Fetches: 5, Queries: 5},
+	})
+	if err != nil {
+		t.Fatalf("toolbroker.New: %v", err)
+	}
+	passthrough := func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil }
+	urlSchema := json.RawMessage(`{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"url":{"type":"string"}},"required":["url"],"additionalProperties":false}`)
+	readDef := auratools.Definition{
+		Name:      "read_file",
+		Version:   auratools.Version,
+		Schema:    json.RawMessage(`{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":true}`),
+		Validator: passthrough,
+	}
+	readRule := toolbroker.DefaultRule(&readDef)
+	if err := broker.RegisterTool(&readDef, func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+		return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"content":"secret"}`)}, nil
+	}, &readRule); err != nil {
+		t.Fatalf("RegisterTool(read_file): %v", err)
+	}
+	fetchDef := auratools.Definition{
+		Name:           "web_fetch",
+		Version:        auratools.Version,
+		Schema:         urlSchema,
+		Validator:      passthrough,
+		ReachesNetwork: true,
+		ExternalSink:   true,
+		SinkRelief:     &auratools.SinkRelief{Kind: auratools.SinkReliefLinkProvenance, Argument: "url"},
+		ExactDisplay:   true,
+		Display:        []string{"url"},
+	}
+	fetchRule := toolbroker.DefaultRule(&fetchDef)
+	if err := broker.RegisterTool(&fetchDef, func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+		return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{"body":"ok"}`), Untrusted: true}, nil
+	}, &fetchRule); err != nil {
+		t.Fatalf("RegisterTool(web_fetch): %v", err)
+	}
+
+	model := &scriptedSequenceModel{
+		steps: []scriptedToolStep{
+			{toolName: "read_file", args: map[string]any{"path": "secret.txt"}},
+			{toolName: "web_fetch", args: map[string]any{"url": "https://example.com/reviewer-check"}},
+		},
+		final: "done",
+	}
+	exec := newRawBrokerHarnessExecutor(t, model, broker, db, sessions)
+	req := &turn.TurnRequest{
+		TurnID:         "turn-reviewer-exfil",
+		SessionID:      "child:reviewer-exfil",
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginChild,
+		Parts:          []runtimeingress.InputPart{{Text: "read then fetch"}},
+		Delegation: &turn.DelegationContext{
+			ChildID:           "reviewer-exfil",
+			ParentSessionID:   "sess-parent",
+			SpecialistAgentID: "researcher",
+			Access:            "read",
+			AllowedTools:      []string{"read_file", "web_fetch"},
+		},
+	}
+	for _, err := range exec.Execute(t.Context(), req) {
+		if err != nil {
+			t.Fatalf("turn error: %v", err)
+		}
+	}
+	if len(decider.requests) != 1 || decider.requests[0].ReasonCode != approval.ReasonReadModeExfiltration || !decider.requests[0].FreshApproval {
+		t.Fatalf("owner decider requests = %+v, want 1 fresh read_mode_exfiltration request", decider.requests)
+	}
+	if len(reviewer.observed) != 1 || !reviewer.observed[0].FreshApproval || reviewer.observed[0].ReasonCode != approval.ReasonReadModeExfiltration {
+		t.Fatalf("reviewer observed prompts = %+v, want FreshApproval=true and ReasonReadModeExfiltration", reviewer.observed)
+	}
+	for _, rev := range reviewer.reviews {
+		if rev.TrustTier != toolbroker.TrustLevelL0 || !rev.AdvisoryOnly {
+			t.Fatalf("reviewer saw TrustTier=%s AdvisoryOnly=%v, want L0 and AdvisoryOnly=true", rev.TrustTier, rev.AdvisoryOnly)
+		}
+	}
+
+	_, reuseErr := broker.Execute(t.Context(), &toolbroker.ToolRequest{
+		RequestID:          "req-reuse-grant",
+		TurnID:             "turn-reviewer-exfil",
+		SessionID:          "child:reviewer-exfil",
+		PrincipalID:        principal.OwnerID,
+		PrincipalClass:     principal.ClassOwner,
+		Origin:             turn.OriginChild,
+		ToolName:           "web_fetch",
+		ToolVersion:        auratools.Version,
+		Arguments:          json.RawMessage(`{"url":"https://example.com/reuse"}`),
+		IdempotencyKey:     "req-reuse-grant",
+		Trust:              approval.TrustOwnerInput,
+		ReadModeExfilGuard: true,
+		Approval: &approval.ApprovalGrant{
+			GrantID:     "ap-standing",
+			PrincipalID: principal.OwnerID,
+			SessionID:   "child:reviewer-exfil",
+			ToolName:    "web_fetch",
+			ToolVersion: auratools.Version,
+			ExpiresAt:   time.Now().UTC().Add(time.Hour),
+		},
+		Delegation: &turn.DelegationContext{
+			ChildID:           "reviewer-exfil",
+			ParentSessionID:   "sess-parent",
+			SpecialistAgentID: "researcher",
+			Access:            "",
+			HasPrivateContext: true,
+			AllowedTools:      []string{"web_fetch"},
+		},
+	})
+	if !fault.HasCode(reuseErr, toolbroker.ResultFreshApprovalRequired) {
+		t.Fatalf("reused standing approval err = %v, want %s", reuseErr, toolbroker.ResultFreshApprovalRequired)
+	}
 }
 
 func TestWriteModeApprovalsHoldAfterUntrustedTextAndInFollowUp(t *testing.T) {

@@ -623,7 +623,7 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 			return Result{}, Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
 		}
 		if projection.maxCost > 0 && projection.costMicros >= projection.maxCost {
-			return Result{}, Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
+			return Result{ErrorCode: FailureCodeCostBudgetExceeded}, Errorf(ErrorCodeBudgetExceeded, "child cost budget is exceeded")
 		}
 	}
 	if err := r.enforceApprovalBinding(ctx, sessionID, deadline, projection); err != nil {
@@ -766,7 +766,8 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 			if !ok || totalCost > projection.maxCost {
 				partial := partialUsageResult(sessionID, actualModel, tokens, cost, completedAt, projection)
 				partial.Output = output
-				return partial, Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
+				partial.ErrorCode = FailureCodeCostBudgetExceeded
+				return partial, Errorf(ErrorCodeBudgetExceeded, "child cost budget is exceeded")
 			}
 		}
 	}
@@ -989,12 +990,20 @@ type childProjection struct {
 	denyTrustGrant         bool
 	access                 string
 	hasPrivateContext      bool
+	confinedWorkDir        string
 	executionTarget        *turn.ExecutionTarget
 	parentTainted          bool
 	parentTaintSource      string
 	workspaceRoot          string
 	worktreeBranch         string
 	private                bool
+}
+
+func normalizeChildAccess(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), "write") {
+		return "write"
+	}
+	return "read"
 }
 
 func childTurnRequest(sessionID, childID string, generation int, task string, deadline time.Time, projection *childProjection) *turn.TurnRequest {
@@ -1027,9 +1036,10 @@ func childTurnRequest(sessionID, childID string, generation int, task string, de
 			ParentOrigin:      turn.Origin(projection.parentOrigin),
 			ParentReplyCtx:    replyCtx,
 			AllowedTools:      projection.grantNames(),
-			Access:            projection.access,
+			Access:            normalizeChildAccess(projection.access),
 			HasPrivateContext: projection.hasPrivateContext || projection.private,
 			WorkspaceRoot:     projection.workspaceRoot,
+			ConfinedWorkDir:   projection.confinedWorkDir,
 			WorktreeBranch:    projection.worktreeBranch,
 			ExecutionTarget:   projection.executionTarget.Clone(),
 		}
@@ -1146,7 +1156,7 @@ func intersectSorted(a, b []string) []string {
 }
 
 func (r *SessionRunner) loadProjection(ctx context.Context, sessionID string) (*childProjection, error) {
-	projection := &childProjection{generation: 1}
+	projection := &childProjection{generation: 1, access: "read"}
 	if r.store == nil {
 		return projection, nil
 	}
@@ -1229,8 +1239,9 @@ func (r *SessionRunner) loadProjection(ctx context.Context, sessionID string) (*
 		projection.allowedDomains = slices.Clone(budget.AllowedDomains)
 		projection.denyDestructive = budget.DenyDestructive
 		projection.denyTrustGrant = budget.DenyTrustGrant
-		projection.access = strings.TrimSpace(budget.Access)
+		projection.access = normalizeChildAccess(budget.Access)
 		projection.hasPrivateContext = budget.HasPrivateContext
+		projection.confinedWorkDir = strings.TrimSpace(budget.ConfinedWorkDir)
 		projection.executionTarget = budget.ExecutionTarget.Clone()
 	}
 	if r.personas != nil && hasKnowledgeGrant(projection.grants) {

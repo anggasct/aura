@@ -292,6 +292,34 @@ func TestCoordinatorCeilingIntersectionAndGeneralPluginMCPKnowledgeInheritance(t
 	if !ok || len(disjointTools) != 0 {
 		t.Fatalf("disjoint intersection = %v (ok=%v), want empty", disjointTools, ok)
 	}
+
+	regListedGeneral, bErr := auraagent.BuildWithMCP([]auraagent.Persona{
+		{
+			ID:           "main",
+			Name:         "Aura",
+			Audience:     auraagent.AudienceOwner,
+			Instructions: "Coordinator instructions.",
+			Tools:        []string{"read_file", "write_file", "web_search"},
+			DelegatesTo:  []string{"general"},
+		},
+		{
+			ID:           "general",
+			Name:         "General",
+			Description:  "Narrowed general worker",
+			Audience:     auraagent.AudienceOwner,
+			Instructions: "Narrowed general worker.",
+			ToolsPolicy:  auraagent.ToolsPolicyListed,
+			Tools:        []string{"read_file"},
+		},
+	}, known, broker.Definitions(), []string{"docs"}, []string{"primary"}, "en")
+	if bErr != nil {
+		t.Fatalf("auraagent.Build listed general: %v", bErr)
+	}
+	resListedGeneral := childAgentToolResolver{registry: regListedGeneral, broker: broker}
+	listedGenTools, ok := resListedGeneral.EffectiveDelegatedTools("main", "general")
+	if !ok || !slices.Equal(listedGenTools, []string{"read_file"}) {
+		t.Fatalf("general with tools_policy=listed got %v (ok=%v), want [read_file]", listedGenTools, ok)
+	}
 }
 
 func TestRealGitWorktreeCopyAndCopyUnavailableAndPinnedPreTaskSnapshots(t *testing.T) {
@@ -611,5 +639,99 @@ func TestRealGitWorktreeCopyAndCopyUnavailableAndPinnedPreTaskSnapshots(t *testi
 		}},
 	}); !fault.HasCode(err, staff.ErrorCodePermissionDenied) {
 		t.Fatalf("forged forbidden tool err = %v, want %s", err, staff.ErrorCodePermissionDenied)
+	}
+
+	parentGitRepo := t.TempDir()
+	runGitCmd(t, parentGitRepo, "init")
+	runGitCmd(t, parentGitRepo, "config", "user.email", "test@example.com")
+	runGitCmd(t, parentGitRepo, "config", "user.name", "Aura Test")
+	subInGit := filepath.Join(parentGitRepo, "sub-attached")
+	if err := os.MkdirAll(subInGit, 0o700); err != nil {
+		t.Fatalf("mkdir sub-attached: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(subInGit, "sub.txt"), []byte("sub-v1\n"), 0o600); err != nil {
+		t.Fatalf("write sub.txt: %v", err)
+	}
+	runGitCmd(t, parentGitRepo, "add", ".")
+	runGitCmd(t, parentGitRepo, "commit", "-m", "initial")
+	subGitTarget := &turn.ExecutionTarget{
+		Mode:      turn.ExecutionTargetModeStation,
+		ProjectID: "proj_sub_git",
+		Folders: []turn.ResolvedProjectFolder{{
+			ID:        "fld_sub_git",
+			Alias:     "sub",
+			Location:  turn.ExecutionTargetModeStation,
+			RootPath:  subInGit,
+			IsPrimary: true,
+		}},
+	}
+	if _, err := staffMod.Service().Delegate(ctx, &staff.DelegateRequest{
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "sess-copy",
+		ParentTurnID:       "turn-sub-git-explicit-wt",
+		OwnerID:            principal.OwnerID,
+		PrincipalClass:     principal.ClassOwner,
+		ExecutionTarget:    subGitTarget,
+		Background:         true,
+		Tasks: []staff.DelegationTaskSpec{{
+			AgentID:       "coder",
+			Task:          "try escaping worktree",
+			Access:        staff.TaskAccessWrite,
+			WorkspaceMode: staff.WorkspaceModeWorktree,
+		}},
+	}); !fault.HasCode(err, staff.ErrorCodePermissionDenied) {
+		t.Fatalf("explicit worktree on subfolder of parent git repo err = %v, want %s", err, staff.ErrorCodePermissionDenied)
+	}
+	subFallbackResp, err := staffMod.Service().Delegate(ctx, &staff.DelegateRequest{
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "sess-copy",
+		ParentTurnID:       "turn-sub-git-default",
+		OwnerID:            principal.OwnerID,
+		PrincipalClass:     principal.ClassOwner,
+		ExecutionTarget:    subGitTarget,
+		Background:         true,
+		Tasks: []staff.DelegationTaskSpec{{
+			AgentID: "coder",
+			Task:    "edit inside attached subfolder",
+			Access:  staff.TaskAccessWrite,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Delegate subfolder of parent git repo: %v", err)
+	}
+	if len(subFallbackResp.Delegations) != 1 || subFallbackResp.Delegations[0].WorkspaceMode != staff.WorkspaceModeShared || subFallbackResp.Delegations[0].CheckpointID == "" {
+		t.Fatalf("subfolder inside parent git repo delegation = %+v, want shared with pre-task checkpoint", subFallbackResp.Delegations)
+	}
+
+	roGitTarget := &turn.ExecutionTarget{
+		Mode:      turn.ExecutionTargetModeStation,
+		ProjectID: "proj_ro_git",
+		Folders: []turn.ResolvedProjectFolder{{
+			ID:        "fld_ro_git",
+			Alias:     "ro-repo",
+			Location:  turn.ExecutionTargetModeStation,
+			RootPath:  gitRepo,
+			ReadOnly:  true,
+			IsPrimary: true,
+		}},
+	}
+	for _, mode := range []string{"", staff.WorkspaceModeWorktree, staff.WorkspaceModeShared} {
+		if _, err := staffMod.Service().Delegate(ctx, &staff.DelegateRequest{
+			CoordinatorAgentID: "main",
+			ParentSessionID:    "sess-copy",
+			ParentTurnID:       "turn-ro-" + mode,
+			OwnerID:            principal.OwnerID,
+			PrincipalClass:     principal.ClassOwner,
+			ExecutionTarget:    roGitTarget,
+			Background:         true,
+			Tasks: []staff.DelegationTaskSpec{{
+				AgentID:       "coder",
+				Task:          "write to read-only repo",
+				Access:        staff.TaskAccessWrite,
+				WorkspaceMode: mode,
+			}},
+		}); !fault.HasCode(err, staff.ErrorCodePermissionDenied) {
+			t.Fatalf("read-only git folder write (mode=%q) err = %v, want %s", mode, err, staff.ErrorCodePermissionDenied)
+		}
 	}
 }

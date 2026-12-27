@@ -15,7 +15,9 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/privacy"
 	"github.com/anggasct/aura/internal/platform/turn"
+	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
 type fakeTaskSnapshotter struct {
@@ -616,5 +618,236 @@ func TestWorktreeCopyUnavailableEndsTaskFailedWithReason(t *testing.T) {
 	d := resp.Delegations[0]
 	if d.State != TaskStateFailed || d.ErrorCode != string(ErrorCodeCopyUnavailable) || d.CopyUnavailableReason != string(CopyUnavailableNoCommit) {
 		t.Fatalf("copy unavailable delegation = %+v, want failed/%s/%s", d, ErrorCodeCopyUnavailable, CopyUnavailableNoCommit)
+	}
+}
+
+func TestDispatcherBackfillsCanonicalWorkDirAndRejectsLegacyActingOnlyTools(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newTeamWorkHarness(t)
+	h.dispatcher.snapshotter = &fakeTaskSnapshotter{
+		enabled: true,
+		result:  TaskSnapshotResult{CheckpointID: "chk-backfill-1"},
+	}
+	now := h.clock.Now()
+	rawWorkDir := t.TempDir()
+	canonWorkDir, err := workspace.CanonicalizePath(rawWorkDir)
+	if err != nil {
+		t.Fatalf("CanonicalizePath: %v", err)
+	}
+
+	reqBackfill, err := json.Marshal(StoredTaskRequest{
+		Prompt:          "edit files",
+		Access:          TaskAccessWrite,
+		WorkspaceMode:   WorkspaceModeShared,
+		ResolvedWorkDir: canonWorkDir,
+		AllowedTools:    []string{"read_file", "write_file"},
+		RequestedTools:  []string{"read_file", "write_file"},
+		ToolsResolved:   true,
+		OwnerID:         principal.OwnerID,
+		PrincipalClass:  principal.ClassOwner,
+	})
+	if err != nil {
+		t.Fatalf("marshal reqBackfill: %v", err)
+	}
+	reqSecondWriter, err := json.Marshal(StoredTaskRequest{
+		Prompt:          "second writer same folder",
+		Access:          TaskAccessWrite,
+		WorkspaceMode:   WorkspaceModeShared,
+		ResolvedWorkDir: canonWorkDir,
+		AllowedTools:    []string{"read_file", "write_file"},
+		RequestedTools:  []string{"read_file", "write_file"},
+		ToolsResolved:   true,
+		OwnerID:         principal.OwnerID,
+		PrincipalClass:  principal.ClassOwner,
+	})
+	if err != nil {
+		t.Fatalf("marshal reqSecondWriter: %v", err)
+	}
+	if err := h.store.CreateGroup(ctx, &GroupRecord{
+		ID:             "grp-backfill",
+		SessionID:      "sess-1",
+		ParentAgentID:  "main",
+		IdempotencyKey: "idem-backfill",
+		RequestDigest:  "dig-backfill",
+		Title:          "Backfill",
+		State:          GroupStateWorking,
+		CheckState:     CheckStateNone,
+		Round:          1,
+		MaxCostMicros:  1_000_000,
+		ParentOrigin:   string(turn.OriginApp),
+		DeadlineAt:     now.Add(time.Hour),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}, []GroupTaskRecord{
+		{
+			GroupID:         "grp-backfill",
+			Position:        1,
+			Title:           "CanonicalBackfill",
+			AgentID:         "coder",
+			State:           TaskStateWaiting,
+			Access:          TaskAccessWrite,
+			WorkspaceMode:   WorkspaceModeShared,
+			ResolvedWorkDir: "",
+			RequestJSON:     string(reqBackfill),
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		},
+		{
+			GroupID:         "grp-backfill",
+			Position:        2,
+			Title:           "ConcurrentWriter",
+			AgentID:         "coder",
+			State:           TaskStateWaiting,
+			Access:          TaskAccessWrite,
+			WorkspaceMode:   WorkspaceModeShared,
+			ResolvedWorkDir: canonWorkDir,
+			RequestJSON:     string(reqSecondWriter),
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		},
+	}); err != nil {
+		t.Fatalf("CreateGroup backfill: %v", err)
+	}
+	if err := h.dispatcher.DispatchOnce(ctx); err != nil {
+		t.Fatalf("DispatchOnce backfill: %v", err)
+	}
+	backfillTasks, err := h.store.ListGroupTasks(ctx, "grp-backfill")
+	if err != nil {
+		t.Fatalf("ListGroupTasks backfill: %v", err)
+	}
+	if backfillTasks[0].State != TaskStateRunning || backfillTasks[0].ResolvedWorkDir != canonWorkDir {
+		t.Fatalf("backfilled task = (state=%q, resolved_work_dir=%q), want (running, %q)", backfillTasks[0].State, backfillTasks[0].ResolvedWorkDir, canonWorkDir)
+	}
+	if backfillTasks[1].State != TaskStateWaiting {
+		t.Fatalf("second concurrent writer state = %q, want waiting (blocked by persisted resolved_work_dir)", backfillTasks[1].State)
+	}
+
+	reqLegacy, err := json.Marshal(StoredTaskRequest{
+		Prompt:         "legacy acting only",
+		Access:         TaskAccessRead,
+		AllowedTools:   []string{"read_file", "write_file"},
+		RequestedTools: []string{"write_file"},
+		ToolsResolved:  false,
+		OwnerID:        principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+	})
+	if err != nil {
+		t.Fatalf("marshal reqLegacy: %v", err)
+	}
+	if err := h.store.CreateGroup(ctx, &GroupRecord{
+		ID:             "grp-legacy-empty-req",
+		SessionID:      "sess-1",
+		ParentAgentID:  "main",
+		IdempotencyKey: "idem-legacy-empty-req",
+		RequestDigest:  "dig-legacy-empty-req",
+		Title:          "Legacy",
+		State:          GroupStateWorking,
+		CheckState:     CheckStateNone,
+		Round:          1,
+		MaxCostMicros:  1_000_000,
+		ParentOrigin:   string(turn.OriginApp),
+		DeadlineAt:     now.Add(time.Hour),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}, []GroupTaskRecord{{
+		GroupID:     "grp-legacy-empty-req",
+		Position:    1,
+		Title:       "LegacyActingOnly",
+		AgentID:     "coder",
+		State:       TaskStateWaiting,
+		Access:      TaskAccessRead,
+		RequestJSON: string(reqLegacy),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}}); err != nil {
+		t.Fatalf("CreateGroup legacy: %v", err)
+	}
+	if err := h.dispatcher.DispatchOnce(ctx); err != nil {
+		t.Fatalf("DispatchOnce legacy: %v", err)
+	}
+	legacyTasks, err := h.store.ListGroupTasks(ctx, "grp-legacy-empty-req")
+	if err != nil {
+		t.Fatalf("ListGroupTasks legacy: %v", err)
+	}
+	if legacyTasks[0].State != TaskStateFailed || legacyTasks[0].ErrorCode != string(ErrorCodeNoTools) {
+		t.Fatalf("legacy acting-only task = (state=%q, err=%q), want (failed, %s)", legacyTasks[0].State, legacyTasks[0].ErrorCode, ErrorCodeNoTools)
+	}
+
+	if got := LimitReachedKind("cost_budget_exceeded"); got != "cost" {
+		t.Fatalf("LimitReachedKind(cost_budget_exceeded) = %q, want cost", got)
+	}
+}
+
+func TestPrivateTaskRedactsSnapshotAndCopyMetadataForCloudCaller(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newTeamWorkHarness(t)
+	h.privacy.modes["coder"] = privacy.ModeLocalOnly
+	h.dispatcher.snapshotter = &fakeTaskSnapshotter{
+		enabled: true,
+		result:  TaskSnapshotResult{CheckpointID: "chk-secret-1", SkippedLargeFiles: 3, SkippedSymlinks: 2},
+	}
+	workDir := t.TempDir()
+	target := &turn.ExecutionTarget{
+		Mode:      turn.ExecutionTargetModeStation,
+		ProjectID: "proj_priv",
+		Folders: []turn.ResolvedProjectFolder{{
+			ID:        "f_priv",
+			Alias:     "priv",
+			Location:  turn.ExecutionTargetModeStation,
+			RootPath:  workDir,
+			IsPrimary: true,
+		}},
+	}
+	resp, err := h.svc.Delegate(ctx, &DelegateRequest{
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "sess-1",
+		OwnerID:            principal.OwnerID,
+		PrincipalClass:     principal.ClassOwner,
+		IsAgent:            true,
+		ExecutionTarget:    target,
+		Background:         true,
+		Tasks: []DelegationTaskSpec{{
+			Title:   "PrivateWrite",
+			AgentID: "coder",
+			Task:    "edit private notes",
+			Access:  TaskAccessWrite,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Delegate private: %v", err)
+	}
+	if len(resp.Delegations) != 1 {
+		t.Fatalf("delegations = %d, want 1", len(resp.Delegations))
+	}
+	cloudOut := resp.Delegations[0]
+	if cloudOut.CheckpointID != "" || cloudOut.SkippedLargeFiles != 0 || cloudOut.SkippedSymlinks != 0 || cloudOut.UncommittedLeftOut || cloudOut.CopyUnavailableReason != "" {
+		t.Fatalf("cloud Delegate leaked private copy/snapshot metadata: %+v", cloudOut)
+	}
+
+	cloudView, err := h.svc.ShowGroup(ctx, &ShowGroupRequest{
+		GroupID:        resp.GroupID,
+		CallerAgentID:  "main",
+		IsOwnerSurface: false,
+	})
+	if err != nil {
+		t.Fatalf("ShowGroup cloud: %v", err)
+	}
+	ct := cloudView.Tasks[0]
+	if ct.CheckpointID != "" || ct.SkippedLargeFiles != 0 || ct.SkippedSymlinks != 0 || ct.UncommittedLeftOut || ct.CopyUnavailableReason != "" {
+		t.Fatalf("cloud ShowGroup leaked private copy/snapshot metadata: %+v", ct)
+	}
+
+	ownerView, err := h.svc.ShowGroup(ctx, &ShowGroupRequest{
+		GroupID:        resp.GroupID,
+		IsOwnerSurface: true,
+	})
+	if err != nil {
+		t.Fatalf("ShowGroup owner: %v", err)
+	}
+	ot := ownerView.Tasks[0]
+	if ot.CheckpointID != "chk-secret-1" || ot.SkippedLargeFiles != 3 || ot.SkippedSymlinks != 2 {
+		t.Fatalf("owner ShowGroup missing snapshot metadata: %+v", ot)
 	}
 }

@@ -105,6 +105,19 @@ type evaluatedReview struct {
 
 const maxReviewerGrantTTL = 5 * time.Minute
 
+func isReadModeExfilGuardActive(req *ToolRequest) bool {
+	if req == nil {
+		return false
+	}
+	if req.ReadModeExfilGuard {
+		return true
+	}
+	if req.Delegation == nil {
+		return false
+	}
+	return !strings.EqualFold(strings.TrimSpace(req.Delegation.Access), "write") && req.Delegation.HasPrivateContext
+}
+
 func trustTierFor(req *ToolRequest, def *tools.Definition, preGate PreGateDecision) TrustLevel {
 	if req == nil || def == nil {
 		return TrustLevelL0
@@ -116,6 +129,9 @@ func trustTierFor(req *ToolRequest, def *tools.Definition, preGate PreGateDecisi
 		return TrustLevelL0
 	}
 	if def.ActionCategory == tools.ActionCategoryPurchase || def.ActionCategory == tools.ActionCategoryOutboundCall {
+		return TrustLevelL0
+	}
+	if def.IsExternalSink() && isReadModeExfilGuardActive(req) {
 		return TrustLevelL0
 	}
 	if req.Tainted && def.IsExternalSink() {

@@ -114,6 +114,23 @@ func (m *Module) resolveRequestRepo(ctx context.Context, request *toolbroker.Too
 			}
 			return resolveRepo(ctx, m.runner, filepath.Clean(delegated), rel, timeout, m.cfg.MaxOutputBytes, false, true)
 		}
+		if confined := strings.TrimSpace(request.Delegation.ConfinedWorkDir); confined != "" && filepath.IsAbs(confined) {
+			var folderHolder struct {
+				Folder string `json:"folder"`
+			}
+			if len(request.Arguments) > 0 {
+				_ = json.Unmarshal(request.Arguments, &folderHolder)
+			}
+			folder, _, err := toolbroker.ResolveStationFolder(request, folderHolder.Folder, repoPath)
+			if err != nil {
+				return resolvedRepo{}, err
+			}
+			rel, rErr := toolbroker.RelativePathInFolder(folder.RootPath, repoPath)
+			if rErr != nil {
+				return resolvedRepo{}, rErr
+			}
+			return resolveRepo(ctx, m.runner, folder.RootPath, rel, timeout, m.cfg.MaxOutputBytes, false, false)
+		}
 	}
 	var folderHolder struct {
 		Folder string `json:"folder"`

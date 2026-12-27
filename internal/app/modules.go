@@ -1746,6 +1746,7 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 		Timeout:           timeout,
 		Access:            taskAccess,
 		HasPrivateContext: req.HasPrivateContext,
+		ConfinedWorkDir:   strings.TrimSpace(req.ConfinedWorkDir),
 		BudgetPool:        strings.TrimSpace(req.BudgetPool),
 		BudgetScopeKey:    strings.TrimSpace(req.BudgetScopeKey),
 		BudgetGroupKey:    strings.TrimSpace(req.BudgetGroupKey),
@@ -1789,6 +1790,9 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 			if fErr != nil {
 				return staff.SpawnedDelegation{}, staff.Wrapf(staff.ErrorCodePermissionDenied, fErr, "%s", fErr.Error())
 			}
+			if folder.ReadOnly {
+				return staff.SpawnedDelegation{}, staff.Errorf(staff.ErrorCodePermissionDenied, "cannot create worktree for read-only project folder %q", folder.Alias)
+			}
 			wtRoot = folder.RootPath
 			if rel, rErr := toolbroker.RelativePathInFolder(folder.RootPath, req.RepoPath); rErr == nil {
 				repoArg = rel
@@ -1806,7 +1810,7 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 			WorkspaceRoot: wtRoot,
 			RepoPath:      repoArg,
 			BaseRef:       baseRef,
-			Unconfined:    child.AllowWorktreeUnconfined(ctx, b.unconfined, req.PrincipalClass, req.ParentOrigin),
+			Unconfined:    wtRoot == "" && child.AllowWorktreeUnconfined(ctx, b.unconfined, req.PrincipalClass, req.ParentOrigin),
 		})
 		if wtErr != nil {
 			return staff.SpawnedDelegation{}, mapWorktreeErrorToStaff(wtErr)
@@ -2613,7 +2617,7 @@ func (r childAgentToolResolver) EffectiveDelegatedTools(parentAgentID, targetAge
 	if !ok {
 		return nil, false
 	}
-	if targetDef.ID == "general" {
+	if targetDef.ID == "general" && targetDef.EffectiveToolsPolicy() == auraagent.ToolsPolicyAll {
 		out := slices.Clone(parentTools)
 		slices.Sort(out)
 		return slices.Compact(out), true

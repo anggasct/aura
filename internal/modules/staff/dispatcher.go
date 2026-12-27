@@ -777,15 +777,18 @@ func (d *Dispatcher) dispatchReadyTasks(ctx context.Context, group *GroupRecord,
 			if slotErr != nil || !free {
 				return slotErr
 			}
-			taskWorkDir := strings.TrimSpace(t.ResolvedWorkDir)
+			origStoredWorkDir := strings.TrimSpace(t.ResolvedWorkDir)
+			taskWorkDir := origStoredWorkDir
 			if taskWorkDir == "" && normalizeTaskAccess(t.Access) == TaskAccessWrite && strings.TrimSpace(t.WorkspaceMode) == WorkspaceModeShared {
 				if dec, dErr := t.DecodeRequest(); dErr == nil && strings.TrimSpace(dec.ResolvedWorkDir) != "" {
 					taskWorkDir = strings.TrimSpace(dec.ResolvedWorkDir)
 				}
 			}
 			if taskWorkDir != "" {
-				if canonical, cErr := workspace.CanonicalizePath(taskWorkDir); cErr == nil && canonical != "" && canonical != taskWorkDir {
+				if canonical, cErr := workspace.CanonicalizePath(taskWorkDir); cErr == nil && canonical != "" {
 					taskWorkDir = canonical
+				}
+				if taskWorkDir != origStoredWorkDir {
 					if uErr := d.store.UpdateTaskResolvedWorkDir(txCtx, group.ID, t.Position, taskWorkDir, now); uErr != nil {
 						return uErr
 					}
@@ -911,7 +914,7 @@ func (d *Dispatcher) launchClaimedTask(ctx context.Context, group *GroupRecord, 
 			effectiveRequested = slices.Clone(effectiveAllowed)
 		}
 		toolsResolved = true
-		if len(effectiveAllowed) == 0 {
+		if len(effectiveAllowed) == 0 || len(effectiveRequested) == 0 {
 			detail := fmt.Sprintf("task %d has no permitted tools for access=%s", task.Position, effectiveAccess)
 			d.failTaskWithStoredDetail(ctx, group.ID, task, &storedReq, string(ErrorCodeNoTools), "", detail, now)
 			return Errorf(ErrorCodeNoTools, "%s", detail)
@@ -920,6 +923,10 @@ func (d *Dispatcher) launchClaimedTask(ctx context.Context, group *GroupRecord, 
 
 	wsMode := cmpOr(task.WorkspaceMode, storedReq.WorkspaceMode)
 	resolvedWorkDir := cmpOr(task.ResolvedWorkDir, storedReq.ResolvedWorkDir)
+	confinedWorkDir := ""
+	if effectiveAccess == TaskAccessWrite && wsMode == WorkspaceModeShared && strings.TrimSpace(resolvedWorkDir) != "" {
+		confinedWorkDir = strings.TrimSpace(resolvedWorkDir)
+	}
 	if effectiveAccess == TaskAccessWrite && wsMode == WorkspaceModeShared && resolvedWorkDir != "" && strings.TrimSpace(storedReq.PreTaskCheckpointID) == "" {
 		if d.snapshotter == nil || !d.snapshotter.Enabled() {
 			detail := "Pre-task snapshots are disabled. Enable tools.checkpoints.enabled before running shared write tasks."
@@ -1039,6 +1046,7 @@ func (d *Dispatcher) launchClaimedTask(ctx context.Context, group *GroupRecord, 
 		ToolRestriction:          storedReq.ToolRestriction,
 		WorkspaceMode:            wsMode,
 		WorktreeRoot:             storedReq.WorktreeRoot,
+		ConfinedWorkDir:          confinedWorkDir,
 		RepoPath:                 storedReq.RepoPath,
 		BaseRef:                  storedReq.BaseRef,
 		BaseCommit:               storedBaseCommit,
@@ -1144,7 +1152,8 @@ func (d *Dispatcher) composeTaskPrompt(
 			b.WriteString("\nWorkspace: shared project folder (read-only).")
 		}
 	}
-	if strings.TrimSpace(storedReq.RepoPath) != "" {
+	confinedSharedWrite := access == TaskAccessWrite && wsMode == WorkspaceModeShared && strings.TrimSpace(cmpOr(task.ResolvedWorkDir, storedReq.ResolvedWorkDir)) != ""
+	if strings.TrimSpace(storedReq.RepoPath) != "" && !confinedSharedWrite {
 		fmt.Fprintf(&b, "\nTarget path: %s", strings.TrimSpace(storedReq.RepoPath))
 	}
 	var limitParts []string

@@ -178,6 +178,7 @@ type DelegationContext struct {
 	Access            string           `json:"access,omitempty"`
 	HasPrivateContext bool             `json:"has_private_context,omitempty"`
 	WorkspaceRoot     string           `json:"workspace_root,omitempty"`
+	ConfinedWorkDir   string           `json:"confined_work_dir,omitempty"`
 	WorktreeBranch    string           `json:"worktree_branch,omitempty"`
 	ExecutionTarget   *ExecutionTarget `json:"execution_target,omitempty"`
 }

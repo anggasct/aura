@@ -363,6 +363,26 @@ func resolveExecWorkspacePlan(request *toolbroker.ToolRequest, args *arguments, 
 				readWritePaths: rwPaths,
 			}, nil
 		}
+		if confined := strings.TrimSpace(request.Delegation.ConfinedWorkDir); confined != "" && filepath.IsAbs(confined) {
+			selected, _, fErr := toolbroker.ResolveStationFolder(request, args.Folder, args.Cwd)
+			if fErr != nil {
+				return execWorkspacePlan{}, fErr
+			}
+			relCwd, err := toolbroker.RelativePathInFolder(selected.RootPath, args.Cwd)
+			if err != nil {
+				return execWorkspacePlan{}, err
+			}
+			subdir, err := resolveSubdir(selected.RootPath, relCwd)
+			if err != nil {
+				return execWorkspacePlan{}, err
+			}
+			return execWorkspacePlan{
+				workDir:        selected.RootPath,
+				subdir:         subdir,
+				profile:        sandbox.ProfileBase,
+				readWritePaths: []string{selected.RootPath},
+			}, nil
+		}
 	}
 	if request != nil && request.ExecutionTarget != nil {
 		if request.ExecutionTarget.HasProject() && !request.ExecutionTarget.HasFolders() {
