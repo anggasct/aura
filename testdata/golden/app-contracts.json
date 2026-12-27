@@ -24499,7 +24499,7 @@
     "wrong_choice"
   ],
   "surface_ia": {
-    "version": 1,
+    "version": 2,
     "top_destinations": [
       {
         "id": "chat",
@@ -24510,8 +24510,8 @@
         "label": "Inbox"
       },
       {
-        "id": "live_agents",
-        "label": "Live Agents"
+        "id": "team",
+        "label": "Team"
       },
       {
         "id": "canvas",
@@ -26081,20 +26081,6 @@
       {
         "id": "max",
         "label": "Max"
-      }
-    ],
-    "live_agent_kinds": [
-      {
-        "id": "all",
-        "label": "All"
-      },
-      {
-        "id": "staff",
-        "label": "Delegated"
-      },
-      {
-        "id": "command",
-        "label": "Command Runs"
       }
     ],
     "session_row_actions": [

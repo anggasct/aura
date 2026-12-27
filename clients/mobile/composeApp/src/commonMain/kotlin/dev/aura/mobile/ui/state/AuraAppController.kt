@@ -68,6 +68,10 @@ import dev.aura.mobile.protocol.PushResultPayload
 import dev.aura.mobile.protocol.SystemCapabilitiesResponse
 import kotlinx.serialization.json.putJsonObject
 import dev.aura.mobile.protocol.SystemUpdateStatusResponse
+import dev.aura.mobile.protocol.TeamCachedSnapshot
+import dev.aura.mobile.protocol.TeamGroup
+import dev.aura.mobile.protocol.TeamTask
+import dev.aura.mobile.protocol.TeamTaskDetailResponse
 import dev.aura.mobile.protocol.WsSystemUpdateCompletedPayload
 import dev.aura.mobile.protocol.WsSystemUpdateProgressPayload
 import dev.aura.mobile.protocol.ApprovalCardView
@@ -263,7 +267,7 @@ enum class AppRoute {
     CHAT,
     WORKSPACE_HUB,
     INBOX,
-    LIVE_AGENTS,
+    TEAM,
     OPERATIONS,
     INTEGRATIONS,
     REVIEWER_SAFETY,
@@ -421,6 +425,7 @@ data class AuraUiState(
     val confirmingOperation: OperationConfirmSheetState? = null,
     val operationDetailSheet: OperationDetailSheetState? = null,
     val activity: ActivityUiState = ActivityUiState(),
+    val team: TeamUiState = TeamUiState(),
     val rewindSheet: RewindSheetState? = null,
 
     val onboardingStep: Int = 1,
@@ -1074,6 +1079,7 @@ class AuraAppController(
             val cachedApprovals = localStore.listApprovals()
             val cachedClarifications = localStore.listClarifications()
             val cachedActivity = localStore.loadActivitySnapshot()
+            val cachedTeam = localStore.loadTeamSnapshot()
             val cachedProjects = localStore.loadProjectsSnapshot()
             val cachedInboxNeeds = localStore.loadInboxSnapshot("needs")
             val cachedInboxUpdates = localStore.loadInboxSnapshot("updates")
@@ -1136,6 +1142,17 @@ class AuraAppController(
                         )
                     } else {
                         it.activity
+                    },
+                    team = if (cachedTeam != null) {
+                        it.team.copy(
+                            groups = sortTeamGroups(cachedTeam.groups),
+                            showingCachedOffline = true,
+                            lastUpdatedAt = cachedTeam.generatedAt.takeIf { ts -> ts.isNotBlank() },
+                            ownerTimezone = cachedTeam.ownerTimezone,
+                            recentCapped = cachedTeam.recentCapped,
+                        )
+                    } else {
+                        it.team
                     },
                     talk = it.talk.copy(visionCapabilityGranted = hasVisionCap),
                 )
@@ -1202,8 +1219,14 @@ class AuraAppController(
             _state.update { it.copy(appLocked = true) }
         }
         lastBackgroundedAtMs = null
+        _state.update { st ->
+            st.copy(team = st.team.copy(foregroundTick = st.team.foregroundTick + 1L))
+        }
         realtime.resumeFromBackground()
         if (paired != null) {
+            if (!_state.value.team.ownerTimezoneLoaded) {
+                scope.launch { refreshOwnerTimezoneInternal(paired) }
+            }
             scope.launch {
                 val synced = pushCoordinator.syncPermissionOnStart(paired)
                 if (synced != paired) {
@@ -1870,7 +1893,10 @@ class AuraAppController(
             }
             try {
                 refreshSessionEvents(session.id)
-                _state.value.paired?.let { p -> refreshSessionInboxInternal(p, session.id) }
+                _state.value.paired?.let { p ->
+                    refreshSessionInboxInternal(p, session.id)
+                    refreshSessionTeamGroupsInternal(p, session.id)
+                }
             } finally {
                 _state.update { st ->
                     if (st.loadingSessionId == session.id) st.copy(loadingSessionId = null) else st
@@ -3002,41 +3028,17 @@ class AuraAppController(
                 "incoming_call" -> {
                     enterTalkMode()
                 }
-                "live_agents", "staff_clarification", "child_failed", "worktree_ready" -> {
-                    _state.update { st ->
-                        st.copy(
-                            route = AppRoute.LIVE_AGENTS,
-                            routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.LIVE_AGENTS, null),
-                        )
-                    }
-                    val targetTab = if (deepLink.eventType == "worktree_ready") RunDetailTab.OUTPUT else RunDetailTab.TIMELINE
-                    if (deepLink.refId.isNotBlank()) {
-                        var matched = findRunForDeepLink(
-                            runs = _state.value.activity.runs,
-                            clarifications = _state.value.activity.pendingStaffClarifications,
-                            refId = deepLink.refId,
-                        )
-                        if (matched == null) {
-                            fetchActivityRunsInternal(paired)
-                            matched = findRunForDeepLink(
-                                runs = _state.value.activity.runs,
-                                clarifications = _state.value.activity.pendingStaffClarifications,
-                                refId = deepLink.refId,
-                            )
-                        } else {
-                            refreshActivityRuns()
-                        }
-                        if (matched != null) {
-                            openRunDetail(matched, initialTab = targetTab)
-                        }
-                    } else {
-                        refreshActivityRuns()
-                    }
+                "team", "team_group", "live_agents", "staff_clarification", "child_failed", "worktree_ready" -> {
+                    openTeamDeepLinkInternal(paired, deepLink)
                 }
                 "estate_checkin_challenge" -> {
                     openFiduciaryCenter(FiduciaryTab.ESTATE, openCheckinSheet = true)
                 }
                 else -> {
+                    if (deepLink.eventType == "turn_completed" && deepLink.refId.trim().startsWith("team_group:")) {
+                        openTeamDeepLinkInternal(paired, deepLink)
+                        return@launch
+                    }
                     val inboxTargets = resolveInboxDeepLinkTargets(deepLink.eventType, deepLink.refId)
                     val matchingSession = _state.value.sessions.firstOrNull { it.id == deepLink.refId }
                     when {
@@ -3047,6 +3049,17 @@ class AuraAppController(
                         }
                         inboxTargets.isNotEmpty() -> {
                             openInboxDeepLinkInternal(paired, inboxTargets, deepLink)
+                            val single = _state.value.inbox.singleItem
+                            val settledNotice = _state.value.inbox.settledDeepLinkNotice
+                            val shouldFallbackToTeam = settledNotice == null && (
+                                single == null || single.notFound || !single.error.isNullOrBlank()
+                            )
+                            if (deepLink.eventType == "proactive_alert" &&
+                                deepLink.refId.trim().startsWith("team_group:") &&
+                                shouldFallbackToTeam
+                            ) {
+                                openTeamDeepLinkInternal(paired, deepLink)
+                            }
                         }
                         deepLink.eventType == "approval" -> {
                             openInbox(tab = InboxTab.NEEDS_YOU)
@@ -4430,6 +4443,18 @@ class AuraAppController(
                         refreshSessionInboxInternal(paired, activeSidForInbox)
                     }
                 }
+                val teamDeferred = async {
+                    refreshTeamGroupsInternal(
+                        paired = paired,
+                        activeSessionId = activeSidForInbox.takeIf { it.isNotBlank() },
+                        silent = true,
+                    )
+                }
+                val ownerTzDeferred = async {
+                    if (!_state.value.team.ownerTimezoneLoaded) {
+                        refreshOwnerTimezoneInternal(paired)
+                    }
+                }
                 val sessionsResp = sessionsDeferred.await()
                 val approvals = approvalsDeferred.await()
                 val clarifications = clarificationsDeferred.await()
@@ -4440,6 +4465,8 @@ class AuraAppController(
                 val (projectsResp, projectsErr) = projectsDeferred.await()
                 inboxDeferred.await()
                 sessionInboxDeferred.await()
+                teamDeferred.await()
+                ownerTzDeferred.await()
                 if (projectsResp != null) {
                     val sortedProjects = sortProjectsForDisplay(projectsResp.projects)
                     persistProjectsSnapshot(sortedProjects, projectsResp.generalSessionCount)
@@ -5146,6 +5173,11 @@ class AuraAppController(
                         inboxRefresher.trigger()
                         sessionInboxRefresher.trigger()
                         sessionsRefresher.trigger()
+                        refreshTeamGroupsInternal(
+                            paired = paired,
+                            activeSessionId = _state.value.activeSessionId.takeIf { it.isNotBlank() },
+                            silent = true,
+                        )
                     }
                     recoverTalkSessionAfterReconnect()
                 }
@@ -5192,10 +5224,14 @@ class AuraAppController(
                                 )
                             }
                             refreshPersonasAsync()
+                            scope.launch { refreshOwnerTimezoneInternal(paired) }
                             if (_state.value.route == AppRoute.SETTINGS) {
                                 refreshPushNotificationState()
                             }
                         }
+                    }
+                    "memory.changed" -> {
+                        scope.launch { refreshOwnerTimezoneInternal(paired) }
                     }
                     "device.push.changed" -> {
                         val payload = frame.payload?.let {
@@ -5733,6 +5769,9 @@ class AuraAppController(
                         if (res != null && res.commandId.isNotBlank()) {
                             val targetSid = res.sessionId.ifBlank { frame.sessionId.orEmpty() }
                             upsertCommandEntry(res.toTimelineEntry(targetSid, inProgress = false, createdAtMs = nowMs()))
+                            if (isStaffCommandPayload(res)) {
+                                refreshTeamGroups()
+                            }
                             val switchId = res.switchSessionId?.takeIf { it.isNotBlank() }
                             if (switchId != null && isCurrent) {
                                 switchToSessionId(switchId)
@@ -6719,6 +6758,7 @@ class AuraAppController(
         previewDigest = previewDigest,
         operationInput = operationInput,
         untrustedOutput = untrustedOutput,
+        teamGroupId = extractCommandDelegatedGroupId(this),
         createdAtMs = createdAtMs,
     )
 
@@ -10191,6 +10231,42 @@ class AuraAppController(
 
     private suspend fun handleActivityHubFrame(frame: HubFrame) {
         when (frame.type) {
+            "team.group.updated" -> {
+                val incoming = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<TeamGroup>(it) }.getOrNull()
+                } ?: return
+                if (incoming.id.isBlank()) return
+                var shouldReloadDetail: Pair<String, Int>? = null
+                _state.update { st ->
+                    val nextGroups = mergeTeamGroup(st.team.groups, incoming)
+                    val prevLast = st.team.lastUpdatedAt
+                    val nextLast = if (prevLast.isNullOrBlank() || compareTeamRfc3339(incoming.updatedAt, prevLast) >= 0) {
+                        incoming.updatedAt.takeIf { it.isNotBlank() } ?: prevLast
+                    } else {
+                        prevLast
+                    }
+                    val sel = st.team.selectedTask
+                    if (sel != null && sel.groupId == incoming.id) {
+                        shouldReloadDetail = sel.groupId to sel.position
+                    }
+                    st.copy(
+                        team = st.team.copy(
+                            groups = nextGroups,
+                            lastUpdatedAt = nextLast,
+                            showingCachedOffline = false,
+                            loadError = null,
+                        ),
+                    )
+                }
+                persistTeamCache()
+                val reloadTarget = shouldReloadDetail
+                val paired = _state.value.paired
+                if (reloadTarget != null && paired != null) {
+                    scope.launch {
+                        loadTeamTaskDetailInternal(paired, reloadTarget.first, reloadTarget.second, silent = true)
+                    }
+                }
+            }
             "activity.child.updated" -> {
                 val payload = frame.payload?.let {
                     runCatching { AuraWireJson.decodeFromJsonElement<ActivityChildUpdatedPayload>(it) }.getOrNull()
@@ -10332,13 +10408,7 @@ class AuraAppController(
     }
 
     fun openLiveAgents(returnTo: AppRoute? = null) {
-        _state.update { st ->
-            st.copy(
-                route = AppRoute.LIVE_AGENTS,
-                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.LIVE_AGENTS, returnTo),
-            )
-        }
-        refreshActivityRuns()
+        openTeam(returnTo = returnTo)
     }
 
     fun refreshActivityRuns() {
@@ -19364,5 +19434,988 @@ class AuraAppController(
         val year = y + (if (m <= 2L) 1L else 0L)
         return "${year.toString().padStart(4, '0')}-${m.toString().padStart(2, '0')}-${d.toString().padStart(2, '0')}T" +
             "${hour.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}:${second.toString().padStart(2, '0')}Z"
+    }
+
+    // -------------------------------------------------------------------------
+    // Team Work (Groups, Task Detail, Live Sync, Offline Cache, Owner Timezone)
+    // -------------------------------------------------------------------------
+
+    private var teamHighlightJob: Job? = null
+    private var teamDetailLoadSeq: Long = 0L
+
+    private suspend fun persistTeamCache() {
+        val team = _state.value.team
+        localStore.saveTeamSnapshot(
+            TeamCachedSnapshot(
+                generatedAt = team.lastUpdatedAt.orEmpty(),
+                groups = team.groups,
+                ownerTimezone = team.ownerTimezone,
+                recentCapped = team.recentCapped,
+                updatedAtMs = nowMs(),
+            ),
+        )
+    }
+
+    fun openTeam(returnTo: AppRoute? = null) {
+        _state.update { st ->
+            st.copy(
+                route = AppRoute.TEAM,
+                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.TEAM, returnTo),
+                team = st.team.copy(
+                    selectedTask = null,
+                    stopAllError = null,
+                    deepLinkError = null,
+                ),
+            )
+        }
+        refreshTeamGroups()
+        val paired = _state.value.paired ?: return
+        if (!_state.value.team.ownerTimezoneLoaded) {
+            scope.launch { refreshOwnerTimezoneInternal(paired) }
+        }
+    }
+
+    fun refreshTeamGroups() {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            refreshTeamGroupsInternal(
+                paired = paired,
+                activeSessionId = _state.value.activeSessionId.takeIf { it.isNotBlank() },
+                silent = false,
+            )
+        }
+    }
+
+    fun toggleShowAllFinishedTeam() {
+        _state.update { st ->
+            st.copy(team = st.team.copy(showAllFinished = !st.team.showAllFinished))
+        }
+    }
+
+    fun resetShowAllFinishedTeam() {
+        _state.update { st ->
+            if (!st.team.showAllFinished) st else st.copy(team = st.team.copy(showAllFinished = false))
+        }
+    }
+
+    fun selectTeamTask(groupId: String, position: Int) {
+        val cleanId = groupId.trim()
+        if (cleanId.isEmpty()) return
+        val paired = _state.value.paired
+        _state.update { st ->
+            val currentRoute = st.route
+            val nextBack = if (currentRoute != AppRoute.TEAM) {
+                updatedBackParents(st.routeBackParents, AppRoute.TEAM, currentRoute)
+            } else {
+                st.routeBackParents
+            }
+            val cached = st.team.groups.firstOrNull { it.id == cleanId }
+            st.copy(
+                route = AppRoute.TEAM,
+                routeBackParents = nextBack,
+                team = st.team.copy(
+                    selectedTask = TeamSelectedTask(groupId = cleanId, position = position.coerceAtLeast(1)),
+                    deepLinkError = null,
+                    detailLoading = cached == null,
+                    detailResponse = null,
+                    detailLoadError = null,
+                    detailError = null,
+                    detailActionNotice = null,
+                    detailActionError = null,
+                ),
+            )
+        }
+        if (paired != null) {
+            scope.launch {
+                loadTeamTaskDetailInternal(paired, cleanId, position.coerceAtLeast(1), silent = false)
+            }
+        }
+    }
+
+    fun clearSelectedTeamTask() {
+        _state.update { st ->
+            st.copy(
+                team = st.team.copy(
+                    selectedTask = null,
+                    detailLoading = false,
+                    detailResponse = null,
+                    detailLoadError = null,
+                    detailError = null,
+                    detailActionNotice = null,
+                    detailActionError = null,
+                ),
+            )
+        }
+    }
+
+    fun jumpToTeamChatGroup(sessionId: String, groupId: String) {
+        val cleanSession = sessionId.trim()
+        val cleanGroup = groupId.trim()
+        if (cleanSession.isEmpty()) return
+        highlightTeamGroup(cleanGroup.takeIf { it.isNotEmpty() })
+        openSession(cleanSession)
+    }
+
+    private fun highlightTeamGroup(groupId: String?) {
+        teamHighlightJob?.cancel()
+        teamHighlightJob = null
+        _state.update { st -> st.copy(team = st.team.copy(highlightedGroupId = groupId)) }
+        if (!groupId.isNullOrBlank()) {
+            teamHighlightJob = scope.launch {
+                delay(2_500L)
+                _state.update { st ->
+                    if (st.team.highlightedGroupId == groupId) {
+                        st.copy(team = st.team.copy(highlightedGroupId = null))
+                    } else {
+                        st
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshOwnerTimezoneInternal(paired: PairedDeviceState) {
+        try {
+            val fromMemory = api.getMemoryAboutTimezone(paired.baseUrl, paired.credential)
+            if (fromMemory.isNotBlank()) {
+                _state.update { st ->
+                    st.copy(team = st.team.copy(ownerTimezone = fromMemory, ownerTimezoneLoaded = true))
+                }
+                persistTeamCache()
+                return
+            }
+            val fromConfig = (_state.value.configControl.document?.config?.get("owner") as? JsonObject)
+                ?.get("timezone")?.let { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+                ?.takeIf { it.isNotEmpty() }
+            _state.update { st ->
+                st.copy(
+                    team = st.team.copy(
+                        ownerTimezone = fromConfig,
+                        ownerTimezoneLoaded = true,
+                    ),
+                )
+            }
+            persistTeamCache()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: AppApiException) {
+            if (e.isRevokedOrExpired) {
+                handleRevoked()
+                return
+            }
+            if (e.statusCode == 401 || e.statusCode == 403 || e.statusCode == 404) {
+                _state.update { st -> st.copy(team = st.team.copy(ownerTimezoneLoaded = true)) }
+            }
+        } catch (_: Exception) {
+            // Keep ownerTimezoneLoaded false so next foreground/refresh retries.
+        }
+    }
+
+    private suspend fun refreshSessionTeamGroupsInternal(
+        paired: PairedDeviceState,
+        sessionId: String,
+    ) {
+        if (sessionId.isBlank()) return
+        try {
+            val resp = api.listTeamGroups(
+                baseUrl = paired.baseUrl,
+                credential = paired.credential,
+                view = "all",
+                sessionId = sessionId,
+                limit = TEAM_RECENT_SERVER_LIMIT,
+            )
+            _state.update { st ->
+                val merged = mergeTeamGroups(st.team.groups, resp.groups)
+                st.copy(
+                    team = st.team.copy(
+                        groups = merged,
+                        lastUpdatedAt = resp.generatedAt.takeIf { it.isNotBlank() } ?: st.team.lastUpdatedAt,
+                        showingCachedOffline = false,
+                    ),
+                )
+            }
+            persistTeamCache()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            // Session team fetch is best-effort enrichment on chat switch.
+        }
+    }
+
+    private suspend fun refreshTeamGroupsInternal(
+        paired: PairedDeviceState,
+        activeSessionId: String?,
+        silent: Boolean,
+    ) {
+        if (!silent) {
+            _state.update { st ->
+                st.copy(team = st.team.copy(loading = true, loadError = null))
+            }
+        }
+        try {
+            val (activeResp, recentResp, sessionResp) = supervisorScope {
+                val activeDef = async {
+                    api.listTeamGroups(paired.baseUrl, paired.credential, view = "active")
+                }
+                val recentDef = async {
+                    api.listTeamGroups(
+                        paired.baseUrl,
+                        paired.credential,
+                        view = "recent",
+                        limit = TEAM_RECENT_SERVER_LIMIT,
+                    )
+                }
+                val sessionDef = async {
+                    if (!activeSessionId.isNullOrBlank()) {
+                        runCatching {
+                            api.listTeamGroups(
+                                paired.baseUrl,
+                                paired.credential,
+                                view = "all",
+                                sessionId = activeSessionId,
+                                limit = TEAM_RECENT_SERVER_LIMIT,
+                            )
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                }
+                Triple(activeDef.await(), recentDef.await(), sessionDef.await())
+            }
+            val authoritative = mergeTeamGroups(
+                mergeTeamGroups(activeResp.groups, recentResp.groups),
+                sessionResp?.groups.orEmpty(),
+            )
+            val generatedAt = listOf(activeResp.generatedAt, recentResp.generatedAt, sessionResp?.generatedAt.orEmpty())
+                .filter { it.isNotBlank() }
+                .maxWithOrNull(::compareTeamRfc3339)
+                .orEmpty()
+            val recentCapped = recentResp.groups.size >= TEAM_RECENT_SERVER_LIMIT
+            _state.update { st ->
+                val retainedIds = buildSet {
+                    st.team.selectedTask?.groupId?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    if (!activeSessionId.isNullOrBlank() && sessionResp == null) {
+                        st.team.groups.filter { it.sessionId == activeSessionId }.forEach { add(it.id) }
+                    }
+                }
+                val reconciled = reconcileTeamGroups(
+                    prev = st.team.groups,
+                    authoritative = authoritative,
+                    retainedIds = retainedIds,
+                )
+                st.copy(
+                    team = st.team.copy(
+                        groups = reconciled,
+                        loading = false,
+                        loadError = null,
+                        deepLinkError = if (!silent) null else st.team.deepLinkError,
+                        showingCachedOffline = false,
+                        lastUpdatedAt = generatedAt.takeIf { it.isNotBlank() } ?: st.team.lastUpdatedAt,
+                        recentCapped = recentCapped,
+                    ),
+                )
+            }
+            persistTeamCache()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: AppApiException) {
+            if (e.isRevokedOrExpired) {
+                handleRevoked()
+                return
+            }
+            val cached = localStore.loadTeamSnapshot()
+            _state.update { st ->
+                val fallbackGroups = if (st.team.groups.isEmpty() && cached != null) {
+                    sortTeamGroups(cached.groups)
+                } else {
+                    st.team.groups
+                }
+                st.copy(
+                    team = st.team.copy(
+                        groups = fallbackGroups,
+                        loading = false,
+                        loadError = e.message.ifBlank { "Couldn't load the work" },
+                        showingCachedOffline = false,
+                        lastUpdatedAt = st.team.lastUpdatedAt ?: cached?.generatedAt?.takeIf { it.isNotBlank() },
+                        ownerTimezone = st.team.ownerTimezone ?: cached?.ownerTimezone,
+                    ),
+                )
+            }
+        } catch (e: Exception) {
+            val cached = localStore.loadTeamSnapshot()
+            _state.update { st ->
+                val fallbackGroups = if (st.team.groups.isEmpty() && cached != null) {
+                    sortTeamGroups(cached.groups)
+                } else {
+                    st.team.groups
+                }
+                st.copy(
+                    team = st.team.copy(
+                        groups = fallbackGroups,
+                        loading = false,
+                        loadError = if (fallbackGroups.isEmpty()) e.message ?: "Offline" else null,
+                        showingCachedOffline = fallbackGroups.isNotEmpty() || cached != null,
+                        lastUpdatedAt = st.team.lastUpdatedAt ?: cached?.generatedAt?.takeIf { it.isNotBlank() },
+                        ownerTimezone = st.team.ownerTimezone ?: cached?.ownerTimezone,
+                    ),
+                )
+            }
+        }
+    }
+
+    private suspend fun loadTeamTaskDetailInternal(
+        paired: PairedDeviceState,
+        groupId: String,
+        position: Int,
+        silent: Boolean,
+    ) {
+        val seq = ++teamDetailLoadSeq
+        var resolvedGroup = _state.value.team.groups.firstOrNull { it.id == groupId }
+        if (resolvedGroup == null) {
+            if (!silent) {
+                _state.update { st ->
+                    st.copy(team = st.team.copy(detailLoading = true, detailLoadError = null, detailError = null))
+                }
+            }
+            try {
+                resolvedGroup = api.getTeamGroup(paired.baseUrl, paired.credential, groupId)
+                if (seq != teamDetailLoadSeq) return
+                _state.update { st ->
+                    st.copy(team = st.team.copy(groups = mergeTeamGroup(st.team.groups, resolvedGroup)))
+                }
+                persistTeamCache()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                if (seq != teamDetailLoadSeq) return
+                _state.update { st ->
+                    st.copy(
+                        team = st.team.copy(
+                            detailLoading = false,
+                            detailLoadError = formatTeamActionError(e),
+                        ),
+                    )
+                }
+                return
+            }
+        }
+        val targetTask = resolvedGroup.tasks.firstOrNull { it.position == position }
+            ?: resolvedGroup.tasks.firstOrNull()
+        val childId = targetTask?.childId.orEmpty()
+        if (childId.isBlank()) {
+            if (seq != teamDetailLoadSeq) return
+            _state.update { st ->
+                st.copy(team = st.team.copy(detailLoading = false, detailResponse = null, detailError = null))
+            }
+            return
+        }
+        try {
+            val detail = api.getTeamTaskDetail(paired.baseUrl, paired.credential, childId, limit = 200)
+            if (seq != teamDetailLoadSeq) return
+            _state.update { st ->
+                st.copy(
+                    team = st.team.copy(
+                        detailLoading = false,
+                        detailResponse = detail,
+                        detailError = null,
+                    ),
+                )
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            if (seq != teamDetailLoadSeq) return
+            _state.update { st ->
+                st.copy(
+                    team = st.team.copy(
+                        detailLoading = false,
+                        detailError = formatTeamActionError(e),
+                    ),
+                )
+            }
+        }
+    }
+
+    private suspend fun openTeamDeepLinkInternal(
+        paired: PairedDeviceState,
+        deepLink: PendingDeepLink,
+    ) {
+        val parsed = parseTeamGroupDeepLink(deepLink.refId)
+        _state.update { st ->
+            st.copy(
+                route = AppRoute.TEAM,
+                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.TEAM, null),
+                team = st.team.copy(selectedTask = null, stopAllError = null, deepLinkError = null),
+            )
+        }
+        if (!_state.value.team.ownerTimezoneLoaded) {
+            refreshOwnerTimezoneInternal(paired)
+        }
+        if (parsed == null) {
+            refreshTeamGroupsInternal(paired, activeSessionId = _state.value.activeSessionId.takeIf { it.isNotBlank() }, silent = false)
+            return
+        }
+        val (rawId, explicitPos) = parsed
+        var matched = findTeamGroupByDeepLinkId(_state.value.team.groups, rawId)
+        var fetchApiError: AppApiException? = null
+        var fetchNetworkError: Exception? = null
+        if (matched == null) {
+            try {
+                matched = api.getTeamGroup(paired.baseUrl, paired.credential, rawId)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return
+                }
+                fetchApiError = e
+            } catch (e: Exception) {
+                fetchNetworkError = e
+            }
+            if (matched != null) {
+                val found = matched
+                _state.update { st ->
+                    st.copy(team = st.team.copy(groups = mergeTeamGroup(st.team.groups, found)))
+                }
+                persistTeamCache()
+            } else {
+                refreshTeamGroupsInternal(paired, activeSessionId = _state.value.activeSessionId.takeIf { it.isNotBlank() }, silent = false)
+                matched = findTeamGroupByDeepLinkId(_state.value.team.groups, rawId)
+            }
+        } else {
+            scope.launch {
+                refreshTeamGroupsInternal(paired, activeSessionId = _state.value.activeSessionId.takeIf { it.isNotBlank() }, silent = true)
+            }
+        }
+        if (matched != null) {
+            val targetPos = explicitPos
+                ?: matched.tasks.firstOrNull { it.childId == rawId || it.question?.tokenId == rawId || it.approval?.tokenId == rawId }?.position
+                ?: matched.tasks.firstOrNull { it.changes.state == "ready" }?.position
+                ?: matched.tasks.firstOrNull { it.question != null || it.approval != null }?.position
+                ?: matched.tasks.firstOrNull()?.position
+                ?: 1
+            highlightTeamGroup(matched.id)
+            selectTeamTask(matched.id, targetPos)
+        } else {
+            val errorText = when {
+                fetchApiError != null && (fetchApiError.statusCode == 401 || fetchApiError.statusCode == 403) ->
+                    "You don't have permission to open that work."
+                fetchApiError != null && fetchApiError.statusCode == 404 ->
+                    "This work is no longer available."
+                fetchApiError != null ->
+                    formatTeamActionError(fetchApiError).userMessage
+                fetchNetworkError != null ->
+                    "Couldn't load that work while offline."
+                else ->
+                    "This work is no longer available."
+            }
+            _state.update { st ->
+                st.copy(team = st.team.copy(deepLinkError = errorText))
+            }
+        }
+    }
+
+    private fun findTeamGroupByDeepLinkId(groups: List<TeamGroup>, id: String): TeamGroup? {
+        val clean = id.trim()
+        if (clean.isEmpty()) return null
+        groups.firstOrNull { it.id == clean }?.let { return it }
+        groups.firstOrNull { it.id == "child:$clean" }?.let { return it }
+        groups.firstOrNull { g ->
+            g.tasks.any { t ->
+                t.childId == clean || t.question?.tokenId == clean || t.approval?.tokenId == clean
+            }
+        }?.let { return it }
+        return null
+    }
+
+    private fun isStaffUnavailableException(e: Throwable): Boolean {
+        if (e !is AppApiException) return false
+        val code = e.errorCode.trim().lowercase()
+        return code == "staff_unavailable" ||
+            code == "operation_not_exposed" ||
+            code == "operation_not_found" ||
+            e.statusCode == 503 ||
+            e.statusCode == 403
+    }
+
+    private fun runTeamAction(
+        busyKey: String,
+        groupId: String,
+        detailNotice: String? = null,
+        block: suspend () -> Unit,
+    ) {
+        if (_state.value.team.busyActionKey != null) return
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { st ->
+                st.copy(
+                    team = st.team.copy(
+                        busyActionKey = busyKey,
+                        actionErrorsByGroup = st.team.actionErrorsByGroup - groupId,
+                        detailActionError = null,
+                        detailActionNotice = null,
+                    ),
+                )
+            }
+            try {
+                block()
+                if (!detailNotice.isNullOrBlank()) {
+                    _state.update { st ->
+                        st.copy(team = st.team.copy(detailActionNotice = detailNotice))
+                    }
+                }
+                refreshTeamGroupsInternal(
+                    paired = paired,
+                    activeSessionId = _state.value.activeSessionId.takeIf { it.isNotBlank() },
+                    silent = true,
+                )
+                val sel = _state.value.team.selectedTask
+                if (sel != null && sel.groupId == groupId) {
+                    loadTeamTaskDetailInternal(paired, sel.groupId, sel.position, silent = true)
+                }
+                inboxRefresher.trigger()
+                sessionInboxRefresher.trigger()
+                sessionsRefresher.trigger()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: dev.aura.mobile.security.BiometricCancelledException) {
+                // User cancelled biometric confirmation cleanly.
+            } catch (e: Exception) {
+                val formatted = formatTeamActionError(e)
+                _state.update { st ->
+                    st.copy(
+                        team = st.team.copy(
+                            actionErrorsByGroup = st.team.actionErrorsByGroup + (groupId to formatted),
+                            detailActionError = if (st.team.selectedTask?.groupId == groupId) formatted else st.team.detailActionError,
+                        ),
+                    )
+                }
+            } finally {
+                _state.update { st ->
+                    if (st.team.busyActionKey == busyKey) {
+                        st.copy(team = st.team.copy(busyActionKey = null))
+                    } else {
+                        st
+                    }
+                }
+            }
+        }
+    }
+
+    fun stopTeamGroup(group: TeamGroup) {
+        val ops = operationCoordinator ?: return
+        val sessionId = group.sessionId.takeIf { it.isNotBlank() }
+        runTeamAction(busyKey = "stop:${group.id}", groupId = group.id, detailNotice = "Stopped.") {
+            val synthChildId = extractChildIdFromSyntheticGroup(group.id)
+            if (synthChildId != null) {
+                try {
+                    ops.execute(
+                        operationId = "staff.cancel",
+                        input = buildJsonObject { put("child_id", synthChildId) },
+                        sessionId = sessionId,
+                    )
+                } catch (e: Exception) {
+                    if (!isStaffUnavailableException(e)) throw e
+                    ops.execute(
+                        operationId = "children.cancel",
+                        input = buildJsonObject { put("id", synthChildId) },
+                        sessionId = sessionId,
+                    )
+                }
+            } else {
+                ops.execute(
+                    operationId = "staff.cancel",
+                    input = buildJsonObject { put("group_id", group.id) },
+                    sessionId = sessionId,
+                )
+            }
+        }
+    }
+
+    fun stopTeamTask(group: TeamGroup, task: TeamTask) {
+        if (task.childId.isBlank()) {
+            stopTeamGroup(group)
+            return
+        }
+        val ops = operationCoordinator ?: return
+        val sessionId = group.sessionId.takeIf { it.isNotBlank() }
+        runTeamAction(busyKey = "stop:${group.id}", groupId = group.id, detailNotice = "Stopped.") {
+            try {
+                ops.execute(
+                    operationId = "staff.cancel",
+                    input = buildJsonObject { put("child_id", task.childId) },
+                    sessionId = sessionId,
+                )
+            } catch (e: Exception) {
+                if (extractChildIdFromSyntheticGroup(group.id) == null || !isStaffUnavailableException(e)) throw e
+                ops.execute(
+                    operationId = "children.cancel",
+                    input = buildJsonObject { put("id", task.childId) },
+                    sessionId = sessionId,
+                )
+            }
+        }
+    }
+
+    fun stopAllTeamWork(sessionId: String? = null) {
+        val ops = operationCoordinator ?: return
+        val paired = _state.value.paired ?: return
+        if (_state.value.team.stoppingAll) return
+        scope.launch {
+            _state.update { st ->
+                st.copy(team = st.team.copy(stoppingAll = true, stopAllError = null))
+            }
+            try {
+                if (!sessionId.isNullOrBlank()) {
+                    ops.execute(
+                        operationId = "staff.cancel",
+                        input = buildJsonObject { put("all", true) },
+                        sessionId = sessionId,
+                    )
+                } else {
+                    ops.execute(
+                        operationId = "staff.cancel",
+                        input = buildJsonObject {
+                            put("all", true)
+                            put("everywhere", true)
+                        },
+                    )
+                }
+                refreshTeamGroupsInternal(
+                    paired = paired,
+                    activeSessionId = _state.value.activeSessionId.takeIf { it.isNotBlank() },
+                    silent = true,
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                _state.update { st ->
+                    st.copy(team = st.team.copy(stopAllError = formatTeamActionError(e)))
+                }
+            } finally {
+                _state.update { st ->
+                    st.copy(team = st.team.copy(stoppingAll = false))
+                }
+            }
+        }
+    }
+
+    fun finishTeamGroup(group: TeamGroup) {
+        val ops = operationCoordinator ?: return
+        val sessionId = group.sessionId.takeIf { it.isNotBlank() }
+        runTeamAction(busyKey = "finish:${group.id}", groupId = group.id, detailNotice = "Finishing now.") {
+            ops.execute(
+                operationId = "staff.finish",
+                input = buildJsonObject { put("group_id", group.id) },
+                sessionId = sessionId,
+            )
+        }
+    }
+
+    fun extendTeamGroup(group: TeamGroup, amountMicros: Long = DEFAULT_TEAM_EXTEND_MICROS) {
+        val ops = operationCoordinator ?: return
+        val sessionId = group.sessionId.takeIf { it.isNotBlank() }
+        runTeamAction(busyKey = "extend:${group.id}", groupId = group.id, detailNotice = "Allowed $1 more.") {
+            ops.execute(
+                operationId = "staff.extend",
+                input = buildJsonObject {
+                    put("group_id", group.id)
+                    put("amount_micros", amountMicros)
+                },
+                sessionId = sessionId,
+            )
+        }
+    }
+
+    fun retryTeamGroup(group: TeamGroup, positions: List<Int>? = null) {
+        val ops = operationCoordinator ?: return
+        val sessionId = group.sessionId.takeIf { it.isNotBlank() }
+        runTeamAction(busyKey = "retry:${group.id}", groupId = group.id, detailNotice = "Started again.") {
+            val input = buildJsonObject {
+                put("group_id", group.id)
+                if (!positions.isNullOrEmpty()) {
+                    put("positions", buildJsonArray { positions.forEach { add(JsonPrimitive(it)) } })
+                }
+            }
+            ops.execute(
+                operationId = "staff.retry",
+                input = input,
+                sessionId = sessionId,
+            )
+        }
+    }
+
+    fun messageTeamTask(group: TeamGroup, childId: String, message: String, interrupt: Boolean) {
+        val clean = message.trim()
+        if (childId.isBlank() || clean.isEmpty()) return
+        val ops = operationCoordinator ?: return
+        val sessionId = group.sessionId.takeIf { it.isNotBlank() }
+        runTeamAction(
+            busyKey = "message:$childId",
+            groupId = group.id,
+            detailNotice = if (interrupt) "Interrupted with your note." else "Sent your note.",
+        ) {
+            ops.execute(
+                operationId = "staff.message",
+                input = buildJsonObject {
+                    put("child_id", childId)
+                    put("message", clean)
+                    put("interrupt", interrupt)
+                    put("background", true)
+                },
+                sessionId = sessionId,
+            )
+            _state.update { st ->
+                val nextSeq = (st.team.followUpSentSeqByChild[childId] ?: 0) + 1
+                st.copy(
+                    team = st.team.copy(
+                        followUpSentSeqByChild = st.team.followUpSentSeqByChild + (childId to nextSeq),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun answerTeamQuestion(group: TeamGroup, tokenId: String, answer: String) {
+        val clean = answer.trim()
+        if (tokenId.isBlank() || clean.isEmpty()) return
+        val paired = _state.value.paired ?: return
+        runTeamAction(busyKey = "answer:$tokenId", groupId = group.id, detailNotice = "Answer sent.") {
+            api.answerClarification(
+                baseUrl = paired.baseUrl,
+                credential = paired.credential,
+                tokenId = tokenId,
+                request = AnswerClarificationRequest(status = "free_text", freeText = clean),
+            )
+            _state.update { st ->
+                val nextSeq = (st.team.questionAnswerSeqByToken[tokenId] ?: 0) + 1
+                st.copy(
+                    team = st.team.copy(
+                        questionAnswerSeqByToken = st.team.questionAnswerSeqByToken + (tokenId to nextSeq),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun resolveTeamApproval(group: TeamGroup, tokenId: String, action: String) {
+        if (tokenId.isBlank()) return
+        val paired = _state.value.paired ?: return
+        val canDecide = _state.value.hasApprovalsCapability && !_state.value.inbox.noApprovalsPermission
+        if (!canDecide) {
+            val err = FormattedTeamActionError(
+                userMessage = InboxCopy.DECIDE_ON_COMPUTER,
+                rawDetail = "capability_denied: approvals",
+            )
+            _state.update { st ->
+                st.copy(
+                    team = st.team.copy(
+                        actionErrorsByGroup = st.team.actionErrorsByGroup + (group.id to err),
+                        detailActionError = if (st.team.selectedTask?.groupId == group.id) err else st.team.detailActionError,
+                    ),
+                )
+            }
+            return
+        }
+        val existingCard = _state.value.approvals.firstOrNull { it.tokenId == tokenId }
+        if (action != "reject" && (existingCard == null || existingCard.fullViewRequired)) {
+            inspectApproval(tokenId)
+            return
+        }
+        runTeamAction(busyKey = "approval:$tokenId:$action", groupId = group.id) {
+            val card = existingCard ?: api.getApproval(paired.baseUrl, paired.credential, tokenId)
+            if (action == "reject") {
+                approvalCoordinator.reject(card = card)
+            } else {
+                approvalCoordinator.approve(card = card, action = action)
+            }
+        }
+    }
+
+    fun mergeTeamChanges(group: TeamGroup, childId: String, strategy: String = "squash") {
+        if (childId.isBlank()) return
+        val canDecide = _state.value.hasApprovalsCapability && !_state.value.inbox.noApprovalsPermission
+        if (!canDecide) {
+            val err = FormattedTeamActionError(
+                userMessage = InboxCopy.DECIDE_ON_COMPUTER,
+                rawDetail = "capability_denied: approvals",
+            )
+            _state.update { st ->
+                st.copy(
+                    team = st.team.copy(
+                        actionErrorsByGroup = st.team.actionErrorsByGroup + (group.id to err),
+                        detailActionError = if (st.team.selectedTask?.groupId == group.id) err else st.team.detailActionError,
+                    ),
+                )
+            }
+            return
+        }
+        val ops = operationCoordinator ?: return
+        val sessionId = group.sessionId.takeIf { it.isNotBlank() }
+        val cleanStrategy = strategy.trim().ifBlank { "squash" }
+        val safeSubtitle = sanitizeTeamText(group.title, 120).ifBlank { "Apply changes to your project" }
+        runTeamAction(
+            busyKey = "merge:$childId",
+            groupId = group.id,
+            detailNotice = "Changes applied to your project.",
+        ) {
+            executeUnlockedInboxOperation(
+                ops = ops,
+                operationId = "children.merge",
+                input = buildJsonObject {
+                    put("id", childId)
+                    put("strategy", cleanStrategy)
+                    put("cleanup", true)
+                },
+                sessionId = sessionId,
+                promptTitle = "Use these changes?",
+                promptSubtitle = safeSubtitle,
+            )
+        }
+    }
+
+    fun discardTeamChanges(group: TeamGroup, childId: String) {
+        if (childId.isBlank()) return
+        val canDecide = _state.value.hasApprovalsCapability && !_state.value.inbox.noApprovalsPermission
+        if (!canDecide) {
+            val err = FormattedTeamActionError(
+                userMessage = InboxCopy.DECIDE_ON_COMPUTER,
+                rawDetail = "capability_denied: approvals",
+            )
+            _state.update { st ->
+                st.copy(
+                    team = st.team.copy(
+                        actionErrorsByGroup = st.team.actionErrorsByGroup + (group.id to err),
+                        detailActionError = if (st.team.selectedTask?.groupId == group.id) err else st.team.detailActionError,
+                    ),
+                )
+            }
+            return
+        }
+        val ops = operationCoordinator ?: return
+        val sessionId = group.sessionId.takeIf { it.isNotBlank() }
+        val safeSubtitle = sanitizeTeamText(group.title, 120).ifBlank { "Discard separate copy changes" }
+        runTeamAction(
+            busyKey = "discard:$childId",
+            groupId = group.id,
+            detailNotice = "Changes thrown away.",
+        ) {
+            executeUnlockedInboxOperation(
+                ops = ops,
+                operationId = "children.discard",
+                input = buildJsonObject {
+                    put("id", childId)
+                    put("force", true)
+                },
+                sessionId = sessionId,
+                promptTitle = "Throw away changes?",
+                promptSubtitle = safeSubtitle,
+            )
+        }
+    }
+
+    fun inspectTeamChanges(group: TeamGroup, task: TeamTask) {
+        val childId = task.childId.trim()
+        if (childId.isEmpty()) return
+        val ops = operationCoordinator ?: return
+        val safeTitle = sanitizeTeamText(task.title, 160).ifBlank { sanitizeTeamText(group.title, 200) }.ifBlank { "Changes preview" }
+        _state.update { st ->
+            st.copy(
+                team = st.team.copy(
+                    diffSheet = TeamDiffSheetState(
+                        childId = childId,
+                        title = safeTitle,
+                        loading = true,
+                    ),
+                ),
+            )
+        }
+        scope.launch {
+            try {
+                val outcome = ops.execute(
+                    operationId = "children.diff",
+                    input = buildJsonObject {
+                        put("id", childId)
+                        put("max_bytes", 65_536)
+                    },
+                    sessionId = group.sessionId.takeIf { it.isNotBlank() },
+                )
+                val data = (outcome as? OperationExecuteOutcome.Completed)?.result?.data
+                val parsed = data?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<ChildDiffOutput>(it) }.getOrNull()
+                }
+                _state.update { st ->
+                    val cur = st.team.diffSheet ?: return@update st
+                    if (cur.childId != childId) return@update st
+                    st.copy(
+                        team = st.team.copy(
+                            diffSheet = cur.copy(
+                                loading = false,
+                                diff = parsed,
+                                error = if (parsed == null) "Couldn't read the changes." else null,
+                            ),
+                        ),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                val formatted = formatTeamActionError(e)
+                _state.update { st ->
+                    val cur = st.team.diffSheet ?: return@update st
+                    if (cur.childId != childId) return@update st
+                    st.copy(
+                        team = st.team.copy(
+                            diffSheet = cur.copy(loading = false, error = formatted.userMessage),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissTeamDiffSheet() {
+        _state.update { st -> st.copy(team = st.team.copy(diffSheet = null)) }
+    }
+
+    fun readPrivateTeamTask(group: TeamGroup, task: TeamTask) {
+        if (task.childId.isBlank()) {
+            selectTeamTask(group.id, task.position)
+            return
+        }
+        val paired = _state.value.paired ?: return
+        runTeamAction(busyKey = "read:${task.childId}", groupId = group.id) {
+            val detail = api.getTeamTaskDetail(paired.baseUrl, paired.credential, task.childId, limit = 50)
+            val text = sanitizeTeamMultiline(
+                detail.output.takeIf { it.isNotBlank() }
+                    ?: task.preview.takeIf { it.isNotBlank() }
+                    ?: "No output saved.",
+                16_000,
+            )
+            _state.update { st ->
+                st.copy(
+                    team = st.team.copy(
+                        inlinePrivateOutputs = st.team.inlinePrivateOutputs + (
+                            group.id to TeamInlinePrivateOutput(
+                                groupId = group.id,
+                                title = sanitizeTeamText(task.title, 160),
+                                output = text,
+                            )
+                        ),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun closeInlinePrivateOutput(groupId: String) {
+        _state.update { st ->
+            st.copy(
+                team = st.team.copy(
+                    inlinePrivateOutputs = st.team.inlinePrivateOutputs - groupId,
+                ),
+            )
+        }
     }
 }

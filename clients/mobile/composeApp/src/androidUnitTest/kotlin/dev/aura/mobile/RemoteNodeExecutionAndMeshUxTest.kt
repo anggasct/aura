@@ -105,7 +105,7 @@ class RemoteNodeExecutionAndMeshUxTest {
         }
         assertEquals(
             setOf(
-                WorkspaceModuleId.LIVE_AGENTS,
+                WorkspaceModuleId.TEAM,
                 WorkspaceModuleId.PLUGINS_HUB,
                 WorkspaceModuleId.LIVE_CANVAS,
                 WorkspaceModuleId.OPERATIONS_HUB,
@@ -128,7 +128,7 @@ class RemoteNodeExecutionAndMeshUxTest {
 
         val hubItems = buildWorkspaceHubItems(
             WorkspaceHubState(
-                showLiveAgents = true,
+                showTeam = true,
                 showLiveCanvas = true,
                 showOperationsHub = true,
                 showActiveNodes = true,
@@ -145,7 +145,7 @@ class RemoteNodeExecutionAndMeshUxTest {
 
     @Test
     fun backNavigationReturnsToCanonicalParentRoute() {
-        assertEquals(AppRoute.WORKSPACE_HUB, defaultBackRouteFor(AppRoute.LIVE_AGENTS))
+        assertEquals(AppRoute.WORKSPACE_HUB, defaultBackRouteFor(AppRoute.TEAM))
         assertEquals(AppRoute.WORKSPACE_HUB, defaultBackRouteFor(AppRoute.OPERATIONS))
         assertEquals(AppRoute.WORKSPACE_HUB, defaultBackRouteFor(AppRoute.ACTIVE_NODES))
         assertEquals(AppRoute.WORKSPACE_HUB, defaultBackRouteFor(AppRoute.SMART_HOME))
@@ -159,8 +159,8 @@ class RemoteNodeExecutionAndMeshUxTest {
         assertEquals(AppRoute.SETTINGS, defaultBackRouteFor(AppRoute.PRIVACY_EDGE))
         assertEquals(AppRoute.SETTINGS, defaultBackRouteFor(AppRoute.INTEGRATIONS))
 
-        assertEquals(AppRoute.CHAT, resolveBackRoute(AppRoute.LIVE_AGENTS, AppRoute.CHAT))
-        assertEquals(AppRoute.WORKSPACE_HUB, resolveBackRoute(AppRoute.LIVE_AGENTS, AppRoute.WORKSPACE_HUB))
+        assertEquals(AppRoute.CHAT, resolveBackRoute(AppRoute.TEAM, AppRoute.CHAT))
+        assertEquals(AppRoute.WORKSPACE_HUB, resolveBackRoute(AppRoute.TEAM, AppRoute.WORKSPACE_HUB))
         assertEquals(AppRoute.SETTINGS, resolveBackRoute(AppRoute.MESH_SYNC, null))
         assertEquals(AppRoute.SETTINGS, resolveBackRoute(AppRoute.MESH_SYNC, AppRoute.MESH_SYNC))
         assertEquals(AppRoute.SETTINGS, resolveBackRoute(AppRoute.FIDUCIARY_CENTER, AppRoute.FIDUCIARY_CENTER))

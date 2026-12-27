@@ -66,6 +66,7 @@ import dev.aura.mobile.protocol.ListApprovalsResponse
 import dev.aura.mobile.protocol.ListClarificationsResponse
 import dev.aura.mobile.protocol.ListProjectsResponse
 import dev.aura.mobile.protocol.ListSessionsResponse
+import dev.aura.mobile.protocol.MemoryAboutTimezoneResponse
 import dev.aura.mobile.protocol.NodeArtifactUploadResponse
 import dev.aura.mobile.protocol.NodeAuditResponse
 import dev.aura.mobile.protocol.NodeCapabilitiesResponse
@@ -154,6 +155,9 @@ import dev.aura.mobile.protocol.SystemUpdateCheckResponse
 import dev.aura.mobile.protocol.SystemUpdateJobAcceptedResponse
 import dev.aura.mobile.protocol.SystemUpdateRollbackRequest
 import dev.aura.mobile.protocol.SystemUpdateStatusResponse
+import dev.aura.mobile.protocol.TeamGroup
+import dev.aura.mobile.protocol.TeamGroupsResponse
+import dev.aura.mobile.protocol.TeamTaskDetailResponse
 import dev.aura.mobile.protocol.DiscoverModelsRequest
 import dev.aura.mobile.protocol.DiscoverModelsResponse
 import dev.aura.mobile.protocol.TestConnectionRequest
@@ -1559,6 +1563,67 @@ class AuraApiClient(
             parameter("limit", limit.coerceIn(1, 200))
         }
         return decodeOrThrow(response)
+    }
+
+    suspend fun listTeamGroups(
+        baseUrl: String,
+        credential: String,
+        view: String? = null,
+        sessionId: String? = null,
+        limit: Int? = null,
+    ): TeamGroupsResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/team/groups"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (!view.isNullOrBlank()) parameter("view", view)
+            if (!sessionId.isNullOrBlank()) parameter("session_id", sessionId)
+            if (limit != null && limit > 0) parameter("limit", limit.coerceIn(1, 100))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun getTeamGroup(
+        baseUrl: String,
+        credential: String,
+        groupId: String,
+    ): TeamGroup {
+        val cleanId = groupId.trim()
+        require(cleanId.isNotEmpty() && '/' !in cleanId) { "invalid group_id" }
+        val encodedId = cleanId.encodeURLPathPart()
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/team/groups/$encodedId"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun getTeamTaskDetail(
+        baseUrl: String,
+        credential: String,
+        childId: String,
+        limit: Int = 50,
+    ): TeamTaskDetailResponse {
+        val cleanId = childId.trim()
+        require(cleanId.isNotEmpty() && '/' !in cleanId) { "invalid child_id" }
+        val encodedId = cleanId.encodeURLPathPart()
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/team/tasks/$encodedId"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (limit > 0) parameter("limit", limit.coerceIn(1, 200))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun getMemoryAboutTimezone(
+        baseUrl: String,
+        credential: String,
+    ): String {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/memory?limit=1"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        val decoded: MemoryAboutTimezoneResponse = decodeOrThrow(response)
+        return decoded.about?.timezone?.trim().orEmpty()
     }
 
     suspend fun getSetupStatus(baseUrl: String): SetupStatusResponse {

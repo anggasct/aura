@@ -45,7 +45,7 @@ const val HUB_SCREEN_TITLE: String = "Hub"
 const val OPERATIONS_MODULE_LABEL: String = "Operations"
 
 enum class WorkspaceModuleId {
-    LIVE_AGENTS,
+    TEAM,
     PLUGINS_HUB,
     LIVE_CANVAS,
     OPERATIONS_HUB,
@@ -57,10 +57,10 @@ enum class WorkspaceModuleId {
 
 @Immutable
 data class WorkspaceHubState(
-    val showLiveAgents: Boolean = true,
-    val liveAgentsCount: Int = 0,
-    val liveAgentsAlert: Boolean = false,
-    val liveAgentsStatusLabel: String? = null,
+    val showTeam: Boolean = true,
+    val teamCount: Int = 0,
+    val teamAlert: Boolean = false,
+    val teamStatusLabel: String? = null,
     val showPluginsHub: Boolean = true,
     val installedPluginsCount: Int = 0,
     val showLiveCanvas: Boolean = false,
@@ -90,7 +90,7 @@ data class WorkspaceHubItem(
 
 fun workspaceAttentionCount(state: WorkspaceHubState): Int {
     var total = 0
-    if (state.showLiveAgents) total += state.liveAgentsCount.coerceAtLeast(0)
+    if (state.showTeam) total += state.teamCount.coerceAtLeast(0)
     if (state.showLiveCanvas) total += state.canvasPanelCount.coerceAtLeast(0)
     if (state.showOperationsHub) total += state.pendingHandoffsCount.coerceAtLeast(0)
     if (state.showActiveNodes) total += state.haltedNodesCount.coerceAtLeast(0)
@@ -98,20 +98,20 @@ fun workspaceAttentionCount(state: WorkspaceHubState): Int {
 }
 
 fun buildWorkspaceHubItems(state: WorkspaceHubState): List<WorkspaceHubItem> = buildList {
-    if (state.showLiveAgents) {
-        val subtitle = state.liveAgentsStatusLabel?.takeIf { it.isNotBlank() }
-            ?: if (state.liveAgentsCount > 0) {
-                "${state.liveAgentsCount} active"
+    if (state.showTeam) {
+        val subtitle = state.teamStatusLabel?.takeIf { it.isNotBlank() }
+            ?: if (state.teamCount > 0) {
+                "${state.teamCount} working"
             } else {
-                "Command runs & specialists"
+                "Big jobs & personas"
             }
         add(
             WorkspaceHubItem(
-                id = WorkspaceModuleId.LIVE_AGENTS,
-                title = "Live Agents",
+                id = WorkspaceModuleId.TEAM,
+                title = "Team",
                 subtitle = subtitle,
-                badgeCount = state.liveAgentsCount,
-                isAlert = state.liveAgentsAlert,
+                badgeCount = state.teamCount,
+                isAlert = state.teamAlert,
             ),
         )
     }
@@ -211,7 +211,7 @@ fun buildWorkspaceHubItems(state: WorkspaceHubState): List<WorkspaceHubItem> = b
 }
 
 private fun WorkspaceModuleId.icon(): ImageVector = when (this) {
-    WorkspaceModuleId.LIVE_AGENTS -> AuraIcons.Activity
+    WorkspaceModuleId.TEAM -> AuraIcons.Users
     WorkspaceModuleId.PLUGINS_HUB -> AuraIcons.Sparkles
     WorkspaceModuleId.LIVE_CANVAS -> AuraIcons.Layers
     WorkspaceModuleId.OPERATIONS_HUB -> AuraIcons.Terminal

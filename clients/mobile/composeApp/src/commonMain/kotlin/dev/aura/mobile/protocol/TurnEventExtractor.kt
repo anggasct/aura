@@ -35,9 +35,13 @@ data class WakeupEventInfo(
     val tokenId: String? = null,
     val jobId: String? = null,
     val jobState: String? = null,
+    val groupId: String? = null,
+    val groupTitle: String? = null,
+    val groupState: String? = null,
 ) {
     val isError: Boolean
         get() = when (source) {
+            "group_result" -> groupState.equals("failed", ignoreCase = true)
             "child_result" -> childState.equals("failed", ignoreCase = true) ||
                 childState.equals("deadline_exceeded", ignoreCase = true)
             "exec_result" -> jobState.equals("failed", ignoreCase = true) ||
@@ -86,10 +90,23 @@ object TurnEventExtractor {
             tokenId = wakeupObj["token_id"].asStringOrNull()?.trim()?.ifBlank { null },
             jobId = wakeupObj["job_id"].asStringOrNull()?.trim()?.ifBlank { null },
             jobState = wakeupObj["job_state"].asStringOrNull()?.trim()?.ifBlank { null },
+            groupId = wakeupObj["group_id"].asStringOrNull()?.trim()?.ifBlank { null },
+            groupTitle = (wakeupObj["group_title"] ?: wakeupObj["title"]).asStringOrNull()?.trim()?.ifBlank { null },
+            groupState = (wakeupObj["group_state"] ?: wakeupObj["state"]).asStringOrNull()?.trim()?.ifBlank { null },
         )
     }
 
     fun formatWakeupSummary(wakeup: WakeupEventInfo): String {
+        if (wakeup.source == "group_result") {
+            val title = wakeup.groupTitle ?: "Team work"
+            return when (wakeup.groupState?.lowercase()) {
+                null, "", "done" -> "$title finished"
+                "partial" -> "$title finished with some issues"
+                "failed" -> "$title didn't finish"
+                "cancelled" -> "$title stopped"
+                else -> "$title updated"
+            }
+        }
         val label = wakeup.specialistName
             ?: wakeup.specialistId
             ?: "Specialist"
@@ -269,6 +286,48 @@ object TurnEventExtractor {
             }
         }
         return names
+    }
+
+    fun extractDelegatedGroupIds(event: TurnEvent): List<String> {
+        if (event.kind == "tool.completed") return emptyList()
+        val obj = event.payload as? JsonObject ?: return emptyList()
+        val ids = mutableListOf<String>()
+        val contentObj = obj["content"] as? JsonObject
+        if (contentObj != null) {
+            collectDelegatedGroupIdsFromParts(contentObj["parts"] as? JsonArray, ids)
+        }
+        collectDelegatedGroupIdsFromParts(obj["parts"] as? JsonArray, ids)
+        return ids.distinct()
+    }
+
+    fun extractGroupIdFromJson(element: JsonElement?): String? {
+        val obj = element as? JsonObject ?: return null
+        obj["group_id"].asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        (obj["data"] as? JsonObject)?.get("group_id").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        (obj["result"] as? JsonObject)?.get("group_id").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        for (field in listOf("output", "result")) {
+            val raw = obj[field].asStringOrNull()?.trim()
+            if (!raw.isNullOrEmpty() && raw.startsWith("{")) {
+                val parsed = runCatching { AuraWireJson.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+                parsed?.get("group_id").asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun collectDelegatedGroupIdsFromParts(parts: JsonArray?, out: MutableList<String>) {
+        if (parts == null) return
+        for (part in parts) {
+            val po = part as? JsonObject ?: continue
+            val respObj = po["functionResponse"] as? JsonObject ?: continue
+            val name = respObj["name"].asStringOrNull()?.trim()?.lowercase().orEmpty()
+            if (name != "aura_staff_delegate" && name != "staff.delegate" && name != "spawn_child") continue
+            val groupId = extractGroupIdFromJson(respObj["response"])
+                ?: extractGroupIdFromJson(respObj)
+            if (!groupId.isNullOrBlank()) {
+                out.add(groupId)
+            }
+        }
     }
 
     fun extractImageArtifactIds(event: TurnEvent): List<String> {

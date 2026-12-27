@@ -51,8 +51,8 @@ class MobileUxCraftTest {
     @Test
     fun workspaceHubRespectsCapabilityGatesAndAggregatesAttentionBadges() {
         val state = WorkspaceHubState(
-            showLiveAgents = true,
-            liveAgentsCount = 2,
+            showTeam = true,
+            teamCount = 2,
             showLiveCanvas = true,
             canvasPanelCount = 1,
             showOperationsHub = true,
@@ -70,7 +70,7 @@ class MobileUxCraftTest {
         val ids = items.map { it.id }
         assertEquals(
             listOf(
-                WorkspaceModuleId.LIVE_AGENTS,
+                WorkspaceModuleId.TEAM,
                 WorkspaceModuleId.PLUGINS_HUB,
                 WorkspaceModuleId.LIVE_CANVAS,
                 WorkspaceModuleId.OPERATIONS_HUB,

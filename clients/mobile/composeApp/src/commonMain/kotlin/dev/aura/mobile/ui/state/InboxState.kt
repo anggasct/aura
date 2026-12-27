@@ -284,13 +284,13 @@ fun resolveInboxDeepLinkTargets(eventType: String, refId: String): List<Pair<Str
         "proactive_alert" -> when {
             cleanRef.startsWith("live_agents:") -> emptyList()
             cleanRef.startsWith("team_group:") -> {
-                val groupId = cleanRef.removePrefix("team_group:").substringBefore(':').trim()
-                if (groupId.isNotEmpty()) listOf("team_limit" to groupId) else emptyList()
+                val groupId = extractTeamGroupIdFromRef(cleanRef)
+                if (!groupId.isNullOrEmpty()) listOf("team_limit" to groupId) else emptyList()
             }
             else -> listOf("update" to cleanRef)
         }
         "reminder", "update_failed", "job_failed", "turn_completed" -> {
-            if (cleanRef.startsWith("live_agents:")) {
+            if (cleanRef.startsWith("live_agents:") || cleanRef.startsWith("team_group:")) {
                 emptyList()
             } else {
                 listOf("update" to cleanRef)

@@ -401,7 +401,7 @@ class LiveAgentsUxAndVisionTest {
 
         controller.handleDeepLink("live_agents", "")
         runCurrent()
-        assertEquals(dev.aura.mobile.ui.state.AppRoute.LIVE_AGENTS, controller.state.value.route)
+        assertEquals(dev.aura.mobile.ui.state.AppRoute.TEAM, controller.state.value.route)
     }
 
     @Test

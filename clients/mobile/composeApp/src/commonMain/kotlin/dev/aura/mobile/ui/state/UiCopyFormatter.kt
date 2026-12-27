@@ -21,6 +21,9 @@ private val KnownToolLabels: Map<String, String> = mapOf(
     "workflow_start" to "Starting workflow",
     "workflow_list" to "Checking workflows",
     "email_send" to "Sending email",
+    "spawn_child" to "Start team work",
+    "staff_delegate" to "Start team work",
+    "staff_message" to "Message worker",
 )
 
 fun formatToolDisplayName(rawName: String): String {

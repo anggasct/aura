@@ -3,6 +3,8 @@ package dev.aura.mobile.network
 internal expect fun platformClientName(): String
 internal expect fun platformClientVersion(): String
 internal expect fun platformDefaultTimeZoneId(): String
+internal expect fun platformResolveTimeZoneId(timeZoneId: String?): String?
+internal expect fun platformTimezoneOffsetMillis(timeZoneId: String?, epochMillis: Long): Long
 internal expect fun platformFormatLocalTime(timeZoneId: String): String
 internal expect fun platformAvailableTimeZoneIds(): List<String>
 internal expect fun platformOfficialServicesHost(): String
@@ -28,4 +30,9 @@ object ClientRuntimeInfo {
         get() = platformEpochNowMs()
 
     fun formatLocalTime(timeZoneId: String): String = platformFormatLocalTime(timeZoneId)
+
+    fun resolveTimeZoneId(timeZoneId: String?): String? = platformResolveTimeZoneId(timeZoneId)
+
+    fun timezoneOffsetMillis(timeZoneId: String?, epochMillis: Long): Long =
+        platformTimezoneOffsetMillis(timeZoneId, epochMillis)
 }

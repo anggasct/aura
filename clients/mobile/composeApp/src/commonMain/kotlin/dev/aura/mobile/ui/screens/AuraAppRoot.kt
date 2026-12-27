@@ -111,6 +111,8 @@ import dev.aura.mobile.ui.components.PlatformSystemBarEffect
 import dev.aura.mobile.ui.components.RewindSheetContent
 import dev.aura.mobile.ui.components.RunDetailSheetCallbacks
 import dev.aura.mobile.ui.components.RunDetailSheetContent
+import dev.aura.mobile.ui.components.TeamDiffSheet
+import dev.aura.mobile.ui.components.TeamWorkCardCallbacks
 import dev.aura.mobile.ui.components.SkillPickerSheet
 import dev.aura.mobile.ui.components.UpdateAuraAppBlockingScreen
 import dev.aura.mobile.ui.components.UpgradeServerBlockingScreen
@@ -154,10 +156,29 @@ internal fun isHorizontalSubRoute(route: AppRoute): Boolean = when (route) {
     AppRoute.PLUGINS_HUB,
     AppRoute.INTEGRATIONS,
     AppRoute.WORKSPACE_HUB,
-    AppRoute.LIVE_AGENTS,
+    AppRoute.TEAM,
     -> true
     else -> false
 }
+
+private fun buildTeamWorkCardCallbacks(
+    controller: AuraAppController,
+): TeamWorkCardCallbacks = TeamWorkCardCallbacks(
+    onOpenTask = { groupId, position -> controller.selectTeamTask(groupId, position) },
+    onOpenChat = { sessionId -> controller.openSession(sessionId) },
+    onStopGroup = { group -> controller.stopTeamGroup(group) },
+    onFinishGroup = { group -> controller.finishTeamGroup(group) },
+    onExtendGroup = { group -> controller.extendTeamGroup(group) },
+    onRetryGroup = { group -> controller.retryTeamGroup(group) },
+    onAnswerQuestion = { group, tokenId, answer -> controller.answerTeamQuestion(group, tokenId, answer) },
+    onResolveApproval = { group, tokenId, action -> controller.resolveTeamApproval(group, tokenId, action) },
+    onInspectApproval = { tokenId -> controller.inspectApproval(tokenId) },
+    onMergeChanges = { group, childId, strategy -> controller.mergeTeamChanges(group, childId, strategy) },
+    onInspectChanges = { group, task -> controller.inspectTeamChanges(group, task) },
+    onDiscardChanges = { group, childId -> controller.discardTeamChanges(group, childId) },
+    onReadPrivate = { group, task -> controller.readPrivateTeamTask(group, task) },
+    onClosePrivateOutput = { groupId -> controller.closeInlinePrivateOutput(groupId) },
+)
 
 private fun buildInboxItemCardCallbacks(
     controller: AuraAppController,
@@ -321,6 +342,7 @@ fun AuraAppRoot(
             state.fiduciaryCenter.showEstateCheckinSheet ||
             state.operationsHub.memorySovereign.inspectingPlaybook != null ||
             state.inbox.rewindPreview != null ||
+            state.team.diffSheet != null ||
             drawerState.isOpen ||
             state.route == AppRoute.SETTINGS ||
             state.route == AppRoute.PROJECTS ||
@@ -329,7 +351,7 @@ fun AuraAppRoot(
             state.route == AppRoute.SETUP_WIZARD ||
             state.route == AppRoute.WORKSPACE_HUB ||
             state.route == AppRoute.INBOX ||
-            state.route == AppRoute.LIVE_AGENTS ||
+            state.route == AppRoute.TEAM ||
             state.route == AppRoute.OPERATIONS ||
             state.route == AppRoute.PLUGINS_HUB ||
             state.route == AppRoute.ACTIVE_NODES ||
@@ -378,7 +400,11 @@ fun AuraAppRoot(
             state.fiduciaryCenter.showEstateCheckinSheet -> controller.dismissEstateCheckinSheet()
             state.operationsHub.memorySovereign.inspectingPlaybook != null -> controller.dismissPlaybookSheet()
             state.inbox.rewindPreview != null -> controller.dismissInboxRewindPreview()
+            state.team.diffSheet != null -> controller.dismissTeamDiffSheet()
             drawerState.isOpen -> scope.launch { drawerState.close() }
+            state.route == AppRoute.TEAM && state.team.selectedTask != null -> {
+                controller.clearSelectedTeamTask()
+            }
             state.route == AppRoute.VOICE -> {
                 callbacks.onStopVoicePlayback()
                 callbacks.onStopTalkScreenShare()
@@ -468,12 +494,12 @@ fun AuraAppRoot(
                                             .togetherWith(fadeOut(tween(170)) + slideOutVertically(animSpec) { it / 8 })
                                     }
                                     (initialState == AppRoute.CHAT && isHorizontalSubRoute(targetState)) ||
-                                        (initialState == AppRoute.WORKSPACE_HUB && targetState == AppRoute.LIVE_AGENTS) -> {
+                                        (initialState == AppRoute.WORKSPACE_HUB && targetState == AppRoute.TEAM) -> {
                                         (fadeIn(tween(200)) + slideInHorizontally(animSpec) { it / 10 })
                                             .togetherWith(fadeOut(tween(150)) + slideOutHorizontally(animSpec) { -it / 14 })
                                     }
                                     (isHorizontalSubRoute(initialState) && targetState == AppRoute.CHAT) ||
-                                        (initialState == AppRoute.LIVE_AGENTS && targetState == AppRoute.WORKSPACE_HUB) -> {
+                                        (initialState == AppRoute.TEAM && targetState == AppRoute.WORKSPACE_HUB) -> {
                                         (fadeIn(tween(200)) + slideInHorizontally(animSpec) { -it / 10 })
                                             .togetherWith(fadeOut(tween(150)) + slideOutHorizontally(animSpec) { it / 14 })
                                     }
@@ -785,6 +811,15 @@ fun AuraAppRoot(
                 }
             }
 
+            TeamDiffSheet(
+                sheet = state.team.diffSheet,
+                onDismiss = { controller.dismissTeamDiffSheet() },
+                onCopyDiff = { text ->
+                    callbacks.onCopyText(text)
+                    controller.showToast("Copied")
+                },
+            )
+
             AuraModalBottomSheet(
                 visible = state.rewindSheet != null,
                 onDismiss = { controller.dismissRewindSheet() },
@@ -1046,7 +1081,7 @@ private fun AuraRouteScreenContent(
         AppRoute.ONBOARDING,
         AppRoute.SIGNED_OUT_REVOKED,
         AppRoute.INBOX,
-        AppRoute.LIVE_AGENTS,
+        AppRoute.TEAM,
         AppRoute.VOICE,
         AppRoute.WORKSPACE_HUB,
         -> AuraCoreRouteScreen(
@@ -1208,26 +1243,41 @@ private fun AuraCoreRouteScreen(
             InboxScreen(state = state, callbacks = inboxCallbacks)
         }
 
-        AppRoute.LIVE_AGENTS -> {
-            LiveAgentsScreen(
-                state = state,
-                callbacks = LiveAgentsCallbacks(
+        AppRoute.TEAM -> {
+            val teamCardCallbacks = remember(controller) { buildTeamWorkCardCallbacks(controller) }
+            val teamCallbacks = remember(controller, callbacks, teamCardCallbacks) {
+                TeamScreenCallbacks(
                     onBack = { controller.navigateBack() },
-                    onRefresh = { controller.refreshActivityRuns() },
-                    onSelectFilterKind = { controller.setActivityFilterKind(it) },
-                    onSelectScopeFilter = { controller.setActivityScopeFilter(it) },
-                    onToggleShowTerminal = { controller.setActivityShowTerminal(it) },
-                    onOpenRunDetail = { run, tab -> controller.openRunDetail(run, tab) },
-                    onOpenWorkerDetail = { parent, worker -> controller.openWorkerDetail(parent, worker) },
-                    onAnswerStaffClarification = { tokenId, answer, onSuccess ->
-                        controller.answerStaffClarification(tokenId, answer, onSuccess)
-                    },
-                    onOpenSession = { sid ->
-                        controller.openSession(sid)
+                    onReload = { controller.refreshTeamGroups() },
+                    onStopEverything = { controller.stopAllTeamWork() },
+                    onSelectTask = { groupId, position -> controller.selectTeamTask(groupId, position) },
+                    onClearSelectedTask = { controller.clearSelectedTeamTask() },
+                    onOpenChat = { sid -> controller.openSession(sid) },
+                    onStartChat = {
+                        controller.newSession()
                         controller.navigate(AppRoute.CHAT)
                     },
-                ),
-            )
+                    onOpenPersonas = {
+                        controller.openConfigControl(ConfigSectionTab.PERSONAS_STAFF, returnTo = AppRoute.TEAM)
+                    },
+                    onToggleShowAllFinished = { controller.toggleShowAllFinishedTeam() },
+                    onResetShowAllFinished = { controller.resetShowAllFinishedTeam() },
+                    onStopTask = { group, task -> controller.stopTeamTask(group, task) },
+                    onRetryTask = { group, task ->
+                        val positions = if (group.state.equals("cancelled", ignoreCase = true)) null else listOf(task.position)
+                        controller.retryTeamGroup(group, positions)
+                    },
+                    onMessageTask = { group, childId, message, interrupt ->
+                        controller.messageTeamTask(group, childId, message, interrupt)
+                    },
+                    onCopyDiagnostics = { payload ->
+                        callbacks.onCopyText(payload)
+                        controller.showToast("Copied diagnostics")
+                    },
+                    cardCallbacks = teamCardCallbacks,
+                )
+            }
+            TeamScreen(state = state, callbacks = teamCallbacks)
         }
 
         AppRoute.VOICE -> {
@@ -1308,7 +1358,7 @@ private fun AuraCoreRouteScreen(
                 onOpenLinkWebSession = { controller.openLinkWebSessionSheet() },
                 onSelectModule = { module ->
                     when (module) {
-                        WorkspaceModuleId.LIVE_AGENTS -> controller.openLiveAgents(returnTo = AppRoute.WORKSPACE_HUB)
+                        WorkspaceModuleId.TEAM -> controller.openTeam(returnTo = AppRoute.WORKSPACE_HUB)
                         WorkspaceModuleId.PLUGINS_HUB -> controller.openPluginsHub(returnTo = AppRoute.WORKSPACE_HUB)
                         WorkspaceModuleId.LIVE_CANVAS -> {
                             controller.navigate(AppRoute.CHAT)
@@ -2033,6 +2083,10 @@ private fun AuraChatRouteScreen(
                     scope.launch { drawerState.close() }
                     controller.navigate(AppRoute.INBOX)
                 },
+                onOpenTeam = {
+                    scope.launch { drawerState.close() }
+                    controller.openTeam(returnTo = AppRoute.CHAT)
+                },
                 onOpenWorkspaceHub = {
                     scope.launch { drawerState.close() }
                     controller.navigate(AppRoute.WORKSPACE_HUB)
@@ -2121,7 +2175,7 @@ private fun AuraChatRouteScreen(
                     controller.refreshNodeTargets()
                 },
                 onOpenRewind = { controller.openRewindSheet() },
-                onOpenLiveAgents = { controller.openLiveAgents(returnTo = AppRoute.CHAT) },
+                onOpenLiveAgents = { controller.openTeam(returnTo = AppRoute.CHAT) },
                 onOpenRunDetail = { run, tab -> controller.openRunDetail(run, tab) },
                 onRetryFailedRun = { run, higherBudget -> controller.retryFailedRun(run, higherBudget) },
                 onOpenSkillPicker = onOpenSkillSheet,
@@ -2140,6 +2194,10 @@ private fun AuraChatRouteScreen(
                     controller.openConfigControl(ConfigSectionTab.MODELS_BUDGET, returnTo = AppRoute.CHAT)
                 },
                 onDismissAskAbout = { controller.clearActiveAskAboutDraft() },
+                onJumpToTeamChatGroup = { sessionId, groupId ->
+                    controller.jumpToTeamChatGroup(sessionId, groupId)
+                },
+                teamCardCallbacks = buildTeamWorkCardCallbacks(controller),
                 inboxCardCallbacks = buildInboxItemCardCallbacks(controller, callbacks),
             ),
         )

@@ -14,6 +14,7 @@ import dev.aura.mobile.protocol.NodeEventFrame
 import dev.aura.mobile.protocol.NodeGeofence
 import dev.aura.mobile.protocol.NodeNotificationFilter
 import dev.aura.mobile.protocol.SessionSummary
+import dev.aura.mobile.protocol.TeamCachedSnapshot
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.security.AndroidSecureCredentialStore
 import kotlinx.coroutines.Dispatchers
@@ -551,6 +552,32 @@ class AndroidEncryptedLocalStore(
         }
     }
 
+    override suspend fun saveTeamSnapshot(snapshot: TeamCachedSnapshot) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val cv = ContentValues().apply {
+                put("id", "default")
+                put("payload_json", AuraWireJson.encodeToString(TeamCachedSnapshot.serializer(), snapshot))
+                put("updated_at_ms", snapshot.updatedAtMs)
+            }
+            db().insertWithOnConflict("team_groups_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            Unit
+        }
+    }
+
+    override suspend fun loadTeamSnapshot(): TeamCachedSnapshot? = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            db().rawQuery(
+                "SELECT payload_json FROM team_groups_cache WHERE id = 'default'",
+                null,
+            ).use { c ->
+                if (!c.moveToFirst()) return@use null
+                runCatching {
+                    AuraWireJson.decodeFromString(TeamCachedSnapshot.serializer(), c.getString(0))
+                }.getOrNull()
+            }
+        }
+    }
+
     override suspend fun upsertMeshKeyEpoch(record: MeshKeyEpochRecord) = mutex.withLock {
         withContext(Dispatchers.IO) {
             val cv = ContentValues().apply {
@@ -780,6 +807,7 @@ class AndroidEncryptedLocalStore(
                     }
                 }
                 d.delete("inbox_snapshot_cache", null, null)
+                d.delete("team_groups_cache", null, null)
                 d.setTransactionSuccessful()
             } finally {
                 d.endTransaction()
@@ -964,6 +992,9 @@ class AndroidEncryptedLocalStore(
             )
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS inbox_snapshot_cache (view TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)",
+            )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS team_groups_cache (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)",
             )
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS mesh_key_epoch_cache (epoch INTEGER PRIMARY KEY, crypto_suite TEXT NOT NULL, unwrapped_key_b64 TEXT NOT NULL, created_at_ms INTEGER NOT NULL)",

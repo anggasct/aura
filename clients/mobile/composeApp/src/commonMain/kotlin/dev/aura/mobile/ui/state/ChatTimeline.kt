@@ -67,6 +67,11 @@ sealed interface ChatTimelineItem {
         val entry: CommandTimelineEntry,
     ) : ChatTimelineItem
 
+    data class TeamWork(
+        override val key: String,
+        val groupId: String,
+    ) : ChatTimelineItem
+
     data class SystemNotice(
         override val key: String,
         val text: String,
@@ -101,6 +106,7 @@ fun buildChatTimeline(
     val activeSegments = mutableListOf<AssistantSegment>()
     val pendingToolNames = mutableListOf<String>()
     val unmatchedToolCalls = mutableListOf<String>()
+    val seenTeamGroups = LinkedHashSet<String>()
 
     fun flushToolBatch(excludeUnmatched: Boolean = false) {
         if (pendingToolNames.isEmpty()) return
@@ -192,6 +198,18 @@ fun buildChatTimeline(
 
     fun emitCommand(cmd: CommandTimelineEntry) {
         flushAssistantTurn()
+        val groupId = cmd.teamGroupId?.trim()?.takeIf { !cmd.diagnostic && it.isNotEmpty() }
+        if (groupId != null) {
+            if (seenTeamGroups.add(groupId)) {
+                timeline.add(
+                    ChatTimelineItem.TeamWork(
+                        key = "team:$groupId",
+                        groupId = groupId,
+                    ),
+                )
+            }
+            return
+        }
         timeline.add(
             ChatTimelineItem.CommandResult(
                 key = "cmd:${cmd.commandId}",
@@ -313,8 +331,34 @@ fun buildChatTimeline(
 
         val toolCalls = TurnEventExtractor.extractToolCalls(ev)
         val toolResponses = TurnEventExtractor.extractToolResponses(ev)
+        val delegatedGroupIds = TurnEventExtractor.extractDelegatedGroupIds(ev)
 
-        if (text.isBlank() && images.isEmpty() && files.isEmpty() && toolCalls.isEmpty() && toolResponses.isEmpty()) {
+        if (text.isBlank() && images.isEmpty() && files.isEmpty() && toolCalls.isEmpty() && toolResponses.isEmpty() && delegatedGroupIds.isEmpty()) {
+            return@forEachIndexed
+        }
+
+        if (delegatedGroupIds.isNotEmpty()) {
+            // Strip matching delegation tool calls from the pending tool summary batch so
+            // the anchored WorkCard replaces raw delegation tool noise cleanly.
+            val delegateToolNames = setOf("aura_staff_delegate", "staff.delegate", "spawn_child")
+            pendingToolNames.removeAll { it.trim().lowercase() in delegateToolNames }
+            unmatchedToolCalls.removeAll { it.trim().lowercase() in delegateToolNames }
+            if (text.isNotBlank()) {
+                ensureAssistantTurn("ast:$evKey", ev.turnId)
+                flushToolBatch()
+                activeSegments.add(AssistantSegment.Text(markdown = text, isPrelude = false))
+            }
+            flushAssistantTurn(inProgress = false)
+            for (groupId in delegatedGroupIds) {
+                if (seenTeamGroups.add(groupId)) {
+                    timeline.add(
+                        ChatTimelineItem.TeamWork(
+                            key = "team:$groupId",
+                            groupId = groupId,
+                        ),
+                    )
+                }
+            }
             return@forEachIndexed
         }
 

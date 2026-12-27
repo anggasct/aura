@@ -47,6 +47,7 @@ data class CommandTimelineEntry(
     val previewDigest: String? = null,
     val operationInput: JsonElement? = null,
     val untrustedOutput: Boolean = false,
+    val teamGroupId: String? = null,
     val createdAtMs: Long = 0L,
     val afterSequence: Long? = null,
 )

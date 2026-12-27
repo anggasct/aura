@@ -96,7 +96,7 @@ class MultiProjectWorkspacesMobileTest {
 
         val hubItems = buildWorkspaceHubItems(
             WorkspaceHubState(
-                showLiveAgents = true,
+                showTeam = true,
                 showLiveCanvas = true,
                 showOperationsHub = true,
                 showActiveNodes = true,

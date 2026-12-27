@@ -11,6 +11,7 @@ import dev.aura.mobile.protocol.NodeGeofence
 import dev.aura.mobile.protocol.NodeNotificationFilter
 import dev.aura.mobile.protocol.SendMessageAboutPayload
 import dev.aura.mobile.protocol.SessionSummary
+import dev.aura.mobile.protocol.TeamCachedSnapshot
 import dev.aura.mobile.protocol.TurnEvent
 import kotlinx.serialization.Serializable
 
@@ -141,6 +142,9 @@ interface AuraLocalStore {
 
     suspend fun saveInboxSnapshot(view: String, snapshot: InboxCachedSnapshot) = Unit
     suspend fun loadInboxSnapshot(view: String): InboxCachedSnapshot? = null
+
+    suspend fun saveTeamSnapshot(snapshot: TeamCachedSnapshot) = Unit
+    suspend fun loadTeamSnapshot(): TeamCachedSnapshot? = null
 
     suspend fun upsertMeshKeyEpoch(record: MeshKeyEpochRecord) = Unit
     suspend fun getMeshKeyEpoch(epoch: Long): MeshKeyEpochRecord? = null
